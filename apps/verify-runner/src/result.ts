@@ -14,6 +14,7 @@ export type BlockedReason =
   | "scenarios_invalid"
   | "scenario_invalid"
   | "env_missing"
+  | "env_unreadable"
   | "checkout_missing"
   | "setup_failed"
   | "app_exited"

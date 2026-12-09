@@ -21,7 +21,7 @@ Screenshots go in `screenshots/` next to the result.
 
 This package is the executor. Its image (`Dockerfile`, with Playwright's Chromium headless
 shell) runs as the verify runner task, with its own roles, security group and egress proxy: see
-[the runner](../../docs/verify.md#the-runner). The verify workflow starts it with three presigned URLs (`src/task.ts`): a GET for the checkout, a GET for the input, and a PUT for the result.
+[the runner](../../docs/verify.md#the-runner). The verify workflow starts it with three presigned URLs (`src/task.ts`): a GET for the checkout, a GET for the input, and a PUT for the result, and with the name of the run's environment secret. The task reads that secret with its repository's own task role, through the Secrets Manager VPC endpoint, and puts its variables in the input's `env`, so they are redacted like any other `env` value. A secret it can't read, or that isn't a JSON object of string values, blocks the run as `env_unreadable` before anything starts.
 
 ## Scenarios
 
@@ -214,6 +214,7 @@ carried out, so it says nothing about the app, and never counts as a pass. Its `
 | `scenarios_invalid`   | The scenario document, or every scenario in it, couldn't be parsed.                                                                                                                                                                                                                          |
 | `scenario_invalid`    | This scenario couldn't be parsed (`errors`).                                                                                                                                                                                                                                                 |
 | `env_missing`         | A variable in `app.requiredEnv` is missing or empty.                                                                                                                                                                                                                                         |
+| `env_unreadable`      | Only from the runner task (`src/task.ts`): the run's environment secret couldn't be read, or isn't a JSON object of string values. The message gives only the AWS error's name or which of the two it isn't. Nothing ran.                                                                    |
 | `checkout_missing`    | The checkout (or `app.cwd`) isn't a directory.                                                                                                                                                                                                                                               |
 | `setup_failed`        | A setup command exited with an error.                                                                                                                                                                                                                                                        |
 | `app_exited`          | The app exited before it was ready, or during an earlier scenario.                                                                                                                                                                                                                           |

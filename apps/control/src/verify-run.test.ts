@@ -221,10 +221,8 @@ describe("@lgtmoose verify with verify runs on", () => {
     const f = fake({ policy: POLICY, body: "@lgtmoose help" });
     await handleConversation(f.deps, job());
     expect(f.replies[0]).toContain("`@lgtmoose verify`");
-    // As docs/commands.md says: it runs, but never counts as a pass yet (NIC-1357).
-    expect(f.replies[0]).toContain(
-      "It runs without the environment's values for now, so it's recorded as blocked, never as a pass.",
-    );
+    // As docs/commands.md says: it runs, but nothing is posted yet.
+    expect(f.replies[0]).toContain("Its result isn't posted yet.");
   });
 
   it("records a blocked run, from the base branch's block, for a writer on a same-repo PR", async () => {
@@ -274,7 +272,7 @@ describe("@lgtmoose verify with verify runs on", () => {
       { verifyRunId: "11111111-2222-4333-8444-555555555555", installationId: 7 },
     ]);
     expect(answer(f.replies)).toEqual([
-      "Verify run started for ccccccc with environment `staging`. It runs without the environment's values for now, so its result is recorded as blocked, never as a pass.",
+      "Verify run started for ccccccc with environment `staging`. Its result isn't posted yet.",
     ]);
   });
 

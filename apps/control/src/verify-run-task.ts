@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { VerifyRunSetup } from "@lgtmoose/config";
+import { SECRET_NAMES, type VerifyRunSetup } from "@lgtmoose/config";
 import { RUN_PREFIX, assertRunId, headKeys, runKeys } from "@lgtmoose/pipeline";
 import { plannedScenariosSchema, type ScenarioDocument } from "@lgtmoose/verify-scenarios";
 import { z } from "zod";
@@ -15,18 +15,13 @@ import type { ControlDeps } from "./ports.js";
  *    runner's input. A run that can't be given to the runner as it is today (an `image`, a ready
  *    URL off loopback, no scenarios for the head) is recorded `blocked` here and never starts.
  * 2. The presign Lambda signs a GET for the checkout and the input and a PUT for the result
- *    (`verifyRunUrls`), and the workflow starts the runner task with them.
- * 3. **Finish** (`finishVerifyRun`, control task), after the task is stopped: records the run.
- *
- * The runner gets an empty environment: reading verify environments comes with NIC-1363. So no
- * run here can be known to have had its environment's values, and none is ever recorded as
- * passed: a run the runner itself blocked keeps its reason, and every other one is `blocked`
- * with `ENVIRONMENT_NOT_DELIVERED`. Its result JSON is kept with its artifacts either way.
+ *    (`verifyRunUrls`), and the workflow starts the runner task with them, as the repository's
+ *    own task role, and with the name of the environment's secret (NIC-1363). The runner task
+ *    reads the environment itself; the input written here never holds its values.
+ * 3. **Finish** (`finishVerifyRun`, control task), after the task is stopped: records a run that
+ *    was blocked. A run the runner completed stays `running`: turning its result into a pass or
+ *    a fail comes with NIC-1323. Its result JSON is kept with its artifacts either way.
  */
-
-/** Why a run the runner completed is still blocked: it ran without its environment's values. */
-export const ENVIRONMENT_NOT_DELIVERED =
-  "environment not delivered: verify runs don't get their environment's values yet, so the result can't count";
 
 /** The run's objects, beside a review run's under `runs/<id>/` (the presigner may sign these). */
 export function verifyRunKeys(verifyRunId: string) {
@@ -56,7 +51,7 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /**
  * The runner's input (apps/verify-runner, version 1) for a run's setup, or why the runner can't
- * take it yet. `env` is always empty (see `ENVIRONMENT_NOT_DELIVERED`).
+ * take it yet. `env` is empty: the runner task fills it from the environment's secret.
  */
 export function runnerInput(
   setup: VerifyRunSetup,
@@ -136,8 +131,12 @@ export const verifyRunJobSchema = z.strictObject({
 
 export type VerifyRunJob = z.infer<typeof verifyRunJobSchema>;
 
-/** What prepare tells the workflow: whether to start the runner, and how often to look at it. */
-export type VerifyRunPrepared = { run: false } | { run: true; polls: number };
+/**
+ * What prepare tells the workflow: whether to start the runner, how often to look at it, the
+ * repository (lowercased) whose task role it runs as, and the secret its environment is in.
+ */
+export type VerifyRunPrepared =
+  { run: false } | { run: true; polls: number; repo: string; secret: string };
 
 export async function prepareVerifyRun(
   deps: ControlDeps & { verifyRuns: VerifyRunStore },
@@ -185,7 +184,12 @@ export async function prepareVerifyRun(
   await deps.verifyRuns.settle(row.id, "running");
   const deadlineMs = made.totalTimeoutMs + RUNNER_START_ALLOWANCE_MS;
   deps.log("verify run prepared", { verifyRunId: row.id, deadlineMs });
-  return { run: true, polls: Math.ceil(deadlineMs / (RUNNER_POLL_SECONDS * 1000)) };
+  return {
+    run: true,
+    polls: Math.ceil(deadlineMs / (RUNNER_POLL_SECONDS * 1000)),
+    repo: row.repo.toLowerCase(),
+    secret: SECRET_NAMES.verifyEnvironment(row.repo, row.setup.environment),
+  };
 }
 
 const resultSchema = z.object({
@@ -195,7 +199,8 @@ const resultSchema = z.object({
 
 /**
  * Records how a run ended, once its task is stopped. `error` is the workflow's error name when a
- * step failed. Only a run still `queued` or `running` changes.
+ * step failed. Only a run still `queued` or `running` changes, and only to `blocked`: a run the
+ * runner completed stays `running` until results are read (NIC-1323).
  */
 export async function finishVerifyRun(
   deps: Pick<ControlDeps, "store" | "log"> & { verifyRuns: VerifyRunStore },
@@ -221,7 +226,10 @@ export async function finishVerifyRun(
     if (parsed === undefined) reason = "the runner's result couldn't be read";
     else if (parsed.status === "blocked") {
       reason = `the runner blocked the run (${parsed.blocked?.reason ?? "no reason given"})`;
-    } else reason = ENVIRONMENT_NOT_DELIVERED;
+    } else {
+      deps.log("verify run completed", { verifyRunId });
+      return;
+    }
   }
   await deps.verifyRuns.settle(verifyRunId, "blocked", reason);
   deps.log("verify run finished", { verifyRunId, reason });
