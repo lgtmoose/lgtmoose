@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LEGACY_PERSONAL_PROVIDER_ID } from "@lgtmoose/config";
@@ -11,6 +11,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { runAuth, type AuthDeps } from "./auth.js";
 import { IdentityError, verifyGitHubIdentity } from "./identity.js";
+import { COMPOSE_CONFIG, nodeFiles, readJsonConfig } from "../paths.js";
 
 /** `lgtmoose auth claude --mine` and `auth remove --mine` (NIC-1230). */
 
@@ -41,6 +42,9 @@ function harness(
     store?: PersonCredentialStore;
     /** What the recording store's remove says. */
     removeOutcome?: RemoveOutcome;
+    /** Read the configs from the disk, in place of a lgtmoose.config.ts built from the above. */
+    configPath?: string;
+    composeConfigPath?: string;
   } = {},
 ) {
   const stored: { userId: number; login: string; token: string }[] = [];
@@ -77,21 +81,25 @@ function harness(
     describe: async (_userId, providerId) =>
       options.described?.[providerId] as Awaited<ReturnType<PersonCredentialStore["describe"]>>,
   };
+  // The same config for lgtmoose.config.ts and docker compose's JSON, unless read from the disk.
+  const config = () => ({
+    region: "eu-west-2",
+    allowedOrgs: ["acme"],
+    providers: options.providers ?? [{ id: "bedrock", harness: "claude-code", auth: "bedrock" }],
+    ...(options.providers === undefined
+      ? { personalCredentials: { claude: options.personal ?? true } }
+      : {}),
+  });
   const deps: AuthDeps = {
-    configPath: "/repo/lgtmoose.config.ts",
-    files: {
-      exists: async () => true,
-      loadConfig: async () => ({
-        region: "eu-west-2",
-        allowedOrgs: ["acme"],
-        providers: options.providers ?? [
-          { id: "bedrock", harness: "claude-code", auth: "bedrock" },
-        ],
-        ...(options.providers === undefined
-          ? { personalCredentials: { claude: options.personal ?? true } }
-          : {}),
-      }),
-    },
+    configPath: options.configPath ?? "/repo/lgtmoose.config.ts",
+    compose:
+      options.composeConfigPath === undefined
+        ? { path: "/repo/deploy/compose/lgtmoose.config.json", readJson: async () => config() }
+        : { path: options.composeConfigPath, readJson: readJsonConfig },
+    files:
+      options.configPath !== undefined
+        ? nodeFiles
+        : { exists: async () => true, loadConfig: async () => config() },
     prompter: {
       password: async ({ validate }) => {
         for (;;) {
@@ -170,7 +178,14 @@ describe("auth claude --mine", () => {
     ]);
     expect(result.exitCode).toBe(0);
     expect(h.where).toEqual([{ secretsDir: "deploy/compose/secrets/person" }]);
-    expect(result.stdout).toContain("personalCredentials.claude is off");
+    // The file it read and the advice both are compose's.
+    expect(result.stdout).toContain(
+      "personalCredentials.claude is off and lgtmoose.config.json has no personal provider",
+    );
+    expect(result.stdout).toContain(
+      'Then apply the config change as in docs/compose.md, "Applying a config change".',
+    );
+    expect(result.stdout).not.toContain("deployed");
     expect(h.run).not.toHaveBeenCalled();
   });
 
@@ -605,5 +620,305 @@ describe("--mine for personal providers", () => {
     expect(bad.exitCode).not.toBe(0);
     expect(bad.stderr).toContain('"Not_An_Id" isn\'t a provider id: lowercase letters');
     expect(bad.stderr).not.toContain("not a provider id");
+  });
+});
+
+describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () => {
+  // A checkout run under compose: a JSON config with `$schema`, and maybe a lgtmoose.config.ts.
+  const composeCheckout = async (config: string) => {
+    const root = await mkdtemp(join(tmpdir(), "lgtmoose-compose-"));
+    await mkdir(join(root, "deploy/compose/secrets/person"), { recursive: true });
+    await writeFile(join(root, COMPOSE_CONFIG), config);
+    return {
+      root,
+      paths: {
+        configPath: join(root, "lgtmoose.config.ts"),
+        composeConfigPath: join(root, COMPOSE_CONFIG),
+      },
+    };
+  };
+  const CONFIG = JSON.stringify({
+    $schema: "../../packages/config/schema/lgtmoose.config.schema.json",
+    region: "us-east-1",
+    allowedOrgs: ["acme"],
+    providers: [
+      { id: "claude", harness: "claude-code", auth: "api-key" },
+      { id: "claude-mine", harness: "claude-code", auth: "oauth-token", credentials: "personal" },
+    ],
+  });
+  const dir = "deploy/compose/secrets/person";
+
+  it("reads the compose config, without its $schema, to store and remove a person's own token", async () => {
+    const { root, paths } = await composeCheckout(CONFIG);
+    try {
+      const h = harness({
+        ...paths,
+        described: { "claude-mine": { login: "dev", auth: "oauth-token" } },
+      });
+      const stored = await h.go([
+        "claude",
+        "--mine",
+        "--paste",
+        "--id",
+        "claude-mine",
+        "--secrets-dir",
+        dir,
+      ]);
+      expect(stored.stderr).toBe("");
+      expect(stored.exitCode).toBe(0);
+      expect(h.providers).toEqual(["claude-mine/claude-code/oauth-token"]);
+      expect(h.where).toEqual([{ secretsDir: dir }]);
+      const removed = await h.go(["remove", "--mine", "--yes", "--secrets-dir", dir]);
+      expect(removed.stderr).toBe("");
+      expect(removed.exitCode).toBe(0);
+      expect(h.providers).toEqual(["claude-mine/claude-code/oauth-token", "claude-mine"]);
+      // It reads the file as it is now: renamed, as in the upgrade note, the new id is used.
+      await writeFile(join(root, COMPOSE_CONFIG), CONFIG.replaceAll("claude-mine", "claude-new"));
+      const renamed = await h.go(["remove", "--mine", "--yes", "--secrets-dir", dir]);
+      expect(renamed.exitCode).toBe(0);
+      expect(h.providers.at(-1)).toBe("claude-new");
+      // Messages name the file it read.
+      const unknown = await h.go([
+        "claude",
+        "--mine",
+        "--paste",
+        "--id",
+        "nope",
+        "--secrets-dir",
+        dir,
+      ]);
+      expect(unknown.stderr).toContain('lgtmoose.config.json has no personal provider "nope"');
+      // A shared provider's credential is a file under compose, not something auth stores.
+      const shared = await h.go([
+        "claude",
+        "--mine",
+        "--paste",
+        "--id",
+        "claude",
+        "--secrets-dir",
+        dir,
+      ]);
+      expect(shared.stderr).toBe(
+        'auth claude failed: Provider "claude" is shared: put its credential in ' +
+          "deploy/compose/secrets/lgtmoose__provider__claude " +
+          '(docs/compose.md, "Setting it up", step 2).\n',
+      );
+      const aws = await harness({
+        providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+      }).go(["claude", "--mine", "--paste", "--id", "claude"]);
+      expect(aws.stderr).toBe(
+        'auth claude failed: Provider "claude" is shared: store its credential without --mine.\n',
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("names --secrets-dir in every command it prints, so a copied one stays on compose", async () => {
+    const { root, paths } = await composeCheckout(CONFIG);
+    try {
+      const h = harness(paths);
+      const spaced = "my secrets/person";
+      const stored = await h.go([
+        "claude",
+        "--mine",
+        "--paste",
+        "--id",
+        "claude-mine",
+        "--secrets-dir",
+        spaced,
+      ]);
+      expect(stored.exitCode).toBe(0);
+      // The vendor-terms warning's removal hint, and the one after storing.
+      expect(stored.all).toContain(
+        `pnpm lgtmoose auth remove --mine --id claude-mine --secrets-dir 'my secrets/person'\n`,
+      );
+      expect(stored.stdout).toContain(
+        "Remove it with pnpm lgtmoose auth remove --mine --id claude-mine --secrets-dir 'my secrets/person'.",
+      );
+      const list = await h.go(["list", "--mine", "--secrets-dir", dir]);
+      expect(list.exitCode).toBe(0);
+      expect(list.stdout).toContain(
+        `nothing stored: pnpm lgtmoose auth claude --mine --id claude-mine --secrets-dir ${dir}`,
+      );
+      // A token under the old name, in a real secrets directory: its migrate hint names it too.
+      const secrets = join(root, "old secrets");
+      await mkdir(secrets);
+      await writeFile(join(secrets, "lgtmoose__person__583231"), TOKEN);
+      await writeFile(join(secrets, "lgtmoose__person__583231.login"), "dev");
+      const old = harness({ ...paths, store: secretsDirPersonStore(secrets) });
+      const legacy = await old.go(["list", "--mine", "--secrets-dir", secrets]);
+      expect(legacy.stderr).toBe("");
+      expect(legacy.stdout).toContain(
+        `(the old name: pnpm lgtmoose migrate person-secrets --secrets-dir '${secrets}' moves it)`,
+      );
+      // Without it, nothing names a secrets directory.
+      const aws = harness();
+      const plain = await aws.go(["claude", "--mine", "--paste"]);
+      expect(plain.exitCode).toBe(0);
+      expect(plain.all).not.toContain("--secrets-dir");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("removes a `person` credential after the provider's renamed, as the upgrade notes say", async () => {
+    const { root, paths } = await composeCheckout(CONFIG);
+    const secrets = join(root, dir);
+    try {
+      // Stored before the upgrade, under the personal provider then called `person`.
+      const store = secretsDirPersonStore(secrets);
+      await store.store(
+        583231,
+        "dev",
+        { providerId: "person", harness: "claude-code", auth: "oauth-token" },
+        TOKEN,
+      );
+      expect((await readdir(secrets)).sort()).toEqual([
+        "lgtmoose__person__583231__person",
+        "lgtmoose__person__583231__person.auth",
+        "lgtmoose__person__583231__person.login",
+      ]);
+      // The config now names it `claude-mine`; the documented step removes the old one.
+      const h = harness({ ...paths, store });
+      const result = await h.go([
+        "remove",
+        "--mine",
+        "--id",
+        "person",
+        "--yes",
+        "--secrets-dir",
+        secrets,
+      ]);
+      expect(result.stderr).toBe("");
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain("Deleted your person credential from the secrets directory.");
+      expect(await readdir(secrets)).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("tells compose to add JSON and recreate, and AWS to add TS and deploy", async () => {
+    const shared = JSON.stringify({
+      region: "us-east-1",
+      allowedOrgs: ["acme"],
+      providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+    });
+    const { root, paths } = await composeCheckout(shared);
+    try {
+      const compose = harness(paths);
+      const codex = await compose.go(["codex", "--mine", "--secrets-dir", dir]);
+      expect(codex.exitCode).toBe(1);
+      expect(codex.stderr).toBe(
+        'auth codex failed: No personal provider in lgtmoose.config.json takes {"harness":"codex","auth":"chatgpt-login"} ' +
+          'or {"harness":"codex","auth":"access-token"}. Add one to "providers", for example ' +
+          '{"id":"codex","harness":"codex","auth":"chatgpt-login","credentials":"personal"}, then ' +
+          'apply the config change as in docs/compose.md, "Applying a config change".\n',
+      );
+      // The example is a provider the config takes.
+      const example = JSON.parse(
+        codex.stderr.slice(codex.stderr.indexOf("example ") + 8, codex.stderr.indexOf("}, ") + 1),
+      ) as Record<string, unknown>;
+      await writeFile(
+        paths.composeConfigPath,
+        JSON.stringify({ ...(JSON.parse(shared) as object), providers: [example] }),
+      );
+      const parsed = await compose.go(["list", "--mine", "--secrets-dir", dir]);
+      expect(parsed.stderr).toBe("");
+      expect(parsed.stdout).toContain("codex");
+      // The old personal Claude token, with no personal provider: the same, not deploy.
+      await writeFile(paths.composeConfigPath, shared);
+      const claude = await compose.go(["claude", "--mine", "--paste", "--secrets-dir", dir]);
+      expect(claude.exitCode).toBe(0);
+      expect(claude.stdout).toContain(
+        "personalCredentials.claude is off and lgtmoose.config.json has no personal provider, so " +
+          "nothing uses it until one is added. Then " +
+          'apply the config change as in docs/compose.md, "Applying a config change".\n',
+      );
+
+      const aws = harness({
+        providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+      });
+      const awsCodex = await aws.go(["codex", "--mine"]);
+      expect(awsCodex.exitCode).toBe(1);
+      expect(awsCodex.stderr).toBe(
+        'auth codex failed: No personal provider in lgtmoose.config.ts takes { harness: "codex", auth: "chatgpt-login" } ' +
+          'or { harness: "codex", auth: "access-token" }. Add one with credentials: "personal", for ' +
+          'example { id: "codex", harness: "codex", credentials: "personal", auth: "chatgpt-login" }, ' +
+          "then run pnpm lgtmoose deploy.\n",
+      );
+      const awsClaude = await aws.go(["claude", "--mine", "--paste"]);
+      expect(awsClaude.exitCode).toBe(0);
+      expect(awsClaude.stdout).toContain(
+        "personalCredentials.claude is off and lgtmoose.config.ts has no personal provider, so " +
+          "nothing uses it until one is added and deployed.\n",
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the compose config with --secrets-dir even when lgtmoose.config.ts exists", async () => {
+    const { root, paths } = await composeCheckout(CONFIG);
+    try {
+      // The AWS deployment's config, with another personal provider.
+      await writeFile(
+        paths.configPath,
+        'export default { region: "eu-west-2", allowedOrgs: ["acme"], providers: [{ id: "aws-mine", harness: "claude-code", auth: "oauth-token", credentials: "personal" }] };\n',
+      );
+      const h = harness(paths);
+      const result = await h.go(["claude", "--mine", "--paste", "--secrets-dir", dir]);
+      expect(result.exitCode).toBe(0);
+      expect(h.providers).toEqual(["claude-mine/claude-code/oauth-token"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("never reads the compose config without --secrets-dir, so AWS needs lgtmoose.config.ts", async () => {
+    const { root, paths } = await composeCheckout(CONFIG);
+    try {
+      const h = harness(paths);
+      const result = await h.go(["claude", "--mine", "--paste"]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain(
+        `No config at ${paths.configPath}. Run pnpm lgtmoose setup first.`,
+      );
+      expect(h.stored).toEqual([]);
+      expect(h.where).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("says which file is broken when the compose config isn't JSON, or isn't a config", async () => {
+    const { root, paths } = await composeCheckout('{ "region": "us-east-1", ');
+    try {
+      const h = harness(paths);
+      const result = await h.go(["claude", "--mine", "--paste", "--secrets-dir", dir]);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain(`Couldn't load ${paths.composeConfigPath}`);
+      expect(h.stored).toEqual([]);
+      await writeFile(
+        paths.composeConfigPath,
+        JSON.stringify({ $schema: "x", region: "us-east-1" }),
+      );
+      const invalid = await h.go(["remove", "--mine", "--yes", "--secrets-dir", dir]);
+      expect(invalid.exitCode).toBe(1);
+      expect(invalid.stderr).toContain("allowedOrgs");
+      expect(invalid.stderr).not.toContain("$schema");
+      expect(h.removed).toEqual([]);
+      await rm(paths.composeConfigPath);
+      const missing = await h.go(["remove", "--mine", "--yes", "--secrets-dir", dir]);
+      expect(missing.exitCode).toBe(1);
+      expect(missing.stderr).toBe(
+        `auth remove failed: No config at ${paths.composeConfigPath}. Under docker compose, copy ` +
+          "deploy/compose/lgtmoose.config.example.json to deploy/compose/lgtmoose.config.json " +
+          "(docs/compose.md).\n",
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

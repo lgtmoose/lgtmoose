@@ -35,7 +35,7 @@ import { z } from "zod";
 import type { Db } from "./database.js";
 import { describerFor, LATE, untilDeadline, type TokenDescriber } from "./token-describer.js";
 import { json, type DashboardResponse } from "./dashboard-http.js";
-import type { DashboardSession } from "./dashboard-store.js";
+import type { DashboardSession, RunSummary, StoredRunSummary } from "./dashboard-store.js";
 
 /**
  * The Contributors page and the token form (NIC-1231), on top of NIC-1230's per-person Claude
@@ -476,8 +476,34 @@ export function lastUseOutcome(
 }
 
 /** The repositories whose contributors the viewer may see: those of the orgs they own. */
-export function ownedRepos(session: DashboardSession): string[] {
+export function ownedRepos(session: Pick<DashboardSession, "repos" | "ownerOrgs">): string[] {
   return session.repos.filter((repo) => session.ownerOrgs.includes(repo.split("/")[0] ?? ""));
+}
+
+/**
+ * A run as `viewer` may see it (NIC-1335). Which personal providers ran it says which
+ * credentials its PR author stored, so it follows the Contributors page's rule: an owner of the
+ * repository's org (`ownedRepos`) and the author themselves (by user ID) see them; anyone else,
+ * and a viewer we can't place (a CLI token), sees only that the author's credential ran it.
+ */
+export function runForViewer(
+  run: StoredRunSummary,
+  viewer: Pick<DashboardSession, "userId" | "repos" | "ownerOrgs"> | undefined,
+): RunSummary {
+  const { authorIds, legacyAuthorRow, ...rest } = run;
+  // A legacy row names no provider, so everyone is told only that the author's credential ran it.
+  const summary: RunSummary = { ...rest, authorCredential: legacyAuthorRow };
+  if (summary.personalProviders.length === 0) return summary;
+  const owner =
+    viewer !== undefined &&
+    ownedRepos(viewer).some((repo) => repo.toLowerCase() === summary.repo.toLowerCase());
+  const userId = viewer?.userId;
+  // Only when every credential that ran it was the viewer's: a run on two people's credentials
+  // would otherwise tell one of them which providers the other stored.
+  const author =
+    userId !== undefined && authorIds.length > 0 && authorIds.every((id) => id === userId);
+  if (owner || author) return summary;
+  return { ...summary, personalProviders: [], authorCredential: true };
 }
 
 const isBot = (login: string) => login.toLowerCase().endsWith("[bot]");

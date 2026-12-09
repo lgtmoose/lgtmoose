@@ -632,9 +632,10 @@ export const providerUsage = pgTable(
     fellBackTo: text("fell_back_to"),
     details: jsonb("details"),
     /**
-     * The PR author whose own Claude token the attempt ran on, by GitHub user ID (NIC-1230).
-     * Null when a provider's credential was used. `provider_id` is then the provider's id, and
-     * `person` for a person's token (`PERSON_USAGE_PROVIDER`). A person's token that fell
+     * The PR author whose own credential the attempt ran on, by GitHub user ID (NIC-1230).
+     * Null when a shared provider's credential was used. `provider_id` is the provider's id
+     * either way: a person's row names its personal provider, and only rows recorded before
+     * personal providers have `person` (`PERSON_USAGE_PROVIDER`). A person's attempt that fell
      * back has `limit_hit` and `fell_back_to` set, with the reason in `details.personFallback`.
      */
     personId: bigint("person_id", { mode: "number" }),

@@ -38,6 +38,7 @@ import {
   pullRequestUrl,
   reviewCommentUrl,
   routeHash,
+  runProvidersLabel,
   severityLabel,
   signInMessage,
 } from "./format.js";
@@ -494,6 +495,65 @@ describe("personal providers on the Contributors page (NIC-1230)", () => {
     expect(
       tokenFormState(form, { token: "stored", storedAt: "2026-11-01T10:00:00Z" }),
     ).toMatchObject({ status: expect.not.stringContaining("Expires") });
+  });
+});
+
+describe("a run's providers on the Runs page (NIC-1335)", () => {
+  it("lists a run on shared providers only as their ids", () => {
+    expect(
+      runProvidersLabel({
+        providers: ["bedrock", "claude"],
+        personalProviders: [],
+        authorCredential: false,
+      }),
+    ).toBe("bedrock, claude");
+  });
+
+  it("marks a personal provider as the author's", () => {
+    expect(
+      runProvidersLabel({
+        providers: [],
+        personalProviders: ["claude-personal"],
+        authorCredential: false,
+      }),
+    ).toBe("claude-personal (author's)");
+  });
+
+  it("shows a credential it doesn't name as the author's credential, not a provider", () => {
+    // Not shown to this viewer, or a token recorded before personal providers: the same words.
+    const label = runProvidersLabel({
+      providers: ["bedrock"],
+      personalProviders: [],
+      authorCredential: true,
+    });
+    expect(label).toBe("bedrock, author's credential");
+    expect(label).not.toContain("person");
+  });
+
+  it("lists shared and personal providers together", () => {
+    expect(
+      runProvidersLabel({
+        providers: ["bedrock"],
+        personalProviders: ["claude-personal"],
+        authorCredential: false,
+      }),
+    ).toBe("bedrock, claude-personal (author's)");
+  });
+
+  it("says an older row beside a named personal provider didn't record its provider", () => {
+    // Owners and the author: a batch on `claude-personal`, and one recorded before it was named.
+    expect(
+      runProvidersLabel({
+        providers: ["bedrock"],
+        personalProviders: ["claude-personal"],
+        authorCredential: true,
+      }),
+    ).toBe("bedrock, claude-personal (author's), author's credential (provider not recorded)");
+  });
+
+  it("shows a dash for none, or for an older API's reply without the new fields", () => {
+    expect(runProvidersLabel({ providers: [] })).toBe("—");
+    expect(runProvidersLabel({ providers: ["bedrock"] })).toBe("bedrock");
   });
 });
 

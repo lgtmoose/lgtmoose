@@ -14,10 +14,16 @@ import {
   type ContributorStore,
   type ContributorsDeps,
   type PersonUse,
+  runForViewer,
 } from "./dashboard-contributors.js";
 import type { DashboardGitHub } from "./dashboard-github.js";
 import { SESSION_COOKIE, sha256Hex, type DashboardRequest } from "./dashboard-http.js";
-import type { DashboardSession, DashboardStore } from "./dashboard-store.js";
+import type {
+  DashboardSession,
+  DashboardStore,
+  RunSummary,
+  StoredRunSummary,
+} from "./dashboard-store.js";
 import {
   OldTokenMayBeLiveError,
   PersonStoreNoTimeError,
@@ -1411,5 +1417,103 @@ describe("personal providers on the Contributors page (NIC-1230)", () => {
     expect(JSON.parse(wrong.body)).toMatchObject({ error: "not-a-credential" });
     expect(wrong.body).not.toContain("SECRET");
     expect(calls.filter((call) => call.startsWith("store"))).toEqual([]);
+  });
+});
+
+describe("a run's personal providers by viewer (NIC-1335)", () => {
+  const run: StoredRunSummary = {
+    id: "r1",
+    repo: "acme/app",
+    number: 12,
+    headSha: "a".repeat(40),
+    kind: "first",
+    status: "succeeded",
+    turnedAway: undefined,
+    costUsd: 0.5,
+    filesDone: 1,
+    filesTotal: 1,
+    providers: ["bedrock"],
+    personalProviders: ["claude-personal"],
+    legacyAuthorRow: false,
+    authorIds: [7],
+    startedAt: undefined,
+    finishedAt: undefined,
+    createdAt: "2026-11-15T10:00:00.000Z",
+    decision: undefined,
+    blocking: undefined,
+    shouldFix: undefined,
+    nits: undefined,
+    shadow: undefined,
+  };
+  const viewer = (userId: number | undefined, ownerOrgs: string[]) => ({
+    userId,
+    repos: ["acme/app", "other/x"],
+    ownerOrgs,
+  });
+  // What's sent: never whose credential it was, and a legacy row as the author's credential.
+  const sent = ({ authorIds: _ids, legacyAuthorRow, ...rest }: StoredRunSummary): RunSummary => ({
+    ...rest,
+    authorCredential: legacyAuthorRow,
+  });
+  const shown = sent(run);
+  const hidden = { ...shown, personalProviders: [], authorCredential: true };
+
+  it("names them to an owner of the repository's org, and never sends whose they were", () => {
+    const reply = runForViewer(run, viewer(1, ["acme"]));
+    expect(reply).toEqual(shown);
+    expect(reply).not.toHaveProperty("authorIds");
+    expect(reply).not.toHaveProperty("legacyAuthorRow");
+  });
+
+  it("names them to the author, by user ID", () => {
+    expect(runForViewer(run, viewer(7, []))).toEqual(shown);
+  });
+
+  it("hides them from one author of a run that several people's credentials ran", () => {
+    // Bob (7) would otherwise learn which providers user 9 stored.
+    const shared = { ...run, authorIds: [7, 9] };
+    expect(runForViewer(shared, viewer(7, []))).toEqual(hidden);
+    expect(runForViewer(shared, viewer(9, []))).toEqual(hidden);
+    // An owner still sees them.
+    expect(runForViewer(shared, viewer(1, ["acme"]))).toEqual(shown);
+  });
+
+  it("names them to an owner only for a repository they could see at sign-in", () => {
+    expect(runForViewer(run, { userId: 1, repos: ["acme/other"], ownerOrgs: ["acme"] })).toEqual(
+      hidden,
+    );
+  });
+
+  it("keeps a legacy row's author's credential beside the personal providers it names", () => {
+    // One batch on a token recorded before personal providers, one on `claude-personal`.
+    const both = { ...run, legacyAuthorRow: true };
+    // Whom it's hidden from: the author's credential, no id.
+    expect(runForViewer(both, viewer(1, []))).toEqual({
+      ...sent(both),
+      personalProviders: [],
+      authorCredential: true,
+    });
+    expect(JSON.stringify(runForViewer(both, undefined))).not.toContain("claude-personal");
+    // An owner: the id, and still the author's credential for the legacy row.
+    expect(runForViewer(both, viewer(1, ["acme"]))).toEqual({
+      ...sent(both),
+      personalProviders: ["claude-personal"],
+      authorCredential: true,
+    });
+  });
+
+  it("only says the author's credential ran it to anyone else", () => {
+    // A member, an owner of another org, a session without a user ID, and a token.
+    expect(runForViewer(run, viewer(1, []))).toEqual(hidden);
+    expect(runForViewer(run, viewer(1, ["other"]))).toEqual(hidden);
+    expect(runForViewer(run, viewer(undefined, []))).toEqual(hidden);
+    expect(runForViewer(run, undefined)).toEqual(hidden);
+  });
+
+  it("sends a run without personal providers as it is, a legacy row as the author's credential", () => {
+    const legacy = { ...run, personalProviders: [], legacyAuthorRow: true };
+    expect(runForViewer(legacy, undefined)).toEqual({ ...sent(legacy), authorCredential: true });
+    const none = { ...run, personalProviders: [], authorIds: [] };
+    expect(runForViewer(none, undefined)).toEqual({ ...sent(none), authorCredential: false });
   });
 });
