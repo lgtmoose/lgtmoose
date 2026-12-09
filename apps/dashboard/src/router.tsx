@@ -1,4 +1,12 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Component,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import { SignedOut, api, errorText } from "./api.js";
 import { RouteLink } from "./components.js";
@@ -98,6 +106,27 @@ function Account({ me }: { me: Me }): ReactNode {
   );
 }
 
+/**
+ * Shows a page that throws while it renders as its error, in place of the page. Without it React
+ * removes the whole root, navigation and account included. The router keys it by load, so a new
+ * page starts without the last one's error.
+ */
+class PageBoundary extends Component<{ children: ReactNode }, { error?: unknown }> {
+  override state: { error?: unknown } = {};
+
+  static getDerivedStateFromError(error: unknown): { error: unknown } {
+    return { error };
+  }
+
+  override render(): ReactNode {
+    return "error" in this.state ? (
+      <p role="alert">{errorText(this.state.error)}</p>
+    ) : (
+      this.props.children
+    );
+  }
+}
+
 /** What `<main>` shows: a page from one load, and a message about a change made on it. */
 interface Shown {
   load: number;
@@ -167,8 +196,8 @@ export function App({ nav, account }: { nav: Element; account: Element }): React
       {createPortal(me === undefined ? undefined : <Nav me={me} />, nav)}
       {createPortal(me === undefined ? undefined : <Account me={me} />, account)}
       {shown.notice === undefined ? undefined : <p role="status">{shown.notice}</p>}
-      {/* A new page for each load: nothing typed or held on the last one carries over. */}
-      <Fragment key={shown.load}>{shown.page}</Fragment>
+      {/* A new page for each load: nothing typed or held on the last one, nor its error, carries over. */}
+      <PageBoundary key={shown.load}>{shown.page}</PageBoundary>
     </PageProvider>
   );
 }
