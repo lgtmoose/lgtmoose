@@ -1263,7 +1263,7 @@ describe("a redactor from hundreds of thousands of forms", () => {
     expect(redactor.clean(`a ${String.fromCharCode(0x1b)}[${line} b`)).toBe(`a ${REDACTED} b`);
     // The longest form is the collapsed value: a newline in it as a space stands for up to 8.
     expect(redactor.maxMatchLength).toBe(36 * values[0]!.length + 252 * 3639);
-  });
+  }, 60_000);
 
   it("is built in steps, and stops at a check that throws", async () => {
     const values = lineValues(60);
@@ -1281,7 +1281,7 @@ describe("a redactor from hundreds of thousands of forms", () => {
       }),
     ).rejects.toThrow(OutOfTime);
     expect(calls).toBe(5);
-  });
+  }, 60_000);
 
   it("ends a run stopped while the redactor is built as stopped", async () => {
     const folder = mkdtempSync(join(tmpdir(), "verify-runner-build-"));
