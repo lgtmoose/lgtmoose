@@ -336,9 +336,10 @@ export const repoConfigSchema = z
      * for (`parseVerifyRunsBlock`), so an invalid block never fails a review: here it reads as
      * left out.
      *
-     * The parsed `RepoConfig.verify` is deliberately unused: it's here for the JSON Schema and the
-     * docs, and it's parsed from whichever commit the config was read at, often the PR's head.
-     * Code that decides on a run must call `parseVerifyRunsBlock` at the branch tips instead.
+     * The parsed `RepoConfig.verify` decides no run: it's parsed from whichever commit the config
+     * was read at, often the PR's head. Code that decides on a run must call
+     * `parseVerifyRunsBlock` at the branch tips instead. Its one use is the review's config, read
+     * at the base: a block there asks the verification planner for scenarios too (NIC-1322).
      */
     verify: verifyRunsRepoSchema
       .optional()

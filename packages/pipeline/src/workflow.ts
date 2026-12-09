@@ -10,6 +10,7 @@ import {
   verifyPlanSchema,
 } from "@lgtmoose/core";
 import { MODEL_TIERS, transcriptKey } from "@lgtmoose/harness";
+import { plannedScenariosSchema } from "@lgtmoose/verify-scenarios";
 import { z } from "zod";
 
 /**
@@ -513,6 +514,12 @@ export const batchOutputSchema = z
      * output: advice for the summary, never part of the decision.
      */
     plan: verifyPlanSchema.optional(),
+    /**
+     * The scenarios for verify runs the planner wrote with its plan (NIC-1322), screened in the
+     * sandbox. Model output: checked again here against the scenario schema, and again by the
+     * runner before it carries any out.
+     */
+    scenarios: plannedScenariosSchema.optional(),
     error: z.string().max(4000).optional(),
     transcriptKeys: z.array(z.string().max(300)).max(TRANSCRIPT_ATTEMPTS),
     usage: usageSchema.optional(),
@@ -538,6 +545,9 @@ export const batchOutputSchema = z
   )
   .refine((output) => output.notes === undefined || output.findings !== undefined, {
     message: "only a batch with findings has notes",
+  })
+  .refine((output) => output.scenarios === undefined || output.plan !== undefined, {
+    message: "only a batch with a plan has scenarios",
   });
 
 export type BatchOutput = z.infer<typeof batchOutputSchema>;

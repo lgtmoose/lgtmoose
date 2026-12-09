@@ -29,6 +29,7 @@
     "@lgtmoose/planner": "workspace:*",
     "@lgtmoose/roles": "workspace:*",
     "@lgtmoose/summary": "workspace:*",
+    "@lgtmoose/verify-scenarios": "workspace:*",
     "picomatch": "^4.0.3",
     "zod": "^4.6.7"
   },

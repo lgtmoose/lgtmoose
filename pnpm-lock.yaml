@@ -180,6 +180,9 @@ importers:
       '@lgtmoose/tickets':
         specifier: workspace:*
         version: link:../../packages/tickets
+      '@lgtmoose/verify-scenarios':
+        specifier: workspace:*
+        version: link:../../packages/verify-scenarios
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@electric-sql/pglite@0.6.1)(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(pg@8.23.1)
@@ -543,6 +546,9 @@ importers:
       '@lgtmoose/summary':
         specifier: workspace:*
         version: link:../summary
+      '@lgtmoose/verify-scenarios':
+        specifier: workspace:*
+        version: link:../verify-scenarios
       picomatch:
         specifier: ^4.0.3
         version: 4.0.7
@@ -606,6 +612,9 @@ importers:
       '@lgtmoose/git':
         specifier: workspace:*
         version: link:../git
+      '@lgtmoose/verify-scenarios':
+        specifier: workspace:*
+        version: link:../verify-scenarios
       yaml:
         specifier: ^2.9.1
         version: 2.9.1

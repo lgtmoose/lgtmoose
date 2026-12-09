@@ -36,11 +36,16 @@ function store() {
   } as unknown as ArtifactStore & { objects: Map<string, string> };
 }
 
-function prepared(enabled: boolean): PreparedReview {
+/** A review prepared for the PR. `verify`: the base has a `verify:` block (NIC-1322). */
+function prepared(enabled: boolean, verify = false): PreparedReview {
   return {
     target: { owner: "acme", repo: "shop", number: 7 },
     pr: { title: "Fix totals", body: "Rounds totals.", headSha: HEAD, baseSha: BASE },
-    config: { conventions: ["AGENTS.md"], verify_plan: { enabled } },
+    config: {
+      conventions: ["AGENTS.md"],
+      verify_plan: { enabled },
+      ...(verify ? { verify: { start: "pnpm start" } } : {}),
+    },
     mergeBase: BASE,
     files: [{ path: "src/total.ts", status: "modified" }],
   } as unknown as PreparedReview;
@@ -83,6 +88,16 @@ describe("prepareVerifyPlan", () => {
     expect(result.batch?.prompt).toContain("Run pnpm test.");
     expect(result.batch?.prompt).toContain('<untrusted source="ticket" key="ENG-1">');
     expect(result.batch?.prompt).toContain('- modified "src/total.ts"');
+    expect(result.batch?.prompt).not.toContain("# Scenarios for verify runs");
+  });
+
+  it("asks for scenarios for verify runs when the base has a verify block (NIC-1322)", async () => {
+    const result = await prepareVerifyPlan(deps(store()), repo, prepared(true, true), {
+      index: 4,
+      answersOnly: false,
+    });
+    expect(result.batch?.prompt).toContain("# Scenarios for verify runs");
+    expect(result.batch?.prompt).toContain("run_scenarios");
   });
 
   it("reuses the head's plan, and a run that only answers replies never makes one", async () => {
@@ -114,6 +129,39 @@ describe("verifyPlanFor", () => {
     s.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan }));
     expect(await verifyPlanFor(s, RUN_ID, prepared(true), { index: 4 })).toEqual(plan);
     expect(JSON.parse(s.objects.get(KEY) ?? "")).toEqual({ version: 1, plan });
+  });
+
+  it("keeps the scenarios with the plan, checked again, where the base has a verify block (NIC-1322)", async () => {
+    const scenarios = {
+      document: {
+        version: 1,
+        scenarios: [{ id: "cart", title: "Cart total", steps: [{ action: "navigate", url: "/" }] }],
+      },
+      reasons: { cart: "The PR rounds totals." },
+      notes: ["Dropped scenario 2: it has more than 20 steps."],
+    };
+    const s = store();
+    s.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenarios }));
+    expect(await verifyPlanFor(s, RUN_ID, prepared(true, true), { index: 4 })).toEqual(plan);
+    expect(JSON.parse(s.objects.get(KEY) ?? "")).toEqual({ version: 1, plan, scenarios });
+    expect(parseStoredPlan(s.objects.get(KEY))).toEqual(plan);
+    // Without a verify block at the base, none are kept, even if the planner wrote some.
+    const t = store();
+    t.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenarios }));
+    expect(await verifyPlanFor(t, RUN_ID, prepared(true), { index: 4 })).toEqual(plan);
+    expect(JSON.parse(t.objects.get(KEY) ?? "")).toEqual({ version: 1, plan });
+    // Scenarios that slipped past the sandbox's screening fail the output: nothing is kept.
+    const u = store();
+    const hostile = {
+      ...scenarios,
+      document: {
+        version: 1,
+        scenarios: [{ id: "x", title: "x", steps: [{ action: "navigate", url: "javascript:1" }] }],
+      },
+    };
+    u.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenarios: hostile }));
+    expect(await verifyPlanFor(u, RUN_ID, prepared(true, true), { index: 4 })).toBeUndefined();
+    expect(u.objects.has(KEY)).toBe(false);
   });
 
   it("shows the plan another run kept first, so the head's plan stays the same", async () => {

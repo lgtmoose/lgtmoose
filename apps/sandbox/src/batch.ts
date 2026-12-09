@@ -354,6 +354,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       version: 1,
       index: input.index,
       ...(planned.plan === undefined ? {} : { plan: planned.plan }),
+      ...(planned.scenarios === undefined ? {} : { scenarios: planned.scenarios }),
       ...(planned.error === undefined ? {} : { error: planned.error.slice(0, 4000) }),
       transcriptKeys: planned.transcriptKeys.slice(0, 3),
       ...(planned.usage === undefined ? {} : { usage: planned.usage }),
@@ -362,6 +363,12 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
     deps.log("verification plan made", {
       index: input.index,
       scenarios: output.plan?.scenarios.length,
+      ...(output.scenarios === undefined
+        ? {}
+        : {
+            runScenarios: output.scenarios.document?.scenarios.length ?? 0,
+            runScenariosDropped: output.scenarios.notes.length,
+          }),
       error: output.error,
     });
     return output;
