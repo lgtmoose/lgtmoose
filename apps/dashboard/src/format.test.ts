@@ -280,11 +280,8 @@ describe("the Contributors page (NIC-1231)", () => {
     expect(JSON.stringify(attributes).toLowerCase()).not.toContain("password");
     expect(attributes).not.toHaveProperty("name");
     expect(attributes).not.toHaveProperty("id");
-    // The page uses it, has no password field, and masks the field with CSS.
+    // The page masks the field with CSS (the form's field: views/contributors.test.tsx).
     const dir = fileURLToPath(new URL(".", import.meta.url));
-    const app = await readFile(join(dir, "app.ts"), "utf8");
-    expect(app).toContain('el("input", tokenInputAttributes(');
-    expect(app).not.toMatch(/type: "password"/);
     const css = await readFile(join(dir, "app.css"), "utf8");
     expect(css).toMatch(/\.masked \{\s*-webkit-text-security: disc;/);
   });
@@ -372,29 +369,22 @@ describe("the Contributors page (NIC-1231)", () => {
     );
   });
 
-  it("shows a change's message only on the page it was sent from", async () => {
+  it("shows a change's message only on the page it was sent from", () => {
     const sent = { renders: 4, hash: "#/contributors" };
     // Only its own re-render ran since, on the same page: shown.
     expect(sameView(sent, { renders: 5, hash: "#/contributors" })).toBe(true);
     // The person went elsewhere meanwhile (another render), or is on another page: not shown.
     expect(sameView(sent, { renders: 6, hash: "#/contributors" })).toBe(false);
     expect(sameView(sent, { renders: 5, hash: "#/usage" })).toBe(false);
-    const dir = fileURLToPath(new URL(".", import.meta.url));
-    const app = await readFile(join(dir, "app.ts"), "utf8");
-    expect(app).toMatch(/if \(sameView\(sent, \{ renders, hash: window\.location\.hash \}\)\) \{/);
     // Captured before the POST goes out: navigating while it's pending runs another render, so
-    // `sameView` says no when the answer comes.
-    const sentAt = app.indexOf("const sent = { renders, hash: window.location.hash };");
-    const postAt = app.indexOf("await post(path, payload)");
-    expect(sentAt).toBeGreaterThan(0);
-    expect(sentAt).toBeLessThan(postAt);
+    // `sameView` says no when the answer comes (the page itself: views/contributors.test.tsx).
     const navigatedDuringPost = { renders: 4 + 1, hash: "#/usage" };
     expect(
       sameView({ renders: 4, hash: "#/contributors" }, { ...navigatedDuringPost, renders: 7 }),
     ).toBe(false);
   });
 
-  it("confirms a removal with the deployment's recovery window, not a fixed one", async () => {
+  it("confirms a removal with the deployment's recovery window, not a fixed one", () => {
     expect(removeConfirmText(14)).toBe(
       "Remove your Claude token? LGTMoose stops using it at once. Its secret, with every version, is deleted after 14 days. If you store a new token within those 14 days, the secret is kept, and the removed token's version stays in it, though LGTMoose never uses it. If the token may have leaked, revoke it with Anthropic too, in your claude.ai settings.",
     );
@@ -403,12 +393,6 @@ describe("the Contributors page (NIC-1231)", () => {
     );
     // Never that it's erased: its earlier versions stay until the secret is deleted.
     expect(removeConfirmText(14)).not.toMatch(/erase/i);
-    const dir = fileURLToPath(new URL(".", import.meta.url));
-    const app = await readFile(join(dir, "app.ts"), "utf8");
-    expect(app).toContain("removeConfirmText(data.recoveryDays,");
-    expect(app).toContain("tokenChangeMessage(action, body, {");
-    expect(app).toContain("removeCommand: provider.removeCommand");
-    expect(app).not.toMatch(/recovered for 7 days/);
   });
 
   it("points to the CLI under docker compose, and asks an old session to sign in again", () => {
@@ -442,12 +426,9 @@ describe("the Contributors page (NIC-1231)", () => {
     );
   });
 
-  it("puts a refused paste back to fix, and nothing back once taken or failed", async () => {
+  it("puts a refused paste back to fix, and nothing back once taken or failed", () => {
     expect(refillAfter(400)).toBe(true);
     for (const status of [200, 409, 500, 502, 503]) expect(refillAfter(status)).toBe(false);
-    const dir = fileURLToPath(new URL(".", import.meta.url));
-    const app = await readFile(join(dir, "app.ts"), "utf8");
-    expect(app).toContain('if (action === "store" && refillAfter(code)');
   });
 });
 
@@ -560,13 +541,14 @@ describe("a run's providers on the Runs page (NIC-1335)", () => {
 describe("source", () => {
   it("never builds HTML from strings", async () => {
     const dir = fileURLToPath(new URL(".", import.meta.url));
-    const files = (await readdir(dir)).filter(
-      (name) => name.endsWith(".ts") && !name.endsWith(".test.ts"),
+    const files = (await readdir(dir, { recursive: true })).filter(
+      (name) => /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name),
     );
-    expect(files.length).toBeGreaterThan(0);
+    expect(files).toContain("views/findings.tsx");
     for (const name of files) {
       const text = await readFile(join(dir, name), "utf8");
       for (const sink of [
+        "dangerouslySetInnerHTML",
         "innerHTML",
         "outerHTML",
         "insertAdjacentHTML",
