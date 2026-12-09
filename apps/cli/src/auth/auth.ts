@@ -698,9 +698,13 @@ function pickPersonalProvider(
     const named = personal.find((provider) => provider.id === id);
     if (named === undefined) {
       const shared = config.providers.some((provider) => provider.id === id);
+      // Under compose a shared credential is a file the runner reads, not a secret `auth` stores.
+      const storeShared = compose
+        ? `put its credential in deploy/compose/secrets/lgtmoose__provider__${id} (docs/compose.md, "Setting it up", step 2)`
+        : "store its credential without --mine";
       throw new AuthError(
         shared
-          ? `Provider "${id}" is shared: store its credential without --mine.`
+          ? `Provider "${id}" is shared: ${storeShared}.`
           : `${file} has no personal provider "${id}". Personal providers: ` +
               `${personal.map((p) => p.id).join(", ") || "none"}.`,
       );

@@ -688,6 +688,27 @@ describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () 
         dir,
       ]);
       expect(unknown.stderr).toContain('lgtmoose.config.json has no personal provider "nope"');
+      // A shared provider's credential is a file under compose, not something auth stores.
+      const shared = await h.go([
+        "claude",
+        "--mine",
+        "--paste",
+        "--id",
+        "claude",
+        "--secrets-dir",
+        dir,
+      ]);
+      expect(shared.stderr).toBe(
+        'auth claude failed: Provider "claude" is shared: put its credential in ' +
+          "deploy/compose/secrets/lgtmoose__provider__claude " +
+          '(docs/compose.md, "Setting it up", step 2).\n',
+      );
+      const aws = await harness({
+        providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+      }).go(["claude", "--mine", "--paste", "--id", "claude"]);
+      expect(aws.stderr).toBe(
+        'auth claude failed: Provider "claude" is shared: store its credential without --mine.\n',
+      );
     } finally {
       await rm(root, { recursive: true, force: true });
     }
