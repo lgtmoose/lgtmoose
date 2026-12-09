@@ -283,6 +283,59 @@ const PSEUDO: Record<string, string> = {
 };
 const LITERAL = /^[^⟪⟫]*$/;
 
+/**
+ * A table's entry for a name from a template, or undefined: never what the object inherits, so
+ * `toString` or `constructor` is no entry.
+ */
+const pick = <T>(table: Readonly<Record<string, T>> | undefined, name: string): T | undefined =>
+  table !== undefined && Object.hasOwn(table, name) ? table[name] : undefined;
+
+/**
+ * A text's parts: each intrinsic, ⟪ to its matching ⟫, and the text between. Undefined when
+ * they don't match.
+ */
+function parts(text: string): { intrinsic: boolean; text: string }[] | undefined {
+  const found: { intrinsic: boolean; text: string }[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === "⟪") {
+      if (depth === 0 && i > start) found.push({ intrinsic: false, text: text.slice(start, i) });
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (char === "⟫") {
+      depth -= 1;
+      if (depth < 0) return undefined;
+      if (depth === 0) {
+        found.push({ intrinsic: true, text: text.slice(start, i + 1) });
+        start = i + 1;
+      }
+    }
+  }
+  if (depth !== 0) return undefined;
+  if (start < text.length) found.push({ intrinsic: false, text: text.slice(start) });
+  return found;
+}
+
+/**
+ * Whether an intrinsic is a bare reference: `Ref`, `Fn::GetAtt`, `Fn::ImportValue` or a pseudo
+ * parameter, or an `Fn::Select` of an `Fn::Split` of references alone. No literal text is ever
+ * inside one, so taking intrinsics out of a line takes out no text.
+ */
+function isReference(marker: string): boolean {
+  const content = marker.slice(1, -1);
+  if (/^((Ref|GetAtt|Import):[^⟪⟫]*|Partition|Region|Account|URLSuffix)$/.test(content)) {
+    return true;
+  }
+  const select = content.match(/^Select:\d+:Split:([^⟪⟫]*):(⟪.*⟫)$/);
+  return select !== null && onlyReferences(select[2] ?? "");
+}
+
+/** Whether a text is references alone, with no literal text. */
+const onlyReferences = (text: string): boolean =>
+  parts(text)?.every((part) => part.intrinsic && isReference(part.text)) ?? false;
+
 /** Whether a value is one intrinsic function or `Ref`, not a plain object. */
 const isIntrinsic = (value: unknown): value is Record<string, unknown> =>
   value !== null &&
@@ -314,7 +367,10 @@ function canonical(
   if (env !== undefined && /^[a-z]{2}(-[a-z]+)+-\d$/.test(env.region)) {
     text = text?.replaceAll(env.region, PSEUDO["AWS::Region"] ?? "");
   }
-  return text;
+  // Each intrinsic left is a bare reference, an import's value included.
+  const pieces = text === undefined ? undefined : parts(text);
+  if (pieces === undefined) return undefined;
+  return pieces.every((part) => !part.intrinsic || isReference(part.text)) ? text : undefined;
 }
 
 /** Text with no intrinsic in it: what CloudFormation writes as is. */
@@ -341,7 +397,7 @@ function evaluate(value: unknown): string | string[] | undefined {
   }
   if (!isIntrinsic(value)) return undefined;
   if (typeof value.Ref === "string") {
-    return PSEUDO[value.Ref] ?? intrinsic(`Ref:${value.Ref}`);
+    return pick(PSEUDO, value.Ref) ?? intrinsic(`Ref:${value.Ref}`);
   }
   const att = value["Fn::GetAtt"];
   if (Array.isArray(att) && att.length === 2 && att.every((part) => typeof part === "string")) {
@@ -352,10 +408,10 @@ function evaluate(value: unknown): string | string[] | undefined {
   if ("Fn::Sub" in value) return substituted(value["Fn::Sub"]);
   const join = value["Fn::Join"];
   if (Array.isArray(join) && join.length === 2 && typeof join[0] === "string") {
-    const parts = evaluate(join[1]);
-    if (!Array.isArray(parts)) return undefined;
+    const items = evaluate(join[1]);
+    if (!Array.isArray(items)) return undefined;
     // An ARN built from references joins with nothing between; any other join, of plain text.
-    return join[0] === "" || parts.every(isPlain) ? parts.join(join[0]) : undefined;
+    return join[0] === "" || items.every(isPlain) ? items.join(join[0]) : undefined;
   }
   const split = value["Fn::Split"];
   if (Array.isArray(split) && split.length === 2 && typeof split[0] === "string") {
@@ -383,14 +439,15 @@ function substituted(sub: unknown): string | undefined {
   const [body, map] = Array.isArray(sub) ? sub : [sub, {}];
   if (typeof body !== "string" || !LITERAL.test(body)) return undefined;
   if (map === null || typeof map !== "object" || Array.isArray(map)) return undefined;
-  const own = Object.fromEntries(
+  const own = new Map(
     Object.entries(map as Record<string, unknown>).map(([name, inner]) => [name, marked(inner)]),
   );
   let unread = false;
   const text = body.replace(/\$\{([^}]*)\}/g, (_, name: string) => {
     if (name.startsWith("!")) return `\${${name.slice(1)}}`;
-    // A `${Resource}` or a parameter isn't something this reads.
-    const found = own[name] ?? PSEUDO[name];
+    // The map's own entry, even one it can't read, before a pseudo parameter. A `${Resource}`
+    // or a parameter isn't something this reads.
+    const found = own.has(name) ? own.get(name) : pick(PSEUDO, name);
     if (found === undefined) unread = true;
     return found ?? "";
   });
@@ -409,7 +466,13 @@ function selected(index: unknown, list: unknown): string | undefined {
   const [delimiter, whole] = ((list as Record<string, unknown> | undefined)?.["Fn::Split"] ??
     []) as unknown[];
   const inner = marked(whole);
-  if (typeof delimiter === "string" && inner !== undefined && !isPlain(inner)) {
+  // Only of references alone: literal text inside an intrinsic would hide from the text checks.
+  if (
+    typeof delimiter === "string" &&
+    LITERAL.test(delimiter) &&
+    inner !== undefined &&
+    onlyReferences(inner)
+  ) {
     return intrinsic(`Select:${at}:Split:${delimiter}:${inner}`);
   }
   return undefined;
@@ -562,7 +625,7 @@ function flat(value: unknown): string {
   if (typeof body === "string") {
     const named = (variables ?? {}) as Record<string, unknown>;
     return body.replace(/\$\{([^}]*)\}/g, (_, name: string) =>
-      name in named ? flat(named[name]) : intrinsic("?"),
+      Object.hasOwn(named, name) ? flat(named[name]) : intrinsic("?"),
     );
   }
   const [index, list] = (Array.isArray(value["Fn::Select"]) ? value["Fn::Select"] : []) as [
@@ -845,7 +908,7 @@ function scan(templates: Templates): Scan {
       const text = canonical(output.Value, env)?.replace(/⟪(Ref|GetAtt):/g, `⟪$1:${stack}/`);
       if (text === undefined) problems.push(`${stack}/${name} (output): an export it can't read`);
       if (typeof exportName === "string") resolved.set(exportName, text);
-      if (targets(output.Value).some((id) => resources[id] === undefined)) {
+      if (targets(output.Value).some((id) => pick(resources, id) === undefined)) {
         problems.push(`${stack}/${name} (output): a reference to what the template doesn't hold`);
       }
     }
@@ -875,7 +938,7 @@ function scan(templates: Templates): Scan {
     }
     // A parameter without a default is whatever the deployer passes.
     for (const name of new Set(refs(template))) {
-      const parameter = template.Parameters?.[name] as { Default?: unknown } | undefined;
+      const parameter = pick(template.Parameters, name) as { Default?: unknown } | undefined;
       if (parameter !== undefined && parameter.Default === undefined) {
         problems.push(`${stack}: a parameter without a default: ${name}`);
       }
@@ -887,7 +950,7 @@ function scan(templates: Templates): Scan {
       if (!KNOWN_TYPES.has(resource.Type)) problem("a type the scan doesn't know");
       for (const [attribute, value] of Object.entries(resource)) {
         if (attribute === "Type" || attribute === "Properties") continue;
-        if (attribute in UNPINNED_ATTRIBUTES) continue;
+        if (Object.hasOwn(UNPINNED_ATTRIBUTES, attribute)) continue;
         if (!PINNED_ATTRIBUTES.includes(attribute)) {
           problem(`an attribute the scan doesn't know: ${attribute}`);
           continue;
@@ -895,7 +958,7 @@ function scan(templates: Templates): Scan {
         if (attribute === "Condition" && isIam) problem("a condition on IAM");
         // A condition reads as the expression it names.
         const named =
-          attribute === "Condition" ? { [String(value)]: conditions?.[String(value)] } : value;
+          attribute === "Condition" ? { [String(value)]: pick(conditions, String(value)) } : value;
         const shape = render(named, attribute, context, () => problem(`a policy in ${attribute}`));
         if (shape === undefined) problem(`a value it can't read in ${attribute}`);
         else keys.push(`${holder} ${attribute} ${JSON.stringify(shape)}`);
@@ -906,13 +969,13 @@ function scan(templates: Templates): Scan {
         continue;
       }
       const props = raw as Record<string, unknown>;
-      const scanned = SCANNED[resource.Type];
+      const scanned = pick(SCANNED, resource.Type);
       for (const { value, type } of references(
         props,
         // A Lambda function's environment variables are named by whoever wrote the function.
         (path) => resource.Type === "AWS::Lambda::Function" && path === "Environment.Variables",
       )) {
-        if (resources[target(value) ?? ""]?.Type !== type) {
+        if (pick(resources, target(value) ?? "")?.Type !== type) {
           problem(`not a ${type} in the templates: ${JSON.stringify(value)}`);
         }
       }
@@ -922,9 +985,9 @@ function scan(templates: Templates): Scan {
           problem(`an import no stack of the app exports: ${JSON.stringify(name)}`);
           continue;
         }
-        const from = templates[source.stack]?.Resources ?? {};
+        const from = pick(templates, source.stack)?.Resources ?? {};
         const isRole = targets(source.value).some((ref) =>
-          /^AWS::IAM::(Role|InstanceProfile)$/.test(from[ref]?.Type ?? ""),
+          /^AWS::IAM::(Role|InstanceProfile)$/.test(pick(from, ref)?.Type ?? ""),
         );
         if (!isIam && isRole) {
           problem(`an import of a role or instance profile: ${JSON.stringify(name)}`);
@@ -934,7 +997,7 @@ function scan(templates: Templates): Scan {
       if (resource.Type.startsWith("Custom::") || resource.Type.endsWith("::CustomResource")) {
         const token: unknown = props.ServiceToken;
         const handler = "Fn::GetAtt" in Object(token) ? target(token) : undefined;
-        if (resources[handler ?? ""]?.Type !== "AWS::Lambda::Function") {
+        if (pick(resources, handler ?? "")?.Type !== "AWS::Lambda::Function") {
           problem("a custom resource whose handler isn't a Lambda in the templates");
         }
       }
@@ -967,7 +1030,7 @@ function scan(templates: Templates): Scan {
           else report(textual);
         }
       };
-      const unpinned = { ...UNPINNED["*"], ...UNPINNED[resource.Type] };
+      const unpinned = { ...UNPINNED["*"], ...pick(UNPINNED, resource.Type) };
       const masked = maskAssets(resource.Type, id, props, env, (hash, key) => {
         hashes.set(hash, [...(hashes.get(hash) ?? []), `${holder} ${key}`]);
         if (key === "migrationsHash" && hash === migrationsHash && !assets.has(hash)) {
@@ -975,7 +1038,7 @@ function scan(templates: Templates): Scan {
         }
       });
       for (const [key, value] of Object.entries(masked)) {
-        if (key in unpinned || scanned?.documents.includes(key)) continue;
+        if (Object.hasOwn(unpinned, key) || scanned?.documents.includes(key)) continue;
         if (resource.Type === "AWS::StepFunctions::StateMachine" && key === "DefinitionString") {
           const text = canonical(value, env, resolved);
           let definition: unknown;
@@ -1115,7 +1178,9 @@ function statementProblem(
   ).flatMap((test) => Object.keys(test ?? {}));
   if (conditionKeys.some((key) => /(Resource|Principal)Tag\//i.test(key))) return TAGS;
   // A parameter, or anything else the template doesn't hold, is set at deploy time.
-  const outside = refs(statement).filter((ref) => PSEUDO[ref] === undefined && !(ref in resources));
+  const outside = refs(statement).filter(
+    (ref) => pick(PSEUDO, ref) === undefined && !Object.hasOwn(resources, ref),
+  );
   if (outside.length > 0)
     return `a reference to what the template doesn't hold: ${outside.join(", ")}`;
   return undefined;
@@ -1852,6 +1917,86 @@ describe("verify runs in the stacks", () => {
     expect(canonical({ "Fn::Select": [2, ["a", "b", { "Fn::Base64": "x" }]] }, undefined)).toBe(
       encoded,
     );
+    // A split of literal text and a reference can't be read: an intrinsic holds no text.
+    const straddled = (head: string, tail: string) => ({
+      "Fn::Join": [
+        "",
+        [
+          {
+            "Fn::Select": [
+              0,
+              {
+                "Fn::Split": [
+                  "|",
+                  { "Fn::Join": ["", [`${head}|`, { "Fn::GetAtt": ["Other", "Arn"] }]] },
+                ],
+              },
+            ],
+          },
+          tail,
+        ],
+      ],
+    });
+    for (const change of [
+      (s: Record<string, unknown>) => {
+        s.Resource = straddled("arn:aws:s3:::${aws:Princip", "alTag/team}/*");
+      },
+      (s: Record<string, unknown>) => {
+        s.Resource = straddled("{{reso", "lve:ssm:/x}}");
+      },
+      (s: Record<string, unknown>) => {
+        s.Condition = { StringEquals: { "aws:userid": straddled("${aws:Resou", "rceTag/o}") } };
+      },
+    ]) {
+      expect(statementWith(change)).toEqual([expect.stringContaining("an unrecognised value")]);
+    }
+    // Both where the intrinsic is made, and once an import has put its value in it.
+    const ofSplit = (whole: unknown) => ({ "Fn::Select": [0, { "Fn::Split": ["|", whole] }] });
+    expect(marked(ofSplit({ "Fn::Join": ["", ["a|", { Ref: "X" }]] }))).toBeUndefined();
+    expect(marked(ofSplit({ Ref: "X" }))).toBe("⟪Select:0:Split:|:⟪Ref:X⟫⟫");
+    const imported = (value: string) =>
+      canonical(ofSplit({ "Fn::ImportValue": "E" }), undefined, new Map([["E", value]]));
+    expect(imported("⟪Ref:S/X⟫")).toBe("⟪Select:0:Split:|:⟪Ref:S/X⟫⟫");
+    expect(imported("a|⟪Ref:S/X⟫")).toBeUndefined();
+    // A pattern around a nested reference is read with it taken out, however deep.
+    const family = {
+      "Fn::Select": [
+        0,
+        {
+          "Fn::Split": [
+            ":",
+            { "Fn::Select": [1, { "Fn::Split": ["/", { Ref: "GatewayFunctionA7138035" }] }] },
+          ],
+        },
+      ],
+    };
+    expect(
+      statementWith((s) => {
+        s.Resource = { "Fn::Join": ["", ["arn:aws:s3:::${aws:Princip", family, "alTag/t}"]] };
+      }),
+    ).toEqual([expect.stringContaining("on a resource's or principal's tags")]);
+    // An escaped variable is the variable at deploy time.
+    expect(
+      statementWith((s) => {
+        s.Resource = { "Fn::Sub": "arn:aws:s3:::${!aws:PrincipalTag/team}/*" };
+      }),
+    ).toEqual([expect.stringContaining("on a resource's or principal's tags")]);
+    // Each function evaluated as CloudFormation would; a name from the template is never one
+    // the lookup inherits, and a map's own entry is never a pseudo parameter's.
+    expect(canonical({ "Fn::Join": [":", ["a", "b"]] }, undefined)).toBe("a:b");
+    expect(canonical({ "Fn::Select": ["1", ["a", "b"]] }, undefined)).toBe("b");
+    expect(canonical({ "Fn::Sub": "${toString}" }, undefined)).toBeUndefined();
+    expect(canonical({ "Fn::Sub": ["${constructor}", {}] }, undefined)).toBeUndefined();
+    expect(canonical({ Ref: "toString" }, undefined)).toBe("⟪Ref:toString⟫");
+    const region = (value: unknown) =>
+      canonical({ "Fn::Sub": ["${AWS::Region}", { "AWS::Region": value }] }, undefined);
+    expect(region({ "Fn::If": ["C", "a", "b"] })).toBeUndefined();
+    expect(region("x")).toBe("x");
+    expect(
+      statementWith((s) => {
+        s.Resource = { Ref: "toString" };
+      }),
+    ).toEqual([expect.stringContaining("a reference to what the template doesn't hold: toString")]);
     // A pattern around a reference, which reads as an intrinsic, is read with it taken out.
     expect(
       statementWith((s) => {
