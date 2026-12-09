@@ -44,3 +44,10 @@ export {
   type SpendTarget,
   type UnsettledRun,
 } from "./spend.js";
+export {
+  postgresSettings,
+  readSettingOverrides,
+  type PostgresSettings,
+  type SettingChanger,
+  type StoredSetting,
+} from "./settings.js";

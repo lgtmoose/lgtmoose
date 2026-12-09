@@ -28,7 +28,7 @@ import {
   retireUnusedLearnings,
   type LearningStore,
 } from "@lgtmoose/learnings";
-import { STALE_RESERVATION_MS, postgresSpend } from "@lgtmoose/db";
+import { STALE_RESERVATION_MS, postgresSpend, readSettingOverrides } from "@lgtmoose/db";
 import type { Budgets } from "@lgtmoose/config";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
@@ -49,7 +49,7 @@ import { log } from "./log.js";
 import { metricsLine, reconcile, type ReconcileCounts, type ReconcileDeps } from "./reconcile.js";
 import { drizzleReconcileStore, githubReconcile, sqsReconcileQueue } from "./reconcile-aws.js";
 import { s3ArtifactStore } from "./s3-store.js";
-import { readBudgets, settleStaleSpend, type SpendStore } from "./spend.js";
+import { budgetsWithOverrides, readBudgets, settleStaleSpend, type SpendStore } from "./spend.js";
 
 /**
  * The reconciler Lambda, run on a schedule (EventBridge Scheduler). It runs in the VPC with the
@@ -71,9 +71,10 @@ type LambdaDeps = ReconcileDeps & {
   feedback: FeedbackDeps | undefined;
   /**
    * The spend ledger and the batch outputs (read-only), to settle runs post never reached
-   * (NIC-1079). Without a bucket, such runs settle at their estimate.
+   * (NIC-1079). Without a bucket, such runs settle at their estimate. The budgets are read on
+   * each run: the file's with the runtime setting overrides on top (NIC-1408).
    */
-  spend: { store: SpendStore; budgets: Budgets; firstShared: number };
+  spend: { store: SpendStore; budgets: () => Promise<Budgets>; firstShared: number };
   runOutputs: { getText(key: string): Promise<string | undefined> };
   /** Findings declined from the CLI or the dashboard, for outcome learning (NIC-1140). */
   answers: AnswerLearningDeps;
@@ -220,7 +221,8 @@ function reconcileDeps(): Promise<LambdaDeps> {
       ...(bootstraps === undefined ? {} : { bootstraps }),
       spend: {
         store: postgresSpend(db),
-        budgets: readBudgets(process.env),
+        budgets: async () =>
+          budgetsWithOverrides(readBudgets(process.env), await readSettingOverrides(db)),
         firstShared: firstSharedFor(readChainConfig(process.env[PERSONAL_PROVIDERS_ENV])),
       },
       runOutputs:
@@ -277,7 +279,21 @@ export async function handler(): Promise<ReconcileCounts> {
   }
   // Spend caps (NIC-1079): runs a newer push stopped, or that failed after their batches ran,
   // are settled at what their batches reported. Logged, never thrown.
-  await settleStaleSpend(ready.spend, ready.runOutputs, new Date(), log, STALE_RESERVATION_MS);
+  try {
+    const budgets = await ready.spend.budgets();
+    await settleStaleSpend(
+      { ...ready.spend, budgets },
+      ready.runOutputs,
+      new Date(),
+      log,
+      STALE_RESERVATION_MS,
+    );
+  } catch (error) {
+    counts.errors += 1;
+    log("reconcile: runtime settings unread", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   process.stdout.write(`${metricsLine(counts, new Date())}\n`);
   return counts;
 }

@@ -121,6 +121,24 @@ describe("the compose dashboard server", () => {
     });
   });
 
+  it("hands an API PUT's body to the handler, and a DELETE without one (NIC-1408)", async () => {
+    const headers = { "x-forwarded-for": "198.51.100.8" };
+    const put = await fetch(`${base}/api/settings/budgets.monthlyUsd`, {
+      method: "PUT",
+      body: JSON.stringify({ value: 250 }),
+      headers,
+    });
+    expect(put.status).toBe(404);
+    expect(seen.at(-1)).toMatchObject({ method: "PUT", body: '{"value":250}' });
+    const removed = await fetch(`${base}/api/settings/budgets.monthlyUsd`, {
+      method: "DELETE",
+      headers,
+    });
+    expect(removed.status).toBe(404);
+    expect(seen.at(-1)?.method).toBe("DELETE");
+    expect(seen.at(-1)?.body).toBeUndefined();
+  });
+
   it("answers an oversized chunked body with 413, without handing it on", async () => {
     const before = seen.length;
     const big = new TextEncoder().encode("x".repeat(20 * 1024));
@@ -170,11 +188,11 @@ describe("the compose dashboard server", () => {
     expect(status).toBe(413);
   });
 
-  it("allows only GET and POST on the API, and answers a handler's failure with 500", async () => {
-    const put = await fetch(`${base}/api/me`, { method: "PUT" });
-    expect(put.status).toBe(405);
-    expect(put.headers.get("allow")).toBe("GET, POST");
-    expectSecurityHeaders(put);
+  it("allows only GET, POST, PUT and DELETE on the API, and answers a handler's failure with 500", async () => {
+    const patch = await fetch(`${base}/api/me`, { method: "PATCH" });
+    expect(patch.status).toBe(405);
+    expect(patch.headers.get("allow")).toBe("GET, POST, PUT, DELETE");
+    expectSecurityHeaders(patch);
     const failed = await fetch(`${base}/api/boom`, {
       headers: { "x-forwarded-for": "198.51.100.9" },
     });

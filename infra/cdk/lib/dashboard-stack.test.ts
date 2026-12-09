@@ -121,14 +121,19 @@ describe("DashboardStack", () => {
     expect(distribution.match(/ResponseHeadersPolicyId/g)).toHaveLength(2);
   });
 
-  it("has its own API with no CORS, only GET and POST under /api, throttled", () => {
+  it("has its own API with no CORS, only GET, POST, PUT and DELETE under /api, throttled", () => {
     template.hasResourceProperties("AWS::ApiGatewayV2::Api", {
       CorsConfiguration: Match.absent(),
     });
     const routes = Object.values(template.findResources("AWS::ApiGatewayV2::Route")).map(
       (route) => route.Properties?.RouteKey as string,
     );
-    expect(routes.sort()).toEqual(["GET /api/{proxy+}", "POST /api/{proxy+}"]);
+    expect(routes.sort()).toEqual([
+      "DELETE /api/{proxy+}",
+      "GET /api/{proxy+}",
+      "POST /api/{proxy+}",
+      "PUT /api/{proxy+}",
+    ]);
     template.hasResourceProperties("AWS::ApiGatewayV2::Stage", {
       DefaultRouteSettings: { ThrottlingRateLimit: 10, ThrottlingBurstLimit: 20 },
     });

@@ -25,6 +25,7 @@ import {
 } from "./author-decline.js";
 import { authorNeverClears, resolutionHeld, withHint } from "./thread-policy.js";
 import { VERIFY_PLAN_OFF, parseStoredPlan } from "./verify-plan.js";
+import { handleSettingsRequest, isSettingsRequest } from "./dashboard-settings.js";
 
 /**
  * Listing a pull request's findings and answering them (NIC-1140), for the CLI with the person's
@@ -33,7 +34,7 @@ import { VERIFY_PLAN_OFF, parseStoredPlan } from "./verify-plan.js";
  * - **Token:** the CLI sends a GitHub token in `TOKEN_HEADER` (not `Authorization`, which
  *   CloudFront drops from a GET). GitHub says whose it is and what they can do on the
  *   repository; nothing else about it is kept, and it's never logged. Only these endpoints
- *   (and the head's verification plan, NIC-1284) take one, and a request with one never reads the session cookie, so a page can't use a
+ *   (and the head's verification plan, NIC-1284, and the runtime settings, NIC-1408) take one, and a request with one never reads the session cookie, so a page can't use a
  *   token to get around the dashboard's origin check.
  * - **Who may see:** as at sign-in, only an active member of the allowed org that owns the
  *   repository (or that account itself), so a public repository's `pull` for everyone lists
@@ -113,6 +114,8 @@ export interface Asker {
    */
   pullCommits?: (repo: string, number: number) => Promise<{ headSha: string; baseSha: string }>;
   repoConfig?: (repo: string, sha: string) => Promise<string | undefined>;
+  /** The person's role in an allowed org (or `admin` for their own account), for settings. */
+  orgRole(org: string): Promise<"admin" | "member" | "none">;
 }
 
 /** An asker from what GitHub said about the session's person at sign-in. */
@@ -120,9 +123,16 @@ export function sessionAsker(session: {
   login: string;
   repos: readonly string[];
   writeRepos: readonly string[];
+  orgs: readonly string[];
+  ownerOrgs: readonly string[];
 }): Asker {
   return {
     login: session.login,
+    async orgRole(org) {
+      const name = org.toLowerCase();
+      if (session.ownerOrgs.includes(name)) return "admin";
+      return session.orgs.includes(name) ? "member" : "none";
+    },
     async access(repo) {
       if (session.writeRepos.includes(repo)) return "write";
       return session.repos.includes(repo) ? "read" : "none";
@@ -271,6 +281,13 @@ async function tokenAsker(deps: DashboardDeps, token: string): Promise<Asker | D
   const { github } = deps;
   return {
     login,
+    async orgRole(org) {
+      // A user account in allowedOrgs has one member, who owns it, as at sign-in.
+      if (org.toLowerCase() === self) return "admin";
+      return (await lookup(`role:${key}:${org.toLowerCase()}`, () =>
+        deps.github.orgRole(token, org),
+      )) as "admin" | "member" | "none";
+    },
     ...(declineSource === undefined ? {} : { declineSource }),
     ...(github.pullHead === undefined
       ? {}
@@ -589,10 +606,14 @@ export async function handleTokenRequest(
   const listing = request.method === "GET" && request.path === "/api/findings";
   const runs = request.method === "GET" && request.path === "/api/runs";
   const plan = request.method === "GET" && request.path === "/api/verify-plan";
-  if (answer === null && !listing && !runs && !plan) return json(404, { error: "not found" });
+  const settings = isSettingsRequest(request);
+  if (answer === null && !listing && !runs && !plan && !settings) {
+    return json(404, { error: "not found" });
+  }
   try {
     const asker = await tokenAsker(deps, token.trim());
     if ("status" in asker) return asker;
+    if (settings) return await handleSettingsRequest(deps, asker, "token", request);
     if (answer?.[1] !== undefined) return await answerFinding(deps, asker, answer[1], request.body);
     if (runs) return await runsForToken(deps, asker, request.query);
     if (plan) return await planForToken(deps, asker, request.query);

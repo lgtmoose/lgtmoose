@@ -309,7 +309,8 @@ export class DashboardStack extends Stack {
     });
     api.addRoutes({
       path: "/api/{proxy+}",
-      methods: [HttpMethod.GET, HttpMethod.POST],
+      // PUT and DELETE change a runtime setting (NIC-1408). No PATCH.
+      methods: [HttpMethod.GET, HttpMethod.POST, HttpMethod.PUT, HttpMethod.DELETE],
       integration: new HttpLambdaIntegration("DashboardApiIntegration", this.apiFunction),
     });
 

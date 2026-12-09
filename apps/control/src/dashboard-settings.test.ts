@@ -1,0 +1,275 @@
+import { PGlite } from "@electric-sql/pglite";
+import { vector } from "@electric-sql/pglite-pgvector";
+import { budgetsSchema } from "@lgtmoose/config";
+import { postgresSettings, settingEvents, settings } from "@lgtmoose/db";
+import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
+import { drizzleLearningStore } from "@lgtmoose/learnings";
+import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
+import { TOKEN_HEADER, clearTokenCache } from "./dashboard-findings.js";
+import { DashboardGitHubError, type DashboardGitHub } from "./dashboard-github.js";
+import { SESSION_COOKIE, sha256Hex, type DashboardRequest } from "./dashboard-http.js";
+import { drizzleDashboardStore } from "./dashboard-store.js";
+
+/**
+ * Runtime settings (NIC-1408) through the dashboard API, against the real Postgres stores: with
+ * the CLI's GitHub token, and with the dashboard's session.
+ */
+
+const ORIGIN = "https://d123.cloudfront.net";
+const NOW = new Date("2026-12-09T10:00:00Z");
+const client = new PGlite({ extensions: { vector } });
+const db = drizzle(client);
+
+beforeAll(async () => {
+  await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+}, 60_000);
+
+afterAll(async () => {
+  await client.close();
+});
+
+const OWNER = "ghp_owner_token_aaaaaaaaaaaaa";
+const MEMBER = "ghp_member_token_bbbbbbbbbbbb";
+const OUTSIDER = "ghp_outsider_token_cccccccccc";
+
+const people: Record<string, { login: string; role: "admin" | "member" | "none" }> = {
+  [OWNER]: { login: "Olga", role: "admin" },
+  [MEMBER]: { login: "Mo", role: "member" },
+  [OUTSIDER]: { login: "Kim", role: "none" },
+};
+
+const github = {
+  async login(token: string) {
+    const person = people[token];
+    if (person === undefined) throw new DashboardGitHubError("reading the signed-in user", 401);
+    return person.login;
+  },
+  orgRole: async (token: string, org: string) =>
+    org === "acme" ? (people[token]?.role ?? "none") : "none",
+} as unknown as DashboardGitHub;
+
+const logged: { message: string; fields?: Record<string, unknown> }[] = [];
+
+const deps: DashboardDeps = {
+  store: drizzleDashboardStore(db),
+  learnings: drizzleLearningStore(db),
+  feedbackReport: async () => undefined,
+  github,
+  oauthClient: async () => ({ clientId: "c", clientSecret: "s" }),
+  signingKey: async () => Buffer.from("k".repeat(64)),
+  origin: async () => ORIGIN,
+  allowedOrgs: ["acme"],
+  // The deploy file's budgets, as `LGTMOOSE_BUDGETS` gives them.
+  budgets: budgetsSchema.parse({ monthlyUsd: 100, perRepoMonthlyUsd: 40 }),
+  settings: postgresSettings(db),
+  now: () => NOW,
+  log: (message, fields) => logged.push({ message, ...(fields === undefined ? {} : { fields }) }),
+};
+
+function request(
+  method: string,
+  path: string,
+  options: Partial<Omit<DashboardRequest, "method" | "path">> = {},
+): DashboardRequest {
+  return { method, path, query: {}, headers: {}, cookies: {}, ...options };
+}
+
+async function call(token: string, method: string, path: string, body?: unknown) {
+  const response = await handleDashboardRequest(
+    deps,
+    request(method, path, {
+      headers: { [TOKEN_HEADER]: token },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }),
+  );
+  return { status: response.status, body: JSON.parse(response.body) as Record<string, unknown> };
+}
+
+type Listed = { key: string; value: unknown; source: string; default: unknown }[];
+
+async function listed(token = MEMBER): Promise<Listed> {
+  const { status, body } = await call(token, "GET", "/api/settings");
+  expect(status).toBe(200);
+  return body.settings as Listed;
+}
+
+const entry = async (key: string) => (await listed()).find((setting) => setting.key === key);
+
+beforeEach(async () => {
+  clearTokenCache();
+  logged.length = 0;
+  await db.delete(settings);
+  await db.delete(settingEvents);
+});
+
+const recorded = () =>
+  db
+    .select({
+      key: settingEvents.key,
+      oldValue: settingEvents.oldValue,
+      newValue: settingEvents.newValue,
+      changedBy: settingEvents.changedBy,
+      source: settingEvents.source,
+    })
+    .from(settingEvents);
+
+describe("GET /api/settings", () => {
+  it("lists every budgets setting with its value, source, default and description", async () => {
+    const all = await listed();
+    expect(all.map((setting) => setting.key)).toContain("budgets.verifyPerRepoMonthlyUsd");
+    expect(all.find((setting) => setting.key === "budgets.monthlyUsd")).toMatchObject({
+      value: 100,
+      source: "file",
+      default: null,
+      description: expect.stringContaining("whole deployment") as unknown,
+    });
+    expect(all.find((setting) => setting.key === "budgets.verifyPerRepoMonthlyUsd")).toMatchObject({
+      value: 20,
+      source: "file",
+      default: 20,
+    });
+    expect(all.find((setting) => setting.key === "budgets.prices.deep.input")?.value).toBeNull();
+  });
+
+  it("is refused to someone outside the allowed orgs", async () => {
+    expect((await call(OUTSIDER, "GET", "/api/settings")).status).toBe(403);
+  });
+});
+
+describe("PUT and DELETE /api/settings/{key}", () => {
+  it("lets an owner set an override, which the next read uses, and logs it", async () => {
+    const put = await call(OWNER, "PUT", "/api/settings/budgets.monthlyUsd", { value: 250 });
+    expect(put).toEqual({
+      status: 200,
+      body: { key: "budgets.monthlyUsd", value: 250, source: "database" },
+    });
+    expect(await entry("budgets.monthlyUsd")).toMatchObject({
+      value: 250,
+      source: "database",
+      updatedBy: "Olga",
+    });
+    // The rest keep the file's values.
+    expect(await entry("budgets.perRepoMonthlyUsd")).toMatchObject({ value: 40, source: "file" });
+    expect(logged).toContainEqual({
+      message: "dashboard setting changed",
+      fields: { login: "Olga", key: "budgets.monthlyUsd", old: 100, new: 250, source: "database" },
+    });
+    // And recorded in `setting_events`, as a change made with a token.
+    expect(await recorded()).toEqual([
+      {
+        key: "budgets.monthlyUsd",
+        oldValue: null,
+        newValue: 250,
+        changedBy: "Olga",
+        source: "token",
+      },
+    ]);
+  });
+
+  it("puts the file's value back when an owner removes the override, and logs it", async () => {
+    await call(OWNER, "PUT", "/api/settings/budgets.monthlyUsd", { value: 250 });
+    const removed = await call(OWNER, "DELETE", "/api/settings/budgets.monthlyUsd");
+    expect(removed.body).toEqual({ key: "budgets.monthlyUsd", value: 100, source: "file" });
+    expect(await entry("budgets.monthlyUsd")).toMatchObject({ value: 100, source: "file" });
+    expect(logged.at(-1)).toEqual({
+      message: "dashboard setting changed",
+      fields: { login: "Olga", key: "budgets.monthlyUsd", old: 250, new: 100, source: "file" },
+    });
+  });
+
+  it("refuses an invalid value with zod's message, and stores nothing", async () => {
+    const refused = await call(OWNER, "PUT", "/api/settings/budgets.monthlyUsd", { value: -5 });
+    expect(refused.status).toBe(400);
+    expect(String(refused.body.error)).toMatch(/monthlyUsd/);
+    const fraction = await call(OWNER, "PUT", "/api/settings/budgets.perPullRequest.runsPerDay", {
+      value: 1.5,
+    });
+    expect(fraction.status).toBe(400);
+    expect(await db.select().from(settings)).toEqual([]);
+    expect(await recorded()).toEqual([]);
+    expect(logged).toEqual([]);
+  });
+
+  it("refuses a bad body, and a PUT without one is never a removal", async () => {
+    await call(OWNER, "PUT", "/api/settings/budgets.monthlyUsd", { value: 250 });
+    for (const body of [undefined, "{", "{}", "null"]) {
+      const response = await handleDashboardRequest(
+        deps,
+        request("PUT", "/api/settings/budgets.monthlyUsd", {
+          headers: { [TOKEN_HEADER]: OWNER },
+          ...(body === undefined ? {} : { body }),
+        }),
+      );
+      expect(response.status, String(body)).toBe(400);
+    }
+    expect(await entry("budgets.monthlyUsd")).toMatchObject({ value: 250, source: "database" });
+  });
+
+  it("refuses a key that isn't a runtime setting", async () => {
+    for (const key of ["region", "budgets", "budgets.prices.deep"]) {
+      const refused = await call(OWNER, "PUT", `/api/settings/${key}`, { value: 1 });
+      expect(refused.status, key).toBe(404);
+    }
+  });
+
+  it("refuses members and outsiders", async () => {
+    for (const token of [MEMBER, OUTSIDER]) {
+      const put = await call(token, "PUT", "/api/settings/budgets.monthlyUsd", { value: 1 });
+      expect(put.status).toBe(403);
+      expect((await call(token, "DELETE", "/api/settings/budgets.monthlyUsd")).status).toBe(403);
+    }
+    expect(await db.select().from(settings)).toEqual([]);
+  });
+});
+
+describe("with the dashboard's session", () => {
+  async function signedIn(ownerOrgs: string[]) {
+    const token = `session-${ownerOrgs.length}`;
+    await deps.store.createSession(sha256Hex(token), {
+      login: ownerOrgs.length > 0 ? "Olga" : "Mo",
+      orgs: ["acme"],
+      repos: ["acme/api"],
+      writeRepos: [],
+      ownerOrgs,
+      expiresAt: new Date(NOW.getTime() + 3_600_000),
+    });
+    return (method: string, path: string, body?: unknown) =>
+      handleDashboardRequest(
+        deps,
+        request(method, path, {
+          cookies: { [SESSION_COOKIE]: token },
+          headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+      );
+  }
+
+  it("lets an owner change a setting, and the Usage page's caps follow it", async () => {
+    const owner = await signedIn(["acme"]);
+    const put = await owner("PUT", "/api/settings/budgets.perRepoMonthlyUsd", { value: 60 });
+    expect(put.status).toBe(200);
+    expect(await recorded()).toEqual([
+      {
+        key: "budgets.perRepoMonthlyUsd",
+        oldValue: null,
+        newValue: 60,
+        changedBy: "Olga",
+        source: "session",
+      },
+    ]);
+    const usage = await owner("GET", "/api/usage");
+    expect(JSON.parse(usage.body)).toMatchObject({
+      spend: { caps: { monthlyUsd: 100, perRepoMonthlyUsd: 60 } },
+    });
+  });
+
+  it("refuses a member's change", async () => {
+    const member = await signedIn([]);
+    const put = await member("PUT", "/api/settings/budgets.perRepoMonthlyUsd", { value: 60 });
+    expect(put.status).toBe(403);
+    expect((await member("GET", "/api/settings")).status).toBe(200);
+  });
+});

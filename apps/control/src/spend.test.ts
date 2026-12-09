@@ -2,6 +2,7 @@ import { budgetsSchema, tierPrices } from "@lgtmoose/config";
 import { runKeys } from "@lgtmoose/pipeline";
 import { describe, expect, it, vi } from "vitest";
 import {
+  budgetsWithOverrides,
   capReason,
   crossed,
   liftsPrCaps,
@@ -342,6 +343,22 @@ describe("readBudgets", () => {
   it("fails rather than run without caps someone set", () => {
     expect(() => readBudgets({ LGTMOOSE_BUDGETS: "{monthly" })).toThrow(/valid JSON/);
     expect(() => readBudgets({ LGTMOOSE_BUDGETS: '{"monthlyUsd":-5}' })).toThrow(/invalid/);
+  });
+});
+
+describe("budgetsWithOverrides", () => {
+  it("puts the runtime setting overrides over the file's budgets (NIC-1408)", () => {
+    const file = readBudgets({ LGTMOOSE_BUDGETS: '{"monthlyUsd":100,"perRepoMonthlyUsd":40}' });
+    const budgets = budgetsWithOverrides(file, { "budgets.monthlyUsd": 250 });
+    expect(budgets.monthlyUsd).toBe(250);
+    expect(budgets.perRepoMonthlyUsd).toBe(40);
+    expect(budgetsWithOverrides(file, {})).toEqual(file);
+  });
+
+  it("fails rather than run without the caps an owner set, when they're invalid", () => {
+    expect(() => budgetsWithOverrides(readBudgets({}), { "budgets.monthlyUsd": -1 })).toThrow(
+      /runtime settings are invalid/,
+    );
   });
 });
 

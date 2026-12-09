@@ -1170,3 +1170,41 @@ export const verifyRuns = pgTable(
     index("verify_runs_pull_idx").on(t.repo, t.prNumber, t.createdAt),
   ],
 );
+
+/**
+ * Runtime settings (NIC-1408): an owner's overrides of deploy config values, one row per key.
+ * The deploy file stays the default; the effective config is the file with these on top
+ * (`applyRuntimeSettings` in @lgtmoose/config). No row: the file's value. Written only through
+ * the dashboard API, which checks the merged config before storing.
+ */
+export const settings = pgTable("settings", {
+  /** A dotted path into the deploy config, one of `RUNTIME_SETTING_KEYS`. */
+  key: text("key").primaryKey(),
+  value: jsonb("value").notNull(),
+  /** The GitHub login that set it. */
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: updatedAt(),
+});
+
+/**
+ * Every change to a runtime setting (NIC-1408), written in the same transaction as the change.
+ * Append-only: nothing updates or deletes a row.
+ */
+export const settingEvents = pgTable(
+  "setting_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** The setting's dotted key. */
+    key: text("key").notNull(),
+    /** The override before the change; null when there was none (the file's value applied). */
+    oldValue: jsonb("old_value"),
+    /** The override after the change; null for an unset (the file's value applies again). */
+    newValue: jsonb("new_value"),
+    /** The GitHub login that changed it. */
+    changedBy: text("changed_by").notNull(),
+    /** How they were signed in: the dashboard's session, or the CLI's GitHub token. */
+    source: text("source", { enum: ["session", "token"] }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("setting_events_key_idx").on(t.key, t.createdAt)],
+);

@@ -50,6 +50,12 @@ import {
   type ContributorsDeps,
 } from "./dashboard-contributors.js";
 import { listWaiting, type WaitingStore } from "./dashboard-waiting.js";
+import {
+  effectiveBudgets,
+  handleSettingsRequest,
+  isSettingsRequest,
+  type SettingsStore,
+} from "./dashboard-settings.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
 
@@ -69,6 +75,8 @@ import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
  *   (`Origin`, and `Sec-Fetch-Site` when the browser sends it), on top of SameSite.
  * - **Findings (NIC-1140):** listed by pull request and answered (fixed or declined), with the
  *   session or, for the CLI, a GitHub token (`dashboard-findings.ts`).
+ * - **Runtime settings (NIC-1408):** the deploy file's values with owners' overrides on top
+ *   (`dashboard-settings.ts`), with the session or, for the CLI, a GitHub token.
  * - **Learnings:** approving and rejecting go through `approveLearning` and `forgetLearning`, with
  *   the session's login as the actor. Their permission checks read what GitHub said about the
  *   person at sign-in (write access per repository, owner per org), never the App's key, so a
@@ -95,8 +103,16 @@ export interface DashboardDeps {
   origin(): Promise<string>;
   /** The deploy config's `allowedOrgs`. */
   allowedOrgs: readonly string[];
-  /** The deploy config's `budgets` (NIC-1079), for spend against the caps. Left out: none. */
+  /**
+   * The deploy config's `budgets` (NIC-1079), as the file sets them, for spend against the caps.
+   * Left out: none.
+   */
   budgets?: Budgets;
+  /**
+   * Runtime setting overrides (NIC-1408), put over the file's values when a request reads them.
+   * Left out, the file's values apply and the settings routes answer 404.
+   */
+  settings?: SettingsStore;
   /** GitHub's web URL, for sign-in; github.com by default. */
   webUrl?: string;
   /**
@@ -135,18 +151,18 @@ export interface DashboardDeps {
  */
 async function spendView(deps: DashboardDeps, session: DashboardSession, now: Date) {
   const totals = await deps.store.spendThisMonth(session.repos, now);
-  const budgets = deps.budgets;
+  const budgets = await effectiveBudgets(deps);
   return {
     month: now.toISOString().slice(0, 7),
     caps: {
-      ...(budgets?.monthlyUsd === undefined ? {} : { monthlyUsd: budgets.monthlyUsd }),
-      ...(budgets?.perRepoMonthlyUsd === undefined
+      ...(budgets.monthlyUsd === undefined ? {} : { monthlyUsd: budgets.monthlyUsd }),
+      ...(budgets.perRepoMonthlyUsd === undefined
         ? {}
         : { perRepoMonthlyUsd: budgets.perRepoMonthlyUsd }),
-      ...(budgets?.perPullRequest.costPerDayUsd === undefined
+      ...(budgets.perPullRequest.costPerDayUsd === undefined
         ? {}
         : { prCostPerDayUsd: budgets.perPullRequest.costPerDayUsd }),
-      ...(budgets?.perPullRequest.runsPerDay === undefined
+      ...(budgets.perPullRequest.runsPerDay === undefined
         ? {}
         : { prRunsPerDay: budgets.perPullRequest.runsPerDay }),
     },
@@ -642,6 +658,10 @@ export async function handleDashboardRequest(
     return json(401, { error: "signed-out" }, cookies);
   }
   const { session } = current;
+  // Runtime settings (NIC-1408): read by members, changed by owners, as GitHub said at sign-in.
+  if (isSettingsRequest(request)) {
+    return handleSettingsRequest(deps, sessionAsker(session), "session", request);
+  }
   const action = request.method === "POST" ? LEARNING_ACTION.exec(request.path) : null;
   if (action?.[1] !== undefined && (action[2] === "approve" || action[2] === "reject")) {
     return changeLearning(deps, session, action[1], action[2]);

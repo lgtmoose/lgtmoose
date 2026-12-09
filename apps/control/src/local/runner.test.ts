@@ -6,12 +6,14 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
+import { budgetsSchema, type Budgets } from "@lgtmoose/config";
 import type { ReviewJob } from "@lgtmoose/core";
 import {
   PostgresQueue,
   postgresArtifactStore,
   postgresExecutions,
   postgresRunners,
+  postgresSpend,
   reviewRuns,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
@@ -119,6 +121,10 @@ function setup(
     github?: Partial<Awaited<ReturnType<ControlDeps["github"]>>>;
     /** Wraps the finding store, to make its writes fail. */
     findings?: (store: ControlDeps["findings"]) => ControlDeps["findings"];
+    /** The spend ledger, with the file's budgets (none: no caps). */
+    spend?: boolean;
+    /** The budgets each execution reads as it starts (NIC-1408). */
+    budgets?: () => Promise<Budgets>;
   } = {},
 ) {
   const prNumber = nextPr++;
@@ -160,6 +166,9 @@ function setup(
     },
     archive: tarArchive,
     log,
+    ...(options.spend === true
+      ? { spend: { store: postgresSpend(db), budgets: budgetsSchema.parse({}) } }
+      : {}),
   };
   /** The sandbox stand-in: one blocking finding on the changed loop, like a real reviewer's. */
   const reviewer: BatchRunner = async ({ runId, index }) => {
@@ -193,6 +202,7 @@ function setup(
     dispatchStore: drizzleDispatchStore(db),
     workflow: {
       control,
+      ...(options.budgets === undefined ? {} : { budgets: options.budgets }),
       runBatch: options.runBatch ?? reviewer,
       settings: { model: "", batchTimeoutMs: 60_000 },
       maxConcurrency: 2,
@@ -289,6 +299,47 @@ describe("the compose runner", () => {
     expect(ours[0]).toMatchObject({ event: "REQUEST_CHANGES" });
     // The job is done: nothing is waiting.
     expect(await t.jobs.receive(10, 60_000)).toEqual([]);
+  }, 60_000);
+
+  it("runs each execution with the budgets read as it starts (NIC-1408)", async () => {
+    const capOf = async (t: ReturnType<typeof setup>) => {
+      const [run] = await db
+        .select({ spendCap: reviewRuns.spendCap })
+        .from(reviewRuns)
+        .where(eq(reviewRuns.executionArn, t.executions.arnOf(executionNameFor(t.prNumber))));
+      return run?.spendCap;
+    };
+    // The file sets no caps; an owner's override sets a monthly cap of nothing.
+    let reads = 0;
+    const capped = setup({
+      spend: true,
+      budgets: async () => {
+        reads += 1;
+        return budgetsSchema.parse({ monthlyUsd: 0 });
+      },
+    });
+    await capped.deliver(capped.job());
+    await capped.drain();
+    expect(reads).toBe(1);
+    expect(await capOf(capped)).toBe("monthly");
+
+    const file = setup({ spend: true });
+    await file.deliver(file.job());
+    await file.drain();
+    expect(await capOf(file)).toBeNull();
+  }, 60_000);
+
+  it("fails the execution when its budgets can't be read (NIC-1408)", async () => {
+    const t = setup({
+      spend: true,
+      budgets: async () => {
+        throw new Error("The runtime settings are invalid: monthlyUsd");
+      },
+    });
+    await t.deliver(t.job());
+    await t.drain();
+    const arn = t.executions.arnOf(executionNameFor(t.prNumber));
+    expect(await t.executions.status(arn)).toBe("FAILED");
   }, 60_000);
 
   it("starts one review for a redelivered job", async () => {

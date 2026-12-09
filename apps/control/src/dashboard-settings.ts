@@ -1,0 +1,185 @@
+import {
+  RUNTIME_SETTING_KEYS,
+  applyRuntimeSettings,
+  budgetsSchema,
+  isRuntimeSettingKey,
+  runtimeSettingInfo,
+  settingAt,
+  type Budgets,
+} from "@lgtmoose/config";
+import { json, type DashboardRequest, type DashboardResponse } from "./dashboard-http.js";
+import type { Asker } from "./dashboard-findings.js";
+import type { DashboardDeps } from "./dashboard.js";
+import { budgetsWithOverrides } from "./spend.js";
+
+/**
+ * Runtime settings (NIC-1408): the deploy file's values with an owner's overrides on top, read
+ * and changed without a redeploy. The control tasks read them when they start, so a change
+ * applies to the next task.
+ *
+ * - `GET /api/settings`: every runtime setting's effective value, whether it comes from the
+ *   deploy file or the database, its default and its description. Any member of an allowed org.
+ * - `PUT /api/settings/{key}` with `{"value": …}` sets an override; `DELETE` removes it, so the
+ *   file's value applies again. Only an owner of an allowed org. The change is checked against
+ *   the merged config before it's stored, and refused with zod's message if it's invalid.
+ * - Every change is recorded in `setting_events` (in the same transaction, with the overrides
+ *   before and after, who, and whether by session or token) and logged (`dashboard setting
+ *   changed`) with who, the key, and the effective value before and after.
+ *
+ * With the session, writes come from the dashboard's own origin, as every write does; the CLI
+ * sends a GitHub token instead (`dashboard-findings.ts`), and GitHub says what the person's role
+ * is in each allowed org.
+ */
+
+/** The overrides in the database (`postgresSettings` in @lgtmoose/db). */
+export interface SettingsStore {
+  list(): Promise<{ key: string; value: unknown; updatedBy: string; updatedAt: Date }[]>;
+  change(
+    key: string,
+    value: unknown,
+    who: { login: string; source: "session" | "token" },
+    check: (overrides: Record<string, unknown>) => string | undefined,
+  ): Promise<{ refused: string } | { before: { value: unknown } | undefined }>;
+}
+
+const SETTING_PATH = /^\/api\/settings\/([A-Za-z0-9.]{1,200})$/;
+/** The longest PUT body: a setting is one small JSON value. */
+const MAX_BODY = 4 * 1024;
+
+export function isSettingsRequest(request: DashboardRequest): boolean {
+  if (request.method === "GET") return request.path === "/api/settings";
+  return (
+    (request.method === "PUT" || request.method === "DELETE") && SETTING_PATH.test(request.path)
+  );
+}
+
+/** The deploy file's runtime sections, as the dashboard gets them (`LGTMOOSE_BUDGETS`). */
+function fileConfig(deps: DashboardDeps) {
+  return { budgets: deps.budgets ?? budgetsSchema.parse({}) };
+}
+
+/** The effective budgets: the file's with the overrides on top, read now. */
+export async function effectiveBudgets(deps: DashboardDeps): Promise<Budgets> {
+  const file = fileConfig(deps).budgets;
+  return deps.settings === undefined
+    ? file
+    : budgetsWithOverrides(file, asMap(await deps.settings.list()));
+}
+
+function asMap(rows: readonly { key: string; value: unknown }[]): Record<string, unknown> {
+  return Object.fromEntries(rows.map((row) => [row.key, row.value]));
+}
+
+/** The person's highest role in the allowed orgs. */
+async function roleOf(deps: DashboardDeps, asker: Asker): Promise<"admin" | "member" | "none"> {
+  let best: "admin" | "member" | "none" = "none";
+  for (const org of deps.allowedOrgs) {
+    const role = await asker.orgRole(org);
+    if (role === "admin") return role;
+    if (role === "member") best = role;
+  }
+  return best;
+}
+
+async function listSettings(deps: DashboardDeps, store: SettingsStore): Promise<DashboardResponse> {
+  const rows = await store.list();
+  const overrides = asMap(rows);
+  const applied = applyRuntimeSettings(fileConfig(deps), overrides);
+  if (!applied.success) {
+    // An override stored under an older schema: shown, so an owner can remove it.
+    return json(500, { error: `the stored settings are invalid: ${applied.message}` });
+  }
+  return json(200, {
+    settings: RUNTIME_SETTING_KEYS.map((key) => {
+      const row = rows.find((stored) => stored.key === key);
+      const info = runtimeSettingInfo(key);
+      return {
+        key,
+        value: settingAt(applied.config, key) ?? null,
+        source: row === undefined ? "file" : "database",
+        default: info.default ?? null,
+        description: info.description ?? "",
+        ...(row === undefined
+          ? {}
+          : { updatedBy: row.updatedBy, updatedAt: row.updatedAt.toISOString() }),
+      };
+    }),
+  });
+}
+
+async function changeSetting(
+  deps: DashboardDeps,
+  store: SettingsStore,
+  asker: Asker,
+  source: "session" | "token",
+  key: string,
+  body: string | undefined,
+): Promise<DashboardResponse> {
+  if ((await roleOf(deps, asker)) !== "admin") {
+    return json(403, {
+      error:
+        "only an owner of an allowed org may change settings (a token must be able to read your org membership: `gh auth token` can)",
+    });
+  }
+  if (!isRuntimeSettingKey(key)) return json(404, { error: `no runtime setting ${key}` });
+  let value: unknown;
+  if (body !== undefined) {
+    if (body.length > MAX_BODY) return json(400, { error: "bad body" });
+    try {
+      value = (JSON.parse(body) as { value?: unknown } | null)?.value;
+    } catch {
+      return json(400, { error: "bad body" });
+    }
+    if (value === undefined) return json(400, { error: 'give the new value as {"value": …}' });
+  }
+  const file = fileConfig(deps);
+  let after: unknown;
+  const who = { login: asker.login, source };
+  const changed = await store.change(key, value, who, (overrides) => {
+    const applied = applyRuntimeSettings(file, overrides);
+    if (!applied.success) return applied.message;
+    after = settingAt(applied.config, key);
+    return undefined;
+  });
+  if ("refused" in changed) return json(400, { error: changed.refused });
+  // With no override before, the value was the file's.
+  const fromFile = applyRuntimeSettings(file, {});
+  let before = changed.before?.value;
+  if (changed.before === undefined && fromFile.success) before = settingAt(fromFile.config, key);
+  deps.log("dashboard setting changed", {
+    login: asker.login,
+    key,
+    old: before ?? null,
+    new: after ?? null,
+    source: value === undefined ? "file" : "database",
+  });
+  return json(200, {
+    key,
+    value: after ?? null,
+    source: value === undefined ? "file" : "database",
+  });
+}
+
+/**
+ * `GET /api/settings`, `PUT` and `DELETE /api/settings/{key}`, with the session or a token:
+ * `source` says which, for the change's record in `setting_events`.
+ */
+export async function handleSettingsRequest(
+  deps: DashboardDeps,
+  asker: Asker,
+  source: "session" | "token",
+  request: DashboardRequest,
+): Promise<DashboardResponse> {
+  const store = deps.settings;
+  if (store === undefined) return json(404, { error: "not found" });
+  if (request.method === "GET") {
+    if ((await roleOf(deps, asker)) === "none") {
+      return json(403, { error: "only a member of an allowed org may read settings" });
+    }
+    return listSettings(deps, store);
+  }
+  const key = SETTING_PATH.exec(request.path)?.[1] ?? "";
+  // A PUT without a body is a bad request, never a removal.
+  const body = request.method === "PUT" ? (request.body ?? "") : undefined;
+  return changeSetting(deps, store, asker, source, key, body);
+}

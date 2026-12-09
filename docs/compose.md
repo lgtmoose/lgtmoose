@@ -195,8 +195,11 @@ What it can do:
   [`lgtmoose findings ack`](commands.md#findings-outside-github-lgtmoose-findings) only through
   two SECURITY DEFINER functions, `lgtmoose_claim_fix` and `lgtmoose_decline_finding`, which
   allow just those transitions on LGTMoose's own open or outdated findings; it can't write
-  `findings` or `finding_events` itself.
-  It can't read the job queue or executions, change runs, or delete anything but sessions.
+  `findings` or `finding_events` itself. It reads and changes the runtime setting overrides in
+  `settings` for [`lgtmoose settings`](commands.md#runtime-settings-lgtmoose-settings), and adds their records to `setting_events`,
+  which it can't read, change or delete.
+  It can't read the job queue or executions, change runs, or delete anything but sessions and
+  setting overrides.
 - **No Docker socket and no App private key.** The OAuth client and its signing key are the
   only secrets it holds. It also mounts `lgtmoose.config.json` read-only, for the
   [spend caps](costs.md#spend-caps) on the Usage page; the config holds no secrets. Who may approve or reject a learning is decided as on AWS, from what

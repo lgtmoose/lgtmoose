@@ -85,8 +85,10 @@ budgets: {
 | ------------------------------ | --------------------------------------- | ------------------------- | ----------------------------------------------------------------- |
 | `perPullRequest.runsPerDay`    | runs that call a model, per PR          | 00:00 UTC                 | a review command from someone with write access, for that one run |
 | `perPullRequest.costPerDayUsd` | estimated cost per PR                   | 00:00 UTC                 | the same                                                          |
-| `perRepoMonthlyUsd`            | estimated cost per repository           | the 1st of the month, UTC | only a change to the deploy config                                |
-| `monthlyUsd`                   | estimated cost for the whole deployment | the 1st of the month, UTC | only a change to the deploy config                                |
+| `perRepoMonthlyUsd`            | estimated cost per repository           | the 1st of the month, UTC | only a change to the deploy config or its runtime setting         |
+| `monthlyUsd`                   | estimated cost for the whole deployment | the 1st of the month, UTC | only a change to the deploy config or its runtime setting         |
+
+An owner of an allowed org can change any of `budgets` without a redeploy, with [`lgtmoose settings`](commands.md#runtime-settings-lgtmoose-settings). The deploy config stays the default, and a value set with `lgtmoose settings` overrides it until it's unset. The next task uses the change.
 
 A [bootstrap from review history](learning.md#starting-with-your-history) counts against the monthly caps, the repository's and the deployment's, like a review run. It belongs to no PR, so the per-PR caps don't apply to it. It also has its own cap, `learnings.bootstrapMaxCostUsd` (5 USD by default).
 

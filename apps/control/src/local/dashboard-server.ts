@@ -172,6 +172,9 @@ export function toDashboardRequest(
   };
 }
 
+/** What the API takes: no PATCH (CONTRIBUTING.md). */
+const API_METHODS: readonly string[] = ["GET", "POST", "PUT", "DELETE"];
+
 export function createDashboardServer(options: DashboardServerOptions): Server {
   const limited = rateLimiter(options.rateLimit?.perSecond ?? 10, options.rateLimit?.burst ?? 20);
 
@@ -185,14 +188,19 @@ export function createDashboardServer(options: DashboardServerOptions): Server {
       return;
     }
     const api = url.pathname === "/api" || url.pathname.startsWith("/api/");
-    // Only an API POST reads its body (an answer to a finding, NIC-1140), and only once the
-    // caller is within the rate limit; everything else is drained.
-    if (!(api && method === "POST")) request.resume();
+    // Only an API POST or PUT reads its body (an answer to a finding, NIC-1140; a runtime
+    // setting, NIC-1408), and only once the caller is within the rate limit; everything else is
+    // drained.
+    const withBody = method === "POST" || method === "PUT";
+    if (!(api && withBody)) request.resume();
 
     if (api) {
-      if (method !== "GET" && method !== "POST") {
+      if (!API_METHODS.includes(method)) {
         const result = json(405, { error: "method" });
-        sendResult(response, { ...result, headers: { ...result.headers, allow: "GET, POST" } });
+        sendResult(response, {
+          ...result,
+          headers: { ...result.headers, allow: API_METHODS.join(", ") },
+        });
         return;
       }
       const caller = clientAddress(
@@ -201,12 +209,12 @@ export function createDashboardServer(options: DashboardServerOptions): Server {
         options.trustProxyHops,
       );
       if (!limited(caller)) {
-        if (method === "POST") request.resume();
+        if (withBody) request.resume();
         sendResult(response, json(429, { error: "slow-down" }));
         return;
       }
-      const body = method === "POST" ? await readBody(request) : undefined;
-      if (method === "POST" && body === undefined) {
+      const body = withBody ? await readBody(request) : undefined;
+      if (withBody && body === undefined) {
         const result = json(413, { error: "too-large" });
         sendResult(response, { ...result, headers: { ...result.headers, connection: "close" } });
         // Once the answer is out, drop the rest of the body with the connection.

@@ -280,3 +280,22 @@ pnpm lgtmoose plan acme/shop#42 --format md
 `--format md` is the default; `--format json` gives `{ "headSha": …, "plan": … }`. The dashboard API reads the pull request's head from GitHub with your token, and the plan stored for it (`GET /api/verify-plan?repo=owner/name&pr=N`). It only reads: when the head has no plan yet, the command says ``No plan yet for <sha>; comment `@lgtmoose verify-plan` or push to make one.`` and exits 1, without starting a run. On a repository whose `.lgtmoose.yaml` at the PR's base doesn't turn `verify_plan` on, the dashboard refuses, and the command says so.
 
 It uses the same token, the same access rules and the same dashboard URL as `lgtmoose findings` (above): read access to the repository, as an active member of the allowed org that owns it. The dashboard checks access before it reads anything. On AWS, the dashboard API may read the heads' plans in the artifact bucket (`runs/heads/*/verify-plan.json`) and nothing else under `runs/`; under docker compose, its database login reads them through a view of those artifacts only.
+
+## Runtime settings: `lgtmoose settings`
+
+`lgtmoose settings` (NIC-1408) changes runtime settings without a redeploy. For now these are the deploy config's [`budgets`](costs.md#spend-caps), each field by its dotted key, such as `budgets.monthlyUsd`. Infrastructure settings, which CDK needs when it deploys, stay in the deploy config only.
+
+```bash
+pnpm lgtmoose settings list
+pnpm lgtmoose settings get budgets.perRepoMonthlyUsd
+pnpm lgtmoose settings set budgets.perRepoMonthlyUsd 200
+pnpm lgtmoose settings unset budgets.perRepoMonthlyUsd
+```
+
+- The deploy config stays the default. `set` stores an override in the database; `unset` removes it, and the deploy config's value applies again. `list` says which applies to each setting: `file` or `database`.
+- The value is JSON, such as `200` or `0.5`. It's checked against the deploy config's schema with every other override applied, and refused with the schema's message when it's invalid.
+- Each control task (prepare, post, verify, reconcile) and the dashboard read the settings when they start, so a change applies to the next task, not to one already running. Under docker compose, a change applies to the next review run.
+- Reading needs membership of an allowed org; changing needs an owner of one. Every change is recorded in the database's `setting_events` table, in the same transaction as the change, with the key, the override before and after (empty for none, or for an unset), who made it, and whether they used the dashboard or a token. It's also logged (`dashboard setting changed`, in the dashboard's logs) with who made it, the key, and the old and new value. There's no page or API that shows the history yet.
+- An override stays when the deploy config changes. If the schema of a later release refuses a stored override, tasks fail until an owner unsets it.
+
+It uses the same token and the same dashboard URL as `lgtmoose findings` (above), through `GET /api/settings`, and `PUT` and `DELETE /api/settings/{key}`. The token must be able to read your org membership: `gh auth token` can.

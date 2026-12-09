@@ -106,6 +106,14 @@ Lgtmoose-Dashboard/CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092 t
 Lgtmoose-Dashboard/DashboardApi9FF75625 Description "LGTMoose dashboard API, served by the dashboard's CloudFront distribution"
 Lgtmoose-Dashboard/DashboardApi9FF75625 Name "DashboardApi"
 Lgtmoose-Dashboard/DashboardApi9FF75625 ProtocolType "HTTP"
+Lgtmoose-Dashboard/DashboardApiDELETEapiproxy3ED1CECB ApiId "⟪Ref:DashboardApi9FF75625⟫"
+Lgtmoose-Dashboard/DashboardApiDELETEapiproxy3ED1CECB AuthorizationType "NONE"
+Lgtmoose-Dashboard/DashboardApiDELETEapiproxy3ED1CECB RouteKey "DELETE /api/{proxy+}"
+Lgtmoose-Dashboard/DashboardApiDELETEapiproxy3ED1CECB Target "integrations/⟪Ref:DashboardApiGETapiproxyDashboardApiIntegration0B2B57E4⟫"
+Lgtmoose-Dashboard/DashboardApiDELETEapiproxyDashboardApiIntegrationPermissionA7D51973 Action "lambda:InvokeFunction"
+Lgtmoose-Dashboard/DashboardApiDELETEapiproxyDashboardApiIntegrationPermissionA7D51973 FunctionName "⟪GetAtt:DashboardApiFunction06980FFF.Arn⟫"
+Lgtmoose-Dashboard/DashboardApiDELETEapiproxyDashboardApiIntegrationPermissionA7D51973 Principal "apigateway.amazonaws.com"
+Lgtmoose-Dashboard/DashboardApiDELETEapiproxyDashboardApiIntegrationPermissionA7D51973 SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:DashboardApi9FF75625⟫/*/*/api/{proxy+}"
 Lgtmoose-Dashboard/DashboardApiFunction06980FFF Architectures ["arm64"]
 Lgtmoose-Dashboard/DashboardApiFunction06980FFF Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Dashboard/DashboardApiFunction/Code⟫.zip"}
 Lgtmoose-Dashboard/DashboardApiFunction06980FFF Environment {"Variables":{"ALLOWED_ORGS":"acme","ARTIFACT_BUCKET":"⟪Ref:Lgtmoose-Data/Artifacts82DD59A1⟫","DATABASE_NAME":"lgtmoose","DATABASE_SECRET_ARN":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫","LGTMOOSE_BUDGETS":"{\"perPullRequest\":{},\"verifyPerRepoMonthlyUsd\":20,\"prices\":{}}","LGTMOOSE_PERSONAL_CREDENTIALS":"false","LGTMOOSE_SHADOW":"true","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem","OAUTH_SECRET_ID":"lgtmoose/github-app-oauth","ORIGIN_PARAMETER_NAME":"/lgtmoose/dashboard/origin","SIGNING_KEY_SECRET_ARN":"⟪Ref:SigningKeyEEFC2790⟫"}}
@@ -153,6 +161,14 @@ Lgtmoose-Dashboard/DashboardApiPOSTapiproxyDashboardApiIntegrationPermission8F51
 Lgtmoose-Dashboard/DashboardApiPOSTapiproxyDashboardApiIntegrationPermission8F519348 FunctionName "⟪GetAtt:DashboardApiFunction06980FFF.Arn⟫"
 Lgtmoose-Dashboard/DashboardApiPOSTapiproxyDashboardApiIntegrationPermission8F519348 Principal "apigateway.amazonaws.com"
 Lgtmoose-Dashboard/DashboardApiPOSTapiproxyDashboardApiIntegrationPermission8F519348 SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:DashboardApi9FF75625⟫/*/*/api/{proxy+}"
+Lgtmoose-Dashboard/DashboardApiPUTapiproxy2370E625 ApiId "⟪Ref:DashboardApi9FF75625⟫"
+Lgtmoose-Dashboard/DashboardApiPUTapiproxy2370E625 AuthorizationType "NONE"
+Lgtmoose-Dashboard/DashboardApiPUTapiproxy2370E625 RouteKey "PUT /api/{proxy+}"
+Lgtmoose-Dashboard/DashboardApiPUTapiproxy2370E625 Target "integrations/⟪Ref:DashboardApiGETapiproxyDashboardApiIntegration0B2B57E4⟫"
+Lgtmoose-Dashboard/DashboardApiPUTapiproxyDashboardApiIntegrationPermission38AAC8A6 Action "lambda:InvokeFunction"
+Lgtmoose-Dashboard/DashboardApiPUTapiproxyDashboardApiIntegrationPermission38AAC8A6 FunctionName "⟪GetAtt:DashboardApiFunction06980FFF.Arn⟫"
+Lgtmoose-Dashboard/DashboardApiPUTapiproxyDashboardApiIntegrationPermission38AAC8A6 Principal "apigateway.amazonaws.com"
+Lgtmoose-Dashboard/DashboardApiPUTapiproxyDashboardApiIntegrationPermission38AAC8A6 SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:DashboardApi9FF75625⟫/*/*/api/{proxy+}"
 Lgtmoose-Dashboard/DashboardApiStageD672FDAB ApiId "⟪Ref:DashboardApi9FF75625⟫"
 Lgtmoose-Dashboard/DashboardApiStageD672FDAB AutoDeploy true
 Lgtmoose-Dashboard/DashboardApiStageD672FDAB DefaultRouteSettings {"ThrottlingBurstLimit":20,"ThrottlingRateLimit":10}
