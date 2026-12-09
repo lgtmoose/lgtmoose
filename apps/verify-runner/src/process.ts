@@ -115,9 +115,8 @@ export class OutputBuffer {
    * it shows none of the output, only a line that says why, since what it hadn't cleaned can't
    * be shown.
    *
-   * With `onStep`, for tests: it's called after every step with the work that step did (see
-   * `Steps`), and the read then yields after every step instead of every 20 ms, so how much work
-   * one turn of the event loop holds can be seen without a clock.
+   * With `onStep`, for tests: it sees each step's work (see `Steps`) and only observes; the read
+   * is paced the same with it or without it.
    */
   async text(
     options: { until?: number; signal?: AbortSignal; onStep?: (work: number) => void } = {},
@@ -132,12 +131,13 @@ export class OutputBuffer {
     };
     try {
       const { onStep } = options;
+      const pacedCheck = paced(check);
       const step: Check = onStep
         ? (work) => {
             onStep(work);
-            return check();
+            return pacedCheck(work);
           }
-        : paced(check);
+        : pacedCheck;
       return await this.read(check, step);
     } catch (error) {
       if (error instanceof Stopped)

@@ -27,6 +27,7 @@ import {
 } from "./process.js";
 import { MAX_CLEAN_WINDOW, OutOfTime, REDACTED, createRedactor } from "./redact.js";
 import { EXIT_CODES, exitCodeFor } from "./exit-codes.js";
+import { SLICE_MS, paced } from "./steps.js";
 import { sanitize } from "./text.js";
 import { emptyEvidence, type VerifyResult } from "./result.js";
 import { runVerify } from "./run.js";
@@ -1130,6 +1131,21 @@ describe("createRedactor: a value split by what the plain text leaves out", () =
     expect(redactor.clean(`a ${ESC}Kabcdefghijklmnop b`)).toBe(`a ${REDACTED} b`);
     expect(redactor.clean(`a ${ESC}[12;3mqrstuvwxyz b`)).toBe(`a ${REDACTED} b`);
   });
+
+  it("matches what's left of every long form, base64 included, after an escape", () => {
+    const value = "fakeTokenValue123";
+    const base64 = Buffer.from(value).toString("base64");
+    const redactor = createRedactor([value, "[bracketvalue99", "two\twords  here"]);
+    for (const escape of [`${ESC}[`, ESC, String.fromCharCode(0x9b)]) {
+      // The base64 form: the escape takes its first character.
+      expect(redactor.clean(`a ${escape}${base64} b`)).toBe(`a ${REDACTED} b`);
+      // The collapsed form, as a page's text shows it.
+      expect(redactor.clean(`a ${escape}two words here b`)).toBe(`a ${REDACTED} b`);
+    }
+    // After ESC alone, a value that starts with `[` begins a CSI sequence, which its `b` ends.
+    expect(sanitize(`${ESC}[bracketvalue99`)).toBe("racketvalue99");
+    expect(redactor.clean(`a ${ESC}[bracketvalue99 b`)).toBe(`a ${REDACTED} b`);
+  });
 });
 
 describe("cleanCut: a cap of 0", () => {
@@ -1266,25 +1282,31 @@ describe("a flood of control-string introducers", () => {
     ["a flood of U+0090", () => String.fromCharCode(0x90).repeat(4 * MiB)],
     ["short values on every token", dense],
   ])(
-    "stops cleanCut at the first step past its deadline, inside a long view: %s",
+    "stops cleanCut at the first step past its deadline, whichever step that is: %s",
     (_, make) => {
       const redactor = createRedactor([value, "1", "x", "0"]);
       const text = make();
-      // Past the deadline once the first step is done.
-      const start = Date.now();
-      let calls = 0;
-      const now = vi.spyOn(Date, "now").mockImplementation(() => (calls++ < 1 ? start : start + 1));
-      const steps: number[] = [];
-      try {
-        expect(() =>
-          redactor.cleanCut(text, 3000, { until: start, onStep: (work) => steps.push(work) }),
-        ).toThrow(OutOfTime);
-      } finally {
-        now.mockRestore();
+      const all = cutWork(redactor, text, 3000).steps.length;
+      // The first step (making the text plain), one in the middle (for the dense text, inside
+      // the search of a view over a megabyte long), and the last but one.
+      for (const at of new Set([1, Math.ceil(all / 2), all - 1])) {
+        const start = Date.now();
+        const steps: number[] = [];
+        // Past the deadline once step `at` is done.
+        const now = vi
+          .spyOn(Date, "now")
+          .mockImplementation(() => (steps.length >= at ? start + 1 : start));
+        try {
+          expect(() =>
+            redactor.cleanCut(text, 3000, { until: start, onStep: (work) => steps.push(work) }),
+          ).toThrow(OutOfTime);
+        } finally {
+          now.mockRestore();
+        }
+        // Stopped right after that step, and no step was a whole view of megabytes.
+        expect(steps).toHaveLength(at);
+        expect(Math.max(...steps)).toBeLessThanOrEqual(MAX_STEP_WORK);
       }
-      // One step of work, not a whole view of 4 Mi characters.
-      expect(steps).toHaveLength(1);
-      expect(steps[0]).toBeLessThanOrEqual(MAX_STEP_WORK);
     },
     30_000,
   );
@@ -1297,8 +1319,8 @@ describe("a flood of control-string introducers", () => {
     async (_, chunk) => {
       const buffer = new OutputBuffer(MiB, createRedactor([value, "1", "x", "0"]));
       while (buffer.bytes < 20 * MiB) buffer.write(chunk);
-      // Turns of the event loop while the output is read, and the work of each step between
-      // them: with `onStep`, the read lets other events in after every step.
+      // Turns of the event loop while the output is read, on a clock that moves 1 ms a step:
+      // the read is paced as it is in a run, so it lets other events in every SLICE_MS steps.
       let turns = 0;
       let reading = true;
       const tick = () => {
@@ -1306,13 +1328,24 @@ describe("a flood of control-string introducers", () => {
         if (reading) setImmediate(tick);
       };
       setImmediate(tick);
+      let clock = Date.now();
+      const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
       const steps: number[] = [];
-      await buffer.text({ onStep: (work) => steps.push(work) });
-      reading = false;
+      try {
+        await buffer.text({
+          onStep: (work) => {
+            steps.push(work);
+            clock += 1;
+          },
+        });
+      } finally {
+        now.mockRestore();
+        reading = false;
+      }
       // No step holds the thread for more than MAX_STEP_WORK characters (a whole view did,
-      // before), and every step gave the event loop a turn.
+      // before), and the event loop had a turn every SLICE_MS steps or so.
       expect(Math.max(...steps)).toBeLessThanOrEqual(MAX_STEP_WORK);
-      expect(turns).toBeGreaterThanOrEqual(steps.length);
+      expect(turns).toBeGreaterThanOrEqual(Math.floor(steps.length / SLICE_MS));
       // The steps cover the read: at least every byte kept, once.
       expect(steps.reduce((a, b) => a + b, 0)).toBeGreaterThan(2 * 5 * MiB);
     },
@@ -1324,19 +1357,27 @@ describe("a flood of control-string introducers", () => {
     const chunk = Buffer.from(String.fromCharCode(0x90).repeat(256 * 1024));
     while (buffer.bytes < 20 * MiB) buffer.write(chunk);
     const controller = new AbortController();
-    // The signal comes in the middle of the read, after 20 steps; the read stops at the next
-    // check, right after that step.
+    // The signal comes in the middle of the read, after 30 steps, on a clock that moves 1 ms a
+    // step. The read is paced as in a run, so it stops at the next paced check: within SLICE_MS
+    // steps.
+    let clock = Date.now();
+    const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
     let steps = 0;
     let after = 0;
-    const out = await buffer.text({
-      signal: controller.signal,
-      onStep: () => {
-        if (controller.signal.aborted) after++;
-        if (++steps === 20) controller.abort();
-      },
-    });
-    expect(steps).toBe(20);
-    expect(after).toBe(0);
+    let out: string;
+    try {
+      out = await buffer.text({
+        signal: controller.signal,
+        onStep: () => {
+          clock += 1;
+          if (controller.signal.aborted) after++;
+          if (++steps === 30) controller.abort();
+        },
+      });
+    } finally {
+      now.mockRestore();
+    }
+    expect(after).toBeLessThanOrEqual(SLICE_MS);
     expect(out).toBe(`[... ${buffer.bytes} bytes not read: the run was stopped ...]`);
   }, 30_000);
 });
@@ -1547,6 +1588,30 @@ describe("prepare: a long text of escapes and values", () => {
     expect(Math.max(...steps)).toBeLessThanOrEqual(MAX_STEP_WORK);
     expect(steps.reduce((a, b) => a + b, 0)).toBeGreaterThan(text.length);
   }, 30_000);
+});
+
+describe("paced", () => {
+  it("runs the check only once SLICE_MS has passed since it last ran", async () => {
+    let clock = 1_000;
+    const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
+    try {
+      let checks = 0;
+      const step = paced(async () => {
+        checks++;
+      });
+      // 100 steps of 1 ms: a check at 20, 40, 60, 80 and 100 ms.
+      for (let i = 0; i < 100; i++) {
+        clock += 1;
+        await step(1);
+      }
+      expect(checks).toBe(100 / SLICE_MS);
+      // Steps with no time passing: no check.
+      for (let i = 0; i < 100; i++) await step(1);
+      expect(checks).toBe(100 / SLICE_MS);
+    } finally {
+      now.mockRestore();
+    }
+  });
 });
 
 describe("exitCodeFor", () => {

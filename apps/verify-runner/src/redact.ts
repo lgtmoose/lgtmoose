@@ -128,9 +128,9 @@ export interface Redactor {
  * - trimmed, and with each run of whitespace inside it as any run of whitespace, so a value that
  *   an app trims, or that a page's text collapses (a tab shown as a space), is still matched. The
  *   trimmed value's base64 is matched too;
- * - without the first characters an escape right before it took: an escape such as `ESC [`
- *   written right before a value reads the value's first characters as its own (see
- *   `escapeRemainders`).
+ * - each of the long forms above (base64 included) also without the first characters an escape
+ *   right before it took: an escape such as `ESC [`, or ESC alone, written right before a form
+ *   reads its first characters as its own (see `escapeRemainders`).
  *
  * Values shorter than 6 characters are matched only as a whole token, and only as they are or
  * once decoded. What isn't covered: other encodings (hex, HTML entities, compression), text that
@@ -159,7 +159,6 @@ export function createRedactor(values: Iterable<string>): Redactor {
         ...value.split(/\r?\n/).filter((line) => line.trim().length >= MIN_SUBSTRING_LENGTH),
       );
     }
-    forms.push(...escapeRemainders(plain));
     for (const form of forms) {
       if (form.trim() === "") continue;
       (form.length >= MIN_SUBSTRING_LENGTH ? long : short).add(form);
@@ -170,6 +169,12 @@ export function createRedactor(values: Iterable<string>): Redactor {
       for (const core of base64Cores(encoded)) long.add(core);
     }
   }
+  // Every long form, also without the first characters an escape written right before it takes
+  // as its own (see `escapeRemainders`): the value, its plain, JSON, trimmed and collapsed forms,
+  // its lines, and its base64. A remainder is shorter than its form, so the margin stays.
+  // A copy: what's added isn't read again, so no remainder is cut twice.
+  const longForms = Array.from(long);
+  for (const form of longForms) for (const rest of escapeRemainders(form)) long.add(rest);
   const find = matcher(long, short);
   // Forms with a space: only these can match where whitespace was collapsed, or `+` decoded.
   const spaced = [...long, ...short].filter((form) => form.includes(" "));
@@ -288,15 +293,19 @@ export function createRedactor(values: Iterable<string>): Redactor {
 const CSI_REST = /^[ -?]*[@-~]?/;
 /** What another escape takes after ESC: intermediates, then a final character if one comes. */
 const ESCAPE_REST = /^[ -/]*[0-~]?/;
+/** What ESC alone takes from a form that starts with `[`: the two begin a CSI sequence. */
+const BRACKET_CSI_REST = /^\[[ -?]*[@-~]?/;
 
 /**
- * What's left of a value whose first characters an escape written right before it took as its
- * own: after `ESC [`, or after ESC alone. Only what's left with at least MIN_SUBSTRING_LENGTH
- * characters.
+ * What's left of a form whose first characters an escape written right before it took as its
+ * own: after `ESC [` (or U+009B), after ESC alone, and after ESC alone when the form starts with
+ * `[`. A form that starts with `]`, `P`, `X`, `^` or `_` after ESC alone begins a control string,
+ * which takes all of it until its end, so none of it is left to show. Only what's left with at
+ * least MIN_SUBSTRING_LENGTH characters.
  */
 function escapeRemainders(value: string): string[] {
   const rest: string[] = [];
-  for (const shape of [CSI_REST, ESCAPE_REST]) {
+  for (const shape of [CSI_REST, ESCAPE_REST, BRACKET_CSI_REST]) {
     const taken = shape.exec(value)?.[0].length ?? 0;
     if (taken > 0 && value.length - taken >= MIN_SUBSTRING_LENGTH) rest.push(value.slice(taken));
   }
@@ -424,11 +433,17 @@ class Hits {
   *ranges(): Steps<Int32Array> {
     const reach = this.reach;
     if (!reach) return NO_RANGES;
-    // Two passes, counting and then filling, so no array of pairs is built on the way.
+    // Two passes, counting and then filling, so no array of pairs is built on the way. Each
+    // reports the work since its last step (`mark`), so a loop that stopped stepping would show
+    // as one long step.
+    let mark = 0;
     let count = 0;
     let end = -1;
     for (let i = 0; i < reach.length; i++) {
-      if ((i & (STEP - 1)) === STEP - 1) yield STEP;
+      if (i - mark >= STEP) {
+        yield i - mark;
+        mark = i;
+      }
       const to = reach[i]!;
       if (to <= i) continue;
       if (end >= 0 && i <= end) {
@@ -438,12 +453,16 @@ class Hits {
         end = to;
       }
     }
-    yield rest(reach.length);
+    yield reach.length - mark;
     const merged = new Int32Array(count * 2);
+    mark = 0;
     let k = -1;
     end = -1;
     for (let i = 0; i < reach.length; i++) {
-      if ((i & (STEP - 1)) === STEP - 1) yield STEP;
+      if (i - mark >= STEP) {
+        yield i - mark;
+        mark = i;
+      }
       const to = reach[i]!;
       if (to <= i) continue;
       if (end >= 0 && i <= end) {
@@ -453,7 +472,7 @@ class Hits {
         merged[++k] = end = to;
       }
     }
-    yield rest(reach.length);
+    yield reach.length - mark;
     return merged;
   }
 }
@@ -472,8 +491,12 @@ function* wrappedBase64View(text: string): Steps<View | undefined> {
   let out: ViewBuilder | undefined;
   let copied = 0;
   let run = 0;
+  let mark = 0;
   for (let i = 0; i < text.length; i++) {
-    if ((i & (STEP - 1)) === STEP - 1) yield STEP;
+    if (i - mark >= STEP) {
+      yield i - mark;
+      mark = i;
+    }
     const code = text.charCodeAt(i);
     if (isBase64(code)) {
       run++;
@@ -487,7 +510,7 @@ function* wrappedBase64View(text: string): Steps<View | undefined> {
     }
     run = 0;
   }
-  yield rest(text.length);
+  yield text.length - mark;
   if (!out) return undefined;
   yield* copySteps(out, text, copied, text.length);
   return out.view();
@@ -586,8 +609,13 @@ function matcher(long: Set<string>, short: Set<string>): Finder {
   }
   return function* (text, onHit) {
     let prefixes: PrefixHashes | undefined;
+    // The work since the last step: a loop that stopped stepping would show as one long step.
+    let mark = 0;
     for (let i = 0; i < text.length; i++) {
-      if ((i & (STEP - 1)) === STEP - 1) yield STEP;
+      if (i - mark >= STEP) {
+        yield i - mark;
+        mark = i;
+      }
       const c = text.charCodeAt(i);
       if (longFirst.has(c)) {
         for (const { form, hash } of byPrefix.get(text.slice(i, i + anchor)) ?? []) {
@@ -605,7 +633,7 @@ function matcher(long: Set<string>, short: Set<string>): Finder {
         }
       }
     }
-    yield rest(text.length);
+    yield text.length - mark;
   };
 }
 
@@ -647,13 +675,17 @@ function* prefixHashes(text: string): Steps<PrefixHashes> {
   // Values stay below 2^26, so a product stays below 2^53 and is exact.
   const h1 = new Int32Array(text.length + 1);
   const h2 = new Int32Array(text.length + 1);
+  let mark = 0;
   for (let i = 0; i < text.length; i++) {
-    if ((i & (STEP - 1)) === STEP - 1) yield STEP;
+    if (i - mark >= STEP) {
+      yield i - mark;
+      mark = i;
+    }
     const c = text.charCodeAt(i);
     h1[i + 1] = (h1[i]! * B1 + c) % P1;
     h2[i + 1] = (h2[i]! * B2 + c) % P2;
   }
-  yield rest(text.length);
+  yield text.length - mark;
   const stretch = (h: Int32Array, p: number, pow: number, at: number, end: number) =>
     (((h[end]! - ((h[at]! * pow) % p)) % p) + p) % p;
   return {
@@ -681,13 +713,6 @@ interface View {
   text: string;
   map?: ViewMap;
 }
-
-/**
- * The work since a pass's last step, for the step that ends it, when the pass steps every STEP
- * characters by index. Every pass reports all its work this way, so a loop that stopped stepping
- * would show as one long step.
- */
-const rest = (length: number) => length & (STEP - 1);
 
 /** `out.copy(text, from, to)` a step at a time: a step for each STEP characters. */
 function* copySteps(out: ViewBuilder, text: string, from: number, to: number): Steps<void> {
@@ -806,12 +831,16 @@ function* through(inner: View, outer: View): Steps<View> {
   if (!outer.map) return inner;
   const { starts, ends } = inner.map!;
   const mapped = { starts: new Int32Array(starts.length), ends: new Int32Array(ends.length) };
+  let mark = 0;
   for (let i = 0; i < starts.length; i++) {
-    if ((i & (STEP - 1)) === STEP - 1) yield STEP;
+    if (i - mark >= STEP) {
+      yield i - mark;
+      mark = i;
+    }
     mapped.starts[i] = outer.map.starts[starts[i]!]!;
     mapped.ends[i] = outer.map.ends[ends[i]! - 1]!;
   }
-  yield rest(starts.length);
+  yield starts.length - mark;
   return { text: inner.text, map: mapped };
 }
 

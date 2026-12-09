@@ -172,18 +172,30 @@ export function* sanitizeSteps(text: string, options: SanitizeOptions = {}): Ste
  */
 function* edgeEnd(text: string): Steps<number> {
   let newline = false;
-  for (let i = 0; i < text.length; i++) {
-    if ((i & (STEP - 1)) === STEP - 1) yield STEP;
+  // The work since the last step, reported at every step and at the end.
+  let mark = 0;
+  let i = 0;
+  for (; i < text.length; i++) {
+    if (i - mark >= STEP) {
+      yield i - mark;
+      mark = i;
+    }
     const c = text.charCodeAt(i);
     if (c === 10) newline = true;
-    else if (c === ST || c === CAN || c === SUB || (c === BEL && !newline)) return i + 1;
-    else if (c === ESC) {
-      if (text.charCodeAt(i + 1) === BACKSLASH) return i + 2;
+    else if (c === ST || c === CAN || c === SUB || (c === BEL && !newline)) {
+      yield i + 1 - mark;
+      return i + 1;
+    } else if (c === ESC) {
+      if (text.charCodeAt(i + 1) === BACKSLASH) {
+        yield i + 1 - mark;
+        return i + 2;
+      }
       break;
     }
   }
+  yield i - mark;
   // `[` first when the cut fell right after the ESC of `ESC [`.
-  let i = text.charCodeAt(0) === 0x5b ? 1 : 0;
+  i = text.charCodeAt(0) === 0x5b ? 1 : 0;
   while (i < text.length && i < 256 && text.charCodeAt(i) >= 0x20 && text.charCodeAt(i) <= 0x3f) {
     i++;
   }

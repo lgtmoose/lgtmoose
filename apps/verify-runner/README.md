@@ -317,8 +317,9 @@ names no host, since the page chose it: it says a host the step needed was refus
     another value (a database URL and its port) is caught whole even when it's split: no match is
     applied before the others are found. Overlapping values are replaced as one stretch. An
     escape written right before a value can read the value's first characters as its own (`ESC [`
-    directly before `K...`, where the `K` ends the escape): what's left of the value is matched
-    too. A step's `detail` is cleaned before its whitespace is collapsed, so a character that is
+    directly before `K...`, where the `K` ends the escape, or ESC alone before `[b...`, which
+    begins a CSI sequence ended by the `b`): what's left of each long form (the value, its plain,
+    trimmed and collapsed forms, its lines and its base64) is matched too. A step's `detail` is cleaned before its whitespace is collapsed, so a character that is
     stripped (U+FEFF, U+2028) never shows as a space inside a value.
   - **One margin.** The longest stretch of text one value can take up, in any form (see below), is
     the margin. Where reading stopped short of the end of a text, part of a value can run past
@@ -371,7 +372,8 @@ names no host, since the page chose it: it says a host the step needed was refus
     escaped twice inside percent encoding), a short value inside a longer word or written right
     against a long value (`<long value>1`, where the `1` isn't a whole token), the base64 of a short
     value, a value split by an escape that reads one of its characters as its own (`ESC` written
-    right before a letter inside the value), and an escape or invisible character that is itself encoded inside a value (`\u200b` or `%E2%80%8B` for
+    right before a letter inside the value), the first characters an escape takes from a value's
+    percent-encoded or backslash-escaped form (those are matched by decoding, not as forms), and an escape or invisible character that is itself encoded inside a value (`\u200b` or `%E2%80%8B` for
     a zero-width space, a surrogate pair split around an escape). A value escaped and then
     percent-encoded (`%5Cu0065`) is caught. Redaction is a guard against accidental leaks, not
     against an app that's trying to leak.
@@ -463,8 +465,11 @@ output with values where bytes are dropped; what it checks decodes percent encod
 base64 at every alignment), a bound on the memory and time a large log takes to read, floods of
 control-string introducers read in linear time (twice the text, twice the work), cuts that fall
 anywhere inside a CSI sequence or an OSC 8 link at either end of the output, a value split by an
-escape, no step of the output read doing more than 64 Ki characters of work, a deadline seen at
-the first step past it and a signal at the next check, the reaper forgetting a group when its leader exits, `ready.port`, the caps on console
+escape, what's left of a value or its base64 after an escape takes its first characters, no
+step of the output read doing more than 64 Ki characters of work (each pass reports the work it
+did since its last step, so a pass that stopped stepping fails it), a deadline seen at the first
+step past it, whichever step that is, the read's 20 ms pacing on a mocked clock and a signal seen
+at the next paced check, the reaper forgetting a group when its leader exits, `ready.port`, the caps on console
 errors and failed requests and their dropped counts, page errors, each step option (`expect_url` by
 prefix, `wait_for` hidden and detached, `press` on a target, a full-page screenshot), private
 screenshots, only the runner's own old screenshots removed from a reused folder (on early returns
