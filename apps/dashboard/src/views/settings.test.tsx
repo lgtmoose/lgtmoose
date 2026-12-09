@@ -72,10 +72,10 @@ describe("the settings page", () => {
     const date = new Date("2026-12-01T10:00:00Z").toLocaleDateString();
     expect(cells("budgets.verifyPerRepoMonthlyUsd").slice(2)).toEqual([
       "50",
-      `set here by olga on ${date}`,
+      `set by olga on ${date}`,
       "20",
     ]);
-    // A number field, holding the value; Reset only where a value is set here.
+    // A number field, holding the value; Reset only where an override is set.
     expect(field(MONTHLY).value).toBe("100");
     expect(field(RUNS).value).toBe("");
     expect(within(row(MONTHLY)).queryByRole("button", { name: "Reset to file" })).toBeNull();
@@ -106,7 +106,7 @@ describe("the settings page", () => {
       { method: "PUT", path: `/api/settings/${MONTHLY}`, body: { value: 250 } },
     ]);
     const date = new Date().toLocaleDateString();
-    expect(within(row(MONTHLY)).getByText(`set here by ada on ${date}`)).toBeTruthy();
+    expect(within(row(MONTHLY)).getByText(`set by ada on ${date}`)).toBeTruthy();
     expect(button(MONTHLY, "Reset to file")).toBeTruthy();
     // The other rows are as they were, and the page wasn't loaded again.
     expect(within(row(RUNS)).getByText("from the deploy file")).toBeTruthy();

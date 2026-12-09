@@ -612,7 +612,7 @@ export function settingValue(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-/** Where a setting's value comes from, such as "set here by octocat on 12/9/2026". */
+/** Where a setting's value comes from, such as "set by octocat on 12/9/2026". */
 export function settingSource(setting: {
   source: string;
   updatedBy?: string | undefined;
@@ -623,5 +623,5 @@ export function settingSource(setting: {
   const date = setting.updatedAt === undefined ? undefined : new Date(setting.updatedAt);
   const on =
     date === undefined || Number.isNaN(date.getTime()) ? "" : ` on ${date.toLocaleDateString()}`;
-  return `set here${by}${on}`;
+  return `set${by}${on}`;
 }

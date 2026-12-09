@@ -231,9 +231,9 @@ describe("the Settings page (NIC-1408)", () => {
     expect(settingSource({ source: "file" })).toBe("from the deploy file");
     const updatedAt = "2026-12-01T10:00:00Z";
     expect(settingSource({ source: "database", updatedBy: "olga", updatedAt })).toBe(
-      `set here by olga on ${new Date(updatedAt).toLocaleDateString()}`,
+      `set by olga on ${new Date(updatedAt).toLocaleDateString()}`,
     );
-    expect(settingSource({ source: "database", updatedAt: "nonsense" })).toBe("set here");
+    expect(settingSource({ source: "database", updatedAt: "nonsense" })).toBe("set");
   });
 });
 

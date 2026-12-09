@@ -155,8 +155,8 @@ export function SettingsPage({
     <>
       <h1>Settings</h1>
       <p className="muted">
-        Runtime settings: the deploy file's values, with any set here on top. A change applies to
-        work that starts after it. "Reset to file" removes the value set here, so the deploy file's
+        Runtime settings: the deploy file's values, with any overrides on top. A change applies to
+        work that starts after it. "Reset to file" removes the override, so the deploy file's
         applies again.
       </p>
       {owner ? undefined : <p role="note">Only org owners can change settings.</p>}
