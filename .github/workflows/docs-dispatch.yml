@@ -5,8 +5,8 @@ name: Docs dispatch
 # Every push, not only docs/ changes: a page can link to any file in the repository.
 #
 # The token comes from the docs-dispatch GitHub App, installed only on lgtmoose/cloud with only
-# Actions: read and write. The owner stores its id as the repository variable
-# DOCS_DISPATCH_APP_ID and its private key as the secret DOCS_DISPATCH_APP_KEY. Without the
+# Actions: read and write. The owner stores its Client ID as the repository variable
+# DOCS_DISPATCH_CLIENT_ID and its private key as the secret DOCS_DISPATCH_APP_KEY. Without the
 # variable the job skips with a notice; on a fork it doesn't run at all. A missed dispatch is
 # picked up by the site's daily rebuild.
 on:
@@ -31,10 +31,10 @@ jobs:
       - name: Check the App is configured
         id: configured
         env:
-          APP_ID: ${{ vars.DOCS_DISPATCH_APP_ID }}
+          CLIENT_ID: ${{ vars.DOCS_DISPATCH_CLIENT_ID }}
         run: |
-          if [ -z "$APP_ID" ]; then
-            echo "::notice::DOCS_DISPATCH_APP_ID is not set; not starting the docs build."
+          if [ -z "$CLIENT_ID" ]; then
+            echo "::notice::DOCS_DISPATCH_CLIENT_ID is not set; not starting the docs build."
             echo "ok=false" >> "$GITHUB_OUTPUT"
           else
             echo "ok=true" >> "$GITHUB_OUTPUT"
@@ -45,7 +45,7 @@ jobs:
         if: steps.configured.outputs.ok == 'true'
         id: token
         with:
-          app-id: ${{ vars.DOCS_DISPATCH_APP_ID }}
+          client-id: ${{ vars.DOCS_DISPATCH_CLIENT_ID }}
           private-key: ${{ secrets.DOCS_DISPATCH_APP_KEY }}
           owner: lgtmoose
           repositories: cloud
