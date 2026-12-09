@@ -11,6 +11,7 @@ import {
   providerNeedsSecret,
   roleProvider,
   SECRET_NAMES,
+  withoutSchemaKey,
   type DeployConfig,
 } from "@lgtmoose/config";
 import {
@@ -188,11 +189,5 @@ export async function readLocalSettings(path: string): Promise<LocalSettings> {
       `Couldn't read the config at ${path}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  // `$schema` points editors at the JSON Schema; it isn't config.
-  if (typeof raw === "object" && raw !== null && "$schema" in raw) {
-    const rest: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
-    delete rest.$schema;
-    raw = rest;
-  }
-  return localSettings(parseDeployConfig(raw, path));
+  return localSettings(parseDeployConfig(withoutSchemaKey(raw), path));
 }

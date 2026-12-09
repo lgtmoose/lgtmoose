@@ -83,6 +83,25 @@ describe("checking a person's credential per auth method", () => {
     const grok = personalTokenWarning("lgtmoose", { harness: "grok-build", auth: "api-key" });
     expect(grok).toContain("need checking again");
   });
+
+  it("names the secrets directory in the removal hint under docker compose", () => {
+    for (const [harness, auth] of [
+      ["claude-code", "oauth-token"],
+      ["codex", "api-key"],
+      ["grok-build", "api-key"],
+    ] as const) {
+      const warning = personalTokenWarning("lgtmoose", {
+        harness,
+        auth,
+        providerId: "mine",
+        secretsDir: "deploy/compose/secrets/person",
+      });
+      expect(warning, `${harness}/${auth}`).toContain(
+        "lgtmoose auth remove --mine --id mine --secrets-dir deploy/compose/secrets/person\n",
+      );
+    }
+    expect(personalTokenWarning("lgtmoose")).not.toContain("--secrets-dir");
+  });
 });
 
 /** A fake Secrets Manager with one answer per secret name, recording each call. */

@@ -4,7 +4,7 @@ import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { secretsDirPersonStore, secretsManagerPersonStore } from "@lgtmoose/person-credentials";
 import { resolveGitHubToken } from "../review/token.js";
 import { verifyGitHubIdentity } from "./identity.js";
-import { configPath, nodeFiles } from "../paths.js";
+import { COMPOSE_CONFIG_PATH, configPath, nodeFiles, readJsonConfig } from "../paths.js";
 import type { AuthDeps, AuthPrompter } from "./auth.js";
 import { createBedrockAccess } from "./bedrock.js";
 import { createCredentialStore } from "./credential-store.js";
@@ -23,6 +23,7 @@ async function inquirerAuthPrompter(): Promise<AuthPrompter> {
 export async function defaultAuthDeps(): Promise<AuthDeps> {
   return {
     configPath: configPath(),
+    compose: { path: COMPOSE_CONFIG_PATH, readJson: readJsonConfig },
     files: nodeFiles,
     prompter: await inquirerAuthPrompter(),
     credentials: createCredentialStore,

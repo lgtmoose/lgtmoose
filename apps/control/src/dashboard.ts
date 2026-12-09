@@ -41,6 +41,7 @@ import { decisionReply, type DashboardSession, type DashboardStore } from "./das
 import {
   changeOwnToken,
   listContributors,
+  runForViewer,
   type ContributorsDeps,
 } from "./dashboard-contributors.js";
 import { listWaiting, type WaitingStore } from "./dashboard-waiting.js";
@@ -732,13 +733,14 @@ export async function handleDashboardRequest(
           return json(400, { error: "give repo=owner/name and pr=<number>" });
         }
       }
-      return json(200, {
-        runs: await deps.store.recentRuns(
-          repos,
-          number === undefined ? RUNS_LIMIT : PR_RUNS_LIMIT,
-          number,
-        ),
-      });
+      const runs = await deps.store.recentRuns(
+        repos,
+        number === undefined ? RUNS_LIMIT : PR_RUNS_LIMIT,
+        number,
+      );
+      // Personal providers only for those the Contributors page shows them to (`runForViewer`,
+      // NIC-1335).
+      return json(200, { runs: runs.map((run) => runForViewer(run, session)) });
     }
     case "GET /api/learnings":
       return listLearnings(deps, session, request.query.status);

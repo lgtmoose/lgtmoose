@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { parseArgs } from "node:util";
 import {
   PLAN_CREDENTIAL_HEADER,
@@ -30,6 +31,7 @@ import {
   personalTokenWarning,
   type PersonCredential,
   type PersonCredentialStore,
+  type RemoveTarget,
 } from "@lgtmoose/person-credentials";
 import { CLI, loadDeployConfig } from "../paths.js";
 import { isPromptCancel } from "../setup/prompter.js";
@@ -59,6 +61,11 @@ export interface AuthPrompter {
 /** Everything `lgtmoose auth` touches outside its own process. */
 export interface AuthDeps {
   configPath: string;
+  /**
+   * Docker compose's config, which `--mine --secrets-dir` reads: its `path`
+   * (`COMPOSE_CONFIG_PATH`, whatever LGTMOOSE_CONFIG says), read as JSON with `readJson`.
+   */
+  compose: { path: string; readJson: (path: string) => Promise<unknown> };
   files: Pick<SetupFiles, "exists" | "loadConfig">;
   prompter: AuthPrompter;
   credentials: (region: string) => CredentialStore;
@@ -155,8 +162,8 @@ Methods:
   remove <id>               Delete provider <id>'s credential (recoverable for 7 days)
   claude --mine, codex --mine, grok-build --mine, api-key --mine
                             Store your own credential for a personal provider (credentials:
-                            "personal" in lgtmoose.config.ts), for reviews of the pull requests
-                            you open. GitHub says who you are, from your GitHub token; it's
+                            "personal" in the config), for reviews of the pull requests you
+                            open. GitHub says who you are, from your GitHub token; it's
                             stored under your numeric GitHub user ID as
                             lgtmoose/person/<user id>/<provider id>, never anyone else's
   list --mine               Show which personal providers you've stored a credential for
@@ -164,7 +171,7 @@ Methods:
                             or one with --id (on AWS each secret is deleted after 7 days)
 
 Options:
-  --id <id>                 The provider in lgtmoose.config.ts to store it for (with --mine, a
+  --id <id>                 The provider in the config to store it for (with --mine, a
                             personal provider). Needed only when more than one provider uses
                             this method
   --paste                   claude: skip \`claude setup-token\` and paste a token you have
@@ -173,7 +180,8 @@ Options:
   --accept-vendor-terms     Don't ask before storing a subscription plan credential
   --mine                    Your own credential, for a personal provider, not a shared one
   --secrets-dir <dir>       With --mine: docker compose's people's secrets directory
-                            (deploy/compose/secrets/person), not AWS
+                            (deploy/compose/secrets/person), not AWS. The config is then
+                            deploy/compose/lgtmoose.config.json
   -y, --yes                 remove: don't ask for confirmation
   -h, --help
 `;
@@ -399,6 +407,29 @@ async function loadConfig(deps: AuthDeps): Promise<DeployConfig> {
     throw new AuthError(`No config at ${deps.configPath}. Run ${CLI} setup first.`);
   }
   return config;
+}
+
+/**
+ * The config a `--mine` command reads, and its file name for messages. With `--secrets-dir`
+ * (docker compose) it's the compose config (`deps.compose`), read as JSON without its `$schema`,
+ * never lgtmoose.config.ts; without, lgtmoose.config.ts as for every other command.
+ */
+async function loadMineConfig(
+  flags: Flags,
+  deps: AuthDeps,
+): Promise<{ config: DeployConfig; file: string }> {
+  if (flags.secretsDir === undefined) {
+    return { config: await loadConfig(deps), file: basename(deps.configPath) };
+  }
+  const { path, readJson } = deps.compose;
+  const config = await loadDeployConfig(deps.files, path, { readJson });
+  if (config === undefined) {
+    throw new AuthError(
+      `No config at ${path}. Under docker compose, copy deploy/compose/lgtmoose.config.example.json ` +
+        "to deploy/compose/lgtmoose.config.json (docs/compose.md).",
+    );
+  }
+  return { config, file: basename(path) };
 }
 
 const describeTargets = (targets: readonly Target[]) =>
@@ -638,6 +669,14 @@ function legacyClaude(config: DeployConfig): ProviderConfig {
 }
 
 /**
+ * How a changed lgtmoose.config.json takes effect under docker compose: a pointer to the one
+ * place the procedure lives. It re-checks the egress hosts and recreates the runner, the egress
+ * proxy and (if used) the dashboard, which read the config and `.env` only at start.
+ */
+const COMPOSE_APPLY_CONFIG =
+  'apply the config change as in docs/compose.md, "Applying a config change".';
+
+/**
  * The personal provider a `--mine` command stores for, and the auth method: the one `--id`
  * names, or the only personal provider that takes one of `targets`. With none in the config,
  * `auth claude --mine` stores for the deprecated personal Claude provider, as before personal
@@ -647,6 +686,8 @@ function pickPersonalProvider(
   config: DeployConfig,
   kind: MineKind,
   id: string | undefined,
+  file: string,
+  compose: boolean,
 ): { provider: ProviderConfig; auth: AuthMethod; configured: boolean } {
   const personal = personalProviders(config);
   const authFor = (provider: ProviderConfig) =>
@@ -657,10 +698,14 @@ function pickPersonalProvider(
     const named = personal.find((provider) => provider.id === id);
     if (named === undefined) {
       const shared = config.providers.some((provider) => provider.id === id);
+      // Under compose a shared credential is a file the runner reads, not a secret `auth` stores.
+      const storeShared = compose
+        ? `put its credential in deploy/compose/secrets/lgtmoose__provider__${id} (docs/compose.md, "Setting it up", step 2)`
+        : "store its credential without --mine";
       throw new AuthError(
         shared
-          ? `Provider "${id}" is shared: store its credential without --mine.`
-          : `lgtmoose.config.ts has no personal provider "${id}". Personal providers: ` +
+          ? `Provider "${id}" is shared: ${storeShared}.`
+          : `${file} has no personal provider "${id}". Personal providers: ` +
               `${personal.map((p) => p.id).join(", ") || "none"}.`,
       );
     }
@@ -687,12 +732,29 @@ function pickPersonalProvider(
   if (kind === MINE_KINDS.claude && personal.length === 0) {
     return { provider: legacyClaude(config), auth: "oauth-token", configured: false };
   }
+  const target = kind.targets[0];
+  if (compose) {
+    // lgtmoose.config.json: JSON the runner reads at start, so the example is JSON too.
+    const example = JSON.stringify({ id: target?.harness, ...target, credentials: "personal" });
+    throw new AuthError(
+      `No personal provider in ${file} takes ${kind.targets.map((t) => JSON.stringify(t)).join(" or ")}. ` +
+        `Add one to "providers", for example ${example}, then ${COMPOSE_APPLY_CONFIG}`,
+    );
+  }
   throw new AuthError(
-    `No personal provider in lgtmoose.config.ts takes ${describeTargets(kind.targets)}. Add one ` +
-      `with credentials: "personal", for example { id: "${kind.targets[0]?.harness}", harness: ` +
-      `"${kind.targets[0]?.harness}", credentials: "personal", auth: "${kind.targets[0]?.auth}" }, ` +
+    `No personal provider in ${file} takes ${describeTargets(kind.targets)}. Add one ` +
+      `with credentials: "personal", for example { id: "${target?.harness}", harness: ` +
+      `"${target?.harness}", credentials: "personal", auth: "${target?.auth}" }, ` +
       `then run ${CLI} deploy.`,
   );
+}
+
+/**
+ * ` --secrets-dir <dir>` when it was given, for the commands hints print: without it, the command
+ * they copy reads lgtmoose.config.ts and Secrets Manager, not docker compose's.
+ */
+function secretsDirArg(flags: Flags): string {
+  return flags.secretsDir === undefined ? "" : ` --secrets-dir ${shellQuote(flags.secretsDir)}`;
 }
 
 /** Where a person's credential is kept, for messages. */
@@ -709,25 +771,30 @@ function mineWhere(config: DeployConfig, flags: Flags, userId: number, providerI
  * under their numeric GitHub user ID and nobody else's: no option names another person.
  */
 async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<string> {
-  const config = await loadConfig(deps);
+  const { config, file } = await loadMineConfig(flags, deps);
   // `--access-token` stores that and nothing else, even where a sign-in comes first.
   const wanted: MineKind =
     flags.accessToken && kind === MINE_KINDS.codex
       ? { ...kind, targets: kind.targets.filter((target) => target.auth === "access-token") }
       : kind;
-  const { provider, auth, configured } = pickPersonalProvider(config, wanted, flags.id);
+  const { provider, auth, configured } = pickPersonalProvider(
+    config,
+    wanted,
+    flags.id,
+    file,
+    flags.secretsDir !== undefined,
+  );
   const me = await whoAmI(config.allowedOrgs, deps);
   deps.out(`GitHub says you're ${me.login} (user ID ${me.id}).\n`);
   // Hints name the provider, so they act on this credential alone: always, but for the old
   // Claude one, which works without (and may not be configured to take `--id`).
   const named = flags.id !== undefined || provider.id !== LEGACY_PERSONAL_PROVIDER_ID;
-  deps.out(
-    personalTokenWarning(CLI, {
-      harness: provider.harness,
-      auth,
-      ...(named ? { providerId: provider.id } : {}),
-    }),
-  );
+  // The removal hint names the provider, and the secrets directory under compose.
+  const target: RemoveTarget = {
+    ...(named ? { providerId: provider.id } : {}),
+    ...(flags.secretsDir === undefined ? {} : { secretsDir: shellQuote(flags.secretsDir) }),
+  };
+  deps.out(personalTokenWarning(CLI, { harness: provider.harness, auth, ...target }));
   const plan = isPlanCredential({ harness: provider.harness, auth });
   const what =
     provider.harness === "claude-code" && auth === "oauth-token" ? "token" : "credential";
@@ -778,7 +845,7 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
     outcome
   ];
   const where = mineWhere(config, flags, me.id, provider.id);
-  const remove = `Remove it with ${CLI} auth remove --mine${named ? ` --id ${provider.id}` : ""}.\n`;
+  const remove = `Remove it with ${CLI} auth remove --mine${named ? ` --id ${provider.id}` : ""}${secretsDirArg(flags)}.\n`;
   const label = `your ${noun}`;
   if (runnerCannotRead !== undefined && runnerCannotRead.length > 0) {
     // Compose: written as this user, mode 0600, so the runner (uid 10001) can't read it yet.
@@ -791,8 +858,11 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
   let off =
     "Reviews of the pull requests you open use it from now on; a limit or refusal on it moves them on to the next credential.\n";
   if (!configured) {
+    const none = `personalCredentials.claude is off and ${file} has no personal provider, so nothing uses it until one is added`;
     off =
-      "personalCredentials.claude is off and lgtmoose.config.ts has no personal provider, so nothing uses it until one is added and deployed.\n";
+      flags.secretsDir === undefined
+        ? `${none} and deployed.\n`
+        : `${none}. Then ${COMPOSE_APPLY_CONFIG}\n`;
   } else if (provider.id === LEGACY_PERSONAL_PROVIDER_ID) {
     off =
       "Reviews of the pull requests you open use it from now on; a limit or refusal on it moves them to the configured providers.\n";
@@ -837,7 +907,7 @@ function mineCommandFor(provider: Pick<ProviderConfig, "id" | "harness" | "authM
 
 /** `auth list --mine`: which personal providers the caller has stored a credential for. */
 async function authListMine(flags: Flags, deps: AuthDeps): Promise<string> {
-  const config = await loadConfig(deps);
+  const { config, file } = await loadMineConfig(flags, deps);
   const me = await whoAmI(undefined, deps);
   const store = personStore(config, flags, deps);
   const providers = personalProviders(config);
@@ -857,17 +927,19 @@ async function authListMine(flags: Flags, deps: AuthDeps): Promise<string> {
       const add = providers.includes(provider)
         ? command
         : command.replace(` --id ${provider.id}`, "");
-      lines.push(`${head}  nothing stored: ${add}`);
+      lines.push(`${head}  nothing stored: ${add}${secretsDirArg(flags)}`);
       continue;
     }
     const when =
       info.storedAt === undefined ? "" : `, stored ${info.storedAt.toISOString().slice(0, 10)}`;
     const old =
-      info.legacy === true ? ` (the old name: ${CLI} migrate person-secrets moves it)` : "";
+      info.legacy === true
+        ? ` (the old name: ${CLI} migrate person-secrets${secretsDirArg(flags)} moves it)`
+        : "";
     lines.push(`${head}  ${provider.harness}/${info.auth ?? "?"}${when}${old}`);
   }
   if (providers.length === 0) {
-    lines.push("", "No personal provider is in lgtmoose.config.ts, so nothing uses these.");
+    lines.push("", `No personal provider is in ${file}, so nothing uses these.`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -896,7 +968,7 @@ function revokeAdvice(ids: readonly string[]): string {
  * someone who left the org can still take theirs back.
  */
 async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
-  const config = await loadConfig(deps);
+  const { config, file } = await loadMineConfig(flags, deps);
   const me = await whoAmI(undefined, deps);
   const store = personStore(config, flags, deps);
   let ids = flags.id === undefined ? minePersonalIds(config) : [flags.id];
@@ -912,7 +984,7 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
   ) {
     // Not one in the config, and nothing stored for it (a provider since taken out still is).
     throw new AuthError(
-      `lgtmoose.config.ts has no personal provider "${flags.id}", and you have nothing stored ` +
+      `${file} has no personal provider "${flags.id}", and you have nothing stored ` +
         `for it. Personal providers: ${minePersonalIds(config).join(", ")}.`,
     );
   }
@@ -924,7 +996,7 @@ async function authRemoveMine(flags: Flags, deps: AuthDeps): Promise<string> {
     });
     if (!go) throw new AuthError("Nothing deleted.");
   }
-  const again = `${CLI} auth remove --mine${flags.id === undefined ? "" : ` --id ${flags.id}`}`;
+  const again = `${CLI} auth remove --mine${flags.id === undefined ? "" : ` --id ${flags.id}`}${secretsDirArg(flags)}`;
   const lines: string[] = [];
   const failed: string[] = [];
   let removed = false;
