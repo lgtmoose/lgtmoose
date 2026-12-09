@@ -36,6 +36,7 @@ afterEach(() => {
   cleanup();
   document.body.replaceChildren();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("the router", () => {
@@ -96,6 +97,27 @@ describe("the router", () => {
     start();
     expect((await screen.findByRole("alert")).textContent).toBe("The dashboard API answered 500.");
     expect(nav.childElementCount).toBe(8);
+  });
+
+  it("shows a page that throws while it renders as its error, keeps the navigation, and recovers on another page", async () => {
+    // React reports an error a boundary caught on the console; keep the test output quiet.
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    stubApi({
+      "GET /api/me": { body: ME },
+      // A reply missing a field the page reads.
+      "GET /api/usage": { body: { days: 30, providers: [], cooldowns: [] } },
+      "GET /api/repos": { body: REPOS },
+    });
+    window.location.hash = "#/usage";
+    start();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Cannot destructure property 'caps' of 'spend' as it is undefined.",
+    );
+    expect(nav.childElementCount).toBe(8);
+    expect(account.textContent).toBe("ada Sign out");
+    go("#/");
+    expect(await screen.findByRole("heading", { name: "Repositories" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("drops a load another has overtaken", async () => {
