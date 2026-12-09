@@ -8,7 +8,6 @@ import { readCommand } from "./env.js";
 import type { ControlDeps } from "./ports.js";
 import { verifyRunUrls } from "./presign.js";
 import {
-  ENVIRONMENT_NOT_DELIVERED,
   RUNNER_POLL_SECONDS,
   finishVerifyRun,
   prepareVerifyRun,
@@ -157,11 +156,15 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
       { ...f.deps, verifyRuns: runs.store },
       { verifyRunId: ID, installationId: 7 },
     );
-    // The run's own limit (20 minutes) and the start-up allowance (10), then it's stopped.
+    // The run's own limit (20 minutes) and the start-up allowance (10), then it's stopped. The
+    // workflow picks the run task by `image`, the repository's task role by `repo`, and fetch
+    // reads `secret`.
     expect(prepared).toEqual({
       run: true,
       image: "node24",
       polls: (30 * 60) / RUNNER_POLL_SECONDS,
+      repo: "acme/web",
+      secret: "lgtmoose/verify/acme/web/staging",
     });
     expect(f.cloned).toEqual([
       expect.objectContaining({
@@ -172,10 +175,22 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
     ]);
     expect(f.archived).toEqual([["package.json"]]);
     expect(f.files).toEqual([`runs/${ID}/checkout.tar.gz`]);
+    // The input never holds the environment's values: the runner task reads them.
     const input = JSON.parse(objects.get(verifyRunKeys(ID).input) ?? "{}");
     expect(input.env).toEqual({});
     expect(input.scenarios).toEqual(DOCUMENT);
     expect(runs.settled).toEqual([{ status: "running" }]);
+  });
+
+  it("names the role and the secret by the repository lowercased, as the stacks do", async () => {
+    const objects = new Map([[headKeys("Acme/Web", 12, HEAD).verifyPlan, PLAN]]);
+    const runs = fakeStore({ ...ROW, repo: "Acme/Web" });
+    await expect(
+      prepareVerifyRun(
+        { ...fakeDeps(objects).deps, verifyRuns: runs.store },
+        { verifyRunId: ID, installationId: 7 },
+      ),
+    ).resolves.toMatchObject({ repo: "acme/web", secret: "lgtmoose/verify/acme/web/staging" });
   });
 
   it("blocks a run with no scenarios for its head, and clones nothing", async () => {
@@ -209,7 +224,7 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
   });
 });
 
-describe("finishVerifyRun: never a pass while the environment isn't delivered", () => {
+describe("finishVerifyRun: records a blocked run, and leaves a completed one running", () => {
   const finish = async (result: string | undefined, error?: string) => {
     const objects = new Map<string, string>();
     if (result !== undefined) objects.set(verifyRunKeys(ID).result, result);
@@ -222,16 +237,14 @@ describe("finishVerifyRun: never a pass while the environment isn't delivered", 
     return runs.settled;
   };
 
-  it("records a run the runner completed as blocked: it ran without its environment's values", async () => {
+  it("leaves a run the runner completed as it is: its result isn't read into a pass or a fail yet", async () => {
     const completed = JSON.stringify({
       version: 1,
       status: "completed",
       summary: { pass: 0, fail: 0, blocked: 0 },
       scenarios: [],
     });
-    expect(await finish(completed)).toEqual([
-      { status: "blocked", reason: ENVIRONMENT_NOT_DELIVERED },
-    ]);
+    expect(await finish(completed)).toEqual([]);
   });
 
   it("keeps the runner's own reason for a run it blocked", async () => {

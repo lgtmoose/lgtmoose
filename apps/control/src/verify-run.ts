@@ -268,7 +268,7 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
       ok: true,
       reply:
         `Verify run started for ${pull.headSha.slice(0, 7)} with environment \`${block.environment}\`. ` +
-        "It runs without the environment's values for now, so its result is recorded as blocked, never as a pass." +
+        "Its result isn't posted yet." +
         usesNote(editsConfig, base),
     };
   }

@@ -193,8 +193,9 @@ export interface WorkflowStackProps extends StackProps {
   commandHint?: boolean;
   /**
    * The verify-run policy (`verify`, NIC-1319), for `@lgtmoose verify`. Left out: verify runs
-   * are off, and the conversation Lambda's environment is as it was before them. It grants no
-   * access: no role here can read a verify environment.
+   * are off, and the conversation Lambda's environment is as it was before them. With the
+   * runner, each repository in it gets its own runner task role, the only roles that may read a
+   * verify environment, each only its own repository's (NIC-1363).
    */
   verifyRuns?: VerifyRunsPolicy;
   /**
@@ -676,7 +677,7 @@ export class WorkflowStack extends Stack {
         : this.verifyRunner(props.verifyRunner, images, retention);
     this.verifyRunTasks = runner;
     this.verifyWorkflow =
-      runner === undefined || props.verifyRunner === undefined
+      runner === undefined || props.verifyRunner === undefined || props.verifyRuns === undefined
         ? undefined
         : new VerifyWorkflow(this, "VerifyWorkflow", {
             cluster: this.cluster,
@@ -687,6 +688,7 @@ export class WorkflowStack extends Stack {
             runner,
             runnerSubnets: props.sandboxSubnets,
             runnerSecurityGroup: props.verifyRunner.securityGroup,
+            repos: props.verifyRuns.repos,
             presignFunction: this.reviewWorkflow.presignFunction,
           });
     this.conversationFunction = this.conversation(props, retention);
@@ -737,10 +739,12 @@ export class WorkflowStack extends Stack {
    * The verify runner (NIC-1321, NIC-1358): one run task per base image (`VerifyRunTasks`), each
    * with fetch, the app and the executor. It shares nothing with the review sandboxes but the
    * cluster and the isolated subnets: its own task definitions, task role and execution role, and
-   * its own security group, whose only way out is the verify egress proxy. Its task role has no
-   * statements at all, so it can't reach GitHub, a model API, the database, the artifact bucket
-   * or any secret, a verify environment included. Its execution role pulls the images and writes
-   * the logs, and reads no secret. Every root filesystem is read-only, and the volumes go with
+   * its own security group, whose only way out is the verify egress proxy. Its own task role has
+   * no statements at all; the verify workflow starts each run as its repository's runner role
+   * instead, which may read that repository's verify environments and nothing else (NIC-1363).
+   * Neither can reach GitHub, a model API, the database or the artifact bucket. Its execution
+   * role pulls the images and writes the logs, and reads no secret: no `secrets` are given to a
+   * container. Every root filesystem is read-only, and the volumes go with
    * the task: nothing persists from one run to the next. The verify workflow starts it in
    * `sandboxSubnets` with its security group and no public IP; the outputs give both.
    */
