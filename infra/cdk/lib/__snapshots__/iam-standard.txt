@@ -7,7 +7,8 @@
 # - a condition, deletion or update policy, after its resource;
 # - each parameter, mapping, condition and rule, after its stack.
 # Imports read as the values they import, the stack's region and account as ⟪Region⟫ and
-# ⟪Account⟫, and an asset's hash, where CDK writes one, as ⟪Hash:<its first holder>⟫.
+# ⟪Account⟫, and an asset's hash, where CDK writes one, as ⟪Asset:<stack>/<its name>⟫,
+# as the stack's asset manifest names it.
 # A diff here is a change to what's deployed:
 # review it before updating with `vitest -u`.
 Lgtmoose-Api Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
@@ -50,7 +51,7 @@ Lgtmoose-Api/DefaultStageEE28A986 AutoDeploy true
 Lgtmoose-Api/DefaultStageEE28A986 DefaultRouteSettings {"ThrottlingBurstLimit":100,"ThrottlingRateLimit":50}
 Lgtmoose-Api/DefaultStageEE28A986 StageName "$default"
 Lgtmoose-Api/GatewayFunctionA7138035 Architectures ["arm64"]
-Lgtmoose-Api/GatewayFunctionA7138035 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Api/GatewayFunctionA7138035 Code⟫.zip"}
+Lgtmoose-Api/GatewayFunctionA7138035 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Api/GatewayFunction/Code⟫.zip"}
 Lgtmoose-Api/GatewayFunctionA7138035 Environment {"Variables":{"ALLOWED_ORGS":"acme","GITHUB_WEBHOOK_SECRET_ID":"lgtmoose/github-webhook-secret","JOB_QUEUE_URL":"⟪Ref:JobQueueEE3AD499⟫","LGTMOOSE_VERSION":"0.0.0"}}
 Lgtmoose-Api/GatewayFunctionA7138035 Handler "index.handler"
 Lgtmoose-Api/GatewayFunctionA7138035 LoggingConfig {"LogGroup":"⟪Ref:GatewayLogs64F6314F⟫"}
@@ -83,7 +84,7 @@ Lgtmoose-Api/JobQueuePolicy1B11027A Queues ["⟪Ref:JobQueueEE3AD499⟫"]
 Lgtmoose-Dashboard Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
 Lgtmoose-Dashboard Rules/CheckBootstrapVersion {"Assertions":[{"Assert":{"Fn::Not":[{"Fn::Contains":[["1","2","3","4","5"],"⟪Ref:BootstrapVersion⟫"]}]},"AssertDescription":"CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."}]}
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Architectures ["arm64"]
-Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Code⟫.zip"}
+Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Dashboard/Custom::CDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C/Code⟫.zip"}
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Environment {"Variables":{"AWS_CA_BUNDLE":"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"}}
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Handler "index.handler"
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Layers ["⟪Ref:SiteDeploymentAwsCliLayerADBDEF4E⟫"]
@@ -95,7 +96,7 @@ Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServ
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265 {"Action":["s3:Abort*","s3:DeleteObject*","s3:GetBucket*","s3:GetObject*","s3:List*","s3:PutObject","s3:PutObjectLegalHold","s3:PutObjectRetention","s3:PutObjectTagging","s3:PutObjectVersionTagging"],"Effect":"Allow","Resource":["⟪GetAtt:SiteBucket397A1860.Arn⟫","⟪GetAtt:SiteBucket397A1860.Arn⟫/*"]}
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265 {"Action":["s3:GetBucket*","s3:GetObject*","s3:List*"],"Effect":"Allow","Resource":["arn:⟪Partition⟫:s3:::cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","arn:⟪Partition⟫:s3:::cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫/*"]}
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRoleDefaultPolicy88902FDF Roles ["⟪Ref:CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265⟫"]
-Lgtmoose-Dashboard/CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Dashboard/CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F Code⟫.zip"}
+Lgtmoose-Dashboard/CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Dashboard/Lgtmoose-Dashboard/Custom::S3AutoDeleteObjectsCustomResourceProvider Code⟫.zip"}
 Lgtmoose-Dashboard/CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F Handler "index.handler"
 Lgtmoose-Dashboard/CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F Role "⟪GetAtt:CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092.Arn⟫"
 Lgtmoose-Dashboard/CustomS3AutoDeleteObjectsCustomResourceProviderHandler9D90184F Runtime "nodejs24.x"
@@ -105,7 +106,7 @@ Lgtmoose-Dashboard/DashboardApi9FF75625 Description "LGTMoose dashboard API, ser
 Lgtmoose-Dashboard/DashboardApi9FF75625 Name "DashboardApi"
 Lgtmoose-Dashboard/DashboardApi9FF75625 ProtocolType "HTTP"
 Lgtmoose-Dashboard/DashboardApiFunction06980FFF Architectures ["arm64"]
-Lgtmoose-Dashboard/DashboardApiFunction06980FFF Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Dashboard/DashboardApiFunction06980FFF Code⟫.zip"}
+Lgtmoose-Dashboard/DashboardApiFunction06980FFF Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Dashboard/DashboardApiFunction/Code⟫.zip"}
 Lgtmoose-Dashboard/DashboardApiFunction06980FFF Environment {"Variables":{"ALLOWED_ORGS":"acme","ARTIFACT_BUCKET":"⟪Ref:Lgtmoose-Data/Artifacts82DD59A1⟫","DATABASE_NAME":"lgtmoose","DATABASE_SECRET_ARN":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫","LGTMOOSE_BUDGETS":"{\"perPullRequest\":{},\"prices\":{}}","LGTMOOSE_PERSONAL_CREDENTIALS":"false","LGTMOOSE_SHADOW":"true","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem","OAUTH_SECRET_ID":"lgtmoose/github-app-oauth","ORIGIN_PARAMETER_NAME":"/lgtmoose/dashboard/origin","SIGNING_KEY_SECRET_ARN":"⟪Ref:SigningKeyEEFC2790⟫"}}
 Lgtmoose-Dashboard/DashboardApiFunction06980FFF Handler "index.handler"
 Lgtmoose-Dashboard/DashboardApiFunction06980FFF LoggingConfig {"LogGroup":"⟪Ref:DashboardApiLogs1CB09409⟫"}
@@ -178,7 +179,7 @@ Lgtmoose-Dashboard/SiteBucketPolicy3AC1D0F8 Bucket "⟪Ref:SiteBucket397A1860⟫
 Lgtmoose-Dashboard/SiteBucketPolicy3AC1D0F8 PolicyDocument {"Action":"s3:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":["⟪GetAtt:SiteBucket397A1860.Arn⟫","⟪GetAtt:SiteBucket397A1860.Arn⟫/*"]}
 Lgtmoose-Dashboard/SiteBucketPolicy3AC1D0F8 PolicyDocument {"Action":"s3:GetObject","Condition":{"StringEquals":{"AWS:SourceArn":"arn:⟪Partition⟫:cloudfront::⟪Account⟫:distribution/⟪Ref:Distribution830FAC52⟫"}},"Effect":"Allow","Principal":{"Service":"cloudfront.amazonaws.com"},"Resource":"⟪GetAtt:SiteBucket397A1860.Arn⟫/*"}
 Lgtmoose-Dashboard/SiteBucketPolicy3AC1D0F8 PolicyDocument {"Action":["s3:DeleteObject*","s3:GetBucket*","s3:List*","s3:PutBucketPolicy"],"Effect":"Allow","Principal":{"AWS":"⟪GetAtt:CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092.Arn⟫"},"Resource":["⟪GetAtt:SiteBucket397A1860.Arn⟫","⟪GetAtt:SiteBucket397A1860.Arn⟫/*"]}
-Lgtmoose-Dashboard/SiteDeploymentAwsCliLayerADBDEF4E Content {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Dashboard/SiteDeploymentAwsCliLayerADBDEF4E Content⟫.zip"}
+Lgtmoose-Dashboard/SiteDeploymentAwsCliLayerADBDEF4E Content {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Dashboard/SiteDeployment/AwsCliLayer/Code⟫.zip"}
 Lgtmoose-Dashboard/SiteDeploymentAwsCliLayerADBDEF4E Description "/opt/awscli/aws"
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 DeletionPolicy "Delete"
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 DestinationBucketName "⟪Ref:SiteBucket397A1860⟫"
@@ -188,7 +189,7 @@ Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 OutputObjectKeys true
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 Prune true
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 ServiceToken "⟪GetAtt:CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536.Arn⟫"
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 SourceBucketNames ["cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫"]
-Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 SourceObjectKeys ["⟪Hash:Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 SourceObjectKeys⟫.zip"]
+Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 SourceObjectKeys ["⟪Asset:Lgtmoose-Dashboard/SiteDeployment/Asset1⟫.zip"]
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 UpdateReplacePolicy "Delete"
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 WaitForDistributionInvalidation true
 Lgtmoose-Data Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
@@ -265,7 +266,7 @@ Lgtmoose-Data/LgtmooseDataDatabaseSecret8281C14A3fdaad7efa858a3daf9490cf0a702aeb
 Lgtmoose-Data/LgtmooseDataDatabaseSecret8281C14A3fdaad7efa858a3daf9490cf0a702aeb Description "Generated by the CDK for stack: ⟪Ref:AWS::StackName⟫"
 Lgtmoose-Data/LgtmooseDataDatabaseSecret8281C14A3fdaad7efa858a3daf9490cf0a702aeb GenerateSecretString {"ExcludeCharacters":" %+~`#$&*()|[]{}:;<>?!'/@\"\\","GenerateStringKey":"password","PasswordLength":30,"SecretStringTemplate":"{\"username\":\"lgtmoose\"}"}
 Lgtmoose-Data/LgtmooseDataDatabaseSecret8281C14A3fdaad7efa858a3daf9490cf0a702aeb UpdateReplacePolicy "Retain"
-Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Code⟫.zip"}
+Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8a/Code⟫.zip"}
 Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Handler "index.handler"
 Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Role "⟪GetAtt:LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB.Arn⟫"
 Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Runtime "nodejs24.x"
@@ -274,7 +275,7 @@ Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB tr
 Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB {"Action":["logs:DeleteRetentionPolicy","logs:PutRetentionPolicy"],"Effect":"Allow","Resource":"*"}
 Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRoleDefaultPolicyADDA7DEB Roles ["⟪Ref:LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB⟫"]
 Lgtmoose-Data/MigrateFunction86058513 Architectures ["arm64"]
-Lgtmoose-Data/MigrateFunction86058513 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Data/MigrateFunction86058513 Code⟫.zip"}
+Lgtmoose-Data/MigrateFunction86058513 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Data/MigrateFunction/Code⟫.zip"}
 Lgtmoose-Data/MigrateFunction86058513 Environment {"Variables":{"DATABASE_NAME":"lgtmoose","DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
 Lgtmoose-Data/MigrateFunction86058513 Handler "index.handler"
 Lgtmoose-Data/MigrateFunction86058513 Role "⟪GetAtt:MigrateFunctionServiceRole09E2C13E.Arn⟫"
@@ -284,7 +285,7 @@ Lgtmoose-Data/MigrateFunctionServiceRole09E2C13E ManagedPolicyArns ["arn:⟪Part
 Lgtmoose-Data/MigrateFunctionServiceRole09E2C13E trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Data/MigrateFunctionServiceRole09E2C13E {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}
 Lgtmoose-Data/MigrateFunctionServiceRoleDefaultPolicyDA7D4EFF Roles ["⟪Ref:MigrateFunctionServiceRole09E2C13E⟫"]
-Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Code⟫.zip"}
+Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Data/MigrateProvider/framework-onEvent/Code⟫.zip"}
 Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Environment {"Variables":{"USER_ON_EVENT_FUNCTION_ARN":"⟪GetAtt:MigrateFunction86058513.Arn⟫"}}
 Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Handler "framework.onEvent"
 Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 LoggingConfig {"ApplicationLogLevel":"FATAL","LogFormat":"JSON"}
@@ -299,7 +300,7 @@ Lgtmoose-Data/Migrations DeletionPolicy "Delete"
 Lgtmoose-Data/Migrations ServiceToken "⟪GetAtt:MigrateProviderframeworkonEvent252E0912.Arn⟫"
 Lgtmoose-Data/Migrations UpdateReplacePolicy "Delete"
 Lgtmoose-Data/Migrations databaseEndpoint "⟪GetAtt:DatabaseB269D8BB.Endpoint.Address⟫"
-Lgtmoose-Data/Migrations migrationsHash "⟪Hash:Lgtmoose-Data/Migrations migrationsHash⟫"
+Lgtmoose-Data/Migrations migrationsHash "⟪Asset:migrations directory⟫"
 Lgtmoose-Meta Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
 Lgtmoose-Meta Rules/CheckBootstrapVersion {"Assertions":[{"Assert":{"Fn::Not":[{"Fn::Contains":[["1","2","3","4","5"],"⟪Ref:BootstrapVersion⟫"]}]},"AssertDescription":"CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."}]}
 Lgtmoose-Meta/Version6A868472 Description "Deployed LGTMoose version"
@@ -308,7 +309,7 @@ Lgtmoose-Meta/Version6A868472 Type "String"
 Lgtmoose-Meta/Version6A868472 Value "0.0.0"
 Lgtmoose-Network Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
 Lgtmoose-Network Rules/CheckBootstrapVersion {"Assertions":[{"Assert":{"Fn::Not":[{"Fn::Contains":[["1","2","3","4","5"],"⟪Ref:BootstrapVersion⟫"]}]},"AssertDescription":"CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."}]}
-Lgtmoose-Network/AWS679f53fac002430cb0da5b7982bd22872D164C4C Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Network/AWS679f53fac002430cb0da5b7982bd22872D164C4C Code⟫.zip"}
+Lgtmoose-Network/AWS679f53fac002430cb0da5b7982bd22872D164C4C Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Network/AWS679f53fac002430cb0da5b7982bd2287/Code⟫.zip"}
 Lgtmoose-Network/AWS679f53fac002430cb0da5b7982bd22872D164C4C Handler "index.handler"
 Lgtmoose-Network/AWS679f53fac002430cb0da5b7982bd22872D164C4C Role "⟪GetAtt:AWS679f53fac002430cb0da5b7982bd2287ServiceRoleC1EA0FF2.Arn⟫"
 Lgtmoose-Network/AWS679f53fac002430cb0da5b7982bd22872D164C4C Runtime "nodejs24.x"
@@ -481,7 +482,7 @@ Lgtmoose-Proxy/ServiceD69D759B LaunchType "FARGATE"
 Lgtmoose-Proxy/ServiceD69D759B NetworkConfiguration {"AwsvpcConfiguration":{"AssignPublicIp":"DISABLED","SecurityGroups":["⟪GetAtt:Lgtmoose-Network/ProxySgDFD428A2.GroupId⟫"],"Subnets":["⟪Ref:Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:Lgtmoose-Network/VpcappSubnet2Subnet2449FB56⟫"]}}
 Lgtmoose-Proxy/ServiceD69D759B ServiceRegistries [{"RegistryArn":"⟪GetAtt:ServiceCloudmapService046058A4.Arn⟫"}]
 Lgtmoose-Proxy/ServiceD69D759B TaskDefinition "⟪Ref:Task79114B6B⟫"
-Lgtmoose-Proxy/Task79114B6B ContainerDefinitions [{"Environment":[{"Name":"ALLOWED_HOSTS","Value":"api.anthropic.com"},{"Name":"PORT","Value":"3128"}],"Essential":true,"HealthCheck":{"Command":["CMD","node","-e","fetch(\"http://127.0.0.1:3128/healthz\").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"],"Interval":30,"Retries":3,"StartPeriod":10,"Timeout":5},"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫:⟪Hash:Lgtmoose-Proxy/Task79114B6B ContainerDefinitions⟫","LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:Logs6819BB44⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"egress-proxy"}},"Name":"Proxy","PortMappings":[{"ContainerPort":3128,"Protocol":"tcp"}],"ReadonlyRootFilesystem":true,"User":"node"}]
+Lgtmoose-Proxy/Task79114B6B ContainerDefinitions [{"Environment":[{"Name":"ALLOWED_HOSTS","Value":"api.anthropic.com"},{"Name":"PORT","Value":"3128"}],"Essential":true,"HealthCheck":{"Command":["CMD","node","-e","fetch(\"http://127.0.0.1:3128/healthz\").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"],"Interval":30,"Retries":3,"StartPeriod":10,"Timeout":5},"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫:⟪Asset:Lgtmoose-Proxy/Task/Proxy/AssetImage⟫","LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:Logs6819BB44⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"egress-proxy"}},"Name":"Proxy","PortMappings":[{"ContainerPort":3128,"Protocol":"tcp"}],"ReadonlyRootFilesystem":true,"User":"node"}]
 Lgtmoose-Proxy/Task79114B6B Cpu "256"
 Lgtmoose-Proxy/Task79114B6B ExecutionRoleArn "⟪GetAtt:TaskExecutionRoleEF964934.Arn⟫"
 Lgtmoose-Proxy/Task79114B6B Family "LgtmooseProxyTask0C00E442"
@@ -498,7 +499,7 @@ Lgtmoose-Proxy/TaskExecutionRoleEF964934 {"Action":["logs:CreateLogStream","logs
 Lgtmoose-Proxy/TaskTaskRoleE98524A1 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"}}
 Lgtmoose-Workflow Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
 Lgtmoose-Workflow Rules/CheckBootstrapVersion {"Assertions":[{"Assert":{"Fn::Not":[{"Fn::Contains":[["1","2","3","4","5"],"⟪Ref:BootstrapVersion⟫"]}]},"AssertDescription":"CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."}]}
-Lgtmoose-Workflow/ControlTask1543F403 ContainerDefinitions [{"Environment":[{"Name":"ARTIFACT_BUCKET","Value":"⟪Ref:Lgtmoose-Data/Artifacts82DD59A1⟫"},{"Name":"DATABASE_SECRET_ARN","Value":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫"},{"Name":"DATABASE_NAME","Value":"lgtmoose"},{"Name":"LGTMOOSE_DATABASE_CA_FILE","Value":"/etc/ssl/rds-global-bundle.pem"},{"Name":"GITHUB_APP_SECRET_ARN","Value":"lgtmoose/github-app"},{"Name":"LGTMOOSE_REVIEWER_MODEL","Value":"sonnet"},{"Name":"LGTMOOSE_BATCH_TIMEOUT_MS","Value":"1200000"},{"Name":"LGTMOOSE_SHADOW","Value":"true"},{"Name":"LGTMOOSE_MAX_REPLY_JUDGEMENTS","Value":"10"},{"Name":"LGTMOOSE_MAX_EXPLANATIONS","Value":"5"},{"Name":"LGTMOOSE_COMMAND_ALIASES","Value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4"},{"Name":"LGTMOOSE_EMBEDDINGS","Value":"none"},{"Name":"LGTMOOSE_TICKETS","Value":"none"},{"Name":"LGTMOOSE_MAX_PENDING_LEARNINGS","Value":"5"},{"Name":"LGTMOOSE_BOOTSTRAP_MAX_COST_USD","Value":"5"},{"Name":"LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD","Value":"2"},{"Name":"LGTMOOSE_BUDGETS","Value":"{\"perPullRequest\":{},\"prices\":{}}"},{"Name":"LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER","Value":"/lgtmoose/dashboard/origin"}],"Essential":true,"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫:⟪Hash:Lgtmoose-Workflow/ControlTask1543F403 ContainerDefinitions⟫","LinuxParameters":{"Capabilities":{"Drop":["AUDIT_WRITE","CHOWN","DAC_OVERRIDE","FOWNER","FSETID","KILL","MKNOD","NET_BIND_SERVICE","NET_RAW","SETFCAP","SYS_CHROOT"]},"InitProcessEnabled":false},"LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:ControlTaskLogs4F56CDD8⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"control"}},"MountPoints":[{"ContainerPath":"/work","ReadOnly":false,"SourceVolume":"work"},{"ContainerPath":"/tmp","ReadOnly":false,"SourceVolume":"tmp"}],"Name":"control","ReadonlyRootFilesystem":true,"User":"0"}]
+Lgtmoose-Workflow/ControlTask1543F403 ContainerDefinitions [{"Environment":[{"Name":"ARTIFACT_BUCKET","Value":"⟪Ref:Lgtmoose-Data/Artifacts82DD59A1⟫"},{"Name":"DATABASE_SECRET_ARN","Value":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫"},{"Name":"DATABASE_NAME","Value":"lgtmoose"},{"Name":"LGTMOOSE_DATABASE_CA_FILE","Value":"/etc/ssl/rds-global-bundle.pem"},{"Name":"GITHUB_APP_SECRET_ARN","Value":"lgtmoose/github-app"},{"Name":"LGTMOOSE_REVIEWER_MODEL","Value":"sonnet"},{"Name":"LGTMOOSE_BATCH_TIMEOUT_MS","Value":"1200000"},{"Name":"LGTMOOSE_SHADOW","Value":"true"},{"Name":"LGTMOOSE_MAX_REPLY_JUDGEMENTS","Value":"10"},{"Name":"LGTMOOSE_MAX_EXPLANATIONS","Value":"5"},{"Name":"LGTMOOSE_COMMAND_ALIASES","Value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4"},{"Name":"LGTMOOSE_EMBEDDINGS","Value":"none"},{"Name":"LGTMOOSE_TICKETS","Value":"none"},{"Name":"LGTMOOSE_MAX_PENDING_LEARNINGS","Value":"5"},{"Name":"LGTMOOSE_BOOTSTRAP_MAX_COST_USD","Value":"5"},{"Name":"LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD","Value":"2"},{"Name":"LGTMOOSE_BUDGETS","Value":"{\"perPullRequest\":{},\"prices\":{}}"},{"Name":"LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER","Value":"/lgtmoose/dashboard/origin"}],"Essential":true,"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫:⟪Asset:Lgtmoose-Workflow/ControlTask/control/AssetImage⟫","LinuxParameters":{"Capabilities":{"Drop":["AUDIT_WRITE","CHOWN","DAC_OVERRIDE","FOWNER","FSETID","KILL","MKNOD","NET_BIND_SERVICE","NET_RAW","SETFCAP","SYS_CHROOT"]},"InitProcessEnabled":false},"LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:ControlTaskLogs4F56CDD8⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"control"}},"MountPoints":[{"ContainerPath":"/work","ReadOnly":false,"SourceVolume":"work"},{"ContainerPath":"/tmp","ReadOnly":false,"SourceVolume":"tmp"}],"Name":"control","ReadonlyRootFilesystem":true,"User":"0"}]
 Lgtmoose-Workflow/ControlTask1543F403 Cpu "1024"
 Lgtmoose-Workflow/ControlTask1543F403 EphemeralStorage {"SizeInGiB":50}
 Lgtmoose-Workflow/ControlTask1543F403 ExecutionRoleArn "⟪GetAtt:ControlTaskExecutionRoleBF328382.Arn⟫"
@@ -544,7 +545,7 @@ Lgtmoose-Workflow/ConversationDeadLetterQueueA52E6CD4 UpdateReplacePolicy "Delet
 Lgtmoose-Workflow/ConversationDeadLetterQueuePolicy95574ABC PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:ConversationDeadLetterQueueA52E6CD4.Arn⟫"}
 Lgtmoose-Workflow/ConversationDeadLetterQueuePolicy95574ABC Queues ["⟪Ref:ConversationDeadLetterQueueA52E6CD4⟫"]
 Lgtmoose-Workflow/ConversationFunction7337ABEA Architectures ["arm64"]
-Lgtmoose-Workflow/ConversationFunction7337ABEA Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Workflow/ConversationFunction7337ABEA Code⟫.zip"}
+Lgtmoose-Workflow/ConversationFunction7337ABEA Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Workflow/ConversationFunction/Code⟫.zip"}
 Lgtmoose-Workflow/ConversationFunction7337ABEA Environment {"Variables":{"ARTIFACT_BUCKET":"⟪Ref:Lgtmoose-Data/Artifacts82DD59A1⟫","DATABASE_NAME":"lgtmoose","DATABASE_SECRET_ARN":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫","GITHUB_APP_SECRET_ARN":"lgtmoose/github-app","JOB_QUEUE_URL":"⟪Ref:Lgtmoose-Api/JobQueueEE3AD499⟫","LGTMOOSE_COMMAND_ALIASES":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4","LGTMOOSE_COMMAND_HINT":"true","LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD":"2","LGTMOOSE_MAX_EXPLANATIONS":"5","LGTMOOSE_MAX_PENDING_LEARNINGS":"5","LGTMOOSE_SHADOW":"true","LGTMOOSE_VERIFY_RUNS":"acme/wwwwwwwwww-00,acme/wwwwwwwwww-01,acme/wwwwwwwwww-02,acme/wwwwwwwwww-03,acme/wwwwwwwwww-04,acme/wwwwwwwwww-05,acme/wwwwwwwwww-06,acme/wwwwwwwwww-07,acme/wwwwwwwwww-08,acme/wwwwwwwwww-09,acme/wwwwwwwwww-10,acme/wwwwwwwwww-11,acme/wwwwwwwwww-12,acme/wwwwwwwwww-13,acme/wwwwwwwwww-14,acme/wwwwwwwwww-15,acme/wwwwwwwwww-16,acme/wwwwwwwwww-17,acme/wwwwwwwwww-18,acme/wwwwwwwwww-19,acme/wwwwwwwwww-20,acme/wwwwwwwwww-21,acme/wwwwwwwwww-22,acme/wwwwwwwwww-23,acme/wwwwwwwwww-24,acme/wwwwwwwwww-25,acme/wwwwwwwwww-26,acme/wwwwwwwwww-27,acme/wwwwwwwwww-28,acme/wwwwwwwwww-29,acme/wwwwwwwwww-30,acme/wwwwwwwwww-31,acme/wwwwwwwwww-32,acme/wwwwwwwwww-33,acme/wwwwwwwwww-34,acme/wwwwwwwwww-35,acme/wwwwwwwwww-36,acme/wwwwwwwwww-37,acme/wwwwwwwwww-38,acme/wwwwwwwwww-39,acme/wwwwwwwwww-40,acme/wwwwwwwwww-41,acme/wwwwwwwwww-42,acme/wwwwwwwwww-43,acme/wwwwwwwwww-44,acme/wwwwwwwwww-45,acme/wwwwwwwwww-46,acme/wwwwwwwwww-47,acme/wwwwwwwwww-48,acme/wwwwwwwwww-49;api.staging.example.com,h00.xxxxxxxxxx.example.com,h01.xxxxxxxxxx.example.com,h02.xxxxxxxxxx.example.com,h03.xxxxxxxxxx.example.com,h04.xxxxxxxxxx.example.com,h05.xxxxxxxxxx.example.com,h06.xxxxxxxxxx.example.com,h07.xxxxxxxxxx.example.com,h08.xxxxxxxxxx.example.com,h09.xxxxxxxxxx.example.com,h10.xxxxxxxxxx.example.com,h11.xxxxxxxxxx.example.com,h12.xxxxxxxxxx.example.com,h13.xxxxxxxxxx.example.com,h14.xxxxxxxxxx.example.com,h15.xxxxxxxxxx.example.com,h16.xxxxxxxxxx.example.com,h17.xxxxxxxxxx.example.com,h18.xxxxxxxxxx.example.com","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
 Lgtmoose-Workflow/ConversationFunction7337ABEA Handler "index.handler"
 Lgtmoose-Workflow/ConversationFunction7337ABEA LoggingConfig {"LogGroup":"⟪Ref:ConversationLogs69722CBC⟫"}
@@ -588,7 +589,7 @@ Lgtmoose-Workflow/CredentialAlarmclaude4219D231 Statistic "Maximum"
 Lgtmoose-Workflow/CredentialAlarmclaude4219D231 Threshold 1
 Lgtmoose-Workflow/CredentialAlarmclaude4219D231 TreatMissingData "notBreaching"
 Lgtmoose-Workflow/CredentialHealthFunctionE8B11447 Architectures ["arm64"]
-Lgtmoose-Workflow/CredentialHealthFunctionE8B11447 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Workflow/CredentialHealthFunctionE8B11447 Code⟫.zip"}
+Lgtmoose-Workflow/CredentialHealthFunctionE8B11447 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Workflow/CredentialHealthFunction/Code⟫.zip"}
 Lgtmoose-Workflow/CredentialHealthFunctionE8B11447 Environment {"Variables":{"LGTMOOSE_CREDENTIALS":"{\"claude\":{\"secretId\":\"lgtmoose/provider/claude\",\"auth\":\"oauth-token\",\"limit\":2}}","LGTMOOSE_MODEL_CHECKS":"[]"}}
 Lgtmoose-Workflow/CredentialHealthFunctionE8B11447 Handler "index.handler"
 Lgtmoose-Workflow/CredentialHealthFunctionE8B11447 LoggingConfig {"LogGroup":"⟪Ref:CredentialHealthLogs9BA1BF31⟫"}
@@ -607,7 +608,7 @@ Lgtmoose-Workflow/CredentialHealthSchedule16CF395E ScheduleExpressionTimezone "E
 Lgtmoose-Workflow/CredentialHealthSchedule16CF395E State "ENABLED"
 Lgtmoose-Workflow/CredentialHealthSchedule16CF395E Target {"Arn":"⟪GetAtt:CredentialHealthFunctionE8B11447.Arn⟫","RetryPolicy":{"MaximumEventAgeInSeconds":86400,"MaximumRetryAttempts":2},"RoleArn":"⟪GetAtt:SchedulerRoleForTarget50cd8c9DBB3373.Arn⟫"}
 Lgtmoose-Workflow/DispatchFunction3BD6E874 Architectures ["arm64"]
-Lgtmoose-Workflow/DispatchFunction3BD6E874 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Workflow/DispatchFunction3BD6E874 Code⟫.zip"}
+Lgtmoose-Workflow/DispatchFunction3BD6E874 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Workflow/DispatchFunction/Code⟫.zip"}
 Lgtmoose-Workflow/DispatchFunction3BD6E874 Environment {"Variables":{"CONVERSATION_QUEUE_URL":"⟪Ref:ConversationQueue15491B6D⟫","DATABASE_NAME":"lgtmoose","DATABASE_SECRET_ARN":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫","DEAD_LETTER_QUEUE_URL":"⟪Ref:Lgtmoose-Api/JobDeadLetterQueue4B560BCC⟫","LGTMOOSE_REVIEW_DEBOUNCE_SECONDS":"60","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem","STATE_MACHINE_ARN":"⟪Ref:ReviewStateMachineCFBDE53B⟫"}}
 Lgtmoose-Workflow/DispatchFunction3BD6E874 Handler "index.handler"
 Lgtmoose-Workflow/DispatchFunction3BD6E874 LoggingConfig {"LogGroup":"⟪Ref:DispatchLogsD81576BD⟫"}
@@ -631,7 +632,7 @@ Lgtmoose-Workflow/DispatchFunctionSqsEventSourceLgtmooseApiJobQueueFADFE593FB6D4
 Lgtmoose-Workflow/DispatchLogsD81576BD DeletionPolicy "Delete"
 Lgtmoose-Workflow/DispatchLogsD81576BD UpdateReplacePolicy "Delete"
 Lgtmoose-Workflow/LearningsSyncFunction65E7C305 Architectures ["arm64"]
-Lgtmoose-Workflow/LearningsSyncFunction65E7C305 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Workflow/LearningsSyncFunction65E7C305 Code⟫.zip"}
+Lgtmoose-Workflow/LearningsSyncFunction65E7C305 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Workflow/LearningsSyncFunction/Code⟫.zip"}
 Lgtmoose-Workflow/LearningsSyncFunction65E7C305 Environment {"Variables":{"ALLOWED_ORGS":"acme","DATABASE_NAME":"lgtmoose","DATABASE_SECRET_ARN":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫","GITHUB_APP_SECRET_ARN":"lgtmoose/github-app","LGTMOOSE_COMMAND_ALIASES":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa4","LGTMOOSE_SHADOW":"true","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
 Lgtmoose-Workflow/LearningsSyncFunction65E7C305 Handler "index.handler"
 Lgtmoose-Workflow/LearningsSyncFunction65E7C305 LoggingConfig {"LogGroup":"⟪Ref:LearningsSyncLogs8293ECE5⟫"}
@@ -653,7 +654,7 @@ Lgtmoose-Workflow/LearningsSyncScheduleA5CA5A19 ScheduleExpressionTimezone "Etc/
 Lgtmoose-Workflow/LearningsSyncScheduleA5CA5A19 State "ENABLED"
 Lgtmoose-Workflow/LearningsSyncScheduleA5CA5A19 Target {"Arn":"⟪GetAtt:LearningsSyncFunction65E7C305.Arn⟫","RetryPolicy":{"MaximumEventAgeInSeconds":86400,"MaximumRetryAttempts":0},"RoleArn":"⟪GetAtt:SchedulerRoleForTargetdad7bbE7FDE99A.Arn⟫"}
 Lgtmoose-Workflow/ReconcileFunction30829CB6 Architectures ["arm64"]
-Lgtmoose-Workflow/ReconcileFunction30829CB6 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Workflow/ReconcileFunction30829CB6 Code⟫.zip"}
+Lgtmoose-Workflow/ReconcileFunction30829CB6 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Workflow/ReconcileFunction/Code⟫.zip"}
 Lgtmoose-Workflow/ReconcileFunction30829CB6 Environment {"Variables":{"ALLOWED_ORGS":"acme","ARTIFACT_BUCKET":"⟪Ref:Lgtmoose-Data/Artifacts82DD59A1⟫","DATABASE_NAME":"lgtmoose","DATABASE_SECRET_ARN":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫","FEEDBACK_ACCEPTANCE_THRESHOLD":"0.5","FEEDBACK_MAX_COMMENTS":"100","FEEDBACK_MIN_SAMPLES":"3","GITHUB_APP_SECRET_ARN":"lgtmoose/github-app","JOB_QUEUE_URL":"⟪Ref:Lgtmoose-Api/JobQueueEE3AD499⟫","LGTMOOSE_BOOTSTRAP_MAX_COST_USD":"5","LGTMOOSE_BUDGETS":"{\"perPullRequest\":{},\"prices\":{}}","LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD":"2","LGTMOOSE_MAX_PENDING_LEARNINGS":"5","LGTMOOSE_SHADOW":"true","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem","RECONCILE_LOOKBACK_HOURS":"24","STATE_MACHINE_ARN":"⟪Ref:ReviewStateMachineCFBDE53B⟫"}}
 Lgtmoose-Workflow/ReconcileFunction30829CB6 Handler "index.handler"
 Lgtmoose-Workflow/ReconcileFunction30829CB6 LoggingConfig {"LogGroup":"⟪Ref:ReconcileLogs36C88C19⟫"}
@@ -683,7 +684,7 @@ Lgtmoose-Workflow/ReconcileSchedule3E7728F7 State "ENABLED"
 Lgtmoose-Workflow/ReconcileSchedule3E7728F7 Target {"Arn":"⟪GetAtt:ReconcileFunction30829CB6.Arn⟫","RetryPolicy":{"MaximumEventAgeInSeconds":86400,"MaximumRetryAttempts":0},"RoleArn":"⟪GetAtt:SchedulerRoleForTarget55debfE07298B4.Arn⟫"}
 Lgtmoose-Workflow/ReviewBrokerExecutionPolicyB1A7466A Roles ["⟪Ref:ReviewBrokerFunctionServiceRole6DA21248⟫"]
 Lgtmoose-Workflow/ReviewBrokerFunctionB8D6B66C Architectures ["arm64"]
-Lgtmoose-Workflow/ReviewBrokerFunctionB8D6B66C Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Workflow/ReviewBrokerFunctionB8D6B66C Code⟫.zip"}
+Lgtmoose-Workflow/ReviewBrokerFunctionB8D6B66C Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Workflow/Review/BrokerFunction/Code⟫.zip"}
 Lgtmoose-Workflow/ReviewBrokerFunctionB8D6B66C Environment {"Variables":{"ARTIFACT_BUCKET":"⟪Ref:Lgtmoose-Data/Artifacts82DD59A1⟫","LGTMOOSE_CREDENTIALS":"{\"claude\":{\"secretId\":\"lgtmoose/provider/claude\",\"auth\":\"oauth-token\",\"limit\":2}}","LGTMOOSE_LEASE_TTL_SECONDS":"2700"}}
 Lgtmoose-Workflow/ReviewBrokerFunctionB8D6B66C Handler "index.handler"
 Lgtmoose-Workflow/ReviewBrokerFunctionB8D6B66C LoggingConfig {"LogGroup":"⟪Ref:ReviewBrokerLogs6D1DE8B7⟫"}
@@ -713,7 +714,7 @@ Lgtmoose-Workflow/ReviewFailuresAlarm93637F80 TreatMissingData "notBreaching"
 Lgtmoose-Workflow/ReviewLogs53D2788C DeletionPolicy "Delete"
 Lgtmoose-Workflow/ReviewLogs53D2788C UpdateReplacePolicy "Delete"
 Lgtmoose-Workflow/ReviewPresignFunctionC2BA5253 Architectures ["arm64"]
-Lgtmoose-Workflow/ReviewPresignFunctionC2BA5253 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Hash:Lgtmoose-Workflow/ReviewPresignFunctionC2BA5253 Code⟫.zip"}
+Lgtmoose-Workflow/ReviewPresignFunctionC2BA5253 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Workflow/Review/PresignFunction/Code⟫.zip"}
 Lgtmoose-Workflow/ReviewPresignFunctionC2BA5253 Environment {"Variables":{"ARTIFACT_BUCKET":"⟪Ref:Lgtmoose-Data/Artifacts82DD59A1⟫","LGTMOOSE_PRESIGNER_ROLE_ARN":"⟪GetAtt:ReviewPresignerRole6E78C811.Arn⟫","LGTMOOSE_PRESIGNER_SESSION_SECONDS":"3600","LGTMOOSE_URL_TTL_SECONDS":"3000"}}
 Lgtmoose-Workflow/ReviewPresignFunctionC2BA5253 Handler "index.handler"
 Lgtmoose-Workflow/ReviewPresignFunctionC2BA5253 LoggingConfig {"LogGroup":"⟪Ref:ReviewPresignLogs677868BF⟫"}
@@ -793,7 +794,7 @@ Lgtmoose-Workflow/ReviewStateMachineRole5B365643 {"Action":["ecs:DescribeTasks",
 Lgtmoose-Workflow/ReviewStateMachineRole5B365643 {"Action":["events:DescribeRule","events:PutRule","events:PutTargets"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:events:⟪Region⟫:⟪Account⟫:rule/StepFunctionsGetEventsForECSTaskRule"}
 Lgtmoose-Workflow/ReviewStateMachineRole5B365643 {"Action":["logs:CreateLogDelivery","logs:DeleteLogDelivery","logs:DescribeLogGroups","logs:DescribeResourcePolicies","logs:GetLogDelivery","logs:ListLogDeliveries","logs:PutResourcePolicy","logs:UpdateLogDelivery"],"Effect":"Allow","Resource":"*"}
 Lgtmoose-Workflow/ReviewStateMachineRoleDefaultPolicy556C04AC Roles ["⟪Ref:ReviewStateMachineRole5B365643⟫"]
-Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 ContainerDefinitions [{"Environment":[{"Name":"LGTMOOSE_PROVIDER","Value":"claude"},{"Name":"LGTMOOSE_HARNESS","Value":"claude-code"},{"Name":"LGTMOOSE_AUTH","Value":"oauth-token"},{"Name":"HTTPS_PROXY","Value":"http://egress-proxy.lgtmoose.internal:3128"},{"Name":"NO_PROXY","Value":"localhost,127.0.0.1,::1,169.254.170.2,169.254.169.254,s3.⟪Region⟫.amazonaws.com,.s3.⟪Region⟫.amazonaws.com,secretsmanager.⟪Region⟫.amazonaws.com,logs.⟪Region⟫.amazonaws.com"},{"Name":"AWS_REGION","Value":"⟪Region⟫"},{"Name":"LGTMOOSE_MODEL","Value":"sonnet"},{"Name":"LGTMOOSE_FAST_MODEL","Value":"haiku"}],"Essential":true,"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫:⟪Hash:Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 ContainerDefinitions⟫","LinuxParameters":{"Capabilities":{"Drop":["AUDIT_WRITE","CHOWN","DAC_OVERRIDE","FOWNER","FSETID","KILL","MKNOD","NET_BIND_SERVICE","NET_RAW","SETFCAP","SYS_CHROOT"]},"InitProcessEnabled":false},"LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:SandboxclaudeTaskLogsF810D711⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"sandbox"}},"MountPoints":[{"ContainerPath":"/work","ReadOnly":false,"SourceVolume":"work"},{"ContainerPath":"/tmp","ReadOnly":false,"SourceVolume":"tmp"}],"Name":"sandbox","ReadonlyRootFilesystem":true,"Secrets":[{"Name":"LGTMOOSE_PROVIDER_CREDENTIAL","ValueFrom":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/provider/claude"}],"User":"0"}]
+Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 ContainerDefinitions [{"Environment":[{"Name":"LGTMOOSE_PROVIDER","Value":"claude"},{"Name":"LGTMOOSE_HARNESS","Value":"claude-code"},{"Name":"LGTMOOSE_AUTH","Value":"oauth-token"},{"Name":"HTTPS_PROXY","Value":"http://egress-proxy.lgtmoose.internal:3128"},{"Name":"NO_PROXY","Value":"localhost,127.0.0.1,::1,169.254.170.2,169.254.169.254,s3.⟪Region⟫.amazonaws.com,.s3.⟪Region⟫.amazonaws.com,secretsmanager.⟪Region⟫.amazonaws.com,logs.⟪Region⟫.amazonaws.com"},{"Name":"AWS_REGION","Value":"⟪Region⟫"},{"Name":"LGTMOOSE_MODEL","Value":"sonnet"},{"Name":"LGTMOOSE_FAST_MODEL","Value":"haiku"}],"Essential":true,"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫:⟪Asset:Lgtmoose-Workflow/Sandbox-claudeTask/sandbox/AssetImage⟫","LinuxParameters":{"Capabilities":{"Drop":["AUDIT_WRITE","CHOWN","DAC_OVERRIDE","FOWNER","FSETID","KILL","MKNOD","NET_BIND_SERVICE","NET_RAW","SETFCAP","SYS_CHROOT"]},"InitProcessEnabled":false},"LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:SandboxclaudeTaskLogsF810D711⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"sandbox"}},"MountPoints":[{"ContainerPath":"/work","ReadOnly":false,"SourceVolume":"work"},{"ContainerPath":"/tmp","ReadOnly":false,"SourceVolume":"tmp"}],"Name":"sandbox","ReadonlyRootFilesystem":true,"Secrets":[{"Name":"LGTMOOSE_PROVIDER_CREDENTIAL","ValueFrom":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/provider/claude"}],"User":"0"}]
 Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 Cpu "2048"
 Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 EphemeralStorage {"SizeInGiB":30}
 Lgtmoose-Workflow/SandboxclaudeTask9636A4F9 ExecutionRoleArn "⟪GetAtt:SandboxclaudeTaskExecutionRole30106E29.Arn⟫"

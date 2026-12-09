@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { App, ArnFormat, Stack } from "aws-cdk-lib";
 import { CfnPolicy, PolicyStatement, Role } from "aws-cdk-lib/aws-iam";
 import { CfnFunction } from "aws-cdk-lib/aws-lambda";
+import { AssetManifestArtifact } from "aws-cdk-lib/cx-api";
 import {
   VERIFY_RUNS_DEPLOY_LIMITS,
   VERIFY_RUNS_ENV,
@@ -17,6 +18,7 @@ import {
 } from "@lgtmoose/config";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
+import { MIGRATIONS_DIR, hashDirectory } from "./data-stack.js";
 import { environmentBytes } from "./lambda.js";
 
 /**
@@ -46,6 +48,8 @@ type Templates = Record<
     Rules?: Record<string, unknown>;
     Outputs?: Record<string, { Value?: unknown; Export?: { Name?: unknown } }>;
     env?: Env;
+    /** Each asset the stack's asset manifest lists, by hash: `<stack>/<its display name>`. */
+    assets?: Record<string, string>;
   }
 >;
 
@@ -108,15 +112,29 @@ function testApp(): App {
 
 /**
  * Every stack the app synthesizes, nested assemblies too: not only the ones `buildApp` returns.
- * Each keeps its own region and account, which its ARNs may hold as text.
+ * Each keeps its own region and account, which its ARNs may hold as text, and the assets its
+ * manifest lists, each named as CDK names it. An asset without a name isn't listed.
  */
 function templatesOf(app: App): Templates {
   return Object.fromEntries(
     app.synth().stacksRecursively.map((stack) => {
       const { region, account } = stack.environment;
+      const assets = stack.dependencies
+        .filter((dependency) => dependency instanceof AssetManifestArtifact)
+        .flatMap(({ contents }) => [
+          ...Object.entries(contents.files ?? {}),
+          ...Object.entries(contents.dockerImages ?? {}),
+        ])
+        .flatMap(([hash, { displayName }]) =>
+          displayName === undefined ? [] : [[hash, `${stack.stackName}/${displayName}`]],
+        );
       return [
         stack.stackName,
-        { ...(stack.template as Templates[string]), env: { region, account } },
+        {
+          ...(stack.template as Templates[string]),
+          env: { region, account },
+          assets: Object.fromEntries(assets),
+        },
       ];
     }),
   );
@@ -600,14 +618,22 @@ const HEX = /^[0-9a-f]{64}$/;
 /** Where a masked hash stands in a line until `scan` labels it. */
 const hashMark = (hash: string) => `§${hash}§`;
 
+/** The migrations custom resource, which alone holds the migrations directory's hash. */
+const MIGRATIONS = {
+  id: "Migrations",
+  type: "AWS::CloudFormation::CustomResource",
+  token: { "Fn::GetAtt": ["MigrateProviderframeworkonEvent252E0912", "Arn"] },
+};
+
 /**
  * A resource's properties with each asset hash, at the only places CDK writes one, marked for
  * `scan` to label: a function's `Code` or a layer's `Content` from the asset bucket, a bucket
  * deployment's `SourceObjectKeys` from it, a container image from the asset repository, and the
- * migrations' `migrationsHash`. `found` gets each hash with the property it's at.
+ * migrations custom resource's `migrationsHash`. `found` gets each hash with the property it's at.
  */
 function maskAssets(
   type: string,
+  id: string,
   props: Record<string, unknown>,
   env: Env | undefined,
   found: (hash: string, key: string) => void,
@@ -640,7 +666,11 @@ function maskAssets(
       }
     }
   }
-  if (typeof copy.migrationsHash === "string" && HEX.test(copy.migrationsHash)) {
+  const migrations =
+    type === MIGRATIONS.type &&
+    id === MIGRATIONS.id &&
+    JSON.stringify(copy.ServiceToken) === JSON.stringify(MIGRATIONS.token);
+  if (migrations && typeof copy.migrationsHash === "string" && HEX.test(copy.migrationsHash)) {
     found(copy.migrationsHash, "migrationsHash");
     copy.migrationsHash = hashMark(copy.migrationsHash);
   }
@@ -724,6 +754,15 @@ function scan(templates: Templates): Scan {
   const keys: string[] = [];
   // Each masked asset hash, with the properties that hold it.
   const hashes = new Map<string, string[]>();
+  // Each asset by hash, as its manifest names it, and the migrations directory's hash.
+  const assets = new Map<string, string>([[hashDirectory(MIGRATIONS_DIR), "migrations directory"]]);
+  for (const { assets: listedAssets } of Object.values(templates)) {
+    for (const [hash, name] of Object.entries(listedAssets ?? {}).sort(([, a], [, b]) =>
+      a.localeCompare(b),
+    )) {
+      if (!assets.has(hash)) assets.set(hash, name);
+    }
+  }
   // Each export of the app: where it is, and its value as the lines write it.
   const exported = new Map<unknown, { stack: string; value: unknown }>();
   const resolved = new Map<string, string | undefined>();
@@ -856,10 +895,10 @@ function scan(templates: Templates): Scan {
       };
       const unpinned = { ...UNPINNED["*"], ...UNPINNED[resource.Type] };
       if (JSON.stringify(props).includes("§")) problem("a value holding §, which marks a hash");
-      const assets = maskAssets(resource.Type, props, env, (hash, key) =>
+      const masked = maskAssets(resource.Type, id, props, env, (hash, key) =>
         hashes.set(hash, [...(hashes.get(hash) ?? []), `${holder} ${key}`]),
       );
-      for (const [key, value] of Object.entries(assets)) {
+      for (const [key, value] of Object.entries(masked)) {
         if (key in unpinned || scanned?.documents.includes(key)) continue;
         if (resource.Type === "AWS::StepFunctions::StateMachine" && key === "DefinitionString") {
           const text = canonical(value, env, resolved);
@@ -914,23 +953,39 @@ function scan(templates: Templates): Scan {
       }
     }
   }
-  // Each hash reads as its first holder, so swapping one asset for another shows.
-  const labels = new Map([...hashes].map(([hash, holders]) => [hash, holders.sort()[0] ?? ""]));
+  // Each hash reads as the asset it is, so any holder given another's asset shows. A hash no
+  // manifest lists is code nobody can review.
+  for (const [hash, holders] of hashes) {
+    if (!assets.has(hash)) {
+      problems.push(`${holders.sort().join(", ")}: an asset hash no asset manifest lists`);
+    }
+  }
   const labelled = keys.map((key) =>
     key.replace(/§([0-9a-f]{64})§/g, (_, hash: string) =>
-      intrinsic(`Hash:${labels.get(hash) ?? ""}`),
+      intrinsic(`Asset:${assets.get(hash) ?? "unlisted"}`),
     ),
   );
   return { problems, keys: labelled.sort() };
 }
 
-/** Every `Ref` in a value, at any depth. */
+/**
+ * Every `Ref` in a value, at any depth, and every variable an `Fn::Sub` reads from outside it:
+ * `${Name}` or `${Name.Attribute}` as `Name`, but not a `${!Literal}` or a name its own map sets.
+ */
 function refs(value: unknown): string[] {
   if (Array.isArray(value)) return value.flatMap(refs);
   if (value === null || typeof value !== "object") return [];
-  return Object.entries(value).flatMap(([key, inner]) =>
-    key === "Ref" && typeof inner === "string" ? [inner] : refs(inner),
-  );
+  return Object.entries(value).flatMap(([key, inner]): string[] => {
+    if (key === "Ref" && typeof inner === "string") return [inner];
+    if (key !== "Fn::Sub") return refs(inner);
+    const [body, locals] = Array.isArray(inner) ? inner : [inner, {}];
+    const own = locals !== null && typeof locals === "object" ? Object.keys(locals) : [];
+    const variables =
+      typeof body === "string"
+        ? [...body.matchAll(/\$\{(?!!)([^}.]+)[^}]*\}/g)].map(([, name]) => name ?? "")
+        : refs(body);
+    return [...variables.filter((name) => !own.includes(name)), ...refs(locals)];
+  });
 }
 
 /** Why a statement can't be read, or undefined when it can. */
@@ -958,9 +1013,15 @@ function statementProblem(
   const conditionKeys = Object.values(
     (statement.Condition ?? {}) as Record<string, object>,
   ).flatMap((test) => Object.keys(test ?? {}));
-  if (conditionKeys.some((key) => /(Resource|Principal)Tag\//i.test(key))) {
-    return "a condition on a resource's or principal's tags, which the snapshot leaves out";
+  const text = JSON.stringify(statement);
+  if (
+    conditionKeys.some((key) => /(Resource|Principal)Tag\//i.test(key)) ||
+    /\$\{[^}]*(Resource|Principal)Tag\//i.test(text)
+  ) {
+    return "a condition or policy variable on a resource's or principal's tags, which the snapshot leaves out";
   }
+  // What a dynamic reference resolves to is read at deploy time, not from the templates.
+  if (text.includes("{{resolve:")) return "a dynamic reference";
   // A parameter, or anything else the template doesn't hold, is set at deploy time.
   const outside = refs(statement).filter((ref) => PSEUDO[ref] === undefined && !(ref in resources));
   if (outside.length > 0)
@@ -982,7 +1043,8 @@ const HEADER = (name: string) =>
     "# - a condition, deletion or update policy, after its resource;",
     "# - each parameter, mapping, condition and rule, after its stack.",
     "# Imports read as the values they import, the stack's region and account as ⟪Region⟫ and",
-    "# ⟪Account⟫, and an asset's hash, where CDK writes one, as ⟪Hash:<its first holder>⟫.",
+    "# ⟪Account⟫, and an asset's hash, where CDK writes one, as ⟪Asset:<stack>/<its name>⟫,",
+    "# as the stack's asset manifest names it.",
     "# A diff here is a change to what's deployed:",
     "# review it before updating with `vitest -u`.",
   ].join("\n");
@@ -1015,8 +1077,12 @@ const ALLOWED_MANAGED_POLICIES = new Set([
   "service-role/AWSLambdaVPCAccessExecutionRole",
 ]);
 
-/** Every template as JSON, with asset hashes and the like left as they are. */
-const text = (templates: Templates) => JSON.stringify(templates);
+/**
+ * Every template as JSON, with asset hashes and the like left as they are. The asset manifests
+ * are left out: they list each template's own hash, which any change to a template changes.
+ */
+const text = (templates: Templates) =>
+  JSON.stringify(Object.values(templates).map(({ assets: _assets, ...template }) => template));
 
 /** A secret's ARN as `canonical` writes it. */
 const secret = (name: string) =>
@@ -1365,7 +1431,7 @@ describe("verify runs in the stacks", () => {
     ).toEqual([expect.stringContaining('an import no stack of the app exports: "Elsewhere"')]);
   });
 
-  it("pins code, asset hashes by holder, template sections and each state", () => {
+  it("pins code, asset hashes by asset, template sections and each state", () => {
     const after = (templates: Templates, name: string, change: (copy: Templates) => void) => {
       const copy = structuredClone(templates);
       change(copy);
@@ -1396,37 +1462,113 @@ describe("verify runs in the stacks", () => {
         (layer.Content as Record<string, unknown>).S3Bucket = "elsewhere";
       }).added,
     ).toEqual([expect.stringMatching(/SiteDeploymentAwsCliLayerADBDEF4E Content .*"elsewhere"/)]);
-    // Another function's bundle, or another image: each hash reads as its first holder.
-    expect(
-      after(on, "lean", (copy) => {
-        const other = props(copy, "Lgtmoose-Api", "GatewayFunctionA7138035").Code as {
-          S3Key: string;
-        };
-        const conversation = props(copy, "Lgtmoose-Workflow", "ConversationFunction7337ABEA");
-        (conversation.Code as { S3Key: string }).S3Key = other.S3Key;
-      }).added,
-    ).toEqual([
+    // Two functions trading bundles, and two tasks trading images: each hash reads as its asset.
+    const code = (copy: Templates, stack: string, id: string) =>
+      props(copy, stack, id).Code as { S3Key: unknown };
+    const traded = after(on, "lean", (copy) => {
+      const one = code(copy, "Lgtmoose-Api", "GatewayFunctionA7138035");
+      const other = code(copy, "Lgtmoose-Workflow", "ConversationFunction7337ABEA");
+      [one.S3Key, other.S3Key] = [other.S3Key, one.S3Key];
+    });
+    expect(traded.added.sort()).toEqual([
       expect.stringMatching(
-        /^Lgtmoose-Workflow\/ConversationFunction7337ABEA Code .*⟪Hash:Lgtmoose-Api\/GatewayFunctionA7138035 Code⟫/,
+        /^Lgtmoose-Api\/GatewayFunctionA7138035 Code .*⟪Asset:Lgtmoose-Workflow\/ConversationFunction\/Code⟫/,
+      ),
+      expect.stringMatching(
+        /^Lgtmoose-Workflow\/ConversationFunction7337ABEA Code .*⟪Asset:Lgtmoose-Api\/GatewayFunction\/Code⟫/,
       ),
     ]);
+    expect(traded.removed).toHaveLength(2);
     const image = (copy: Templates, id: string) =>
-      (props(copy, "Lgtmoose-Workflow", id).ContainerDefinitions as { Image: unknown }[])[0];
-    // The control task given a sandbox's image: both now read as one hash's holder.
-    const swapped = structuredClone(on);
-    const control = image(swapped, "ControlTask1543F403");
-    const sandbox = Object.keys(swapped["Lgtmoose-Workflow"]?.Resources ?? {}).find((id) =>
+      (props(copy, "Lgtmoose-Workflow", id).ContainerDefinitions as { Image: unknown }[])[0] ?? {
+        Image: undefined,
+      };
+    const sandbox = Object.keys(on["Lgtmoose-Workflow"]?.Resources ?? {}).find((id) =>
       /^SandboxclaudeTask[0-9A-F]+$/.test(id),
     );
-    if (control === undefined || sandbox === undefined) throw new Error("no tasks");
-    control.Image = structuredClone(image(swapped, sandbox)?.Image);
-    expect(diff(swapped, "lean").added).not.toEqual([]);
-    const labels = scan(swapped)
-      .keys.filter((line) => line.includes(" ContainerDefinitions "))
-      .filter((line) => line.includes("ControlTask1543F403") || line.includes(sandbox))
-      .map((line) => line.match(/⟪Hash:[^⟫]*⟫/)?.[0]);
-    expect(labels).toHaveLength(2);
-    expect(new Set(labels).size).toBe(1);
+    if (sandbox === undefined) throw new Error("no sandbox task");
+    const tasks = after(on, "lean", (copy) => {
+      const one = image(copy, "ControlTask1543F403");
+      const other = image(copy, sandbox);
+      [one.Image, other.Image] = [other.Image, one.Image];
+    });
+    expect(tasks.added.sort()).toEqual([
+      expect.stringMatching(
+        /^Lgtmoose-Workflow\/ControlTask1543F403 ContainerDefinitions .*⟪Asset:Lgtmoose-Workflow\/Sandbox-claudeTask\/sandbox\/AssetImage⟫/,
+      ),
+      expect.stringMatching(
+        new RegExp(
+          `^Lgtmoose-Workflow/${sandbox} ContainerDefinitions .*⟪Asset:Lgtmoose-Workflow/ControlTask/control/AssetImage⟫`,
+        ),
+      ),
+    ]);
+    expect(tasks.removed).toHaveLength(2);
+    // A hash no asset manifest lists fails, in code and in the migrations' hash.
+    const unlisted = structuredClone(on);
+    code(unlisted, "Lgtmoose-Api", "GatewayFunctionA7138035").S3Key = `${"c".repeat(64)}.zip`;
+    props(unlisted, "Lgtmoose-Data", "Migrations").migrationsHash = "d".repeat(64);
+    expect(scan(unlisted).problems.sort()).toEqual([
+      "Lgtmoose-Api/GatewayFunctionA7138035 Code: an asset hash no asset manifest lists",
+      "Lgtmoose-Data/Migrations migrationsHash: an asset hash no asset manifest lists",
+    ]);
+    // The migrations' hash is masked on the migrations resource only, and a bucket deployment's
+    // keys only from the asset bucket.
+    const hash = props(on, "Lgtmoose-Data", "Migrations").migrationsHash as string;
+    expect(
+      after(on, "lean", (copy) => {
+        props(copy, "Lgtmoose-Data", "Artifacts82DD59A1").migrationsHash = hash;
+      }).added,
+    ).toEqual([`Lgtmoose-Data/Artifacts82DD59A1 migrationsHash "${hash}"`]);
+    const copied = after(on, "lean", (copy) => {
+      const data = copy["Lgtmoose-Data"];
+      const migrations = data?.Resources.Migrations;
+      if (data === undefined || migrations === undefined) throw new Error("no migrations");
+      data.Resources.Copied = structuredClone(migrations);
+    }).added;
+    expect(copied).toContain(`Lgtmoose-Data/Copied migrationsHash "${hash}"`);
+    // The migrations resource as another type, or run by another handler.
+    for (const change of [
+      (migrations: Resources[string]) => {
+        migrations.Type = "Custom::LogRetention";
+      },
+      (migrations: Resources[string]) => {
+        (migrations.Properties as Record<string, unknown>).ServiceToken = {
+          "Fn::GetAtt": ["MigrateFunction86058513", "Arn"],
+        };
+      },
+    ]) {
+      const changedMigrations = after(on, "lean", (copy) => {
+        const migrations = copy["Lgtmoose-Data"]?.Resources.Migrations;
+        if (migrations === undefined) throw new Error("no migrations");
+        change(migrations);
+      }).added;
+      expect(changedMigrations).toContain(`Lgtmoose-Data/Migrations migrationsHash "${hash}"`);
+    }
+    const deployment = Object.entries(on["Lgtmoose-Dashboard"]?.Resources ?? {}).find(
+      ([, resource]) => resource.Type === "Custom::CDKBucketDeployment",
+    )?.[0];
+    if (deployment === undefined) throw new Error("no bucket deployment");
+    const keys = props(on, "Lgtmoose-Dashboard", deployment).SourceObjectKeys as string[];
+    expect(
+      after(on, "lean", (copy) => {
+        props(copy, "Lgtmoose-Dashboard", deployment).SourceBucketNames = ["elsewhere"];
+      }).added,
+    ).toEqual(
+      expect.arrayContaining([
+        `Lgtmoose-Dashboard/${deployment} SourceObjectKeys ${JSON.stringify(keys)}`,
+      ]),
+    );
+    // A value holding the hash mark, in an environment variable or a tag.
+    for (const where of ["Environment", "Tags"] as const) {
+      const marked = structuredClone(on);
+      const gatewayProps = gateway(marked);
+      const mark = `§${"e".repeat(64)}§`;
+      if (where === "Tags") gatewayProps.Tags = [{ Key: "x", Value: mark }];
+      else gatewayProps.Environment = { Variables: { X: mark } };
+      expect(scan(marked).problems, where).toEqual([
+        expect.stringContaining("a value holding §, which marks a hash"),
+      ]);
+    }
     // A hash in a statement is never masked.
     const resourced = (hash: string) =>
       diff(
@@ -1457,6 +1599,23 @@ describe("verify runs in the stacks", () => {
     expect(scan(open).problems).toEqual([
       expect.stringContaining("a parameter without a default: Name"),
     ]);
+    // Read through Fn::Sub too, in either form, but not a name its own map sets or a literal.
+    for (const [sub, problems] of [
+      ["${Img}", ["a parameter without a default: Img"]],
+      [["${Img}:latest", {}], ["a parameter without a default: Img"]],
+      [["${Img}", { Img: "x" }], []],
+      ["${!Img}", []],
+    ] as const) {
+      const subbed = structuredClone(on);
+      image(subbed, "ControlTask1543F403").Image = { "Fn::Sub": sub };
+      (subbed["Lgtmoose-Workflow"] as Templates[string]).Parameters = {
+        ...subbed["Lgtmoose-Workflow"]?.Parameters,
+        Img: { Type: "String" },
+      };
+      expect(scan(subbed).problems, JSON.stringify(sub)).toEqual(
+        problems.map((text) => expect.stringContaining(text)),
+      );
+    }
     // One state's timeout changed: one line out, one in.
     const definition = after(on, "lean", (copy) => {
       const machine = props(copy, "Lgtmoose-Workflow", "ReviewStateMachineCFBDE53B");
@@ -1510,18 +1669,33 @@ describe("verify runs in the stacks", () => {
     if (output === undefined) throw new Error("no artifacts export");
     output.Value = { "Fn::Join": ["-", ["*", { "Fn::GetAtt": ["Artifacts82DD59A1", "Arn"] }]] };
     expect(scan(joined).problems).toEqual([expect.stringContaining("an export it can't read")]);
-    // A statement that turns on tags, which the snapshot leaves out.
+    // A statement that turns on tags, which the snapshot leaves out, by a condition key or a
+    // policy variable; and one holding a dynamic reference.
+    const statementWith = (change: (s: Record<string, unknown>) => void) =>
+      scan(changed(on, (s) => says(s, "github-webhook-secret"), change)).problems;
     expect(
-      scan(
-        changed(
-          on,
-          (s) => says(s, "github-webhook-secret"),
-          (s) => {
-            s.Condition = { StringEquals: { "aws:ResourceTag/team": "x" } };
-          },
-        ),
-      ).problems,
-    ).toEqual([expect.stringContaining("a condition on a resource's or principal's tags")]);
+      statementWith((s) => {
+        s.Condition = { StringEquals: { "aws:ResourceTag/team": "x" } };
+      }),
+    ).toEqual([expect.stringContaining("on a resource's or principal's tags")]);
+    expect(
+      statementWith((s) => {
+        s.Resource = "arn:aws:s3:::${aws:PrincipalTag/team}/*";
+      }),
+    ).toEqual([expect.stringContaining("on a resource's or principal's tags")]);
+    expect(
+      statementWith((s) => {
+        s.Condition = { StringEquals: { "aws:userid": "${aws:ResourceTag/owner}" } };
+      }),
+    ).toEqual([expect.stringContaining("on a resource's or principal's tags")]);
+    for (const key of ["Resource", "Action"]) {
+      expect(
+        statementWith((s) => {
+          s[key] = "{{resolve:ssm:/somewhere}}";
+        }),
+        key,
+      ).toEqual([expect.stringContaining("a dynamic reference")]);
+    }
   });
 
   it("fails closed on a statement it can't read", () => {
