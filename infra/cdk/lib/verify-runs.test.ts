@@ -17,7 +17,6 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
 import { environmentBytes } from "./lambda.js";
-import { handoffContextCondition } from "./review-workflow.js";
 
 /**
  * Verify runs (NIC-1319) in the stacks. Off, the default, the conversation Lambda has no policy.
@@ -27,7 +26,14 @@ import { handoffContextCondition } from "./review-workflow.js";
 
 type Resources = Record<string, { Type: string; Properties?: Record<string, unknown> }>;
 /** Every stack's template, by stack name. */
-type Templates = Record<string, { Resources: Resources; Transform?: unknown }>;
+type Templates = Record<
+  string,
+  {
+    Resources: Resources;
+    Transform?: unknown;
+    Outputs?: Record<string, { Value?: unknown; Export?: { Name?: unknown } }>;
+  }
+>;
 
 const base = {
   allowedOrgs: ["acme"],
@@ -155,45 +161,39 @@ interface Env {
 const envOf = (config: DeployConfig): Env => ({ region: config.region, account: ACCOUNT });
 
 /**
- * Actions that read or manage secrets, decrypt, change IAM or assume a role, or change or start
- * what runs, as globs. Any `*` or service wildcard counts too (`sensitive`).
+ * Actions an Allow may grant without an allow-list entry, exact and lowercased, by why each is
+ * harmless. Any other action, and any wildcard, must be on the allow-list (`EXPECTED`).
  */
-const SENSITIVE = [
-  "secretsmanager:*",
-  "iam:*",
-  "sts:*",
-  "kms:decrypt",
-  "kms:reencrypt*",
-  "kms:creategrant",
-  "kms:generatedatakey*",
-  "cloudformation:create*",
-  "cloudformation:update*",
-  "cloudformation:delete*",
-  "cloudformation:execute*",
-  "lambda:updatefunctioncode",
-  "lambda:updatefunctionconfiguration",
-  "ssm:sendcommand",
-  "ecs:executecommand",
-  "ecs:runtask",
-];
-/** The one exempt action: it only says who the caller is. */
-const READ_ONLY = new Set(["sts:getcalleridentity"]);
-
-/** Whether two globs (`*`, `?`) can match the same text. */
-function overlaps(a: string, b: string): boolean {
-  if (a === "" || b === "") return /^\**$/.test(a + b);
-  if (a.startsWith("*")) return overlaps(a.slice(1), b) || overlaps(a, b.slice(1));
-  if (b.startsWith("*")) return overlaps(b, a);
-  return (a[0] === b[0] || a[0] === "?" || b[0] === "?") && overlaps(a.slice(1), b.slice(1));
-}
-
-/** Whether an action, or any action a wildcard in it matches, is sensitive. */
-function sensitive(action: string): boolean {
-  const lower = action.toLowerCase();
-  const [service = "", name] = lower.split(":");
-  if (name === undefined || /[*?]/.test(service)) return true;
-  return !READ_ONLY.has(lower) && SENSITIVE.some((glob) => overlaps(lower, glob));
-}
+const HARMLESS: Record<string, string[]> = {
+  "Writes the caller's own logs, traces and metrics.": [
+    "logs:createlogstream",
+    "logs:putlogevents",
+    "xray:puttracesegments",
+    "xray:puttelemetryrecords",
+    "cloudwatch:putmetricdata",
+  ],
+  "Says who the caller is.": ["sts:getcalleridentity"],
+  "Reads configuration: no data, secret or code.": [
+    "bedrock:getinferenceprofile",
+    "bedrock:listinferenceprofiles",
+    "cloudfront:getinvalidation",
+    "ec2:describemanagedprefixlists",
+    "events:describerule",
+    "logs:describeloggroups",
+    "logs:describeresourcepolicies",
+    "logs:getlogdelivery",
+    "logs:listlogdeliveries",
+    "sqs:getqueueattributes",
+    "sqs:getqueueurl",
+  ],
+  "Pulls the deployment's container images.": [
+    "ecr:batchchecklayeravailability",
+    "ecr:batchgetimage",
+    "ecr:getauthorizationtoken",
+    "ecr:getdownloadurlforlayer",
+  ],
+};
+const HARMLESS_ACTIONS = new Set(Object.values(HARMLESS).flat());
 
 /**
  * The types whose policies are read: the properties holding documents, and for a policy, the
@@ -300,13 +300,13 @@ const isIntrinsic = (value: unknown): value is Record<string, unknown> =>
 /**
  * A value as plain text, from only the forms CDK writes: text, `Ref`, `Fn::GetAtt`,
  * `Fn::ImportValue`, `Fn::Sub` of pseudo parameters, `Fn::Join` and `Fn::Select` of
- * `Fn::Split`. Anything else is undefined: unrecognised. The stack's region and account, as text
- * in an ARN, read as pseudo parameters.
+ * `Fn::Split`. Anything else is undefined: unrecognised. The stack's region and account, as text,
+ * read as pseudo parameters.
  */
 function canonical(value: unknown, env: Env): string | undefined {
   return marked(value)
-    ?.replaceAll(`:${env.region}:`, `:${PSEUDO["AWS::Region"]}:`)
-    .replaceAll(`:${env.account}:`, `:${PSEUDO["AWS::AccountId"]}:`);
+    ?.replaceAll(env.region, PSEUDO["AWS::Region"] ?? "")
+    .replaceAll(env.account, PSEUDO["AWS::AccountId"] ?? "");
 }
 
 /** `canonical` before the region and account are written as pseudo parameters. */
@@ -409,7 +409,7 @@ function target(value: unknown): string | undefined {
 
 /**
  * Every role or instance profile a resource names, with the type it must be: values under a key
- * like `Role`, `RoleArn`, `TaskRoleArn`, `Roles` or `IamInstanceProfile` (its `Arn` or `Name`
+ * like `Role`, `RoleArn`, `TaskRoleArn`, `Roles`, `CredentialsArn` or `IamInstanceProfile` (its `Arn` or `Name`
  * too), at any depth. A Lambda's environment variable names aren't keys of this kind.
  */
 function references(value: unknown): [unknown, string][] {
@@ -417,7 +417,9 @@ function references(value: unknown): [unknown, string][] {
   if (value === null || typeof value !== "object") return [];
   return Object.entries(value).flatMap(([key, inner]): [unknown, string][] => {
     if (key === "Variables") return [];
-    if (/roles?(arn)?$/i.test(key)) return listed(inner).map((role) => [role, "AWS::IAM::Role"]);
+    if (/(roles?|credentials)(arn)?$/i.test(key)) {
+      return listed(inner).map((role) => [role, "AWS::IAM::Role"]);
+    }
     if (/^iaminstanceprofile$/i.test(key)) {
       const profiles =
         isIntrinsic(inner) || typeof inner !== "object" ? [inner] : Object.values(inner ?? {});
@@ -426,6 +428,18 @@ function references(value: unknown): [unknown, string][] {
     return references(inner);
   });
 }
+
+/** Every `Fn::ImportValue` in a value, at any depth. */
+function imports(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value.flatMap(imports);
+  if (value === null || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([key, inner]) =>
+    key === "Fn::ImportValue" ? [inner] : imports(inner),
+  );
+}
+
+/** A role's ARN written out, as text or joined around the account, rather than referenced. */
+const ROLE_ARN = /:iam::(?:[^"]*|",\{"Ref":"AWS::AccountId"\},"):role\//;
 
 interface Scan {
   problems: string[];
@@ -436,9 +450,11 @@ interface Scan {
 /**
  * Every problem in the templates' IAM, failing closed:
  * - a resource type that isn't in `SCANNED` or `GRANTS_NOTHING`, or a template `Transform`;
- * - a sensitive statement (`sensitive`, or any `NotAction`) that isn't on the shape's
- *   allow-list exactly, held where the allow-list says;
- * - a role or instance profile that isn't one in the templates (a literal ARN, an import);
+ * - any statement but an Allow of `HARMLESS` actions, or a role's trust in AWS services, that
+ *   isn't on the shape's allow-list exactly, held where the allow-list says;
+ * - a role or instance profile that isn't one in the templates (a literal ARN, an import), and
+ *   outside IAM, a role ARN written out or an import of a role or from outside the app;
+ * - two roles or policies in a stack that the allow-list would hold as one;
  * - a policy attached to anything but roles in the templates;
  * - a custom resource whose handler isn't a Lambda in the templates;
  * - anything it doesn't recognise, and a managed policy outside its allow-list.
@@ -447,8 +463,21 @@ function scan(templates: Templates, env: Env, shape: Shape = "lean"): Scan {
   const expected = expectedFor(shape);
   const used = new Set<string>();
   const problems: string[] = [];
+  // What each export of the app is: the type it references, if it's a resource.
+  const exported = new Map<unknown, string>();
+  for (const { Resources: resources, Outputs: outputs } of Object.values(templates)) {
+    for (const output of Object.values(outputs ?? {})) {
+      exported.set(output.Export?.Name, resources[target(output.Value) ?? ""]?.Type ?? "a value");
+    }
+  }
   for (const [stack, { Resources: resources, Transform }] of Object.entries(templates)) {
     if (Transform !== undefined) problems.push(`${stack}: a Transform, which changes the template`);
+    const held = Object.entries(resources)
+      .filter(([, resource]) => resource.Type in SCANNED)
+      .map(([id]) => unhashed(id));
+    for (const twice of new Set(held.filter((id, i) => held.indexOf(id) !== i))) {
+      problems.push(`${stack}: two roles or policies held as ${twice}`);
+    }
     for (const [id, resource] of Object.entries(resources)) {
       const problem = (text: string) => problems.push(`${stack}/${id} (${resource.Type}): ${text}`);
       const props = resource.Properties ?? {};
@@ -456,6 +485,15 @@ function scan(templates: Templates, env: Env, shape: Shape = "lean"): Scan {
       for (const [reference, type] of references(props)) {
         if (resources[target(reference) ?? ""]?.Type !== type) {
           problem(`not a ${type} in the templates: ${JSON.stringify(reference)}`);
+        }
+      }
+      if (!resource.Type.startsWith("AWS::IAM::")) {
+        if (ROLE_ARN.test(JSON.stringify(props))) problem("a role ARN written out");
+        for (const name of imports(props)) {
+          const type = exported.get(name);
+          if (type === undefined || type === "AWS::IAM::Role" || type.endsWith("InstanceProfile")) {
+            problem(`an import of a role, or from outside the app: ${JSON.stringify(name)}`);
+          }
         }
       }
       if (resource.Type.startsWith("Custom::") || resource.Type.endsWith("::CustomResource")) {
@@ -473,13 +511,14 @@ function scan(templates: Templates, env: Env, shape: Shape = "lean"): Scan {
       // Attached to nothing, a policy grants nothing; it's still held to the allow-list, as itself.
       const holders = attached.length === 0 ? [id] : attached;
       const documents = scanned.documents.flatMap((key) =>
-        key === "Policies"
+        (key === "Policies"
           ? listed(props.Policies).map(
               (policy) => (policy as { PolicyDocument?: unknown } | undefined)?.PolicyDocument,
             )
-          : listed(props[key]),
+          : listed(props[key])
+        ).map((document) => ({ document, trust: key === "AssumeRolePolicyDocument" })),
       );
-      for (const document of documents) {
+      for (const { document, trust } of documents) {
         const statements = statementsOf(document);
         if (typeof statements === "string") {
           problem(statements);
@@ -490,6 +529,7 @@ function scan(templates: Templates, env: Env, shape: Shape = "lean"): Scan {
             const found = statementProblem(
               `${stack}/${unhashed(holder ?? "")}`,
               statement,
+              trust,
               env,
               expected,
               used,
@@ -514,6 +554,7 @@ function scan(templates: Templates, env: Env, shape: Shape = "lean"): Scan {
 function statementProblem(
   holder: string,
   statement: Record<string, unknown>,
+  trust: boolean,
   env: Env,
   expected: Set<string>,
   used: Set<string>,
@@ -534,12 +575,14 @@ function statementProblem(
   if (statement.Effect !== "Allow" && statement.Effect !== "Deny") return "an unrecognised Effect";
   const actions = [...listed(statement.Action), ...listed(statement.NotAction)];
   if (actions.some((action) => typeof action !== "string")) return "an unrecognised Action";
-  // Trust in AWS services alone (a role's own trust policy) lets no identity in.
+  // A role's trust in AWS services alone lets no identity in.
   const principal = statement.Principal as Record<string, unknown> | undefined;
-  const services = principal !== undefined && Object.keys(principal).join() === "Service";
-  // NotAction covers every other action, so it's as wide as `*`.
-  const wide = statement.NotAction !== undefined || (actions as string[]).some(sensitive);
-  if (!wide || (services && statement.Effect === "Allow")) return undefined;
+  const services = trust && Object.keys(principal ?? {}).join() === "Service";
+  const harmless =
+    statement.NotAction === undefined &&
+    principal === undefined &&
+    (actions as string[]).every((action) => HARMLESS_ACTIONS.has(action.toLowerCase()));
+  if (statement.Effect === "Allow" && (services || harmless)) return undefined;
   const key = statementKey(holder, statement, (value) => canonical(value, env));
   if (key === undefined) return `an unrecognised value: ${JSON.stringify(statement)}`;
   if (!expected.has(key)) return `not on the allow-list: ${key}`;
@@ -577,6 +620,12 @@ const PRESIGN = role("Workflow/ReviewPresignFunctionServiceRole");
 const STATE_MACHINE = role("Workflow/ReviewStateMachineRole");
 const SANDBOX = role("Workflow/PersonalSandboxclaudeTaskTaskRole");
 const ARN = (path: string) => intrinsic(`GetAtt:${path}.Arn`);
+const [PARTITION, REGION, ACCOUNT_ID] = ["AWS::Partition", "AWS::Region", "AWS::AccountId"].map(
+  (name) => PSEUDO[name],
+);
+const ARTIFACTS = intrinsic("Import:Lgtmoose-Data:ExportsOutputFnGetAttArtifacts82DD59A1Arn");
+/** The review state machine's name, as CDK takes it from the machine's ARN. */
+const MACHINE_NAME = intrinsic(`Select:6:Split:::${intrinsic("Ref:ReviewStateMachine")}`);
 /** Any revision of a task definition, as CDK takes its family from the definition's ARN. */
 function family(task: string): string | undefined {
   const part = (index: number) => ({
@@ -593,8 +642,8 @@ const SHARED: Shape[] = ["lean", "standard"];
 const PERSONAL: Shape[] = ["personal"];
 
 /**
- * Every sensitive statement the stacks are expected to have, the config shapes that have it,
- * and every role that holds it. Nothing reads `lgtmoose/verify/`, and nothing else is allowed.
+ * Every statement the stacks are expected to have but an Allow of HARMLESS actions or a role's
+ * trust in AWS services, the config shapes that have it, and every role that holds it. Nothing reads `lgtmoose/verify/`, and nothing else is allowed.
  * Each entry must be used in each shape it lists.
  */
 const EXPECTED: { shapes: Shape[]; holders: string[]; statement: Record<string, unknown> }[] = [
@@ -748,17 +797,552 @@ const EXPECTED: { shapes: Shape[]; holders: string[]; statement: Record<string, 
   {
     shapes: PERSONAL,
     holders: [SANDBOX],
-    statement: grant(
-      "Allow",
-      "kms:Decrypt",
-      ARN("PersonalHandoffKey"),
-      handoffContextCondition("claude"),
-    ),
+    statement: grant("Allow", "kms:Decrypt", ARN("PersonalHandoffKey"), {
+      "ForAllValues:StringEquals": {
+        "kms:EncryptionContextKeys": ["run", "batch", "person", "provider"],
+      },
+      Null: {
+        "kms:EncryptionContext:run": "false",
+        "kms:EncryptionContext:batch": "false",
+        "kms:EncryptionContext:person": "false",
+        "kms:EncryptionContext:provider": "false",
+      },
+      StringEquals: { "kms:EncryptionContext:provider": "claude" },
+    }),
   },
   {
     shapes: ALL,
     holders: [PRESIGN],
     statement: grant("Allow", "sts:AssumeRole", ARN("ReviewPresignerRole")),
+  },
+  // Everything else that isn't HARMLESS: data reads and writes, queues, invocations, logs.
+  {
+    shapes: ALL,
+    holders: [role("Api/GatewayFunctionServiceRole")],
+    statement: {
+      Action: ["sqs:GetQueueAttributes", "sqs:GetQueueUrl", "sqs:SendMessage"],
+      Effect: "Allow",
+      Resource: ARN("JobQueue"),
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [
+      role("Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole"),
+    ],
+    statement: {
+      Action: ["s3:GetBucket*", "s3:GetObject*", "s3:List*"],
+      Effect: "Allow",
+      Resource: [
+        `arn:${PARTITION}:s3:::cdk-hnb659fds-assets-${ACCOUNT_ID}-${REGION}`,
+        `arn:${PARTITION}:s3:::cdk-hnb659fds-assets-${ACCOUNT_ID}-${REGION}/*`,
+      ],
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [
+      role("Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole"),
+    ],
+    statement: {
+      Action: [
+        "s3:Abort*",
+        "s3:DeleteObject*",
+        "s3:GetBucket*",
+        "s3:GetObject*",
+        "s3:List*",
+        "s3:PutObject",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging",
+        "s3:PutObjectVersionTagging",
+      ],
+      Effect: "Allow",
+      Resource: [ARN("SiteBucket"), `${ARN("SiteBucket")}/*`],
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [
+      role("Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole"),
+    ],
+    statement: {
+      Action: ["cloudfront:CreateInvalidation", "cloudfront:GetInvalidation"],
+      Effect: "Allow",
+      Resource: "*",
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Dashboard/DashboardApiFunctionServiceRole")],
+    statement: {
+      Action: ["s3:GetBucket*", "s3:GetObject*", "s3:List*"],
+      Effect: "Allow",
+      Resource: [ARTIFACTS, `${ARTIFACTS}/reports/feedback/latest.json`],
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Dashboard/DashboardApiFunctionServiceRole")],
+    statement: {
+      Action: ["s3:GetBucket*", "s3:GetObject*", "s3:List*"],
+      Effect: "Allow",
+      Resource: [ARTIFACTS, `${ARTIFACTS}/runs/heads/*/verify-plan.json`],
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [
+      role("Dashboard/DashboardApiFunctionServiceRole"),
+      role("Workflow/ControlTaskTaskRole"),
+    ],
+    statement: {
+      Action: "ssm:GetParameter",
+      Effect: "Allow",
+      Resource: `arn:${PARTITION}:ssm:${REGION}:${ACCOUNT_ID}:parameter/lgtmoose/dashboard/origin`,
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole")],
+    statement: {
+      Action: ["logs:DeleteRetentionPolicy", "logs:PutRetentionPolicy"],
+      Effect: "Allow",
+      Resource: "*",
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Data/MigrateProviderframeworkonEventServiceRole")],
+    statement: {
+      Action: "lambda:InvokeFunction",
+      Effect: "Allow",
+      Resource: [ARN("MigrateFunction"), `${ARN("MigrateFunction")}:*`],
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Data/MigrateProviderframeworkonEventServiceRole")],
+    statement: { Action: "lambda:GetFunction", Effect: "Allow", Resource: ARN("MigrateFunction") },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ControlTaskTaskRole")],
+    statement: {
+      Action: [
+        "s3:Abort*",
+        "s3:DeleteObject*",
+        "s3:GetBucket*",
+        "s3:GetObject*",
+        "s3:List*",
+        "s3:PutObject",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging",
+        "s3:PutObjectVersionTagging",
+      ],
+      Effect: "Allow",
+      Resource: [ARTIFACTS, `${ARTIFACTS}/*`],
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ControlTaskTaskRole")],
+    statement: {
+      Action: "s3:*",
+      Effect: "Deny",
+      Resource: [`${ARTIFACTS}/credentials/handoffs/*`, `${ARTIFACTS}/credentials/refresh/*`],
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ControlTaskTaskRole")],
+    statement: {
+      Action: "ecs:DescribeTasks",
+      Effect: "Allow",
+      Resource: `arn:${PARTITION}:ecs:${REGION}:${ACCOUNT_ID}:task/${intrinsic("Ref:Cluster")}/*`,
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ControlTaskTaskRole")],
+    statement: {
+      Action: ["states:SendTaskFailure", "states:SendTaskHeartbeat", "states:SendTaskSuccess"],
+      Effect: "Allow",
+      Resource: intrinsic("Ref:ReviewStateMachine"),
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ControlTaskTaskRole")],
+    statement: {
+      Action: "states:DescribeExecution",
+      Effect: "Allow",
+      Resource: `arn:${PARTITION}:states:${REGION}:${ACCOUNT_ID}:execution:${MACHINE_NAME}:*`,
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ConversationFunctionServiceRole")],
+    statement: {
+      Action: "s3:ListBucket",
+      Condition: { StringLike: { "s3:prefix": "runs/heads/*" } },
+      Effect: "Allow",
+      Resource: ARTIFACTS,
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ConversationFunctionServiceRole")],
+    statement: {
+      Action: "s3:GetObject",
+      Effect: "Allow",
+      Resource: `${ARTIFACTS}/runs/heads/*/verify-plan.json`,
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ConversationFunctionServiceRole")],
+    statement: {
+      Action: [
+        "sqs:ChangeMessageVisibility",
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes",
+        "sqs:GetQueueUrl",
+        "sqs:ReceiveMessage",
+      ],
+      Effect: "Allow",
+      Resource: ARN("ConversationQueue"),
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/DispatchFunctionServiceRole")],
+    statement: {
+      Action: ["sqs:GetQueueAttributes", "sqs:GetQueueUrl", "sqs:SendMessage"],
+      Effect: "Allow",
+      Resource: intrinsic("Import:Lgtmoose-Api:ExportsOutputFnGetAttJobDeadLetterQueue4B560BCCArn"),
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/DispatchFunctionServiceRole")],
+    statement: {
+      Action: ["sqs:GetQueueAttributes", "sqs:GetQueueUrl", "sqs:SendMessage"],
+      Effect: "Allow",
+      Resource: ARN("ConversationQueue"),
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [
+      role("Workflow/DispatchFunctionServiceRole"),
+      role("Workflow/ReconcileFunctionServiceRole"),
+    ],
+    statement: {
+      Action: "states:StartExecution",
+      Effect: "Allow",
+      Resource: intrinsic("Ref:ReviewStateMachine"),
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/DispatchFunctionServiceRole")],
+    statement: {
+      Action: ["states:DescribeExecution", "states:StopExecution"],
+      Effect: "Allow",
+      Resource: `arn:${PARTITION}:states:${REGION}:${ACCOUNT_ID}:execution:${MACHINE_NAME}:*`,
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/DispatchFunctionServiceRole")],
+    statement: {
+      Action: [
+        "sqs:ChangeMessageVisibility",
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes",
+        "sqs:GetQueueUrl",
+        "sqs:ReceiveMessage",
+      ],
+      Effect: "Allow",
+      Resource: intrinsic("Import:Lgtmoose-Api:ExportsOutputFnGetAttJobQueueEE3AD499Arn"),
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [
+      role("Workflow/ReconcileFunctionServiceRole"),
+      role("Workflow/ConversationFunctionServiceRole"),
+    ],
+    statement: {
+      Action: ["sqs:GetQueueAttributes", "sqs:GetQueueUrl", "sqs:SendMessage"],
+      Effect: "Allow",
+      Resource: intrinsic("Import:Lgtmoose-Api:ExportsOutputFnGetAttJobQueueEE3AD499Arn"),
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ReconcileFunctionServiceRole")],
+    statement: {
+      Action: [
+        "s3:Abort*",
+        "s3:PutObject",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging",
+        "s3:PutObjectVersionTagging",
+      ],
+      Effect: "Allow",
+      Resource: `${ARTIFACTS}/reports/feedback/latest.json`,
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ReconcileFunctionServiceRole")],
+    statement: {
+      Action: "s3:ListBucket",
+      Condition: { StringLike: { "s3:prefix": "requests/learnings-bootstrap/*" } },
+      Effect: "Allow",
+      Resource: ARTIFACTS,
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ReconcileFunctionServiceRole")],
+    statement: {
+      Action: ["s3:DeleteObject", "s3:GetObject"],
+      Effect: "Allow",
+      Resource: `${ARTIFACTS}/requests/learnings-bootstrap/*`,
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ReconcileFunctionServiceRole")],
+    statement: {
+      Action: ["s3:GetBucket*", "s3:GetObject*", "s3:List*"],
+      Effect: "Allow",
+      Resource: [ARTIFACTS, `${ARTIFACTS}/runs/*/batches/*/output.json`],
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ReconcileFunctionServiceRole")],
+    statement: {
+      Action: ["s3:GetBucket*", "s3:GetObject*", "s3:List*"],
+      Effect: "Allow",
+      Resource: [ARTIFACTS, `${ARTIFACTS}/runs/*/batches/*/attempts/*`],
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ReviewBrokerFunctionServiceRole")],
+    statement: {
+      Action: ["s3:DeleteObject", "s3:GetObject", "s3:PutObject"],
+      Effect: "Allow",
+      Resource: `${ARTIFACTS}/credentials/leases/*`,
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ReviewBrokerFunctionServiceRole")],
+    statement: {
+      Action: "s3:GetObject",
+      Effect: "Allow",
+      Resource: [
+        `${ARTIFACTS}/runs/*/batches/*/credential.json`,
+        `${ARTIFACTS}/runs/*/batches/*/output.json`,
+      ],
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ReviewBrokerFunctionServiceRole")],
+    statement: {
+      Action: "s3:DeleteObject",
+      Effect: "Allow",
+      Resource: `${ARTIFACTS}/runs/*/batches/*/credential.json`,
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ReviewBrokerFunctionServiceRole")],
+    statement: {
+      Action: "states:DescribeExecution",
+      Effect: "Allow",
+      Resource: `arn:${PARTITION}:states:${REGION}:${ACCOUNT_ID}:execution:${intrinsic("GetAtt:ReviewStateMachine.Name")}:*`,
+    },
+  },
+  {
+    shapes: PERSONAL,
+    holders: [role("Workflow/ReviewBrokerFunctionServiceRole")],
+    statement: {
+      Action: ["s3:DeleteObject", "s3:GetObject", "s3:PutObject"],
+      Effect: "Allow",
+      Resource: [`${ARTIFACTS}/credentials/handoffs/*`, `${ARTIFACTS}/credentials/person-leases/*`],
+    },
+  },
+  {
+    shapes: PERSONAL,
+    holders: [role("Workflow/ReviewBrokerFunctionServiceRole")],
+    statement: {
+      Action: ["s3:DeleteObject", "s3:GetObject"],
+      Effect: "Allow",
+      Resource: `${ARTIFACTS}/credentials/refresh/*`,
+    },
+  },
+  {
+    shapes: PERSONAL,
+    holders: [role("Workflow/ReviewBrokerFunctionServiceRole")],
+    statement: {
+      Action: "s3:PutObject",
+      Effect: "Allow",
+      Resource: `${ARTIFACTS}/runs/*/batches/*/attempts/*`,
+    },
+  },
+  {
+    shapes: PERSONAL,
+    holders: [role("Workflow/ReviewBrokerFunctionServiceRole")],
+    statement: {
+      Action: "kms:Encrypt",
+      Condition: {
+        "ForAllValues:StringEquals": {
+          "kms:EncryptionContextKeys": ["batch", "person", "provider", "run"],
+        },
+        Null: {
+          "kms:EncryptionContext:batch": "false",
+          "kms:EncryptionContext:person": "false",
+          "kms:EncryptionContext:provider": "false",
+          "kms:EncryptionContext:run": "false",
+        },
+      },
+      Effect: "Allow",
+      Resource: ARN("PersonalHandoffKey"),
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ReviewPresignerRole")],
+    statement: {
+      Action: ["s3:GetObject", "s3:PutObject"],
+      Effect: "Allow",
+      Resource: `${ARTIFACTS}/runs/*`,
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [
+      role("Workflow/ReviewPresignerRole"),
+      role("Workflow/ReviewBrokerFunctionServiceRole"),
+    ],
+    statement: { Action: "s3:ListBucket", Effect: "Allow", Resource: ARTIFACTS },
+  },
+  {
+    shapes: PERSONAL,
+    holders: [role("Workflow/ReviewPresignerRole")],
+    statement: {
+      Action: ["s3:DeleteObject", "s3:GetObject"],
+      Effect: "Allow",
+      Resource: `${ARTIFACTS}/credentials/handoffs/*`,
+    },
+  },
+  {
+    shapes: PERSONAL,
+    holders: [role("Workflow/ReviewPresignerRole")],
+    statement: {
+      Action: "s3:PutObject",
+      Effect: "Allow",
+      Resource: `${ARTIFACTS}/credentials/refresh/*`,
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ReviewStateMachineRole")],
+    statement: { Action: ["ecs:DescribeTasks", "ecs:StopTask"], Effect: "Allow", Resource: "*" },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ReviewStateMachineRole")],
+    statement: {
+      Action: ["events:DescribeRule", "events:PutRule", "events:PutTargets"],
+      Effect: "Allow",
+      Resource: `arn:${PARTITION}:events:${REGION}:${ACCOUNT_ID}:rule/StepFunctionsGetEventsForECSTaskRule`,
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ReviewStateMachineRole")],
+    statement: {
+      Action: "lambda:InvokeFunction",
+      Effect: "Allow",
+      Resource: [ARN("ReviewPresignFunction"), `${ARN("ReviewPresignFunction")}:*`],
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ReviewStateMachineRole")],
+    statement: {
+      Action: "lambda:InvokeFunction",
+      Effect: "Allow",
+      Resource: [ARN("ReviewBrokerFunction"), `${ARN("ReviewBrokerFunction")}:*`],
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/ReviewStateMachineRole")],
+    statement: {
+      Action: [
+        "logs:CreateLogDelivery",
+        "logs:DeleteLogDelivery",
+        "logs:DescribeLogGroups",
+        "logs:DescribeResourcePolicies",
+        "logs:GetLogDelivery",
+        "logs:ListLogDeliveries",
+        "logs:PutResourcePolicy",
+        "logs:UpdateLogDelivery",
+      ],
+      Effect: "Allow",
+      Resource: "*",
+    },
+  },
+  {
+    shapes: PERSONAL,
+    holders: [role("Workflow/SandboxbedrockTaskTaskRole")],
+    statement: {
+      Action: ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+      Effect: "Allow",
+      Resource: [
+        `arn:${PARTITION}:bedrock:*::foundation-model/anthropic.*`,
+        `arn:${PARTITION}:bedrock:*:${ACCOUNT_ID}:inference-profile/*anthropic.*`,
+      ],
+    },
+  },
+  {
+    shapes: SHARED,
+    holders: [role("Workflow/SchedulerRoleForTarget50cd8c")],
+    statement: {
+      Action: "lambda:InvokeFunction",
+      Effect: "Allow",
+      Resource: [ARN("CredentialHealthFunction"), `${ARN("CredentialHealthFunction")}:*`],
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/SchedulerRoleForTarget55debf")],
+    statement: {
+      Action: "lambda:InvokeFunction",
+      Effect: "Allow",
+      Resource: [ARN("ReconcileFunction"), `${ARN("ReconcileFunction")}:*`],
+    },
+  },
+  {
+    shapes: ALL,
+    holders: [role("Workflow/SchedulerRoleForTargetdad7bb")],
+    statement: {
+      Action: "lambda:InvokeFunction",
+      Effect: "Allow",
+      Resource: [ARN("LearningsSyncFunction"), `${ARN("LearningsSyncFunction")}:*`],
+    },
   },
 ];
 
@@ -851,7 +1435,7 @@ describe("verify runs in the stacks", () => {
     const all = text(on);
     expect(all).not.toContain("lgtmoose/verify");
     expect(all.split(HOST).length - 1).toBe(1);
-    // Every type is known, every sensitive statement is on the allow-list, every entry is used.
+    // Every type is known, every statement is harmless or on the allow-list, every entry is used.
     for (const shape of Object.keys(CONFIGS) as Shape[]) {
       expect(scan(shapes[shape], envOf(CONFIGS[shape]), shape), shape).toEqual({
         problems: [],
@@ -983,6 +1567,7 @@ describe("verify runs in the stacks", () => {
     expect(scan(template({ Odd: { ...firehose, Properties: stream } }), env).problems).toEqual([
       expect.stringContaining("a type the scan doesn't know"),
       expect.stringContaining("not a AWS::IAM::Role in the templates"),
+      expect.stringContaining("a role ARN written out"),
     ]);
     const launch = { LaunchTemplateData: { IamInstanceProfile: { Arn: literalRole } } };
     expect(
@@ -991,6 +1576,7 @@ describe("verify runs in the stacks", () => {
     ).toEqual([
       expect.stringContaining("a type the scan doesn't know"),
       expect.stringContaining("not a AWS::IAM::InstanceProfile in the templates"),
+      expect.stringContaining("a role ARN written out"),
     ]);
     const transformed = { Extra: { Resources: {}, Transform: "AWS::Serverless-2016-10-31" } };
     expect(scan(transformed, env).problems).toEqual([expect.stringContaining("a Transform")]);
@@ -1024,36 +1610,95 @@ describe("verify runs in the stacks", () => {
         },
       }),
     ).toEqual([]);
-    for (const resource of [
+    // A literal ARN or an import is also caught by the backstop, so it gives two problems.
+    for (const [resource, count] of [
       // A literal ARN, an import, or something that isn't a role.
-      { Type: "AWS::Lambda::Function", Properties: { Role: literalRole } },
-      { Type: "AWS::Lambda::Function", Properties: { Role: imported } },
-      {
-        Type: "AWS::ECS::TaskDefinition",
-        Properties: { TaskRoleArn: { "Fn::GetAtt": ["lambda", "Arn"] } },
-      },
-      { Type: "AWS::ECS::TaskDefinition", Properties: { ExecutionRoleArn: literalRole } },
-      { Type: "AWS::StepFunctions::StateMachine", Properties: { RoleArn: imported } },
-      { Type: "AWS::Scheduler::Schedule", Properties: { Target: { RoleArn: literalRole } } },
-      { Type: "AWS::IAM::InstanceProfile", Properties: { Roles: ["admin"] } },
-      { Type: "AWS::EC2::Instance", Properties: { IamInstanceProfile: "outside-profile" } },
-      { Type: "AWS::EC2::Instance", Properties: { IamInstanceProfile: { Ref: "iamRole" } } },
+      [{ Type: "AWS::Lambda::Function", Properties: { Role: literalRole } }, 2],
+      [{ Type: "AWS::Lambda::Function", Properties: { Role: imported } }, 2],
+      [
+        {
+          Type: "AWS::ECS::TaskDefinition",
+          Properties: { TaskRoleArn: { "Fn::GetAtt": ["lambda", "Arn"] } },
+        },
+        1,
+      ],
+      [{ Type: "AWS::ECS::TaskDefinition", Properties: { ExecutionRoleArn: literalRole } }, 2],
+      [{ Type: "AWS::StepFunctions::StateMachine", Properties: { RoleArn: imported } }, 2],
+      [{ Type: "AWS::Scheduler::Schedule", Properties: { Target: { RoleArn: literalRole } } }, 2],
+      [{ Type: "AWS::ApiGatewayV2::Integration", Properties: { CredentialsArn: literalRole } }, 2],
+      [{ Type: "AWS::ApiGatewayV2::Api", Properties: { CredentialsArn: "admin-role" } }, 1],
+      [{ Type: "AWS::IAM::InstanceProfile", Properties: { Roles: ["admin"] } }, 1],
+      [{ Type: "AWS::EC2::Instance", Properties: { IamInstanceProfile: "outside-profile" } }, 1],
+      [{ Type: "AWS::EC2::Instance", Properties: { IamInstanceProfile: { Ref: "iamRole" } } }, 1],
       // A policy attached to anything but roles in the templates.
-      {
-        Type: "AWS::IAM::Policy",
-        Properties: { Roles: ["admin"], PolicyDocument: { Statement: [] } },
-      },
-      { Type: "AWS::IAM::Policy", Properties: { Users: ["x"], PolicyDocument: { Statement: [] } } },
+      [
+        {
+          Type: "AWS::IAM::Policy",
+          Properties: { Roles: ["admin"], PolicyDocument: { Statement: [] } },
+        },
+        1,
+      ],
+      [
+        {
+          Type: "AWS::IAM::Policy",
+          Properties: { Users: ["x"], PolicyDocument: { Statement: [] } },
+        },
+        1,
+      ],
       // A custom resource handled by anything but a Lambda in the templates.
-      { Type: "Custom::AWS", Properties: { ServiceToken: literalRole } },
-      { Type: "Custom::AWS", Properties: { ServiceToken: { Ref: "lambda" } } },
+      [{ Type: "Custom::AWS", Properties: { ServiceToken: literalRole } }, 2],
+      [{ Type: "Custom::AWS", Properties: { ServiceToken: { Ref: "lambda" } } }, 1],
+      [
+        {
+          Type: "AWS::CloudFormation::CustomResource",
+          Properties: { ServiceToken: { "Fn::GetAtt": ["iamRole", "Arn"] } },
+        },
+        1,
+      ],
+    ] as const) {
+      expect(problems({ Odd: resource }), JSON.stringify(resource)).toHaveLength(count);
+    }
+    // The backstop: a role ARN or an import anywhere else in a resource that isn't IAM.
+    const joined = {
+      "Fn::Join": [
+        "",
+        ["arn:", { Ref: "AWS::Partition" }, ":iam::", { Ref: "AWS::AccountId" }, ":role/admin"],
+      ],
+    };
+    for (const resource of [
       {
-        Type: "AWS::CloudFormation::CustomResource",
-        Properties: { ServiceToken: { "Fn::GetAtt": ["iamRole", "Arn"] } },
+        Type: "AWS::Lambda::Function",
+        Properties: { Environment: { Variables: { R: literalRole } } },
+      },
+      { Type: "AWS::SQS::Queue", Properties: { Tags: [{ Key: "role", Value: joined }] } },
+      { Type: "AWS::SQS::Queue", Properties: { Tags: [{ Key: "x", Value: imported }] } },
+      {
+        Type: "AWS::SQS::Queue",
+        Properties: {
+          Tags: [{ Key: "x", Value: { "Fn::Sub": "arn:${AWS::Partition}:iam::1:role/r" } }],
+        },
       },
     ]) {
-      expect(problems({ Odd: resource }), JSON.stringify(resource)).toHaveLength(1);
+      expect(problems({ Odd: resource }), JSON.stringify(resource)).toEqual([
+        expect.stringMatching(
+          /a role ARN written out|an import of a role, or from outside the app/,
+        ),
+      ]);
     }
+    // An import is fine from a stack of the app, unless what it exports is a role.
+    const exporting = (value: unknown): Templates => ({
+      ...template({
+        Queue: { Type: "AWS::SQS::Queue", Properties: { Tags: [{ Key: "x", Value: imported }] } },
+      }),
+      "Lgtmoose-Data": {
+        Resources: { iamRole, lambda },
+        Outputs: { Out: { Value: value, Export: { Name: "SomeRoleArn" } } },
+      },
+    });
+    expect(scan(exporting({ "Fn::GetAtt": ["lambda", "Arn"] }), env).problems).toEqual([]);
+    expect(scan(exporting({ "Fn::GetAtt": ["iamRole", "Arn"] }), env).problems).toEqual([
+      expect.stringContaining('an import of a role, or from outside the app: "SomeRoleArn"'),
+    ]);
     // The NAT instance given a profile from outside the templates.
     const nat = structuredClone(on);
     const instance = Object.values(nat["Lgtmoose-Network"]?.Resources ?? {}).find(
@@ -1073,7 +1718,10 @@ describe("verify runs in the stacks", () => {
       role: Role.fromRoleArn(stack, "Imported", `arn:aws:iam::${ACCOUNT}:role/admin`).roleArn,
       code: { zipFile: "exports.handler = () => {}" },
     });
-    expect(scan(templatesOf(app), env).problems).toEqual([expect.stringContaining("role/admin")]);
+    expect(scan(templatesOf(app), env).problems).toEqual([
+      expect.stringContaining("role/admin"),
+      expect.stringContaining("a role ARN written out"),
+    ]);
   });
 
   it("lets AWS services assume roles, and holds any other trust to the allow-list", () => {
@@ -1227,54 +1875,83 @@ describe("verify runs in the stacks", () => {
     ]);
   });
 
-  it("treats IAM, STS, decryption, wildcards and changing or starting what runs as sensitive", () => {
-    const reviewers = [
-      "iam:PassRole",
-      "iam:CreateAccessKey",
-      "iam:GetRole",
-      "sts:AssumeRoleWithWebIdentity",
-      "kms:Decrypt",
-      "kms:ReEncryptFrom",
-      "kms:CreateGrant",
-      "kms:GenerateDataKeyWithoutPlaintext",
-      "cloudformation:CreateStack",
-      "cloudformation:UpdateStack",
-      "cloudformation:DeleteStack",
-      "cloudformation:ExecuteChangeSet",
-      "lambda:UpdateFunctionCode",
-      "lambda:UpdateFunctionConfiguration",
-      "ssm:SendCommand",
-      "ecs:ExecuteCommand",
-      "ecs:RunTask",
-      "*",
-      "s3*:GetObject",
-      "?am:GetRole",
-      "lambda:Update*",
-      "kms:*",
-    ];
-    for (const action of reviewers) expect(sensitive(action), action).toBe(true);
-    for (const action of [
-      "s3:GetObject",
-      "sts:GetCallerIdentity",
-      "kms:Encrypt",
-      "ecs:DescribeTasks",
-      "cloudformation:DescribeStacks",
-    ]) {
-      expect(sensitive(action), action).toBe(false);
+  it("lets through only statements whose every action is harmless", () => {
+    // Wildcards and actions it doesn't list are never harmless.
+    for (const action of ["*", "states:*", "kms:*", "logs:*", "xray:Put*", "s3:GetObject"]) {
+      expect(HARMLESS_ACTIONS.has(action.toLowerCase()), action).toBe(false);
     }
-    // One statement granting them all, on a role the allow-list knows, is caught.
+    // The statement on a role the allow-list knows, once it grants `actions`.
+    const granting = (actions: string[]) =>
+      scan(
+        changed(
+          on,
+          (s) => says(s, "github-webhook-secret"),
+          (s) => {
+            s.Action = actions;
+            s.Resource = "*";
+          },
+        ),
+        envOf(CONFIGS.lean),
+      );
+    for (const action of ["kms:PutKeyPolicy", "states:UpdateStateMachine", "ecs:StartTask"]) {
+      expect(granting([action]).problems, action).toEqual([expect.stringContaining(`"${action}"`)]);
+      // A harmless action beside it doesn't help.
+      expect(granting(["logs:PutLogEvents", action]).problems, action).toEqual([
+        expect.stringContaining(`"${action}"`),
+      ]);
+    }
+    // Harmless actions alone need no entry, so the one the statement had goes unused.
+    const harmless = granting(["logs:PutLogEvents", "sts:GetCallerIdentity"]);
+    expect(harmless.problems).toEqual([]);
+    expect(harmless.unused).toHaveLength(1);
+    // A Deny, a NotAction or a principal is never let through as harmless.
+    const odd = (change: Partial<Statement>) =>
+      scan(
+        changed(
+          on,
+          (s) => says(s, "github-webhook-secret"),
+          (s) => {
+            s.Action = "logs:PutLogEvents";
+            s.Resource = "*";
+            Object.assign(s, change);
+          },
+        ),
+        envOf(CONFIGS.lean),
+      ).problems;
+    expect(odd({ Effect: "Deny" })).toHaveLength(1);
+    expect(odd({ Action: undefined, NotAction: "logs:PutLogEvents" })).toHaveLength(1);
+    expect(odd({ Principal: { AWS: "*" } })).toHaveLength(1);
+  });
+
+  it("lets AWS services in only through a role's trust policy", () => {
+    const env = { region: "us-east-1", account: ACCOUNT };
+    const service = { Service: "lambda.amazonaws.com" };
+    const statement = { Effect: "Allow", Action: "sts:AssumeRole", Principal: service };
     const found = scan(
-      changed(
-        on,
-        (s) => says(s, "github-webhook-secret"),
-        (s) => {
-          s.Action = reviewers;
-          s.Resource = "*";
+      template({
+        NewFunction: {
+          Type: "AWS::Lambda::Function",
+          Properties: { Role: { "Fn::GetAtt": ["NewRole", "Arn"] } },
         },
-      ),
-      envOf(CONFIGS.lean),
+        NewRole: { Type: "AWS::IAM::Role", Properties: {} },
+        NewPolicy: {
+          Type: "AWS::IAM::Policy",
+          Properties: { Roles: [{ Ref: "NewRole" }], PolicyDocument: { Statement: [statement] } },
+        },
+      }),
+      env,
     );
-    expect(found.problems).toEqual([expect.stringContaining('"iam:PassRole"')]);
+    expect(found.problems).toEqual([
+      expect.stringContaining("NewPolicy (AWS::IAM::Policy): not on the allow-list"),
+    ]);
+  });
+
+  it("fails when two roles or policies in a stack have the same holder", () => {
+    const env = { region: "us-east-1", account: ACCOUNT };
+    const role = { Type: "AWS::IAM::Role", Properties: {} };
+    expect(scan(template({ XRoleABCDEF12: role, XRole12345678: role }), env).problems).toEqual([
+      expect.stringContaining("two roles or policies held as XRole"),
+    ]);
   });
 
   it("finds a grant added to a real role, or in a stack buildApp doesn't return", () => {
