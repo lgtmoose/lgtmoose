@@ -31,6 +31,7 @@ import {
   personalTokenWarning,
   type PersonCredential,
   type PersonCredentialStore,
+  type RemoveTarget,
 } from "@lgtmoose/person-credentials";
 import { CLI, loadDeployConfig } from "../paths.js";
 import { isPromptCancel } from "../setup/prompter.js";
@@ -784,14 +785,12 @@ async function authMine(kind: MineKind, flags: Flags, deps: AuthDeps): Promise<s
   // Hints name the provider, so they act on this credential alone: always, but for the old
   // Claude one, which works without (and may not be configured to take `--id`).
   const named = flags.id !== undefined || provider.id !== LEGACY_PERSONAL_PROVIDER_ID;
-  deps.out(
-    personalTokenWarning(CLI, {
-      harness: provider.harness,
-      auth,
-      ...(named ? { providerId: provider.id } : {}),
-      ...(flags.secretsDir === undefined ? {} : { secretsDir: shellQuote(flags.secretsDir) }),
-    }),
-  );
+  // The removal hint names the provider, and the secrets directory under compose.
+  const target: RemoveTarget = {
+    ...(named ? { providerId: provider.id } : {}),
+    ...(flags.secretsDir === undefined ? {} : { secretsDir: shellQuote(flags.secretsDir) }),
+  };
+  deps.out(personalTokenWarning(CLI, { harness: provider.harness, auth, ...target }));
   const plan = isPlanCredential({ harness: provider.harness, auth });
   const what =
     provider.harness === "claude-code" && auth === "oauth-token" ? "token" : "credential";
@@ -930,7 +929,9 @@ async function authListMine(flags: Flags, deps: AuthDeps): Promise<string> {
     const when =
       info.storedAt === undefined ? "" : `, stored ${info.storedAt.toISOString().slice(0, 10)}`;
     const old =
-      info.legacy === true ? ` (the old name: ${CLI} migrate person-secrets moves it)` : "";
+      info.legacy === true
+        ? ` (the old name: ${CLI} migrate person-secrets${secretsDirArg(flags)} moves it)`
+        : "";
     lines.push(`${head}  ${provider.harness}/${info.auth ?? "?"}${when}${old}`);
   }
   if (providers.length === 0) {

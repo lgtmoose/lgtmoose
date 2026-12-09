@@ -720,6 +720,17 @@ describe("--mine under docker compose: deploy/compose/lgtmoose.config.json", () 
       expect(list.stdout).toContain(
         `nothing stored: pnpm lgtmoose auth claude --mine --id claude-mine --secrets-dir ${dir}`,
       );
+      // A token under the old name, in a real secrets directory: its migrate hint names it too.
+      const secrets = join(root, "old secrets");
+      await mkdir(secrets);
+      await writeFile(join(secrets, "lgtmoose__person__583231"), TOKEN);
+      await writeFile(join(secrets, "lgtmoose__person__583231.login"), "dev");
+      const old = harness({ ...paths, store: secretsDirPersonStore(secrets) });
+      const legacy = await old.go(["list", "--mine", "--secrets-dir", secrets]);
+      expect(legacy.stderr).toBe("");
+      expect(legacy.stdout).toContain(
+        `(the old name: pnpm lgtmoose migrate person-secrets --secrets-dir '${secrets}' moves it)`,
+      );
       // Without it, nothing names a secrets directory.
       const aws = harness();
       const plain = await aws.go(["claude", "--mine", "--paste"]);
