@@ -29,11 +29,12 @@ import { NotAFile } from "./repo-config.js";
  * 7. that block lists the base branch (`verify.branches`);
  * 8. the tip of the repository's default branch has a valid `verify:` block that lists the base
  *    branch too (the same block when the base is the default branch);
- * 9. the deployment approves every host the block needs (`verify.hosts`).
+ * 9. the deployment approves every host the block needs (`verify.hosts`);
+ * 10. the block's `image` names one of the deployment's base images (`verify.images`).
  *
  * The blocks are read from branch tips only, never the PR's head: a pull request can't turn
  * verify runs on, or change how its own run works, by editing `.lgtmoose.yaml`. The run's setup
- * (start, image, ready, environment, hosts) comes from the base branch's block, because it says
+ * (image, start, ready, environment, hosts) comes from the base branch's block, because it says
  * how the code on that branch starts. Which branches may run at all comes from the default
  * branch too: anyone with write access can push a branch with a `verify:` block listing itself,
  * but a change to the default branch is the one that branch protection and review cover.
@@ -229,6 +230,11 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
       `\`verify.hosts\` on base branch ${base} lists hosts the deployment hasn't approved (${unapproved
         .map((host) => `\`${host}\``)
         .join(", ")}), so nothing was run.${editsNote}`,
+    );
+  }
+  if (!policy.images.includes(block.image)) {
+    return refuse(
+      `\`verify.image\` on base branch ${base} names a base image the deployment doesn't list in \`verify.images\` (\`${block.image}\`), so nothing was run.${editsNote}`,
     );
   }
   if (request.record === undefined) {

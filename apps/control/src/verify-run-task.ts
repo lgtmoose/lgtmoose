@@ -18,12 +18,15 @@ import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./
  *
  * 1. **Prepare** (`prepareVerifyRun`, control task): clones the run's head commit, packs it
  *    (without `.git`) into `runs/<id>/checkout.tar.gz` as the review path does, and writes the
- *    runner's input. A run that can't be given to the runner as it is today (an `image`, a ready
- *    URL off loopback, no scenarios for the head) is recorded `blocked` here and never starts.
+ *    runner's input. A run that can't be given to the runner as it is today (a ready URL off
+ *    loopback, no scenarios for the head) is recorded `blocked` here and never starts. It tells
+ *    the workflow the run's base image, by name.
  * 2. The presign Lambda signs a GET for the checkout and the input and a PUT for the result
- *    (`verifyRunUrls`), and the workflow starts the runner task with them, as the repository's
- *    own task role, and with the name of the environment's secret (NIC-1363). The runner task
- *    reads the environment itself; the input written here never holds its values.
+ *    (`verifyRunUrls`), and the workflow starts the run task of that base image (NIC-1358) as
+ *    the repository's own task role (NIC-1363): the GETs and the name of the environment's
+ *    secret go to its fetch container, the PUT to its executor, and nothing to the app. The
+ *    fetch container reads the environment itself; the input written here never holds its
+ *    values.
  * 3. **Finish** (`finishVerifyRun`, control task), after the task is stopped: records a run that
  *    was blocked. For a run the runner completed, it records the findings and settles the run as
  *    passed, failed or blocked (NIC-1386). Its result JSON is kept with its artifacts either way.
@@ -60,14 +63,15 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /**
  * The runner's input (apps/verify-runner, version 1) for a run's setup, or why the runner can't
- * take it yet. `env` is empty: the runner task fills it from the environment's secret.
+ * take it yet. `env` is empty: the run task's fetch container fills it from the environment's secret.
  */
 export function runnerInput(
   setup: VerifyRunSetup,
   scenarios: ScenarioDocument,
 ): { input: Record<string, unknown>; totalTimeoutMs: number } | { blocked: string } {
-  if (!("commands" in setup.start)) {
-    return { blocked: "the runner doesn't start an `image` yet, only `start` commands" };
+  // A run recorded before `verify.image` named a base image (NIC-1358) has no image to run in.
+  if (typeof setup.image !== "string" || !("commands" in setup.start)) {
+    return { blocked: "the run was recorded before `verify.image` named a base image" };
   }
   const commands = setup.start.commands;
   const start = commands.at(-1);
@@ -152,11 +156,12 @@ export const verifyRunJobSchema = z.strictObject({
 export type VerifyRunJob = z.infer<typeof verifyRunJobSchema>;
 
 /**
- * What prepare tells the workflow: whether to start the runner, how often to look at it, the
- * repository (lowercased) whose task role it runs as, and the secret its environment is in.
+ * What prepare tells the workflow: whether to start the run task, which base image's (its name
+ * in `verify.images`), how often to look at it, the repository (lowercased) whose task role it
+ * runs as, and the secret its environment is in.
  */
 export type VerifyRunPrepared =
-  { run: false } | { run: true; polls: number; repo: string; secret: string };
+  { run: false } | { run: true; image: string; polls: number; repo: string; secret: string };
 
 export async function prepareVerifyRun(
   deps: ControlDeps & { verifyRuns: VerifyRunStore },
@@ -207,6 +212,7 @@ export async function prepareVerifyRun(
   deps.log("verify run prepared", { verifyRunId: row.id, deadlineMs });
   return {
     run: true,
+    image: row.setup.image,
     polls: Math.ceil(deadlineMs / (RUNNER_POLL_SECONDS * 1000)),
     repo: row.repo.toLowerCase(),
     secret: SECRET_NAMES.verifyEnvironment(row.repo, row.setup.environment),

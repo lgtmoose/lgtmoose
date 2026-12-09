@@ -3,7 +3,7 @@
 // version, each image's digest, the config that deploys exactly those images, and how to verify
 // them first.
 //
-//   node tools/release/release-notes.mjs <tag> <owner> <control-digest> <sandbox-digest> <egress-proxy-digest>
+//   node tools/release/release-notes.mjs <tag> <owner> <control-digest> <sandbox-digest> <egress-proxy-digest> <verify-runner-digest>
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -32,13 +32,14 @@ export function releaseNotes({ tag, owner, digests, changelog }) {
     ["control", "lgtmoose-control"],
     ["sandbox", "lgtmoose-sandbox"],
     ["egressProxy", "lgtmoose-egress-proxy"],
+    ["verifyRunner", "lgtmoose-verify-runner"],
   ];
   const changes = changelogSection(changelog, version) ?? "See CHANGELOG.md.";
   return `${changes}
 
 ## Images
 
-Built for linux/arm64 from this tag, scanned with Trivy (no fixable high or critical vulnerabilities), and pushed with an SBOM and a build provenance attestation. The sandbox image has no Grok Build CLI: deploy from a build to use grok-build.
+Built for linux/arm64 from this tag, scanned with Trivy (no fixable high or critical vulnerabilities), and pushed with an SBOM and a build provenance attestation. The sandbox image has no Grok Build CLI: deploy from a build to use grok-build. The verify runner's digest is needed only with verify runs enabled.
 
 | Image | Digest |
 | --- | --- |
@@ -70,10 +71,10 @@ and run \`pnpm lgtmoose deploy\`. The images are copied into your account's ECR;
 }
 
 function main(argv) {
-  const [tag, owner, control, sandbox, egressProxy] = argv;
-  if (egressProxy === undefined) {
+  const [tag, owner, control, sandbox, egressProxy, verifyRunner] = argv;
+  if (verifyRunner === undefined) {
     throw new Error(
-      "Usage: release-notes.mjs <tag> <owner> <control-digest> <sandbox-digest> <egress-proxy-digest>",
+      "Usage: release-notes.mjs <tag> <owner> <control-digest> <sandbox-digest> <egress-proxy-digest> <verify-runner-digest>",
     );
   }
   let changelog = "";
@@ -83,7 +84,12 @@ function main(argv) {
     // No changelog yet: the notes say where to look.
   }
   process.stdout.write(
-    releaseNotes({ tag, owner, digests: { control, sandbox, egressProxy }, changelog }),
+    releaseNotes({
+      tag,
+      owner,
+      digests: { control, sandbox, egressProxy, verifyRunner },
+      changelog,
+    }),
   );
 }
 

@@ -50,6 +50,7 @@ import {
   providerModelEnv,
   SECRET_NAMES,
   STACK_OUTPUTS,
+  VERIFY_IMAGES_ENV,
   VERIFY_RUNS_ENV,
   verifyRunsEnv,
   type ChainConfig,
@@ -69,9 +70,10 @@ import {
   type PersonalReviewProvider,
   type ReviewProvider,
 } from "./review-workflow.js";
+import { VerifyRunTasks } from "./verify-run-tasks.js";
 import { VerifyWorkflow } from "./verify-workflow.js";
 import { partialArnHidesName, secretArnPattern, secretId } from "./secret-ref.js";
-import { localImage, taskImage } from "./images.js";
+import { taskImage } from "./images.js";
 import { sandboxBuildArgs } from "./sandbox-image.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -197,10 +199,15 @@ export interface WorkflowStackProps extends StackProps {
    */
   verifyRuns?: VerifyRunsPolicy;
   /**
-   * The verify runner (NIC-1321): its own security group, and the verify egress proxy's URL when
-   * `verify.hosts` lists any. Given only with verify runs on. Left out: no runner task.
+   * The verify runner (NIC-1321): its own security group, the verify egress proxy's URL when
+   * `verify.hosts` lists any, and `verify.images`, one run task each (NIC-1358). Given only with
+   * verify runs on. Left out: no run task.
    */
-  verifyRunner?: { securityGroup: ISecurityGroup; proxyUrl?: string };
+  verifyRunner?: {
+    securityGroup: ISecurityGroup;
+    proxyUrl?: string;
+    images: readonly { name: string; ref: string }[];
+  };
   /** How long a push's review waits for the next push (`reviewDebounceSeconds`). Left out: 60. */
   reviewDebounceSeconds?: number;
   /**
@@ -286,8 +293,8 @@ export class WorkflowStack extends Stack {
   /** Comment jobs the dispatcher forwards, for the conversation Lambda. */
   readonly conversationQueue: Queue;
   readonly conversationFunction: NodejsFunction;
-  /** The verify runner's task definition (NIC-1321), only with verify runs on. */
-  readonly verifyRunnerTaskDefinition: FargateTaskDefinition | undefined;
+  /** The verify run tasks (NIC-1358), one per base image, only with verify runs on. */
+  readonly verifyRunTasks: VerifyRunTasks | undefined;
   /** The verify workflow (NIC-1357), which starts the runner: only with verify runs on. */
   readonly verifyWorkflow: VerifyWorkflow | undefined;
 
@@ -667,8 +674,8 @@ export class WorkflowStack extends Stack {
     const runner =
       props.verifyRunner === undefined
         ? undefined
-        : this.verifyRunner(props.verifyRunner, retention);
-    this.verifyRunnerTaskDefinition = runner?.taskDefinition;
+        : this.verifyRunner(props.verifyRunner, images, retention);
+    this.verifyRunTasks = runner;
     this.verifyWorkflow =
       runner === undefined || props.verifyRunner === undefined || props.verifyRuns === undefined
         ? undefined
@@ -711,9 +718,16 @@ export class WorkflowStack extends Stack {
         ),
       ),
     });
-    if (this.verifyRunnerTaskDefinition !== undefined && props.verifyRunner !== undefined) {
-      new CfnOutput(this, out.verifyRunnerTaskDefinitionArn, {
-        value: this.verifyRunnerTaskDefinition.taskDefinitionArn,
+    if (this.verifyRunTasks !== undefined && props.verifyRunner !== undefined) {
+      new CfnOutput(this, out.verifyRunTaskDefinitionArns, {
+        value: this.toJsonString(
+          Object.fromEntries(
+            this.verifyRunTasks.tasks.map(({ image, taskDefinition }) => [
+              image,
+              taskDefinition.taskDefinitionArn,
+            ]),
+          ),
+        ),
       });
       new CfnOutput(this, out.verifyRunnerSecurityGroupId, {
         value: props.verifyRunner.securityGroup.securityGroupId,
@@ -722,37 +736,35 @@ export class WorkflowStack extends Stack {
   }
 
   /**
-   * The verify runner (NIC-1321): the task that starts a pull request's own app and tests it
-   * (`apps/verify-runner`). It shares nothing with the review sandboxes but the cluster and the
-   * isolated subnets: its own task definition, task role and execution role, and its own security
-   * group, whose only way out is the verify egress proxy. Its own task role has no statements at
-   * all; the verify workflow starts each run as its repository's runner role instead, which may
-   * read that repository's verify environments and nothing else (NIC-1363). Neither can reach
-   * GitHub, a model API, the database or the artifact bucket. Its execution role pulls the image and writes the logs, and
-   * reads no secret: no `secrets` are given to the container. Like every task here, it runs
-   * with a read-only root filesystem and writable volumes only at /work and /tmp, which go with
+   * The verify runner (NIC-1321, NIC-1358): one run task per base image (`VerifyRunTasks`), each
+   * with fetch, the app and the executor. It shares nothing with the review sandboxes but the
+   * cluster and the isolated subnets: its own task definitions, task role and execution role, and
+   * its own security group, whose only way out is the verify egress proxy. Its own task role has
+   * no statements at all; the verify workflow starts each run as its repository's runner role
+   * instead, which may read that repository's verify environments and nothing else (NIC-1363).
+   * Neither can reach GitHub, a model API, the database or the artifact bucket. Its execution
+   * role pulls the images and writes the logs, and reads no secret: no `secrets` are given to a
+   * container. Every root filesystem is read-only, and the volumes go with
    * the task: nothing persists from one run to the next. The verify workflow starts it in
    * `sandboxSubnets` with its security group and no public IP; the outputs give both.
    */
   private verifyRunner(
     runner: NonNullable<WorkflowStackProps["verifyRunner"]>,
+    images: DeployConfig["images"],
     retention: RetentionDays,
-  ): { taskDefinition: FargateTaskDefinition; container: ContainerDefinition } {
-    const definition = this.taskDefinition("VerifyRunner", {
-      cpu: 2048,
-      memoryLimitMiB: 4096,
-      // The app's own install and build, and Chromium's profile.
-      ephemeralStorageGiB: 30,
-    });
-    const container = this.container(definition, "verify-runner", {
-      image: localImage({ directory: REPO_ROOT, file: "apps/verify-runner/Dockerfile" }),
+  ): VerifyRunTasks {
+    return new VerifyRunTasks(this, "VerifyRun", {
+      images: runner.images,
+      runnerImage: taskImage(images, "verifyRunner", {
+        directory: REPO_ROOT,
+        file: "apps/verify-runner/Dockerfile",
+      }),
       retention,
       environment: {
         ...(runner.proxyUrl === undefined ? {} : { HTTPS_PROXY: runner.proxyUrl }),
         NO_PROXY: noProxy(this.region),
       },
     });
-    return { taskDefinition: definition, container };
   }
 
   /**
@@ -872,9 +884,13 @@ export class WorkflowStack extends Stack {
         LGTMOOSE_COMMAND_HINT: String(props.commandHint ?? true),
         // Verify runs (NIC-1319): which repositories may ask and the approved hosts, set only
         // when they're on. The config holds it to VERIFY_RUNS_ENV_MAX_BYTES.
+        // With the base images' names (NIC-1358), which a run's `verify.image` must be one of.
         ...(props.verifyRuns === undefined
           ? {}
-          : { [VERIFY_RUNS_ENV]: verifyRunsEnv(props.verifyRuns) }),
+          : {
+              [VERIFY_RUNS_ENV]: verifyRunsEnv(props.verifyRuns),
+              [VERIFY_IMAGES_ENV]: props.verifyRuns.images.join(","),
+            }),
         // Starts an accepted verify run's workflow (NIC-1357), only with verify runs on.
         ...(this.verifyWorkflow === undefined
           ? {}

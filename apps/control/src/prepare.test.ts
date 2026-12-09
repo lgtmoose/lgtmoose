@@ -889,6 +889,7 @@ describe("the access gate in the prepare step", () => {
           "verify_plan:",
           "  enabled: true",
           "verify:",
+          "  image: node24",
           "  start: [pnpm dev]",
           "  ready: { port: 3000 }",
           "  environment: staging",
@@ -925,10 +926,10 @@ describe("the access gate in the prepare step", () => {
     // Verify runs off: the plan as before verify scenarios existed.
     expect(await plannerPrompt(undefined)).not.toContain(asks);
     // On, but the repository isn't in verify.repos.
-    expect(await plannerPrompt({ repos: ["acme/web"], hosts: [] })).not.toContain(asks);
+    expect(await plannerPrompt({ repos: ["acme/web"], hosts: [], images: [] })).not.toContain(asks);
     // On and listed, read from the control task's environment as the stack sets it (any case).
     const listed = readReviewSettings({ [VERIFY_RUNS_ENV]: "acme/web,Acme/App;" }).verifyRuns;
-    expect(listed).toEqual({ repos: ["acme/web", "acme/app"], hosts: [] });
+    expect(listed).toEqual({ repos: ["acme/web", "acme/app"], hosts: [], images: [] });
     expect(await plannerPrompt(listed)).toContain(asks);
   });
 

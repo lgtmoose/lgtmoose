@@ -158,6 +158,8 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
       : {
           verifyRunner: {
             securityGroup: network.verifyRunnerSecurityGroup,
+            // The base images' run task definitions (NIC-1358).
+            images: config.verify?.images ?? [],
             ...(proxy.verifyProxyUrl === undefined ? {} : { proxyUrl: proxy.verifyProxyUrl }),
           },
         }),

@@ -72,8 +72,14 @@ function blockIssues(text: string) {
   throw new Error("expected parseVerifyRunsBlock to throw");
 }
 
+const NODE = `public.ecr.aws/docker/library/node:24-slim@sha256:${"a".repeat(64)}`;
+const PYTHON = `public.ecr.aws/docker/library/python@sha256:${"b".repeat(64)}`;
+/** One base image, as a deployment with verify runs on lists at least one. */
+const IMAGES = [{ name: "node24", ref: NODE }];
+
 const BLOCK = `
 verify:
+  image: node24
   start:
     - pnpm install --frozen-lockfile
     - pnpm dev
@@ -94,7 +100,10 @@ describe("verify in lgtmoose.config.ts", () => {
     // The review sandbox's egress is the same as before.
     expect(egressAllowlist(config)).toEqual(
       egressAllowlist(
-        parseDeployConfig({ ...minimal, verify: { enabled: true, repos: ["acme/web"] } }),
+        parseDeployConfig({
+          ...minimal,
+          verify: { enabled: true, repos: ["acme/web"], images: IMAGES },
+        }),
       ),
     );
   });
@@ -102,7 +111,7 @@ describe("verify in lgtmoose.config.ts", () => {
   it("gives a verifyRuns property only when there's a policy", () => {
     expect(verifyRunsProp(undefined)).toEqual({});
     expect("verifyRuns" in verifyRunsProp(undefined)).toBe(false);
-    const policy = { repos: ["acme/web"], hosts: [] };
+    const policy = { repos: ["acme/web"], hosts: [], images: ["node24"] };
     expect(verifyRunsProp(policy)).toEqual({ verifyRuns: policy });
   });
 
@@ -114,46 +123,106 @@ describe("verify in lgtmoose.config.ts", () => {
     expect(verifyRunsPolicy(config)).toBeUndefined();
   });
 
-  it("gives the listed repositories, lowercased, and the approved hosts when on", () => {
+  it("gives the listed repositories, lowercased, the approved hosts and base images when on", () => {
     const config = parseDeployConfig({
       ...minimal,
-      verify: { enabled: true, repos: ["Acme/Web", "acme/web"], hosts: ["api.example.com"] },
+      verify: {
+        enabled: true,
+        repos: ["Acme/Web", "acme/web"],
+        hosts: ["api.example.com"],
+        images: [...IMAGES, { name: "python312", ref: PYTHON }],
+      },
     });
     const policy = verifyRunsPolicy(config);
-    expect(policy).toEqual({ repos: ["acme/web"], hosts: ["api.example.com"] });
+    expect(policy).toEqual({
+      repos: ["acme/web"],
+      hosts: ["api.example.com"],
+      images: ["node24", "python312"],
+    });
     expect(policy !== undefined && verifyRunsAllowRepo(policy, "ACME/web")).toBe(true);
     expect(policy !== undefined && verifyRunsAllowRepo(policy, "acme/api")).toBe(false);
   });
 
-  it("wants at least one repository when on", () => {
+  it("wants at least one repository and one base image when on", () => {
     expect(deployIssues({ ...minimal, verify: { enabled: true } })).toEqual([
       expect.objectContaining({ path: "verify.repos" }),
+      {
+        path: "verify.images",
+        message: "list at least one base image when verify runs are enabled",
+      },
+    ]);
+  });
+
+  it("takes base images on ECR Public pinned by digest, under unique names", () => {
+    const issuesOf = (images: unknown) =>
+      configIssues({ ...minimal, verify: { enabled: true, repos: ["acme/web"], images } });
+    expect(issuesOf([...IMAGES, { name: "python312", ref: PYTHON }])).toEqual([]);
+    for (const [ref, message] of [
+      [
+        `ghcr.io/acme/node@sha256:${"a".repeat(64)}`,
+        "use an image on public.ecr.aws: the runner pulls it through the deployment's ECR pull-through cache",
+      ],
+      [
+        `docker.io/library/node@sha256:${"a".repeat(64)}`,
+        expect.stringMatching(/public\.ecr\.aws/),
+      ],
+      ["public.ecr.aws/docker/library/node:24", "pin the image by digest: @sha256:..."],
+      [
+        `public.ecr.aws/Docker/node@sha256:${"a".repeat(64)}`,
+        expect.stringMatching(/use an image reference/),
+      ],
+    ] as const) {
+      expect(issuesOf([{ name: "node24", ref }]), ref).toEqual([
+        { path: "verify.images[0].ref", message },
+      ]);
+    }
+    expect(issuesOf([{ name: "Node 24", ref: NODE }])).toEqual([
+      {
+        path: "verify.images[0].name",
+        message: "base image names are lowercase words, like node24",
+      },
+    ]);
+    expect(issuesOf([...IMAGES, { name: "node24", ref: PYTHON }])).toEqual([
+      {
+        path: "verify.images[1].name",
+        message: "base image names are unique: node24 is listed twice",
+      },
+    ]);
+    expect(
+      issuesOf(Array.from({ length: 11 }, (_, i) => ({ name: `image${i}`, ref: NODE }))).map(
+        (issue) => issue.path,
+      ),
+    ).toEqual(["verify.images"]);
+    expect(issuesOf([{ name: "node24", ref: NODE, platform: "amd64" }])).toEqual([
+      { path: "verify.images[0]", message: 'Unrecognized key: "platform"' },
     ]);
   });
 
   it("refuses a repository outside allowedOrgs", () => {
-    expect(deployIssues({ ...minimal, verify: { enabled: true, repos: ["other/web"] } })).toEqual([
-      { path: "verify.repos[0]", message: "other/web isn't in allowedOrgs" },
-    ]);
+    expect(
+      deployIssues({ ...minimal, verify: { enabled: true, repos: ["other/web"], images: IMAGES } }),
+    ).toEqual([{ path: "verify.repos[0]", message: "other/web isn't in allowedOrgs" }]);
   });
 
-  it("refuses a release's images when on: a release has no verify runner image yet", () => {
+  it("takes a release's images when on, with the verify runner's digest", () => {
     const digest = (c: string) => `sha256:${c.repeat(64)}`;
-    const images = {
+    const digests = { control: digest("a"), sandbox: digest("b"), egressProxy: digest("c") };
+    const release = (more: Record<string, string> = {}) => ({
       source: "release" as const,
       version: "0.1.0",
-      digests: { control: digest("a"), sandbox: digest("b"), egressProxy: digest("c") },
-    };
-    expect(
-      deployIssues({ ...minimal, images, verify: { enabled: true, repos: ["acme/web"] } }),
-    ).toEqual([
+      digests: { ...digests, ...more },
+    });
+    const verify = { enabled: true, repos: ["acme/web"], images: IMAGES };
+    expect(deployIssues({ ...minimal, images: release(), verify })).toEqual([
       {
-        path: "verify.enabled",
-        message:
-          'a release has no verify runner image yet: use images: { source: "build" } with verify runs',
+        path: "images.digests.verifyRunner",
+        message: "give the lgtmoose-verify-runner image's digest with verify runs enabled",
       },
     ]);
-    expect(configIssues({ ...minimal, images, verify: { enabled: false } })).toEqual([]);
+    expect(
+      configIssues({ ...minimal, images: release({ verifyRunner: digest("d") }), verify }),
+    ).toEqual([]);
+    expect(configIssues({ ...minimal, images: release(), verify: { enabled: false } })).toEqual([]);
   });
 
   it("checks allowedOrgs only when verify runs are on", () => {
@@ -170,6 +239,7 @@ describe("verify in lgtmoose.config.ts", () => {
         enabled: true,
         repos: ["acme", "acme/.."],
         hosts: ["api.github.com", "*.example.com"],
+        images: IMAGES,
         secrets: {},
       },
     });
@@ -179,8 +249,11 @@ describe("verify in lgtmoose.config.ts", () => {
   });
 
   it("carries the policy to the conversation Lambda and back", () => {
-    const policy = { repos: ["acme/web"], hosts: ["api.example.com"] };
-    expect(readVerifyRunsEnv(verifyRunsEnv(policy))).toEqual(policy);
+    const policy = { repos: ["acme/web"], hosts: ["api.example.com"], images: ["node24", "py"] };
+    expect(readVerifyRunsEnv(verifyRunsEnv(policy), "node24,py")).toEqual(policy);
+    // The control task isn't given the base images.
+    expect(readVerifyRunsEnv(verifyRunsEnv(policy))).toEqual({ ...policy, images: [] });
+    expect(() => readVerifyRunsEnv(verifyRunsEnv(policy), "Node 24")).toThrow(/must be name/);
     expect(readVerifyRunsEnv(undefined)).toBeUndefined();
     expect(readVerifyRunsEnv("  ")).toBeUndefined();
     expect(verifyRunsEnv({ repos: ["acme/web", "acme/api"], hosts: [] })).toBe(
@@ -189,6 +262,7 @@ describe("verify in lgtmoose.config.ts", () => {
     expect(readVerifyRunsEnv("acme/web,acme/api;")).toEqual({
       repos: ["acme/web", "acme/api"],
       hosts: [],
+      images: [],
     });
     expect(() => readVerifyRunsEnv("{")).toThrow(/must be/);
     expect(() => readVerifyRunsEnv(";api.example.com")).toThrow(/must be/);
@@ -246,7 +320,7 @@ describe("verify in lgtmoose.config.ts", () => {
     const repo = (i: number) => `acme/${"w".repeat(10)}-${String(i).padStart(2, "0")}`;
     const host = (i: number) => `h${String(i).padStart(2, "0")}.${"x".repeat(10)}.example.com`;
     const issuesOf = (repos: string[], hosts: string[], enabled = true) =>
-      configIssues({ ...minimal, verify: { enabled, repos, hosts } });
+      configIssues({ ...minimal, verify: { enabled, repos, hosts, images: IMAGES } });
     // The most of each, at the most bytes the variable may take, passes.
     const repos = Array.from({ length: VERIFY_RUNS_DEPLOY_LIMITS.repos }, (_, i) => repo(i));
     const hosts = Array.from({ length: VERIFY_RUNS_DEPLOY_LIMITS.hosts }, (_, i) => host(i));
@@ -280,6 +354,7 @@ describe("verify: in .lgtmoose.yaml", () => {
   it("reads start commands, a ready URL, the timeout, environment, hosts and branches", () => {
     const block = parseVerifyRunsBlock(BLOCK);
     expect(block).toEqual({
+      image: "node24",
       start: ["pnpm install --frozen-lockfile", "pnpm dev"],
       ready: { url: "http://localhost:3000/health" },
       timeout_minutes: 5,
@@ -295,6 +370,7 @@ describe("verify: in .lgtmoose.yaml", () => {
     const block = parseVerifyRunsBlock(BLOCK);
     if (block === undefined) throw new Error("no block");
     expect(verifyRunSetup(block)).toEqual({
+      image: "node24",
       start: { commands: ["pnpm install --frozen-lockfile", "pnpm dev"] },
       ready: { url: "http://localhost:3000/health" },
       readyTimeoutMinutes: 5,
@@ -302,11 +378,12 @@ describe("verify: in .lgtmoose.yaml", () => {
       hosts: ["api.staging.example.com"],
     });
     const image = parseVerifyRunsBlock(
-      "verify:\n  image: ghcr.io/acme/web-verify:1\n  ready: { port: 8080 }\n  environment: qa\n  branches: [main, release]\n  blocking: true\n",
+      "verify:\n  image: python312\n  start: [python -m app]\n  ready: { port: 8080 }\n  environment: qa\n  branches: [main, release]\n  blocking: true\n",
     );
     if (image === undefined) throw new Error("no block");
     expect(verifyRunSetup(image)).toEqual({
-      start: { image: "ghcr.io/acme/web-verify:1" },
+      image: "python312",
+      start: { commands: ["python -m app"] },
       ready: { port: 8080 },
       readyTimeoutMinutes: 10,
       environment: "qa",
@@ -317,18 +394,26 @@ describe("verify: in .lgtmoose.yaml", () => {
     expect(verifyRunsAllowBranch(image, "Release")).toBe(false);
   });
 
-  it("wants start or image, not both or neither", () => {
+  it("wants both start and the base image start runs in, named, not an image reference", () => {
     const base = "  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n";
-    expect(blockIssues(`verify:\n${base}`)).toEqual([
-      { path: "verify", message: "give start (a list of commands) or image: neither is set" },
+    expect(blockIssues(`verify:\n${base}`).map((issue) => issue.path)).toEqual([
+      "verify.start",
+      "verify.image",
+    ]);
+    expect(blockIssues(`verify:\n  image: node24\n${base}`).map((issue) => issue.path)).toEqual([
+      "verify.start",
+    ]);
+    expect(blockIssues(`verify:\n  start: [a]\n${base}`).map((issue) => issue.path)).toEqual([
+      "verify.image",
     ]);
     expect(blockIssues(`verify:\n  start: [a]\n  image: ghcr.io/acme/x:1\n${base}`)).toEqual([
-      { path: "verify.image", message: "give start or image, not both" },
+      { path: "verify.image", message: "base image names are lowercase words, like node24" },
     ]);
   });
 
   it("names an unknown key by its own path, and keeps zod's message for the block itself", () => {
-    const base = "  start: [a]\n  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n";
+    const base =
+      "  image: node24\n  start: [a]\n  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n";
     expect(blockIssues(`verify:\n${base}  env: { A: b }\n  secrets: x\n`)).toEqual([
       { path: "verify.env", message: "unknown key" },
       { path: "verify.secrets", message: "unknown key" },
@@ -345,7 +430,7 @@ describe("verify: in .lgtmoose.yaml", () => {
 
   it("refuses a value where an environment name goes, and other bad keys", () => {
     const issues = blockIssues(
-      "verify:\n  start: [a]\n  ready: { port: 0 }\n  environment: DATABASE_URL=postgres://x\n  branches: []\n  hosts: [github.com]\n  env: { A: b }\n",
+      "verify:\n  image: node24\n  start: [a]\n  ready: { port: 0 }\n  environment: DATABASE_URL=postgres://x\n  branches: []\n  hosts: [github.com]\n  env: { A: b }\n",
     );
     expect(issues.map((issue) => issue.path).sort()).toEqual(
       [
@@ -358,10 +443,7 @@ describe("verify: in .lgtmoose.yaml", () => {
     );
   });
 
-  it("takes image tags with upper case, as Docker does, and lower-case repository paths", () => {
-    const yaml = (image: string) =>
-      `verify:\n  image: "${image}"\n  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n`;
-    const issuesOf = (image: string) => blockIssues(yaml(image));
+  it("reads image references by Docker's grammar: tags with upper case, lower-case paths", () => {
     const digest = `@sha256:${"a".repeat(64)}`;
     for (const image of [
       "ghcr.io/acme/web-verify:V1.0",
@@ -384,7 +466,6 @@ describe("verify: in .lgtmoose.yaml", () => {
       // A name at its longest, with a long tag.
       `acme/${"w".repeat(250)}:${"t".repeat(128)}`,
     ]) {
-      expect(parseVerifyRunsBlock(yaml(image))?.image, image).toBe(image);
       expect(new RegExp(IMAGE_REFERENCE.source).test(image), image).toBe(true);
     }
     for (const image of [
@@ -404,19 +485,27 @@ describe("verify: in .lgtmoose.yaml", () => {
       "Acme/web",
       "[::1/web",
       "[xyz]/web",
-      // The name, without the tag, past 255.
-      `acme/${"w".repeat(251)}:1`,
     ]) {
-      expect(
-        issuesOf(image).map((issue) => issue.path),
-        image,
-      ).toEqual(["verify.image"]);
+      expect(new RegExp(IMAGE_REFERENCE.source).test(image), image).toBe(false);
     }
+    // A base image's name, without the tag, past 255.
+    const ref = `public.ecr.aws/${"w".repeat(241)}:1${digest}`;
+    expect(
+      configIssues({
+        ...minimal,
+        verify: { enabled: true, repos: ["acme/web"], images: [{ name: "long", ref }] },
+      }),
+    ).toEqual([
+      {
+        path: "verify.images[0].ref",
+        message: "an image's name, without its tag or digest, is at most 255 characters",
+      },
+    ]);
   });
 
   it("refuses a blank start command", () => {
     const issues = blockIssues(
-      'verify:\n  start: [pnpm dev, "   "]\n  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n',
+      'verify:\n  image: node24\n  start: [pnpm dev, "   "]\n  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n',
     );
     expect([...new Set(issues.map((issue) => issue.path))]).toEqual(["verify.start[1]"]);
   });
@@ -443,7 +532,7 @@ describe("verify: in .lgtmoose.yaml", () => {
   it("refuses a ready URL on a host that isn't localhost or listed", () => {
     expect(
       blockIssues(
-        "verify:\n  start: [a]\n  ready: { url: https://example.org/health }\n  environment: qa\n  branches: [main]\n",
+        "verify:\n  image: node24\n  start: [a]\n  ready: { url: https://example.org/health }\n  environment: qa\n  branches: [main]\n",
       ),
     ).toEqual([
       {
@@ -471,7 +560,7 @@ describe("verify: in .lgtmoose.yaml", () => {
     expect(
       unapprovedVerifyHosts(
         { hosts: ["a.example.com", "b.example.com"] },
-        { repos: ["acme/web"], hosts: ["a.example.com"] },
+        { repos: ["acme/web"], hosts: ["a.example.com"], images: [] },
       ),
     ).toEqual(["b.example.com"]);
   });

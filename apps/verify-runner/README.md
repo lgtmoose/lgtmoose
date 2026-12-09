@@ -20,8 +20,16 @@ Exit codes:
 Screenshots go in `screenshots/` next to the result.
 
 This package is the executor. Its image (`Dockerfile`, with Playwright's Chromium headless
-shell) runs as the verify runner task, with its own roles, security group and egress proxy: see
-[the runner](../../docs/verify.md#the-runner). The verify workflow starts it with three presigned URLs (`src/task.ts`): a GET for the checkout, a GET for the input, and a PUT for the result, and with the name of the run's environment secret. The task reads that secret with its repository's own task role, through the Secrets Manager VPC endpoint, and puts its variables in the input's `env`, so they are redacted like any other `env` value. A secret it can't read, or that isn't a JSON object of string values, blocks the run as `env_unreadable` before anything starts.
+shell) runs twice in each verify runner task, beside the app's container, with its own roles,
+security group and egress proxy: see [the runner](../../docs/verify.md#the-runner). `src/task.ts`
+picks the part from `LGTMOOSE_VERIFY_PART`. `fetch` GETs the checkout and the input, and reads
+the run's environment secret, whose name the verify workflow gives it, with its repository's own
+task role, through the Secrets Manager VPC endpoint. It puts the variables in the input's `env`,
+so they are redacted like any other `env` value, and writes the app's start script to
+`/work/run`, which sets them for the app; the app's container runs it in the deployment's base
+image. A secret it can't read, or that isn't a JSON object of string values, blocks the run as
+`env_unreadable` before anything starts. `executor` watches the app's output and exit code in
+`/work/run` (`src/app-container.ts`), carries out the scenarios, and PUTs the result.
 
 ## Scenarios
 
@@ -137,6 +145,9 @@ stripped of control and invisible characters and cut to 300 characters, and ther
 - `limits`: all optional; the defaults are shown. `totalTimeoutMs` covers setup, start-up and every
   scenario.
 
+In a verify run task (`LGTMOOSE_VERIFY_APP_DIR` set), the app's container runs `app.setup` and
+then `app.start` from its start script, so setup time counts against `ready.timeoutMs` too.
+
 ## Result
 
 ```json
@@ -224,6 +235,9 @@ carried out, so it says nothing about the app, and never counts as a pass. Its `
 | `time_limit`          | The run's total time ran out: during setup, during the ready wait (when it, not `ready.timeoutMs`, was the shorter limit), or before or during the scenario (a step cut short by it is blocked, not failed).                                                                                 |
 | `aborted`             | SIGTERM, SIGINT or SIGHUP stopped the run before or during the scenario.                                                                                                                                                                                                                     |
 | `runner_error`        | The browser or the runner failed in a way the scenario didn't cause, the browser or the page closing or crashing during a step included. The message gives only the error's kind or Playwright's first line, cleaned.                                                                        |
+
+In a verify run task, the runner doesn't run setup itself: a failing setup command ends the app's
+container, which reads as `app_exited` (or `app_not_ready`), never `setup_failed`.
 
 When the run as a whole is blocked (nothing could run, or it was stopped), `status` is `blocked`
 and `blocked` gives the reason. Scenarios that had already finished keep their verdicts, and every

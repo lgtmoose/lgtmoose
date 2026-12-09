@@ -9,6 +9,7 @@
 // could be written. A result is written in every case but the last.
 import { chmod, mkdir, open, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { containerApp } from "./app-container.js";
 import { EXIT_CODES, exitCodeFor } from "./exit-codes.js";
 import { killAllProcessGroups } from "./process.js";
 import { runVerify } from "./run.js";
@@ -43,9 +44,12 @@ async function main(argv: string[]): Promise<number> {
     raw = undefined;
   }
 
+  // The executor of a verify run's task (task.ts) names the app container's directory.
+  const appDir = process.env.LGTMOOSE_VERIFY_APP_DIR;
   const result = await runVerify(raw, {
     outputDir,
     signal: controller.signal,
+    ...(appDir === undefined || appDir === "" ? {} : { appContainer: containerApp(appDir) }),
     log: (line) => process.stderr.write(`verify-runner: ${line}\n`),
   });
   const temporary = `${resultPath}.tmp`;

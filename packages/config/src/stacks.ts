@@ -40,10 +40,11 @@ export const STACK_OUTPUTS = {
     /** The review state machine, for the dispatcher (NIC-812) to start executions of. */
     stateMachineArn: "StateMachineArn",
     /**
-     * The verify runner's task definition and security group (NIC-1321), for starting it in the
-     * sandbox subnets. Only with verify runs on.
+     * The verify run tasks' definitions, as JSON from base image name to ARN (NIC-1358), and the
+     * runner's security group (NIC-1321), for starting one in the sandbox subnets. Only with
+     * verify runs on.
      */
-    verifyRunnerTaskDefinitionArn: "VerifyRunnerTaskDefinitionArn",
+    verifyRunTaskDefinitionArns: "VerifyRunTaskDefinitionArns",
     verifyRunnerSecurityGroupId: "VerifyRunnerSecurityGroupId",
   },
   dashboard: {

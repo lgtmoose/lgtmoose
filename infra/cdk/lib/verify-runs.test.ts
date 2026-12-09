@@ -9,6 +9,7 @@ import { AssetManifestArtifact } from "aws-cdk-lib/cx-api";
 import {
   VERIFY_RUNS_DEPLOY_LIMITS,
   egressAllowlist,
+  VERIFY_IMAGES_ENV,
   VERIFY_RUNS_ENV,
   VERIFY_RUNS_ENV_MAX_BYTES,
   parseDeployConfig,
@@ -83,7 +84,12 @@ const hosts = [
     (_, i) => `h${String(i).padStart(2, "0")}.${"x".repeat(10)}.example.com`,
   ),
 ];
-const verify = { enabled: true, repos, hosts };
+/** Two base images (NIC-1358): a run task each, picked by name. */
+const images = [
+  { name: "node24", ref: `public.ecr.aws/docker/library/node:24-slim@sha256:${"a".repeat(64)}` },
+  { name: "python312", ref: `public.ecr.aws/docker/library/python@sha256:${"b".repeat(64)}` },
+];
+const verify = { enabled: true, repos, hosts, images };
 
 /** The config shapes the IAM scan runs on. Lean is the default; personal has personal providers. */
 const CONFIGS = {
@@ -237,6 +243,7 @@ const OTHER_TYPES: Record<string, string[]> = {
     "AWS::EC2::SubnetRouteTableAssociation",
     "AWS::EC2::VPC",
     "AWS::EC2::VPCGatewayAttachment",
+    "AWS::ECR::PullThroughCacheRule",
     "AWS::ECS::Cluster",
     "AWS::ECS::Service",
     "AWS::Lambda::EventSourceMapping",
@@ -1377,20 +1384,29 @@ describe("verify runs in the stacks", () => {
 
   it("on: the conversation Lambda gets the policy, the control task its repositories, the runner its own resources, and nothing else changes", () => {
     const env = conversationEnv(on);
-    expect(readVerifyRunsEnv(String(env[VERIFY_RUNS_ENV]))).toEqual({ repos, hosts });
+    expect(readVerifyRunsEnv(String(env[VERIFY_RUNS_ENV]), String(env[VERIFY_IMAGES_ENV]))).toEqual(
+      { repos, hosts, images: ["node24", "python312"] },
+    );
     // And the verify workflow to start (NIC-1357).
     expect(env.VERIFY_STATE_MACHINE_ARN).toEqual({
       Ref: expect.stringMatching(/^VerifyWorkflowStateMachine[0-9A-F]{8}$/),
     });
     const rest = Object.fromEntries(
       Object.entries(env).filter(
-        ([key]) => key !== VERIFY_RUNS_ENV && key !== "VERIFY_STATE_MACHINE_ARN",
+        ([key]) =>
+          key !== VERIFY_RUNS_ENV &&
+          key !== VERIFY_IMAGES_ENV &&
+          key !== "VERIFY_STATE_MACHINE_ARN",
       ),
     );
     expect(rest).toEqual(conversationEnv(off));
     // The control task asks the planner for scenarios only for these (NIC-1356): no hosts.
     const control = controlEnv(on);
-    expect(readVerifyRunsEnv(String(control[VERIFY_RUNS_ENV]))).toEqual({ repos, hosts: [] });
+    expect(readVerifyRunsEnv(String(control[VERIFY_RUNS_ENV]))).toEqual({
+      repos,
+      hosts: [],
+      images: [],
+    });
     // Apart from those variables and the runner's and its workflow's own resources and outputs,
     // every stack is the same as with verify runs off.
     const withoutPolicy = text(withoutRunner(on))
@@ -1398,6 +1414,7 @@ describe("verify runs in the stacks", () => {
         `,${JSON.stringify(VERIFY_RUNS_ENV)}:${JSON.stringify(String(env[VERIFY_RUNS_ENV]))}`,
         "",
       )
+      .replace(`,${JSON.stringify(VERIFY_IMAGES_ENV)}:"node24,python312"`, "")
       .replace(`,"VERIFY_STATE_MACHINE_ARN":${JSON.stringify(env.VERIFY_STATE_MACHINE_ARN)}`, "")
       .replace(
         `,${JSON.stringify({ Name: VERIFY_RUNS_ENV, Value: String(control[VERIFY_RUNS_ENV]) })}`,
@@ -1408,9 +1425,14 @@ describe("verify runs in the stacks", () => {
       "Lgtmoose-Network": expect.arrayContaining(["VerifyRunnerSg", "VerifyProxySg"]),
       "Lgtmoose-Proxy": expect.arrayContaining(["VerifyTask", "VerifyService", "VerifyProxyUrl"]),
       "Lgtmoose-Workflow": expect.arrayContaining([
-        "VerifyRunnerTask",
-        "VerifyRunnerTaskDefinitionArn",
+        "VerifyRunImageCache",
+        "VerifyRunTasknode24",
+        "VerifyRunTaskpython312",
+        "VerifyRunTaskRole",
+        "VerifyRunExecutionRole",
+        "VerifyRunTaskDefinitionArns",
         "VerifyRunnerSecurityGroupId",
+        "VerifyWorkflowStartRunnerPolicy",
         "VerifyWorkflowStateMachine",
         "VerifyWorkflowControlPolicy",
         "VerifyStartPolicy",
@@ -2668,9 +2690,18 @@ function idOf(value: unknown): string | undefined {
 
 interface Container {
   Name: string;
+  Image?: unknown;
   Environment?: { Name: string; Value: unknown }[];
   Secrets?: unknown[];
   ReadonlyRootFilesystem?: boolean;
+  Essential?: boolean;
+  User?: string;
+  EntryPoint?: string[];
+  Command?: string[];
+  DependsOn?: { ContainerName: string; Condition: string }[];
+  MountPoints?: { SourceVolume: string; ContainerPath: string; ReadOnly: boolean }[];
+  LogConfiguration?: unknown;
+  LinuxParameters?: { Capabilities?: { Drop?: string[] }; InitProcessEnabled?: boolean };
 }
 const containerOf = (resource: Resources[string]) =>
   (resource.Properties?.ContainerDefinitions as Container[] | undefined)?.[0];
@@ -2687,20 +2718,25 @@ function controlEnv(templates: Templates) {
   return envOf(containerOf(resource));
 }
 
-/** The runner's task definition in the Workflow stack. */
-function runnerTask(templates: Templates) {
-  const found = ofType(templates, "Lgtmoose-Workflow", "AWS::ECS::TaskDefinition").filter(
-    ([, resource]) => containerOf(resource)?.Name === "verify-runner",
-  );
-  if (found.length !== 1) throw new Error(`expected one runner task, found ${found.length}`);
-  const [[id, resource]] = found as [[string, Resources[string]]];
-  return {
-    id,
-    resource,
-    container: containerOf(resource),
-    taskRole: idOf(resource.Properties?.TaskRoleArn),
-    executionRole: idOf(resource.Properties?.ExecutionRoleArn),
-  };
+/** The run tasks' definitions in the Workflow stack (NIC-1358), one per base image. */
+function runTasks(templates: Templates) {
+  return ofType(templates, "Lgtmoose-Workflow", "AWS::ECS::TaskDefinition")
+    .filter(([, resource]) => containerOf(resource)?.Name === "fetch")
+    .map(([id, resource]) => {
+      const containers = Object.fromEntries(
+        ((resource.Properties?.ContainerDefinitions ?? []) as Container[]).map((container) => [
+          container.Name,
+          container,
+        ]),
+      );
+      return {
+        id,
+        resource,
+        containers,
+        taskRole: idOf(resource.Properties?.TaskRoleArn),
+        executionRole: idOf(resource.Properties?.ExecutionRoleArn),
+      };
+    });
 }
 
 /** Every statement of the IAM policies, in any stack, attached to a role in `stack`. */
@@ -2752,7 +2788,7 @@ const groupId = (templates: Templates, prefix: string) => {
 describe("the verify runner (NIC-1321)", () => {
   let noHosts: Templates;
   beforeAll(() => {
-    noHosts = synth(parseDeployConfig({ ...base, verify: { enabled: true, repos, hosts: [] } }));
+    noHosts = synth(parseDeployConfig({ ...base, verify: { ...verify, hosts: [] } }));
   }, 120_000);
 
   it("off: no runner resources, outputs, proxy or egress rule", () => {
@@ -2760,37 +2796,115 @@ describe("the verify runner (NIC-1321)", () => {
     expect(runnerParts(off)).toEqual({});
     expect(text(off)).not.toContain(VERIFY_PROXY_SERVICE_NAME);
     expect(text(off)).not.toContain("verify-runner");
+    expect(text(off)).not.toContain("PullThroughCacheRule");
   });
 
-  it.each(ALL)("%s: has its own task definition, task role and execution role", (shape) => {
-    const templates = shapes[shape];
-    const runner = runnerTask(templates);
-    expect(runner.taskRole).toMatch(/^VerifyRunnerTaskTaskRole[0-9A-F]{8}$/);
-    expect(runner.executionRole).toMatch(/^VerifyRunnerTaskExecutionRole[0-9A-F]{8}$/);
-    // No other task definition, in any stack, runs as either role.
-    const others = Object.values(templates).flatMap(({ Resources: resources }) =>
-      Object.entries(resources).filter(
-        ([id, resource]) => resource.Type === "AWS::ECS::TaskDefinition" && id !== runner.id,
-      ),
+  it.each(ALL)(
+    "%s: a run task per base image, its own task role and execution role, shared with no other task",
+    (shape) => {
+      const templates = shapes[shape];
+      const tasks = runTasks(templates);
+      expect(tasks.map(({ id }) => id.replace(/[0-9A-F]{8}$/, ""))).toEqual([
+        "VerifyRunTasknode24",
+        "VerifyRunTaskpython312",
+      ]);
+      const [first] = tasks;
+      expect(first?.taskRole).toMatch(/^VerifyRunTaskRole[0-9A-F]{8}$/);
+      expect(first?.executionRole).toMatch(/^VerifyRunExecutionRole[0-9A-F]{8}$/);
+      for (const task of tasks) {
+        expect(task.taskRole).toBe(first?.taskRole);
+        expect(task.executionRole).toBe(first?.executionRole);
+      }
+      // No other task definition, in any stack, runs as either role.
+      const ids = new Set(tasks.map(({ id }) => id));
+      const others = Object.values(templates).flatMap(({ Resources: resources }) =>
+        Object.entries(resources).filter(
+          ([id, resource]) => resource.Type === "AWS::ECS::TaskDefinition" && !ids.has(id),
+        ),
+      );
+      expect(others.length).toBeGreaterThan(0);
+      for (const [id, other] of others) {
+        expect(idOf(other.Properties?.TaskRoleArn), id).not.toBe(first?.taskRole);
+        expect(idOf(other.Properties?.ExecutionRoleArn), id).not.toBe(first?.executionRole);
+      }
+    },
+  );
+
+  it("runs fetch, the app in its base image and the executor, and gives the app no URL, secret or log", () => {
+    const [node, python] = runTasks(on);
+    const { fetch, app, executor } = node?.containers ?? {};
+    expect(Object.keys(node?.containers ?? {})).toEqual(["fetch", "app", "executor"]);
+    // The base image through the pull-through cache, by digest; the runner image for the rest.
+    expect(JSON.stringify(app?.Image)).toContain(
+      `lgtmoose-verify/docker/library/node@sha256:${"a".repeat(64)}`,
     );
-    expect(others.length).toBeGreaterThan(0);
-    for (const [id, other] of others) {
-      expect(idOf(other.Properties?.TaskRoleArn), id).not.toBe(runner.taskRole);
-      expect(idOf(other.Properties?.ExecutionRoleArn), id).not.toBe(runner.executionRole);
-    }
-    // No secret, and only the proxy settings, in a read-only container.
-    expect(runner.container?.Secrets).toBeUndefined();
-    expect(Object.keys(envOf(runner.container)).sort()).toEqual(["HTTPS_PROXY", "NO_PROXY"]);
-    expect(envOf(runner.container).HTTPS_PROXY).toBe(VERIFY_PROXY_URL);
+    expect(JSON.stringify(python?.containers.app?.Image)).toContain(
+      `lgtmoose-verify/docker/library/python@sha256:${"b".repeat(64)}`,
+    );
+    expect(fetch?.Image).toEqual(executor?.Image);
+    expect(JSON.stringify(fetch?.Image)).toContain("cdk-hnb659fds-container-assets");
+    // Who's essential, and in what order they start.
+    expect([fetch?.Essential, app?.Essential, executor?.Essential]).toEqual([false, false, true]);
+    expect(app?.DependsOn).toEqual([{ ContainerName: "fetch", Condition: "SUCCESS" }]);
+    expect(executor?.DependsOn).toEqual([
+      { ContainerName: "fetch", Condition: "SUCCESS" },
+      { ContainerName: "app", Condition: "START" },
+    ]);
+    // The app: uid 10001, no capabilities, read-only, its start script under /bin/sh.
+    expect(app?.User).toBe("10001:10001");
+    expect(app?.LinuxParameters?.Capabilities?.Drop).toEqual(["ALL"]);
+    expect(app?.EntryPoint).toEqual(["/bin/sh", "-c"]);
+    expect(app?.Command).toEqual([
+      "/bin/sh /work/run/start.sh > /work/run/app.log 2>&1; echo $? > /work/run/app.exit",
+    ]);
+    // No URL, secret, proxy setting or log driver: its output goes through the executor.
+    expect(envOf(app)).toEqual({ HOME: "/tmp" });
+    expect(app?.Secrets).toBeUndefined();
+    expect(app?.LogConfiguration).toBeUndefined();
+    // Only fetch and the executor get the proxy settings, and which part each is.
+    expect(envOf(fetch)).toEqual({
+      HTTPS_PROXY: VERIFY_PROXY_URL,
+      NO_PROXY: expect.any(String),
+      LGTMOOSE_VERIFY_PART: "fetch",
+    });
+    expect(envOf(executor)).toMatchObject({ LGTMOOSE_VERIFY_PART: "executor" });
     expect(VERIFY_PROXY_URL).not.toBe(PROXY_URL);
-    expect(runner.container?.ReadonlyRootFilesystem).toBe(true);
+    for (const container of [fetch, app, executor]) {
+      expect(container?.ReadonlyRootFilesystem).toBe(true);
+      expect(container?.Secrets).toBeUndefined();
+    }
+    // The app never mounts the input's volume; the executor reads /work and the input only.
+    const mounts = (container: Container | undefined) =>
+      (container?.MountPoints ?? []).map(
+        (m) => `${m.SourceVolume}:${m.ContainerPath}${m.ReadOnly ? ":ro" : ""}`,
+      );
+    expect(mounts(fetch)).toEqual([
+      "work:/work",
+      "input:/verify-input",
+      "fetch-tmp:/tmp",
+      "app-tmp:/app-tmp",
+    ]);
+    expect(mounts(app)).toEqual(["work:/work", "app-tmp:/tmp"]);
+    expect(mounts(executor)).toEqual([
+      "work:/work:ro",
+      "input:/verify-input:ro",
+      "executor-tmp:/tmp",
+    ]);
+  });
+
+  it("pulls base images through an ECR Public pull-through cache, and nothing from Docker Hub", () => {
+    const rules = ofType(on, "Lgtmoose-Workflow", "AWS::ECR::PullThroughCacheRule");
+    expect(rules.map(([, rule]) => rule.Properties)).toEqual([
+      { EcrRepositoryPrefix: "lgtmoose-verify", UpstreamRegistryUrl: "public.ecr.aws" },
+    ]);
   });
 
   it.each(ALL)(
     "%s: its task role holds no statement, so it can't reach GitHub, a model, the database or a verify environment",
     (shape) => {
       const templates = shapes[shape];
-      const { taskRole, executionRole } = runnerTask(templates);
+      const [{ taskRole, executionRole } = { taskRole: undefined, executionRole: undefined }] =
+        runTasks(templates);
       if (taskRole === undefined || executionRole === undefined) throw new Error("no roles");
       const role = templates["Lgtmoose-Workflow"]?.Resources[taskRole];
       expect(Object.keys(role?.Properties ?? {}).sort()).toEqual([
@@ -2798,11 +2912,27 @@ describe("the verify runner (NIC-1321)", () => {
         "Tags",
       ]);
       expect(attachedStatements(templates, "Lgtmoose-Workflow", taskRole)).toEqual([]);
-      // The execution role pulls the image and writes the logs: nothing else, and no secret.
+      // The execution role pulls the images and writes the logs: nothing else, and no secret.
       const execution = attachedStatements(templates, "Lgtmoose-Workflow", executionRole);
       const actions = execution.flatMap((statement) => listed(statement.Action));
       expect(actions.length).toBeGreaterThan(0);
       for (const action of actions) expect(action).toMatch(/^(ecr|logs):/);
+      // A base image's first pull may make and fill its repository, under the prefix only.
+      const cache = execution.find((statement) =>
+        listed(statement.Action).includes("ecr:BatchImportUpstreamImage"),
+      );
+      expect(
+        listed(cache?.Action)
+          .map(String)
+          .toSorted((a, b) => a.localeCompare(b)),
+      ).toEqual([
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:BatchImportUpstreamImage",
+        "ecr:CreateRepository",
+        "ecr:GetDownloadUrlForLayer",
+      ]);
+      expect(JSON.stringify(cache?.Resource)).toContain(":repository/lgtmoose-verify/*");
       expect(
         Object.keys(
           templates["Lgtmoose-Workflow"]?.Resources[executionRole]?.Properties ?? {},
@@ -2864,7 +2994,16 @@ describe("the verify runner (NIC-1321)", () => {
   it("with no verify.hosts: no verify proxy, and no way out but the endpoints and S3", () => {
     expect(runnerParts(noHosts)["Lgtmoose-Proxy"]).toBeUndefined();
     expect(text(noHosts)).not.toContain(VERIFY_PROXY_SERVICE_NAME);
-    expect(Object.keys(envOf(runnerTask(noHosts).container))).toEqual(["NO_PROXY"]);
+    for (const task of runTasks(noHosts)) {
+      expect(Object.keys(envOf(task.containers.fetch))).toEqual([
+        "NO_PROXY",
+        "LGTMOOSE_VERIFY_PART",
+      ]);
+      expect(Object.keys(envOf(task.containers.executor))).toEqual([
+        "NO_PROXY",
+        "LGTMOOSE_VERIFY_PART",
+      ]);
+    }
     const runner = groupId(noHosts, "VerifyRunnerSg");
     expect(rulesOf(noHosts, "AWS::EC2::SecurityGroupEgress", runner)).toEqual([
       "EndpointSg:443-443",
@@ -2903,29 +3042,56 @@ describe("the verify workflow (NIC-1357)", () => {
     expect(conversationEnv(off)).not.toHaveProperty("VERIFY_STATE_MACHINE_ARN");
   });
 
-  it("starts the runner with only its presigned URLs and its secret's name, as the role picked for it, and stops it after every run", () => {
+  it("starts the base image's run task with its presigned URLs and its secret's name, none to the app, as the role picked for it, and stops it after every run", () => {
     const { states } = workflow();
     const start = states.StartRunner ?? {};
     // Request-response: the workflow keeps the task's ARN, to stop it by.
     expect(start.Resource).toMatch(/:states:::ecs:runTask$/);
     expect(start.Parameters).toMatchObject({
-      TaskDefinition: runnerTask(on).resource.Properties?.Family,
+      "TaskDefinition.$": "$.runTask.arn",
       LaunchType: "FARGATE",
-      NetworkConfiguration: {
-        AwsvpcConfiguration: { AssignPublicIp: "DISABLED" },
-      },
+      NetworkConfiguration: { AwsvpcConfiguration: { AssignPublicIp: "DISABLED" } },
     });
-    expect((start.Parameters as { Overrides?: unknown }).Overrides).toEqual({
+    expect((start.Parameters as Record<string, unknown>).Overrides).toEqual({
       "TaskRoleArn.$": "$.runnerRole.arn",
       ContainerOverrides: [
         {
-          Name: "verify-runner",
+          Name: "fetch",
           Environment: [
-            { Name: "LGTMOOSE_VERIFY_URLS", "Value.$": "$.presigned.urls" },
+            { Name: "LGTMOOSE_VERIFY_URLS", "Value.$": "$.presigned.fetch" },
             { Name: "LGTMOOSE_VERIFY_SECRET", "Value.$": "$.prepared.secret" },
           ],
         },
+        {
+          Name: "executor",
+          Environment: [{ Name: "LGTMOOSE_VERIFY_URLS", "Value.$": "$.presigned.executor" }],
+        },
       ],
+    });
+    // The fixed map: the image prepare names picks its task definition; any other is recorded
+    // as blocked.
+    const tasks = runTasks(on);
+    expect(states["RunTask?"]).toEqual({
+      Type: "Choice",
+      Choices: [
+        { Variable: "$.prepared.image", StringEquals: "node24", Next: "RunTask1" },
+        { Variable: "$.prepared.image", StringEquals: "python312", Next: "RunTask2" },
+      ],
+      Default: "NoRunTask",
+    });
+    expect(states.RunTask1).toEqual({
+      Type: "Pass",
+      Comment: "node24",
+      ResultPath: "$.runTask",
+      Parameters: { arn: `⟪${tasks[0]?.id}⟫` },
+      Next: "StartRunner",
+    });
+    expect(states.RunTask2).toMatchObject({ Parameters: { arn: `⟪${tasks[1]?.id}⟫` } });
+    expect(states.NoRunTask).toEqual({
+      Type: "Pass",
+      Parameters: { Error: "no run task for this base image" },
+      ResultPath: "$.error",
+      Next: "FinishFailed",
     });
     expect(states.Presign?.Parameters).toEqual({
       action: "verify-run",
@@ -2973,7 +3139,8 @@ describe("the verify workflow (NIC-1357)", () => {
         Comment: choice.StringEquals,
         Parameters: { arn: `⟪${roles.get(choice.StringEquals)}⟫` },
         ResultPath: "$.runnerRole",
-        Next: "StartRunner",
+        // Then the base image's run task.
+        Next: "RunTask?",
       });
     }
     // A repository with no role: recorded as blocked, with the reason, and nothing starts.
@@ -2985,8 +3152,9 @@ describe("the verify workflow (NIC-1357)", () => {
       Next: "FinishFailed",
     });
     // Only the start's own policy may pass a runner role: these, and the execution role. Never
-    // the task definition's own task role.
-    const { taskRole, executionRole } = runnerTask(on);
+    // the task definitions' own task role.
+    const [{ taskRole, executionRole } = { taskRole: undefined, executionRole: undefined }] =
+      runTasks(on);
     const runnerRoleIds = new Set([...roles.values(), taskRole, executionRole]);
     const passing = statementsIn(on)
       .filter(({ statement }) => listed(statement.Action).includes("iam:PassRole"))

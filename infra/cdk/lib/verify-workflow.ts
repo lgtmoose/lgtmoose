@@ -40,6 +40,7 @@ import {
 } from "aws-cdk-lib/aws-stepfunctions-tasks";
 import { Construct } from "constructs";
 import { CONTROL_STEP_TIMEOUT, TASK_HEARTBEAT } from "./review-workflow.js";
+import { VERIFY_CONTAINERS, type VerifyRunTasks } from "./verify-run-tasks.js";
 
 /** How often the workflow looks at the runner task (`RUNNER_POLL_SECONDS` in @lgtmoose/control). */
 export const RUNNER_POLL = Duration.seconds(30);
@@ -60,7 +61,8 @@ export interface VerifyWorkflowProps {
   control: { taskDefinition: TaskDefinition; container: ContainerDefinition };
   controlSubnets: SubnetSelection;
   controlSecurityGroup: ISecurityGroup;
-  runner: { taskDefinition: TaskDefinition; container: ContainerDefinition };
+  /** The run tasks, one per base image (NIC-1358). */
+  runner: VerifyRunTasks;
   /** The sandbox subnets: no route out but the endpoints and the verify proxy. */
   runnerSubnets: SubnetSelection;
   runnerSecurityGroup: ISecurityGroup;
@@ -79,10 +81,13 @@ export interface VerifyWorkflowProps {
  *    the runner's input under the run's keys, and says whether to start the runner and how many
  *    looks (`polls`, every `RUNNER_POLL`) its time limit and start-up allow.
  * 2. Presign (the presign Lambda): a GET for the checkout and the input, a PUT for the result.
- * 3. Start the runner task, in the sandbox subnets with the runner's security group, as its
- *    repository's own task role (NIC-1363) and with the name of its environment's secret. A
- *    fixed map in the definition picks the role by the repository prepare names; a repository
- *    with no role runs finish with the reason "no runner role for this repository". It's started
+ * 3. Start the run task of the run's base image (NIC-1358), in the sandbox subnets with the
+ *    runner's security group, as its repository's own task role (NIC-1363): fetch gets the GETs
+ *    and the name of the environment's secret, the executor the PUT, and the app nothing. Fixed
+ *    maps in the definition pick the role by the repository prepare names and the task
+ *    definition by its image name; a repository with no role runs finish with the reason "no
+ *    runner role for this repository", and an image with none with "no run task for this base
+ *    image". It's started
  *    request-response, so the workflow has its task ARN to stop it by. A start that gives no task
  *    runs finish with the reason "the runner task didn't start".
  * 4. Look at the task every `RUNNER_POLL` until it has stopped, ECS no longer describes it, or the
@@ -214,9 +219,14 @@ export class VerifyWorkflow extends Construct {
       }),
     }));
 
-    // CDK's EcsRunTask can't override the task role, so the start is written out: as EcsRunTask
-    // writes it, plus `TaskRoleArn` and the secret's name.
+    // CDK's EcsRunTask takes one task definition and can't override the task role, so the start
+    // is written out as it writes it, with the task definition the run's base image picks, the
+    // repository's role and the secret's name.
     const runnerSubnets = props.cluster.vpc.selectSubnets(props.runnerSubnets).subnetIds;
+    const urls = (name: string, path: string, more: object[] = []) => ({
+      Name: name,
+      Environment: [{ Name: "LGTMOOSE_VERIFY_URLS", "Value.$": path }, ...more],
+    });
     const start = new CustomState(this, "StartRunner", {
       stateJson: {
         Type: "Task",
@@ -224,7 +234,7 @@ export class VerifyWorkflow extends Construct {
         Resource: `arn:${Aws.PARTITION}:states:::ecs:runTask`,
         Parameters: {
           Cluster: props.cluster.clusterArn,
-          TaskDefinition: props.runner.taskDefinition.family,
+          "TaskDefinition.$": "$.runTask.arn",
           LaunchType: "FARGATE",
           NetworkConfiguration: {
             AwsvpcConfiguration: {
@@ -234,16 +244,14 @@ export class VerifyWorkflow extends Construct {
               AssignPublicIp: "DISABLED",
             },
           },
+          // The app container gets no URL and no secret's name.
           Overrides: {
             "TaskRoleArn.$": "$.runnerRole.arn",
             ContainerOverrides: [
-              {
-                Name: props.runner.container.containerName,
-                Environment: [
-                  { Name: "LGTMOOSE_VERIFY_URLS", "Value.$": "$.presigned.urls" },
-                  { Name: "LGTMOOSE_VERIFY_SECRET", "Value.$": "$.prepared.secret" },
-                ],
-              },
+              urls(VERIFY_CONTAINERS.fetch, "$.presigned.fetch", [
+                { Name: "LGTMOOSE_VERIFY_SECRET", "Value.$": "$.prepared.secret" },
+              ]),
+              urls(VERIFY_CONTAINERS.executor, "$.presigned.executor"),
             ],
           },
         },
@@ -255,18 +263,6 @@ export class VerifyWorkflow extends Construct {
       },
     });
     start.addRetry({ errors: ECS_START_ERRORS, maxAttempts: 3, ...retry });
-    // The fixed map from repository to role: a Choice on prepare's `repo`, and a Pass per role.
-    const pickRole = new Choice(this, "RunnerRole?");
-    roles.forEach(({ repo, role }, index) => {
-      pickRole.when(
-        Condition.stringEquals("$.prepared.repo", repo),
-        new Pass(this, `RunnerRole${index + 1}`, {
-          comment: repo,
-          parameters: { arn: role.roleArn },
-          resultPath: "$.runnerRole",
-        }).next(start),
-      );
-    });
 
     // Only tasks in this cluster: what the looks and the stop may name.
     const tasks = Stack.of(this).formatArn({
@@ -335,9 +331,39 @@ export class VerifyWorkflow extends Construct {
       step.addCatch(finishFailed, { errors: [Errors.ALL], resultPath: "$.error" });
     }
     start.addCatch(finishFailed, { errors: [Errors.ALL], resultPath: "$.error" });
+    // The fixed map from base image to run task: a Choice on prepare's `image`, a Pass each.
+    const pickTask = new Choice(this, "RunTask?");
+    // The fixed map from repository to role: a Choice on prepare's `repo`, and a Pass per role.
+    const pickRole = new Choice(this, "RunnerRole?");
+    roles.forEach(({ repo, role }, index) => {
+      pickRole.when(
+        Condition.stringEquals("$.prepared.repo", repo),
+        new Pass(this, `RunnerRole${index + 1}`, {
+          comment: repo,
+          parameters: { arn: role.roleArn },
+          resultPath: "$.runnerRole",
+        }).next(pickTask),
+      );
+    });
     pickRole.otherwise(
       new Pass(this, "NoRunnerRole", {
         parameters: { Error: "no runner role for this repository" },
+        resultPath: "$.error",
+      }).next(finishFailed),
+    );
+    props.runner.tasks.forEach(({ image, taskDefinition }, index) => {
+      pickTask.when(
+        Condition.stringEquals("$.prepared.image", image),
+        new Pass(this, `RunTask${index + 1}`, {
+          comment: image,
+          parameters: { arn: taskDefinition.taskDefinitionArn },
+          resultPath: "$.runTask",
+        }).next(start),
+      );
+    });
+    pickTask.otherwise(
+      new Pass(this, "NoRunTask", {
+        parameters: { Error: "no run task for this base image" },
         resultPath: "$.error",
       }).next(finishFailed),
     );
@@ -371,31 +397,24 @@ export class VerifyWorkflow extends Construct {
         includeExecutionData: false,
       },
     });
-    // The start runs the runner's task definition, and may pass its execution role and the
-    // repositories' task roles: never the task definition's own task role, or any other. The
-    // `:*` is the task definition's revision. A policy of its own: with 50 repositories the
-    // state machine's default policy would overflow into a managed policy.
-    const executionRole = props.runner.taskDefinition.executionRole;
-    if (executionRole === undefined) throw new Error("The runner's task has no execution role.");
+    // The start runs only the run tasks, and may pass their execution role and the repositories'
+    // task roles: never the task definitions' own task role, or any other. A policy of its own:
+    // with 50 repositories the state machine's default policy would overflow into a managed
+    // policy.
     new Policy(this, "StartRunnerPolicy", {
       roles: [this.stateMachine.role],
       statements: [
         new PolicyStatement({
           effect: Effect.ALLOW,
           actions: ["ecs:RunTask"],
-          resources: [
-            stack.formatArn({
-              service: "ecs",
-              resource: "task-definition",
-              resourceName: `${props.runner.taskDefinition.family}:*`,
-              arnFormat: ArnFormat.SLASH_RESOURCE_NAME,
-            }),
-          ],
+          resources: props.runner.tasks.map(
+            ({ taskDefinition }) => taskDefinition.taskDefinitionArn,
+          ),
         }),
         new PolicyStatement({
           effect: Effect.ALLOW,
           actions: ["iam:PassRole"],
-          resources: [executionRole.roleArn, ...roles.map(({ role }) => role.roleArn)],
+          resources: [props.runner.executionRole.roleArn, ...roles.map(({ role }) => role.roleArn)],
         }),
       ],
     });

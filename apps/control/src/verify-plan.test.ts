@@ -95,14 +95,14 @@ describe("prepareVerifyPlan", () => {
     const result = await prepareVerifyPlan(deps(store()), repo, prepared(true, true), {
       index: 4,
       answersOnly: false,
-      verifyRuns: { repos: ["acme/shop"], hosts: [] },
+      verifyRuns: { repos: ["acme/shop"], hosts: [], images: [] },
     });
     expect(result.batch?.prompt).toContain("# Scenarios for verify runs");
     expect(result.batch?.prompt).toContain("run_scenarios");
   });
 
   it("asks for none with verify runs off or the repository not listed (NIC-1356)", async () => {
-    for (const verifyRuns of [undefined, { repos: ["acme/web"], hosts: [] }]) {
+    for (const verifyRuns of [undefined, { repos: ["acme/web"], hosts: [], images: [] }]) {
       const result = await prepareVerifyPlan(deps(store()), repo, prepared(true, true), {
         index: 4,
         answersOnly: false,

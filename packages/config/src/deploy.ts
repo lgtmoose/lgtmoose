@@ -308,6 +308,7 @@ export const RELEASE_IMAGES = {
   control: "lgtmoose-control",
   sandbox: "lgtmoose-sandbox",
   egressProxy: "lgtmoose-egress-proxy",
+  verifyRunner: "lgtmoose-verify-runner",
 } as const;
 
 const imageDigest = z
@@ -349,6 +350,11 @@ export const imagesSchema = z
             control: imageDigest.describe("The lgtmoose-control image's digest."),
             sandbox: imageDigest.describe("The lgtmoose-sandbox image's digest."),
             egressProxy: imageDigest.describe("The lgtmoose-egress-proxy image's digest."),
+            verifyRunner: imageDigest
+              .optional()
+              .describe(
+                "The lgtmoose-verify-runner image's digest. Needed only with verify runs enabled.",
+              ),
           })
           .strict()
           .describe(
@@ -359,7 +365,7 @@ export const imagesSchema = z
   ])
   .default({ source: "build" })
   .describe(
-    "Where the control, egress proxy and sandbox images come from: build (from this checkout, the default) or release (a published release, pinned by digest).",
+    "Where the control, egress proxy, sandbox and verify runner images come from: build (from this checkout, the default) or release (a published release, pinned by digest).",
   );
 
 export const deployConfigSchema = z
@@ -890,14 +896,16 @@ export const deployConfigSchema = z
         });
       }
     }
-    // The verify runner's image (NIC-1321) is built from the checkout: a release doesn't
-    // publish one yet.
-    if (config.verify?.enabled === true && config.images.source === "release") {
+    // The verify runner's image (NIC-1358): a release's needs its digest, only with verify runs.
+    if (
+      config.verify?.enabled === true &&
+      config.images.source === "release" &&
+      config.images.digests.verifyRunner === undefined
+    ) {
       ctx.addIssue({
         code: "custom",
-        path: ["verify", "enabled"],
-        message:
-          'a release has no verify runner image yet: use images: { source: "build" } with verify runs',
+        path: ["images", "digests", "verifyRunner"],
+        message: "give the lgtmoose-verify-runner image's digest with verify runs enabled",
       });
     }
     // A verify run's repository must be one this deployment reviews at all. Off, none runs.

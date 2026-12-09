@@ -55,7 +55,14 @@ EMPTY=
 const CONFIG = {
   allowedOrgs: ["acme"],
   providers: [{ id: "claude", harness: "claude-code", auth: "bedrock" }],
-  verify: { enabled: true, repos: ["acme/web"], hosts: ["api.staging.example.com"] },
+  verify: {
+    enabled: true,
+    repos: ["acme/web"],
+    hosts: ["api.staging.example.com"],
+    images: [
+      { name: "node24", ref: `public.ecr.aws/docker/library/node@sha256:${"a".repeat(64)}` },
+    ],
+  },
 } satisfies DeployConfigInput;
 
 /** A store that keeps what it's given in memory. */
