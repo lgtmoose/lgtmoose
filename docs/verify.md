@@ -68,7 +68,7 @@ verify:
 | `image`           | The base image the app starts in: a name from the deployment's `verify.images`.                                                                       |
 | `start`           | Commands that build and start the app in that image, in order.                                                                                        |
 | `ready`           | How the runner knows the app is up: `{ url: <health URL> }` or `{ port: <number> }`. A URL's host is `localhost`, `127.0.0.1`, `[::1]` or in `hosts`. |
-| `timeout_minutes` | How long the app may take to start and pass its ready check. 1 to 60; 10 by default.                                                                  |
+| `timeout_minutes` | How long the app may take to start and pass its ready check, the earlier `start` commands included. 1 to 60; 10 by default.                           |
 | `environment`     | The named environment the run gets. A name, never a value.                                                                                            |
 | `hosts`           | Egress hosts the app needs. Each must also be in the deployment's `verify.hosts`. GitHub's hosts are refused.                                         |
 | `branches`        | Base branches whose pull requests may start a run.                                                                                                    |
@@ -141,7 +141,7 @@ On AWS the run is recorded as `queued`, and the conversation Lambda starts its e
 
 The input the runner gets, from the base branch's block:
 
-- **The app.** The `start` commands run in the base image `image` names, in the checkout; the last one starts the app, and the ones before it run first, to completion. A run recorded before `image` named a base image is recorded as `blocked`. The app reaches no registry: installs that need one come later.
+- **The app.** The `start` commands run in the base image `image` names, in the checkout; the last one starts the app, and the ones before it run first, to completion. A run recorded before `image` named a base image is recorded as `blocked`. In the run task, the earlier commands run in the app's container as part of starting it, so their time counts against `timeout_minutes`, and one that fails is reported as `app_exited` or `app_not_ready`, not `setup_failed`. The app is given no proxy setting, so installs that need a registry aren't supported yet.
 - **Ready.** A `ready.url` must be `http` on `localhost`, `127.0.0.1` or `[::1]` for now; anything else is recorded as `blocked`. `ready.port` is checked on `127.0.0.1`. The ready wait is `timeout_minutes`, at most 30 for now; the whole run gets 10 more minutes for the scenarios, at most 40 in all.
 - **The scenarios** are the ones kept with the head's verification plan ([Scenarios](#scenarios)). A head with none is recorded as `blocked` and nothing starts.
 - **The environment.** The input the control task writes has an empty `env`; the fetch container fills it with the environment's variables, and sets them for the app in its start script, so the values never pass through the control task or the artifact bucket. The runner redacts every value from its result. The result JSON is kept with the run's artifacts.

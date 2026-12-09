@@ -145,6 +145,9 @@ stripped of control and invisible characters and cut to 300 characters, and ther
 - `limits`: all optional; the defaults are shown. `totalTimeoutMs` covers setup, start-up and every
   scenario.
 
+In a verify run task (`LGTMOOSE_VERIFY_APP_DIR` set), the app's container runs `app.setup` and
+then `app.start` from its start script, so setup time counts against `ready.timeoutMs` too.
+
 ## Result
 
 ```json
@@ -232,6 +235,9 @@ carried out, so it says nothing about the app, and never counts as a pass. Its `
 | `time_limit`          | The run's total time ran out: during setup, during the ready wait (when it, not `ready.timeoutMs`, was the shorter limit), or before or during the scenario (a step cut short by it is blocked, not failed).                                                                                 |
 | `aborted`             | SIGTERM, SIGINT or SIGHUP stopped the run before or during the scenario.                                                                                                                                                                                                                     |
 | `runner_error`        | The browser or the runner failed in a way the scenario didn't cause, the browser or the page closing or crashing during a step included. The message gives only the error's kind or Playwright's first line, cleaned.                                                                        |
+
+In a verify run task, the runner doesn't run setup itself: a failing setup command ends the app's
+container, which reads as `app_exited` (or `app_not_ready`), never `setup_failed`.
 
 When the run as a whole is blocked (nothing could run, or it was stopped), `status` is `blocked`
 and `blocked` gives the reason. Scenarios that had already finished keep their verdicts, and every
