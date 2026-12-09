@@ -203,10 +203,32 @@ function* edgeEnd(text: string): Steps<number> {
   return c >= 0x40 && c <= 0x7e ? i + 1 : 0;
 }
 
-/** Text made plain (see `sanitizeSteps`) in one go. */
+/** Text that's plain already: every character one that `PLAIN` keeps. */
+const ALL_PLAIN =
+  // oxlint-disable-next-line no-control-regex -- the controls are what it rules out.
+  /^[^\x00-\x08\x0B-\x1F\x7F-\x9F\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\u2028\u2029]*$/u;
+
+/**
+ * Text made plain (see `sanitizeSteps`) in one go. Text that's plain already comes back as it is,
+ * without the steps: building a redactor makes hundreds of thousands of short forms plain.
+ */
 export function sanitize(text: string, options: SanitizeOptions = {}): string {
+  if (!options.startEdge) {
+    if (ALL_PLAIN.test(text)) return text;
+    // No escape, C1 control or carriage return to read: only characters to take out, each whole.
+    if (!SEQUENCE_START.test(text)) return text.replace(NOT_PLAIN, "");
+  }
   return runSteps(sanitizeSteps(text, options));
 }
+
+/** What starts a sequence `sanitizeSteps` reads: ESC, a C1 control, or a carriage return. */
+// oxlint-disable-next-line no-control-regex -- the controls are what it looks for.
+const SEQUENCE_START = /[\x1b\x80-\x9f\r]/;
+
+/** One character `PLAIN` doesn't keep, as a whole code point. */
+const NOT_PLAIN =
+  // oxlint-disable-next-line no-control-regex -- the controls are what it takes out.
+  /[\x00-\x08\x0B-\x1F\x7F-\x9F\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
 
 /**
  * Parts of a text joined into chunks as they come, so the text is never one join of millions of

@@ -113,7 +113,7 @@ export interface Redactor {
  * value split by an escape or an invisible character (`db-pa`, `ESC [0m`, `ssword`) is joined
  * again first. Each value is matched in the plain text:
  *
- * - as it is, made plain itself, and JSON-escaped;
+ * - as it is, made plain itself, and JSON-escaped (decoded in a view of the text, see below);
  * - percent-encoded, with `+` for a space or not, fully or partly (the text is decoded and
  *   matched, then the matching stretch of the plain text is replaced);
  * - with backslash escapes for any of its characters: `\uXXXX`, `\xXX`, and the single-character
@@ -126,15 +126,15 @@ export interface Redactor {
  *   wrapped at 64 or 76 columns;
  * - for a multi-line value (a PEM key, lines ended by LF, CRLF or CR alone), each line of 6
  *   characters or more, trimmed, in every form of text the whole value is matched in (see
- *   `textForms`: as it is, made plain, JSON-escaped, trimmed and collapsed), and decoded the
- *   same ways from the text. A line's base64 isn't matched on its own;
+ *   `textForms`: as it is, and plain with its whitespace collapsed), and decoded the same ways
+ *   from the text. A line's base64 isn't matched on its own;
  * - trimmed, and with each run of whitespace inside it as any run of whitespace, so a value that
  *   an app trims, or that a page's text collapses (a tab shown as a space), is still matched. The
  *   trimmed value's base64 is matched too;
  * - without the first characters an escape right before it took (an escape such as `ESC [`, or
  *   ESC alone, written right before a form reads its first characters as its own; see
- *   `escapeRemainders`): the value as it is, made plain, JSON-escaped, trimmed and collapsed,
- *   its lines, and its base64. Not its percent-encoded or backslash-escaped forms, which are
+ *   `escapeRemainders`): the value as it is, trimmed, and plain and collapsed; each line as it
+ *   is; and its base64. Not its percent-encoded or backslash-escaped forms, which are
  *   matched by decoding the text, not as forms.
  *
  * Values shorter than 6 characters are matched only as a whole token, and only as they are or
@@ -153,53 +153,116 @@ export interface Redactor {
  * stack.
  */
 export function createRedactor(values: Iterable<string>): Redactor {
+  return runSteps(redactorSteps(values));
+}
+
+/**
+ * `createRedactor` in steps, `check` called after each (see `paced`): a worst-case env (4 MiB of
+ * short lines, each in several forms) takes a few seconds to index, and other events, a signal
+ * among them, mustn't wait for it.
+ */
+export function createRedactorAsync(values: Iterable<string>, check: Check): Promise<Redactor> {
+  return runStepsAsync(redactorSteps(values), check);
+}
+
+/** Builds a redactor (see `createRedactor`), in steps of about STEP characters of work. */
+function* redactorSteps(values: Iterable<string>): Steps<Redactor> {
+  let work = 0;
   const long = new Set<string>();
   const short = new Set<string>();
+  // What's left of a form after an escape written right before it took its first characters.
+  const rests = new Set<string>();
+  /**
+   * The forms of `source` (a whole value, or a trimmed line of one; see `textForms`). Long or
+   * short by the source's own length, not each form's: a short source is matched only as a
+   * whole token in every form, so `"id"` doesn't make `\"id\"` match anywhere. A line that's
+   * short isn't matched on its own at all, so a line such as `}` doesn't blank out every `}`.
+   */
+  const addSource = (source: string, isLine: boolean) => {
+    const isLong = source.trim().length >= MIN_SUBSTRING_LENGTH;
+    if (!isLong && isLine) return;
+    const forms = textForms(source);
+    for (const form of forms) {
+      if (form.trim() === "") continue;
+      (isLong && form.length >= MIN_SUBSTRING_LENGTH ? long : short).add(form);
+    }
+    if (!isLong) return;
+    // A line's own remainders; a whole value's for each form, its collapsed one included.
+    for (const form of isLine ? [source] : forms) {
+      for (const rest of escapeRemainders(form)) {
+        const plain = sanitize(rest).trim();
+        if (plain.length >= MIN_SUBSTRING_LENGTH) rests.add(plain);
+      }
+    }
+  };
   for (const value of values) {
     if (value.trim() === "") continue;
-    for (const form of textForms(value)) {
-      if (form.trim() === "") continue;
-      (form.length >= MIN_SUBSTRING_LENGTH ? long : short).add(form);
-    }
+    addSource(value, false);
+    work += value.length;
     // Each line of a multi-line value gets the same forms as the whole value, so a line is still
     // matched once its whitespace is collapsed, or when lines end with `\r` alone. Each line is
     // trimmed first: an indented value's lines would otherwise all start with the same spaces,
-    // and a line written with its indent holds its trimmed form. Lines shorter than 6 characters
-    // aren't matched on their own, so a line such as `}` doesn't blank out every `}` token.
+    // and a line written with its indent holds its trimmed form.
     if (LINE_BREAK.test(value)) {
       for (const line of value.split(LINE_BREAK)) {
-        for (const form of textForms(line.trim())) {
-          if (form.trim().length >= MIN_SUBSTRING_LENGTH) long.add(form);
+        addSource(line.trim(), true);
+        work += line.length + 1;
+        if (work >= STEP) {
+          yield work;
+          work = 0;
         }
       }
     }
-    // Base64 of the value as it is, and trimmed, as an app that trims it would encode it.
+    // Base64 of the value as it is, and trimmed, as an app that trims it would encode it. Base64
+    // is plain text already, so what an escape leaves of it is matched as it is.
     for (const encoded of new Set([value, value.trim()])) {
       if (encoded.length < MIN_SUBSTRING_LENGTH) continue;
-      for (const core of base64Cores(encoded)) long.add(core);
+      for (const core of base64Cores(encoded)) {
+        long.add(core);
+        for (const rest of escapeRemainders(core)) rests.add(rest);
+        work += core.length;
+      }
     }
   }
-  // The margin, before the remainders below: each is the end of a form, so it takes up no more
-  // than its form. A plain loop: there can be hundreds of thousands of forms (a PEM key's
-  // lines), too many to pass as arguments.
+  // The margin, before the remainders: each is the end of a form, so it takes up no more than
+  // its form. A plain loop: there can be hundreds of thousands of forms (a PEM key's lines), too
+  // many to pass as arguments.
   let maxMatchLength = 0;
   for (const set of [long, short]) {
-    for (const form of set) maxMatchLength = Math.max(maxMatchLength, matchSpan(form));
+    for (const form of set) {
+      maxMatchLength = Math.max(maxMatchLength, matchSpan(form));
+      work += form.length;
+      if (work >= STEP) {
+        yield work;
+        work = 0;
+      }
+    }
   }
-  // Every long form, also without the first characters an escape written right before it takes
-  // as its own (see `escapeRemainders`): the value, its plain, JSON, trimmed and collapsed forms,
-  // its lines, and its base64. Each form is read once, as the set holds it once; what's added
-  // isn't read again (a copy is iterated), so no remainder is cut twice.
-  const longForms = Array.from(long);
-  for (const form of longForms) for (const rest of escapeRemainders(form)) long.add(rest);
-  const find = matcher(long, short);
+  for (const rest of rests) long.add(rest);
+  rests.clear();
+  yield work;
+  work = 0;
+  const find = yield* matcherSteps(long, short);
   // Forms with a space: only these can match where whitespace was collapsed, or `+` decoded.
+  // And only those with single spaces and no other whitespace: nothing else is left there.
+  const collapsedOnly = (form: string) => form.includes(" ") && !LOOSE_WHITESPACE.test(form);
   const spacedLong = new Set<string>();
   const spacedShort = new Set<string>();
-  for (const form of long) if (form.includes(" ")) spacedLong.add(form);
-  for (const form of short) if (form.includes(" ")) spacedShort.add(form);
+  for (const set of [long, short]) {
+    for (const form of set) {
+      if (collapsedOnly(form)) (set === long ? spacedLong : spacedShort).add(form);
+      work += form.length;
+      if (work >= STEP) {
+        yield work;
+        work = 0;
+      }
+    }
+  }
+  yield work;
   const findSpaced =
-    spacedLong.size + spacedShort.size === 0 ? undefined : matcher(spacedLong, spacedShort);
+    spacedLong.size + spacedShort.size === 0
+      ? undefined
+      : yield* matcherSteps(spacedLong, spacedShort);
   const none = long.size === 0 && short.size === 0;
 
   // Every match, in every view, marked on the text as it's found (see `Hits`), so the memory is
@@ -302,21 +365,21 @@ export function createRedactor(values: Iterable<string>): Redactor {
 const LINE_BREAK = /\r\n|\r|\n/;
 
 /**
- * Every form of a string matched as text, for a whole value and for each of its lines alike: as
- * it is; as untrusted text shows it once plain, trimmed (plain text has a newline for a carriage
- * return, and a trailing `\r` mustn't take the line's own newline with it); JSON-escaped;
- * trimmed; and with each run of whitespace as one space, as it is and once plain.
+ * The forms of a string matched as text, for a whole value and for each of its lines alike:
+ *
+ * - as it is, and trimmed;
+ * - as untrusted text shows it once plain, trimmed, with each run of whitespace as one space.
+ *   Plain text has a newline for a carriage return and leaves out invisible characters; a page's
+ *   text collapses whitespace. The text is searched with its whitespace collapsed too (see
+ *   `collapsedView`), so this one form matches the plain text whatever its whitespace.
+ *
+ * Nothing else: a JSON-escaped or percent-encoded value is decoded in a view of the text and
+ * matched there by the forms above, so it needs no form of its own. A value that holds a
+ * character the plain text leaves out (a zero-width space) is collapsed only once plain, so it
+ * isn't matched where it's escaped in the text and its whitespace changed as well.
  */
 function textForms(text: string): string[] {
-  const plain = sanitize(text).trim();
-  return [
-    text,
-    plain,
-    JSON.stringify(text).slice(1, -1),
-    text.trim(),
-    collapse(text),
-    collapse(plain),
-  ];
+  return [...new Set([text, text.trim(), collapse(sanitize(text))])];
 }
 
 /**
@@ -614,48 +677,62 @@ function isToken(text: string, index: number): boolean {
  * Finds every occurrence of every form, overlapping ones included. Long forms are found anywhere,
  * short forms only as a whole token.
  *
- * Long forms are grouped by their first 6 characters, and within a group by length. At each place
- * in the text, the group of the 6 characters there is looked up, and then each of its lengths
- * once: a form of up to HASHED_FORM_LENGTH characters by the text of that length there, in a set;
- * a longer one by the hash of that stretch of the text (from the text's prefix hashes, in
- * constant time), in a set of its forms' hashes. So a place costs one lookup per distinct length
- * in its group, however many forms share it (a thousand lines of a YAML value, all starting with
- * the same indent), and a long run of one character (a form of 4096 zeros in a page of zeros)
- * stays linear. A hash match isn't compared again character by character, which would make that
- * run quadratic: two hashes modulo primes near 2^26 make a false match about one in 2^52, and one
- * would only redact more than it should.
+ * Long forms are indexed by their first 6 characters: for each, the distinct lengths of the forms
+ * that start with them. At each place in the text, those of the 6 characters there are looked up,
+ * then each length once: a form of up to HASHED_FORM_LENGTH characters by the text of that length
+ * there, in one set of all of them; a longer one by the hash of that stretch of the text (from
+ * the text's prefix hashes, in constant time), in a set of hashes for that length. So a place
+ * costs one lookup per distinct length that shares its start, however many forms share it (a
+ * thousand lines of a YAML value, all starting with the same indent), and a long run of one
+ * character (a form of 4096 zeros in a page of zeros) stays linear. A hash match isn't compared
+ * again character by character, which would make that run quadratic: two hashes modulo primes
+ * near 2^26 make a false match about one in 2^52, and one would only redact more than it should.
+ *
+ * The index is small: one map entry for each start, holding a single length (most starts have
+ * one) or a short list, and the forms themselves in one set.
  */
 type Finder = (text: string, onHit: (start: number, end: number) => void) => Steps<void>;
 
-/** The long forms that start with the same 6 characters. */
-interface Group {
-  /** Forms of up to HASHED_FORM_LENGTH characters, by length. */
-  plain: Map<number, Set<string>>;
-  /** Longer forms, hashed the first time the text holds the group's characters. */
-  unhashed: string[];
-  /** Their hashes (see `hashKey`), by length, with the powers for that length. */
-  hashed?: Map<number, { pow1: number; pow2: number; keys: Set<number> }>;
-}
-
-function matcher(long: Set<string>, short: Set<string>): Finder {
+function* matcherSteps(long: Set<string>, short: Set<string>): Steps<Finder> {
+  let work = 0;
   const anchor = MIN_SUBSTRING_LENGTH;
-  // A group's long forms are hashed the first time the text holds its characters, once for the
-  // redactor's life: most forms (a PEM key's base64 at each alignment) never come up, and
-  // hashing them all up front was most of the time building a redactor took.
-  const groups = new Map<string, Group>();
+  /**
+   * For each start (as `startKey`), the distinct lengths of the long forms that have it. Two
+   * starts with the same key only share their lengths: each lookup still compares a whole form.
+   */
+  const lengthsByStart = new Map<number, number | number[]>();
+  /** Long forms of up to HASHED_FORM_LENGTH characters. */
+  const compared = new Set<string>();
+  // Longer forms are hashed the first time the text holds their start, once for the redactor's
+  // life: most (a PEM key's base64 at each alignment) never come up, and hashing them all up
+  // front was most of the time building a redactor took. Until then they wait here, by start.
+  const unhashed = new Map<number, string | string[]>();
+  /** For each length, the hashes (see `hashKey`) of the hashed forms of that length. */
+  const hashes = new Map<number, Set<number>>();
+  /** For each length, the base to that power for each hash. */
+  const powers = new Map<number, [number, number]>();
   const longFirst = new Set<number>();
   for (const form of long) {
-    const key = form.slice(0, anchor);
-    let group = groups.get(key);
-    if (!group) groups.set(key, (group = { plain: new Map(), unhashed: [] }));
-    if (form.length > HASHED_FORM_LENGTH) group.unhashed.push(form);
-    else {
-      const set = group.plain.get(form.length) ?? new Set<string>();
-      set.add(form);
-      group.plain.set(form.length, set);
-    }
+    const start = startKey(form, 0);
+    const lengths = lengthsByStart.get(start);
+    if (lengths === undefined) lengthsByStart.set(start, form.length);
+    else if (typeof lengths === "number") {
+      if (lengths !== form.length) lengthsByStart.set(start, [lengths, form.length]);
+    } else if (!lengths.includes(form.length)) lengths.push(form.length);
+    if (form.length > HASHED_FORM_LENGTH) {
+      const waiting = unhashed.get(start);
+      if (waiting === undefined) unhashed.set(start, form);
+      else if (typeof waiting === "string") unhashed.set(start, [waiting, form]);
+      else waiting.push(form);
+    } else compared.add(form);
     longFirst.add(form.charCodeAt(0));
+    work += form.length;
+    if (work >= STEP) {
+      yield work;
+      work = 0;
+    }
   }
+  yield work;
   const byLength = new Map<number, Set<string>>();
   const shortFirst = new Set<number>();
   for (const form of short) {
@@ -664,19 +741,23 @@ function matcher(long: Set<string>, short: Set<string>): Finder {
     byLength.set(form.length, set);
     shortFirst.add(form.charCodeAt(0));
   }
-  /** Hashes a group's long forms, in steps. */
-  function* hashGroup(group: Group): Steps<void> {
-    const hashed = (group.hashed ??= new Map());
-    for (const form of group.unhashed) {
+  /**
+   * Hashes the forms that wait under `start`, in steps. They stop waiting only once all are
+   * hashed, so a read stopped in the middle leaves none out: the next read hashes them again.
+   */
+  function* hashStart(start: number): Steps<void> {
+    const waiting = unhashed.get(start)!;
+    for (const form of typeof waiting === "string" ? [waiting] : waiting) {
       const hash = yield* formHash(form);
-      let entry = hashed.get(form.length);
-      if (!entry) {
-        entry = { pow1: hash.pow1, pow2: hash.pow2, keys: new Set() };
-        hashed.set(form.length, entry);
+      let keys = hashes.get(form.length);
+      if (!keys) {
+        keys = new Set();
+        hashes.set(form.length, keys);
+        powers.set(form.length, [hash.pow1, hash.pow2]);
       }
-      entry.keys.add(hashKey(hash.h1, hash.h2));
+      keys.add(hashKey(hash.h1, hash.h2));
     }
-    group.unhashed = [];
+    unhashed.delete(start);
   }
   return function* (text, onHit) {
     let prefixes: PrefixHashes | undefined;
@@ -692,30 +773,27 @@ function matcher(long: Set<string>, short: Set<string>): Finder {
         extra = 0;
       }
       const c = text.charCodeAt(i);
-      const group = longFirst.has(c) ? groups.get(text.slice(i, i + anchor)) : undefined;
-      if (group) {
-        for (const [length, forms] of group.plain) {
+      const start = longFirst.has(c) && i + anchor <= text.length ? startKey(text, i) : -1;
+      const lengths = start === -1 ? undefined : lengthsByStart.get(start);
+      if (lengths !== undefined) {
+        for (const length of typeof lengths === "number" ? [lengths] : lengths) {
           if (i + length > text.length) continue;
-          if (forms.has(text.slice(i, i + length))) onHit(i, i + length);
-          extra += length;
-          if (i - mark + extra >= STEP) {
-            yield i - mark + extra;
-            mark = i;
-            extra = 0;
+          if (length <= HASHED_FORM_LENGTH) {
+            if (compared.has(text.slice(i, i + length))) onHit(i, i + length);
+            extra += length;
+          } else {
+            if (!prefixes || unhashed.has(start)) {
+              // Hashing reports its own steps: the work so far is a step first.
+              yield i - mark + extra;
+              mark = i;
+              extra = 0;
+              prefixes ??= yield* prefixHashes(text);
+              if (unhashed.has(start)) yield* hashStart(start);
+            }
+            const [pow1, pow2] = powers.get(length)!;
+            if (hashes.get(length)!.has(prefixes.key(i, length, pow1, pow2))) onHit(i, i + length);
+            extra += 1;
           }
-        }
-        if (group.unhashed.length > 0 || (group.hashed && !prefixes)) {
-          // Hashing reports its own steps: the work so far is a step first.
-          yield i - mark + extra;
-          mark = i;
-          extra = 0;
-          prefixes ??= yield* prefixHashes(text);
-          yield* hashGroup(group);
-        }
-        for (const [length, { pow1, pow2, keys }] of group.hashed ?? []) {
-          if (i + length > text.length) continue;
-          if (keys.has(prefixes!.key(i, length, pow1, pow2))) onHit(i, i + length);
-          extra += 1;
           if (i - mark + extra >= STEP) {
             yield i - mark + extra;
             mark = i;
@@ -733,6 +811,18 @@ function matcher(long: Set<string>, short: Set<string>): Finder {
     }
     yield text.length - mark + extra;
   };
+}
+
+/**
+ * The first MIN_SUBSTRING_LENGTH characters of `text` at `at` as a number from 0 to 2^31 - 1, so
+ * the index is keyed without making a string at every place of the text.
+ */
+function startKey(text: string, at: number): number {
+  let key = 0;
+  for (let k = at; k < at + MIN_SUBSTRING_LENGTH; k++) {
+    key = (Math.imul(key, 0x01000193) ^ text.charCodeAt(k)) | 0;
+  }
+  return key & 0x7fffffff;
 }
 
 const P1 = 67_108_859;

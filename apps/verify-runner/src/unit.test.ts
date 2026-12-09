@@ -30,12 +30,13 @@ import {
   OutOfTime,
   REDACTED,
   createRedactor,
+  createRedactorAsync,
   formHash,
   hashKey,
 } from "./redact.js";
 import { EXIT_CODES, exitCodeFor } from "./exit-codes.js";
-import { SLICE_MS, paced } from "./steps.js";
-import { sanitize } from "./text.js";
+import { SLICE_MS, paced, runSteps } from "./steps.js";
+import { sanitize, sanitizeSteps } from "./text.js";
 import { emptyEvidence, type VerifyResult } from "./result.js";
 import { runVerify } from "./run.js";
 import { cartScenario, inputFor } from "./test-helpers.js";
@@ -1264,6 +1265,40 @@ describe("a redactor from hundreds of thousands of forms", () => {
     expect(redactor.maxMatchLength).toBe(36 * values[0]!.length + 252 * 3639);
   });
 
+  it("is built in steps, and stops at a check that throws", async () => {
+    const values = lineValues(60);
+    const steps: number[] = [];
+    const redactor = await createRedactorAsync(values, async (work) => {
+      steps.push(work);
+    });
+    expect(redactor.clean(`a ${values[3]!.split("\n")[9]!} b`)).toBe(`a ${REDACTED} b`);
+    // Steps of about STEP characters each, over 60 values of 32 KiB.
+    expect(steps.length).toBeGreaterThan(50);
+    let calls = 0;
+    await expect(
+      createRedactorAsync(values, async () => {
+        if (++calls === 5) throw new OutOfTime();
+      }),
+    ).rejects.toThrow(OutOfTime);
+    expect(calls).toBe(5);
+  });
+
+  it("ends a run stopped while the redactor is built as stopped", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "verify-runner-build-"));
+    try {
+      const env = Object.fromEntries(lineValues(60).map((value, i) => [`LINES_${i}`, value]));
+      const controller = new AbortController();
+      setImmediate(() => controller.abort());
+      const result = await runVerify(
+        { version: 1, env },
+        { outputDir: folder, signal: controller.signal },
+      );
+      expect(result.blocked?.reason).toBe("aborted");
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it("blocks an input it refuses as input_invalid, with such an env or one past the limits", async () => {
     const folder = mkdtempSync(join(tmpdir(), "verify-runner-env-"));
     try {
@@ -1314,6 +1349,87 @@ describe("matching an indented value", () => {
       `config:\n        ${REDACTED}\nnext: 1`,
     );
     expect(redactor.clean(`config:\n${yaml}\n`)).toBe(`config:\n${REDACTED}\n`);
+  });
+});
+
+describe("forms of a short source", () => {
+  it("are matched only as a whole token, however long a form of it is", () => {
+    // A 4-character line, and a 5-character value, each with a form of 6 characters or more.
+    const redactor = createRedactor(['header line\n"id"', "a\tb\tc"]);
+    const body = 'body={\\"id\\": 42}';
+    expect(redactor.clean(body)).toBe(body);
+    const tabs = "x a\\tb\\tcd y";
+    expect(redactor.clean(tabs)).toBe(tabs);
+    // The whole short value is still matched as a token.
+    expect(redactor.clean("x a\tb\tc y")).toBe(`x ${REDACTED} y`);
+  });
+});
+
+describe("a value with characters the plain text leaves out", () => {
+  const ZW = String.fromCharCode(0x200b);
+
+  it.each([
+    // A line's plain form.
+    [
+      "a line with a zero-width space",
+      `header line\nsecret${ZW}pass99`,
+      "got secretpass99 here",
+      `got ${REDACTED} here`,
+    ],
+    // The whole value, plain and collapsed.
+    [
+      "a value with a zero-width space and a tab",
+      `secret${ZW}value\tpart2x`,
+      "got secretvalue part2x here",
+      `got ${REDACTED} here`,
+    ],
+    // A line, plain and collapsed.
+    [
+      "a line with a zero-width space and a tab",
+      `header line\nuser:${ZW}\tsecretpass99`,
+      "got user: secretpass99 here",
+      `got ${REDACTED} here`,
+    ],
+    // A line JSON-encoded: decoded in a view of the text, then matched as it is.
+    [
+      "a line JSON-encoded",
+      "header line\nuser:\tsecretpass99",
+      '{"v":"user:\\tsecretpass99"} here',
+      `{"v":"${REDACTED}"} here`,
+    ],
+  ])("is matched: %s", (_, value, text, expected) => {
+    expect(createRedactor([value]).clean(text)).toBe(expected);
+  });
+});
+
+describe("sanitize", () => {
+  it("gives what the steps give, for text with only characters to take out", () => {
+    const pool = [
+      "a",
+      " ",
+      "\t",
+      "\n",
+      "\u200b",
+      "\u00ad",
+      "\ufeff",
+      "\u2028",
+      "\x01",
+      "\x7f",
+      "\ud800",
+      "\udc00",
+      "\ud83d\ude00",
+      "\udb40\udc41",
+      "\u3164",
+      "\ufe0f",
+      "\x0c",
+    ];
+    let seed = 7;
+    const next = () => (seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31);
+    for (let n = 0; n < 20_000; n++) {
+      let text = "";
+      for (let k = 0; k < (n % 12) + 1; k++) text += pool[next() % pool.length];
+      expect(sanitize(text)).toBe(runSteps(sanitizeSteps(text)));
+    }
   });
 });
 

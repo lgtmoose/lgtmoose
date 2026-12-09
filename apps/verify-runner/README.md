@@ -287,7 +287,8 @@ names no host, since the page chose it: it says a host the step needed was refus
   - **Length.** A value of 6 characters or more is replaced wherever it appears. A shorter one is
     replaced only where it stands as a whole token, not next to a letter, digit or `_`.
   - **Forms matched:**
-    - as it is, and JSON-escaped;
+    - as it is, and JSON-escaped (decoded in a view of the text, so a JSON-escaped value needs no
+      form of its own);
     - percent-encoded, fully or partly, with or without `+` for a space (as `fetch`, `encodeURI`
       and GET forms write it);
     - with backslash escapes: `\uXXXX`, `\xXX`, and the single-character escapes of JSON and
@@ -301,8 +302,10 @@ names no host, since the page chose it: it says a host the step needed was refus
       value left as they are, and wrapped at 64 or 76 columns, as `openssl base64` and `base64`
       write it;
     - each line of a multi-line value (lines ended by LF, CRLF or CR alone), trimmed, in every
-      form of text the whole value is matched in (as it is, plain, JSON-escaped and collapsed,
-      and decoded from the text the same ways), but not its base64 on its own;
+      form of text the whole value is matched in (as it is, and plain with its whitespace
+      collapsed, and decoded from the text the same ways), but not its base64 on its own. A
+      line under 6 characters isn't matched on its own; a short value's forms are matched only
+      as a whole token, however long a form is;
     - trimmed, and with each run of whitespace inside it matching any run of up to 8 whitespace
       characters, so a value with a trailing space or `\r` that the app trims, or a tab that a
       page's text shows as a space, is still caught. The trimmed value's base64 is matched too
@@ -365,19 +368,25 @@ names no host, since the page chose it: it says a host the step needed was refus
     `\uXXXX` escape escaped again, or a 4-byte character percent-encoded twice), and a space in
     a value for a run of up to 8 whitespace characters, each up to 36. The margin is counted from the forms themselves, base64
     included.
-  - **Cost per place.** Forms are grouped by their first 6 characters, and within a group by
-    length. Each place in the text looks up its group, then each length in it once: a form of up
+  - **Cost per place.** Forms are indexed by their first 6 characters: for each start, the
+    distinct lengths of the forms that have it. Each place in the text looks up its start, then
+    each length once: a form of up
     to 32 characters by the text of that length there, a longer one by a hash of that stretch of
     the text, in constant time. So a place costs one lookup per distinct length in its group,
-    not one compare per form: a value that repeats one character (4 KiB of zeros, in a page of
+    not one compare per form, and the index holds one entry per start: a value that repeats one character (4 KiB of zeros, in a page of
     zeros) is found in linear time, and so is an indented value whose thousand lines start with
     the same spaces (each line is matched trimmed, too). The work is linear in the text times
-    the number of distinct lengths in a group. Distinct lengths that share a start add up fast:
-    a value of n characters gives at most about 2·√n from its lines and what an escape leaves of
-    them (about 360 for 32 KiB, about 5,000 for 200 such values), and more only if its lines are
-    full of characters that JSON escapes, whose JSON forms are longer. A group's
-    hashes are made, in steps, the first time the text holds its first characters, so the many
+    the number of distinct lengths that share a start. Each line gives at most 5 forms (as it
+    is, plain and collapsed, and what three shapes of escape leave of it), and k distinct
+    lengths that share a start need lines adding up to about k²/10 characters, so a value of n
+    characters gives at most about √(10n): about 570 for a value of 32 KiB built for it, about
+    6,000 for all the env a 4 MiB input can hold. An ordinary value has one or two lengths per start. The forms that
+    share a start are hashed, in steps, the first time the text holds its first characters, so the many
     forms that never come up (a PEM key's base64 at each alignment) cost nothing.
+  - **Building it.** The worst env a valid 4 MiB input can hold (94 values of 32 KiB of short
+    lines, each with a zero-width space, a run of spaces and a tab) is indexed in about 2 to 3
+    seconds, holding under 200 MB (a test holds it to 512 MB). A run builds it in steps that let
+    other events in, so a signal during the build stops the run.
   - **Any length.** The matcher is a plain multi-string search, not a regular expression, so a
     value of any length allowed (32 KiB) works, and no error can quote a value. Nothing takes one
     argument per form, so hundreds of thousands of forms (the lines of 200 values, and what an
@@ -392,7 +401,12 @@ names no host, since the page chose it: it says a host the step needed was refus
     value, a value split by an escape that reads one of its characters as its own (`ESC` written
     right before a letter inside the value), the first characters an escape takes from a value's
     percent-encoded or backslash-escaped form (those are matched by decoding, not as forms), and an escape or invisible character that is itself encoded inside a value (`\u200b` or `%E2%80%8B` for
-    a zero-width space, a surrogate pair split around an escape). A value escaped and then
+    a zero-width space, a surrogate pair split around an escape), and a value that holds a
+    character the plain text leaves out (a zero-width space, DEL, a C1 or C0 control other than
+    tab and newline) when it's also printed escaped (JSON-encoded with a control such as `\f`
+    escaped, or with the left-out character escaped while its whitespace is changed). Those
+    take a value built from unusual characters; a value printed in a normal way is covered
+    above. A value escaped and then
     percent-encoded (`%5Cu0065`) is caught. Redaction is a guard against accidental leaks, not
     against an app that's trying to leak.
 

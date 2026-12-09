@@ -18,7 +18,8 @@ import {
   type RunningProcess,
 } from "./process.js";
 import { waitForReady } from "./ready.js";
-import { createRedactor, type Redactor } from "./redact.js";
+import { OutOfTime, createRedactor, createRedactorAsync, type Redactor } from "./redact.js";
+import { paced } from "./steps.js";
 import {
   RESULT_VERSION,
   blockedScenario,
@@ -89,7 +90,19 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
   // The input is checked first, and the redactor built from the values it may validly hold (see
   // `envValuesOf`), so an env past the limits is refused as `input_invalid`.
   const parsed = RunnerInputSchema.safeParse(rawInput);
-  const redactor = createRedactor(envValuesOf(rawInput));
+  // Built in steps that let other events in: a worst-case env takes seconds to index. A signal
+  // that arrives meanwhile stops the build; the run then ends below, with nothing of the env to
+  // redact in what it writes.
+  const check = paced(async () => {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (options.signal?.aborted) throw new OutOfTime();
+  });
+  const redactor = await createRedactorAsync(envValuesOf(rawInput), check).catch(
+    (error: unknown) => {
+      if (error instanceof OutOfTime && options.signal?.aborted) return createRedactor([]);
+      throw error;
+    },
+  );
   const r = redactor.tag;
   const log = (line: string) => options.log?.(line);
   const stopped = STOPPED;
