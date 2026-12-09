@@ -1,9 +1,13 @@
 import {
   GITHUB_LOGIN,
   PERSONAL_PROVIDERS_ENV,
+  VERIFY_RUNS_ENV,
   personalChainOf,
   readChainConfig,
+  readVerifyRunsEnv,
+  verifyRunsProp,
   type ChainConfig,
+  type VerifyRunsPolicy,
 } from "@lgtmoose/config";
 import { firstSharedPosition } from "@lgtmoose/pipeline";
 import { DEFAULT_ACCEPTANCE_THRESHOLD, DEFAULT_MIN_SAMPLES } from "@lgtmoose/core";
@@ -261,6 +265,12 @@ export interface ReviewSettings {
    * the batches to try their own credentials first. Left out: none.
    */
   chain?: ChainConfig;
+  /**
+   * `LGTMOOSE_VERIFY_RUNS` (NIC-1356): the repositories the deployment lets run verify runs, set
+   * only when they're on. The stack gives the control task no hosts. The planner writes
+   * scenarios only for a listed repository. Left out: verify runs are off.
+   */
+  verifyRuns?: VerifyRunsPolicy;
 }
 
 /**
@@ -343,6 +353,7 @@ export function readReviewSettings(env: Env): ReviewSettings {
     shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
     // None unless the stack set it.
     ...(chain === undefined ? {} : { chain }),
+    ...verifyRunsProp(readVerifyRunsEnv(env[VERIFY_RUNS_ENV])),
   };
 }
 

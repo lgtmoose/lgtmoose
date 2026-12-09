@@ -1345,22 +1345,31 @@ const imported = { "Fn::ImportValue": "SomeRoleArn" };
 const ALL = Object.keys(CONFIGS) as Shape[];
 
 describe("verify runs in the stacks", () => {
-  it("off: the conversation Lambda has no policy", () => {
+  it("off: neither the conversation Lambda nor the control task has a policy", () => {
     // enabled: false gives no policy (packages/config), which is all the stacks read.
     expect(conversationEnv(off)).not.toHaveProperty(VERIFY_RUNS_ENV);
+    expect(controlEnv(off)).not.toHaveProperty(VERIFY_RUNS_ENV);
   });
 
-  it("on: the conversation Lambda gets the policy, the runner its own resources, and nothing else changes", () => {
+  it("on: the conversation Lambda gets the policy, the control task its repositories, the runner its own resources, and nothing else changes", () => {
     const env = conversationEnv(on);
     expect(readVerifyRunsEnv(String(env[VERIFY_RUNS_ENV]))).toEqual({ repos, hosts });
     const rest = Object.fromEntries(Object.entries(env).filter(([key]) => key !== VERIFY_RUNS_ENV));
     expect(rest).toEqual(conversationEnv(off));
-    // Apart from that variable and the runner's own resources and outputs, every stack is the
+    // The control task asks the planner for scenarios only for these (NIC-1356): no hosts.
+    const control = controlEnv(on);
+    expect(readVerifyRunsEnv(String(control[VERIFY_RUNS_ENV]))).toEqual({ repos, hosts: [] });
+    // Apart from those variables and the runner's own resources and outputs, every stack is the
     // same as with verify runs off.
-    const withoutPolicy = text(withoutRunner(on)).replace(
-      `,${JSON.stringify(VERIFY_RUNS_ENV)}:${JSON.stringify(String(env[VERIFY_RUNS_ENV]))}`,
-      "",
-    );
+    const withoutPolicy = text(withoutRunner(on))
+      .replace(
+        `,${JSON.stringify(VERIFY_RUNS_ENV)}:${JSON.stringify(String(env[VERIFY_RUNS_ENV]))}`,
+        "",
+      )
+      .replace(
+        `,${JSON.stringify({ Name: VERIFY_RUNS_ENV, Value: String(control[VERIFY_RUNS_ENV]) })}`,
+        "",
+      );
     expect(withoutPolicy).toBe(text(off));
     expect(runnerParts(on)).toEqual({
       "Lgtmoose-Network": expect.arrayContaining(["VerifyRunnerSg", "VerifyProxySg"]),
@@ -2593,6 +2602,16 @@ const containerOf = (resource: Resources[string]) =>
   (resource.Properties?.ContainerDefinitions as Container[] | undefined)?.[0];
 const envOf = (container: Container | undefined) =>
   Object.fromEntries((container?.Environment ?? []).map(({ Name, Value }) => [Name, Value]));
+
+/** The control task's container environment in the Workflow stack. */
+function controlEnv(templates: Templates) {
+  const found = ofType(templates, "Lgtmoose-Workflow", "AWS::ECS::TaskDefinition").filter(
+    ([, resource]) => containerOf(resource)?.Name === "control",
+  );
+  if (found.length !== 1) throw new Error(`expected one control task, found ${found.length}`);
+  const [[, resource]] = found as [[string, Resources[string]]];
+  return envOf(containerOf(resource));
+}
 
 /** The runner's task definition in the Workflow stack. */
 function runnerTask(templates: Templates) {
