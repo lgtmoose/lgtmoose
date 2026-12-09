@@ -176,6 +176,22 @@ describe("the S3 gateway endpoint (NIC-1359)", () => {
     expect(new Set(elsewhere.map(({ stack, role }) => `${stack}/${role}`))).toEqual(
       new Set([expect.stringMatching(/^Lgtmoose-Dashboard\/CustomCDKBucketDeployment/)]),
     );
+    // A managed policy could grant S3 too: a role in the VPC gets only Lambda's logging and
+    // VPC ones (CDK writes their ARNs either way), and the templates define none of their own.
+    const lambdaManaged = (["Basic", "VPCAccess"] as const).flatMap((kind) => {
+      const name = `:iam::aws:policy/service-role/AWSLambda${kind}ExecutionRole`;
+      return [
+        JSON.stringify({ "Fn::Join": ["", ["arn:", { Ref: "AWS::Partition" }, name]] }),
+        JSON.stringify({ "Fn::Sub": `arn:\${AWS::Partition}${name}` }),
+      ];
+    });
+    for (const { stack, id, resource } of ofType("AWS::IAM::Role")) {
+      if (outsideVpc(stack, id)) continue;
+      for (const arn of (resource.Properties?.ManagedPolicyArns ?? []) as unknown[]) {
+        expect(lambdaManaged, `${stack}/${id}`).toContain(JSON.stringify(arn));
+      }
+    }
+    expect(ofType("AWS::IAM::ManagedPolicy")).toEqual([]);
   });
 
   it("allows the layers of every task's image: all come from the deployment's ECR", () => {
