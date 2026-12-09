@@ -84,11 +84,20 @@ export function environmentBytes(variables: Record<string, unknown>): number {
   );
 }
 
+/** What brings a function that reads the providers under 4 KB: the default advice. */
+const PROVIDERS_ENVIRONMENT_ADVICE =
+  "Fewer providers or shorter ids and models in lgtmoose.config.ts bring it under.";
+
 /**
  * Fails synth when `fn`'s whole environment may pass Lambda's 4 KB, naming the function and the
- * largest variables, rather than leaving it to the deploy to fail.
+ * largest variables, and saying what in the config brings it under (`advice`, for what this
+ * function's variables come from), rather than leaving it to the deploy to fail.
  */
-export function checkEnvironmentSize(fn: NodejsFunction, name: string): void {
+export function checkEnvironmentSize(
+  fn: NodejsFunction,
+  name: string,
+  advice: string = PROVIDERS_ENVIRONMENT_ADVICE,
+): void {
   fn.node.addValidation({
     validate: () => {
       const cfn = fn.node.defaultChild as CfnFunction;
@@ -104,8 +113,7 @@ export function checkEnvironmentSize(fn: NodejsFunction, name: string): void {
         .map((entry) => `${entry.key} (${entry.bytes} bytes)`);
       return [
         `The ${name}'s environment would be about ${bytes} bytes, past Lambda's ` +
-          `${LAMBDA_ENVIRONMENT_LIMIT_BYTES}. Largest: ${largest.join(", ")}. ` +
-          "Fewer providers or shorter ids and models in lgtmoose.config.ts bring it under.",
+          `${LAMBDA_ENVIRONMENT_LIMIT_BYTES}. Largest: ${largest.join(", ")}. ${advice}`,
       ];
     },
   });

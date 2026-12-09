@@ -7,6 +7,7 @@ import type { LearningsDeps } from "./learnings/learnings.js";
 import type { MigrateDeps } from "./migrate/migrate.js";
 import type { ReviewEnvironmentFactory } from "./review/review.js";
 import type { SetupDeps } from "./setup/setup.js";
+import type { VerifyDeps } from "./verify/verify.js";
 
 export const VERSION = "0.0.0";
 
@@ -23,6 +24,7 @@ export const COMMANDS = {
   plan: "The verification plan for a PR's head, for an agent: owner/repo#123 --format md",
   learnings: "Learn from a repository's review history: bootstrap --repo owner/name",
   migrate: "Move people's Claude tokens to the personal provider's name: person-secrets",
+  verify: "Verify runs' named environments, test or staging values only: env set, list, remove",
 } as const;
 
 export type Command = keyof typeof COMMANDS;
@@ -58,6 +60,8 @@ export interface RunOptions {
   learningsDeps?: () => Promise<LearningsDeps>;
   /** Builds migrate's I/O: the deploy config and Secrets Manager by default. */
   migrateDeps?: () => Promise<MigrateDeps>;
+  /** Builds verify's I/O: the deploy config, a terminal and Secrets Manager by default. */
+  verifyDeps?: () => Promise<VerifyDeps>;
 }
 
 export async function run(argv: readonly string[], options: RunOptions = {}): Promise<RunResult> {
@@ -135,6 +139,13 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
     const getDeps =
       options.migrateDeps ?? (async () => (await import("./migrate/deps.js")).defaultMigrateDeps());
     return runMigrate(argv.slice(1), getDeps);
+  }
+
+  if (argv[0] === "verify") {
+    const { runVerify } = await import("./verify/verify.js");
+    const getDeps =
+      options.verifyDeps ?? (async () => (await import("./verify/deps.js")).defaultVerifyDeps());
+    return runVerify(argv.slice(1), getDeps);
   }
 
   const { values, positionals } = parseArgs({

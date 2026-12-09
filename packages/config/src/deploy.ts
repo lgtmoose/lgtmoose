@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { budgetsSchema } from "./budgets.js";
 import { toConfigError } from "./errors.js";
+import { hostname, isGitHubHost } from "./hosts.js";
+import { verifyRunsDeploySchema } from "./verify-runs.js";
+
+export { isGitHubHost };
 
 /** Which auth methods each harness accepts. Mirrors the providers table in docs/architecture.md. */
 export const HARNESS_AUTH = {
@@ -298,32 +302,6 @@ const providerSchema = z
     ];
     return { ...provider, auth: authMethods[0], authMethods };
   });
-
-const hostname = z
-  .string()
-  .regex(
-    /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/,
-    "use an exact lowercase hostname, without scheme, port or wildcard",
-  );
-
-/** GitHub's own domains (github.com, its API, raw content, assets, uploads and ghe.com). */
-const GITHUB_DOMAINS = [
-  "github.com",
-  "githubusercontent.com",
-  "githubassets.com",
-  "githubapp.com",
-  "ghe.com",
-] as const;
-
-/**
- * Whether a host is one of GitHub's, which `extraEgressHosts` refuses: the sandbox holds no
- * GitHub token, and an allowed GitHub host would let a steered model write to it with any token
- * it was given in the PR. A GitHub Enterprise Server on its own domain can't be told apart.
- */
-export function isGitHubHost(host: string): boolean {
-  const name = host.toLowerCase().replace(/\.$/, "");
-  return GITHUB_DOMAINS.some((domain) => name === domain || name.endsWith(`.${domain}`));
-}
 
 /** The images a release publishes, by their key in `images.digests`. */
 export const RELEASE_IMAGES = {
@@ -837,6 +815,16 @@ export const deployConfigSchema = z
       .describe(
         "Access with personal providers: no stored credential, no review. Left out: block, next-personal, skip. See docs/access.md.",
       ),
+    /**
+     * Verify runs (NIC-1247): start a pull request's own app and test it, for the repositories
+     * listed here only. Left out or `enabled: false`, nothing changes. Distinct from the verifier
+     * role and from a repository's `verify_plan`. See docs/verify.md.
+     */
+    verify: verifyRunsDeploySchema
+      .optional()
+      .describe(
+        "Verify runs: start a pull request's own app with a named environment and test it, for the listed repositories only. Left out: off. Environment values must be test or staging credentials, never production. See docs/verify.md.",
+      ),
     dashboard: z
       .boolean()
       .default(true)
@@ -902,6 +890,19 @@ export const deployConfigSchema = z
         });
       }
     }
+    // A verify run's repository must be one this deployment reviews at all. Off, none runs.
+    const orgs = new Set(config.allowedOrgs.map((org) => org.toLowerCase()));
+    const verifyRepos = config.verify?.enabled === true ? config.verify.repos : [];
+    verifyRepos.forEach((repo, index) => {
+      const owner = repo.split("/")[0]?.toLowerCase() ?? "";
+      if (!orgs.has(owner)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["verify", "repos", index],
+          message: `${repo} isn't in allowedOrgs`,
+        });
+      }
+    });
     for (const [role, providerId] of Object.entries(config.roles)) {
       if (providerId !== undefined && !seen.has(providerId)) {
         ctx.addIssue({

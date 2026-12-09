@@ -6,6 +6,7 @@ LGTMoose reads untrusted text (pull requests, comments, code) with a model, and 
 - **[Architecture: security controls](architecture.md#security-controls)** summarises the controls, including the prompt-injection detector.
 - **[Learning](learning.md)** has the write policy for learnings, the main way an attacker could try to steer future reviews.
 - **[Commands](commands.md)** says who may run each command, and who may clear a blocking finding.
+- **[Verify runs](verify.md)** are the one opt-in that runs pull request code, with test credentials only (below).
 - **[Providers](providers.md)** covers vendor terms, and why a required human approval should stay on protected branches.
 
 ## Reporting a vulnerability
@@ -27,6 +28,17 @@ With a personal provider (`credentials: "personal"`, or the deprecated `personal
 - **Whose request spends the author's plan.** Any review of the PR runs on its author's token: the review, the recheck and the ticket checks, whoever started it (a push, or a maintainer's `@lgtmoose review` or `full review`), since it's the review of the author's own PR. A reply judgement or an `@lgtmoose explain` that someone other than the author asked for runs on the provider chain, so another person's question never spends the author's plan.
 - **What remains.** A personal sandbox task role can decrypt any handoff whose context names a run, batch, person and provider: a task that could fetch another batch's handoff could open it. Each task gets only its own batch's URLs, and the model in it can't make network requests. AWS account administrators can read any secret directly, or grant themselves the key, as for every credential.
 - **Under docker compose** there's no KMS: the runner seals each handoff with a fresh AES-256-GCM key and gives the container that key, which `docker inspect` shows. Whoever can use the Docker socket already holds the host and its secrets directory, so this adds nothing they couldn't read.
+
+## Verify runs
+
+[Verify runs](verify.md) start a pull request's own code, which LGTMoose otherwise never does, so they're off unless the deployment and the repository both opt in. The runner itself isn't built yet: an accepted `@lgtmoose verify` is recorded as `blocked` ("runner not deployed") and nothing runs.
+
+- **Test or staging credentials only.** A verify environment's values are given to the pull request's own, unreviewed code, which can read them and send them to any host its environment allows. Never store production credentials in one. `lgtmoose verify env set` warns about this and asks before storing anything; with `--yes` (`-y`) it skips the question but still prints the warning.
+- **Off, nothing changes.** Without `verify.enabled` in `lgtmoose.config.ts`, the deployed stacks are the same as before: no role, permission, egress host or environment variable is added.
+- **The review path can't read environments.** They're stored as `lgtmoose/verify/<owner>/<repo>/<env>`, and no review task, control task or Lambda role may read them. The runner's own role comes with the runner.
+- **Values never reach output.** The CLI reads them from a file or a hidden prompt and never prints or logs them, and `list` shows variable names only: on AWS from the secret's tags, without reading its value; under docker compose it parses each file and drops the values, keeping only the names. `.lgtmoose.yaml` names an environment, never a value, and the `verify_runs` table records only that name.
+- **Who may start a run.** Only someone with write access, on a pull request from the same repository (never a fork), for a repository the deployment lists, on a base branch that both the base branch's own `verify:` block and the default branch's block list. Blocks are read from branch tips, so a pull request can't turn verify runs on or change its own run.
+- **The default branch gates branches; the base branch sets the run up.** Someone who can push a new branch can give it a block that lists itself, but it's refused until the default branch's block lists it, and changing the default branch is what its protection and review cover. The run's setup (start or image, ready check, environment, hosts) comes from the base branch's block, since it describes that branch's code. So list in the default branch's `verify.branches` only branches protected as the default branch is: whoever can push to one decides how its runs start, within the hosts the deployment approves.
 
 ## For operators
 

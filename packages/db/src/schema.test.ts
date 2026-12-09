@@ -74,6 +74,7 @@ describe("migrations", () => {
       "pull_requests",
       "review_runs",
       "spend_ledger",
+      "verify_runs",
     ]);
   });
 

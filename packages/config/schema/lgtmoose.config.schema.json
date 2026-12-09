@@ -743,6 +743,38 @@
       },
       "additionalProperties": false
     },
+    "verify": {
+      "description": "Verify runs: start a pull request's own app with a named environment and test it, for the listed repositories only. Left out: off. Environment values must be test or staging credentials, never production. See docs/verify.md.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "true: repositories in repos may start verify runs, which start a pull request's own code with a named environment. Off by default.",
+          "type": "boolean"
+        },
+        "repos": {
+          "default": [],
+          "description": "Repositories, as owner/name, that may start verify runs: at most 50. Each repository's owner must be in allowedOrgs, and each must also have a verify: block on its base and default branches. Together with verify.hosts, at most 1536 bytes: each name plus one byte for its comma or semicolon, less one when there are hosts.",
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}\\/[A-Za-z0-9._-]{1,100}$"
+          }
+        },
+        "hosts": {
+          "default": [],
+          "description": "Egress hosts this deployment approves for verify environments: at most 20. A repository's verify.hosts must each be listed here. Exact hostnames; GitHub's are refused.",
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}$"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "dashboard": {
       "default": true,
       "description": "Deploy the dashboard (Lgtmoose-Dashboard): a CloudFront site where members of allowedOrgs sign in with GitHub and see open findings and review runs for the repositories they can see. false: no dashboard stack.",
