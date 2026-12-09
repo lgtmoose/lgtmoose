@@ -626,7 +626,7 @@ export const deployConfigSchema = z
       )
       .default([])
       .describe(
-        "Extra hosts sandbox tasks may reach through the egress proxy, on top of the providers' model APIs. Exact hostnames only.",
+        "Extra hosts sandbox tasks may reach through the egress proxy, on top of the providers' model APIs. Exact hostnames only. On AWS, requests through the egress proxy to a same-region S3 bucket fail with 403 AccessDenied, because the proxy reaches S3 through the VPC's gateway endpoint, which allows only the deployment's artifact bucket and reads of ECR's image-layer bucket; the config doesn't reject such a host.",
       ),
     /**
      * Learnings retrieval. `embeddings` ranks a batch's learnings by similarity to its diff:
