@@ -211,7 +211,7 @@ describe("FallbackHarness", () => {
 
 describe("claudeArgs without a model", () => {
   it("leaves --model out, so Claude Code uses its default", () => {
-    const base = { settings: "{}", sessionId: "s", resume: false };
+    const base = { settings: "{}", sessionId: "s", resume: false, effort: "high" as const };
     expect(claudeArgs({ ...base, model: "" })).not.toContain("--model");
     expect(claudeArgs({ ...base, model: "opus" })).toEqual(
       expect.arrayContaining(["--model", "opus"]),

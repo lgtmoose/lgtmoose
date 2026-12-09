@@ -20,9 +20,11 @@ export const GROK_BUILD_VERSION = "2026.11.10-731fb78";
 
 /**
  * SHA-256 of that build's tarball per Docker architecture, which the image build checks. Empty
- * until someone with access to downloads.cursor.com records them (NIC-853); until then the
- * Workflow stack refuses a grok-build provider unless the deploy allows an unverified CLI
- * (`LGTMOOSE_ALLOW_UNVERIFIED_GROK_BUILD=1`). Change them together with `GROK_BUILD_VERSION`.
+ * until someone with access to downloads.cursor.com downloads each tarball and records its
+ * SHA-256; nothing in the repo records them (the image build only checks them, and the AWS smoke
+ * test has no grok-build provider). Until then the Workflow stack refuses a grok-build provider
+ * unless the deploy allows an unverified CLI (`LGTMOOSE_ALLOW_UNVERIFIED_GROK_BUILD=1`). Change
+ * them together with `GROK_BUILD_VERSION`.
  */
 export const GROK_BUILD_SHA256: Readonly<Record<"amd64" | "arm64", string>> = {
   amd64: "",

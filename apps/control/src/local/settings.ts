@@ -81,6 +81,7 @@ export function localSettings(config: DeployConfig): LocalSettings {
     ...(provider.thinkingTokens?.fast === undefined
       ? {}
       : { fastThinkingTokens: provider.thinkingTokens.fast }),
+    ...(provider.effort === undefined ? {} : { effort: provider.effort }),
     ...(providerNeedsSecret(provider)
       ? {
           credential: {

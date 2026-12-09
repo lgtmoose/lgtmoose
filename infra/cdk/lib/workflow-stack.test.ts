@@ -473,6 +473,56 @@ describe("review state machine", () => {
     expect(envs).toContainEqual({ Name: "LGTMOOSE_FAST_THINKING_TOKENS", Value: "1024" });
   }, 120_000);
 
+  it("sets each tier's effort on the shared and the personal sandbox, only where configured", () => {
+    const effortNames = (provider: string) =>
+      (
+        (
+          taskDefinition(provider).ContainerDefinitions as {
+            Environment: { Name: string }[];
+          }[]
+        )[0]?.Environment ?? []
+      )
+        .map((e) => e.Name)
+        .filter((name) => name.endsWith("_EFFORT"));
+    expect(effortNames("claude")).toEqual([]);
+    expect(effortNames("bedrock")).toEqual([]);
+
+    const config = parseDeployConfig({
+      allowedOrgs: ["lgtmoose"],
+      providers: [
+        { id: "shared", harness: "claude-code", auth: "oauth-token", effort: { standard: "max" } },
+        {
+          id: "mine",
+          harness: "claude-code",
+          credentials: "personal",
+          auth: "oauth-token",
+          effort: { fast: "medium", deep: "high" },
+        },
+      ],
+    });
+    const built = Template.fromStack(buildApp(config, appWithoutBundling()).workflow);
+    const envOf = (provider: string) => {
+      const def = Object.values(built.findResources("AWS::ECS::TaskDefinition")).find((d) =>
+        JSON.stringify(d.Properties.ContainerDefinitions).includes(
+          `{"Name":"LGTMOOSE_PROVIDER","Value":"${provider}"}`,
+        ),
+      );
+      if (def === undefined) throw new Error(`no task definition for ${provider}`);
+      const [container] = def.Properties.ContainerDefinitions as {
+        Environment: { Name: string; Value: unknown }[];
+      }[];
+      return Object.fromEntries((container?.Environment ?? []).map((e) => [e.Name, e.Value]));
+    };
+    const efforts = (env: Record<string, unknown>) =>
+      Object.fromEntries(Object.entries(env).filter(([name]) => name.endsWith("_EFFORT")));
+    expect(efforts(envOf("shared"))).toEqual({ LGTMOOSE_EFFORT: "max" });
+    expect(envOf("mine")).toMatchObject({ LGTMOOSE_CREDENTIAL_SOURCE: "handoff" });
+    expect(efforts(envOf("mine"))).toEqual({
+      LGTMOOSE_FAST_EFFORT: "medium",
+      LGTMOOSE_DEEP_EFFORT: "high",
+    });
+  }, 120_000);
+
   it("passes each step its command and the execution, and the job to prepare", () => {
     const { States } = definition();
     expect(overrides(States.Prepare)).toEqual({

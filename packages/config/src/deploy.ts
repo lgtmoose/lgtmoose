@@ -83,6 +83,10 @@ export type Role = (typeof ROLES)[number];
 export const TIERS = ["fast", "standard", "deep"] as const;
 export type Tier = (typeof TIERS)[number];
 
+/** Claude Code's `--effort` levels, from least to most thinking. */
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type EffortLevel = (typeof EFFORT_LEVELS)[number];
+
 /** A model name or alias as the CLIs take it, e.g. `sonnet`, `claude-opus-5-5`, `gpt-5-codex`. */
 const modelName = z
   .string()
@@ -169,6 +173,17 @@ const providerSchema = z
       .optional()
       .describe(
         "Cap on thinking tokens per tier (fast, standard, deep), at least 1024. Tiers left out keep the model's own thinking. Claude Code and the Agent SDK honor it; Codex and Grok Build ignore it.",
+      ),
+    /**
+     * Claude Code's `--effort` per tier, overriding the harness's default (low, high and xhigh
+     * for fast, standard and deep). The CLI drops it for a model without effort support and
+     * lowers a level the model doesn't have. Codex and Grok Build ignore it.
+     */
+    effort: z
+      .partialRecord(z.enum(TIERS), z.enum(EFFORT_LEVELS))
+      .optional()
+      .describe(
+        "Claude Code's --effort per tier (fast, standard, deep): low, medium, high, xhigh or max. Tiers left out use low, high and xhigh. Claude Code skips it for a model without effort support. Claude Code and the Agent SDK honor it; Codex and Grok Build ignore it.",
       ),
     /**
      * Google Cloud settings for `vertex` auth. The service-account key itself is the stored
@@ -1166,6 +1181,23 @@ export function resolveRoles(config: DeployConfig): Record<Role, ProviderConfig>
       return [role, (id === undefined ? undefined : byId.get(id)) ?? first];
     }),
   ) as Record<Role, ProviderConfig>;
+}
+
+/** The sandbox variable that sets each tier's `--effort`, read by apps/sandbox `readSandboxEnv`. */
+export const EFFORT_ENV: Readonly<Record<Tier, string>> = {
+  fast: "LGTMOOSE_FAST_EFFORT",
+  standard: "LGTMOOSE_EFFORT",
+  deep: "LGTMOOSE_DEEP_EFFORT",
+};
+
+/** A provider's `effort` as sandbox variables, one per tier it sets. */
+export function effortEnv(provider: Pick<ProviderConfig, "effort">): Record<string, string> {
+  return Object.fromEntries(
+    TIERS.flatMap((tier) => {
+      const level = provider.effort?.[tier];
+      return level === undefined ? [] : [[EFFORT_ENV[tier], level]];
+    }),
+  );
 }
 
 /** The model a provider uses for a tier: its own `models`, else the harness default. */

@@ -115,6 +115,32 @@ describe("the runner's settings", () => {
     expect(settings.tickets).toEqual({ provider: "none" });
   });
 
+  it("gives shared and personal providers their effort, and none to a provider without", () => {
+    const settings = localSettings(
+      parseDeployConfig({
+        ...base,
+        providers: [
+          { ...base.providers[0]!, effort: { standard: "max" } },
+          base.providers[1]!,
+          {
+            id: "mine",
+            harness: "claude-code",
+            credentials: "personal",
+            auth: "oauth-token",
+            effort: { deep: "high" },
+          },
+        ],
+      }),
+    );
+    expect(settings.providers.map((provider) => [provider.id, provider.effort])).toEqual([
+      ["claude", { standard: "max" }],
+      ["chatgpt", undefined],
+    ]);
+    expect(settings.personalProviders.map((provider) => provider.effort)).toEqual([
+      { deep: "high" },
+    ]);
+  });
+
   it("gives the verifier a personal chain of its own: roles.verifier first, deep-tier models", () => {
     const settings = localSettings(
       parseDeployConfig({

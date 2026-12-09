@@ -1,3 +1,5 @@
+import { EFFORT_ENV, EFFORT_LEVELS, type EffortLevel, type ModelTier } from "@lgtmoose/harness";
+
 /**
  * What the sandbox task reads from its environment. The Workflow stack sets the provider and the
  * proxy on the task definition; the review state machine adds `LGTMOOSE_BATCH_URLS` per task.
@@ -30,6 +32,11 @@ export interface SandboxEnv {
   /** `LGTMOOSE_FAST_THINKING_TOKENS`: the fast tier's thinking cap. Undefined when unset. */
   fastThinkingTokens?: number;
   /**
+   * Claude Code's `--effort` per tier, from `LGTMOOSE_FAST_EFFORT`, `LGTMOOSE_EFFORT` (standard)
+   * and `LGTMOOSE_DEEP_EFFORT`. Undefined when none is set to a level: the harness's defaults.
+   */
+  effort?: Partial<Record<ModelTier, EffortLevel>>;
+  /**
    * `LGTMOOSE_CREDENTIAL_SOURCE`: `handoff` on the task definition for PR authors' own tokens
    * (NIC-1230), whose credential comes from the batch's sealed handoff, never the environment.
    * Undefined: the provider's credential, from `LGTMOOSE_PROVIDER_CREDENTIAL`.
@@ -49,7 +56,7 @@ const VARIABLES = {
 } as const satisfies Record<
   Exclude<
     keyof SandboxEnv,
-    "model" | "fastModel" | "thinkingTokens" | "fastThinkingTokens" | "credentialSource"
+    "model" | "fastModel" | "thinkingTokens" | "fastThinkingTokens" | "effort" | "credentialSource"
   >,
   string
 >;
@@ -71,6 +78,12 @@ export function readSandboxEnv(
   };
   const thinkingTokens = cap("LGTMOOSE_THINKING_TOKENS");
   const fastThinkingTokens = cap("LGTMOOSE_FAST_THINKING_TOKENS");
+  const effort: Partial<Record<ModelTier, EffortLevel>> = {};
+  for (const [tier, name] of Object.entries(EFFORT_ENV) as [ModelTier, string][]) {
+    const level = env[name]?.trim();
+    const known = EFFORT_LEVELS.find((candidate) => candidate === level);
+    if (known !== undefined) effort[tier] = known;
+  }
   return {
     providerId: read(VARIABLES.providerId),
     httpsProxy: read(VARIABLES.httpsProxy),
@@ -83,6 +96,7 @@ export function readSandboxEnv(
       : { fastModel: fastModel === DEFAULT_MODEL ? "" : fastModel }),
     ...(thinkingTokens === undefined ? {} : { thinkingTokens }),
     ...(fastThinkingTokens === undefined ? {} : { fastThinkingTokens }),
+    ...(Object.keys(effort).length === 0 ? {} : { effort }),
     ...(env.LGTMOOSE_CREDENTIAL_SOURCE?.trim() === "handoff"
       ? { credentialSource: "handoff" as const }
       : {}),

@@ -37,9 +37,12 @@ export {
 export {
   ClaudeCodeHarness,
   claudeArgs,
+  CLAUDE_EFFORT,
+  claudeEffort,
   type ClaudeArgsOptions,
   type ClaudeCodeHarnessOptions,
 } from "./claude-code/adapter.js";
+export { EFFORT_ENV, EFFORT_LEVELS, type EffortLevel } from "@lgtmoose/config";
 export {
   GOOGLE_CREDENTIALS_JSON,
   claudeAuthEnv,

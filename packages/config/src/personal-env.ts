@@ -25,7 +25,7 @@ import { personCooldownKey, personProviderCooldownKey } from "./secrets.js";
  * only ids, harnesses, scopes, auth methods and a personal provider's concurrency), the
  * deprecated `personalCredentials` (without models), `access` and `roles`. Enough to call
  * `chainFor`, `personalProviders` and `personalChainForRole`. No consumer reads a model or a
- * thinking budget here (each task gets its own), so they're left out: a Lambda's whole
+ * thinking budget or effort here (each task gets its own), so they're left out: a Lambda's whole
  * environment must stay under 4 KB.
  */
 export const PERSONAL_PROVIDERS_ENV = "LGTMOOSE_PERSONAL_PROVIDERS";

@@ -122,6 +122,28 @@
               "maximum": 128000
             }
           },
+          "effort": {
+            "description": "Claude Code's --effort per tier (fast, standard, deep): low, medium, high, xhigh or max. Tiers left out use low, high and xhigh. Claude Code skips it for a model without effort support. Claude Code and the Agent SDK honor it; Codex and Grok Build ignore it.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "enum": [
+                "fast",
+                "standard",
+                "deep"
+              ]
+            },
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            }
+          },
           "vertex": {
             "description": "Google Cloud settings, for auth: \"vertex\" only.",
             "type": "object",

@@ -31,6 +31,10 @@ The summary comment says why. Common reasons:
 
 LGTMoose's approval may not count towards GitHub's required reviews: see [Providers](providers.md#github-do-app-approvals-count-towards-required-reviews). Make the `LGTMoose` check run a required status check instead.
 
+## Reviews approve with no findings on a first-party model
+
+If reviews on a Claude token or API key approve almost every time, finish in a few seconds and their transcripts show no tool calls, the model is thinking too little. LGTMoose passes Claude Code `--effort high` for reviews; an older LGTMoose passed none, and the CLI's own default can be lower on newer models. Upgrade, or raise `providers[].effort.standard` to `xhigh` (see the [configuration reference](configuration.md)). Claude Code skips effort on a model without it, such as Haiku 4.5.
+
 ## Model credentials
 
 **`pnpm lgtmoose auth list`** shows which providers have a stored credential, and which lack one.
