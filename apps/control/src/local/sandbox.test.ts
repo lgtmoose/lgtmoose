@@ -292,6 +292,21 @@ describe("the docker batch runner", () => {
     });
   });
 
+  it("sets the provider's effort per tier on the sandbox, and none when it has none", async () => {
+    const outputs = () => ({ [name(keys.batchOutput(0))]: output({ findings: [] }) });
+    const t = await setup([{ ...claude, effort: { standard: "max", fast: "medium" } }], outputs);
+    await t.run();
+    const plain = await setup([claude], outputs);
+    await plain.run();
+    const efforts = (env: Record<string, string>) =>
+      Object.fromEntries(Object.entries(env).filter(([key]) => key.endsWith("_EFFORT")));
+    expect(efforts(t.fake.created[0]!.spec.env)).toEqual({
+      LGTMOOSE_EFFORT: "max",
+      LGTMOOSE_FAST_EFFORT: "medium",
+    });
+    expect(efforts(plain.fake.created[0]!.spec.env)).toEqual({});
+  });
+
   it("moves on when no output comes back, and removes the container", async () => {
     const t = await setup([claude, codex], (_files, env) =>
       env.LGTMOOSE_PROVIDER === "claude"

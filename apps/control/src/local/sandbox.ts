@@ -1,8 +1,10 @@
 import { randomBytes } from "node:crypto";
 import {
+  effortEnv,
   LEGACY_PERSONAL_PROVIDER_ID,
   PERSON_LIMITED_ROUNDS,
   PERSON_LIMITED_WAIT_MS,
+  type ProviderConfig,
 } from "@lgtmoose/config";
 import {
   attemptOutcome,
@@ -91,6 +93,8 @@ export interface SandboxProvider {
   thinkingTokens?: number;
   /** The fast tier's thinking cap. Undefined keeps the model's own thinking. */
   fastThinkingTokens?: number;
+  /** Claude Code's `--effort` per tier. Undefined: the harness's defaults. */
+  effort?: ProviderConfig["effort"];
   /** The stored credential, with how many sandboxes may hold it at once. Undefined: none. */
   credential?: { secretId: string; limit: number };
   /** A personal provider that may run a ChatGPT sign-in: its refresh is handed back. */
@@ -261,6 +265,7 @@ async function runContainer(
       ...(provider.fastThinkingTokens === undefined
         ? {}
         : { LGTMOOSE_FAST_THINKING_TOKENS: String(provider.fastThinkingTokens) }),
+      ...effortEnv(provider),
       LGTMOOSE_BATCH_URLS: presigned.urls,
       LGTMOOSE_BATCH_DIR: BATCH_DIR,
       HTTPS_PROXY: deps.proxyUrl,

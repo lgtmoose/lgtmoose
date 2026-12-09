@@ -54,7 +54,12 @@ describe("the personal providers' environment variable", () => {
     const config = parseDeployConfig({
       ...base,
       providers: [
-        { ...base.providers[0], models: tiers, thinkingTokens: { standard: 8000 } },
+        {
+          ...base.providers[0],
+          models: tiers,
+          thinkingTokens: { standard: 8000 },
+          effort: { standard: "max" },
+        },
         {
           id: "codex",
           harness: "codex",
@@ -68,6 +73,7 @@ describe("the personal providers' environment variable", () => {
     const env = chainConfigEnv(config);
     expect(env).not.toContain("a".repeat(100));
     expect(env).not.toContain("thinkingTokens");
+    expect(env).not.toContain("effort");
     const read = readChainConfig(env)!;
     expect(read.providers).toEqual([
       {

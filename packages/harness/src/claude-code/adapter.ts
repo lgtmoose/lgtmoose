@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { EffortLevel } from "@lgtmoose/config";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ import {
   type Harness,
   type HarnessResult,
   type HarnessRunOptions,
+  type ModelTier,
   withinSetupLimit,
 } from "../harness.js";
 import { exitText, saveAttemptTranscript } from "../attempt.js";
@@ -55,6 +57,28 @@ export interface ClaudeCodeHarnessOptions {
   scrubSubprocessEnv?: boolean;
   /** Parent of each run's temporary home directory. Defaults to the OS temp directory. */
   tmpRoot?: string;
+  /** `--effort` per tier, from the provider's `effort`. A tier left out uses `CLAUDE_EFFORT`. */
+  effort?: Partial<Record<ModelTier, EffortLevel>>;
+}
+
+/**
+ * Claude Code's `--effort` per tier. Without the flag the CLI picks its own default, which on
+ * some models thinks too little to find anything. The CLI drops the flag for a model without
+ * effort support and lowers a level the model doesn't have, so it's safe on every model.
+ */
+export const CLAUDE_EFFORT: Readonly<Record<ModelTier, EffortLevel>> = {
+  fast: "low",
+  standard: "high",
+  deep: "xhigh",
+};
+
+/** The run's effort: the provider's for the tier, else `CLAUDE_EFFORT`. A run without a tier is standard. */
+export function claudeEffort(
+  tier: ModelTier | undefined,
+  effort: Partial<Record<ModelTier, EffortLevel>> | undefined,
+): EffortLevel {
+  const t = tier ?? "standard";
+  return effort?.[t] ?? CLAUDE_EFFORT[t];
 }
 
 /** Stop a run whose stream-json passes this size. */
@@ -93,6 +117,7 @@ export class ClaudeCodeHarness implements Harness {
         options.thinkingTokens === undefined
           ? session.env
           : { ...session.env, MAX_THINKING_TOKENS: String(options.thinkingTokens) };
+      const effort = claudeEffort(options.tier, this.options.effort);
       const schema = claudeSchemaFor(options.schema);
       const sessionId = randomUUID();
       const secrets = auth.secrets;
@@ -116,6 +141,7 @@ export class ClaudeCodeHarness implements Harness {
           command: this.options.binaryPath ?? "claude",
           args: claudeArgs({
             model: options.model,
+            effort,
             settings,
             sessionId,
             resume,
@@ -184,6 +210,8 @@ export class ClaudeCodeHarness implements Harness {
 
 export interface ClaudeArgsOptions {
   model: string;
+  /** Passed as `--effort`, the same on every turn so it doesn't change the cached prefix. */
+  effort: EffortLevel;
   /** Inline JSON for `--settings`. */
   settings: string;
   sessionId: string;
@@ -202,6 +230,8 @@ export function claudeArgs(options: ClaudeArgsOptions): string[] {
     "--verbose",
     // No model (a fallback chain with no model for the tier): Claude Code's own default.
     ...(options.model.trim() === "" ? [] : ["--model", options.model]),
+    "--effort",
+    options.effort,
     // Only managed settings and --settings load; file tools stay inside the checkout.
     "--restricted",
     "--tools",

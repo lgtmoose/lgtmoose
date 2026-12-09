@@ -43,6 +43,7 @@ import {
   CLI_COMMAND,
   modelFor,
   chainConfigEnv,
+  effortEnv,
   personalChainForRole,
   personalChainOf,
   personalProviders,
@@ -477,6 +478,7 @@ export class WorkflowStack extends Stack {
           ...(provider.thinkingTokens?.fast === undefined
             ? {}
             : { LGTMOOSE_FAST_THINKING_TOKENS: String(provider.thinkingTokens.fast) }),
+          ...effortEnv(provider),
           ...providerModelEnv(provider),
         },
         // The execution role reads the secret to start the task; the task's own role can't
@@ -542,6 +544,7 @@ export class WorkflowStack extends Stack {
           ...(provider.thinkingTokens?.fast === undefined
             ? {}
             : { LGTMOOSE_FAST_THINKING_TOKENS: String(provider.thinkingTokens.fast) }),
+          ...effortEnv(provider),
         },
       });
       definition.taskRole.addToPrincipalPolicy(

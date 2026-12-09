@@ -98,6 +98,27 @@ describe("AgentSdkHarness", () => {
     expect(calls[0]?.options.env?.MAX_THINKING_TOKENS).toBe("2000");
   });
 
+  it("passes the tier's effort, or the provider's for that tier, the same on the repair", async () => {
+    const { query, calls } = fakeQuery([
+      () => [result({ structured_output: { findings: [] } })],
+      () => [result({ structured_output: { findings: [] } })],
+      () => [result({ structured_output: { nope: 1 } })],
+      () => [result({ structured_output: { findings: [] } })],
+    ]);
+    const transcripts = new MemoryTranscriptStore();
+    const h = new AgentSdkHarness({
+      transcripts,
+      env: { PATH: "/bin", ANTHROPIC_API_KEY: KEY },
+      tmpRoot: tmp,
+      query,
+      effort: { deep: "max" },
+    });
+    await run(h);
+    await run(h, { tier: "fast" });
+    await run(h, { tier: "deep" });
+    expect(calls.map((call) => call.options.effort)).toEqual(["high", "low", "max", "max"]);
+  });
+
   it("runs read-only with the review policy and returns the structured output", async () => {
     const { query, calls } = fakeQuery([
       () => [result({ structured_output: { findings: ["a"] } })],

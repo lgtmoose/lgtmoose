@@ -46,6 +46,26 @@ describe("readSandboxEnv", () => {
     );
   });
 
+  it("reads each tier's effort, skipping a value that isn't a level", () => {
+    const env = {
+      LGTMOOSE_PROVIDER: "claude",
+      HTTPS_PROXY: "http://proxy:3128",
+      LGTMOOSE_HARNESS: "claude-code",
+      LGTMOOSE_AUTH: "oauth-token",
+      LGTMOOSE_BATCH_URLS: "https://bucket/urls.json",
+    };
+    expect(readSandboxEnv(env)).not.toHaveProperty("effort");
+    expect(
+      readSandboxEnv({
+        ...env,
+        LGTMOOSE_FAST_EFFORT: "medium",
+        LGTMOOSE_EFFORT: "max",
+        LGTMOOSE_DEEP_EFFORT: " xhigh ",
+      }),
+    ).toMatchObject({ effort: { fast: "medium", standard: "max", deep: "xhigh" } });
+    expect(readSandboxEnv({ ...env, LGTMOOSE_EFFORT: "ultra" })).not.toHaveProperty("effort");
+  });
+
   it("names the missing ones", () => {
     expect(readSandboxEnv({ LGTMOOSE_PROVIDER: "claude", LGTMOOSE_AUTH: " " })).toEqual({
       missing: ["HTTPS_PROXY", "LGTMOOSE_HARNESS", "LGTMOOSE_AUTH", "LGTMOOSE_BATCH_URLS"],
