@@ -43,7 +43,7 @@ LGTMoose's approval may not count towards GitHub's required reviews: see [Provid
 
 **A provider only runs a few tasks at once.** Each credential has a concurrency limit across every review: 1 for a ChatGPT sign-in, 2 by default for other plan credentials, 16 for API keys. Batches wait for a free slot. See [Providers and auth](credentials.md#the-credential-broker).
 
-**The sandbox can't reach a host.** Sandbox tasks reach only their providers' model APIs and `extraEgressHosts`, through the egress proxy. A refused request counts in the `EgressBlocked` metric, and the proxy's log names the host. Add a regional endpoint or gateway to `extraEgressHosts` if you need one; GitHub's hosts are always refused.
+**The sandbox can't reach a host.** Sandbox tasks reach only their providers' model APIs and `extraEgressHosts`, through the egress proxy. A refused request counts in the `EgressBlocked` metric, and the proxy's log names the host. Add a regional endpoint or gateway to `extraEgressHosts` if you need one; GitHub's hosts are always refused. On AWS, requests through the egress proxy to a same-region S3 bucket fail with 403 AccessDenied, because the proxy reaches S3 through the VPC's gateway endpoint, which allows only the deployment's artifact bucket and reads of ECR's image-layer bucket; the config doesn't reject such a host.
 
 ## Trying a review locally
 

@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
   PERSON_EVENT_BUDGET,
+  VERIFY_RUNS_ENV,
   parseDeployConfig,
   personWaitEvents,
   type ChainConfig,
@@ -23,6 +24,7 @@ import {
 } from "./access-gate.js";
 import type { AuthorCredentialLookup } from "./author-credentials.js";
 import { tarArchive } from "./aws.js";
+import { readReviewSettings } from "./env.js";
 import type { WorkflowJob } from "./job.js";
 import type { ControlDeps, FindingRecord, FindingStore, RunStore } from "./ports.js";
 import { prepare, type PrepareSettings, type RunManifest } from "./prepare.js";
@@ -876,6 +878,58 @@ describe("the access gate in the prepare step", () => {
     expect(waits.logs.map((log) => log.message)).toContain(
       "verification plan left out: no room on the author's credentials",
     );
+  });
+
+  it("asks the planner for scenarios only when the deployment lets the repository run verify runs (NIC-1356)", async () => {
+    // The base opts in to the plan and has a verify: block.
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit(
+      {
+        ".lgtmoose.yaml": [
+          "verify_plan:",
+          "  enabled: true",
+          "verify:",
+          "  start: [pnpm dev]",
+          "  ready: { port: 3000 }",
+          "  environment: staging",
+          "  branches: [main]",
+          "",
+        ].join("\n"),
+      },
+      "opt in with a verify block",
+    );
+    await git(work, "checkout", "--quiet", "feature");
+    await git(work, "rebase", "--quiet", "main");
+    await git(work, "push", "--quiet", "--force", "--all", "origin");
+    headSha = await git(work, "rev-parse", "HEAD");
+    const shared = accessConfig({
+      providers: [claude, codex, bedrock],
+      access: { whenLimited: "shared" },
+    });
+    const plannerPrompt = async (verifyRuns: PrepareSettings["verifyRuns"]) => {
+      const h = harness({ stored: ["claude"] });
+      await prepare(
+        h.deps,
+        job(),
+        EXECUTION,
+        settings(shared, verifyRuns === undefined ? {} : { verifyRuns }),
+      );
+      const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
+      const index = manifest.verifyPlan?.index;
+      expect(index).toBeDefined();
+      const input = JSON.parse(h.objects.get(runKeys(runId(1)).batchInput(index ?? -1)) ?? "{}");
+      return String(input.prompt);
+    };
+    const asks = "# Scenarios for verify runs";
+
+    // Verify runs off: the plan as before verify scenarios existed.
+    expect(await plannerPrompt(undefined)).not.toContain(asks);
+    // On, but the repository isn't in verify.repos.
+    expect(await plannerPrompt({ repos: ["acme/web"], hosts: [] })).not.toContain(asks);
+    // On and listed, read from the control task's environment as the stack sets it (any case).
+    const listed = readReviewSettings({ [VERIFY_RUNS_ENV]: "acme/web,Acme/App;" }).verifyRuns;
+    expect(listed).toEqual({ repos: ["acme/web", "acme/app"], hosts: [] });
+    expect(await plannerPrompt(listed)).toContain(asks);
   });
 
   it("under whenLimited wait, keeps the author's stored list so the verifier waits on its own", async () => {

@@ -365,6 +365,12 @@ export class WorkflowStack extends Stack {
         ...(props.dashboard === true
           ? { LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER: ORIGIN_PARAMETER_NAME }
           : {}),
+        // The planner writes scenarios only for a repository verify runs may run (NIC-1356):
+        // the repositories, not the hosts, set only when they're on, so the task is as before
+        // with them off.
+        ...(props.verifyRuns === undefined
+          ? {}
+          : { [VERIFY_RUNS_ENV]: verifyRunsEnv({ repos: props.verifyRuns.repos, hosts: [] }) }),
       },
     });
     const controlRole = this.controlTaskDefinition.taskRole;
