@@ -37,7 +37,12 @@ import {
   type DashboardRequest,
   type DashboardResponse,
 } from "./dashboard-http.js";
-import { decisionReply, type DashboardSession, type DashboardStore } from "./dashboard-store.js";
+import {
+  decisionReply,
+  isOurs,
+  type DashboardSession,
+  type DashboardStore,
+} from "./dashboard-store.js";
 import {
   changeOwnToken,
   listContributors,
@@ -717,7 +722,7 @@ export async function handleDashboardRequest(
       return json(200, {
         findings: findings.map((finding) => ({
           ...finding,
-          canAnswer: finding.source === "self" && session.writeRepos.includes(finding.repo),
+          canAnswer: isOurs(finding.source) && session.writeRepos.includes(finding.repo),
         })),
         ...decision,
       });
