@@ -7,6 +7,7 @@ import {
   pullRequestDispatches,
   pullRequests,
   reviewRuns,
+  verifyRuns,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { eq } from "drizzle-orm";
@@ -366,5 +367,43 @@ describe("drizzleConversationStore", () => {
       .from(pullRequestDispatches)
       .where(eq(pullRequestDispatches.number, 71));
     expect(row).toMatchObject({ handleHintClaimant: "500", handleHintPosted: true });
+  });
+
+  it("records an accepted verify run once per request, with its environment's name only (NIC-1319)", async () => {
+    const run = {
+      repo: "Acme/Web",
+      prNumber: 7,
+      headSha: "h".repeat(40),
+      baseRef: "main",
+      configSha: "b".repeat(40),
+      requestedBy: "maint",
+      requestKey: "900",
+      environment: "staging",
+      setup: {
+        start: { commands: ["pnpm dev"] },
+        ready: { port: 3000 },
+        readyTimeoutMinutes: 10,
+        environment: "staging",
+        hosts: [],
+      },
+      blocking: false,
+      status: "blocked" as const,
+      reason: "runner not deployed",
+    };
+    await store.recordVerifyRun?.(run);
+    // A redelivery of the same comment records nothing new; another comment does.
+    await store.recordVerifyRun?.(run);
+    // The store lowercases the repository, so a redelivery in another case is the same run.
+    await store.recordVerifyRun?.({ ...run, repo: "acme/WEB" });
+    await store.recordVerifyRun?.({ ...run, requestKey: "review-5" });
+    const rows = await db.select().from(verifyRuns).where(eq(verifyRuns.prNumber, 7));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      repo: "acme/web",
+      status: "blocked",
+      reason: "runner not deployed",
+      environment: "staging",
+      setup: run.setup,
+    });
   });
 });

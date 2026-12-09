@@ -40,6 +40,11 @@ export type Command =
   | { name: "remember" }
   /** `verify-plan`: posts the head's verification plan (NIC-1284), on a repo that opted in. */
   | { name: "verify_plan" }
+  /**
+   * `verify`: asks for a verify run (NIC-1319), which starts the PR's own app and tests it, where
+   * the deployment and the base branch both opted in. Not `verify-plan`, which runs nothing.
+   */
+  | { name: "verify_run" }
   /** Anything else: answered with the help text. */
   | { name: "unknown"; word: string };
 
@@ -116,7 +121,7 @@ export function mentions(body: string, handles: string | readonly string[]): str
 
 /**
  * `mentions`, each with `raw`: the same text after the mention as the body has it, code spans
- * kept. Only `override` reads it, for a check name written in a code span.
+ * kept. `override` reads it for a check name written in a code span, and `verify` to refuse one.
  */
 function mentionsWithLine(
   body: string,
@@ -158,16 +163,24 @@ const OVERRIDE_SPAN = /^[,:]?\s*override\s+(`+)([^`]*?)\1(.*)$/is;
 
 const notOverride: Command = { name: "unknown", word: "override" };
 
+/** `verify` on the raw line: nothing after it but whitespace and one `.`, `!` or `?`. */
+const VERIFY_ALONE = /^[,:]?\s*verify\s*[.!?]?\s*$/i;
+
 /**
  * The command after a mention, from its text with code blanked (`text`) and as the body has it
- * (`raw`). Only `override` reads `raw`: with a code span right after it, the check's name is the
- * span's text, and nothing but one `.`, `!` or `?` may follow ("override `migration-rollback`").
+ * (`raw`). `verify` reads `raw` only to refuse anything after it, a code span or more punctuation
+ * too. `override` reads `raw`: with a code span right after it, the check's name is the span's
+ * text, and nothing but one `.`, `!` or `?` may follow ("override `migration-rollback`").
  * Otherwise the raw line must read as the same command as the blanked one: a code span elsewhere
  * on the line, blanked out of `text`, would make them differ ("override a `b`"). Any other
  * `override` is refused as unknown, never read as some other check.
  */
 function commandOf(text: string, raw: string): Command {
   const command = parseCommand(text);
+  // `verify` takes nothing after it, code spans included: "verify `plan`" gets help, not a run.
+  if (command.name === "verify_run") {
+    return VERIFY_ALONE.test(raw) ? command : { name: "unknown", word: "verify" };
+  }
   if (command.name !== "override" && !(command.name === "unknown" && command.word === "override")) {
     return command;
   }
@@ -221,6 +234,10 @@ export function parseCommand(text: string): Command {
       return { name: "remember" };
     case "verify-plan":
       return { name: "verify_plan" };
+    case "verify":
+      // Nothing after it but one `.`, `!` or `?`: `verify plan`, likely meant as verify-plan, gets
+      // help, not a run, and so does punctuation that would strip to nothing (`verify . plan`).
+      return VERIFY_ALONE.test(trimmed) ? { name: "verify_run" } : { name: "unknown", word: first };
     case "forget":
     case "approve": {
       const id = words[1] ?? "";
@@ -260,10 +277,13 @@ export function parseCommands(body: string, handles: string | readonly string[])
 /**
  * Whether any mention of `handles` in the body is followed by a whole command
  * (`isWholeCommand`), `override` with its name in a code span included, and an `override` the
- * raw line disagrees with excluded.
+ * raw line disagrees with excluded. `verify` counts only as `parseCommands` reads it: alone on
+ * the raw line (`VERIFY_ALONE`), so "verify `plan`" and "verify.." aren't commands.
  */
 export function hasWholeCommand(body: string, handles: string | readonly string[]): boolean {
   return mentionsWithLine(body, handles).some(({ text, raw }) => {
+    // `verify` as its own word (not verify-plan), however isWholeCommand would trim it.
+    if (/^[,:]?\s*verify(?![\w-])/i.test(text)) return commandOf(text, raw).name === "verify_run";
     if (parseCommand(text).name !== "override" && !/^[,:]?\s*override\b/i.test(text)) {
       return isWholeCommand(text);
     }
@@ -360,8 +380,11 @@ export function learningProposal(text: string): LearningProposal {
   return { kind, text: rest, ...(category === undefined ? {} : { category }), scope };
 }
 
-/** The help text, for `help` and unknown commands. */
-export function helpText(slug: string): string {
+/**
+ * The help text, for `help` and unknown commands. `verifyRuns`: the deployment turned verify runs
+ * on, so `verify` is listed. Off (the default), the list is as it was before verify runs.
+ */
+export function helpText(slug: string, options: { verifyRuns?: boolean } = {}): string {
   const at = `@${slug}`;
   return [
     `Commands for ${at}, one per line:`,
@@ -377,6 +400,11 @@ export function helpText(slug: string): string {
     `| \`${at} remember\` | In a declined finding's thread: learns not to raise findings like it in this repo. Applied at once with write access, otherwise pending. Never for protected categories. |`,
     `| \`${at} learn: <text>\` | Proposes a learning for this repo. Tags: \`[path <glob>]\`, \`[org]\`, \`[kind <kind>]\`, \`[category <name>]\`. Applied at once with write access, otherwise pending. |`,
     `| \`${at} verify-plan\` | Posts a suggested plan to confirm the latest commit works, where the repo turned on \`verify_plan\`. A plan, not a result: nothing in it was run. For the PR's author or someone with write access. |`,
+    ...(options.verifyRuns === true
+      ? [
+          `| \`${at} verify\` | Asks for a verify run: starts this PR's app with the named environment from \`verify:\` on the base branch and tests it. Needs write access, a branch from this repository, and a repository the deployment lists. In this release the request is recorded as blocked until the runner is deployed: nothing runs. |`,
+        ]
+      : []),
     `| \`${at} learnings\` | Lists the learnings that apply to this PR. |`,
     `| \`${at} approve <id>\` | Makes a pending learning active (needs write access, or an org owner for org-wide ones). |`,
     `| \`${at} forget <id>\` | Retires a learning (needs write access, or an org owner for org-wide ones). |`,

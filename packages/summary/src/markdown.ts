@@ -36,6 +36,26 @@ export function inline(text: string): string {
 }
 
 /**
+ * Untrusted text for inside one code span, such as a key path from a user's file: line breaks
+ * become spaces, and control characters, invisible format characters (`\p{Cf}`: bidi controls,
+ * zero-width characters, soft hyphens, tag characters and the rest), lone surrogates and
+ * backticks (which would end the span) are removed. Nothing is escaped: Markdown isn't read
+ * inside code. With `max`, it's cut to that many characters (graphemes), never through one.
+ */
+export function codeText(text: string, max?: number): string {
+  const clean = text
+    .replace(/[\r\n\t\u2028\u2029]+/g, " ")
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, "")
+    .replace(/`/g, "")
+    .trim();
+  if (max === undefined) return clean;
+  const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(clean);
+  return Array.from(graphemes, ({ segment }) => segment)
+    .slice(0, max)
+    .join("");
+}
+
+/**
  * Escapes untrusted multi-line text as plain paragraphs. Each line is escaped like `inline`,
  * lines in a paragraph are kept apart with hard breaks, and blank lines separate paragraphs.
  */

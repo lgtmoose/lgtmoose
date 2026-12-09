@@ -22,6 +22,7 @@ import {
   awsError,
   awsMessage,
   awsReason,
+  DEFINITE_CLIENT_ERRORS,
   errorName,
   isScheduledForDeletion,
 } from "../aws-errors.js";
@@ -142,21 +143,6 @@ export const RECOVERY_DAYS = 7;
 
 /** Waits before each DescribeSecret that checks whether a failed update landed. */
 const LANDED_CHECK_WAITS_MS = [0, 300, 1000];
-
-/**
- * Errors where AWS refused the request outright, so it can't have been applied. Anything
- * else (timeouts, throttling, server errors, dropped connections) might have been.
- */
-const DEFINITE_CLIENT_ERRORS = new Set([
-  "AccessDeniedException",
-  "InvalidParameterException",
-  "InvalidRequestException",
-  "ValidationException",
-  "LimitExceededException",
-  "ResourceNotFoundException",
-  "MalformedPolicyDocumentException",
-  "EncryptionFailure",
-]);
 
 /** Said whenever a restore stands with the old value in it. */
 function oldValueLive(

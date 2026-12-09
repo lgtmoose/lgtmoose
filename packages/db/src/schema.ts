@@ -1090,3 +1090,59 @@ export const learningSyncChecks = pgTable("learning_sync_checks", {
   checkedAt: timestamp("checked_at", { withTimezone: true }).notNull(),
   syncEnabled: boolean("sync_enabled").notNull(),
 });
+
+/**
+ * A verify run's state (NIC-1247). Only `blocked` is written until the runner is deployed
+ * (NIC-1321): an accepted `@lgtmoose verify` is recorded as waiting for a runner. The rest are
+ * the runner's.
+ */
+export const verifyRunStatus = pgEnum("verify_run_status", [
+  "queued",
+  "running",
+  "passed",
+  "failed",
+  "blocked",
+]);
+
+/**
+ * Verify runs (NIC-1319): each accepted `@lgtmoose verify`, with what the run is given from the
+ * `verify:` block on the PR's base branch. Never the environment's values: only its name. Not
+ * the verifier role's or `verify_plan`'s: those run nothing.
+ */
+export const verifyRuns = pgTable(
+  "verify_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** owner/name, lower case. */
+    repo: text("repo").notNull(),
+    prNumber: integer("pr_number").notNull(),
+    /** The head commit the run is for. */
+    headSha: text("head_sha").notNull(),
+    /** The PR's base branch, which the `verify:` block lists. */
+    baseRef: text("base_ref").notNull(),
+    /** The base branch's commit the `verify:` block was read at. */
+    configSha: text("config_sha").notNull(),
+    /** Who asked: a login with write access. */
+    requestedBy: text("requested_by").notNull(),
+    /**
+     * What asked, so a redelivered comment records one run: the comment's ID, or `review-<id>`
+     * for a submitted review.
+     */
+    requestKey: text("request_key").notNull(),
+    /** The named environment, never its values. */
+    environment: text("environment").notNull(),
+    /** What the run is given (`VerifyRunSetup` from @lgtmoose/config). */
+    setup: jsonb("setup").notNull(),
+    /** `verify.blocking` at the base: whether a failure would block the merge. */
+    blocking: boolean("blocking").notNull(),
+    status: verifyRunStatus("status").notNull(),
+    /** Why a blocked run is blocked, such as "runner not deployed". */
+    reason: text("reason"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("verify_runs_request_idx").on(t.repo, t.prNumber, t.requestKey),
+    index("verify_runs_pull_idx").on(t.repo, t.prNumber, t.createdAt),
+  ],
+);

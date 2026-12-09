@@ -164,7 +164,7 @@ function fakeDeps(
                 return options.verifyPlan === true;
               },
             }),
-        files: async () => ["src/a.ts", "docs/b.md"],
+        files: async () => [{ path: "src/a.ts" }, { path: "docs/b.md" }],
         permission: async (repo, login) => {
           asked.push(`${repo}:${login}`);
           return options.repoPermissions?.[repo]?.[login] ?? options.permissions?.[login] ?? "read";

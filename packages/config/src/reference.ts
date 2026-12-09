@@ -57,7 +57,9 @@ function typeOf(schema: Schema): string {
     return schema.enum.map((value) => `\`${JSON.stringify(value)}\``).join(" or ");
   }
   if (schema.const !== undefined) return `\`${JSON.stringify(schema.const)}\``;
-  if (Array.isArray(schema.oneOf)) return "one of the forms below";
+  if (Array.isArray(schema.oneOf) || objectForms(schema) !== undefined) {
+    return "one of the forms below";
+  }
   const type = schema.type;
   if (type === "array") {
     const items = asSchema(schema.items);
@@ -88,6 +90,18 @@ function typeOf(schema: Schema): string {
   return typeof type === "string" ? type : "any";
 }
 
+/**
+ * An `anyOf` whose every form is an object with keys of its own, such as `{ url } | { port }`:
+ * listed key by key, as a tagged union's forms are. Undefined for any other `anyOf`.
+ */
+function objectForms(schema: Schema): Schema[] | undefined {
+  if (!Array.isArray(schema.anyOf) || schema.anyOf.length === 0) return undefined;
+  const forms = schema.anyOf.map(asSchema);
+  return forms.every((form) => form !== undefined && properties(form).length > 0)
+    ? (forms as Schema[])
+    : undefined;
+}
+
 /** Every key under `schema`, depth first, with nested objects' keys as `parent.child`. */
 function rows(schema: Schema, prefix: string, required: boolean): Row[] {
   const out: Row[] = [];
@@ -108,6 +122,9 @@ function rows(schema: Schema, prefix: string, required: boolean): Row[] {
       out.push(...rows(child, path, required && req.has(key)));
     } else if (Array.isArray(child.oneOf)) {
       out.push(...variantRows(child.oneOf, path));
+    } else {
+      const forms = objectForms(child);
+      if (forms !== undefined) out.push(...variantRows(forms, path));
     }
   }
   return out;

@@ -144,6 +144,7 @@ describe("addressesDocsHandle (NIC-1119)", () => {
       "ignore",
       "remember",
       "verify-plan",
+      "verify",
       "forget abc-123",
       "approve abc-123",
       "explain",
@@ -209,6 +210,14 @@ describe("parseCommand", () => {
     expect(parseCommand("ignore, this is fine")).toEqual({ name: "ignore" });
     expect(parseCommand("remember!")).toEqual({ name: "remember" });
     expect(parseCommand("Verify-plan.")).toEqual({ name: "verify_plan" });
+    // A verify run (NIC-1319), not the plan.
+    expect(parseCommand("verify")).toEqual({ name: "verify_run" });
+    expect(parseCommand("Verify!")).toEqual({ name: "verify_run" });
+    expect(isWholeCommand("verify this please")).toBe(false);
+    // Trailing words aren't a run: `verify plan` is likely verify-plan mistyped.
+    for (const text of ["verify plan", "verify plan.", "verify staging", "verify now please"]) {
+      expect(parseCommand(text)).toEqual({ name: "unknown", word: "verify" });
+    }
     expect(parseCommand("explain")).toEqual({ name: "explain" });
     expect(parseCommand("explain ./src/a.ts:12")).toEqual({
       name: "explain",
@@ -267,6 +276,49 @@ describe("parseCommand", () => {
     expect(parseCommands("@lgtmoose override changelog.", "lgtmoose")).toEqual([
       { name: "override", check: "changelog" },
     ]);
+    // `verify` takes nothing after it, a code span included: help, not a run.
+    for (const body of [
+      "@lgtmoose verify `plan`",
+      "@lgtmoose verify `staging`.",
+      "@lgtmoose verify ``x``",
+    ]) {
+      expect(parseCommands(body, "lgtmoose")).toEqual([{ name: "unknown", word: "verify" }]);
+    }
+    for (const body of [
+      "@lgtmoose verify.",
+      "@lgtmoose verify!",
+      "@lgtmoose verify ?",
+      "@lgtmoose verify",
+    ]) {
+      expect(parseCommands(body, "lgtmoose"), body).toEqual([{ name: "verify_run" }]);
+    }
+    // hasWholeCommand agrees with parseCommands on verify: a run is a whole command, help isn't.
+    for (const [body, whole] of [
+      ["@lgtmoose verify", true],
+      ["@lgtmoose verify.", true],
+      ["@lgtmoose verify `plan`", false],
+      ["@lgtmoose verify..", false],
+      ["@lgtmoose verify!?", false],
+      ["@lgtmoose verify . plan", false],
+    ] as const) {
+      expect(hasWholeCommand(body, "lgtmoose"), body).toBe(whole);
+      expect(parseCommands(body, "lgtmoose")[0]?.name === "verify_run", body).toBe(whole);
+    }
+    // verify-plan isn't verify: still a whole command.
+    expect(hasWholeCommand("@lgtmoose verify-plan.", "lgtmoose")).toBe(true);
+    // Punctuation that strips to nothing isn't nothing after it.
+    for (const body of [
+      "@lgtmoose verify . plan",
+      "@lgtmoose verify ... now please",
+      "@lgtmoose verify ?? hmm",
+      "@lgtmoose verify ..",
+    ]) {
+      expect(parseCommands(body, "lgtmoose"), body).toEqual([{ name: "unknown", word: "verify" }]);
+      expect(parseCommand(body.replace("@lgtmoose ", "")), body).toEqual({
+        name: "unknown",
+        word: "verify",
+      });
+    }
     // Other commands still ignore code spans.
     expect(parseCommands("@lgtmoose forget `abc`", "lgtmoose")).toEqual([
       { name: "unknown", word: "forget" },

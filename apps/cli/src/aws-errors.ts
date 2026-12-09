@@ -18,6 +18,21 @@ export function isScheduledForDeletion(error: unknown): boolean {
   );
 }
 
+/**
+ * Errors where AWS refused the request outright, so it can't have been applied. Anything
+ * else (timeouts, throttling, server errors, dropped connections) might have been.
+ */
+export const DEFINITE_CLIENT_ERRORS = new Set([
+  "AccessDeniedException",
+  "InvalidParameterException",
+  "InvalidRequestException",
+  "ValidationException",
+  "LimitExceededException",
+  "ResourceNotFoundException",
+  "MalformedPolicyDocumentException",
+  "EncryptionFailure",
+]);
+
 /** The AWS SDK's names for "no usable credentials". */
 const CREDENTIAL_ERRORS = new Set([
   "CredentialsProviderError",

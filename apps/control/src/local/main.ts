@@ -7,6 +7,8 @@ import {
   SECRET_NAMES,
   fetchStatus,
   planModelChecks,
+  verifyRunsPolicy,
+  verifyRunsProp,
 } from "@lgtmoose/config";
 import {
   ensureDashboardRole,
@@ -317,6 +319,8 @@ async function main(): Promise<void> {
     commandHint: config.commandHint,
     // `verify-plan` posts a head's stored plan (NIC-1284).
     storedPlan: (key: string) => store.getText(key),
+    // Verify runs (NIC-1319): only when the deployment turned them on.
+    ...verifyRunsProp(verifyRunsPolicy(config)),
     queue: sender,
     shadow: config.shadow,
     // Named-check overrides (NIC-1241).

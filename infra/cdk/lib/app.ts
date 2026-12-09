@@ -13,6 +13,8 @@ import {
   providerChain,
   roleProvider,
   sharedProviders,
+  verifyRunsPolicy,
+  verifyRunsProp,
   type DeployConfig,
   type ProviderConfig,
 } from "@lgtmoose/config";
@@ -136,6 +138,8 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     maxExplanations: config.maxExplanations,
     commandAliases: config.commandAliases,
     commandHint: config.commandHint,
+    // Verify runs (NIC-1319): only when the deployment turned them on.
+    ...verifyRunsProp(verifyRunsPolicy(config)),
     budgets: config.budgets,
     reviewDebounceSeconds: config.reviewDebounceSeconds,
     embeddings: config.learnings.embeddings,
