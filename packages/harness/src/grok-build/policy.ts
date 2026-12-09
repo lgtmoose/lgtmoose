@@ -52,8 +52,8 @@ export const GROK_BUILD_DENIED_TOOLS = [
  * The run's permissions for a workspace at `workspace` (a real, absolute path). Reads are an
  * allowlist of the workspace alone, given as an absolute glob, which Grok Build's permission and
  * sandbox docs describe (https://cursor.com/docs/agent/security/run-modes). It isn't confirmed
- * against the pinned CLI yet: the AWS smoke test makes no model calls, so a grok-build run that
- * makes model calls will confirm it (NIC-1422). There is no `Read(**)`: unlike Claude Code's
+ * against the pinned CLI yet: the AWS smoke test makes no model calls, so it doesn't confirm it.
+ * There is no `Read(**)`: unlike Claude Code's
  * `--restricted`, it isn't confined to the workspace, so a prompt-injected model could read the
  * key from `/proc/self/environ` and encode it into a finding.
  */
