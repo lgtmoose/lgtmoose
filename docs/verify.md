@@ -35,7 +35,7 @@ Each repository's owner must be in `allowedOrgs`. Hosts are exact hostnames; Git
 
 The conversation Lambda gets both lists in one environment variable, `LGTMOOSE_VERIFY_RUNS`, and Lambda allows 4 KB for all of a function's variables. So `repos` holds at most 50 repositories and `hosts` at most 20, and together they take at most 1536 bytes: the names joined by commas, with a semicolon between the two lists, so each name plus one byte, less one when there are hosts. Fifty repositories of 18 characters, such as `acme/web-dashboard`, and twenty hosts of 26 characters, such as `api-01.staging.example.com`, fit: 50 × 19 + 20 × 27 − 1 = 1489 bytes. Fifty of 20 characters and twenty of 25 don't: 50 × 21 + 20 × 26 − 1 = 1569 bytes. The config check names the limit it passes, and synth fails if the Lambda's environment would still pass 4 KB.
 
-Left out, or with `enabled: false`, nothing changes: the stacks, the review path and every command are as before. `@lgtmoose verify` only answers that verify runs aren't turned on, and the help list doesn't show it.
+Left out, or with `enabled: false`, the stacks and every command are as before. The review path is too, except that a `verify:` block at the base still asks the verification planner for scenarios (see [Scenarios](#scenarios)), which nothing runs. `@lgtmoose verify` only answers that verify runs aren't turned on, and the help list doesn't show it.
 
 ### 2. The repository
 
