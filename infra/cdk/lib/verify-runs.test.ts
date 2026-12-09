@@ -40,7 +40,10 @@ type Templates = Record<
   {
     Resources: Resources;
     Transform?: unknown;
+    Parameters?: Record<string, unknown>;
+    Mappings?: Record<string, unknown>;
     Conditions?: Record<string, unknown>;
+    Rules?: Record<string, unknown>;
     Outputs?: Record<string, { Value?: unknown; Export?: { Name?: unknown } }>;
     env?: Env;
   }
@@ -275,7 +278,7 @@ const isIntrinsic = (value: unknown): value is Record<string, unknown> =>
  * `Fn::ImportValue`, `Fn::Sub` of pseudo parameters, `Fn::Join` and `Fn::Select` of
  * `Fn::Split`. Anything else is undefined: unrecognised. The stack's own region and account, as
  * text, read as pseudo parameters, so one snapshot fits any region; an import reads as the
- * value `exports` gives it, and an asset's hash as ⟪Hash⟫.
+ * value `exports` gives it.
  */
 function canonical(
   value: unknown,
@@ -287,8 +290,6 @@ function canonical(
     /⟪Import:([^⟪⟫]*)⟫/g,
     (whole, name: string) => exports?.get(name) ?? whole,
   );
-  // An asset's hash changes with its content, which is reviewed as code.
-  text = text?.replace(/\b[0-9a-f]{64}\b/g, intrinsic("Hash"));
   if (env !== undefined && /^\d{12}$/.test(env.account)) {
     text = text?.replaceAll(env.account, PSEUDO["AWS::AccountId"] ?? "");
   }
@@ -513,18 +514,13 @@ const writesRoleArn = (value: unknown) => texts(value).some((text) => ROLE_ARN.t
  */
 const UNPINNED: Record<string, Record<string, string>> = {
   "*": {
+    // `statementProblem` fails any statement that conditions on them.
     Tags: "Labels only: no statement conditions on a resource's or principal's tags.",
   },
   "AWS::Lambda::Function": {
-    Code: "The code itself, reviewed as code; its asset hash changes with every edit.",
     Description: "Text for people.",
-    Handler: "Which function in the code runs.",
     MemorySize: "Capacity.",
-    Runtime: "The language version the code runs on.",
     Timeout: "How long a run may take.",
-  },
-  "AWS::Lambda::LayerVersion": {
-    Content: "Code, as for a function's Code.",
   },
   "AWS::Logs::LogGroup": {
     RetentionInDays: "How long logs are kept.",
@@ -595,6 +591,106 @@ function render(
   return entries.some(([, inner]) => inner === undefined) ? undefined : Object.fromEntries(entries);
 }
 
+/** The CDK bootstrap's asset bucket and image repository, as `canonical` writes them. */
+const ASSET_BUCKET = `cdk-hnb659fds-assets-${intrinsic("Account")}-${intrinsic("Region")}`;
+const ASSET_IMAGE = new RegExp(
+  `^${intrinsic("Account")}\\.dkr\\.ecr\\.${intrinsic("Region")}\\.${intrinsic("URLSuffix")}/cdk-hnb659fds-container-assets-${intrinsic("Account")}-${intrinsic("Region")}:([0-9a-f]{64})$`,
+);
+const HEX = /^[0-9a-f]{64}$/;
+/** Where a masked hash stands in a line until `scan` labels it. */
+const hashMark = (hash: string) => `§${hash}§`;
+
+/**
+ * A resource's properties with each asset hash, at the only places CDK writes one, marked for
+ * `scan` to label: a function's `Code` or a layer's `Content` from the asset bucket, a bucket
+ * deployment's `SourceObjectKeys` from it, a container image from the asset repository, and the
+ * migrations' `migrationsHash`. `found` gets each hash with the property it's at.
+ */
+function maskAssets(
+  type: string,
+  props: Record<string, unknown>,
+  env: Env | undefined,
+  found: (hash: string, key: string) => void,
+): Record<string, unknown> {
+  const copy = structuredClone(props);
+  const fromAssets = (bucket: unknown) => canonical(bucket, env) === ASSET_BUCKET;
+  const zip = (key: unknown, property: string) => {
+    const hash = typeof key === "string" ? key.match(/^([0-9a-f]{64})\.zip$/)?.[1] : undefined;
+    if (hash === undefined) return key;
+    found(hash, property);
+    return `${hashMark(hash)}.zip`;
+  };
+  const codeKey = type === "AWS::Lambda::LayerVersion" ? "Content" : "Code";
+  const code = copy[codeKey] as Record<string, unknown> | undefined;
+  if (/^AWS::Lambda::(Function|LayerVersion)$/.test(type) && fromAssets(code?.S3Bucket)) {
+    if (code !== undefined) code.S3Key = zip(code.S3Key, codeKey);
+  }
+  if (type === "Custom::CDKBucketDeployment" && listed(copy.SourceBucketNames).every(fromAssets)) {
+    copy.SourceObjectKeys = listed(copy.SourceObjectKeys).map((key) =>
+      zip(key, "SourceObjectKeys"),
+    );
+  }
+  if (type === "AWS::ECS::TaskDefinition") {
+    for (const container of listed(copy.ContainerDefinitions) as Record<string, unknown>[]) {
+      const hash = canonical(container.Image, env)?.match(ASSET_IMAGE)?.[1];
+      const sub = (container.Image as { "Fn::Sub"?: unknown } | undefined)?.["Fn::Sub"];
+      if (hash !== undefined && typeof sub === "string") {
+        found(hash, "ContainerDefinitions");
+        container.Image = { "Fn::Sub": sub.replace(hash, hashMark(hash)) };
+      }
+    }
+  }
+  if (typeof copy.migrationsHash === "string" && HEX.test(copy.migrationsHash)) {
+    found(copy.migrationsHash, "migrationsHash");
+    copy.migrationsHash = hashMark(copy.migrationsHash);
+  }
+  return copy;
+}
+
+/**
+ * A state machine's definition as lines: `StartAt` and each other top-level setting, and each
+ * state, the ones a state runs (`Iterator`, `ItemProcessor`, `Branches`) as definitions of
+ * their own under it. Each line is a path and its value, keys sorted.
+ */
+function definitionLines(definition: Record<string, unknown>, path: string): string[] {
+  return Object.entries(definition).flatMap(([key, value]): string[] => {
+    if (key !== "States" || value === null || typeof value !== "object") {
+      return [`${path}.${key} ${JSON.stringify(sorted(value))}`];
+    }
+    return Object.entries(value as Record<string, Record<string, unknown>>).flatMap(
+      ([name, state]) => {
+        const at = `${path}.States.${name}`;
+        const { Iterator: iterator, ItemProcessor: processor, Branches: branches, ...rest } = state;
+        return [
+          `${at} ${JSON.stringify(sorted(rest))}`,
+          ...[iterator, processor]
+            .filter((inner) => inner !== undefined)
+            .flatMap((inner) =>
+              definitionLines(
+                inner as Record<string, unknown>,
+                `${at}.${inner === iterator ? "Iterator" : "ItemProcessor"}`,
+              ),
+            ),
+          ...listed(branches).flatMap((branch, i) =>
+            definitionLines(branch as Record<string, unknown>, `${at}.Branches[${i}]`),
+          ),
+        ];
+      },
+    );
+  });
+}
+
+/** A parsed value with its object keys sorted. */
+function sorted(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sorted);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((key) => [key, sorted((value as Record<string, unknown>)[key])]),
+  );
+}
+
 interface Scan {
   /** What the scan can't read, or doesn't allow whatever the snapshot says. */
   problems: string[];
@@ -626,6 +722,8 @@ interface Scan {
 function scan(templates: Templates): Scan {
   const problems: string[] = [];
   const keys: string[] = [];
+  // Each masked asset hash, with the properties that hold it.
+  const hashes = new Map<string, string[]>();
   // Each export of the app: where it is, and its value as the lines write it.
   const exported = new Map<unknown, { stack: string; value: unknown }>();
   const resolved = new Map<string, string | undefined>();
@@ -641,6 +739,7 @@ function scan(templates: Templates): Scan {
       exported.set(exportName, { stack, value: output.Value });
       // What it refers to, named by its stack, as no other stack holds it.
       const text = canonical(output.Value, env)?.replace(/⟪(Ref|GetAtt):/g, `⟪$1:${stack}/`);
+      if (text === undefined) problems.push(`${stack}/${name} (output): an export it can't read`);
       if (typeof exportName === "string") resolved.set(exportName, text);
       if (targets(output.Value).some((id) => resources[id] === undefined)) {
         problems.push(`${stack}/${name} (output): a reference to what the template doesn't hold`);
@@ -654,6 +753,25 @@ function scan(templates: Templates): Scan {
       problems.push(`${stack}: an Fn::Transform, which changes the template`);
     }
     const context = { env, exports: resolved };
+    // The template's other sections, an entry a line: what a parameter, mapping, condition or
+    // rule says decides what `Ref`, `Fn::FindInMap`, `Fn::If` and `Condition` read.
+    for (const section of ["Parameters", "Mappings", "Conditions", "Rules"] as const) {
+      for (const [name, value] of Object.entries(template[section] ?? {})) {
+        const shape = render(value, `${section}/${name}`, context, () =>
+          problems.push(`${stack} ${section}/${name}: a policy in it`),
+        );
+        if (shape === undefined)
+          problems.push(`${stack} ${section}/${name}: a value it can't read`);
+        else keys.push(`${stack} ${section}/${name} ${JSON.stringify(shape)}`);
+      }
+    }
+    // A parameter without a default is whatever the deployer passes.
+    for (const name of new Set(refs(template))) {
+      const parameter = template.Parameters?.[name] as { Default?: unknown } | undefined;
+      if (parameter !== undefined && parameter.Default === undefined) {
+        problems.push(`${stack}: a parameter without a default: ${name}`);
+      }
+    }
     for (const [id, resource] of Object.entries(resources)) {
       const holder = `${stack}/${id}`;
       const problem = (text: string) => problems.push(`${holder} (${resource.Type}): ${text}`);
@@ -737,8 +855,29 @@ function scan(templates: Templates): Scan {
         }
       };
       const unpinned = { ...UNPINNED["*"], ...UNPINNED[resource.Type] };
-      for (const [key, value] of Object.entries(props)) {
+      if (JSON.stringify(props).includes("§")) problem("a value holding §, which marks a hash");
+      const assets = maskAssets(resource.Type, props, env, (hash, key) =>
+        hashes.set(hash, [...(hashes.get(hash) ?? []), `${holder} ${key}`]),
+      );
+      for (const [key, value] of Object.entries(assets)) {
         if (key in unpinned || scanned?.documents.includes(key)) continue;
+        if (resource.Type === "AWS::StepFunctions::StateMachine" && key === "DefinitionString") {
+          const text = canonical(value, env, resolved);
+          let definition: unknown;
+          try {
+            definition = JSON.parse(text ?? "");
+          } catch {
+            definition = undefined;
+          }
+          if (definition === null || typeof definition !== "object") {
+            problem("a state machine definition it can't read");
+          } else {
+            keys.push(
+              ...definitionLines(definition as Record<string, unknown>, `${holder} ${key}`),
+            );
+          }
+          continue;
+        }
         const shape = render(value, key, context, (path, document) =>
           addStatements(`${holder} ${path}`, document),
         );
@@ -775,7 +914,14 @@ function scan(templates: Templates): Scan {
       }
     }
   }
-  return { problems, keys: keys.sort() };
+  // Each hash reads as its first holder, so swapping one asset for another shows.
+  const labels = new Map([...hashes].map(([hash, holders]) => [hash, holders.sort()[0] ?? ""]));
+  const labelled = keys.map((key) =>
+    key.replace(/§([0-9a-f]{64})§/g, (_, hash: string) =>
+      intrinsic(`Hash:${labels.get(hash) ?? ""}`),
+    ),
+  );
+  return { problems, keys: labelled.sort() };
 }
 
 /** Every `Ref` in a value, at any depth. */
@@ -808,6 +954,13 @@ function statementProblem(
   if (statement.Effect !== "Allow" && statement.Effect !== "Deny") return "an unrecognised Effect";
   const actions = [...listed(statement.Action), ...listed(statement.NotAction)];
   if (actions.some((action) => typeof action !== "string")) return "an unrecognised Action";
+  // Tags aren't in the snapshot, so no statement may turn on a resource's or principal's.
+  const conditionKeys = Object.values(
+    (statement.Condition ?? {}) as Record<string, object>,
+  ).flatMap((test) => Object.keys(test ?? {}));
+  if (conditionKeys.some((key) => /(Resource|Principal)Tag\//i.test(key))) {
+    return "a condition on a resource's or principal's tags, which the snapshot leaves out";
+  }
   // A parameter, or anything else the template doesn't hold, is set at deploy time.
   const outside = refs(statement).filter((ref) => PSEUDO[ref] === undefined && !(ref in resources));
   if (outside.length > 0)
@@ -825,9 +978,12 @@ const HEADER = (name: string) =>
     "# - a policy statement, after the role holding it (stack/logical ID, then `trust` for its",
     "#   trust policy), or after the resource and property holding any other policy document;",
     "# - any other property, whole, after its resource, but the few `UNPINNED` lists;",
-    "# - a condition, deletion or update policy, after its resource.",
+    "# - a state machine's definition, a line per state;",
+    "# - a condition, deletion or update policy, after its resource;",
+    "# - each parameter, mapping, condition and rule, after its stack.",
     "# Imports read as the values they import, the stack's region and account as ⟪Region⟫ and",
-    "# ⟪Account⟫, and asset hashes as ⟪Hash⟫. A diff here is a change to what's deployed:",
+    "# ⟪Account⟫, and an asset's hash, where CDK writes one, as ⟪Hash:<its first holder>⟫.",
+    "# A diff here is a change to what's deployed:",
     "# review it before updating with `vitest -u`.",
   ].join("\n");
 const snapshotText = (name: string, keys: string[]) => `${HEADER(name)}\n${keys.join("\n")}\n`;
@@ -1209,6 +1365,165 @@ describe("verify runs in the stacks", () => {
     ).toEqual([expect.stringContaining('an import no stack of the app exports: "Elsewhere"')]);
   });
 
+  it("pins code, asset hashes by holder, template sections and each state", () => {
+    const after = (templates: Templates, name: string, change: (copy: Templates) => void) => {
+      const copy = structuredClone(templates);
+      change(copy);
+      return diff(copy, name);
+    };
+    const props = (copy: Templates, stack: string, id: string) => {
+      const found = copy[stack]?.Resources[id]?.Properties;
+      if (found === undefined) throw new Error(`no ${stack}/${id}`);
+      return found;
+    };
+    const gateway = (copy: Templates) => props(copy, "Lgtmoose-Api", "GatewayFunctionA7138035");
+    // A function's code from another bucket, or inline; a layer's from another bucket.
+    for (const code of [
+      { S3Bucket: "elsewhere", S3Key: "x.zip" },
+      { ZipFile: "exports.handler = 1" },
+    ]) {
+      const found = after(on, "lean", (copy) => {
+        gateway(copy).Code = code;
+      });
+      expect(found.added, JSON.stringify(code)).toEqual([
+        `Lgtmoose-Api/GatewayFunctionA7138035 Code ${JSON.stringify(code)}`,
+      ]);
+      expect(found.removed, JSON.stringify(code)).toHaveLength(1);
+    }
+    expect(
+      after(on, "lean", (copy) => {
+        const layer = props(copy, "Lgtmoose-Dashboard", "SiteDeploymentAwsCliLayerADBDEF4E");
+        (layer.Content as Record<string, unknown>).S3Bucket = "elsewhere";
+      }).added,
+    ).toEqual([expect.stringMatching(/SiteDeploymentAwsCliLayerADBDEF4E Content .*"elsewhere"/)]);
+    // Another function's bundle, or another image: each hash reads as its first holder.
+    expect(
+      after(on, "lean", (copy) => {
+        const other = props(copy, "Lgtmoose-Api", "GatewayFunctionA7138035").Code as {
+          S3Key: string;
+        };
+        const conversation = props(copy, "Lgtmoose-Workflow", "ConversationFunction7337ABEA");
+        (conversation.Code as { S3Key: string }).S3Key = other.S3Key;
+      }).added,
+    ).toEqual([
+      expect.stringMatching(
+        /^Lgtmoose-Workflow\/ConversationFunction7337ABEA Code .*⟪Hash:Lgtmoose-Api\/GatewayFunctionA7138035 Code⟫/,
+      ),
+    ]);
+    const image = (copy: Templates, id: string) =>
+      (props(copy, "Lgtmoose-Workflow", id).ContainerDefinitions as { Image: unknown }[])[0];
+    // The control task given a sandbox's image: both now read as one hash's holder.
+    const swapped = structuredClone(on);
+    const control = image(swapped, "ControlTask1543F403");
+    const sandbox = Object.keys(swapped["Lgtmoose-Workflow"]?.Resources ?? {}).find((id) =>
+      /^SandboxclaudeTask[0-9A-F]+$/.test(id),
+    );
+    if (control === undefined || sandbox === undefined) throw new Error("no tasks");
+    control.Image = structuredClone(image(swapped, sandbox)?.Image);
+    expect(diff(swapped, "lean").added).not.toEqual([]);
+    const labels = scan(swapped)
+      .keys.filter((line) => line.includes(" ContainerDefinitions "))
+      .filter((line) => line.includes("ControlTask1543F403") || line.includes(sandbox))
+      .map((line) => line.match(/⟪Hash:[^⟫]*⟫/)?.[0]);
+    expect(labels).toHaveLength(2);
+    expect(new Set(labels).size).toBe(1);
+    // A hash in a statement is never masked.
+    const resourced = (hash: string) =>
+      diff(
+        changed(
+          on,
+          (s) => says(s, "github-webhook-secret"),
+          (s) => {
+            s.Resource = `arn:aws:s3:::${hash}`;
+          },
+        ),
+        "lean",
+      ).added;
+    expect(resourced("a".repeat(64))).not.toEqual(resourced("b".repeat(64)));
+    // The NAT instance's image parameter, changed.
+    expect(
+      after(on, "lean", (copy) => {
+        const parameters = copy["Lgtmoose-Network"]?.Parameters ?? {};
+        const name = Object.keys(parameters).find((key) => key.startsWith("SsmParameterValue"));
+        if (name === undefined) throw new Error("no image parameter");
+        parameters[name] = { Type: "AWS::EC2::Image::Id", Default: "ami-0123456789abcdef0" };
+      }).added,
+    ).toEqual([expect.stringContaining('"Default":"ami-0123456789abcdef0"')]);
+    // A parameter without a default fails.
+    const open = template({
+      Queue: { Type: "AWS::SQS::Queue", Properties: { QueueName: { Ref: "Name" } } },
+    });
+    (open["Lgtmoose-Workflow"] as Templates[string]).Parameters = { Name: { Type: "String" } };
+    expect(scan(open).problems).toEqual([
+      expect.stringContaining("a parameter without a default: Name"),
+    ]);
+    // One state's timeout changed: one line out, one in.
+    const definition = after(on, "lean", (copy) => {
+      const machine = props(copy, "Lgtmoose-Workflow", "ReviewStateMachineCFBDE53B");
+      const text = JSON.stringify(machine.DefinitionString);
+      machine.DefinitionString = JSON.parse(
+        text.replace('\\"TimeoutSeconds\\":2100', '\\"TimeoutSeconds\\":2101'),
+      ) as unknown;
+    });
+    expect(definition.added).toEqual([
+      expect.stringMatching(
+        /DefinitionString\.States\.Batches\.ItemProcessor\.States\.Attempt\.Branches\[0\]\.States\.Review .*"TimeoutSeconds":2101/,
+      ),
+    ]);
+    expect(definition.removed).toHaveLength(1);
+    // A resource's condition, with its expression, and its deletion policy.
+    expect(
+      after(on, "lean", (copy) => {
+        const data = copy["Lgtmoose-Data"];
+        const bucket = data?.Resources.Artifacts82DD59A1;
+        if (data === undefined || bucket === undefined) throw new Error("no bucket");
+        data.Conditions = { Never: { "Fn::Equals": ["a", "b"] } };
+        bucket.Condition = "Never";
+      }).added.sort(),
+    ).toEqual([
+      'Lgtmoose-Data Conditions/Never {"Fn::Equals":["a","b"]}',
+      'Lgtmoose-Data/Artifacts82DD59A1 Condition {"Never":{"Fn::Equals":["a","b"]}}',
+    ]);
+    expect(
+      after(on, "lean", (copy) => {
+        const database = copy["Lgtmoose-Data"]?.Resources.DatabaseB269D8BB;
+        if (database === undefined) throw new Error("no database");
+        database.DeletionPolicy = "Delete";
+      }),
+    ).toEqual({
+      added: ['Lgtmoose-Data/DatabaseB269D8BB DeletionPolicy "Delete"'],
+      removed: [expect.stringContaining("Lgtmoose-Data/DatabaseB269D8BB DeletionPolicy")],
+    });
+    // An attribute it doesn't know.
+    const hooked = structuredClone(on);
+    const bucket = hooked["Lgtmoose-Data"]?.Resources.Artifacts82DD59A1;
+    if (bucket === undefined) throw new Error("no bucket");
+    bucket.Hooks = {};
+    expect(scan(hooked).problems).toEqual([
+      expect.stringContaining("an attribute the scan doesn't know: Hooks"),
+    ]);
+    // An export it can't read.
+    const joined = structuredClone(on);
+    const output = Object.values(joined["Lgtmoose-Data"]?.Outputs ?? {}).find(({ Export }) =>
+      String(Export?.Name).includes("Artifacts82DD59A1Arn"),
+    );
+    if (output === undefined) throw new Error("no artifacts export");
+    output.Value = { "Fn::Join": ["-", ["*", { "Fn::GetAtt": ["Artifacts82DD59A1", "Arn"] }]] };
+    expect(scan(joined).problems).toEqual([expect.stringContaining("an export it can't read")]);
+    // A statement that turns on tags, which the snapshot leaves out.
+    expect(
+      scan(
+        changed(
+          on,
+          (s) => says(s, "github-webhook-secret"),
+          (s) => {
+            s.Condition = { StringEquals: { "aws:ResourceTag/team": "x" } };
+          },
+        ),
+      ).problems,
+    ).toEqual([expect.stringContaining("a condition on a resource's or principal's tags")]);
+  });
+
   it("fails closed on a statement it can't read", () => {
     const arn = (name: string) => ({
       "Fn::Join": [
@@ -1529,7 +1844,7 @@ describe("verify runs in the stacks", () => {
     // Adding one to a Deny narrows it.
     expect(
       after(unconditionalDeny, (s) => {
-        s.Condition = { StringEquals: { "aws:PrincipalTag/team": "none" } };
+        s.Condition = { StringEquals: { "aws:SourceAccount": "none" } };
       }),
     ).toEqual([expect.stringContaining('"Effect":"Deny"')]);
     // A principal on an identity's statement, as a resource policy would have.
@@ -1624,16 +1939,19 @@ describe("verify runs in the stacks", () => {
         },
       });
     });
-    // In another region, against the lean snapshot: only the two grants differ.
+    // In another region, against the lean snapshot: only the two grants differ, and the new
+    // stack's bootstrap parameter and rule.
     const found = diff(granted, "lean");
     expect(found.removed).toEqual([]);
-    expect(found.added).toHaveLength(2);
-    expect(found.added).toEqual(
+    const grants = found.added.filter((line) => !/^Extra (Parameters|Rules)\//.test(line));
+    expect(grants).toHaveLength(2);
+    expect(grants).toEqual(
       expect.arrayContaining([
         expect.stringContaining("Extra/Grant"),
         expect.stringContaining(`${secret("lgtmoose/*")}"`),
       ]),
     );
+    expect(found.added).toHaveLength(4);
   });
 
   it("fits the conversation Lambda's 4 KB with the most repositories, hosts and aliases", () => {
