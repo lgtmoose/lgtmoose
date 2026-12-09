@@ -326,14 +326,16 @@ export async function runCommand(
       await fail(deps, executionArn, command.error);
       return;
     case "verify-run-prepare": {
-      const { verifyRuns } = deps;
-      if (verifyRuns === undefined) throw new Error("This deployment records no verify runs.");
+      const { verifyRuns, readVerifyEnvironment } = deps;
+      if (verifyRuns === undefined || readVerifyEnvironment === undefined) {
+        throw new Error("This deployment records no verify runs.");
+      }
       let output;
       let failure: unknown;
       try {
         const job = verifyRunJobSchema.parse(JSON.parse(command.job));
         output = await withHeartbeat(deps, executionArn, command.taskToken, () =>
-          prepareVerifyRun({ ...deps, verifyRuns }, job),
+          prepareVerifyRun({ ...deps, verifyRuns, readVerifyEnvironment }, job),
         );
       } catch (error) {
         if (error instanceof StepAbandoned) return gaveUp(deps, executionArn);

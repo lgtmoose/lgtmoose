@@ -294,9 +294,6 @@ importers:
 
   apps/verify-runner:
     dependencies:
-      '@aws-sdk/client-secrets-manager':
-        specifier: ^3.1179.0
-        version: 3.1179.0
       '@lgtmoose/verify-scenarios':
         specifier: workspace:*
         version: link:../../packages/verify-scenarios

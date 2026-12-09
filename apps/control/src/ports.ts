@@ -57,6 +57,8 @@ export interface ArtifactStore {
   putFile(key: string, path: string, contentType: string): Promise<void>;
   /** The object's text, or undefined when there's no such object. */
   getText(key: string): Promise<string | undefined>;
+  /** Deletes the object, if there is one. */
+  delete(key: string): Promise<void>;
 }
 
 /** One review run, as the post step needs it. */
@@ -613,6 +615,11 @@ export interface ControlDeps {
   bootstrap?: BootstrapDeps;
   /** Verify runs (NIC-1357), for the verify workflow's steps. Left out, they fail. */
   verifyRuns?: VerifyRunStore;
+  /**
+   * A verify environment secret's string value, by name (NIC-1398): prepare puts the values in
+   * the run's input. Left out, prepare fails.
+   */
+  readVerifyEnvironment?: (secretName: string) => Promise<string>;
   /** Verify findings (NIC-1323), recorded when a verify run completes. Left out, finish fails. */
   verifyFindings?: VerifyFindingStore;
   /**

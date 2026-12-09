@@ -2,6 +2,7 @@ import { ArnFormat, RemovalPolicy, Stack } from "aws-cdk-lib";
 import { CfnPullThroughCacheRule } from "aws-cdk-lib/aws-ecr";
 import {
   Capability,
+  type CfnTaskDefinition,
   ContainerDependencyCondition,
   ContainerImage,
   type ContainerDefinition,
@@ -71,13 +72,14 @@ export interface VerifyRunTasksProps {
  * - **executor** (the runner image, essential) waits for the app to be ready, carries out the
  *   scenarios and uploads the result with its presigned PUT. Its end ends the task.
  *
- * They share one task role, with no statements, and one execution role, which pulls the images
- * (the base images through the ECR pull-through cache for ECR Public) and writes fetch's and the
+ * The task has no task role (NIC-1398): no container gets AWS credentials, the app included,
+ * since ECS would give every container in a task its role's. The environment's values come in
+ * the input, which prepare wrote. They share one execution role, which pulls the images (the base
+ * images through the ECR pull-through cache for ECR Public) and writes fetch's and the
  * executor's logs. Every root filesystem is read-only; the volumes go with the task. The app
  * mounts /work and its own /tmp, and never the input's volume.
  */
 export class VerifyRunTasks extends Construct {
-  readonly taskRole: Role;
   readonly executionRole: Role;
   readonly tasks: { image: string; taskDefinition: FargateTaskDefinition }[];
 
@@ -88,9 +90,6 @@ export class VerifyRunTasks extends Construct {
     new CfnPullThroughCacheRule(this, "ImageCache", {
       ecrRepositoryPrefix: VERIFY_IMAGE_CACHE_PREFIX,
       upstreamRegistryUrl: VERIFY_IMAGE_REGISTRY,
-    });
-    this.taskRole = new Role(this, "TaskRole", {
-      assumedBy: new ServicePrincipal("ecs-tasks.amazonaws.com"),
     });
     this.executionRole = new Role(this, "ExecutionRole", {
       assumedBy: new ServicePrincipal("ecs-tasks.amazonaws.com"),
@@ -142,9 +141,11 @@ export class VerifyRunTasks extends Construct {
         cpuArchitecture: CpuArchitecture.ARM64,
         operatingSystemFamily: OperatingSystemFamily.LINUX,
       },
-      taskRole: this.taskRole,
       executionRole: this.executionRole,
     });
+    // CDK gives every task definition a task role; this one has none.
+    definition.node.tryRemoveChild("TaskRole");
+    (definition.node.defaultChild as CfnTaskDefinition).addPropertyDeletionOverride("TaskRoleArn");
     for (const volume of VOLUMES) definition.addVolume({ name: volume });
     const mount = (container: ContainerDefinition, points: [string, string, boolean][]) => {
       for (const [sourceVolume, containerPath, readOnly] of points) {

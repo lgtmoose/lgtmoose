@@ -17,12 +17,11 @@ const INPUT = {
   checkoutDir: "/work/checkout",
   app: { setup: ["pnpm install"], start: "pnpm dev", baseUrl: "http://127.0.0.1:3000" },
   ready: { port: 3000, timeoutMs: 60_000 },
-  env: {},
+  // Prepare put the environment's values and the run's nonce in it.
+  env: { API_KEY: "test-key-123", BASE: "https://api.staging.example.com" },
+  nonce: "nonce-1",
   scenarios: { version: 1, scenarios: [] },
 };
-
-const SECRET = "lgtmoose/verify/acme/web/staging";
-const VALUES = { API_KEY: "test-key-123", BASE: "https://api.staging.example.com" };
 
 let dir: string;
 beforeEach(async () => {
@@ -37,10 +36,8 @@ function harness(
     checkoutStatus?: number;
     writeResult?: boolean;
     input?: string;
-    secret?: () => Promise<string>;
   } = {},
 ) {
-  const secretsRead: string[] = [];
   const requests: { method: string; url: string; body?: string }[] = [];
   const extracted: string[] = [];
   const ran: { input: string; appDir: string }[] = [];
@@ -48,7 +45,6 @@ function harness(
     checkout: join(dir, "checkout"),
     archive: join(dir, "checkout.tar.gz"),
     input: join(dir, "in", "input.json"),
-    blocked: join(dir, "in", "blocked.json"),
     app: join(dir, "run"),
     result: join(dir, "out", "result.json"),
   };
@@ -66,10 +62,6 @@ function harness(
       }
       return new Response(null, { status: 200 });
     }) as typeof fetch,
-    readSecret: async (name) => {
-      secretsRead.push(name);
-      return options.secret === undefined ? JSON.stringify(VALUES) : options.secret();
-    },
     extract: async (archive, to) => {
       extracted.push(await readFile(archive, "utf8"));
       expect(to).toBe(paths.checkout);
@@ -82,22 +74,21 @@ function harness(
     paths,
     log: () => undefined,
   };
-  return { deps, requests, extracted, ran, paths, secretsRead };
+  return { deps, requests, extracted, ran, paths };
 }
 
-describe("runFetch: the environment, the input and checkout in, and the app's script", () => {
-  it("writes the input with the environment, unpacks the checkout and writes the start script", async () => {
+describe("runFetch: the input and checkout in, and the app's script", () => {
+  it("writes the input as it came, unpacks the checkout and writes the start script", async () => {
     const h = harness();
-    await expect(runFetch(h.deps, FETCH_URLS, SECRET)).resolves.toBe(0);
+    await expect(runFetch(h.deps, FETCH_URLS)).resolves.toBe(0);
     expect(h.extracted).toEqual(["archive bytes"]);
     expect(h.ran).toEqual([]);
-    expect(h.secretsRead).toEqual([SECRET]);
     expect(h.requests).toEqual([
       { method: "GET", url: URLS.input },
       { method: "GET", url: URLS.checkout },
     ]);
-    // The environment's values go into the input's `env`, which the runner redacts.
-    expect(JSON.parse(await readFile(h.paths.input, "utf8"))).toEqual({ ...INPUT, env: VALUES });
+    // The environment's values stay in the input's `env`, which the runner redacts.
+    expect(JSON.parse(await readFile(h.paths.input, "utf8"))).toEqual(INPUT);
     const script = await readFile(join(h.paths.app, "start.sh"), "utf8");
     expect(script).toContain("export API_KEY='test-key-123'\n");
     expect(script).toContain("/bin/sh -c 'pnpm install'\n");
@@ -106,41 +97,48 @@ describe("runFetch: the environment, the input and checkout in, and the app's sc
     expect((await stat(join(h.paths.app, "start.sh"))).mode & 0o777).toBe(0o600);
     // The archive doesn't stay beside the app.
     await expect(stat(h.paths.archive)).rejects.toThrow();
-    await expect(stat(h.paths.blocked)).rejects.toThrow();
   });
 
   it("still succeeds when the checkout can't be fetched: the executor blocks the run", async () => {
     const h = harness({ checkoutStatus: 403 });
-    await expect(runFetch(h.deps, FETCH_URLS, SECRET)).resolves.toBe(0);
+    await expect(runFetch(h.deps, FETCH_URLS)).resolves.toBe(0);
     expect(h.extracted).toEqual([]);
     await expect(stat(join(h.paths.app, "start.sh"))).resolves.toBeDefined();
   });
 
   it("writes no script for an input the runner refuses, and still succeeds", async () => {
     const h = harness({ input: '{"version":1}' });
-    await expect(runFetch(h.deps, FETCH_URLS, SECRET)).resolves.toBe(0);
-    expect(JSON.parse(await readFile(h.paths.input, "utf8"))).toEqual({ version: 1, env: VALUES });
+    await expect(runFetch(h.deps, FETCH_URLS)).resolves.toBe(0);
+    expect(JSON.parse(await readFile(h.paths.input, "utf8"))).toEqual({ version: 1 });
     await expect(stat(join(h.paths.app, "start.sh"))).rejects.toThrow();
   });
 
   it("refuses URLs that aren't the two it needs, the result's included, before fetching", async () => {
     const h = harness();
-    await expect(runFetch(h.deps, JSON.stringify(URLS), SECRET)).rejects.toThrow();
-    await expect(runFetch(h.deps, JSON.stringify({ input: URLS.input }), SECRET)).rejects.toThrow();
+    await expect(runFetch(h.deps, JSON.stringify(URLS))).rejects.toThrow();
+    await expect(runFetch(h.deps, JSON.stringify({ input: URLS.input }))).rejects.toThrow();
     expect(h.requests).toEqual([]);
-    expect(h.secretsRead).toEqual([]);
   });
 });
 
 describe("runExecutor: the run on fetch's input, and the result out through a PUT", () => {
-  it("runs on the input, watching the app's directory, and uploads the result", async () => {
+  it("runs on the input, watching the app's directory, and uploads the result with its nonce", async () => {
     const h = harness();
-    await runFetch(h.deps, FETCH_URLS, SECRET);
+    await runFetch(h.deps, FETCH_URLS);
     h.requests.length = 0;
     await expect(runExecutor(h.deps, EXECUTOR_URLS)).resolves.toBe(0);
     expect(h.ran.map(({ input, appDir }) => ({ input: JSON.parse(input), appDir }))).toEqual([
-      { input: { ...INPUT, env: VALUES }, appDir: h.paths.app },
+      { input: INPUT, appDir: h.paths.app },
     ]);
+    expect(h.requests.map(({ method, url }) => [method, url])).toEqual([["PUT", URLS.result]]);
+    expect(JSON.parse(h.requests[0]?.body ?? "")).toEqual({ status: "blocked", nonce: "nonce-1" });
+  });
+
+  it("uploads the result as the runner wrote it when the input has no nonce", async () => {
+    const h = harness({ input: JSON.stringify({ ...INPUT, nonce: undefined }) });
+    await runFetch(h.deps, FETCH_URLS);
+    h.requests.length = 0;
+    await expect(runExecutor(h.deps, EXECUTOR_URLS)).resolves.toBe(0);
     expect(h.requests).toEqual([
       { method: "PUT", url: URLS.result, body: '{"status":"blocked"}\n' },
     ]);
@@ -148,7 +146,7 @@ describe("runExecutor: the run on fetch's input, and the result out through a PU
 
   it("uploads nothing and fails when the runner wrote no result", async () => {
     const h = harness({ writeResult: false });
-    await runFetch(h.deps, FETCH_URLS, SECRET);
+    await runFetch(h.deps, FETCH_URLS);
     h.requests.length = 0;
     await expect(runExecutor(h.deps, EXECUTOR_URLS)).resolves.toBe(1);
     expect(h.requests).toEqual([]);
@@ -159,51 +157,5 @@ describe("runExecutor: the run on fetch's input, and the result out through a PU
     await expect(runExecutor(h.deps, JSON.stringify(URLS))).rejects.toThrow();
     await expect(runExecutor(h.deps, FETCH_URLS)).rejects.toThrow();
     expect(h.ran).toEqual([]);
-  });
-});
-
-describe("the environment's secret", () => {
-  // Fetch leaves the blocked result, writes no start script, and the executor uploads it.
-  const blockedUpload = async (h: ReturnType<typeof harness>) => {
-    await expect(runFetch(h.deps, FETCH_URLS, SECRET)).resolves.toBe(0);
-    await expect(stat(join(h.paths.app, "start.sh"))).rejects.toThrow();
-    await expect(runExecutor(h.deps, EXECUTOR_URLS)).resolves.toBe(0);
-    expect(h.ran).toEqual([]);
-    expect(h.requests.map(({ method, url }) => [method, url])).toEqual([["PUT", URLS.result]]);
-    return JSON.parse(h.requests[0]?.body ?? "{}") as {
-      status: string;
-      blocked: { reason: string; message: string };
-    };
-  };
-
-  it("blocks the run as env_unreadable, naming only the AWS error, when it can't be read", async () => {
-    const denied = Object.assign(new Error(`no access to ${SECRET}`), {
-      name: "AccessDeniedException",
-    });
-    const h = harness({ secret: () => Promise.reject(denied) });
-    const result = await blockedUpload(h);
-    expect(result).toMatchObject({
-      version: 1,
-      status: "blocked",
-      blocked: {
-        reason: "env_unreadable",
-        message: "The environment's secret couldn't be read: AccessDeniedException.",
-      },
-    });
-  });
-
-  it("blocks a secret that isn't a JSON object of strings, and never quotes it", async () => {
-    for (const [value, why] of [
-      ["not json test-key-123", "it isn't JSON"],
-      ['["test-key-123"]', "it isn't an object of variables"],
-      ['{"API_KEY":123456}', "it isn't an object of variables"],
-    ] as const) {
-      await rm(join(dir, "in"), { recursive: true, force: true });
-      const h = harness({ secret: async () => value });
-      const result = await blockedUpload(h);
-      expect(result.blocked.message).toBe(`The environment's secret couldn't be read: ${why}.`);
-      expect(h.requests[0]?.body).not.toContain("test-key-123");
-      expect(h.requests[0]?.body).not.toContain("123456");
-    }
   });
 });

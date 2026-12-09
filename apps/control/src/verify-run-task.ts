@@ -1,6 +1,7 @@
+import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { SECRET_NAMES, type VerifyRunSetup } from "@lgtmoose/config";
+import { parseVerifyEnvironmentValue, SECRET_NAMES, type VerifyRunSetup } from "@lgtmoose/config";
 import { RUN_PREFIX, assertRunId, headKeys, runKeys } from "@lgtmoose/pipeline";
 import {
   plannedScenariosSchema,
@@ -16,20 +17,22 @@ import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./
  * A verify run in the verify workflow (NIC-1357). The conversation Lambda records an accepted
  * `@lgtmoose verify` as `queued` and starts one execution for it. Then:
  *
- * 1. **Prepare** (`prepareVerifyRun`, control task): clones the run's head commit, packs it
- *    (without `.git`) into `runs/<id>/checkout.tar.gz` as the review path does, and writes the
- *    runner's input. A run that can't be given to the runner as it is today (a ready URL off
- *    loopback, no scenarios for the head) is recorded `blocked` here and never starts. It tells
- *    the workflow the run's base image, by name.
+ * 1. **Prepare** (`prepareVerifyRun`, control task): reads the run's environment secret, clones
+ *    the run's head commit, packs it (without `.git`) into `runs/<id>/checkout.tar.gz` as the
+ *    review path does, and writes the runner's input, with the environment's values and a new
+ *    nonce for the run (NIC-1398), which it records. A run that can't be given to the runner as
+ *    it is today (a ready URL off loopback, no scenarios for the head, an environment that can't
+ *    be read) is recorded `blocked` here and never starts. It tells the workflow the run's base
+ *    image, by name.
  * 2. The presign Lambda signs a GET for the checkout and the input and a PUT for the result
- *    (`verifyRunUrls`), and the workflow starts the run task of that base image (NIC-1358) as
- *    the repository's own task role (NIC-1363): the GETs and the name of the environment's
- *    secret go to its fetch container, the PUT to its executor, and nothing to the app. The
- *    fetch container reads the environment itself; the input written here never holds its
- *    values.
- * 3. **Finish** (`finishVerifyRun`, control task), after the task is stopped: records a run that
- *    was blocked. For a run the runner completed, it records the findings and settles the run as
- *    passed, failed or blocked (NIC-1386). Its result JSON is kept with its artifacts either way.
+ *    (`verifyRunUrls`), and the workflow starts the run task of that base image (NIC-1358), with
+ *    no task role: the GETs go to its fetch container, the PUT to its executor, and nothing to
+ *    the app. Only fetch and the executor mount the volume the input is downloaded to.
+ * 3. **Finish** (`finishVerifyRun`, control task), after the task is stopped: deletes the run's
+ *    input, and records a run that was blocked. A result without the run's nonce is blocked
+ *    (`result_unverified`). For a run the runner completed, it records the findings and settles
+ *    the run as passed, failed or blocked (NIC-1386). Its result JSON is kept with its artifacts
+ *    either way.
  *
  * A run that ends, at prepare or at finish, posts its own comment on the PR (NIC-1380,
  * `postVerifyRunComment`), once: only the call that settled it posts.
@@ -63,7 +66,7 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /**
  * The runner's input (apps/verify-runner, version 1) for a run's setup, or why the runner can't
- * take it yet. `env` is empty: the run task's fetch container fills it from the environment's secret.
+ * take it yet. `env` is empty: prepare fills it from the environment's secret.
  */
 export function runnerInput(
   setup: VerifyRunSetup,
@@ -131,6 +134,8 @@ export interface VerifyRunRow {
   blocking: boolean;
   /** The installation the PR's `pull_requests` row records; undefined when it has no row. */
   installationId?: number;
+  /** The nonce prepare put in the runner's input (NIC-1398); undefined before prepare. */
+  nonce?: string;
 }
 
 /** `verify_runs`, for the verify workflow. */
@@ -145,6 +150,8 @@ export interface VerifyRunStore {
     status: Exclude<VerifyRunRow["status"], "queued">,
     reason?: string,
   ): Promise<boolean>;
+  /** Records the run's nonce and sets it `running`, if it's still `queued` or `running`. */
+  begin(id: string, nonce: string): Promise<void>;
 }
 
 /** What the workflow's execution is started with (`startVerifyRun` in the conversation Lambda). */
@@ -157,14 +164,36 @@ export type VerifyRunJob = z.infer<typeof verifyRunJobSchema>;
 
 /**
  * What prepare tells the workflow: whether to start the run task, which base image's (its name
- * in `verify.images`), how often to look at it, the repository (lowercased) whose task role it
- * runs as, and the secret its environment is in.
+ * in `verify.images`), and how often to look at it.
  */
-export type VerifyRunPrepared =
-  { run: false } | { run: true; image: string; polls: number; repo: string; secret: string };
+export type VerifyRunPrepared = { run: false } | { run: true; image: string; polls: number };
+
+/** Why a run's environment secret couldn't be read: the AWS error's name, or what it isn't. */
+async function readEnvironment(
+  read: (secretName: string) => Promise<string>,
+  secretName: string,
+): Promise<{ env: Record<string, string> } | { unreadable: string }> {
+  let text: string;
+  try {
+    text = await read(secretName);
+  } catch (error) {
+    // The name only: the SDK's message can name the secret's ARN.
+    return { unreadable: error instanceof Error ? error.name : "unknown error" };
+  }
+  try {
+    return { env: parseVerifyEnvironmentValue(text) };
+  } catch (error) {
+    // Its messages never quote the value.
+    return { unreadable: error instanceof Error ? error.message : "unknown error" };
+  }
+}
 
 export async function prepareVerifyRun(
-  deps: ControlDeps & { verifyRuns: VerifyRunStore },
+  deps: ControlDeps & {
+    verifyRuns: VerifyRunStore;
+    /** The secret's string value, read with the control task's role. */
+    readVerifyEnvironment: (secretName: string) => Promise<string>;
+  },
   job: VerifyRunJob,
 ): Promise<VerifyRunPrepared> {
   const row = await deps.verifyRuns.get(job.verifyRunId);
@@ -184,6 +213,15 @@ export async function prepareVerifyRun(
   }
   const made = runnerInput(row.setup, scenarios);
   if ("blocked" in made) return blocked(made.blocked);
+  const environment = await readEnvironment(
+    deps.readVerifyEnvironment,
+    SECRET_NAMES.verifyEnvironment(row.repo, row.setup.environment),
+  );
+  if ("unreadable" in environment) {
+    return blocked(
+      `the environment's secret couldn't be read (env_unreadable): ${environment.unreadable}`,
+    );
+  }
 
   const [owner, name] = row.repo.split("/") as [string, string];
   const keys = verifyRunKeys(row.id);
@@ -206,16 +244,20 @@ export async function prepareVerifyRun(
   } finally {
     await work.remove();
   }
-  await deps.store.putText(keys.input, JSON.stringify(made.input));
-  await deps.verifyRuns.settle(row.id, "running");
+  // Recorded before the input holds it, so finish knows it by the time any result can carry it.
+  const nonce = randomBytes(32).toString("hex");
+  await deps.verifyRuns.begin(row.id, nonce);
+  // The environment's values: only fetch and the executor ever mount what's downloaded from here.
+  await deps.store.putText(
+    keys.input,
+    JSON.stringify({ ...made.input, env: environment.env, nonce }),
+  );
   const deadlineMs = made.totalTimeoutMs + RUNNER_START_ALLOWANCE_MS;
   deps.log("verify run prepared", { verifyRunId: row.id, deadlineMs });
   return {
     run: true,
     image: row.setup.image,
     polls: Math.ceil(deadlineMs / (RUNNER_POLL_SECONDS * 1000)),
-    repo: row.repo.toLowerCase(),
-    secret: SECRET_NAMES.verifyEnvironment(row.repo, row.setup.environment),
   };
 }
 
@@ -255,6 +297,8 @@ const scenarioEvidence = {
  */
 const resultSchema = z.object({
   version: z.literal(1),
+  /** The run's nonce, which the run task's executor copies in from the input (NIC-1398). */
+  nonce: z.string().optional(),
   status: z.enum(["completed", "blocked"]),
   blocked: z.object({ reason: z.string().max(64) }).optional(),
   scenarios: z.array(
@@ -308,12 +352,18 @@ export function completedStatus(result: VerifyRunResult): {
   return { status: "passed" };
 }
 
+/** The reason a run is blocked when its result doesn't carry the run's nonce. */
+export const RESULT_UNVERIFIED = "the result doesn't carry this run's nonce (result_unverified)";
+
 /**
  * Records how a run ended, once its task is stopped. `error` is the workflow's error name when a
- * step failed. Only a run still `queued` or `running` changes. A completed result records the
- * run's findings, then settles the run from them (`completedStatus`), with the workflow's error
- * as the reason when a workflow step also failed. Anything else settles it blocked. The call that
- * settles it posts the run's comment (`postVerifyRunComment`).
+ * step failed. First it deletes the run's input, which holds the environment's values (the
+ * bucket's lifecycle rule is the backstop). Only a run still `queued` or `running` changes. A
+ * result without the run's nonce settles it blocked (`RESULT_UNVERIFIED`), and touches no
+ * findings. A completed result records the run's findings, then settles the run from them
+ * (`completedStatus`), with the workflow's error as the reason when a workflow step also failed.
+ * Anything else settles it blocked. The call that settles it posts the run's comment
+ * (`postVerifyRunComment`).
  */
 export async function finishVerifyRun(
   deps: Pick<ControlDeps, "store" | "log" | "github"> & {
@@ -323,7 +373,9 @@ export async function finishVerifyRun(
   verifyRunId: string,
   error?: string,
 ): Promise<void> {
-  const text = await deps.store.getText(verifyRunKeys(verifyRunId).result);
+  const keys = verifyRunKeys(verifyRunId);
+  await deps.store.delete(keys.input);
+  const text = await deps.store.getText(keys.result);
   let reason: string;
   if (text === undefined) {
     reason =
@@ -332,7 +384,9 @@ export async function finishVerifyRun(
         : `the run failed (${error.slice(0, 100)}) and left no result`;
   } else {
     const parsed = readVerifyResult(text);
+    const nonce = (await deps.verifyRuns.get(verifyRunId))?.nonce;
     if (parsed === undefined) reason = "the runner's result couldn't be read";
+    else if (nonce === undefined || parsed.nonce !== nonce) reason = RESULT_UNVERIFIED;
     else if (parsed.status === "blocked") {
       // The runner's code only: the result is untrusted, and the reason is shown on the PR.
       const code =

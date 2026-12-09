@@ -32,6 +32,7 @@ function memoryStore(): ArtifactStore & { objects: Map<string, string> } {
     deleteIfMatch: async () => undefined,
     putFile: async () => undefined,
     getText: async (key) => objects.get(key),
+    delete: async (key) => void objects.delete(key),
   };
 }
 

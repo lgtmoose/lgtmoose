@@ -660,6 +660,10 @@ function harness(setup: Setup = {}) {
     async getText(key) {
       return objects.get(key);
     },
+    async delete(key) {
+      objects.delete(key);
+      etags.delete(key);
+    },
   };
   const runs = memoryRuns();
   const findings = memoryFindings(

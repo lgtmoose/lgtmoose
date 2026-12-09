@@ -94,10 +94,10 @@ describe("verifyRunComment", () => {
   it("has no counts for a run blocked before any scenario ran", () => {
     const body = verifyRunComment(RUN, {
       status: "blocked",
-      reason: "the runner blocked the run (env_unreadable)",
+      reason: "the runner blocked the run (app_not_ready)",
     });
     expect(body).not.toContain("| Passed |");
     expect(body).toContain("### LGTMoose verify run was blocked");
-    expect(body).toContain("Why: the runner blocked the run (env_unreadable).");
+    expect(body).toContain("Why: the runner blocked the run (app_not_ready).");
   });
 });
