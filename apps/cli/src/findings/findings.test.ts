@@ -586,6 +586,18 @@ describe("lgtmoose findings <repo>#<pr>", () => {
     expect(result.stdout).toContain("1 open.");
   });
 
+  it("lists a verify run's findings beside the review's (NIC-1380)", async () => {
+    const verify = { ...finding, id: "a1b2c3d4-0000-4000-8000-000000000001", source: "verify" };
+    const { deps: d } = deps({ reply: { body: { findings: [finding, verify] } } });
+    const result = await run(["findings", "acme/app#232", "--format", "json"], {
+      findingsDeps: async () => d,
+    });
+    expect(JSON.parse(result.stdout).findings.map((f: { id: string }) => f.id)).toEqual([
+      ID,
+      verify.id,
+    ]);
+  });
+
   it("prints JSON or a short list when asked", async () => {
     const { deps: d } = deps({ reply: { body: { findings: [finding] } } });
     const json = await run(["findings", "acme/app#232", "--format", "json"], {

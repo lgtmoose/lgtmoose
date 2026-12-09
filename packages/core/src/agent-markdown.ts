@@ -37,8 +37,11 @@ export interface AgentFinding {
   /** When someone said it's fixed: it waits for the next run's recheck. */
   fixClaimedAt?: string | undefined;
   fixClaimedBy?: string | undefined;
-  /** Who raised it: LGTMoose (`self`), or another reviewer, whose findings are on GitHub. */
-  source?: "self" | "bot" | "human" | undefined;
+  /**
+   * Who raised it: LGTMoose's review (`self`) or verify run (`verify`, NIC-1380), or another
+   * reviewer, whose findings are on GitHub.
+   */
+  source?: "self" | "bot" | "human" | "verify" | undefined;
   /**
    * Whether it can be marked fixed: on a line of a file, on either side of the diff (NIC-1201),
    * which a recheck can check. False
@@ -50,6 +53,15 @@ export interface AgentFinding {
    * it recorded. Left out when no run has since it was raised or last marked fixed.
    */
   blocker?: FindingBlocker | undefined;
+}
+
+/**
+ * Whether it's one of LGTMoose's own, answered with the CLI or the dashboard: a review's, or a
+ * verify run's (NIC-1380). Left out, a review's.
+ */
+export function isOwnFinding(finding: Pick<AgentFinding, "source">): boolean {
+  const source = finding.source ?? "self";
+  return source === "self" || source === "verify";
 }
 
 /** What a review run decided (NIC-1145). */
@@ -225,9 +237,7 @@ export function countsNote(
   listed: readonly Pick<AgentFinding, "severity" | "source" | "status">[],
 ): string | undefined {
   if (decision === undefined) return undefined;
-  const open = listed.filter(
-    (finding) => (finding.source ?? "self") === "self" && finding.status !== "outdated",
-  );
+  const open = listed.filter((finding) => isOwnFinding(finding) && finding.status !== "outdated");
   const of = (severity: AgentFinding["severity"]) =>
     open.filter((finding) => finding.severity === severity).length;
   const more =
@@ -287,7 +297,7 @@ export function agentFindingsMarkdown(input: {
 }): string {
   const cli = input.cli ?? "lgtmoose";
   // Only LGTMoose's own: another reviewer's are on GitHub, and answered there.
-  const findings = input.findings.filter((finding) => (finding.source ?? "self") === "self");
+  const findings = input.findings.filter(isOwnFinding);
   const lines = [`# LGTMoose findings on ${input.repo}#${input.number}`, ""];
   if ("decision" in input) {
     lines.push(decisionLine(input.decision), "");
@@ -326,7 +336,11 @@ export function agentFindingsMarkdown(input: {
     lines.push(
       `- Category: ${plainLine(finding.ruleCategory)}${isProtectedCategory(finding.ruleCategory) ? " (protected: closes only when the fix is confirmed in a changed file)" : ""}`,
     );
-    if (finding.recheckable === false) {
+    if (finding.source === "verify") {
+      lines.push(
+        "- Answer: a verify run's failed scenario. It can't be marked fixed: it closes when a later verify run (`@lgtmoose verify`) passes the scenario. If it doesn't apply, decline it with a reason",
+      );
+    } else if (finding.recheckable === false) {
       lines.push(
         "- Answer: this one can't be marked fixed (it isn't on a line of a file in the pull request's diff, so a review can't check it again). If it doesn't apply, decline it with a reason; otherwise fix it and leave it for a review to raise again or not",
       );

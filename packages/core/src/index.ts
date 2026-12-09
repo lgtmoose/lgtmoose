@@ -180,6 +180,7 @@ export {
   agentFindingsMarkdown,
   agentRunSchema,
   countsNote,
+  isOwnFinding,
   decisionCounts,
   decisionLine,
   outcomeLabel,
