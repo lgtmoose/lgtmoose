@@ -124,7 +124,10 @@ export interface Redactor {
  *   `return_to=` parameters do);
  * - base64-encoded, standard or URL-safe, at any alignment inside longer base64 text, and
  *   wrapped at 64 or 76 columns;
- * - for a multi-line value (a PEM key), line by line, each line trimmed;
+ * - for a multi-line value (a PEM key, lines ended by LF, CRLF or CR alone), each line of 6
+ *   characters or more, trimmed, in every form of text the whole value is matched in (see
+ *   `textForms`: as it is, made plain, JSON-escaped, trimmed and collapsed), and decoded the
+ *   same ways from the text. A line's base64 isn't matched on its own;
  * - trimmed, and with each run of whitespace inside it as any run of whitespace, so a value that
  *   an app trims, or that a page's text collapses (a tab shown as a space), is still matched. The
  *   trimmed value's base64 is matched too;
@@ -154,23 +157,21 @@ export function createRedactor(values: Iterable<string>): Redactor {
   const short = new Set<string>();
   for (const value of values) {
     if (value.trim() === "") continue;
-    // The value as untrusted text shows it once plain, trimmed: plain text has a newline for a
-    // carriage return, and a value's trailing `\r` mustn't take the line's own newline with it.
-    const plain = sanitize(value).trim();
-    const forms = [value, plain, JSON.stringify(value).slice(1, -1), value.trim()];
-    forms.push(collapse(value), collapse(plain));
-    if (value.includes("\n")) {
-      // Each line trimmed: an indented value's lines would otherwise all start with the same
-      // spaces, one group for the matcher to look through at every indented place. A line as
-      // written, indent included, holds its trimmed form, so it's still found.
-      for (const line of value.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (trimmed.length >= MIN_SUBSTRING_LENGTH) forms.push(trimmed);
-      }
-    }
-    for (const form of forms) {
+    for (const form of textForms(value)) {
       if (form.trim() === "") continue;
       (form.length >= MIN_SUBSTRING_LENGTH ? long : short).add(form);
+    }
+    // Each line of a multi-line value gets the same forms as the whole value, so a line is still
+    // matched once its whitespace is collapsed, or when lines end with `\r` alone. Each line is
+    // trimmed first: an indented value's lines would otherwise all start with the same spaces,
+    // and a line written with its indent holds its trimmed form. Lines shorter than 6 characters
+    // aren't matched on their own, so a line such as `}` doesn't blank out every `}` token.
+    if (LINE_BREAK.test(value)) {
+      for (const line of value.split(LINE_BREAK)) {
+        for (const form of textForms(line.trim())) {
+          if (form.trim().length >= MIN_SUBSTRING_LENGTH) long.add(form);
+        }
+      }
     }
     // Base64 of the value as it is, and trimmed, as an app that trims it would encode it.
     for (const encoded of new Set([value, value.trim()])) {
@@ -295,6 +296,27 @@ export function createRedactor(values: Iterable<string>): Redactor {
         return out + part + (typeof value === "string" ? text(value) : String(value));
       }, ""),
   };
+}
+
+/** A line break: CRLF, LF, or CR alone (which the plain text shows as a newline). */
+const LINE_BREAK = /\r\n|\r|\n/;
+
+/**
+ * Every form of a string matched as text, for a whole value and for each of its lines alike: as
+ * it is; as untrusted text shows it once plain, trimmed (plain text has a newline for a carriage
+ * return, and a trailing `\r` mustn't take the line's own newline with it); JSON-escaped;
+ * trimmed; and with each run of whitespace as one space, as it is and once plain.
+ */
+function textForms(text: string): string[] {
+  const plain = sanitize(text).trim();
+  return [
+    text,
+    plain,
+    JSON.stringify(text).slice(1, -1),
+    text.trim(),
+    collapse(text),
+    collapse(plain),
+  ];
 }
 
 /**
@@ -719,10 +741,10 @@ const B1 = 131;
 const B2 = 137;
 
 /** Both hashes as one number: below 2^52, so exact. */
-const hashKey = (h1: number, h2: number) => h1 * P2 + h2;
+export const hashKey = (h1: number, h2: number) => h1 * P2 + h2;
 
 /** Two polynomial hashes of a form, and the base to the power of its length for each. */
-interface FormHash {
+export interface FormHash {
   length: number;
   h1: number;
   h2: number;
@@ -730,7 +752,7 @@ interface FormHash {
   pow2: number;
 }
 
-function* formHash(form: string): Steps<FormHash> {
+export function* formHash(form: string): Steps<FormHash> {
   let h1 = 0;
   let h2 = 0;
   let pow1 = 1;

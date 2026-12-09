@@ -25,7 +25,14 @@ import {
   spawnReaper,
   startProcess,
 } from "./process.js";
-import { MAX_CLEAN_WINDOW, OutOfTime, REDACTED, createRedactor } from "./redact.js";
+import {
+  MAX_CLEAN_WINDOW,
+  OutOfTime,
+  REDACTED,
+  createRedactor,
+  formHash,
+  hashKey,
+} from "./redact.js";
 import { EXIT_CODES, exitCodeFor } from "./exit-codes.js";
 import { SLICE_MS, paced } from "./steps.js";
 import { sanitize } from "./text.js";
@@ -1307,6 +1314,73 @@ describe("matching an indented value", () => {
       `config:\n        ${REDACTED}\nnext: 1`,
     );
     expect(redactor.clean(`config:\n${yaml}\n`)).toBe(`config:\n${REDACTED}\n`);
+  });
+});
+
+describe("a line of a multi-line value", () => {
+  it("is matched once its whitespace is collapsed: a tab, or two spaces, shown as one", () => {
+    for (const inner of ["\t", "  "]) {
+      const redactor = createRedactor([`header line\nuser:${inner}secretpass99`]);
+      expect(redactor.clean("page: user: secretpass99 end")).toBe(`page: ${REDACTED} end`);
+      expect(redactor.clean(`log user:${inner}secretpass99 end`)).toBe(`log ${REDACTED} end`);
+    }
+  });
+
+  it("is matched when lines end with CR alone, or CRLF", () => {
+    for (const end of ["\r", "\r\n"]) {
+      const redactor = createRedactor([`header line${end}secretpass99${end}more text here`]);
+      expect(redactor.clean("got secretpass99 here")).toBe(`got ${REDACTED} here`);
+    }
+  });
+});
+
+describe("the hashes of long forms", () => {
+  /** Both hashes of a form. */
+  const hashOf = (form: string) => {
+    const steps = formHash(form);
+    for (;;) {
+      const next = steps.next();
+      if (next.done) return next.value;
+    }
+  };
+
+  it("match only on both hashes, not on their sum", () => {
+    // Two forms of the same length and first characters whose two hashes add up the same.
+    const a = "collide-whztzzgqknbnvidgxvuijdwknnk";
+    const b = "collide-oddytadwoffkuxujphczaauiyct";
+    const ha = hashOf(a);
+    const hb = hashOf(b);
+    expect(a).toHaveLength(b.length);
+    expect(ha.h1 + ha.h2).toBe(hb.h1 + hb.h2);
+    expect(hashKey(ha.h1, ha.h2)).not.toBe(hashKey(hb.h1, hb.h2));
+    expect(createRedactor([a]).clean(`x ${b} y`)).toBe(`x ${b} y`);
+    expect(createRedactor([a]).clean(`x ${a} y`)).toBe(`x ${REDACTED} y`);
+  });
+
+  it("are all made even when a read stops while it hashes them", async () => {
+    // Forms over 32 characters that start the same: as it is, JSON-escaped and collapsed. The
+    // text holds the collapsed one, hashed last.
+    const value = "secretvalue-abcdef\tghijklmnop-0123456789-xyz";
+    const text = "head secretvalue-abcdef ghijklmnop-0123456789-xyz tail";
+    const expected = `head ${REDACTED} tail`;
+    const count = async () => {
+      let steps = 0;
+      await createRedactor([value]).prepare(text, async () => {
+        steps++;
+      });
+      return steps;
+    };
+    const all = await count();
+    for (let k = 1; k <= all; k++) {
+      const redactor = createRedactor([value]);
+      let steps = 0;
+      await expect(
+        redactor.prepare(text, async () => {
+          if (++steps === k) throw new OutOfTime();
+        }),
+      ).rejects.toThrow(OutOfTime);
+      expect(redactor.clean(text)).toBe(expected);
+    }
   });
 });
 

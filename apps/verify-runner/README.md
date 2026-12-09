@@ -300,7 +300,9 @@ names no host, since the page chose it: it says a host the step needed was refus
       alignments inside longer base64, with the characters that also hold the bytes around the
       value left as they are, and wrapped at 64 or 76 columns, as `openssl base64` and `base64`
       write it;
-    - each line of a multi-line value, trimmed;
+    - each line of a multi-line value (lines ended by LF, CRLF or CR alone), trimmed, in every
+      form of text the whole value is matched in (as it is, plain, JSON-escaped and collapsed,
+      and decoded from the text the same ways), but not its base64 on its own;
     - trimmed, and with each run of whitespace inside it matching any run of up to 8 whitespace
       characters, so a value with a trailing space or `\r` that the app trims, or a tab that a
       page's text shows as a space, is still caught. The trimmed value's base64 is matched too
@@ -370,8 +372,10 @@ names no host, since the page chose it: it says a host the step needed was refus
     not one compare per form: a value that repeats one character (4 KiB of zeros, in a page of
     zeros) is found in linear time, and so is an indented value whose thousand lines start with
     the same spaces (each line is matched trimmed, too). The work is linear in the text times
-    the number of distinct lengths in a group: distinct lengths that share a start add up fast,
-    so that's at most about 250 for one value of 32 KiB, and a few thousand for 200 of them. A group's
+    the number of distinct lengths in a group. Distinct lengths that share a start add up fast:
+    a value of n characters gives at most about 2·√n from its lines and what an escape leaves of
+    them (about 360 for 32 KiB, about 5,000 for 200 such values), and more only if its lines are
+    full of characters that JSON escapes, whose JSON forms are longer. A group's
     hashes are made, in steps, the first time the text holds its first characters, so the many
     forms that never come up (a PEM key's base64 at each alignment) cost nothing.
   - **Any length.** The matcher is a plain multi-string search, not a regular expression, so a
