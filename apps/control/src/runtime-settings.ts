@@ -26,7 +26,14 @@ export const RUNTIME_READS = {
   control: ["budgets", "shadow", "maxReplyJudgements", "maxExplanations", "learnings", "tickets"],
   conversation: ["shadow", "maxExplanations", "commandHint", "learnings"],
   dispatch: ["reviewDebounceSeconds"],
-  reconcile: ["budgets", "shadow", "reconcileLookbackHours", "feedback", "learnings"],
+  reconcile: [
+    "budgets",
+    "shadow",
+    "reconcileIntervalMinutes",
+    "reconcileLookbackHours",
+    "feedback",
+    "learnings",
+  ],
   learningsSync: ["shadow"],
 } as const;
 
@@ -57,6 +64,8 @@ export function readRuntimeFile(env: Env, sections: readonly string[]): Record<s
       maxExplanations: number("LGTMOOSE_MAX_EXPLANATIONS"),
       commandHint: readCommandHint(env),
       reviewDebounceSeconds: number("LGTMOOSE_REVIEW_DEBOUNCE_SECONDS"),
+      // Not overridable: the deployed schedule, so the lookback rule is checked against it.
+      reconcileIntervalMinutes: number("RECONCILE_INTERVAL_MINUTES"),
       reconcileLookbackHours: number("RECONCILE_LOOKBACK_HOURS"),
       feedback: {
         acceptanceThreshold: number("FEEDBACK_ACCEPTANCE_THRESHOLD"),

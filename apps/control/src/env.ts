@@ -295,20 +295,6 @@ export function readReviewSettings(env: Env): ReviewSettings {
 }
 
 /**
- * The most pending learnings one author may have in an org, from
- * `LGTMOOSE_MAX_PENDING_LEARNINGS` (`learnings.maxPendingPerAuthor`). Unset: the policy's default.
- */
-export function readMaxPendingLearnings(env: Env): number | undefined {
-  const value = env.LGTMOOSE_MAX_PENDING_LEARNINGS?.trim() ?? "";
-  if (value === "") return undefined;
-  const limit = Number(value);
-  if (!Number.isSafeInteger(limit) || limit < 1) {
-    throw new Error("LGTMOOSE_MAX_PENDING_LEARNINGS must be a whole number of at least 1.");
-  }
-  return limit;
-}
-
-/**
  * The cost cap of one bootstrap from review history, in USD, from
  * `LGTMOOSE_BOOTSTRAP_MAX_COST_USD` (`learnings.bootstrapMaxCostUsd`, NIC-1080). Unset: the default.
  */
@@ -320,21 +306,6 @@ export function readBootstrapMaxCost(env: Env): number | undefined {
     throw new Error("LGTMOOSE_BOOTSTRAP_MAX_COST_USD must be a number of dollars, 0 or more.");
   }
   return cap;
-}
-
-/**
- * On how many PRs a pattern must be rejected before a learning is proposed, from
- * `LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD` (`learnings.repeatThreshold`, NIC-1081). Unset: the
- * default, 2.
- */
-export function readRepeatThreshold(env: Env): number | undefined {
-  const value = env.LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD?.trim() ?? "";
-  if (value === "") return undefined;
-  const threshold = Number(value);
-  if (!Number.isSafeInteger(threshold) || threshold < 2) {
-    throw new Error("LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD must be a whole number of at least 2.");
-  }
-  return threshold;
 }
 
 /**

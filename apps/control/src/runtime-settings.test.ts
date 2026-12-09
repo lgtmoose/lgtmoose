@@ -89,6 +89,45 @@ describe("readRuntimeFile", () => {
 });
 
 describe("RUNTIME_READS", () => {
+  // Each reader's sections, so dropping one (its overrides then silently not applied) fails here.
+  it.each([
+    [
+      "control",
+      ["budgets", "shadow", "maxReplyJudgements", "maxExplanations", "learnings", "tickets"],
+    ],
+    ["conversation", ["shadow", "maxExplanations", "commandHint", "learnings"]],
+    ["dispatch", ["reviewDebounceSeconds"]],
+    [
+      "reconcile",
+      [
+        "budgets",
+        "shadow",
+        "reconcileIntervalMinutes",
+        "reconcileLookbackHours",
+        "feedback",
+        "learnings",
+      ],
+    ],
+    ["learningsSync", ["shadow"]],
+  ] as const)("has the %s reader read exactly its sections", (reader, sections) => {
+    expect([...RUNTIME_READS[reader]].sort()).toEqual([...sections].sort());
+  });
+
+  it("has no reader the table above leaves out", () => {
+    expect(Object.keys(RUNTIME_READS).sort()).toEqual(
+      ["control", "conversation", "dispatch", "learningsSync", "reconcile"].sort(),
+    );
+  });
+
+  it("checks the lookback against the deployed interval in the reconciler", () => {
+    const env = { RECONCILE_INTERVAL_MINUTES: "180", RECONCILE_LOOKBACK_HOURS: "24" };
+    const file = readRuntimeFile(env, RUNTIME_READS.reconcile);
+    expect(runtimeWithOverrides(file, {}).reconcileIntervalMinutes).toBe(180);
+    expect(() => runtimeWithOverrides(file, { reconcileLookbackHours: 2 })).toThrow(
+      /reconcileIntervalMinutes/,
+    );
+  });
+
   it("lets an override fail only the components that read its section", () => {
     const overrides = { "budgets.monthlyUsd": -1 };
     expect(() =>
