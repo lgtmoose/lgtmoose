@@ -15,6 +15,7 @@ export {
   blockerLine,
   blockerText,
   isBlockerReason,
+  isOwnFinding,
   readBlocker,
   type BlockerReason,
   type BlockerText,
@@ -72,8 +73,11 @@ export const agentFindingSchema = z.object({
   /** When someone said it's fixed: it waits for the next run's recheck. */
   fixClaimedAt: z.string().optional(),
   fixClaimedBy: z.string().optional(),
-  /** Who raised it: LGTMoose (`self`), or another reviewer, whose findings are on GitHub. */
-  source: z.enum(["self", "bot", "human"]).optional(),
+  /**
+   * Who raised it: LGTMoose's review (`self`) or verify run (`verify`, NIC-1380), or another
+   * reviewer, whose findings are on GitHub.
+   */
+  source: z.enum(["self", "bot", "human", "verify"]).optional(),
   /** Whether it can be marked fixed: on a line of a file, either side, which a recheck can check. */
   recheckable: z.boolean().optional(),
   /**

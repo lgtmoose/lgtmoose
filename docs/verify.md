@@ -4,7 +4,7 @@ A verify run starts a pull request's own app in an isolated runner, with a named
 
 LGTMoose never runs pull request code otherwise. That's a core security property, so verify runs are off by default and need an explicit opt-in at two levels: the deployment and the repository.
 
-> **Status: the runner runs with the environment, but nothing is posted.** On AWS an accepted `@lgtmoose verify` starts the isolated runner ([below](#the-runner)) on the head commit with the named environment's values, and its result is stored with the run's artifacts. A run the runner completed stays `running`: no run is recorded as passed or failed yet. Later releases read the results and post them. Under docker compose nothing starts the runner yet: an accepted request is recorded as `blocked` with the reason "runner not deployed".
+> **Status: runs report on the pull request.** On AWS an accepted `@lgtmoose verify` starts the isolated runner ([below](#the-runner)) on the head commit with the named environment's values. When it ends, the run is recorded as passed, failed or blocked, its failed scenarios become findings, and it posts its own comment on the pull request ([Results](#results)). Under docker compose nothing starts the runner yet: an accepted request is recorded as `blocked` with the reason "runner not deployed".
 
 Verify runs are not the same as two other things with similar names:
 
@@ -64,7 +64,7 @@ verify:
 | `environment`     | The named environment the run gets. A name, never a value.                                                                                            |
 | `hosts`           | Egress hosts the app needs. Each must also be in the deployment's `verify.hosts`. GitHub's hosts are refused.                                         |
 | `branches`        | Base branches whose pull requests may start a run.                                                                                                    |
-| `blocking`        | `true`: a failed run blocks the merge. `false` by default: results are advice.                                                                        |
+| `blocking`        | `true`: a failed run blocks the merge ([Results](#results)). `false` by default: results are advice.                                                  |
 
 The block is read from the **tip of the pull request's base branch**, never from the pull request. A pull request that adds or edits `verify:` on its own branch doesn't turn verify runs on, and doesn't change how its own run works: the run uses the base branch's block, and the reply says so. An invalid block never fails a review; `@lgtmoose verify` names its bad keys (the first five, and how many more), or says the file isn't valid YAML, or isn't a file it can read (a directory, a submodule, a symlink out of the repository, or over 1 MB).
 
@@ -129,7 +129,7 @@ On AWS the run is recorded as `queued`, and the conversation Lambda starts its e
 2. **The runner's URLs.** The presign Lambda signs a GET for the checkout, a GET for the input, and a PUT for the result (`runs/<run>/verify-result.json`), each for that run's object only, valid for 50 minutes. They're the runner task's only way into the bucket.
 3. **The runner.** The workflow starts the runner task with those URLs and the name of the environment's secret, and nothing else, as the repository's own runner role ([Security](#security)). It reads the environment's secret through the Secrets Manager VPC endpoint, downloads the checkout and the input, runs the app and the scenarios with the environment's values, and uploads its result. A secret it can't read, for example one never set with `lgtmoose verify env set`, blocks the run (`env_unreadable`) before anything starts. If ECS starts no task, for example for lack of capacity, the run is recorded as `blocked` with the reason "the runner task didn't start"; a repository with no runner role, for example one removed from `verify.repos` after the run was accepted, with "no runner role for this repository".
 4. **The stop.** The workflow looks at the task every 30 seconds. When the task has stopped, when ECS no longer describes it, or when it outlives its time limit plus 10 minutes for its start, the workflow stops it (ECS `StopTask`). It stops it after every run, also one that ended on its own. It stops only the task its start returned: if a start is retried after a server error, or times out after ECS started a task, that other task is never looked at or stopped, and only the runner's own time limit ends it.
-5. **Finish.** The control task records a run that was blocked, with the runner's reason, or when there's no result or it can't be read. A run the runner completed stays `running`: its result isn't read into a pass or a fail yet.
+5. **Finish.** The control task records a run that was blocked, with the runner's reason, or when there's no result or it can't be read. A run the runner completed is recorded as `failed` when a scenario failed, `passed` when every scenario passed, and else `blocked`. Then it posts the run's comment ([Results](#results)).
 
 The input the runner gets, from the base branch's block:
 
@@ -138,9 +138,31 @@ The input the runner gets, from the base branch's block:
 - **The scenarios** are the ones kept with the head's verification plan ([Scenarios](#scenarios)). A head with none is recorded as `blocked` and nothing starts.
 - **The environment.** The input the control task writes has an empty `env`; the runner task fills it with the environment's variables, so the values never pass through the control task or the artifact bucket. The runner redacts every value from its result. The result JSON is kept with the run's artifacts.
 
-The reply says the run started. Nothing is posted when it ends yet: the run's status is in `verify_runs`, and its result in the artifact bucket.
+The reply says the run started. When the run ends, at prepare or at finish, it posts its own comment ([Results](#results)). Its status is in `verify_runs`, and its result in the artifact bucket.
 
 For a base branch that isn't the default branch, the row doesn't keep the default branch's commit whose block listed the base branch. That check only decides whether the run may start; the run is set up entirely from the base branch's block, whose commit the row keeps. Keeping the other commit would need another database migration, so it's left for when results are posted.
+
+## Results
+
+A run that ends posts one comment on the pull request, as the installation the pull request's row records. In shadow mode the comment is logged instead. It's posted once: only the step that records the run's end posts it, and a failed post is logged, not tried again. The comment shows:
+
+- whether the run passed, failed or was blocked, on which commit, and why when it was blocked;
+- how many scenarios passed, failed and were blocked;
+- the failed scenarios, by ID;
+- the blocked scenarios, by ID, each with the runner's reason code, such as `app_not_ready` or `host_refused`. A blocked scenario never counts as a pass or a failure;
+- whether this run's findings block the merge (`verify.blocking` when the run was accepted).
+
+The runner's result is untrusted: the app runs beside the runner and could write it. So the comment shows only counts, scenario IDs in the scenario format (lowercase kebab-case), and the runner's own reason codes. It never shows a scenario's title or message, its steps, the page's errors, a screenshot or the app's output. Anything else in the result is left out: a blocked scenario whose ID isn't in the scenario format is shown as "a scenario that couldn't be read", and a reason that isn't one of the runner's codes isn't shown.
+
+Each failed scenario becomes a finding, raised by the verify run, with no file or line. It carries the scenario's steps and the page's console and network errors, which the runner redacted of the environment's values, never a screenshot or the app's output. `lgtmoose findings` and the dashboard list it with LGTMoose's own findings. It closes when a later verify run on the pull request passes the same scenario ID, or when a person declines it from the dashboard or `lgtmoose findings ack`. It can't be marked fixed: no review checks it again.
+
+**The decision.** By default a verify run doesn't change the review's decision: its findings are should-fix findings that no decision counts. With `verify.blocking: true` at the base when the run was accepted, its findings are raised as blocking, and each open one counts as a blocking finding in the review's decision, with a reason in the summary. The decision counts each finding at the severity it was raised with, not the current setting: turning `verify.blocking` off doesn't release open blocking findings. A later verify run that passes the scenario closes one, a later run that fails it again raises it at that run's setting, and a person can decline it.
+
+Not covered:
+
+- **The decision follows at the next review.** A verify run posts its comment but no review, check run or label. A blocking failure changes the decision when the pull request is next reviewed, for example after a push or `@lgtmoose full review`. `@lgtmoose review` on a head that's already reviewed only says so, and doesn't decide again.
+- **No review thread.** A verify finding has no inline comment, so it can't be resolved on GitHub. Decline it instead.
+- **Renamed scenarios.** Findings match by scenario ID only. If the planner renames a scenario, its finding stays open until a person declines it.
 
 ## The runner
 
@@ -173,7 +195,7 @@ How good the scenarios are isn't checked: a scenario that passes the format can 
 - **No access from the review path.** No review task, control task or Lambda role can read `lgtmoose/verify/*`. Only the runner's per-repository roles can, each only `lgtmoose/verify/<owner>/<repo>/*` for its own repository. The conversation Lambda only learns which repositories may ask, and the hosts the deployment approves. The control task only learns which repositories may ask.
 - **The runner reads its own repository's environments only.** The verify workflow starts each run as its repository's runner role, picked by a fixed map from repository to role in the workflow's definition. To start the runner, the workflow may pass only those roles and the runner's execution role. It also passes the control task's roles, for prepare and finish. A run's role reads only its repository's environments, and reaches neither GitHub nor the database: its security group reaches only its own proxy, the VPC endpoints and S3. It reaches a model API only if you list one in `verify.hosts`. CDK tests check each. In S3 it reaches only its run's three presigned URLs.
 - **A run can read every environment of its repository.** The runner reads only the one the run names, but the app runs in the same task and can use the task's role too, so it can read any of its repository's environments. That's accepted: environments hold test or staging credentials only.
-- **The result is untrusted.** The app runs as the same user as the runner, in the same task, so it can reach the runner's result URL and write that run's result itself. Nothing reads more than the result's status and reason code, and no run is recorded as passed or failed yet; whatever turns results into findings has to treat them as untrusted evidence.
+- **The result is untrusted.** The app runs as the same user as the runner, in the same task, so it can reach the runner's result URL and write that run's result itself. So it can make its own run pass, fail or look blocked. The result is read against the runner's result format, its text goes into findings only as plain, capped lines, and the run's comment shows only counts, scenario IDs and reason codes ([Results](#results)).
 - **Who starts a run.** Only the conversation Lambda may start the verify workflow (`states:StartExecution` on that state machine only), and only for a request it accepted. The workflow may start the control and runner tasks, pass the runner's execution role and the per-repository runner roles, look at and stop tasks in the cluster, and invoke the presign Lambda.
 - **Branch tips decide.** The `verify:` block, its branches, its environment and its hosts are read from the tip of the base branch, and the default branch's block from its tip. A pull request can't change them for its own run.
 - **Forks never run,** nor does anyone without write access.

@@ -86,10 +86,14 @@ describe("runnerInput: a run's setup as the runner's input", () => {
 
 function fakeStore(row: VerifyRunRow | undefined) {
   const settled: { status: string; reason?: string }[] = [];
+  let status = row?.status;
   const store: VerifyRunStore = {
-    get: async (id) => (id === row?.id ? row : undefined),
-    settle: async (_id, status, reason) => {
-      settled.push({ status, ...(reason === undefined ? {} : { reason }) });
+    get: async (id) => (id === row?.id && status !== undefined ? { ...row, status } : undefined),
+    settle: async (_id, next, reason) => {
+      settled.push({ status: next, ...(reason === undefined ? {} : { reason }) });
+      const changed = status === "queued" || status === "running";
+      if (changed) status = next;
+      return changed;
     },
   };
   return { store, settled };
@@ -104,6 +108,8 @@ afterEach(async () => {
 });
 
 function fakeDeps(objects: Map<string, string>) {
+  const comments: { installationId: number; target: unknown; body: string }[] = [];
+  const logged: string[] = [];
   const cloned: unknown[] = [];
   const archived: string[][] = [];
   const files: string[] = [];
@@ -117,7 +123,14 @@ function fakeDeps(objects: Map<string, string>) {
         files.push(key);
       },
     },
-    github: async (installationId: number) => ({ token: async () => `token-${installationId}` }),
+    github: async (installationId: number) => ({
+      token: async () => `token-${installationId}`,
+      conversation: {
+        comment: async (target: unknown, body: string) => {
+          comments.push({ installationId, target, body });
+        },
+      },
+    }),
     cloneUrl: (owner: string, repo: string) => `https://github.com/${owner}/${repo}.git`,
     clone: async (options: { dir: string }) => {
       cloned.push(options);
@@ -128,9 +141,11 @@ function fakeDeps(objects: Map<string, string>) {
       archived.push(await readdir(dir));
     },
     workDir: async () => ({ dir: work, remove: async () => undefined }),
-    log: () => undefined,
+    log: (message: string) => {
+      logged.push(message);
+    },
   } as unknown as ControlDeps;
-  return { deps, cloned, archived, files };
+  return { deps, cloned, archived, files, comments, logged };
 }
 
 const ROW: VerifyRunRow = {
@@ -140,6 +155,8 @@ const ROW: VerifyRunRow = {
   headSha: HEAD,
   setup: SETUP,
   status: "queued",
+  blocking: false,
+  installationId: 7,
 };
 
 describe("prepareVerifyRun: the checkout and the input, in the run's own objects", () => {
@@ -202,6 +219,14 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
       },
     ]);
     expect(f.cloned).toEqual([]);
+    // It ended, so it says so on the PR.
+    expect(f.comments).toEqual([
+      {
+        installationId: 7,
+        target: { owner: "acme", repo: "web", number: 12 },
+        body: expect.stringContaining("the verification planner wrote none"),
+      },
+    ]);
   });
 
   it("starts nothing for a run that's already settled", async () => {
@@ -214,6 +239,7 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
       ),
     ).resolves.toEqual({ run: false });
     expect(runs.settled).toEqual([]);
+    expect(f.comments).toEqual([]);
   });
 });
 
@@ -235,12 +261,13 @@ describe("finishVerifyRun: settles the run from its result", () => {
         recorded.push({ failed: [], passed: [...ids] });
       },
     };
+    const f = fakeDeps(objects);
     await finishVerifyRun(
-      { ...fakeDeps(objects).deps, verifyRuns: runs.store, verifyFindings },
+      { ...f.deps, verifyRuns: runs.store, verifyFindings },
       ID,
       ...(error === undefined ? [] : [error]),
     );
-    return { settled: runs.settled, recorded };
+    return { settled: runs.settled, recorded, comments: f.comments, logged: f.logged };
   };
   const finish = async (result: string | undefined, error?: string) =>
     (await finishWith({ ...ROW, status: "running" }, result, error)).settled;
@@ -269,6 +296,28 @@ describe("finishVerifyRun: settles the run from its result", () => {
       { failed: [], passed: ["f-old"] },
     ]);
     expect(settled).toEqual([{ status: "failed" }]);
+  });
+
+  it("posts the run's comment once it's settled, as the PR's installation", async () => {
+    const { comments } = await finishWith(
+      { ...ROW, status: "running" },
+      completed([ran("home", "pass"), ran("cart", "fail")]),
+    );
+    expect(comments).toEqual([
+      {
+        installationId: 7,
+        target: { owner: "acme", repo: "web", number: 12 },
+        body: expect.stringContaining("| 1 | 1 | 0 |"),
+      },
+    ]);
+  });
+
+  it("posts nothing for a PR with no row, and says so", async () => {
+    const row: VerifyRunRow = { ...ROW, status: "running" };
+    delete row.installationId;
+    const { comments, logged } = await finishWith(row, completed([ran("home", "pass")]));
+    expect(comments).toEqual([]);
+    expect(logged).toContain("verify run comment not posted: the pull request has no row");
   });
 
   it("settles it passed only when every scenario passed", async () => {
@@ -305,6 +354,11 @@ describe("finishVerifyRun: settles the run from its result", () => {
     expect(settled).toEqual([]);
   });
 
+  it("posts nothing again when a finish finds the run already settled", async () => {
+    const { comments } = await finishWith({ ...ROW, status: "blocked" }, undefined);
+    expect(comments).toEqual([]);
+  });
+
   it("keeps the runner's own reason for a run it blocked", async () => {
     const blocked = JSON.stringify({
       version: 1,
@@ -314,6 +368,21 @@ describe("finishVerifyRun: settles the run from its result", () => {
     });
     expect(await finish(blocked)).toEqual([
       { status: "blocked", reason: "the runner blocked the run (app_not_ready)" },
+    ]);
+  });
+
+  it("keeps a runner reason only as a reason code: the result is untrusted", async () => {
+    const blocked = JSON.stringify({
+      version: 1,
+      status: "blocked",
+      blocked: { reason: "@team see http://x" },
+      scenarios: [],
+    });
+    expect(await finish(blocked)).toEqual([
+      {
+        status: "blocked",
+        reason: "the runner blocked the run (a reason that isn't a reason code)",
+      },
     ]);
   });
 

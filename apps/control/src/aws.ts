@@ -890,6 +890,20 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
         return rows.length;
       });
     },
+    async openVerifyBlocking(pullRequestId) {
+      const rows = await db
+        .select({ id: findings.id })
+        .from(findings)
+        .where(
+          and(
+            eq(findings.pullRequestId, pullRequestId),
+            eq(findings.source, "verify"),
+            eq(findings.status, "open"),
+            eq(findings.severity, "blocking"),
+          ),
+        );
+      return rows.length;
+    },
     async retiredShadowFindings(pullRequestId) {
       const rows = await db
         .select({ fingerprint: findings.fingerprint })

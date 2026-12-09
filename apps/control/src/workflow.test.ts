@@ -1738,6 +1738,20 @@ describe("post", () => {
     expect(second.coveredBy).toBeUndefined();
   });
 
+  it("requests changes for the PR's open blocking verify findings (NIC-1380)", async () => {
+    const h = harness();
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ findings: [] })));
+    const asked: string[] = [];
+    h.deps.findings.openVerifyBlocking = async (pullRequestId) => {
+      asked.push(pullRequestId);
+      return 1;
+    };
+    const result = await post(h.deps, RUN_ID, as(TASK_A));
+    expect(result).toMatchObject({ posted: true, event: "REQUEST_CHANGES" });
+    expect(asked).toEqual([h.runs.runs.get(RUN_ID)?.pullRequestId]);
+  });
+
   it("lists the reviews that could cover a run by their completeness and state", () => {
     const review = (complete: boolean, state = "COMMENTED", run = RUN_ID) => ({
       marker: reviewMarker(run, complete),

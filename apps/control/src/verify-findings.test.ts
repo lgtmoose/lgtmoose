@@ -151,15 +151,22 @@ describe("verifyOutcome", () => {
 });
 
 describe("recordVerifyFindings with a fake store", () => {
-  const RUN = { id: "run-2", repo: "acme/web", prNumber: 4, headSha: LATER };
+  const RUN = { id: "run-2", repo: "acme/web", prNumber: 4, headSha: LATER, blocking: false };
 
   function fake(open: OpenVerifyFinding[] | undefined) {
     const calls: unknown[] = [];
     const store: VerifyFindingStore = {
       openVerifyFindings: async () =>
         open === undefined ? undefined : { pullRequestId: "pr-1", findings: open },
-      async raiseVerifyFindings(pullRequestId, verifyRunId, headSha, raised) {
-        calls.push(["raise", pullRequestId, verifyRunId, headSha, raised.map((f) => f.scenarioId)]);
+      async raiseVerifyFindings(pullRequestId, verifyRunId, headSha, raised, severity) {
+        calls.push([
+          "raise",
+          pullRequestId,
+          verifyRunId,
+          headSha,
+          raised.map((f) => f.scenarioId),
+          severity,
+        ]);
       },
       async closeVerifyFindings(ids, headSha) {
         calls.push(["close", [...ids], headSha]);
@@ -182,9 +189,19 @@ describe("recordVerifyFindings with a fake store", () => {
       read([passed("login"), failed("cart"), passed("search"), { id: "x", verdict: "blocked" }]),
     );
     expect(calls).toEqual([
-      ["raise", "pr-1", "run-2", LATER, ["cart"]],
+      ["raise", "pr-1", "run-2", LATER, ["cart"], "should_fix"],
       ["close", ["f-login"], LATER],
     ]);
+  });
+
+  it("raises them blocking for a run with verify.blocking", async () => {
+    const { store, calls } = fake([]);
+    await recordVerifyFindings(
+      { verifyFindings: store, log: () => undefined },
+      { ...RUN, blocking: true },
+      read([failed("cart")]),
+    );
+    expect(calls[0]).toEqual(["raise", "pr-1", "run-2", LATER, ["cart"], "blocking"]);
   });
 
   it("records nothing for a blocked run, or a PR with no row", async () => {
@@ -238,7 +255,7 @@ describe("verify findings in Postgres", () => {
     pullId = pull?.id ?? "";
   });
 
-  async function verifyRun(headSha: string) {
+  async function verifyRun(headSha: string, blocking = false) {
     const [row] = await db
       .insert(verifyRuns)
       .values({
@@ -251,11 +268,11 @@ describe("verify findings in Postgres", () => {
         requestKey: `k-${Math.random()}`,
         environment: "staging",
         setup: {},
-        blocking: false,
+        blocking,
         status: "running",
       })
       .returning({ id: verifyRuns.id });
-    return { id: row?.id ?? "", repo: "acme/web", prNumber: 4, headSha };
+    return { id: row?.id ?? "", repo: "acme/web", prNumber: 4, headSha, blocking };
   }
 
   const rows = () =>
@@ -371,14 +388,44 @@ describe("verify findings in Postgres", () => {
     expect(await conversation.pendingFixClaims?.("acme/web", 4, LATER, true)).toBe(false);
   });
 
-  it("records a completed run's findings when it finishes, and settles the run", async () => {
+  it("counts only open verify findings a blocking run raised, for the review's decision", async () => {
+    const tracked = drizzleFindingStore(db);
+    await recordVerifyFindings(deps, await verifyRun(HEAD), read([failed("search")]));
+    expect(await tracked.openVerifyBlocking?.(pullId)).toBe(0);
+    await recordVerifyFindings(
+      deps,
+      await verifyRun(HEAD, true),
+      read([failed("checkout"), failed("login")]),
+    );
+    expect((await rows()).map((row) => [row.scenarioId, row.severity])).toEqual([
+      ["checkout", "blocking"],
+      ["login", "blocking"],
+      ["search", "should_fix"],
+    ]);
+    expect(await tracked.openVerifyBlocking?.(pullId)).toBe(2);
+    // Passed later: closed, so it no longer counts. Failed again by a run without blocking: it
+    // takes that run's severity.
+    await recordVerifyFindings(deps, await verifyRun(LATER, true), read([passed("checkout")]));
+    await recordVerifyFindings(deps, await verifyRun(LATER), read([failed("login")]));
+    expect(await tracked.openVerifyBlocking?.(pullId)).toBe(0);
+  });
+
+  it("records a completed run's findings when it finishes, settles the run, and posts once", async () => {
     const objects = new Map<string, string>();
+    const posted: { installationId: number; number: number; body: string }[] = [];
     const finish = (id: string, scenarios: unknown[]) => {
       objects.set(verifyRunKeys(id).result, stored(scenarios));
       return finishVerifyRun(
         {
           store: { getText: async (key: string) => objects.get(key) } as never,
           log: () => undefined,
+          github: (async (installationId: number) => ({
+            conversation: {
+              comment: async (target: { number: number }, body: string) => {
+                posted.push({ installationId, number: target.number, body });
+              },
+            },
+          })) as never,
           verifyRuns: drizzleVerifyRunStore(db),
           verifyFindings: store,
         },
@@ -399,6 +446,14 @@ describe("verify findings in Postgres", () => {
     expect((await rows()).map((row) => [row.scenarioId, row.status])).toEqual([
       ["checkout", "fixed"],
     ]);
+    // As the installation the PR's row records, once per run: a repeated finish posts nothing.
+    await finish(second.id, [passed("checkout"), passed("login")]);
+    expect(posted.map(({ installationId, number }) => [installationId, number])).toEqual([
+      [7, 4],
+      [7, 4],
+    ]);
+    expect(posted[0]?.body).toContain("### LGTMoose verify run failed");
+    expect(posted[1]?.body).toContain("### LGTMoose verify run passed");
   });
 
   it("finds the PR by its name in any case, and says when it has no row", async () => {

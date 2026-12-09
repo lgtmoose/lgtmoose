@@ -205,6 +205,12 @@ export interface FindingStore {
    */
   retiredShadowFindings?(pullRequestId: string): Promise<string[]>;
   /**
+   * How many of the PR's verify findings are open and blocking (NIC-1380): raised by a verify
+   * run with `verify.blocking`. Each counts as a blocking finding in the review's decision.
+   * Without it, none do.
+   */
+  openVerifyBlocking?(pullRequestId: string): Promise<number>;
+  /**
    * Follows what people did to our comments' review threads: an open or outdated finding whose
    * thread is resolved becomes `resolved_by_human`, and one resolved that way whose thread was
    * unresolved again is open again. Each with an event by a person. Findings whose comment
