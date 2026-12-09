@@ -2,7 +2,11 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { VerifyRunSetup } from "@lgtmoose/config";
 import { RUN_PREFIX, assertRunId, headKeys, runKeys } from "@lgtmoose/pipeline";
-import { plannedScenariosSchema, type ScenarioDocument } from "@lgtmoose/verify-scenarios";
+import {
+  plannedScenariosSchema,
+  ScenarioSchema,
+  type ScenarioDocument,
+} from "@lgtmoose/verify-scenarios";
 import { z } from "zod";
 import type { ControlDeps } from "./ports.js";
 
@@ -188,10 +192,72 @@ export async function prepareVerifyRun(
   return { run: true, polls: Math.ceil(deadlineMs / (RUNNER_POLL_SECONDS * 1000)) };
 }
 
+/** A scenario's ID, as the scenario format has it: what a later run matches a finding by. */
+const scenarioIdSchema = ScenarioSchema.shape.id;
+
+const scenarioEvidence = {
+  steps: z.array(
+    z.object({
+      index: z.number().int().nonnegative(),
+      action: z.string(),
+      // The step as parsed, its free text redacted by the runner.
+      step: z.record(z.string(), z.unknown()),
+      status: z.enum(["pass", "fail", "skipped", "blocked"]),
+      message: z.string().optional(),
+      detail: z.string().optional(),
+    }),
+  ),
+  evidence: z.object({
+    consoleErrors: z.array(z.object({ text: z.string(), url: z.string().optional() })),
+    failedRequests: z.array(
+      z.object({
+        method: z.string(),
+        url: z.string(),
+        status: z.number().int().optional(),
+        error: z.string().optional(),
+      }),
+    ),
+  }),
+};
+
+/**
+ * The runner's result (apps/verify-runner `VerifyResult`, version 1), as far as the control reads
+ * it: the run's status, and each scenario's verdict with its steps and the page's errors. Never
+ * its screenshots or the app's output. A scenario that ran (pass or fail) has a valid ID; one
+ * that couldn't be parsed is blocked under whatever ID the runner gave it.
+ */
 const resultSchema = z.object({
+  version: z.literal(1),
   status: z.enum(["completed", "blocked"]),
   blocked: z.object({ reason: z.string().max(64) }).optional(),
+  scenarios: z.array(
+    z.discriminatedUnion("verdict", [
+      z.object({
+        verdict: z.enum(["pass", "fail"]),
+        id: scenarioIdSchema,
+        title: z.string().optional(),
+        message: z.string().optional(),
+        ...scenarioEvidence,
+      }),
+      z.object({ verdict: z.literal("blocked"), id: z.string() }),
+    ]),
+  ),
 });
+
+export type VerifyRunResult = z.infer<typeof resultSchema>;
+
+/**
+ * A stored result, read as untrusted evidence: the runner wrote it beside the app's code.
+ * Undefined when it isn't JSON or doesn't match the result format.
+ */
+export function readVerifyResult(text: string): VerifyRunResult | undefined {
+  try {
+    const read = resultSchema.safeParse(JSON.parse(text));
+    return read.success ? read.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Records how a run ended, once its task is stopped. `error` is the workflow's error name when a
@@ -210,14 +276,7 @@ export async function finishVerifyRun(
         ? "the runner left no result"
         : `the run failed (${error.slice(0, 100)}) and left no result`;
   } else {
-    // The runner's output, written beside untrusted app code: only its status and reason code.
-    let parsed: z.infer<typeof resultSchema> | undefined;
-    try {
-      const read = resultSchema.safeParse(JSON.parse(text));
-      parsed = read.success ? read.data : undefined;
-    } catch {
-      parsed = undefined;
-    }
+    const parsed = readVerifyResult(text);
     if (parsed === undefined) reason = "the runner's result couldn't be read";
     else if (parsed.status === "blocked") {
       reason = `the runner blocked the run (${parsed.blocked?.reason ?? "no reason given"})`;
