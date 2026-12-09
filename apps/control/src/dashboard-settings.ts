@@ -20,15 +20,20 @@ import { budgetsWithOverrides } from "./spend.js";
  * - `GET /api/settings`: every runtime setting's effective value, whether it comes from the
  *   deploy file or the database, its default and its description. Any member of an allowed org.
  * - `PUT /api/settings/{key}` with `{"value": …}` sets an override; `DELETE` removes it, so the
- *   file's value applies again. Only an owner of an allowed org. The change is checked against
- *   the merged config before it's stored, and refused with zod's message if it's invalid.
+ *   file's value applies again. Only an owner of an allowed org, and with a token, only a token
+ *   GitHub shows can administer orgs (NIC-1414). A `PUT` is checked against the merged config
+ *   before it's stored, and refused with zod's message if it's invalid. A `DELETE` isn't, so an
+ *   override a later release made invalid can always be removed.
  * - Every change is recorded in `setting_events` (in the same transaction, with the overrides
  *   before and after, who, and whether by session or token) and logged (`dashboard setting
  *   changed`) with who, the key, and the effective value before and after.
  *
  * With the session, writes come from the dashboard's own origin, as every write does; the CLI
  * sends a GitHub token instead (`dashboard-findings.ts`), and GitHub says what the person's role
- * is in each allowed org.
+ * is in each allowed org. Reading membership only takes `read:org`, which `gh auth token` and
+ * many tools' tokens have, so a token's writes also need the `admin:org` or `write:org` scope,
+ * read as the findings answers read `repo` (`X-OAuth-Scopes`). GitHub doesn't report a
+ * fine-grained token's permissions, so one can read settings, never change them.
  */
 
 /** The overrides in the database (`postgresSettings` in @lgtmoose/db). */
@@ -86,8 +91,12 @@ async function listSettings(deps: DashboardDeps, store: SettingsStore): Promise<
   const overrides = asMap(rows);
   const applied = applyRuntimeSettings(fileConfig(deps), overrides);
   if (!applied.success) {
-    // An override stored under an older schema: shown, so an owner can remove it.
-    return json(500, { error: `the stored settings are invalid: ${applied.message}` });
+    // An override a later release's schema refuses: zod's message names it, so an owner can
+    // remove it, which is never refused.
+    const stored = rows.map((row) => row.key).join(", ");
+    return json(409, {
+      error: `the stored settings are invalid, so none can be shown: ${applied.message} (overrides stored: ${stored}). Unset the invalid one, and the deploy config's value applies again`,
+    });
   }
   return json(200, {
     settings: RUNTIME_SETTING_KEYS.map((key) => {
@@ -121,6 +130,12 @@ async function changeSetting(
         "only an owner of an allowed org may change settings (a token must be able to read your org membership: `gh auth token` can)",
     });
   }
+  if (source === "token" && (await asker.orgWriteScope?.()) !== true) {
+    return json(403, {
+      error:
+        "this token can't change settings: it needs the admin:org or write:org scope, on a classic or OAuth token (`gh auth refresh --scopes write:org` adds it to `gh auth token`). GitHub doesn't report a fine-grained token's permissions, so one can read settings, never change them",
+    });
+  }
   if (!isRuntimeSettingKey(key)) return json(404, { error: `no runtime setting ${key}` });
   let value: unknown;
   if (body !== undefined) {
@@ -133,9 +148,15 @@ async function changeSetting(
     if (value === undefined) return json(400, { error: 'give the new value as {"value": …}' });
   }
   const file = fileConfig(deps);
-  let after: unknown;
+  const fromFile = applyRuntimeSettings(file, {});
+  const fileValue = fromFile.success ? settingAt(fromFile.config, key) : undefined;
+  // A removal brings back the file's value.
+  let after = fileValue;
   const who = { login: asker.login, source };
   const changed = await store.change(key, value, who, (overrides) => {
+    // A removal is never refused: it only brings back the file's value, and checking the other
+    // overrides would keep one a later release made invalid from ever being removed.
+    if (value === undefined) return undefined;
     const applied = applyRuntimeSettings(file, overrides);
     if (!applied.success) return applied.message;
     after = settingAt(applied.config, key);
@@ -143,9 +164,7 @@ async function changeSetting(
   });
   if ("refused" in changed) return json(400, { error: changed.refused });
   // With no override before, the value was the file's.
-  const fromFile = applyRuntimeSettings(file, {});
-  let before = changed.before?.value;
-  if (changed.before === undefined && fromFile.success) before = settingAt(fromFile.config, key);
+  const before = changed.before === undefined ? fileValue : changed.before.value;
   deps.log("dashboard setting changed", {
     login: asker.login,
     key,

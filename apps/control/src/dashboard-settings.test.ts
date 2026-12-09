@@ -34,11 +34,19 @@ afterAll(async () => {
 const OWNER = "ghp_owner_token_aaaaaaaaaaaaa";
 const MEMBER = "ghp_member_token_bbbbbbbbbbbb";
 const OUTSIDER = "ghp_outsider_token_cccccccccc";
+/** The owner's tokens GitHub doesn't show can administer the org (NIC-1414). */
+const OWNER_READ_ORG = "ghp_owner_readorg_ddddddddd";
+const OWNER_FINE_GRAINED = "github_pat_owner_eeeeeeeeeeee";
 
-const people: Record<string, { login: string; role: "admin" | "member" | "none" }> = {
-  [OWNER]: { login: "Olga", role: "admin" },
-  [MEMBER]: { login: "Mo", role: "member" },
-  [OUTSIDER]: { login: "Kim", role: "none" },
+const people: Record<
+  string,
+  { login: string; role: "admin" | "member" | "none"; orgWrite: boolean }
+> = {
+  [OWNER]: { login: "Olga", role: "admin", orgWrite: true },
+  [OWNER_READ_ORG]: { login: "Olga", role: "admin", orgWrite: false },
+  [OWNER_FINE_GRAINED]: { login: "Olga", role: "admin", orgWrite: false },
+  [MEMBER]: { login: "Mo", role: "member", orgWrite: true },
+  [OUTSIDER]: { login: "Kim", role: "none", orgWrite: true },
 };
 
 const github = {
@@ -49,6 +57,7 @@ const github = {
   },
   orgRole: async (token: string, org: string) =>
     org === "acme" ? (people[token]?.role ?? "none") : "none",
+  orgWriteScope: async (token: string) => people[token]?.orgWrite === true,
 } as unknown as DashboardGitHub;
 
 const logged: { message: string; fields?: Record<string, unknown> }[] = [];
@@ -222,6 +231,54 @@ describe("PUT and DELETE /api/settings/{key}", () => {
       expect((await call(token, "DELETE", "/api/settings/budgets.monthlyUsd")).status).toBe(403);
     }
     expect(await db.select().from(settings)).toEqual([]);
+  });
+
+  it("refuses an owner's token GitHub doesn't show can administer the org, but lets it read (NIC-1414)", async () => {
+    await call(OWNER, "PUT", "/api/settings/budgets.monthlyUsd", { value: 250 });
+    for (const token of [OWNER_READ_ORG, OWNER_FINE_GRAINED]) {
+      const put = await call(token, "PUT", "/api/settings/budgets.monthlyUsd", { value: 1 });
+      expect(put.status).toBe(403);
+      expect(String(put.body.error)).toMatch(/admin:org or write:org/);
+      const removed = await call(token, "DELETE", "/api/settings/budgets.monthlyUsd");
+      expect(removed.status).toBe(403);
+      expect(
+        (await listed(token)).find((setting) => setting.key === "budgets.monthlyUsd"),
+      ).toMatchObject({ value: 250 });
+    }
+    expect(await recorded()).toHaveLength(1);
+  });
+
+  it("lets an owner unset overrides a later release made invalid, one at a time (NIC-1414)", async () => {
+    // Stored under an older schema: the current one refuses both.
+    await db.insert(settings).values([
+      { key: "budgets.monthlyUsd", value: -1, updatedBy: "Olga" },
+      { key: "budgets.perRepoMonthlyUsd", value: "lots", updatedBy: "Olga" },
+    ]);
+    // The list says so, naming them, rather than failing bare.
+    const broken = await call(MEMBER, "GET", "/api/settings");
+    expect(broken.status).toBe(409);
+    expect(String(broken.body.error)).toMatch(/budgets\.monthlyUsd/);
+    expect(String(broken.body.error)).toMatch(/budgets\.perRepoMonthlyUsd/);
+    // A change is still checked against them.
+    const put = await call(OWNER, "PUT", "/api/settings/budgets.verifyPerRepoMonthlyUsd", {
+      value: 30,
+    });
+    expect(put.status).toBe(400);
+    const first = await call(OWNER, "DELETE", "/api/settings/budgets.monthlyUsd");
+    expect(first).toEqual({
+      status: 200,
+      body: { key: "budgets.monthlyUsd", value: 100, source: "file" },
+    });
+    expect(logged.at(-1)).toEqual({
+      message: "dashboard setting changed",
+      fields: { login: "Olga", key: "budgets.monthlyUsd", old: -1, new: 100, source: "file" },
+    });
+    expect((await call(OWNER, "DELETE", "/api/settings/budgets.perRepoMonthlyUsd")).status).toBe(
+      200,
+    );
+    expect(await entry("budgets.perRepoMonthlyUsd")).toMatchObject({ value: 40, source: "file" });
+    expect(await db.select().from(settings)).toEqual([]);
+    expect(await recorded()).toHaveLength(2);
   });
 });
 

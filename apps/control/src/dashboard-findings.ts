@@ -116,6 +116,11 @@ export interface Asker {
   repoConfig?: (repo: string, sha: string) => Promise<string | undefined>;
   /** The person's role in an allowed org (or `admin` for their own account), for settings. */
   orgRole(org: string): Promise<"admin" | "member" | "none">;
+  /**
+   * Whether GitHub shows the person's token can administer orgs (NIC-1414), which changing a
+   * setting with a token needs: the CLI's. A dashboard session has no GitHub token, so it has none.
+   */
+  orgWriteScope?: () => Promise<boolean>;
 }
 
 /** An asker from what GitHub said about the session's person at sign-in. */
@@ -288,6 +293,17 @@ async function tokenAsker(deps: DashboardDeps, token: string): Promise<Asker | D
         deps.github.orgRole(token, org),
       )) as "admin" | "member" | "none";
     },
+    ...(github.orgWriteScope === undefined
+      ? {}
+      : {
+          orgWriteScope: async () => {
+            const granted = await lookup(`orgscope:${key}`, async () => {
+              if (github.orgWriteScope === undefined) return "no";
+              return (await github.orgWriteScope(token)) ? "yes" : "no";
+            });
+            return granted === "yes";
+          },
+        }),
     ...(declineSource === undefined ? {} : { declineSource }),
     ...(github.pullHead === undefined
       ? {}
