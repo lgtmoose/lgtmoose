@@ -274,9 +274,10 @@ export interface ConversationStore {
   /**
    * Records an accepted verify run (NIC-1319), its repository lowercased here, as GitHub
    * compares names. A request already recorded (the same `requestKey` on the PR, a redelivery)
-   * records nothing new. Optional: without it, `verify` can't be accepted.
+   * records nothing new. Returns the run's ID, the earlier one's on a redelivery. Optional:
+   * without it, `verify` can't be accepted.
    */
-  recordVerifyRun?(run: VerifyRunRecord): Promise<void>;
+  recordVerifyRun?(run: VerifyRunRecord): Promise<string>;
 }
 
 export interface ConversationDeps {
@@ -329,6 +330,11 @@ export interface ConversationDeps {
    * `verify` answers so.
    */
   verifyRuns?: VerifyRunsPolicy;
+  /**
+   * Starts an accepted verify run's workflow (NIC-1357). Left out (docker compose), an accepted
+   * run is recorded `blocked`: "runner not deployed".
+   */
+  startVerifyRun?(run: { verifyRunId: string; installationId: number }): Promise<void>;
   /** The job queue, for reviews a command asks for. */
   queue: { send(job: ReviewJob): Promise<void> };
   /** In shadow mode nothing is written to GitHub: reactions and replies are logged. */
@@ -1102,6 +1108,8 @@ function verifyRun(context: Context): Promise<Outcome> {
   const { deps, github, job } = context;
   const { store } = deps;
   const tip = github.branchTip?.bind(github);
+  const record = store.recordVerifyRun?.bind(store);
+  const startRun = deps.startVerifyRun?.bind(deps);
   return verifyRunCommand({
     policy: deps.verifyRuns,
     repo: job.repo,
@@ -1124,9 +1132,13 @@ function verifyRun(context: Context): Promise<Outcome> {
         listed: files.length,
       };
     },
-    ...(store.recordVerifyRun === undefined
+    ...(record === undefined ? {} : { record }),
+    ...(startRun === undefined
       ? {}
-      : { record: async (run: VerifyRunRecord) => store.recordVerifyRun?.(run) }),
+      : {
+          start: (verifyRunId: string) =>
+            startRun({ verifyRunId, installationId: job.installationId }),
+        }),
     log: (message, fields) => deps.log(message, fields),
   });
 }

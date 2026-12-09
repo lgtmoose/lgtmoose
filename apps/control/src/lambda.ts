@@ -9,11 +9,13 @@ import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
 import {
   checkOutcome,
   presignBatch,
+  verifyRunUrls,
   waitedOnAuthor,
   type OutcomeEvent,
   type WaitedOnAuthorEvent,
   type PresignEvent,
   type PresignResult,
+  type VerifyRunUrlsEvent,
 } from "./presign.js";
 
 /**
@@ -103,11 +105,11 @@ function isMissing(error: unknown): boolean {
 /**
  * Two calls per batch attempt from the map: presign its URLs (`presignBatch`), and after the
  * attempt, check its output for whether to try the next provider (`checkOutcome`). A third once
- * a batch on its author's credentials only ran out of them (`waitedOnAuthor`). All use the
- * presigner role, which may read `runs/*`.
+ * a batch on its author's credentials only ran out of them (`waitedOnAuthor`), and one per verify
+ * run for its runner task (`verifyRunUrls`). All use the presigner role, which may read `runs/*`.
  */
 export async function handler(
-  event: PresignEvent | OutcomeEvent | WaitedOnAuthorEvent,
+  event: PresignEvent | OutcomeEvent | WaitedOnAuthorEvent | VerifyRunUrlsEvent,
 ): Promise<PresignResult | { fallback: boolean } | { recorded: true }> {
   const bucket = process.env.ARTIFACT_BUCKET;
   const roleArn = process.env.LGTMOOSE_PRESIGNER_ROLE_ARN;
@@ -130,6 +132,20 @@ export async function handler(
   const log = (message: string, fields: Record<string, unknown>) => {
     process.stdout.write(`${JSON.stringify({ message, ...fields })}\n`);
   };
+  const presign = (method: "GET" | "PUT" | "DELETE", key: string, expiresIn: number) => {
+    const input = { Bucket: bucket, Key: key };
+    const command = {
+      GET: () => new GetObjectCommand(input),
+      PUT: () => new PutObjectCommand(input),
+      // A PR author's sealed token, which its task deletes once read (NIC-1230).
+      DELETE: () => new DeleteObjectCommand(input),
+    }[method]();
+    return getSignedUrl(client, command, { expiresIn });
+  };
+  // The verify workflow's runner task (NIC-1357).
+  if ("action" in event && event.action === "verify-run") {
+    return verifyRunUrls({ presign }, event, ttl);
+  }
   if ("action" in event && event.action === "waited-on-author") {
     return waitedOnAuthor({ putText, log }, event);
   }
@@ -154,21 +170,5 @@ export async function handler(
       event,
     );
   }
-  return presignBatch(
-    {
-      presign: (method, key, expiresIn) => {
-        const input = { Bucket: bucket, Key: key };
-        const command = {
-          GET: () => new GetObjectCommand(input),
-          PUT: () => new PutObjectCommand(input),
-          // A PR author's sealed token, which its task deletes once read (NIC-1230).
-          DELETE: () => new DeleteObjectCommand(input),
-        }[method]();
-        return getSignedUrl(client, command, { expiresIn });
-      },
-      putText,
-    },
-    event,
-    ttl,
-  );
+  return presignBatch({ presign, putText }, event, ttl);
 }

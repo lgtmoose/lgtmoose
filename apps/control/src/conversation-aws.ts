@@ -498,13 +498,28 @@ export function drizzleConversationStore(
         );
     },
     async recordVerifyRun(run) {
-      // A redelivered comment records nothing new (NIC-1319).
-      await db
+      // A redelivered comment records nothing new (NIC-1319): it gets the first one's ID.
+      const repo = lower(run.repo);
+      const [made] = await db
         .insert(verifyRuns)
-        .values({ ...run, repo: lower(run.repo) })
+        .values({ ...run, repo })
         .onConflictDoNothing({
           target: [verifyRuns.repo, verifyRuns.prNumber, verifyRuns.requestKey],
-        });
+        })
+        .returning({ id: verifyRuns.id });
+      if (made !== undefined) return made.id;
+      const [held] = await db
+        .select({ id: verifyRuns.id })
+        .from(verifyRuns)
+        .where(
+          and(
+            eq(verifyRuns.repo, repo),
+            eq(verifyRuns.prNumber, run.prNumber),
+            eq(verifyRuns.requestKey, run.requestKey),
+          ),
+        );
+      if (held === undefined) throw new Error("The verify run was neither recorded nor found.");
+      return held.id;
     },
     async releaseHandleHint(repo, number, claimant) {
       // Only the claim this store made for this claimant, still unposted: never one another

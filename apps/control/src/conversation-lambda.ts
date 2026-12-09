@@ -1,5 +1,6 @@
 import { GetObjectCommand, NoSuchKey, S3Client } from "@aws-sdk/client-s3";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
+import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { SQSClient } from "@aws-sdk/client-sqs";
 import { VERIFY_RUNS_ENV, readVerifyRunsEnv, verifyRunsProp } from "@lgtmoose/config";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
@@ -21,6 +22,33 @@ import {
   readRepeatThreshold,
 } from "./env.js";
 import { outcomeLearner } from "./outcome-learning-aws.js";
+
+/**
+ * Starts a verify run's workflow (NIC-1357), when the Workflow stack set its state machine (only
+ * with verify runs on). The execution is named for the run, so starting it again is a no-op.
+ */
+function startVerifyRun(): Pick<ConversationDeps, "startVerifyRun"> {
+  const stateMachineArn = process.env.VERIFY_STATE_MACHINE_ARN?.trim();
+  if (!stateMachineArn) return {};
+  const sfn = new SFNClient({});
+  return {
+    async startVerifyRun(run) {
+      try {
+        await sfn.send(
+          new StartExecutionCommand({
+            stateMachineArn,
+            name: `verify-${run.verifyRunId}`,
+            input: JSON.stringify(run),
+          }),
+        );
+      } catch (error) {
+        // Started before: by an earlier attempt at this comment.
+        if (error instanceof Error && error.name === "ExecutionAlreadyExists") return;
+        throw error;
+      }
+    },
+  };
+}
 
 /** `learnings.maxPendingPerAuthor`, as the Workflow stack sets it; unset, the policy's default. */
 function maxPendingLearnings(): { maxPendingLearnings?: number } {
@@ -155,6 +183,7 @@ function conversationDeps(): Promise<ConversationDeps> {
       shadow: env.shadow,
       // The policy the Workflow stack sets only when verify runs are on (NIC-1319); unset, off.
       ...verifyRunsProp(readVerifyRunsEnv(process.env[VERIFY_RUNS_ENV])),
+      ...startVerifyRun(),
       // Named-check overrides (NIC-1241), in the database.
       namedChecks: drizzleNamedCheckStore(db),
       log,

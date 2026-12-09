@@ -1,0 +1,292 @@
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { VerifyRunSetup } from "@lgtmoose/config";
+import { headKeys } from "@lgtmoose/pipeline";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readCommand } from "./env.js";
+import type { ControlDeps } from "./ports.js";
+import { verifyRunUrls } from "./presign.js";
+import {
+  ENVIRONMENT_NOT_DELIVERED,
+  RUNNER_POLL_SECONDS,
+  finishVerifyRun,
+  prepareVerifyRun,
+  runnerInput,
+  verifyRunKeys,
+  type VerifyRunRow,
+  type VerifyRunStore,
+} from "./verify-run-task.js";
+
+const ID = "11111111-2222-4333-8444-555555555555";
+const HEAD = "c".repeat(40);
+const SETUP: VerifyRunSetup = {
+  start: { commands: ["pnpm install --frozen-lockfile", "pnpm dev"] },
+  ready: { url: "http://localhost:3000/health" },
+  readyTimeoutMinutes: 10,
+  environment: "staging",
+  hosts: [],
+};
+const DOCUMENT = {
+  version: 1 as const,
+  scenarios: [{ id: "home", title: "Home loads", steps: [{ action: "navigate", url: "/" }] }],
+};
+const PLAN = JSON.stringify({
+  version: 1,
+  plan: {},
+  scenarios: { document: DOCUMENT, reasons: { home: "the change is on the home page" }, notes: [] },
+});
+
+describe("runnerInput: a run's setup as the runner's input", () => {
+  it("runs the last start command, the others first, with an empty environment", () => {
+    const made = runnerInput(SETUP, DOCUMENT as never);
+    expect(made).toEqual({
+      totalTimeoutMs: 20 * 60_000,
+      input: {
+        version: 1,
+        checkoutDir: "/work/checkout",
+        app: {
+          setup: ["pnpm install --frozen-lockfile"],
+          start: "pnpm dev",
+          baseUrl: "http://localhost:3000",
+        },
+        ready: { url: "http://localhost:3000/health", timeoutMs: 10 * 60_000 },
+        env: {},
+        scenarios: DOCUMENT,
+        limits: { totalTimeoutMs: 20 * 60_000 },
+      },
+    });
+  });
+
+  it("waits on a port on loopback, and keeps the run within its longest limit", () => {
+    const made = runnerInput(
+      { ...SETUP, ready: { port: 8080 }, readyTimeoutMinutes: 60 },
+      DOCUMENT as never,
+    );
+    expect(made).toMatchObject({
+      totalTimeoutMs: 40 * 60_000,
+      input: {
+        app: { baseUrl: "http://127.0.0.1:8080" },
+        ready: { port: 8080, timeoutMs: 30 * 60_000 },
+      },
+    });
+  });
+
+  it("blocks what the runner can't take yet: an image, or a ready URL off loopback", () => {
+    expect(
+      runnerInput({ ...SETUP, start: { image: "ghcr.io/acme/web:1" } }, DOCUMENT as never),
+    ).toEqual({ blocked: "the runner doesn't start an `image` yet, only `start` commands" });
+    for (const url of ["https://localhost:3000/health", "http://api.staging.example.com/health"]) {
+      expect(runnerInput({ ...SETUP, ready: { url } }, DOCUMENT as never)).toEqual({
+        blocked: "the runner checks only an http ready URL on localhost for now",
+      });
+    }
+  });
+});
+
+function fakeStore(row: VerifyRunRow | undefined) {
+  const settled: { status: string; reason?: string }[] = [];
+  const store: VerifyRunStore = {
+    get: async (id) => (id === row?.id ? row : undefined),
+    settle: async (_id, status, reason) => {
+      settled.push({ status, ...(reason === undefined ? {} : { reason }) });
+    },
+  };
+  return { store, settled };
+}
+
+let work: string;
+beforeEach(async () => {
+  work = await mkdtemp(join(tmpdir(), "verify-run-task-"));
+});
+afterEach(async () => {
+  await rm(work, { recursive: true, force: true });
+});
+
+function fakeDeps(objects: Map<string, string>) {
+  const cloned: unknown[] = [];
+  const archived: string[][] = [];
+  const files: string[] = [];
+  const deps = {
+    store: {
+      getText: async (key: string) => objects.get(key),
+      putText: async (key: string, body: string) => {
+        objects.set(key, body);
+      },
+      putFile: async (key: string) => {
+        files.push(key);
+      },
+    },
+    github: async (installationId: number) => ({ token: async () => `token-${installationId}` }),
+    cloneUrl: (owner: string, repo: string) => `https://github.com/${owner}/${repo}.git`,
+    clone: async (options: { dir: string }) => {
+      cloned.push(options);
+      await mkdir(join(options.dir, ".git"), { recursive: true });
+      await writeFile(join(options.dir, "package.json"), "{}");
+    },
+    archive: async (dir: string) => {
+      archived.push(await readdir(dir));
+    },
+    workDir: async () => ({ dir: work, remove: async () => undefined }),
+    log: () => undefined,
+  } as unknown as ControlDeps;
+  return { deps, cloned, archived, files };
+}
+
+const ROW: VerifyRunRow = {
+  id: ID,
+  repo: "acme/web",
+  prNumber: 12,
+  headSha: HEAD,
+  setup: SETUP,
+  status: "queued",
+};
+
+describe("prepareVerifyRun: the checkout and the input, in the run's own objects", () => {
+  it("clones the head, packs it without .git, writes the input and says how long to wait", async () => {
+    const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
+    const f = fakeDeps(objects);
+    const runs = fakeStore(ROW);
+    const prepared = await prepareVerifyRun(
+      { ...f.deps, verifyRuns: runs.store },
+      { verifyRunId: ID, installationId: 7 },
+    );
+    // The run's own limit (20 minutes) and the start-up allowance (10), then it's stopped.
+    expect(prepared).toEqual({ run: true, polls: (30 * 60) / RUNNER_POLL_SECONDS });
+    expect(f.cloned).toEqual([
+      expect.objectContaining({
+        url: "https://github.com/acme/web.git",
+        headSha: HEAD,
+        token: "token-7",
+      }),
+    ]);
+    expect(f.archived).toEqual([["package.json"]]);
+    expect(f.files).toEqual([`runs/${ID}/checkout.tar.gz`]);
+    const input = JSON.parse(objects.get(verifyRunKeys(ID).input) ?? "{}");
+    expect(input.env).toEqual({});
+    expect(input.scenarios).toEqual(DOCUMENT);
+    expect(runs.settled).toEqual([{ status: "running" }]);
+  });
+
+  it("blocks a run with no scenarios for its head, and clones nothing", async () => {
+    const f = fakeDeps(new Map());
+    const runs = fakeStore(ROW);
+    await expect(
+      prepareVerifyRun(
+        { ...f.deps, verifyRuns: runs.store },
+        { verifyRunId: ID, installationId: 7 },
+      ),
+    ).resolves.toEqual({ run: false });
+    expect(runs.settled).toEqual([
+      {
+        status: "blocked",
+        reason: "no scenarios for this head: the verification planner wrote none",
+      },
+    ]);
+    expect(f.cloned).toEqual([]);
+  });
+
+  it("starts nothing for a run that's already settled", async () => {
+    const f = fakeDeps(new Map());
+    const runs = fakeStore({ ...ROW, status: "blocked" });
+    await expect(
+      prepareVerifyRun(
+        { ...f.deps, verifyRuns: runs.store },
+        { verifyRunId: ID, installationId: 7 },
+      ),
+    ).resolves.toEqual({ run: false });
+    expect(runs.settled).toEqual([]);
+  });
+});
+
+describe("finishVerifyRun: never a pass while the environment isn't delivered", () => {
+  const finish = async (result: string | undefined, error?: string) => {
+    const objects = new Map<string, string>();
+    if (result !== undefined) objects.set(verifyRunKeys(ID).result, result);
+    const runs = fakeStore(ROW);
+    await finishVerifyRun(
+      { ...fakeDeps(objects).deps, verifyRuns: runs.store },
+      ID,
+      ...(error === undefined ? [] : [error]),
+    );
+    return runs.settled;
+  };
+
+  it("records a run the runner completed as blocked: it ran without its environment's values", async () => {
+    const completed = JSON.stringify({ status: "completed", summary: { pass: 3, fail: 0 } });
+    expect(await finish(completed)).toEqual([
+      { status: "blocked", reason: ENVIRONMENT_NOT_DELIVERED },
+    ]);
+  });
+
+  it("keeps the runner's own reason for a run it blocked", async () => {
+    const blocked = JSON.stringify({ status: "blocked", blocked: { reason: "app_not_ready" } });
+    expect(await finish(blocked)).toEqual([
+      { status: "blocked", reason: "the runner blocked the run (app_not_ready)" },
+    ]);
+  });
+
+  it("says when there's no result, with the workflow's error", async () => {
+    expect(await finish(undefined, "States.Timeout")).toEqual([
+      { status: "blocked", reason: "the run failed (States.Timeout) and left no result" },
+    ]);
+    expect(await finish("not json")).toEqual([
+      { status: "blocked", reason: "the runner's result couldn't be read" },
+    ]);
+  });
+});
+
+describe("the runner's presigned URLs", () => {
+  it("are a GET for the checkout and the input and a PUT for the result, all the run's own", async () => {
+    const signed: string[] = [];
+    const { urls } = await verifyRunUrls(
+      {
+        presign: async (method, key, ttl) => {
+          signed.push(`${method} ${key} ${ttl}`);
+          return `https://bucket/${key}?sig`;
+        },
+      },
+      { action: "verify-run", verifyRunId: ID },
+      900,
+    );
+    expect(signed).toEqual([
+      `GET runs/${ID}/checkout.tar.gz 900`,
+      `GET runs/${ID}/verify-input.json 900`,
+      `PUT runs/${ID}/verify-result.json 900`,
+    ]);
+    expect(Object.keys(JSON.parse(urls))).toEqual(["checkout", "input", "result"]);
+    await expect(
+      verifyRunUrls(
+        { presign: async () => "" },
+        { action: "verify-run", verifyRunId: "../x" } as never,
+        900,
+      ),
+    ).rejects.toThrow();
+  });
+});
+
+describe("the control task's verify-run commands", () => {
+  it("reads prepare's job and token, and finish's run and error", () => {
+    expect(
+      readCommand({
+        LGTMOOSE_COMMAND: "verify-run-prepare",
+        LGTMOOSE_EXECUTION_ARN: "arn:x",
+        LGTMOOSE_JOB: "{}",
+        LGTMOOSE_TASK_TOKEN: "t",
+      }),
+    ).toEqual({ command: "verify-run-prepare", executionArn: "arn:x", job: "{}", taskToken: "t" });
+    expect(
+      readCommand({
+        LGTMOOSE_COMMAND: "verify-run-finish",
+        LGTMOOSE_EXECUTION_ARN: "arn:x",
+        LGTMOOSE_VERIFY_RUN_ID: ID,
+        LGTMOOSE_ERROR: "States.Timeout",
+      }),
+    ).toEqual({
+      command: "verify-run-finish",
+      executionArn: "arn:x",
+      verifyRunId: ID,
+      error: "States.Timeout",
+    });
+  });
+});

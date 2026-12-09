@@ -19,6 +19,7 @@ import type { ReplyStore } from "./replies.js";
 import type { NamedCheckStore } from "./named-checks.js";
 import type { BootstrapDeps } from "./bootstrap.js";
 import type { BatchUsage, SpendStore } from "./spend.js";
+import type { VerifyRunStore } from "./verify-run-task.js";
 
 /** A run's decision as it's stored on the run (NIC-1145). */
 export interface RunDecisionRecord {
@@ -603,6 +604,8 @@ export interface ControlDeps {
    * reads it, and the learnings it stores as pending. Left out, the deployment runs none.
    */
   bootstrap?: BootstrapDeps;
+  /** Verify runs (NIC-1357), for the verify workflow's steps. Left out, they fail. */
+  verifyRuns?: VerifyRunStore;
   /**
    * Spend caps (NIC-1079): the ledger and the deploy config's `budgets`. Left out (tests, the
    * CLI), nothing is capped or recorded.

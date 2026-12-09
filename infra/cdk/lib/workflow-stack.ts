@@ -23,7 +23,7 @@ import {
   Secret as EcsSecret,
   type ContainerDefinition,
 } from "aws-cdk-lib/aws-ecs";
-import { Effect, PolicyStatement, type IGrantable } from "aws-cdk-lib/aws-iam";
+import { Effect, Policy, PolicyStatement, type IGrantable } from "aws-cdk-lib/aws-iam";
 import { Key } from "aws-cdk-lib/aws-kms";
 import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
@@ -69,6 +69,7 @@ import {
   type PersonalReviewProvider,
   type ReviewProvider,
 } from "./review-workflow.js";
+import { VerifyWorkflow } from "./verify-workflow.js";
 import { partialArnHidesName, secretArnPattern, secretId } from "./secret-ref.js";
 import { localImage, taskImage } from "./images.js";
 import { sandboxBuildArgs } from "./sandbox-image.js";
@@ -286,6 +287,8 @@ export class WorkflowStack extends Stack {
   readonly conversationFunction: NodejsFunction;
   /** The verify runner's task definition (NIC-1321), only with verify runs on. */
   readonly verifyRunnerTaskDefinition: FargateTaskDefinition | undefined;
+  /** The verify workflow (NIC-1357), which starts the runner: only with verify runs on. */
+  readonly verifyWorkflow: VerifyWorkflow | undefined;
 
   constructor(scope: Construct, id: string, props: WorkflowStackProps) {
     super(scope, id, props);
@@ -659,12 +662,27 @@ export class WorkflowStack extends Stack {
     this.dispatchFunction = this.dispatcher(props, retention);
     this.reconcileFunction = this.reconciler(props, retention);
     this.learningsSync(props, retention);
-    this.conversationFunction = this.conversation(props, retention);
-
-    this.verifyRunnerTaskDefinition =
+    // The runner, and the workflow that starts it for an accepted `@lgtmoose verify` (NIC-1357).
+    const runner =
       props.verifyRunner === undefined
         ? undefined
         : this.verifyRunner(props.verifyRunner, retention);
+    this.verifyRunnerTaskDefinition = runner?.taskDefinition;
+    this.verifyWorkflow =
+      runner === undefined || props.verifyRunner === undefined
+        ? undefined
+        : new VerifyWorkflow(this, "VerifyWorkflow", {
+            cluster: this.cluster,
+            retention,
+            control: { taskDefinition: this.controlTaskDefinition, container: controlContainer },
+            controlSubnets: props.controlSubnets,
+            controlSecurityGroup: props.controlSecurityGroup,
+            runner,
+            runnerSubnets: props.sandboxSubnets,
+            runnerSecurityGroup: props.verifyRunner.securityGroup,
+            presignFunction: this.reviewWorkflow.presignFunction,
+          });
+    this.conversationFunction = this.conversation(props, retention);
 
     const subnetIds = (selection: SubnetSelection) =>
       Fn.join(",", props.vpc.selectSubnets(selection).subnetIds);
@@ -710,20 +728,20 @@ export class WorkflowStack extends Stack {
    * verify environment included. Its execution role pulls the image and writes the logs, and
    * reads no secret: no `secrets` are given to the container. Like every task here, it runs
    * with a read-only root filesystem and writable volumes only at /work and /tmp, which go with
-   * the task: nothing persists from one run to the next. It must be started in `sandboxSubnets`
-   * with its security group and no public IP; the outputs give both.
+   * the task: nothing persists from one run to the next. The verify workflow starts it in
+   * `sandboxSubnets` with its security group and no public IP; the outputs give both.
    */
   private verifyRunner(
     runner: NonNullable<WorkflowStackProps["verifyRunner"]>,
     retention: RetentionDays,
-  ): FargateTaskDefinition {
+  ): { taskDefinition: FargateTaskDefinition; container: ContainerDefinition } {
     const definition = this.taskDefinition("VerifyRunner", {
       cpu: 2048,
       memoryLimitMiB: 4096,
       // The app's own install and build, and Chromium's profile.
       ephemeralStorageGiB: 30,
     });
-    this.container(definition, "verify-runner", {
+    const container = this.container(definition, "verify-runner", {
       image: localImage({ directory: REPO_ROOT, file: "apps/verify-runner/Dockerfile" }),
       retention,
       environment: {
@@ -731,7 +749,7 @@ export class WorkflowStack extends Stack {
         NO_PROXY: noProxy(this.region),
       },
     });
-    return definition;
+    return { taskDefinition: definition, container };
   }
 
   /**
@@ -820,8 +838,9 @@ export class WorkflowStack extends Stack {
    * The conversation Lambda: `@lgtmoose` commands in PR comments (`handleConversation` in
    * @lgtmoose/control). It reads and answers comments as the GitHub App, so it holds the App's
    * credentials and runs in the app subnets with the control security group, for the database
-   * and GitHub. It holds no model credential, and can't start executions: a review a command
-   * asks for goes on the job queue for the dispatcher. In the artifact bucket it reads only the
+   * and GitHub. It holds no model credential, and can't start review executions: a review a
+   * command asks for goes on the job queue for the dispatcher. With verify runs on, it may start
+   * the verify workflow, and nothing else (NIC-1357). In the artifact bucket it reads only the
    * heads' verification plans, which `verify-plan` posts.
    */
   private conversation(props: WorkflowStackProps, retention: RetentionDays): NodejsFunction {
@@ -853,6 +872,10 @@ export class WorkflowStack extends Stack {
         ...(props.verifyRuns === undefined
           ? {}
           : { [VERIFY_RUNS_ENV]: verifyRunsEnv(props.verifyRuns) }),
+        // Starts an accepted verify run's workflow (NIC-1357), only with verify runs on.
+        ...(this.verifyWorkflow === undefined
+          ? {}
+          : { VERIFY_STATE_MACHINE_ARN: this.verifyWorkflow.stateMachine.stateMachineArn }),
         // Lets Node verify the RDS server certificate.
         NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
       },
@@ -874,6 +897,20 @@ export class WorkflowStack extends Stack {
     props.databaseSecret.grantRead(fn);
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);
+    if (this.verifyWorkflow !== undefined) {
+      // Starts the verify workflow and nothing else (NIC-1357). A policy of its own, so the
+      // function's own is the same with verify runs off.
+      new Policy(this, "VerifyStartPolicy", {
+        roles: [fn.role!],
+        statements: [
+          new PolicyStatement({
+            effect: Effect.ALLOW,
+            actions: ["states:StartExecution"],
+            resources: [this.verifyWorkflow.stateMachine.stateMachineArn],
+          }),
+        ],
+      });
+    }
     // `verify-plan` posts a head's stored plan (NIC-1284): GetObject on those keys and nothing
     // else. Listing under `runs/heads/` only makes S3 answer a key not there yet with NoSuchKey
     // (no plan stored) rather than AccessDenied; it reads no object.

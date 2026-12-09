@@ -12,6 +12,7 @@ import {
   type BatchUrls,
 } from "@lgtmoose/pipeline";
 import { z } from "zod";
+import { verifyRunKeys } from "./verify-run-task.js";
 
 /** Presigns one S3 request on the artifact bucket. */
 export type Presign = (
@@ -229,4 +230,31 @@ export async function waitedOnAuthor(
   );
   deps.log("batch waits on the author's credentials", { runId, index });
   return { recorded: true };
+}
+
+/** The verify workflow's runner task (NIC-1357): its URLs. */
+export const verifyRunUrlsEventSchema = z
+  .object({ action: z.literal("verify-run"), verifyRunId: presignEventFields.shape.runId })
+  .strict();
+
+export type VerifyRunUrlsEvent = z.infer<typeof verifyRunUrlsEventSchema>;
+
+/**
+ * The runner task's S3 access, for its `LGTMOOSE_VERIFY_URLS`: a GET for the head's checkout
+ * and for the input, and a PUT for the result, all three under the run's own keys. The runner's
+ * role has no S3 access, so these are all it can reach in the bucket.
+ */
+export async function verifyRunUrls(
+  deps: Pick<PresignDeps, "presign">,
+  event: VerifyRunUrlsEvent,
+  expiresInSeconds: number,
+): Promise<{ urls: string }> {
+  const keys = verifyRunKeys(verifyRunUrlsEventSchema.parse(event).verifyRunId);
+  return {
+    urls: JSON.stringify({
+      checkout: await deps.presign("GET", keys.checkout, expiresInSeconds),
+      input: await deps.presign("GET", keys.input, expiresInSeconds),
+      result: await deps.presign("PUT", keys.result, expiresInSeconds),
+    }),
+  };
 }
