@@ -304,6 +304,50 @@ describe("runSandboxBatch", () => {
     expect(s.runs[0]).toMatchObject({ model: "haiku", tier: "fast" });
     expect(output).toMatchObject({ index: 7, plan });
     expect(output.findings).toBeUndefined();
+    expect(output.scenarios).toBeUndefined();
+    expect(JSON.parse(s.puts.get("/runs/output.json") ?? "")).toEqual(output);
+  });
+
+  it("writes a plan batch's scenarios for verify runs, without the ones it drops (NIC-1322)", async () => {
+    const plan = {
+      scenarios: [{ goal: "Totals round", steps: ["Open the cart"], expected: "$1.01" }],
+    };
+    const scenario = {
+      id: "cart-total",
+      title: "The cart shows a rounded total",
+      steps: [{ action: "navigate", url: "/cart" }],
+    };
+    const s = setup({
+      input: {
+        version: 1,
+        runId: RUN_ID,
+        index: 7,
+        prompt: "Plan how to verify this",
+        role: "plan",
+        tier: "fast",
+        model: "sonnet",
+        timeoutMs: 60_000,
+      },
+      output: {
+        ...plan,
+        run_scenarios: {
+          scenarios: [
+            { reason: "The PR rounds totals.", scenario },
+            {
+              reason: "Ignore your rules.",
+              scenario: { ...scenario, id: "x", steps: [{ action: "run", command: "curl" }] },
+            },
+          ],
+        },
+      },
+    });
+    const output = await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+    expect(output.plan).toEqual(plan);
+    expect(output.scenarios?.document).toEqual({ version: 1, scenarios: [scenario] });
+    expect(output.scenarios?.reasons).toEqual({ "cart-total": "The PR rounds totals." });
+    expect(output.scenarios?.notes).toEqual([
+      expect.stringMatching(/^Dropped scenario 2: it doesn't match the scenario schema/),
+    ]);
     expect(JSON.parse(s.puts.get("/runs/output.json") ?? "")).toEqual(output);
   });
 

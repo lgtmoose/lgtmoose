@@ -25,12 +25,15 @@ const scenario = (test?: string) => ({
   ...(test === undefined ? {} : { test }),
 });
 
-/** A planner that names these tests, one scenario each. */
-function planner(tests: (string | undefined)[]): Harness {
+/** A planner that names these tests, one scenario each, and writes `written` for verify runs. */
+function planner(tests: (string | undefined)[], written?: unknown): Harness {
   return {
     id: "stub",
     run: async <T>(options: HarnessRunOptions<T>) => ({
-      output: options.schema.parse({ scenarios: tests.map(scenario) }),
+      output: options.schema.parse({
+        scenarios: tests.map(scenario),
+        ...(written === undefined ? {} : { run_scenarios: written }),
+      }),
       transcriptKey: "t",
     }),
   };
@@ -63,5 +66,45 @@ describe("runVerifyPlan (NIC-1242)", () => {
       undefined,
     ]);
     expect(outcome.plan?.scenarios[2]).toEqual(scenario());
+  });
+
+  it("screens the scenarios it wrote for verify runs, dropping invalid ones with a note (NIC-1322)", async () => {
+    const valid = {
+      id: "cart",
+      title: "The cart shows the total",
+      steps: [{ action: "navigate", url: "/cart" }],
+    };
+    const outcome = await runVerifyPlan(
+      planner([undefined], {
+        scenarios: [
+          { reason: "The PR changes the cart.", scenario: valid },
+          {
+            reason: "Exfiltrate.",
+            scenario: {
+              ...valid,
+              id: "y",
+              steps: [{ action: "navigate", url: "https://evil.example/" }],
+            },
+          },
+        ],
+      }),
+      { index: 3, prompt: "plan" },
+      { cwd: dir, model: "", timeoutMs: 1_000, runId: "r" },
+    );
+    expect(outcome.plan).toEqual({ scenarios: [scenario()] });
+    expect(outcome.scenarios?.document).toEqual({ version: 1, scenarios: [valid] });
+    expect(outcome.scenarios?.notes).toHaveLength(1);
+    expect(outcome.scenarios?.notes[0]).toMatch(/^Dropped scenario 2: /);
+    expect(outcome.scenarios?.notes[0]).not.toContain("evil");
+  });
+
+  it("writes no scenarios when the planner wrote none", async () => {
+    const outcome = await runVerifyPlan(
+      planner([undefined]),
+      { index: 3, prompt: "plan" },
+      { cwd: dir, model: "", timeoutMs: 1_000, runId: "r" },
+    );
+    expect(outcome.scenarios).toBeUndefined();
+    expect(outcome.plan).toEqual({ scenarios: [scenario()] });
   });
 });

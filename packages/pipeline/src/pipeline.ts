@@ -22,7 +22,6 @@ import {
   missingCore,
   namedChecksOutputSchema,
   ticketCoverageSchema,
-  verifyPlanSchema,
   type BootstrapCandidate,
   type Explanation,
   type Finding,
@@ -79,9 +78,11 @@ import {
   verificationNotice,
   placeFindings,
   readConventionFilesAt,
+  verifyPlanAnswerSchema,
   type PromptLearning,
   type PullRequestComment,
 } from "@lgtmoose/roles";
+import { screenPlannedScenarios, type PlannedScenarios } from "@lgtmoose/verify-scenarios";
 import {
   GITHUB_COMMENT_LIMIT,
   SUMMARY_MARKER_ROOM,
@@ -1472,6 +1473,12 @@ export async function runNamedChecks(
 export interface VerifyPlanOutcome {
   index: number;
   plan?: VerifyPlan;
+  /**
+   * The scenarios for verify runs the planner wrote with the plan (NIC-1322), screened: the ones
+   * that pass the scenario schema and the caps, and a note for each one dropped. Left out when
+   * it wrote none.
+   */
+  scenarios?: PlannedScenarios;
   error?: string;
   transcriptKeys: string[];
   usage?: HarnessUsage;
@@ -1508,8 +1515,10 @@ export async function keepExistingTests(plan: VerifyPlan, dir: string): Promise<
 /**
  * Runs the verification planner (NIC-1242) on the pull request (its prompt from
  * `buildVerifyPlanPrompt`), on the fast tier, in the checkout at head (`cwd`). A test it names
- * that isn't a file there is dropped (`keepExistingTests`). A failed run is an outcome with
- * `error`, never a throw.
+ * that isn't a file there is dropped (`keepExistingTests`). Scenarios for verify runs it wrote
+ * with the plan (NIC-1322) are screened (`screenPlannedScenarios`): one that fails the scenario
+ * schema or the caps is dropped with a note, never run. A failed run is an outcome with `error`,
+ * never a throw.
  */
 export async function runVerifyPlan(
   harness: Harness,
@@ -1520,16 +1529,18 @@ export async function runVerifyPlan(
     const result = await harness.run({
       prompt: job.prompt,
       cwd: options.cwd,
-      schema: verifyPlanSchema,
+      schema: verifyPlanAnswerSchema,
       model: options.model,
       timeoutMs: options.timeoutMs,
       runId: options.runId,
       ...(options.thinkingTokens === undefined ? {} : { thinkingTokens: options.thinkingTokens }),
       tier: VERIFY_PLANNER_TIER,
     });
+    const { run_scenarios: written, ...plan } = result.output;
     return {
       index: job.index,
-      plan: await keepExistingTests(result.output, options.cwd),
+      plan: await keepExistingTests(plan, options.cwd),
+      ...(written === undefined ? {} : { scenarios: screenPlannedScenarios(written) }),
       transcriptKeys: result.transcriptKeys ?? [result.transcriptKey],
       ...(result.usage === undefined ? {} : { usage: result.usage }),
     };

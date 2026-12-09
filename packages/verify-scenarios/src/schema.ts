@@ -389,6 +389,9 @@ export const ScenarioDocumentSchema = z
     });
   });
 
+/** A short plain text field under the scenario format's text rules, for the planner's reasons. */
+export { text as scenarioText };
+
 export type Step = z.infer<typeof StepSchema>;
 export type StepAction = Step["action"];
 export type Scenario = z.infer<typeof ScenarioSchema>;

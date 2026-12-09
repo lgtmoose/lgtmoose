@@ -35,7 +35,7 @@ Each repository's owner must be in `allowedOrgs`. Hosts are exact hostnames; Git
 
 The conversation Lambda gets both lists in one environment variable, `LGTMOOSE_VERIFY_RUNS`, and Lambda allows 4 KB for all of a function's variables. So `repos` holds at most 50 repositories and `hosts` at most 20, and together they take at most 1536 bytes: the names joined by commas, with a semicolon between the two lists, so each name plus one byte, less one when there are hosts. Fifty repositories of 18 characters, such as `acme/web-dashboard`, and twenty hosts of 26 characters, such as `api-01.staging.example.com`, fit: 50 × 19 + 20 × 27 − 1 = 1489 bytes. Fifty of 20 characters and twenty of 25 don't: 50 × 21 + 20 × 26 − 1 = 1569 bytes. The config check names the limit it passes, and synth fails if the Lambda's environment would still pass 4 KB.
 
-Left out, or with `enabled: false`, nothing changes: the stacks, the review path and every command are as before. `@lgtmoose verify` only answers that verify runs aren't turned on, and the help list doesn't show it.
+Left out, or with `enabled: false`, the stacks and every command are as before. The review path is too, except that a `verify:` block at the base still asks the verification planner for scenarios (see [Scenarios](#scenarios)), which nothing runs. `@lgtmoose verify` only answers that verify runs aren't turned on, and the help list doesn't show it.
 
 ### 2. The repository
 
@@ -122,6 +122,18 @@ Otherwise the reply says which one didn't hold, and nothing is recorded. In shad
 An accepted request is recorded in the `verify_runs` table: the head commit, the base branch and the commit its block was read at, who asked, the environment's name (never its values), what the run is given (start commands or image, the ready check and its timeout, and the hosts), whether it's blocking, and the status. For now that's always `blocked`, with the reason "runner not deployed", and the reply says nothing was run. One comment records one run, even if it's delivered again.
 
 For a base branch that isn't the default branch, the row doesn't keep the default branch's commit whose block listed the base branch. That check only decides whether the run may start; the run is set up entirely from the base branch's block, whose commit the row keeps. Keeping the other commit would need another database migration, so it's left for when the runner replaces these `blocked` rows.
+
+## Scenarios
+
+The scenarios a run carries out are written by the verification planner, the same model call that writes the [verification plan](configuration.md). On a repository with `verify_plan.enabled: true` and a `verify:` block at the pull request's base, the planner also turns its plan into scenarios for the runner. It reads the diff, the conventions, the linked tickets' requirements (where the summary may show ticket text), the existing tests in the checkout and the plan it wrote. It runs in the review sandbox like the plan, never in the runner, and its spend is counted in the ledger as the planner's.
+
+The planner is a model reading the pull request, so its scenarios are untrusted:
+
+- Each scenario is checked on its own against the scenario format: a fixed set of actions, elements found by role, label, text or test id, and paths on the app only. One that fails is dropped, with a note saying why, and never run. The checks run again when the output is read back, and the runner parses every scenario again before it carries one out. Model output is never run as code.
+- At most 8 scenarios of at most 20 steps each are kept, each with a short reason.
+- They're kept with the head's plan, for the head's verify runs.
+
+How good the scenarios are isn't checked: a scenario that passes the format can still miss the point of the change.
 
 ## Security
 

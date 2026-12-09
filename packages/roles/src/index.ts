@@ -64,6 +64,7 @@ export {
 export {
   VERIFY_PLANNER_TIER,
   buildVerifyPlanPrompt,
+  verifyPlanAnswerSchema,
   type PlannedTicket,
   type VerifyPlanInput,
 } from "./verify-plan.js";
