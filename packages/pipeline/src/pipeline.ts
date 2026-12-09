@@ -1954,7 +1954,7 @@ export async function finishReview(
     ...checks.reasons,
     ...(verifyBlocking > 0
       ? [
-          `${verifyBlocking === 1 ? "a failed verify scenario blocks" : `${verifyBlocking} failed verify scenarios block`} the merge (verify.blocking: true): see the verify run's comment`,
+          `${verifyBlocking === 1 ? "a failed verify scenario blocks" : `${verifyBlocking} failed verify scenarios block`} the merge: raised by a verify run with verify.blocking: true, see its comment`,
         ]
       : []),
     ...((options.heldResolutions ?? 0) > 0

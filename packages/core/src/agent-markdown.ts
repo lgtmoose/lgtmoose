@@ -338,7 +338,7 @@ export function agentFindingsMarkdown(input: {
     );
     if (finding.source === "verify") {
       lines.push(
-        "- Answer: a verify run's failed scenario. It closes when a later verify run (`@lgtmoose verify`) passes the scenario. If it doesn't apply, decline it with a reason",
+        "- Answer: a verify run's failed scenario. It can't be marked fixed: it closes when a later verify run (`@lgtmoose verify`) passes the scenario. If it doesn't apply, decline it with a reason",
       );
     } else if (finding.recheckable === false) {
       lines.push(

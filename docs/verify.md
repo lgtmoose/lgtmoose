@@ -150,17 +150,17 @@ A run that ends posts one comment on the pull request, as the installation the p
 - how many scenarios passed, failed and were blocked;
 - the failed scenarios, by ID;
 - the blocked scenarios, by ID, each with the runner's reason code, such as `app_not_ready` or `host_refused`. A blocked scenario never counts as a pass or a failure;
-- whether `verify.blocking` is on.
+- whether this run's findings block the merge (`verify.blocking` when the run was accepted).
 
 The runner's result is untrusted: the app runs beside the runner and could write it. So the comment shows only counts, scenario IDs in the scenario format (lowercase kebab-case), and the runner's own reason codes. It never shows a scenario's title or message, its steps, the page's errors, a screenshot or the app's output. Anything else in the result is left out: a blocked scenario whose ID isn't in the scenario format is shown as "a scenario that couldn't be read", and a reason that isn't one of the runner's codes isn't shown.
 
 Each failed scenario becomes a finding, raised by the verify run, with no file or line. It carries the scenario's steps and the page's console and network errors, which the runner redacted of the environment's values, never a screenshot or the app's output. `lgtmoose findings` and the dashboard list it with LGTMoose's own findings. It closes when a later verify run on the pull request passes the same scenario ID, or when a person declines it from the dashboard or `lgtmoose findings ack`. It can't be marked fixed: no review checks it again.
 
-**The decision.** By default a verify run doesn't change the review's decision: its findings are should-fix findings that no decision counts. With `verify.blocking: true` at the base when the run was accepted, its findings are raised as blocking, and each open one counts as a blocking finding in the review's decision, with a reason in the summary. A later run raises a failed scenario again at its own setting.
+**The decision.** By default a verify run doesn't change the review's decision: its findings are should-fix findings that no decision counts. With `verify.blocking: true` at the base when the run was accepted, its findings are raised as blocking, and each open one counts as a blocking finding in the review's decision, with a reason in the summary. The decision counts each finding at the severity it was raised with, not the current setting: turning `verify.blocking` off doesn't release open blocking findings. A later verify run that passes the scenario closes one, a later run that fails it again raises it at that run's setting, and a person can decline it.
 
 Not covered:
 
-- **The decision follows at the next review.** A verify run posts its comment but no review, check run or label. A blocking failure changes the decision when the pull request is next reviewed, for example after a push or `@lgtmoose review`.
+- **The decision follows at the next review.** A verify run posts its comment but no review, check run or label. A blocking failure changes the decision when the pull request is next reviewed, for example after a push or `@lgtmoose full review`. `@lgtmoose review` on a head that's already reviewed only says so, and doesn't decide again.
 - **No review thread.** A verify finding has no inline comment, so it can't be resolved on GitHub. Decline it instead.
 - **Renamed scenarios.** Findings match by scenario ID only. If the planner renames a scenario, its finding stays open until a person declines it.
 

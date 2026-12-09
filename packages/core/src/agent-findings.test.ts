@@ -88,8 +88,11 @@ describe("agentFindingsMarkdown", () => {
     });
     expect(text).toContain("1 open.");
     expect(text).toContain("- Where: the pull request as a whole");
-    expect(text).toContain("It closes when a later verify run (`@lgtmoose verify`) passes");
-    expect(text).not.toContain("can't be marked fixed");
+    expect(text).toContain(
+      "It can't be marked fixed: it closes when a later verify run (`@lgtmoose verify`) passes",
+    );
+    // Not the generic line for findings off the diff.
+    expect(text).not.toContain("it isn't on a line of a file");
     expect(agentFindingSchema.parse({ ...finding(), source: "verify" }).source).toBe("verify");
   });
 

@@ -83,9 +83,11 @@ describe("verifyRunComment", () => {
 
   it("says whether the run's findings block the merge", () => {
     const end = { status: "passed" as const, result: result([ran("home", "pass")]) };
-    expect(verifyRunComment(RUN, end)).toContain("`verify.blocking` is off");
+    expect(verifyRunComment(RUN, end)).toContain(
+      "This run's findings don't change the review's decision",
+    );
     expect(verifyRunComment({ ...RUN, blocking: true }, end)).toContain(
-      "`verify.blocking` is on: an open verify finding blocks the merge",
+      "This run had `verify.blocking: true`: each of its findings that stays open blocks the merge",
     );
   });
 
