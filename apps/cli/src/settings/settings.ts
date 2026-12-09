@@ -35,7 +35,12 @@ Reading needs membership of an allowed org; changing needs an owner of one. Ever
 logged with who made it and the old and new value.
 
 Your GitHub token comes from GITHUB_TOKEN, GH_TOKEN or \`gh auth token\`, and must be able to read
-your org membership: \`gh auth token\` can, or a classic token with read:org.
+your org membership: \`gh auth token\` can, or a classic token with read:org. set and unset also
+need a classic or OAuth token with the admin:org or write:org scope (\`gh auth refresh --scopes
+write:org\` adds it); a fine-grained token can't change settings.
+
+If a later release refuses a stored override, list fails and names it: unset it, which always
+works.
 
 Options:
   --format <f>   list: text (default) or json

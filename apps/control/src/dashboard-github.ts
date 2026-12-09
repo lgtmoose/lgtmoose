@@ -62,6 +62,13 @@ export interface DashboardGitHub {
    */
   membership(token: string, org: string): Promise<"member" | "none" | "unreadable">;
   /**
+   * Whether GitHub shows the token can administer orgs (NIC-1414), which changing a runtime
+   * setting with a token needs: a classic or OAuth token whose scopes (`X-OAuth-Scopes` on
+   * `/user`) include `admin:org` or `write:org`. A fine-grained or App token's permissions
+   * aren't reported, so it can't be shown to. Optional: without it, no token changes a setting.
+   */
+  orgWriteScope?(token: string): Promise<boolean>;
+  /**
    * The PR's base branch and the repository's default branch, read now with the person's token
    * (NIC-1203). Optional: without it, the author exception isn't available.
    */
@@ -95,6 +102,14 @@ export interface DashboardGitHub {
    * Parsed by the caller. Any other refusal throws a `DashboardGitHubError` with its status.
    */
   configAt?(token: string, repo: string, sha: string): Promise<string | undefined>;
+}
+
+/**
+ * A classic or OAuth token's scopes, from its `X-OAuth-Scopes` header. None for a fine-grained or
+ * App token, which has no such header: GitHub doesn't report its permissions.
+ */
+function grantedScopes(header: string | null): Set<string> {
+  return new Set(header === null ? [] : header.split(",").map((scope) => scope.trim()));
 }
 
 /** What a token may do on a repository (see `DashboardGitHub.repoAccess`). */
@@ -424,13 +439,18 @@ export function githubDashboard(
       }
       // The person may write; may the token? Only a classic or OAuth token says (its scopes).
       // A fine-grained or App token's permissions aren't reported, so it can't be shown to.
-      const scopes = response.headers.get("x-oauth-scopes");
-      if (scopes === null) return "token-read-only";
-      const granted = new Set(scopes.split(",").map((scope) => scope.trim()));
+      const granted = grantedScopes(response.headers.get("x-oauth-scopes"));
       if (granted.has("repo") || (can.data.private === false && granted.has("public_repo"))) {
         return "write";
       }
       return "token-read-only";
+    },
+    async orgWriteScope(token) {
+      const response = await get(token, "/user", "reading the signed-in user");
+      if (!response.ok)
+        throw new DashboardGitHubError("reading the signed-in user", response.status);
+      const granted = grantedScopes(response.headers.get("x-oauth-scopes"));
+      return granted.has("admin:org") || granted.has("write:org");
     },
     async visibleRepos(token, owners, limit) {
       const repos = new Set<string>();

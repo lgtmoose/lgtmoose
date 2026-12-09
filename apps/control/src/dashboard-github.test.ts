@@ -194,6 +194,37 @@ describe("membership (NIC-1140)", () => {
   });
 });
 
+describe("orgWriteScope (NIC-1414)", () => {
+  const scoped = async (scopes: string | undefined) => {
+    const github = githubDashboard({
+      fetch: fakeFetch({
+        "/user": {
+          body: { login: "olga" },
+          ...(scopes === undefined ? {} : { headers: { "x-oauth-scopes": scopes } }),
+        },
+      }).fetch,
+    });
+    return github.orgWriteScope?.("t");
+  };
+
+  it("is true only for a classic or OAuth token with admin:org or write:org", async () => {
+    expect(await scoped("repo, admin:org")).toBe(true);
+    expect(await scoped("write:org")).toBe(true);
+    // `gh auth token`'s default scopes, or none, can read membership and no more.
+    expect(await scoped("gist, read:org, repo, workflow")).toBe(false);
+    expect(await scoped("")).toBe(false);
+    // A fine-grained or App token: no scopes header, so its permissions aren't shown.
+    expect(await scoped(undefined)).toBe(false);
+  });
+
+  it("refuses a token GitHub rejects", async () => {
+    const github = githubDashboard({
+      fetch: fakeFetch({ "/user": { status: 401, body: {} } }).fetch,
+    });
+    await expect(github.orgWriteScope?.("t")).rejects.toThrow("HTTP 401");
+  });
+});
+
 describe("repoAccess", () => {
   const reply = (
     permissions: Record<string, boolean>,
