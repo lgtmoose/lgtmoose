@@ -9,8 +9,20 @@ import type { VerifyRunStore } from "./verify-run-task.js";
 export function drizzleVerifyRunStore(db: Db, now: () => Date = () => new Date()): VerifyRunStore {
   return {
     async get(id) {
-      const [row] = await db.select().from(verifyRuns).where(eq(verifyRuns.id, id));
-      if (row === undefined) return undefined;
+      const [found] = await db
+        .select({ row: verifyRuns, installationId: pullRequests.installationId })
+        .from(verifyRuns)
+        // The PR's row, for the installation its comment is posted as (NIC-1380).
+        .leftJoin(
+          pullRequests,
+          and(
+            sql`lower(${pullRequests.repo}) = lower(${verifyRuns.repo})`,
+            eq(pullRequests.number, verifyRuns.prNumber),
+          ),
+        )
+        .where(eq(verifyRuns.id, id));
+      if (found === undefined) return undefined;
+      const { row } = found;
       return {
         id: row.id,
         repo: row.repo,
@@ -19,13 +31,17 @@ export function drizzleVerifyRunStore(db: Db, now: () => Date = () => new Date()
         // Written from `verifyRunSetup` when the run was accepted.
         setup: row.setup as VerifyRunSetup,
         status: row.status,
+        blocking: row.blocking,
+        ...(found.installationId === null ? {} : { installationId: found.installationId }),
       };
     },
     async settle(id, status, reason) {
-      await db
+      const rows = await db
         .update(verifyRuns)
         .set({ status, reason: reason ?? null, updatedAt: now() })
-        .where(and(eq(verifyRuns.id, id), inArray(verifyRuns.status, ["queued", "running"])));
+        .where(and(eq(verifyRuns.id, id), inArray(verifyRuns.status, ["queued", "running"])))
+        .returning({ id: verifyRuns.id });
+      return rows.length > 0;
     },
   };
 }
@@ -68,7 +84,7 @@ export function drizzleVerifyFindingStore(
         ),
       };
     },
-    async raiseVerifyFindings(pullRequestId, verifyRunId, headSha, raised) {
+    async raiseVerifyFindings(pullRequestId, verifyRunId, headSha, raised, severity) {
       if (raised.length === 0) return;
       await db.transaction(async (tx) => {
         const rows = await tx
@@ -81,7 +97,7 @@ export function drizzleVerifyFindingStore(
               scenarioId: finding.scenarioId,
               fingerprint: `verify:${finding.scenarioId}`,
               ruleCategory: "verify",
-              severity: "should_fix" as const,
+              severity,
               title: finding.title,
               body: finding.body,
               raisedAtSha: headSha,
@@ -93,6 +109,8 @@ export function drizzleVerifyFindingStore(
               verifyRunId,
               title: sql`excluded.title`,
               body: sql`excluded.body`,
+              // This run's: whether it blocks follows the latest run's `verify.blocking`.
+              severity: sql`excluded.severity`,
               raisedAtSha: headSha,
               status: "open",
               updatedAt: now(),

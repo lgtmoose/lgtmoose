@@ -208,7 +208,7 @@ Every open finding says why it can't close yet, and who can unblock it (NIC-1202
 
 ## Findings outside GitHub: `lgtmoose findings`
 
-In shadow mode a finding has no thread to reply in. `lgtmoose findings` lists LGTMoose's own open findings on a pull request (other reviewers' are answered on GitHub) and answers them through the deployment's dashboard API, in shadow mode or live. It posts nothing to GitHub.
+In shadow mode a finding has no thread to reply in. `lgtmoose findings` lists LGTMoose's own open findings on a pull request, a review's and a [verify run's](verify.md#results) (other reviewers' are answered on GitHub), and answers them through the deployment's dashboard API, in shadow mode or live. It posts nothing to GitHub.
 
 ```bash
 pnpm lgtmoose findings acme/shop#42 --format md

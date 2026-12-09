@@ -9,6 +9,7 @@ import {
 } from "@lgtmoose/verify-scenarios";
 import { z } from "zod";
 import type { ControlDeps } from "./ports.js";
+import { postVerifyRunComment, reasonCode, type VerifyRunEnd } from "./verify-comment.js";
 import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./verify-findings.js";
 
 /**
@@ -26,6 +27,9 @@ import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./
  * 3. **Finish** (`finishVerifyRun`, control task), after the task is stopped: records a run that
  *    was blocked. For a run the runner completed, it records the findings and settles the run as
  *    passed, failed or blocked (NIC-1386). Its result JSON is kept with its artifacts either way.
+ *
+ * A run that ends, at prepare or at finish, posts its own comment on the PR (NIC-1380,
+ * `postVerifyRunComment`), once: only the call that settled it posts.
  */
 
 /** The run's objects, beside a review run's under `runs/<id>/` (the presigner may sign these). */
@@ -119,17 +123,24 @@ export interface VerifyRunRow {
   headSha: string;
   setup: VerifyRunSetup;
   status: "queued" | "running" | "passed" | "failed" | "blocked";
+  /** `verify.blocking` at the base when the run was accepted: its findings block the merge. */
+  blocking: boolean;
+  /** The installation the PR's `pull_requests` row records; undefined when it has no row. */
+  installationId?: number;
 }
 
 /** `verify_runs`, for the verify workflow. */
 export interface VerifyRunStore {
   get(id: string): Promise<VerifyRunRow | undefined>;
-  /** Sets the status (and reason) of a run that's still `queued` or `running`; else nothing. */
+  /**
+   * Sets the status (and reason) of a run that's still `queued` or `running`; else nothing.
+   * Whether this call changed it.
+   */
   settle(
     id: string,
     status: Exclude<VerifyRunRow["status"], "queued">,
     reason?: string,
-  ): Promise<void>;
+  ): Promise<boolean>;
 }
 
 /** What the workflow's execution is started with (`startVerifyRun` in the conversation Lambda). */
@@ -155,8 +166,9 @@ export async function prepareVerifyRun(
   if (row === undefined) throw new Error("No such verify run.");
   if (row.status !== "queued" && row.status !== "running") return { run: false };
   const blocked = async (reason: string): Promise<VerifyRunPrepared> => {
-    await deps.verifyRuns.settle(row.id, "blocked", reason);
+    const settled = await deps.verifyRuns.settle(row.id, "blocked", reason);
     deps.log("verify run blocked before it started", { verifyRunId: row.id, reason });
+    if (settled) await postVerifyRunComment(deps, row, { status: "blocked", reason });
     return { run: false };
   };
   const scenarios = storedScenarios(
@@ -248,7 +260,8 @@ const resultSchema = z.object({
         message: z.string().optional(),
         ...scenarioEvidence,
       }),
-      z.object({ verdict: z.literal("blocked"), id: z.string() }),
+      // Its reason is shown only as a reason code (`reasonCode`).
+      z.object({ verdict: z.literal("blocked"), id: z.string(), reason: z.string().optional() }),
     ]),
   ),
 });
@@ -293,10 +306,11 @@ export function completedStatus(result: VerifyRunResult): {
  * Records how a run ended, once its task is stopped. `error` is the workflow's error name when a
  * step failed. Only a run still `queued` or `running` changes. A completed result records the
  * run's findings, then settles the run from them (`completedStatus`), with the workflow's error
- * as the reason when a workflow step also failed. Anything else settles it blocked.
+ * as the reason when a workflow step also failed. Anything else settles it blocked. The call that
+ * settles it posts the run's comment (`postVerifyRunComment`).
  */
 export async function finishVerifyRun(
-  deps: Pick<ControlDeps, "store" | "log"> & {
+  deps: Pick<ControlDeps, "store" | "log" | "github"> & {
     verifyRuns: VerifyRunStore;
     verifyFindings: VerifyFindingStore;
   },
@@ -314,13 +328,19 @@ export async function finishVerifyRun(
     const parsed = readVerifyResult(text);
     if (parsed === undefined) reason = "the runner's result couldn't be read";
     else if (parsed.status === "blocked") {
-      reason = `the runner blocked the run (${parsed.blocked?.reason ?? "no reason given"})`;
+      // The runner's code only: the result is untrusted, and the reason is shown on the PR.
+      const code =
+        parsed.blocked === undefined ? "no reason given" : reasonCode(parsed.blocked.reason);
+      reason = `the runner blocked the run (${code ?? "a reason that isn't a reason code"})`;
     } else {
       return settleCompleted(deps, verifyRunId, parsed, error);
     }
   }
-  await deps.verifyRuns.settle(verifyRunId, "blocked", reason);
+  const settled = await deps.verifyRuns.settle(verifyRunId, "blocked", reason);
   deps.log("verify run finished", { verifyRunId, reason });
+  if (!settled) return;
+  const row = await deps.verifyRuns.get(verifyRunId);
+  if (row !== undefined) await postVerifyRunComment(deps, row, { status: "blocked", reason });
 }
 
 async function settleCompleted(
@@ -338,10 +358,20 @@ async function settleCompleted(
   const failedStep =
     error === undefined ? undefined : `a workflow step failed (${error.slice(0, 100)})`;
   const reason = [settled.reason, failedStep].filter((part) => part !== undefined).join("; ");
-  await deps.verifyRuns.settle(row.id, settled.status, reason === "" ? undefined : reason);
+  const changed = await deps.verifyRuns.settle(
+    row.id,
+    settled.status,
+    reason === "" ? undefined : reason,
+  );
   deps.log("verify run finished", {
     verifyRunId,
     status: settled.status,
     ...(reason === "" ? {} : { reason }),
   });
+  const end: VerifyRunEnd = {
+    status: settled.status,
+    result,
+    ...(reason === "" ? {} : { reason }),
+  };
+  if (changed) await postVerifyRunComment(deps, row, end);
 }

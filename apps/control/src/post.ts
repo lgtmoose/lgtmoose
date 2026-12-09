@@ -2284,12 +2284,15 @@ async function postRun(
       manifest.verifyPlan === undefined
         ? undefined
         : await verifyPlanFor(deps.store, runId, prepared, manifest.verifyPlan);
+    // Open verify findings from runs with `verify.blocking` (NIC-1380): each blocks.
+    const verifyBlocking = (await deps.findings.openVerifyBlocking?.(run.pullRequestId)) ?? 0;
     // The handle the summary's footer names (NIC-1119): the slug, else the first alias, else none.
     const handle = await commandHandle(deps, github);
     const finish = (open: typeof earlier.open) =>
       finishReview(repo, reviewed, outcomes, latest.headSha, {
         ...(tickets === undefined ? {} : { tickets }),
         ...(checks === undefined ? {} : { checks }),
+        ...(verifyBlocking === 0 ? {} : { verifyBlocking }),
         ...(verifyPlan === undefined ? {} : { verifyPlan }),
         ...(manifest.reviewedBefore === undefined
           ? {}

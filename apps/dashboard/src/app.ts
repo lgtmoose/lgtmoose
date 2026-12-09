@@ -4,6 +4,7 @@ import {
   countsNote,
   decisionCounts,
   decisionLine,
+  isOwnFinding,
   outcomeLabel,
   runStatusLabel,
   type AgentFinding,
@@ -155,7 +156,7 @@ interface RepoSummary {
 
 /** One finding as `/api/findings` lists it: the agent markdown's fields, and the page's. */
 interface Finding extends AgentFinding {
-  source: "self" | "bot" | "human";
+  source: "self" | "bot" | "human" | "verify";
   sourceLogin: string | undefined;
   /** Whether the page offers Fixed and Decline: a hint only, the answer route checks. */
   canAnswer?: boolean;
@@ -557,7 +558,7 @@ async function renderFindings(
             return [
               el("span", { class: `sev-${finding.severity}` }, severityLabel(finding.severity)),
               // The PR view lists only LGTMoose's own, so only those link to it.
-              onePr || finding.source !== "self"
+              onePr || !isOwnFinding(finding)
                 ? prLink(finding.repo, finding.number)
                 : el(
                     "span",
@@ -579,7 +580,7 @@ async function renderFindings(
                 el("span", { class: "muted" }, ` (${finding.ruleCategory})`),
                 el("pre", { class: "body" }, finding.body),
               ),
-              finding.source === "self" ? "LGTMoose" : (finding.sourceLogin ?? finding.source),
+              isOwnFinding(finding) ? "LGTMoose" : (finding.sourceLogin ?? finding.source),
               el(
                 "div",
                 {},

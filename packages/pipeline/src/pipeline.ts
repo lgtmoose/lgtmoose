@@ -300,6 +300,12 @@ export interface FinishOptions {
    */
   checks?: readonly SettledCheck[];
   /**
+   * How many verify findings are open and blocking on the PR (NIC-1380): failed scenarios of a
+   * verify run with `verify.blocking`. Each counts as a blocking finding, and the summary says
+   * why. Verify findings without it never count.
+   */
+  verifyBlocking?: number;
+  /**
    * The verification plan for this head (NIC-1242), on a repository that opted in. Model output,
    * shown in the summary as a plan: nothing in the decision reads it.
    */
@@ -1891,12 +1897,14 @@ export async function finishReview(
   const tickets = ticketParts(options.tickets);
   const checks = namedCheckParts(options.checks);
   const ticketsInjected = options.tickets?.injected ?? [];
+  const verifyBlocking = options.verifyBlocking ?? 0;
   const decision = decide(
     [
       ...open,
       ...Array.from({ length: tickets.gaps }, () => ({ severity: "should_fix" as const })),
       ...Array.from({ length: checks.blocking }, () => ({ severity: "blocking" as const })),
       ...Array.from({ length: checks.shouldFix }, () => ({ severity: "should_fix" as const })),
+      ...Array.from({ length: verifyBlocking }, () => ({ severity: "blocking" as const })),
     ],
     {
       complete,
@@ -1944,6 +1952,11 @@ export async function finishReview(
         ]
       : []),
     ...checks.reasons,
+    ...(verifyBlocking > 0
+      ? [
+          `${verifyBlocking === 1 ? "a failed verify scenario blocks" : `${verifyBlocking} failed verify scenarios block`} the merge (verify.blocking: true): see the verify run's comment`,
+        ]
+      : []),
     ...((options.heldResolutions ?? 0) > 0
       ? [
           `${options.heldResolutions === 1 ? "a resolved review thread still counts" : `${options.heldResolutions} resolved review threads still count`}: a blocking or protected finding counts as resolved only when someone other than the PR's author, with write access, resolves it`,

@@ -7,6 +7,7 @@ import {
 } from "@lgtmoose/config";
 import {
   agentFindingSchema,
+  isOwnFinding,
   agentFindingsMarkdown,
   agentRunSchema,
   blockerText,
@@ -365,7 +366,7 @@ async function list(
   // Only LGTMoose's own: other reviewers' are on GitHub, answered there.
   const findings = reply.findings.flatMap((entry) => {
     const parsed = agentFindingSchema.safeParse(entry);
-    return parsed.success && (parsed.data.source ?? "self") === "self" ? [parsed.data] : [];
+    return parsed.success && isOwnFinding(parsed.data) ? [parsed.data] : [];
   });
   const formats = {
     json: () => {

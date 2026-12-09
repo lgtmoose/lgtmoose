@@ -72,6 +72,27 @@ describe("agentFindingsMarkdown", () => {
     expect(text).not.toContain("theirs");
   });
 
+  it("lists a verify run's findings as ours, closed by a later passing run (NIC-1380)", () => {
+    const text = agentFindingsMarkdown({
+      repo: "acme/app",
+      number: 7,
+      findings: [
+        finding({
+          title: "Verify scenario failed: Cart",
+          source: "verify",
+          path: undefined,
+          line: undefined,
+          recheckable: false,
+        }),
+      ],
+    });
+    expect(text).toContain("1 open.");
+    expect(text).toContain("- Where: the pull request as a whole");
+    expect(text).toContain("It closes when a later verify run (`@lgtmoose verify`) passes");
+    expect(text).not.toContain("can't be marked fixed");
+    expect(agentFindingSchema.parse({ ...finding(), source: "verify" }).source).toBe("verify");
+  });
+
   it("says when there are none", () => {
     expect(agentFindingsMarkdown({ repo: "acme/app", number: 7, findings: [] })).toContain(
       "No open findings.",

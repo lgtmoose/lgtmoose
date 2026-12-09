@@ -1,0 +1,101 @@
+import { describe, expect, it } from "vitest";
+import { verifyRunComment } from "./verify-comment.js";
+import { readVerifyResult, type VerifyRunResult } from "./verify-run-task.js";
+
+/**
+ * A verify run's own PR comment (NIC-1380): counts, failed and blocked scenarios by ID, and the
+ * reason codes, never the result's free text, which the app could have written.
+ */
+
+const RUN = {
+  id: "11111111-2222-4333-8444-555555555555",
+  headSha: "c".repeat(40),
+  blocking: false,
+};
+const SECRET = "sk_test_value_from_the_environment";
+
+const ran = (id: string, verdict: "pass" | "fail") => ({
+  id,
+  title: `Title ${SECRET}`,
+  verdict,
+  message: `Message ${SECRET}`,
+  steps: [
+    {
+      index: 0,
+      action: "goto",
+      step: { action: "goto", path: `/${SECRET}` },
+      status: verdict,
+      message: SECRET,
+    },
+  ],
+  evidence: { consoleErrors: [{ text: SECRET }], failedRequests: [] },
+});
+
+function result(scenarios: unknown[]): VerifyRunResult {
+  const read = readVerifyResult(JSON.stringify({ version: 1, status: "completed", scenarios }));
+  if (read === undefined) throw new Error("unreadable result");
+  return read;
+}
+
+describe("verifyRunComment", () => {
+  it("shows the counts, the failed scenarios and the blocked ones with their reason codes", () => {
+    const body = verifyRunComment(RUN, {
+      status: "failed",
+      result: result([
+        ran("home", "pass"),
+        ran("cart-total", "fail"),
+        { id: "login", verdict: "blocked", reason: "host_refused", message: SECRET },
+      ]),
+    });
+    expect(body).toContain("| 1 | 1 | 1 |");
+    expect(body).toContain("- `cart-total`");
+    expect(body).toContain("- `login`: `host_refused`");
+  });
+
+  it("never shows a title, a message, a step or the page's errors", () => {
+    const body = verifyRunComment(RUN, {
+      status: "failed",
+      result: result([ran("cart", "fail"), { id: "x", verdict: "blocked", reason: SECRET }]),
+    });
+    expect(body).not.toContain(SECRET);
+    expect(body).not.toContain("Title");
+  });
+
+  it("shows a blocked scenario's ID and reason only when they're an ID and a code", () => {
+    const body = verifyRunComment(RUN, {
+      status: "blocked",
+      reason: "1 of 1 scenarios couldn't run",
+      result: result([{ id: "@team [x](http://e)", verdict: "blocked", reason: "Not A Code" }]),
+    });
+    expect(body).toContain("- a scenario that couldn't be read\n");
+    expect(body).not.toContain("@team");
+    expect(body).not.toContain("Not A Code");
+    expect(body).toContain("Why: 1 of 1 scenarios couldn't run.");
+  });
+
+  it("lists at most 20 of each, and counts the rest", () => {
+    const failed = Array.from({ length: 23 }, (_, i) => ran(`s-${i}`, "fail"));
+    const body = verifyRunComment(RUN, { status: "failed", result: result(failed) });
+    expect(body).toContain("- `s-19`");
+    expect(body).not.toContain("- `s-20`");
+    expect(body).toContain("- and 3 more");
+  });
+
+  it("says whether the run's findings block the merge", () => {
+    const end = { status: "passed" as const, result: result([ran("home", "pass")]) };
+    expect(verifyRunComment(RUN, end)).toContain("`verify.blocking` is off");
+    expect(verifyRunComment({ ...RUN, blocking: true }, end)).toContain(
+      "`verify.blocking` is on: an open verify finding blocks the merge",
+    );
+  });
+
+  it("has no counts for a run blocked before any scenario ran", () => {
+    const body = verifyRunComment(RUN, {
+      status: "blocked",
+      reason: "the runner blocked the run (env_unreadable)",
+    });
+    expect(body).not.toContain("| Passed |");
+    expect(body).toContain("### LGTMoose verify run was blocked");
+    expect(body).toContain("Why: the runner blocked the run (env_unreadable).");
+  });
+});

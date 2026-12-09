@@ -13,6 +13,9 @@ import type { VerifyRunResult, VerifyRunRow } from "./verify-run-task.js";
  * untrusted, and plain text, never markdown.
  *
  * A renamed scenario has a new ID: its old finding stays open until a person closes it.
+ *
+ * Its severity is `should_fix`, which no decision counts; a run with `verify.blocking` raises it
+ * `blocking` (NIC-1380), and only those count, at the PR's next review (`openVerifyBlocking`).
  */
 
 /** One failed scenario, as a finding. */
@@ -21,6 +24,9 @@ export interface VerifyFinding {
   title: string;
   body: string;
 }
+
+/** A verify finding's severity: `blocking` from a run with `verify.blocking`, else `should_fix`. */
+export type VerifySeverity = "blocking" | "should_fix";
 
 /** An open verify finding on the PR. */
 export interface OpenVerifyFinding {
@@ -38,14 +44,16 @@ export interface VerifyFindingStore {
     prNumber: number,
   ): Promise<{ pullRequestId: string; findings: OpenVerifyFinding[] } | undefined>;
   /**
-   * Raises each as an open finding of `verifyRunId`, keyed by its scenario ID: one already there
-   * and open or fixed is raised again, one a person declined or resolved stays as it is.
+   * Raises each as an open finding of `verifyRunId` at `severity`, keyed by its scenario ID: one
+   * already there and open or fixed is raised again, at this run's severity; one a person
+   * declined or resolved stays as it is.
    */
   raiseVerifyFindings(
     pullRequestId: string,
     verifyRunId: string,
     headSha: string,
     raised: readonly VerifyFinding[],
+    severity: VerifySeverity,
   ): Promise<void>;
   /** Closes these as fixed, those still open, with an event at `headSha`. */
   closeVerifyFindings(ids: readonly string[], headSha: string): Promise<void>;
@@ -133,7 +141,7 @@ export function verifyOutcome(result: VerifyRunResult): {
  */
 export async function recordVerifyFindings(
   deps: Pick<ControlDeps, "log"> & { verifyFindings: VerifyFindingStore },
-  run: Pick<VerifyRunRow, "id" | "repo" | "prNumber" | "headSha">,
+  run: Pick<VerifyRunRow, "id" | "repo" | "prNumber" | "headSha" | "blocking">,
   result: VerifyRunResult,
 ): Promise<void> {
   if (result.status !== "completed") return;
@@ -146,7 +154,13 @@ export async function recordVerifyFindings(
   const closing = open.findings.flatMap((finding) =>
     passed.has(finding.scenarioId) && finding.verifyRunId !== run.id ? [finding.id] : [],
   );
-  await deps.verifyFindings.raiseVerifyFindings(open.pullRequestId, run.id, run.headSha, failed);
+  await deps.verifyFindings.raiseVerifyFindings(
+    open.pullRequestId,
+    run.id,
+    run.headSha,
+    failed,
+    run.blocking ? "blocking" : "should_fix",
+  );
   await deps.verifyFindings.closeVerifyFindings(closing, run.headSha);
   deps.log("verify findings recorded", {
     verifyRunId: run.id,

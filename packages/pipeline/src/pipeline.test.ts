@@ -1288,6 +1288,17 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(report.summary).toContain("with write access");
   });
 
+  it("counts open blocking verify findings as blocking, and says why (NIC-1380)", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const clean = [{ index: 0, findings: [], transcriptKeys: [] }];
+    expect((await finishReview(repo, prepared, clean, headSha)).decision.event).toBe("APPROVE");
+    const report = await finishReview(repo, prepared, clean, headSha, { verifyBlocking: 2 });
+    expect(report.decision.event).toBe("REQUEST_CHANGES");
+    expect(report.decision.counts.blocking).toBe(2);
+    expect(report.summary).toContain("2 failed verify scenarios block the merge");
+  });
+
   it("notes findings retired from shadow mode this run didn't raise again (NIC-1141)", async () => {
     const { repo, prepare } = await setUp();
     const prepared = await prepare({});
