@@ -20,6 +20,9 @@ await build({
   minify: true,
   sourcemap: false,
   legalComments: "none",
+  // React's JSX runtime, and its production build: no development checks, no eval.
+  jsx: "automatic",
+  define: { "process.env.NODE_ENV": '"production"' },
 });
 await copyFile(join(root, "src/index.html"), join(dist, "index.html"));
 await copyFile(join(root, "src/app.css"), join(dist, "app.css"));
