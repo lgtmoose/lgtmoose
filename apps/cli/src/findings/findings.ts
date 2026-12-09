@@ -90,7 +90,7 @@ export interface CommandResult {
   stderr: string;
 }
 
-class UsageError extends Error {}
+export class UsageError extends Error {}
 
 const fail = (message: string, exitCode = 1): CommandResult => ({
   exitCode,
@@ -113,7 +113,7 @@ function dashboardOrigin(value: string): string | undefined {
   }
 }
 
-async function dashboardUrl(deps: FindingsDeps, given: string | undefined): Promise<string> {
+export async function dashboardUrl(deps: FindingsDeps, given: string | undefined): Promise<string> {
   const explicit = given ?? deps.env.LGTMOOSE_DASHBOARD_URL;
   if (explicit !== undefined && explicit.trim() !== "") {
     const origin = dashboardOrigin(explicit.trim());
@@ -144,11 +144,11 @@ async function dashboardUrl(deps: FindingsDeps, given: string | undefined): Prom
 const errorReply = z.object({ error: z.string() });
 
 /** Calls the dashboard API with the person's token; a refusal becomes a readable message. */
-async function call(
+export async function call(
   deps: FindingsDeps,
   base: string,
   path: string,
-  init: { method: "GET" | "POST"; body?: unknown },
+  init: { method: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown },
 ): Promise<unknown> {
   const token = await deps.githubToken();
   if (token === undefined) {

@@ -18,6 +18,7 @@ import {
   postgresExecutions,
   postgresRunners,
   postgresSpend,
+  readSettingOverrides,
   runExclusive,
   STALE_RESERVATION_MS,
 } from "@lgtmoose/db";
@@ -49,7 +50,7 @@ import { drizzleLearningSyncStore, githubLearningsSync } from "../learnings-sync
 import { log } from "../log.js";
 import { metricsLine, reconcile } from "../reconcile.js";
 import { drizzleReconcileStore, githubReconcile } from "../reconcile-aws.js";
-import { settleStaleSpend } from "../spend.js";
+import { budgetsWithOverrides, settleStaleSpend } from "../spend.js";
 import { firstSharedFor } from "../env.js";
 import { drizzleReplyStore } from "../replies-aws.js";
 import { ticketSourceFor } from "../tickets.js";
@@ -161,6 +162,10 @@ async function main(): Promise<void> {
   // People's own tokens (NIC-1230) in a subdirectory of their own, which the dashboard shares for
   // its token form (NIC-1231): `<secrets dir>/person` unless set.
   const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || join(secretsDir, "person");
+  // Runtime settings (NIC-1408): the file's budgets with the overrides on top, read as each
+  // execution and each reconcile starts, so a change applies to the next one.
+  const runtimeBudgets = async () =>
+    budgetsWithOverrides(config.budgets, await readSettingOverrides(db));
   const control = {
     ...controlDepsFor({
       app,
@@ -259,6 +264,7 @@ async function main(): Promise<void> {
     pushDebounceSeconds: config.reviewDebounceSeconds,
     workflow: {
       control,
+      budgets: runtimeBudgets,
       runBatch,
       settings: {
         model: settings.reviewerModel,
@@ -397,13 +403,21 @@ async function main(): Promise<void> {
       });
     }
     // Spend caps (NIC-1079): settle runs post never reached, from their batches' outputs.
-    await settleStaleSpend(
-      { store: postgresSpend(db), budgets: config.budgets, firstShared: firstSharedFor(config) },
-      store,
-      new Date(),
-      log,
-      STALE_RESERVATION_MS,
-    );
+    try {
+      const budgets = await runtimeBudgets();
+      await settleStaleSpend(
+        { store: postgresSpend(db), budgets, firstShared: firstSharedFor(config) },
+        store,
+        new Date(),
+        log,
+        STALE_RESERVATION_MS,
+      );
+    } catch (error) {
+      counts.errors += 1;
+      log("reconcile: runtime settings unread", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     process.stdout.write(`${metricsLine(counts, new Date())}\n`);
   };
   // The learnings sync PR (NIC-838), run daily as on AWS.

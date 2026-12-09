@@ -15,6 +15,16 @@ export {
 } from "./budgets.js";
 export { ConfigError, type ConfigIssue } from "./errors.js";
 export {
+  RUNTIME_SETTING_KEYS,
+  applyRuntimeSettings,
+  isRuntimeSettingKey,
+  runtimeConfigSchema,
+  runtimeSettingInfo,
+  settingAt,
+  type RuntimeConfig,
+  type RuntimeSettingKey,
+} from "./runtime-settings.js";
+export {
   PERSONAL_PROVIDERS_ENV,
   chainConfigEnv,
   mineAuthMethod,

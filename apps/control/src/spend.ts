@@ -1,5 +1,6 @@
 import {
   DEFAULT_TIER_PRICES,
+  applyRuntimeSettings,
   budgetsSchema,
   estimateCost,
   tierPrices,
@@ -131,6 +132,20 @@ export function readBudgets(env: Readonly<Record<string, string | undefined>>): 
   const parsed = budgetsSchema.safeParse(value);
   if (!parsed.success) throw new Error(`LGTMOOSE_BUDGETS is invalid: ${parsed.error.message}`);
   return parsed.data;
+}
+
+/**
+ * The budgets a task runs with (NIC-1408): the deploy file's (`readBudgets`) with the runtime
+ * setting overrides from the database on top, read when the task starts. Invalid overrides fail
+ * the task, as an invalid `LGTMOOSE_BUDGETS` does, rather than running without caps an owner set.
+ */
+export function budgetsWithOverrides(
+  file: Budgets,
+  overrides: Readonly<Record<string, unknown>>,
+): Budgets {
+  const applied = applyRuntimeSettings({ budgets: file }, overrides);
+  if (!applied.success) throw new Error(`The runtime settings are invalid: ${applied.message}`);
+  return applied.config.budgets;
 }
 
 /** One batch the run would dispatch, in the order it's kept. */

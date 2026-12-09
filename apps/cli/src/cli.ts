@@ -22,6 +22,7 @@ export const COMMANDS = {
   findings: "A PR's open findings for an agent, and answers: owner/repo#123, ack <id> fixed",
   runs: "A PR's review runs and what each decided: owner/repo#123",
   plan: "The verification plan for a PR's head, for an agent: owner/repo#123 --format md",
+  settings: "Runtime settings, changed without a redeploy: list, get, set, unset",
   learnings: "Learn from a repository's review history: bootstrap --repo owner/name",
   migrate: "Move people's Claude tokens to the personal provider's name: person-secrets",
   verify: "Verify runs' named environments, test or staging values only: env set, list, remove",
@@ -116,6 +117,14 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
       options.findingsDeps ??
       (async () => (await import("./findings/deps.js")).defaultFindingsDeps());
     return runPlan(argv.slice(1), getDeps);
+  }
+
+  if (argv[0] === "settings") {
+    const { runSettings } = await import("./settings/settings.js");
+    const getDeps =
+      options.findingsDeps ??
+      (async () => (await import("./findings/deps.js")).defaultFindingsDeps());
+    return runSettings(argv.slice(1), getDeps);
   }
 
   if (argv[0] === "findings") {

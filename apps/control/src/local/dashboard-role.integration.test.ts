@@ -4,6 +4,7 @@ import {
   ensureDashboardRole,
   findings,
   postgresArtifactStore,
+  postgresSettings,
   providerCooldowns,
   providerUsage,
   pullRequests,
@@ -175,6 +176,7 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
       signingKey: async () => Buffer.alloc(32, 1),
       origin: async () => ORIGIN,
       allowedOrgs: ["acme"],
+      settings: postgresSettings(dashboardDb),
       now: () => new Date(),
       log: () => undefined,
     };
@@ -249,6 +251,19 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
       // The spend ledger (NIC-1079), read as the dashboard's login.
       spend: { repos: [] },
     });
+    // Runtime settings (NIC-1408): read, set and removed as the dashboard's login, under the
+    // advisory lock.
+    const runtime = postgresSettings(drizzle({ client: dashboard }));
+    expect(await runtime.change("budgets.monthlyUsd", 250, "dev", () => undefined)).toEqual({
+      before: undefined,
+    });
+    expect(await get("/api/settings")).toMatchObject({
+      settings: expect.arrayContaining([
+        expect.objectContaining({ key: "budgets.monthlyUsd", value: 250, source: "database" }),
+      ]) as unknown,
+    });
+    await runtime.change("budgets.monthlyUsd", undefined, "dev", () => undefined);
+    expect(await runtime.list()).toEqual([]);
     expect(await get("/api/learnings")).toMatchObject({ learnings: [{ id: learningId }] });
     // What was learned lately, and what wasn't followed (NIC-1081): `learning_events` read
     // through its column grant.

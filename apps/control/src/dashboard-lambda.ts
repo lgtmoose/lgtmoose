@@ -2,6 +2,7 @@ import { GetObjectCommand, NoSuchKey, S3Client } from "@aws-sdk/client-s3";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { FEEDBACK_REPORT_KEY, PERSONAL_PROVIDERS_ENV, readChainConfig } from "@lgtmoose/config";
+import { postgresSettings } from "@lgtmoose/db";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { secretsManagerPersonStore } from "@lgtmoose/person-credentials";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -197,6 +198,8 @@ function dashboardDeps(): Promise<DashboardDeps> {
       },
       github: githubDashboard({ timeoutMs: 8000 }),
       budgets: readBudgets(process.env),
+      // Runtime settings (NIC-1408): the overrides, read on each request that needs them.
+      settings: postgresSettings(db),
       async oauthClient() {
         if (oauth !== undefined) return oauth;
         try {

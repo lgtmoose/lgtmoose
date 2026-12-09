@@ -27,6 +27,7 @@ import {
   postgresSpend,
   pullRequestDispatches,
   pullRequests,
+  readSettingOverrides,
   reviewRuns,
 } from "@lgtmoose/db";
 import { budgetsSchema, type Budgets } from "@lgtmoose/config";
@@ -79,6 +80,7 @@ import { s3ArtifactStore } from "./s3-store.js";
 import { drizzleChecksWaits } from "./dispatch-aws.js";
 import { drizzleNamedCheckStore } from "./named-checks-aws.js";
 import { drizzleVerifyFindingStore, drizzleVerifyRunStore } from "./verify-runs-aws.js";
+import { budgetsWithOverrides } from "./spend.js";
 
 export { s3ArtifactStore };
 
@@ -1180,7 +1182,10 @@ export async function awsControlDeps(
     maxPendingLearnings?: number;
     bootstrapMaxCostUsd?: number;
     repeatThreshold?: number;
-    /** The deploy config's `budgets` (`LGTMOOSE_BUDGETS`). Left out: no caps. */
+    /**
+     * The deploy config's `budgets` (`LGTMOOSE_BUDGETS`), with the runtime setting overrides
+     * put on top here, once the database is open (NIC-1408). Left out: the file sets no caps.
+     */
     budgets?: Budgets;
     /** `commandAliases` (`LGTMOOSE_COMMAND_ALIASES`), for check runs that name the handle. */
     commandAliases?: readonly string[];
@@ -1215,6 +1220,11 @@ export async function awsControlDeps(
   });
   const store = s3ArtifactStore(new S3Client({}), env.artifactBucket);
   const db = drizzle({ client: pool });
+  // Runtime settings (NIC-1408): read once, as the task starts, so a change applies to the next.
+  const budgets = budgetsWithOverrides(
+    options.budgets ?? budgetsSchema.parse({}),
+    await readSettingOverrides(db),
+  );
   const bedrock = new BedrockRuntimeClient({});
   const embedder = await embedderFor(options.embeddings ?? { provider: "none" }, {
     bedrock: () => async (modelId, body) => {
@@ -1260,7 +1270,7 @@ export async function awsControlDeps(
       ...(options.repeatThreshold === undefined
         ? {}
         : { repeatThreshold: options.repeatThreshold }),
-      ...(options.budgets === undefined ? {} : { budgets: options.budgets }),
+      budgets,
       ...(options.commandAliases === undefined ? {} : { commandAliases: options.commandAliases }),
       ...(options.firstShared === undefined ? {} : { firstShared: options.firstShared }),
     }),

@@ -323,6 +323,13 @@
       "when": 1796841438265,
       "tag": "0046_spend-kind",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1796844578954,
+      "tag": "0047_runtime-settings",
+      "breakpoints": true
     }
   ]
 }

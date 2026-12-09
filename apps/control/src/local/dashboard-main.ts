@@ -1,5 +1,6 @@
 import { PERSONAL_PROVIDERS_ENV, SECRET_NAMES, readChainConfig } from "@lgtmoose/config";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
+import { postgresSettings } from "@lgtmoose/db";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { z } from "zod";
@@ -135,6 +136,8 @@ async function main(): Promise<void> {
     origin: async () => origin,
     allowedOrgs,
     budgets,
+    // Runtime settings (NIC-1408): the overrides, read on each request that needs them.
+    settings: postgresSettings(db),
     now: () => new Date(),
     log,
   };

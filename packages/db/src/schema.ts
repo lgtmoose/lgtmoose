@@ -1165,3 +1165,18 @@ export const verifyRuns = pgTable(
     index("verify_runs_pull_idx").on(t.repo, t.prNumber, t.createdAt),
   ],
 );
+
+/**
+ * Runtime settings (NIC-1408): an owner's overrides of deploy config values, one row per key.
+ * The deploy file stays the default; the effective config is the file with these on top
+ * (`applyRuntimeSettings` in @lgtmoose/config). No row: the file's value. Written only through
+ * the dashboard API, which checks the merged config before storing.
+ */
+export const settings = pgTable("settings", {
+  /** A dotted path into the deploy config, one of `RUNTIME_SETTING_KEYS`. */
+  key: text("key").primaryKey(),
+  value: jsonb("value").notNull(),
+  /** The GitHub login that set it. */
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: updatedAt(),
+});

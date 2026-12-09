@@ -1,0 +1,132 @@
+import { describe, expect, it } from "vitest";
+import { run } from "../cli.js";
+import { TOKEN_HEADER, type FindingsDeps } from "../findings/findings.js";
+
+const DASHBOARD = "https://d123.cloudfront.net";
+
+interface Call {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: unknown;
+}
+
+function deps(reply: { status?: number; body: unknown }): { deps: FindingsDeps; calls: Call[] } {
+  const calls: Call[] = [];
+  return {
+    calls,
+    deps: {
+      loadConfig: async () => undefined,
+      stacks: () => {
+        throw new Error("not asked");
+      },
+      env: { LGTMOOSE_DASHBOARD_URL: DASHBOARD },
+      githubToken: async () => "ghp_token_from_gh",
+      async fetch(url, init) {
+        calls.push({
+          url,
+          method: init.method ?? "GET",
+          headers: init.headers as Record<string, string>,
+          body: init.body === undefined ? undefined : JSON.parse(init.body as string),
+        });
+        return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200 });
+      },
+    },
+  };
+}
+
+const LISTED = {
+  settings: [
+    {
+      key: "budgets.monthlyUsd",
+      value: 250,
+      source: "database",
+      default: null,
+      description:
+        "Most estimated model cost for the whole deployment per UTC calendar month, in USD.",
+      updatedBy: "olga",
+      updatedAt: "2026-12-09T10:00:00.000Z",
+    },
+    {
+      key: "budgets.verifyPerRepoMonthlyUsd",
+      value: 20,
+      source: "file",
+      default: 20,
+      description: "Most runner compute for verify runs.",
+    },
+  ],
+};
+
+const settings = (argv: string[], given: ReturnType<typeof deps>) =>
+  run(["settings", ...argv], { findingsDeps: async () => given.deps });
+
+describe("lgtmoose settings", () => {
+  it("lists every setting with its value and where it comes from", async () => {
+    const given = deps({ body: LISTED });
+    const result = await settings(["list"], given);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe(
+      "budgets.monthlyUsd = 250 (database by olga)\nbudgets.verifyPerRepoMonthlyUsd = 20 (file)\n",
+    );
+    expect(given.calls).toEqual([
+      {
+        url: `${DASHBOARD}/api/settings`,
+        method: "GET",
+        headers: expect.objectContaining({ [TOKEN_HEADER]: "ghp_token_from_gh" }) as unknown,
+        body: undefined,
+      },
+    ]);
+    const json = await settings(["list", "--format", "json"], deps({ body: LISTED }));
+    expect(JSON.parse(json.stdout)).toEqual(LISTED);
+  });
+
+  it("gets one setting with its default and description", async () => {
+    const result = await settings(["get", "budgets.monthlyUsd"], deps({ body: LISTED }));
+    expect(result.stdout).toBe(
+      [
+        "budgets.monthlyUsd = 250 (database by olga)",
+        "default: unset",
+        "Most estimated model cost for the whole deployment per UTC calendar month, in USD.",
+        "",
+      ].join("\n"),
+    );
+    const missing = await settings(["get", "region"], deps({ body: LISTED }));
+    expect(missing).toMatchObject({ exitCode: 1, stderr: "No runtime setting region.\n" });
+  });
+
+  it("sets a value as JSON with PUT, and unsets it with DELETE", async () => {
+    const set = deps({ body: { key: "budgets.monthlyUsd", value: 300, source: "database" } });
+    const result = await settings(["set", "budgets.monthlyUsd", "300"], set);
+    expect(result).toMatchObject({
+      exitCode: 0,
+      stdout: "budgets.monthlyUsd = 300 (database)\n",
+    });
+    expect(set.calls[0]).toMatchObject({
+      url: `${DASHBOARD}/api/settings/budgets.monthlyUsd`,
+      method: "PUT",
+      body: { value: 300 },
+    });
+
+    const unset = deps({ body: { key: "budgets.monthlyUsd", value: null, source: "file" } });
+    const removed = await settings(["unset", "budgets.monthlyUsd"], unset);
+    expect(removed.stdout).toBe("budgets.monthlyUsd = unset (file)\n");
+    expect(unset.calls[0]).toMatchObject({ method: "DELETE", body: undefined });
+  });
+
+  it("passes on the dashboard's refusal, such as zod's message", async () => {
+    const result = await settings(
+      ["set", "budgets.monthlyUsd", "2000000"],
+      deps({ status: 400, body: { error: "✖ Too big: expected number to be <=1000000" } }),
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toMatch(/refused: ✖ Too big/);
+  });
+
+  it("refuses a value that isn't JSON, and a bad key, without calling the dashboard", async () => {
+    const given = deps({ body: {} });
+    expect((await settings(["set", "budgets.monthlyUsd", "lots"], given)).exitCode).toBe(1);
+    expect((await settings(["unset", "budgets/../x"], given)).exitCode).toBe(1);
+    expect((await settings(["set", "budgets.monthlyUsd"], given)).exitCode).toBe(1);
+    expect(given.calls).toEqual([]);
+  });
+});
