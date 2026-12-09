@@ -39,7 +39,7 @@
   },
   "devDependencies": {
     "@lgtmoose/evals": "workspace:*",
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.2",
     "typescript": "catalog:"
   }
 }
