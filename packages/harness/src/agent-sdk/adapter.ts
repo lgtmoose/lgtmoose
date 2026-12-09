@@ -4,12 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 // Types only, so nothing loads the SDK until a run imports it.
 import type { HookCallbackMatcher, Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { EffortLevel } from "@lgtmoose/config";
 import { saveAttemptTranscript } from "../attempt.js";
 import {
   HarnessError,
   type Harness,
   type HarnessResult,
   type HarnessRunOptions,
+  type ModelTier,
   withinSetupLimit,
 } from "../harness.js";
 import type { ProcessResult } from "../process.js";
@@ -22,6 +24,7 @@ import {
   isAllowedGitCommand,
   TOOLS,
 } from "../claude-code/policy.js";
+import { claudeEffort } from "../claude-code/adapter.js";
 import { prepareClaudeSession, removeRunHome } from "../claude-code/session.js";
 import {
   MAX_AUTH_RETRIES,
@@ -57,6 +60,8 @@ export interface AgentSdkHarnessOptions {
   scrubSubprocessEnv?: boolean;
   /** Parent of each run's temporary home directory. Defaults to the OS temp directory. */
   tmpRoot?: string;
+  /** As `ClaudeCodeHarnessOptions.effort`: `--effort` per tier over `CLAUDE_EFFORT`. */
+  effort?: Partial<Record<ModelTier, EffortLevel>>;
   /** Defaults to the SDK's `query`. */
   query?: AgentQuery;
 }
@@ -111,6 +116,8 @@ export class AgentSdkHarness implements Harness {
       const outputFormat =
         json === undefined ? undefined : { type: "json_schema" as const, schema: json };
       const sessionId = randomUUID();
+      // The SDK passes it to the CLI as `--effort`, the same on every attempt.
+      const effort = claudeEffort(options.tier, this.options.effort);
       // From here, so loading the SDK and setting up the run's home don't count against the
       // time limit; setup has its own (`withinSetupLimit`).
       const deadline = Date.now() + options.timeoutMs;
@@ -125,6 +132,7 @@ export class AgentSdkHarness implements Harness {
         const sdkOptions: Options = {
           cwd: options.cwd,
           ...(options.model.trim() === "" ? {} : { model: options.model }),
+          effort,
           // Claude Code's own prompt, as `claude -p` gets, with `system` appended. Without the
           // per-run sections (working directory, git status), which go in the first user
           // message instead, it stays the same across runs and is read from the prompt cache.

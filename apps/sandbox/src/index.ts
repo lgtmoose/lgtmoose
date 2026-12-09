@@ -106,6 +106,8 @@ async function main(): Promise<void> {
         const harnessVars =
           providerVars ?? personalHarnessEnv(process.env, env.harness, handedOver);
         const options = { transcripts, env: harnessVars, tmpRoot: TMP };
+        // Claude Code's and the Agent SDK's `--effort` per tier; the other harnesses have none.
+        const effort = env.effort === undefined ? {} : { effort: env.effort };
         if (env.harness === "codex") return new CodexHarness({ ...options, onAuthRefreshed });
         if (env.harness === "grok-build") return new GrokBuildHarness(options);
         if (env.harness === "agent-sdk") {
@@ -115,9 +117,9 @@ async function main(): Promise<void> {
           if (claude === undefined) {
             throw new Error("The agent-sdk harness needs the image's claude on PATH.");
           }
-          return new AgentSdkHarness({ ...options, binaryPath: claude });
+          return new AgentSdkHarness({ ...options, ...effort, binaryPath: claude });
         }
-        return new ClaudeCodeHarness(options);
+        return new ClaudeCodeHarness({ ...options, ...effort });
       },
       workDir: WORK,
       ...(env.model === undefined ? {} : { model: env.model }),

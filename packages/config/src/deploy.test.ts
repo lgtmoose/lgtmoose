@@ -7,6 +7,7 @@ import {
   accessPolicy,
   chainFor,
   credentialConcurrency,
+  effortEnv,
   personalChainForRole,
   personalProviders,
   defineConfig,
@@ -70,6 +71,34 @@ describe("parseDeployConfig", () => {
         ],
       }),
     ).toEqual([expect.objectContaining({ path: "providers[0].thinkingTokens.fast" })]);
+  });
+
+  it("takes an effort level per tier, refuses another level, and turns it into sandbox variables", () => {
+    const provider = parseDeployConfig({
+      ...minimal,
+      providers: [
+        {
+          id: "claude",
+          harness: "claude-code",
+          auth: "oauth-token",
+          effort: { fast: "medium", deep: "max" },
+        },
+      ],
+    }).providers[0]!;
+    expect(provider.effort).toEqual({ fast: "medium", deep: "max" });
+    expect(effortEnv(provider)).toEqual({
+      LGTMOOSE_FAST_EFFORT: "medium",
+      LGTMOOSE_DEEP_EFFORT: "max",
+    });
+    expect(effortEnv({})).toEqual({});
+    expect(
+      issuesOf({
+        ...minimal,
+        providers: [
+          { id: "claude", harness: "claude-code", auth: "bedrock", effort: { standard: "ultra" } },
+        ],
+      }),
+    ).toEqual([expect.objectContaining({ path: "providers[0].effort.standard" })]);
   });
 
   it("says, where people upgrade, that moving off personalCredentials waits on a limit", () => {
