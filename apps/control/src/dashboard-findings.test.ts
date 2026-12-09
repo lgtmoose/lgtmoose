@@ -1,7 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { VERIFY_PLAN_KEY_PATTERN } from "@lgtmoose/config";
-import { findingEvents, findings, pullRequests, reviewRuns } from "@lgtmoose/db";
+import { findingEvents, findings, providerUsage, pullRequests, reviewRuns } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { headKeys } from "@lgtmoose/pipeline";
@@ -508,6 +508,30 @@ describe("a PR's decision and runs with a token (NIC-1145)", () => {
     expect(again.runs[0]).toMatchObject({ id: covered.runId, status: "covered" });
     expect(again.runs[0]).not.toHaveProperty("decision");
     expect(again.runs[0]).not.toHaveProperty("shadow");
+  });
+
+  it("never names the author's personal providers to a token (NIC-1335)", async () => {
+    const run = await decidedRun(
+      "arn:p:1",
+      "c".repeat(40),
+      { outcome: "approve", blocking: 0 },
+      NOW,
+    );
+    await db.insert(providerUsage).values([
+      { runId: run, providerId: "claude-personal", personId: 7, role: "reviewer" },
+      { runId: run, providerId: "bedrock", role: "reviewer" },
+    ]);
+    const response = await get("/api/runs", READER, { repo: "acme/api", pr: "232" });
+    const body = JSON.parse(response.body) as { runs: Record<string, unknown>[] };
+    // A token can't show it's an org owner or the author: only that the author's credential ran it.
+    expect(body.runs[0]).toMatchObject({
+      id: run,
+      providers: ["bedrock"],
+      personalProviders: [],
+      authorCredential: true,
+    });
+    expect(body.runs[0]).not.toHaveProperty("authorIds");
+    expect(response.body).not.toContain("claude-personal");
   });
 
   it("knows no decision when the newest one isn't readable, and shows no counts for it", async () => {

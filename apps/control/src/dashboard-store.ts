@@ -1,4 +1,5 @@
 import {
+  PERSON_USAGE_PROVIDER,
   dashboardSessions,
   findings,
   postgresSpend,
@@ -177,8 +178,23 @@ export interface RunSummary {
   costUsd: number | undefined;
   filesDone: number;
   filesTotal: number | undefined;
-  /** Providers that ran batches of it, as recorded in `provider_usage`. */
+  /**
+   * The deployment's providers that ran batches of it, as recorded in `provider_usage`: never a
+   * PR author's own credential.
+   */
   providers: string[];
+  /**
+   * The PR author's personal providers that ran batches of it on their own credential (NIC-1335):
+   * apart from `providers`, since that spend isn't the deployment's. Only org owners and the
+   * author may see these (`runForViewer`); anyone else gets none, and `authorCredential`.
+   */
+  personalProviders: string[];
+  /**
+   * Whether the reply says the PR author's own credential ran batches of it without
+   * `personalProviders` naming it: a row recorded before personal providers were named
+   * (`StoredRunSummary.legacyAuthorRow`), or personal providers not shown to this viewer.
+   */
+  authorCredential: boolean;
   startedAt: string | undefined;
   finishedAt: string | undefined;
   createdAt: string;
@@ -195,6 +211,27 @@ export interface RunSummary {
    * nothing: its mode is the column's default, not one it recorded.
    */
   shadow: boolean | undefined;
+}
+
+/**
+ * A run as the store reads it, before `runForViewer` turns it into the reply: with the user IDs
+ * of the people whose own credentials ran its batches, which decide who may see its personal
+ * providers and are never sent.
+ */
+export interface StoredRunSummary extends Omit<RunSummary, "authorCredential"> {
+  /**
+   * Whether a person's token ran batches of it on a row recorded before personal providers were
+   * named (`provider_id` `person`), which names no personal provider.
+   */
+  legacyAuthorRow: boolean;
+  authorIds: number[];
+}
+
+/** Adds `value` to the set `byRun` keeps for `runId`. */
+function addToRun<T>(byRun: Map<string, Set<T>>, runId: string, value: T): void {
+  const set = byRun.get(runId) ?? new Set<T>();
+  set.add(value);
+  byRun.set(runId, set);
 }
 
 /** A PR's latest decision, or that none was recorded, or that the newest isn't readable. */
@@ -316,7 +353,7 @@ export interface DashboardStore {
    * The newest review runs in `repos`, at most `limit`. With a pull request `number` (NIC-1145),
    * only that PR's.
    */
-  recentRuns(repos: readonly string[], limit: number, number?: number): Promise<RunSummary[]>;
+  recentRuns(repos: readonly string[], limit: number, number?: number): Promise<StoredRunSummary[]>;
   /**
    * A pull request's latest decision (NIC-1145): the newest succeeded run of it that recorded
    * one, newest by the event it reviewed, as the PR's own record goes. `none` when no run has
@@ -558,10 +595,20 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
         )
         .orderBy(desc(reviewRuns.createdAt))
         .limit(limit);
-      const providers = new Map<string, Set<string>>();
+      // Who ran each run's batches: the deployment's providers, the PR author's personal ones,
+      // and whether a person's token from before those were named did (NIC-1335). Whose
+      // credential it was too: who may see the personal ones is for the caller (`runForViewer`).
+      const shared = new Map<string, Set<string>>();
+      const personal = new Map<string, Set<string>>();
+      const legacy = new Set<string>();
+      const authors = new Map<string, Set<number>>();
       if (rows.length > 0) {
         const usage = await db
-          .selectDistinct({ runId: providerUsage.runId, providerId: providerUsage.providerId })
+          .selectDistinct({
+            runId: providerUsage.runId,
+            providerId: providerUsage.providerId,
+            personId: providerUsage.personId,
+          })
           .from(providerUsage)
           .where(
             and(
@@ -569,16 +616,20 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
                 providerUsage.runId,
                 rows.map((row) => row.id),
               ),
-              // Providers only: a person's own token isn't one (NIC-1230).
-              isNull(providerUsage.personId),
               // Those that ran the batch, not ones it fell back from or failed on.
               PRODUCED_OUTPUT,
             ),
           );
         for (const row of usage) {
-          const set = providers.get(row.runId) ?? new Set<string>();
-          set.add(row.providerId);
-          providers.set(row.runId, set);
+          if (row.personId === null) {
+            addToRun(shared, row.runId, row.providerId);
+            continue;
+          }
+          addToRun(authors, row.runId, row.personId);
+          // A person's token recorded before personal providers names none (`person`, which no
+          // personal provider may be called): it's the author's credential, never a provider.
+          if (row.providerId === PERSON_USAGE_PROVIDER) legacy.add(row.runId);
+          else addToRun(personal, row.runId, row.providerId);
         }
       }
       return rows.map((row) => ({
@@ -593,7 +644,10 @@ export function drizzleDashboardStore(db: Db, options: { live?: boolean } = {}):
         costUsd: row.costUsd === null ? undefined : Number(row.costUsd),
         filesDone: row.filesDone,
         filesTotal: row.filesTotal ?? undefined,
-        providers: [...(providers.get(row.id) ?? [])].sort(),
+        providers: [...(shared.get(row.id) ?? [])].sort(),
+        personalProviders: [...(personal.get(row.id) ?? [])].sort(),
+        legacyAuthorRow: legacy.has(row.id),
+        authorIds: [...(authors.get(row.id) ?? [])].sort((a, b) => a - b),
         startedAt: iso(row.startedAt),
         finishedAt: iso(row.finishedAt),
         createdAt: row.createdAt.toISOString(),

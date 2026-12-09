@@ -98,6 +98,8 @@ its App ID, private key and webhook secret), and a credential for each provider.
    ```
 
    The runner applies the database migrations and creates the gateway's login on every start.
+   The runner and the dashboard read `lgtmoose.config.json` only at start: after changing it,
+   apply it as in [Applying a config change](#applying-a-config-change).
 
 5. Point the App's webhook URL at `https://<your host>/webhooks/github` (see below).
 
@@ -154,6 +156,10 @@ its API, on one origin, with the same sign-in, sessions and checks as on AWS. It
    pnpm lgtmoose auth claude --mine --secrets-dir deploy/compose/secrets/person
    pnpm lgtmoose auth remove --mine --secrets-dir deploy/compose/secrets/person
    ```
+
+   With `--secrets-dir`, the CLI reads `deploy/compose/lgtmoose.config.json`, without its
+   `$schema`. It never reads `lgtmoose.config.ts`, and ignores `LGTMOOSE_CONFIG`, which on the
+   host points at the AWS deployment's config.
 
 3. In `.env`, set `DASHBOARD_DB_PASSWORD` (16+ characters) and `DASHBOARD_ORIGIN`, the https
    address people open it at, without a path: `https://lgtmoose.example.com`. Sign-in redirects
@@ -249,7 +255,35 @@ credential broker works as on AWS: each provider's credential is leased per sand
 `concurrency` (always 1 for a ChatGPT sign-in), and a refreshed `auth.json` is written back
 only by the lease holder, for the same account, into `secrets/`.
 
+## Applying a config change
+
+The runner and the dashboard read `lgtmoose.config.json` only at start, and the runner refuses
+to start when `LGTMOOSE_EGRESS_HOSTS` in `.env` doesn't match the config, a personal provider's
+hosts included. `docker compose up -d` doesn't recreate a container for a change to the mounted
+config alone, and `docker compose restart` doesn't read a changed `.env`. So after changing the
+config, in `deploy/compose`:
+
+1. Run the egress-hosts command from [Setting it up](#setting-it-up), step 3, again.
+2. If its list differs, update `LGTMOOSE_EGRESS_HOSTS` in `.env`.
+3. Recreate the runner and the egress proxy:
+
+   ```bash
+   docker compose up -d --no-deps --force-recreate runner egress-proxy
+   ```
+
+   - If you run the dashboard, add `dashboard` to the end.
+   - If you run more than one runner, add `--scale runner=N` (see
+     [More than one runner](#more-than-one-runner)): without it, `up` leaves one.
+
+   `--no-deps` leaves Postgres alone.
+
 ## Upgrading and stopping
+
+Read the [upgrade notes](upgrading.md#notes-for-specific-changes) first: some changes need a
+step under docker compose too, such as renaming a provider or a secret's file. The runner, the
+dashboard and the egress-hosts command read `lgtmoose.config.json` with the same rules as
+`deploy`, so a config the new version refuses (such as a personal provider named `person`)
+stops the runner and the dashboard from starting, and fails the egress-hosts command.
 
 Pull or check out the new version, then rebuild and restart:
 
@@ -260,6 +294,9 @@ docker compose --profile build build
 ```bash
 docker compose up -d
 ```
+
+`docker compose up -d` doesn't pick up a change to the mounted `lgtmoose.config.json` alone:
+for that, see [Applying a config change](#applying-a-config-change).
 
 The runner applies new migrations at start. Reviews running when a runner stops are failed by
 another runner, or by the next start, once its heartbeat is stale, and redone on the next push

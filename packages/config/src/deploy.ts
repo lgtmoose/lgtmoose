@@ -52,6 +52,14 @@ export function isPlanCredential(provider: { harness: Harness; auth: AuthMethod 
 export const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 
 /**
+ * A provider id no personal provider may use: `provider_usage` rows recorded on a PR author's
+ * token before personal providers were named have it (`PERSON_USAGE_PROVIDER` in `@lgtmoose/db`)
+ * beside their `person_id`, and the dashboard reads such a row as the author's credential, not as
+ * a provider. A shared provider's rows have no `person_id`, so a shared provider may use it.
+ */
+export const RESERVED_PROVIDER_ID = "person";
+
+/**
  * The id of the personal Claude provider the deprecated `personalCredentials: { claude: true }`
  * stands for. Its people's tokens are still read from the old `lgtmoose/person/<user id>` until
  * `lgtmoose migrate person-secrets` copies them to `lgtmoose/person/<user id>/<this id>`.
@@ -118,7 +126,7 @@ const providerSchema = z
       .string()
       .regex(PROVIDER_ID_PATTERN, "use lowercase letters, digits and hyphens (max 32)")
       .describe(
-        "Your name for the provider. Its credential is stored as lgtmoose/provider/<id>, and roles refer to it.",
+        `Your name for the provider. Its credential is stored as lgtmoose/provider/<id>, and roles refer to it. A personal provider can't be called "${RESERVED_PROVIDER_ID}".`,
       ),
     harness: z
       .enum(HARNESSES, {
@@ -197,9 +205,27 @@ const providerSchema = z
       .describe("Sandbox tasks that may use this provider's credential at once, across reviews."),
   })
   .strict()
+  // What the superRefine below says about the reserved id, for editors reading the JSON schema:
+  // no personal provider called that.
+  .meta({
+    not: {
+      properties: { credentials: { const: "personal" }, id: { const: RESERVED_PROVIDER_ID } },
+      required: ["credentials", "id"],
+    },
+  })
   .superRefine((provider, ctx) => {
     const methods = Array.isArray(provider.auth) ? provider.auth : [provider.auth];
     const personal = provider.credentials === "personal";
+    // Rows on a PR author's token recorded before personal providers have this id beside their
+    // `person_id`, so a personal provider (whose rows have a `person_id`) can't have it. A shared
+    // provider's rows have no `person_id`, so it may.
+    if (personal && provider.id === RESERVED_PROVIDER_ID) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["id"],
+        message: `"${RESERVED_PROVIDER_ID}" is reserved for PR authors' own tokens recorded before personal providers: give the personal provider another id`,
+      });
+    }
     if (!personal && Array.isArray(provider.auth) && provider.auth.length !== 1) {
       ctx.addIssue({
         code: "custom",
@@ -934,6 +960,19 @@ export function personalModelFor(
 /** Typed helper for lgtmoose.config.ts. It returns its argument; validation happens at load time. */
 export function defineConfig(config: DeployConfigInput): DeployConfigInput {
   return config;
+}
+
+/**
+ * A JSON config (docker compose's `lgtmoose.config.json`) without its `$schema` key, which points
+ * editors at the JSON Schema and isn't config. Anything else is returned as it is.
+ */
+export function withoutSchemaKey(raw: unknown): unknown {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw) || !("$schema" in raw)) {
+    return raw;
+  }
+  const rest: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+  delete rest.$schema;
+  return rest;
 }
 
 /** Validates a deploy config and fills defaults. Throws ConfigError naming each bad key. */

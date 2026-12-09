@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { ConfigError } from "./errors.js";
 import {
   LEGACY_PERSONAL_PROVIDER_ID,
+  RESERVED_PROVIDER_ID,
   accessPolicy,
   chainFor,
   credentialConcurrency,
@@ -17,6 +18,7 @@ import {
   providerChain,
   resolveRoles,
   roleProvider,
+  withoutSchemaKey,
   type DeployConfigInput,
 } from "./deploy.js";
 import { egressAllowlist } from "./egress.js";
@@ -391,6 +393,44 @@ describe("parseDeployConfig", () => {
     expect(issues).toEqual([
       { path: "providers[1].id", message: 'duplicate provider id "claude"' },
     ]);
+  });
+
+  it("refuses a personal provider with the id legacy rows on a PR author's token have (NIC-1335)", () => {
+    const issues = issuesOf({
+      ...minimal,
+      providers: [
+        { id: "claude", harness: "claude-code", auth: "bedrock" },
+        {
+          id: RESERVED_PROVIDER_ID,
+          harness: "claude-code",
+          auth: "oauth-token",
+          credentials: "personal",
+        },
+      ],
+    });
+    expect(issues).toEqual([
+      {
+        path: "providers[1].id",
+        message: expect.stringContaining('"person" is reserved'),
+      },
+    ]);
+  });
+
+  it("accepts a shared provider called person: its rows have no person_id (NIC-1335)", () => {
+    const config = parseDeployConfig({
+      ...minimal,
+      providers: [{ id: RESERVED_PROVIDER_ID, harness: "claude-code", auth: "bedrock" }],
+    });
+    expect(config.providers.map((provider) => provider.id)).toEqual([RESERVED_PROVIDER_ID]);
+  });
+
+  it("drops a JSON config's $schema, which isn't config, and leaves anything else as it is", () => {
+    const raw = { $schema: "../schema.json", ...minimal };
+    expect(parseDeployConfig(withoutSchemaKey(raw))).toEqual(parseDeployConfig(minimal));
+    expect(raw.$schema).toBe("../schema.json");
+    expect(withoutSchemaKey(minimal)).toBe(minimal);
+    expect(withoutSchemaKey(null)).toBeNull();
+    expect(withoutSchemaKey(["$schema"])).toEqual(["$schema"]);
   });
 
   it("rejects unknown keys, so typos don't pass silently", () => {

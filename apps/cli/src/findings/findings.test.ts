@@ -478,6 +478,28 @@ describe("lgtmoose runs <repo>#<pr> (NIC-1145)", () => {
     ]);
   });
 
+  it("leaves out who ran a run's batches, even when the server sends it (NIC-1335)", async () => {
+    const withProviders = {
+      ...RUN,
+      providers: ["bedrock"],
+      personalProviders: ["claude-personal"],
+      authorCredential: true,
+    };
+    const { deps: d } = deps({ reply: { body: { runs: [withProviders] } } });
+    const json = await run(["runs", "acme/app#232", "--format", "json"], {
+      findingsDeps: async () => d,
+    });
+    expect(json.exitCode).toBe(0);
+    const [only] = JSON.parse(json.stdout) as Record<string, unknown>[];
+    expect(only).toEqual(RUN);
+    expect(only).not.toHaveProperty("personalProviders");
+    expect(only).not.toHaveProperty("authorCredential");
+    expect(json.stdout).not.toContain("claude-personal");
+    const text = await run(["runs", "acme/app#232"], { findingsDeps: async () => d });
+    expect(text.stdout).not.toContain("claude-personal");
+    expect(text.stdout).not.toContain("author's credential");
+  });
+
   it("says why a turned-away run never reviewed, and tells it from a superseded one (NIC-1221)", async () => {
     const quiet = {
       ...RUN,

@@ -47,4 +47,4 @@ export {
 } from "./token.js";
 // Kept in @lgtmoose/config, beside the other person constants, so the CDK needs only that.
 export { PERSON_RECOVERY_DAYS } from "@lgtmoose/config";
-export { personalTokenAdvice, personalTokenWarning } from "./terms.js";
+export { personalTokenAdvice, personalTokenWarning, type RemoveTarget } from "./terms.js";
