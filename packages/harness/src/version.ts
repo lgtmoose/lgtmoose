@@ -20,9 +20,10 @@ export const GROK_BUILD_VERSION = "2026.11.10-731fb78";
 
 /**
  * SHA-256 of that build's tarball per Docker architecture, which the image build checks. Empty
- * until someone with access to downloads.cursor.com records them. The AWS smoke test doesn't:
- * it runs Claude Code and makes no model calls. A grok-build run that makes model calls will
- * (NIC-1422). Until then the Workflow stack refuses a grok-build provider unless the deploy
+ * until someone with access to downloads.cursor.com records them, by downloading each tarball
+ * when a grok-build image is first built. The AWS smoke test doesn't: its config has no
+ * grok-build provider, so it never fetches the tarball. Until then the Workflow stack refuses a
+ * grok-build provider unless the deploy
  * allows an unverified CLI (`LGTMOOSE_ALLOW_UNVERIFIED_GROK_BUILD=1`). Change them together
  * with `GROK_BUILD_VERSION`.
  */
