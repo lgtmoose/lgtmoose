@@ -1,10 +1,11 @@
+import type * as Db from "@lgtmoose/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const databasePool = vi.fn();
 vi.mock("./database.js", () => ({ databasePool }));
 const readSettingOverrides = vi.fn();
 vi.mock("@lgtmoose/db", async (actual) => ({
-  ...(await actual<typeof import("@lgtmoose/db")>()),
+  ...(await actual<typeof Db>()),
   readSettingOverrides,
 }));
 const dispatchBatch = vi.fn();
