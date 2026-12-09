@@ -1603,6 +1603,10 @@ describe("verify runs in the stacks", () => {
       ),
       expect.stringContaining("Odd (AWS::SQS::Queue): a value it can't read in RedrivePolicy"),
     ]);
+    // A property named as what an object inherits is pinned like any other.
+    expect(
+      scan(template({ Q: { Type: "AWS::SQS::Queue", Properties: { constructor: "x" } } })).keys,
+    ).toEqual(['Lgtmoose-Workflow/Q constructor "x"']);
   });
 
   it("fails on a condition on IAM, a transform, and an import from outside the app", () => {
@@ -2014,6 +2018,10 @@ describe("verify runs in the stacks", () => {
       canonical(ofSplit({ "Fn::ImportValue": "E" }), undefined, new Map([["E", value]]));
     expect(imported("⟪Ref:S/X⟫")).toBe("⟪Select:0:Split:|:⟪Ref:S/X⟫⟫");
     expect(imported("a|⟪Ref:S/X⟫")).toBeUndefined();
+    // Literal text between two references, which the pattern alone lets through.
+    expect(imported("⟪Ref:S/X⟫|a|⟪Ref:S/Y⟫")).toBeUndefined();
+    // A delimiter with a mark in it.
+    expect(marked({ "Fn::Select": [0, { "Fn::Split": ["⟫", { Ref: "X" }] }] })).toBeUndefined();
     // A pattern around a nested reference is read with it taken out, however deep.
     const family = {
       "Fn::Select": [
@@ -2291,6 +2299,10 @@ describe("verify runs in the stacks", () => {
       "Fn::Join": ["", ["arn:aws:", { "Fn::Select": [0, ["iam"]] }, "::123456789012:role/admin"]],
     };
     const substituted = { "Fn::Sub": ["arn:aws:${s}::123456789012:role/admin", { s: "iam" }] };
+    // A variable the map only inherits is no variable.
+    expect(flat({ "Fn::Sub": ["${s}", Object.create({ s: "iam" }) as unknown] })).toBe(
+      intrinsic("?"),
+    );
     // Or anything it can't evaluate in its place.
     const unknown = {
       "Fn::Join": ["", ["arn:aws:", { "Fn::GetAtt": ["x", "y"] }, "::123456789012:role/admin"]],
