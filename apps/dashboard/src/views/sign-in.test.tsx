@@ -13,7 +13,7 @@ describe("the sign-in page", () => {
     );
     expect(container.querySelector(".sign-in__lockup")?.textContent).toBe("LGTMoose");
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-      "Reviews every pull request in your own AWS account.",
+      "Reviews your pull requests on your own infrastructure.",
       "Learns from your team's answers.",
       "You choose the models and the caps.",
     ]);

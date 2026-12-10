@@ -60,7 +60,7 @@ function ReviewSketch(): ReactNode {
 }
 
 const POINTS = [
-  "Reviews every pull request in your own AWS account.",
+  "Reviews your pull requests on your own infrastructure.",
   "Learns from your team's answers.",
   "You choose the models and the caps.",
 ];
@@ -80,7 +80,8 @@ export function SignIn({ error }: { error: string | undefined }): ReactNode {
             Code review that learns <span className="sign-in__accent">your team&apos;s rules</span>.
           </h1>
           <p className="sign-in__lede">
-            A self-hosted, open-source AI pull request reviewer, deployed to your own AWS account.
+            A self-hosted, open-source AI pull request reviewer that runs on your own
+            infrastructure.
           </p>
           <ul className="sign-in__points">
             {POINTS.map((point) => (
