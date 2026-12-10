@@ -433,12 +433,17 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
     for (const [position, provider] of providers.entries()) {
       const last = position === providers.length - 1;
       const fields = { runId: batch.runId, index: batch.index, providerId: provider.id };
-      const recordProvider = (outcome: BatchAttempt["outcome"], reason: string) =>
+      const recordProvider = (
+        outcome: BatchAttempt["outcome"],
+        reason: string,
+        usage?: BatchAttempt["usage"],
+      ) =>
         record(batch, {
           position: firstShared + position,
           credential: { kind: "provider", providerId: provider.id },
           outcome,
           reason,
+          ...(usage === undefined ? {} : { usage }),
         });
       let lease: HeldLease | undefined;
       if (provider.credential !== undefined) {
@@ -491,12 +496,12 @@ export function dockerBatchRunner(deps: DockerBatchDeps): BatchRunner {
         if (last) throw failed;
         continue;
       }
-      const { fallback, outcome, reason } = attemptOutcome(output, !last);
+      const { fallback, outcome, reason, usage } = attemptOutcome(output, !last);
       deps.log(fallback ? "batch falls back to the next provider" : "batch done on this provider", {
         ...fields,
         reason,
       });
-      await recordProvider(outcome, reason);
+      await recordProvider(outcome, reason, usage);
       if (!fallback) return;
     }
   };

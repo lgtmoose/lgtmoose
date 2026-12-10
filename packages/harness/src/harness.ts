@@ -141,6 +141,11 @@ export class HarnessError extends Error {
    * a new sign-in.
    */
   readonly authHandBackError: unknown;
+  /**
+   * For `shallow`: the tokens and cost of the rejected answer, summed over every turn of the run
+   * (shared-context, repair and read retry), so the paid attempt is still recorded.
+   */
+  readonly usage: HarnessUsage | undefined;
 
   constructor(
     kind: HarnessErrorKind,
@@ -151,6 +156,7 @@ export class HarnessError extends Error {
       retryAfterSeconds?: number;
       resetsAt?: string;
       authHandBackError?: unknown;
+      usage?: HarnessUsage;
     } = {},
   ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
@@ -160,6 +166,7 @@ export class HarnessError extends Error {
     this.retryAfterSeconds = options.retryAfterSeconds;
     this.resetsAt = options.resetsAt;
     this.authHandBackError = options.authHandBackError;
+    this.usage = options.usage;
   }
 }
 

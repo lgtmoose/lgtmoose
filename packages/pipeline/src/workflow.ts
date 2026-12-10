@@ -283,6 +283,19 @@ export type BatchUrls = z.infer<typeof batchUrlsSchema>;
 /** A GitHub user ID, as personal credentials are keyed. */
 const githubUserId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 
+/** Tokens and cost as a harness reports them, in a batch output or an attempt's record. */
+const usageSchema = z
+  .object({
+    inputTokens: z.number().nonnegative().optional(),
+    outputTokens: z.number().nonnegative().optional(),
+    cacheReadTokens: z.number().nonnegative().optional(),
+    cacheWriteTokens: z.number().nonnegative().optional(),
+    costUsd: z.number().nonnegative().optional(),
+  })
+  .strict();
+
+export type ReportedUsage = z.infer<typeof usageSchema>;
+
 /**
  * One attempt at a batch, as recorded in `batchAttempt(index, position)` (NIC-1230): which
  * credential it ran on (a person's own, by GitHub user ID and personal provider, or a shared
@@ -322,6 +335,12 @@ export const batchAttemptSchema = z
     outcome: z.enum(["reviewed", "fell_back", "failed"]),
     /** Why: `wantsFallback`'s reason, or `busy`, `attempt failed`… Never a credential. */
     reason: z.string().max(200),
+    /**
+     * The usage the attempt's output reported, when the outcome was judged from one (NIC-1467).
+     * Every attempt writes the batch's one output object, so this keeps an attempt's usage after
+     * a later attempt replaces its output (`replacedAttempts`). Records from before it have none.
+     */
+    usage: usageSchema.optional(),
     at: z.iso.datetime(),
   })
   .strict();
@@ -448,10 +467,53 @@ export async function readAttempts(
 export function attemptOutcome(
   outputText: string | undefined,
   hasNext: boolean,
-): { fallback: boolean; outcome: BatchAttempt["outcome"]; reason: string } {
-  const { fallback, reason } = wantsFallback(outputText);
-  if (fallback) return { fallback: hasNext, outcome: hasNext ? "fell_back" : "failed", reason };
-  return { fallback: false, outcome: reason === "reviewed" ? "reviewed" : "failed", reason };
+): {
+  fallback: boolean;
+  outcome: BatchAttempt["outcome"];
+  reason: string;
+  usage?: ReportedUsage;
+} {
+  const { fallback, reason, usage } = wantsFallback(outputText);
+  const reported = usage === undefined ? {} : { usage };
+  if (fallback) {
+    return { fallback: hasNext, outcome: hasNext ? "fell_back" : "failed", reason, ...reported };
+  }
+  const outcome = reason === "reviewed" ? "reviewed" : "failed";
+  return { fallback: false, outcome, reason, ...reported };
+}
+
+/** `wantsFallback`'s reason for an error output that doesn't move the batch on. */
+const NO_FALLBACK_REASON = "failed (no fallback for this failure)";
+
+/**
+ * Which of a batch's attempts wrote the output that stands in its `output.json` (NIC-1467): the
+ * last whose outcome was judged from an output that validated. Every attempt writes that one
+ * object, so a later attempt replaces it, and one that failed outright or was skipped leaves the
+ * earlier one's. -1 when none did.
+ */
+export function outputAttempt(attempts: readonly BatchAttempt[]): number {
+  return attempts.findLastIndex(
+    (attempt) =>
+      attempt.reason === "reviewed" ||
+      attempt.reason === NO_FALLBACK_REASON ||
+      (FALLBACK_ERROR_KINDS as readonly string[]).includes(attempt.reason),
+  );
+}
+
+/**
+ * A batch's attempts whose output a later attempt replaced, with the usage it reported
+ * (NIC-1467): ones that fell back, other than the one whose output stands (`outputAttempt`),
+ * whose usage is read from the output itself, so it is never counted twice. Records from before
+ * NIC-1467 carry no usage and add nothing.
+ */
+export function replacedAttempts(
+  attempts: readonly BatchAttempt[],
+): (BatchAttempt & { usage: ReportedUsage })[] {
+  const standing = outputAttempt(attempts);
+  return attempts.filter(
+    (attempt, i): attempt is BatchAttempt & { usage: ReportedUsage } =>
+      i !== standing && attempt.outcome === "fell_back" && attempt.usage !== undefined,
+  );
 }
 
 /**
@@ -502,16 +564,6 @@ export function paidByPerson(attempts: readonly BatchAttempt[], authorOnly = fal
   if (last.credential.kind !== "person") return false;
   return authorOnly || last.outcome !== "fell_back";
 }
-
-const usageSchema = z
-  .object({
-    inputTokens: z.number().nonnegative().optional(),
-    outputTokens: z.number().nonnegative().optional(),
-    cacheReadTokens: z.number().nonnegative().optional(),
-    cacheWriteTokens: z.number().nonnegative().optional(),
-    costUsd: z.number().nonnegative().optional(),
-  })
-  .strict();
 
 /**
  * What a sandbox task returns. The post step validates it again: the sandbox ran a model on PR
@@ -617,6 +669,8 @@ export const FALLBACK_ERROR_KINDS = [
 export function wantsFallback(outputText: string | undefined): {
   fallback: boolean;
   reason: string;
+  /** The usage the output reported, when it validated and reported one. */
+  usage?: ReportedUsage;
 } {
   if (outputText === undefined) return { fallback: true, reason: "no output" };
   let parsed: ReturnType<typeof batchOutputSchema.safeParse>;
@@ -626,10 +680,11 @@ export function wantsFallback(outputText: string | undefined): {
     return { fallback: true, reason: "output isn't JSON" };
   }
   if (!parsed.success) return { fallback: true, reason: "output doesn't validate" };
-  const { error } = parsed.data;
-  if (error === undefined) return { fallback: false, reason: "reviewed" };
+  const { error, usage } = parsed.data;
+  const reported = usage === undefined ? {} : { usage };
+  if (error === undefined) return { fallback: false, reason: "reviewed", ...reported };
   const kind = FALLBACK_ERROR_KINDS.find((name) => error.startsWith(`${name}:`));
   return kind === undefined
-    ? { fallback: false, reason: "failed (no fallback for this failure)" }
-    : { fallback: true, reason: kind };
+    ? { fallback: false, reason: NO_FALLBACK_REASON, ...reported }
+    : { fallback: true, reason: kind, ...reported };
 }

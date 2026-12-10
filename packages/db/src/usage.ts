@@ -104,6 +104,8 @@ export interface BatchCredentialAttempt {
     | { kind: "provider"; providerId: string };
   outcome: "reviewed" | "fell_back" | "failed";
   reason: string;
+  /** What the attempt cost, as the caller priced it (`batchUsageRows`). */
+  usage?: BatchOutputUsage | undefined;
   at: string;
 }
 
@@ -118,7 +120,7 @@ export const PERSON_USAGE_PROVIDER = RESERVED_PROVIDER_ID;
 /** `details.source` on the rows the review workflow's post step writes. */
 export const WORKFLOW_USAGE_SOURCE = "workflow";
 
-/** What a batch's output reported (`usage` in its `output.json`), and its cost at its tier. */
+/** What an attempt at a batch reported (`usage` in its `output.json`), and its cost at its tier. */
 export interface BatchOutputUsage {
   inputTokens?: number | undefined;
   outputTokens?: number | undefined;
@@ -135,9 +137,11 @@ export interface BatchOutputUsage {
  * records the next one as `fell_back_to`, a limit or refusal as `limit_hit`, and for a person's
  * token the reason as `details.personFallback`.
  *
- * The batch's usage, from its output, goes on the attempt that produced that output (the one
- * `reviewed`): only that attempt has tokens and cost. Attempts that fell back or failed carry
- * none, so a batch that fell back is counted, and costed, once.
+ * Each row's tokens and cost are the attempt's own `usage`, as the caller gives it (NIC-1467):
+ * the output's usage on the attempt that wrote the batch's output, and their own on attempts that
+ * fell back and whose output a later attempt replaced, such as a `shallow` answer. An attempt
+ * that ran nothing, or whose usage is already on another row, carries none, so each paid attempt
+ * is counted, and costed, once.
  */
 export function batchUsageRows(
   runId: string,
@@ -145,7 +149,6 @@ export function batchUsageRows(
     index: number;
     role: string;
     attempts: readonly BatchCredentialAttempt[];
-    usage?: BatchOutputUsage | undefined;
   }[],
 ): ProviderUsageRow[] {
   // A person's attempt names its personal provider; one recorded before them, `person`.
@@ -158,7 +161,7 @@ export function batchUsageRows(
       const next = batch.attempts[i + 1];
       const person = attempt.credential.kind === "person" ? attempt.credential : undefined;
       const limit = isCooldownReason(attempt.reason) && attempt.outcome !== "reviewed";
-      const usage = attempt.outcome === "reviewed" ? batch.usage : undefined;
+      const usage = attempt.usage;
       return {
         runId,
         providerId: nameOf(attempt),

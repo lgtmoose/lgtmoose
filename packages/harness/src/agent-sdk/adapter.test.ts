@@ -394,6 +394,9 @@ describe("AgentSdkHarness shallow-answer guard", () => {
     expect(error).toBeInstanceOf(HarnessError);
     expect((error as HarnessError).kind).toBe("shallow");
     expect((error as HarnessError).transcriptKeys).toHaveLength(2);
+    // Both turns were paid for.
+    expect((error as HarnessError).usage?.inputTokens).toBe(20);
+    expect((error as HarnessError).usage?.outputTokens).toBe(10);
     // One retry, no more.
     expect(calls).toHaveLength(2);
   });
@@ -423,6 +426,7 @@ describe("AgentSdkHarness shallow-answer guard", () => {
     const error = await run(h, { mustTouch: ["src/a.ts"] }).catch((e: unknown) => e);
     expect((error as HarnessError).kind).toBe("shallow");
     expect((error as HarnessError).message).toContain("its answer was invalid");
+    expect((error as HarnessError).usage?.inputTokens).toBe(20);
     expect(calls).toHaveLength(2);
   });
 
@@ -435,6 +439,7 @@ describe("AgentSdkHarness shallow-answer guard", () => {
     const error = await run(h, { mustTouch: ["src/a.ts"] }).catch((e: unknown) => e);
     expect((error as HarnessError).kind).toBe("shallow");
     expect((error as HarnessError).message).toContain("the turn failed");
+    expect((error as HarnessError).usage?.inputTokens).toBe(10);
   });
 
   it("fails as shallow when the read retry itself fails without touching a file", async () => {
@@ -442,6 +447,19 @@ describe("AgentSdkHarness shallow-answer guard", () => {
     const { harness: h } = harness(query);
     const error = await run(h, { mustTouch: ["src/a.ts"] }).catch((e: unknown) => e);
     expect((error as HarnessError).kind).toBe("shallow");
+  });
+
+  it("fails as shallow with the usage of the repair and read-retry turns", async () => {
+    const { query, calls } = fakeQuery([
+      () => [result({ structured_output: { nope: 1 } })],
+      () => [answer()],
+      () => [read(`${tmp}/README.md`), answer()],
+    ]);
+    const { harness: h } = harness(query);
+    const error = await run(h, { mustTouch: ["src/a.ts"] }).catch((e: unknown) => e);
+    expect((error as HarnessError).kind).toBe("shallow");
+    expect(calls).toHaveLength(3);
+    expect((error as HarnessError).usage?.inputTokens).toBe(30);
   });
 
   it("retries after the repair turn", async () => {

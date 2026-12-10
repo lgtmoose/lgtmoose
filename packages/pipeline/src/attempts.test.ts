@@ -8,10 +8,12 @@ import {
   MAX_ATTEMPT_POSITION,
   attemptOutcome,
   claudePlanLimitCooldownMs,
+  outputAttempt,
   paidByPerson,
   parseAttempt,
   readAttempts,
   recordAttempt,
+  replacedAttempts,
   runKeys,
   type BatchAttempt,
 } from "./workflow.js";
@@ -235,6 +237,74 @@ describe("batch attempts (NIC-1230)", () => {
     expect(runKeys(RUN).batchAttempt(1, 0)).toBe(`runs/${RUN}/batches/1/attempts/0.json`);
     expect(() => runKeys(RUN).batchAttempt(1, -1)).toThrow();
     expect(() => runKeys(RUN).batchAttempt(1, 65)).toThrow();
+  });
+});
+
+describe("attempt usage (NIC-1467)", () => {
+  const usage = { inputTokens: 900, outputTokens: 80, costUsd: 0.004 };
+  const withUsage = (error: string | undefined, reported = usage) =>
+    JSON.stringify({ ...(JSON.parse(output(error)) as object), usage: reported });
+  const attempt = (
+    position: number,
+    outcome: BatchAttempt["outcome"],
+    reason: string,
+    reported?: BatchAttempt["usage"],
+  ): BatchAttempt => ({
+    position,
+    credential: { kind: "provider", providerId: `p${position}` },
+    outcome,
+    reason,
+    ...(reported === undefined ? {} : { usage: reported }),
+    at: AT,
+  });
+
+  it("gives the usage the judged output reported, for its record", () => {
+    expect(attemptOutcome(withUsage("shallow: no read"), true)).toEqual({
+      fallback: true,
+      outcome: "fell_back",
+      reason: "shallow",
+      usage,
+    });
+    expect(attemptOutcome(withUsage("shallow: no read"), false)).toMatchObject({
+      outcome: "failed",
+      usage,
+    });
+    expect(attemptOutcome(withUsage(undefined), false)).toMatchObject({
+      outcome: "reviewed",
+      usage,
+    });
+  });
+
+  it("reads a record without usage, as written before it, and one with it", () => {
+    const old = attempt(1, "fell_back", "shallow");
+    expect(parseAttempt(JSON.stringify(old))).toEqual(old);
+    const recorded = attempt(1, "fell_back", "shallow", usage);
+    expect(parseAttempt(JSON.stringify(recorded))).toEqual(recorded);
+    expect(parseAttempt(JSON.stringify({ ...recorded, usage: { tokens: 1 } }))).toBeUndefined();
+  });
+
+  it("names the shallow attempt a later review replaced, never the one whose output stands", () => {
+    const shallow = attempt(1, "fell_back", "shallow", usage);
+    const reviewed = attempt(2, "reviewed", "reviewed", { inputTokens: 5 });
+    expect(outputAttempt([shallow, reviewed])).toBe(1);
+    expect(replacedAttempts([shallow, reviewed])).toEqual([shallow]);
+    // Shallow with no fallback left: its output stands, so its usage is read from there only.
+    const last = attempt(1, "failed", "shallow", usage);
+    expect(outputAttempt([last])).toBe(0);
+    expect(replacedAttempts([last])).toEqual([]);
+  });
+
+  it("doesn't count an output twice when the attempt after it left none of its own", () => {
+    const shallow = attempt(1, "fell_back", "shallow", usage);
+    // A busy skip and a task that failed outright wrote no output: the shallow one still stands.
+    const busy = attempt(2, "fell_back", "busy");
+    const failed = attempt(3, "failed", "attempt failed");
+    expect(outputAttempt([shallow, busy, failed])).toBe(0);
+    expect(replacedAttempts([shallow, busy, failed])).toEqual([]);
+    // Records from before NIC-1467 have no usage: nothing is replaced.
+    expect(
+      replacedAttempts([attempt(1, "fell_back", "shallow"), attempt(2, "reviewed", "reviewed")]),
+    ).toEqual([]);
   });
 });
 

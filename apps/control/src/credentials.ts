@@ -1496,10 +1496,12 @@ export async function releasePersonLease(
     let text = typeof output === "function" ? undefined : output;
     if (failed !== true && typeof output === "function") text = await output();
     // Judged first as if something followed, for its reason; then by what does.
-    const judged =
+    const judged: ReturnType<typeof attemptOutcome> =
       failed === true
         ? { fallback: true, outcome: "fell_back" as const, reason: "attempt failed" }
         : attemptOutcome(text, true);
+    // What the output reported, kept for when a later attempt replaces it (NIC-1467).
+    const reported = judged.usage === undefined ? {} : { usage: judged.usage };
     const result =
       judged.fallback && !followsAttempt(follow, judged.reason)
         ? { fallback: false, outcome: "failed" as const, reason: judged.reason }
@@ -1705,6 +1707,7 @@ export async function releasePersonLease(
         },
         outcome: result.outcome,
         reason: result.reason,
+        ...reported,
       },
       new Date(deps.now()),
       (event, fields) => deps.audit(event, fields),

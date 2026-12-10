@@ -201,38 +201,58 @@ describe("batch attempts in provider_usage (NIC-1230)", () => {
     ]);
   });
 
-  it("puts a batch's tokens and cost on the attempt that produced its output, and none on one that fell back", () => {
+  it("puts each attempt's own tokens and cost on its row, and none on one that ran nothing", () => {
     const usage = {
       inputTokens: 1200,
       outputTokens: 300,
       cacheReadTokens: 40,
       costUsd: 0.01234,
     };
-    const rows = batchUsageRows("run", [{ ...batches[0]!, usage }]);
+    const rows = batchUsageRows("run", [
+      {
+        ...batches[0]!,
+        attempts: batches[0]!.attempts.map((attempt) =>
+          attempt.outcome === "reviewed" ? { ...attempt, usage } : attempt,
+        ),
+      },
+    ]);
     expect(rows.map((r) => [r.providerId, r.inputTokens, r.outputTokens, r.costUsd])).toEqual([
       [PERSON_USAGE_PROVIDER, null, null, null],
       ["bedrock", 1200, 300, "0.0123"],
     ]);
     expect(rows[0]?.limitHit).toBe(true);
     expect(rows[1]?.details).toMatchObject({ cacheReadTokens: 40 });
-    // A batch with no output (its attempts all failed or fell back) carries no usage at all.
-    const failed = batchUsageRows("run", [
+  });
+
+  it("costs a shallow attempt that fell back as well as the one that reviewed (NIC-1467)", () => {
+    const rows = batchUsageRows("run", [
       {
-        index: 2,
+        index: 0,
         role: "reviewer",
         attempts: [
           {
             position: 1,
+            credential: { kind: "provider" as const, providerId: "claude" },
+            outcome: "fell_back" as const,
+            reason: "shallow",
+            usage: { inputTokens: 900, outputTokens: 80, costUsd: 0.004 },
+            at,
+          },
+          {
+            position: 2,
             credential: { kind: "provider" as const, providerId: "bedrock" },
-            outcome: "failed" as const,
-            reason: "no output",
+            outcome: "reviewed" as const,
+            reason: "reviewed",
+            usage: { inputTokens: 1200, outputTokens: 300, costUsd: 0.01 },
             at,
           },
         ],
-        usage,
       },
     ]);
-    expect(failed[0]).toMatchObject({ inputTokens: null, outputTokens: null, costUsd: null });
+    expect(rows.map((r) => [r.providerId, r.inputTokens, r.costUsd, r.fellBackTo])).toEqual([
+      ["claude", 900, "0.0040", "bedrock"],
+      ["bedrock", 1200, "0.0100", null],
+    ]);
   });
 
   it("replaces what a run's post wrote before, and keeps the author's user ID on the PR", async () => {

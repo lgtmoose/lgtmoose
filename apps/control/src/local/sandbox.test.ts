@@ -584,6 +584,24 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(await t.store.getText(keys.batchCredential(0))).toBeUndefined();
   });
 
+  it("keeps a shallow answer's usage on its record when the next provider reviews (NIC-1467)", async () => {
+    let calls = 0;
+    const usage = { inputTokens: 900, outputTokens: 80, costUsd: 0.04 };
+    const t = await personSetup(true, () => {
+      calls += 1;
+      return {
+        [name(keys.batchOutput(0))]:
+          calls === 1 ? output({ error: "shallow: no read", usage }) : output({ findings: [] }),
+      };
+    });
+    await t.run();
+    expect(JSON.parse((await t.store.getText(keys.batchAttempt(0, 0))) ?? "{}")).toMatchObject({
+      outcome: "fell_back",
+      reason: "shallow",
+      usage,
+    });
+  });
+
   it("falls back to the providers after a plan limit, and when the author stored no token", async () => {
     let calls = 0;
     const t = await personSetup(true, () => {

@@ -1299,8 +1299,14 @@ export async function runBatch(
       ...(result.usage === undefined ? {} : { usage: result.usage }),
     };
   } catch (error) {
-    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
-    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+    const failure = error instanceof HarnessError ? error : undefined;
+    return {
+      index: job.index,
+      error: errorText(error),
+      transcriptKeys: failure === undefined ? [] : [...failure.transcriptKeys],
+      // A `shallow` answer's usage (`HarnessError.usage`): the run was paid for.
+      ...(failure?.usage === undefined ? {} : { usage: failure.usage }),
+    };
   }
 }
 

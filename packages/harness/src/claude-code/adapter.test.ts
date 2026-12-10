@@ -667,6 +667,14 @@ describe("ClaudeCodeHarness shallow-answer guard", () => {
       "transcripts/run-1/1.jsonl",
       "transcripts/run-1/2.jsonl",
     ]);
+    // Both turns were paid for: their tokens add up, and the resumed cost includes the first's.
+    expect(error.usage).toEqual({
+      inputTokens: 200,
+      outputTokens: 40,
+      cacheReadTokens: 10,
+      cacheWriteTokens: 14,
+      costUsd: 0.25,
+    });
     // One retry, no more.
     expect(await (fake as FakeClaude).calls()).toHaveLength(2);
   });
@@ -714,6 +722,7 @@ describe("ClaudeCodeHarness shallow-answer guard", () => {
     const error = await failure(run(harness, { mustTouch: ["src/a.ts"] }));
     expect(error.kind).toBe("shallow");
     expect(error.message).toContain("on the read retry, but its answer was invalid");
+    expect(error.usage?.inputTokens).toBe(200);
     expect(await (fake as FakeClaude).calls()).toHaveLength(2);
   });
 
@@ -725,12 +734,45 @@ describe("ClaudeCodeHarness shallow-answer guard", () => {
     const error = await failure(run(harness, { mustTouch: ["src/a.ts"] }));
     expect(error.kind).toBe("shallow");
     expect(error.message).toContain("on the read retry, but the turn failed");
+    // The retry turn reported nothing: the answer's usage.
+    expect(error.usage).toEqual({
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadTokens: 5,
+      cacheWriteTokens: 7,
+      costUsd: 0.25,
+    });
   });
 
   it("fails as shallow when the read retry itself fails without touching a file", async () => {
     const harness = await harnessFor([readmeOnly(), { lines: [], exitCode: 1 }]);
     const error = await failure(run(harness, { mustTouch: ["src/a.ts"] }));
     expect(error.kind).toBe("shallow");
+  });
+
+  it("fails as shallow with the usage of the shared-context, repair and read-retry turns", async () => {
+    const harness = await harnessFor([
+      { lines: [answer] },
+      { lines: [resultLine({ result: "not json" })] },
+      readmeOnly(),
+      readmeOnly(),
+    ]);
+    const error = await failure(
+      harness.run({
+        prompt: "Review the batch.",
+        shared: "Shared conventions.",
+        cwd,
+        schema,
+        model: "sonnet",
+        timeoutMs: 10_000,
+        runId: "run-1",
+        mustTouch: ["src/a.ts"],
+      }),
+    );
+    expect(error.kind).toBe("shallow");
+    expect(await (fake as FakeClaude).calls()).toHaveLength(4);
+    expect(error.usage?.inputTokens).toBe(400);
+    expect(error.usage?.outputTokens).toBe(80);
   });
 
   it("retries after the shared-context turn and the repair, resuming the session", async () => {

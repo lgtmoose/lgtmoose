@@ -1,4 +1,4 @@
-import { HarnessError } from "../harness.js";
+import { HarnessError, type HarnessUsage } from "../harness.js";
 
 /**
  * The input fields of each tool call that count as touching a file. A call touches a changed
@@ -61,12 +61,19 @@ export function touchesAny(stdout: string, paths: readonly string[]): boolean {
   return false;
 }
 
-/** The `shallow` failure for a run that answered without touching any of its `count` files. */
-export function shallowError(count: number, keys: readonly string[]): HarnessError {
+/**
+ * The `shallow` failure for a run that answered without touching any of its `count` files, with
+ * the usage of the run's turns, when known.
+ */
+export function shallowError(
+  count: number,
+  keys: readonly string[],
+  usage?: HarnessUsage,
+): HarnessError {
   return new HarnessError(
     "shallow",
     `The model answered without a Read, Grep, Glob or Bash call on any of the batch's ${count} changed ${count === 1 ? "file" : "files"}.`,
-    { transcriptKeys: keys },
+    { transcriptKeys: keys, ...(usage === undefined ? {} : { usage }) },
   );
 }
 

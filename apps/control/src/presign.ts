@@ -171,12 +171,13 @@ export async function checkOutcome(
 ): Promise<{ fallback: boolean }> {
   const { runId, index, providerId, position, last, failed } = outcomeEventSchema.parse(event);
   const hasNext = last !== true;
-  const { fallback, outcome, reason } =
+  const { fallback, outcome, reason, usage } =
     failed === true
       ? {
           fallback: hasNext,
           outcome: hasNext ? ("fell_back" as const) : ("failed" as const),
           reason: "attempt failed",
+          usage: undefined,
         }
       : attemptOutcome(await deps.getText(runKeys(runId).batchOutput(index)), hasNext);
   deps.log(fallback ? "batch falls back to the next provider" : "batch done on this provider", {
@@ -191,7 +192,14 @@ export async function checkOutcome(
       putText,
       runId,
       index,
-      { position, credential: { kind: "provider", providerId }, outcome, reason },
+      {
+        position,
+        credential: { kind: "provider", providerId },
+        outcome,
+        reason,
+        // What the output reported, kept for when a later attempt replaces it (NIC-1467).
+        ...(usage === undefined ? {} : { usage }),
+      },
       deps.now?.() ?? new Date(),
       (message, fields) => deps.log(message, fields),
     );

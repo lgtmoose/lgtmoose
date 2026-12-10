@@ -5367,6 +5367,132 @@ describe("spend caps (NIC-1079)", () => {
     expect(spend.capped.size).toBe(0);
   });
 
+  it("settles and records a shallow attempt a later provider replaced, once each (NIC-1467)", async () => {
+    const h = harness();
+    const spend = memorySpend();
+    const caps = budgets({ monthlyUsd: 100 });
+    h.deps.spend = { store: spend.store, budgets: caps };
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    // The first provider's answer was shallow, with its read retry: the outcome check kept its
+    // usage on the attempt's record. The second provider reviewed and wrote the output now there.
+    const log = () => undefined;
+    const now = new Date();
+    await recordAttempt(
+      async (key, body) => void h.objects.set(key, body),
+      RUN_ID,
+      0,
+      {
+        position: 1,
+        credential: { kind: "provider", providerId: "claude" },
+        outcome: "fell_back",
+        reason: "shallow",
+        usage: { inputTokens: 100_000, outputTokens: 10_000, costUsd: 0.3 },
+      },
+      now,
+      log,
+    );
+    const reviewed = { inputTokens: 200_000, outputTokens: 20_000, costUsd: 0.6 };
+    await recordAttempt(
+      async (key, body) => void h.objects.set(key, body),
+      RUN_ID,
+      0,
+      {
+        position: 2,
+        credential: { kind: "provider", providerId: "bedrock" },
+        outcome: "reviewed",
+        reason: "reviewed",
+        usage: reviewed,
+      },
+      now,
+      log,
+    );
+    h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ usage: reviewed })));
+    const recorded: unknown[] = [];
+    h.deps.runs.recordBatchCredentials = async (_runId, batches) => void recorded.push(batches);
+    await post(h.deps, RUN_ID);
+    // 0.45 for the shallow attempt and 0.9 for the review, at the standard tier's prices; the
+    // review's own record isn't added on top of its output.
+    expect(spend.reserved.get(RUN_ID)?.settled).toBeCloseTo(1.35, 6);
+    // The run's cost, as the harnesses reported it: both attempts.
+    expect(h.runs.runs.get(RUN_ID)?.result?.costUsd).toBeCloseTo(0.9, 6);
+    // The usage rows: each attempt with its own tokens and cost.
+    expect(recorded).toEqual([
+      [
+        expect.objectContaining({
+          attempts: [
+            expect.objectContaining({
+              outcome: "fell_back",
+              usage: expect.objectContaining({ inputTokens: 100_000, costUsd: 0.45 }),
+            }),
+            expect.objectContaining({
+              outcome: "reviewed",
+              usage: expect.objectContaining({ inputTokens: 200_000, costUsd: 0.9 }),
+            }),
+          ],
+        }),
+      ],
+    ]);
+    // A stale settle prices it the same way.
+    delete spend.reserved.get(RUN_ID)!.settled;
+    await settleStaleSpend(
+      { store: spend.store, budgets: caps },
+      { getText: async (key) => h.objects.get(key) },
+      new Date(),
+      () => undefined,
+      0,
+    );
+    expect(spend.reserved.get(RUN_ID)?.settled).toBeCloseTo(1.35, 6);
+  });
+
+  it("settles and records a shallow attempt with no provider left after it (NIC-1467)", async () => {
+    const h = harness();
+    const spend = memorySpend();
+    h.deps.spend = { store: spend.store, budgets: budgets({ monthlyUsd: 100 }) };
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    const usage = { inputTokens: 100_000, outputTokens: 10_000, costUsd: 0.3 };
+    await recordAttempt(
+      async (key, body) => void h.objects.set(key, body),
+      RUN_ID,
+      0,
+      {
+        position: 1,
+        credential: { kind: "provider", providerId: "claude" },
+        outcome: "failed",
+        reason: "shallow",
+        usage,
+      },
+      new Date(),
+      () => undefined,
+    );
+    h.objects.set(
+      runKeys(RUN_ID).batchOutput(0),
+      JSON.stringify({
+        version: 1,
+        index: 0,
+        error: "shallow: no read",
+        transcriptKeys: [],
+        usage,
+      }),
+    );
+    const recorded: unknown[] = [];
+    h.deps.runs.recordBatchCredentials = async (_runId, batches) => void recorded.push(batches);
+    await post(h.deps, RUN_ID);
+    expect(spend.reserved.get(RUN_ID)?.settled).toBeCloseTo(0.45, 6);
+    expect(h.runs.runs.get(RUN_ID)?.result?.costUsd).toBeCloseTo(0.3, 6);
+    expect(recorded).toEqual([
+      [
+        expect.objectContaining({
+          attempts: [
+            expect.objectContaining({
+              outcome: "failed",
+              usage: expect.objectContaining({ inputTokens: 100_000, costUsd: 0.45 }),
+            }),
+          ],
+        }),
+      ],
+    ]);
+  });
+
   it("settles a run a newer push stopped, at what its batches reported, without a post", async () => {
     const h = harness();
     const spend = memorySpend();

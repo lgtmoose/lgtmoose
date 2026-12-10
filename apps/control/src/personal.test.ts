@@ -124,17 +124,15 @@ describe("the post step's record of batch credentials (NIC-1230)", () => {
           index: 0,
           role: "reviewer",
           attempts: [
-            expect.objectContaining({ position: 0 }),
-            expect.objectContaining({ position: 1 }),
+            expect.not.objectContaining({ usage: expect.anything() }),
+            // What the batch's output reported, on the attempt that produced it.
+            expect.objectContaining({ position: 1, usage: { costUsd: 0.5 } }),
           ],
-          // What the batch's output reported, for the attempt that produced it.
-          usage: { costUsd: 0.5 },
         },
         {
           index: 3,
           role: "replyJudge",
-          attempts: [expect.objectContaining({ outcome: "reviewed" })],
-          usage: { costUsd: 0.5 },
+          attempts: [expect.objectContaining({ outcome: "reviewed", usage: { costUsd: 0.5 } })],
         },
       ],
     ]);
