@@ -49,9 +49,11 @@ export interface HarnessRunOptions<T> {
   thinkingTokens?: number;
   /**
    * Review batches only: the batch's changed files the model must touch, as paths relative to
-   * `cwd`. Claude Code and the Agent SDK fail a run whose Read, Grep, Glob and Bash calls name
-   * none of them as `shallow` (see `touchesAny`). The check reads only their tool-call events:
-   * Codex and Grok Build runs aren't checked. Unset or empty: no check.
+   * `cwd`. When a run's Read, Grep, Glob and Bash calls name none of them (see `touchesAny`),
+   * Claude Code and the Agent SDK resume it once with a turn that names them
+   * (`withReadRetry`), and fail it as `shallow` if that turn touches none of them either. The
+   * check reads only their tool-call events: Codex and Grok Build runs aren't checked. Unset or
+   * empty: no check.
    */
   mustTouch?: readonly string[];
 }
@@ -107,7 +109,8 @@ export interface Harness {
  * - `input_too_large`: this harness can't take a prompt that big (grok-build's task-file cap);
  *   another provider may.
  * - `shallow`: a review batch answered without a tool call that touches any of its changed
- *   files (`HarnessRunOptions.mustTouch`); another provider may read them.
+ *   files (`HarnessRunOptions.mustTouch`), and the read retry (`withReadRetry`) didn't end in a
+ *   valid answer from a run that touched one; another provider may read them.
  *
  * The fallback chain moves to the next provider on `auth`, `rate_limit`, `plan_limit`,
  * `input_too_large` and `shallow`, and cools a provider down for the first three only.

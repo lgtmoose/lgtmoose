@@ -42,6 +42,7 @@ export {
   type ClaudeArgsOptions,
   type ClaudeCodeHarnessOptions,
 } from "./claude-code/adapter.js";
+export { classifyClaudeFailure } from "./claude-code/stream.js";
 export { EFFORT_ENV, EFFORT_LEVELS, type EffortLevel } from "@lgtmoose/config";
 export {
   GOOGLE_CREDENTIALS_JSON,

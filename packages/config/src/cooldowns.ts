@@ -20,6 +20,16 @@ export const DEFAULT_COOLDOWN_MS: Readonly<Record<CooldownReason, number>> = {
 };
 
 /**
+ * A person's Claude credential that hit its plan limit sits out until the reset its message
+ * states, when it states one Claude Code's way, plus this margin, so it's tried just after the
+ * reset rather than just before (NIC-1471).
+ */
+export const PLAN_RESET_MARGIN_MS = 2 * 60_000;
+
+/** The longest a stated reset keeps a credential out: a weekly limit's week. */
+export const MAX_PLAN_LIMIT_COOLDOWN_MS = 7 * 24 * 60 * 60_000;
+
+/**
  * When every personal credential a PR author has is limited and the batch waits for them
  * (`access.whenLimited` of `next-personal` or `wait`): how long it waits between rounds, and how
  * many rounds it tries, the last one included, before the batch ends unreviewed (its author's

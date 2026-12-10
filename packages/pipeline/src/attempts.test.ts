@@ -1,7 +1,13 @@
+import {
+  DEFAULT_COOLDOWN_MS,
+  MAX_PLAN_LIMIT_COOLDOWN_MS,
+  PLAN_RESET_MARGIN_MS,
+} from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
 import {
   MAX_ATTEMPT_POSITION,
   attemptOutcome,
+  claudePlanLimitCooldownMs,
   paidByPerson,
   parseAttempt,
   readAttempts,
@@ -229,5 +235,84 @@ describe("batch attempts (NIC-1230)", () => {
     expect(runKeys(RUN).batchAttempt(1, 0)).toBe(`runs/${RUN}/batches/1/attempts/0.json`);
     expect(() => runKeys(RUN).batchAttempt(1, -1)).toThrow();
     expect(() => runKeys(RUN).batchAttempt(1, 65)).toThrow();
+  });
+});
+
+describe("claudePlanLimitCooldownMs (NIC-1471)", () => {
+  const limited = (detail: string) => output(`plan_limit: Claude Code stopped: ${detail}`);
+  const at = (iso: string) => Date.parse(iso);
+
+  it("lasts until a reset later today, plus the margin", () => {
+    const now = at("2026-12-01T23:04:00.000Z");
+    expect(
+      claudePlanLimitCooldownMs(
+        limited("You've hit your 5-hour limit · resets 11:50pm (UTC)"),
+        now,
+      ),
+    ).toBe(46 * 60_000 + PLAN_RESET_MARGIN_MS);
+  });
+
+  it("rolls a reset whose time has passed today over to tomorrow", () => {
+    const now = at("2026-12-01T23:04:00.000Z");
+    expect(
+      claudePlanLimitCooldownMs(limited("You've hit your 5-hour limit · resets 1:30am (UTC)"), now),
+    ).toBe((2 * 60 + 26) * 60_000 + PLAN_RESET_MARGIN_MS);
+    // In the zone the message names: 9am in New York is 14:00 UTC the next day.
+    expect(
+      claudePlanLimitCooldownMs(
+        limited("You've hit your limit · resets 9am (America/New_York)"),
+        now,
+      ),
+    ).toBe((14 * 60 + 56) * 60_000 + PLAN_RESET_MARGIN_MS);
+  });
+
+  it("reads a reset that passed during the batch as past, not tomorrow", () => {
+    // Written at 23:49:50, released at 23:50:20: the default hour, never about a day.
+    const now = at("2026-12-01T23:50:20.000Z");
+    expect(
+      claudePlanLimitCooldownMs(
+        limited("You've hit your 5-hour limit · resets 11:50pm (UTC)"),
+        now,
+      ),
+    ).toBe(DEFAULT_COOLDOWN_MS.plan_limit);
+    // A reset a minute away is still read as today's.
+    expect(
+      claudePlanLimitCooldownMs(
+        limited("You've hit your 5-hour limit · resets 11:51pm (UTC)"),
+        now,
+      ),
+    ).toBe(40_000 + PLAN_RESET_MARGIN_MS);
+    // And one just under 23 hours away, past the hour it reads back from, as tomorrow's.
+    expect(
+      claudePlanLimitCooldownMs(
+        limited("You've hit your 5-hour limit · resets 10:50pm (UTC)"),
+        now,
+      ),
+    ).toBe(23 * 60 * 60_000 - 20_000 + PLAN_RESET_MARGIN_MS);
+  });
+
+  it("uses the default hour without a reset it can read", () => {
+    const now = at("2026-12-01T23:04:00.000Z");
+    for (const text of [
+      limited("Claude AI usage limit reached"),
+      limited("Weekly limit reached ∙ resets Nov 18, 10am"),
+      limited("You've hit your limit · resets 3pm (Not/AZone)"),
+      output("rate_limit: resets 11:50pm (UTC)"),
+      output(),
+      "not json",
+      undefined,
+    ]) {
+      expect(claudePlanLimitCooldownMs(text, now), text).toBe(DEFAULT_COOLDOWN_MS.plan_limit);
+    }
+  });
+
+  it("caps a reset days away at a week", () => {
+    const now = at("2026-12-01T23:04:00.000Z");
+    expect(
+      claudePlanLimitCooldownMs(limited("You've hit your limit · resets in 10 days"), now),
+    ).toBe(MAX_PLAN_LIMIT_COOLDOWN_MS);
+    expect(
+      claudePlanLimitCooldownMs(limited("You've hit your limit · resets in 3h 20m"), now),
+    ).toBe(200 * 60_000 + PLAN_RESET_MARGIN_MS);
   });
 });

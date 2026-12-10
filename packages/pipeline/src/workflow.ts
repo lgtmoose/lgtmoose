@@ -9,7 +9,17 @@ import {
   verifierOutputSchema,
   verifyPlanSchema,
 } from "@lgtmoose/core";
-import { EFFORT_LEVELS, MODEL_TIERS, transcriptKey } from "@lgtmoose/harness";
+import {
+  DEFAULT_COOLDOWN_MS,
+  MAX_PLAN_LIMIT_COOLDOWN_MS,
+  PLAN_RESET_MARGIN_MS,
+} from "@lgtmoose/config";
+import {
+  EFFORT_LEVELS,
+  MODEL_TIERS,
+  classifyClaudeFailure,
+  transcriptKey,
+} from "@lgtmoose/harness";
 import { plannedScenariosSchema } from "@lgtmoose/verify-scenarios";
 import { z } from "zod";
 
@@ -474,6 +484,38 @@ export function attemptOutcome(
   const { fallback, reason } = wantsFallback(outputText);
   if (fallback) return { fallback: hasNext, outcome: hasNext ? "fell_back" : "failed", reason };
   return { fallback: false, outcome: reason === "reviewed" ? "reviewed" : "failed", reason };
+}
+
+/**
+ * How long a person's Claude credential sits out after a batch's output reported a plan limit
+ * (NIC-1471): until the reset the limit message states, read as the Claude Code harness reads it
+ * ("resets 11:50pm (UTC)" is the next 23:50 UTC, below), plus `PLAN_RESET_MARGIN_MS`, and at
+ * most `MAX_PLAN_LIMIT_COOLDOWN_MS`. Without a reset it can read, the default hour.
+ *
+ * A clock time is read from an hour before `now`, the default cooldown: the message was written
+ * during the batch, so a reset that passed since then is in the past, not tomorrow. A reset that
+ * isn't after `now` gets the default hour too.
+ */
+export function claudePlanLimitCooldownMs(outputText: string | undefined, now: number): number {
+  const fallback = DEFAULT_COOLDOWN_MS.plan_limit;
+  let error: string | undefined;
+  try {
+    error = batchOutputSchema.safeParse(JSON.parse(outputText ?? "")).data?.error;
+  } catch {
+    return fallback;
+  }
+  if (error?.startsWith("plan_limit:") !== true) return fallback;
+  const limit = classifyClaudeFailure(error, new Date(now - fallback));
+  if (limit?.kind !== "plan_limit") return fallback;
+  const resets = limit.resetsAt === undefined ? Number.NaN : Date.parse(limit.resetsAt);
+  let ms: number | undefined;
+  if (Number.isFinite(resets)) {
+    if (resets > now) ms = resets - now;
+  } else if (limit.retryAfterSeconds !== undefined && limit.retryAfterSeconds > 0) {
+    ms = limit.retryAfterSeconds * 1000;
+  }
+  if (ms === undefined) return fallback;
+  return Math.min(ms + PLAN_RESET_MARGIN_MS, MAX_PLAN_LIMIT_COOLDOWN_MS);
 }
 
 /**

@@ -1,3 +1,4 @@
+import { isCooldownReason } from "@lgtmoose/config";
 import { z } from "zod";
 import { HarnessError, type HarnessResult, type HarnessUsage } from "../harness.js";
 import { parseAnswer, repairPrompt, schemaJson, schemaPromptSuffix, truncate } from "../answer.js";
@@ -5,6 +6,7 @@ import { success } from "../attempt.js";
 import type { ProcessResult } from "../process.js";
 import { redact, valueContainsSecret } from "../redact.js";
 import { addUsage } from "../usage.js";
+import { readRetryPrompt, shallowError } from "./touched.js";
 import {
   classifyFailure,
   classifyReportedFailure,
@@ -131,10 +133,16 @@ const DURATION_PART =
   /(\d+(?:\.\d+)?)\s*(d|days?|h|hrs?|hours?|m|mins?|minutes?|s|secs?|seconds?)(?![a-z])/gi;
 const UNIT_SECONDS: Record<string, number> = { d: 86_400, h: 3600, m: 60, s: 1 };
 
-/** Classifies a Claude failure message: Claude's plan wording first, then the shared patterns. */
-export function classifyClaudeFailure(message: string): LimitFailure | undefined {
+/**
+ * Classifies a Claude failure message: Claude's plan wording first, then the shared patterns. A
+ * clock-time reset ("resets 3:10pm (UTC)") is the next time it comes round after `now`.
+ */
+export function classifyClaudeFailure(
+  message: string,
+  now: Date = new Date(),
+): LimitFailure | undefined {
   if (CLAUDE_PLAN_LIMIT.test(message)) {
-    return { kind: "plan_limit", ...limitTimes(message), ...claudeReset(message) };
+    return { kind: "plan_limit", ...limitTimes(message), ...claudeReset(message, now) };
   }
   return classifyFailure(message);
 }
@@ -143,7 +151,10 @@ export function classifyClaudeFailure(message: string): LimitFailure | undefined
  * The reset Claude Code wrote, in a form the fallback chain reads: "usage limit reached|<epoch
  * seconds>" and "resets 3:10pm (UTC)" as an ISO `resetsAt`, "resets in 3h 20m" as seconds.
  */
-function claudeReset(message: string): { resetsAt?: string; retryAfterSeconds?: number } {
+function claudeReset(
+  message: string,
+  now: Date,
+): { resetsAt?: string; retryAfterSeconds?: number } {
   const epoch = /usage limit reached\|(\d{9,11})\b/i.exec(message)?.[1];
   if (epoch !== undefined) return { resetsAt: new Date(Number(epoch) * 1000).toISOString() };
   const text = CLAUDE_RESETS.exec(message)?.[1]?.trim();
@@ -156,7 +167,7 @@ function claudeReset(message: string): { resetsAt?: string; retryAfterSeconds?: 
     seconds = Math.round(seconds);
     return seconds > 0 ? { retryAfterSeconds: seconds } : {};
   }
-  const at = nextClockTime(text, new Date());
+  const at = nextClockTime(text, now);
   return at === undefined ? {} : { resetsAt: at.toISOString() };
 }
 
@@ -297,6 +308,57 @@ export async function withRepair<T>(
     truncate(redact(`The output was invalid after a repair retry: ${second.problems}`, secrets)),
     { transcriptKeys: keys },
   );
+}
+
+/** What `withReadRetry` needs from the adapter. */
+export interface ReadRetry<T> {
+  /** The batch's changed files the run must touch (`HarnessRunOptions.mustTouch`). */
+  mustTouch: readonly string[];
+  /** Whether any turn so far, the retry's included once it ran, touched one of them. */
+  touched: () => boolean;
+  /** Runs one more turn that resumes the session with this prompt. */
+  retry: (prompt: string) => Promise<ClaudeAttempt<T>>;
+  secrets: readonly string[];
+  keys: string[];
+}
+
+/**
+ * After an answer whose run touched none of the batch's changed files, one more turn that
+ * resumes the same session and names the files to read (`readRetryPrompt`). Touches count across
+ * all of the run's turns. A valid answer from a run that now touched a file replaces the first,
+ * with the usage of every turn. Anything else fails as `shallow`, so the batch falls back as it
+ * would without the retry: a retry that touched nothing, an invalid retry answer (there is no
+ * repair after the retry), or a retry turn that failed, such as a timeout. Only a limit or
+ * credential failure on the retry keeps its kind, so the provider cools down.
+ */
+export async function withReadRetry<T>(
+  answered: HarnessResult<T>,
+  options: ReadRetry<T>,
+): Promise<HarnessResult<T>> {
+  const { mustTouch, touched, secrets, keys } = options;
+  if (touched()) return answered;
+  // A touch that ended without a usable answer: still `shallow`, saying what went wrong.
+  const failedRetry = (why: string) =>
+    touched()
+      ? new HarnessError(
+          "shallow",
+          truncate(redact(`The model read a changed file on the read retry, but ${why}`, secrets)),
+          { transcriptKeys: keys },
+        )
+      : shallowError(mustTouch.length, keys);
+  let retried: ClaudeAttempt<T>;
+  try {
+    retried = await options.retry(readRetryPrompt(mustTouch));
+  } catch (error) {
+    if (error instanceof HarnessError && isCooldownReason(error.kind)) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    throw failedRetry(`the turn failed: ${detail}`);
+  }
+  if (!touched()) throw shallowError(mustTouch.length, keys);
+  if (retried.kind === "invalid") {
+    throw failedRetry(`its answer was invalid: ${retried.problems}`);
+  }
+  return success(retried, resumedUsage(answered.usage ?? {}, retried.usage), keys);
 }
 
 /**

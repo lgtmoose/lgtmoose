@@ -26,7 +26,7 @@ import {
 } from "../claude-code/policy.js";
 import { claudeEffort } from "../claude-code/adapter.js";
 import { prepareClaudeSession, removeRunHome } from "../claude-code/session.js";
-import { shallowError, touchesAny } from "../claude-code/touched.js";
+import { touchesAny } from "../claude-code/touched.js";
 import {
   MAX_AUTH_RETRIES,
   asResult,
@@ -34,6 +34,7 @@ import {
   claudeSchemaFor,
   failIfUnusable,
   isAuthRetryMessage,
+  withReadRetry,
   withRepair,
   type ClaudeAttempt,
   type ResultEvent,
@@ -122,11 +123,14 @@ export class AgentSdkHarness implements Harness {
       // From here, so loading the SDK and setting up the run's home don't count against the
       // time limit; setup has its own (`withinSetupLimit`).
       const deadline = Date.now() + options.timeoutMs;
-      // Either attempt's tool calls count, the repair's included.
+      // Any attempt's tool calls count: the repair's and the read retry's (`withReadRetry`).
       const mustTouch = options.mustTouch ?? [];
       let touched = mustTouch.length === 0;
+      // The last attempt `withRepair` made, so the read retry comes after it.
+      let last = 0;
 
       const attempt = async (n: number, prompt: string): Promise<ClaudeAttempt<T>> => {
+        last = n;
         const timeoutMs = deadline - Date.now();
         if (timeoutMs <= 0) {
           throw new HarnessError("timeout", `Timed out after ${options.timeoutMs} ms.`, {
@@ -195,8 +199,13 @@ export class AgentSdkHarness implements Harness {
           ? options.prompt
           : `${options.shared}\n\n${options.prompt}`;
       const answered = await withRepair(attempt, user + promptSuffix, secrets, keys);
-      if (!touched) throw shallowError(mustTouch.length, keys);
-      return answered;
+      return await withReadRetry(answered, {
+        mustTouch,
+        touched: () => touched,
+        retry: (prompt) => attempt(last + 1, prompt + promptSuffix),
+        secrets,
+        keys,
+      });
     } finally {
       await removeRunHome(home);
     }

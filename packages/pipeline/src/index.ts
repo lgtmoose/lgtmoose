@@ -69,6 +69,7 @@ export {
   assertRunId,
   MAX_ATTEMPT_POSITION,
   attemptOutcome,
+  claudePlanLimitCooldownMs,
   batchAttemptSchema,
   firstSharedPosition,
   paidByPerson,
