@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { Finding } from "@lgtmoose/core";
-import { cloneAtSha } from "@lgtmoose/git";
+import { cloneAtSha, type FileDiff } from "@lgtmoose/git";
 import { HarnessError, type Harness, type HarnessRunOptions } from "@lgtmoose/harness";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CiSignal } from "./ci.js";
@@ -13,6 +13,7 @@ import type { PullComment, PullReader, PullRequest } from "./pull.js";
 import {
   AUTHOR_CREDENTIALS_ERROR,
   finishReview,
+  mustReadOf,
   prepareReview,
   runReview,
   type PrepareOptions,
@@ -129,7 +130,8 @@ interface Setup {
   comments?: PullComment[];
   /** What the second read of the PR (after the run) returns as head. */
   latestHead?: string;
-  fail?: boolean;
+  /** Fail every batch: as a timeout, or as a `shallow` answer. */
+  fail?: boolean | "shallow";
   /** The reviewer's notes for the cross-file pass. */
   notes?: string[];
   /** Failing CI the fake reader returns. Redacted again while preparing. */
@@ -141,9 +143,11 @@ function deps(setup: Setup = {}): {
   prompts: string[];
   systems: (string | undefined)[];
   shared: (string | undefined)[];
+  mustTouch: (readonly string[] | undefined)[];
   progress: string[];
 } {
   const prompts: string[] = [];
+  const mustTouch: (readonly string[] | undefined)[] = [];
   const systems: (string | undefined)[] = [];
   const shared: (string | undefined)[] = [];
   const progress: string[] = [];
@@ -159,6 +163,10 @@ function deps(setup: Setup = {}): {
       prompts.push(options.prompt);
       systems.push(options.system);
       shared.push(options.shared);
+      mustTouch.push(options.mustTouch);
+      if (setup.fail === "shallow") {
+        throw new HarnessError("shallow", "The model answered without touching a changed file.");
+      }
       if (setup.fail) throw new HarnessError("timeout", "The run timed out.");
       const output = options.schema.parse({
         findings: setup.findings ?? [],
@@ -171,6 +179,7 @@ function deps(setup: Setup = {}): {
     prompts,
     systems,
     shared,
+    mustTouch,
     progress,
     deps: {
       github,
@@ -300,6 +309,20 @@ describe("runReview", () => {
     expect(report.batches[0]?.error).toBe("timeout: The run timed out.");
     expect(report.decision).toMatchObject({ event: "COMMENT", holds: ["incomplete"] });
     expect(report.summary).toContain("1 batch failed");
+    expect(report.complete).toBe(false);
+  });
+
+  it("asks the reviewer to touch the batch's changed files, and never approves a shallow answer", async () => {
+    const { deps: d, mustTouch } = deps({ fail: "shallow" });
+    const report = await runReview(d, OPTIONS);
+    expect(mustTouch).toHaveLength(1);
+    expect([...(mustTouch[0] ?? [])].sort()).toEqual([
+      ".lgtmoose.yaml",
+      "CLAUDE.md",
+      "src/total.ts",
+    ]);
+    expect(report.batches[0]?.error).toMatch(/^shallow: /);
+    expect(report.decision).toMatchObject({ event: "COMMENT", holds: ["incomplete"] });
     expect(report.complete).toBe(false);
   });
 
@@ -1946,5 +1969,45 @@ describe("findings about the same issue (NIC-1220)", () => {
     expect(third.reraised.toSorted()).toEqual(
       [schemaOnly.fingerprint, typesFinding.fingerprint].toSorted(),
     );
+  });
+});
+
+describe("mustReadOf", () => {
+  const file = (path: string, overrides: Partial<FileDiff> = {}): FileDiff => ({
+    path,
+    status: "modified",
+    oldBlob: "a",
+    newBlob: "b",
+    submodule: false,
+    moved: false,
+    mechanical: false,
+    binary: false,
+    hunks: [],
+    ...overrides,
+  });
+
+  it("lists the files with text at head that aren't moves", () => {
+    expect(
+      mustReadOf([
+        { file: file("src/a.ts"), depth: "full" },
+        { file: file("src/imports.ts", { mechanical: true }), depth: "mechanical" },
+        { file: file("src/old.ts", { status: "deleted", newBlob: undefined }), depth: "full" },
+        { file: file("logo.png", { binary: true }), depth: "full" },
+        { file: file("vendor/lib", { submodule: true }), depth: "full" },
+        { file: file("src/moved.ts", { status: "renamed", moved: true }), depth: "move" },
+      ]),
+    ).toEqual(["src/a.ts", "src/imports.ts"]);
+  });
+
+  it("is empty for a batch of only deleted, binary, submodule or moved files", () => {
+    expect(
+      mustReadOf([
+        { file: file("src/old.ts", { status: "deleted", newBlob: undefined }), depth: "full" },
+        { file: file("logo.png", { binary: true }), depth: "full" },
+        { file: file("vendor/lib", { submodule: true }), depth: "full" },
+        { file: file("src/moved.ts", { status: "renamed", moved: true }), depth: "move" },
+      ]),
+    ).toEqual([]);
+    expect(mustReadOf([])).toEqual([]);
   });
 });

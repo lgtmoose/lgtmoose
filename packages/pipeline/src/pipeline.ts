@@ -42,7 +42,7 @@ import {
   type Severity,
 } from "@lgtmoose/core";
 import type { CloneOptions, FileDiff, Repo } from "@lgtmoose/git";
-import { reviewDiff } from "@lgtmoose/git";
+import { hasTextAtHead, reviewDiff } from "@lgtmoose/git";
 import { HarnessError, type Harness, type HarnessUsage } from "@lgtmoose/harness";
 import {
   NO_SCRIPT_OUTPUTS,
@@ -54,6 +54,7 @@ import {
   type Batch,
   type GeneratedAttribute,
   type Plan,
+  type PlannedFile,
   type ReadingDepth,
   type ScriptOutput,
 } from "@lgtmoose/planner";
@@ -569,8 +570,26 @@ export interface BatchJob {
   prompt?: string;
   /** The IDs of the learnings in its prompt, for their findings' outcomes (NIC-1081). */
   learningIds?: string[];
+  /**
+   * The files the reviewer must touch with a tool call, or its run fails as `shallow`
+   * (`mustReadOf`). Undefined: no check.
+   */
+  mustRead?: string[];
   skipped?: true;
   done?: true;
+}
+
+/**
+ * Of the files a batch reviews, those the reviewer must touch with a Read, Grep, Glob or Bash
+ * call, or its run fails as `shallow` (`HarnessRunOptions.mustTouch`): the ones with text at head
+ * (`hasTextAtHead`) that aren't moves (a move only needs a glance). Empty when they're all deleted,
+ * binary, submodules or moves: such a batch has no check. Files the planner skips (lockfiles,
+ * generated, vendored and the like) are in no batch.
+ */
+export function mustReadOf(files: readonly Pick<PlannedFile, "file" | "depth">[]): string[] {
+  return files
+    .filter((planned) => planned.depth !== "move" && hasTextAtHead(planned.file))
+    .map((planned) => planned.file.path);
 }
 
 /** A resumed batch's findings, and the files of it that are done here. */
@@ -1036,11 +1055,13 @@ export async function prepareReview(
     const learningIds = learnings.flatMap((learning) =>
       learning.id === undefined ? [] : [learning.id],
     );
+    const mustRead = mustReadOf(todo);
     jobs.push({
       index: batch.index,
       files: paths,
       prompt,
       ...(learningIds.length === 0 ? {} : { learningIds }),
+      ...(mustRead.length === 0 ? {} : { mustRead }),
     });
   }
   // With one batch, no later batch reads the shared turn's cache, so the turn only adds cost.
@@ -1262,6 +1283,7 @@ export async function runBatch(
       timeoutMs: options.timeoutMs,
       runId: options.runId,
       ...(options.thinkingTokens === undefined ? {} : { thinkingTokens: options.thinkingTokens }),
+      ...(job.mustRead === undefined ? {} : { mustTouch: job.mustRead }),
     });
     const notes = clipBatchNotes(result.output.notes ?? []);
     return {

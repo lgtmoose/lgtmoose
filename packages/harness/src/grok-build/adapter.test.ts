@@ -94,7 +94,13 @@ async function harnessFor(
 
 function run(
   harness: GrokBuildHarness,
-  overrides: { model?: string; tier?: "fast" | "deep"; prompt?: string; timeoutMs?: number } = {},
+  overrides: {
+    model?: string;
+    tier?: "fast" | "deep";
+    prompt?: string;
+    timeoutMs?: number;
+    mustTouch?: string[];
+  } = {},
 ) {
   return harness.run({
     prompt: overrides.prompt ?? "Review this batch.",
@@ -104,6 +110,7 @@ function run(
     timeoutMs: overrides.timeoutMs ?? 10_000,
     runId: "run-1",
     ...(overrides.tier === undefined ? {} : { tier: overrides.tier }),
+    ...(overrides.mustTouch === undefined ? {} : { mustTouch: overrides.mustTouch }),
   });
 }
 
@@ -179,6 +186,12 @@ describe("GrokBuildHarness", () => {
     expect(error.kind).toBe("timeout");
     expect(error.message).toContain("Setting up the run took longer");
     expect(runProcess).not.toHaveBeenCalled();
+  });
+
+  it("skips the shallow-answer guard: it doesn't report tool calls", async () => {
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
+    const result = await run(harness, { mustTouch: ["src/a.ts"] });
+    expect(result.output).toEqual({ findings: [{ title: "Off by one" }] });
   });
 
   it("returns validated output, usage and the transcript", async () => {

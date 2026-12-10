@@ -154,9 +154,10 @@ export type OutcomeEvent = z.infer<typeof outcomeEventSchema>;
 
 /**
  * Reads the batch's output after an attempt and says whether the state machine should try the
- * next provider (`wantsFallback`): a limit, an auth failure or a prompt too large for this
- * provider, or no usable output. The output is the sandbox's, so untrusted; it only decides
- * between trying another configured provider and stopping, never what's posted.
+ * next provider (`wantsFallback`): a limit, an auth failure, a prompt too large for this
+ * provider, a `shallow` review answer, or no usable output. The output is the sandbox's, so
+ * untrusted; it only decides between trying another configured provider and stopping, never
+ * what's posted.
  */
 export async function checkOutcome(
   deps: {

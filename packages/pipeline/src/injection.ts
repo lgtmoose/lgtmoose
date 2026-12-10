@@ -1,5 +1,5 @@
 import { INJECTION_CATEGORY, type Finding } from "@lgtmoose/core";
-import type { FileDiff } from "@lgtmoose/git";
+import { hasTextAtHead, type FileDiff } from "@lgtmoose/git";
 import { escapeUntrusted } from "@lgtmoose/roles";
 import picomatch from "picomatch";
 import { ciSignalText, type CiSignal } from "./ci.js";
@@ -207,7 +207,7 @@ export function detectInjection(
   const findings: Finding[] = [];
   for (const file of input.files) {
     if (findings.length >= MAX_INJECTION_FINDINGS) break;
-    if (file.binary || file.submodule || file.status === "deleted") continue;
+    if (!hasTextAtHead(file)) continue;
     if ((options.allow?.length ?? 0) > 0 && allowed(file.path)) continue;
     for (const hunk of file.hunks) {
       for (const line of hunk.lines) {

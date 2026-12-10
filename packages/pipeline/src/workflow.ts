@@ -237,6 +237,11 @@ export const batchInputSchema = z
      * (`LGTMOOSE_FAST_MODEL`) instead of `model`.
      */
     tier: z.enum(MODEL_TIERS).optional(),
+    /**
+     * Reviewer batches only: the files the reviewer must touch with a tool call, or its run fails
+     * as `shallow` and falls back (`BatchJob.mustRead`). Absent: no check.
+     */
+    mustRead: z.array(z.string().min(1).max(4096)).max(1000).optional(),
   })
   .strict();
 
@@ -554,7 +559,8 @@ export type BatchOutput = z.infer<typeof batchOutputSchema>;
 
 /**
  * Harness failures that move a batch on to the next provider, as `FallbackHarness` does: limits
- * and auth (the provider can't be used now) and a prompt too large for it (another may take it).
+ * and auth (the provider can't be used now), a prompt too large for it (another may take it), and
+ * a `shallow` review answer that touched none of the batch's files (another may read them).
  * Other failures (a timeout, invalid output) would fail the same way elsewhere.
  */
 export const FALLBACK_ERROR_KINDS = [
@@ -562,6 +568,7 @@ export const FALLBACK_ERROR_KINDS = [
   "plan_limit",
   "auth",
   "input_too_large",
+  "shallow",
 ] as const;
 
 /**

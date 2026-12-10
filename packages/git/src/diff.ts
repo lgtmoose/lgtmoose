@@ -759,6 +759,11 @@ function fallback(
   };
 }
 
+/** Whether a file has text at head to read: it isn't deleted, binary or a submodule pointer. */
+export function hasTextAtHead(file: Pick<FileDiff, "status" | "binary" | "submodule">): boolean {
+  return !file.binary && !file.submodule && file.status !== "deleted";
+}
+
 /** How closely to read a file. "move" and "mechanical" files only need a glance. */
 export type ReadingDepth = "full" | "move" | "mechanical";
 

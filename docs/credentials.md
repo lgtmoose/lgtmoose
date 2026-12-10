@@ -83,7 +83,7 @@ It keeps the `claude-code` harness's policy: the same read-only tools (Read, Gre
 
 - Bash commands are also checked in the SDK process by a `PreToolUse` hook, so the git read guard doesn't depend on a hook script alone.
 - The review rules and rule packs (`system`) are appended to Claude Code's own system prompt, the one `claude -p` uses. Per-run sections such as the working directory and git status move to the first user message, so the system prompt is the same on every run and is read from the prompt cache.
-- The answer is checked against the schema, with one repair turn in the same session, and limits are reported to the fallback chain as `rate_limit`, `plan_limit` and `auth` failures, as the other harnesses do.
+- The answer is checked against the schema, with one repair turn in the same session, and limits are reported to the fallback chain as `rate_limit`, `plan_limit` and `auth` failures, as the other harnesses do. A review answer that touched none of the batch's changed files fails as `shallow`, as with `claude-code` ([Architecture](architecture.md#providers-tiers-and-fallback)).
 
 The SDK version (`@anthropic-ai/claude-agent-sdk` in `packages/harness`) tracks the Claude Code version the sandbox image installs, and the harness runs that installed `claude` binary.
 

@@ -431,7 +431,12 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
   }
   const outcome = await runBatch(
     harness,
-    { index: input.index, files: [], prompt: input.prompt },
+    {
+      index: input.index,
+      files: [],
+      prompt: input.prompt,
+      ...(input.mustRead === undefined ? {} : { mustRead: input.mustRead }),
+    },
     {
       cwd: checkout,
       // This task's provider's model: a batch that fell back to it runs its model, not the

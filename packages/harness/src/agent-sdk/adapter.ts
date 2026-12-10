@@ -26,6 +26,7 @@ import {
 } from "../claude-code/policy.js";
 import { claudeEffort } from "../claude-code/adapter.js";
 import { prepareClaudeSession, removeRunHome } from "../claude-code/session.js";
+import { shallowError, touchesAny } from "../claude-code/touched.js";
 import {
   MAX_AUTH_RETRIES,
   asResult,
@@ -121,6 +122,9 @@ export class AgentSdkHarness implements Harness {
       // From here, so loading the SDK and setting up the run's home don't count against the
       // time limit; setup has its own (`withinSetupLimit`).
       const deadline = Date.now() + options.timeoutMs;
+      // Either attempt's tool calls count, the repair's included.
+      const mustTouch = options.mustTouch ?? [];
+      let touched = mustTouch.length === 0;
 
       const attempt = async (n: number, prompt: string): Promise<ClaudeAttempt<T>> => {
         const timeoutMs = deadline - Date.now();
@@ -172,6 +176,7 @@ export class AgentSdkHarness implements Harness {
         const run = await collect(query, prompt, sdkOptions, timeoutMs, secrets);
         const key = transcriptKey(runId, n);
         await saveAttemptTranscript(this.options.transcripts, key, run.proc, n, secrets, keys);
+        touched ||= touchesAny(run.proc.stdout, mustTouch);
         const { result } = run;
         failIfUnusable(run.proc, result, {
           secrets,
@@ -189,7 +194,9 @@ export class AgentSdkHarness implements Harness {
         options.shared === undefined || options.shared === ""
           ? options.prompt
           : `${options.shared}\n\n${options.prompt}`;
-      return await withRepair(attempt, user + promptSuffix, secrets, keys);
+      const answered = await withRepair(attempt, user + promptSuffix, secrets, keys);
+      if (!touched) throw shallowError(mustTouch.length, keys);
+      return answered;
     } finally {
       await removeRunHome(home);
     }

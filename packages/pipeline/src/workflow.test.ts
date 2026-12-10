@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  attemptOutcome,
+  batchInputSchema,
   batchOutputSchema,
   batchRunId,
   batchTranscriptKeys,
@@ -144,8 +146,8 @@ describe("wantsFallback", () => {
   const output = (fields: Record<string, unknown>) =>
     JSON.stringify({ version: 1, index: 0, transcriptKeys: [], ...fields });
 
-  it("moves on after a limit, an auth failure or a prompt too large for the provider", () => {
-    for (const kind of ["rate_limit", "plan_limit", "auth", "input_too_large"]) {
+  it("moves on after a limit, an auth failure, a prompt too large or a shallow answer", () => {
+    for (const kind of ["rate_limit", "plan_limit", "auth", "input_too_large", "shallow"]) {
       expect(wantsFallback(output({ error: `${kind}: stopped` }))).toEqual({
         fallback: true,
         reason: kind,
@@ -161,9 +163,41 @@ describe("wantsFallback", () => {
     expect(wantsFallback(output({ error: "timeout: hit rate_limit: maybe" })).fallback).toBe(false);
   });
 
+  it("fails a shallow batch on the last credential, so it never counts as reviewed", () => {
+    const shallow = output({ error: "shallow: answered without touching a changed file" });
+    expect(attemptOutcome(shallow, true)).toEqual({
+      fallback: true,
+      outcome: "fell_back",
+      reason: "shallow",
+    });
+    expect(attemptOutcome(shallow, false)).toEqual({
+      fallback: false,
+      outcome: "failed",
+      reason: "shallow",
+    });
+  });
+
   it("moves on when there's no usable output", () => {
     expect(wantsFallback(undefined).fallback).toBe(true);
     expect(wantsFallback("not json").fallback).toBe(true);
     expect(wantsFallback(output({ findings: [], error: "both" })).fallback).toBe(true);
+  });
+});
+
+describe("batchInputSchema", () => {
+  it("carries a reviewer batch's files to touch", () => {
+    const input = {
+      version: 1,
+      runId: RUN,
+      index: 0,
+      prompt: "Review",
+      model: "",
+      timeoutMs: 60_000,
+    };
+    expect(batchInputSchema.parse({ ...input, mustRead: ["src/a.ts"] }).mustRead).toEqual([
+      "src/a.ts",
+    ]);
+    expect(batchInputSchema.parse(input).mustRead).toBeUndefined();
+    expect(() => batchInputSchema.parse({ ...input, mustRead: [""] })).toThrow();
   });
 });
