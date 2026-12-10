@@ -1,6 +1,8 @@
 /** Pure helpers for the dashboard pages: routes, labels and numbers. No DOM. */
 
 export type Route =
+  /** The home page after sign-in (NIC-1502): a card per page, with what needs looking at. */
+  | { page: "overview" }
   | { page: "repos" }
   /** `pr` only with `repo`: one pull request's findings (NIC-1142). */
   | { page: "findings"; repo: string | undefined; pr?: number | undefined }
@@ -37,13 +39,21 @@ function pullNumber(value: string | null): number | undefined {
   return number <= MAX_PR_NUMBER ? number : undefined;
 }
 
-/** The page a location hash names, such as `#/findings?repo=acme/api`. Anything else: repos. */
+/**
+ * The page a location hash names, such as `#/findings?repo=acme/api`. No path, or `/`, is the
+ * Overview; any other path it doesn't know is Repositories, as it was before the Overview.
+ */
 export function parseRoute(hash: string): Route {
   const [path = "", search = ""] = hash.replace(/^#/, "").split("?", 2);
   const params = new URLSearchParams(search);
   const repoParam = params.get("repo") ?? undefined;
   const repo = repoParam !== undefined && REPO.test(repoParam) ? repoParam : undefined;
   switch (path) {
+    case "":
+    case "/":
+      return { page: "overview" };
+    case "/repos":
+      return { page: "repos" };
     case "/findings": {
       const pr = repo === undefined ? undefined : pullNumber(params.get("pr"));
       return pr === undefined ? { page: "findings", repo } : { page: "findings", repo, pr };
@@ -72,9 +82,10 @@ export function parseRoute(hash: string): Route {
 }
 
 export function routeHash(route: Route): string {
-  if (route.page === "repos") return "#/";
+  if (route.page === "overview") return "#/";
   if (route.page === "signed-out") return "#/signed-out";
   if (
+    route.page === "repos" ||
     route.page === "usage" ||
     route.page === "acceptance" ||
     route.page === "bootstrap" ||
