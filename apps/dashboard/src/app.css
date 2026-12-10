@@ -1152,10 +1152,6 @@ pre.body {
   border-color: currentColor;
 }
 
-.nowrap {
-  white-space: nowrap;
-}
-
 .page-links {
   display: flex;
   flex-wrap: wrap;
@@ -1182,7 +1178,6 @@ pre.body {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  white-space: nowrap;
 }
 
 .pr-cell a + a {
@@ -1199,11 +1194,6 @@ pre.body {
 .run-decision .muted {
   font-size: 12px;
   line-height: 18px;
-  white-space: nowrap;
-}
-
-.facts .run-decision .muted {
-  white-space: normal;
 }
 
 .run-cards,
@@ -1282,10 +1272,6 @@ pre.body {
   flex-basis: 100%;
 }
 
-.copy-for-agent__status:empty {
-  display: none;
-}
-
 textarea.copy {
   display: block;
   width: 100%;
@@ -1312,11 +1298,7 @@ textarea.copy {
 }
 
 .finding-where {
-  overflow-wrap: break-word;
-}
-
-.finding-state {
-  min-width: 16em;
+  overflow-wrap: anywhere;
 }
 
 .finding-card__by {
@@ -1350,13 +1332,12 @@ textarea.copy {
 }
 
 .finding-cell {
-  min-width: 22em;
   max-width: 48em;
 }
 
-.finding-where {
-  display: inline-block;
-  min-width: 14em;
+/* A long label wraps in a table cell rather than widening its column. */
+td .badge {
+  white-space: normal;
 }
 
 .answer {
@@ -1381,9 +1362,6 @@ textarea.copy {
   resize: vertical;
 }
 
-.answer [role="status"]:empty {
-  display: none;
-}
 
 @media (max-width: 700px) {
   .finding-card__by {

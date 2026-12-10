@@ -103,7 +103,7 @@ export function Runs({
           "Providers",
         ]}
         rows={runs.map((run) => [
-          <span className="nowrap">{when(run.startedAt ?? run.createdAt)}</span>,
+          when(run.startedAt ?? run.createdAt),
           <span className="pr-cell">
             <PrLink repo={run.repo} number={run.number} />
             <RouteLink route={{ page: "runs", repo: run.repo, pr: run.number }}>
@@ -115,7 +115,7 @@ export function Runs({
           <RunStatusBadge run={run} />,
           <Decision run={run} />,
           files(run),
-          <span className="nowrap">{duration(run.startedAt, run.finishedAt)}</span>,
+          duration(run.startedAt, run.finishedAt),
           money(run.costUsd),
           runProvidersLabel(run),
         ])}

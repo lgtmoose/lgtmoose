@@ -346,7 +346,7 @@ export function Findings({
             <pre className="body">{finding.body}</pre>
           </div>,
           raisedBy(finding),
-          <div className="finding-state">{state(finding)}</div>,
+          state(finding),
         ])}
       />
     );
