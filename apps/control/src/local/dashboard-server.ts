@@ -32,6 +32,14 @@ const SITE_FILES: Readonly<Record<string, { file: string; type: string }>> = {
   "/index.html": { file: "index.html", type: "text/html; charset=utf-8" },
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
   "/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
+  "/fonts/inter-latin-wght-normal.woff2": {
+    file: "fonts/inter-latin-wght-normal.woff2",
+    type: "font/woff2",
+  },
+  "/fonts/jetbrains-mono-latin-wght-normal.woff2": {
+    file: "fonts/jetbrains-mono-latin-wght-normal.woff2",
+    type: "font/woff2",
+  },
 };
 
 export type Site = ReadonlyMap<string, { body: Buffer; type: string }>;

@@ -1,0 +1,61 @@
+// @vitest-environment jsdom
+import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DASHBOARD_CSP } from "@lgtmoose/config";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { stubRadixDom } from "./testing.js";
+import { Select } from "./ui/kit.js";
+
+/** The page under its Content-Security-Policy (NIC-1498). */
+
+const dir = dirname(fileURLToPath(import.meta.url));
+
+beforeAll(stubRadixDom);
+
+afterEach(cleanup);
+
+describe("the dashboard under its CSP", () => {
+  it("loads its fonts from files it ships, with their licences", async () => {
+    const css = await readFile(join(dir, "app.css"), "utf8");
+    const urls = [...css.matchAll(/url\("\/fonts\/([^"]+)"\)/g)].map((match) => match[1]);
+    expect(urls).toEqual([
+      "inter-latin-wght-normal.woff2",
+      "jetbrains-mono-latin-wght-normal.woff2",
+    ]);
+    const files = await readdir(join(dir, "fonts"));
+    for (const url of urls) expect(files).toContain(url);
+    expect(files).toEqual(expect.arrayContaining(["inter-OFL.txt", "jetbrains-mono-OFL.txt"]));
+  });
+
+  it("allows the styles an open Radix Select adds, by hash", () => {
+    // No classic scrollbar: the lock's text is the one the CSP's hash is for.
+    Object.defineProperty(document.documentElement, "clientWidth", {
+      configurable: true,
+      value: window.innerWidth,
+    });
+    render(
+      <Select
+        label="Choice"
+        value="a"
+        options={[
+          { value: "a", label: "A" },
+          { value: "b", label: "B" },
+        ]}
+        onChange={() => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole("combobox", { name: "Choice" }));
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    const styles = [...document.querySelectorAll("style")].map((style) => style.textContent);
+    // Its scroll lock and its viewport's scrollbar hiding.
+    expect(styles).toHaveLength(2);
+    const styleSrc = DASHBOARD_CSP.split("; ").find((part) => part.startsWith("style-src "));
+    for (const text of styles) {
+      const hash = createHash("sha256").update(text, "utf8").digest("base64");
+      expect(styleSrc?.split(" ")).toContain(`'sha256-${hash}'`);
+    }
+  });
+});

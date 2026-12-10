@@ -5,6 +5,34 @@
  * component kit (src/ui) and the pages' own classes.
  */
 
+/*
+ * The brand fonts, served from the dashboard's own origin (`font-src 'self'`): the variable
+ * weight axis of each, Latin subset, from Fontsource (@fontsource-variable/inter and
+ * @fontsource-variable/jetbrains-mono 5.3.1). Both are SIL OFL 1.1; the licences are next to
+ * them in fonts/. Other characters fall back to the system fonts in the tokens below.
+ */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("/fonts/inter-latin-wght-normal.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url("/fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 :root {
   /* Colour */
   --surface: #ffffff;
@@ -509,6 +537,16 @@ main {
 .select__icon {
   display: inline-flex;
   color: var(--ink-muted);
+}
+
+/*
+ * Radix Select's scroll lock: the page behind an open select doesn't scroll. Radix adds the same
+ * rule in a <style> the CSP allows by its hash, but that text, and so its hash, changes with the
+ * width of a classic scrollbar; this keeps the lock when it's blocked.
+ */
+body[data-scroll-locked] {
+  overflow: hidden !important;
+  overscroll-behavior: contain;
 }
 
 .menu {

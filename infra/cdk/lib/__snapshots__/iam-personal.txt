@@ -88,7 +88,7 @@ Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C0
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Dashboard/Custom::CDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C/Code⟫.zip"}
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Environment {"Variables":{"AWS_CA_BUNDLE":"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"}}
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Handler "index.handler"
-Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Layers ["⟪Ref:SiteDeploymentAwsCliLayerADBDEF4E⟫"]
+Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Layers ["⟪Ref:SiteFontsDeploymentAwsCliLayerC4C91685⟫"]
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Role "⟪GetAtt:CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265.Arn⟫"
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Runtime "python3.13"
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756CServiceRole89A01265 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
@@ -173,7 +173,7 @@ Lgtmoose-Dashboard/DashboardApiStageD672FDAB ApiId "⟪Ref:DashboardApi9FF75625�
 Lgtmoose-Dashboard/DashboardApiStageD672FDAB AutoDeploy true
 Lgtmoose-Dashboard/DashboardApiStageD672FDAB DefaultRouteSettings {"ThrottlingBurstLimit":20,"ThrottlingRateLimit":10}
 Lgtmoose-Dashboard/DashboardApiStageD672FDAB StageName "$default"
-Lgtmoose-Dashboard/DashboardHeaders513F9B3A ResponseHeadersPolicyConfig {"Comment":"LGTMoose dashboard security headers","Name":"LgtmooseDashboardDashboardHeadersC5D4277D","SecurityHeadersConfig":{"ContentSecurityPolicy":{"ContentSecurityPolicy":"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'","Override":true},"ContentTypeOptions":{"Override":true},"FrameOptions":{"FrameOption":"DENY","Override":true},"ReferrerPolicy":{"Override":true,"ReferrerPolicy":"no-referrer"},"StrictTransportSecurity":{"AccessControlMaxAgeSec":63072000,"IncludeSubdomains":true,"Override":true}}}
+Lgtmoose-Dashboard/DashboardHeaders513F9B3A ResponseHeadersPolicyConfig {"Comment":"LGTMoose dashboard security headers","Name":"LgtmooseDashboardDashboardHeadersC5D4277D","SecurityHeadersConfig":{"ContentSecurityPolicy":{"ContentSecurityPolicy":"default-src 'none'; script-src 'self'; style-src 'self' 'sha256-nzTgYzXYDNe6BAHiiI7NNlfK8n/auuOAhh2t92YvuXo=' 'sha256-441zG27rExd4/il+NvIqyL8zFx5XmyNQtE381kSkUJk='; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'","Override":true},"ContentTypeOptions":{"Override":true},"FrameOptions":{"FrameOption":"DENY","Override":true},"ReferrerPolicy":{"Override":true,"ReferrerPolicy":"no-referrer"},"StrictTransportSecurity":{"AccessControlMaxAgeSec":63072000,"IncludeSubdomains":true,"Override":true}}}
 Lgtmoose-Dashboard/Distribution830FAC52 DistributionConfig {"CacheBehaviors":[{"AllowedMethods":["GET","HEAD","OPTIONS","PUT","PATCH","POST","DELETE"],"CachePolicyId":"4135ea2d-6df8-44a3-9df3-4b5a84be39ad","Compress":true,"OriginRequestPolicyId":"b689b0a8-53d0-40ab-baf2-68738e2966ac","PathPattern":"/api/*","ResponseHeadersPolicyId":"⟪Ref:DashboardHeaders513F9B3A⟫","TargetOriginId":"LgtmooseDashboardDistributionOrigin2A1947EA8","ViewerProtocolPolicy":"https-only"}],"Comment":"LGTMoose dashboard","DefaultCacheBehavior":{"AllowedMethods":["GET","HEAD"],"CachePolicyId":"658327ea-f89d-4fab-a63d-7e88639e58f6","Compress":true,"ResponseHeadersPolicyId":"⟪Ref:DashboardHeaders513F9B3A⟫","TargetOriginId":"LgtmooseDashboardDistributionOrigin1F8D86323","ViewerProtocolPolicy":"redirect-to-https"},"DefaultRootObject":"index.html","Enabled":true,"HttpVersion":"http2and3","IPV6Enabled":true,"Origins":[{"DomainName":"⟪GetAtt:SiteBucket397A1860.RegionalDomainName⟫","Id":"LgtmooseDashboardDistributionOrigin1F8D86323","OriginAccessControlId":"⟪GetAtt:DistributionOrigin1S3OriginAccessControlEB606076.Id⟫","S3OriginConfig":{"OriginAccessIdentity":""}},{"CustomOriginConfig":{"OriginProtocolPolicy":"https-only","OriginSSLProtocols":["TLSv1.2"]},"DomainName":"⟪Ref:DashboardApi9FF75625⟫.execute-api.⟪Region⟫.⟪URLSuffix⟫","Id":"LgtmooseDashboardDistributionOrigin2A1947EA8"}],"PriceClass":"PriceClass_100"}
 Lgtmoose-Dashboard/DistributionOrigin1S3OriginAccessControlEB606076 OriginAccessControlConfig {"Name":"LgtmooseDashboardDistributioOrigin1S3OriginAccessControlDDFD390A","OriginAccessControlOriginType":"s3","SigningBehavior":"always","SigningProtocol":"sigv4"}
 Lgtmoose-Dashboard/OriginParameterA172E014 Description "The LGTMoose dashboard's origin, for its API's sign-in and request checks."
@@ -196,19 +196,34 @@ Lgtmoose-Dashboard/SiteBucketPolicy3AC1D0F8 Bucket "⟪Ref:SiteBucket397A1860⟫
 Lgtmoose-Dashboard/SiteBucketPolicy3AC1D0F8 PolicyDocument {"Action":"s3:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":["⟪GetAtt:SiteBucket397A1860.Arn⟫","⟪GetAtt:SiteBucket397A1860.Arn⟫/*"]}
 Lgtmoose-Dashboard/SiteBucketPolicy3AC1D0F8 PolicyDocument {"Action":"s3:GetObject","Condition":{"StringEquals":{"AWS:SourceArn":"arn:⟪Partition⟫:cloudfront::⟪Account⟫:distribution/⟪Ref:Distribution830FAC52⟫"}},"Effect":"Allow","Principal":{"Service":"cloudfront.amazonaws.com"},"Resource":"⟪GetAtt:SiteBucket397A1860.Arn⟫/*"}
 Lgtmoose-Dashboard/SiteBucketPolicy3AC1D0F8 PolicyDocument {"Action":["s3:DeleteObject*","s3:GetBucket*","s3:List*","s3:PutBucketPolicy"],"Effect":"Allow","Principal":{"AWS":"⟪GetAtt:CustomS3AutoDeleteObjectsCustomResourceProviderRole3B1BD092.Arn⟫"},"Resource":["⟪GetAtt:SiteBucket397A1860.Arn⟫","⟪GetAtt:SiteBucket397A1860.Arn⟫/*"]}
-Lgtmoose-Dashboard/SiteDeploymentAwsCliLayerADBDEF4E Content {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Dashboard/SiteDeployment/AwsCliLayer/Code⟫.zip"}
+Lgtmoose-Dashboard/SiteDeploymentAwsCliLayerADBDEF4E Content {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Dashboard/SiteFontsDeployment/AwsCliLayer/Code⟫.zip"}
 Lgtmoose-Dashboard/SiteDeploymentAwsCliLayerADBDEF4E Description "/opt/awscli/aws"
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 DeletionPolicy "Delete"
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 DestinationBucketName "⟪Ref:SiteBucket397A1860⟫"
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 DistributionId "⟪Ref:Distribution830FAC52⟫"
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 DistributionPaths ["/*"]
+Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 Exclude ["fonts/*.woff2"]
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 OutputObjectKeys true
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 Prune true
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 ServiceToken "⟪GetAtt:CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536.Arn⟫"
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 SourceBucketNames ["cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫"]
-Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 SourceObjectKeys ["⟪Asset:Lgtmoose-Dashboard/SiteDeployment/Asset1⟫.zip"]
+Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 SourceObjectKeys ["⟪Asset:Lgtmoose-Dashboard/SiteFontsDeployment/Asset1⟫.zip"]
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 UpdateReplacePolicy "Delete"
 Lgtmoose-Dashboard/SiteDeploymentCustomResource42D55606 WaitForDistributionInvalidation true
+Lgtmoose-Dashboard/SiteFontsDeploymentAwsCliLayerC4C91685 Content {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Dashboard/SiteFontsDeployment/AwsCliLayer/Code⟫.zip"}
+Lgtmoose-Dashboard/SiteFontsDeploymentAwsCliLayerC4C91685 Description "/opt/awscli/aws"
+Lgtmoose-Dashboard/SiteFontsDeploymentCustomResource50CD05B5 DeletionPolicy "Delete"
+Lgtmoose-Dashboard/SiteFontsDeploymentCustomResource50CD05B5 DestinationBucketName "⟪Ref:SiteBucket397A1860⟫"
+Lgtmoose-Dashboard/SiteFontsDeploymentCustomResource50CD05B5 Exclude ["*"]
+Lgtmoose-Dashboard/SiteFontsDeploymentCustomResource50CD05B5 Include ["fonts/*.woff2"]
+Lgtmoose-Dashboard/SiteFontsDeploymentCustomResource50CD05B5 OutputObjectKeys true
+Lgtmoose-Dashboard/SiteFontsDeploymentCustomResource50CD05B5 Prune false
+Lgtmoose-Dashboard/SiteFontsDeploymentCustomResource50CD05B5 ServiceToken "⟪GetAtt:CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536.Arn⟫"
+Lgtmoose-Dashboard/SiteFontsDeploymentCustomResource50CD05B5 SourceBucketNames ["cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫"]
+Lgtmoose-Dashboard/SiteFontsDeploymentCustomResource50CD05B5 SourceObjectKeys ["⟪Asset:Lgtmoose-Dashboard/SiteFontsDeployment/Asset1⟫.zip"]
+Lgtmoose-Dashboard/SiteFontsDeploymentCustomResource50CD05B5 SystemMetadata {"content-type":"font/woff2"}
+Lgtmoose-Dashboard/SiteFontsDeploymentCustomResource50CD05B5 UpdateReplacePolicy "Delete"
+Lgtmoose-Dashboard/SiteFontsDeploymentCustomResource50CD05B5 WaitForDistributionInvalidation true
 Lgtmoose-Data Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
 Lgtmoose-Data Rules/CheckBootstrapVersion {"Assertions":[{"Assert":{"Fn::Not":[{"Fn::Contains":[["1","2","3","4","5"],"⟪Ref:BootstrapVersion⟫"]}]},"AssertDescription":"CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."}]}
 Lgtmoose-Data/Artifacts82DD59A1 BucketEncryption {"ServerSideEncryptionConfiguration":[{"ServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}
