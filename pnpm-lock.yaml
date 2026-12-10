@@ -665,9 +665,6 @@ importers:
 
   packages/summary:
     dependencies:
-      '@lgtmoose/config':
-        specifier: workspace:*
-        version: link:../config
       '@lgtmoose/core':
         specifier: workspace:*
         version: link:../core

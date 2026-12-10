@@ -21,7 +21,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@lgtmoose/config": "workspace:*",
     "@lgtmoose/core": "workspace:*",
     "@lgtmoose/git": "workspace:*",
     "@lgtmoose/planner": "workspace:*"

@@ -73,8 +73,9 @@ Every attempt is recorded in the `provider_usage` table (tokens, cost where the 
 **Every dollar figure LGTMoose shows is an estimate** at API list prices ([How the cost is estimated](#how-the-cost-is-estimated)), never a bill. For a plan, it is what the same tokens would cost on the API, though nothing is billed. LGTMoose doesn't read your AWS or vendor bill. These places say who pays:
 
 - the dashboard's Usage page has a "Paid by" column for each shared provider, from the deploy config. A provider the config no longer has shows "Unknown";
-- the Contributors page says who pays for each person's own credential, by the auth method they stored. A person's own credential is never on the Usage page;
-- the review summary's usage line labels each provider's cost "est." and says who pays. The post step doesn't pass a run's usage to the summary yet, so today's summaries have no usage line.
+- the Contributors page says who pays for each person's own credential, by the auth method they stored. A person's own credential is never on the Usage page.
+
+The review summary has no usage line yet: the post step doesn't pass a run's usage to it.
 
 ## Spend caps
 

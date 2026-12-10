@@ -1,4 +1,3 @@
-import { PAYERS } from "@lgtmoose/config";
 import { blockerText, type Finding } from "@lgtmoose/core";
 import type { FileDiff, Hunk } from "@lgtmoose/git";
 import type { PlannedFile, SkippedFile } from "@lgtmoose/planner";
@@ -159,25 +158,9 @@ describe("renderSummary", () => {
       }),
     );
     expect(text.trimEnd().split("\n").at(-1)).toBe(
-      "_Model usage: claude\\-max (0 in, 0 out, 1 limit hit, 3 fallbacks) · api\\_key\\* (123.5k in, 7.9k out, $0.42 est.)_",
+      "_Model usage: claude\\-max (0 in, 0 out, 1 limit hit, 3 fallbacks) · api\\_key\\* (123.5k in, 7.9k out, $0.42)_",
     );
     expect(renderSummary(input())).not.toContain("Model usage");
-  });
-
-  it("says who pays for each provider's usage (NIC-1499)", () => {
-    const entry = { runs: 1, inputTokens: 1_000, outputTokens: 100, limitHits: 0, fallbacks: 0 };
-    const text = renderSummary(
-      input({
-        usage: [
-          { ...entry, providerId: "claude-max", costUsd: 0.36, payer: PAYERS.plan },
-          { ...entry, providerId: "anthropic", costUsd: 0.5, payer: PAYERS.vendor },
-          { ...entry, providerId: "bedrock", costUsd: 1.2, payer: PAYERS.aws },
-        ],
-      }),
-    );
-    expect(text.trimEnd().split("\n").at(-1)).toBe(
-      "_Model usage: claude\\-max (1.0k in, 100 out, $0.36 est.; plan, not billed) · anthropic (1.0k in, 100 out, $0.50 est.; billed by the vendor) · bedrock (1.0k in, 100 out, $1.20 est.; billed to AWS)_",
-    );
   });
 
   it("says which learnings the run applied, with their IDs (NIC-1081)", () => {

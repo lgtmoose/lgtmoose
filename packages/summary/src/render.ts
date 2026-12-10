@@ -7,7 +7,6 @@ import {
   type Severity,
   type VerifyPlan,
 } from "@lgtmoose/core";
-import type { Payer } from "@lgtmoose/config";
 import type { FileDiff } from "@lgtmoose/git";
 import type { Plan, ReadingDepth, SkipReason, SkippedFile } from "@lgtmoose/planner";
 import { clip, inline, link, paragraphs } from "./markdown.js";
@@ -214,8 +213,6 @@ export interface ProviderUsage {
   limitHits: number;
   /** Times a run moved past this provider to the next one. */
   fallbacks: number;
-  /** Who pays for it (`payerOf` in @lgtmoose/config). Left out by runs from before NIC-1499. */
-  payer?: Payer;
 }
 
 export interface RenderOptions {
@@ -697,20 +694,18 @@ function compact(n: number): string {
 }
 
 /**
- * The footer: per provider, tokens in and out, the estimated cost when there was one, limit hits
- * and fallbacks when there were any, and who pays when the entry says. Provider ids come from
- * the deploy config, but are escaped all the same.
+ * The footer: per provider, tokens in and out, cost when there was one, and limit hits and
+ * fallbacks when there were any. Provider ids come from the deploy config, but are escaped all
+ * the same.
  */
 function renderUsage(usage: readonly ProviderUsage[]): string | undefined {
   if (usage.length === 0) return undefined;
   const parts = usage.slice(0, USAGE_LIMIT).map((entry) => {
     const details = [`${compact(entry.inputTokens)} in, ${compact(entry.outputTokens)} out`];
-    if (entry.costUsd > 0) details.push(`$${entry.costUsd.toFixed(2)} est.`);
+    if (entry.costUsd > 0) details.push(`$${entry.costUsd.toFixed(2)}`);
     if (entry.limitHits > 0) details.push(count(entry.limitHits, "limit hit"));
     if (entry.fallbacks > 0) details.push(count(entry.fallbacks, "fallback"));
-    // `PAYERS` labels: our own text, so not escaped.
-    const payer = entry.payer === undefined ? "" : `; ${entry.payer.label}`;
-    return `${inline(clip(entry.providerId, 50))} (${details.join(", ")}${payer})`;
+    return `${inline(clip(entry.providerId, 50))} (${details.join(", ")})`;
   });
   if (usage.length > USAGE_LIMIT) parts.push(`${usage.length - USAGE_LIMIT} more`);
   // Plain Markdown, not <sub>: inside HTML, backslash escapes may not apply.

@@ -7,7 +7,7 @@ import { isPlanCredential, type AuthMethod, type Harness } from "./deploy.js";
  */
 export type PayerKey = "plan" | "vendor" | "aws";
 
-/** A payer's key, and how the summary and the dashboard say it. */
+/** A payer's key, and how the dashboard says it. */
 export interface Payer {
   key: PayerKey;
   label: string;
