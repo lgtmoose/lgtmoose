@@ -28,6 +28,7 @@ import {
 import { readOutcome } from "./outcomes.js";
 import type { ControlDeps } from "./ports.js";
 import {
+  batchModel,
   capPersonalBatches,
   readManifest,
   type PersonBatch,
@@ -224,7 +225,7 @@ function outputOf(
 export async function planVerification(
   deps: ControlDeps,
   runId: string,
-  settings: Pick<PrepareSettings, "model" | "batchTimeoutMs" | "chain">,
+  settings: Pick<PrepareSettings, "model" | "providers" | "batchTimeoutMs" | "chain">,
 ): Promise<VerifyOutput> {
   const keys = runKeys(runId);
   const text = await deps.store.getText(keys.prepared);
@@ -360,7 +361,7 @@ export async function planVerification(
       prompt,
       role: "verifier",
       tier: VERIFIER_TIER,
-      model: settings.model,
+      ...batchModel(settings),
       timeoutMs: settings.batchTimeoutMs,
     });
     await deps.store.putText(keys.batchInput(index), JSON.stringify(input));

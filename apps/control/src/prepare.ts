@@ -33,6 +33,7 @@ import {
   type BatchInput,
   type PreparedReview,
   type PrFile,
+  type ProviderTuning,
   type PullRequest,
   type ResumedWork,
 } from "@lgtmoose/pipeline";
@@ -108,10 +109,26 @@ import {
   type PlannedBatch,
 } from "./spend.js";
 
+/** A batch input's model, and the providers' tuning when there is any (`PrepareSettings`). */
+export function batchModel(
+  settings: Pick<PrepareSettings, "model" | "providers">,
+): Pick<BatchInput, "model" | "providers"> {
+  const providers = settings.providers ?? {};
+  return {
+    model: settings.model,
+    ...(Object.keys(providers).length === 0 ? {} : { providers }),
+  };
+}
+
 /** How the batches are run, from the control task's environment. */
 export interface PrepareSettings {
   /** The reviewer's model; empty for the harness's default. */
   model: string;
+  /**
+   * Each provider's tuning with the runtime settings on top (`batchProviders`, NIC-1469), put in
+   * every batch input. Left out: none, and each sandbox task uses its task definition's.
+   */
+  providers?: Record<string, ProviderTuning>;
   batchTimeoutMs: number;
   /** The most replies the reply judge reads in this run. Left out: none. */
   maxReplyJudgements?: number;
@@ -2252,7 +2269,7 @@ export async function prepare(
         prompt: batch.prompt,
         ...(prepared.reviewerSystem === undefined ? {} : { system: prepared.reviewerSystem }),
         ...(prepared.reviewerShared === undefined ? {} : { shared: prepared.reviewerShared }),
-        model: settings.model,
+        ...batchModel(settings),
         timeoutMs: settings.batchTimeoutMs,
         ...(batch.mustRead === undefined ? {} : { mustRead: batch.mustRead }),
       });
@@ -2267,7 +2284,7 @@ export async function prepare(
         prompt: judge.prompt,
         role: "judge",
         tier: REPLY_JUDGE_TIER,
-        model: settings.model,
+        ...batchModel(settings),
         timeoutMs: Math.min(settings.batchTimeoutMs, JUDGE_TIMEOUT_MS),
       });
       await deps.store.putText(keys.batchInput(judge.index), JSON.stringify(input));
@@ -2282,7 +2299,7 @@ export async function prepare(
         prompt: ticket.prompt,
         role: "ticket",
         tier: TICKET_CHECKER_TIER,
-        model: settings.model,
+        ...batchModel(settings),
         timeoutMs: Math.min(settings.batchTimeoutMs, TICKET_TIMEOUT_MS),
       });
       await deps.store.putText(keys.batchInput(ticket.index), JSON.stringify(input));
@@ -2296,7 +2313,7 @@ export async function prepare(
         prompt: checksPrepared.batch.prompt,
         role: "checks",
         tier: NAMED_CHECKS_TIER,
-        model: settings.model,
+        ...batchModel(settings),
         timeoutMs: Math.min(settings.batchTimeoutMs, NAMED_CHECKS_TIMEOUT_MS),
       });
       await deps.store.putText(keys.batchInput(checksPrepared.batch.index), JSON.stringify(input));
@@ -2311,7 +2328,7 @@ export async function prepare(
         prompt: explain.prompt,
         role: "explain",
         tier: EXPLAINER_TIER,
-        model: settings.model,
+        ...batchModel(settings),
         timeoutMs: Math.min(settings.batchTimeoutMs, EXPLAIN_TIMEOUT_MS),
       });
       await deps.store.putText(keys.batchInput(explain.index), JSON.stringify(input));
@@ -2325,7 +2342,7 @@ export async function prepare(
         prompt: keptRecheck.prompt,
         role: "recheck",
         tier: RECHECK_TIER,
-        model: settings.model,
+        ...batchModel(settings),
         timeoutMs: Math.min(settings.batchTimeoutMs, RECHECK_TIMEOUT_MS),
       });
       await deps.store.putText(keys.batchInput(keptRecheck.index), JSON.stringify(input));
@@ -2389,7 +2406,7 @@ export async function prepare(
         prompt: keptPlan.prompt,
         role: "plan",
         tier: VERIFY_PLANNER_TIER,
-        model: settings.model,
+        ...batchModel(settings),
         timeoutMs: Math.min(settings.batchTimeoutMs, VERIFY_PLAN_TIMEOUT_MS),
       });
       await deps.store.putText(keys.batchInput(keptPlan.index), JSON.stringify(input));

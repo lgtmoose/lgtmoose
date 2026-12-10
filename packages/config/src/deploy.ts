@@ -87,6 +87,16 @@ export type Tier = (typeof TIERS)[number];
 export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 
+/**
+ * Claude Code's `--effort` for a tier the provider's `effort` leaves out. Without the flag the
+ * CLI picks its own default, which on some models thinks too little to find anything.
+ */
+export const DEFAULT_TIER_EFFORT: Readonly<Record<Tier, EffortLevel>> = {
+  fast: "low",
+  standard: "high",
+  deep: "xhigh",
+};
+
 /** A model name or alias as the CLIs take it, e.g. `sonnet`, `claude-opus-5-5`, `gpt-5-codex`. */
 const modelName = z
   .string()
@@ -128,6 +138,38 @@ export const SHARED_ONLY_AUTH: readonly AuthMethod[] = ["bedrock", "vertex", "se
 /** The most sandbox tasks one person's credential for one provider may run at once. */
 export const MAX_PERSONAL_CONCURRENCY = 4;
 
+/** Models per tier, overriding `DEFAULT_TIER_MODELS` for this provider's harness. */
+export const providerModelsSchema = z
+  .partialRecord(z.enum(TIERS), modelName)
+  .optional()
+  .describe(
+    "Model per tier (fast, standard, deep). Tiers left out use the harness default: haiku, sonnet and opus for Claude Code and the Agent SDK, the CLI's own model for Codex and Cursor.",
+  );
+
+/**
+ * A cap on thinking tokens per tier. Claude Code reads it as `MAX_THINKING_TOKENS` and raises
+ * anything under 1024 to 1024, its minimum budget. Unset keeps the model's own thinking. Codex
+ * and Grok Build ignore it.
+ */
+export const providerThinkingTokensSchema = z
+  .partialRecord(z.enum(TIERS), z.number().int().min(1024).max(128_000))
+  .optional()
+  .describe(
+    "Cap on thinking tokens per tier (fast, standard, deep), at least 1024. Tiers left out keep the model's own thinking. Claude Code and the Agent SDK honor it; Codex and Grok Build ignore it.",
+  );
+
+/**
+ * Claude Code's `--effort` per tier, overriding `DEFAULT_TIER_EFFORT`. The CLI drops it for a
+ * model without effort support and lowers a level the model doesn't have. Codex and Grok Build
+ * ignore it.
+ */
+export const providerEffortSchema = z
+  .partialRecord(z.enum(TIERS), z.enum(EFFORT_LEVELS))
+  .optional()
+  .describe(
+    "Claude Code's --effort per tier (fast, standard, deep): low, medium, high, xhigh or max. Tiers left out use low, high and xhigh. Claude Code skips it for a model without effort support. Claude Code and the Agent SDK honor it; Codex and Grok Build ignore it.",
+  );
+
 const providerSchema = z
   .object({
     id: z
@@ -156,35 +198,9 @@ const providerSchema = z
       .describe(
         'How the harness signs in. Each harness accepts only some methods. A personal provider may list several: what a person may store for it, such as ["oauth-token", "api-key"].',
       ),
-    /** Models per tier, overriding `DEFAULT_TIER_MODELS` for this provider's harness. */
-    models: z
-      .partialRecord(z.enum(TIERS), modelName)
-      .optional()
-      .describe(
-        "Model per tier (fast, standard, deep). Tiers left out use the harness default: haiku, sonnet and opus for Claude Code and the Agent SDK, the CLI's own model for Codex and Cursor.",
-      ),
-    /**
-     * A cap on thinking tokens per tier. Claude Code reads it as `MAX_THINKING_TOKENS` and
-     * raises anything under 1024 to 1024, its minimum budget. Unset keeps the model's own
-     * thinking. Codex and Grok Build ignore it.
-     */
-    thinkingTokens: z
-      .partialRecord(z.enum(TIERS), z.number().int().min(1024).max(128_000))
-      .optional()
-      .describe(
-        "Cap on thinking tokens per tier (fast, standard, deep), at least 1024. Tiers left out keep the model's own thinking. Claude Code and the Agent SDK honor it; Codex and Grok Build ignore it.",
-      ),
-    /**
-     * Claude Code's `--effort` per tier, overriding the harness's default (low, high and xhigh
-     * for fast, standard and deep). The CLI drops it for a model without effort support and
-     * lowers a level the model doesn't have. Codex and Grok Build ignore it.
-     */
-    effort: z
-      .partialRecord(z.enum(TIERS), z.enum(EFFORT_LEVELS))
-      .optional()
-      .describe(
-        "Claude Code's --effort per tier (fast, standard, deep): low, medium, high, xhigh or max. Tiers left out use low, high and xhigh. Claude Code skips it for a model without effort support. Claude Code and the Agent SDK honor it; Codex and Grok Build ignore it.",
-      ),
+    models: providerModelsSchema,
+    thinkingTokens: providerThinkingTokensSchema,
+    effort: providerEffortSchema,
     /**
      * Google Cloud settings for `vertex` auth. The service-account key itself is the stored
      * credential (`lgtmoose auth`); its `project_id` is used when `projectId` is left out.
@@ -1201,7 +1217,10 @@ export function effortEnv(provider: Pick<ProviderConfig, "effort">): Record<stri
 }
 
 /** The model a provider uses for a tier: its own `models`, else the harness default. */
-export function modelFor(provider: ProviderConfig, tier: Tier): string | undefined {
+export function modelFor(
+  provider: Pick<ProviderConfig, "harness" | "models">,
+  tier: Tier,
+): string | undefined {
   return provider.models?.[tier] ?? DEFAULT_TIER_MODELS[provider.harness][tier];
 }
 

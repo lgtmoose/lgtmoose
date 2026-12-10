@@ -251,6 +251,75 @@ describe("a setting that is on or off", () => {
   });
 });
 
+describe("a provider's settings (NIC-1469)", () => {
+  const MODEL = "providers.claude-api.models.standard";
+  const EFFORT = "providers.claude-api.effort.deep";
+  const CAP = "providers.claude-api.thinkingTokens.fast";
+  const CODEX = "providers.codex.models.fast";
+  const providers = (): Setting[] => [
+    ...settings(),
+    { key: MODEL, value: null, source: "file", default: "sonnet", description: "Model." },
+    {
+      key: EFFORT,
+      value: "max",
+      source: "database",
+      default: "xhigh",
+      description: "Effort.",
+      updatedBy: "olga",
+      updatedAt: "2026-12-01T10:00:00Z",
+    },
+    { key: CAP, value: null, source: "file", default: null, description: "Thinking cap." },
+    { key: CODEX, value: null, source: "file", default: null, description: "Model." },
+  ];
+  const text = (key: string) => within(row(key)).getByRole("textbox") as HTMLInputElement;
+
+  it("groups them by provider, with the value, its source and the default", () => {
+    renderPage(<SettingsPage settings={providers()} owner={true} login="ada" />);
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(headings).toEqual([
+      "budgets",
+      "budgets.perPullRequest",
+      "providers.claude-api",
+      "providers.codex",
+    ]);
+    expect(within(row(MODEL)).getByText("sonnet")).toBeTruthy();
+    expect(within(row(EFFORT)).getByText("set by olga on 12/1/2026")).toBeTruthy();
+    expect(within(row(EFFORT)).getByText("xhigh")).toBeTruthy();
+    // A model and an effort take text; a thinking cap is a number.
+    expect(text(MODEL).value).toBe("");
+    expect(text(EFFORT).value).toBe("max");
+    expect(field(CAP)).toBeTruthy();
+  });
+
+  it("saves a model as text with PUT, and shows the API's refusal", async () => {
+    const sent = stubApi({
+      [`PUT /api/settings/${MODEL}`]: {
+        body: { key: MODEL, value: "claude-sonnet-5", source: "database" },
+      },
+      [`PUT /api/settings/${EFFORT}`]: { status: 400, body: { error: "✖ Invalid option" } },
+    });
+    renderPage(<SettingsPage settings={providers()} owner={true} login="ada" />);
+    fireEvent.change(text(MODEL), { target: { value: " claude-sonnet-5 " } });
+    fireEvent.click(button(MODEL, "Save"));
+    await waitFor(() => expect(button(MODEL, "Reset to file")).toBeTruthy());
+    fireEvent.change(text(EFFORT), { target: { value: "extreme" } });
+    fireEvent.click(button(EFFORT, "Save"));
+    expect((await within(row(EFFORT)).findByRole("alert")).textContent).toBe("✖ Invalid option");
+    expect(sent).toEqual([
+      { method: "PUT", path: `/api/settings/${MODEL}`, body: { value: "claude-sonnet-5" } },
+      { method: "PUT", path: `/api/settings/${EFFORT}`, body: { value: "extreme" } },
+    ]);
+  });
+
+  it("doesn't send an empty model", () => {
+    const sent = stubApi({});
+    renderPage(<SettingsPage settings={providers()} owner={true} login="ada" />);
+    fireEvent.click(button(CODEX, "Save"));
+    expect(within(row(CODEX)).getByRole("alert").textContent).toMatch(/Enter a value/);
+    expect(sent).toEqual([]);
+  });
+});
+
 describe("when a stored override is invalid (NIC-1452)", () => {
   const ERROR =
     "the stored settings are invalid, so none can be shown: ✖ Too small (overrides stored: budgets.monthlyUsd, shadow)";

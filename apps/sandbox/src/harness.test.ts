@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type * as HarnessModule from "@lgtmoose/harness";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildHarness } from "./harness.js";
+import { buildHarness, withTuning } from "./harness.js";
 
 // The harnesses keep their options private, so this records what each Claude harness was built
 // with and still builds the real one.
@@ -51,5 +51,24 @@ describe("buildHarness", () => {
     const result = buildHarness({ harness, effort }, {}, transcripts, noRefresh, tmpdir());
     expect(result.id).toBe(harness);
     expect(built).toEqual([{ id: harness, options: expect.objectContaining({ effort }) }]);
+  });
+});
+
+describe("withTuning (NIC-1469)", () => {
+  const env = { harness: "claude-code", effort: { standard: "low" } } as const;
+
+  it("takes the input's effort over the task definition's", () => {
+    expect(withTuning(env, { models: {}, effort: { deep: "max" } })).toEqual({
+      harness: "claude-code",
+      effort: { deep: "max" },
+    });
+  });
+
+  it("drops the task definition's effort when the input's tuning sets none", () => {
+    expect(withTuning(env, { models: {} })).toEqual({ harness: "claude-code" });
+  });
+
+  it("keeps the task definition's without tuning", () => {
+    expect(withTuning(env, undefined)).toBe(env);
   });
 });

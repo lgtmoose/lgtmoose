@@ -129,4 +129,33 @@ describe("lgtmoose settings", () => {
     expect((await settings(["set", "budgets.monthlyUsd"], given)).exitCode).toBe(1);
     expect(given.calls).toEqual([]);
   });
+
+  it("sets and unsets a provider's model per tier, whose id may have a hyphen (NIC-1469)", async () => {
+    const key = "providers.claude-api.models.standard";
+    const set = deps({ body: { key, value: "claude-sonnet-5", source: "database" } });
+    const result = await settings(["set", key, '"claude-sonnet-5"'], set);
+    expect(result).toMatchObject({
+      exitCode: 0,
+      stdout: `${key} = "claude-sonnet-5" (database)\n`,
+    });
+    expect(set.calls[0]).toMatchObject({
+      url: `${DASHBOARD}/api/settings/${key}`,
+      method: "PUT",
+      body: { value: "claude-sonnet-5" },
+    });
+    const unset = deps({ body: { key, value: "sonnet", source: "file" } });
+    expect((await settings(["unset", key], unset)).stdout).toBe(`${key} = "sonnet" (file)\n`);
+    expect(unset.calls[0]).toMatchObject({
+      url: `${DASHBOARD}/api/settings/${key}`,
+      method: "DELETE",
+    });
+  });
+
+  it("says in its help how to set a provider's settings", async () => {
+    const help = await settings(["--help"], deps({ body: {} }));
+    expect(help.stdout).toContain(
+      "providers.<id>.<models|effort|thinkingTokens>.<fast|standard|deep>",
+    );
+    expect(help.stdout).toContain(`settings set providers.claude.effort.deep '"max"'`);
+  });
 });

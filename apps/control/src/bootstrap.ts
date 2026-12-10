@@ -35,7 +35,7 @@ import type { BootstrapStore } from "./bootstrap-store.js";
 import { DOCS_HANDLE, hasWholeCommand, parseCommand } from "./commands.js";
 import type { ControlDeps } from "./ports.js";
 import { reserveSpend, runCost, spendAlerts } from "./spend.js";
-import type { PrepareOutput, PrepareSettings } from "./prepare.js";
+import { batchModel, type PrepareOutput, type PrepareSettings } from "./prepare.js";
 import type { Permission } from "./thread-policy.js";
 
 /**
@@ -1519,7 +1519,7 @@ function promptComments(comments: PlannedBatch["comments"]): BootstrapComment[] 
 export async function prepareBootstrap(
   deps: ControlDeps,
   input: unknown,
-  settings: Pick<PrepareSettings, "model" | "batchTimeoutMs">,
+  settings: Pick<PrepareSettings, "model" | "providers" | "batchTimeoutMs">,
 ): Promise<PrepareOutput> {
   const job = bootstrapJobSchema.parse(input);
   const bootstrap = deps.bootstrap;
@@ -1623,7 +1623,7 @@ export async function prepareBootstrap(
       }),
       role: "bootstrap",
       tier: BOOTSTRAPPER_TIER,
-      model: settings.model,
+      ...batchModel(settings),
       timeoutMs: Math.min(settings.batchTimeoutMs, BOOTSTRAP_TIMEOUT_MS),
     });
     await deps.store.putText(keys.batchInput(batch.index), JSON.stringify(batchInput));

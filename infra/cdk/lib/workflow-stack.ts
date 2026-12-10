@@ -49,6 +49,7 @@ import {
   personalProviders,
   planModelChecks,
   providerModelEnv,
+  RUNTIME_PROVIDERS_ENV,
   SECRET_NAMES,
   STACK_OUTPUTS,
   VERIFY_IMAGES_ENV,
@@ -56,6 +57,7 @@ import {
   verifyRunsEnv,
   type ChainConfig,
   type DeployConfig,
+  type RuntimeProvider,
   type VerifyRunsPolicy,
 } from "@lgtmoose/config";
 import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
@@ -246,6 +248,12 @@ export interface WorkflowStackProps extends StackProps {
    */
   chain?: ChainConfig;
   /**
+   * The providers' per-tier tuning (`runtimeProvidersOf`, NIC-1469), which the control task puts
+   * in each batch input with the runtime settings on top. Left out: none, and each sandbox task
+   * runs its task definition's model, effort and thinking caps.
+   */
+  runtimeProviders?: Record<string, RuntimeProvider>;
+  /**
    * The dashboard is deployed: the credentials notice links its Contributors page, by the origin
    * in its SSM parameter (`ORIGIN_PARAMETER_NAME`), which the control task may read.
    */
@@ -368,6 +376,9 @@ export class WorkflowStack extends Stack {
         LGTMOOSE_BOOTSTRAP_MAX_COST_USD: String(props.bootstrapMaxCostUsd ?? 5),
         LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD: String(props.repeatThreshold ?? 2),
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
+        ...(props.runtimeProviders === undefined
+          ? {}
+          : { [RUNTIME_PROVIDERS_ENV]: JSON.stringify(props.runtimeProviders) }),
         // Name each eligible PR author for their own credentials (NIC-1230), and the access gate.
         ...(chainEnv === undefined ? {} : { LGTMOOSE_PERSONAL_PROVIDERS: chainEnv }),
         ...(props.dashboard === true

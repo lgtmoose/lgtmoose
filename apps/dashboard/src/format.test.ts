@@ -39,6 +39,7 @@ import {
   reviewCommentUrl,
   routeHash,
   runProvidersLabel,
+  isTextSetting,
   settingGroup,
   settingSource,
   settingValue,
@@ -218,6 +219,16 @@ describe("the Settings page (NIC-1408)", () => {
     expect(settingGroup("budgets.prices.fast.input")).toBe("budgets.prices.fast");
     expect(settingGroup("budgets.monthlyUsd")).toBe("budgets");
     expect(settingGroup("shadow")).toBe("general");
+    // One group per provider (NIC-1469).
+    expect(settingGroup("providers.claude-api.models.standard")).toBe("providers.claude-api");
+    expect(settingGroup("providers.claude-api.thinkingTokens.fast")).toBe("providers.claude-api");
+  });
+
+  it("takes text for a provider's model or effort only", () => {
+    expect(isTextSetting("providers.claude.models.deep")).toBe(true);
+    expect(isTextSetting("providers.claude.effort.fast")).toBe(true);
+    expect(isTextSetting("providers.claude.thinkingTokens.fast")).toBe(false);
+    expect(isTextSetting("budgets.monthlyUsd")).toBe(false);
   });
 
   it("shows a value, and none as not set", () => {

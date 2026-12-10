@@ -8,6 +8,8 @@ import {
   isRuntimeSettingKey,
   runtimeFileOf,
   runtimeSettingInfo,
+  runtimeSettingKeys,
+  runtimeSettingRefusal,
   settingAt,
 } from "./runtime-settings.js";
 
@@ -153,7 +155,124 @@ describe("runtimeFileOf", () => {
     const file = runtimeFileOf(config);
     expect(file).toMatchObject({ shadow: false, reconcileIntervalMinutes: 60, maxExplanations: 5 });
     expect(file).not.toHaveProperty("budgets");
-    expect(file).not.toHaveProperty("providers");
+    // The providers by id, with no credentials: only their tuning is a setting.
+    expect(file.providers).toEqual({ claude: { harness: "claude-code", auth: "api-key" } });
     expect(file).not.toHaveProperty("tickets");
+  });
+});
+
+/** A deploy file's providers as the runtime settings see them (`runtimeProvidersOf`). */
+const withProviders = (providers: unknown[], rest: Record<string, unknown> = {}) =>
+  runtimeFileOf(deployConfigSchema.parse({ allowedOrgs: ["acme"], providers, ...rest }));
+
+describe("provider settings (NIC-1469)", () => {
+  const file = withProviders([
+    {
+      id: "claude-api",
+      harness: "claude-code",
+      auth: "api-key",
+      models: { deep: "claude-opus-5-5" },
+      effort: { fast: "medium" },
+    },
+    { id: "codex", harness: "codex", auth: "api-key" },
+    { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+  ]);
+
+  it("are each provider's models, effort and thinking caps per tier, keyed by id", () => {
+    const keys = runtimeSettingKeys(file);
+    expect(keys).toContain("providers.claude-api.models.standard");
+    expect(keys).toContain("providers.claude-api.effort.deep");
+    expect(keys).toContain("providers.codex.thinkingTokens.fast");
+    // A Bedrock provider's models are made into its IAM policy and model pins at deploy.
+    expect(keys).not.toContain("providers.bedrock.models.standard");
+    expect(keys).toContain("providers.bedrock.effort.standard");
+    expect(keys.filter((key) => key.startsWith("providers."))).toHaveLength(9 + 9 + 6);
+    expect(isRuntimeSettingKey("providers.claude-api.models.standard")).toBe(true);
+    expect(isRuntimeSettingKey("providers.claude-api.harness")).toBe(false);
+    expect(isRuntimeSettingKey("providers.claude-api.auth.standard")).toBe(false);
+    expect(isRuntimeSettingKey("providers.claude-api.models.huge")).toBe(false);
+  });
+
+  it("put an override over the file's tuning, keeping the rest", () => {
+    const applied = applyRuntimeSettings(file, {
+      "providers.claude-api.models.standard": "claude-sonnet-5",
+      "providers.claude-api.effort.deep": "max",
+      "providers.codex.thinkingTokens.fast": 2048,
+    });
+    if (!applied.success) throw new Error(applied.message);
+    expect(applied.config.providers["claude-api"]).toEqual({
+      harness: "claude-code",
+      auth: "api-key",
+      models: { deep: "claude-opus-5-5", standard: "claude-sonnet-5" },
+      effort: { fast: "medium", deep: "max" },
+    });
+    expect(applied.config.providers.codex?.thinkingTokens).toEqual({ fast: 2048 });
+  });
+
+  it("are checked as the deploy file's are", () => {
+    for (const [key, value] of [
+      ["providers.claude-api.effort.deep", "extreme"],
+      ["providers.claude-api.thinkingTokens.standard", 512],
+      ["providers.claude-api.models.fast", "two words"],
+      ["providers.claude-api.models.fast", 4],
+    ] as const) {
+      expect(applyRuntimeSettings(file, { [key]: value }).success, key).toBe(false);
+    }
+  });
+
+  it("are refused for a provider the deploy file doesn't have, and models on Bedrock", () => {
+    expect(runtimeSettingRefusal(file, "providers.claude-api.models.deep")).toBeUndefined();
+    expect(runtimeSettingRefusal(file, "budgets.monthlyUsd")).toBeUndefined();
+    expect(runtimeSettingRefusal(file, "providers.gone.models.deep")).toMatch(
+      /no provider "gone".*claude-api, codex, bedrock/,
+    );
+    expect(runtimeSettingRefusal(file, "providers.bedrock.models.deep")).toMatch(/at deploy/);
+    expect(runtimeSettingRefusal(file, "region")).toMatch(/no runtime setting/);
+  });
+
+  it("ignore a stored override for a provider the deploy file no longer has", () => {
+    const applied = applyRuntimeSettings(file, {
+      "providers.gone.models.deep": "opus",
+      "providers.bedrock.models.deep": "opus",
+    });
+    if (!applied.success) throw new Error(applied.message);
+    expect(applied.config.providers).not.toHaveProperty("gone");
+    expect(applied.config.providers.bedrock?.models).toBeUndefined();
+  });
+
+  it("give the harness's default and a description", () => {
+    expect(runtimeSettingInfo("providers.claude-api.models.fast", file)).toMatchObject({
+      default: "haiku",
+      description: expect.stringMatching(/fast tier/),
+    });
+    expect(runtimeSettingInfo("providers.codex.models.fast", file).default).toBeUndefined();
+    expect(runtimeSettingInfo("providers.claude-api.effort.deep", file).default).toBe("xhigh");
+    expect(runtimeSettingInfo("providers.codex.effort.deep", file).default).toBeUndefined();
+    expect(
+      runtimeSettingInfo("providers.claude-api.thinkingTokens.deep", file).description,
+    ).toMatch(/thinking tokens/);
+  });
+
+  it("cover the deprecated personalCredentials token as claude-personal", () => {
+    const legacy = withProviders([{ id: "claude", harness: "claude-code", auth: "api-key" }], {
+      personalCredentials: { claude: true, models: { standard: "opus" } },
+    });
+    expect(legacy.providers).toMatchObject({
+      "claude-personal": {
+        harness: "claude-code",
+        auth: "oauth-token",
+        models: { standard: "opus" },
+      },
+    });
+    expect(runtimeSettingKeys(legacy)).toContain("providers.claude-personal.models.standard");
+  });
+
+  it("apply only to a task that reads providers", () => {
+    const applied = applyRuntimeSettingsTo(
+      { shadow: true },
+      { "providers.claude-api.models.standard": "opus" },
+    );
+    if (!applied.success) throw new Error(applied.message);
+    expect(applied.config.providers).toEqual({});
   });
 });

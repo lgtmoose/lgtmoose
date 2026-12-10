@@ -16,8 +16,10 @@ import {
   runVerifier,
   runVerifyPlan,
   type BatchOutput,
+  type BatchInput,
   type BatchUrls,
   type HandoffPayload,
+  type ProviderTuning,
 } from "@lgtmoose/pipeline";
 
 export interface SandboxDeps {
@@ -41,6 +43,11 @@ export interface SandboxDeps {
     onAuthRefreshed: (credential: string) => Promise<void>,
     /** The PR author's own credential and its auth method, from the batch's handoff. */
     handedOver?: HandoffPayload,
+    /**
+     * The batch input's tuning for this task's provider (NIC-1469), whose `effort` replaces the
+     * task definition's. Undefined: the task definition's.
+     */
+    tuning?: ProviderTuning,
   ): Harness;
   /**
    * How this task opens its credential handoff, for a task that runs a PR author's own token
@@ -51,6 +58,11 @@ export interface SandboxDeps {
   handoff?: { open(sealed: string, batch: { runId: string; index: number }): Promise<string> };
   /** A writable directory for the checkout. */
   workDir: string;
+  /**
+   * This task's provider (`LGTMOOSE_PROVIDER`): the batch input's tuning for it, when it has
+   * some, comes before the task definition's model, effort and thinking caps below.
+   */
+  providerId?: string;
   /**
    * The model this task's provider runs (`LGTMOOSE_MODEL`; empty for the harness's default).
    * Undefined: the input's, the reviewer provider's.
@@ -69,9 +81,32 @@ export interface SandboxDeps {
   log(message: string, fields?: Record<string, unknown>): void;
 }
 
-/** The cap for this batch's tier. A reviewer batch is the standard tier. */
-function thinkingCap(deps: SandboxDeps, tier: string | undefined): { thinkingTokens?: number } {
-  const cap = tier === "fast" ? deps.fastThinkingTokens : deps.thinkingTokens;
+/** The batch input's tuning for this task's provider, or undefined (`SandboxDeps.providerId`). */
+function tuningOf(deps: SandboxDeps, input: BatchInput): ProviderTuning | undefined {
+  return deps.providerId === undefined ? undefined : input.providers?.[deps.providerId];
+}
+
+/**
+ * The model for this batch: the input's tuning for this provider at the batch's tier, else the
+ * task definition's (fast, or the one it runs: a batch that fell back to this provider runs its
+ * model, not the reviewer provider's in the input). A batch without a tier is standard.
+ */
+function modelOf(deps: SandboxDeps, input: BatchInput, tuning: ProviderTuning | undefined): string {
+  if (tuning !== undefined) return tuning.models[input.tier ?? "standard"] ?? "";
+  return input.tier === "fast" ? (deps.fastModel ?? "") : (deps.model ?? input.model);
+}
+
+/**
+ * The cap for this batch's tier: the input's tuning's, else the task definition's. A reviewer
+ * batch is the standard tier.
+ */
+function thinkingCap(
+  deps: SandboxDeps,
+  tier: BatchInput["tier"],
+  tuning: ProviderTuning | undefined,
+): { thinkingTokens?: number } {
+  const fromEnv = tier === "fast" ? deps.fastThinkingTokens : deps.thinkingTokens;
+  const cap = tuning === undefined ? fromEnv : tuning.thinkingTokens?.[tier ?? "standard"];
   return cap === undefined ? {} : { thinkingTokens: cap };
 }
 
@@ -194,17 +229,23 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
     await put(deps, urls.credential, credential);
     deps.log("handed the refreshed credential back");
   };
-  const harness = deps.harness(presignedTranscripts(deps, urls), onAuthRefreshed, handedOver);
+  const tuning = tuningOf(deps, input);
+  const harness = deps.harness(
+    presignedTranscripts(deps, urls),
+    onAuthRefreshed,
+    handedOver,
+    tuning,
+  );
   if (input.role === "judge") {
     const judged = await runJudge(
       harness,
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: input.tier === "fast" ? (deps.fastModel ?? "") : (deps.model ?? input.model),
+        model: modelOf(deps, input, tuning),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
-        ...thinkingCap(deps, input.tier),
+        ...thinkingCap(deps, input.tier, tuning),
       },
     );
     const output: BatchOutput = batchOutputSchema.parse({
@@ -229,10 +270,10 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: deps.model ?? input.model,
+        model: modelOf(deps, input, tuning),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
-        ...thinkingCap(deps, input.tier),
+        ...thinkingCap(deps, input.tier, tuning),
       },
     );
     const output: BatchOutput = batchOutputSchema.parse({
@@ -258,10 +299,10 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: input.tier === "fast" ? (deps.fastModel ?? "") : (deps.model ?? input.model),
+        model: modelOf(deps, input, tuning),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
-        ...thinkingCap(deps, input.tier),
+        ...thinkingCap(deps, input.tier, tuning),
       },
     );
     const output: BatchOutput = batchOutputSchema.parse({
@@ -287,10 +328,10 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: input.tier === "fast" ? (deps.fastModel ?? "") : (deps.model ?? input.model),
+        model: modelOf(deps, input, tuning),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
-        ...thinkingCap(deps, input.tier),
+        ...thinkingCap(deps, input.tier, tuning),
       },
     );
     const output: BatchOutput = batchOutputSchema.parse({
@@ -316,10 +357,10 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: input.tier === "fast" ? (deps.fastModel ?? "") : (deps.model ?? input.model),
+        model: modelOf(deps, input, tuning),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
-        ...thinkingCap(deps, input.tier),
+        ...thinkingCap(deps, input.tier, tuning),
       },
     );
     const output: BatchOutput = batchOutputSchema.parse({
@@ -344,10 +385,10 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: input.tier === "fast" ? (deps.fastModel ?? "") : (deps.model ?? input.model),
+        model: modelOf(deps, input, tuning),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
-        ...thinkingCap(deps, input.tier),
+        ...thinkingCap(deps, input.tier, tuning),
       },
     );
     const output: BatchOutput = batchOutputSchema.parse({
@@ -379,10 +420,10 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: input.tier === "fast" ? (deps.fastModel ?? "") : (deps.model ?? input.model),
+        model: modelOf(deps, input, tuning),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
-        ...thinkingCap(deps, input.tier),
+        ...thinkingCap(deps, input.tier, tuning),
       },
     );
     const output: BatchOutput = batchOutputSchema.parse({
@@ -407,10 +448,10 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: input.tier === "fast" ? (deps.fastModel ?? "") : (deps.model ?? input.model),
+        model: modelOf(deps, input, tuning),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
-        ...thinkingCap(deps, input.tier),
+        ...thinkingCap(deps, input.tier, tuning),
       },
     );
     const output: BatchOutput = batchOutputSchema.parse({
@@ -442,12 +483,10 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
     },
     {
       cwd: checkout,
-      // This task's provider's model: a batch that fell back to it runs its model, not the
-      // reviewer provider's in the input.
-      model: deps.model ?? input.model,
+      model: modelOf(deps, input, tuning),
       timeoutMs: input.timeoutMs,
       runId: batchRunId(input.runId, input.index),
-      ...thinkingCap(deps, undefined),
+      ...thinkingCap(deps, undefined, tuning),
       ...(input.system === undefined ? {} : { system: input.system }),
       ...(input.shared === undefined ? {} : { shared: input.shared }),
     },

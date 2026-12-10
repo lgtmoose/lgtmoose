@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   RUNTIME_READS,
+  batchProviders,
   readRuntimeFile,
   readRuntimeFileJson,
   runtimeWithOverrides,
@@ -93,7 +94,15 @@ describe("RUNTIME_READS", () => {
   it.each([
     [
       "control",
-      ["budgets", "shadow", "maxReplyJudgements", "maxExplanations", "learnings", "tickets"],
+      [
+        "budgets",
+        "shadow",
+        "maxReplyJudgements",
+        "maxExplanations",
+        "learnings",
+        "tickets",
+        "providers",
+      ],
     ],
     ["conversation", ["shadow", "maxExplanations", "commandHint", "learnings"]],
     ["dispatch", ["reviewDebounceSeconds"]],
@@ -222,5 +231,57 @@ describe("readRuntimeFileJson", () => {
   it("fails on anything but a JSON object", () => {
     expect(() => readRuntimeFileJson({ LGTMOOSE_RUNTIME_FILE: "{" })).toThrow("valid JSON");
     expect(() => readRuntimeFileJson({ LGTMOOSE_RUNTIME_FILE: "[]" })).toThrow("JSON object");
+  });
+});
+
+describe("provider tuning (NIC-1469)", () => {
+  /** What the Workflow stack sets as `LGTMOOSE_RUNTIME_PROVIDERS` (`runtimeProvidersOf`). */
+  const env = {
+    LGTMOOSE_RUNTIME_PROVIDERS: JSON.stringify({
+      claude: { harness: "claude-code", auth: "api-key", models: { deep: "claude-opus-5-5" } },
+      codex: { harness: "codex", auth: "chatgpt-login", effort: { fast: "low" } },
+    }),
+  };
+
+  it("reads the file's providers in the control task, with the overrides on top", () => {
+    const runtime = runtimeWithOverrides(readRuntimeFile(env, RUNTIME_READS.control), {
+      "providers.claude.models.standard": "claude-sonnet-5",
+      "providers.claude.effort.deep": "max",
+      "providers.claude.thinkingTokens.fast": 4096,
+    });
+    expect(runtime.providers.claude).toEqual({
+      harness: "claude-code",
+      auth: "api-key",
+      models: { deep: "claude-opus-5-5", standard: "claude-sonnet-5" },
+      effort: { deep: "max" },
+      thinkingTokens: { fast: 4096 },
+    });
+    // No other component reads them, so their overrides can't fail it.
+    expect(() =>
+      runtimeWithOverrides(readRuntimeFile(env, RUNTIME_READS.dispatch), {
+        "providers.claude.effort.deep": "extreme",
+      }),
+    ).not.toThrow();
+    expect(readRuntimeFile({}, RUNTIME_READS.control).providers).toEqual({});
+  });
+
+  it("gives each provider's model per tier, as the task definitions do, and what it sets", () => {
+    const runtime = runtimeWithOverrides(readRuntimeFile(env, RUNTIME_READS.control), {
+      "providers.claude.effort.standard": "medium",
+    });
+    expect(batchProviders(runtime.providers)).toEqual({
+      claude: {
+        models: { fast: "haiku", standard: "sonnet", deep: "claude-opus-5-5" },
+        effort: { standard: "medium" },
+      },
+      // The CLI's own model: empty, as `default` on a task definition.
+      codex: { models: { fast: "", standard: "", deep: "" }, effort: { fast: "low" } },
+    });
+  });
+
+  it("fails on a providers variable that isn't a JSON object", () => {
+    expect(() =>
+      readRuntimeFile({ LGTMOOSE_RUNTIME_PROVIDERS: "[]" }, RUNTIME_READS.control),
+    ).toThrow("LGTMOOSE_RUNTIME_PROVIDERS isn't a JSON object");
   });
 });

@@ -7,6 +7,7 @@ import {
   SECRET_NAMES,
   fetchStatus,
   planModelChecks,
+  runtimeSourceOf,
   verifyRunsPolicy,
   verifyRunsProp,
   type RuntimeConfig,
@@ -53,6 +54,7 @@ import { metricsLine, reconcile } from "../reconcile.js";
 import { drizzleReconcileStore, githubReconcile } from "../reconcile-aws.js";
 import {
   RUNTIME_READS,
+  batchProviders,
   runtimeWithOverrides,
   sectionsOf,
   ticketsWith,
@@ -170,8 +172,10 @@ async function main(): Promise<void> {
   const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || join(secretsDir, "person");
   // Runtime settings (NIC-1408): the file's with the overrides on top, read as each execution,
   // dispatch, conversation batch and scheduled run starts, so a change applies to the next one.
+  // The providers by id (`runtimeSourceOf`), as the runtime schema reads them.
+  const source = runtimeSourceOf(config);
   const runtime = async (reads: readonly string[]) =>
-    runtimeWithOverrides(sectionsOf(config, reads), await readSettingOverrides(db));
+    runtimeWithOverrides(sectionsOf(source, reads), await readSettingOverrides(db));
   const controlFor = (values: RuntimeConfig) => {
     const tickets = ticketSourceFor(ticketsWith(settings.tickets, values), secret);
     return {
@@ -196,9 +200,10 @@ async function main(): Promise<void> {
     };
   };
   // For what doesn't start an execution, such as failing one a stopped runner left.
-  const control = controlFor(runtimeWithOverrides(config, {}));
+  const control = controlFor(runtimeWithOverrides(source, {}));
   const reviewSettings = (values: RuntimeConfig) => ({
     model: settings.reviewerModel,
+    providers: batchProviders(values.providers),
     batchTimeoutMs: BATCH_TIMEOUT_MS,
     maxReplyJudgements: values.maxReplyJudgements,
     maxExplanations: values.maxExplanations,
@@ -289,7 +294,7 @@ async function main(): Promise<void> {
         return { control: controlFor(values), settings: reviewSettings(values) };
       },
       runBatch,
-      settings: reviewSettings(runtimeWithOverrides(config, {})),
+      settings: reviewSettings(runtimeWithOverrides(source, {})),
       maxConcurrency: config.maxConcurrency,
       runnerAlive: async (id) => (await runners.live(staleMs)).has(id),
       attempts: 3,

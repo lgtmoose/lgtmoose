@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ApiError, SignedOut, api, errorText, send } from "../api.js";
 import { Table } from "../components.js";
-import { settingGroup, settingSource, settingValue } from "../format.js";
+import { isTextSetting, settingGroup, settingSource, settingValue } from "../format.js";
 import { usePage } from "../page.js";
 import type { Setting } from "../types.js";
 
@@ -64,8 +64,9 @@ function isSwitch(setting: Setting): boolean {
 
 /**
  * One setting's field, Save and, for an override, Reset to file: a checkbox for a setting that
- * is on or off, a number field for the rest (USD, prices, counts and seconds). While a request
- * is out, its controls are disabled; the API's refusal shows under them.
+ * is on or off, a text field for a provider's model or effort, a number field for the rest (USD,
+ * prices, counts, seconds and thinking caps). While a request is out, its controls are disabled;
+ * the API's refusal shows under them.
  */
 function SettingEditor({
   setting,
@@ -116,9 +117,18 @@ function SettingEditor({
     }
   };
 
+  const text = isTextSetting(setting.key);
   const save = (): void => {
     if (isSwitch(setting)) {
       void request("PUT", checked);
+      return;
+    }
+    if (text) {
+      if (draft.trim() === "") {
+        setMessage("Enter a value, or reset to the deploy file's.");
+        return;
+      }
+      void request("PUT", draft.trim());
       return;
     }
     const number = Number(draft);
@@ -148,8 +158,8 @@ function SettingEditor({
         />
       ) : (
         <input
-          type="number"
-          step="any"
+          type={text ? "text" : "number"}
+          {...(text ? {} : { step: "any" })}
           aria-label={label}
           value={draft}
           disabled={busy}

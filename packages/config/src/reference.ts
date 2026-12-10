@@ -220,6 +220,8 @@ export function configReferenceMarkdown(): string {
     "",
     "Each harness accepts only some `auth` methods: `claude-code` takes `oauth-token`, `api-key`, `bedrock` and `vertex`; `codex` takes `chatgpt-login`, `access-token` and `api-key`; `grok-build` takes `api-key` and `service-account`; `agent-sdk` takes `api-key`, `bedrock` and `vertex`. See [Providers and auth](credentials.md).",
     "",
+    "A provider's `models`, `effort` and `thinkingTokens` are also [runtime settings](commands.md#runtime-settings-lgtmoose-settings): an org owner can change each tier's from the dashboard or `lgtmoose settings`, as `providers.<id>.<field>.<tier>`, and the next batch uses it. The rest of a provider stays in this file, because a deploy builds from it: which providers there are, their `harness`, `auth`, `credentials`, `vertex` and `concurrency` make the sandbox task definitions, their IAM, the egress allowlist and the credential leases. A Bedrock or Vertex provider's `models` stay here too: its task role may invoke only the pinned Bedrock models, and its tasks get the pins as `ANTHROPIC_DEFAULT_*_MODEL`. The deprecated `personalCredentials.models` is `providers.claude-personal.models`.",
+    "",
     "## `.lgtmoose.yaml`: per repository",
     "",
     "Optional, at the repository's root. It's read from the PR's base branch, never from the PR itself, so a PR can't change how it's reviewed. A missing or empty file gives the defaults.",

@@ -736,6 +736,18 @@ describe("review state machine", () => {
     }
   });
 
+  it("passes the providers' tuning to the control task, for the batch inputs (NIC-1469)", () => {
+    const [container] = taskDefinition("control").ContainerDefinitions as {
+      Environment: { Name: string; Value: unknown }[];
+    }[];
+    const env = Object.fromEntries((container?.Environment ?? []).map((e) => [e.Name, e.Value]));
+    const providers = JSON.parse(String(env.LGTMOOSE_RUNTIME_PROVIDERS)) as Record<string, unknown>;
+    expect(Object.keys(providers).sort()).toEqual(["bedrock", "claude"]);
+    expect(providers.claude).toMatchObject({ harness: "claude-code" });
+    // Never a credential: only what the runtime settings tune.
+    expect(String(env.LGTMOOSE_RUNTIME_PROVIDERS)).not.toMatch(/secret|credential/i);
+  });
+
   it("passes the spend caps to the control task, and alarms only with a monthly cap", () => {
     const [container] = taskDefinition("control").ContainerDefinitions as {
       Environment: { Name: string; Value: unknown }[];

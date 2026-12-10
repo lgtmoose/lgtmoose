@@ -1,6 +1,22 @@
 import { z } from "zod";
 import { budgetsSchema } from "./budgets.js";
-import { checkReconcileLookback, deployConfigSchema, type DeployConfig } from "./deploy.js";
+import {
+  AUTH_METHODS,
+  DEFAULT_TIER_EFFORT,
+  DEFAULT_TIER_MODELS,
+  HARNESSES,
+  PROVIDER_ID_PATTERN,
+  TIERS,
+  checkReconcileLookback,
+  deployConfigSchema,
+  personalProviders,
+  providerEffortSchema,
+  providerModelsSchema,
+  providerThinkingTokensSchema,
+  type AuthMethod,
+  type DeployConfig,
+  type Tier,
+} from "./deploy.js";
 
 /**
  * Runtime settings (NIC-1408): deploy config values an owner can change without a redeploy. The
@@ -47,7 +63,52 @@ export const RUNTIME_SETTING_KEYS = [
   "tickets.detailsOnPublicRepos",
 ] as const;
 
-export type RuntimeSettingKey = (typeof RUNTIME_SETTING_KEYS)[number];
+/**
+ * A provider's per-tier tuning an owner may override (NIC-1469), as
+ * `providers.<id>.<field>.<tier>`, such as `providers.claude.models.standard`. Which provider,
+ * harness, auth and credentials a deployment has stays in the deploy file: those build the
+ * sandbox task definitions, their IAM and the egress allowlist.
+ */
+export const PROVIDER_SETTING_FIELDS = ["models", "effort", "thinkingTokens"] as const;
+export type ProviderSettingField = (typeof PROVIDER_SETTING_FIELDS)[number];
+
+const PROVIDER_SETTING_KEY =
+  /^providers\.([a-z][a-z0-9-]{0,31})\.(models|effort|thinkingTokens)\.(fast|standard|deep)$/;
+
+export type ProviderSettingKey = `providers.${string}.${ProviderSettingField}.${Tier}`;
+
+export type RuntimeSettingKey = (typeof RUNTIME_SETTING_KEYS)[number] | ProviderSettingKey;
+
+/** A provider setting's parts, or undefined for any other key. */
+export function providerSettingOf(
+  key: string,
+): { providerId: string; field: ProviderSettingField; tier: Tier } | undefined {
+  const match = PROVIDER_SETTING_KEY.exec(key);
+  if (match === null) return undefined;
+  return {
+    providerId: match[1] ?? "",
+    field: match[2] as ProviderSettingField,
+    tier: match[3] as Tier,
+  };
+}
+
+/**
+ * Auth methods whose models stay in the deploy file: a Bedrock task role may invoke only the
+ * pinned models, and Bedrock and Vertex tasks get the pins as `ANTHROPIC_DEFAULT_*_MODEL`
+ * (`providerModelEnv`), both made at deploy.
+ */
+const DEPLOY_MODEL_AUTH: readonly AuthMethod[] = ["bedrock", "vertex"];
+
+/** A provider as the runtime settings see it: what it is, and its per-tier tuning. */
+const runtimeProviderSchema = z.object({
+  harness: z.enum(HARNESSES),
+  auth: z.enum(AUTH_METHODS),
+  models: providerModelsSchema,
+  effort: providerEffortSchema,
+  thinkingTokens: providerThinkingTokensSchema,
+});
+
+export type RuntimeProvider = z.output<typeof runtimeProviderSchema>;
 
 const deploy = deployConfigSchema.shape;
 
@@ -69,25 +130,68 @@ export const runtimeConfigSchema = z
     feedback: deploy.feedback,
     learnings: deploy.learnings,
     tickets: deploy.tickets,
+    /** The deploy file's providers by id (`runtimeProvidersOf`): only their tuning is a setting. */
+    providers: z.record(z.string().regex(PROVIDER_ID_PATTERN), runtimeProviderSchema).default({}),
   })
   .superRefine(checkReconcileLookback);
+
+/**
+ * The deploy file's providers by id, for the runtime settings: shared and personal, and the
+ * deprecated `personalCredentials` one (`claude-personal`), each with its harness, auth and
+ * per-tier tuning. Never its credentials.
+ */
+export function runtimeProvidersOf(
+  config: Pick<DeployConfig, "providers" | "personalCredentials">,
+): Record<string, RuntimeProvider> {
+  const listed = new Set(config.providers.map((provider) => provider.id));
+  const legacy = personalProviders(config).filter((provider) => !listed.has(provider.id));
+  return Object.fromEntries(
+    [...config.providers, ...legacy].map((provider) => [
+      provider.id,
+      {
+        harness: provider.harness,
+        auth: provider.auth,
+        ...(provider.models === undefined ? {} : { models: provider.models }),
+        ...(provider.effort === undefined ? {} : { effort: provider.effort }),
+        ...(provider.thinkingTokens === undefined
+          ? {}
+          : { thinkingTokens: provider.thinkingTokens }),
+      },
+    ]),
+  );
+}
+
+/** The deploy config with its providers by id (`runtimeProvidersOf`), as the runtime schema reads it. */
+export function runtimeSourceOf(config: DeployConfig): Record<string, unknown> {
+  return { ...config, providers: runtimeProvidersOf(config) };
+}
 
 /**
  * The deploy config's runtime sections but `budgets` (which goes as `LGTMOOSE_BUDGETS`), as the
  * dashboard gets them (`RUNTIME_FILE_ENV`): the file's values that overrides go on top of.
  */
 export function runtimeFileOf(config: DeployConfig): Record<string, unknown> {
-  const sections = Object.entries(runtimeConfigSchema.parse(config));
+  const sections = Object.entries(runtimeConfigSchema.parse(runtimeSourceOf(config)));
   return Object.fromEntries(sections.filter(([section]) => section !== "budgets"));
 }
 
 /** The dashboard's variable holding `runtimeFileOf`, as JSON. */
 export const RUNTIME_FILE_ENV = "LGTMOOSE_RUNTIME_FILE";
 
+/** The control task's variable holding `runtimeProvidersOf`, as JSON: what prepare tunes. */
+export const RUNTIME_PROVIDERS_ENV = "LGTMOOSE_RUNTIME_PROVIDERS";
+
 export type RuntimeConfig = z.output<typeof runtimeConfigSchema>;
 
+/**
+ * Whether `key` has a runtime setting's shape: one of `RUNTIME_SETTING_KEYS`, or a provider
+ * setting (`providers.<id>.<field>.<tier>`) for any id. `runtimeSettingKeys` has the ones a
+ * deployment has.
+ */
 export function isRuntimeSettingKey(key: string): key is RuntimeSettingKey {
-  return (RUNTIME_SETTING_KEYS as readonly string[]).includes(key);
+  return (
+    (RUNTIME_SETTING_KEYS as readonly string[]).includes(key) || PROVIDER_SETTING_KEY.test(key)
+  );
 }
 
 type Json = Record<string, unknown>;
@@ -96,6 +200,53 @@ function asObject(value: unknown): Json | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Json)
     : undefined;
+}
+
+/** The file's providers by id, as the runtime settings see them. */
+function providersIn(file: unknown): Json {
+  return asObject(asObject(file)?.providers) ?? {};
+}
+
+/** Whether a provider's models stay in the deploy file (`DEPLOY_MODEL_AUTH`). */
+function modelsAtDeploy(provider: unknown): boolean {
+  const auth = asObject(provider)?.auth;
+  return DEPLOY_MODEL_AUTH.some((method) => method === auth);
+}
+
+/**
+ * The runtime settings `file` (as `applyRuntimeSettings` takes it) has: `RUNTIME_SETTING_KEYS`,
+ * then each of its providers' fields per tier, but `models` for one on Bedrock or Vertex.
+ */
+export function runtimeSettingKeys(file: unknown): RuntimeSettingKey[] {
+  const providers = Object.entries(providersIn(file)).flatMap(([id, provider]) =>
+    PROVIDER_SETTING_FIELDS.filter(
+      (field) => field !== "models" || !modelsAtDeploy(provider),
+    ).flatMap((field) =>
+      TIERS.map((tier): ProviderSettingKey => `providers.${id}.${field}.${tier}`),
+    ),
+  );
+  return [...RUNTIME_SETTING_KEYS, ...providers];
+}
+
+/**
+ * Why `file` has no runtime setting `key`, for a change's refusal; undefined when it has. A
+ * provider setting needs the provider in the deploy file, and `models` one not on Bedrock or
+ * Vertex.
+ */
+export function runtimeSettingRefusal(file: unknown, key: string): string | undefined {
+  if (!isRuntimeSettingKey(key)) return `no runtime setting ${key}`;
+  const setting = providerSettingOf(key);
+  if (setting === undefined) return undefined;
+  const providers = providersIn(file);
+  const provider = providers[setting.providerId];
+  if (provider === undefined) {
+    const known = Object.keys(providers);
+    return `no provider "${setting.providerId}" in the deploy config. Known ids: ${known.length === 0 ? "none" : known.join(", ")}`;
+  }
+  if (setting.field === "models" && modelsAtDeploy(provider)) {
+    return `${setting.providerId}'s models are set in the deploy config only: a Bedrock or Vertex provider's model pins and permissions are made at deploy`;
+  }
+  return undefined;
 }
 
 /** The value at a dotted key, or undefined. */
@@ -115,16 +266,18 @@ function withSetting(config: Json, key: string, value: unknown): Json {
 
 /**
  * The effective runtime config: `file` (the deploy file's values, as the control tasks get them)
- * with each override on top, parsed by `runtimeConfigSchema`. An override for a key that isn't
- * in `RUNTIME_SETTING_KEYS` (one a later release dropped) is ignored. Invalid: zod's message.
+ * with each override on top, parsed by `runtimeConfigSchema`. An override for a key `file` has
+ * no setting for (`runtimeSettingKeys`: one a later release dropped, or a provider the deploy
+ * file no longer has) is ignored. Invalid: zod's message.
  */
 export function applyRuntimeSettings(
   file: unknown,
   overrides: Readonly<Record<string, unknown>>,
 ): { success: true; config: RuntimeConfig } | { success: false; message: string } {
   let merged = asObject(file) ?? {};
+  const known = new Set<string>(runtimeSettingKeys(file));
   for (const [key, value] of Object.entries(overrides)) {
-    if (isRuntimeSettingKey(key)) merged = withSetting(merged, key, value);
+    if (known.has(key)) merged = withSetting(merged, key, value);
   }
   const parsed = runtimeConfigSchema.safeParse(merged);
   if (!parsed.success) return { success: false, message: z.prettifyError(parsed.error) };
@@ -146,11 +299,19 @@ export function applyRuntimeSettingsTo(
   return applyRuntimeSettings(file, Object.fromEntries(read));
 }
 
-/** A runtime setting's description and default, from the schema's `.describe()` and default. */
-export function runtimeSettingInfo(key: RuntimeSettingKey): {
+/**
+ * A runtime setting's description and default, from the schema's `.describe()` and default. A
+ * provider setting's default is its harness's (`file` has the provider), as the sandbox uses it.
+ */
+export function runtimeSettingInfo(
+  key: RuntimeSettingKey,
+  file?: unknown,
+): {
   description?: string;
   default?: unknown;
 } {
+  const setting = providerSettingOf(key);
+  if (setting !== undefined) return providerSettingInfo(setting, providersIn(file));
   let node: Json | undefined = asObject(
     z.toJSONSchema(runtimeConfigSchema, { io: "input", unrepresentable: "any" }),
   );
@@ -159,4 +320,35 @@ export function runtimeSettingInfo(key: RuntimeSettingKey): {
     ...(typeof node?.description === "string" ? { description: node.description } : {}),
     ...(node?.default === undefined ? {} : { default: node.default }),
   };
+}
+
+const CLAUDE_HARNESSES: readonly string[] = ["claude-code", "agent-sdk"];
+
+function providerSettingInfo(
+  { providerId, field, tier }: NonNullable<ReturnType<typeof providerSettingOf>>,
+  providers: Json,
+): { description: string; default?: unknown } {
+  const harness = asObject(providers[providerId])?.harness;
+  const claude = typeof harness === "string" && CLAUDE_HARNESSES.includes(harness);
+  switch (field) {
+    case "models": {
+      const model =
+        typeof harness === "string" && Object.hasOwn(DEFAULT_TIER_MODELS, harness)
+          ? DEFAULT_TIER_MODELS[harness as keyof typeof DEFAULT_TIER_MODELS][tier]
+          : undefined;
+      return {
+        description: `${providerId}'s model for the ${tier} tier: a model name or alias. Not set: the harness default (the CLI's own model for Codex and Grok Build).`,
+        ...(model === undefined ? {} : { default: model }),
+      };
+    }
+    case "effort":
+      return {
+        description: `${providerId}'s Claude Code --effort for the ${tier} tier: low, medium, high, xhigh or max. Codex and Grok Build ignore it.`,
+        ...(claude ? { default: DEFAULT_TIER_EFFORT[tier] } : {}),
+      };
+    case "thinkingTokens":
+      return {
+        description: `${providerId}'s cap on thinking tokens for the ${tier} tier, 1024 to 128000. Not set: the model's own thinking. Codex and Grok Build ignore it.`,
+      };
+  }
 }
