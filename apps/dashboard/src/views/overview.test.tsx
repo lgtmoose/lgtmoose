@@ -153,7 +153,7 @@ describe("the Overview", () => {
 
   it("shows each card from what the pages' endpoints return, each linking to its page", async () => {
     stubAll();
-    renderPage(<Overview loads={loadOverview()} />);
+    renderPage(<Overview loads={loadOverview()} owner />);
 
     const findings = await card("Open findings");
     expect(moreLink(findings)).toBe("#/findings");
@@ -208,7 +208,7 @@ describe("the Overview", () => {
 
   it("shows a card that fails as its error, and the others still", async () => {
     stubAll({ "GET /api/findings": { status: 500 } });
-    renderPage(<Overview loads={loadOverview()} />);
+    renderPage(<Overview loads={loadOverview()} owner />);
     const findings = await card("Open findings");
     expect(within(findings).getByRole("alert").textContent).toBe("The dashboard API answered 500.");
     const runs = await card("Latest review runs");
@@ -226,7 +226,7 @@ describe("the Overview", () => {
         body: { ...CONTRIBUTORS, scope: "self", available: false, rows: [] },
       },
     });
-    renderPage(<Overview loads={loadOverview()} />);
+    renderPage(<Overview loads={loadOverview()} owner={false} />);
     await card("Sitting out now");
     await card("Latest review runs");
     await waitFor(() => expect(screen.queryAllByText("Loading…")).toHaveLength(0));
@@ -234,6 +234,62 @@ describe("the Overview", () => {
     expect(screen.queryByRole("region", { name: "Learnings waiting for approval" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Credentials needing attention" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  describe("the spend card, for an owner and for anyone else (NIC-1505)", () => {
+    /** Usage as the API sends it to someone who isn't an owner: no deployment total. */
+    const MEMBER_USAGE = { ...USAGE, spend: { month: "2026-12", caps: {}, repos: [] } };
+
+    it("shows an owner the spend when the usage call answers", async () => {
+      stubAll();
+      renderPage(<Overview loads={loadOverview()} owner />);
+      expect(within(await card("Spend this month")).getByText("$25.00")).toBeTruthy();
+    });
+
+    it("shows an owner the spend card's error when the usage call fails, and the cooldowns' too", async () => {
+      stubAll({ "GET /api/usage": { status: 503 } });
+      renderPage(<Overview loads={loadOverview()} owner />);
+      for (const title of ["Spend this month", "Sitting out now"]) {
+        expect(within(await card(title)).getByRole("alert").textContent).toBe(
+          "The dashboard API answered 503.",
+        );
+      }
+    });
+
+    it("leaves the spend card out for anyone else when the usage call answers", async () => {
+      stubAll({ "GET /api/usage": { body: MEMBER_USAGE } });
+      renderPage(<Overview loads={loadOverview()} owner={false} />);
+      await card("Sitting out now");
+      expect(screen.queryByRole("region", { name: "Spend this month" })).toBeNull();
+    });
+
+    it("leaves the spend card out for anyone else when the usage call fails, and still shows the cooldowns' error", async () => {
+      stubAll({ "GET /api/usage": { status: 503 } });
+      renderPage(<Overview loads={loadOverview()} owner={false} />);
+      const cooldowns = await card("Sitting out now");
+      expect(within(cooldowns).getByRole("alert").textContent).toBe(
+        "The dashboard API answered 503.",
+      );
+      expect(screen.queryByRole("region", { name: "Spend this month" })).toBeNull();
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+    });
+
+    it("shows a spend card loading only to an owner", async () => {
+      stubAll();
+      const loads = { ...loadOverview(), usage: new Promise<never>(() => {}) };
+      const { unmount } = renderPage(<Overview loads={loads} owner={false} />);
+      await card("Open findings");
+      expect(screen.queryByRole("region", { name: "Spend this month" })).toBeNull();
+      // The cooldowns card is still loading: it waits on the same call.
+      expect(screen.getByRole("region", { name: "Sitting out now" }).textContent).toContain(
+        "Loading…",
+      );
+      unmount();
+      renderPage(<Overview loads={loads} owner />);
+      expect(screen.getByRole("region", { name: "Spend this month" }).textContent).toContain(
+        "Loading…",
+      );
+    });
   });
 
   it("says what a new install looks like: no runs, no findings, nothing sitting out", async () => {
@@ -245,7 +301,7 @@ describe("the Overview", () => {
       "GET /api/contributors": { body: { ...CONTRIBUTORS, rows: [] } },
       "GET /api/contributors/waiting": { body: { ...WAITING, pulls: [] } },
     });
-    renderPage(<Overview loads={loadOverview()} />);
+    renderPage(<Overview loads={loadOverview()} owner />);
     const runs = await card("Latest review runs");
     expect(within(runs).getByText("No reviews yet")).toBeTruthy();
     const findings = await card("Open findings");
@@ -263,7 +319,7 @@ describe("the Overview", () => {
   it("loads the page again when a card finds the session ended, so the router shows the sign-in", async () => {
     stubAll({ "GET /api/runs": { status: 401 } });
     const controls = fakeControls();
-    renderPage(<Overview loads={loadOverview()} />, controls);
+    renderPage(<Overview loads={loadOverview()} owner />, controls);
     await card("Open findings");
     await waitFor(() => expect(controls.reloads).toBe(1));
   });

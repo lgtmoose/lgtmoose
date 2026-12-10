@@ -37,7 +37,7 @@ async function loadPage(route: Exclude<Route, { page: "signed-out" }>, me: Me): 
   switch (route.page) {
     // Not awaited: each card shows its own load as it settles.
     case "overview":
-      return <Overview loads={loadOverview()} />;
+      return <Overview loads={loadOverview()} owner={me.ownerOrgs.length > 0} />;
     case "findings":
       return (
         <Findings
