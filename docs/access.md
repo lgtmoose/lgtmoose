@@ -87,7 +87,7 @@ Moving a team from shared credentials to their own:
 1. Add the personal providers to `lgtmoose.config.ts` beside the shared one, with `access: { whenMissing: "notify" }`, and run `lgtmoose deploy`. Everyone is still reviewed, on the shared provider until they add a credential, and each pull request whose author hasn't gets the comment saying how.
 2. Tell the team, and watch who adds one on the Contributors page. With `notify`, a run isn't turned away, so the Waiting on credentials list stays empty: the comments on pull requests and the Contributors page show who hasn't.
 3. Switch to `whenMissing: "block"` (or remove `whenMissing`: it's the default) and deploy, or set it without a redeploy with `lgtmoose settings set access.whenMissing '"block"'` or the dashboard's Settings page (an org owner only; see [Runtime settings](commands.md#runtime-settings-lgtmoose-settings)). From then on a pull request whose author hasn't added a credential isn't reviewed. Watch **Waiting on credentials**: each one there is a person to nudge.
-4. Once nothing uses the shared provider (no `notify`, `bots: "shared"` or `whenLimited: "shared"`, and the shared provider's usage on the dashboard's Usage page has stopped), remove it and deploy. Bots' and forks' pull requests are then skipped (`bots: "skip"`).
+4. Once nothing uses the shared provider (no `notify`, `bots: "shared"` or `whenLimited: "shared"` in the deploy config and no such runtime override (`lgtmoose settings list`), and the shared provider's usage on the dashboard's Usage page has stopped), remove it and deploy. Bots' and forks' pull requests are then skipped (`bots: "skip"`).
 
 ### The deprecated `personalCredentials`
 

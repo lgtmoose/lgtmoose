@@ -4,9 +4,11 @@ import {
   RUNTIME_READS,
   batchProviders,
   chainWith,
+  composeRuntimeSource,
   readRuntimeFile,
   readRuntimeFileJson,
   runtimeWithOverrides,
+  sectionsOf,
   ticketsWith,
 } from "./runtime-settings.js";
 
@@ -405,6 +407,33 @@ describe("access, command aliases and the batch stagger (NIC-1470)", () => {
     expect(chain.providers).toBe(config.providers);
     // A task with no access section keeps the chain's own.
     expect(chainWith(config, runtimeWithOverrides({}, {}))).toBe(config);
+  });
+
+  it("applies an access override in the compose runner when the deploy file has no access block", () => {
+    const noBlock = parseDeployConfig({
+      allowedOrgs: ["lgtmoose"],
+      providers: [
+        { id: "claude", harness: "claude-code", auth: "api-key" },
+        { id: "mine", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+    });
+    expect(noBlock.access).toBeUndefined();
+    // As the compose runner reads its control sections for each execution (local/main.ts).
+    const values = runtimeWithOverrides(
+      sectionsOf(composeRuntimeSource(noBlock), RUNTIME_READS.control),
+      { "access.whenMissing": "notify" },
+    );
+    expect(chainWith(noBlock, values).access).toEqual({
+      whenMissing: "notify",
+      whenLimited: "next-personal",
+      bots: "skip",
+    });
+    // With no override, the deploy file's (none) stands.
+    const plain = runtimeWithOverrides(
+      sectionsOf(composeRuntimeSource(noBlock), RUNTIME_READS.control),
+      {},
+    );
+    expect(chainWith(noBlock, plain).access).toBeUndefined();
   });
 
   it("leaves access out where the stack sets no personal providers", () => {

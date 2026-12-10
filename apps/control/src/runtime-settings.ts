@@ -6,7 +6,9 @@ import {
   applyRuntimeSettingsTo,
   modelFor,
   readChainConfig,
+  runtimeSourceOf,
   type ChainConfig,
+  type DeployConfig,
   type RuntimeConfig,
   type Tier,
 } from "@lgtmoose/config";
@@ -117,6 +119,15 @@ export function readRuntimeFile(env: Env, sections: readonly string[]): Record<s
     },
     sections,
   );
+}
+
+/**
+ * The deploy config's runtime sections as the docker compose runner reads them
+ * (`runtimeSourceOf`), always with an `access` section, as `readRuntimeFile` gives the control
+ * task: a config with no `access` block still takes its overrides (NIC-1470).
+ */
+export function composeRuntimeSource(config: DeployConfig): Record<string, unknown> {
+  return { ...runtimeSourceOf(config), access: config.access };
 }
 
 /**

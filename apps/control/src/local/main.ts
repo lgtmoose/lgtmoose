@@ -7,7 +7,6 @@ import {
   SECRET_NAMES,
   fetchStatus,
   planModelChecks,
-  runtimeSourceOf,
   verifyRunsPolicy,
   verifyRunsProp,
   type RuntimeConfig,
@@ -56,6 +55,7 @@ import {
   RUNTIME_READS,
   batchProviders,
   chainWith,
+  composeRuntimeSource,
   runtimeWithOverrides,
   sectionsOf,
   ticketsWith,
@@ -173,8 +173,8 @@ async function main(): Promise<void> {
   const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || join(secretsDir, "person");
   // Runtime settings (NIC-1408): the file's with the overrides on top, read as each execution,
   // dispatch, conversation batch and scheduled run starts, so a change applies to the next one.
-  // The providers by id (`runtimeSourceOf`), as the runtime schema reads them.
-  const source = runtimeSourceOf(config);
+  // The providers by id, and always an `access` section (`composeRuntimeSource`).
+  const source = composeRuntimeSource(config);
   const runtime = async (reads: readonly string[]) =>
     runtimeWithOverrides(sectionsOf(source, reads), await readSettingOverrides(db));
   const controlFor = (values: RuntimeConfig) => {
