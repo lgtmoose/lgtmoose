@@ -92,6 +92,16 @@ describe("buildReviewerPrompt", () => {
     expect(system).toContain("A suggested fix must never weaken what a test checks");
   });
 
+  // NIC-1464: adaptive thinking scales with how hard the task looks, so the role asks for the
+  // checking that an empty answer must follow.
+  it("requires reading each changed file and the callers of changed contracts before answering", () => {
+    const { system } = buildReviewerParts({ ...input, rulePacks: [] });
+    expect(system).toContain("read the whole function or module around each change");
+    expect(system).toContain("search the repository for its callers and users");
+    expect(system).toContain("An empty list is acceptable only after this checking.");
+    expect(system.indexOf("# How to review")).toBeLessThan(system.indexOf("# What to report"));
+  });
+
   it("is deterministic", () => {
     expect(buildReviewerPrompt(input)).toBe(buildReviewerPrompt(structuredClone(input)));
   });
