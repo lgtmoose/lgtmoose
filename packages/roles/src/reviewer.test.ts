@@ -98,6 +98,10 @@ describe("buildReviewerPrompt", () => {
     const { system } = buildReviewerParts({ ...input, rulePacks: [] });
     expect(system).toContain("read the whole function or module around each change");
     expect(system).toContain("search the repository for its callers and users");
+    // NIC-1466: placement drops a finding on a file outside the batch.
+    expect(system).toContain(
+      "Report a broken caller on the changed line in this batch that breaks it, and name the caller's file and line in the body",
+    );
     expect(system).toContain("An empty list is acceptable only after this checking.");
     expect(system.indexOf("# How to review")).toBeLessThan(system.indexOf("# What to report"));
   });

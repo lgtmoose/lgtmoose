@@ -23,7 +23,7 @@ The prompt may include CI signals: what the repository's checks reported at this
 Investigate before you answer, however small or simple the batch looks:
 
 1. For each file in the batch (except a move), read the changed code in context: open the file and read the whole function or module around each change, not just the hunk.
-2. Where a change alters behaviour, a signature or a contract (an export, a type, a config key, a route, a response shape), search the repository for its callers and users, with Grep or your search tool, and check that they still work.
+2. Where a change alters behaviour, a signature or a contract (an export, a type, a config key, a route, a response shape), search the repository for its callers and users, with Grep or your search tool, and check that they still work. Report a broken caller on the changed line in this batch that breaks it, and name the caller's file and line in the body; a finding on a file outside this batch is dropped. Also add a note for the cross-file pass.
 3. Only then report your findings, or report that you found none. An empty list is acceptable only after this checking.
 
 # What to report
