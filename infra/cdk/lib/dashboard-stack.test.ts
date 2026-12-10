@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,6 +62,13 @@ describe("DashboardStack", () => {
       expect(await build("b")).toBe(first);
       // The core formatter is in the bundle, so a change to it changes the output.
       expect(first).toContain("findings ack");
+      // The fonts and their licences are in the build (NIC-1498).
+      expect((await readdir(join(root, "a", "fonts"))).sort()).toEqual([
+        "inter-OFL.txt",
+        "inter-latin-wght-normal.woff2",
+        "jetbrains-mono-OFL.txt",
+        "jetbrains-mono-latin-wght-normal.woff2",
+      ]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -107,6 +114,11 @@ describe("DashboardStack", () => {
     expect(DASHBOARD_CSP).toContain("script-src 'self'");
     expect(DASHBOARD_CSP).toContain("frame-ancestors 'none'");
     expect(DASHBOARD_CSP).not.toContain("unsafe-inline");
+    // Fonts from the site itself (NIC-1498), and inline styles only by hash: Radix Select's two.
+    expect(DASHBOARD_CSP).toContain("font-src 'self'");
+    expect(DASHBOARD_CSP).toMatch(
+      /(^|; )style-src 'self' 'sha256-[A-Za-z0-9+/]{43}=' 'sha256-[A-Za-z0-9+/]{43}='(;|$)/,
+    );
     template.hasResourceProperties("AWS::CloudFront::ResponseHeadersPolicy", {
       ResponseHeadersPolicyConfig: Match.objectLike({
         SecurityHeadersConfig: Match.objectLike({
@@ -120,6 +132,24 @@ describe("DashboardStack", () => {
     const distribution = JSON.stringify(template.findResources("AWS::CloudFront::Distribution"));
     // Both behaviors use the policy.
     expect(distribution.match(/ResponseHeadersPolicyId/g)).toHaveLength(2);
+  });
+
+  it("deploys the fonts first, as font/woff2, and the rest of the site without pruning them", () => {
+    const deployments = template.findResources("Custom::CDKBucketDeployment");
+    const byId = (id: string) =>
+      Object.entries(deployments).find(([logicalId]) => logicalId.startsWith(id))?.[1];
+    const fonts = byId("SiteFontsDeployment");
+    const site = byId("SiteDeployment");
+    expect(fonts?.Properties).toMatchObject({
+      Exclude: ["*"],
+      Include: ["fonts/*.woff2"],
+      SystemMetadata: { "content-type": "font/woff2" },
+      Prune: false,
+    });
+    expect(fonts?.Properties).not.toHaveProperty("DistributionId");
+    expect(site?.Properties).toMatchObject({ Exclude: ["fonts/*.woff2"], Prune: true });
+    expect(site?.Properties).toHaveProperty("DistributionId");
+    expect(JSON.stringify(site?.DependsOn)).toContain("SiteFontsDeployment");
   });
 
   it("has its own API with no CORS, only GET, POST, PUT and DELETE under /api, throttled", () => {

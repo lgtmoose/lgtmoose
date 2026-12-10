@@ -101,15 +101,29 @@ export const BOOTSTRAP_REQUEST_PREFIX = "requests/learnings-bootstrap/";
 export const DASHBOARD_TOKEN_HEADER = "x-lgtmoose-github-token";
 
 /**
- * The dashboard's Content-Security-Policy, on every response, the page and the API: scripts and
- * styles from its own origin only (the page has no inline script or style), no framing, no
- * plugins, and the API the only place it connects to. Sign-in leaves by navigation, which CSP
- * doesn't restrict. CloudFront sends it on AWS and the dashboard server under docker compose.
+ * The two `<style>` elements Radix Select (@radix-ui/react-select 2.4.1, with
+ * react-remove-scroll-bar 2.3.8) adds while a select is open, by the SHA-256 of their text: its
+ * scroll lock, as it writes it when the page has no classic scrollbar, and its viewport's
+ * scrollbar hiding. app.css repeats the lock, so the page still can't scroll when the first
+ * doesn't match. A test in apps/dashboard (src/csp.test.tsx) renders a select and checks both.
+ */
+const DASHBOARD_STYLE_HASHES = [
+  "'sha256-nzTgYzXYDNe6BAHiiI7NNlfK8n/auuOAhh2t92YvuXo='",
+  "'sha256-441zG27rExd4/il+NvIqyL8zFx5XmyNQtE381kSkUJk='",
+] as const;
+
+/**
+ * The dashboard's Content-Security-Policy, on every response, the page and the API: scripts,
+ * styles and fonts from its own origin only (the page has no inline script or style; the only
+ * inline styles allowed are Radix Select's two, by hash), no framing, no plugins, and the API the
+ * only place it connects to. Sign-in leaves by navigation, which CSP doesn't restrict. CloudFront
+ * sends it on AWS and the dashboard server under docker compose.
  */
 export const DASHBOARD_CSP = [
   "default-src 'none'",
   "script-src 'self'",
-  "style-src 'self'",
+  `style-src 'self' ${DASHBOARD_STYLE_HASHES.join(" ")}`,
+  "font-src 'self'",
   "img-src 'self'",
   "connect-src 'self'",
   "base-uri 'none'",

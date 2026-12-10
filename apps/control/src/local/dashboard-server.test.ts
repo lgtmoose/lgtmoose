@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -25,6 +25,10 @@ beforeAll(async () => {
   await writeFile(join(dir, "index.html"), "<!doctype html><title>LGTMoose</title>");
   await writeFile(join(dir, "app.js"), "console.log(1);");
   await writeFile(join(dir, "app.css"), "body{}");
+  await mkdir(join(dir, "fonts"));
+  await writeFile(join(dir, "fonts/inter-latin-wght-normal.woff2"), "wOF2inter");
+  await writeFile(join(dir, "fonts/jetbrains-mono-latin-wght-normal.woff2"), "wOF2mono");
+  await writeFile(join(dir, "fonts/inter-OFL.txt"), "licence");
   // Never served: only the page's own files are.
   await writeFile(join(dir, "secret.txt"), "nope");
   server = createDashboardServer({
@@ -69,6 +73,8 @@ describe("the compose dashboard server", () => {
       ["/index.html", "text/html; charset=utf-8"],
       ["/app.js", "text/javascript; charset=utf-8"],
       ["/app.css", "text/css; charset=utf-8"],
+      ["/fonts/inter-latin-wght-normal.woff2", "font/woff2"],
+      ["/fonts/jetbrains-mono-latin-wght-normal.woff2", "font/woff2"],
     ] as const) {
       const response = await fetch(`${base}${path}`);
       expect(response.status, path).toBe(200);
@@ -76,10 +82,20 @@ describe("the compose dashboard server", () => {
       expectSecurityHeaders(response);
     }
     expect(await (await fetch(`${base}/app.js`)).text()).toBe("console.log(1);");
+    expect(await (await fetch(`${base}/fonts/inter-latin-wght-normal.woff2`)).text()).toBe(
+      "wOF2inter",
+    );
   });
 
   it("serves nothing else, with the headers on refusals too", async () => {
-    for (const path of ["/secret.txt", "/../secret.txt", "/%2e%2e/secret.txt", "/app.js.map"]) {
+    for (const path of [
+      "/secret.txt",
+      "/../secret.txt",
+      "/%2e%2e/secret.txt",
+      "/app.js.map",
+      "/fonts/inter-OFL.txt",
+      "/fonts/",
+    ]) {
       const response = await fetch(`${base}${path}`);
       expect(response.status, path).toBe(404);
       expect(await response.text()).not.toContain("nope");

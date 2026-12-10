@@ -77,6 +77,9 @@ export const SITE_ASSET: AssetOptions = {
   },
 };
 
+/** The site's font files (apps/dashboard/src/fonts, built into fonts/), as an S3 sync filter. */
+const SITE_FONTS = "fonts/*.woff2";
+
 /** Where the dashboard API reads the dashboard's own origin (written once CloudFront exists). */
 export const ORIGIN_PARAMETER_NAME = "/lgtmoose/dashboard/origin";
 
@@ -368,12 +371,26 @@ export class DashboardStack extends Stack {
       },
     });
 
-    new BucketDeployment(this, "SiteDeployment", {
+    // The fonts go first, on their own, with their content type: the deployment guesses each
+    // file's type from its extension, and Python 3.13, which its Lambda runs, has none built in
+    // for .woff2. The site's own deployment then leaves them alone (it doesn't prune them) and
+    // clears CloudFront's cache.
+    const fonts = new BucketDeployment(this, "SiteFontsDeployment", {
       sources: [Source.asset(join(REPO_ROOT, "apps/dashboard"), SITE_ASSET)],
       destinationBucket: this.siteBucket,
+      exclude: ["*"],
+      include: [SITE_FONTS],
+      contentType: "font/woff2",
+      prune: false,
+    });
+    const site = new BucketDeployment(this, "SiteDeployment", {
+      sources: [Source.asset(join(REPO_ROOT, "apps/dashboard"), SITE_ASSET)],
+      destinationBucket: this.siteBucket,
+      exclude: [SITE_FONTS],
       distribution: this.distribution,
       distributionPaths: ["/*"],
     });
+    site.node.addDependency(fonts);
 
     const origin = `https://${this.distribution.distributionDomainName}`;
     new StringParameter(this, "OriginParameter", {
