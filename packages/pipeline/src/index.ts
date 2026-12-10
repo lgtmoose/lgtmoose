@@ -72,10 +72,12 @@ export {
   claudePlanLimitCooldownMs,
   batchAttemptSchema,
   firstSharedPosition,
+  outputAttempt,
   paidByPerson,
   parseAttempt,
   readAttempts,
   recordAttempt,
+  replacedAttempts,
   recordWaitedOnAuthor,
   waitedOnAuthor,
   type BatchAttempt,
@@ -92,6 +94,7 @@ export {
   type ProviderTuning,
   type BatchOutput,
   type BatchUrls,
+  type ReportedUsage,
 } from "./workflow.js";
 export {
   HANDOFF_PREFIX,

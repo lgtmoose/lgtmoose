@@ -330,6 +330,9 @@ export interface ReadRetry<T> {
  * would without the retry: a retry that touched nothing, an invalid retry answer (there is no
  * repair after the retry), or a retry turn that failed, such as a timeout. Only a limit or
  * credential failure on the retry keeps its kind, so the provider cools down.
+ *
+ * A `shallow` failure carries the usage of the turns that answered (`HarnessError.usage`): every
+ * turn's when the retry answered, and the first answer's when the retry turn failed.
  */
 export async function withReadRetry<T>(
   answered: HarnessResult<T>,
@@ -338,27 +341,29 @@ export async function withReadRetry<T>(
   const { mustTouch, touched, secrets, keys } = options;
   if (touched()) return answered;
   // A touch that ended without a usable answer: still `shallow`, saying what went wrong.
-  const failedRetry = (why: string) =>
+  const failedRetry = (why: string, usage: HarnessUsage | undefined) =>
     touched()
       ? new HarnessError(
           "shallow",
           truncate(redact(`The model read a changed file on the read retry, but ${why}`, secrets)),
-          { transcriptKeys: keys },
+          { transcriptKeys: keys, ...(usage === undefined ? {} : { usage }) },
         )
-      : shallowError(mustTouch.length, keys);
+      : shallowError(mustTouch.length, keys, usage);
   let retried: ClaudeAttempt<T>;
   try {
     retried = await options.retry(readRetryPrompt(mustTouch));
   } catch (error) {
     if (error instanceof HarnessError && isCooldownReason(error.kind)) throw error;
     const detail = error instanceof Error ? error.message : String(error);
-    throw failedRetry(`the turn failed: ${detail}`);
+    throw failedRetry(`the turn failed: ${detail}`, answered.usage);
   }
-  if (!touched()) throw shallowError(mustTouch.length, keys);
+  const usage = resumedUsage(answered.usage ?? {}, retried.usage);
+  const reported = Object.keys(usage).length === 0 ? undefined : usage;
+  if (!touched()) throw shallowError(mustTouch.length, keys, reported);
   if (retried.kind === "invalid") {
-    throw failedRetry(`its answer was invalid: ${retried.problems}`);
+    throw failedRetry(`its answer was invalid: ${retried.problems}`, reported);
   }
-  return success(retried, resumedUsage(answered.usage ?? {}, retried.usage), keys);
+  return success(retried, usage, keys);
 }
 
 /**

@@ -6,6 +6,7 @@ import {
   LEGACY_PERSONAL_PROVIDER_ID,
   personChainCooldownKey,
   statusLabels,
+  type Budgets,
 } from "@lgtmoose/config";
 import type {
   Finding,
@@ -32,8 +33,10 @@ import {
   finishReview,
   headKeys,
   otherReviewerFindings,
+  outputAttempt,
   paidByPerson,
   readAttempts,
+  replacedAttempts,
   runKeys,
   waitedOnAuthor,
   wantsFallback,
@@ -65,6 +68,8 @@ import {
   SPEND_CAP_TITLE,
   authorOnlyBatches,
   batchUsage,
+  deploymentReplacedUsage,
+  pricedUsage,
   runCost,
   spendAlerts,
   type BatchUsage,
@@ -1152,14 +1157,38 @@ export async function coolDownPeople(
   }
 }
 
-/** A run's batches with the attempts recorded for them, and each one's role. */
+/** A run's batches with the attempts recorded for them, and each one's role and tier. */
 type AttemptedBatch = {
   index: number;
   role: string;
+  tier: string;
   attempts: BatchAttempt[];
   /** What the batch's output reported: it goes on the attempt that produced the output. */
   usage?: BatchUsage;
 };
+
+/**
+ * A batch as `recordBatchCredentials` records it (NIC-1467): each attempt carries what it cost,
+ * priced at the batch's tier. The output's usage goes on the attempt that wrote it
+ * (`outputAttempt`), each attempt whose output a later one replaced keeps its own
+ * (`replacedAttempts`), and the rest carry none, so no attempt's usage counts twice.
+ */
+function usageRecord(batch: AttemptedBatch, budgets: Pick<Budgets, "prices"> | undefined) {
+  const output = outputAttempt(batch.attempts);
+  const replaced = new Set<BatchAttempt>(replacedAttempts(batch.attempts));
+  return {
+    index: batch.index,
+    role: batch.role,
+    attempts: batch.attempts.map((attempt, i): BatchAttempt => {
+      const { usage, ...rest } = attempt;
+      if (i === output) return batch.usage === undefined ? rest : { ...rest, usage: batch.usage };
+      if (usage !== undefined && replaced.has(attempt)) {
+        return { ...rest, usage: pricedUsage(usage, batch.tier, budgets) };
+      }
+      return rest;
+    }),
+  };
+}
 
 /**
  * Each of the run's batches' recorded attempts (NIC-1230), from the records only the broker and
@@ -1201,6 +1230,7 @@ async function attemptedBatches(
       batches.push({
         index,
         role: roles.get(index) ?? "reviewer",
+        tier: batch.tier,
         attempts,
         ...(usage === undefined ? {} : { usage }),
       });
@@ -1305,7 +1335,10 @@ export async function recordCredentialUse(
   const runs = deps.runs;
   if (runs.recordBatchCredentials === undefined) return;
   try {
-    await runs.recordBatchCredentials(runId, batches);
+    await runs.recordBatchCredentials(
+      runId,
+      batches.map((batch) => usageRecord(batch, deps.spend?.budgets)),
+    );
     const people = new Set(
       batches.flatMap((batch) =>
         batch.attempts.flatMap((attempt) =>
@@ -1373,7 +1406,14 @@ async function settleAttempted(
     // `attempted`: no shared provider could have run it either (`paidByPerson`).
     const recorded = new Set(attempted.map((batch) => batch.index));
     for (const index of authorOnly) if (!recorded.has(index)) personal.add(index);
-    const dispatched = dispatchedBatches(manifest).filter((batch) => !personal.has(batch.index));
+    const attemptsOf = new Map(attempted.map((batch) => [batch.index, batch.attempts]));
+    const dispatched = dispatchedBatches(manifest)
+      .filter((batch) => !personal.has(batch.index))
+      .map((batch): DispatchedBatch => {
+        // Attempts whose output a later one replaced were paid for too (NIC-1467).
+        const replaced = deploymentReplacedUsage(attemptsOf.get(batch.index) ?? []);
+        return replaced.length === 0 ? batch : { ...batch, replaced };
+      });
     if (personal.size > 0) {
       deps.log("spend leaves out batches on a PR author's own token", {
         runId,
@@ -1410,10 +1450,18 @@ async function settleAttempted(
   }
 }
 
-function costOf(report: ReviewReport): number | undefined {
-  const costs = report.batches.flatMap((batch) =>
-    batch.usage?.costUsd === undefined ? [] : [batch.usage.costUsd],
-  );
+/**
+ * What the run's review batches cost, as their harnesses reported it: each output's cost, plus
+ * that of the attempts whose output a later attempt replaced (`replacedAttempts`, NIC-1467).
+ */
+function costOf(report: ReviewReport, attempted: readonly AttemptedBatch[]): number | undefined {
+  const attemptsOf = new Map(attempted.map((batch) => [batch.index, batch.attempts]));
+  const costs = report.batches.flatMap((batch) => [
+    ...(batch.usage?.costUsd === undefined ? [] : [batch.usage.costUsd]),
+    ...replacedAttempts(attemptsOf.get(batch.index) ?? []).flatMap((attempt) =>
+      attempt.usage.costUsd === undefined ? [] : [attempt.usage.costUsd],
+    ),
+  ]);
   return costs.length === 0 ? undefined : costs.reduce((sum, cost) => sum + cost, 0);
 }
 
@@ -2689,7 +2737,7 @@ async function postRun(
     nitCap: config.gate.nit_cap,
     marker: reviewMarker(runId, report.complete),
   });
-  const counts = { filesDone: report.plan.reviewed, costUsd: costOf(report) };
+  const counts = { filesDone: report.plan.reviewed, costUsd: costOf(report, attempted) };
   const record = () =>
     deps.runs.succeedRun(runId, {
       ...counts,

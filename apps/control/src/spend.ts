@@ -13,8 +13,11 @@ import {
   batchOutputSchema,
   paidByPerson,
   readAttempts,
+  replacedAttempts,
   runKeys,
+  type BatchAttempt,
   type BatchOutput,
+  type ReportedUsage,
 } from "@lgtmoose/pipeline";
 import type { ArtifactStore } from "./ports.js";
 
@@ -311,6 +314,22 @@ export const SPEND_CAP_TITLE = "Spend cap reached";
 export interface DispatchedBatch {
   index: number;
   tier: string;
+  /**
+   * The usage of the batch's attempts that fell back and whose output a later attempt replaced
+   * (`deploymentReplacedUsage`), priced at the batch's tier on top of its output's (NIC-1467).
+   */
+  replaced?: readonly ReportedUsage[];
+}
+
+/**
+ * The usage of a batch's attempts on shared providers whose output a later attempt replaced
+ * (`replacedAttempts`, NIC-1467): paid for by the deployment, so spend counts it. An attempt on a
+ * PR author's own credential was paid for by their plan, so it's left out.
+ */
+export function deploymentReplacedUsage(attempts: readonly BatchAttempt[]): ReportedUsage[] {
+  return replacedAttempts(attempts)
+    .filter((attempt) => attempt.credential.kind === "provider")
+    .map((attempt) => attempt.usage);
 }
 
 const tierOf = (tier: string): Tier => (tier === "fast" || tier === "deep" ? tier : "standard");
@@ -350,21 +369,31 @@ export async function batchUsage(
   budgets: Pick<Budgets, "prices"> | undefined,
 ): Promise<BatchUsage | undefined> {
   const usage = (await readBatchOutput(store, runId, batch.index))?.usage;
-  if (usage === undefined) return undefined;
+  return usage === undefined ? undefined : pricedUsage(usage, batch.tier, budgets);
+}
+
+/** Reported usage with its cost at a tier's price, as `runCost` prices it. */
+export function pricedUsage(
+  usage: ReportedUsage,
+  tier: string,
+  budgets: Pick<Budgets, "prices"> | undefined,
+): BatchUsage {
   const prices = budgets === undefined ? DEFAULT_TIER_PRICES : tierPrices(budgets);
   return {
     ...(usage.inputTokens === undefined ? {} : { inputTokens: usage.inputTokens }),
     ...(usage.outputTokens === undefined ? {} : { outputTokens: usage.outputTokens }),
     ...(usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: usage.cacheReadTokens }),
     ...(usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: usage.cacheWriteTokens }),
-    costUsd: estimateCost(usage, prices[tierOf(batch.tier)]),
+    costUsd: estimateCost(usage, prices[tierOf(tier)]),
   };
 }
 
 /**
  * What the run's dispatched batches cost, from their output objects: each one's reported usage
- * at its tier's price. A batch with no readable output (it never finished) counts at
- * `missingUsd` when given (the run's reserved estimate per batch), or else the default tokens.
+ * at its tier's price, plus the usage of its attempts whose output a later attempt replaced
+ * (`DispatchedBatch.replaced`, NIC-1467). A batch with no readable output (it never finished)
+ * counts at `missingUsd` when given (the run's reserved estimate per batch), or else the default
+ * tokens. It reads only stored objects, so settling a run again comes to the same total.
  */
 export async function runCost(
   store: Pick<ArtifactStore, "getText">,
@@ -376,9 +405,14 @@ export async function runCost(
   const prices = tierPrices(budgets);
   const costs = await Promise.all(
     batches.map(async (batch) => {
+      const price = prices[tierOf(batch.tier)];
+      const replaced = (batch.replaced ?? []).reduce(
+        (sum, usage) => sum + estimateCost(usage, price),
+        0,
+      );
       const output = await readBatchOutput(store, runId, batch.index);
-      if (output === undefined && missingUsd !== undefined) return missingUsd;
-      return estimateCost(output?.usage, prices[tierOf(batch.tier)]);
+      if (output === undefined && missingUsd !== undefined) return missingUsd + replaced;
+      return estimateCost(output?.usage, price) + replaced;
     }),
   );
   return costs.reduce((sum, cost) => sum + cost, 0);
@@ -636,7 +670,9 @@ export async function settleStaleSpend(
             batch.index,
             firstShared,
           );
-          if (!paidByPerson(attempts, authorOnly.has(batch.index))) ours.push(batch);
+          if (paidByPerson(attempts, authorOnly.has(batch.index))) continue;
+          const replaced = deploymentReplacedUsage(attempts);
+          ours.push(replaced.length === 0 ? batch : { ...batch, replaced });
         }
         const personal = run.dispatched.length - ours.length;
         let costUsd: number;

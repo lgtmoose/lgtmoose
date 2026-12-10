@@ -153,7 +153,10 @@ describe("FallbackHarness", () => {
 
   it("moves on from a shallow answer without cooling the provider down, passing mustTouch", async () => {
     const store = new MemoryCooldownStore();
-    const first = scripted("a", [new HarnessError("shallow", "touched no changed file")]);
+    const usage = { inputTokens: 300, outputTokens: 40, costUsd: 0.2 };
+    const first = scripted("a", [
+      new HarnessError("shallow", "touched no changed file", { usage }),
+    ]);
     const next = scripted("b", []);
     const { harness, seen } = chain(
       [
@@ -167,16 +170,31 @@ describe("FallbackHarness", () => {
     expect(seen.map((a) => a.outcome)).toEqual(["shallow", "ok"]);
     expect(next.calls[0]?.mustTouch).toEqual(["src/a.ts"]);
     expect((await store.cooledUntil(["a"], NOW)).size).toBe(0);
+    // The shallow answer was paid for: both attempts' usage is recorded and summed.
+    expect(seen.map((a) => a.usage)).toEqual([
+      usage,
+      { inputTokens: 1, outputTokens: 2, costUsd: 0.01 },
+    ]);
+    expect(summarizeUsage([result.attempts])).toEqual([
+      expect.objectContaining({ providerId: "a", runs: 0, inputTokens: 300, costUsd: 0.2 }),
+      expect.objectContaining({ providerId: "b", runs: 1, inputTokens: 1, costUsd: 0.01 }),
+    ]);
   });
 
   it("fails as shallow when every provider answers without touching a changed file", async () => {
-    const { harness } = chain([
+    const usage = { inputTokens: 300, outputTokens: 40, costUsd: 0.2 };
+    const { harness, seen } = chain([
       { providerId: "a", harness: scripted("a", [new HarnessError("shallow", "no read")]) },
-      { providerId: "b", harness: scripted("b", [new HarnessError("shallow", "no read")]) },
+      {
+        providerId: "b",
+        harness: scripted("b", [new HarnessError("shallow", "no read", { usage })]),
+      },
     ]);
     const error = (await harness.run(RUN).catch((e: unknown) => e)) as HarnessError;
     expect(error.kind).toBe("shallow");
     expect(error.message).toContain("a (shallow), b (shallow)");
+    // The last provider's shallow answer, with no fallback left, is still recorded.
+    expect(seen.map((a) => a.usage)).toEqual([undefined, usage]);
   });
 
   it("says when the first provider is back when every one is limited", async () => {

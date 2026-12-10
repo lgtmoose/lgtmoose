@@ -163,6 +163,15 @@ describe("checkOutcome", () => {
       reason: "rate_limit",
       at: "2026-12-01T10:00:00.000Z",
     });
+    // A shallow answer's usage is kept on its record, for when the next provider's output
+    // replaces it (NIC-1467).
+    const usage = { inputTokens: 900, outputTokens: 80, costUsd: 0.04 };
+    await record(output({ error: "shallow: no read", usage }), { position: 1 });
+    expect(JSON.parse(written.get(runKeys(RUN_ID).batchAttempt(2, 1)) ?? "{}")).toMatchObject({
+      outcome: "fell_back",
+      reason: "shallow",
+      usage,
+    });
     // The last provider's limit is final.
     await record(output({ error: "plan_limit: done" }), { position: 2, last: true });
     expect(JSON.parse(written.get(runKeys(RUN_ID).batchAttempt(2, 2)) ?? "{}")).toMatchObject({

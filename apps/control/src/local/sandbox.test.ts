@@ -1,4 +1,10 @@
-import { personRefreshKey, runKeys, type BatchOutput } from "@lgtmoose/pipeline";
+import {
+  personRefreshKey,
+  readAttempts,
+  replacedAttempts,
+  runKeys,
+  type BatchOutput,
+} from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import { personLeaseKey, sealWithFreshKey, type CredentialSecrets } from "../credentials.js";
 import type { SandboxContainer } from "./docker.js";
@@ -265,6 +271,32 @@ describe("the docker batch runner", () => {
     expect(JSON.parse((await t.store.getText(keys.batchOutput(0))) ?? "{}")).toMatchObject({
       findings: [],
     });
+  });
+
+  it("counts a shallow answer once when the next container writes no output (NIC-1467)", async () => {
+    const third: SandboxProvider = { ...codex, id: "bedrock" };
+    const u1 = { inputTokens: 900, outputTokens: 80, costUsd: 0.04 };
+    const t = await setup([claude, codex, third], (_files, env) => {
+      if (env.LGTMOOSE_PROVIDER === "claude") {
+        return { [name(keys.batchOutput(0))]: output({ error: "shallow: no read", usage: u1 }) };
+      }
+      // Killed before it wrote anything: the shallow output is still the stored one.
+      if (env.LGTMOOSE_PROVIDER === "codex") return {};
+      return { [name(keys.batchOutput(0))]: output({ findings: [], usage: { inputTokens: 5 } }) };
+    });
+    await t.run();
+    expect(t.fake.created.map((c) => c.spec.env.LGTMOOSE_PROVIDER)).toEqual([
+      "claude",
+      "codex",
+      "bedrock",
+    ]);
+    const attempts = await readAttempts((key) => t.store.getText(key), RUN, 0);
+    expect(attempts.map((a) => [a.reason, a.usage])).toEqual([
+      ["shallow", u1],
+      ["no output", undefined],
+      ["reviewed", { inputTokens: 5 }],
+    ]);
+    expect(replacedAttempts(attempts).map((a) => a.usage)).toEqual([u1]);
   });
 
   it("doesn't fall back on a failure another provider would have too", async () => {
@@ -582,6 +614,24 @@ describe("a PR author's own token under docker compose (NIC-1230)", () => {
     expect(urls.credential).toBe(`${LOCAL_BATCH_ORIGIN}/${name(personKey)}`);
     expect(await t.store.getText(personKey)).toBe("handed back");
     expect(await t.store.getText(keys.batchCredential(0))).toBeUndefined();
+  });
+
+  it("keeps a shallow answer's usage on its record when the next provider reviews (NIC-1467)", async () => {
+    let calls = 0;
+    const usage = { inputTokens: 900, outputTokens: 80, costUsd: 0.04 };
+    const t = await personSetup(true, () => {
+      calls += 1;
+      return {
+        [name(keys.batchOutput(0))]:
+          calls === 1 ? output({ error: "shallow: no read", usage }) : output({ findings: [] }),
+      };
+    });
+    await t.run();
+    expect(JSON.parse((await t.store.getText(keys.batchAttempt(0, 0))) ?? "{}")).toMatchObject({
+      outcome: "fell_back",
+      reason: "shallow",
+      usage,
+    });
   });
 
   it("falls back to the providers after a plan limit, and when the author stored no token", async () => {

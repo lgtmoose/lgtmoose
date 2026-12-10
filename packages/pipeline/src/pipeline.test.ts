@@ -165,7 +165,9 @@ function deps(setup: Setup = {}): {
       shared.push(options.shared);
       mustTouch.push(options.mustTouch);
       if (setup.fail === "shallow") {
-        throw new HarnessError("shallow", "The model answered without touching a changed file.");
+        throw new HarnessError("shallow", "The model answered without touching a changed file.", {
+          usage: { inputTokens: 900, outputTokens: 80, costUsd: 0.05 },
+        });
       }
       if (setup.fail) throw new HarnessError("timeout", "The run timed out.");
       const output = options.schema.parse({
@@ -322,6 +324,8 @@ describe("runReview", () => {
       "src/total.ts",
     ]);
     expect(report.batches[0]?.error).toMatch(/^shallow: /);
+    // The rejected answer was paid for, so its usage stays on the batch.
+    expect(report.batches[0]?.usage).toEqual({ inputTokens: 900, outputTokens: 80, costUsd: 0.05 });
     expect(report.decision).toMatchObject({ event: "COMMENT", holds: ["incomplete"] });
     expect(report.complete).toBe(false);
   });

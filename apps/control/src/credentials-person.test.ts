@@ -591,6 +591,29 @@ describe("a PR author's own token (NIC-1230)", () => {
     });
   });
 
+  it("keeps a shallow answer's usage on the attempt's record (NIC-1467)", async () => {
+    const { deps, store } = setup();
+    const lease = held(await acquire(deps));
+    const usage = { inputTokens: 900, outputTokens: 80, costUsd: 0.04 };
+    await releasePersonLease(
+      deps,
+      {
+        action: "release-person",
+        providerId: "claude-personal",
+        userId: USER,
+        runId: RUN,
+        index: 0,
+        lease: slotOf(lease),
+      },
+      JSON.stringify({ ...(JSON.parse(output("shallow: no read")) as object), usage }),
+    );
+    expect(parseAttempt(store.objects.get(runKeys(RUN).batchAttempt(0, 0))?.text)).toMatchObject({
+      outcome: "fell_back",
+      reason: "shallow",
+      usage,
+    });
+  });
+
   it("falls back to the provider chain on a plan limit, a rate limit or an auth refusal, and says why", async () => {
     for (const kind of ["plan_limit", "rate_limit", "auth"]) {
       const { deps, store, personProblems, providerProblems } = setup();

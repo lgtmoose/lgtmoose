@@ -105,7 +105,7 @@ budgets:
 
 ### How the cost is estimated
 
-Each batch's cost is the tokens its harness reported (input, output, cache reads and cache writes) times its model tier's price, in USD per million tokens. The defaults are the list prices of the Claude models the tiers map to by default:
+Each batch's cost is the tokens its harness reported (input, output, cache reads and cache writes) times its model tier's price, in USD per million tokens. A batch that fell back after a `shallow` answer on a shared provider also counts that answer's tokens, at the same price. The defaults are the list prices of the Claude models the tiers map to by default:
 
 | Tier       | Input | Output | Cache read | Cache write | Used by                                              |
 | ---------- | ----- | ------ | ---------- | ----------- | ---------------------------------------------------- |

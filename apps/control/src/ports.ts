@@ -18,7 +18,7 @@ import type { Permission } from "./thread-policy.js";
 import type { ReplyStore } from "./replies.js";
 import type { NamedCheckStore } from "./named-checks.js";
 import type { BootstrapDeps } from "./bootstrap.js";
-import type { BatchUsage, SpendStore } from "./spend.js";
+import type { SpendStore } from "./spend.js";
 import type { VerifyFindingStore } from "./verify-findings.js";
 import type { VerifyRunStore } from "./verify-run-task.js";
 
@@ -402,8 +402,10 @@ export interface RunStore {
   /**
    * Records which credential each attempt at the run's batches used, in `provider_usage`
    * (NIC-1230): a PR author's own token by `person_id`, a provider by id, and why a batch fell
-   * back. The batch's `usage`, from its output, goes on the attempt that produced it. A retried
-   * post replaces what it recorded before. Left out (tests), nothing is recorded.
+   * back. Each attempt's `usage` is what it cost, priced at the batch's tier: the output's on the
+   * attempt that wrote it, and their own on attempts whose output a later one replaced
+   * (NIC-1467). A retried post replaces what it recorded before. Left out (tests), nothing is
+   * recorded.
    */
   recordBatchCredentials?(
     runId: string,
@@ -411,7 +413,6 @@ export interface RunStore {
       index: number;
       role: string;
       attempts: readonly BatchAttempt[];
-      usage?: BatchUsage | undefined;
     }[],
   ): Promise<void>;
   /**

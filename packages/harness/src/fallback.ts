@@ -203,6 +203,8 @@ export class FallbackHarness implements Harness {
             tier,
             model,
             outcome: kind,
+            // A `shallow` answer was paid for: its usage is recorded like an `ok` attempt's.
+            ...(failure?.usage === undefined ? {} : { usage: failure.usage }),
             error: message,
             transcriptKeys: failure?.transcriptKeys ?? [],
           });
