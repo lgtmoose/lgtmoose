@@ -75,7 +75,7 @@ The deploy creates one Bedrock application inference profile for each tier of a 
 - `lgtmoose:deployment`: the Workflow stack's name, `Lgtmoose-Workflow`. It's the same in every deployment, so it marks LGTMoose's Bedrock spend rather than telling deployments apart;
 - `lgtmoose:tier`: `fast`, `standard` or `deep`.
 
-Every call on a tier's deploy-config model goes through its profile: reviews, the verifier, the reply judge and Claude Code's background calls, which use the fast tier's model.
+Every call on a tier's deploy-config model goes through its profile: reviews, the verifier, the reply judge and Claude Code's background calls, which use the fast tier's model. The exception: when any tier is an alias with a modifier, such as `sonnet[1m]`, Claude Code's background calls are untagged (see below).
 
 To see the spend, do this once per AWS account: open Billing and Cost Management, then **Cost allocation tags**, select `lgtmoose:deployment` and `lgtmoose:tier`, and choose **Activate**. In an AWS Organization, the management account does this. A tag is listed only after a resource with it exists, which can take up to a day after the deploy. Tags apply only from activation on: spend before then stays untagged.
 
@@ -83,8 +83,8 @@ In Cost Explorer, filter on the tag `lgtmoose:deployment` and group by the tag `
 
 Not tagged:
 
-- a tier on an alias such as `sonnet`, or on `default`: Claude Code picks the model at runtime, so there's nothing to copy at deploy. Pin the tier to tag it. One exception: Claude Code resolves an alias through the variable a pinned tier of the same family sets (`haiku` from fast, `sonnet` from standard, `opus` from deep), so its spend is billed under that tier's profile and tag. For example, `standard: "opus"` with `deep` pinned to an Opus model is tagged `lgtmoose:tier=deep`;
-- a tier with a `[1m]`-style modifier, such as `us.anthropic.claude-sonnet-4-6[1m]`: it calls the model ID as before, because it isn't confirmed that Claude Code takes the modifier on a profile ARN. When any tier is an alias with a modifier, such as `sonnet[1m]`, aliases resolve to the pinned model IDs rather than to the profiles, for the same reason;
+- a tier on an alias such as `sonnet`, or on `default`: Claude Code picks the model at runtime, so there's nothing to copy at deploy. Pin the tier to tag it. One exception: Claude Code resolves an alias through the variable a pinned tier of the same family sets (`haiku` from fast, `sonnet` from standard, `opus` from deep), so its spend is billed under that tier's profile and tag. For example, `standard: "opus"` with `deep` pinned to an Opus model is tagged `lgtmoose:tier=deep`. This doesn't apply when any tier is an alias with a modifier (next item);
+- a tier with a `[1m]`-style modifier, such as `us.anthropic.claude-sonnet-4-6[1m]`: it calls the model ID as before, because it isn't confirmed that Claude Code takes the modifier on a profile ARN. When any tier is an alias with a modifier, such as `sonnet[1m]`, aliases resolve to the pinned model IDs rather than to the profiles, for the same reason. Then every alias tier and Claude Code's background calls are untagged, even with the fast tier pinned. The pinned tiers' own calls are still tagged;
 - a tier already set to an ARN;
 - a runtime model override: a model other than the deploy config's model for its tier is called as given, so its spend is untagged;
 - learnings embeddings (`learnings.embeddings: "bedrock"`), which the control task calls directly.
