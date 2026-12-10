@@ -266,6 +266,31 @@ describe("claudePlanLimitCooldownMs (NIC-1471)", () => {
     ).toBe((14 * 60 + 56) * 60_000 + PLAN_RESET_MARGIN_MS);
   });
 
+  it("reads a reset that passed during the batch as past, not tomorrow", () => {
+    // Written at 23:49:50, released at 23:50:20: the default hour, never about a day.
+    const now = at("2026-12-01T23:50:20.000Z");
+    expect(
+      claudePlanLimitCooldownMs(
+        limited("You've hit your 5-hour limit · resets 11:50pm (UTC)"),
+        now,
+      ),
+    ).toBe(DEFAULT_COOLDOWN_MS.plan_limit);
+    // A reset a minute away is still read as today's.
+    expect(
+      claudePlanLimitCooldownMs(
+        limited("You've hit your 5-hour limit · resets 11:51pm (UTC)"),
+        now,
+      ),
+    ).toBe(40_000 + PLAN_RESET_MARGIN_MS);
+    // And one just under 23 hours away, past the hour it reads back from, as tomorrow's.
+    expect(
+      claudePlanLimitCooldownMs(
+        limited("You've hit your 5-hour limit · resets 10:50pm (UTC)"),
+        now,
+      ),
+    ).toBe(23 * 60 * 60_000 - 20_000 + PLAN_RESET_MARGIN_MS);
+  });
+
   it("uses the default hour without a reset it can read", () => {
     const now = at("2026-12-01T23:04:00.000Z");
     for (const text of [

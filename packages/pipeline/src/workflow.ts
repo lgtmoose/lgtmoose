@@ -457,8 +457,12 @@ export function attemptOutcome(
 /**
  * How long a person's Claude credential sits out after a batch's output reported a plan limit
  * (NIC-1471): until the reset the limit message states, read as the Claude Code harness reads it
- * ("resets 11:50pm (UTC)" is the next 23:50 UTC after `now`), plus `PLAN_RESET_MARGIN_MS`, and at
+ * ("resets 11:50pm (UTC)" is the next 23:50 UTC, below), plus `PLAN_RESET_MARGIN_MS`, and at
  * most `MAX_PLAN_LIMIT_COOLDOWN_MS`. Without a reset it can read, the default hour.
+ *
+ * A clock time is read from an hour before `now`, the default cooldown: the message was written
+ * during the batch, so a reset that passed since then is in the past, not tomorrow. A reset that
+ * isn't after `now` gets the default hour too.
  */
 export function claudePlanLimitCooldownMs(outputText: string | undefined, now: number): number {
   const fallback = DEFAULT_COOLDOWN_MS.plan_limit;
@@ -469,12 +473,13 @@ export function claudePlanLimitCooldownMs(outputText: string | undefined, now: n
     return fallback;
   }
   if (error?.startsWith("plan_limit:") !== true) return fallback;
-  const limit = classifyClaudeFailure(error, new Date(now));
+  const limit = classifyClaudeFailure(error, new Date(now - fallback));
   if (limit?.kind !== "plan_limit") return fallback;
   const resets = limit.resetsAt === undefined ? Number.NaN : Date.parse(limit.resetsAt);
   let ms: number | undefined;
-  if (Number.isFinite(resets) && resets > now) ms = resets - now;
-  else if (limit.retryAfterSeconds !== undefined && limit.retryAfterSeconds > 0) {
+  if (Number.isFinite(resets)) {
+    if (resets > now) ms = resets - now;
+  } else if (limit.retryAfterSeconds !== undefined && limit.retryAfterSeconds > 0) {
     ms = limit.retryAfterSeconds * 1000;
   }
   if (ms === undefined) return fallback;
