@@ -14,6 +14,7 @@ export {
   type TokenUsage,
 } from "./budgets.js";
 export { ConfigError, type ConfigIssue } from "./errors.js";
+export { PAYERS, payerOf, type Payer, type PayerKey } from "./payer.js";
 export {
   PROVIDER_SETTING_FIELDS,
   RUNTIME_FILE_ENV,

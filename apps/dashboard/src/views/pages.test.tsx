@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PAYERS } from "@lgtmoose/config";
 import { cleanup, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { renderPage } from "../testing.js";
@@ -106,6 +107,36 @@ describe("the simpler pages", () => {
   it("says when there are no review runs", () => {
     renderPage(<Runs repo={undefined} pr={undefined} runs={[]} />);
     expect(screen.getByText("No review runs yet.")).toBeTruthy();
+  });
+
+  it("says who pays for each provider, and that its cost is an estimate (NIC-1499)", () => {
+    const use = { batches: 1, inputTokens: 10, outputTokens: 5, limitHits: 0, fallbacks: 0 };
+    renderPage(
+      <Usage
+        days={30}
+        providers={[
+          { ...use, providerId: "claude-max", costUsd: 0.36, payer: PAYERS.plan },
+          { ...use, providerId: "bedrock", costUsd: 1.2, payer: PAYERS.aws },
+          { ...use, providerId: "anthropic", costUsd: 2, payer: PAYERS.vendor },
+          { ...use, providerId: "vertex", costUsd: 2.5, payer: PAYERS.gcp },
+          { ...use, providerId: "removed", costUsd: 3 },
+        ]}
+        cooldowns={[]}
+        spend={{ month: "2026-12", caps: {}, repos: [] }}
+      />,
+    );
+    const headings = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
+    expect(headings).toContain("Paid by");
+    expect(headings).toContain("Est. cost");
+    expect(headings).not.toContain("Cost");
+    const paidBy = (provider: string) =>
+      screen.getByText(provider).closest("tr")?.querySelector(".badge")?.textContent;
+    expect(paidBy("claude-max")).toBe("Person's plan");
+    expect(paidBy("bedrock")).toBe("Billed to AWS");
+    expect(paidBy("anthropic")).toBe("Billed by the vendor");
+    expect(paidBy("vertex")).toBe("Billed to Google Cloud");
+    // A provider the deploy config no longer has.
+    expect(paidBy("removed")).toBe("Unknown");
   });
 
   it("shows spend against its caps, and the whole deployment's only to an owner", () => {

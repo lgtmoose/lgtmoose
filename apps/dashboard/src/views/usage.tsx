@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { api } from "../api.js";
 import { Table } from "../components.js";
-import { count, money, percent, when } from "../format.js";
+import { count, money, payerLabel, percent, when } from "../format.js";
 import type { Cooldown, ProviderUse, Spend } from "../types.js";
 import { Badge, Card, EmptyState, PageHeader } from "../ui/kit.js";
 import { Meter } from "../ui/meter.js";
@@ -27,22 +27,27 @@ export function Usage({ days, providers, cooldowns, spend }: UsageData): ReactNo
         description={`Review batches in your repositories over the last ${days} days.`}
       />
       <SpendSection spend={spend} />
-      <Section title="Providers">
+      <Section
+        title="Providers"
+        description="Each cost is an estimate at the configured tier prices (Claude's list prices by default), whoever pays. A person's plan use counts against that plan's limits, and any usage the plan itself bills."
+      >
         {providers.length === 0 ? (
           <EmptyState title="No provider use yet" />
         ) : (
           <Table
             headings={[
               "Provider",
+              "Paid by",
               "Batches",
               "Input tokens",
               "Output tokens",
-              "Cost",
+              "Est. cost",
               "Limit hits",
               "Fell back",
             ]}
             rows={providers.map((use) => [
               <strong>{use.providerId}</strong>,
+              <Badge>{payerLabel(use.payer)}</Badge>,
               count(use.batches),
               count(use.inputTokens),
               count(use.outputTokens),

@@ -1271,6 +1271,8 @@ describe("personal providers on the Contributors page (NIC-1230)", () => {
         token: "stored",
         runsOn: "own",
         auth: "api-key",
+        // Who pays for it (NIC-1499): an OpenAI API key is billed to its account.
+        payer: { key: "vendor", label: "billed by the vendor" },
         // An API key doesn't expire: no expiry, however old.
         storedAt: new Date(NOW.getTime() - 400 * DAY).toISOString(),
         // Its own use and cooldown.
@@ -1283,6 +1285,24 @@ describe("personal providers on the Contributors page (NIC-1230)", () => {
     expect(contributors.usage).toEqual(
       expect.arrayContaining([{ userIds: [BOB], repos: undefined }]),
     );
+  });
+
+  it("says a plan credential counts against the person's plan (NIC-1499)", async () => {
+    const { store } = perProvider();
+    const describe = store.describe.bind(store);
+    store.describe = async (userId: number, providerId: string) =>
+      providerId === "claude"
+        ? { storedAt: NOW, login: "bob", auth: "oauth-token" as const }
+        : describe(userId, providerId);
+    const { deps } = setup({ credentials: store });
+    deps.contributors = { ...deps.contributors!, providers: PROVIDERS };
+    const own = (await rows(deps, "member")).rows[0];
+    expect(
+      own?.credentials?.map((credential) => [credential.providerId, credential.payer]),
+    ).toEqual([
+      ["claude", { key: "plan", label: "person's plan" }],
+      ["codex", { key: "vendor", label: "billed by the vendor" }],
+    ]);
   });
 
   it("offers a form per auth method the dashboard takes, and the CLI for a ChatGPT sign-in", async () => {

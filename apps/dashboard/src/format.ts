@@ -558,6 +558,15 @@ export function money(usd: number | undefined): string {
   return usd === undefined ? "—" : `$${usd.toFixed(usd < 1 ? 4 : 2)}`;
 }
 
+/**
+ * Who pays for a provider's or a credential's use (NIC-1499), as the API labels it, such as
+ * "Person's plan"; "Unknown" when the API couldn't say.
+ */
+export function payerLabel(payer: { label: string } | undefined): string {
+  if (payer === undefined || payer.label === "") return "Unknown";
+  return `${payer.label.charAt(0).toUpperCase()}${payer.label.slice(1)}`;
+}
+
 /** A share such as 0.625 as `63%`; "—" without one. */
 export function percent(share: number | undefined): string {
   return share === undefined || !Number.isFinite(share) ? "—" : `${Math.round(share * 100)}%`;

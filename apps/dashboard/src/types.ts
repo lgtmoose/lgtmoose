@@ -1,4 +1,5 @@
 /** What the dashboard API sends, as the pages read it. */
+import type { Payer } from "@lgtmoose/config";
 import type { AgentFinding, RunOutcome } from "@lgtmoose/core/agent-markdown";
 import type { LearningStatus } from "./format.js";
 
@@ -37,6 +38,8 @@ export interface ProviderUse {
   costUsd: number;
   limitHits: number;
   fallbacks: number;
+  /** Who pays for it (NIC-1499); left out for a provider the deploy config no longer has. */
+  payer?: Payer;
 }
 
 /** This month's estimated spend against the deploy config's caps (NIC-1079). */
@@ -177,6 +180,8 @@ export interface CredentialStatus {
   /** Whether their reviews run on it now; `unknown` where it can't be seen. */
   runsOn: "own" | "shared" | "unknown" | "expired";
   auth?: string;
+  /** Who pays for reviews on it (NIC-1499), by its auth method. */
+  payer?: Payer;
   storedAt?: string;
   /** Only a Claude token from claude setup-token expires. */
   expiresAt?: string;

@@ -1,4 +1,4 @@
-import type { Budgets } from "@lgtmoose/config";
+import { payerOf, runtimeConfigSchema, type Budgets, type Payer } from "@lgtmoose/config";
 import { feedbackReportSchema } from "@lgtmoose/core";
 import {
   approveLearning,
@@ -42,6 +42,7 @@ import {
   isOurs,
   type DashboardSession,
   type DashboardStore,
+  type ProviderUse,
 } from "./dashboard-store.js";
 import {
   changeOwnToken,
@@ -152,6 +153,27 @@ export interface DashboardDeps {
   waiting?: WaitingStore;
   now(): Date;
   log(message: string, fields?: Record<string, unknown>): void;
+}
+
+/**
+ * Each provider's use with who pays for it (NIC-1499), from the deploy file's providers
+ * (`runtimeFile`). A provider the file no longer has, or a personal one (each person's own
+ * credential decides), gets no `payer`: the page shows it as unknown.
+ */
+function withPayers(
+  rows: readonly ProviderUse[],
+  runtimeFile: Record<string, unknown> | undefined,
+): (ProviderUse & { payer?: Payer })[] {
+  const parsed = runtimeConfigSchema.shape.providers.safeParse(runtimeFile?.providers);
+  const providers = parsed.success ? parsed.data : {};
+  return rows.map((row) => {
+    const provider = Object.hasOwn(providers, row.providerId)
+      ? providers[row.providerId]
+      : undefined;
+    return provider === undefined || provider.credentials === "personal"
+      ? row
+      : { ...row, payer: payerOf(provider) };
+  });
 }
 
 /**
@@ -792,7 +814,7 @@ export async function handleDashboardRequest(
       const since = new Date(now.getTime() - USAGE_DAYS * 24 * 3600 * 1000);
       return json(200, {
         days: USAGE_DAYS,
-        providers: await deps.store.providerUse(session.repos, since),
+        providers: withPayers(await deps.store.providerUse(session.repos, since), deps.runtimeFile),
         cooldowns: await deps.store.cooldowns(now),
         spend: await spendView(deps, session, now),
       });
