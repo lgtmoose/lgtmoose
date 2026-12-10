@@ -399,6 +399,59 @@ describe("a provider's settings (NIC-1469)", () => {
     expect(sent).toEqual([]);
   });
 
+  it("clears a select to its placeholder when a reset brings back no value", async () => {
+    const warnings = [vi.spyOn(console, "error"), vi.spyOn(console, "warn")];
+    const FAST_EFFORT = "providers.codex.effort.fast";
+    const answer =
+      (key: string) =>
+      ({ body }: { body: unknown }) => ({
+        body: { key, value: (body as { value: unknown }).value, source: "database" },
+      });
+    stubApi({
+      [`PUT /api/settings/${FAST_EFFORT}`]: answer(FAST_EFFORT),
+      [`DELETE /api/settings/${FAST_EFFORT}`]: {
+        body: { key: FAST_EFFORT, value: null, source: "file" },
+      },
+      [`PUT /api/settings/${MODEL}`]: answer(MODEL),
+      [`DELETE /api/settings/${MODEL}`]: { body: { key: MODEL, value: null, source: "file" } },
+    });
+    vi.stubGlobal("confirm", () => true);
+    const effort: Setting = {
+      key: FAST_EFFORT,
+      value: null,
+      source: "file",
+      default: null,
+      description: "Effort.",
+    };
+    renderPage(<SettingsPage settings={[...providers(), effort]} owner={true} login="ada" />);
+    const trigger = (key: string) => within(row(key)).getByRole("combobox");
+    const saveThenReset = async (key: string, saved: string) => {
+      fireEvent.click(button(key, "Save"));
+      await waitFor(() => expect(shown(key).current).toBe(saved));
+      fireEvent.click(button(key, "Reset to file"));
+      await waitFor(() => expect(shown(key).current).toBe("not set"));
+    };
+
+    choose(FAST_EFFORT, "high");
+    await saveThenReset(FAST_EFFORT, "high");
+    expect(trigger(FAST_EFFORT).textContent).toBe("Not set");
+
+    // A Claude model: an alias, then a custom name, each cleared by a reset.
+    choose(MODEL, "opus");
+    await saveThenReset(MODEL, "opus");
+    expect(trigger(MODEL).textContent).toBe("Harness default");
+    choose(MODEL, "Custom…");
+    fireEvent.change(within(row(MODEL)).getByRole("textbox"), {
+      target: { value: "claude-sonnet-5" },
+    });
+    await saveThenReset(MODEL, "claude-sonnet-5");
+    expect(trigger(MODEL).textContent).toBe("Harness default");
+    expect(within(row(MODEL)).queryByRole("textbox")).toBeNull();
+
+    const said = warnings.flatMap((spy) => spy.mock.calls.map((call) => call.join(" ")));
+    expect(said.filter((text) => /uncontrolled|controlled/i.test(text))).toEqual([]);
+  });
+
   it("offers the effort levels, and shows the API's refusal", async () => {
     const sent = stubApi({
       [`PUT /api/settings/${EFFORT}`]: { status: 400, body: { error: "✖ Invalid option" } },

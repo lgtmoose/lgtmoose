@@ -95,7 +95,8 @@ export function Select({
 }): ReactNode {
   return (
     <RadixSelect.Root
-      {...(value === undefined ? {} : { value })}
+      // Always controlled: "" shows the placeholder, so a reset to no value clears the field.
+      value={value ?? ""}
       onValueChange={onChange}
       {...(disabled === undefined ? {} : { disabled })}
     >
