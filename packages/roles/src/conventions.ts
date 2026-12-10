@@ -22,10 +22,13 @@ export interface ReadConventionsOptions {
   maxTotalBytes?: number;
 }
 
-/** The convention files read, and the matching paths left out to stay within the limits. */
+/** The convention files read, and the matching paths that were not. */
 export interface ConventionFiles {
   files: ConventionFile[];
+  /** Paths left out to stay within the limits. */
   omitted: string[];
+  /** Paths left out because their text is a copy or near copy of a file in `files`. */
+  copies: string[];
 }
 
 const DEFAULT_MAX_BYTES = 64 * 1024;
@@ -95,7 +98,7 @@ async function readCapped(
  *
  * Every file goes into every reviewer prompt, so the number of files and the total size are
  * capped as well as each file's size; a broad glob can't fill the model's context. Paths past
- * the limits are listed in `omitted`.
+ * the limits are listed in `omitted`, and copies of a file already read in `copies`.
  */
 export async function readConventionFiles(
   checkoutDir: string,
@@ -114,6 +117,7 @@ export async function readConventionFiles(
 
   const files: ConventionFile[] = [];
   const omitted: string[] = [];
+  const copies: string[] = [];
   let remaining = maxTotalBytes;
   for (const path of [...paths].sort()) {
     const full = join(root, path);
@@ -127,13 +131,13 @@ export async function readConventionFiles(
     }
     const { text, truncated } = await readCapped(full, Math.min(maxBytes, remaining));
     if (isCopyOfKept(text, files)) {
-      omitted.push(path);
+      copies.push(path);
       continue;
     }
     remaining -= Buffer.byteLength(text, "utf8");
     files.push(truncated ? { path, text, truncated } : { path, text });
   }
-  return { files, omitted };
+  return { files, omitted, copies };
 }
 
 /** A regular file in a git tree: a blob with a normal file mode (not a symlink or submodule). */
@@ -148,7 +152,7 @@ export function byCodeUnit(a: string, b: string): number {
  * Reads the repo's convention files as they are at a commit, such as the PR's base, from git
  * rather than a checkout: the PR can't change the rules it's reviewed against. Only regular
  * files count (symlinks and submodules in the tree are ignored), with the same globs, limits
- * and `omitted` list as `readConventionFiles`. Results are sorted by path.
+ * and `omitted` and `copies` lists as `readConventionFiles`. Results are sorted by path.
  */
 export async function readConventionFilesAt(
   repo: Pick<Repo, "git" | "readBlobs">,
@@ -176,6 +180,7 @@ export async function readConventionFilesAt(
   const blobs = await repo.readBlobs(wanted.map((match) => match.blob));
   const files: ConventionFile[] = [];
   const omitted = matches.slice(maxFiles).map((match) => match.path);
+  const copies: string[] = [];
   let remaining = maxTotalBytes;
   for (const { path, blob } of wanted) {
     const content = blobs.get(blob);
@@ -189,12 +194,12 @@ export async function readConventionFilesAt(
     // Cutting can split a multi-byte character; the decoder replaces the stray bytes.
     const text = content.subarray(0, limit).toString("utf8");
     if (isCopyOfKept(text, files)) {
-      omitted.push(path);
+      copies.push(path);
       continue;
     }
     remaining -= Buffer.byteLength(text, "utf8");
     files.push(truncated ? { path, text, truncated } : { path, text });
   }
   omitted.sort();
-  return { files, omitted };
+  return { files, omitted, copies };
 }

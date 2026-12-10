@@ -108,6 +108,8 @@ export interface SummaryInput {
   verifyPlan?: VerifyPlan;
   /** Convention files that matched but were left out of the prompt to stay within limits. */
   conventionFilesOmitted?: readonly string[];
+  /** Convention files that matched but were left out as copies of one the review read. */
+  conventionFilesCopies?: readonly string[];
   /**
    * Rule-pack entries or rules from `.lgtmoose.yaml` that were left out, and why, so the repo's
    * owners can fix their config. May quote repository text; rendered as plain text.
@@ -446,6 +448,14 @@ function renderStatus(input: SummaryInput): string {
     lines.push(
       `- **Convention files left out** (over the size limit): ${count(omitted.length, "file")}`,
       ...bullets(omitted),
+    );
+  }
+
+  const copies = input.conventionFilesCopies ?? [];
+  if (copies.length > 0) {
+    lines.push(
+      `- **Convention files read once** (same rules as another file): ${count(copies.length, "file")}`,
+      ...bullets(copies),
     );
   }
 

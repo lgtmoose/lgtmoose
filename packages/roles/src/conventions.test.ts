@@ -38,7 +38,7 @@ describe("readConventionFiles", () => {
     ]);
   });
 
-  it("omits a file whose text is the same as one already read", async () => {
+  it("lists a file whose text is the same as one already read", async () => {
     await writeFile(join(checkout, "AGENTS.md"), "One label.\n");
     await writeFile(join(checkout, "CLAUDE.md"), "One label.\n");
     await writeFile(join(checkout, ".github", "copilot-instructions.md"), "One label.\n");
@@ -48,16 +48,18 @@ describe("readConventionFiles", () => {
     expect(result.files).toEqual([
       { path: ".github/copilot-instructions.md", text: "One label.\n" },
     ]);
-    expect(result.omitted).toEqual(["AGENTS.md", "CLAUDE.md"]);
+    expect(result.copies).toEqual(["AGENTS.md", "CLAUDE.md"]);
+    expect(result.omitted).toEqual([]);
   });
 
-  it("omits a copy that only changes a title line", async () => {
+  it("lists a copy that only changes a title line", async () => {
     const rules = Array.from({ length: 20 }, (_, i) => `Rule ${i}: keep one review label.`);
     await writeFile(join(checkout, "AGENTS.md"), ["# Agents", ...rules].join("\n"));
     await writeFile(join(checkout, "CLAUDE.md"), ["# Claude", ...rules].join("\n"));
     const result = await readConventionFiles(checkout, { globs: ["AGENTS.md", "CLAUDE.md"] });
     expect(result.files.map((file) => file.path)).toEqual(["AGENTS.md"]);
-    expect(result.omitted).toEqual(["CLAUDE.md"]);
+    expect(result.copies).toEqual(["CLAUDE.md"]);
+    expect(result.omitted).toEqual([]);
   });
 
   it("gives an empty list when there are none", async () => {
@@ -95,6 +97,7 @@ describe("readConventionFiles", () => {
         { path: "b.md", text: "b.md" },
       ],
       omitted: ["c.md"],
+      copies: [],
     });
   });
 
@@ -108,6 +111,7 @@ describe("readConventionFiles", () => {
         { path: "b.md", text: "ab", truncated: true },
       ],
       omitted: ["c.md"],
+      copies: [],
     });
   });
 });

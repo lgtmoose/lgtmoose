@@ -120,6 +120,7 @@ function input(overrides: Partial<SummaryInput> = {}): SummaryInput {
       ],
     },
     conventionFilesOmitted: ["docs/agents/extra.md"],
+    conventionFilesCopies: ["AGENTS.md", "CLAUDE.md"],
     rulePackProblems: ['Unknown rule pack "typscript". The built-in packs are: generic, security.'],
     findingsOverLimit: 2,
     ...overrides,
@@ -345,10 +346,28 @@ describe("renderSummary", () => {
     );
   });
 
+  it("lists convention files read once apart from those over the size limit", () => {
+    const text = renderSummary(input());
+    expect(text).toContain(
+      "- **Convention files left out** (over the size limit): 1 file\n  - docs\\/agents\\/extra\\.md\n",
+    );
+    expect(text).toContain(
+      "- **Convention files read once** (same rules as another file): 2 files\n  - AGENTS\\.md\n  - CLAUDE\\.md\n",
+    );
+
+    // A run prepared before copies had their own list: its omitted paths render as before.
+    const old: Partial<SummaryInput> = input();
+    delete old.conventionFilesCopies;
+    const before = renderSummary(old as SummaryInput);
+    expect(before).toContain("- **Convention files left out** (over the size limit): 1 file");
+    expect(before).not.toContain("read once");
+  });
+
   it("leaves out ticket coverage and optional notes when there are none", () => {
     const full: Partial<SummaryInput> = input({ findingsOverLimit: 0 });
     delete full.tickets;
     delete full.conventionFilesOmitted;
+    delete full.conventionFilesCopies;
     delete full.rulePackProblems;
     delete full.walkthrough;
     const text = renderSummary(full as SummaryInput);
