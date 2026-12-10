@@ -182,7 +182,8 @@ async function holdLease(
 }
 
 /**
- * Runs one attempt's container and copies back what it wrote. Returns the batch output. With
+ * Runs one attempt's container and copies back what it wrote. Returns the batch output this
+ * container wrote, or undefined when it wrote none (an earlier attempt's may still be stored). With
  * `handoffKey`, the container runs a PR author's own token (NIC-1230): the sealed handoff the
  * broker wrote is copied in with the batch's other objects, and the key goes in its environment.
  * The token itself is never in the container's environment, so `docker inspect` doesn't show it.
@@ -303,7 +304,10 @@ async function runContainer(
       const body = files.get(`io/${localName(key)}`) as Buffer | undefined;
       if (body !== undefined) await deps.store.putText(key, body.toString("utf8"));
     }
-    return deps.store.getText(keys.batchOutput(batch.index));
+    // This container's own output, never an earlier attempt's still in the store: a container
+    // that wrote none (a crash, an OOM kill) reads as no output (NIC-1467).
+    const own = files.get(`io/${localName(keys.batchOutput(batch.index))}`) as Buffer | undefined;
+    return own?.toString("utf8");
   } finally {
     await deps.docker.remove(id).catch((error: unknown) => {
       deps.log("sandbox not removed", {

@@ -142,8 +142,9 @@ export class HarnessError extends Error {
    */
   readonly authHandBackError: unknown;
   /**
-   * For `shallow`: the tokens and cost of the rejected answer, summed over every turn of the run
-   * (shared-context, repair and read retry), so the paid attempt is still recorded.
+   * For `shallow`: the tokens and cost of the rejected answer, so the paid attempt is still
+   * recorded. Summed over the run's turns that answered: the shared-context, repair and read-retry
+   * turns, or, when the read-retry turn itself failed, only the turns before it.
    */
   readonly usage: HarnessUsage | undefined;
 
