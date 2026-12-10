@@ -279,6 +279,23 @@ describe("provider tuning (NIC-1469)", () => {
     });
   });
 
+  it("keeps the standard model for deep where a provider sets none, as the verifier chains do", () => {
+    const file = {
+      providers: {
+        codex: { harness: "codex", auth: "api-key", models: { standard: "gpt-5-codex" } },
+      },
+    };
+    const runtime = runtimeWithOverrides(file, {});
+    expect(batchProviders(runtime.providers).codex?.models).toEqual({
+      fast: "",
+      standard: "gpt-5-codex",
+      deep: "gpt-5-codex",
+    });
+    // Its own deep model, set at runtime, comes first.
+    const deep = runtimeWithOverrides(file, { "providers.codex.models.deep": "gpt-5" });
+    expect(batchProviders(deep.providers).codex?.models.deep).toBe("gpt-5");
+  });
+
   it("fails on a providers variable that isn't a JSON object", () => {
     expect(() =>
       readRuntimeFile({ LGTMOOSE_RUNTIME_PROVIDERS: "[]" }, RUNTIME_READS.control),

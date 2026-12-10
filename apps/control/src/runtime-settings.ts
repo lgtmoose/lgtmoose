@@ -5,6 +5,7 @@ import {
   applyRuntimeSettingsTo,
   modelFor,
   type RuntimeConfig,
+  type Tier,
 } from "@lgtmoose/config";
 import type { ProviderTuning } from "@lgtmoose/pipeline";
 import { readCommandHint, type TicketSettings } from "./env.js";
@@ -151,9 +152,20 @@ function jsonObject(env: Env, name: string): Record<string, unknown> {
 /**
  * The providers' tuning as each batch input carries it (`BatchInput.providers`, NIC-1469): the
  * runtime settings' `models`, `effort` and `thinkingTokens`, with each tier's model worked out as
- * the Workflow stack works out `LGTMOOSE_MODEL` (empty for the CLI's own). A sandbox task takes
+ * the task definitions work out `LGTMOOSE_MODEL` (`tierModel`). A sandbox task takes
  * its own provider's over its task definition's.
  */
+/**
+ * A tier's model as the task definitions run it: its own, else the CLI's (empty). Deep without
+ * its own keeps the standard tier's, as the verifier chains override `LGTMOOSE_MODEL` only with
+ * a deep model they have.
+ */
+function tierModel(provider: RuntimeConfig["providers"][string], tier: Tier): string {
+  const own = modelFor(provider, tier);
+  if (own !== undefined) return own;
+  return tier === "deep" ? (modelFor(provider, "standard") ?? "") : "";
+}
+
 export function batchProviders(
   providers: RuntimeConfig["providers"],
 ): Record<string, ProviderTuning> {
@@ -161,7 +173,7 @@ export function batchProviders(
     Object.entries(providers).map(([id, provider]) => [
       id,
       {
-        models: Object.fromEntries(TIERS.map((tier) => [tier, modelFor(provider, tier) ?? ""])),
+        models: Object.fromEntries(TIERS.map((tier) => [tier, tierModel(provider, tier)])),
         ...(provider.effort === undefined ? {} : { effort: provider.effort }),
         ...(provider.thinkingTokens === undefined
           ? {}
