@@ -59,21 +59,23 @@ describe("readConventionFilesAt", () => {
         { path: "CLAUDE.md", text: "Use pnpm." },
       ],
       omitted: [],
+      copies: [],
     });
   });
 
-  it("omits a later file with the same text", async () => {
+  it("lists a later file with the same text as a copy", async () => {
     const sha = await commit({
       "AGENTS.md": "Same rules.\n",
       "CLAUDE.md": "Same rules.\n",
     });
     expect(await readConventionFilesAt(repo, sha)).toEqual({
       files: [{ path: "AGENTS.md", text: "Same rules.\n" }],
-      omitted: ["CLAUDE.md"],
+      omitted: [],
+      copies: ["CLAUDE.md"],
     });
   });
 
-  it("omits a copy with its own title, and keeps a file with rules of its own", async () => {
+  it("lists a copy with its own title as a copy, and keeps a file with rules of its own", async () => {
     const rules = Array.from({ length: 20 }, (_, i) => `Rule ${i}: keep one review label.`);
     const copy = (title: string, extra: string[] = []) =>
       [`# ${title}`, "", ...rules, ...extra, ""].join("\n");
@@ -82,12 +84,13 @@ describe("readConventionFilesAt", () => {
       "AGENTS.md": copy("Agent instructions"),
       "CLAUDE.md": copy("Claude instructions", ["Use pnpm.", "No PATCH.", "Short lines."]),
     });
-    const { files, omitted } = await readConventionFilesAt(repo, sha);
+    const { files, omitted, copies } = await readConventionFilesAt(repo, sha);
     expect(files.map((file) => file.path)).toEqual([
       ".github/copilot-instructions.md",
       "CLAUDE.md",
     ]);
-    expect(omitted).toEqual(["AGENTS.md"]);
+    expect(copies).toEqual(["AGENTS.md"]);
+    expect(omitted).toEqual([]);
   });
 
   it("ignores symlinks in the tree", async () => {
@@ -108,12 +111,13 @@ describe("readConventionFilesAt", () => {
         { path: "b.md", text: "ab", truncated: true },
       ],
       omitted: ["c.md"],
+      copies: [],
     });
   });
 
   it("ignores globs that leave the repository", async () => {
     const sha = await commit({ "CLAUDE.md": "x" });
     const result = await readConventionFilesAt(repo, sha, { globs: ["../*", "/etc/*"] });
-    expect(result).toEqual({ files: [], omitted: [] });
+    expect(result).toEqual({ files: [], omitted: [], copies: [] });
   });
 });

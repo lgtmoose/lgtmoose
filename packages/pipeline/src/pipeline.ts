@@ -503,6 +503,11 @@ export interface PreparedReview {
   prFiles?: PrFile[];
   plan: Plan;
   conventionFilesOmitted: string[];
+  /**
+   * Convention files left out as copies of one that was read (NIC-1486). Undefined in runs
+   * prepared before it was added: those listed copies in `conventionFilesOmitted`.
+   */
+  conventionFilesCopies?: string[];
   /** Rule-pack entries or rules left out, and why (see `selectRulePacks`). */
   rulePackProblems?: string[];
   /** One entry per planned batch, in order. */
@@ -1092,6 +1097,7 @@ export async function prepareReview(
     })),
     plan,
     conventionFilesOmitted: conventions.omitted,
+    conventionFilesCopies: conventions.copies,
     rulePackProblems: selected.problems,
     jobs,
     ...(reviewerSystem === undefined ? {} : { reviewerSystem }),
@@ -2008,6 +2014,7 @@ export async function finishReview(
       },
       findings: open,
       conventionFilesOmitted: prepared.conventionFilesOmitted,
+      conventionFilesCopies: prepared.conventionFilesCopies ?? [],
       rulePackProblems: prepared.rulePackProblems ?? [],
       findingsOverLimit: overLimit,
       noLongerChanged: prepared.noLongerChanged,
