@@ -857,18 +857,6 @@ pre.body {
   margin-bottom: 12px;
 }
 
-/* Your own Claude token (NIC-1231). */
-.token-form {
-  margin-top: 24px;
-  max-width: 48rem;
-}
-
-.token-form input.masked {
-  font: inherit;
-  width: 100%;
-  margin: 8px 0;
-}
-
 /*
  * The token field is a text field, so no browser offers to save it as a password; this hides
  * what's typed or pasted in it instead. Where `-webkit-text-security` isn't supported, the text
@@ -884,11 +872,6 @@ pre.body {
     text-shadow: 0 0 8px var(--ink);
     user-select: none;
   }
-}
-
-.token-form label {
-  display: block;
-  margin-bottom: 8px;
 }
 
 .warning {
@@ -1142,5 +1125,372 @@ pre.body {
   .switch__thumb,
   .btn {
     transition: none;
+  }
+}
+
+/*
+ * Usage, Contributors, Repositories, Learnings, Learn from history, Acceptance and Sign-in
+ * (NIC-1485): sections, the spend meter, row actions and the sign-in card.
+ */
+
+.section {
+  margin-top: var(--space-7);
+}
+
+.page-header + .section {
+  margin-top: 0;
+}
+
+.section__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.section__title {
+  margin: 0;
+}
+
+.section__description {
+  margin: var(--space-1) 0 0;
+  color: var(--ink-muted);
+  max-width: 70ch;
+}
+
+.section__status {
+  margin: 0 0 var(--space-3);
+  color: var(--ink-muted);
+}
+
+.section__status:empty {
+  margin: 0;
+}
+
+.section .empty {
+  padding: var(--space-5);
+}
+
+.section .empty__title {
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.stat__label {
+  margin: 0;
+  font: 600 11px/16px var(--font-sans);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.stat__value {
+  margin: var(--space-1) 0 var(--space-3);
+  font: 700 28px/34px var(--font-display);
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat__caption {
+  margin: var(--space-2) 0 0;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+/* The spend meter: the browser's <meter>, in the brand's colour, then a warning near the cap. */
+.meter {
+  display: block;
+  width: 100%;
+  height: 8px;
+  appearance: none;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--line);
+  overflow: hidden;
+}
+
+.meter::-webkit-meter-bar {
+  height: 8px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--line);
+}
+
+.meter::-webkit-meter-optimum-value {
+  border-radius: var(--radius-pill);
+  background: var(--brand);
+}
+
+.meter::-webkit-meter-suboptimum-value {
+  border-radius: var(--radius-pill);
+  background: var(--changes);
+}
+
+.meter::-webkit-meter-even-less-good-value {
+  border-radius: var(--radius-pill);
+  background: var(--blocking);
+}
+
+.meter::-moz-meter-bar {
+  border-radius: var(--radius-pill);
+  background: var(--brand);
+}
+
+.meter:-moz-meter-sub-optimum::-moz-meter-bar {
+  background: var(--changes);
+}
+
+.meter:-moz-meter-sub-sub-optimum::-moz-meter-bar {
+  background: var(--blocking);
+}
+
+.against {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  white-space: nowrap;
+}
+
+.against .meter {
+  flex: none;
+  width: 120px;
+}
+
+.row-links,
+.row-actions,
+.cell-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.row-actions {
+  flex-wrap: nowrap;
+  gap: var(--space-2);
+}
+
+.row-actions__status {
+  min-width: 16ch;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.row-actions__status:empty {
+  display: none;
+}
+
+/* The learnings' status tabs. */
+.segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  margin-bottom: var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+}
+
+.segmented a,
+.segmented__item {
+  padding: 3px var(--space-3);
+  border-radius: 6px;
+  font: 600 13px/20px var(--font-sans);
+  text-transform: capitalize;
+  text-decoration: none;
+  color: var(--ink-muted);
+}
+
+.segmented a:hover {
+  color: var(--ink);
+}
+
+.segmented__item {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+/* A learning's text keeps a readable width in a table that scrolls on a phone. */
+.learning-text {
+  min-width: 16em;
+}
+
+/* Learn from history: one bootstrap's proposals. */
+.proposed + .proposed {
+  margin-top: var(--space-6);
+}
+
+.proposed__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.proposed__title {
+  margin: 0;
+}
+
+/* Contributors: your credentials. */
+.credentials {
+  margin-top: var(--space-7);
+  max-width: 52rem;
+}
+
+.credential {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+.credential p {
+  margin: 0;
+}
+
+.credential form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.credential input.masked {
+  width: 100%;
+  min-height: 34px;
+}
+
+.credential label {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.credential label input {
+  margin-top: 4px;
+}
+
+.credential pre.body {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  color: var(--ink);
+  font: 500 12.5px/18px var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.credential .warning {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+
+.credential__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.credential-list {
+  margin: var(--space-4) 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+
+.credential-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+/* Sign-in: a centred card with the brand mark. */
+.sign-in {
+  display: grid;
+  place-items: center;
+  min-height: calc(100vh - 2 * var(--space-8));
+}
+
+.sign-in__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+  width: min(420px, 100%);
+  padding: var(--space-7) var(--space-6);
+  text-align: center;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-raised);
+}
+
+.sign-in__card h1 {
+  margin: 0;
+}
+
+.sign-in__mark rect {
+  fill: var(--lime);
+}
+
+.sign-in__mark path {
+  fill: none;
+  stroke: var(--on-lime);
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sign-in__button {
+  width: 100%;
+}
+
+.sign-in__error {
+  width: 100%;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--blocking);
+  border-radius: var(--radius-md);
+  color: var(--blocking);
+  text-align: left;
+}
+
+.sign-in__note {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+@media (max-width: 860px) {
+  /* The top bar keeps its own height when a page is short, as the sign-in page is. */
+  .shell {
+    grid-template-rows: auto 1fr;
+  }
+}
+
+@media (max-width: 700px) {
+  .sign-in {
+    min-height: 0;
+  }
+
+  .sign-in__card {
+    padding: var(--space-6) var(--space-4);
   }
 }

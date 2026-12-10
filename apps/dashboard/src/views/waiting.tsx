@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { A, Table } from "../components.js";
 import { pullRequestUrl, when } from "../format.js";
 import type { Waiting } from "../types.js";
+import { EmptyState } from "../ui/kit.js";
+import { Section } from "../ui/section.js";
 
 /**
  * "Waiting on credentials" on the Contributors page, for owners (the access gate): open pull
@@ -20,14 +22,12 @@ function PullLink({ repo, number }: { repo: string; number: number }): ReactNode
 export function WaitingSection({ data }: { data: Waiting }): ReactNode {
   if (data.scope !== "owner" || !data.available) return undefined;
   return (
-    <section>
-      <h2>Waiting on credentials</h2>
-      <p className="muted">
-        Open pull requests LGTMoose turned away because their author hasn't added their own
-        credentials. Each has a comment saying how. Longest waiting first.
-      </p>
+    <Section
+      title="Waiting on credentials"
+      description="Open pull requests LGTMoose turned away because their author hasn't added their own credentials. Each has a comment saying how. Longest waiting first."
+    >
       {data.pulls.length === 0 ? (
-        <p>None.</p>
+        <EmptyState title="None" />
       ) : (
         <Table
           headings={["Pull request", "Author", "Waiting since"]}
@@ -38,6 +38,6 @@ export function WaitingSection({ data }: { data: Waiting }): ReactNode {
           ])}
         />
       )}
-    </section>
+    </Section>
   );
 }
