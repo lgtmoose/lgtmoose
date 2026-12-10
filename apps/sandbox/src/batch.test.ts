@@ -354,6 +354,40 @@ describe("runSandboxBatch", () => {
       }
     });
 
+    it("calls a tier's tagged profile on its deploy-config model, and an override as given (NIC-1500)", async () => {
+      const arn = (tier: string) =>
+        `arn:aws:bedrock:us-east-1:111122223333:application-inference-profile/${tier}`;
+      const profiles = {
+        fast: { model: "claude-haiku-5", arn: arn("fast") },
+        standard: { model: "claude-sonnet-5", arn: arn("standard") },
+        deep: { model: "claude-opus-4-8", arn: arn("deep") },
+      };
+      for (const [extra, model] of [
+        [{}, arn("standard")],
+        [{ role: "judge", tier: "fast" }, arn("fast")],
+        // The tuning's deep model isn't the profile's: an override, called as given.
+        [{ role: "verifier", tier: "deep" }, "claude-opus-5-5"],
+      ] as const) {
+        const s = setup({
+          input: input(extra),
+          ...("role" in extra && extra.role === "judge"
+            ? { output: { kind: "fixed", fixed_at_head: false, line: 3, text: "Done." } }
+            : {}),
+          ...("role" in extra && extra.role === "verifier" ? { output: { verdicts: [] } } : {}),
+        });
+        s.deps.providerId = "claude";
+        s.deps.profiles = profiles;
+        await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+        expect(s.runs[0]?.model, JSON.stringify(extra)).toBe(model);
+      }
+      // Without tuning, the task definition's model gets the profile too.
+      const s = setup({ input: input({ providers: undefined }) });
+      s.deps.model = "claude-sonnet-5";
+      s.deps.profiles = profiles;
+      await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+      expect(s.runs[0]?.model).toBe(arn("standard"));
+    });
+
     it("runs the CLI's own model for an empty one", async () => {
       const s = setup({
         input: input({ providers: { claude: { models: { standard: "" } } } }),

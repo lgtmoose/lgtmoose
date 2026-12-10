@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { profiledModel, type ModelProfiles } from "@lgtmoose/config";
 import type { Harness, TranscriptStore } from "@lgtmoose/harness";
 import {
   batchInputSchema,
@@ -74,6 +75,11 @@ export interface SandboxDeps {
    * alone picks it, where the harness maps tiers.
    */
   fastModel?: string;
+  /**
+   * Each Bedrock tier's tagged application inference profile (`LGTMOOSE_MODEL_PROFILES`,
+   * NIC-1500). A batch on its tier's deploy-config model calls the profile instead.
+   */
+  profiles?: ModelProfiles;
   /** Thinking-token cap for the standard tier (`LGTMOOSE_THINKING_TOKENS`). Unset: the model's own. */
   thinkingTokens?: number;
   /** Thinking-token cap for the fast tier (`LGTMOOSE_FAST_THINKING_TOKENS`). Unset: the model's own. */
@@ -89,10 +95,18 @@ function tuningOf(deps: SandboxDeps, input: BatchInput): ProviderTuning | undefi
 /**
  * The model for this batch: the input's tuning for this provider at the batch's tier, else the
  * task definition's (fast, or the one it runs: a batch that fell back to this provider runs its
- * model, not the reviewer provider's in the input). A batch without a tier is standard.
+ * model, not the reviewer provider's in the input). A batch without a tier is standard. Then, on
+ * the tier's deploy-config model, its tagged profile's ARN (`profiledModel`); any other model,
+ * such as a runtime override, is called as given.
  */
 function modelOf(deps: SandboxDeps, input: BatchInput, tuning: ProviderTuning | undefined): string {
-  if (tuning !== undefined) return tuning.models[input.tier ?? "standard"] ?? "";
+  const tier = input.tier ?? "standard";
+  const model = tuning === undefined ? configuredModel(deps, input) : (tuning.models[tier] ?? "");
+  return profiledModel(model, tier, deps.profiles);
+}
+
+/** The task definition's model for the batch (`modelOf` without tuning). */
+function configuredModel(deps: SandboxDeps, input: BatchInput): string {
   return input.tier === "fast" ? (deps.fastModel ?? "") : (deps.model ?? input.model);
 }
 

@@ -95,6 +95,7 @@ async function main(): Promise<void> {
       providerId: env.providerId,
       ...(env.model === undefined ? {} : { model: env.model }),
       ...(env.fastModel === undefined ? {} : { fastModel: env.fastModel }),
+      ...(env.profiles === undefined ? {} : { profiles: env.profiles }),
       ...(env.thinkingTokens === undefined ? {} : { thinkingTokens: env.thinkingTokens }),
       ...(env.fastThinkingTokens === undefined
         ? {}

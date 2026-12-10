@@ -44,6 +44,21 @@ describe("bedrockStatements", () => {
     ]);
   });
 
+  it("adds the tiers' tagged profiles to the pinned grants, and widens nothing else (NIC-1500)", () => {
+    const models = {
+      fast: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+      standard: "us.anthropic.claude-sonnet-4-6",
+      deep: "anthropic.claude-opus-4-8",
+    };
+    const app = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc";
+    const [before] = json(models);
+    const [invoke, , get] = bedrockStatements(provider(models), "aws", "123456789012", [app]).map(
+      (s) => s.toStatementJson(),
+    );
+    expect(invoke?.Resource).toEqual([...((before?.Resource ?? []) as string[]), app]);
+    expect(get?.Resource).toContain(app);
+  });
+
   it("drops a [1m]-style modifier, which isn't part of the model ID", () => {
     const [invoke] = json({
       fast: "us.anthropic.claude-haiku-4-5-20251001-v1:0",

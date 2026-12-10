@@ -1,13 +1,59 @@
+import { createHash } from "node:crypto";
 import {
   BEDROCK_MODEL_ID,
   MODEL_MODIFIER,
   isModelAlias,
   modelFor,
+  profileModelFor,
   TIERS,
+  type ModelProfiles,
   type ModelToCheck,
   type ProviderConfig,
 } from "@lgtmoose/config";
+import { Stack } from "aws-cdk-lib";
+import { CfnApplicationInferenceProfile } from "aws-cdk-lib/aws-bedrock";
 import { Effect, PolicyStatement } from "aws-cdk-lib/aws-iam";
+import type { Construct } from "constructs";
+
+/** The cost-allocation tags on each Bedrock application inference profile (NIC-1500). */
+export const PROFILE_TAGS = { deployment: "lgtmoose:deployment", tier: "lgtmoose:tier" } as const;
+
+/**
+ * A tagged application inference profile for each Bedrock tier pinned to a model ID or system
+ * inference profile (`profileModelFor`), so Cost Explorer can tell LGTMoose's Bedrock spend apart
+ * by deployment and tier (NIC-1500). Each copies the system profile (`us.anthropic.…`) or the
+ * foundation model in the stack's region. The name carries a hash of the model, so pinning
+ * another model creates a new profile before the old one is deleted.
+ */
+export function bedrockProfiles(scope: Construct, provider: ProviderConfig): ModelProfiles {
+  const stack = Stack.of(scope);
+  const profiles: ModelProfiles = {};
+  for (const tier of TIERS) {
+    const model = profileModelFor(provider, tier);
+    const match = model === undefined ? null : BEDROCK_MODEL_ID.exec(model);
+    if (model === undefined || match === null) continue;
+    const source =
+      match[1] === undefined
+        ? `arn:${stack.partition}:bedrock:${stack.region}::foundation-model/${model}`
+        : `arn:${stack.partition}:bedrock:${stack.region}:${stack.account}:inference-profile/${model}`;
+    const hash = createHash("sha256").update(model).digest("hex").slice(0, 8);
+    const profile = new CfnApplicationInferenceProfile(
+      scope,
+      `ModelProfile-${provider.id}-${tier}`,
+      {
+        // Bedrock's name pattern allows no run of separators.
+        inferenceProfileName: `lgtmoose-${provider.id}-${tier}-${hash}`.replace(/-+/g, "-"),
+        modelSource: { copyFrom: source },
+        tags: [
+          { key: PROFILE_TAGS.deployment, value: stack.stackName },
+          { key: PROFILE_TAGS.tier, value: tier },
+        ],
+      },
+    );
+    profiles[tier] = { model, arn: profile.attrInferenceProfileArn };
+  }
+  return profiles;
+}
 
 /**
  * The IAM statements a Bedrock provider's sandbox task role needs, scoped to Anthropic's models
@@ -15,12 +61,16 @@ import { Effect, PolicyStatement } from "aws-cdk-lib/aws-iam";
  * - invoking the pinned models, and their cross-region inference profiles, in any region a
  *   profile routes to; or every Anthropic model and profile when a tier uses an alias, which
  *   Claude Code resolves to a model ID itself;
+ * - invoking and describing the tiers' tagged application inference profiles
+ *   (`bedrockProfiles`): a call through one also needs the system profile and the foundation
+ *   models it copies, which the grant above covers. Claude Code describes one to learn its model;
  * - listing inference profiles, which Claude Code does to resolve model IDs.
  */
 export function bedrockStatements(
   provider: ProviderConfig,
   partition: string,
   account: string,
+  applicationProfiles: readonly string[] = [],
 ): PolicyStatement[] {
   const pinned = TIERS.map((tier) => modelFor(provider, tier));
   // The ID Claude Code calls: without a `[1m]`-style modifier.
@@ -40,15 +90,20 @@ export function bedrockStatements(
     ),
   ];
   const matches = exact ? (ids as RegExpExecArray[]) : [];
-  const profiles = exact
-    ? [
-        ...new Set(
-          matches
-            .filter((match) => match[1] !== undefined)
-            .map((match) => `arn:${partition}:bedrock:*:${account}:inference-profile/${match[0]}`),
-        ),
-      ]
-    : [`arn:${partition}:bedrock:*:${account}:inference-profile/*anthropic.*`, ...arns];
+  const profiles = [
+    ...(exact
+      ? [
+          ...new Set(
+            matches
+              .filter((match) => match[1] !== undefined)
+              .map(
+                (match) => `arn:${partition}:bedrock:*:${account}:inference-profile/${match[0]}`,
+              ),
+          ),
+        ]
+      : [`arn:${partition}:bedrock:*:${account}:inference-profile/*anthropic.*`, ...arns]),
+    ...applicationProfiles,
+  ];
   const foundation = exact
     ? [
         ...new Set(

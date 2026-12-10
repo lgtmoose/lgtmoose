@@ -64,7 +64,7 @@ import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
 import { ORIGIN_PARAMETER_NAME } from "./dashboard-stack.js";
 import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
 import type { Profile } from "./network-stack.js";
-import { bedrockStatements, modelCheckStatements } from "./bedrock.js";
+import { bedrockProfiles, bedrockStatements, modelCheckStatements } from "./bedrock.js";
 import {
   BATCH_TIMEOUT,
   handoffContextCondition,
@@ -473,6 +473,8 @@ export class WorkflowStack extends Stack {
         ephemeralStorageGiB: 30,
       });
       const secret = props.providerSecrets.get(provider.id);
+      // Bedrock tiers on a pinned model call it through a tagged profile (NIC-1500).
+      const profiles = provider.auth === "bedrock" ? bedrockProfiles(this, provider) : {};
       const sandboxContainer = this.container(definition, "sandbox", {
         image: sandboxImage,
         retention,
@@ -495,7 +497,10 @@ export class WorkflowStack extends Stack {
             ? {}
             : { LGTMOOSE_FAST_THINKING_TOKENS: String(provider.thinkingTokens.fast) }),
           ...effortEnv(provider),
-          ...providerModelEnv(provider),
+          ...providerModelEnv(provider, profiles),
+          ...(Object.keys(profiles).length === 0
+            ? {}
+            : { LGTMOOSE_MODEL_PROFILES: this.toJsonString(profiles) }),
         },
         // The execution role reads the secret to start the task; the task's own role can't
         // read any secret.
@@ -504,7 +509,13 @@ export class WorkflowStack extends Stack {
           : { secrets: { LGTMOOSE_PROVIDER_CREDENTIAL: sandboxCredential(provider.id, secret) } }),
       });
       if (provider.auth === "bedrock") {
-        for (const statement of bedrockStatements(provider, this.partition, this.account)) {
+        const profileArns = Object.values(profiles).map((profile) => profile.arn);
+        for (const statement of bedrockStatements(
+          provider,
+          this.partition,
+          this.account,
+          profileArns,
+        )) {
           definition.taskRole.addToPrincipalPolicy(statement);
         }
       }
