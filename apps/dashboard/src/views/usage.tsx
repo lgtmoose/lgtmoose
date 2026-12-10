@@ -29,7 +29,7 @@ export function Usage({ days, providers, cooldowns, spend }: UsageData): ReactNo
       <SpendSection spend={spend} />
       <Section
         title="Providers"
-        description="Each cost is an estimate at API list prices, whoever pays. A plan's use draws on its limits and isn't billed."
+        description="Each cost is an estimate at the configured tier prices (Claude's list prices by default), whoever pays. A person's plan use counts against that plan's limits, and any usage the plan itself bills."
       >
         {providers.length === 0 ? (
           <EmptyState title="No provider use yet" />

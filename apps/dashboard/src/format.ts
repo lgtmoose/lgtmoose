@@ -560,7 +560,7 @@ export function money(usd: number | undefined): string {
 
 /**
  * Who pays for a provider's or a credential's use (NIC-1499), as the API labels it, such as
- * "Plan, not billed"; "Unknown" when the API couldn't say.
+ * "Person's plan"; "Unknown" when the API couldn't say.
  */
 export function payerLabel(payer: { label: string } | undefined): string {
   if (payer === undefined || payer.label === "") return "Unknown";

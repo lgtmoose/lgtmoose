@@ -14,7 +14,7 @@ describe("payerOf", () => {
       "claude-code/oauth-token: plan",
       "claude-code/api-key: vendor",
       "claude-code/bedrock: aws",
-      "claude-code/vertex: vendor",
+      "claude-code/vertex: gcp",
       "codex/chatgpt-login: plan",
       "codex/access-token: plan",
       "codex/api-key: vendor",
@@ -23,16 +23,17 @@ describe("payerOf", () => {
       "grok-build/service-account: vendor",
       "agent-sdk/api-key: vendor",
       "agent-sdk/bedrock: aws",
-      "agent-sdk/vertex: vendor",
+      "agent-sdk/vertex: gcp",
     ]);
   });
 
   it("gives each payer a short label", () => {
     expect(payerOf({ harness: "claude-code", auth: "oauth-token" })).toEqual({
       key: "plan",
-      label: "plan, not billed",
+      label: "person's plan",
     });
     expect(PAYERS.vendor.label).toBe("billed by the vendor");
     expect(PAYERS.aws.label).toBe("billed to AWS");
+    expect(PAYERS.gcp.label).toBe("billed to Google Cloud");
   });
 });

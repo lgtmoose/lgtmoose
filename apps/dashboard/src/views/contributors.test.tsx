@@ -82,7 +82,7 @@ describe("the contributors page", () => {
           rows: [
             {
               ...row!,
-              credentials: [{ ...credential!, payer: { key: "plan", label: "plan, not billed" } }],
+              credentials: [{ ...credential!, payer: { key: "plan", label: "person's plan" } }],
             },
           ],
         }}
@@ -91,7 +91,7 @@ describe("the contributors page", () => {
     );
     expect(screen.getByRole("columnheader", { name: "Paid by" })).toBeTruthy();
     const cells = within(screen.getByText("ada (you)").closest("tr")!).getAllByRole("cell");
-    expect(cells[2]?.textContent).toBe("Plan, not billed");
+    expect(cells[2]?.textContent).toBe("Person's plan");
   });
 
   it("says when people's credentials aren't set up", () => {

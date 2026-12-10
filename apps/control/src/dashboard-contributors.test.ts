@@ -1287,7 +1287,7 @@ describe("personal providers on the Contributors page (NIC-1230)", () => {
     );
   });
 
-  it("says a plan credential is not billed (NIC-1499)", async () => {
+  it("says a plan credential counts against the person's plan (NIC-1499)", async () => {
     const { store } = perProvider();
     const describe = store.describe.bind(store);
     store.describe = async (userId: number, providerId: string) =>
@@ -1300,7 +1300,7 @@ describe("personal providers on the Contributors page (NIC-1230)", () => {
     expect(
       own?.credentials?.map((credential) => [credential.providerId, credential.payer]),
     ).toEqual([
-      ["claude", { key: "plan", label: "plan, not billed" }],
+      ["claude", { key: "plan", label: "person's plan" }],
       ["codex", { key: "vendor", label: "billed by the vendor" }],
     ]);
   });

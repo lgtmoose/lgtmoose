@@ -118,6 +118,7 @@ describe("the simpler pages", () => {
           { ...use, providerId: "claude-max", costUsd: 0.36, payer: PAYERS.plan },
           { ...use, providerId: "bedrock", costUsd: 1.2, payer: PAYERS.aws },
           { ...use, providerId: "anthropic", costUsd: 2, payer: PAYERS.vendor },
+          { ...use, providerId: "vertex", costUsd: 2.5, payer: PAYERS.gcp },
           { ...use, providerId: "removed", costUsd: 3 },
         ]}
         cooldowns={[]}
@@ -130,9 +131,10 @@ describe("the simpler pages", () => {
     expect(headings).not.toContain("Cost");
     const paidBy = (provider: string) =>
       screen.getByText(provider).closest("tr")?.querySelector(".badge")?.textContent;
-    expect(paidBy("claude-max")).toBe("Plan, not billed");
+    expect(paidBy("claude-max")).toBe("Person's plan");
     expect(paidBy("bedrock")).toBe("Billed to AWS");
     expect(paidBy("anthropic")).toBe("Billed by the vendor");
+    expect(paidBy("vertex")).toBe("Billed to Google Cloud");
     // A provider the deploy config no longer has.
     expect(paidBy("removed")).toBe("Unknown");
   });
