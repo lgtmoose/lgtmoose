@@ -188,7 +188,7 @@ describe("GrokBuildHarness", () => {
     expect(runProcess).not.toHaveBeenCalled();
   });
 
-  it("skips the shallow-answer guard: it doesn't report tool calls", async () => {
+  it("isn't checked for a shallow answer: the check reads only Claude tool-call events", async () => {
     const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
     const result = await run(harness, { mustTouch: ["src/a.ts"] });
     expect(result.output).toEqual({ findings: [{ title: "Off by one" }] });

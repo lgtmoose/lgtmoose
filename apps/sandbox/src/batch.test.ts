@@ -216,6 +216,23 @@ describe("runSandboxBatch", () => {
     expect(output.findings).toBeUndefined();
   });
 
+  it("leaves the symlinks it removed out of the files to touch", async () => {
+    const s = setup({
+      links: ["docs/link.md"],
+      input: {
+        version: 1,
+        runId: RUN_ID,
+        index: 1,
+        prompt: "Review src/total.ts",
+        model: "sonnet",
+        timeoutMs: 60_000,
+        mustRead: ["docs/link.md", "src/total.ts"],
+      },
+    });
+    await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+    expect(s.runs[0]?.mustTouch).toEqual(["src/total.ts"]);
+  });
+
   it("doesn't ask a reviewer batch without mustRead, or a verifier batch, to touch files", async () => {
     const reviewer = setup();
     await runSandboxBatch(reviewer.deps, `${BASE}/urls.json?X-Amz-Signature=s`);

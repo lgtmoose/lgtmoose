@@ -435,7 +435,10 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       index: input.index,
       files: [],
       prompt: input.prompt,
-      ...(input.mustRead === undefined ? {} : { mustRead: input.mustRead }),
+      // A symlink is gone from the checkout (`dropSymlinks`), so it can't be read.
+      ...(input.mustRead === undefined
+        ? {}
+        : { mustRead: input.mustRead.filter((path) => !dropped.includes(path)) }),
     },
     {
       cwd: checkout,

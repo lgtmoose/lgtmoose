@@ -581,14 +581,19 @@ export interface BatchJob {
 
 /**
  * Of the files a batch reviews, those the reviewer must touch with a Read, Grep, Glob or Bash
- * call, or its run fails as `shallow` (`HarnessRunOptions.mustTouch`): the ones with text at head
- * (`hasTextAtHead`) that aren't moves (a move only needs a glance). Empty when they're all deleted,
- * binary, submodules or moves: such a batch has no check. Files the planner skips (lockfiles,
- * generated, vendored and the like) are in no batch.
+ * call, or its run fails as `shallow` (`HarnessRunOptions.mustTouch`): the ones read at full
+ * depth (not moves or mechanical edits, which only need a glance), with text at head
+ * (`hasTextAtHead`: not deleted, binary or a submodule) and at least one hunk in the diff (not a
+ * mode-only change or an empty new file). Empty when none are: such a batch has no check.
+ * Symlinks are left out in the sandbox, which removes them from the checkout (`dropSymlinks`).
+ * Files the planner skips (lockfiles, generated, vendored and the like) are in no batch.
  */
 export function mustReadOf(files: readonly Pick<PlannedFile, "file" | "depth">[]): string[] {
   return files
-    .filter((planned) => planned.depth !== "move" && hasTextAtHead(planned.file))
+    .filter(
+      (planned) =>
+        planned.depth === "full" && hasTextAtHead(planned.file) && planned.file.hunks.length > 0,
+    )
     .map((planned) => planned.file.path);
 }
 

@@ -49,9 +49,9 @@ export interface HarnessRunOptions<T> {
   thinkingTokens?: number;
   /**
    * Review batches only: the batch's changed files the model must touch, as paths relative to
-   * `cwd`. Claude Code and the Agent SDK fail a run whose Read, Grep, Glob and Bash calls touch
-   * none of them as `shallow` (see `touchesAny`). Codex and Grok Build don't report tool calls,
-   * so they skip the check. Unset or empty: no check.
+   * `cwd`. Claude Code and the Agent SDK fail a run whose Read, Grep, Glob and Bash calls name
+   * none of them as `shallow` (see `touchesAny`). The check reads only their tool-call events:
+   * Codex and Grok Build runs aren't checked. Unset or empty: no check.
    */
   mustTouch?: readonly string[];
 }

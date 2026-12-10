@@ -6,7 +6,8 @@ import { HarnessError } from "../harness.js";
  * checkout). So `Read` of `/work/checkout/src/a.ts`, `Grep` with `path: "src/a.ts"` and
  * `git diff -- src/a.ts` all touch `src/a.ts`; a `Grep` over its folder or a `Glob` of every `.ts`
  * file don't. A plain substring match: a path that's part of a longer one (`src/a.ts` in
- * `src/a.tsx`) counts too.
+ * `src/a.tsx`) counts too. A call counts by what it names, so one the tool refused or that
+ * failed still counts as a touch.
  */
 const TOUCH_FIELDS: Readonly<Record<string, readonly string[]>> = {
   Read: ["file_path"],

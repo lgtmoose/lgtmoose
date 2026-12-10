@@ -1973,6 +1973,14 @@ describe("findings about the same issue (NIC-1220)", () => {
 });
 
 describe("mustReadOf", () => {
+  const hunk = {
+    oldStart: 1,
+    oldLines: 1,
+    newStart: 1,
+    newLines: 1,
+    section: "",
+    lines: [{ kind: "add" as const, newLine: 1, text: "x" }],
+  };
   const file = (path: string, overrides: Partial<FileDiff> = {}): FileDiff => ({
     path,
     status: "modified",
@@ -1982,32 +1990,27 @@ describe("mustReadOf", () => {
     moved: false,
     mechanical: false,
     binary: false,
-    hunks: [],
+    hunks: [hunk],
     ...overrides,
   });
+  const exempt = [
+    { file: file("src/imports.ts", { mechanical: true }), depth: "mechanical" as const },
+    { file: file("src/old.ts", { status: "deleted", newBlob: undefined }), depth: "full" as const },
+    { file: file("logo.png", { binary: true, hunks: [] }), depth: "full" as const },
+    { file: file("vendor/lib", { submodule: true }), depth: "full" as const },
+    { file: file("src/moved.ts", { status: "renamed", moved: true }), depth: "move" as const },
+    { file: file("bin/run.sh", { hunks: [] }), depth: "full" as const },
+    { file: file("src/empty.ts", { status: "added", hunks: [] }), depth: "full" as const },
+  ];
 
-  it("lists the files with text at head that aren't moves", () => {
-    expect(
-      mustReadOf([
-        { file: file("src/a.ts"), depth: "full" },
-        { file: file("src/imports.ts", { mechanical: true }), depth: "mechanical" },
-        { file: file("src/old.ts", { status: "deleted", newBlob: undefined }), depth: "full" },
-        { file: file("logo.png", { binary: true }), depth: "full" },
-        { file: file("vendor/lib", { submodule: true }), depth: "full" },
-        { file: file("src/moved.ts", { status: "renamed", moved: true }), depth: "move" },
-      ]),
-    ).toEqual(["src/a.ts", "src/imports.ts"]);
+  it("lists the files read at full depth, with text at head and a hunk", () => {
+    expect(mustReadOf([{ file: file("src/a.ts"), depth: "full" }, ...exempt])).toEqual([
+      "src/a.ts",
+    ]);
   });
 
-  it("is empty for a batch of only deleted, binary, submodule or moved files", () => {
-    expect(
-      mustReadOf([
-        { file: file("src/old.ts", { status: "deleted", newBlob: undefined }), depth: "full" },
-        { file: file("logo.png", { binary: true }), depth: "full" },
-        { file: file("vendor/lib", { submodule: true }), depth: "full" },
-        { file: file("src/moved.ts", { status: "renamed", moved: true }), depth: "move" },
-      ]),
-    ).toEqual([]);
+  it("is empty for a batch of only mechanical, deleted, binary, submodule, moved or hunkless files", () => {
+    expect(mustReadOf(exempt)).toEqual([]);
     expect(mustReadOf([])).toEqual([]);
   });
 });
