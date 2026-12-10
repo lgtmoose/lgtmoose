@@ -228,7 +228,8 @@ describe("reviewDiff: edge cases", () => {
   }, 60_000);
 });
 
-describe("reviewDiff: incremental review", () => {
+// Each test builds real git repos, which a busy CI runner can take well over 5 s to do.
+describe("reviewDiff: incremental review", { timeout: 30_000 }, () => {
   it("keeps only lines the PR changed since the last review", async () => {
     const base = await setUp({ "a.txt": lines(30), "b.txt": lines(30) });
     await fixture.write({

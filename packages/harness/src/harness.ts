@@ -43,8 +43,8 @@ export interface HarnessRunOptions<T> {
   tier?: ModelTier;
   /**
    * Cap on thinking tokens. Claude Code and the Agent SDK send it as `MAX_THINKING_TOKENS`,
-   * which that CLI turns into a fixed budget and raises to 1024 when it's lower. Unset keeps
-   * the model's own thinking. Codex and Grok Build ignore it.
+   * which that CLI ignores on adaptive-thinking models, such as Sonnet 5.5: there `effort`
+   * applies. Unset keeps the model's own thinking. Codex and Grok Build ignore it.
    */
   thinkingTokens?: number;
   /**

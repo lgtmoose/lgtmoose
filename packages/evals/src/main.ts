@@ -88,6 +88,7 @@ Options:
   --timeout <minutes>  Time limit for each batch (default: 15)
   --thinking-tokens <n>
                        Cap thinking tokens (at least 1024). Unset keeps the model's own thinking.
+                       Claude Code ignores it on adaptive-thinking models (effort applies).
   --repeat <n>         Run each fixture this many times (default: 1). Recall stays the first
                        run. The report adds how often each expected finding was hit.
   --claude <path>      The claude binary (default: claude on PATH), also for agent-sdk
