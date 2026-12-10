@@ -16,6 +16,8 @@ import {
 } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import { kmsSeal } from "./credentials-aws.js";
+import type { ControlDeps } from "./ports.js";
+import { coolDownPeople } from "./post.js";
 import {
   personCooldownObject,
   CredentialBusyError,
@@ -349,6 +351,77 @@ describe("a PR author's own token (NIC-1230)", () => {
     expect(JSON.parse(store.objects.get(personCooldownObject(USER))!.text)).toMatchObject({
       until: Date.parse("2026-12-01T23:50:00.000Z") + PLAN_RESET_MARGIN_MS,
       reason: "plan_limit",
+    });
+  });
+
+  describe("the post step's record of a personal Claude plan limit (NIC-1473)", () => {
+    /** Releases a lease on a plan limit, then runs post's cooldown step on the same bucket. */
+    async function limitThenPost(
+      error: string,
+      harness: "claude-code" | "codex" = "claude-code",
+    ): Promise<{ until: number; released: number }> {
+      const { deps, store, clock } = setup();
+      clock.now = Date.parse("2026-12-01T23:04:00.000Z");
+      const lease = held(await acquire(deps));
+      await releasePersonLease(
+        deps,
+        {
+          action: "release-person",
+          providerId: "claude-personal",
+          userId: USER,
+          runId: RUN,
+          index: 0,
+          lease: slotOf(lease),
+        },
+        output(error),
+      );
+      const cooled: Date[] = [];
+      const control = {
+        store: { getText: async (key: string) => store.objects.get(key)?.text },
+        runs: {
+          personCooldowns: {
+            cooledUntil: async () => new Map(),
+            coolDown: async (_key: string, until: Date) => {
+              cooled.push(until);
+            },
+          },
+        },
+        providers: { "claude-personal": { harness, auth: "oauth-token" } },
+        log: () => undefined,
+      } as unknown as ControlDeps;
+      await coolDownPeople(control, RUN, [
+        {
+          position: 0,
+          credential: { kind: "person", userId: USER },
+          outcome: "fell_back",
+          reason: "plan_limit",
+          at: new Date(clock.now).toISOString(),
+        },
+      ]);
+      expect(cooled).toHaveLength(1);
+      return { until: cooled[0]!.getTime(), released: clock.now };
+    }
+
+    it("ends it at the reset the broker read from the limit message", async () => {
+      const { until } = await limitThenPost(
+        "plan_limit: Claude Code stopped: You've hit your 5-hour limit · resets 4am (UTC)",
+      );
+      expect(until).toBe(Date.parse("2026-12-02T04:00:00.000Z") + PLAN_RESET_MARGIN_MS);
+    });
+
+    it("keeps the default hour for a limit message with no reset it can read", async () => {
+      const { until, released } = await limitThenPost(
+        "plan_limit: Claude Code stopped: You've hit your limit · resets Nov 18, 10am",
+      );
+      expect(until).toBe(released + DEFAULT_COOLDOWN_MS.plan_limit);
+    });
+
+    it("leaves another harness's plan limit at the default hour", async () => {
+      const { until, released } = await limitThenPost(
+        "plan_limit: Claude Code stopped: You've hit your 5-hour limit · resets 4am (UTC)",
+        "codex",
+      );
+      expect(until).toBe(released + DEFAULT_COOLDOWN_MS.plan_limit);
     });
   });
 

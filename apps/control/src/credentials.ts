@@ -1064,6 +1064,20 @@ function parseCooldown(text: string): z.infer<typeof cooldownSchema> | undefined
   }
 }
 
+/**
+ * The person's credential's cooldown as the broker recorded it (`personCooldownObject`): when it
+ * ends and why. Undefined when there's none or it's unreadable.
+ */
+export async function brokerCooldown(
+  store: Pick<ArtifactStore, "getText">,
+  userId: number,
+  providerId: string,
+): Promise<{ until: number; reason: string } | undefined> {
+  const text = await store.getText(personCooldownObject(userId, providerId));
+  const cooldown = text === undefined ? undefined : parseCooldown(text);
+  return cooldown === undefined ? undefined : { until: cooldown.until, reason: cooldown.reason };
+}
+
 /** A rate or plan limit, which passes with time; a refusal for auth doesn't. */
 function isLimit(reason: string): boolean {
   return reason === "rate_limit" || reason === "plan_limit";
