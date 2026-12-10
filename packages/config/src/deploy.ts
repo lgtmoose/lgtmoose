@@ -147,15 +147,15 @@ export const providerModelsSchema = z
   );
 
 /**
- * A cap on thinking tokens per tier. Claude Code reads it as `MAX_THINKING_TOKENS` and raises
- * anything under 1024 to 1024, its minimum budget. Unset keeps the model's own thinking. Codex
- * and Grok Build ignore it.
+ * A cap on thinking tokens per tier, passed to Claude Code as `MAX_THINKING_TOKENS`. Claude Code
+ * ignores it on adaptive-thinking models, such as Sonnet 5.5, where effort applies instead. Unset
+ * keeps the model's own thinking. Codex and Grok Build ignore it.
  */
 export const providerThinkingTokensSchema = z
   .partialRecord(z.enum(TIERS), z.number().int().min(1024).max(128_000))
   .optional()
   .describe(
-    "Cap on thinking tokens per tier (fast, standard, deep), at least 1024. Tiers left out keep the model's own thinking. Claude Code and the Agent SDK honor it; Codex and Grok Build ignore it.",
+    "Cap on thinking tokens per tier (fast, standard, deep), at least 1024. Tiers left out keep the model's own thinking. The Claude Code and Agent SDK harnesses pass it to Claude Code as `MAX_THINKING_TOKENS`, which Claude Code ignores on adaptive-thinking models, such as Sonnet 5.5: there `effort` is the setting that matters. Codex and Grok Build ignore it.",
   );
 
 /**
