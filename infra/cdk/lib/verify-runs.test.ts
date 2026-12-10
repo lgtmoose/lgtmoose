@@ -2618,7 +2618,8 @@ describe("verify runs in the stacks", () => {
   });
 
   it("names verify.repos and verify.hosts in that advice only when verify runs are on", () => {
-    const config = parseDeployConfig(base);
+    // No dashboard: its runtime settings (`runtimeFileOf`) refuse more than 5 aliases first.
+    const config = parseDeployConfig({ ...base, dashboard: false });
     config.commandAliases = Array.from({ length: 120 }, (_, i) => `${"a".repeat(38)}${i}`);
     let message = "";
     try {

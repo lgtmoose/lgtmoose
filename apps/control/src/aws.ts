@@ -1185,8 +1185,6 @@ export async function awsControlDeps(
     /** The provider and its key's secret; the runtime settings give the rest. */
     tickets?: TicketSettings;
     bootstrapMaxCostUsd?: number;
-    /** `commandAliases` (`LGTMOOSE_COMMAND_ALIASES`), for check runs that name the handle. */
-    commandAliases?: readonly string[];
     /**
      * The SSM parameter holding the dashboard's origin (`LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER`),
      * when the dashboard is deployed: the credentials notice links its Contributors page.
@@ -1262,7 +1260,8 @@ export async function awsControlDeps(
         : { bootstrapMaxCostUsd: options.bootstrapMaxCostUsd }),
       repeatThreshold: runtime.learnings.repeatThreshold,
       budgets: runtime.budgets,
-      ...(options.commandAliases === undefined ? {} : { commandAliases: options.commandAliases }),
+      // Check runs that name the handle, and a bootstrap's handles (NIC-1470: a runtime setting).
+      commandAliases: runtime.commandAliases,
       ...(options.firstShared === undefined ? {} : { firstShared: options.firstShared }),
     }),
     // A verify run's environment (NIC-1398), read here in prepare: the run task has no role.

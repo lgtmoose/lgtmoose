@@ -20,7 +20,7 @@ import { handleConversation, type ConversationDeps } from "./conversation.js";
 import { drizzleReplyStore } from "./replies-aws.js";
 import { databasePool, parseSecret, readSecret } from "./database.js";
 import { parseQueuedJob, type DispatchJob, type QueueRecord } from "./dispatch.js";
-import { readCommandAliases, readConversationEnv } from "./env.js";
+import { readConversationEnv } from "./env.js";
 import { outcomeLearner } from "./outcome-learning-aws.js";
 import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
 
@@ -146,7 +146,6 @@ function conversationDeps(): Promise<ConversationParts> {
       store: drizzleConversationStore(db),
       learnings: drizzleLearningStore(db),
       replies: drizzleReplyStore(db),
-      commandAliases: readCommandAliases(process.env),
       ...storedPlan(env.artifactBucket),
       queue: sqsJobQueue(new SQSClient({}), env.jobQueueUrl),
       // The policy the Workflow stack sets only when verify runs are on (NIC-1319); unset, off.
@@ -184,6 +183,7 @@ function conversationDeps(): Promise<ConversationParts> {
         }),
         maxExplanations: runtime.maxExplanations,
         commandHint: runtime.commandHint,
+        commandAliases: runtime.commandAliases,
         shadow: runtime.shadow,
       }),
     };

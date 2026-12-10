@@ -7,7 +7,6 @@ import {
   SECRET_NAMES,
   fetchStatus,
   planModelChecks,
-  runtimeSourceOf,
   verifyRunsPolicy,
   verifyRunsProp,
   type RuntimeConfig,
@@ -55,6 +54,8 @@ import { drizzleReconcileStore, githubReconcile } from "../reconcile-aws.js";
 import {
   RUNTIME_READS,
   batchProviders,
+  chainWith,
+  composeRuntimeSource,
   runtimeWithOverrides,
   sectionsOf,
   ticketsWith,
@@ -172,8 +173,8 @@ async function main(): Promise<void> {
   const personDir = process.env.LGTMOOSE_PERSON_SECRETS_DIR?.trim() || join(secretsDir, "person");
   // Runtime settings (NIC-1408): the file's with the overrides on top, read as each execution,
   // dispatch, conversation batch and scheduled run starts, so a change applies to the next one.
-  // The providers by id (`runtimeSourceOf`), as the runtime schema reads them.
-  const source = runtimeSourceOf(config);
+  // The providers by id, and always an `access` section (`composeRuntimeSource`).
+  const source = composeRuntimeSource(config);
   const runtime = async (reads: readonly string[]) =>
     runtimeWithOverrides(sectionsOf(source, reads), await readSettingOverrides(db));
   const controlFor = (values: RuntimeConfig) => {
@@ -192,7 +193,7 @@ async function main(): Promise<void> {
         bootstrapMaxCostUsd: config.learnings.bootstrapMaxCostUsd,
         repeatThreshold: values.learnings.repeatThreshold,
         budgets: values.budgets,
-        commandAliases: config.commandAliases,
+        commandAliases: values.commandAliases,
         firstShared: firstSharedFor(config),
       }),
       // The access gate: whether a person's secret file is there, never its value.
@@ -207,7 +208,7 @@ async function main(): Promise<void> {
     batchTimeoutMs: BATCH_TIMEOUT_MS,
     maxReplyJudgements: values.maxReplyJudgements,
     maxExplanations: values.maxExplanations,
-    chain: config,
+    chain: chainWith(config, values),
     // The planner writes scenarios only for a repository verify runs may run (NIC-1356).
     ...verifyRunsProp(verifyRunsPolicy(config)),
   });
@@ -345,7 +346,7 @@ async function main(): Promise<void> {
       ...(outcomes === undefined ? {} : { outcomes }),
       replies: drizzleReplyStore(db),
       maxExplanations: values.maxExplanations,
-      commandAliases: config.commandAliases,
+      commandAliases: values.commandAliases,
       commandHint: values.commandHint,
       // `verify-plan` posts a head's stored plan (NIC-1284).
       storedPlan: (key: string) => store.getText(key),
@@ -444,15 +445,18 @@ async function main(): Promise<void> {
     process.stdout.write(`${metricsLine(counts, new Date())}\n`);
   };
   // The learnings sync PR (NIC-838), run daily as on AWS.
-  const learningsSync = async () => ({
-    github: githubLearningsSync(app, { timeoutMs: GITHUB_TIMEOUT_MS, log }),
-    store: drizzleLearningSyncStore(db),
-    learnings: drizzleLearningStore(db),
-    allowedOrgs: config.allowedOrgs,
-    commandAliases: config.commandAliases,
-    shadow: (await runtime(RUNTIME_READS.learningsSync)).shadow,
-    log,
-  });
+  const learningsSync = async () => {
+    const values = await runtime(RUNTIME_READS.learningsSync);
+    return {
+      github: githubLearningsSync(app, { timeoutMs: GITHUB_TIMEOUT_MS, log }),
+      store: drizzleLearningSyncStore(db),
+      learnings: drizzleLearningStore(db),
+      allowedOrgs: config.allowedOrgs,
+      commandAliases: values.commandAliases,
+      shadow: values.shadow,
+      log,
+    };
+  };
   // The runner holds every provider's key already, so it checks API-key models too (NIC-1121).
   const modelChecks = planModelChecks(config).checks;
   // Compose refuses Bedrock providers (`localSettings`), so there's never a Bedrock model here.

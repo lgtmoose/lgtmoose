@@ -11,6 +11,7 @@ import {
   runtimeSettingKeys,
   runtimeSettingRefusal,
   settingAt,
+  type RuntimeSettingKey,
 } from "./runtime-settings.js";
 
 /** The file's budgets as the control tasks get them: parsed, then JSON (`LGTMOOSE_BUDGETS`). */
@@ -155,8 +156,13 @@ describe("runtimeFileOf", () => {
     const file = runtimeFileOf(config);
     expect(file).toMatchObject({ shadow: false, reconcileIntervalMinutes: 60, maxExplanations: 5 });
     expect(file).not.toHaveProperty("budgets");
-    // The providers by id, with no credentials: only their tuning is a setting.
-    expect(file.providers).toEqual({ claude: { harness: "claude-code", auth: "api-key" } });
+    // The providers by id, with no credential: only their tuning is a setting, and their scope
+    // is there for the access rule.
+    expect(file.providers).toEqual({
+      claude: { harness: "claude-code", auth: "api-key", credentials: "shared" },
+    });
+    expect(file).toMatchObject({ commandAliases: [], batchStaggerSeconds: 30 });
+    expect(file).not.toHaveProperty("access");
     expect(file).not.toHaveProperty("tickets");
   });
 });
@@ -203,6 +209,7 @@ describe("provider settings (NIC-1469)", () => {
     expect(applied.config.providers["claude-api"]).toEqual({
       harness: "claude-code",
       auth: "api-key",
+      credentials: "shared",
       models: { deep: "claude-opus-5-5", standard: "claude-sonnet-5" },
       effort: { fast: "medium", deep: "max" },
     });
@@ -277,5 +284,110 @@ describe("provider settings (NIC-1469)", () => {
     );
     if (!applied.success) throw new Error(applied.message);
     expect(applied.config.providers).toEqual({});
+  });
+});
+
+describe("access, command aliases and the batch stagger (NIC-1470)", () => {
+  const providers = (...scopes: ("shared" | "personal")[]) =>
+    Object.fromEntries(
+      scopes.map((credentials, i) => [
+        `p${i}`,
+        {
+          harness: "claude-code",
+          auth: credentials === "personal" ? "oauth-token" : "api-key",
+          credentials,
+        },
+      ]),
+    );
+
+  it("are runtime settings with the deploy schema's descriptions and defaults", () => {
+    for (const key of [
+      "access.whenMissing",
+      "access.whenLimited",
+      "access.bots",
+      "commandAliases",
+      "batchStaggerSeconds",
+    ]) {
+      expect(isRuntimeSettingKey(key), key).toBe(true);
+      expect(runtimeSettingKeys({}), key).toContain(key);
+      expect(runtimeSettingRefusal({}, key), key).toBeUndefined();
+      expect(runtimeSettingInfo(key as RuntimeSettingKey).description, key).toBeTruthy();
+    }
+    expect(runtimeSettingInfo("access.whenMissing").default).toBe("block");
+    expect(runtimeSettingInfo("access.whenLimited").default).toBe("next-personal");
+    expect(runtimeSettingInfo("access.bots").default).toBe("skip");
+    expect(runtimeSettingInfo("commandAliases").default).toEqual([]);
+    expect(runtimeSettingInfo("batchStaggerSeconds").default).toBe(30);
+    // The whole block, and roles, aren't settings: only each choice is.
+    expect(isRuntimeSettingKey("access")).toBe(false);
+    expect(isRuntimeSettingKey("roles.reviewer")).toBe(false);
+  });
+
+  it("fill the rest of access from the file, or the schema's defaults", () => {
+    const fromFile = applyRuntimeSettings(
+      { access: { whenMissing: "notify", whenLimited: "wait", bots: "shared" } },
+      { "access.bots": "skip" },
+    );
+    if (!fromFile.success) throw new Error(fromFile.message);
+    expect(fromFile.config.access).toEqual({
+      whenMissing: "notify",
+      whenLimited: "wait",
+      bots: "skip",
+    });
+    const noBlock = applyRuntimeSettings({}, { "access.whenMissing": "notify" });
+    if (!noBlock.success) throw new Error(noBlock.message);
+    expect(noBlock.config.access).toEqual({
+      whenMissing: "notify",
+      whenLimited: "next-personal",
+      bots: "skip",
+    });
+  });
+
+  it("refuse a value the deploy schema refuses, applying none of it", () => {
+    for (const overrides of [
+      { "access.whenMissing": "allow" },
+      { "access.whenLimited": "" },
+      { "access.bots": true },
+      { "access.whenMissing": "notify", "access.bots": "everyone" },
+      { commandAliases: "lgtmoose" },
+      { commandAliases: ["@lgtmoose"] },
+      { commandAliases: ["a", "b", "c", "d", "e", "f"] },
+      { batchStaggerSeconds: -1 },
+      { batchStaggerSeconds: 121 },
+      { batchStaggerSeconds: 1.5 },
+    ]) {
+      expect(applyRuntimeSettings({}, overrides).success, JSON.stringify(overrides)).toBe(false);
+    }
+  });
+
+  it("refuse an access value that reviews on the shared providers when there are none", () => {
+    const personalOnly = { providers: providers("personal") };
+    for (const [key, value] of [
+      ["access.whenMissing", "notify"],
+      ["access.whenLimited", "shared"],
+      ["access.bots", "shared"],
+    ] as const) {
+      const applied = applyRuntimeSettings(personalOnly, { [key]: value });
+      expect(applied.success, key).toBe(false);
+      if (!applied.success) expect(applied.message).toMatch(/credentials: "shared"/);
+      // With a shared provider, it's allowed.
+      expect(
+        applyRuntimeSettings({ providers: providers("personal", "shared") }, { [key]: value })
+          .success,
+        key,
+      ).toBe(true);
+    }
+    expect(applyRuntimeSettings(personalOnly, { "access.whenLimited": "wait" }).success).toBe(true);
+  });
+
+  it("check the access rule as the deploy file does, legacy personal token included", () => {
+    const legacy = deployConfigSchema.parse({
+      allowedOrgs: ["acme"],
+      providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+      personalCredentials: { claude: true },
+    });
+    expect(applyRuntimeSettings(runtimeFileOf(legacy), { "access.bots": "shared" }).success).toBe(
+      true,
+    );
   });
 });

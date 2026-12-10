@@ -4928,9 +4928,21 @@ describe("runCommand", () => {
       { ...SETTINGS, shadow: true },
     );
     expect(h.tokens.succeeded).toEqual([
-      { runId: RUN_ID, superseded: false, batches: [{ index: 0 }] },
+      { runId: RUN_ID, superseded: false, batches: [{ index: 0 }], staggerSeconds: 0 },
     ]);
     expect(h.tokens.failed).toEqual([]);
+  });
+
+  it("puts the batch stagger it was started with in prepare's output (NIC-1470)", async () => {
+    const h = harness();
+    await runCommand(
+      h.deps,
+      { command: "prepare", executionArn: EXECUTION, job: JSON.stringify(JOB), taskToken: "t" },
+      { ...SETTINGS, shadow: true, batchStaggerSeconds: 45 },
+    );
+    expect(h.tokens.succeeded).toEqual([
+      { runId: RUN_ID, superseded: false, batches: [{ index: 0 }], staggerSeconds: 45 },
+    ]);
   });
 
   const dead = () => Object.assign(new Error("Task Timed Out"), { name: "TaskTimedOut" });

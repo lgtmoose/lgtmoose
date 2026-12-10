@@ -7,7 +7,6 @@ import { describeStatus, errorName, isDeadToken, sendHeartbeat } from "./sfn.js"
 import {
   readBootstrapMaxCost,
   readCommand,
-  readCommandAliases,
   readControlEnv,
   firstSharedFor,
   readEmbeddingsSettings,
@@ -15,7 +14,7 @@ import {
   readTicketSettings,
 } from "./env.js";
 import { runCommand } from "./run.js";
-import { RUNTIME_READS, batchProviders, readRuntimeFile } from "./runtime-settings.js";
+import { RUNTIME_READS, batchProviders, chainWith, readRuntimeFile } from "./runtime-settings.js";
 import { cachedHourlyUsd, fargatePrices } from "./verify-compute.js";
 
 /**
@@ -54,7 +53,6 @@ async function main(): Promise<void> {
     embeddings: readEmbeddingsSettings(process.env),
     tickets: readTicketSettings(process.env),
     ...(cap === undefined ? {} : { bootstrapMaxCostUsd: cap }),
-    commandAliases: readCommandAliases(process.env),
     ...(process.env.LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER?.trim()
       ? { dashboardOriginParameter: process.env.LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER.trim() }
       : {}),
@@ -94,6 +92,8 @@ async function main(): Promise<void> {
         maxReplyJudgements: deps.runtime.maxReplyJudgements,
         maxExplanations: deps.runtime.maxExplanations,
         providers: batchProviders(deps.runtime.providers),
+        batchStaggerSeconds: deps.runtime.batchStaggerSeconds,
+        ...(settings.chain === undefined ? {} : { chain: chainWith(settings.chain, deps.runtime) }),
       },
     );
   } finally {

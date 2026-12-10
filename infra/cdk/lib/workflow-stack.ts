@@ -151,7 +151,10 @@ export interface WorkflowStackProps extends StackProps {
   reviewerModel: string;
   /** Sandbox tasks per review at once. */
   maxConcurrency: number;
-  /** How long batches after the first wait, so they can read its prompt cache. */
+  /**
+   * How long batches after the first wait, so they can read its prompt cache: the deploy file's,
+   * which the control task overrides from the runtime settings (NIC-1470).
+   */
   batchStaggerSeconds: number;
   /** Record reviews instead of posting them to GitHub. */
   shadow: boolean;
@@ -370,6 +373,8 @@ export class WorkflowStack extends Stack {
         LGTMOOSE_MAX_EXPLANATIONS: String(props.maxExplanations ?? 5),
         // A check run that says how to ask for a review names the handle (NIC-1119).
         LGTMOOSE_COMMAND_ALIASES: (props.commandAliases ?? []).join(","),
+        // Prepare's output carries it (with its override) to the batches' wait (NIC-1470).
+        LGTMOOSE_BATCH_STAGGER_SECONDS: String(props.batchStaggerSeconds),
         ...embeddingsEnvironment(embeddings),
         ...ticketsEnvironment(props.tickets),
         LGTMOOSE_MAX_PENDING_LEARNINGS: String(props.maxPendingLearnings ?? 5),
@@ -643,7 +648,6 @@ export class WorkflowStack extends Stack {
       sandboxSubnets: props.sandboxSubnets,
       sandboxSecurityGroup: props.sandboxSecurityGroup,
       maxConcurrency: props.maxConcurrency,
-      batchStaggerSeconds: props.batchStaggerSeconds,
       auditRetention: lean ? RetentionDays.THREE_MONTHS : RetentionDays.ONE_YEAR,
       ...(chainEnv === undefined || handoffKey === undefined
         ? {}

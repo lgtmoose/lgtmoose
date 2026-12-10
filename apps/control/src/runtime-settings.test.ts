@@ -1,10 +1,14 @@
+import { chainConfigEnv, parseDeployConfig, runtimeProvidersOf } from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
 import {
   RUNTIME_READS,
   batchProviders,
+  chainWith,
+  composeRuntimeSource,
   readRuntimeFile,
   readRuntimeFileJson,
   runtimeWithOverrides,
+  sectionsOf,
   ticketsWith,
 } from "./runtime-settings.js";
 
@@ -102,9 +106,12 @@ describe("RUNTIME_READS", () => {
         "learnings",
         "tickets",
         "providers",
+        "commandAliases",
+        "batchStaggerSeconds",
+        "access",
       ],
     ],
-    ["conversation", ["shadow", "maxExplanations", "commandHint", "learnings"]],
+    ["conversation", ["shadow", "maxExplanations", "commandHint", "commandAliases", "learnings"]],
     ["dispatch", ["reviewDebounceSeconds"]],
     [
       "reconcile",
@@ -117,7 +124,7 @@ describe("RUNTIME_READS", () => {
         "learnings",
       ],
     ],
-    ["learningsSync", ["shadow"]],
+    ["learningsSync", ["shadow", "commandAliases"]],
   ] as const)("has the %s reader read exactly its sections", (reader, sections) => {
     expect([...RUNTIME_READS[reader]].sort()).toEqual([...sections].sort());
   });
@@ -252,6 +259,7 @@ describe("provider tuning (NIC-1469)", () => {
     expect(runtime.providers.claude).toEqual({
       harness: "claude-code",
       auth: "api-key",
+      credentials: "shared",
       models: { deep: "claude-opus-5-5", standard: "claude-sonnet-5" },
       effort: { deep: "max" },
       thinkingTokens: { fast: 4096 },
@@ -300,5 +308,137 @@ describe("provider tuning (NIC-1469)", () => {
     expect(() =>
       readRuntimeFile({ LGTMOOSE_RUNTIME_PROVIDERS: "[]" }, RUNTIME_READS.control),
     ).toThrow("LGTMOOSE_RUNTIME_PROVIDERS isn't a JSON object");
+  });
+});
+
+describe("access, command aliases and the batch stagger (NIC-1470)", () => {
+  /** A deploy file with a shared and a personal provider, as the Workflow stack sets it. */
+  const config = parseDeployConfig({
+    allowedOrgs: ["lgtmoose"],
+    providers: [
+      { id: "claude", harness: "claude-code", auth: "api-key" },
+      { id: "mine", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+    ],
+    access: { whenMissing: "block" },
+    commandAliases: ["lgtmoose"],
+    batchStaggerSeconds: 20,
+  });
+  const env = {
+    LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(config),
+    LGTMOOSE_RUNTIME_PROVIDERS: JSON.stringify(runtimeProvidersOf(config)),
+    LGTMOOSE_COMMAND_ALIASES: "lgtmoose",
+    LGTMOOSE_BATCH_STAGGER_SECONDS: "20",
+  };
+
+  it("reads the file's values in the control task, with the overrides on top", () => {
+    const file = readRuntimeFile(env, RUNTIME_READS.control);
+    expect(runtimeWithOverrides(file, {})).toMatchObject({
+      commandAliases: ["lgtmoose"],
+      batchStaggerSeconds: 20,
+      access: { whenMissing: "block", whenLimited: "next-personal", bots: "skip" },
+    });
+    const runtime = runtimeWithOverrides(file, {
+      "access.whenMissing": "notify",
+      "access.bots": "shared",
+      commandAliases: ["lgtmoose", "reviewer"],
+      batchStaggerSeconds: 0,
+    });
+    expect(runtime).toMatchObject({
+      commandAliases: ["lgtmoose", "reviewer"],
+      batchStaggerSeconds: 0,
+      access: { whenMissing: "notify", whenLimited: "next-personal", bots: "shared" },
+    });
+  });
+
+  it("has the conversation Lambda and the learnings sync read the aliases' override", () => {
+    for (const reads of [RUNTIME_READS.conversation, RUNTIME_READS.learningsSync]) {
+      const file = readRuntimeFile(env, reads);
+      expect(runtimeWithOverrides(file, {}).commandAliases).toEqual(["lgtmoose"]);
+      expect(runtimeWithOverrides(file, { commandAliases: [] }).commandAliases).toEqual([]);
+    }
+  });
+
+  it("fails the control task on an access override the deploy schema refuses", () => {
+    const file = readRuntimeFile(env, RUNTIME_READS.control);
+    expect(() => runtimeWithOverrides(file, { "access.whenMissing": "allow" })).toThrow(
+      /whenMissing/,
+    );
+    expect(() => runtimeWithOverrides(file, { batchStaggerSeconds: 121 })).toThrow(
+      /batchStaggerSeconds/,
+    );
+    expect(() => runtimeWithOverrides(file, { commandAliases: ["@lgtmoose"] })).toThrow(
+      /commandAliases/,
+    );
+  });
+
+  it("refuses an access value that needs the shared providers when every provider is personal", () => {
+    const personal = parseDeployConfig({
+      allowedOrgs: ["lgtmoose"],
+      providers: [
+        { id: "mine", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+      access: { whenMissing: "block" },
+    });
+    const file = readRuntimeFile(
+      {
+        LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(personal),
+        LGTMOOSE_RUNTIME_PROVIDERS: JSON.stringify(runtimeProvidersOf(personal)),
+      },
+      RUNTIME_READS.control,
+    );
+    expect(() => runtimeWithOverrides(file, { "access.whenLimited": "shared" })).toThrow(
+      /no provider with credentials: "shared"/,
+    );
+    expect(runtimeWithOverrides(file, { "access.whenLimited": "wait" }).access?.whenLimited).toBe(
+      "wait",
+    );
+  });
+
+  it("puts the runtime settings' access in the chain config the access gate reads", () => {
+    const runtime = runtimeWithOverrides(readRuntimeFile(env, RUNTIME_READS.control), {
+      "access.whenMissing": "notify",
+    });
+    const chain = chainWith(config, runtime);
+    expect(chain.access).toEqual({
+      whenMissing: "notify",
+      whenLimited: "next-personal",
+      bots: "skip",
+    });
+    expect(chain.providers).toBe(config.providers);
+    // A task with no access section keeps the chain's own.
+    expect(chainWith(config, runtimeWithOverrides({}, {}))).toBe(config);
+  });
+
+  it("applies an access override in the compose runner when the deploy file has no access block", () => {
+    const noBlock = parseDeployConfig({
+      allowedOrgs: ["lgtmoose"],
+      providers: [
+        { id: "claude", harness: "claude-code", auth: "api-key" },
+        { id: "mine", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+    });
+    expect(noBlock.access).toBeUndefined();
+    // As the compose runner reads its control sections for each execution (local/main.ts).
+    const values = runtimeWithOverrides(
+      sectionsOf(composeRuntimeSource(noBlock), RUNTIME_READS.control),
+      { "access.whenMissing": "notify" },
+    );
+    expect(chainWith(noBlock, values).access).toEqual({
+      whenMissing: "notify",
+      whenLimited: "next-personal",
+      bots: "skip",
+    });
+    // With no override, the deploy file's (none) stands.
+    const plain = runtimeWithOverrides(
+      sectionsOf(composeRuntimeSource(noBlock), RUNTIME_READS.control),
+      {},
+    );
+    expect(chainWith(noBlock, plain).access).toBeUndefined();
+  });
+
+  it("leaves access out where the stack sets no personal providers", () => {
+    const file = readRuntimeFile({}, RUNTIME_READS.control);
+    expect(runtimeWithOverrides(file, {}).access).toBeUndefined();
+    expect(runtimeWithOverrides(file, {}).batchStaggerSeconds).toBe(30);
   });
 });

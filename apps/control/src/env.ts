@@ -189,6 +189,11 @@ export interface ReviewSettings {
   providers?: Record<string, ProviderTuning>;
   /** `LGTMOOSE_BATCH_TIMEOUT_MS`: how long one batch's model run may take. */
   batchTimeoutMs: number;
+  /**
+   * `batchStaggerSeconds` with its override (NIC-1470): prepare's output carries it, and the
+   * review workflow's batches after the first wait it. Left out: none wait.
+   */
+  batchStaggerSeconds?: number;
   /** `LGTMOOSE_SHADOW`: record reviews instead of posting them. Anything but "false" is on. */
   shadow: boolean;
   /**

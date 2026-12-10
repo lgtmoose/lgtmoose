@@ -212,11 +212,6 @@ export interface ReviewWorkflowProps {
    * credential allows fewer (its `limit`).
    */
   maxConcurrency: number;
-  /**
-   * Seconds batches after the first wait before their first state. 0 starts them all at once.
-   * The wait lets the first batch write the shared prompt into the cache.
-   */
-  batchStaggerSeconds: number;
   /** How long the broker's audit log is kept. */
   auditRetention: RetentionDays;
   /**
@@ -302,18 +297,22 @@ export interface ReviewProvider {
  * The cross-file pass still goes in `afterBatches`, between the verifier and post.
  */
 /**
- * Batch 0 starts immediately. Every later batch waits `seconds`, so the first batch can write
- * the shared prompt into the cache before the others send the same prefix. `0` starts them all
- * at once.
+ * Batch 0 starts immediately. Every later batch waits `$.stagger` seconds (prepare's
+ * `staggerSeconds`: `batchStaggerSeconds` with its override, read as the run starts, NIC-1470),
+ * so the first batch can write the shared prompt into the cache before the others send the same
+ * prefix. `0` starts them all at once.
  */
-function staggeredStart(scope: Construct, batch: IChainable, seconds: number): IChainable {
-  if (seconds === 0) return batch;
-  const stagger = new Wait(scope, "Stagger", {
-    time: WaitTime.duration(Duration.seconds(seconds)),
-  });
+function staggeredStart(scope: Construct, batch: IChainable): IChainable {
+  const stagger = new Wait(scope, "Stagger", { time: WaitTime.secondsPath("$.stagger") });
   stagger.next(batch);
   return new Choice(scope, "Stagger?")
-    .when(Condition.numberGreaterThan("$.index", 0), stagger)
+    .when(
+      Condition.and(
+        Condition.numberGreaterThan("$.index", 0),
+        Condition.numberGreaterThan("$.stagger", 0),
+      ),
+      stagger,
+    )
     .otherwise(batch);
 }
 
@@ -539,6 +538,7 @@ export class ReviewWorkflow extends Construct {
       itemSelector: {
         runId: JsonPath.stringAt("$.prepared.runId"),
         index: JsonPath.numberAt("$$.Map.Item.Value.index"),
+        stagger: JsonPath.numberAt("$.prepared.staggerSeconds"),
         // The batch as prepare listed it: with `person` when it tries the PR author's own token
         // first (`PrepareOutput.batches`). The whole item, which is always there, so a batch
         // without one reads no missing path.
@@ -546,7 +546,7 @@ export class ReviewWorkflow extends Construct {
       },
       resultPath: JsonPath.DISCARD,
     });
-    batches.itemProcessor(staggeredStart(this, batch, props.batchStaggerSeconds));
+    batches.itemProcessor(staggeredStart(this, batch));
 
     const post = runControl(
       "Post",

@@ -417,6 +417,33 @@ export function checkReconcileLookback(
   }
 }
 
+/**
+ * Only personal providers is allowed: the access gate turns away a bot's, a fork's or a PR whose
+ * author has nothing stored, and a batch that waits on its author never uses the shared
+ * providers. Only the access values that send a PR to the shared providers need one. Also checked
+ * on the runtime settings (`runtimeConfigSchema`), where `access` can be overridden.
+ */
+export function checkAccessProviders(
+  access: { whenMissing: string; whenLimited: string; bots: string } | undefined,
+  personal: number,
+  shared: number,
+  ctx: z.RefinementCtx,
+): void {
+  if (access === undefined || personal === 0 || shared > 0) return;
+  for (const [key, value] of [
+    ["whenMissing", access.whenMissing === "notify" ? "notify" : undefined],
+    ["whenLimited", access.whenLimited === "shared" ? "shared" : undefined],
+    ["bots", access.bots === "shared" ? "shared" : undefined],
+  ] as const) {
+    if (value === undefined) continue;
+    ctx.addIssue({
+      code: "custom",
+      path: ["access", key],
+      message: `"${value}" reviews on the shared providers, and there's no provider with credentials: "shared"`,
+    });
+  }
+}
+
 export const deployConfigSchema = z
   .object({
     region: z
@@ -920,24 +947,7 @@ export const deployConfigSchema = z
           'personalCredentials is replaced by providers with credentials: "personal": remove it',
       });
     }
-    // Only personal providers is allowed: the access gate turns away a bot's, a fork's or a PR
-    // whose author has nothing stored, and a batch that waits on its author never uses the shared
-    // providers. Only the access values that send a PR to the shared providers need one.
-    if (config.access !== undefined && personal.length > 0 && shared.length === 0) {
-      const access = config.access;
-      for (const [key, value] of [
-        ["whenMissing", access.whenMissing === "notify" ? "notify" : undefined],
-        ["whenLimited", access.whenLimited === "shared" ? "shared" : undefined],
-        ["bots", access.bots === "shared" ? "shared" : undefined],
-      ] as const) {
-        if (value === undefined) continue;
-        ctx.addIssue({
-          code: "custom",
-          path: ["access", key],
-          message: `"${value}" reviews on the shared providers, and there's no provider with credentials: "shared"`,
-        });
-      }
-    }
+    checkAccessProviders(config.access, personal.length, shared.length, ctx);
     // The verify runner's image (NIC-1358): a release's needs its digest, only with verify runs.
     if (
       config.verify?.enabled === true &&

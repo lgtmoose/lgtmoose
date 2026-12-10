@@ -320,6 +320,57 @@ describe("a provider's settings (NIC-1469)", () => {
   });
 });
 
+describe("access, command aliases and the batch stagger (NIC-1470)", () => {
+  const ALIASES = "commandAliases";
+  const MISSING = "access.whenMissing";
+  const STAGGER = "batchStaggerSeconds";
+  const more = (): Setting[] => [
+    ...settings(),
+    { key: ALIASES, value: ["lgtmoose"], source: "file", default: [], description: "Aliases." },
+    { key: STAGGER, value: 30, source: "file", default: 30, description: "Stagger." },
+    { key: MISSING, value: "block", source: "file", default: "block", description: "Missing." },
+  ];
+  const text = (key: string) => within(row(key)).getByRole("textbox") as HTMLInputElement;
+
+  it("groups access on its own, and shows the aliases comma-separated", () => {
+    renderPage(<SettingsPage settings={more()} owner={true} login="ada" />);
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(headings).toEqual(["budgets", "budgets.perPullRequest", "general", "access"]);
+    expect(text(ALIASES).value).toBe("lgtmoose");
+    expect(text(MISSING).value).toBe("block");
+    expect(field(STAGGER)).toBeTruthy();
+  });
+
+  it("saves the aliases as a list, none when empty, and an access choice as text", async () => {
+    const sent = stubApi({
+      [`PUT /api/settings/${ALIASES}`]: {
+        body: { key: ALIASES, value: [], source: "database" },
+      },
+      [`PUT /api/settings/${MISSING}`]: {
+        body: { key: MISSING, value: "notify", source: "database" },
+      },
+    });
+    renderPage(<SettingsPage settings={more()} owner={true} login="ada" />);
+    fireEvent.change(text(ALIASES), { target: { value: "lgtmoose, reviewer" } });
+    fireEvent.click(button(ALIASES, "Save"));
+    await waitFor(() => expect(button(ALIASES, "Reset to file")).toBeTruthy());
+    fireEvent.change(text(ALIASES), { target: { value: " " } });
+    fireEvent.click(button(ALIASES, "Save"));
+    fireEvent.change(text(MISSING), { target: { value: "notify" } });
+    fireEvent.click(button(MISSING, "Save"));
+    await waitFor(() => expect(button(MISSING, "Reset to file")).toBeTruthy());
+    expect(sent).toEqual([
+      {
+        method: "PUT",
+        path: `/api/settings/${ALIASES}`,
+        body: { value: ["lgtmoose", "reviewer"] },
+      },
+      { method: "PUT", path: `/api/settings/${ALIASES}`, body: { value: [] } },
+      { method: "PUT", path: `/api/settings/${MISSING}`, body: { value: "notify" } },
+    ]);
+  });
+});
+
 describe("when a stored override is invalid (NIC-1452)", () => {
   const ERROR =
     "the stored settings are invalid, so none can be shown: ✖ Too small (overrides stored: budgets.monthlyUsd, shadow)";
