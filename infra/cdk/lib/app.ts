@@ -13,6 +13,7 @@ import {
   providerChain,
   roleProvider,
   runtimeFileOf,
+  runtimeProvidersOf,
   sharedProviders,
   verifyRunsPolicy,
   verifyRunsProp,
@@ -176,6 +177,7 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
       isTrue(app.node.tryGetContext(CDK_CONTEXT.allowUnverifiedGrokBuild)),
     images: config.images,
     chain: config,
+    runtimeProviders: runtimeProvidersOf(config),
     dashboard: config.dashboard,
   });
   workflow.addDependency(data);

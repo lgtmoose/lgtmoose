@@ -602,11 +602,22 @@ export function pullRequestUrl(repo: string, number: number): string | undefined
 
 /**
  * A runtime setting's group: its key up to the last dot, such as `budgets.prices.fast`. Keys
- * with no dot, such as `shadow`, are "general".
+ * with no dot, such as `shadow`, are "general". A provider's settings are one group per provider,
+ * such as `providers.claude` (NIC-1469).
  */
 export function settingGroup(key: string): string {
+  const provider = /^(providers\.[^.]+)\./.exec(key);
+  if (provider?.[1] !== undefined) return provider[1];
   const dot = key.lastIndexOf(".");
   return dot === -1 ? "general" : key.slice(0, dot);
+}
+
+/**
+ * Whether a setting takes text: a provider's model or effort (NIC-1469). The API checks the
+ * value; the others are switches or numbers.
+ */
+export function isTextSetting(key: string): boolean {
+  return /^providers\.[^.]+\.(models|effort)\.[^.]+$/.test(key);
 }
 
 /** A setting's value for the page: "not set" for none, JSON for anything that isn't a string. */

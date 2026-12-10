@@ -20,17 +20,28 @@ export const SETTINGS_HELP = `Usage:
   ${CLI} settings unset <key>
 
 Runtime settings (budgets, shadow mode, the reply and explain limits, the push wait, the
-reconciler's lookback, and the feedback, learnings and ticket limits), changed without a redeploy,
-through the deployment's dashboard API. The deploy config stays the default; a value set here
-overrides it until it's unset. Work that starts after the change uses it (the next review step,
-comment, push or reconcile run); work already running doesn't.
+reconciler's lookback, the feedback, learnings and ticket limits, and each provider's model,
+effort and thinking cap per tier), changed without a redeploy, through the deployment's dashboard
+API. The deploy config stays the default; a value set here overrides it until it's unset. Work
+that starts after the change uses it (the next review step, comment, push or reconcile run; for a
+provider setting, the next batch); work already running doesn't.
 
   list          Every runtime setting: its value, and whether it comes from the deploy config
                 (file) or was set here (database).
   get <key>     One setting, with its default and what it does.
-  set <k> <v>   Override a setting. <value> is JSON: 250, 0.5 or false. It's checked against
-                the deploy config's schema and rules, and refused if invalid.
+  set <k> <v>   Override a setting. <value> is JSON: 250, 0.5, false, or a quoted string such
+                as '"opus"'. It's checked against the deploy config's schema and rules, and
+                refused if invalid.
   unset <key>   Remove the override: the deploy config's value applies again.
+
+A provider's settings are providers.<id>.<models|effort|thinkingTokens>.<fast|standard|deep>,
+with <id> as in the deploy config's providers. Adding a provider, or changing its harness, auth
+or credentials, takes a redeploy; so do a Bedrock or Vertex provider's models. For example:
+
+  ${CLI} settings set providers.claude.models.standard '"claude-sonnet-5"'
+  ${CLI} settings set providers.claude.effort.deep '"max"'
+  ${CLI} settings set providers.claude.thinkingTokens.fast 4096
+  ${CLI} settings unset providers.claude.models.standard
 
 Reading needs membership of an allowed org; changing needs an owner of one. Every change is
 logged with who made it and the old and new value.
@@ -79,7 +90,7 @@ async function listAll(deps: FindingsDeps, base: string): Promise<Setting[]> {
 }
 
 function keyPath(key: string): string {
-  if (!/^[A-Za-z0-9.]{1,200}$/.test(key)) throw new UsageError(`Not a setting key: ${key}`);
+  if (!/^[A-Za-z0-9.-]{1,200}$/.test(key)) throw new UsageError(`Not a setting key: ${key}`);
   return `/api/settings/${key}`;
 }
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { EffortLevel } from "@lgtmoose/config";
+import { DEFAULT_TIER_EFFORT, type EffortLevel } from "@lgtmoose/config";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -64,15 +64,11 @@ export interface ClaudeCodeHarnessOptions {
 }
 
 /**
- * Claude Code's `--effort` per tier. Without the flag the CLI picks its own default, which on
- * some models thinks too little to find anything. The CLI drops the flag for a model without
- * effort support and lowers a level the model doesn't have, so it's safe on every model.
+ * Claude Code's `--effort` per tier (`DEFAULT_TIER_EFFORT`, which the dashboard shows as the
+ * default). The CLI drops the flag for a model without effort support and lowers a level the
+ * model doesn't have, so it's safe on every model.
  */
-export const CLAUDE_EFFORT: Readonly<Record<ModelTier, EffortLevel>> = {
-  fast: "low",
-  standard: "high",
-  deep: "xhigh",
-};
+export const CLAUDE_EFFORT: Readonly<Record<ModelTier, EffortLevel>> = DEFAULT_TIER_EFFORT;
 
 /** The run's effort: the provider's for the tier, else `CLAUDE_EFFORT`. A run without a tier is standard. */
 export function claudeEffort(

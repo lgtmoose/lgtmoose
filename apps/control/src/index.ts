@@ -15,7 +15,7 @@ import {
   readTicketSettings,
 } from "./env.js";
 import { runCommand } from "./run.js";
-import { RUNTIME_READS, readRuntimeFile } from "./runtime-settings.js";
+import { RUNTIME_READS, batchProviders, readRuntimeFile } from "./runtime-settings.js";
 import { cachedHourlyUsd, fargatePrices } from "./verify-compute.js";
 
 /**
@@ -93,6 +93,7 @@ async function main(): Promise<void> {
         shadow: deps.runtime.shadow,
         maxReplyJudgements: deps.runtime.maxReplyJudgements,
         maxExplanations: deps.runtime.maxExplanations,
+        providers: batchProviders(deps.runtime.providers),
       },
     );
   } finally {

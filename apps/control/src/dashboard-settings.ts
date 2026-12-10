@@ -1,9 +1,10 @@
 import {
-  RUNTIME_SETTING_KEYS,
   applyRuntimeSettings,
   budgetsSchema,
   isRuntimeSettingKey,
   runtimeSettingInfo,
+  runtimeSettingKeys,
+  runtimeSettingRefusal,
   settingAt,
   type Budgets,
 } from "@lgtmoose/config";
@@ -25,8 +26,10 @@ import { budgetsWithOverrides } from "./spend.js";
  * - `PUT /api/settings/{key}` with `{"value": …}` sets an override; `DELETE` removes it, so the
  *   file's value applies again. Only an owner of an allowed org, and with a token, only a token
  *   GitHub shows can administer orgs (NIC-1414). A `PUT` is checked against the merged config
- *   before it's stored, and refused with zod's message if it's invalid. A `DELETE` isn't, so an
- *   override a later release made invalid can always be removed.
+ *   before it's stored, and refused with zod's message if it's invalid, or with why the
+ *   deployment has no such setting (`runtimeSettingRefusal`: a provider setting for a provider the
+ *   deploy file doesn't have, say). A `DELETE` isn't, so an override a later release made invalid,
+ *   or one for a provider since removed, can always be removed.
  * - Every change is recorded in `setting_events` (in the same transaction, with the overrides
  *   before and after, who, and whether by session or token) and logged (`dashboard setting
  *   changed`) with who, the key, and the effective value before and after.
@@ -50,7 +53,8 @@ export interface SettingsStore {
   ): Promise<{ refused: string } | { before: { value: unknown } | undefined }>;
 }
 
-const SETTING_PATH = /^\/api\/settings\/([A-Za-z0-9.]{1,200})$/;
+/** A key such as `budgets.monthlyUsd`, or `providers.claude-api.models.standard` (NIC-1469). */
+const SETTING_PATH = /^\/api\/settings\/([A-Za-z0-9.-]{1,200})$/;
 /** The longest PUT body: a setting is one small JSON value. */
 const MAX_BODY = 4 * 1024;
 
@@ -116,10 +120,11 @@ async function listSettings(deps: DashboardDeps, store: SettingsStore): Promise<
       stored: keys.filter(isRuntimeSettingKey),
     });
   }
+  const file = fileConfig(deps);
   return json(200, {
-    settings: RUNTIME_SETTING_KEYS.map((key) => {
+    settings: runtimeSettingKeys(file).map((key) => {
       const row = rows.find((stored) => stored.key === key);
-      const info = runtimeSettingInfo(key);
+      const info = runtimeSettingInfo(key, file);
       return {
         key,
         value: settingAt(applied.config, key) ?? null,
@@ -166,6 +171,8 @@ async function changeSetting(
     if (value === undefined) return json(400, { error: 'give the new value as {"value": …}' });
   }
   const file = fileConfig(deps);
+  const refused = body === undefined ? undefined : runtimeSettingRefusal(file, key);
+  if (refused !== undefined) return json(400, { error: refused });
   const fromFile = applyRuntimeSettings(file, {});
   const fileValue = fromFile.success ? settingAt(fromFile.config, key) : undefined;
   // A removal brings back the file's value.

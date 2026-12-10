@@ -1317,3 +1317,33 @@ describe("the access gate in the prepare step", () => {
     expect(next.credentialsNotice).toBeUndefined();
   });
 });
+
+describe("provider tuning in the batch inputs (NIC-1469)", () => {
+  it("puts the providers' tuning, runtime settings included, in every batch input", async () => {
+    const providers = {
+      codex: { models: { fast: "", standard: "gpt-5-codex", deep: "" } },
+      claude: {
+        models: { fast: "haiku", standard: "claude-sonnet-5", deep: "opus" },
+        effort: { standard: "medium" as const },
+        thinkingTokens: { deep: 8192 },
+      },
+    };
+    const h = harness({ stored: ["codex"] });
+    const output = await prepare(h.deps, job(), EXECUTION, settings(PERSONAL, { providers }));
+    expect(output.batches.length).toBeGreaterThan(0);
+    for (const batch of output.batches) {
+      const input = JSON.parse(h.objects.get(runKeys(runId(1)).batchInput(batch.index)) ?? "{}");
+      expect(input).toMatchObject({ model: "sonnet", providers });
+    }
+  });
+
+  it("leaves them out with none, as inputs were before", async () => {
+    const h = harness({ stored: ["codex"] });
+    const output = await prepare(h.deps, job(), EXECUTION, settings(PERSONAL, { providers: {} }));
+    const [first] = output.batches;
+    const input = JSON.parse(
+      h.objects.get(runKeys(runId(1)).batchInput(first?.index ?? -1)) ?? "{}",
+    );
+    expect(input).not.toHaveProperty("providers");
+  });
+});

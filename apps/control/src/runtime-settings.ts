@@ -1,4 +1,13 @@
-import { RUNTIME_FILE_ENV, applyRuntimeSettingsTo, type RuntimeConfig } from "@lgtmoose/config";
+import {
+  RUNTIME_FILE_ENV,
+  RUNTIME_PROVIDERS_ENV,
+  TIERS,
+  applyRuntimeSettingsTo,
+  modelFor,
+  type RuntimeConfig,
+  type Tier,
+} from "@lgtmoose/config";
+import type { ProviderTuning } from "@lgtmoose/pipeline";
 import { readCommandHint, type TicketSettings } from "./env.js";
 import { readBudgets } from "./spend.js";
 
@@ -23,7 +32,15 @@ export function runtimeWithOverrides(
  * that a later release made invalid fails only the components that read it.
  */
 export const RUNTIME_READS = {
-  control: ["budgets", "shadow", "maxReplyJudgements", "maxExplanations", "learnings", "tickets"],
+  control: [
+    "budgets",
+    "shadow",
+    "maxReplyJudgements",
+    "maxExplanations",
+    "learnings",
+    "tickets",
+    "providers",
+  ],
   conversation: ["shadow", "maxExplanations", "commandHint", "learnings"],
   dispatch: ["reviewDebounceSeconds"],
   reconcile: [
@@ -76,6 +93,8 @@ export function readRuntimeFile(env: Env, sections: readonly string[]): Record<s
         maxPendingPerAuthor: number("LGTMOOSE_MAX_PENDING_LEARNINGS"),
         repeatThreshold: number("LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD"),
       },
+      // The providers' per-tier tuning, which prepare puts in each batch input (NIC-1469).
+      providers: jsonObject(env, RUNTIME_PROVIDERS_ENV),
       ...(env.LGTMOOSE_TICKETS?.trim() === "linear"
         ? {
             tickets: {
@@ -111,16 +130,55 @@ export function ticketsWith(
  * object fails the Lambda at start, rather than showing values the file doesn't set.
  */
 export function readRuntimeFileJson(env: Env): Record<string, unknown> {
-  const text = env[RUNTIME_FILE_ENV]?.trim() ?? "";
+  return jsonObject(env, RUNTIME_FILE_ENV);
+}
+
+/** A variable holding a JSON object; unset or empty is `{}`. Anything else throws. */
+function jsonObject(env: Env, name: string): Record<string, unknown> {
+  const text = env[name]?.trim() ?? "";
   if (text === "") return {};
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    throw new Error(`${RUNTIME_FILE_ENV} isn't valid JSON.`);
+    throw new Error(`${name} isn't valid JSON.`);
   }
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error(`${RUNTIME_FILE_ENV} isn't a JSON object.`);
+    throw new Error(`${name} isn't a JSON object.`);
   }
   return value as Record<string, unknown>;
+}
+
+/**
+ * A tier's model as the task definitions run it: its own, else the CLI's (empty). Deep without
+ * its own keeps the standard tier's, as the verifier chains override `LGTMOOSE_MODEL` only with
+ * a deep model they have.
+ */
+function tierModel(provider: RuntimeConfig["providers"][string], tier: Tier): string {
+  const own = modelFor(provider, tier);
+  if (own !== undefined) return own;
+  return tier === "deep" ? (modelFor(provider, "standard") ?? "") : "";
+}
+
+/**
+ * The providers' tuning as each batch input carries it (`BatchInput.providers`, NIC-1469): the
+ * runtime settings' `models`, `effort` and `thinkingTokens`, with each tier's model worked out as
+ * the task definitions work out `LGTMOOSE_MODEL` (`tierModel`). A sandbox task takes
+ * its own provider's over its task definition's.
+ */
+export function batchProviders(
+  providers: RuntimeConfig["providers"],
+): Record<string, ProviderTuning> {
+  return Object.fromEntries(
+    Object.entries(providers).map(([id, provider]) => [
+      id,
+      {
+        models: Object.fromEntries(TIERS.map((tier) => [tier, tierModel(provider, tier)])),
+        ...(provider.effort === undefined ? {} : { effort: provider.effort }),
+        ...(provider.thinkingTokens === undefined
+          ? {}
+          : { thinkingTokens: provider.thinkingTokens }),
+      },
+    ]),
+  );
 }

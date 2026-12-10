@@ -33,7 +33,7 @@ LGTMoose's approval may not count towards GitHub's required reviews: see [Provid
 
 ## Reviews approve with no findings on a first-party model
 
-If reviews on a Claude token or API key approve almost every time, finish in a few seconds and their transcripts show no tool calls, the model is thinking too little. LGTMoose passes Claude Code `--effort high` for reviews; an older LGTMoose passed none, and the CLI's own default can be lower on newer models. Upgrade, or raise `providers[].effort.standard` to `xhigh` (see the [configuration reference](configuration.md)). Claude Code skips effort on a model without it, such as Haiku 4.5.
+If reviews on a Claude token or API key approve almost every time, finish in a few seconds and their transcripts show no tool calls, the model is thinking too little. LGTMoose passes Claude Code `--effort high` for reviews; an older LGTMoose passed none, and the CLI's own default can be lower on newer models. Upgrade, or raise `providers[].effort.standard` to `xhigh` (see the [configuration reference](configuration.md)), or, without a redeploy, `pnpm lgtmoose settings set providers.<id>.effort.standard '"xhigh"'` ([Runtime settings](commands.md#runtime-settings-lgtmoose-settings)). Claude Code skips effort on a model without it, such as Haiku 4.5.
 
 ## Model credentials
 

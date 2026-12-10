@@ -15,16 +15,25 @@ export {
 } from "./budgets.js";
 export { ConfigError, type ConfigIssue } from "./errors.js";
 export {
+  PROVIDER_SETTING_FIELDS,
   RUNTIME_FILE_ENV,
+  RUNTIME_PROVIDERS_ENV,
   RUNTIME_SETTING_KEYS,
   applyRuntimeSettings,
   applyRuntimeSettingsTo,
   isRuntimeSettingKey,
+  providerSettingOf,
   runtimeFileOf,
   runtimeConfigSchema,
+  runtimeProvidersOf,
   runtimeSettingInfo,
+  runtimeSettingKeys,
+  runtimeSettingRefusal,
+  runtimeSourceOf,
   settingAt,
+  type ProviderSettingField,
   type RuntimeConfig,
+  type RuntimeProvider,
   type RuntimeSettingKey,
 } from "./runtime-settings.js";
 export {
@@ -78,6 +87,7 @@ export {
   type ChainDecision,
   type CredentialScope,
   type PullAuthor,
+  DEFAULT_TIER_EFFORT,
   DEFAULT_TIER_MODELS,
   EFFORT_ENV,
   EFFORT_LEVELS,

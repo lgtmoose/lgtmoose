@@ -75,12 +75,16 @@ function setup(options: Setup = {}) {
     if (path === "/runs/checkout.tar.gz") return new Response(new Uint8Array([1, 2, 3]));
     return Response.json(objects[path]);
   }) as typeof fetch;
+  const tunings: unknown[] = [];
   const harness = (
     transcripts: TranscriptStore,
     onAuthRefreshed: (credential: string) => Promise<void>,
+    _handedOver?: unknown,
+    tuning?: unknown,
   ): Harness => ({
     id: "fake",
     run: async <T>(run: HarnessRunOptions<T>) => {
+      tunings.push(tuning);
       runs.push(run as HarnessRunOptions<unknown>);
       if (options.refreshed !== undefined) await onAuthRefreshed(options.refreshed);
       await transcripts.put(TRANSCRIPT, "{}\n");
@@ -124,7 +128,7 @@ function setup(options: Setup = {}) {
     workDir: "/work",
     log: (message, fields) => logs.push(`${message} ${JSON.stringify(fields ?? {})}`),
   };
-  return { deps, puts, runs, extracted, dropped, downloaded, logs };
+  return { deps, puts, runs, tunings, extracted, dropped, downloaded, logs };
 }
 
 describe("runSandboxBatch", () => {
@@ -283,6 +287,84 @@ describe("runSandboxBatch", () => {
     expect(s.runs[0]).toMatchObject({ model: "opus", tier: "deep" });
     expect(output).toMatchObject({ index: 8, verdicts: [{ id: "F1", confirmed: true }] });
     expect(output.findings).toBeUndefined();
+  });
+
+  describe("with the input's provider tuning (NIC-1469)", () => {
+    const providers = {
+      claude: {
+        models: { fast: "claude-haiku-5", standard: "claude-sonnet-5", deep: "claude-opus-5-5" },
+        effort: { deep: "max" },
+        thinkingTokens: { standard: 4096, deep: 16_384 },
+      },
+      other: { models: { fast: "x", standard: "y", deep: "z" } },
+    };
+    const input = (extra: object = {}) => ({
+      version: 1,
+      runId: RUN_ID,
+      index: 1,
+      prompt: "Review src/total.ts",
+      model: "sonnet",
+      timeoutMs: 60_000,
+      providers,
+      ...extra,
+    });
+    /** A task definition's values, which the input's tuning comes before. */
+    const fromEnv = (deps: SandboxDeps) => {
+      deps.model = "opus";
+      deps.fastModel = "haiku";
+      deps.thinkingTokens = 2048;
+      deps.fastThinkingTokens = 1024;
+    };
+
+    it("runs its own provider's model and thinking cap for the batch's tier, over its task definition's", async () => {
+      for (const [extra, model, cap] of [
+        [{}, "claude-sonnet-5", 4096],
+        [{ role: "judge", tier: "fast" }, "claude-haiku-5", undefined],
+        [{ role: "verifier", tier: "deep" }, "claude-opus-5-5", 16_384],
+      ] as const) {
+        const s = setup({
+          input: input(extra),
+          ...("role" in extra && extra.role === "judge"
+            ? { output: { kind: "fixed", fixed_at_head: false, line: 3, text: "Done." } }
+            : {}),
+          ...("role" in extra && extra.role === "verifier" ? { output: { verdicts: [] } } : {}),
+        });
+        fromEnv(s.deps);
+        s.deps.providerId = "claude";
+        await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+        expect(s.runs[0]?.model, JSON.stringify(extra)).toBe(model);
+        expect(s.runs[0]?.thinkingTokens, JSON.stringify(extra)).toBe(cap);
+        // The harness gets the tuning, whose effort replaces the task definition's.
+        expect(s.tunings[0]).toEqual(providers.claude);
+      }
+    });
+
+    it("keeps its task definition's values for an input without its provider, or without tuning", async () => {
+      for (const [id, body] of [
+        ["codex", input()],
+        ["claude", input({ providers: undefined })],
+        [undefined, input()],
+      ] as const) {
+        const s = setup({ input: JSON.parse(JSON.stringify(body)) as object });
+        fromEnv(s.deps);
+        if (id !== undefined) s.deps.providerId = id;
+        await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+        expect(s.runs[0]).toMatchObject({ model: "opus", thinkingTokens: 2048 });
+        expect(s.tunings[0]).toBeUndefined();
+      }
+    });
+
+    it("runs the CLI's own model for an empty one", async () => {
+      const s = setup({
+        input: input({ providers: { claude: { models: { standard: "" } } } }),
+      });
+      fromEnv(s.deps);
+      s.deps.providerId = "claude";
+      await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+      expect(s.runs[0]?.model).toBe("");
+      // The tuning sets no cap: the model's own, not the task definition's.
+      expect(s.runs[0]?.thinkingTokens).toBeUndefined();
+    });
   });
 
   it("runs a recheck batch on the fast model, and writes its verdicts", async () => {

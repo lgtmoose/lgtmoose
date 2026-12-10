@@ -8,6 +8,7 @@ import {
   type Harness,
   type TranscriptStore,
 } from "@lgtmoose/harness";
+import type { ProviderTuning } from "@lgtmoose/pipeline";
 import type { SandboxEnv } from "./env.js";
 
 /** The first executable named `name` on `path`, if any. */
@@ -24,6 +25,23 @@ function onPath(name: string, path: string | undefined): string | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * The harness settings for a batch: the batch input's tuning for this provider replaces the task
+ * definition's effort (`LGTMOOSE_EFFORT`, …), even where it sets none, so a runtime setting
+ * removed goes back to the deploy file's, which prepare puts in the input (NIC-1469). Without
+ * tuning, as for an input written before it: the task definition's.
+ */
+export function withTuning(
+  env: Pick<SandboxEnv, "harness" | "effort">,
+  tuning: ProviderTuning | undefined,
+): Pick<SandboxEnv, "harness" | "effort"> {
+  if (tuning === undefined) return env;
+  return {
+    harness: env.harness,
+    ...(tuning.effort === undefined ? {} : { effort: tuning.effort }),
+  };
 }
 
 /**

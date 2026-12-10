@@ -11,7 +11,7 @@ import { keyHandoffOpener, kmsHandoffOpener } from "./handoff.js";
 import { dropSymlinks } from "./checkout.js";
 import { credentialEnv, harnessEnv, personalHarnessEnv } from "./credential.js";
 import { readSandboxEnv } from "./env.js";
-import { buildHarness } from "./harness.js";
+import { buildHarness, withTuning } from "./harness.js";
 import { localBatchFetch } from "./local-io.js";
 
 /** Writable volumes on the task; the root filesystem is read-only. */
@@ -78,14 +78,21 @@ async function main(): Promise<void> {
       extract,
       dropSymlinks,
       ...(handoff === undefined ? {} : { handoff }),
-      harness: (transcripts, onAuthRefreshed, handedOver): Harness => {
+      harness: (transcripts, onAuthRefreshed, handedOver, tuning): Harness => {
         // Only the CLI's own environment ever holds the person's credential, and it gets no AWS
         // credentials: the task role may decrypt handoffs.
         const harnessVars =
           providerVars ?? personalHarnessEnv(process.env, env.harness, handedOver);
-        return buildHarness(env, harnessVars, transcripts, onAuthRefreshed, TMP);
+        return buildHarness(
+          withTuning(env, tuning),
+          harnessVars,
+          transcripts,
+          onAuthRefreshed,
+          TMP,
+        );
       },
       workDir: WORK,
+      providerId: env.providerId,
       ...(env.model === undefined ? {} : { model: env.model }),
       ...(env.fastModel === undefined ? {} : { fastModel: env.fastModel }),
       ...(env.thinkingTokens === undefined ? {} : { thinkingTokens: env.thinkingTokens }),

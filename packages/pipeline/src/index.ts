@@ -85,9 +85,11 @@ export {
   batchTranscriptKeys,
   batchUrlsSchema,
   headKeys,
+  providerTuningSchema,
   runKeys,
   wantsFallback,
   type BatchInput,
+  type ProviderTuning,
   type BatchOutput,
   type BatchUrls,
 } from "./workflow.js";

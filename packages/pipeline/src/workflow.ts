@@ -14,7 +14,12 @@ import {
   MAX_PLAN_LIMIT_COOLDOWN_MS,
   PLAN_RESET_MARGIN_MS,
 } from "@lgtmoose/config";
-import { MODEL_TIERS, classifyClaudeFailure, transcriptKey } from "@lgtmoose/harness";
+import {
+  EFFORT_LEVELS,
+  MODEL_TIERS,
+  classifyClaudeFailure,
+  transcriptKey,
+} from "@lgtmoose/harness";
 import { plannedScenariosSchema } from "@lgtmoose/verify-scenarios";
 import { z } from "zod";
 
@@ -180,6 +185,23 @@ export function batchTranscriptKeys(runId: string, index: number): string[] {
   return Array.from({ length: TRANSCRIPT_ATTEMPTS }, (_, i) => transcriptKey(id, i + 1));
 }
 
+/**
+ * One provider's tuning in a batch input: each tier's model (empty for the CLI's own), and the
+ * `--effort` levels and thinking caps it sets. A tier left out of `effort` or `thinkingTokens`
+ * has the harness's default.
+ */
+export const providerTuningSchema = z
+  .object({
+    models: z.partialRecord(z.enum(MODEL_TIERS), z.string().max(256)),
+    effort: z.partialRecord(z.enum(MODEL_TIERS), z.enum(EFFORT_LEVELS)).optional(),
+    thinkingTokens: z
+      .partialRecord(z.enum(MODEL_TIERS), z.number().int().min(1024).max(128_000))
+      .optional(),
+  })
+  .strict();
+
+export type ProviderTuning = z.infer<typeof providerTuningSchema>;
+
 /** What a sandbox task reviews: one batch's prompt and how to run it. */
 export const batchInputSchema = z
   .object({
@@ -206,6 +228,16 @@ export const batchInputSchema = z
      * provider's model.
      */
     model: z.string(),
+    /**
+     * Each provider's tuning for this batch (NIC-1469), by provider id: the deploy file's
+     * `models`, `effort` and `thinkingTokens` with the runtime settings on top, as prepare read
+     * them. A sandbox task takes its own provider's, over the ones on its task definition
+     * (`LGTMOOSE_MODEL`, `LGTMOOSE_EFFORT`, …), so a change applies from the next batch. Absent
+     * in inputs written before it, or for a provider it doesn't list: the task definition's.
+     */
+    providers: z
+      .record(z.string().regex(/^[a-z][a-z0-9-]{0,31}$/), providerTuningSchema)
+      .optional(),
     timeoutMs: z
       .number()
       .int()

@@ -9,7 +9,7 @@ import {
   type ChainConfig,
   type VerifyRunsPolicy,
 } from "@lgtmoose/config";
-import { firstSharedPosition } from "@lgtmoose/pipeline";
+import { firstSharedPosition, type ProviderTuning } from "@lgtmoose/pipeline";
 import { DEFAULT_MAX_EXPLANATIONS } from "./explain.js";
 import { DEFAULT_MAX_REPLY_JUDGEMENTS } from "./replies.js";
 
@@ -182,6 +182,11 @@ export function readLearningsSyncEnv(env: Env): LearningsSyncEnv | { missing: st
 export interface ReviewSettings {
   /** `LGTMOOSE_REVIEWER_MODEL`: the reviewer's model; empty for the harness's default. */
   model: string;
+  /**
+   * Each provider's tuning with the runtime settings on top (`batchProviders`, NIC-1469), from
+   * `LGTMOOSE_RUNTIME_PROVIDERS` and the database. Left out: none.
+   */
+  providers?: Record<string, ProviderTuning>;
   /** `LGTMOOSE_BATCH_TIMEOUT_MS`: how long one batch's model run may take. */
   batchTimeoutMs: number;
   /** `LGTMOOSE_SHADOW`: record reviews instead of posting them. Anything but "false" is on. */

@@ -74,7 +74,19 @@ const deps: DashboardDeps = {
   // The deploy file's budgets, as `LGTMOOSE_BUDGETS` gives them.
   budgets: budgetsSchema.parse({ monthlyUsd: 100, perRepoMonthlyUsd: 40 }),
   // The file's other runtime sections, as `LGTMOOSE_RUNTIME_FILE` gives them: tickets off.
-  runtimeFile: { shadow: true, maxExplanations: 3, reconcileIntervalMinutes: 120 },
+  runtimeFile: {
+    shadow: true,
+    maxExplanations: 3,
+    reconcileIntervalMinutes: 120,
+    providers: {
+      "claude-api": {
+        harness: "claude-code",
+        auth: "api-key",
+        models: { deep: "claude-opus-5-5" },
+      },
+      bedrock: { harness: "claude-code", auth: "bedrock" },
+    },
+  },
   settings: postgresSettings(db),
   now: () => NOW,
   log: (message, fields) => logged.push({ message, ...(fields === undefined ? {} : { fields }) }),
@@ -407,5 +419,87 @@ describe("settings that aren't budgets (NIC-1408)", () => {
     await call(OWNER, "PUT", "/api/settings/shadow", { value: false });
     await read();
     expect(asked).toEqual([false, true]);
+  });
+});
+
+describe("provider settings (NIC-1469)", () => {
+  it("lists each provider's models, effort and thinking caps per tier, with the harness default", async () => {
+    const all = await listed();
+    expect(await entry("providers.claude-api.models.deep")).toMatchObject({
+      value: "claude-opus-5-5",
+      source: "file",
+      default: "opus",
+    });
+    expect(await entry("providers.claude-api.models.standard")).toMatchObject({
+      value: null,
+      default: "sonnet",
+    });
+    expect(await entry("providers.claude-api.effort.deep")).toMatchObject({
+      value: null,
+      default: "xhigh",
+    });
+    expect(all.map((setting) => setting.key)).toContain("providers.bedrock.effort.fast");
+    // A Bedrock provider's models are in its IAM policy and model pins: deploy only.
+    expect(all.map((setting) => setting.key)).not.toContain("providers.bedrock.models.fast");
+  });
+
+  it("lets an owner change a provider's model, and puts the file's back on removal", async () => {
+    const put = await call(OWNER, "PUT", "/api/settings/providers.claude-api.models.standard", {
+      value: "claude-sonnet-5",
+    });
+    expect(put).toEqual({
+      status: 200,
+      body: {
+        key: "providers.claude-api.models.standard",
+        value: "claude-sonnet-5",
+        source: "database",
+      },
+    });
+    expect(await entry("providers.claude-api.models.standard")).toMatchObject({
+      value: "claude-sonnet-5",
+      source: "database",
+      updatedBy: "Olga",
+    });
+    const removed = await call(
+      OWNER,
+      "DELETE",
+      "/api/settings/providers.claude-api.models.standard",
+    );
+    expect(removed.body).toEqual({
+      key: "providers.claude-api.models.standard",
+      value: null,
+      source: "file",
+    });
+    expect(await recorded()).toHaveLength(2);
+  });
+
+  it("refuses an unknown provider, an invalid effort, and a Bedrock provider's models", async () => {
+    const unknown = await call(OWNER, "PUT", "/api/settings/providers.gone.effort.deep", {
+      value: "high",
+    });
+    expect(unknown.status).toBe(400);
+    expect(String(unknown.body.error)).toMatch(/no provider "gone".*claude-api, bedrock/);
+    const effort = await call(OWNER, "PUT", "/api/settings/providers.claude-api.effort.deep", {
+      value: "extreme",
+    });
+    expect(effort.status).toBe(400);
+    expect(String(effort.body.error)).toMatch(/effort/);
+    const bedrock = await call(OWNER, "PUT", "/api/settings/providers.bedrock.models.deep", {
+      value: "opus",
+    });
+    expect(bedrock.status).toBe(400);
+    expect(String(bedrock.body.error)).toMatch(/at deploy/);
+    expect(await db.select().from(settings)).toEqual([]);
+  });
+
+  it("lets an owner remove an override for a provider the deploy file no longer has", async () => {
+    await db
+      .insert(settings)
+      .values([{ key: "providers.gone.models.deep", value: "opus", updatedBy: "Olga" }]);
+    // Ignored, so the list still works.
+    expect((await call(MEMBER, "GET", "/api/settings")).status).toBe(200);
+    const removed = await call(OWNER, "DELETE", "/api/settings/providers.gone.models.deep");
+    expect(removed.status).toBe(200);
+    expect(await db.select().from(settings)).toEqual([]);
   });
 });
