@@ -75,7 +75,7 @@ Every attempt is recorded in the `provider_usage` table (tokens, cost where the 
 
 - the dashboard's Usage page has a "Paid by" column for each shared provider, from the provider's current `auth` in the deploy config. It labels the whole 30-day row, so a provider whose `auth` changed within that window shows its new payer for all of it. A provider the config no longer has shows "Unknown";
 - the Contributors page says who pays for each person's own credential, by the auth method they stored. A person's own credential is never on the Usage page;
-- each review's summary comment has a usage line near its end: for each provider the run used, its tokens in and out, its estimated cost and who pays. A shared provider's payer comes from its current `auth` in the deploy config, a person's own credential's from the auth method stored with it when the review is posted. A provider the config no longer has, or a credential whose auth can't be read, shows "payer unknown". The line is left out when the run recorded no attempts.
+- each review's summary comment has a usage line near its end: for each provider the run used, its tokens in and out, its estimated cost and who pays. A shared provider's payer comes from its current `auth` in the deploy config; one the config no longer has shows "payer unknown". The PR author's own credentials are one entry, "author's credential", with their tokens and estimated cost but no provider or payer: the summary can be public, and the payer would say what the author stored. A batch that ran but reported no usage counts as $0.00 on the line, while the spend ledger charges it a default estimate. The line is left out when the run recorded no attempts.
 
 ## Spend caps
 

@@ -165,6 +165,17 @@ describe("renderSummary", () => {
             limitHits: 0,
             fallbacks: 0,
           },
+          {
+            providerId: "",
+            runs: 1,
+            inputTokens: 1_000,
+            outputTokens: 100,
+            costUsd: 0.01,
+            limitHits: 1,
+            fallbacks: 1,
+            payer: "never shown",
+            authorCredential: true,
+          },
         ],
       }),
     );
@@ -172,7 +183,8 @@ describe("renderSummary", () => {
       "_Model usage, costs estimated at the configured tier prices: " +
         "claude\\-max (0 in, 0 out, est. \\$0.00, person\\'s plan, 1 limit hit, 3 fallbacks) · " +
         "api\\_key\\* (123.5k in, 7.9k out, est. \\$0.42, billed by the vendor) · " +
-        "gone (10 in, 2 out, est. < \\$0.01, payer unknown)_",
+        "gone (10 in, 2 out, est. < \\$0.01, payer unknown) · " +
+        "author\\'s credential (1.0k in, 100 out, est. \\$0.01, 1 limit hit, 1 fallback)_",
     );
   });
 

@@ -215,6 +215,13 @@ export interface ProviderUsage {
   fallbacks: number;
   /** Who pays for it, as `payerOf` in @lgtmoose/config labels it. Left out: unknown. */
   payer?: string;
+  /**
+   * The PR author's own credentials, every personal provider together: shown as "author's
+   * credential", with no provider id or payer, as the dashboard shows them to anyone but the
+   * author and the org's owners. The summary is public on a public repository, and the payer
+   * would say what the author stored. `providerId` and `payer` aren't shown.
+   */
+  authorCredential?: true;
 }
 
 export interface RenderOptions {
@@ -705,9 +712,9 @@ function estimate(usd: number): string {
 }
 
 /**
- * The footer: per provider, tokens in and out, the estimated cost, who pays, and limit hits and
- * fallbacks when there were any. Provider ids come from the deploy config, but are escaped all
- * the same.
+ * The footer: per provider, tokens in and out, the estimated cost, who pays (not for the author's
+ * own credentials), and limit hits and fallbacks when there were any. Provider ids come from the
+ * deploy config, but are escaped all the same.
  */
 function renderUsage(usage: readonly ProviderUsage[]): string | undefined {
   if (usage.length === 0) return undefined;
@@ -715,11 +722,17 @@ function renderUsage(usage: readonly ProviderUsage[]): string | undefined {
     const details = [
       `${compact(entry.inputTokens)} in, ${compact(entry.outputTokens)} out`,
       estimate(entry.costUsd),
-      entry.payer === undefined ? "payer unknown" : inline(clip(entry.payer, 50)),
     ];
+    if (entry.authorCredential !== true) {
+      details.push(entry.payer === undefined ? "payer unknown" : inline(clip(entry.payer, 50)));
+    }
     if (entry.limitHits > 0) details.push(count(entry.limitHits, "limit hit"));
     if (entry.fallbacks > 0) details.push(count(entry.fallbacks, "fallback"));
-    return `${inline(clip(entry.providerId, 50))} (${details.join(", ")})`;
+    const name =
+      entry.authorCredential === true
+        ? "author\\'s credential"
+        : inline(clip(entry.providerId, 50));
+    return `${name} (${details.join(", ")})`;
   });
   if (usage.length > USAGE_LIMIT) parts.push(`${usage.length - USAGE_LIMIT} more`);
   // Plain Markdown, not <sub>: inside HTML, backslash escapes may not apply.

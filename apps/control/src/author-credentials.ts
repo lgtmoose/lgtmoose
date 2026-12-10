@@ -1,11 +1,10 @@
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import {
   DescribeSecretCommand,
   type DescribeSecretCommandOutput,
 } from "@aws-sdk/client-secrets-manager";
 import {
   LEGACY_PERSONAL_PROVIDER_ID,
-  PERSON_CREDENTIAL_TAGS,
   PERSON_REMOVED_DESCRIPTION,
   SECRET_NAMES,
   type PullAuthor,
@@ -31,17 +30,7 @@ export interface AuthorCredentialLookup {
    * didn't know, never as if nothing were stored.
    */
   stored(userId: number, providerIds: readonly string[]): Promise<string[]>;
-  /**
-   * The auth method `userId`'s stored credential for `providerId` was stored for, as the
-   * Contributors page reads it (`PersonCredentialStore.describe`): its tag, or `oauth-token` for
-   * the old Claude-only secret. Undefined when none is stored or it isn't tagged. Unchecked: the
-   * caller checks it against the provider's harness. Throws when it can't tell.
-   */
-  auth?(userId: number, providerId: string): Promise<string | undefined>;
 }
-
-/** The old Claude-only name of `personSecretNames`, whose credential is always `oauth-token`. */
-const LEGACY_AUTH = "oauth-token";
 
 /**
  * The secret names a person's credential for one personal provider may be under, in order: the
@@ -113,24 +102,7 @@ export function awsAuthorCredentials(describe: DescribeSecret): AuthorCredential
       throw error;
     }
   };
-  return {
-    stored: (userId, providerIds) => storedUnder(userId, providerIds, state),
-    async auth(userId, providerId) {
-      for (const [at, name] of personSecretNames(userId, providerId).entries()) {
-        let described: DescribeSecretCommandOutput;
-        try {
-          described = await describe(new DescribeSecretCommand({ SecretId: name }));
-        } catch (error) {
-          if (notFound(error)) continue;
-          throw error;
-        }
-        if (!describedAsStored(described)) return undefined;
-        if (at > 0) return LEGACY_AUTH;
-        return described.Tags?.find((tag) => tag.Key === PERSON_CREDENTIAL_TAGS.auth)?.Value;
-      }
-      return undefined;
-    },
-  };
+  return { stored: (userId, providerIds) => storedUnder(userId, providerIds, state) };
 }
 
 /**
@@ -151,21 +123,7 @@ export function composeAuthorCredentials(personDir: string): AuthorCredentialLoo
       throw error;
     }
   };
-  return {
-    stored: (userId, providerIds) => storedUnder(userId, providerIds, state),
-    // The auth method is in `<file>.auth` beside the secret, as the compose store writes it.
-    async auth(userId, providerId) {
-      for (const [at, name] of personSecretNames(userId, providerId).entries()) {
-        const seen = await state(name);
-        if (seen === "absent") continue;
-        if (seen === "removed") return undefined;
-        if (at > 0) return LEGACY_AUTH;
-        const text = await readFile(`${secretFile(personDir, name)}.auth`, "utf8").catch(() => "");
-        return text.trim() || undefined;
-      }
-      return undefined;
-    },
-  };
+  return { stored: (userId, providerIds) => storedUnder(userId, providerIds, state) };
 }
 
 /**

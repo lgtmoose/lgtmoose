@@ -1,16 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
   DEFAULT_COOLDOWN_MS,
-  HARNESS_AUTH,
   effectiveCaps,
   isCooldownReason,
   LEGACY_PERSONAL_PROVIDER_ID,
   payerOf,
   personChainCooldownKey,
   statusLabels,
-  type AuthMethod,
   type Budgets,
-  type Payer,
 } from "@lgtmoose/config";
 import type {
   Finding,
@@ -1195,72 +1192,39 @@ function usageRecord(batch: AttemptedBatch, budgets: Pick<Budgets, "prices"> | u
 }
 
 /**
- * Who pays for an attempt's usage (`payerOf`, NIC-1507): a shared provider's, by its harness and
- * auth in the deploy config; a person's own, by the auth their stored credential for that
- * personal provider has now, as the Contributors page reads it. Undefined when it can't be told:
- * a provider the config no longer has, a credential gone or untagged, or a lookup that failed
- * (logged).
- */
-async function payerOfAttempt(
-  deps: ControlDeps,
-  runId: string,
-  credential: BatchAttempt["credential"],
-): Promise<Payer | undefined> {
-  const providerId = credential.providerId ?? LEGACY_PERSONAL_PROVIDER_ID;
-  const provider = deps.providers?.[providerId];
-  if (provider === undefined) return undefined;
-  if (credential.kind === "provider") return payerOf(provider);
-  try {
-    const auth = await deps.authorCredentials?.auth?.(credential.userId, providerId);
-    const allowed: readonly string[] = HARNESS_AUTH[provider.harness];
-    return auth === undefined || !allowed.includes(auth)
-      ? undefined
-      : payerOf({ harness: provider.harness, auth: auth as AuthMethod });
-  } catch (error) {
-    deps.log("personal credential's auth not described", {
-      runId,
-      personalUserId: credential.userId,
-      providerId,
-      error: error instanceof Error ? error.name : "error",
-    });
-    return undefined;
-  }
-}
-
-/**
  * The run's model usage per provider, for the summary (NIC-1507): each attempt's usage as
  * `recordCredentialUse` records it (`usageRecord`, priced at the batch's tier), so no attempt
- * counts twice, with who pays for it. One provider whose payer differs (two people's own
- * credentials) is listed once per payer. An attempt that never ran (`busy`) is left out.
+ * counts twice. A shared provider says who pays for it (`payerOf` its harness and auth in the
+ * deploy config; unknown for one the config no longer has). The PR author's own credentials are
+ * one entry with no provider id or payer (`ProviderUsage.authorCredential`): the summary may be
+ * public, and the payer would say what they stored. An attempt that never ran (`busy`) is left
+ * out.
  */
-async function summaryUsage(
-  deps: ControlDeps,
-  runId: string,
-  attempted: readonly AttemptedBatch[],
-): Promise<ProviderUsage[]> {
-  const payers = new Map<string, Promise<Payer | undefined>>();
+function summaryUsage(deps: ControlDeps, attempted: readonly AttemptedBatch[]): ProviderUsage[] {
   const usage = new Map<string, ProviderUsage>();
   for (const batch of attempted) {
     for (const attempt of usageRecord(batch, deps.spend?.budgets).attempts) {
       if (attempt.reason === "busy") continue;
       const { credential } = attempt;
-      const providerId = credential.providerId ?? LEGACY_PERSONAL_PROVIDER_ID;
-      const who = credential.kind === "person" ? `${credential.userId}` : "";
-      const payerKey = `${providerId}:${who}`;
-      if (!payers.has(payerKey)) payers.set(payerKey, payerOfAttempt(deps, runId, credential));
-      const payer = await payers.get(payerKey);
-      const key = `${providerId}:${payer?.key ?? ""}`;
-      const entry = usage.get(key) ?? {
-        providerId,
-        runs: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        costUsd: 0,
-        limitHits: 0,
-        fallbacks: 0,
-        ...(payer === undefined ? {} : { payer: payer.label }),
-      };
-      usage.set(key, entry);
+      // Provider ids match `/^[a-z]/`, so this key is never one of theirs.
+      const key = credential.kind === "person" ? "(author)" : credential.providerId;
+      let entry = usage.get(key);
+      if (entry === undefined) {
+        const provider =
+          credential.kind === "person" ? undefined : deps.providers?.[credential.providerId];
+        entry = {
+          providerId: credential.kind === "person" ? "" : credential.providerId,
+          runs: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: 0,
+          limitHits: 0,
+          fallbacks: 0,
+          ...(credential.kind === "person" ? { authorCredential: true as const } : {}),
+          ...(provider === undefined ? {} : { payer: payerOf(provider).label }),
+        };
+        usage.set(key, entry);
+      }
       if (attempt.usage !== undefined) {
         entry.runs += 1;
         entry.inputTokens += attempt.usage.inputTokens ?? 0;
@@ -2272,7 +2236,7 @@ async function postRun(
   // Which credential each batch ran on, read once: the summary's usage line (NIC-1507) and the
   // spend ledger (`settleRun`) both go by it. The batches have all ended by now.
   const attempted = await attemptedBatches(deps, runId, manifest);
-  const usage = await summaryUsage(deps, runId, attempted);
+  const usage = summaryUsage(deps, attempted);
   const work = await deps.workDir();
   let report: ReviewReport;
   let latest: Awaited<ReturnType<typeof github.reader.pull>>;

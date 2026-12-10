@@ -5506,47 +5506,33 @@ describe("spend caps (NIC-1079)", () => {
       );
     });
 
-    it("says who pays for a person's own credential by the auth it was stored for", async () => {
-      const posted = async (stored: string | undefined) => {
-        const h = harness();
-        h.deps.providers = {
-          mine: { harness: "claude-code", auth: "oauth-token" },
-        };
-        const asked: [number, string][] = [];
-        h.deps.authorCredentials = {
-          stored: async () => [],
-          auth: async (userId, providerId) => {
-            asked.push([userId, providerId]);
-            if (stored === "throw") throw new Error("throttled");
-            return stored;
-          },
-        };
-        await prepare(h.deps, JOB, EXECUTION, SETTINGS);
-        await attempt(h, {
-          position: 0,
-          credential: { kind: "person", userId: 583231, providerId: "mine" },
-          outcome: "reviewed",
-        });
-        const usage = { inputTokens: 100_000, outputTokens: 10_000 };
-        h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ usage })));
-        await post(h.deps, RUN_ID);
-        expect(asked).toEqual([[583231, "mine"]]);
-        return usageLine(h);
-      };
-      // The provider's own auth is a plan's, but this person stored an API key.
-      expect(await posted("api-key")).toContain(
-        "mine (100.0k in, 10.0k out, est. \\$0.45, billed by the vendor)",
+    it("names a person's own credential only as the author's, with no provider or payer", async () => {
+      const h = harness();
+      // `gone` is no longer in the config: its payer is unknown.
+      h.deps.providers = { mine: { harness: "claude-code", auth: "oauth-token" } };
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      await attempt(h, {
+        position: 0,
+        credential: { kind: "person", userId: 583231, providerId: "mine" },
+        outcome: "fell_back",
+        reason: "shallow",
+        usage: { inputTokens: 100_000, outputTokens: 10_000 },
+      });
+      const reviewed = { inputTokens: 200_000, outputTokens: 20_000 };
+      await attempt(h, {
+        position: 1,
+        credential: { kind: "provider", providerId: "gone" },
+        outcome: "reviewed",
+        usage: reviewed,
+      });
+      h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ usage: reviewed })));
+      await post(h.deps, RUN_ID);
+      // What the author stored, and on which provider, isn't said: the summary may be public.
+      expect(usageLine(h)).toBe(
+        "_Model usage, costs estimated at the configured tier prices: " +
+          "author\\'s credential (100.0k in, 10.0k out, est. \\$0.45, 1 fallback) · " +
+          "gone (200.0k in, 20.0k out, est. \\$0.90, payer unknown)_",
       );
-      for (const [stored, says] of [
-        ["oauth-token", "person\\'s plan"],
-        ["bedrock", "billed to AWS"],
-        // Not an auth method its harness has, or none could be read: unknown.
-        ["chatgpt-login", "payer unknown"],
-        [undefined, "payer unknown"],
-        ["throw", "payer unknown"],
-      ] as const) {
-        expect(await posted(stored), String(stored)).toContain(`est. \\$0.45, ${says})`);
-      }
     });
 
     it("leaves the line out for a run with no recorded attempts", async () => {
