@@ -369,3 +369,39 @@ describe("gitGuardHook", () => {
     expect(await decide(42)).toBe("deny");
   });
 });
+
+describe("AgentSdkHarness shallow-answer guard", () => {
+  const read = (path: string): SDKMessage =>
+    ({
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: path } }],
+      },
+      parent_tool_use_id: null,
+      session_id: "s",
+    }) as unknown as SDKMessage;
+  const answer = () => result({ structured_output: { findings: [] } });
+
+  it("fails as shallow when no tool call touches a changed file", async () => {
+    const { query } = fakeQuery([() => [read(`${tmp}/README.md`), answer()]]);
+    const { harness: h } = harness(query);
+    const error = await run(h, { mustTouch: ["src/a.ts"] }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(HarnessError);
+    expect((error as HarnessError).kind).toBe("shallow");
+    expect((error as HarnessError).transcriptKeys).toHaveLength(1);
+  });
+
+  it("passes when the model read a changed file", async () => {
+    const { query } = fakeQuery([() => [read(`${tmp}/src/a.ts`), answer()]]);
+    const { harness: h } = harness(query);
+    expect((await run(h, { mustTouch: ["src/a.ts"] })).output).toEqual({ findings: [] });
+  });
+
+  it("doesn't check a run with no files to touch", async () => {
+    const { query } = fakeQuery([() => [answer()], () => [answer()]]);
+    const { harness: h } = harness(query);
+    expect((await run(h, { mustTouch: [] })).output).toEqual({ findings: [] });
+    expect((await run(h)).output).toEqual({ findings: [] });
+  });
+});

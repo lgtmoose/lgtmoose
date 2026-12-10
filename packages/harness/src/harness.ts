@@ -47,6 +47,13 @@ export interface HarnessRunOptions<T> {
    * the model's own thinking. Codex and Grok Build ignore it.
    */
   thinkingTokens?: number;
+  /**
+   * Review batches only: the batch's changed files the model must touch, as paths relative to
+   * `cwd`. Claude Code and the Agent SDK fail a run whose Read, Grep, Glob and Bash calls name
+   * none of them as `shallow` (see `touchesAny`). The check reads only their tool-call events:
+   * Codex and Grok Build runs aren't checked. Unset or empty: no check.
+   */
+  mustTouch?: readonly string[];
 }
 
 /**
@@ -99,9 +106,11 @@ export interface Harness {
  * - `plan_limit`: the plan's usage or spend limit is used up; try another provider.
  * - `input_too_large`: this harness can't take a prompt that big (grok-build's task-file cap);
  *   another provider may.
+ * - `shallow`: a review batch answered without a tool call that touches any of its changed
+ *   files (`HarnessRunOptions.mustTouch`); another provider may read them.
  *
- * The fallback chain moves to the next provider on `auth`, `rate_limit`, `plan_limit` and
- * `input_too_large`, and cools a provider down for the first three only.
+ * The fallback chain moves to the next provider on `auth`, `rate_limit`, `plan_limit`,
+ * `input_too_large` and `shallow`, and cools a provider down for the first three only.
  */
 export type HarnessErrorKind =
   | "timeout"
@@ -111,7 +120,8 @@ export type HarnessErrorKind =
   | "transcript"
   | "rate_limit"
   | "plan_limit"
-  | "input_too_large";
+  | "input_too_large"
+  | "shallow";
 
 /** A failed run. Callers fail the batch. The message never contains a credential. */
 export class HarnessError extends Error {

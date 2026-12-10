@@ -9,6 +9,7 @@ export {
   AUTHOR_CREDENTIALS_ERROR,
   finishReview,
   prepareReview,
+  mustReadOf,
   runBatch,
   runBootstrap,
   runExplain,

@@ -72,7 +72,10 @@ async function harnessFor(
   });
 }
 
-function run(harness: CodexHarness, overrides: { model?: string; tier?: "fast" | "deep" } = {}) {
+function run(
+  harness: CodexHarness,
+  overrides: { model?: string; tier?: "fast" | "deep"; mustTouch?: string[] } = {},
+) {
   return harness.run({
     prompt: "Review this batch.",
     cwd,
@@ -81,6 +84,7 @@ function run(harness: CodexHarness, overrides: { model?: string; tier?: "fast" |
     timeoutMs: 10_000,
     runId: "run-1",
     ...(overrides.tier === undefined ? {} : { tier: overrides.tier }),
+    ...(overrides.mustTouch === undefined ? {} : { mustTouch: overrides.mustTouch }),
   });
 }
 
@@ -124,6 +128,12 @@ describe("CodexHarness", () => {
     expect(error.kind).toBe("timeout");
     expect(error.message).toContain("Setting up the run took longer");
     expect(runProcess).not.toHaveBeenCalled();
+  });
+
+  it("isn't checked for a shallow answer: the check reads only Claude tool-call events", async () => {
+    const harness = await harnessFor([{ lines: codexTurn(ANSWER), lastMessage: ANSWER }]);
+    const result = await run(harness, { mustTouch: ["src/a.ts"] });
+    expect(result.output).toEqual({ findings: [{ title: "Off by one" }] });
   });
 
   it("returns the validated answer, usage and transcript, with optional nulls dropped", async () => {

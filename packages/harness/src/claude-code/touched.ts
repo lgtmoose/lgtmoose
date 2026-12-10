@@ -1,0 +1,71 @@
+import { HarnessError } from "../harness.js";
+
+/**
+ * The input fields of each tool call that count as touching a file. A call touches a changed
+ * file when one of these fields contains the file's path, as the batch lists it (relative to the
+ * checkout). So `Read` of `/work/checkout/src/a.ts`, `Grep` with `path: "src/a.ts"` and
+ * `git diff -- src/a.ts` all touch `src/a.ts`; a `Grep` over its folder or a `Glob` of every `.ts`
+ * file don't. A plain substring match: a path that's part of a longer one (`src/a.ts` in
+ * `src/a.tsx`) counts too. A call counts by what it names, so one the tool refused or that
+ * failed still counts as a touch.
+ */
+const TOUCH_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  Read: ["file_path"],
+  Grep: ["path", "pattern", "glob"],
+  Glob: ["path", "pattern"],
+  Bash: ["command"],
+};
+
+/** The text of the touching fields of every tool call in one stream-json message. */
+function touchTexts(message: unknown): string[] {
+  if (typeof message !== "object" || message === null) return [];
+  const { type, message: inner } = message as { type?: unknown; message?: unknown };
+  if (type !== "assistant" || typeof inner !== "object" || inner === null) return [];
+  const { content } = inner as { content?: unknown };
+  if (!Array.isArray(content)) return [];
+  const texts: string[] = [];
+  for (const block of content as unknown[]) {
+    if (typeof block !== "object" || block === null) continue;
+    const {
+      type: kind,
+      name,
+      input,
+    } = block as { type?: unknown; name?: unknown; input?: unknown };
+    if (kind !== "tool_use" || typeof name !== "string") continue;
+    if (typeof input !== "object" || input === null) continue;
+    for (const field of TOUCH_FIELDS[name] ?? []) {
+      const value = (input as Record<string, unknown>)[field];
+      if (typeof value === "string") texts.push(value);
+    }
+  }
+  return texts;
+}
+
+/**
+ * Whether a stream-json transcript (Claude Code's stdout, or the Agent SDK's messages as JSON
+ * lines) has a Read, Grep, Glob or Bash call that touches any of `paths` (see `TOUCH_FIELDS`).
+ */
+export function touchesAny(stdout: string, paths: readonly string[]): boolean {
+  for (const line of stdout.split("\n")) {
+    // Most lines are text, thinking or results; only an assistant turn with a tool call counts.
+    if (!line.includes('"tool_use"')) continue;
+    let message: unknown;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const texts = touchTexts(message);
+    if (texts.some((text) => paths.some((path) => text.includes(path)))) return true;
+  }
+  return false;
+}
+
+/** The `shallow` failure for a run that answered without touching any of its `count` files. */
+export function shallowError(count: number, keys: readonly string[]): HarnessError {
+  return new HarnessError(
+    "shallow",
+    `The model answered without a Read, Grep, Glob or Bash call on any of the batch's ${count} changed ${count === 1 ? "file" : "files"}.`,
+    { transcriptKeys: keys },
+  );
+}

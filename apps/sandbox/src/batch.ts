@@ -431,7 +431,15 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
   }
   const outcome = await runBatch(
     harness,
-    { index: input.index, files: [], prompt: input.prompt },
+    {
+      index: input.index,
+      files: [],
+      prompt: input.prompt,
+      // A symlink is gone from the checkout (`dropSymlinks`), so it can't be read.
+      ...(input.mustRead === undefined
+        ? {}
+        : { mustRead: input.mustRead.filter((path) => !dropped.includes(path)) }),
+    },
     {
       cwd: checkout,
       // This task's provider's model: a batch that fell back to it runs its model, not the

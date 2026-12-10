@@ -18,6 +18,7 @@ import { transcriptKey, type TranscriptStore } from "../transcript.js";
 import { claudeAuthEnv } from "./auth.js";
 import { ALLOWED_TOOLS, DISALLOWED_TOOLS, TOOLS } from "./policy.js";
 import { prepareClaudeSession, removeRunHome } from "./session.js";
+import { shallowError, touchesAny } from "./touched.js";
 import {
   MAX_AUTH_RETRIES,
   checkAnswer,
@@ -124,6 +125,9 @@ export class ClaudeCodeHarness implements Harness {
       // From here, so setting up the run's home doesn't count against the time limit; setup has
       // its own (`withinSetupLimit`).
       const deadline = Date.now() + options.timeoutMs;
+      // Any attempt's tool calls count, the shared-context turn's and the repair's included.
+      const mustTouch = options.mustTouch ?? [];
+      let touched = mustTouch.length === 0;
 
       const call = async (
         transcriptIndex: number,
@@ -169,6 +173,7 @@ export class ClaudeCodeHarness implements Harness {
           secrets,
           keys,
         );
+        touched ||= touchesAny(proc.stdout, mustTouch);
         const result = findResult(proc.stdout);
         failIfUnusable(proc, result, {
           secrets,
@@ -201,7 +206,9 @@ export class ClaudeCodeHarness implements Harness {
         shared === undefined || shared === ""
           ? fullPrompt(options) + schema.promptSuffix
           : options.prompt + schema.promptSuffix;
-      return await withRepair(attempt, task, secrets, keys);
+      const answered = await withRepair(attempt, task, secrets, keys);
+      if (!touched) throw shallowError(mustTouch.length, keys);
+      return answered;
     } finally {
       await removeRunHome(home);
     }

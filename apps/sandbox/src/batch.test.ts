@@ -25,7 +25,7 @@ const FINDING = {
 };
 
 interface Setup {
-  run?: "ok" | "timeout";
+  run?: "ok" | "timeout" | "shallow";
   status?: number;
   input?: object;
   /** What removing symlinks finds. */
@@ -85,6 +85,11 @@ function setup(options: Setup = {}) {
       if (options.refreshed !== undefined) await onAuthRefreshed(options.refreshed);
       await transcripts.put(TRANSCRIPT, "{}\n");
       await transcripts.put("transcripts/other/9.jsonl", "{}\n");
+      if (options.run === "shallow") {
+        throw new HarnessError("shallow", "No tool call touched a changed file.", {
+          transcriptKeys: [TRANSCRIPT],
+        });
+      }
       if (options.run === "timeout") {
         throw new HarnessError("timeout", "The run timed out.", { transcriptKeys: [TRANSCRIPT] });
       }
@@ -190,6 +195,63 @@ describe("runSandboxBatch", () => {
     });
     expect(output.findings).toBeUndefined();
     expect(JSON.parse(s.puts.get("/runs/output.json") ?? "")).toEqual(output);
+  });
+
+  it("asks a reviewer batch's run to touch its files, and writes a shallow answer as its error", async () => {
+    const s = setup({
+      run: "shallow",
+      input: {
+        version: 1,
+        runId: RUN_ID,
+        index: 1,
+        prompt: "Review src/total.ts",
+        model: "sonnet",
+        timeoutMs: 60_000,
+        mustRead: ["src/total.ts"],
+      },
+    });
+    const output = await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+    expect(s.runs[0]?.mustTouch).toEqual(["src/total.ts"]);
+    expect(output.error).toBe("shallow: No tool call touched a changed file.");
+    expect(output.findings).toBeUndefined();
+  });
+
+  it("leaves the symlinks it removed out of the files to touch", async () => {
+    const s = setup({
+      links: ["docs/link.md"],
+      input: {
+        version: 1,
+        runId: RUN_ID,
+        index: 1,
+        prompt: "Review src/total.ts",
+        model: "sonnet",
+        timeoutMs: 60_000,
+        mustRead: ["docs/link.md", "src/total.ts"],
+      },
+    });
+    await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+    expect(s.runs[0]?.mustTouch).toEqual(["src/total.ts"]);
+  });
+
+  it("doesn't ask a reviewer batch without mustRead, or a verifier batch, to touch files", async () => {
+    const reviewer = setup();
+    await runSandboxBatch(reviewer.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+    expect(reviewer.runs[0]?.mustTouch).toBeUndefined();
+    const verifier = setup({
+      input: {
+        version: 1,
+        runId: RUN_ID,
+        index: 8,
+        prompt: "Check this finding",
+        role: "verifier",
+        model: "sonnet",
+        timeoutMs: 60_000,
+        mustRead: ["src/total.ts"],
+      },
+      output: { verdicts: [] },
+    });
+    await runSandboxBatch(verifier.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+    expect(verifier.runs[0]?.mustTouch).toBeUndefined();
   });
 
   it("runs a verifier batch on the task's model, and writes its verdicts", async () => {

@@ -8,6 +8,7 @@ export {
   pathsOf,
   rawDiff,
   diffCommits,
+  hasTextAtHead,
   noLongerAdded,
   readingDepth,
   REMOVED_LINES_SHOWN,

@@ -151,6 +151,34 @@ describe("FallbackHarness", () => {
     expect(error.message).toContain("a (input too large)");
   });
 
+  it("moves on from a shallow answer without cooling the provider down, passing mustTouch", async () => {
+    const store = new MemoryCooldownStore();
+    const first = scripted("a", [new HarnessError("shallow", "touched no changed file")]);
+    const next = scripted("b", []);
+    const { harness, seen } = chain(
+      [
+        { providerId: "a", harness: first },
+        { providerId: "b", harness: next },
+      ],
+      store,
+    );
+    const result = await harness.run({ ...RUN, mustTouch: ["src/a.ts"] });
+    expect(result.providerId).toBe("b");
+    expect(seen.map((a) => a.outcome)).toEqual(["shallow", "ok"]);
+    expect(next.calls[0]?.mustTouch).toEqual(["src/a.ts"]);
+    expect((await store.cooledUntil(["a"], NOW)).size).toBe(0);
+  });
+
+  it("fails as shallow when every provider answers without touching a changed file", async () => {
+    const { harness } = chain([
+      { providerId: "a", harness: scripted("a", [new HarnessError("shallow", "no read")]) },
+      { providerId: "b", harness: scripted("b", [new HarnessError("shallow", "no read")]) },
+    ]);
+    const error = (await harness.run(RUN).catch((e: unknown) => e)) as HarnessError;
+    expect(error.kind).toBe("shallow");
+    expect(error.message).toContain("a (shallow), b (shallow)");
+  });
+
   it("says when the first provider is back when every one is limited", async () => {
     const { harness } = chain([
       {

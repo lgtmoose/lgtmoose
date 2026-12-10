@@ -15,7 +15,14 @@ export interface ProviderUsageAttempt {
   tier: string;
   model: string | undefined;
   outcome:
-    "ok" | "rate_limit" | "plan_limit" | "auth" | "input_too_large" | "cooling_down" | "failed";
+    | "ok"
+    | "rate_limit"
+    | "plan_limit"
+    | "auth"
+    | "input_too_large"
+    | "shallow"
+    | "cooling_down"
+    | "failed";
   usage?: {
     inputTokens?: number;
     outputTokens?: number;

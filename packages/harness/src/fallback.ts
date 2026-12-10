@@ -56,6 +56,8 @@ export class MemoryCooldownStore implements CooldownStore {
  * - `rate_limit`, `plan_limit`, `auth`: it failed that way, so the run moved on (fell back).
  * - `input_too_large`: it can't take a prompt that big, so the run moved on without cooling it
  *   down (the next, smaller batch may fit).
+ * - `shallow`: a review batch answered without touching any of its changed files, so the run
+ *   moved on without cooling it down (another provider may read them).
  * - `cooling_down`: skipped without a call, because an earlier limit hit hasn't reset yet.
  * - `failed`: any other failure, which ends the run (no fallback for timeouts or bad output).
  */
@@ -63,7 +65,7 @@ export interface ProviderAttempt {
   providerId: string;
   tier: ModelTier;
   model: string | undefined;
-  outcome: "ok" | CooldownReason | "input_too_large" | "cooling_down" | "failed";
+  outcome: "ok" | CooldownReason | "input_too_large" | "shallow" | "cooling_down" | "failed";
   usage?: HarnessUsage;
   /** When the provider can be used again, for limit hits and skips. */
   cooledUntil?: Date;
@@ -113,9 +115,11 @@ function cooldownEnd(error: HarnessError, now: Date, defaultMs: number): Date {
 /**
  * Runs a batch on the first provider that can take it. A rate limit, a used-up plan or a
  * rejected credential puts that provider in a cooldown (until its reset time, when the CLI
- * says) and moves on to the next; providers still cooling down are skipped without a call. Any
+ * says) and moves on to the next; providers still cooling down are skipped without a call. A
+ * prompt too large for a provider, or a `shallow` answer, moves on without a cooldown. Any
  * other failure (a timeout, invalid output) ends the run, as with a single harness: it's about
- * the batch, and another provider would most likely fail the same way.
+ * the batch, and another provider would most likely fail the same way. When no provider is left,
+ * the run fails.
  *
  * Each provider gets the model for the run's tier from its own `models`, else `options.model`.
  * Its transcripts go under `<runId>/<providerId>`, so attempts don't overwrite each other.
@@ -193,12 +197,12 @@ export class FallbackHarness implements Harness {
         const kind = failure?.kind;
         const message =
           failure === undefined ? String(error) : `${failure.kind}: ${failure.message}`;
-        if (kind === "input_too_large") {
+        if (kind === "input_too_large" || kind === "shallow") {
           record({
             providerId: provider.providerId,
             tier,
             model,
-            outcome: "input_too_large",
+            outcome: kind,
             error: message,
             transcriptKeys: failure?.transcriptKeys ?? [],
           });

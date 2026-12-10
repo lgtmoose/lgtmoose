@@ -2254,6 +2254,7 @@ export async function prepare(
         ...(prepared.reviewerShared === undefined ? {} : { shared: prepared.reviewerShared }),
         model: settings.model,
         timeoutMs: settings.batchTimeoutMs,
+        ...(batch.mustRead === undefined ? {} : { mustRead: batch.mustRead }),
       });
       await deps.store.putText(keys.batchInput(batch.index), JSON.stringify(input));
       batches.push(withPerson(batch.index, "review"));

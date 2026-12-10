@@ -63,7 +63,10 @@ async function harnessFor(
   });
 }
 
-function run<T>(harness: ClaudeCodeHarness, overrides: { schema?: z.ZodType<T> } = {}) {
+function run<T>(
+  harness: ClaudeCodeHarness,
+  overrides: { schema?: z.ZodType<T>; mustTouch?: readonly string[] } = {},
+) {
   return harness.run({
     prompt: "Review the batch.",
     cwd,
@@ -71,7 +74,16 @@ function run<T>(harness: ClaudeCodeHarness, overrides: { schema?: z.ZodType<T> }
     model: "sonnet",
     timeoutMs: 10_000,
     runId: "run-1",
+    ...(overrides.mustTouch === undefined ? {} : { mustTouch: overrides.mustTouch }),
   });
+}
+
+/** A stream-json assistant turn with one tool call. */
+function toolLine(name: string, input: Record<string, unknown>): Record<string, unknown> {
+  return {
+    type: "assistant",
+    message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name, input }] },
+  };
 }
 
 /** The values that follow `--effort` on a command line. */
@@ -636,5 +648,42 @@ describe("ClaudeCodeHarness", () => {
     );
     expect(error.kind).toBe("process");
     expect(await (fake as FakeClaude).calls()).toHaveLength(1);
+  });
+});
+
+describe("ClaudeCodeHarness shallow-answer guard", () => {
+  const answer = resultLine({ structured_output: { findings: [] } });
+
+  it("fails as shallow when no tool call touches a changed file", async () => {
+    const harness = await harnessFor([
+      { lines: [toolLine("Read", { file_path: `${cwd}/README.md` }), answer] },
+    ]);
+    const error = await failure(run(harness, { mustTouch: ["src/a.ts", "src/b.ts"] }));
+    expect(error.kind).toBe("shallow");
+    expect(error.message).toContain("2 changed files");
+    expect(error.transcriptKeys).toEqual(["transcripts/run-1/1.jsonl"]);
+  });
+
+  it("passes when the model read a changed file", async () => {
+    const harness = await harnessFor([
+      { lines: [toolLine("Read", { file_path: `${cwd}/src/b.ts` }), answer] },
+    ]);
+    const result = await run(harness, { mustTouch: ["src/a.ts", "src/b.ts"] });
+    expect(result.output).toEqual({ findings: [] });
+  });
+
+  it("counts a read on the repair turn", async () => {
+    const harness = await harnessFor([
+      { lines: [resultLine({ result: "not json" })] },
+      { lines: [toolLine("Grep", { pattern: "total", path: "src/a.ts" }), answer] },
+    ]);
+    const result = await run(harness, { mustTouch: ["src/a.ts"] });
+    expect(result.output).toEqual({ findings: [] });
+  });
+
+  it("doesn't check a run with no files to touch", async () => {
+    const harness = await harnessFor([{ lines: [answer] }]);
+    expect((await run(harness, { mustTouch: [] })).output).toEqual({ findings: [] });
+    expect((await run(harness)).output).toEqual({ findings: [] });
   });
 });
