@@ -3,6 +3,7 @@ import { api } from "../api.js";
 import { RouteLink, Table } from "../components.js";
 import { when } from "../format.js";
 import type { RepoSummary } from "../types.js";
+import { EmptyState, PageHeader } from "../ui/kit.js";
 
 export function loadRepos(): Promise<{ repos: RepoSummary[] }> {
   return api<{ repos: RepoSummary[] }>("/api/repos");
@@ -12,22 +13,23 @@ export function loadRepos(): Promise<{ repos: RepoSummary[] }> {
 export function Repos({ repos }: { repos: RepoSummary[] }): ReactNode {
   return (
     <>
-      <h1>Repositories</h1>
+      <PageHeader title="Repositories" />
       {repos.length === 0 ? (
-        <p className="muted">No reviews yet in the repositories you can see.</p>
+        <EmptyState title="No repositories yet">
+          No reviews yet in the repositories you can see.
+        </EmptyState>
       ) : (
         <Table
           headings={["Repository", "Open findings", "Blocking", "Last review", ""]}
           rows={repos.map((repo) => [
-            repo.repo,
+            <strong>{repo.repo}</strong>,
             <span className="num">{String(repo.openFindings)}</span>,
-            <span className={repo.blocking > 0 ? "sev-blocking" : ""}>
+            <span className={repo.blocking > 0 ? "sev-blocking" : "muted"}>
               {String(repo.blocking)}
             </span>,
             when(repo.lastRunAt),
-            <span>
+            <span className="row-links">
               <RouteLink route={{ page: "findings", repo: repo.repo }}>Findings</RouteLink>
-              {" · "}
               <RouteLink route={{ page: "runs", repo: repo.repo }}>Runs</RouteLink>
             </span>,
           ])}

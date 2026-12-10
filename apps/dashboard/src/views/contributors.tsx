@@ -25,6 +25,7 @@ import type {
   ProviderForms,
   Waiting,
 } from "../types.js";
+import { Badge, Button, Card, EmptyState, PageHeader } from "../ui/kit.js";
 import { WaitingSection } from "./waiting.js";
 
 export interface ContributorsData {
@@ -79,13 +80,11 @@ function Orphaned({
 }): ReactNode {
   const [status, setStatus] = useState("");
   return (
-    <section className="token-form">
-      <h2>Credentials for providers no longer configured</h2>
-      <p className="muted">
-        LGTMoose no longer uses these: their providers aren't in the deployment's config. Remove
-        them unless the provider is coming back.
-      </p>
-      <ul>
+    <Card
+      title="Credentials for providers no longer configured"
+      description="LGTMoose no longer uses these: their providers aren't in the deployment's config. Remove them unless the provider is coming back."
+    >
+      <ul className="credential-list">
         {orphaned.map((credential) => (
           <OrphanedItem
             key={credential.providerId}
@@ -98,7 +97,7 @@ function Orphaned({
       <p role="status" className="muted">
         {status}
       </p>
-    </section>
+    </Card>
   );
 }
 
@@ -150,9 +149,10 @@ function OrphanedItem({
   const stored = credential.storedAt === undefined ? "" : `, stored ${when(credential.storedAt)}`;
   return (
     <li>
-      {`${label}${stored} `}
-      <button
-        type="button"
+      <span>{`${label}${stored}`}</span>
+      <Button
+        size="sm"
+        variant="danger"
         disabled={busy}
         onClick={() => {
           if (!window.confirm(removeConfirmText(data.recoveryDays, what))) return;
@@ -160,7 +160,7 @@ function OrphanedItem({
         }}
       >
         Remove
-      </button>
+      </Button>
     </li>
   );
 }
@@ -193,7 +193,7 @@ export function CredentialForm({
   const [storing, setStoring] = useState(false);
   const [removing, setRemoving] = useState(false);
   const state = tokenFormState(data, own);
-  const heading = <h2>{`Your ${provider.providerId} credential (${provider.harness})`}</h2>;
+  const title = `Your ${provider.providerId} credential (${provider.harness})`;
   const cliLines = provider.cli.map((entry) => (
     <Fragment key={entry.auth}>
       <p>{`${authLabel(entry.auth)}: store it with the CLI, on your own machine:`}</p>
@@ -204,31 +204,33 @@ export function CredentialForm({
     // Docker compose: the dashboard never mounts people's credentials, so the CLI on the host
     // does it.
     return (
-      <section className="token-form">
-        {heading}
-        <p>
-          Under docker compose, store your credential with the CLI, on the host LGTMoose runs on,
-          from its repository.
-        </p>
-        {cliLines}
-        <p>To remove it:</p>
-        <pre className="body">{provider.removeCommand}</pre>
-        <p className="muted">
-          The dashboard can't see stored credentials here, so it doesn't show when yours was stored
-          or expires.
-        </p>
-      </section>
+      <Card title={title}>
+        <div className="credential">
+          <p>
+            Under docker compose, store your credential with the CLI, on the host LGTMoose runs on,
+            from its repository.
+          </p>
+          {cliLines}
+          <p>To remove it:</p>
+          <pre className="body">{provider.removeCommand}</pre>
+          <p className="muted">
+            The dashboard can't see stored credentials here, so it doesn't show when yours was
+            stored or expires.
+          </p>
+        </div>
+      </Card>
     );
   }
   if (state.mode === "sign-in-again") {
     return (
-      <section className="token-form">
-        {heading}
-        <p className="muted">
-          Sign out and in again to add or change your credential: this session doesn't know your
-          GitHub user ID.
-        </p>
-      </section>
+      <Card title={title}>
+        <div className="credential">
+          <p className="muted">
+            Sign out and in again to add or change your credential: this session doesn't know your
+            GitHub user ID.
+          </p>
+        </div>
+      </Card>
     );
   }
 
@@ -270,8 +272,8 @@ export function CredentialForm({
   };
 
   const remove = (
-    <button
-      type="button"
+    <Button
+      variant="danger"
       disabled={storing || removing}
       onClick={() => {
         const what = {
@@ -288,7 +290,7 @@ export function CredentialForm({
       }}
     >
       Remove
-    </button>
+    </Button>
   );
   const confirmId = `confirm-terms-${provider.providerId}`;
   let controls: ReactNode;
@@ -355,35 +357,35 @@ export function CredentialForm({
           />{" "}
           I've read the warning, and my plan's or account's terms allow this use.
         </label>
-        <div>
-          <button type="submit" disabled={storing}>
+        <div className="credential__actions">
+          <Button type="submit" variant="primary" disabled={storing}>
             {state.save}
-          </button>
-          {state.offerRemove ? " " : undefined}
+          </Button>
           {state.offerRemove ? remove : undefined}
         </div>
       </form>
     );
   } else if (state.offerRemove) {
-    controls = <div>{remove}</div>;
+    controls = <div className="credential__actions">{remove}</div>;
   }
   return (
-    <section className="token-form">
-      {heading}
-      <div>
-        <p>{state.status}</p>
-        {data.enabled ? undefined : (
-          <p className="muted">
-            This deployment doesn't use people's own credentials yet, so a stored one isn't used.
-          </p>
-        )}
+    <Card title={title}>
+      <div className="credential">
+        <div>
+          <p>{state.status}</p>
+          {data.enabled ? undefined : (
+            <p className="muted">
+              This deployment doesn't use people's own credentials yet, so a stored one isn't used.
+            </p>
+          )}
+        </div>
+        {cliLines}
+        {controls}
+        <p role="status" className="muted">
+          {status}
+        </p>
       </div>
-      {cliLines}
-      {controls}
-      <p role="status" className="muted">
-        {status}
-      </p>
-    </section>
+    </Card>
   );
 }
 
@@ -392,8 +394,10 @@ export function ContributorsPage({ data, waiting }: ContributorsData): ReactNode
   if (!data.available) {
     return (
       <>
-        <h1>Contributors</h1>
-        <p className="muted">People's own credentials aren't set up in this deployment.</p>
+        <PageHeader title="Contributors" />
+        <EmptyState title="Not set up">
+          People's own credentials aren't set up in this deployment.
+        </EmptyState>
       </>
     );
   }
@@ -401,13 +405,14 @@ export function ContributorsPage({ data, waiting }: ContributorsData): ReactNode
   const providers = data.providers ?? [];
   return (
     <>
-      <h1>Contributors</h1>
-      <p className="muted">
-        {data.scope === "owner"
-          ? `Everyone who opened a pull request LGTMoose reviewed in ${data.ownerOrgs.join(", ")}'s repositories, and you, with a row per personal provider. As an owner you see each person's status, never a credential.`
-          : "Your own status, per personal provider. Owners of your organization see everyone's."}
-        {` A token from claude setup-token lasts ${data.lifetimeDays} days; it's flagged from day ${data.warningDays}. API keys and access tokens show no expiry.`}
-      </p>
+      <PageHeader
+        title="Contributors"
+        description={`${
+          data.scope === "owner"
+            ? `Everyone who opened a pull request LGTMoose reviewed in ${data.ownerOrgs.join(", ")}'s repositories, and you, with a row per personal provider. As an owner you see each person's status, never a credential.`
+            : "Your own status, per personal provider. Owners of your organization see everyone's."
+        } A token from claude setup-token lasts ${data.lifetimeDays} days; it's flagged from day ${data.warningDays}. API keys and access tokens show no expiry.`}
+      />
       <Table
         headings={[
           "Person",
@@ -452,24 +457,35 @@ export function ContributorsPage({ data, waiting }: ContributorsData): ReactNode
               >
                 {lastUseLabel(credential.lastUse)}
               </span>,
-              credential.coolingDownUntil === undefined
-                ? "—"
-                : `Until ${when(credential.coolingDownUntil)} (${credential.coolingDownReason ?? "limit"})`,
+              credential.coolingDownUntil === undefined ? (
+                "—"
+              ) : (
+                <span className="cell-badges">
+                  {`Until ${when(credential.coolingDownUntil)}`}
+                  <Badge tone="warning">{credential.coolingDownReason ?? "limit"}</Badge>
+                </span>
+              ),
             ];
           }),
         )}
       />
-      {providers.map((provider) => (
-        <CredentialForm
-          key={provider.providerId}
-          data={data}
-          provider={provider}
-          own={own?.credentials.find((credential) => credential.providerId === provider.providerId)}
-        />
-      ))}
-      {data.orphaned === undefined || data.orphaned.length === 0 || !data.canChange ? undefined : (
-        <Orphaned data={data} orphaned={data.orphaned} />
-      )}
+      <div className="credentials">
+        {providers.map((provider) => (
+          <CredentialForm
+            key={provider.providerId}
+            data={data}
+            provider={provider}
+            own={own?.credentials.find(
+              (credential) => credential.providerId === provider.providerId,
+            )}
+          />
+        ))}
+        {data.orphaned === undefined ||
+        data.orphaned.length === 0 ||
+        !data.canChange ? undefined : (
+          <Orphaned data={data} orphaned={data.orphaned} />
+        )}
+      </div>
       {/* Owners: PRs turned away for their author's credentials (the access gate). */}
       {waiting === undefined ? undefined : <WaitingSection data={waiting} />}
     </>

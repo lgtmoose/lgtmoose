@@ -57,13 +57,30 @@ describe("the learn from history page", () => {
 
   it("lists bootstraps and what each proposed, with where each came from", () => {
     renderPage(<BootstrapPage data={bootstrapData()} />);
-    expect(screen.getByText("done (cost cap reached)")).toBeTruthy();
+    const status = screen.getByText("done").closest("td") as HTMLElement;
+    expect(within(status).getByText("done").className).toBe("badge badge--accent");
+    expect(within(status).getByText("cost cap reached")).toBeTruthy();
     expect(screen.getByText("acme/api: 1 proposed")).toBeTruthy();
     const from = screen.getByText("CONTRIBUTING.md").closest("span") as HTMLElement;
     expect(from.textContent).toBe("#3, CONTRIBUTING.md");
     expect(within(from).getByRole("link").getAttribute("href")).toBe(
       "https://github.com/acme/api/pull/3#discussion_r99",
     );
+  });
+
+  it("shows a failed bootstrap's error beside its status", () => {
+    renderPage(
+      <BootstrapPage
+        data={bootstrapData({
+          bootstraps: [{ ...BOOTSTRAP, status: "failed", capped: false, error: "No access." }],
+          items: [],
+        })}
+      />,
+    );
+    const status = screen.getByText("failed").closest("td") as HTMLElement;
+    expect(status.textContent).toBe("failedNo access.");
+    expect(within(status).getByText("failed").className).toBe("badge badge--warning");
+    expect(screen.getByText("Nothing waiting")).toBeTruthy();
   });
 
   it("starts one, and says when one is already waiting", async () => {

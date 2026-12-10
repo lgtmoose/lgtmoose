@@ -15,8 +15,13 @@ describe("the learnings page", () => {
   it("shows the status tabs, with the current one not a link", () => {
     renderPage(<Learnings status="active" learnings={[]} activity={NO_ACTIVITY} />);
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Active learnings");
-    const tabs = screen.getByText("active").closest("p") as HTMLElement;
-    expect(tabs.textContent).toBe("pending · active · retired");
+    const tabs = screen.getByRole("navigation", { name: "Learning status" });
+    expect([...tabs.children].map((tab) => tab.textContent)).toEqual([
+      "pending",
+      "active",
+      "retired",
+    ]);
+    expect(within(tabs).getByText("active").getAttribute("aria-current")).toBe("page");
     expect(
       within(tabs)
         .getAllByRole("link")
