@@ -337,7 +337,7 @@ function providerSettingInfo(
           ? DEFAULT_TIER_MODELS[harness as keyof typeof DEFAULT_TIER_MODELS][tier]
           : undefined;
       return {
-        description: `${providerId}'s model for the ${tier} tier: a model name or alias. Not set: the harness default (the CLI's own model for Codex and Grok Build).`,
+        description: `${providerId}'s model for the ${tier} tier: a model name or alias. Not set: the harness default (for Codex and Grok Build, ${tier === "deep" ? "the standard tier's model if set, else the CLI's own" : "the CLI's own model"}).`,
         ...(model === undefined ? {} : { default: model }),
       };
     }

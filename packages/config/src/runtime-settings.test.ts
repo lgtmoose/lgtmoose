@@ -246,6 +246,9 @@ describe("provider settings (NIC-1469)", () => {
       description: expect.stringMatching(/fast tier/),
     });
     expect(runtimeSettingInfo("providers.codex.models.fast", file).default).toBeUndefined();
+    expect(runtimeSettingInfo("providers.codex.models.deep", file).description).toMatch(
+      /standard tier's model if set/,
+    );
     expect(runtimeSettingInfo("providers.claude-api.effort.deep", file).default).toBe("xhigh");
     expect(runtimeSettingInfo("providers.codex.effort.deep", file).default).toBeUndefined();
     expect(

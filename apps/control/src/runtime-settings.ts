@@ -150,12 +150,6 @@ function jsonObject(env: Env, name: string): Record<string, unknown> {
 }
 
 /**
- * The providers' tuning as each batch input carries it (`BatchInput.providers`, NIC-1469): the
- * runtime settings' `models`, `effort` and `thinkingTokens`, with each tier's model worked out as
- * the task definitions work out `LGTMOOSE_MODEL` (`tierModel`). A sandbox task takes
- * its own provider's over its task definition's.
- */
-/**
  * A tier's model as the task definitions run it: its own, else the CLI's (empty). Deep without
  * its own keeps the standard tier's, as the verifier chains override `LGTMOOSE_MODEL` only with
  * a deep model they have.
@@ -166,6 +160,12 @@ function tierModel(provider: RuntimeConfig["providers"][string], tier: Tier): st
   return tier === "deep" ? (modelFor(provider, "standard") ?? "") : "";
 }
 
+/**
+ * The providers' tuning as each batch input carries it (`BatchInput.providers`, NIC-1469): the
+ * runtime settings' `models`, `effort` and `thinkingTokens`, with each tier's model worked out as
+ * the task definitions work out `LGTMOOSE_MODEL` (`tierModel`). A sandbox task takes
+ * its own provider's over its task definition's.
+ */
 export function batchProviders(
   providers: RuntimeConfig["providers"],
 ): Record<string, ProviderTuning> {
