@@ -383,25 +383,92 @@ describe("AgentSdkHarness shallow-answer guard", () => {
     }) as unknown as SDKMessage;
   const answer = () => result({ structured_output: { findings: [] } });
 
-  it("fails as shallow when no tool call touches a changed file", async () => {
-    const { query } = fakeQuery([() => [read(`${tmp}/README.md`), answer()]]);
+  it("fails as shallow when neither the answer nor the read retry touches a changed file", async () => {
+    const { query, calls } = fakeQuery([
+      () => [read(`${tmp}/README.md`), answer()],
+      () => [read(`${tmp}/README.md`), answer()],
+      () => [answer()],
+    ]);
     const { harness: h } = harness(query);
     const error = await run(h, { mustTouch: ["src/a.ts"] }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(HarnessError);
     expect((error as HarnessError).kind).toBe("shallow");
-    expect((error as HarnessError).transcriptKeys).toHaveLength(1);
+    expect((error as HarnessError).transcriptKeys).toHaveLength(2);
+    // One retry, no more.
+    expect(calls).toHaveLength(2);
   });
 
-  it("passes when the model read a changed file", async () => {
-    const { query } = fakeQuery([() => [read(`${tmp}/src/a.ts`), answer()]]);
+  it("passes when the read retry touches a changed file, with both turns' usage", async () => {
+    const { query, calls } = fakeQuery([
+      () => [read(`${tmp}/README.md`), answer()],
+      () => [read(`${tmp}/src/b.ts`), result({ structured_output: { findings: ["x"] } })],
+    ]);
+    const { harness: h } = harness(query);
+    const out = await run(h, { mustTouch: ["src/a.ts", "src/b.ts"] });
+    expect(out.output).toEqual({ findings: ["x"] });
+    expect(out.usage?.inputTokens).toBe(20);
+    expect(calls[1]?.options.resume).toBe(calls[0]?.options.sessionId);
+    expect(calls[1]?.prompt).toContain("You answered without opening any of the changed files.");
+    expect(calls[1]?.prompt).toContain('- "src/a.ts"\n- "src/b.ts"\n');
+    expect(calls[1]?.prompt).toContain("find its callers");
+    expect(calls[1]?.prompt).toContain("answer again in the same output format");
+  });
+
+  it("fails as shallow when the read retry touches a file but its answer is invalid", async () => {
+    const { query, calls } = fakeQuery([
+      () => [read(`${tmp}/README.md`), answer()],
+      () => [read(`${tmp}/src/a.ts`), result({ structured_output: { nope: 1 } })],
+    ]);
+    const { harness: h } = harness(query);
+    const error = await run(h, { mustTouch: ["src/a.ts"] }).catch((e: unknown) => e);
+    expect((error as HarnessError).kind).toBe("shallow");
+    expect((error as HarnessError).message).toContain("its answer was invalid");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("fails as shallow when the read retry touches a file and then its turn fails", async () => {
+    const { query } = fakeQuery([
+      () => [read(`${tmp}/README.md`), answer()],
+      () => [read(`${tmp}/src/a.ts`)],
+    ]);
+    const { harness: h } = harness(query);
+    const error = await run(h, { mustTouch: ["src/a.ts"] }).catch((e: unknown) => e);
+    expect((error as HarnessError).kind).toBe("shallow");
+    expect((error as HarnessError).message).toContain("the turn failed");
+  });
+
+  it("fails as shallow when the read retry itself fails without touching a file", async () => {
+    const { query } = fakeQuery([() => [read(`${tmp}/README.md`), answer()]]);
+    const { harness: h } = harness(query);
+    const error = await run(h, { mustTouch: ["src/a.ts"] }).catch((e: unknown) => e);
+    expect((error as HarnessError).kind).toBe("shallow");
+  });
+
+  it("retries after the repair turn", async () => {
+    const { query, calls } = fakeQuery([
+      () => [result({ structured_output: { nope: 1 } })],
+      () => [answer()],
+      () => [read(`${tmp}/src/a.ts`), answer()],
+    ]);
     const { harness: h } = harness(query);
     expect((await run(h, { mustTouch: ["src/a.ts"] })).output).toEqual({ findings: [] });
+    expect(calls).toHaveLength(3);
+    expect(calls[2]?.prompt).toContain('- "src/a.ts"');
+    expect(calls[2]?.options.resume).toBe(calls[0]?.options.sessionId);
   });
 
-  it("doesn't check a run with no files to touch", async () => {
-    const { query } = fakeQuery([() => [answer()], () => [answer()]]);
+  it("doesn't retry when the answer touched a changed file", async () => {
+    const { query, calls } = fakeQuery([() => [read(`${tmp}/src/a.ts`), answer()]]);
+    const { harness: h } = harness(query);
+    expect((await run(h, { mustTouch: ["src/a.ts"] })).output).toEqual({ findings: [] });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("doesn't check or retry a run with no files to touch", async () => {
+    const { query, calls } = fakeQuery([() => [answer()], () => [answer()]]);
     const { harness: h } = harness(query);
     expect((await run(h, { mustTouch: [] })).output).toEqual({ findings: [] });
     expect((await run(h)).output).toEqual({ findings: [] });
+    expect(calls).toHaveLength(2);
   });
 });

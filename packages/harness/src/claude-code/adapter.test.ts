@@ -653,23 +653,118 @@ describe("ClaudeCodeHarness", () => {
 
 describe("ClaudeCodeHarness shallow-answer guard", () => {
   const answer = resultLine({ structured_output: { findings: [] } });
+  /** A turn that reads a file outside the batch, then answers. */
+  const readmeOnly = () => ({
+    lines: [toolLine("Read", { file_path: `${cwd}/README.md` }), answer],
+  });
 
-  it("fails as shallow when no tool call touches a changed file", async () => {
-    const harness = await harnessFor([
-      { lines: [toolLine("Read", { file_path: `${cwd}/README.md` }), answer] },
-    ]);
+  it("fails as shallow when neither the answer nor the read retry touches a changed file", async () => {
+    const harness = await harnessFor([readmeOnly(), readmeOnly()]);
     const error = await failure(run(harness, { mustTouch: ["src/a.ts", "src/b.ts"] }));
     expect(error.kind).toBe("shallow");
     expect(error.message).toContain("2 changed files");
-    expect(error.transcriptKeys).toEqual(["transcripts/run-1/1.jsonl"]);
+    expect(error.transcriptKeys).toEqual([
+      "transcripts/run-1/1.jsonl",
+      "transcripts/run-1/2.jsonl",
+    ]);
+    // One retry, no more.
+    expect(await (fake as FakeClaude).calls()).toHaveLength(2);
   });
 
-  it("passes when the model read a changed file", async () => {
+  it("passes when the read retry touches a changed file, with both turns' usage", async () => {
+    const harness = await harnessFor([
+      readmeOnly(),
+      {
+        lines: [
+          toolLine("Read", { file_path: `${cwd}/src/b.ts` }),
+          resultLine({ structured_output: { findings: [finding] }, total_cost_usd: 0.4 }),
+        ],
+      },
+    ]);
+    const result = await run(harness, { mustTouch: ["src/a.ts", "src/b.ts"] });
+    expect(result.output).toEqual({ findings: [finding] });
+    expect(result.transcriptKey).toBe("transcripts/run-1/2.jsonl");
+    expect(result.usage?.inputTokens).toBe(200);
+    expect(result.usage?.costUsd).toBe(0.4);
+
+    const [first, second] = await (fake as FakeClaude).calls();
+    const sessionId = flagValues(first?.argv ?? [], "--session-id")[0];
+    expect(flagValues(second?.argv ?? [], "--resume")).toEqual([sessionId]);
+    expect(second?.stdin).toContain("You answered without opening any of the changed files.");
+    expect(second?.stdin).toContain('- "src/a.ts"\n- "src/b.ts"\n');
+    expect(second?.stdin).toContain("find its callers");
+    expect(second?.stdin).toContain("answer again in the same output format");
+  });
+
+  it("names at most 20 files and counts the rest", async () => {
+    const harness = await harnessFor([readmeOnly()]);
+    const paths = Array.from({ length: 23 }, (_, i) => `src/f${i}.ts`);
+    await failure(run(harness, { mustTouch: paths }));
+    const [, second] = await (fake as FakeClaude).calls();
+    expect(second?.stdin).toContain('- "src/f19.ts"\n');
+    expect(second?.stdin).not.toContain("src/f20.ts");
+    expect(second?.stdin).toContain("- and 3 more changed files in the diff");
+  });
+
+  it("fails as shallow when the read retry touches a file but its answer is invalid", async () => {
+    const harness = await harnessFor([
+      readmeOnly(),
+      { lines: [toolLine("Read", { file_path: `${cwd}/src/a.ts` }), resultLine({ result: "no" })] },
+    ]);
+    const error = await failure(run(harness, { mustTouch: ["src/a.ts"] }));
+    expect(error.kind).toBe("shallow");
+    expect(error.message).toContain("on the read retry, but its answer was invalid");
+    expect(await (fake as FakeClaude).calls()).toHaveLength(2);
+  });
+
+  it("fails as shallow when the read retry touches a file and then its turn fails", async () => {
+    const harness = await harnessFor([
+      readmeOnly(),
+      { lines: [toolLine("Read", { file_path: `${cwd}/src/a.ts` })], exitCode: 1 },
+    ]);
+    const error = await failure(run(harness, { mustTouch: ["src/a.ts"] }));
+    expect(error.kind).toBe("shallow");
+    expect(error.message).toContain("on the read retry, but the turn failed");
+  });
+
+  it("fails as shallow when the read retry itself fails without touching a file", async () => {
+    const harness = await harnessFor([readmeOnly(), { lines: [], exitCode: 1 }]);
+    const error = await failure(run(harness, { mustTouch: ["src/a.ts"] }));
+    expect(error.kind).toBe("shallow");
+  });
+
+  it("retries after the shared-context turn and the repair, resuming the session", async () => {
+    const harness = await harnessFor([
+      { lines: [answer] },
+      { lines: [resultLine({ result: "not json" })] },
+      readmeOnly(),
+      { lines: [toolLine("Grep", { pattern: "total", path: "src/a.ts" }), answer] },
+    ]);
+    const result = await harness.run({
+      prompt: "Review the batch.",
+      shared: "Shared conventions.",
+      cwd,
+      schema,
+      model: "sonnet",
+      timeoutMs: 10_000,
+      runId: "run-1",
+      mustTouch: ["src/a.ts"],
+    });
+    expect(result.output).toEqual({ findings: [] });
+    expect(result.transcriptKey).toBe("transcripts/run-1/4.jsonl");
+    const calls = await (fake as FakeClaude).calls();
+    expect(calls).toHaveLength(4);
+    expect(calls[3]?.stdin).toContain('- "src/a.ts"\n');
+    expect(calls[3]?.argv).toContain("--resume");
+  });
+
+  it("doesn't retry when the answer touched a changed file", async () => {
     const harness = await harnessFor([
       { lines: [toolLine("Read", { file_path: `${cwd}/src/b.ts` }), answer] },
     ]);
     const result = await run(harness, { mustTouch: ["src/a.ts", "src/b.ts"] });
     expect(result.output).toEqual({ findings: [] });
+    expect(await (fake as FakeClaude).calls()).toHaveLength(1);
   });
 
   it("counts a read on the repair turn", async () => {
@@ -679,11 +774,13 @@ describe("ClaudeCodeHarness shallow-answer guard", () => {
     ]);
     const result = await run(harness, { mustTouch: ["src/a.ts"] });
     expect(result.output).toEqual({ findings: [] });
+    expect(await (fake as FakeClaude).calls()).toHaveLength(2);
   });
 
-  it("doesn't check a run with no files to touch", async () => {
+  it("doesn't check or retry a run with no files to touch", async () => {
     const harness = await harnessFor([{ lines: [answer] }]);
     expect((await run(harness, { mustTouch: [] })).output).toEqual({ findings: [] });
     expect((await run(harness)).output).toEqual({ findings: [] });
+    expect(await (fake as FakeClaude).calls()).toHaveLength(2);
   });
 });
