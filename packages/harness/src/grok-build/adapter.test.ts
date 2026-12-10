@@ -137,7 +137,7 @@ describe("grokBuildArgs", () => {
       "ask",
       "--trust",
       "--sandbox",
-      "enabled",
+      "disabled",
       "--model",
       "sonnet-4.5",
       "--",
@@ -423,6 +423,24 @@ describe("GrokBuildHarness", () => {
     expect(calls[1]?.argv).toContain("--resume");
     expect(calls[1]?.argv).toContain("chat-9");
     expect(calls[1]?.argv.at(-1)).toContain("did not match the required JSON schema");
+  });
+
+  // With the sandbox on, the CLI exits at start on a kernel older than 6.2, as on Fargate.
+  it("starts every attempt with the CLI's sandbox off, the resumed one included", async () => {
+    const harness = await harnessFor([
+      { stdout: grokBuildResult('{"findings": [{"name": 1}]}', "chat-9") },
+      { stdout: grokBuildResult(ANSWER, "chat-9") },
+    ]);
+    await run(harness);
+    const calls = await fake!.calls();
+    expect(calls).toHaveLength(2);
+    for (const { argv } of calls) {
+      const flags = argv.slice(0, argv.indexOf("--"));
+      expect(flags.filter((arg) => arg === "--sandbox" || arg.startsWith("--sandbox="))).toEqual([
+        "--sandbox",
+      ]);
+      expect(flags[flags.indexOf("--sandbox") + 1]).toBe("disabled");
+    }
   });
 
   it("fails with invalid_output after the repair retry also fails", async () => {

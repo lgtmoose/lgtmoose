@@ -78,10 +78,16 @@ export interface GrokBuildArgsOptions {
 /**
  * The command line (flags from https://cursor.com/docs/cli/reference/parameters): print mode
  * with one JSON result, ask mode (read-only), the workspace trusted without a prompt, and the
- * sandbox on. Never `--force` (it applies changes and runs commands without asking) and never
- * `--approve-mcps`. A trusted workspace loads its hooks, config and rules, so the run's workspace
- * is a copy of the checkout without them (`copyWorkspace`). The prompt comes last, after `--`, so
- * a prompt starting with `-` isn't read as a flag.
+ * CLI's own sandbox off. Never `--force` (it applies changes and runs commands without asking)
+ * and never `--approve-mcps`. A trusted workspace loads its hooks, config and rules, so the run's
+ * workspace is a copy of the checkout without them (`copyWorkspace`). The prompt comes last,
+ * after `--`, so a prompt starting with `-` isn't read as a flag.
+ *
+ * `--sandbox disabled` (allowlist mode): with the sandbox on, the CLI exits at start on a kernel
+ * older than 6.2, which is what Fargate runs. Its sandbox only confines shell commands, and the
+ * run denies every shell command (`GROK_BUILD_DENIED_TOOLS`); the permissions in
+ * `grokBuildCliConfig` are checked in either mode. The flag is passed rather than left out
+ * because, without it or a config setting, the account's server-side default decides.
  */
 export function grokBuildArgs(options: GrokBuildArgsOptions): string[] {
   return [
@@ -92,7 +98,7 @@ export function grokBuildArgs(options: GrokBuildArgsOptions): string[] {
     "ask",
     "--trust",
     "--sandbox",
-    "enabled",
+    "disabled",
     ...(options.model === undefined ? [] : ["--model", options.model]),
     ...(options.resumeSessionId === undefined ? [] : ["--resume", options.resumeSessionId]),
     "--",
