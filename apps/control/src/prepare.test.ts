@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import {
   PERSON_EVENT_BUDGET,
   VERIFY_RUNS_ENV,
+  chainConfigEnv,
   parseDeployConfig,
   personWaitEvents,
   type ChainConfig,
@@ -29,6 +30,12 @@ import type { WorkflowJob } from "./job.js";
 import type { ControlDeps, FindingRecord, FindingStore, RunStore } from "./ports.js";
 import { prepare, type PrepareSettings, type RunManifest } from "./prepare.js";
 import { resumedAttempts } from "./post.js";
+import {
+  RUNTIME_READS,
+  chainWith,
+  readRuntimeFile,
+  runtimeWithOverrides,
+} from "./runtime-settings.js";
 import { verifierPerson } from "./verify.js";
 import type { PendingReply, ReplyStore } from "./replies.js";
 import type { SpendStore } from "./spend.js";
@@ -773,6 +780,27 @@ describe("the access gate in the prepare step", () => {
         "will review this pull request on the deployment's shared credentials",
       ),
     ]);
+  });
+
+  it("reviews on the shared providers with an owner's whenMissing override (NIC-1470)", async () => {
+    // The deploy file blocks; the runtime settings say notify, and the control task puts that
+    // in the chain config prepare reads (`chainWith`).
+    const runtime = runtimeWithOverrides(
+      readRuntimeFile(
+        { LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(PERSONAL) },
+        RUNTIME_READS.control,
+      ),
+      { "access.whenMissing": "notify" },
+    );
+    const h = harness();
+    const output = await prepare(h.deps, job(), EXECUTION, settings(chainWith(PERSONAL, runtime)));
+    expect(output.superseded).toBe(false);
+    expect(h.turnedAway).toEqual([]);
+    expect(h.clones.count).toBe(1);
+    // Without the override, the file's block turns it away.
+    const blocked = harness();
+    await prepare(blocked.deps, job(), EXECUTION, settings(PERSONAL));
+    expect(blocked.turnedAway).toEqual(["credentials_required"]);
   });
 
   it("skips a bot's or a fork's PR quietly, and its replies, so none is asked for again", async () => {

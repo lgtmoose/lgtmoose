@@ -20,18 +20,19 @@ export const SETTINGS_HELP = `Usage:
   ${CLI} settings unset <key>
 
 Runtime settings (budgets, shadow mode, the reply and explain limits, the push wait, the
-reconciler's lookback, the feedback, learnings and ticket limits, and each provider's model,
-effort and thinking cap per tier), changed without a redeploy, through the deployment's dashboard
-API. The deploy config stays the default; a value set here overrides it until it's unset. Work
-that starts after the change uses it (the next review step, comment, push or reconcile run; for a
-provider setting, the next batch); work already running doesn't.
+reconciler's lookback, the feedback, learnings and ticket limits, each provider's model, effort
+and thinking cap per tier, the access policy, the command aliases and the batch stagger), changed
+without a redeploy, through the deployment's dashboard API. The deploy config stays the default; a
+value set here overrides it until it's unset. Work that starts after the change uses it (the next
+review step, comment, push or reconcile run; for a provider setting, the next batch; for the
+stagger, the next review); work already running doesn't.
 
   list          Every runtime setting: its value, and whether it comes from the deploy config
                 (file) or was set here (database).
   get <key>     One setting, with its default and what it does.
-  set <k> <v>   Override a setting. <value> is JSON: 250, 0.5, false, or a quoted string such
-                as '"opus"'. It's checked against the deploy config's schema and rules, and
-                refused if invalid.
+  set <k> <v>   Override a setting. <value> is JSON: 250, 0.5, false, a quoted string such
+                as '"opus"', or a list such as '["lgtmoose"]'. It's checked against the deploy
+                config's schema and rules, and refused if invalid.
   unset <key>   Remove the override: the deploy config's value applies again.
 
 A provider's settings are providers.<id>.<models|effort|thinkingTokens>.<fast|standard|deep>,
@@ -42,6 +43,14 @@ or credentials, takes a redeploy; so do a Bedrock or Vertex provider's models. F
   ${CLI} settings set providers.claude.effort.deep '"max"'
   ${CLI} settings set providers.claude.thinkingTokens.fast 4096
   ${CLI} settings unset providers.claude.models.standard
+
+The access policy (with providers marked personal) is access.<whenMissing|whenLimited|bots>, and
+a value that sends PRs to the shared providers is refused when there are none. Which provider
+each role starts on (roles) takes a redeploy. For example:
+
+  ${CLI} settings set access.whenMissing '"notify"'
+  ${CLI} settings set commandAliases '["lgtmoose"]'
+  ${CLI} settings set batchStaggerSeconds 0
 
 Reading needs membership of an allowed org; changing needs an owner of one. Every change is
 logged with who made it and the old and new value.

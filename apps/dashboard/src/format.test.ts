@@ -40,6 +40,8 @@ import {
   routeHash,
   runProvidersLabel,
   isTextSetting,
+  listDraft,
+  listValue,
   settingGroup,
   settingSource,
   settingValue,
@@ -224,11 +226,25 @@ describe("the Settings page (NIC-1408)", () => {
     expect(settingGroup("providers.claude-api.thinkingTokens.fast")).toBe("providers.claude-api");
   });
 
-  it("takes text for a provider's model or effort only", () => {
+  it("takes text for a provider's model or effort, and an access choice, only", () => {
     expect(isTextSetting("providers.claude.models.deep")).toBe(true);
     expect(isTextSetting("providers.claude.effort.fast")).toBe(true);
+    expect(isTextSetting("access.whenMissing")).toBe(true);
     expect(isTextSetting("providers.claude.thinkingTokens.fast")).toBe(false);
     expect(isTextSetting("budgets.monthlyUsd")).toBe(false);
+    expect(isTextSetting("batchStaggerSeconds")).toBe(false);
+  });
+
+  it("groups the access choices, and the aliases and stagger as general (NIC-1470)", () => {
+    expect(settingGroup("access.whenLimited")).toBe("access");
+    expect(settingGroup("commandAliases")).toBe("general");
+    expect(settingGroup("batchStaggerSeconds")).toBe("general");
+  });
+
+  it("writes and reads a list setting's field, comma-separated", () => {
+    expect(listDraft(["lgtmoose", "reviewer"])).toBe("lgtmoose, reviewer");
+    expect(listValue(" lgtmoose, reviewer ,, ")).toEqual(["lgtmoose", "reviewer"]);
+    expect(listValue("")).toEqual([]);
   });
 
   it("shows a value, and none as not set", () => {

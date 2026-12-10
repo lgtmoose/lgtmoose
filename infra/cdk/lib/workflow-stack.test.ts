@@ -241,6 +241,7 @@ interface State {
   ResultPath?: string | null;
   MaxConcurrency?: number;
   ItemsPath?: string;
+  ItemSelector?: Record<string, unknown>;
   Seconds?: number;
   SecondsPath?: string;
   HeartbeatSeconds?: number;
@@ -250,7 +251,8 @@ interface State {
   ItemProcessor?: { StartAt: string; States: Record<string, State> };
   Branches?: { StartAt: string; States: Record<string, State> }[];
   Choices?: {
-    Variable: string;
+    Variable?: string;
+    And?: { Variable: string; NumericGreaterThan?: number }[];
     BooleanEquals?: boolean;
     NumericGreaterThan?: number;
     Next: string;
@@ -347,14 +349,36 @@ describe("review state machine", () => {
     expect(overrides(States.Post).LGTMOOSE_TASK_TOKEN).toBe("$:$$.Task.Token");
 
     const items = States.Batches?.ItemProcessor;
-    // Batch 0 starts at once. The rest wait so they can read its prompt cache.
+    // Batch 0 starts at once. The rest wait so they can read its prompt cache, as long as
+    // prepare's output says (`batchStaggerSeconds` with its runtime override, NIC-1470).
     expect(items?.StartAt).toBe("Stagger?");
     expect(items?.States["Stagger?"]).toMatchObject({
       Type: "Choice",
-      Choices: [{ Variable: "$.index", NumericGreaterThan: 0, Next: "Stagger" }],
+      Choices: [
+        {
+          And: [
+            { Variable: "$.index", NumericGreaterThan: 0 },
+            { Variable: "$.stagger", NumericGreaterThan: 0 },
+          ],
+          Next: "Stagger",
+        },
+      ],
       Default: "Attempt",
     });
-    expect(items?.States.Stagger).toMatchObject({ Type: "Wait", Seconds: 30, Next: "Attempt" });
+    expect(items?.States.Stagger).toMatchObject({
+      Type: "Wait",
+      SecondsPath: "$.stagger",
+      Next: "Attempt",
+    });
+    expect(States.Batches?.ItemSelector).toMatchObject({
+      "stagger.$": "$.prepared.staggerSeconds",
+    });
+    // The deploy file's stagger goes to the control task, which puts the override on top.
+    const [container] = taskDefinition("control").ContainerDefinitions as {
+      Environment: { Name: string; Value: unknown }[];
+    }[];
+    const env = Object.fromEntries((container?.Environment ?? []).map((e) => [e.Name, e.Value]));
+    expect(env.LGTMOOSE_BATCH_STAGGER_SECONDS).toBe("30");
     // Each attempt presigns afresh: Presign and Review run inside one retried Parallel.
     expect(items?.States.Attempt?.Type).toBe("Parallel");
     const attempt = batchStates();
@@ -368,7 +392,6 @@ describe("review state machine", () => {
     const bedrockFirst = parseDeployConfig({
       allowedOrgs: ["lgtmoose"],
       maxConcurrency: 6,
-      batchStaggerSeconds: 0,
       providers: [{ id: "bedrock", harness: "claude-code", auth: "bedrock" }],
     });
     const machine = Object.values(
@@ -380,8 +403,6 @@ describe("review state machine", () => {
     // Bedrock has no stored credential to limit it.
     const parsed = JSON.parse(text) as ReturnType<typeof definition>;
     expect(parsed.States.Batches?.MaxConcurrency).toBe(6);
-    // 0 starts every batch at once: no wait state.
-    expect(parsed.States.Batches?.ItemProcessor?.StartAt).toBe("Attempt");
   }, 120_000);
 
   it("falls back to the next provider when a batch hits a limit, and fails it after the last", () => {
@@ -743,9 +764,10 @@ describe("review state machine", () => {
     const env = Object.fromEntries((container?.Environment ?? []).map((e) => [e.Name, e.Value]));
     const providers = JSON.parse(String(env.LGTMOOSE_RUNTIME_PROVIDERS)) as Record<string, unknown>;
     expect(Object.keys(providers).sort()).toEqual(["bedrock", "claude"]);
-    expect(providers.claude).toMatchObject({ harness: "claude-code" });
-    // Never a credential: only what the runtime settings tune.
-    expect(String(env.LGTMOOSE_RUNTIME_PROVIDERS)).not.toMatch(/secret|credential/i);
+    // Its scope, for the access rule (NIC-1470), and what the runtime settings tune.
+    expect(providers.claude).toMatchObject({ harness: "claude-code", credentials: "shared" });
+    // Never a credential.
+    expect(String(env.LGTMOOSE_RUNTIME_PROVIDERS)).not.toMatch(/secret|arn:/i);
   });
 
   it("passes the spend caps to the control task, and alarms only with a monthly cap", () => {

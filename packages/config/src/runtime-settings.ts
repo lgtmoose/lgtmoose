@@ -4,9 +4,11 @@ import {
   AUTH_METHODS,
   DEFAULT_TIER_EFFORT,
   DEFAULT_TIER_MODELS,
+  CREDENTIAL_SCOPES,
   HARNESSES,
   PROVIDER_ID_PATTERN,
   TIERS,
+  checkAccessProviders,
   checkReconcileLookback,
   deployConfigSchema,
   personalProviders,
@@ -61,6 +63,11 @@ export const RUNTIME_SETTING_KEYS = [
   "learnings.repeatThreshold",
   "tickets.maxPerPullRequest",
   "tickets.detailsOnPublicRepos",
+  "commandAliases",
+  "batchStaggerSeconds",
+  "access.whenMissing",
+  "access.whenLimited",
+  "access.bots",
 ] as const;
 
 /**
@@ -99,10 +106,14 @@ export function providerSettingOf(
  */
 const DEPLOY_MODEL_AUTH: readonly AuthMethod[] = ["bedrock", "vertex"];
 
-/** A provider as the runtime settings see it: what it is, and its per-tier tuning. */
+/**
+ * A provider as the runtime settings see it: what it is, and its per-tier tuning. `credentials`
+ * only for the access rule (`checkAccessProviders`).
+ */
 const runtimeProviderSchema = z.object({
   harness: z.enum(HARNESSES),
   auth: z.enum(AUTH_METHODS),
+  credentials: z.enum(CREDENTIAL_SCOPES).default("shared"),
   models: providerModelsSchema,
   effort: providerEffortSchema,
   thinkingTokens: providerThinkingTokensSchema,
@@ -130,10 +141,18 @@ export const runtimeConfigSchema = z
     feedback: deploy.feedback,
     learnings: deploy.learnings,
     tickets: deploy.tickets,
+    commandAliases: deploy.commandAliases,
+    batchStaggerSeconds: deploy.batchStaggerSeconds,
+    access: deploy.access,
     /** The deploy file's providers by id (`runtimeProvidersOf`): only their tuning is a setting. */
     providers: z.record(z.string().regex(PROVIDER_ID_PATTERN), runtimeProviderSchema).default({}),
   })
-  .superRefine(checkReconcileLookback);
+  .superRefine((config, ctx) => {
+    checkReconcileLookback(config, ctx);
+    const providers = Object.values(config.providers);
+    const personal = providers.filter((provider) => provider.credentials === "personal").length;
+    checkAccessProviders(config.access, personal, providers.length - personal, ctx);
+  });
 
 /**
  * The deploy file's providers by id, for the runtime settings: shared and personal, and the
@@ -151,6 +170,7 @@ export function runtimeProvidersOf(
       {
         harness: provider.harness,
         auth: provider.auth,
+        credentials: provider.credentials,
         ...(provider.models === undefined ? {} : { models: provider.models }),
         ...(provider.effort === undefined ? {} : { effort: provider.effort }),
         ...(provider.thinkingTokens === undefined

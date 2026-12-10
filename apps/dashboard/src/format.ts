@@ -613,11 +613,24 @@ export function settingGroup(key: string): string {
 }
 
 /**
- * Whether a setting takes text: a provider's model or effort (NIC-1469). The API checks the
- * value; the others are switches or numbers.
+ * Whether a setting takes text: a provider's model or effort (NIC-1469), or an `access` choice
+ * (NIC-1470). The API checks the value; the others are lists, switches or numbers.
  */
 export function isTextSetting(key: string): boolean {
-  return /^providers\.[^.]+\.(models|effort)\.[^.]+$/.test(key);
+  return /^providers\.[^.]+\.(models|effort)\.[^.]+$/.test(key) || key.startsWith("access.");
+}
+
+/** A list setting's field text, such as `lgtmoose, reviewer` (NIC-1470). */
+export function listDraft(value: readonly unknown[]): string {
+  return value.map(String).join(", ");
+}
+
+/** A list setting's value from its field: comma-separated, blanks dropped. Empty: none. */
+export function listValue(text: string): string[] {
+  return text
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item !== "");
 }
 
 /** A setting's value for the page: "not set" for none, JSON for anything that isn't a string. */

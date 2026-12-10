@@ -242,7 +242,11 @@ export async function runCommand(
         failure = error;
         deps.log("prepare failed", { executionArn, error: causeOf(error) });
       }
-      const prepared = output;
+      // How long the batches after the first wait: read here, as the step starts (NIC-1470).
+      const prepared =
+        output === undefined
+          ? undefined
+          : { ...output, staggerSeconds: settings.batchStaggerSeconds ?? 0 };
       await report(
         deps,
         executionArn,

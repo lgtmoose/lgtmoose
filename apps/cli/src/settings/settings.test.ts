@@ -158,4 +158,32 @@ describe("lgtmoose settings", () => {
     );
     expect(help.stdout).toContain(`settings set providers.claude.effort.deep '"max"'`);
   });
+
+  it("sets the command aliases as a list, and an access choice as a string (NIC-1470)", async () => {
+    const aliases = deps({
+      body: { key: "commandAliases", value: ["lgtmoose", "reviewer"], source: "database" },
+    });
+    const result = await settings(["set", "commandAliases", '["lgtmoose","reviewer"]'], aliases);
+    expect(result).toMatchObject({
+      exitCode: 0,
+      stdout: 'commandAliases = ["lgtmoose","reviewer"] (database)\n',
+    });
+    expect(aliases.calls[0]).toMatchObject({
+      url: `${DASHBOARD}/api/settings/commandAliases`,
+      method: "PUT",
+      body: { value: ["lgtmoose", "reviewer"] },
+    });
+    const access = deps({
+      body: { key: "access.whenMissing", value: "notify", source: "database" },
+    });
+    await settings(["set", "access.whenMissing", '"notify"'], access);
+    expect(access.calls[0]).toMatchObject({
+      url: `${DASHBOARD}/api/settings/access.whenMissing`,
+      body: { value: "notify" },
+    });
+    const help = await settings(["--help"], deps({ body: {} }));
+    expect(help.stdout).toContain("access.<whenMissing|whenLimited|bots>");
+    expect(help.stdout).toContain(`settings set commandAliases '["lgtmoose"]'`);
+    expect(help.stdout).toContain("settings set batchStaggerSeconds 0");
+  });
 });

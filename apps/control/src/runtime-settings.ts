@@ -1,14 +1,17 @@
 import {
+  PERSONAL_PROVIDERS_ENV,
   RUNTIME_FILE_ENV,
   RUNTIME_PROVIDERS_ENV,
   TIERS,
   applyRuntimeSettingsTo,
   modelFor,
+  readChainConfig,
+  type ChainConfig,
   type RuntimeConfig,
   type Tier,
 } from "@lgtmoose/config";
 import type { ProviderTuning } from "@lgtmoose/pipeline";
-import { readCommandHint, type TicketSettings } from "./env.js";
+import { readCommandAliases, readCommandHint, type TicketSettings } from "./env.js";
 import { readBudgets } from "./spend.js";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -40,8 +43,11 @@ export const RUNTIME_READS = {
     "learnings",
     "tickets",
     "providers",
+    "commandAliases",
+    "batchStaggerSeconds",
+    "access",
   ],
-  conversation: ["shadow", "maxExplanations", "commandHint", "learnings"],
+  conversation: ["shadow", "maxExplanations", "commandHint", "commandAliases", "learnings"],
   dispatch: ["reviewDebounceSeconds"],
   reconcile: [
     "budgets",
@@ -51,7 +57,7 @@ export const RUNTIME_READS = {
     "feedback",
     "learnings",
   ],
-  learningsSync: ["shadow"],
+  learningsSync: ["shadow", "commandAliases"],
 } as const;
 
 /** `file`'s sections among `sections`. */
@@ -80,6 +86,10 @@ export function readRuntimeFile(env: Env, sections: readonly string[]): Record<s
       maxReplyJudgements: number("LGTMOOSE_MAX_REPLY_JUDGEMENTS"),
       maxExplanations: number("LGTMOOSE_MAX_EXPLANATIONS"),
       commandHint: readCommandHint(env),
+      commandAliases: readCommandAliases(env),
+      batchStaggerSeconds: number("LGTMOOSE_BATCH_STAGGER_SECONDS"),
+      // Only with personal providers, as the stack sets their chain config (NIC-1230).
+      access: readChainConfig(env[PERSONAL_PROVIDERS_ENV])?.access,
       reviewDebounceSeconds: number("LGTMOOSE_REVIEW_DEBOUNCE_SECONDS"),
       // Not overridable: the deployed schedule, so the lookback rule is checked against it.
       reconcileIntervalMinutes: number("RECONCILE_INTERVAL_MINUTES"),
@@ -107,6 +117,17 @@ export function readRuntimeFile(env: Env, sections: readonly string[]): Record<s
     },
     sections,
   );
+}
+
+/**
+ * The personal providers' chain config (`LGTMOOSE_PERSONAL_PROVIDERS`) with the runtime settings'
+ * `access` (NIC-1470), which the access gate, prepare and verify read.
+ */
+export function chainWith<Chain extends Pick<ChainConfig, "access">>(
+  chain: Chain,
+  runtime: Pick<RuntimeConfig, "access">,
+): Chain {
+  return runtime.access === undefined ? chain : { ...chain, access: runtime.access };
 }
 
 /** Ticket coverage with the runtime settings' limit and public-details switch. Off stays off. */

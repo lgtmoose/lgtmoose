@@ -503,3 +503,78 @@ describe("provider settings (NIC-1469)", () => {
     expect(await db.select().from(settings)).toEqual([]);
   });
 });
+
+describe("access, command aliases and the batch stagger (NIC-1470)", () => {
+  it("lists them with the deploy schema's defaults", async () => {
+    expect(await entry("access.whenMissing")).toMatchObject({
+      value: null,
+      source: "file",
+      default: "block",
+    });
+    expect(await entry("commandAliases")).toMatchObject({ value: [], default: [] });
+    expect(await entry("batchStaggerSeconds")).toMatchObject({ value: 30, default: 30 });
+  });
+
+  it("lets an owner set each, and records the change", async () => {
+    for (const [key, value] of [
+      ["access.whenMissing", "notify"],
+      ["commandAliases", ["lgtmoose", "reviewer"]],
+      ["batchStaggerSeconds", 0],
+    ] as const) {
+      const put = await call(OWNER, "PUT", `/api/settings/${key}`, { value });
+      expect(put, key).toEqual({ status: 200, body: { key, value, source: "database" } });
+    }
+    expect(await entry("access.whenLimited")).toMatchObject({ value: "next-personal" });
+    expect(await recorded()).toHaveLength(3);
+  });
+
+  it("refuses an invalid value, a member's change and the whole block, storing nothing", async () => {
+    for (const [key, value] of [
+      ["access.whenMissing", "allow"],
+      ["access.bots", ["skip"]],
+      ["commandAliases", "lgtmoose"],
+      ["commandAliases", ["not a login"]],
+      ["batchStaggerSeconds", 600],
+    ] as const) {
+      expect((await call(OWNER, "PUT", `/api/settings/${key}`, { value })).status, key).toBe(400);
+    }
+    expect(
+      (await call(MEMBER, "PUT", "/api/settings/access.whenMissing", { value: "notify" })).status,
+    ).toBe(403);
+    expect(
+      (await call(OWNER, "PUT", "/api/settings/access", { value: { whenMissing: "notify" } }))
+        .status,
+    ).toBe(404);
+    expect(
+      (await call(OWNER, "PUT", "/api/settings/roles.reviewer", { value: "claude-api" })).status,
+    ).toBe(404);
+    expect(await recorded()).toHaveLength(0);
+  });
+
+  it("refuses an access value that needs a shared provider when every provider is personal", async () => {
+    const personalOnly: DashboardDeps = {
+      ...deps,
+      runtimeFile: {
+        access: { whenMissing: "block", whenLimited: "next-personal", bots: "skip" },
+        providers: {
+          mine: { harness: "claude-code", auth: "oauth-token", credentials: "personal" },
+        },
+      },
+    };
+    const put = async (key: string, value: unknown) => {
+      const response = await handleDashboardRequest(
+        personalOnly,
+        request("PUT", `/api/settings/${key}`, {
+          headers: { [TOKEN_HEADER]: OWNER },
+          body: JSON.stringify({ value }),
+        }),
+      );
+      return { status: response.status, body: JSON.parse(response.body) as { error?: string } };
+    };
+    const refused = await put("access.whenMissing", "notify");
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toMatch(/no provider with credentials: "shared"/);
+    expect((await put("access.whenLimited", "wait")).status).toBe(200);
+    expect(await recorded()).toHaveLength(1);
+  });
+});

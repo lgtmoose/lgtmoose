@@ -426,6 +426,12 @@ export interface PrepareOutput {
    * user ID; the others use the provider chain.
    */
   batches: { index: number; person?: PersonBatch }[];
+  /**
+   * Seconds the batches after the first wait before they start (`batchStaggerSeconds` with its
+   * override, NIC-1470), so they read the first batch's prompt cache. The control task adds it
+   * to every prepare step's output (`runCommand`).
+   */
+  staggerSeconds?: number;
 }
 
 /** What a batch does, for whether it may run on the PR author's own token. */

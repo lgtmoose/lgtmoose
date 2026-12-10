@@ -1,7 +1,14 @@
 import { useState, type ReactNode } from "react";
 import { ApiError, SignedOut, api, errorText, send } from "../api.js";
 import { Table } from "../components.js";
-import { isTextSetting, settingGroup, settingSource, settingValue } from "../format.js";
+import {
+  isTextSetting,
+  listDraft,
+  listValue,
+  settingGroup,
+  settingSource,
+  settingValue,
+} from "../format.js";
 import { usePage } from "../page.js";
 import type { Setting } from "../types.js";
 
@@ -52,9 +59,10 @@ function groups(settings: readonly Setting[]): [string, Setting[]][] {
   return [...byGroup];
 }
 
-/** The field's text for a value: empty when it isn't set. */
+/** The field's text for a value: empty when it isn't set, a list comma-separated. */
 function draftOf(value: unknown): string {
-  return value === null || value === undefined ? "" : settingValue(value);
+  if (value === null || value === undefined) return "";
+  return Array.isArray(value) ? listDraft(value) : settingValue(value);
 }
 
 /** Whether a setting is on or off: its value, or its default, is a boolean. */
@@ -62,10 +70,16 @@ function isSwitch(setting: Setting): boolean {
   return typeof (setting.value ?? setting.default) === "boolean";
 }
 
+/** Whether a setting is a list, such as `commandAliases`: its value, or its default, is one. */
+function isList(setting: Setting): boolean {
+  return Array.isArray(setting.value ?? setting.default);
+}
+
 /**
  * One setting's field, Save and, for an override, Reset to file: a checkbox for a setting that
- * is on or off, a text field for a provider's model or effort, a number field for the rest (USD,
- * prices, counts, seconds and thinking caps). While a request is out, its controls are disabled;
+ * is on or off, a text field for a provider's model or effort, an `access` choice or a
+ * comma-separated list, a number field for the rest (USD, prices, counts, seconds and thinking
+ * caps). While a request is out, its controls are disabled;
  * the API's refusal shows under them.
  */
 function SettingEditor({
@@ -117,10 +131,16 @@ function SettingEditor({
     }
   };
 
-  const text = isTextSetting(setting.key);
+  const list = isList(setting);
+  const text = list || isTextSetting(setting.key);
   const save = (): void => {
     if (isSwitch(setting)) {
       void request("PUT", checked);
+      return;
+    }
+    // An empty list is a value: none.
+    if (list) {
+      void request("PUT", listValue(draft));
       return;
     }
     if (text) {
