@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 import {
   DEFAULT_COOLDOWN_MS,
+  HARNESS_AUTH,
   effectiveCaps,
   isCooldownReason,
   LEGACY_PERSONAL_PROVIDER_ID,
+  payerOf,
   personChainCooldownKey,
   statusLabels,
+  type AuthMethod,
   type Budgets,
+  type Payer,
 } from "@lgtmoose/config";
 import type {
   Finding,
@@ -55,7 +59,7 @@ import {
   type MarkedReview,
   type PullRef,
 } from "@lgtmoose/poster";
-import { syncStatusLabel } from "@lgtmoose/summary";
+import { syncStatusLabel, type ProviderUsage } from "@lgtmoose/summary";
 import { z } from "zod";
 import {
   UNCHECKED_CREDENTIALS_NOTICE,
@@ -1191,6 +1195,86 @@ function usageRecord(batch: AttemptedBatch, budgets: Pick<Budgets, "prices"> | u
 }
 
 /**
+ * Who pays for an attempt's usage (`payerOf`, NIC-1507): a shared provider's, by its harness and
+ * auth in the deploy config; a person's own, by the auth their stored credential for that
+ * personal provider has now, as the Contributors page reads it. Undefined when it can't be told:
+ * a provider the config no longer has, a credential gone or untagged, or a lookup that failed
+ * (logged).
+ */
+async function payerOfAttempt(
+  deps: ControlDeps,
+  runId: string,
+  credential: BatchAttempt["credential"],
+): Promise<Payer | undefined> {
+  const providerId = credential.providerId ?? LEGACY_PERSONAL_PROVIDER_ID;
+  const provider = deps.providers?.[providerId];
+  if (provider === undefined) return undefined;
+  if (credential.kind === "provider") return payerOf(provider);
+  try {
+    const auth = await deps.authorCredentials?.auth?.(credential.userId, providerId);
+    const allowed: readonly string[] = HARNESS_AUTH[provider.harness];
+    return auth === undefined || !allowed.includes(auth)
+      ? undefined
+      : payerOf({ harness: provider.harness, auth: auth as AuthMethod });
+  } catch (error) {
+    deps.log("personal credential's auth not described", {
+      runId,
+      personalUserId: credential.userId,
+      providerId,
+      error: error instanceof Error ? error.name : "error",
+    });
+    return undefined;
+  }
+}
+
+/**
+ * The run's model usage per provider, for the summary (NIC-1507): each attempt's usage as
+ * `recordCredentialUse` records it (`usageRecord`, priced at the batch's tier), so no attempt
+ * counts twice, with who pays for it. One provider whose payer differs (two people's own
+ * credentials) is listed once per payer. An attempt that never ran (`busy`) is left out.
+ */
+async function summaryUsage(
+  deps: ControlDeps,
+  runId: string,
+  attempted: readonly AttemptedBatch[],
+): Promise<ProviderUsage[]> {
+  const payers = new Map<string, Promise<Payer | undefined>>();
+  const usage = new Map<string, ProviderUsage>();
+  for (const batch of attempted) {
+    for (const attempt of usageRecord(batch, deps.spend?.budgets).attempts) {
+      if (attempt.reason === "busy") continue;
+      const { credential } = attempt;
+      const providerId = credential.providerId ?? LEGACY_PERSONAL_PROVIDER_ID;
+      const who = credential.kind === "person" ? `${credential.userId}` : "";
+      const payerKey = `${providerId}:${who}`;
+      if (!payers.has(payerKey)) payers.set(payerKey, payerOfAttempt(deps, runId, credential));
+      const payer = await payers.get(payerKey);
+      const key = `${providerId}:${payer?.key ?? ""}`;
+      const entry = usage.get(key) ?? {
+        providerId,
+        runs: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0,
+        limitHits: 0,
+        fallbacks: 0,
+        ...(payer === undefined ? {} : { payer: payer.label }),
+      };
+      usage.set(key, entry);
+      if (attempt.usage !== undefined) {
+        entry.runs += 1;
+        entry.inputTokens += attempt.usage.inputTokens ?? 0;
+        entry.outputTokens += attempt.usage.outputTokens ?? 0;
+        entry.costUsd += attempt.usage.costUsd ?? 0;
+      }
+      if (isCooldownReason(attempt.reason)) entry.limitHits += 1;
+      if (attempt.outcome === "fell_back") entry.fallbacks += 1;
+    }
+  }
+  return [...usage.values()];
+}
+
+/**
  * Each of the run's batches' recorded attempts (NIC-1230), from the records only the broker and
  * the outcome check write, with the usage its output reported. A batch with no attempts is left
  * out. A read that fails is logged, and reads as no records: nothing is excluded from spend or
@@ -1376,15 +1460,19 @@ export async function settleSpend(
   await settleRun(deps, runId, manifest, repo);
 }
 
-/** `settleSpend`, returning which credential each batch ran on, for the post step. */
+/**
+ * `settleSpend`, returning which credential each batch ran on, for the post step. `read`: the
+ * attempts the post step already read (`attemptedBatches`) for the summary's usage line.
+ */
 async function settleRun(
   deps: ControlDeps,
   runId: string,
   manifest: RunManifest,
   repo: string,
+  read?: AttemptedBatch[],
 ): Promise<AttemptedBatch[]> {
   // Which credential each batch ran on (NIC-1230): recorded whatever the spend ledger does.
-  const attempted = await attemptedBatches(deps, runId, manifest);
+  const attempted = read ?? (await attemptedBatches(deps, runId, manifest));
   await recordCredentialUse(deps, runId, attempted);
   await settleAttempted(deps, runId, manifest, repo, attempted);
   return attempted;
@@ -2181,6 +2269,10 @@ async function postRun(
   // a full review runs or they're raised again.
   const shadowRetired = (await deps.findings.retiredShadowFindings?.(run.pullRequestId)) ?? [];
   const records = await deps.findings.trackedFindings(run.pullRequestId);
+  // Which credential each batch ran on, read once: the summary's usage line (NIC-1507) and the
+  // spend ledger (`settleRun`) both go by it. The batches have all ended by now.
+  const attempted = await attemptedBatches(deps, runId, manifest);
+  const usage = await summaryUsage(deps, runId, attempted);
   const work = await deps.workDir();
   let report: ReviewReport;
   let latest: Awaited<ReturnType<typeof github.reader.pull>>;
@@ -2366,6 +2458,7 @@ async function postRun(
             }),
         ...(shadowRetired.length > 0 ? { shadowRetired } : {}),
         ...(handle === undefined ? {} : { commandHandle: handle }),
+        ...(usage.length === 0 ? {} : { usage }),
         earlier: open.map(withoutId),
         closed,
         stored: records.map((record) => ({
@@ -2592,7 +2685,7 @@ async function postRun(
   }
 
   // What the run's batches cost, settled in the spend ledger whether it posts or not: they ran.
-  const attempted = await settleRun(deps, runId, manifest, `${target.owner}/${target.repo}`);
+  await settleRun(deps, runId, manifest, `${target.owner}/${target.repo}`, attempted);
 
   /**
    * Writes what the judged replies led to, once per run: the replies, thread resolutions and

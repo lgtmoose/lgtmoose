@@ -195,6 +195,7 @@ async function main(): Promise<void> {
         budgets: values.budgets,
         commandAliases: values.commandAliases,
         firstShared: firstSharedFor(config),
+        providers: values.providers,
       }),
       // The access gate: whether a person's secret file is there, never its value.
       authorCredentials: composeAuthorCredentials(personDir),

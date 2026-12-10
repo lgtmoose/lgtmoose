@@ -88,6 +88,7 @@ import {
   GITHUB_COMMENT_LIMIT,
   SUMMARY_MARKER_ROOM,
   renderSummary,
+  type ProviderUsage,
   type TicketCoverage,
 } from "@lgtmoose/summary";
 import { ciForSummary, linkExplainsCheck, redactCiSignals, type CiSignal } from "./ci.js";
@@ -331,6 +332,11 @@ export interface FinishOptions {
    * the deployment's first alias (`SummaryInput.commandHandle`).
    */
   commandHandle?: string;
+  /**
+   * The run's model usage per provider (NIC-1507), with each one's estimated cost and who pays,
+   * for the summary's usage line. Left out, or empty: no usage line.
+   */
+  usage?: readonly ProviderUsage[];
   /**
    * The fingerprints of the PR's findings retired from shadow mode since its last full review
    * (NIC-1141). The summary counts those this run doesn't raise again (raised again, they're
@@ -2042,6 +2048,7 @@ export async function finishReview(
         ? {}
         : { ci: ciForSummary(prepared.ci) }),
       ...(options.commandHandle === undefined ? {} : { commandHandle: options.commandHandle }),
+      ...(options.usage === undefined ? {} : { usage: options.usage }),
       ...(shadowRetired > 0 ? { shadowRetired } : {}),
       ...(blockerOf.size === 0 ? {} : { blockers: blockerOf }),
     },

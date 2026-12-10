@@ -1,6 +1,6 @@
 import type { AuthorCredentialLookup } from "./author-credentials.js";
 import type { Carried } from "./job.js";
-import type { Budgets } from "@lgtmoose/config";
+import type { Budgets, RuntimeProvider } from "@lgtmoose/config";
 import type {
   Finding,
   FindingBlocker,
@@ -633,6 +633,12 @@ export interface ControlDeps {
    * below are the author's personal providers. Left out, 1.
    */
   firstShared?: number;
+  /**
+   * The deploy config's providers by id (the runtime settings' `providers`): the summary's usage
+   * line says who pays for each (`payerOf`, NIC-1507). Left out (tests, the CLI): it says the
+   * payer is unknown.
+   */
+  providers?: Readonly<Record<string, Pick<RuntimeProvider, "harness" | "auth">>>;
   /**
    * Which head a PR's review waits for CI on (`review.wait_for_checks`, NIC-1078), kept with the
    * dispatcher's records so a check finishing on that head asks for a run again. Left out

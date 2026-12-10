@@ -287,6 +287,30 @@ describe("awsAuthorCredentials", () => {
     const { send } = describer({ "lgtmoose/person/7/claude": "throttled" });
     await expect(awsAuthorCredentials(send).stored(7, ["claude"])).rejects.toThrow("Rate exceeded");
   });
+
+  it("gives a stored credential's auth from its tag, as the Contributors page reads it (NIC-1507)", async () => {
+    const tagged = (auth: string) => ({ Tags: [{ Key: "lgtmoose:auth", Value: auth }] });
+    const legacy = (userId: number) => `lgtmoose/person/${userId}/${LEGACY_PERSONAL_PROVIDER_ID}`;
+    const { send } = describer({
+      "lgtmoose/person/7/claude": tagged("api-key"),
+      "lgtmoose/person/7/codex": { ...tagged("chatgpt-login"), DeletedDate: new Date() },
+      "lgtmoose/person/7/grok": {},
+      "lgtmoose/person/7": {},
+      [legacy(8)]: { Description: PERSON_REMOVED_DESCRIPTION },
+      "lgtmoose/person/8": {},
+      "lgtmoose/person/9/claude": "throttled",
+    });
+    const lookup = awsAuthorCredentials(send);
+    expect(await lookup.auth?.(7, "claude")).toBe("api-key");
+    // Removed, untagged or never stored: unknown.
+    expect(await lookup.auth?.(7, "codex")).toBeUndefined();
+    expect(await lookup.auth?.(7, "grok")).toBeUndefined();
+    expect(await lookup.auth?.(7, "none")).toBeUndefined();
+    // The old Claude-only secret is a Claude plan token, but only while the new name was never made.
+    expect(await lookup.auth?.(7, LEGACY_PERSONAL_PROVIDER_ID)).toBe("oauth-token");
+    expect(await lookup.auth?.(8, LEGACY_PERSONAL_PROVIDER_ID)).toBeUndefined();
+    await expect(lookup.auth?.(9, "claude")).rejects.toThrow("Rate exceeded");
+  });
 });
 
 describe("composeAuthorCredentials", () => {
@@ -306,6 +330,27 @@ describe("composeAuthorCredentials", () => {
       await writeFile(join(dir, `lgtmoose__person__9__${LEGACY_PERSONAL_PROVIDER_ID}`), "");
       await writeFile(join(dir, "lgtmoose__person__9"), "token\n");
       expect(await lookup.stored(9, [LEGACY_PERSONAL_PROVIDER_ID])).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("gives a stored credential's auth from the file beside it (NIC-1507)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "lgtmoose-person-"));
+    try {
+      await writeFile(join(dir, "lgtmoose__person__7__claude"), "token\n");
+      await writeFile(join(dir, "lgtmoose__person__7__claude.auth"), "api-key\n");
+      await writeFile(join(dir, "lgtmoose__person__7__codex"), "token\n");
+      await writeFile(join(dir, "lgtmoose__person__7__grok"), "");
+      await writeFile(join(dir, "lgtmoose__person__7__grok.auth"), "api-key");
+      await writeFile(join(dir, "lgtmoose__person__8"), "token\n");
+      const lookup = composeAuthorCredentials(dir);
+      expect(await lookup.auth?.(7, "claude")).toBe("api-key");
+      // No auth file, an empty (removed) secret, or none: unknown.
+      expect(await lookup.auth?.(7, "codex")).toBeUndefined();
+      expect(await lookup.auth?.(7, "grok")).toBeUndefined();
+      expect(await lookup.auth?.(7, "none")).toBeUndefined();
+      expect(await lookup.auth?.(8, LEGACY_PERSONAL_PROVIDER_ID)).toBe("oauth-token");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

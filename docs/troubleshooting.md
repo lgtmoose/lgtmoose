@@ -43,7 +43,7 @@ If reviews on a Claude token or API key approve almost every time, finish in a f
 
 **A model alarm fired, or deploy warned about a model.** `Lgtmoose-Workflow-ModelAlarm-<provider id>` fires when a model a provider is pinned to can't be called: the inference profile doesn't exist in the region, a bare model ID needs a profile, model access isn't granted, or the model's agreement isn't accepted. The health check's `model unavailable` log line, and the deploy warning, name the tier, model ID, region and fix. `pnpm lgtmoose auth bedrock` lists the profiles and models the region offers. To see its state: `aws cloudwatch describe-alarms --alarm-name-prefix Lgtmoose-Workflow-ModelAlarm`. See [Model checks](credentials.md#model-checks).
 
-**Reviews slow down or move to another provider.** A rate limit, a used-up plan or a rejected credential sends a batch to the next provider in `providers`, and the provider sits out for a while (the `provider_cooldowns` table). The summary comment ends with usage per provider, including limit hits and fallbacks.
+**Reviews slow down or move to another provider.** A rate limit, a used-up plan or a rejected credential sends a batch to the next provider in `providers`, and the provider sits out for a while (the `provider_cooldowns` table). The summary comment's usage line, near its end, lists each provider's usage, including limit hits and fallbacks.
 
 **A provider only runs a few tasks at once.** Each credential has a concurrency limit across every review: 1 for a ChatGPT sign-in, 2 by default for other plan credentials, 16 for API keys. Batches wait for a free slot. See [Providers and auth](credentials.md#the-credential-broker).
 

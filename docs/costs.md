@@ -74,9 +74,8 @@ Every attempt is recorded in the `provider_usage` table (tokens, cost where the 
 **Every dollar figure LGTMoose shows is an estimate**: the tokens times the configured tier prices (`budgets.prices`, Claude's list prices by default), for every harness, Codex and Grok Build included ([How the cost is estimated](#how-the-cost-is-estimated)). It is never a bill. For a person's plan, it is what the same tokens would cost at those prices, not what the plan charges. LGTMoose doesn't read your AWS, Google Cloud or vendor bill. These places say who pays:
 
 - the dashboard's Usage page has a "Paid by" column for each shared provider, from the provider's current `auth` in the deploy config. It labels the whole 30-day row, so a provider whose `auth` changed within that window shows its new payer for all of it. A provider the config no longer has shows "Unknown";
-- the Contributors page says who pays for each person's own credential, by the auth method they stored. A person's own credential is never on the Usage page.
-
-The review summary has no usage line yet: the post step doesn't pass a run's usage to it.
+- the Contributors page says who pays for each person's own credential, by the auth method they stored. A person's own credential is never on the Usage page;
+- each review's summary comment has a usage line near its end: for each provider the run used, its tokens in and out, its estimated cost and who pays. A shared provider's payer comes from its current `auth` in the deploy config, a person's own credential's from the auth method stored with it when the review is posted. A provider the config no longer has, or a credential whose auth can't be read, shows "payer unknown". The line is left out when the run recorded no attempts.
 
 ## Spend caps
 

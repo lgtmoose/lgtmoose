@@ -132,7 +132,7 @@ describe("renderSummary", () => {
     expect(renderSummary(input())).toMatchSnapshot();
   });
 
-  it("ends with model usage per provider, escaped", () => {
+  it("ends with model usage per provider: estimated cost and who pays, escaped (NIC-1507)", () => {
     const text = renderSummary(
       input({
         usage: [
@@ -144,6 +144,7 @@ describe("renderSummary", () => {
             costUsd: 0,
             limitHits: 1,
             fallbacks: 3,
+            payer: "person's plan",
           },
           {
             providerId: "api_key*",
@@ -153,14 +154,31 @@ describe("renderSummary", () => {
             costUsd: 0.4213,
             limitHits: 0,
             fallbacks: 0,
+            payer: "billed by the vendor",
+          },
+          {
+            providerId: "gone",
+            runs: 1,
+            inputTokens: 10,
+            outputTokens: 2,
+            costUsd: 0.0001,
+            limitHits: 0,
+            fallbacks: 0,
           },
         ],
       }),
     );
     expect(text.trimEnd().split("\n").at(-1)).toBe(
-      "_Model usage: claude\\-max (0 in, 0 out, 1 limit hit, 3 fallbacks) · api\\_key\\* (123.5k in, 7.9k out, $0.42)_",
+      "_Model usage, costs estimated at the configured tier prices: " +
+        "claude\\-max (0 in, 0 out, est. \\$0.00, person\\'s plan, 1 limit hit, 3 fallbacks) · " +
+        "api\\_key\\* (123.5k in, 7.9k out, est. \\$0.42, billed by the vendor) · " +
+        "gone (10 in, 2 out, est. < \\$0.01, payer unknown)_",
     );
+  });
+
+  it("has no usage line for a run with no recorded usage", () => {
     expect(renderSummary(input())).not.toContain("Model usage");
+    expect(renderSummary(input({ usage: [] }))).toBe(renderSummary(input()));
   });
 
   it("says which learnings the run applied, with their IDs (NIC-1081)", () => {
