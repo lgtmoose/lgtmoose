@@ -63,6 +63,7 @@ import {
   WAITING_ON_AUTHOR_TITLE,
   noteCredentialsAdded,
 } from "./access-gate.js";
+import { brokerCooldown } from "./credentials.js";
 import { TASK_MISSING } from "./ecs.js";
 import { answerExplanations } from "./explain.js";
 import {
@@ -1119,6 +1120,11 @@ function batchRoles(manifest: RunManifest): Map<number, string> {
  * Puts a PR author's own token in a cooldown (`person:<id>` in `provider_cooldowns`) when one of
  * the run's batches hit a limit or a refusal on it (fell back, or failed there), so the author's next runs start on
  * the provider chain until it's over (NIC-1230). Logged, never thrown.
+ *
+ * A personal Claude provider's plan limit ends when the broker's cooldown for it ends
+ * (`brokerCooldown`), which the broker read from the limit message's reset
+ * (`claudePlanLimitCooldownMs`, NIC-1471), so the Contributors page shows the same time
+ * (NIC-1473). Without a plan limit the broker recorded, the default hour.
  */
 export async function coolDownPeople(
   deps: ControlDeps,
@@ -1137,15 +1143,23 @@ export async function coolDownPeople(
     ) {
       continue;
     }
-    const ms = DEFAULT_COOLDOWN_MS[attempt.reason];
+    const { userId } = attempt.credential;
+    const providerId = attempt.credential.providerId ?? LEGACY_PERSONAL_PROVIDER_ID;
+    const at = Date.parse(attempt.at);
+    let until =
+      (Number.isFinite(at) ? Math.min(at, now) : now) + DEFAULT_COOLDOWN_MS[attempt.reason];
+    if (
+      attempt.reason === "plan_limit" &&
+      deps.providers?.[providerId]?.harness === "claude-code"
+    ) {
+      // Unreadable: the default hour.
+      const broker = await brokerCooldown(deps.store, userId, providerId).catch(() => undefined);
+      if (broker?.reason === "plan_limit") until = broker.until;
+    }
     try {
-      const at = Date.parse(attempt.at);
       await cooldowns.coolDown(
-        personChainCooldownKey(
-          attempt.credential.userId,
-          attempt.credential.providerId ?? LEGACY_PERSONAL_PROVIDER_ID,
-        ),
-        new Date((Number.isFinite(at) ? Math.min(at, now) : now) + ms),
+        personChainCooldownKey(userId, providerId),
+        new Date(until),
         attempt.reason,
       );
     } catch (error) {
