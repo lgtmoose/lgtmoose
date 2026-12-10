@@ -1,6 +1,6 @@
 # Example: a review's summary comment
 
-**This is an example, not a real review.** It's the summary comment as LGTMoose's renderer (`packages/summary`) writes it for the made-up pull request in its own tests, with the ticket section left out: it only appears when a ticket provider is set up (see [Ticket coverage](tickets.md)). A real review also posts inline comments on the lines its findings cite, a check run and a status label.
+**This is an example, not a real review.** It's the summary comment as LGTMoose's renderer (`packages/summary`) writes it for the made-up pull request in its own tests, with the ticket section left out: it only appears when a ticket provider is set up (see [Ticket coverage](tickets.md)). The usage line at the end is made up too; a real review's says what its own run used ([Model usage](costs.md#model-usage)). A real review also posts inline comments on the lines its findings cite, a check run and a status label.
 
 > ## LGTMoose review
 >
@@ -51,3 +51,5 @@
 > | Blocking   | src\/total\.ts:9      | Loop skips the last item  |
 > | Should fix | src\/total\.ts:10\-12 | No test for an empty list |
 > | Nit        | src\/app\.ts:2        | Unused import             |
+>
+> _Model usage, costs estimated at the configured tier prices: claude (48.2k in, 3.1k out, est. \$0.19, billed by the vendor)_

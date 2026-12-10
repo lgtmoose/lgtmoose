@@ -1263,6 +1263,7 @@ export async function awsControlDeps(
       // Check runs that name the handle, and a bootstrap's handles (NIC-1470: a runtime setting).
       commandAliases: runtime.commandAliases,
       ...(options.firstShared === undefined ? {} : { firstShared: options.firstShared }),
+      providers: runtime.providers,
     }),
     // A verify run's environment (NIC-1398), read here in prepare: the run task has no role.
     readVerifyEnvironment: async (name) => {
@@ -1330,6 +1331,8 @@ export interface ControlParts {
   commandAliases?: readonly string[];
   /** Where a batch's shared attempts start (`firstSharedFor`). Left out, 1. */
   firstShared?: number;
+  /** The runtime settings' `providers`, for who pays for each (`ControlDeps.providers`). */
+  providers?: ControlDeps["providers"];
 }
 
 /**
@@ -1370,6 +1373,7 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
     ...(parts.commandAliases === undefined ? {} : { commandAliases: parts.commandAliases }),
     shadow: parts.shadow,
     ...(parts.firstShared === undefined ? {} : { firstShared: parts.firstShared }),
+    ...(parts.providers === undefined ? {} : { providers: parts.providers }),
     async github(installationId) {
       const token = installationTokenProvider({
         appId: app.appId,

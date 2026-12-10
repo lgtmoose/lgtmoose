@@ -5456,6 +5456,100 @@ describe("spend caps (NIC-1079)", () => {
     expect(spend.reserved.get(RUN_ID)?.settled).toBeCloseTo(1.35, 6);
   });
 
+  describe("the summary's usage line (NIC-1507)", () => {
+    const usageLine = (h: ReturnType<typeof harness>) =>
+      String(shadowRecords(h.objects, "summary-comment").at(-1)?.body)
+        .split("\n")
+        .find((line) => line.startsWith("_Model usage"));
+    const attempt = (
+      h: ReturnType<typeof harness>,
+      record: Omit<Parameters<typeof recordAttempt>[3], "reason"> & { reason?: string },
+    ) =>
+      recordAttempt(
+        async (key, body) => void h.objects.set(key, body),
+        RUN_ID,
+        0,
+        { reason: record.outcome, ...record },
+        new Date(),
+        () => undefined,
+      );
+
+    it("lists each provider's tokens, estimated cost and who pays, from the recorded attempts", async () => {
+      const h = harness();
+      h.deps.spend = { store: memorySpend().store, budgets: budgets({ monthlyUsd: 100 }) };
+      h.deps.providers = {
+        claude: { harness: "claude-code", auth: "api-key" },
+        bedrock: { harness: "claude-code", auth: "bedrock" },
+      };
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      await attempt(h, {
+        position: 1,
+        credential: { kind: "provider", providerId: "claude" },
+        outcome: "fell_back",
+        reason: "shallow",
+        usage: { inputTokens: 100_000, outputTokens: 10_000, costUsd: 0.3 },
+      });
+      const reviewed = { inputTokens: 200_000, outputTokens: 20_000, costUsd: 0.6 };
+      await attempt(h, {
+        position: 2,
+        credential: { kind: "provider", providerId: "bedrock" },
+        outcome: "reviewed",
+        usage: reviewed,
+      });
+      h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ usage: reviewed })));
+      await post(h.deps, RUN_ID);
+      // At the standard tier's prices, as the spend ledger settles them, not what the CLI said.
+      expect(usageLine(h)).toBe(
+        "_Model usage, costs estimated at the configured tier prices: " +
+          "claude (100.0k in, 10.0k out, est. \\$0.45, billed by the vendor, 1 fallback) · " +
+          "bedrock (200.0k in, 20.0k out, est. \\$0.90, billed to AWS)_",
+      );
+    });
+
+    it("names a person's own credential only as the author's, with no provider or payer", async () => {
+      const h = harness();
+      // `gone` is no longer in the config: its payer is unknown.
+      h.deps.providers = { mine: { harness: "claude-code", auth: "oauth-token" } };
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      await attempt(h, {
+        position: 0,
+        credential: { kind: "person", userId: 583231, providerId: "mine" },
+        outcome: "fell_back",
+        reason: "shallow",
+        usage: { inputTokens: 100_000, outputTokens: 10_000 },
+      });
+      const reviewed = { inputTokens: 200_000, outputTokens: 20_000 };
+      await attempt(h, {
+        position: 1,
+        credential: { kind: "provider", providerId: "gone" },
+        outcome: "reviewed",
+        usage: reviewed,
+      });
+      h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ usage: reviewed })));
+      await post(h.deps, RUN_ID);
+      // What the author stored, and on which provider, isn't said: the summary may be public.
+      expect(usageLine(h)).toBe(
+        "_Model usage, costs estimated at the configured tier prices: " +
+          "author\\'s credential (100.0k in, 10.0k out, est. \\$0.45, 1 fallback) · " +
+          "gone (200.0k in, 20.0k out, est. \\$0.90, payer unknown)_",
+      );
+    });
+
+    it("leaves the line out for a run with no recorded attempts", async () => {
+      const h = harness();
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      h.objects.set(
+        runKeys(RUN_ID).batchOutput(0),
+        JSON.stringify(output({ usage: { inputTokens: 1_000, outputTokens: 100 } })),
+      );
+      expect(await post(h.deps, RUN_ID)).toMatchObject({ posted: true });
+      expect(String(shadowRecords(h.objects, "summary-comment").at(-1)?.body)).toContain(
+        "LGTMoose",
+      );
+      expect(usageLine(h)).toBeUndefined();
+    });
+  });
+
   it("settles and records a shallow attempt with no provider left after it (NIC-1467)", async () => {
     const h = harness();
     const spend = memorySpend();

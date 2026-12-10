@@ -119,7 +119,7 @@ export interface SummaryInput {
   findingsOverLimit?: number;
   /** Status labels the repo doesn't have (from `syncStatusLabel`), so they couldn't be set. */
   missingLabels?: readonly string[];
-  /** Model usage per provider for this run (`summarizeUsage` in @lgtmoose/harness). */
+  /** Model usage per provider for this run, from its recorded attempts (NIC-1507). */
   usage?: readonly ProviderUsage[];
   /**
    * Files the PR changed at an earlier review and no longer changes at all, with the lines it
@@ -213,6 +213,15 @@ export interface ProviderUsage {
   limitHits: number;
   /** Times a run moved past this provider to the next one. */
   fallbacks: number;
+  /** Who pays for it, as `payerOf` in @lgtmoose/config labels it. Left out: unknown. */
+  payer?: string;
+  /**
+   * The PR author's own credentials, every personal provider together: shown as "author's
+   * credential", with no provider id or payer, as the dashboard shows them to anyone but the
+   * author and the org's owners. The summary is public on a public repository, and the payer
+   * would say what the author stored. `providerId` and `payer` aren't shown.
+   */
+  authorCredential?: true;
 }
 
 export interface RenderOptions {
@@ -694,22 +703,40 @@ function compact(n: number): string {
 }
 
 /**
- * The footer: per provider, tokens in and out, cost when there was one, and limit hits and
- * fallbacks when there were any. Provider ids come from the deploy config, but are escaped all
- * the same.
+ * An estimated cost to the cent; one under half a cent isn't shown as nothing. The `$` is
+ * escaped: two on one line would otherwise read as GitHub math.
+ */
+function estimate(usd: number): string {
+  if (usd > 0 && usd < 0.005) return "est. < \\$0.01";
+  return `est. \\$${usd.toFixed(2)}`;
+}
+
+/**
+ * The footer: per provider, tokens in and out, the estimated cost, who pays (not for the author's
+ * own credentials), and limit hits and fallbacks when there were any. Provider ids come from the
+ * deploy config, but are escaped all the same.
  */
 function renderUsage(usage: readonly ProviderUsage[]): string | undefined {
   if (usage.length === 0) return undefined;
   const parts = usage.slice(0, USAGE_LIMIT).map((entry) => {
-    const details = [`${compact(entry.inputTokens)} in, ${compact(entry.outputTokens)} out`];
-    if (entry.costUsd > 0) details.push(`$${entry.costUsd.toFixed(2)}`);
+    const details = [
+      `${compact(entry.inputTokens)} in, ${compact(entry.outputTokens)} out`,
+      estimate(entry.costUsd),
+    ];
+    if (entry.authorCredential !== true) {
+      details.push(entry.payer === undefined ? "payer unknown" : inline(clip(entry.payer, 50)));
+    }
     if (entry.limitHits > 0) details.push(count(entry.limitHits, "limit hit"));
     if (entry.fallbacks > 0) details.push(count(entry.fallbacks, "fallback"));
-    return `${inline(clip(entry.providerId, 50))} (${details.join(", ")})`;
+    const name =
+      entry.authorCredential === true
+        ? "author\\'s credential"
+        : inline(clip(entry.providerId, 50));
+    return `${name} (${details.join(", ")})`;
   });
   if (usage.length > USAGE_LIMIT) parts.push(`${usage.length - USAGE_LIMIT} more`);
   // Plain Markdown, not <sub>: inside HTML, backslash escapes may not apply.
-  return `_Model usage: ${parts.join(" · ")}_`;
+  return `_Model usage, costs estimated at the configured tier prices: ${parts.join(" · ")}_`;
 }
 
 /** How many CI signals the summary names before it says "N more". */
