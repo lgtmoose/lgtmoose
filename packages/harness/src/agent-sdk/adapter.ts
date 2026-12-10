@@ -156,9 +156,9 @@ export class AgentSdkHarness implements Harness {
             : { pathToClaudeCodeExecutable: this.options.binaryPath }),
           ...(this.options.maxTurns === undefined ? {} : { maxTurns: this.options.maxTurns }),
           ...(n > 1 ? { resume: sessionId } : { sessionId }),
-          // The SDK's `thinking: { type: "enabled" }` becomes adaptive thinking on this CLI and
-          // drops the budget, so this sets the same variable the CLI harness sets. The CLI
-          // ignores it on adaptive-thinking models too, such as Sonnet 5.5; effort applies there.
+          // Sets the same `MAX_THINKING_TOKENS` as the CLI harness and passes no `thinking`
+          // option; the CLI ignores it on adaptive-thinking models such as Sonnet 5.5, where
+          // effort applies.
           env:
             options.thinkingTokens === undefined
               ? session.env
