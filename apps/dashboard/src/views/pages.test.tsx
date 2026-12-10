@@ -139,6 +139,29 @@ describe("the simpler pages", () => {
     expect(paidBy("removed")).toBe("Unknown");
   });
 
+  it("warns in the spend section about each tier priced for another model (NIC-1501)", () => {
+    const message =
+      "bedrock's standard tier runs claude-opus-5-5, but its spend is priced as sonnet ($3 input, $15 output per million tokens). Set budgets.prices.standard to claude-opus-5-5's price, or the spend caps count it at the wrong price.";
+    renderPage(
+      <Usage
+        days={30}
+        providers={[]}
+        cooldowns={[]}
+        spend={{
+          month: "2026-12",
+          caps: {},
+          repos: [],
+          priceWarnings: [
+            { providerId: "bedrock", tier: "standard", model: "claude-opus-5-5", message },
+          ],
+        }}
+      />,
+    );
+    const note = screen.getByRole("note");
+    expect(note.textContent).toBe(message);
+    expect(note.closest("section")?.textContent).toMatch(/Spend in 2026-12/);
+  });
+
   it("shows spend against its caps, and the whole deployment's only to an owner", () => {
     renderPage(
       <Usage

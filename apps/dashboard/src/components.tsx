@@ -5,6 +5,7 @@
  */
 import type { InputHTMLAttributes, ReactNode } from "react";
 import { pullRequestUrl, routeHash, type Route } from "./format.js";
+import type { PriceWarning } from "./types.js";
 
 /** Only https: or same-page links; nothing that could run script. */
 const SAFE_HREF = /^(https:\/\/|#|\/)/;
@@ -117,4 +118,18 @@ export function inputProps(
     else props[REACT_NAMES[name] ?? name] = value;
   }
   return props;
+}
+
+/** Each tier priced for another model (NIC-1501), as a warning; nothing when there are none. */
+export function PriceWarnings({ warnings }: { warnings: readonly PriceWarning[] }): ReactNode {
+  return warnings.map((warning) => (
+    <p
+      key={`${warning.providerId}.${warning.tier}`}
+      role="note"
+      className="callout callout--warning"
+      data-price-warning={`${warning.providerId}.${warning.tier}`}
+    >
+      {warning.message}
+    </p>
+  ));
 }

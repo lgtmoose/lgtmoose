@@ -167,7 +167,7 @@ describe("PUT and DELETE /api/settings/{key}", () => {
     const put = await call(OWNER, "PUT", "/api/settings/budgets.monthlyUsd", { value: 250 });
     expect(put).toEqual({
       status: 200,
-      body: { key: "budgets.monthlyUsd", value: 250, source: "database" },
+      body: { key: "budgets.monthlyUsd", value: 250, source: "database", priceWarnings: [] },
     });
     expect(await entry("budgets.monthlyUsd")).toMatchObject({
       value: 250,
@@ -195,7 +195,12 @@ describe("PUT and DELETE /api/settings/{key}", () => {
   it("puts the file's value back when an owner removes the override, and logs it", async () => {
     await call(OWNER, "PUT", "/api/settings/budgets.monthlyUsd", { value: 250 });
     const removed = await call(OWNER, "DELETE", "/api/settings/budgets.monthlyUsd");
-    expect(removed.body).toEqual({ key: "budgets.monthlyUsd", value: 100, source: "file" });
+    expect(removed.body).toEqual({
+      key: "budgets.monthlyUsd",
+      value: 100,
+      source: "file",
+      priceWarnings: [],
+    });
     expect(await entry("budgets.monthlyUsd")).toMatchObject({ value: 100, source: "file" });
     expect(logged.at(-1)).toEqual({
       message: "dashboard setting changed",
@@ -283,7 +288,7 @@ describe("PUT and DELETE /api/settings/{key}", () => {
     const first = await call(OWNER, "DELETE", "/api/settings/budgets.monthlyUsd");
     expect(first).toEqual({
       status: 200,
-      body: { key: "budgets.monthlyUsd", value: 100, source: "file" },
+      body: { key: "budgets.monthlyUsd", value: 100, source: "file", priceWarnings: [] },
     });
     expect(logged.at(-1)).toEqual({
       message: "dashboard setting changed",
@@ -374,7 +379,10 @@ describe("settings that aren't budgets (NIC-1408)", () => {
 
   it("sets a boolean, recorded like any change, and refuses a string for it", async () => {
     const put = await call(OWNER, "PUT", "/api/settings/shadow", { value: false });
-    expect(put).toEqual({ status: 200, body: { key: "shadow", value: false, source: "database" } });
+    expect(put).toEqual({
+      status: 200,
+      body: { key: "shadow", value: false, source: "database", priceWarnings: [] },
+    });
     expect(await recorded()).toEqual([
       { key: "shadow", oldValue: null, newValue: false, changedBy: "Olga", source: "token" },
     ]);
@@ -453,6 +461,7 @@ describe("provider settings (NIC-1469)", () => {
         key: "providers.claude-api.models.standard",
         value: "claude-sonnet-5",
         source: "database",
+        priceWarnings: [],
       },
     });
     expect(await entry("providers.claude-api.models.standard")).toMatchObject({
@@ -469,6 +478,7 @@ describe("provider settings (NIC-1469)", () => {
       key: "providers.claude-api.models.standard",
       value: null,
       source: "file",
+      priceWarnings: [],
     });
     expect(await recorded()).toHaveLength(2);
   });
@@ -522,7 +532,10 @@ describe("access, command aliases and the batch stagger (NIC-1470)", () => {
       ["batchStaggerSeconds", 0],
     ] as const) {
       const put = await call(OWNER, "PUT", `/api/settings/${key}`, { value });
-      expect(put, key).toEqual({ status: 200, body: { key, value, source: "database" } });
+      expect(put, key).toEqual({
+        status: 200,
+        body: { key, value, source: "database", priceWarnings: [] },
+      });
     }
     expect(await entry("access.whenLimited")).toMatchObject({ value: "next-personal" });
     expect(await recorded()).toHaveLength(3);
@@ -576,5 +589,62 @@ describe("access, command aliases and the batch stagger (NIC-1470)", () => {
     expect(refused.body.error).toMatch(/no provider with credentials: "shared"/);
     expect((await put("access.whenLimited", "wait")).status).toBe(200);
     expect(await recorded()).toHaveLength(1);
+  });
+});
+
+describe("price warnings (NIC-1501)", () => {
+  const warningsOf = (body: Record<string, unknown>) =>
+    (
+      body.priceWarnings as { providerId: string; tier: string; model: string; created?: boolean }[]
+    ).map(
+      ({ providerId, tier, model, created }) =>
+        `${providerId} ${tier} ${model}${created === undefined ? "" : ` created=${created}`}`,
+    );
+
+  it("warns when a change prices a billed tier for another model, and marks what it caused", async () => {
+    expect(warningsOf((await call(MEMBER, "GET", "/api/settings")).body)).toEqual([]);
+    const put = await call(OWNER, "PUT", "/api/settings/providers.claude-api.models.standard", {
+      value: "opus",
+    });
+    expect(warningsOf(put.body)).toEqual(["claude-api standard opus created=true"]);
+    expect((put.body.priceWarnings as { message: string }[])[0]?.message).toMatch(
+      /claude-api's standard tier runs opus, .*\$3 input, \$15 output.*budgets\.prices\.standard/,
+    );
+    expect(warningsOf((await call(MEMBER, "GET", "/api/settings")).body)).toEqual([
+      "claude-api standard opus",
+    ]);
+    // A later change that doesn't cause it still reports it, not as its own.
+    const other = await call(OWNER, "PUT", "/api/settings/budgets.monthlyUsd", { value: 200 });
+    expect(warningsOf(other.body)).toEqual(["claude-api standard opus created=false"]);
+  });
+
+  it("is quiet once the tier has a price, and warns again when the price is removed", async () => {
+    await call(OWNER, "PUT", "/api/settings/providers.claude-api.models.standard", {
+      value: "opus",
+    });
+    const priced = await call(OWNER, "PUT", "/api/settings/budgets.prices.standard.input", {
+      value: 5,
+    });
+    expect(warningsOf(priced.body)).toEqual([]);
+    const removed = await call(OWNER, "DELETE", "/api/settings/budgets.prices.standard.input");
+    expect(warningsOf(removed.body)).toEqual(["claude-api standard opus created=true"]);
+  });
+
+  it("shows them in the Usage page's spend", async () => {
+    await call(OWNER, "PUT", "/api/settings/providers.claude-api.models.fast", { value: "sonnet" });
+    await deps.store.createSession(sha256Hex("session-usage"), {
+      login: "Mo",
+      orgs: ["acme"],
+      repos: ["acme/api"],
+      writeRepos: [],
+      ownerOrgs: [],
+      expiresAt: new Date(NOW.getTime() + 3_600_000),
+    });
+    const usage = await handleDashboardRequest(
+      deps,
+      request("GET", "/api/usage", { cookies: { [SESSION_COOKIE]: "session-usage" } }),
+    );
+    const spend = (JSON.parse(usage.body) as { spend: Record<string, unknown> }).spend;
+    expect(warningsOf(spend)).toEqual(["claude-api fast sonnet"]);
   });
 });

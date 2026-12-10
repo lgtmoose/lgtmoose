@@ -609,6 +609,63 @@ describe("the prices", () => {
   });
 });
 
+describe("price warnings (NIC-1501)", () => {
+  const MODEL = "providers.claude-api.models.standard";
+  const PRICE = "budgets.prices.standard.input";
+  const warning = (providerId: string, model: string) => ({
+    providerId,
+    tier: "standard",
+    model,
+    message: `${providerId}'s standard tier runs ${model}, but its spend is priced as sonnet. Set budgets.prices.standard.`,
+  });
+  const page = (): Setting[] => [
+    ...settings(),
+    { key: MODEL, value: "opus", source: "database", default: "sonnet", description: "Model." },
+    { key: PRICE, value: null, source: "file", default: null, description: "USD." },
+  ];
+  const warned = (place: string) =>
+    [...row(place).querySelectorAll("[data-price-warning]")].map((note) => note.textContent);
+
+  it("shows each by its model's setting, or by the prices when the model has none", () => {
+    renderPage(
+      <SettingsPage
+        settings={page()}
+        priceWarnings={[warning("claude-api", "opus"), warning("bedrock", "claude-opus-5-5")]}
+        owner={false}
+        login="mo"
+      />,
+    );
+    expect(warned(MODEL)).toEqual([warning("claude-api", "opus").message]);
+    const table = document.querySelector(".price-table");
+    expect(
+      [...(table?.querySelectorAll("[data-price-warning]") ?? [])].map((note) => note.textContent),
+    ).toEqual([warning("bedrock", "claude-opus-5-5").message]);
+  });
+
+  it("follows a change's answer: shown after the model changes, gone once the tier is priced", async () => {
+    stubApi({
+      [`PUT /api/settings/${MODEL}`]: {
+        body: {
+          key: MODEL,
+          value: "opus",
+          source: "database",
+          priceWarnings: [{ ...warning("claude-api", "opus"), created: true }],
+        },
+      },
+      [`PUT /api/settings/${PRICE}`]: {
+        body: { key: PRICE, value: 5, source: "database", priceWarnings: [] },
+      },
+    });
+    renderPage(<SettingsPage settings={page()} owner={true} login="ada" />);
+    expect(warned(MODEL)).toEqual([]);
+    fireEvent.click(button(MODEL, "Save"));
+    await waitFor(() => expect(warned(MODEL)).toEqual([warning("claude-api", "opus").message]));
+    fireEvent.change(field(PRICE), { target: { value: "5" } });
+    fireEvent.click(button(PRICE, "Save"));
+    await waitFor(() => expect(warned(MODEL)).toEqual([]));
+  });
+});
+
 describe("when a stored override is invalid (NIC-1452)", () => {
   const ERROR =
     "the stored settings are invalid, so none can be shown: ✖ Too small (overrides stored: budgets.monthlyUsd, shadow)";

@@ -780,6 +780,16 @@ main {
   border-color: var(--blocking);
 }
 
+.callout--warning {
+  border-left: 3px solid var(--changes);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.setting__info .callout--warning {
+  margin: var(--space-3) 0 0;
+}
+
 /* Kit: table style, for every page's tables. */
 
 .table-wrap {

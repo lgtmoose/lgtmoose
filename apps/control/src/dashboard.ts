@@ -53,6 +53,7 @@ import {
 import { listWaiting, type WaitingStore } from "./dashboard-waiting.js";
 import {
   effectiveBudgets,
+  effectivePriceWarnings,
   effectiveShadow,
   handleSettingsRequest,
   isSettingsRequest,
@@ -187,6 +188,8 @@ async function spendView(deps: DashboardDeps, session: DashboardSession, now: Da
   const budgets = await effectiveBudgets(deps);
   return {
     month: now.toISOString().slice(0, 7),
+    // Tiers whose spend is priced for another model (NIC-1501).
+    priceWarnings: await effectivePriceWarnings(deps),
     caps: {
       ...(budgets.monthlyUsd === undefined ? {} : { monthlyUsd: budgets.monthlyUsd }),
       ...(budgets.perRepoMonthlyUsd === undefined

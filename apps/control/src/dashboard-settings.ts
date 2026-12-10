@@ -6,7 +6,9 @@ import {
   runtimeSettingKeys,
   runtimeSettingRefusal,
   settingAt,
+  tierPriceWarnings,
   type Budgets,
+  type TierPriceWarning,
 } from "@lgtmoose/config";
 import { json, type DashboardRequest, type DashboardResponse } from "./dashboard-http.js";
 import type { Asker } from "./dashboard-findings.js";
@@ -30,6 +32,9 @@ import { budgetsWithOverrides } from "./spend.js";
  *   deployment has no such setting (`runtimeSettingRefusal`: a provider setting for a provider the
  *   deploy file doesn't have, say). A `DELETE` isn't, so an override a later release made invalid,
  *   or one for a provider since removed, can always be removed.
+ * - Both answer with `priceWarnings` (NIC-1501, `tierPriceWarnings`): each billed provider's tier
+ *   that runs a model its tier's default price isn't for, with no price of its own. A change's
+ *   answer marks the ones it caused `created`, for the CLI to print.
  * - Every change is recorded in `setting_events` (in the same transaction, with the overrides
  *   before and after, who, and whether by session or token) and logged (`dashboard setting
  *   changed`) with who, the key, and the effective value before and after.
@@ -91,6 +96,21 @@ export async function effectiveBudgets(deps: DashboardDeps): Promise<Budgets> {
     : budgetsWithOverrides(file, asMap(await deps.settings.list()));
 }
 
+/** The tiers priced for another model (`tierPriceWarnings`) in the effective settings, read now. */
+export async function effectivePriceWarnings(deps: DashboardDeps): Promise<TierPriceWarning[]> {
+  const overrides = deps.settings === undefined ? [] : await deps.settings.list();
+  return priceWarningsWith(fileConfig(deps), asMap(overrides));
+}
+
+/** `tierPriceWarnings` for the file with these overrides; none when they're invalid. */
+function priceWarningsWith(
+  file: ReturnType<typeof fileConfig>,
+  overrides: Record<string, unknown>,
+): TierPriceWarning[] {
+  const applied = applyRuntimeSettings(file, overrides);
+  return applied.success ? tierPriceWarnings(applied.config) : [];
+}
+
 function asMap(rows: readonly { key: string; value: unknown }[]): Record<string, unknown> {
   return Object.fromEntries(rows.map((row) => [row.key, row.value]));
 }
@@ -122,6 +142,7 @@ async function listSettings(deps: DashboardDeps, store: SettingsStore): Promise<
   }
   const file = fileConfig(deps);
   return json(200, {
+    priceWarnings: tierPriceWarnings(applied.config),
     settings: runtimeSettingKeys(file).map((key) => {
       const row = rows.find((stored) => stored.key === key);
       const info = runtimeSettingInfo(key, file);
@@ -177,8 +198,10 @@ async function changeSetting(
   const fileValue = fromFile.success ? settingAt(fromFile.config, key) : undefined;
   // A removal brings back the file's value.
   let after = fileValue;
+  let afterOverrides: Record<string, unknown> = {};
   const who = { login: asker.login, source };
   const changed = await store.change(key, value, who, (overrides) => {
+    afterOverrides = overrides;
     // A removal is never refused: it only brings back the file's value, and checking the other
     // overrides would keep one a later release made invalid from ever being removed.
     if (value === undefined) return undefined;
@@ -197,12 +220,24 @@ async function changeSetting(
     new: after ?? null,
     source: value === undefined ? "file" : "database",
   });
+  const beforeOverrides = { ...afterOverrides };
+  if (changed.before === undefined) delete beforeOverrides[key];
+  else beforeOverrides[key] = changed.before.value;
+  const had = new Set(priceWarningsWith(file, beforeOverrides).map(warningId));
   return json(200, {
     key,
     value: after ?? null,
     source: value === undefined ? "file" : "database",
+    priceWarnings: priceWarningsWith(file, afterOverrides).map((warning) => ({
+      ...warning,
+      created: !had.has(warningId(warning)),
+    })),
   });
 }
+
+/** What makes a price warning the same one before and after a change. */
+const warningId = (warning: TierPriceWarning) =>
+  JSON.stringify([warning.providerId, warning.tier, warning.model]);
 
 /**
  * `GET /api/settings`, `PUT` and `DELETE /api/settings/{key}`, with the session or a token:

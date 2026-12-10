@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { ApiError, SignedOut, api, errorText, send } from "../api.js";
-import { Table } from "../components.js";
+import { PriceWarnings, Table } from "../components.js";
 import { listValue, settingSource, settingValue } from "../format.js";
 import { usePage } from "../page.js";
 import {
@@ -14,7 +14,7 @@ import {
   subgroupOf,
   type Control,
 } from "../setting-options.js";
-import type { Setting } from "../types.js";
+import type { PriceWarning, Setting } from "../types.js";
 import {
   Badge,
   Button,
@@ -40,6 +40,11 @@ import { ToastProvider, useToast } from "../ui/toast.js";
 export interface SettingsData {
   settings: Setting[];
   /**
+   * Billed tiers whose spend is priced for another model (NIC-1501): each shows by its model's
+   * setting, or by the prices when the model is in the deploy file only (Bedrock, Vertex).
+   */
+  priceWarnings?: PriceWarning[];
+  /**
    * Why the API couldn't list them (its `error`), and the stored overrides' keys when one is
    * invalid (its 409's `stored`; NIC-1452).
    */
@@ -61,6 +66,26 @@ export async function loadSettings(): Promise<SettingsData> {
     };
   }
 }
+
+/** A change's answer's `priceWarnings`, or undefined when it has none to give. */
+function priceWarningsOf(body: Record<string, unknown>): PriceWarning[] | undefined {
+  if (!Array.isArray(body.priceWarnings)) return undefined;
+  return body.priceWarnings.filter(
+    (warning: unknown): warning is PriceWarning =>
+      typeof warning === "object" &&
+      warning !== null &&
+      ["providerId", "tier", "model", "message"].every(
+        (field) => typeof (warning as Record<string, unknown>)[field] === "string",
+      ),
+  );
+}
+
+/** A tier's model setting, where its price warning shows. */
+const modelKeyOf = (warning: PriceWarning) =>
+  `providers.${warning.providerId}.models.${warning.tier}`;
+
+/** What a change tells the page: the setting now, and the price warnings now when it says. */
+type Changed = (setting: Setting, priceWarnings?: PriceWarning[]) => void;
 
 /** The API's refusal of a change: its `error`, or its status. */
 function refusal(status: number, body: Record<string, unknown>): string {
@@ -126,7 +151,7 @@ function isDirty(draft: Draft, control: Control, setting: Setting): boolean {
  * A setting's PUT and DELETE: while one is out `busy`; the API's refusal in `message`. On
  * success, the setting as the API now has it, after telling the page (`changed`).
  */
-function useChange(setting: Setting, login: string, changed: (setting: Setting) => void) {
+function useChange(setting: Setting, login: string, changed: Changed) {
   const { reload } = usePage();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -155,7 +180,7 @@ function useChange(setting: Setting, login: string, changed: (setting: Setting) 
         // The API's answer doesn't say who or when: it was this person, now.
         ...(source === "database" ? { updatedBy: login, updatedAt: new Date().toISOString() } : {}),
       };
-      changed(updated);
+      changed(updated, priceWarningsOf(body));
       toast(
         method === "PUT"
           ? `Saved ${setting.key}.`
@@ -326,7 +351,7 @@ function SettingEditor({
   setting: Setting;
   control: Control;
   login: string;
-  changed: (setting: Setting) => void;
+  changed: Changed;
 }): ReactNode {
   const [draft, setDraft] = useState(() => draftOf(setting.value, control));
   const { busy, message, setMessage, request, reset } = useChange(setting, login, changed);
@@ -398,14 +423,17 @@ function OverriddenBadge({ setting }: { setting: Setting }): ReactNode {
 /** One setting: its name, key, description, values and source, and an owner's control. */
 function SettingRow({
   setting,
+  warnings,
   owner,
   login,
   changed,
 }: {
   setting: Setting;
+  /** The price warnings for this model setting (NIC-1501). */
+  warnings: readonly PriceWarning[];
   owner: boolean;
   login: string;
-  changed: (setting: Setting) => void;
+  changed: Changed;
 }): ReactNode {
   const control = controlOf(setting);
   const label = settingLabel(setting.key);
@@ -440,6 +468,7 @@ function SettingRow({
             <dd data-source>{settingSource(setting)}</dd>
           </div>
         </dl>
+        <PriceWarnings warnings={warnings} />
       </div>
       {owner ? (
         <SettingEditor setting={setting} control={control} login={login} changed={changed} />
@@ -480,7 +509,7 @@ function PriceCell({
   setting: Setting;
   owner: boolean;
   login: string;
-  changed: (setting: Setting) => void;
+  changed: Changed;
 }): ReactNode {
   const control = controlOf(setting);
   const [draft, setDraft] = useState(() => draftOf(setting.value, control));
@@ -573,12 +602,15 @@ const PRICE_FIELDS: Readonly<Record<string, string>> = {
 /** The prices as a table: a row per tier, a column per kind of token. */
 function PriceTable({
   prices,
+  warnings,
   ...props
 }: {
   prices: readonly Setting[];
+  /** Price warnings whose model has no setting here: it's in the deploy file only (NIC-1501). */
+  warnings: readonly PriceWarning[];
   owner: boolean;
   login: string;
-  changed: (setting: Setting) => void;
+  changed: Changed;
 }): ReactNode {
   const byTier = new Map<string, Map<string, Setting>>();
   const fields: string[] = [];
@@ -593,6 +625,7 @@ function PriceTable({
       <p className="setting__description">
         USD per million tokens, by model tier, for the cost estimate. Empty: the Claude list price.
       </p>
+      <PriceWarnings warnings={warnings} />
       <div className="table-wrap">
         <table>
           <thead>
@@ -629,12 +662,15 @@ function PriceTable({
 /** A section's settings, under their subgroup's heading, and the prices as a table. */
 function SectionBody({
   settings,
+  warnings,
   ...props
 }: {
   settings: readonly Setting[];
+  /** Price warnings: by their model's setting, or by the prices (`placed`). */
+  warnings: ReturnType<typeof placed>;
   owner: boolean;
   login: string;
-  changed: (setting: Setting) => void;
+  changed: Changed;
 }): ReactNode {
   const prices = settings.filter((setting) => priceOf(setting.key) !== undefined);
   const groups = new Map<string, Setting[]>();
@@ -649,13 +685,39 @@ function SectionBody({
         <div key={group} className="setting-group">
           {group === "" ? undefined : <h3 className="subgroup">{group}</h3>}
           {rows.map((setting) => (
-            <SettingRow key={setting.key} setting={setting} {...props} />
+            <SettingRow
+              key={setting.key}
+              setting={setting}
+              warnings={warnings.byKey.get(setting.key) ?? []}
+              {...props}
+            />
           ))}
         </div>
       ))}
-      {prices.length === 0 ? undefined : <PriceTable prices={prices} {...props} />}
+      {prices.length === 0 ? undefined : (
+        <PriceTable prices={prices} warnings={warnings.atPrices} {...props} />
+      )}
     </>
   );
+}
+
+/**
+ * Where each price warning shows: by its model's setting, or by the prices when the page has no
+ * such setting (a Bedrock or Vertex provider's models are in the deploy file only).
+ */
+function placed(
+  warnings: readonly PriceWarning[],
+  settings: readonly Setting[],
+): { byKey: Map<string, PriceWarning[]>; atPrices: PriceWarning[] } {
+  const keys = new Set(settings.map((setting) => setting.key));
+  const byKey = new Map<string, PriceWarning[]>();
+  const atPrices: PriceWarning[] = [];
+  for (const warning of warnings) {
+    const key = modelKeyOf(warning);
+    if (keys.has(key)) byKey.set(key, [...(byKey.get(key) ?? []), warning]);
+    else atPrices.push(warning);
+  }
+  return { byKey, atPrices };
 }
 
 /**
@@ -713,13 +775,17 @@ const OWNERS_ONLY = (
  */
 export function SettingsPage({
   settings: initial,
+  priceWarnings: initialWarnings,
   failed,
   owner,
   login,
 }: SettingsData & { owner: boolean; login: string }): ReactNode {
   const [settings, setSettings] = useState(initial);
-  const changed = (updated: Setting): void =>
+  const [priceWarnings, setPriceWarnings] = useState(initialWarnings ?? []);
+  const changed: Changed = (updated, warnings) => {
     setSettings((now) => now.map((each) => (each.key === updated.key ? updated : each)));
+    if (warnings !== undefined) setPriceWarnings(warnings);
+  };
   if (failed !== undefined) {
     return (
       <>
@@ -788,6 +854,7 @@ export function SettingsPage({
               >
                 <SectionBody
                   settings={section.settings}
+                  warnings={placed(priceWarnings, settings)}
                   owner={owner}
                   login={login}
                   changed={changed}
