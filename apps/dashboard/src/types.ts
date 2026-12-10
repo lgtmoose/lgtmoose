@@ -54,6 +54,20 @@ export interface Spend {
   /** Only for an owner of one of the deployment's orgs. */
   deploymentUsd?: number;
   repos: { repo: string; usd: number }[];
+  /** Billed tiers whose spend is priced for another model (NIC-1501). None when left out. */
+  priceWarnings?: PriceWarning[];
+}
+
+/**
+ * A billed provider's tier that runs a model of another family than its tier's default price is
+ * for, with no `budgets.prices.<tier>` of its own (NIC-1501, `tierPriceWarnings`).
+ */
+export interface PriceWarning {
+  providerId: string;
+  tier: string;
+  model: string;
+  /** The tier, the model, the price used, and what to set. */
+  message: string;
 }
 
 export interface Cooldown {

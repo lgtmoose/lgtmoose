@@ -35,6 +35,11 @@ stagger, the next review); work already running doesn't.
                 config's schema and rules, and refused if invalid.
   unset <key>   Remove the override: the deploy config's value applies again.
 
+set and unset warn when the change causes a billed provider's tier to run a model of another
+family than its price is for (the default prices are Haiku's, Sonnet's and Opus's), with no
+budgets.prices.<tier> of its own: set that tier's price, or the spend caps count it wrongly. A
+warning the change didn't cause isn't repeated here; the dashboard shows it.
+
 A provider's settings are providers.<id>.<models|effort|thinkingTokens>.<fast|standard|deep>,
 with <id> as in the deploy config's providers. Adding a provider, or changing its harness, auth
 or credentials, takes a redeploy; so do a Bedrock or Vertex provider's models. For example:
@@ -80,6 +85,24 @@ const settingSchema = z.object({
   updatedAt: z.string().optional(),
 });
 const listReply = z.object({ settings: z.array(settingSchema) });
+
+/**
+ * A change's answer: the setting, and the billed tiers priced for another model (NIC-1501),
+ * `created` for the ones this change caused. An older dashboard sends none.
+ */
+const changeReply = settingSchema.extend({
+  priceWarnings: z
+    .array(z.object({ message: z.string(), created: z.boolean().optional() }))
+    .optional(),
+});
+
+/** A change's answer as the CLI prints it: the setting, then a warning per tier it mispriced. */
+function changed(reply: z.infer<typeof changeReply>): CommandResult {
+  const warnings = (reply.priceWarnings ?? [])
+    .filter((warning) => warning.created === true)
+    .map((warning) => `Warning: ${plainLine(warning.message)}\n`);
+  return { exitCode: 0, stdout: `${line(reply)}\n`, stderr: warnings.join("") };
+}
 
 type Setting = z.infer<typeof settingSchema>;
 
@@ -148,17 +171,17 @@ async function settings(
       } catch {
         throw new UsageError(`The value must be JSON, such as 250: ${value}`);
       }
-      const reply = settingSchema.parse(
-        await call(deps, base, keyPath(key ?? ""), { method: "PUT", body: { value: parsed } }),
+      return changed(
+        changeReply.parse(
+          await call(deps, base, keyPath(key ?? ""), { method: "PUT", body: { value: parsed } }),
+        ),
       );
-      return { exitCode: 0, stdout: `${line(reply)}\n`, stderr: "" };
     }
     case "unset": {
       want(1);
-      const reply = settingSchema.parse(
-        await call(deps, base, keyPath(key ?? ""), { method: "DELETE" }),
+      return changed(
+        changeReply.parse(await call(deps, base, keyPath(key ?? ""), { method: "DELETE" })),
       );
-      return { exitCode: 0, stdout: `${line(reply)}\n`, stderr: "" };
     }
     default:
       throw new UsageError(`Unknown: settings ${action}. See ${CLI} settings --help.`);

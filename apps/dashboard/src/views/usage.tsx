@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { api } from "../api.js";
-import { Table } from "../components.js";
+import { PriceWarnings, Table } from "../components.js";
 import { count, money, payerLabel, percent, when } from "../format.js";
 import type { Cooldown, ProviderUse, Spend } from "../types.js";
 import { Badge, Card, EmptyState, PageHeader } from "../ui/kit.js";
@@ -133,6 +133,7 @@ function SpendSection({ spend }: { spend: Spend }): ReactNode {
         perPr.length === 0 ? "No per-PR cap." : `Per PR: ${perPr.join(", ")}.`
       } A repository's .lgtmoose.yaml can lower its own caps; those aren't shown.`}
     >
+      <PriceWarnings warnings={spend.priceWarnings ?? []} />
       {spend.deploymentUsd === undefined ? undefined : (
         <div className="stats">
           <DeploymentSpend usd={spend.deploymentUsd} cap={caps.monthlyUsd} />

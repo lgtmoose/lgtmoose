@@ -151,6 +151,32 @@ describe("lgtmoose settings", () => {
     });
   });
 
+  it("warns when the change prices a billed tier for another model (NIC-1501)", async () => {
+    const key = "providers.claude-api.models.standard";
+    const message =
+      "claude-api's standard tier runs opus, but its spend is priced as sonnet ($3 input, $15 output per million tokens). Set budgets.prices.standard to opus's price, or the spend caps count it at the wrong price.";
+    const set = deps({
+      body: {
+        key,
+        value: "opus",
+        source: "database",
+        priceWarnings: [
+          { providerId: "claude-api", tier: "standard", model: "opus", message, created: true },
+          // One an earlier change caused: not this change's to warn about.
+          { providerId: "codex", tier: "fast", model: "gpt-5", message: "older", created: false },
+        ],
+      },
+    });
+    const result = await settings(["set", key, '"opus"'], set);
+    expect(result).toEqual({
+      exitCode: 0,
+      stdout: `${key} = "opus" (database)\n`,
+      stderr: `Warning: ${message}\n`,
+    });
+    const help = await settings(["--help"], deps({ body: {} }));
+    expect(help.stdout).toContain("budgets.prices.<tier>");
+  });
+
   it("says in its help how to set a provider's settings", async () => {
     const help = await settings(["--help"], deps({ body: {} }));
     expect(help.stdout).toContain(

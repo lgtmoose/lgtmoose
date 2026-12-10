@@ -469,6 +469,7 @@ describe("dashboard API", () => {
     });
     expect(await usage(setup({ budgets }).deps)).toEqual({
       month: "2026-11",
+      priceWarnings: [],
       caps: { monthlyUsd: 500, perRepoMonthlyUsd: 50, prRunsPerDay: 4 },
       repos: [{ repo: "acme/web", usd: 12.25 }],
     });
