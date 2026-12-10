@@ -600,32 +600,7 @@ export function pullRequestUrl(repo: string, number: number): string | undefined
   return `https://github.com/${repo}/pull/${number}`;
 }
 
-/**
- * A runtime setting's group: its key up to the last dot, such as `budgets.prices.fast`. Keys
- * with no dot, such as `shadow`, are "general". A provider's settings are one group per provider,
- * such as `providers.claude` (NIC-1469).
- */
-export function settingGroup(key: string): string {
-  const provider = /^(providers\.[^.]+)\./.exec(key);
-  if (provider?.[1] !== undefined) return provider[1];
-  const dot = key.lastIndexOf(".");
-  return dot === -1 ? "general" : key.slice(0, dot);
-}
-
-/**
- * Whether a setting takes text: a provider's model or effort (NIC-1469), or an `access` choice
- * (NIC-1470). The API checks the value; the others are lists, switches or numbers.
- */
-export function isTextSetting(key: string): boolean {
-  return /^providers\.[^.]+\.(models|effort)\.[^.]+$/.test(key) || key.startsWith("access.");
-}
-
-/** A list setting's field text, such as `lgtmoose, reviewer` (NIC-1470). */
-export function listDraft(value: readonly unknown[]): string {
-  return value.map(String).join(", ");
-}
-
-/** A list setting's value from its field: comma-separated, blanks dropped. Empty: none. */
+/** A list setting's values from typed text: comma-separated, blanks dropped. Empty: none. */
 export function listValue(text: string): string[] {
   return text
     .split(",")

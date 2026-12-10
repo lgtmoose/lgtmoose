@@ -13,6 +13,7 @@ import { RouteLink } from "./components.js";
 import { parseRoute, type Route } from "./format.js";
 import { PageProvider, type PageControls } from "./page.js";
 import type { Me } from "./types.js";
+import { Button } from "./ui/kit.js";
 import { Acceptance, loadAcceptance } from "./views/acceptance.js";
 import { BootstrapPage, loadBootstrap } from "./views/bootstrap.js";
 import { ContributorsPage, loadContributors } from "./views/contributors.js";
@@ -64,20 +65,23 @@ async function loadPage(route: Exclude<Route, { page: "signed-out" }>, me: Me): 
 }
 
 /** The navigation; Settings only for an owner of an allowed org, who can change them. */
-function Nav({ me }: { me: Me }): ReactNode {
+function Nav({ me, page }: { me: Me; page: Route["page"] | undefined }): ReactNode {
+  const link = (route: Route, text: string) => (
+    <RouteLink route={route} current={route.page === page}>
+      {text}
+    </RouteLink>
+  );
   return (
     <>
-      <RouteLink route={{ page: "repos" }}>Repositories</RouteLink>
-      <RouteLink route={{ page: "findings", repo: undefined }}>Open findings</RouteLink>
-      <RouteLink route={{ page: "runs", repo: undefined }}>Review runs</RouteLink>
-      <RouteLink route={{ page: "learnings", status: "pending" }}>Learnings</RouteLink>
-      <RouteLink route={{ page: "bootstrap" }}>Learn from history</RouteLink>
-      <RouteLink route={{ page: "usage" }}>Usage</RouteLink>
-      <RouteLink route={{ page: "acceptance" }}>Acceptance</RouteLink>
-      <RouteLink route={{ page: "contributors" }}>Contributors</RouteLink>
-      {me.ownerOrgs.length > 0 ? (
-        <RouteLink route={{ page: "settings" }}>Settings</RouteLink>
-      ) : undefined}
+      {link({ page: "repos" }, "Repositories")}
+      {link({ page: "findings", repo: undefined }, "Open findings")}
+      {link({ page: "runs", repo: undefined }, "Review runs")}
+      {link({ page: "learnings", status: "pending" }, "Learnings")}
+      {link({ page: "bootstrap" }, "Learn from history")}
+      {link({ page: "usage" }, "Usage")}
+      {link({ page: "acceptance" }, "Acceptance")}
+      {link({ page: "contributors" }, "Contributors")}
+      {me.ownerOrgs.length > 0 ? link({ page: "settings" }, "Settings") : undefined}
     </>
   );
 }
@@ -85,9 +89,12 @@ function Nav({ me }: { me: Me }): ReactNode {
 function Account({ me }: { me: Me }): ReactNode {
   return (
     <>
-      <span className="muted">{`${me.login} `}</span>
-      <button
-        type="button"
+      <span className="account__login" data-initial={me.login.charAt(0).toUpperCase()}>
+        {`${me.login} `}
+      </span>
+      <Button
+        size="sm"
+        variant="ghost"
         onClick={() => {
           void fetch("/api/auth/logout", {
             method: "POST",
@@ -101,7 +108,7 @@ function Account({ me }: { me: Me }): ReactNode {
         }}
       >
         Sign out
-      </button>
+      </Button>
     </>
   );
 }
@@ -132,6 +139,8 @@ interface Shown {
   load: number;
   page: ReactNode;
   notice?: string;
+  /** The route it's for, for the navigation's current link. */
+  route?: Route["page"];
 }
 
 /**
@@ -162,7 +171,7 @@ export function App({ nav, account }: { nav: Element; account: Element }): React
       if (!current()) return;
       setMe(signedIn);
       const page = await loadPage(route, signedIn);
-      if (current()) setShown({ load, page });
+      if (current()) setShown({ load, page, route: route.page });
     } catch (error) {
       if (!current()) return;
       if (error instanceof SignedOut) {
@@ -170,7 +179,7 @@ export function App({ nav, account }: { nav: Element; account: Element }): React
         setShown({ load, page: <SignIn error={undefined} /> });
         return;
       }
-      setShown({ load, page: <p role="alert">{errorText(error)}</p> });
+      setShown({ load, page: <p role="alert">{errorText(error)}</p>, route: route.page });
     }
   }, []);
 
@@ -193,7 +202,7 @@ export function App({ nav, account }: { nav: Element; account: Element }): React
 
   return (
     <PageProvider value={controls}>
-      {createPortal(me === undefined ? undefined : <Nav me={me} />, nav)}
+      {createPortal(me === undefined ? undefined : <Nav me={me} page={shown.route} />, nav)}
       {createPortal(me === undefined ? undefined : <Account me={me} />, account)}
       {shown.notice === undefined ? undefined : <p role="status">{shown.notice}</p>}
       {/* A new page for each load: nothing typed or held on the last one, nor its error, carries over. */}

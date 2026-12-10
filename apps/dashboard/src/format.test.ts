@@ -39,10 +39,7 @@ import {
   reviewCommentUrl,
   routeHash,
   runProvidersLabel,
-  isTextSetting,
-  listDraft,
   listValue,
-  settingGroup,
   settingSource,
   settingValue,
   severityLabel,
@@ -217,32 +214,7 @@ describe("the Settings page (NIC-1408)", () => {
     expect(routeHash({ page: "settings" })).toBe("#/settings");
   });
 
-  it("groups a setting by its key up to the last dot, and one with no dot as general", () => {
-    expect(settingGroup("budgets.prices.fast.input")).toBe("budgets.prices.fast");
-    expect(settingGroup("budgets.monthlyUsd")).toBe("budgets");
-    expect(settingGroup("shadow")).toBe("general");
-    // One group per provider (NIC-1469).
-    expect(settingGroup("providers.claude-api.models.standard")).toBe("providers.claude-api");
-    expect(settingGroup("providers.claude-api.thinkingTokens.fast")).toBe("providers.claude-api");
-  });
-
-  it("takes text for a provider's model or effort, and an access choice, only", () => {
-    expect(isTextSetting("providers.claude.models.deep")).toBe(true);
-    expect(isTextSetting("providers.claude.effort.fast")).toBe(true);
-    expect(isTextSetting("access.whenMissing")).toBe(true);
-    expect(isTextSetting("providers.claude.thinkingTokens.fast")).toBe(false);
-    expect(isTextSetting("budgets.monthlyUsd")).toBe(false);
-    expect(isTextSetting("batchStaggerSeconds")).toBe(false);
-  });
-
-  it("groups the access choices, and the aliases and stagger as general (NIC-1470)", () => {
-    expect(settingGroup("access.whenLimited")).toBe("access");
-    expect(settingGroup("commandAliases")).toBe("general");
-    expect(settingGroup("batchStaggerSeconds")).toBe("general");
-  });
-
-  it("writes and reads a list setting's field, comma-separated", () => {
-    expect(listDraft(["lgtmoose", "reviewer"])).toBe("lgtmoose, reviewer");
+  it("reads a list setting's values from typed text, comma-separated", () => {
     expect(listValue(" lgtmoose, reviewer ,, ")).toEqual(["lgtmoose", "reviewer"]);
     expect(listValue("")).toEqual([]);
   });

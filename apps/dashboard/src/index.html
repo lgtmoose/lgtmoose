@@ -9,12 +9,23 @@
     <script type="module" src="/app.js"></script>
   </head>
   <body>
-    <header class="top">
-      <a class="brand" href="#/">LGTMoose</a>
-      <nav id="nav"></nav>
-      <div id="account"></div>
-    </header>
-    <main id="main"><p class="muted">Loading…</p></main>
+    <div class="shell">
+      <header class="sidebar">
+        <div class="sidebar__top">
+          <a class="lockup" href="#/">
+            <svg class="lockup__mark" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+              <rect width="24" height="24" rx="6" />
+              <path d="M7 12.5 10.5 16 17 8.5" />
+            </svg>
+            LGTMoose
+          </a>
+          <div id="theme" class="sidebar__theme"></div>
+        </div>
+        <nav id="nav" class="nav" aria-label="Pages"></nav>
+        <div id="account" class="account"></div>
+      </header>
+      <main id="main"><p class="muted">Loading…</p></main>
+    </div>
     <noscript>The dashboard needs JavaScript.</noscript>
   </body>
 </html>
