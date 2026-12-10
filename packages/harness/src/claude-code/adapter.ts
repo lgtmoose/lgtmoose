@@ -18,7 +18,7 @@ import { transcriptKey, type TranscriptStore } from "../transcript.js";
 import { claudeAuthEnv } from "./auth.js";
 import { ALLOWED_TOOLS, DISALLOWED_TOOLS, TOOLS } from "./policy.js";
 import { prepareClaudeSession, removeRunHome } from "./session.js";
-import { shallowError, touchesAny } from "./touched.js";
+import { touchesAny } from "./touched.js";
 import {
   MAX_AUTH_RETRIES,
   checkAnswer,
@@ -27,6 +27,7 @@ import {
   findResult,
   isAuthRetry,
   resumedUsage,
+  withReadRetry,
   withRepair,
   type ClaudeAttempt,
 } from "./stream.js";
@@ -125,7 +126,8 @@ export class ClaudeCodeHarness implements Harness {
       // From here, so setting up the run's home doesn't count against the time limit; setup has
       // its own (`withinSetupLimit`).
       const deadline = Date.now() + options.timeoutMs;
-      // Any attempt's tool calls count, the shared-context turn's and the repair's included.
+      // Any attempt's tool calls count: the shared-context turn's, the repair's and the read
+      // retry's (`withReadRetry`).
       const mustTouch = options.mustTouch ?? [];
       let touched = mustTouch.length === 0;
 
@@ -187,7 +189,10 @@ export class ClaudeCodeHarness implements Harness {
       };
 
       const shared = options.shared;
+      // The last attempt `withRepair` made, so the read retry comes after it.
+      let last = 0;
       const attempt = async (n: number, prompt: string): Promise<ClaudeAttempt<T>> => {
+        last = n;
         if (shared === undefined || shared === "") return call(n, prompt, n > 1);
         if (n > 1) return call(n + 1, prompt, true);
         const context = await call(1, sharedTurnPrompt(options) + schema.promptSuffix, false);
@@ -207,8 +212,13 @@ export class ClaudeCodeHarness implements Harness {
           ? fullPrompt(options) + schema.promptSuffix
           : options.prompt + schema.promptSuffix;
       const answered = await withRepair(attempt, task, secrets, keys);
-      if (!touched) throw shallowError(mustTouch.length, keys);
-      return answered;
+      return await withReadRetry(answered, {
+        mustTouch,
+        touched: () => touched,
+        retry: (prompt) => attempt(last + 1, prompt + schema.promptSuffix),
+        secrets,
+        keys,
+      });
     } finally {
       await removeRunHome(home);
     }

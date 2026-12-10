@@ -49,9 +49,11 @@ export interface HarnessRunOptions<T> {
   thinkingTokens?: number;
   /**
    * Review batches only: the batch's changed files the model must touch, as paths relative to
-   * `cwd`. Claude Code and the Agent SDK fail a run whose Read, Grep, Glob and Bash calls name
-   * none of them as `shallow` (see `touchesAny`). The check reads only their tool-call events:
-   * Codex and Grok Build runs aren't checked. Unset or empty: no check.
+   * `cwd`. When a run's Read, Grep, Glob and Bash calls name none of them (see `touchesAny`),
+   * Claude Code and the Agent SDK resume it once with a turn that names them
+   * (`withReadRetry`), and fail it as `shallow` if that turn touches none of them either. The
+   * check reads only their tool-call events: Codex and Grok Build runs aren't checked. Unset or
+   * empty: no check.
    */
   mustTouch?: readonly string[];
 }
@@ -98,7 +100,8 @@ export interface Harness {
 /**
  * Why a run failed:
  * - `timeout`: the deadline passed and the process tree was killed.
- * - `invalid_output`: the output failed validation twice, or it contained a credential.
+ * - `invalid_output`: the output failed validation twice, or once after a `shallow` read retry
+ *   (`withReadRetry`), or it contained a credential.
  * - `process`: the CLI failed to start, exited with an error or reported one.
  * - `auth`: no usable model credential, or the model API rejected it.
  * - `transcript`: the run finished but its transcript couldn't be saved.

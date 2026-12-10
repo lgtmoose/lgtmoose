@@ -69,3 +69,27 @@ export function shallowError(count: number, keys: readonly string[]): HarnessErr
     { transcriptKeys: keys },
   );
 }
+
+/** Most changed files the read retry names; it counts the rest. */
+export const MAX_READ_RETRY_FILES = 20;
+
+/**
+ * The follow-up turn after an answer that touched none of the batch's changed files: it names
+ * them (up to `MAX_READ_RETRY_FILES`) and asks the model to read them and answer again.
+ */
+export function readRetryPrompt(paths: readonly string[]): string {
+  const named = paths.slice(0, MAX_READ_RETRY_FILES);
+  const rest = paths.length - named.length;
+  const more = rest === 1 ? "1 more changed file" : `${rest} more changed files`;
+  return [
+    "You answered without opening any of the changed files. Don't answer from the diff alone.",
+    "",
+    "Open each of these changed files with Read and read the code around each change:",
+    ...named.map((path) => `- ${path}`),
+    ...(rest > 0 ? [`- and ${more} in the diff`] : []),
+    "",
+    "Where a change alters a contract (a function's signature or behaviour, a type, an exported name, a schema or a config key), find its callers with Grep and check that they still fit.",
+    "",
+    "Then answer again in the same output format, with your whole answer.",
+  ].join("\n");
+}
