@@ -1,5 +1,9 @@
 import type { EncryptCommand } from "@aws-sdk/client-kms";
-import { DEFAULT_COOLDOWN_MS, PERSON_TOKEN_TOMBSTONE } from "@lgtmoose/config";
+import {
+  DEFAULT_COOLDOWN_MS,
+  PERSON_TOKEN_TOMBSTONE,
+  PLAN_RESET_MARGIN_MS,
+} from "@lgtmoose/config";
 import {
   HANDOFF_PREFIX,
   PERSON_WAITED_PREFIX,
@@ -322,6 +326,30 @@ describe("a PR author's own token (NIC-1230)", () => {
     // Once the cooldown is over, it's tried again.
     clock.now += DEFAULT_COOLDOWN_MS.plan_limit;
     held(await acquire(deps, RUN, 4));
+  });
+
+  it("ends a Claude plan limit's cooldown at the reset its message states (NIC-1471)", async () => {
+    const { deps, store, clock } = setup({ limit: 2 });
+    clock.now = Date.parse("2026-12-01T23:04:00.000Z");
+    const first = held(await acquire(deps, RUN, 0));
+    await releasePersonLease(
+      deps,
+      {
+        action: "release-person",
+        providerId: "claude-personal",
+        userId: USER,
+        runId: RUN,
+        index: 0,
+        lease: slotOf(first),
+      },
+      output(
+        "plan_limit: Claude Code stopped: You've hit your 5-hour limit · resets 11:50pm (UTC)",
+      ),
+    );
+    expect(JSON.parse(store.objects.get(personCooldownObject(USER))!.text)).toMatchObject({
+      until: Date.parse("2026-12-01T23:50:00.000Z") + PLAN_RESET_MARGIN_MS,
+      reason: "plan_limit",
+    });
   });
 
   it("uses the provider chain when the author stored no token, or it's being deleted", async () => {

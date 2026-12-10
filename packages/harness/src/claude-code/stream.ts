@@ -131,10 +131,16 @@ const DURATION_PART =
   /(\d+(?:\.\d+)?)\s*(d|days?|h|hrs?|hours?|m|mins?|minutes?|s|secs?|seconds?)(?![a-z])/gi;
 const UNIT_SECONDS: Record<string, number> = { d: 86_400, h: 3600, m: 60, s: 1 };
 
-/** Classifies a Claude failure message: Claude's plan wording first, then the shared patterns. */
-export function classifyClaudeFailure(message: string): LimitFailure | undefined {
+/**
+ * Classifies a Claude failure message: Claude's plan wording first, then the shared patterns. A
+ * clock-time reset ("resets 3:10pm (UTC)") is the next time it comes round after `now`.
+ */
+export function classifyClaudeFailure(
+  message: string,
+  now: Date = new Date(),
+): LimitFailure | undefined {
   if (CLAUDE_PLAN_LIMIT.test(message)) {
-    return { kind: "plan_limit", ...limitTimes(message), ...claudeReset(message) };
+    return { kind: "plan_limit", ...limitTimes(message), ...claudeReset(message, now) };
   }
   return classifyFailure(message);
 }
@@ -143,7 +149,10 @@ export function classifyClaudeFailure(message: string): LimitFailure | undefined
  * The reset Claude Code wrote, in a form the fallback chain reads: "usage limit reached|<epoch
  * seconds>" and "resets 3:10pm (UTC)" as an ISO `resetsAt`, "resets in 3h 20m" as seconds.
  */
-function claudeReset(message: string): { resetsAt?: string; retryAfterSeconds?: number } {
+function claudeReset(
+  message: string,
+  now: Date,
+): { resetsAt?: string; retryAfterSeconds?: number } {
   const epoch = /usage limit reached\|(\d{9,11})\b/i.exec(message)?.[1];
   if (epoch !== undefined) return { resetsAt: new Date(Number(epoch) * 1000).toISOString() };
   const text = CLAUDE_RESETS.exec(message)?.[1]?.trim();
@@ -156,7 +165,7 @@ function claudeReset(message: string): { resetsAt?: string; retryAfterSeconds?: 
     seconds = Math.round(seconds);
     return seconds > 0 ? { retryAfterSeconds: seconds } : {};
   }
-  const at = nextClockTime(text, new Date());
+  const at = nextClockTime(text, now);
   return at === undefined ? {} : { resetsAt: at.toISOString() };
 }
 
