@@ -54,7 +54,10 @@ describe("routes", () => {
       page: "signed-out",
       error: "not-member",
     });
-    expect(parseRoute("")).toEqual({ page: "repos" });
+    // No path is the Overview (NIC-1502); a path it doesn't know is still Repositories.
+    expect(parseRoute("")).toEqual({ page: "overview" });
+    expect(parseRoute("#/")).toEqual({ page: "overview" });
+    expect(parseRoute("#/repos")).toEqual({ page: "repos" });
     expect(parseRoute("#/whatever")).toEqual({ page: "repos" });
   });
 
@@ -95,7 +98,8 @@ describe("routes", () => {
 
   it("writes routes back as hashes", () => {
     expect(routeHash({ page: "findings", repo: "acme/api" })).toBe("#/findings?repo=acme%2Fapi");
-    expect(routeHash({ page: "repos" })).toBe("#/");
+    expect(routeHash({ page: "overview" })).toBe("#/");
+    expect(routeHash({ page: "repos" })).toBe("#/repos");
   });
 
   it("reads one pull request's findings, only with a repository and a plain number", () => {
