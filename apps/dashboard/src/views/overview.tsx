@@ -204,8 +204,8 @@ function shareOf(usd: number, cap: number): number {
 const TOP_REPOS = 3;
 
 /**
- * This month's spend against the caps: only for those the Usage page shows the deployment's
- * total to (an owner of one of its orgs).
+ * This month's spend against the caps. The Overview renders the card only for an owner of one of
+ * the deployment's orgs, the same people the API sends the deployment's total to.
  */
 function spendBody(usage: UsageData): ReactNode | null {
   const { spend } = usage;
@@ -350,7 +350,12 @@ function credentialsBody(data: ContributorsData): ReactNode | null {
   );
 }
 
-export function Overview({ loads }: { loads: OverviewLoads }): ReactNode {
+/**
+ * `owner`: the viewer owns one of the deployment's orgs (`me.ownerOrgs`), the rule the API uses
+ * to send the deployment's total. Anyone else never sees the spend card: not loading, not on a
+ * failed call.
+ */
+export function Overview({ loads, owner }: { loads: OverviewLoads; owner: boolean }): ReactNode {
   const findings = useSettled(loads.findings);
   const runs = useSettled(loads.runs);
   const usage = useSettled(loads.usage);
@@ -379,13 +384,15 @@ export function Overview({ loads }: { loads: OverviewLoads }): ReactNode {
           settled={runs}
           body={(reply) => <RunsBody runs={reply.runs} />}
         />
-        <OverviewCard
-          title="Spend this month"
-          to={{ page: "usage" }}
-          linkText="Usage"
-          settled={usage}
-          body={spendBody}
-        />
+        {owner ? (
+          <OverviewCard
+            title="Spend this month"
+            to={{ page: "usage" }}
+            linkText="Usage"
+            settled={usage}
+            body={spendBody}
+          />
+        ) : undefined}
         <OverviewCard
           title="Sitting out now"
           to={{ page: "usage" }}
