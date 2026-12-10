@@ -63,6 +63,51 @@ describe("the simpler pages", () => {
     expect(screen.getByRole("link", { name: "Findings on this PR" })).toBeTruthy();
   });
 
+  it("shows a run's status and decision as badges with their tones", () => {
+    renderPage(
+      <Runs
+        repo={undefined}
+        pr={undefined}
+        runs={[
+          RUN,
+          {
+            ...RUN,
+            id: "r2",
+            kind: "recheck",
+            status: "turned_away",
+            turnedAway: "checks",
+            decision: "request_changes",
+            shadow: false,
+          },
+        ]}
+      />,
+    );
+    const done = within(screen.getByText("review").closest("tr") as HTMLElement);
+    expect(done.getByText("done").className).toBe("badge badge--neutral");
+    expect(done.getByText("Comment (shadow)").className).toBe("badge badge--neutral");
+    expect(done.getByText("0 blocking · 1 should-fix · 0 nits")).toBeTruthy();
+    const turned = within(screen.getByText("recheck").closest("tr") as HTMLElement);
+    expect(turned.getByText(/^turned away/).className).toBe("badge badge--warning");
+    expect(turned.getByText("Changes requested").className).toBe("badge badge--warning");
+  });
+
+  it("shows each run on one PR as a card with the list's facts", () => {
+    renderPage(<Runs repo="acme/api" pr={7} runs={[RUN]} />);
+    expect(screen.queryByRole("table")).toBeNull();
+    const card = within(screen.getByText("review").closest(".card") as HTMLElement);
+    expect(card.getByText("Comment (shadow)")).toBeTruthy();
+    expect(card.getByText("3/4")).toBeTruthy();
+    expect(card.getByText("2m 0s")).toBeTruthy();
+    expect(card.getByText("$0.4200")).toBeTruthy();
+    expect(card.getByText("claude")).toBeTruthy();
+    expect(card.getByRole("link", { name: "acme/api#7" })).toBeTruthy();
+  });
+
+  it("says when there are no review runs", () => {
+    renderPage(<Runs repo={undefined} pr={undefined} runs={[]} />);
+    expect(screen.getByText("No review runs yet.")).toBeTruthy();
+  });
+
   it("shows spend against its caps, and the whole deployment's only to an owner", () => {
     renderPage(
       <Usage
