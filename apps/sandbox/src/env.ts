@@ -1,3 +1,4 @@
+import { modelProfilesSchema, type ModelProfiles } from "@lgtmoose/config";
 import { EFFORT_ENV, EFFORT_LEVELS, type EffortLevel, type ModelTier } from "@lgtmoose/harness";
 
 /**
@@ -42,6 +43,26 @@ export interface SandboxEnv {
    * Undefined: the provider's credential, from `LGTMOOSE_PROVIDER_CREDENTIAL`.
    */
   credentialSource?: "handoff";
+  /**
+   * `LGTMOOSE_MODEL_PROFILES` (JSON): each Bedrock tier's tagged application inference profile
+   * and the deploy config's model it copies (NIC-1500). Undefined when unset.
+   */
+  profiles?: ModelProfiles;
+}
+
+/** `LGTMOOSE_MODEL_PROFILES`, or undefined when unset. Anything else it holds throws. */
+function readProfiles(raw: string | undefined): ModelProfiles | undefined {
+  const text = raw?.trim() ?? "";
+  if (text === "") return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error("LGTMOOSE_MODEL_PROFILES isn't valid JSON.");
+  }
+  const parsed = modelProfilesSchema.safeParse(value);
+  if (!parsed.success) throw new Error("LGTMOOSE_MODEL_PROFILES isn't a profile per tier.");
+  return parsed.data;
 }
 
 /** `LGTMOOSE_MODEL`'s value for the harness's default model. */
@@ -56,7 +77,13 @@ const VARIABLES = {
 } as const satisfies Record<
   Exclude<
     keyof SandboxEnv,
-    "model" | "fastModel" | "thinkingTokens" | "fastThinkingTokens" | "effort" | "credentialSource"
+    | "model"
+    | "fastModel"
+    | "thinkingTokens"
+    | "fastThinkingTokens"
+    | "effort"
+    | "credentialSource"
+    | "profiles"
   >,
   string
 >;
@@ -84,6 +111,7 @@ export function readSandboxEnv(
     const known = EFFORT_LEVELS.find((candidate) => candidate === level);
     if (known !== undefined) effort[tier] = known;
   }
+  const profiles = readProfiles(env.LGTMOOSE_MODEL_PROFILES);
   return {
     providerId: read(VARIABLES.providerId),
     httpsProxy: read(VARIABLES.httpsProxy),
@@ -100,5 +128,6 @@ export function readSandboxEnv(
     ...(env.LGTMOOSE_CREDENTIAL_SOURCE?.trim() === "handoff"
       ? { credentialSource: "handoff" as const }
       : {}),
+    ...(profiles === undefined ? {} : { profiles }),
   };
 }

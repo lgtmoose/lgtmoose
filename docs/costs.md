@@ -68,6 +68,28 @@ Where model usage is billed depends on the provider:
 
 Every attempt is recorded in the `provider_usage` table (tokens, cost where the CLI reports it, limit hits and fallbacks), and each review's summary comment ends with its usage per provider.
 
+### Bedrock spend in Cost Explorer
+
+The deploy creates one Bedrock application inference profile for each tier of a Bedrock provider that is pinned to a model ID or a system inference profile, such as `us.anthropic.claude-sonnet-4-6`. The profile copies that model, and the sandbox calls the profile's ARN instead of the model ID. Each profile has two tags:
+
+- `lgtmoose:deployment`: the Workflow stack's name, `Lgtmoose-Workflow`;
+- `lgtmoose:tier`: `fast`, `standard` or `deep`.
+
+Every call on a tier's deploy-config model goes through its profile: reviews, the verifier, the reply judge and Claude Code's background calls, which use the fast tier's model.
+
+To see the spend, do this once per AWS account: open Billing and Cost Management, then **Cost allocation tags**, select `lgtmoose:deployment` and `lgtmoose:tier`, and choose **Activate**. In an AWS Organization, the management account does this. A tag is listed only after a resource with it exists, which can take up to a day after the deploy. Tags apply only from activation on: spend before then stays untagged.
+
+In Cost Explorer, filter on the tag `lgtmoose:deployment` and group by the tag `lgtmoose:tier`. Filter on the tag, not on the service: Anthropic's models can be billed under their own service names.
+
+Not tagged:
+
+- a tier on an alias such as `sonnet`, or on `default`: Claude Code picks the model at runtime, so there's nothing to copy at deploy. Pin the tier to tag it;
+- a tier already set to an ARN;
+- a runtime model override: a model other than the deploy config's model for its tier is called as given, so its spend is untagged;
+- learnings embeddings (`learnings.embeddings: "bedrock"`), which the control task calls directly.
+
+Pinning another model replaces the tier's profile on the next deploy. The new profile has the same tags.
+
 ## Spend caps
 
 `budgets` in the deploy config sets hard limits on model spend. Every model cap is optional: with none set, nothing is capped, but each run's estimated cost is still recorded. Verify runs' runner compute has a budget of its own ([Runner compute](verify.md#runner-compute)).

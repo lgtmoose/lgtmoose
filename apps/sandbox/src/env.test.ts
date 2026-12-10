@@ -46,6 +46,33 @@ describe("readSandboxEnv", () => {
     );
   });
 
+  it("reads each tier's tagged profile, and refuses one it can't read (NIC-1500)", () => {
+    const env = {
+      LGTMOOSE_PROVIDER: "bedrock",
+      HTTPS_PROXY: "http://proxy:3128",
+      LGTMOOSE_HARNESS: "claude-code",
+      LGTMOOSE_AUTH: "bedrock",
+      LGTMOOSE_BATCH_URLS: "https://bucket/urls.json",
+    };
+    const profiles = {
+      standard: {
+        model: "us.anthropic.claude-sonnet-4-6",
+        arn: "arn:aws:bedrock:us-east-1:111122223333:application-inference-profile/abc",
+      },
+    };
+    expect(
+      readSandboxEnv({ ...env, LGTMOOSE_MODEL_PROFILES: JSON.stringify(profiles) }),
+    ).toMatchObject({ profiles });
+    expect(readSandboxEnv(env)).not.toHaveProperty("profiles");
+    expect(() => readSandboxEnv({ ...env, LGTMOOSE_MODEL_PROFILES: "{" })).toThrow(/valid JSON/);
+    expect(() =>
+      readSandboxEnv({
+        ...env,
+        LGTMOOSE_MODEL_PROFILES: JSON.stringify({ standard: { model: "x", arn: "y" } }),
+      }),
+    ).toThrow(/profile per tier/);
+  });
+
   it("reads each tier's effort, skipping a value that isn't a level", () => {
     const env = {
       LGTMOOSE_PROVIDER: "claude",

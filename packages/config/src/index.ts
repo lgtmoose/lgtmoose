@@ -148,8 +148,13 @@ export {
   MODEL_ALIAS_FAMILIES,
   MODEL_MODIFIER,
   isModelAlias,
+  modelProfilesSchema,
+  profileModelFor,
+  profiledModel,
   providerModelEnv,
   vertexHost,
+  type ModelProfile,
+  type ModelProfiles,
 } from "./models.js";
 export { jsonSchemas, serializeSchema } from "./json-schema.js";
 export { PLAN_CREDENTIAL_HEADER, claudeOauthTermsAdvice } from "./vendor-terms.js";

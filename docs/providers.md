@@ -24,6 +24,10 @@ Sources were read on 2026-11-14:
 | Amazon Bedrock | IAM role                                                                             | No stored credential, so no plan terms apply. AWS's own service terms apply.                                                                                                                                                                                                                                                                         | **Allowed.** Recommended.                                                                                                                                                               |
 | GitHub         | App approval vs required reviews                                                     | Required reviews count approvals from accounts with write access. GitHub doesn't document GitHub App approvals counting.                                                                                                                                                                                                                             | **Don't rely on it.** Make the `LGTMoose` check run a required status check instead, with the caveats below.                                                                            |
 
+## Amazon Bedrock: cost allocation tags
+
+Cost Explorer can show LGTMoose's Bedrock spend apart from other Bedrock use in the account. Each pinned tier of a Bedrock provider calls a tagged application inference profile, with the tags `lgtmoose:deployment` and `lgtmoose:tier`. Activate both once under Billing and Cost Management, **Cost allocation tags**. They apply only from activation on. Runtime model overrides and tiers on an alias are untagged. See [Bedrock spend in Cost Explorer](costs.md#bedrock-spend-in-cost-explorer) for what's tagged and how to filter.
+
 ## Anthropic
 
 **Claude Code's `setup-token`.** The Claude Code authentication docs present it as the path for unattended use ([Authentication](https://code.claude.com/docs/en/authentication)):
