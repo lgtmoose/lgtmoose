@@ -157,7 +157,8 @@ export class AgentSdkHarness implements Harness {
           ...(this.options.maxTurns === undefined ? {} : { maxTurns: this.options.maxTurns }),
           ...(n > 1 ? { resume: sessionId } : { sessionId }),
           // The SDK's `thinking: { type: "enabled" }` becomes adaptive thinking on this CLI and
-          // drops the budget, so the cap goes through the same variable the CLI harness sets.
+          // drops the budget, so this sets the same variable the CLI harness sets. The CLI
+          // ignores it on adaptive-thinking models too, such as Sonnet 5.5; effort applies there.
           env:
             options.thinkingTokens === undefined
               ? session.env

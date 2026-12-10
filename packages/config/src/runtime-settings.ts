@@ -348,7 +348,7 @@ function providerSettingInfo(
       };
     case "thinkingTokens":
       return {
-        description: `${providerId}'s cap on thinking tokens for the ${tier} tier, 1024 to 128000. Not set: the model's own thinking. Codex and Grok Build ignore it.`,
+        description: `${providerId}'s cap on thinking tokens for the ${tier} tier, 1024 to 128000. Not set: the model's own thinking. Claude Code ignores it on adaptive-thinking models, such as Sonnet 5.5, where effort is the setting that matters. Codex and Grok Build ignore it.`,
       };
   }
 }

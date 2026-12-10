@@ -110,7 +110,8 @@ export class ClaudeCodeHarness implements Harness {
       );
       const settings = JSON.stringify(session.settings);
       // The same on every turn, including the repair, so it doesn't change the cached prefix.
-      // This CLI floors the budget at 1024.
+      // On an adaptive-thinking model, such as Sonnet 5.5, this CLI ignores MAX_THINKING_TOKENS:
+      // it asks for adaptive thinking with the `--effort` below, so effort is what applies.
       const env =
         options.thinkingTokens === undefined
           ? session.env
