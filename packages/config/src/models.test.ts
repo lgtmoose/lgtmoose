@@ -95,8 +95,8 @@ describe("tagged Bedrock profiles (NIC-1500)", () => {
       },
     });
     expect(profileModelFor(bedrock, "fast")).toBe("anthropic.claude-haiku-4-5-20251001-v1:0");
-    // Without its modifier, which isn't part of the model ID.
-    expect(profileModelFor(bedrock, "standard")).toBe("us.anthropic.claude-sonnet-4-6");
+    // A modifier: no profile, as Claude Code taking `<ARN>[1m]` isn't confirmed.
+    expect(profileModelFor(bedrock, "standard")).toBeUndefined();
     // An alias is resolved by Claude Code at runtime: no profile.
     expect(profileModelFor(bedrock, "deep")).toBeUndefined();
     const arn = provider({ harness: "claude-code", auth: "bedrock", models: { standard: ARN } });
@@ -111,8 +111,9 @@ describe("tagged Bedrock profiles (NIC-1500)", () => {
 
   it("calls the profile on the tier's deploy-config model, and an override as given", () => {
     expect(profiledModel("us.anthropic.claude-sonnet-4-6", "standard", profiles)).toBe(ARN);
+    // A modifier isn't sent with an ARN: the model is called as given.
     expect(profiledModel("us.anthropic.claude-sonnet-4-6[1m]", "standard", profiles)).toBe(
-      `${ARN}[1m]`,
+      "us.anthropic.claude-sonnet-4-6[1m]",
     );
     // A runtime override wins, untagged.
     expect(profiledModel("us.anthropic.claude-opus-4-8", "standard", profiles)).toBe(
@@ -144,5 +145,17 @@ describe("tagged Bedrock profiles (NIC-1500)", () => {
       ANTHROPIC_DEFAULT_HAIKU_MODEL: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
       ANTHROPIC_DEFAULT_SONNET_MODEL: ARN,
     });
+  });
+
+  it("keeps the model IDs in the alias variables when a tier is an alias with a modifier", () => {
+    const env = providerModelEnv(
+      provider({
+        harness: "claude-code",
+        auth: "bedrock",
+        models: { standard: profiles.standard.model, deep: "sonnet[1m]" },
+      }),
+      profiles,
+    );
+    expect(env).toEqual({ ANTHROPIC_DEFAULT_SONNET_MODEL: profiles.standard.model });
   });
 });

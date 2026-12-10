@@ -65,23 +65,23 @@ export type ModelProfiles = Partial<Record<Tier, ModelProfile>>;
 
 /**
  * The model a Bedrock tier gets a tagged application inference profile for: its pinned model ID
- * or system inference profile ID, without a modifier. Undefined for a tier on an alias or
- * `default` (Claude Code picks the model at runtime), one already set to an ARN, and every
- * provider not on Bedrock.
+ * or system inference profile ID. Undefined for a tier on an alias or `default` (Claude Code picks
+ * the model at runtime), one already set to an ARN, one with a `[1m]`-style modifier (whether
+ * Claude Code takes `<ARN>[1m]` isn't confirmed, so that tier keeps calling the model ID), and
+ * every provider not on Bedrock.
  */
 export function profileModelFor(provider: ProviderConfig, tier: Tier): string | undefined {
   if (provider.auth !== "bedrock") return undefined;
   const model = modelFor(provider, tier);
-  if (model === undefined || isModelAlias(model)) return undefined;
-  const id = model.replace(MODEL_MODIFIER, "");
-  return BEDROCK_MODEL_ID.test(id) ? id : undefined;
+  if (model === undefined || isModelAlias(model) || MODEL_MODIFIER.test(model)) return undefined;
+  return BEDROCK_MODEL_ID.test(model) ? model : undefined;
 }
 
 /**
- * The model Claude Code is called with for a tier. When `model` is the deploy config's model for
- * the tier (its profile's `model`, ignoring a modifier), it's the tier's profile ARN, with the
- * modifier kept, so the call is tagged. Any other model, such as a runtime override, wins as
- * given and is untagged.
+ * The model Claude Code is called with for a tier. When `model` is exactly the deploy config's
+ * model for the tier (its profile's `model`), it's the tier's profile ARN, so the call is tagged.
+ * Any other model, such as a runtime override or one with a modifier, wins as given and is
+ * untagged.
  */
 export function profiledModel(
   model: string,
@@ -89,10 +89,7 @@ export function profiledModel(
   profiles: ModelProfiles | undefined,
 ): string {
   const profile = profiles?.[tier];
-  if (profile === undefined) return model;
-  const modifier = MODEL_MODIFIER.exec(model)?.[0] ?? "";
-  const id = model.slice(0, model.length - modifier.length);
-  return id === profile.model ? `${profile.arn}${modifier}` : model;
+  return profile !== undefined && model === profile.model ? profile.arn : model;
 }
 
 /**
@@ -100,7 +97,9 @@ export function profiledModel(
  * harnesses on Bedrock and Vertex:
  * - each tier pinned to a model ID (not an alias) steers the matching alias variable, so the
  *   CLI's background model and any alias it falls back to use the pinned models too; a tier with
- *   a tagged profile (`profiles`) steers it to the profile's ARN instead;
+ *   a tagged profile (`profiles`) steers it to the profile's ARN instead, unless a tier is an
+ *   alias with a `[1m]`-style modifier, which Claude Code would apply to the variable's value
+ *   (whether it takes `<ARN>[1m]` isn't confirmed);
  * - Vertex gets its region and, when configured, its project.
  *
  * Empty for every other provider: an API key reaches Anthropic's own model IDs, and Codex and
@@ -113,10 +112,14 @@ export function providerModelEnv(
   if (provider.harness !== "claude-code" && provider.harness !== "agent-sdk") return {};
   if (provider.auth !== "bedrock" && provider.auth !== "vertex") return {};
   const env: Record<string, string> = {};
+  const modifiedAlias = TIERS.some((tier) => {
+    const model = modelFor(provider, tier);
+    return model !== undefined && isModelAlias(model) && MODEL_MODIFIER.test(model);
+  });
   for (const [tier, variable] of Object.entries(TIER_VARIABLE) as [Tier, string][]) {
     const model = provider.models?.[tier];
     if (model !== undefined && !isModelAlias(model)) {
-      env[variable] = profiledModel(model, tier, profiles);
+      env[variable] = modifiedAlias ? model : profiledModel(model, tier, profiles);
     }
   }
   if (provider.auth === "vertex") {
