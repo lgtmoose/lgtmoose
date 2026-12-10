@@ -71,6 +71,29 @@ afterEach(() => {
 });
 
 describe("the contributors page", () => {
+  it("says who pays for each credential's reviews (NIC-1499)", () => {
+    const data = contributors();
+    const [row] = data.rows;
+    const [credential] = row!.credentials;
+    renderPage(
+      <ContributorsPage
+        data={{
+          ...data,
+          rows: [
+            {
+              ...row!,
+              credentials: [{ ...credential!, payer: { key: "plan", label: "plan, not billed" } }],
+            },
+          ],
+        }}
+        waiting={undefined}
+      />,
+    );
+    expect(screen.getByRole("columnheader", { name: "Paid by" })).toBeTruthy();
+    const cells = within(screen.getByText("ada (you)").closest("tr")!).getAllByRole("cell");
+    expect(cells[2]?.textContent).toBe("Plan, not billed");
+  });
+
   it("says when people's credentials aren't set up", () => {
     renderPage(<ContributorsPage data={contributors({ available: false })} waiting={undefined} />);
     expect(

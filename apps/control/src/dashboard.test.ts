@@ -411,6 +411,48 @@ describe("dashboard API", () => {
     expect(JSON.parse(me.body)).toMatchObject({ login: "Alice", orgs: ["acme"], repos: 2 });
   });
 
+  it("says who pays for each provider's use, from the deploy file's providers (NIC-1499)", async () => {
+    const use = { batches: 1, inputTokens: 10, outputTokens: 5, costUsd: 0.25, limitHits: 0 };
+    const store = memoryStore();
+    store.providerUse = async () =>
+      ["bedrock", "claude-max", "anthropic", "mine", "removed"].map((providerId) => ({
+        ...use,
+        providerId,
+        fallbacks: 0,
+      }));
+    const runtimeFile = {
+      providers: {
+        bedrock: { harness: "claude-code", auth: "bedrock", credentials: "shared" },
+        "claude-max": { harness: "claude-code", auth: "oauth-token", credentials: "shared" },
+        anthropic: { harness: "agent-sdk", auth: "api-key", credentials: "shared" },
+        mine: { harness: "claude-code", auth: "oauth-token", credentials: "personal" },
+      },
+    };
+    const payers = async (deps: DashboardDeps) => {
+      const { session } = await signIn(deps);
+      const response = await handleDashboardRequest(
+        deps,
+        request("GET", "/api/usage", { cookies: { [SESSION_COOKIE]: session ?? "" } }),
+      );
+      const body = JSON.parse(response.body) as {
+        providers: { providerId: string; payer?: { key: string; label: string } }[];
+      };
+      return body.providers.map((row) => [row.providerId, row.payer?.key]);
+    };
+    expect(await payers(setup({ store, runtimeFile }).deps)).toEqual([
+      ["bedrock", "aws"],
+      ["claude-max", "plan"],
+      ["anthropic", "vendor"],
+      // A personal provider's payer is each person's credential's; a removed one's is unknown.
+      ["mine", undefined],
+      ["removed", undefined],
+    ]);
+    // With no deploy file to read, every payer is unknown.
+    expect(await payers(setup({ store }).deps)).toEqual(
+      ["bedrock", "claude-max", "anthropic", "mine", "removed"].map((id) => [id, undefined]),
+    );
+  });
+
   it("shows spend against the caps, and the deployment's only to an org owner", async () => {
     const usage = async (deps: DashboardDeps) => {
       const { session } = await signIn(deps);

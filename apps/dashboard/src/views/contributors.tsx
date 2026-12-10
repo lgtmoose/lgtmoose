@@ -6,6 +6,7 @@ import {
   expiryLabel,
   lastUseLabel,
   NOT_HERE,
+  payerLabel,
   refillAfter,
   removeConfirmText,
   runsOnLabel,
@@ -417,6 +418,7 @@ export function ContributorsPage({ data, waiting }: ContributorsData): ReactNode
         headings={[
           "Person",
           "Provider",
+          "Paid by",
           "Reviews run on",
           "Stored",
           "Expires",
@@ -432,6 +434,7 @@ export function ContributorsPage({ data, waiting }: ContributorsData): ReactNode
               credential.auth === undefined
                 ? credential.providerId
                 : `${credential.providerId} (${authLabel(credential.auth)})`,
+              credential.payer === undefined ? "—" : <Badge>{payerLabel(credential.payer)}</Badge>,
               runsOnLabel(status),
               credential.token === "unavailable" ? NOT_HERE : when(credential.storedAt),
               credential.token === "unavailable" ? (

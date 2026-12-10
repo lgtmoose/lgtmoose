@@ -60,13 +60,21 @@ Scheduled work runs on its own: the reconciler (every `reconcileIntervalMinutes`
 
 ## Model usage
 
-Where model usage is billed depends on the provider:
+Who pays for model usage depends on the provider's `auth`:
 
-- **Amazon Bedrock** bills the AWS account, so AWS credits pay for it.
-- **API keys** bill the vendor account the key belongs to.
-- **Plan credentials** (Claude, ChatGPT, Grok Build sign-ins) draw on that plan's limits. Read [what each vendor's terms say](providers.md) before using one.
+| Paid by              | `auth`                                                                                              | What it means                                                                            |
+| -------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Plan, not billed     | `oauth-token` (a Claude plan), `chatgpt-login`, a Codex `access-token`, a Grok Build user `api-key` | Draws on that plan's limits. Read [what each vendor's terms say](providers.md) first.    |
+| Billed by the vendor | `api-key` (but Grok Build's), Grok Build `service-account`, `vertex`                                | Billed to the vendor account the key belongs to; for `vertex`, the Google Cloud project. |
+| Billed to AWS        | `bedrock`                                                                                           | Billed to the AWS account, so AWS credits pay for it.                                    |
 
-Every attempt is recorded in the `provider_usage` table (tokens, cost where the CLI reports it, limit hits and fallbacks), and each review's summary comment ends with its usage per provider.
+Every attempt is recorded in the `provider_usage` table (tokens, cost where the CLI reports it, limit hits and fallbacks).
+
+**Every dollar figure LGTMoose shows is an estimate** at API list prices ([How the cost is estimated](#how-the-cost-is-estimated)), never a bill. For a plan, it is what the same tokens would cost on the API, though nothing is billed. LGTMoose doesn't read your AWS or vendor bill. These places say who pays:
+
+- the dashboard's Usage page has a "Paid by" column for each shared provider, from the deploy config. A provider the config no longer has shows "Unknown";
+- the Contributors page says who pays for each person's own credential, by the auth method they stored. A person's own credential is never on the Usage page;
+- the review summary's usage line labels each provider's cost "est." and says who pays. The post step doesn't pass a run's usage to the summary yet, so today's summaries have no usage line.
 
 ## Spend caps
 

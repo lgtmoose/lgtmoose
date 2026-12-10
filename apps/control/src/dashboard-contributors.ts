@@ -3,6 +3,7 @@ import {
   LEGACY_PERSONAL_PROVIDER_ID,
   mineCommand as mineCommandFor,
   SECRET_NAMES,
+  payerOf,
   personalProviders,
   type AuthMethod,
   type DeployConfig,
@@ -694,7 +695,10 @@ export async function listContributors(
         // Without a user ID (an old session's own row, or PRs from before IDs were recorded)
         // it's unknown, unless the deployment doesn't use people's credentials at all.
         runsOn: runsOn(person.login, person.userId, stored, contributors.enabled, age?.expiry),
-        ...(info?.auth === undefined ? {} : { auth: info.auth }),
+        // Who pays for reviews on it (NIC-1499): the stored credential's auth method decides.
+        ...(info?.auth === undefined
+          ? {}
+          : { auth: info.auth, payer: payerOf({ harness: provider.harness, auth: info.auth }) }),
         ...(info?.storedAt === undefined ? {} : { storedAt: info.storedAt.toISOString() }),
         ...(age === undefined
           ? {}
