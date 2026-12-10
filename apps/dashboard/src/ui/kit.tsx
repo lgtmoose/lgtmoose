@@ -225,13 +225,16 @@ export function TagInput({
   );
 }
 
+/** A badge's tone: neutral, or one for a state. */
+export type BadgeTone = "neutral" | "accent" | "warning" | "danger";
+
 /** A short label: neutral, or a tone for a state. */
 export function Badge({
   tone = "neutral",
   title,
   children,
 }: {
-  tone?: "neutral" | "accent" | "warning";
+  tone?: BadgeTone;
   title?: string;
   children: string;
 }): ReactNode {

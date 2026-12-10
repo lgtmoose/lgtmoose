@@ -33,8 +33,9 @@ function onePr(findings: Finding[]) {
   return <Findings repo="acme/api" pr={7} login="ada" reply={{ findings, decision: null }} />;
 }
 
+/** A finding's row in the list of many PRs, or its card on one PR's page. */
 function rowOf(title: string): HTMLElement {
-  return screen.getByText(title).closest("tr") as HTMLElement;
+  return screen.getByText(title).closest("tr, .card") as HTMLElement;
 }
 
 afterEach(() => {
@@ -69,6 +70,47 @@ describe("the findings page", () => {
     expect(theirs.getByText("bob")).toBeTruthy();
     // No answers outside one PR's page.
     expect(screen.queryByRole("button", { name: "Fixed" })).toBeNull();
+  });
+
+  it("shows each severity as a badge with its tone", () => {
+    renderPage(
+      <Findings
+        repo={undefined}
+        pr={undefined}
+        login="ada"
+        reply={{
+          findings: [
+            finding(),
+            finding({ id: OTHER, title: "Style", severity: "nit", source: "human" }),
+          ],
+        }}
+      />,
+    );
+    expect(within(rowOf("Token logged")).getByText("Blocking").className).toBe(
+      "badge badge--danger",
+    );
+    expect(within(rowOf("Style")).getByText("Nit").className).toBe("badge badge--neutral");
+  });
+
+  it("gives each finding on one PR its own card, with its PR, place and who raised it", () => {
+    renderPage(onePr([finding({ status: "outdated" })]));
+    const card = within(rowOf("Token logged"));
+    expect(card.getByRole("heading", { name: "Token logged" })).toBeTruthy();
+    expect(card.getByText("src/auth.ts:12 (changed since)")).toBeTruthy();
+    expect(card.getByRole("link", { name: "acme/api#7" }).getAttribute("href")).toBe(
+      "https://github.com/acme/api/pull/7",
+    );
+    expect(card.getByText(/Raised by LGTMoose/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "All of acme/api" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "All runs" }).getAttribute("href")).toBe(
+      "#/runs?repo=acme%2Fapi&pr=7",
+    );
+  });
+
+  it("says when there are no open findings", () => {
+    renderPage(<Findings repo={undefined} pr={undefined} login="ada" reply={{ findings: [] }} />);
+    expect(screen.getByText("No open findings.")).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
   });
 
   it("shows the decision, and offers Fixed only where a recheck can check it", () => {

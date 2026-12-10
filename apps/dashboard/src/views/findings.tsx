@@ -16,10 +16,11 @@ import {
   DECLINE_REASON_LIMIT,
   declineReasonProblem,
   findingsQuery,
-  severityLabel,
 } from "../format.js";
 import { usePage } from "../page.js";
 import type { Finding } from "../types.js";
+import { Button, Card, EmptyState, PageHeader } from "../ui/kit.js";
+import { SeverityBadge } from "./review-badges.js";
 
 export interface FindingsReply {
   findings: Finding[];
@@ -103,15 +104,14 @@ export function AnswerControls({
   const canClaim = finding.recheckable === true;
   return (
     <div className="answer">
-      <div>
+      <div className="answer__buttons">
         {canClaim ? (
-          <button type="button" disabled={busy} onClick={() => void send({ outcome: "fixed" })}>
+          <Button size="sm" disabled={busy} onClick={() => void send({ outcome: "fixed" })}>
             Fixed
-          </button>
+          </Button>
         ) : undefined}
-        {canClaim ? " " : undefined}
-        <button
-          type="button"
+        <Button
+          size="sm"
           disabled={busy}
           onClick={() => {
             flushSync(() => setOpen(true));
@@ -119,11 +119,12 @@ export function AnswerControls({
           }}
         >
           Decline
-        </button>
+        </Button>
       </div>
       <div className="decline" hidden={!open}>
         <textarea
           ref={reasonField}
+          className="field"
           rows={3}
           aria-label="Why this isn't a problem"
           placeholder="Why this isn't a problem"
@@ -131,9 +132,10 @@ export function AnswerControls({
           disabled={busy}
           onChange={(event) => setReason(event.target.value)}
         />
-        <div>
-          <button
-            type="button"
+        <div className="decline__actions">
+          <Button
+            variant="primary"
+            size="sm"
             disabled={busy}
             onClick={() => {
               const problem = declineReasonProblem(reason);
@@ -145,9 +147,10 @@ export function AnswerControls({
             }}
           >
             Send decline
-          </button>{" "}
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
             disabled={busy}
             onClick={() => {
               setOpen(false);
@@ -155,7 +158,7 @@ export function AnswerControls({
             }}
           >
             Cancel
-          </button>{" "}
+          </Button>
           <span className="muted">
             {length > DECLINE_REASON_LIMIT ? (
               <span className="sev-blocking">{`${length} / ${DECLINE_REASON_LIMIT}: too long`}</span>
@@ -186,9 +189,10 @@ function CopyForAgent({ text, repo }: { text: () => string; repo: string }): Rea
     }
   }, [said]);
   return (
-    <p>
-      <button
-        type="button"
+    <div className="copy-for-agent">
+      <Button
+        variant="primary"
+        size="sm"
         onClick={() => {
           const value = text();
           const fallback = () => setSaid({ fallback: value });
@@ -203,20 +207,31 @@ function CopyForAgent({ text, repo }: { text: () => string; repo: string }): Rea
         }}
       >
         Copy for agent
-      </button>{" "}
+      </Button>
       <RouteLink route={{ page: "findings", repo }}>{`All of ${repo}`}</RouteLink>
-      {/* A div in the paragraph, as the page has always had: built in the DOM, never parsed. */}
-      <div role="status" className="muted">
+      <div role="status" className="copy-for-agent__status muted">
         {said !== undefined && "copied" in said ? "Copied." : undefined}
         {said !== undefined && "fallback" in said ? (
           <>
             Select all and copy:
-            <textarea ref={area} rows={12} readOnly className="copy" />
+            <textarea ref={area} rows={12} readOnly className="copy field" />
           </>
         ) : undefined}
       </div>
-    </p>
+    </div>
   );
+}
+
+/** Where a finding is: "src/auth.ts:12", with " (changed since)" once outdated; "—" for none. */
+function where(finding: Finding): string {
+  if (finding.path === undefined) return "—";
+  const line = finding.line === undefined ? "" : `:${finding.line}`;
+  return `${finding.path}${line}${finding.status === "outdated" ? " (changed since)" : ""}`;
+}
+
+/** Who raised it: LGTMoose, or the reviewer's login. */
+function raisedBy(finding: Finding): string {
+  return isOwnFinding(finding) ? "LGTMoose" : (finding.sourceLogin ?? finding.source);
 }
 
 /** Why it can't close yet, and who can unblock it (NIC-1202): the CLI's words. */
@@ -276,16 +291,81 @@ export function Findings({
   if (onePr) heading = `Findings on ${repo}#${pr}`;
   else if (repo !== undefined) heading = `Open findings in ${repo}`;
   const note = onePr && knowsDecision ? countsNote(decision, findings) : undefined;
+  // The earlier answer's line, which a new answer replaces.
+  const state = (finding: Finding): ReactNode =>
+    answers.has(finding.id) ? <div /> : <FindingState finding={finding} />;
+  let list: ReactNode;
+  if (findings.length === 0) list = <EmptyState title="No open findings." />;
+  else if (onePr) {
+    list = (
+      <div className="finding-cards">
+        {findings.map((finding) => (
+          <Card key={finding.id}>
+            <header className="finding-card__header">
+              <SeverityBadge severity={finding.severity} />
+              <code className="finding-card__where">{where(finding)}</code>
+              <span className="finding-card__by muted">
+                <PrLink repo={finding.repo} number={finding.number} />
+                {` · Raised by ${raisedBy(finding)}`}
+              </span>
+            </header>
+            <h2 className="finding-card__title">{finding.title}</h2>
+            <span className="muted">{finding.ruleCategory}</span>
+            <pre className="body">{finding.body}</pre>
+            <div className="finding-card__answer">
+              {state(finding)}
+              {finding.canAnswer === true ? (
+                <AnswerControls finding={finding} onAnswered={answer(finding)} />
+              ) : undefined}
+            </div>
+          </Card>
+        ))}
+      </div>
+    );
+  } else {
+    list = (
+      <Table
+        headings={["Severity", "Pull request", "Where", "Finding", "Raised by", ""]}
+        rows={findings.map((finding) => [
+          <SeverityBadge severity={finding.severity} />,
+          // The PR view lists only LGTMoose's own, so only those link to it.
+          isOwnFinding(finding) ? (
+            <span className="pr-cell">
+              <PrLink repo={finding.repo} number={finding.number} />
+              <RouteLink route={{ page: "findings", repo: finding.repo, pr: finding.number }}>
+                Just this PR
+              </RouteLink>
+            </span>
+          ) : (
+            <PrLink repo={finding.repo} number={finding.number} />
+          ),
+          <code className="finding-where">{where(finding)}</code>,
+          <div className="finding-cell">
+            <strong>{finding.title}</strong>
+            <span className="muted">{` (${finding.ruleCategory})`}</span>
+            <pre className="body">{finding.body}</pre>
+          </div>,
+          raisedBy(finding),
+          state(finding),
+        ])}
+      />
+    );
+  }
   return (
     <>
-      <h1>{heading}</h1>
+      <PageHeader title={heading}>
+        {onePr && knowsDecision ? (
+          <nav className="page-links" aria-label="Related pages">
+            <RouteLink route={{ page: "runs", repo, pr }}>All runs</RouteLink>
+          </nav>
+        ) : undefined}
+      </PageHeader>
       {onePr && knowsDecision ? (
-        <p>
-          <strong>{decisionLine(decision)}</strong>{" "}
-          <RouteLink route={{ page: "runs", repo, pr }}>All runs</RouteLink>
-        </p>
+        <div className="decision-panel">
+          <strong>{decisionLine(decision)}</strong>
+          {note === undefined ? undefined : <p className="muted">{note}</p>}
+        </div>
       ) : undefined}
-      {note === undefined ? undefined : <p className="muted">{note}</p>}
       {onePr ? (
         <CopyForAgent
           repo={repo}
@@ -301,50 +381,14 @@ export function Findings({
         />
       ) : undefined}
       {onePr ? (
-        <p className="muted">
+        <p className="answer-help muted">
           Fixed doesn't close a finding: the next review checks it again and closes it if the
           problem is gone. Decline closes it at once, with your reason; a pull request's author
           can't decline a blocking or protected finding. Answering needs write access to the
           repository.
         </p>
       ) : undefined}
-      {findings.length === 0 ? (
-        <p className="muted">No open findings.</p>
-      ) : (
-        <Table
-          headings={["Severity", "Pull request", "Where", "Finding", "Raised by", ""]}
-          rows={findings.map((finding) => [
-            <span className={`sev-${finding.severity}`}>{severityLabel(finding.severity)}</span>,
-            // The PR view lists only LGTMoose's own, so only those link to it.
-            onePr || !isOwnFinding(finding) ? (
-              <PrLink repo={finding.repo} number={finding.number} />
-            ) : (
-              <span>
-                <PrLink repo={finding.repo} number={finding.number} />{" "}
-                <RouteLink route={{ page: "findings", repo: finding.repo, pr: finding.number }}>
-                  Just this PR
-                </RouteLink>
-              </span>
-            ),
-            finding.path === undefined
-              ? "—"
-              : `${finding.path}${finding.line === undefined ? "" : `:${finding.line}`}${finding.status === "outdated" ? " (changed since)" : ""}`,
-            <div>
-              <strong>{finding.title}</strong>
-              <span className="muted">{` (${finding.ruleCategory})`}</span>
-              <pre className="body">{finding.body}</pre>
-            </div>,
-            isOwnFinding(finding) ? "LGTMoose" : (finding.sourceLogin ?? finding.source),
-            <div>
-              {/* The earlier answer's line, which a new answer replaces. */}
-              {answers.has(finding.id) ? <div /> : <FindingState finding={finding} />}
-              {onePr && finding.canAnswer === true ? (
-                <AnswerControls finding={finding} onAnswered={answer(finding)} />
-              ) : undefined}
-            </div>,
-          ])}
-        />
-      )}
+      {list}
     </>
   );
 }
