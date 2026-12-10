@@ -35,9 +35,10 @@ stagger, the next review); work already running doesn't.
                 config's schema and rules, and refused if invalid.
   unset <key>   Remove the override: the deploy config's value applies again.
 
-set and unset warn when the change leaves a billed provider's tier running a model of another
+set and unset warn when the change causes a billed provider's tier to run a model of another
 family than its price is for (the default prices are Haiku's, Sonnet's and Opus's), with no
-budgets.prices.<tier> of its own: set that tier's price, or the spend caps count it wrongly.
+budgets.prices.<tier> of its own: set that tier's price, or the spend caps count it wrongly. A
+warning the change didn't cause isn't repeated here; the dashboard shows it.
 
 A provider's settings are providers.<id>.<models|effort|thinkingTokens>.<fast|standard|deep>,
 with <id> as in the deploy config's providers. Adding a provider, or changing its harness, auth
