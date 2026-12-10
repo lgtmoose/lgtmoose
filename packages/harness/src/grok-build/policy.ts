@@ -50,12 +50,14 @@ export const GROK_BUILD_DENIED_TOOLS = [
 
 /**
  * The run's permissions for a workspace at `workspace` (a real, absolute path). Reads are an
- * allowlist of the workspace alone, given as an absolute glob, which Grok Build's permission and
- * sandbox docs describe (https://cursor.com/docs/agent/security/run-modes). It isn't confirmed
- * against the pinned CLI yet: the AWS smoke test makes no model calls, so it doesn't confirm it.
- * There is no `Read(**)`: unlike Claude Code's
- * `--restricted`, it isn't confined to the workspace, so a prompt-injected model could read the
- * key from `/proc/self/environ` and encode it into a finding.
+ * allowlist of the workspace alone, given as an absolute glob, which Grok Build's permission
+ * docs describe (https://cursor.com/docs/agent/security/run-modes). The CLI checks these rules
+ * on each tool call whether or not its sandbox is on; the run turns the sandbox off
+ * (`grokBuildArgs`), since it only confines shell commands, which are all denied. The read
+ * allowlist isn't confirmed against the pinned CLI yet: the AWS smoke test makes no model calls,
+ * so it doesn't confirm it. There is no `Read(**)`: unlike Claude Code's `--restricted`, it isn't
+ * confined to the workspace, so a prompt-injected model could read the key from
+ * `/proc/self/environ` and encode it into a finding.
  */
 export function grokBuildPermissions(workspace: string): { allow: string[]; deny: string[] } {
   const denied = DENIED_ROOTS.filter((dir) => !isInside(dir, workspace));
