@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { fakeControls, renderPage, stubApi } from "../testing.js";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { fakeControls, renderPage, stubApi, stubRadixDom } from "../testing.js";
 import type { Setting } from "../types.js";
 import { loadSettings, SettingsPage } from "./settings.js";
 
 const MONTHLY = "budgets.monthlyUsd";
+const VERIFY = "budgets.verifyPerRepoMonthlyUsd";
 const RUNS = "budgets.perPullRequest.runsPerDay";
 
 function settings(): Setting[] {
@@ -18,7 +19,7 @@ function settings(): Setting[] {
       description: "Most estimated model cost for the whole deployment per month, in USD.",
     },
     {
-      key: "budgets.verifyPerRepoMonthlyUsd",
+      key: VERIFY,
       value: 50,
       source: "database",
       default: 20,
@@ -36,8 +37,11 @@ function settings(): Setting[] {
   ];
 }
 
+/** A setting's row (or price cell), by its key. */
 function row(key: string): HTMLElement {
-  return screen.getByText(key).closest("tr") as HTMLElement;
+  const found = document.querySelector(`[data-setting="${key}"]`);
+  if (!(found instanceof HTMLElement)) throw new Error(`no setting ${key}`);
+  return found;
 }
 
 function field(key: string): HTMLInputElement {
@@ -48,6 +52,28 @@ function button(key: string, name: string): HTMLButtonElement {
   return within(row(key)).getByRole("button", { name }) as HTMLButtonElement;
 }
 
+/** A row's effective value, default and source, as the page shows them. */
+function shown(key: string): { current: string; default: string; source: string } {
+  const text = (selector: string) => row(key).querySelector(selector)?.textContent ?? "";
+  return {
+    current: text("[data-current]"),
+    default: text("[data-default]"),
+    source: text("[data-source]"),
+  };
+}
+
+function badge(key: string): HTMLElement | null {
+  return within(row(key)).queryByText("Overridden");
+}
+
+/** Opens a select in a row and picks an option. */
+function choose(key: string, option: string, name = `New value for ${key}`): void {
+  fireEvent.click(within(row(key)).getByRole("combobox", { name }));
+  fireEvent.click(screen.getByRole("option", { name: option }));
+}
+
+beforeAll(stubRadixDom);
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -55,40 +81,44 @@ afterEach(() => {
 });
 
 describe("the settings page", () => {
-  it("groups settings by key prefix, with each one's value, source and default", () => {
+  it("puts settings in sections, with each one's value, default, source and badge", () => {
     renderPage(<SettingsPage settings={settings()} owner={true} login="ada" />);
     expect(
       screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent),
-    ).toEqual(["budgets", "budgets.perPullRequest"]);
-    const cells = (key: string) =>
-      [...row(key).querySelectorAll("td")].slice(0, 5).map((cell) => cell.textContent);
-    expect(cells(MONTHLY)).toEqual([
-      MONTHLY,
-      "Most estimated model cost for the whole deployment per month, in USD.",
-      "100",
-      "from the deploy file",
-      "not set",
-    ]);
+    ).toEqual(["Budgets and prices"]);
+    // A jump link per section.
+    const toc = screen.getByRole("navigation", { name: "Settings sections" });
+    expect(within(toc).getByRole("button", { name: "Budgets and prices" })).toBeTruthy();
+    expect(within(row(MONTHLY)).getByText("Monthly cap for the deployment")).toBeTruthy();
+    expect(within(row(MONTHLY)).getByText(MONTHLY)).toBeTruthy();
+    expect(shown(MONTHLY)).toEqual({
+      current: "100",
+      default: "not set",
+      source: "from the deploy file",
+    });
     const date = new Date("2026-12-01T10:00:00Z").toLocaleDateString();
-    expect(cells("budgets.verifyPerRepoMonthlyUsd").slice(2)).toEqual([
-      "50",
-      `set by olga on ${date}`,
-      "20",
-    ]);
-    // A number field, holding the value; Reset only where an override is set.
+    expect(shown(VERIFY)).toEqual({
+      current: "50",
+      default: "20",
+      source: `set by olga on ${date}`,
+    });
+    // A number field holding the value; the badge and Reset only where an override is set.
     expect(field(MONTHLY).value).toBe("100");
     expect(field(RUNS).value).toBe("");
+    expect(badge(MONTHLY)).toBeNull();
+    expect(badge(VERIFY)?.getAttribute("title")).toBe(`set by olga on ${date}`);
     expect(within(row(MONTHLY)).queryByRole("button", { name: "Reset to file" })).toBeNull();
-    expect(button("budgets.verifyPerRepoMonthlyUsd", "Reset to file")).toBeTruthy();
+    expect(button(VERIFY, "Reset to file")).toBeTruthy();
   });
 
-  it("shows a non-owner the values, why they can't change them, and no form", () => {
+  it("shows a non-owner the values, why they can't change them, and no controls", () => {
     renderPage(<SettingsPage settings={settings()} owner={false} login="mo" />);
     expect(screen.getByRole("note").textContent).toBe("Only org owners can change settings.");
     expect(screen.queryByRole("spinbutton")).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.queryByRole("columnheader", { name: "Change" })).toBeNull();
-    expect(within(row(MONTHLY)).getByText("100")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reset to file" })).toBeNull();
+    expect(shown(MONTHLY).current).toBe("100");
+    expect(badge(VERIFY)).toBeTruthy();
   });
 
   it("saves a value with PUT, and updates only that row", async () => {
@@ -101,15 +131,17 @@ describe("the settings page", () => {
     renderPage(<SettingsPage settings={settings()} owner={true} login="ada" />, controls);
     fireEvent.change(field(MONTHLY), { target: { value: "250" } });
     fireEvent.click(button(MONTHLY, "Save"));
-    await waitFor(() => expect(within(row(MONTHLY)).getByText("250")).toBeTruthy());
+    await waitFor(() => expect(shown(MONTHLY).current).toBe("250"));
     expect(sent).toEqual([
       { method: "PUT", path: `/api/settings/${MONTHLY}`, body: { value: 250 } },
     ]);
     const date = new Date().toLocaleDateString();
-    expect(within(row(MONTHLY)).getByText(`set by ada on ${date}`)).toBeTruthy();
+    expect(shown(MONTHLY).source).toBe(`set by ada on ${date}`);
+    expect(badge(MONTHLY)).toBeTruthy();
     expect(button(MONTHLY, "Reset to file")).toBeTruthy();
+    expect(await screen.findByText(`Saved ${MONTHLY}.`)).toBeTruthy();
     // The other rows are as they were, and the page wasn't loaded again.
-    expect(within(row(RUNS)).getByText("from the deploy file")).toBeTruthy();
+    expect(shown(RUNS).source).toBe("from the deploy file");
     expect(controls.reloads).toBe(0);
   });
 
@@ -117,13 +149,35 @@ describe("the settings page", () => {
     const refusal = "✖ Too small: expected number to be >=0\n  → at budgets.monthlyUsd";
     stubApi({ [`PUT /api/settings/${MONTHLY}`]: { status: 400, body: { error: refusal } } });
     renderPage(<SettingsPage settings={settings()} owner={true} login="ada" />);
-    fireEvent.change(field(MONTHLY), { target: { value: "-5" } });
+    fireEvent.change(field(MONTHLY), { target: { value: "5" } });
     fireEvent.click(button(MONTHLY, "Save"));
     const alert = await within(row(MONTHLY)).findByRole("alert");
     expect(alert.textContent).toBe(refusal);
-    expect(field(MONTHLY).value).toBe("-5");
-    expect(within(row(MONTHLY)).getByText("100")).toBeTruthy();
+    expect(field(MONTHLY).value).toBe("5");
+    expect(shown(MONTHLY).current).toBe("100");
     expect(button(MONTHLY, "Save").disabled).toBe(false);
+  });
+
+  it("keeps a number within the schema's range and step, without sending it", () => {
+    const sent = stubApi({});
+    renderPage(<SettingsPage settings={settings()} owner={true} login="ada" />);
+    expect(field(MONTHLY).min).toBe("0");
+    expect(field(MONTHLY).max).toBe("1000000");
+    expect(within(row(MONTHLY)).getByText("$")).toBeTruthy();
+    expect(within(row(MONTHLY)).getByText("$0 to $1,000,000")).toBeTruthy();
+    fireEvent.change(field(MONTHLY), { target: { value: "-5" } });
+    fireEvent.click(button(MONTHLY, "Save"));
+    expect(within(row(MONTHLY)).getByRole("alert").textContent).toBe(
+      "Enter a number from 0 to 1000000.",
+    );
+    expect(field(RUNS).step).toBe("1");
+    fireEvent.change(field(RUNS), { target: { value: "1.5" } });
+    fireEvent.click(button(RUNS, "Save"));
+    expect(within(row(RUNS)).getByRole("alert").textContent).toBe("Enter a whole number.");
+    fireEvent.change(field(RUNS), { target: { value: "1001" } });
+    fireEvent.click(button(RUNS, "Save"));
+    expect(within(row(RUNS)).getByRole("alert").textContent).toBe("Enter a number from 1 to 1000.");
+    expect(sent).toEqual([]);
   });
 
   it("doesn't send an empty number", () => {
@@ -135,23 +189,24 @@ describe("the settings page", () => {
   });
 
   it("resets to the file's value with DELETE after a confirm", async () => {
-    const key = "budgets.verifyPerRepoMonthlyUsd";
     const sent = stubApi({
-      [`DELETE /api/settings/${key}`]: { body: { key, value: 20, source: "file" } },
+      [`DELETE /api/settings/${VERIFY}`]: { body: { key: VERIFY, value: 20, source: "file" } },
     });
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);
     renderPage(<SettingsPage settings={settings()} owner={true} login="ada" />);
     // Cancelled: nothing sent.
-    fireEvent.click(button(key, "Reset to file"));
-    expect(confirm).toHaveBeenCalledWith(`Reset ${key} to the deploy file's value?`);
+    fireEvent.click(button(VERIFY, "Reset to file"));
+    expect(confirm).toHaveBeenCalledWith(`Reset ${VERIFY} to the deploy file's value?`);
     expect(sent).toEqual([]);
     confirm.mockReturnValue(true);
-    fireEvent.click(button(key, "Reset to file"));
-    await waitFor(() => expect(within(row(key)).getByText("from the deploy file")).toBeTruthy());
-    expect(sent).toEqual([{ method: "DELETE", path: `/api/settings/${key}`, body: undefined }]);
-    expect(field(key).value).toBe("20");
-    expect(within(row(key)).queryByRole("button", { name: "Reset to file" })).toBeNull();
+    fireEvent.click(button(VERIFY, "Reset to file"));
+    await waitFor(() => expect(shown(VERIFY).source).toBe("from the deploy file"));
+    expect(sent).toEqual([{ method: "DELETE", path: `/api/settings/${VERIFY}`, body: undefined }]);
+    expect(field(VERIFY).value).toBe("20");
+    expect(badge(VERIFY)).toBeNull();
+    expect(within(row(VERIFY)).queryByRole("button", { name: "Reset to file" })).toBeNull();
+    expect(await screen.findByText(`Reset ${VERIFY} to the deploy file's value.`)).toBeTruthy();
   });
 
   it("disables only that row's controls while its request is out", async () => {
@@ -160,18 +215,17 @@ describe("the settings page", () => {
       "fetch",
       vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))),
     );
-    const key = "budgets.verifyPerRepoMonthlyUsd";
     renderPage(<SettingsPage settings={settings()} owner={true} login="ada" />);
-    fireEvent.change(field(key), { target: { value: "60" } });
-    fireEvent.click(button(key, "Save"));
-    expect(field(key).disabled).toBe(true);
-    expect(button(key, "Save").disabled).toBe(true);
-    expect(button(key, "Reset to file").disabled).toBe(true);
+    fireEvent.change(field(VERIFY), { target: { value: "60" } });
+    fireEvent.click(button(VERIFY, "Save"));
+    expect(field(VERIFY).disabled).toBe(true);
+    expect(button(VERIFY, "Save").disabled).toBe(true);
+    expect(button(VERIFY, "Reset to file").disabled).toBe(true);
     expect(field(MONTHLY).disabled).toBe(false);
     expect(button(MONTHLY, "Save").disabled).toBe(false);
-    await act(async () => answer(Response.json({ key, value: 60, source: "database" })));
-    expect(field(key).disabled).toBe(false);
-    expect(button(key, "Save").disabled).toBe(false);
+    await act(async () => answer(Response.json({ key: VERIFY, value: 60, source: "database" })));
+    expect(field(VERIFY).disabled).toBe(false);
+    expect(button(VERIFY, "Save").disabled).toBe(false);
   });
 
   it("loads the page again on 401, which shows the sign-in", async () => {
@@ -182,6 +236,11 @@ describe("the settings page", () => {
     fireEvent.click(button(MONTHLY, "Save"));
     await waitFor(() => expect(controls.reloads).toBe(1));
     expect(within(row(MONTHLY)).queryByRole("alert")).toBeNull();
+  });
+
+  it("says when there are no settings", () => {
+    renderPage(<SettingsPage settings={[]} owner={true} login="ada" />);
+    expect(screen.getByText("No runtime settings")).toBeTruthy();
   });
 });
 
@@ -206,30 +265,35 @@ describe("a setting that is on or off", () => {
     },
     ...settings(),
   ];
-  const checkbox = (key: string) => within(row(key)).getByRole("checkbox") as HTMLInputElement;
+  const toggle = (key: string) => within(row(key)).getByRole("switch");
 
-  it("gets a checkbox holding its value, under general for a key with no dot", () => {
+  it("gets a switch holding its value, in its section", () => {
     renderPage(<SettingsPage settings={switches()} owner={true} login="ada" />);
-    expect(screen.getAllByRole("heading", { level: 2 })[0]?.textContent).toBe("general");
-    expect(checkbox(SHADOW).checked).toBe(true);
-    expect(checkbox(DETAILS).checked).toBe(false);
+    expect(
+      screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent),
+    ).toEqual(["Budgets and prices", "Pipeline and batching", "Mode"]);
+    expect(toggle(SHADOW).getAttribute("aria-checked")).toBe("true");
+    expect(toggle(DETAILS).getAttribute("aria-checked")).toBe("false");
     expect(within(row(SHADOW)).queryByRole("spinbutton")).toBeNull();
     // Numbers keep their number field.
     expect(field(MONTHLY).value).toBe("100");
   });
 
-  it("saves true or false with PUT", async () => {
+  it("toggles, and saves true or false with PUT", async () => {
     const sent = stubApi({
       [`PUT /api/settings/${SHADOW}`]: { body: { key: SHADOW, value: false, source: "database" } },
     });
     renderPage(<SettingsPage settings={switches()} owner={true} login="ada" />);
-    fireEvent.click(checkbox(SHADOW));
+    fireEvent.click(toggle(SHADOW));
+    expect(toggle(SHADOW).getAttribute("aria-checked")).toBe("false");
+    // Nothing is sent until Save.
+    expect(sent).toEqual([]);
     fireEvent.click(button(SHADOW, "Save"));
-    await waitFor(() => expect(within(row(SHADOW)).getByText("false")).toBeTruthy());
+    await waitFor(() => expect(shown(SHADOW).current).toBe("false"));
     expect(sent).toEqual([
       { method: "PUT", path: `/api/settings/${SHADOW}`, body: { value: false } },
     ]);
-    expect(checkbox(SHADOW).checked).toBe(false);
+    expect(toggle(SHADOW).getAttribute("aria-checked")).toBe("false");
     expect(button(SHADOW, "Reset to file")).toBeTruthy();
   });
 
@@ -237,17 +301,16 @@ describe("a setting that is on or off", () => {
     const refusal = "✖ Invalid option\n  → at tickets.provider";
     stubApi({ [`PUT /api/settings/${DETAILS}`]: { status: 400, body: { error: refusal } } });
     renderPage(<SettingsPage settings={switches()} owner={true} login="ada" />);
-    fireEvent.click(checkbox(DETAILS));
+    fireEvent.click(toggle(DETAILS));
     fireEvent.click(button(DETAILS, "Save"));
     expect((await within(row(DETAILS)).findByRole("alert")).textContent).toBe(refusal);
-    expect(checkbox(DETAILS).checked).toBe(true);
+    expect(toggle(DETAILS).getAttribute("aria-checked")).toBe("true");
   });
 
-  it("shows a non-owner no checkbox", () => {
+  it("shows a non-owner no switch", () => {
     renderPage(<SettingsPage settings={switches()} owner={false} login="mo" />);
-    expect(screen.queryByRole("checkbox")).toBeNull();
-    // Its value and its default.
-    expect(within(row(SHADOW)).getAllByText("true")).toHaveLength(2);
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(shown(SHADOW)).toMatchObject({ current: "true", default: "true" });
   });
 });
 
@@ -271,43 +334,57 @@ describe("a provider's settings (NIC-1469)", () => {
     { key: CAP, value: null, source: "file", default: null, description: "Thinking cap." },
     { key: CODEX, value: null, source: "file", default: null, description: "Model." },
   ];
-  const text = (key: string) => within(row(key)).getByRole("textbox") as HTMLInputElement;
 
-  it("groups them by provider, with the value, its source and the default", () => {
+  it("puts them under their provider, with a control for each", () => {
     renderPage(<SettingsPage settings={providers()} owner={true} login="ada" />);
     const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-    expect(headings).toEqual([
-      "budgets",
-      "budgets.perPullRequest",
-      "providers.claude-api",
-      "providers.codex",
-    ]);
-    expect(within(row(MODEL)).getByText("sonnet")).toBeTruthy();
-    expect(within(row(EFFORT)).getByText("set by olga on 12/1/2026")).toBeTruthy();
-    expect(within(row(EFFORT)).getByText("xhigh")).toBeTruthy();
-    // A model and an effort take text; a thinking cap is a number.
-    expect(text(MODEL).value).toBe("");
-    expect(text(EFFORT).value).toBe("max");
-    expect(field(CAP)).toBeTruthy();
+    expect(headings).toEqual(["Models and providers", "Budgets and prices"]);
+    const subheadings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+    expect(subheadings).toEqual(["claude-api", "codex"]);
+    expect(within(row(MODEL)).getByText("Standard model")).toBeTruthy();
+    expect(shown(MODEL)).toMatchObject({ current: "not set", default: "sonnet" });
+    // A Claude model and an effort are selects; Codex takes a model name; a cap is a number.
+    const model = within(row(MODEL)).getByRole("combobox", { name: `New value for ${MODEL}` });
+    expect(model.textContent).toBe("Harness default");
+    expect(within(row(EFFORT)).getByRole("combobox").textContent).toBe("max");
+    expect(within(row(CODEX)).getByRole("textbox")).toBeTruthy();
+    expect(within(row(CODEX)).queryByRole("combobox")).toBeNull();
+    expect(field(CAP).min).toBe("1024");
+    expect(field(CAP).max).toBe("128000");
+    expect(within(row(CAP)).getByText("tokens")).toBeTruthy();
   });
 
-  it("saves a model as text with PUT, and shows the API's refusal", async () => {
+  it("offers Claude's aliases and Custom… for a model, and saves the choice", async () => {
     const sent = stubApi({
-      [`PUT /api/settings/${MODEL}`]: {
-        body: { key: MODEL, value: "claude-sonnet-5", source: "database" },
-      },
-      [`PUT /api/settings/${EFFORT}`]: { status: 400, body: { error: "✖ Invalid option" } },
+      [`PUT /api/settings/${MODEL}`]: ({ body }) => ({
+        body: { key: MODEL, value: (body as { value: unknown }).value, source: "database" },
+      }),
     });
     renderPage(<SettingsPage settings={providers()} owner={true} login="ada" />);
-    fireEvent.change(text(MODEL), { target: { value: " claude-sonnet-5 " } });
+    fireEvent.click(within(row(MODEL)).getByRole("combobox", { name: `New value for ${MODEL}` }));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "haiku",
+      "sonnet",
+      "opus",
+      "best",
+      "opusplan",
+      "default",
+      "Custom…",
+    ]);
+    fireEvent.click(screen.getByRole("option", { name: "opus" }));
     fireEvent.click(button(MODEL, "Save"));
-    await waitFor(() => expect(button(MODEL, "Reset to file")).toBeTruthy());
-    fireEvent.change(text(EFFORT), { target: { value: "extreme" } });
-    fireEvent.click(button(EFFORT, "Save"));
-    expect((await within(row(EFFORT)).findByRole("alert")).textContent).toBe("✖ Invalid option");
-    expect(sent).toEqual([
-      { method: "PUT", path: `/api/settings/${MODEL}`, body: { value: "claude-sonnet-5" } },
-      { method: "PUT", path: `/api/settings/${EFFORT}`, body: { value: "extreme" } },
+    await waitFor(() => expect(shown(MODEL).current).toBe("opus"));
+    // Custom… shows a field for any name, which is sent trimmed.
+    choose(MODEL, "Custom…");
+    const custom = within(row(MODEL)).getByRole("textbox", { name: `Custom model for ${MODEL}` });
+    fireEvent.change(custom, { target: { value: " claude-sonnet-5 " } });
+    fireEvent.click(button(MODEL, "Save"));
+    await waitFor(() => expect(shown(MODEL).current).toBe("claude-sonnet-5"));
+    // A saved custom name opens as Custom…, with its field.
+    expect(within(row(MODEL)).getByRole("combobox").textContent).toBe("Custom…");
+    expect(sent.map((request) => request.body)).toEqual([
+      { value: "opus" },
+      { value: "claude-sonnet-5" },
     ]);
   });
 
@@ -316,57 +393,218 @@ describe("a provider's settings (NIC-1469)", () => {
     renderPage(<SettingsPage settings={providers()} owner={true} login="ada" />);
     fireEvent.click(button(CODEX, "Save"));
     expect(within(row(CODEX)).getByRole("alert").textContent).toMatch(/Enter a value/);
+    choose(MODEL, "Custom…");
+    fireEvent.click(button(MODEL, "Save"));
+    expect(within(row(MODEL)).getByRole("alert").textContent).toMatch(/Enter a value/);
     expect(sent).toEqual([]);
+  });
+
+  it("clears a select to its placeholder when a reset brings back no value", async () => {
+    const warnings = [vi.spyOn(console, "error"), vi.spyOn(console, "warn")];
+    const FAST_EFFORT = "providers.codex.effort.fast";
+    const answer =
+      (key: string) =>
+      ({ body }: { body: unknown }) => ({
+        body: { key, value: (body as { value: unknown }).value, source: "database" },
+      });
+    stubApi({
+      [`PUT /api/settings/${FAST_EFFORT}`]: answer(FAST_EFFORT),
+      [`DELETE /api/settings/${FAST_EFFORT}`]: {
+        body: { key: FAST_EFFORT, value: null, source: "file" },
+      },
+      [`PUT /api/settings/${MODEL}`]: answer(MODEL),
+      [`DELETE /api/settings/${MODEL}`]: { body: { key: MODEL, value: null, source: "file" } },
+    });
+    vi.stubGlobal("confirm", () => true);
+    const effort: Setting = {
+      key: FAST_EFFORT,
+      value: null,
+      source: "file",
+      default: null,
+      description: "Effort.",
+    };
+    renderPage(<SettingsPage settings={[...providers(), effort]} owner={true} login="ada" />);
+    const trigger = (key: string) => within(row(key)).getByRole("combobox");
+    const saveThenReset = async (key: string, saved: string) => {
+      fireEvent.click(button(key, "Save"));
+      await waitFor(() => expect(shown(key).current).toBe(saved));
+      fireEvent.click(button(key, "Reset to file"));
+      await waitFor(() => expect(shown(key).current).toBe("not set"));
+    };
+
+    choose(FAST_EFFORT, "high");
+    await saveThenReset(FAST_EFFORT, "high");
+    expect(trigger(FAST_EFFORT).textContent).toBe("Not set");
+
+    // A Claude model: an alias, then a custom name, each cleared by a reset.
+    choose(MODEL, "opus");
+    await saveThenReset(MODEL, "opus");
+    expect(trigger(MODEL).textContent).toBe("Harness default");
+    choose(MODEL, "Custom…");
+    fireEvent.change(within(row(MODEL)).getByRole("textbox"), {
+      target: { value: "claude-sonnet-5" },
+    });
+    await saveThenReset(MODEL, "claude-sonnet-5");
+    expect(trigger(MODEL).textContent).toBe("Harness default");
+    expect(within(row(MODEL)).queryByRole("textbox")).toBeNull();
+
+    const said = warnings.flatMap((spy) => spy.mock.calls.map((call) => call.join(" ")));
+    expect(said.filter((text) => /uncontrolled|controlled/i.test(text))).toEqual([]);
+  });
+
+  it("offers the effort levels, and shows the API's refusal", async () => {
+    const sent = stubApi({
+      [`PUT /api/settings/${EFFORT}`]: { status: 400, body: { error: "✖ Invalid option" } },
+    });
+    renderPage(<SettingsPage settings={providers()} owner={true} login="ada" />);
+    fireEvent.click(within(row(EFFORT)).getByRole("combobox"));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    fireEvent.click(screen.getByRole("option", { name: "high" }));
+    fireEvent.click(button(EFFORT, "Save"));
+    expect((await within(row(EFFORT)).findByRole("alert")).textContent).toBe("✖ Invalid option");
+    expect(sent).toEqual([
+      { method: "PUT", path: `/api/settings/${EFFORT}`, body: { value: "high" } },
+    ]);
   });
 });
 
 describe("access, command aliases and the batch stagger (NIC-1470)", () => {
   const ALIASES = "commandAliases";
   const MISSING = "access.whenMissing";
+  const BOTS = "access.bots";
   const STAGGER = "batchStaggerSeconds";
   const more = (): Setting[] => [
     ...settings(),
     { key: ALIASES, value: ["lgtmoose"], source: "file", default: [], description: "Aliases." },
     { key: STAGGER, value: 30, source: "file", default: 30, description: "Stagger." },
     { key: MISSING, value: "block", source: "file", default: "block", description: "Missing." },
+    { key: BOTS, value: "skip", source: "file", default: "skip", description: "Bots." },
   ];
-  const text = (key: string) => within(row(key)).getByRole("textbox") as HTMLInputElement;
+  const tagField = () =>
+    within(row(ALIASES)).getByRole("textbox", {
+      name: `New value for ${ALIASES}`,
+    }) as HTMLInputElement;
 
-  it("groups access on its own, and shows the aliases comma-separated", () => {
+  it("puts each in its section, with a choice for access and tags for the aliases", () => {
     renderPage(<SettingsPage settings={more()} owner={true} login="ada" />);
     const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-    expect(headings).toEqual(["budgets", "budgets.perPullRequest", "general", "access"]);
-    expect(text(ALIASES).value).toBe("lgtmoose");
-    expect(text(MISSING).value).toBe("block");
-    expect(field(STAGGER)).toBeTruthy();
+    expect(headings).toEqual(["Access", "Budgets and prices", "Commands", "Pipeline and batching"]);
+    expect(within(row(ALIASES)).getByText("lgtmoose")).toBeTruthy();
+    expect(within(row(MISSING)).getByRole("combobox").textContent).toBe("block");
+    expect(within(row(BOTS)).getByRole("combobox").textContent).toBe("skip");
+    expect(field(STAGGER).max).toBe("120");
+    expect(within(row(STAGGER)).getByText("seconds")).toBeTruthy();
   });
 
-  it("saves the aliases as a list, none when empty, and an access choice as text", async () => {
+  it("adds and removes tags, and saves the list, what's typed included", async () => {
     const sent = stubApi({
-      [`PUT /api/settings/${ALIASES}`]: {
-        body: { key: ALIASES, value: [], source: "database" },
-      },
+      [`PUT /api/settings/${ALIASES}`]: ({ body }) => ({
+        body: { key: ALIASES, value: (body as { value: unknown }).value, source: "database" },
+      }),
+    });
+    renderPage(<SettingsPage settings={more()} owner={true} login="ada" />);
+    fireEvent.change(tagField(), { target: { value: "reviewer" } });
+    fireEvent.keyDown(tagField(), { key: "Enter" });
+    expect(tagField().value).toBe("");
+    expect(within(row(ALIASES)).getByText("reviewer")).toBeTruthy();
+    fireEvent.click(within(row(ALIASES)).getByRole("button", { name: "Remove lgtmoose" }));
+    expect(within(row(ALIASES)).queryByText("lgtmoose")).toBeNull();
+    // A duplicate isn't added twice; Backspace in the empty field removes the last.
+    fireEvent.change(tagField(), { target: { value: "reviewer, bot-one" } });
+    fireEvent.keyDown(tagField(), { key: "Enter" });
+    fireEvent.keyDown(tagField(), { key: "Backspace" });
+    expect(within(row(ALIASES)).queryByText("bot-one")).toBeNull();
+    fireEvent.change(tagField(), { target: { value: "lgtm-bot" } });
+    fireEvent.click(button(ALIASES, "Save"));
+    await waitFor(() => expect(shown(ALIASES).current).toBe('["reviewer","lgtm-bot"]'));
+    // An empty list is a value: none.
+    fireEvent.click(within(row(ALIASES)).getByRole("button", { name: "Remove reviewer" }));
+    fireEvent.click(within(row(ALIASES)).getByRole("button", { name: "Remove lgtm-bot" }));
+    fireEvent.click(button(ALIASES, "Save"));
+    await waitFor(() => expect(shown(ALIASES).current).toBe("[]"));
+    expect(sent.map((request) => request.body)).toEqual([
+      { value: ["reviewer", "lgtm-bot"] },
+      { value: [] },
+    ]);
+  });
+
+  it("stops adding tags at the schema's most", () => {
+    renderPage(<SettingsPage settings={more()} owner={true} login="ada" />);
+    fireEvent.change(tagField(), { target: { value: "a1, a2, a3, a4" } });
+    fireEvent.keyDown(tagField(), { key: "Enter" });
+    expect(tagField().disabled).toBe(true);
+    expect(tagField().placeholder).toBe("Up to 5");
+  });
+
+  it("saves an access choice from its select", async () => {
+    const sent = stubApi({
       [`PUT /api/settings/${MISSING}`]: {
         body: { key: MISSING, value: "notify", source: "database" },
       },
     });
     renderPage(<SettingsPage settings={more()} owner={true} login="ada" />);
-    fireEvent.change(text(ALIASES), { target: { value: "lgtmoose, reviewer" } });
-    fireEvent.click(button(ALIASES, "Save"));
-    await waitFor(() => expect(button(ALIASES, "Reset to file")).toBeTruthy());
-    fireEvent.change(text(ALIASES), { target: { value: " " } });
-    fireEvent.click(button(ALIASES, "Save"));
-    fireEvent.change(text(MISSING), { target: { value: "notify" } });
+    fireEvent.click(within(row(MISSING)).getByRole("combobox"));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "block",
+      "notify",
+    ]);
+    fireEvent.click(screen.getByRole("option", { name: "notify" }));
     fireEvent.click(button(MISSING, "Save"));
     await waitFor(() => expect(button(MISSING, "Reset to file")).toBeTruthy());
     expect(sent).toEqual([
-      {
-        method: "PUT",
-        path: `/api/settings/${ALIASES}`,
-        body: { value: ["lgtmoose", "reviewer"] },
-      },
-      { method: "PUT", path: `/api/settings/${ALIASES}`, body: { value: [] } },
       { method: "PUT", path: `/api/settings/${MISSING}`, body: { value: "notify" } },
+    ]);
+  });
+});
+
+describe("the prices", () => {
+  const price = (tier: string, field: string, value: number | null): Setting => ({
+    key: `budgets.prices.${tier}.${field}`,
+    value,
+    source: value === null ? "file" : "database",
+    default: null,
+    description: "USD per million tokens.",
+  });
+  const prices = (): Setting[] => [
+    ...settings(),
+    price("fast", "input", null),
+    price("fast", "output", 6),
+    price("deep", "input", null),
+    price("deep", "output", null),
+  ];
+
+  it("are a table of tiers by kind of token, each saved on its own", async () => {
+    const sent = stubApi({
+      "PUT /api/settings/budgets.prices.deep.input": {
+        body: { key: "budgets.prices.deep.input", value: 4.5, source: "database" },
+      },
+    });
+    renderPage(<SettingsPage settings={prices()} owner={true} login="ada" />);
+    const table = screen.getByRole("table");
+    expect(
+      within(table)
+        .getAllByRole("columnheader")
+        .map((cell) => cell.textContent),
+    ).toEqual(["Tier", "Input", "Output"]);
+    expect(
+      within(table)
+        .getAllByRole("rowheader")
+        .map((cell) => cell.textContent),
+    ).toEqual(["fast", "deep"]);
+    expect(badge("budgets.prices.fast.output")).toBeTruthy();
+    expect(badge("budgets.prices.fast.input")).toBeNull();
+    expect(field("budgets.prices.fast.output").value).toBe("6");
+    fireEvent.change(field("budgets.prices.deep.input"), { target: { value: "4.5" } });
+    fireEvent.click(button("budgets.prices.deep.input", "Save"));
+    await waitFor(() => expect(badge("budgets.prices.deep.input")).toBeTruthy());
+    expect(sent).toEqual([
+      { method: "PUT", path: "/api/settings/budgets.prices.deep.input", body: { value: 4.5 } },
     ]);
   });
 });
@@ -381,18 +619,25 @@ describe("when a stored override is invalid (NIC-1452)", () => {
     return loadSettings();
   }
 
+  const storedRow = (key: string) => screen.getByText(key).closest("tr") as HTMLElement;
+
   it("shows the API's message and, for an owner, a Reset per stored override", async () => {
     renderPage(<SettingsPage {...await loaded()} owner={true} login="ada" />);
     expect(screen.getByRole("alert").textContent).toBe(ERROR);
     expect(screen.getAllByRole("button", { name: "Reset to file" })).toHaveLength(2);
-    for (const key of STORED) expect(button(key, "Reset to file")).toBeTruthy();
-    expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
+    for (const key of STORED) {
+      expect(within(storedRow(key)).getByRole("button", { name: "Reset to file" })).toBeTruthy();
+    }
+    // No settings, only the stored overrides.
+    expect(
+      screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent),
+    ).toEqual(["Stored overrides"]);
   });
 
   it("shows anyone else the message and the stored overrides, with no buttons", async () => {
     renderPage(<SettingsPage {...await loaded()} owner={false} login="mo" />);
     expect(screen.getByRole("alert").textContent).toBe(ERROR);
-    for (const key of STORED) expect(row(key)).toBeTruthy();
+    for (const key of STORED) expect(storedRow(key)).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
@@ -405,7 +650,7 @@ describe("when a stored override is invalid (NIC-1452)", () => {
     vi.stubGlobal("confirm", confirm);
     const controls = fakeControls();
     renderPage(<SettingsPage {...data} owner={true} login="ada" />, controls);
-    fireEvent.click(button("shadow", "Reset to file"));
+    fireEvent.click(within(storedRow("shadow")).getByRole("button", { name: "Reset to file" }));
     await waitFor(() => expect(controls.reloads).toBe(1));
     expect(confirm).toHaveBeenCalledWith("Reset shadow to the deploy file's value?");
     expect(sent).toEqual([{ method: "DELETE", path: "/api/settings/shadow", body: undefined }]);
@@ -417,8 +662,8 @@ describe("when a stored override is invalid (NIC-1452)", () => {
     vi.stubGlobal("confirm", () => true);
     const controls = fakeControls();
     renderPage(<SettingsPage {...data} owner={true} login="ada" />, controls);
-    fireEvent.click(button("shadow", "Reset to file"));
-    expect((await within(row("shadow")).findByRole("alert")).textContent).toBe("owners only");
+    fireEvent.click(within(storedRow("shadow")).getByRole("button", { name: "Reset to file" }));
+    expect((await within(storedRow("shadow")).findByRole("alert")).textContent).toBe("owners only");
     expect(controls.reloads).toBe(0);
   });
 

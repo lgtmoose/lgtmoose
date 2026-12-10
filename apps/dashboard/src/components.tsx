@@ -13,22 +13,41 @@ const SAFE_HREF = /^(https:\/\/|#|\/)/;
 export function A({
   href,
   rel,
+  current,
   children,
 }: {
   href: string;
   rel?: string;
+  /** The link to the page now shown (`aria-current="page"`). */
+  current?: boolean;
   children: ReactNode;
 }): ReactNode {
   return (
-    <a href={SAFE_HREF.test(href) ? href : undefined} rel={rel}>
+    <a
+      href={SAFE_HREF.test(href) ? href : undefined}
+      rel={rel}
+      aria-current={current === true ? "page" : undefined}
+    >
       {children}
     </a>
   );
 }
 
-/** A link to another page of the dashboard. */
-export function RouteLink({ route, children }: { route: Route; children: string }): ReactNode {
-  return <A href={routeHash(route)}>{children}</A>;
+/** A link to another page of the dashboard; `current` for the one now shown. */
+export function RouteLink({
+  route,
+  current,
+  children,
+}: {
+  route: Route;
+  current?: boolean;
+  children: string;
+}): ReactNode {
+  return (
+    <A href={routeHash(route)} {...(current === undefined ? {} : { current })}>
+      {children}
+    </A>
+  );
 }
 
 /** A pull request's link on GitHub, or its number alone when it isn't a valid one. */

@@ -58,6 +58,23 @@ describe("the router", () => {
       "#/contributors",
     ]);
     expect(account.textContent).toBe("ada Sign out");
+    // The page shown is the current one.
+    const current = nav.querySelectorAll("[aria-current='page']");
+    expect([...current].map((link) => link.textContent)).toEqual(["Repositories"]);
+  });
+
+  it("marks the page a hash change names as current", async () => {
+    stubApi({
+      "GET /api/me": { body: ME },
+      "GET /api/repos": { body: REPOS },
+      "GET /api/usage": { status: 500 },
+    });
+    start();
+    await screen.findByRole("heading", { name: "Repositories" });
+    go("#/usage");
+    await screen.findByRole("alert");
+    const current = nav.querySelectorAll("[aria-current='page']");
+    expect([...current].map((link) => link.textContent)).toEqual(["Usage"]);
   });
 
   it("loads the page a hash change names", async () => {

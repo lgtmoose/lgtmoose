@@ -89,3 +89,20 @@ export function learning(overrides: Partial<Learning> = {}): Learning {
     ...overrides,
   };
 }
+
+/**
+ * What Radix's Select and Switch need from the DOM that jsdom doesn't have: pointer capture,
+ * `scrollIntoView` and `ResizeObserver`. Call before rendering a page with them.
+ */
+export function stubRadixDom(): void {
+  const proto = window.HTMLElement.prototype as unknown as Record<string, unknown>;
+  proto.hasPointerCapture ??= () => false;
+  proto.setPointerCapture ??= () => undefined;
+  proto.releasePointerCapture ??= () => undefined;
+  proto.scrollIntoView ??= () => undefined;
+  window.ResizeObserver ??= class {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  };
+}

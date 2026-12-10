@@ -1,22 +1,40 @@
 import { useState, type ReactNode } from "react";
 import { ApiError, SignedOut, api, errorText, send } from "../api.js";
 import { Table } from "../components.js";
-import {
-  isTextSetting,
-  listDraft,
-  listValue,
-  settingGroup,
-  settingSource,
-  settingValue,
-} from "../format.js";
+import { listValue, settingSource, settingValue } from "../format.js";
 import { usePage } from "../page.js";
+import {
+  SECTIONS,
+  controlOf,
+  numberProblem,
+  priceOf,
+  rangeText,
+  sectionOf,
+  settingLabel,
+  subgroupOf,
+  type Control,
+} from "../setting-options.js";
 import type { Setting } from "../types.js";
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  NumberField,
+  PageHeader,
+  Select,
+  Switch,
+  TagInput,
+  TextField,
+} from "../ui/kit.js";
+import { ToastProvider, useToast } from "../ui/toast.js";
 
 /**
  * Runtime settings (NIC-1408): the deploy file's values with owners' overrides on top. Everyone
  * signed in can read them (`GET /api/settings`); an owner of an allowed org can change one
  * (`PUT /api/settings/{key}`) or reset it to the file's value (`DELETE`). The API checks the
  * owner rule and the value; the page only hides the controls from people who aren't owners.
+ * Each setting gets the control its type calls for (`controlOf`), in sections by what it's for.
  */
 
 export interface SettingsData {
@@ -49,63 +67,83 @@ function refusal(status: number, body: Record<string, unknown>): string {
   return typeof body.error === "string" ? body.error : `The dashboard API answered ${status}.`;
 }
 
-/** The settings in groups by key prefix, in the API's order. */
-function groups(settings: readonly Setting[]): [string, Setting[]][] {
-  const byGroup = new Map<string, Setting[]>();
-  for (const setting of settings) {
-    const group = settingGroup(setting.key);
-    byGroup.set(group, [...(byGroup.get(group) ?? []), setting]);
+/**
+ * What an owner has entered for a setting: the text of a number, text, choice or model; whether
+ * a switch is on; a list's tags and the text not yet added as one; whether a model is custom.
+ */
+interface Draft {
+  text: string;
+  checked: boolean;
+  tags: string[];
+  pending: string;
+  custom: boolean;
+}
+
+function draftOf(value: unknown, control: Control): Draft {
+  // A list's draft is its tags; `text` is for the other controls.
+  const text =
+    value === null || value === undefined || Array.isArray(value) ? "" : settingValue(value);
+  return {
+    text,
+    checked: value === true,
+    tags: Array.isArray(value) ? value.map(String) : [],
+    pending: "",
+    custom: control.kind === "model" && text !== "" && !control.aliases.includes(text),
+  };
+}
+
+/** The value a draft sends, or why it can't be sent. */
+function valueOf(draft: Draft, control: Control): { value: unknown } | { problem: string } {
+  switch (control.kind) {
+    case "switch":
+      return { value: draft.checked };
+    case "tags": {
+      // What's typed but not yet a tag is added too. An empty list is a value: none.
+      const typed = listValue(draft.pending).filter((tag) => !draft.tags.includes(tag));
+      return { value: [...draft.tags, ...typed] };
+    }
+    case "number": {
+      const problem = numberProblem(draft.text, control);
+      return problem === undefined ? { value: Number(draft.text) } : { problem };
+    }
+    case "select":
+      return draft.text === ""
+        ? { problem: "Choose a value, or reset to the deploy file's." }
+        : { value: draft.text };
+    default:
+      return draft.text.trim() === ""
+        ? { problem: "Enter a value, or reset to the deploy file's." }
+        : { value: draft.text.trim() };
   }
-  return [...byGroup];
 }
 
-/** The field's text for a value: empty when it isn't set, a list comma-separated. */
-function draftOf(value: unknown): string {
-  if (value === null || value === undefined) return "";
-  return Array.isArray(value) ? listDraft(value) : settingValue(value);
-}
-
-/** Whether a setting is on or off: its value, or its default, is a boolean. */
-function isSwitch(setting: Setting): boolean {
-  return typeof (setting.value ?? setting.default) === "boolean";
-}
-
-/** Whether a setting is a list, such as `commandAliases`: its value, or its default, is one. */
-function isList(setting: Setting): boolean {
-  return Array.isArray(setting.value ?? setting.default);
+/** Whether a draft differs from the setting's value, as its control shows it. */
+function isDirty(draft: Draft, control: Control, setting: Setting): boolean {
+  return JSON.stringify(draft) !== JSON.stringify(draftOf(setting.value, control));
 }
 
 /**
- * One setting's field, Save and, for an override, Reset to file: a checkbox for a setting that
- * is on or off, a text field for a provider's model or effort, an `access` choice or a
- * comma-separated list, a number field for the rest (USD, prices, counts, seconds and thinking
- * caps). While a request is out, its controls are disabled;
- * the API's refusal shows under them.
+ * A setting's PUT and DELETE: while one is out `busy`; the API's refusal in `message`. On
+ * success, the setting as the API now has it, after telling the page (`changed`).
  */
-function SettingEditor({
-  setting,
-  login,
-  changed,
-}: {
-  setting: Setting;
-  login: string;
-  changed: (setting: Setting) => void;
-}): ReactNode {
+function useChange(setting: Setting, login: string, changed: (setting: Setting) => void) {
   const { reload } = usePage();
-  const [draft, setDraft] = useState(draftOf(setting.value));
-  const [checked, setChecked] = useState(setting.value === true);
+  const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const path = `/api/settings/${encodeURIComponent(setting.key)}`;
 
-  const request = async (method: "PUT" | "DELETE", value?: unknown): Promise<void> => {
+  const request = async (
+    method: "PUT" | "DELETE",
+    value?: unknown,
+  ): Promise<Setting | undefined> => {
     setBusy(true);
     setMessage("");
     try {
       const { status, body } = await send(method, path, method === "PUT" ? { value } : undefined);
       if (status !== 200) {
         setMessage(refusal(status, body));
-        return;
+        return undefined;
       }
       const source = body.source === "database" ? "database" : "file";
       const updated: Setting = {
@@ -117,99 +155,506 @@ function SettingEditor({
         // The API's answer doesn't say who or when: it was this person, now.
         ...(source === "database" ? { updatedBy: login, updatedAt: new Date().toISOString() } : {}),
       };
-      setDraft(draftOf(updated.value));
-      setChecked(updated.value === true);
       changed(updated);
+      toast(
+        method === "PUT"
+          ? `Saved ${setting.key}.`
+          : `Reset ${setting.key} to the deploy file's value.`,
+      );
+      return updated;
     } catch (error) {
       if (error instanceof SignedOut) {
         await reload();
-        return;
+        return undefined;
       }
       setMessage(errorText(error));
+      return undefined;
     } finally {
       setBusy(false);
     }
   };
 
-  const list = isList(setting);
-  const text = list || isTextSetting(setting.key);
-  const save = (): void => {
-    if (isSwitch(setting)) {
-      void request("PUT", checked);
-      return;
+  const reset = (): Promise<Setting | undefined> => {
+    if (!window.confirm(`Reset ${setting.key} to the deploy file's value?`)) {
+      return Promise.resolve(undefined);
     }
-    // An empty list is a value: none.
-    if (list) {
-      void request("PUT", listValue(draft));
-      return;
-    }
-    if (text) {
-      if (draft.trim() === "") {
-        setMessage("Enter a value, or reset to the deploy file's.");
-        return;
-      }
-      void request("PUT", draft.trim());
-      return;
-    }
-    const number = Number(draft);
-    if (draft.trim() === "" || !Number.isFinite(number)) {
-      setMessage("Enter a number.");
-      return;
-    }
-    void request("PUT", number);
+    return request("DELETE");
   };
 
-  const label = `New value for ${setting.key}`;
+  return { busy, message, setMessage, request, reset };
+}
+
+const CUSTOM = "custom…";
+
+/** The field for a draft, by the setting's control. */
+function DraftControl({
+  settingKey,
+  control,
+  draft,
+  setDraft,
+  busy,
+}: {
+  settingKey: string;
+  control: Control;
+  draft: Draft;
+  setDraft: (draft: Draft) => void;
+  busy: boolean;
+}): ReactNode {
+  const label = `New value for ${settingKey}`;
+  switch (control.kind) {
+    case "switch":
+      return (
+        <Switch
+          label={label}
+          checked={draft.checked}
+          disabled={busy}
+          onChange={(checked) => setDraft({ ...draft, checked })}
+        />
+      );
+    case "select":
+      return (
+        <Select
+          label={label}
+          value={draft.text === "" ? undefined : draft.text}
+          options={control.options.map((option) => ({ value: option, label: option }))}
+          placeholder="Not set"
+          disabled={busy}
+          onChange={(text) => setDraft({ ...draft, text })}
+        />
+      );
+    case "model": {
+      if (control.aliases.length === 0) {
+        return (
+          <TextField
+            aria-label={label}
+            placeholder="Model name"
+            value={draft.text}
+            disabled={busy}
+            onChange={(event) => setDraft({ ...draft, text: event.target.value })}
+          />
+        );
+      }
+      const chosen = control.aliases.includes(draft.text) ? draft.text : undefined;
+      return (
+        <span className="setting__model">
+          <Select
+            label={label}
+            value={draft.custom ? CUSTOM : chosen}
+            options={[
+              ...control.aliases.map((alias) => ({ value: alias, label: alias })),
+              { value: CUSTOM, label: "Custom…" },
+            ]}
+            placeholder="Harness default"
+            disabled={busy}
+            onChange={(choice) =>
+              setDraft(
+                choice === CUSTOM
+                  ? { ...draft, custom: true, text: draft.custom ? draft.text : "" }
+                  : { ...draft, custom: false, text: choice },
+              )
+            }
+          />
+          {draft.custom ? (
+            <TextField
+              aria-label={`Custom model for ${settingKey}`}
+              placeholder="Model name or ID"
+              value={draft.text}
+              disabled={busy}
+              onChange={(event) => setDraft({ ...draft, text: event.target.value })}
+            />
+          ) : undefined}
+        </span>
+      );
+    }
+    case "number":
+      return (
+        <NumberField
+          aria-label={label}
+          prefix={control.unit?.prefix}
+          suffix={control.unit?.suffix}
+          step={control.integer ? 1 : "any"}
+          {...(control.min === undefined ? {} : { min: control.min })}
+          {...(control.max === undefined ? {} : { max: control.max })}
+          placeholder="Not set"
+          value={draft.text}
+          disabled={busy}
+          onChange={(event) => setDraft({ ...draft, text: event.target.value })}
+        />
+      );
+    case "tags":
+      return (
+        <TagInput
+          label={label}
+          tags={draft.tags}
+          pending={draft.pending}
+          onChange={(tags, pending) => setDraft({ ...draft, tags, pending })}
+          max={control.max}
+          disabled={busy}
+        />
+      );
+    default:
+      return (
+        <TextField
+          aria-label={label}
+          value={draft.text}
+          disabled={busy}
+          onChange={(event) => setDraft({ ...draft, text: event.target.value })}
+        />
+      );
+  }
+}
+
+/** A refusal or problem under a setting's control. */
+function Problem({ message }: { message: string }): ReactNode {
+  return message === "" ? undefined : (
+    <pre className="setting__error" role="alert">
+      {message}
+    </pre>
+  );
+}
+
+/**
+ * An owner's control for one setting, with Save and, for an override, Reset to file. While a
+ * request is out its controls are disabled; the API's refusal shows under them.
+ */
+function SettingEditor({
+  setting,
+  control,
+  login,
+  changed,
+}: {
+  setting: Setting;
+  control: Control;
+  login: string;
+  changed: (setting: Setting) => void;
+}): ReactNode {
+  const [draft, setDraft] = useState(() => draftOf(setting.value, control));
+  const { busy, message, setMessage, request, reset } = useChange(setting, login, changed);
+  const save = async (): Promise<void> => {
+    const next = valueOf(draft, control);
+    if (!("value" in next)) {
+      setMessage(next.problem);
+      return;
+    }
+    const updated = await request("PUT", next.value);
+    if (updated !== undefined) setDraft(draftOf(updated.value, control));
+  };
   return (
     <form
-      className="setting-form"
+      className="setting__editor"
+      // The page checks the range itself, and says why inline.
+      noValidate
       onSubmit={(event) => {
         event.preventDefault();
-        save();
+        void save();
       }}
     >
-      {isSwitch(setting) ? (
-        <input
-          type="checkbox"
-          aria-label={label}
-          checked={checked}
-          disabled={busy}
-          onChange={(event) => setChecked(event.target.checked)}
+      <div className="setting__controls">
+        <DraftControl
+          settingKey={setting.key}
+          control={control}
+          draft={draft}
+          setDraft={setDraft}
+          busy={busy}
         />
-      ) : (
-        <input
-          type={text ? "text" : "number"}
-          {...(text ? {} : { step: "any" })}
-          aria-label={label}
-          value={draft}
-          disabled={busy}
-          onChange={(event) => setDraft(event.target.value)}
-        />
-      )}{" "}
-      <button type="submit" disabled={busy}>
-        Save
-      </button>
-      {setting.source === "database" ? (
-        <>
-          {" "}
-          <button
-            type="button"
+        <span className="setting__actions">
+          <Button
+            type="submit"
+            size="sm"
+            variant={isDirty(draft, control, setting) ? "primary" : "secondary"}
             disabled={busy}
-            onClick={() => {
-              if (!window.confirm(`Reset ${setting.key} to the deploy file's value?`)) return;
-              void request("DELETE");
-            }}
           >
-            Reset to file
-          </button>
-        </>
-      ) : undefined}
-      {message === "" ? undefined : (
-        <pre className="body" role="alert">
-          {message}
-        </pre>
-      )}
+            Save
+          </Button>
+          {setting.source === "database" ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() =>
+                void reset().then((updated) => {
+                  if (updated !== undefined) setDraft(draftOf(updated.value, control));
+                })
+              }
+            >
+              Reset to file
+            </Button>
+          ) : undefined}
+        </span>
+      </div>
+      <Problem message={message} />
     </form>
+  );
+}
+
+function OverriddenBadge({ setting }: { setting: Setting }): ReactNode {
+  return setting.source === "database" ? (
+    <Badge tone="accent" title={settingSource(setting)}>
+      Overridden
+    </Badge>
+  ) : undefined;
+}
+
+/** One setting: its name, key, description, values and source, and an owner's control. */
+function SettingRow({
+  setting,
+  owner,
+  login,
+  changed,
+}: {
+  setting: Setting;
+  owner: boolean;
+  login: string;
+  changed: (setting: Setting) => void;
+}): ReactNode {
+  const control = controlOf(setting);
+  const label = settingLabel(setting.key);
+  const range = control.kind === "number" ? rangeText(control) : undefined;
+  return (
+    <div className="setting" data-setting={setting.key}>
+      <div className="setting__info">
+        <div className="setting__title">
+          <span className="setting__label">{label}</span>
+          <OverriddenBadge setting={setting} />
+        </div>
+        {label === setting.key ? undefined : <code className="setting__key">{setting.key}</code>}
+        {setting.description === "" ? undefined : (
+          <p className="setting__description">{setting.description}</p>
+        )}
+        <dl className="setting__meta">
+          <div>
+            <dt>Current</dt>
+            <dd data-current>{settingValue(setting.value)}</dd>
+          </div>
+          <div>
+            <dt>Default</dt>
+            <dd data-default>{settingValue(setting.default)}</dd>
+          </div>
+          {range === undefined ? undefined : (
+            <div>
+              <dt>Range</dt>
+              <dd>{range}</dd>
+            </div>
+          )}
+          <div>
+            <dd data-source>{settingSource(setting)}</dd>
+          </div>
+        </dl>
+      </div>
+      {owner ? (
+        <SettingEditor setting={setting} control={control} login={login} changed={changed} />
+      ) : undefined}
+    </div>
+  );
+}
+
+function SaveIcon(): ReactNode {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+      <path d="M3 7.5 5.75 10 11 4" fill="none" stroke="currentColor" strokeWidth="1.75" />
+    </svg>
+  );
+}
+
+function ResetIcon(): ReactNode {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+      <path
+        d="M3 4.5V2m0 2.5h2.5M3.3 4.4A4.5 4.5 0 1 1 2.5 8"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/** One price in the price table: its field, Save, Reset to file, and the API's refusal. */
+function PriceCell({
+  setting,
+  owner,
+  login,
+  changed,
+}: {
+  setting: Setting;
+  owner: boolean;
+  login: string;
+  changed: (setting: Setting) => void;
+}): ReactNode {
+  const control = controlOf(setting);
+  const [draft, setDraft] = useState(() => draftOf(setting.value, control));
+  const { busy, message, setMessage, request, reset } = useChange(setting, login, changed);
+  if (!owner) {
+    return (
+      <div className="price-cell" data-setting={setting.key} title={setting.key}>
+        <span className="price-cell__value">
+          {setting.value === null ? "list price" : `$${settingValue(setting.value)}`}
+        </span>
+        <OverriddenBadge setting={setting} />
+      </div>
+    );
+  }
+  const save = async (): Promise<void> => {
+    const next = valueOf(draft, control);
+    if (!("value" in next)) {
+      setMessage(next.problem);
+      return;
+    }
+    const updated = await request("PUT", next.value);
+    if (updated !== undefined) setDraft(draftOf(updated.value, control));
+  };
+  const dirty = isDirty(draft, control, setting);
+  return (
+    <form
+      className="price-cell"
+      data-setting={setting.key}
+      title={setting.key}
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <span className="price-cell__row">
+        <NumberField
+          aria-label={`New value for ${setting.key}`}
+          prefix="$"
+          step="any"
+          {...(control.kind === "number" && control.min !== undefined ? { min: control.min } : {})}
+          {...(control.kind === "number" && control.max !== undefined ? { max: control.max } : {})}
+          placeholder="list"
+          value={draft.text}
+          disabled={busy}
+          onChange={(event) => setDraft({ ...draft, text: event.target.value })}
+        />
+        <Button
+          type="submit"
+          size="sm"
+          variant={dirty ? "primary" : "ghost"}
+          className="btn--icon"
+          aria-label="Save"
+          title={`Save ${setting.key}`}
+          disabled={busy}
+        >
+          <SaveIcon />
+        </Button>
+        {setting.source === "database" ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="btn--icon"
+            aria-label="Reset to file"
+            title={`Reset ${setting.key} to the deploy file's value`}
+            disabled={busy}
+            onClick={() =>
+              void reset().then((updated) => {
+                if (updated !== undefined) setDraft(draftOf(updated.value, control));
+              })
+            }
+          >
+            <ResetIcon />
+          </Button>
+        ) : undefined}
+      </span>
+      <OverriddenBadge setting={setting} />
+      <Problem message={message} />
+    </form>
+  );
+}
+
+const PRICE_FIELDS: Readonly<Record<string, string>> = {
+  input: "Input",
+  output: "Output",
+  cacheRead: "Cache read",
+  cacheWrite: "Cache write",
+};
+
+/** The prices as a table: a row per tier, a column per kind of token. */
+function PriceTable({
+  prices,
+  ...props
+}: {
+  prices: readonly Setting[];
+  owner: boolean;
+  login: string;
+  changed: (setting: Setting) => void;
+}): ReactNode {
+  const byTier = new Map<string, Map<string, Setting>>();
+  const fields: string[] = [];
+  for (const setting of prices) {
+    const { tier, field } = priceOf(setting.key) ?? { tier: "", field: "" };
+    if (!fields.includes(field)) fields.push(field);
+    byTier.set(tier, (byTier.get(tier) ?? new Map<string, Setting>()).set(field, setting));
+  }
+  return (
+    <div className="price-table">
+      <h3 className="subgroup">Prices</h3>
+      <p className="setting__description">
+        USD per million tokens, by model tier, for the cost estimate. Empty: the Claude list price.
+      </p>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Tier</th>
+              {fields.map((field) => (
+                <th key={field}>{PRICE_FIELDS[field] ?? field}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {[...byTier].map(([tier, cells]) => (
+              <tr key={tier}>
+                <th scope="row">{tier}</th>
+                {fields.map((field) => {
+                  const setting = cells.get(field);
+                  return (
+                    <td key={field}>
+                      {setting === undefined ? undefined : (
+                        <PriceCell setting={setting} {...props} />
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/** A section's settings, under their subgroup's heading, and the prices as a table. */
+function SectionBody({
+  settings,
+  ...props
+}: {
+  settings: readonly Setting[];
+  owner: boolean;
+  login: string;
+  changed: (setting: Setting) => void;
+}): ReactNode {
+  const prices = settings.filter((setting) => priceOf(setting.key) !== undefined);
+  const groups = new Map<string, Setting[]>();
+  for (const setting of settings) {
+    if (priceOf(setting.key) !== undefined) continue;
+    const group = subgroupOf(setting.key) ?? "";
+    groups.set(group, [...(groups.get(group) ?? []), setting]);
+  }
+  return (
+    <>
+      {[...groups].map(([group, rows]) => (
+        <div key={group} className="setting-group">
+          {group === "" ? undefined : <h3 className="subgroup">{group}</h3>}
+          {rows.map((setting) => (
+            <SettingRow key={setting.key} setting={setting} {...props} />
+          ))}
+        </div>
+      ))}
+      {prices.length === 0 ? undefined : <PriceTable prices={prices} {...props} />}
+    </>
   );
 }
 
@@ -248,20 +693,22 @@ function ResetStored({ settingKey }: { settingKey: string }): ReactNode {
 
   return (
     <>
-      <button type="button" disabled={busy} onClick={() => void reset()}>
+      <Button size="sm" variant="danger" disabled={busy} onClick={() => void reset()}>
         Reset to file
-      </button>
-      {message === "" ? undefined : (
-        <pre className="body" role="alert">
-          {message}
-        </pre>
-      )}
+      </Button>
+      <Problem message={message} />
     </>
   );
 }
 
+const OWNERS_ONLY = (
+  <p role="note" className="callout">
+    Only org owners can change settings.
+  </p>
+);
+
 /**
- * Every runtime setting by group; owners get a field per setting to change it. When the API
+ * Every runtime setting by section; owners get a control per setting to change it. When the API
  * can't list them, its message instead, with each stored override and, for an owner, its Reset.
  */
 export function SettingsPage({
@@ -276,57 +723,80 @@ export function SettingsPage({
   if (failed !== undefined) {
     return (
       <>
-        <h1>Settings</h1>
-        <pre className="body" role="alert">
-          {failed.error}
-        </pre>
-        {owner ? undefined : <p role="note">Only org owners can change settings.</p>}
+        <PageHeader title="Settings" />
+        <div className="callout callout--danger">
+          <pre className="setting__error" role="alert">
+            {failed.error}
+          </pre>
+        </div>
+        {owner ? undefined : OWNERS_ONLY}
         {failed.stored.length === 0 ? undefined : (
-          <Table
-            headings={["Stored override", ...(owner ? ["Change"] : [])]}
-            rows={failed.stored.map((key) => [
-              <code>{key}</code>,
-              ...(owner ? [<ResetStored settingKey={key} />] : []),
-            ])}
-          />
+          <Card
+            title="Stored overrides"
+            description="Reset the invalid override, and the deploy file's value applies again."
+          >
+            <Table
+              headings={["Stored override", ...(owner ? ["Change"] : [])]}
+              rows={failed.stored.map((key) => [
+                <code>{key}</code>,
+                ...(owner ? [<ResetStored settingKey={key} />] : []),
+              ])}
+            />
+          </Card>
         )}
       </>
     );
   }
+  const sections = SECTIONS.map((section) => ({
+    ...section,
+    settings: settings.filter((setting) => sectionOf(setting.key) === section.id),
+  })).filter((section) => section.settings.length > 0);
   return (
-    <>
-      <h1>Settings</h1>
-      <p className="muted">
-        Runtime settings: the deploy file's values, with any overrides on top. A change applies to
-        work that starts after it. "Reset to file" removes the override, so the deploy file's
-        applies again.
-      </p>
-      {owner ? undefined : <p role="note">Only org owners can change settings.</p>}
-      {groups(settings).map(([group, rows]) => (
-        <section key={group}>
-          <h2>{group}</h2>
-          <Table
-            headings={[
-              "Setting",
-              "Description",
-              "Value",
-              "Source",
-              "Default",
-              ...(owner ? ["Change"] : []),
-            ]}
-            rows={rows.map((setting) => [
-              <code>{setting.key}</code>,
-              setting.description,
-              settingValue(setting.value),
-              settingSource(setting),
-              settingValue(setting.default),
-              ...(owner
-                ? [<SettingEditor setting={setting} login={login} changed={changed} />]
-                : []),
-            ])}
-          />
-        </section>
-      ))}
-    </>
+    <ToastProvider>
+      <PageHeader
+        title="Settings"
+        description="Runtime settings: the deploy file's values, with any overrides on top. A change applies to work that starts after it. Reset to file removes the override, so the deploy file's value applies again."
+      />
+      {owner ? undefined : OWNERS_ONLY}
+      {sections.length === 0 ? (
+        <EmptyState title="No runtime settings">This deployment has none to show.</EmptyState>
+      ) : (
+        <div className="settings-layout">
+          <nav className="settings-toc" aria-label="Settings sections">
+            {sections.map((section) => (
+              <button
+                key={section.id}
+                type="button"
+                className="settings-toc__link"
+                onClick={() =>
+                  document
+                    .getElementById(`settings-${section.id}`)
+                    ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                }
+              >
+                {section.title}
+              </button>
+            ))}
+          </nav>
+          <div className="settings-sections">
+            {sections.map((section) => (
+              <Card
+                key={section.id}
+                id={`settings-${section.id}`}
+                title={section.title}
+                description={section.description}
+              >
+                <SectionBody
+                  settings={section.settings}
+                  owner={owner}
+                  login={login}
+                  changed={changed}
+                />
+              </Card>
+            ))}
+          </div>
+        </div>
+      )}
+    </ToastProvider>
   );
 }
