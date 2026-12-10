@@ -77,8 +77,15 @@ describe("the simpler pages", () => {
         }}
       />,
     );
-    expect(screen.getByText("The whole deployment: $25.00 of $100.00 (25%).")).toBeTruthy();
+    expect(screen.getByText("The whole deployment")).toBeTruthy();
+    expect(screen.getByText("$25.00")).toBeTruthy();
+    expect(screen.getByText("25% of $100.00")).toBeTruthy();
+    const deployment = screen.getByRole("meter", { name: "25% of the monthly cap" });
+    expect((deployment as HTMLMeterElement).value).toBe(0.25);
     expect(screen.getByText("$5.00 of $10.00 (50%)")).toBeTruthy();
+    expect((screen.getByRole("meter", { name: "50% of the cap" }) as HTMLMeterElement).value).toBe(
+      0.5,
+    );
     expect(screen.getByText(/Per PR: 5 runs a day\./)).toBeTruthy();
     cleanup();
     renderPage(
@@ -90,13 +97,89 @@ describe("the simpler pages", () => {
       />,
     );
     expect(screen.queryByText(/The whole deployment/)).toBeNull();
+    expect(screen.queryByRole("meter")).toBeNull();
     expect(screen.getByText(/No per-PR cap\./)).toBeTruthy();
+  });
+
+  it("fills a repository's meter at its cap, and past it", () => {
+    renderPage(
+      <Usage
+        days={30}
+        providers={[]}
+        cooldowns={[]}
+        spend={{
+          month: "2026-12",
+          caps: { perRepoMonthlyUsd: 10 },
+          repos: [{ repo: "acme/api", usd: 15 }],
+        }}
+      />,
+    );
+    expect(screen.getByText("$15.00 of $10.00 (150%)")).toBeTruthy();
+    expect((screen.getByRole("meter", { name: "150% of the cap" }) as HTMLMeterElement).value).toBe(
+      1,
+    );
+  });
+
+  it("marks limit hits and says why a provider sits out", () => {
+    renderPage(
+      <Usage
+        days={30}
+        providers={[
+          {
+            providerId: "claude",
+            batches: 4,
+            inputTokens: 1000,
+            outputTokens: 200,
+            costUsd: 1.5,
+            limitHits: 2,
+            fallbacks: 1,
+          },
+        ]}
+        cooldowns={[{ providerId: "claude", until: "2026-12-01T10:00:00Z", reason: "rate_limit" }]}
+        spend={{ month: "2026-12", caps: {}, repos: [] }}
+      />,
+    );
+    expect(screen.getByText("2").className).toBe("badge badge--warning");
+    expect(screen.getByText("rate_limit").className).toBe("badge badge--warning");
+  });
+
+  it("marks a flagged category and a protected one", () => {
+    renderPage(
+      <Acceptance
+        report={{
+          generatedAt: "2026-12-01T00:00:00Z",
+          windowDays: 30,
+          threshold: 0.5,
+          minSamples: 5,
+          categories: [
+            {
+              category: "security",
+              protected: true,
+              findings: 10,
+              fixed: 2,
+              declined: 6,
+              disputed: 0,
+              thumbsUp: 1,
+              thumbsDown: 3,
+              accepted: 2,
+              rejected: 6,
+              acceptance: 0.25,
+              flagged: true,
+            },
+          ],
+          declined: [],
+        }}
+      />,
+    );
+    const row = screen.getByText("security").closest("tr") as HTMLElement;
+    expect(within(row).getByText("Protected").className).toBe("badge badge--neutral");
+    expect(within(row).getByText("Flagged").className).toBe("badge badge--warning");
+    expect(within(row).getByText("25%")).toBeTruthy();
   });
 
   it("says when there's no feedback report yet", () => {
     renderPage(<Acceptance report={null} />);
-    expect(
-      screen.getByText("No feedback report yet. The reconciler writes one each day."),
-    ).toBeTruthy();
+    expect(screen.getByText("No feedback report yet")).toBeTruthy();
+    expect(screen.getByText("The reconciler writes one each day.")).toBeTruthy();
   });
 });

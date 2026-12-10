@@ -1,9 +1,11 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { SignedOut, api, errorText, post } from "../api.js";
 import { PrLink, RouteLink, Table } from "../components.js";
 import { count, LEARNING_STATUSES, learningRefusal, when, type LearningStatus } from "../format.js";
 import { usePage } from "../page.js";
 import type { Learning, LearningActivity } from "../types.js";
+import { Badge, Button, EmptyState, PageHeader } from "../ui/kit.js";
+import { Section } from "../ui/section.js";
 
 export interface LearningsData {
   learnings: Learning[];
@@ -34,18 +36,21 @@ export function PostButton({
   say,
   refusal,
   succeeded = (code) => code === 200,
+  variant = "secondary",
 }: {
   label: string;
   path: string;
   say: (message: string) => void;
   refusal: (code: number, error: string | undefined) => string;
   succeeded?: (code: number) => boolean;
+  variant?: "primary" | "secondary" | "danger";
 }): ReactNode {
   const { reload } = usePage();
   const [busy, setBusy] = useState(false);
   return (
-    <button
-      type="button"
+    <Button
+      size="sm"
+      variant={variant}
       disabled={busy}
       onClick={() => {
         setBusy(true);
@@ -69,7 +74,7 @@ export function PostButton({
       }}
     >
       {label}
-    </button>
+    </Button>
   );
 }
 
@@ -88,12 +93,14 @@ export function LearningActions({
       path={`/api/learnings/${encodeURIComponent(learning.id)}/${action}`}
       say={setMessage}
       refusal={learningRefusal}
+      variant={action === "approve" ? "primary" : "secondary"}
     />
   );
   return (
-    <span>
-      {approve ? button("approve") : undefined} {button("reject")}{" "}
-      <span role="status" className="muted">
+    <span className="row-actions">
+      {approve ? button("approve") : undefined}
+      {button("reject")}
+      <span role="status" className="row-actions__status">
         {message}
       </span>
     </span>
@@ -112,7 +119,7 @@ export function kindOf(learning: Learning): string {
 
 /** A learning's text. Untrusted: always a text node, preformatted so nothing is reflowed into markup. */
 export function LearningText({ learning }: { learning: Learning }): ReactNode {
-  return <pre className="body">{learning.text}</pre>;
+  return <pre className="body learning-text">{learning.text}</pre>;
 }
 
 function From({ learning }: { learning: Learning }): ReactNode {
@@ -124,40 +131,49 @@ function From({ learning }: { learning: Learning }): ReactNode {
   );
 }
 
+/** How a learning's status shows: waiting for approval stands out, active is the brand's. */
+const STATUS_TONES: Record<LearningStatus, "neutral" | "accent" | "warning"> = {
+  pending: "warning",
+  active: "accent",
+  retired: "neutral",
+};
+
 /** What LGTMoose learned lately (NIC-1081): new learnings, and ones a decline wasn't covered by. */
 function Activity({ activity }: { activity: LearningActivity }): ReactNode {
   return (
     <>
-      <h2>{`Learned in the last ${activity.days} days`}</h2>
-      {activity.learned.length === 0 ? (
-        <p className="muted">Nothing new.</p>
-      ) : (
-        <Table
-          headings={["Learning", "Applies to", "Status", "From"]}
-          rows={activity.learned.map((learning) => [
-            <LearningText learning={learning} />,
-            appliesTo(learning),
-            learning.status,
-            <From learning={learning} />,
-          ])}
-        />
-      )}
-      <h2>Learnings not followed</h2>
-      <p className="muted">
-        {`Active learnings that were in a review's prompt, yet a finding of their category was declined anyway, in the last ${activity.days} days. Sharpen the text with a new learning, or reject one that no longer holds.`}
-      </p>
-      {activity.notFollowed.length === 0 ? (
-        <p className="muted">None.</p>
-      ) : (
-        <Table
-          headings={["Learning", "Applies to", "Not followed"]}
-          rows={activity.notFollowed.map((learning) => [
-            <LearningText learning={learning} />,
-            appliesTo(learning),
-            count(learning.notFollowed),
-          ])}
-        />
-      )}
+      <Section title={`Learned in the last ${activity.days} days`}>
+        {activity.learned.length === 0 ? (
+          <EmptyState title="Nothing new" />
+        ) : (
+          <Table
+            headings={["Learning", "Applies to", "Status", "From"]}
+            rows={activity.learned.map((learning) => [
+              <LearningText learning={learning} />,
+              appliesTo(learning),
+              <Badge tone={STATUS_TONES[learning.status]}>{learning.status}</Badge>,
+              <From learning={learning} />,
+            ])}
+          />
+        )}
+      </Section>
+      <Section
+        title="Learnings not followed"
+        description={`Active learnings that were in a review's prompt, yet a finding of their category was declined anyway, in the last ${activity.days} days. Sharpen the text with a new learning, or reject one that no longer holds.`}
+      >
+        {activity.notFollowed.length === 0 ? (
+          <EmptyState title="None" />
+        ) : (
+          <Table
+            headings={["Learning", "Applies to", "Not followed"]}
+            rows={activity.notFollowed.map((learning) => [
+              <LearningText learning={learning} />,
+              appliesTo(learning),
+              count(learning.notFollowed),
+            ])}
+          />
+        )}
+      </Section>
     </>
   );
 }
@@ -170,26 +186,25 @@ export function Learnings({
 }: LearningsData & { status: LearningStatus }): ReactNode {
   return (
     <>
-      <h1>{STATUS_HEADINGS[status]}</h1>
-      <p>
-        {LEARNING_STATUSES.map((each, index) => (
-          <Fragment key={each}>
-            {index === 0 ? undefined : " · "}
-            {each === status ? (
-              <strong>{each}</strong>
-            ) : (
-              <RouteLink route={{ page: "learnings", status: each }}>{each}</RouteLink>
-            )}
-          </Fragment>
-        ))}
-      </p>
-      <p className="muted">
-        Approving needs write access to the repository, or owning the organization for an org-wide
-        learning, as GitHub said when you signed in. Rejecting retires a learning; its history
-        stays.
-      </p>
+      <PageHeader
+        title={STATUS_HEADINGS[status]}
+        description="Approving needs write access to the repository, or owning the organization for an org-wide learning, as GitHub said when you signed in. Rejecting retires a learning; its history stays."
+      />
+      <nav className="segmented" aria-label="Learning status">
+        {LEARNING_STATUSES.map((each) =>
+          each === status ? (
+            <span key={each} className="segmented__item" aria-current="page">
+              {each}
+            </span>
+          ) : (
+            <RouteLink key={each} route={{ page: "learnings", status: each }}>
+              {each}
+            </RouteLink>
+          ),
+        )}
+      </nav>
       {learnings.length === 0 ? (
-        <p className="muted">None.</p>
+        <EmptyState title="None">{`No ${status} learnings.`}</EmptyState>
       ) : (
         <Table
           headings={[

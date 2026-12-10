@@ -3,6 +3,8 @@ import { api } from "../api.js";
 import { PrLink, Table } from "../components.js";
 import { count, percent, severityLabel, when } from "../format.js";
 import type { FeedbackReport } from "../types.js";
+import { Badge, EmptyState, PageHeader } from "../ui/kit.js";
+import { Section } from "../ui/section.js";
 
 export function loadAcceptance(): Promise<{ report: FeedbackReport | null }> {
   return api<{ report: FeedbackReport | null }>("/api/acceptance");
@@ -13,19 +15,19 @@ export function Acceptance({ report }: { report: FeedbackReport | null }): React
   if (report === null) {
     return (
       <>
-        <h1>Acceptance by rule category</h1>
-        <p className="muted">No feedback report yet. The reconciler writes one each day.</p>
+        <PageHeader title="Acceptance by rule category" />
+        <EmptyState title="No feedback report yet">The reconciler writes one each day.</EmptyState>
       </>
     );
   }
   return (
     <>
-      <h1>Acceptance by rule category</h1>
-      <p className="muted">
-        {`Across every repository LGTMoose reviews, findings raised in the ${report.windowDays} days to ${when(report.generatedAt)}. Flagged: below ${percent(report.threshold)} with at least ${report.minSamples} answers.`}
-      </p>
+      <PageHeader
+        title="Acceptance by rule category"
+        description={`Across every repository LGTMoose reviews, findings raised in the ${report.windowDays} days to ${when(report.generatedAt)}. Flagged: below ${percent(report.threshold)} with at least ${report.minSamples} answers.`}
+      />
       {report.categories.length === 0 ? (
-        <p className="muted">No findings in the window.</p>
+        <EmptyState title="No findings in the window" />
       ) : (
         <Table
           headings={[
@@ -39,32 +41,36 @@ export function Acceptance({ report }: { report: FeedbackReport | null }): React
             "",
           ]}
           rows={report.categories.map((category) => [
-            category.protected ? `${category.category} (protected)` : category.category,
+            <span className="cell-badges">
+              <strong>{category.category}</strong>
+              {category.protected ? <Badge>Protected</Badge> : undefined}
+            </span>,
             count(category.findings),
             count(category.fixed),
             count(category.declined),
             count(category.disputed),
             `${count(category.thumbsUp)} / ${count(category.thumbsDown)}`,
-            percent(category.acceptance ?? undefined),
-            category.flagged ? <span className="sev-should_fix">Flagged</span> : "",
+            <strong>{percent(category.acceptance ?? undefined)}</strong>,
+            category.flagged ? <Badge tone="warning">Flagged</Badge> : "",
           ])}
         />
       )}
-      <h2>Declined in your repositories</h2>
-      {report.declined.length === 0 ? (
-        <p className="muted">None.</p>
-      ) : (
-        <Table
-          headings={["Pull request", "Where", "Category", "Severity", "Finding"]}
-          rows={report.declined.map((entry) => [
-            <PrLink repo={entry.repo} number={entry.prNumber} />,
-            `${entry.path}:${entry.line}`,
-            entry.category,
-            <span className={`sev-${entry.severity}`}>{severityLabel(entry.severity)}</span>,
-            entry.title,
-          ])}
-        />
-      )}
+      <Section title="Declined in your repositories">
+        {report.declined.length === 0 ? (
+          <EmptyState title="None" />
+        ) : (
+          <Table
+            headings={["Pull request", "Where", "Category", "Severity", "Finding"]}
+            rows={report.declined.map((entry) => [
+              <PrLink repo={entry.repo} number={entry.prNumber} />,
+              <code>{`${entry.path}:${entry.line}`}</code>,
+              entry.category,
+              <span className={`sev-${entry.severity}`}>{severityLabel(entry.severity)}</span>,
+              entry.title,
+            ])}
+          />
+        )}
+      </Section>
     </>
   );
 }
