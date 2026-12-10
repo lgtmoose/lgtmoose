@@ -120,6 +120,40 @@ describe("the simpler pages", () => {
     );
   });
 
+  it("shows the whole deployment's spend without a meter when there's no monthly cap", () => {
+    renderPage(
+      <Usage
+        days={30}
+        providers={[]}
+        cooldowns={[]}
+        spend={{ month: "2026-12", caps: {}, deploymentUsd: 25, repos: [] }}
+      />,
+    );
+    const card = screen.getByText("The whole deployment").closest(".card") as HTMLElement;
+    expect(within(card).getByText("$25.00")).toBeTruthy();
+    expect(within(card).getByText("No monthly cap.")).toBeTruthy();
+    expect(within(card).queryByRole("meter")).toBeNull();
+  });
+
+  it("shows a repository's cap of 0 as used up", () => {
+    renderPage(
+      <Usage
+        days={30}
+        providers={[]}
+        cooldowns={[]}
+        spend={{
+          month: "2026-12",
+          caps: { perRepoMonthlyUsd: 0 },
+          repos: [{ repo: "acme/api", usd: 5 }],
+        }}
+      />,
+    );
+    expect(screen.getByText("$5.00 of $0.0000 (100%)")).toBeTruthy();
+    expect((screen.getByRole("meter", { name: "100% of the cap" }) as HTMLMeterElement).value).toBe(
+      1,
+    );
+  });
+
   it("marks limit hits and says why a provider sits out", () => {
     renderPage(
       <Usage
