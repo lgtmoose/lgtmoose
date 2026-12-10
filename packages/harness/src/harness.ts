@@ -100,8 +100,7 @@ export interface Harness {
 /**
  * Why a run failed:
  * - `timeout`: the deadline passed and the process tree was killed.
- * - `invalid_output`: the output failed validation twice, or once after a `shallow` read retry
- *   (`withReadRetry`), or it contained a credential.
+ * - `invalid_output`: the output failed validation twice, or it contained a credential.
  * - `process`: the CLI failed to start, exited with an error or reported one.
  * - `auth`: no usable model credential, or the model API rejected it.
  * - `transcript`: the run finished but its transcript couldn't be saved.
@@ -110,7 +109,8 @@ export interface Harness {
  * - `input_too_large`: this harness can't take a prompt that big (grok-build's task-file cap);
  *   another provider may.
  * - `shallow`: a review batch answered without a tool call that touches any of its changed
- *   files (`HarnessRunOptions.mustTouch`); another provider may read them.
+ *   files (`HarnessRunOptions.mustTouch`), and the read retry (`withReadRetry`) didn't end in a
+ *   valid answer from a run that touched one; another provider may read them.
  *
  * The fallback chain moves to the next provider on `auth`, `rate_limit`, `plan_limit`,
  * `input_too_large` and `shallow`, and cools a provider down for the first three only.

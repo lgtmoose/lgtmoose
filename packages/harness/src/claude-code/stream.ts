@@ -316,10 +316,11 @@ export interface ReadRetry<T> {
 /**
  * After an answer whose run touched none of the batch's changed files, one more turn that
  * resumes the same session and names the files to read (`readRetryPrompt`). Touches count across
- * every turn. Still none: the run fails as `shallow`, as it would without the retry, also when
- * the retry itself failed, unless that was a limit or credential failure, which keeps its kind
- * so the provider cools down. A touch but an invalid answer fails as `invalid_output`: there is
- * no repair turn after the retry. A valid answer replaces the first, with both turns' usage.
+ * all of the run's turns. A valid answer from a run that now touched a file replaces the first,
+ * with the usage of every turn. Anything else fails as `shallow`, so the batch falls back as it
+ * would without the retry: a retry that touched nothing, an invalid retry answer (there is no
+ * repair after the retry), or a retry turn that failed, such as a timeout. Only a limit or
+ * credential failure on the retry keeps its kind, so the provider cools down.
  */
 export async function withReadRetry<T>(
   answered: HarnessResult<T>,
@@ -327,20 +328,26 @@ export async function withReadRetry<T>(
 ): Promise<HarnessResult<T>> {
   const { mustTouch, touched, secrets, keys } = options;
   if (touched()) return answered;
+  // A touch that ended without a usable answer: still `shallow`, saying what went wrong.
+  const failedRetry = (why: string) =>
+    touched()
+      ? new HarnessError(
+          "shallow",
+          truncate(redact(`The model read a changed file on the read retry, but ${why}`, secrets)),
+          { transcriptKeys: keys },
+        )
+      : shallowError(mustTouch.length, keys);
   let retried: ClaudeAttempt<T>;
   try {
     retried = await options.retry(readRetryPrompt(mustTouch));
   } catch (error) {
-    if (touched() || (error instanceof HarnessError && isCooldownReason(error.kind))) throw error;
-    throw shallowError(mustTouch.length, keys);
+    if (error instanceof HarnessError && isCooldownReason(error.kind)) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    throw failedRetry(`the turn failed: ${detail}`);
   }
   if (!touched()) throw shallowError(mustTouch.length, keys);
   if (retried.kind === "invalid") {
-    throw new HarnessError(
-      "invalid_output",
-      truncate(redact(`The answer after the read retry was invalid: ${retried.problems}`, secrets)),
-      { transcriptKeys: keys },
-    );
+    throw failedRetry(`its answer was invalid: ${retried.problems}`);
   }
   return success(retried, resumedUsage(answered.usage ?? {}, retried.usage), keys);
 }

@@ -409,20 +409,32 @@ describe("AgentSdkHarness shallow-answer guard", () => {
     expect(out.usage?.inputTokens).toBe(20);
     expect(calls[1]?.options.resume).toBe(calls[0]?.options.sessionId);
     expect(calls[1]?.prompt).toContain("You answered without opening any of the changed files.");
-    expect(calls[1]?.prompt).toContain("- src/a.ts\n- src/b.ts\n");
+    expect(calls[1]?.prompt).toContain('- "src/a.ts"\n- "src/b.ts"\n');
     expect(calls[1]?.prompt).toContain("find its callers");
     expect(calls[1]?.prompt).toContain("answer again in the same output format");
   });
 
-  it("fails as invalid_output when the read retry touches a file but its answer is invalid", async () => {
+  it("fails as shallow when the read retry touches a file but its answer is invalid", async () => {
     const { query, calls } = fakeQuery([
       () => [read(`${tmp}/README.md`), answer()],
       () => [read(`${tmp}/src/a.ts`), result({ structured_output: { nope: 1 } })],
     ]);
     const { harness: h } = harness(query);
     const error = await run(h, { mustTouch: ["src/a.ts"] }).catch((e: unknown) => e);
-    expect((error as HarnessError).kind).toBe("invalid_output");
+    expect((error as HarnessError).kind).toBe("shallow");
+    expect((error as HarnessError).message).toContain("its answer was invalid");
     expect(calls).toHaveLength(2);
+  });
+
+  it("fails as shallow when the read retry touches a file and then its turn fails", async () => {
+    const { query } = fakeQuery([
+      () => [read(`${tmp}/README.md`), answer()],
+      () => [read(`${tmp}/src/a.ts`)],
+    ]);
+    const { harness: h } = harness(query);
+    const error = await run(h, { mustTouch: ["src/a.ts"] }).catch((e: unknown) => e);
+    expect((error as HarnessError).kind).toBe("shallow");
+    expect((error as HarnessError).message).toContain("the turn failed");
   });
 
   it("fails as shallow when the read retry itself fails without touching a file", async () => {
@@ -441,7 +453,7 @@ describe("AgentSdkHarness shallow-answer guard", () => {
     const { harness: h } = harness(query);
     expect((await run(h, { mustTouch: ["src/a.ts"] })).output).toEqual({ findings: [] });
     expect(calls).toHaveLength(3);
-    expect(calls[2]?.prompt).toContain("- src/a.ts");
+    expect(calls[2]?.prompt).toContain('- "src/a.ts"');
     expect(calls[2]?.options.resume).toBe(calls[0]?.options.sessionId);
   });
 

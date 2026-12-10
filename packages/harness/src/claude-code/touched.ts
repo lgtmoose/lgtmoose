@@ -75,7 +75,8 @@ export const MAX_READ_RETRY_FILES = 20;
 
 /**
  * The follow-up turn after an answer that touched none of the batch's changed files: it names
- * them (up to `MAX_READ_RETRY_FILES`) and asks the model to read them and answer again.
+ * them (up to `MAX_READ_RETRY_FILES`, each as a JSON string) and asks the model to read them
+ * and answer again.
  */
 export function readRetryPrompt(paths: readonly string[]): string {
   const named = paths.slice(0, MAX_READ_RETRY_FILES);
@@ -84,8 +85,9 @@ export function readRetryPrompt(paths: readonly string[]): string {
   return [
     "You answered without opening any of the changed files. Don't answer from the diff alone.",
     "",
-    "Open each of these changed files with Read and read the code around each change:",
-    ...named.map((path) => `- ${path}`),
+    "Open each of these changed files (paths as JSON strings) with Read and read the code around each change:",
+    // As JSON strings: a path is PR content, and a newline or quote in one can't start a line.
+    ...named.map((path) => `- ${JSON.stringify(path)}`),
     ...(rest > 0 ? [`- and ${more} in the diff`] : []),
     "",
     "Where a change alters a contract (a function's signature or behaviour, a type, an exported name, a schema or a config key), find its callers with Grep and check that they still fit.",

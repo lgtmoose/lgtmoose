@@ -691,7 +691,7 @@ describe("ClaudeCodeHarness shallow-answer guard", () => {
     const sessionId = flagValues(first?.argv ?? [], "--session-id")[0];
     expect(flagValues(second?.argv ?? [], "--resume")).toEqual([sessionId]);
     expect(second?.stdin).toContain("You answered without opening any of the changed files.");
-    expect(second?.stdin).toContain("- src/a.ts\n- src/b.ts\n");
+    expect(second?.stdin).toContain('- "src/a.ts"\n- "src/b.ts"\n');
     expect(second?.stdin).toContain("find its callers");
     expect(second?.stdin).toContain("answer again in the same output format");
   });
@@ -701,20 +701,30 @@ describe("ClaudeCodeHarness shallow-answer guard", () => {
     const paths = Array.from({ length: 23 }, (_, i) => `src/f${i}.ts`);
     await failure(run(harness, { mustTouch: paths }));
     const [, second] = await (fake as FakeClaude).calls();
-    expect(second?.stdin).toContain("- src/f19.ts\n");
+    expect(second?.stdin).toContain('- "src/f19.ts"\n');
     expect(second?.stdin).not.toContain("src/f20.ts");
     expect(second?.stdin).toContain("- and 3 more changed files in the diff");
   });
 
-  it("fails as invalid_output when the read retry touches a file but its answer is invalid", async () => {
+  it("fails as shallow when the read retry touches a file but its answer is invalid", async () => {
     const harness = await harnessFor([
       readmeOnly(),
       { lines: [toolLine("Read", { file_path: `${cwd}/src/a.ts` }), resultLine({ result: "no" })] },
     ]);
     const error = await failure(run(harness, { mustTouch: ["src/a.ts"] }));
-    expect(error.kind).toBe("invalid_output");
-    expect(error.message).toContain("after the read retry");
+    expect(error.kind).toBe("shallow");
+    expect(error.message).toContain("on the read retry, but its answer was invalid");
     expect(await (fake as FakeClaude).calls()).toHaveLength(2);
+  });
+
+  it("fails as shallow when the read retry touches a file and then its turn fails", async () => {
+    const harness = await harnessFor([
+      readmeOnly(),
+      { lines: [toolLine("Read", { file_path: `${cwd}/src/a.ts` })], exitCode: 1 },
+    ]);
+    const error = await failure(run(harness, { mustTouch: ["src/a.ts"] }));
+    expect(error.kind).toBe("shallow");
+    expect(error.message).toContain("on the read retry, but the turn failed");
   });
 
   it("fails as shallow when the read retry itself fails without touching a file", async () => {
@@ -744,7 +754,7 @@ describe("ClaudeCodeHarness shallow-answer guard", () => {
     expect(result.transcriptKey).toBe("transcripts/run-1/4.jsonl");
     const calls = await (fake as FakeClaude).calls();
     expect(calls).toHaveLength(4);
-    expect(calls[3]?.stdin).toContain("- src/a.ts\n");
+    expect(calls[3]?.stdin).toContain('- "src/a.ts"\n');
     expect(calls[3]?.argv).toContain("--resume");
   });
 
