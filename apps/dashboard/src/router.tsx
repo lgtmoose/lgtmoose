@@ -19,6 +19,7 @@ import { BootstrapPage, loadBootstrap } from "./views/bootstrap.js";
 import { ContributorsPage, loadContributors } from "./views/contributors.js";
 import { Findings, loadFindings } from "./views/findings.js";
 import { Learnings, loadLearnings } from "./views/learnings.js";
+import { loadOverview, Overview } from "./views/overview.js";
 import { loadRepos, Repos } from "./views/repos.js";
 import { loadRuns, Runs } from "./views/runs.js";
 import { loadSettings, SettingsPage } from "./views/settings.js";
@@ -26,14 +27,17 @@ import { SignIn } from "./views/sign-in.js";
 import { loadUsage, Usage } from "./views/usage.js";
 
 /**
- * The dashboard (NIC-840): open findings, review runs, learnings, provider usage and acceptance
- * for the repositories the signed-in person can see. The location hash names the page
+ * The dashboard (NIC-840): an overview (NIC-1502), open findings, review runs, learnings, provider
+ * usage and acceptance for the repositories the signed-in person can see. The location hash names the page
  * (`parseRoute`); every call goes to /api on this same origin.
  */
 
 /** Loads a signed-in page's data, then the page built from it. */
 async function loadPage(route: Exclude<Route, { page: "signed-out" }>, me: Me): Promise<ReactNode> {
   switch (route.page) {
+    // Not awaited: each card shows its own load as it settles.
+    case "overview":
+      return <Overview loads={loadOverview()} />;
     case "findings":
       return (
         <Findings
@@ -59,12 +63,15 @@ async function loadPage(route: Exclude<Route, { page: "signed-out" }>, me: Me): 
       return (
         <SettingsPage {...await loadSettings()} owner={me.ownerOrgs.length > 0} login={me.login} />
       );
-    default:
+    case "repos":
       return <Repos {...await loadRepos()} />;
   }
 }
 
-/** The navigation; Settings only for an owner of an allowed org, who can change them. */
+/**
+ * The navigation, the Overview first; Settings only for an owner of an allowed org, who can
+ * change them.
+ */
 function Nav({ me, page }: { me: Me; page: Route["page"] | undefined }): ReactNode {
   const link = (route: Route, text: string) => (
     <RouteLink route={route} current={route.page === page}>
@@ -73,6 +80,7 @@ function Nav({ me, page }: { me: Me; page: Route["page"] | undefined }): ReactNo
   );
   return (
     <>
+      {link({ page: "overview" }, "Overview")}
       {link({ page: "repos" }, "Repositories")}
       {link({ page: "findings", repo: undefined }, "Open findings")}
       {link({ page: "runs", repo: undefined }, "Review runs")}

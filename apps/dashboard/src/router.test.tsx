@@ -42,6 +42,7 @@ afterEach(() => {
 describe("the router", () => {
   it("shows Loading until the first page is loaded, then the page the hash names", async () => {
     stubApi({ "GET /api/me": { body: ME }, "GET /api/repos": { body: REPOS } });
+    window.location.hash = "#/repos";
     start();
     expect(screen.getByText("Loading…")).toBeTruthy();
     expect(await screen.findByRole("heading", { name: "Repositories" })).toBeTruthy();
@@ -49,6 +50,7 @@ describe("the router", () => {
     // The navigation and account, in the header's own elements.
     expect([...nav.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual([
       "#/",
+      "#/repos",
       "#/findings",
       "#/runs",
       "#/learnings",
@@ -63,12 +65,38 @@ describe("the router", () => {
     expect([...current].map((link) => link.textContent)).toEqual(["Repositories"]);
   });
 
+  it("lands on the Overview with no hash, and first in the navigation", async () => {
+    stubApi({
+      "GET /api/me": { body: ME },
+      "GET /api/learnings?status=pending": { body: { learnings: [] } },
+    });
+    start();
+    expect(await screen.findByRole("heading", { name: "Overview" })).toBeTruthy();
+    expect(nav.querySelector("a")?.textContent).toBe("Overview");
+    const current = nav.querySelectorAll("[aria-current='page']");
+    expect([...current].map((link) => link.textContent)).toEqual(["Overview"]);
+    // The page is shown before its cards load: each card shows its own answer.
+    expect(
+      await screen.findByText("Nothing waiting. New learnings show up here for approval."),
+    ).toBeTruthy();
+  });
+
+  it("keeps an unknown path on Repositories, as before the Overview", async () => {
+    window.location.hash = "#/whatever";
+    stubApi({ "GET /api/me": { body: ME }, "GET /api/repos": { body: REPOS } });
+    start();
+    expect(await screen.findByRole("heading", { name: "Repositories" })).toBeTruthy();
+    const current = nav.querySelectorAll("[aria-current='page']");
+    expect([...current].map((link) => link.textContent)).toEqual(["Repositories"]);
+  });
+
   it("marks the page a hash change names as current", async () => {
     stubApi({
       "GET /api/me": { body: ME },
       "GET /api/repos": { body: REPOS },
       "GET /api/usage": { status: 500 },
     });
+    window.location.hash = "#/repos";
     start();
     await screen.findByRole("heading", { name: "Repositories" });
     go("#/usage");
@@ -83,6 +111,7 @@ describe("the router", () => {
       "GET /api/repos": { body: REPOS },
       "GET /api/runs?repo=acme%2Fapi&pr=7": { body: { runs: [] } },
     });
+    window.location.hash = "#/repos";
     start();
     await screen.findByRole("heading", { name: "Repositories" });
     go("#/runs?repo=acme/api&pr=7");
@@ -113,7 +142,7 @@ describe("the router", () => {
     window.location.hash = "#/usage";
     start();
     expect((await screen.findByRole("alert")).textContent).toBe("The dashboard API answered 500.");
-    expect(nav.childElementCount).toBe(8);
+    expect(nav.childElementCount).toBe(9);
   });
 
   it("shows a page that throws while it renders as its error, keeps the navigation, and recovers on another page", async () => {
@@ -130,9 +159,9 @@ describe("the router", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Cannot destructure property 'caps' of 'spend' as it is undefined.",
     );
-    expect(nav.childElementCount).toBe(8);
+    expect(nav.childElementCount).toBe(9);
     expect(account.textContent).toBe("ada Sign out");
-    go("#/");
+    go("#/repos");
     expect(await screen.findByRole("heading", { name: "Repositories" })).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -145,6 +174,7 @@ describe("the router", () => {
       return Promise.resolve(Response.json({ report: null }));
     });
     vi.stubGlobal("fetch", fetch);
+    window.location.hash = "#/repos";
     start();
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/repos", expect.anything()));
     go("#/acceptance");
@@ -163,6 +193,7 @@ describe("the router", () => {
       "GET /api/me": { body: { ...ME, ownerOrgs: ["acme"] } },
       "GET /api/repos": { body: REPOS },
     });
+    window.location.hash = "#/repos";
     start();
     await screen.findByRole("heading", { name: "Repositories" });
     expect(nav.querySelector('a[href="#/settings"]')?.textContent).toBe("Settings");
@@ -187,7 +218,7 @@ describe("the router", () => {
     });
     const reload = vi.fn();
     // A stand-in location: jsdom can't reload the page.
-    vi.stubGlobal("location", { hash: "", reload });
+    vi.stubGlobal("location", { hash: "#/repos", reload });
     start();
     fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
     await waitFor(() => expect(reload).toHaveBeenCalled());
