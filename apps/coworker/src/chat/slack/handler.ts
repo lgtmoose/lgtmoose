@@ -1,0 +1,44 @@
+import type { TurnJob } from "../../contracts/index.js";
+import { readSlackEvent } from "./events.js";
+import { verifySlackRequest, type SignedRequest } from "./verify.js";
+
+export interface SlackHandlerDeps {
+  readonly signingSecret: string;
+  readonly now: () => Date;
+  /**
+   * Puts a job on the turn queue (NIC-1419), which drops a second job with the same `eventId`.
+   * It must return within Slack's three seconds.
+   */
+  readonly enqueue: (job: TurnJob, eventId: string) => Promise<void>;
+}
+
+export interface SlackResponse {
+  readonly status: number;
+  readonly body: string;
+}
+
+/**
+ * The Slack Events API endpoint (NIC-1418): verify, then enqueue or answer, then acknowledge. A
+ * request that fails verification gets 401 and nothing else happens. A retry of an event is
+ * enqueued again; the queue drops it by its event id. If `enqueue` fails, the error is thrown: the
+ * caller answers with a server error, and Slack retries the event.
+ */
+export async function handleSlackEvents(
+  request: SignedRequest,
+  deps: SlackHandlerDeps,
+): Promise<SlackResponse> {
+  const now = deps.now();
+  if (!verifySlackRequest(request, deps.signingSecret, now).ok) {
+    return { status: 401, body: "" };
+  }
+  const action = readSlackEvent(request.rawBody, now);
+  switch (action.kind) {
+    case "challenge":
+      return { status: 200, body: action.challenge };
+    case "turn":
+      await deps.enqueue(action.job, action.eventId);
+      return { status: 200, body: "" };
+    case "ignore":
+      return { status: 200, body: "" };
+  }
+}
