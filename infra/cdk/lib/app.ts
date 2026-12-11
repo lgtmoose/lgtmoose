@@ -207,15 +207,18 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     dashboard.addDependency(data);
   }
 
-  // The coworker (NIC-1490) takes nothing from the reviewer's stacks, so they don't change.
+  notifyAlarms(app, meta.alarmTopic);
+
+  // The coworker (NIC-1490), built after the alarms are wired: an alarm action would import Meta's
+  // topic, and a coworker stack left deployed after it's turned off would then hold Meta's export
+  // and stop `lgtmoose destroy`. So it takes nothing from another stack, and its alarm only changes
+  // state in CloudWatch.
   const coworker = config.coworker.enabled
     ? new CoworkerStack(app, STACK_NAMES.coworker, {
         env,
         logRetention: config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
       })
     : undefined;
-
-  notifyAlarms(app, meta.alarmTopic);
 
   return { app, meta, network, data, api, proxy, workflow, dashboard, coworker };
 }

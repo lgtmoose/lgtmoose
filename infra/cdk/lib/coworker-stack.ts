@@ -22,9 +22,10 @@ export interface CoworkerStackProps extends StackProps {
 }
 
 /**
- * The coworker (NIC-1490), only with `coworker.enabled`. It shares nothing with the reviewer's
- * stacks: no reference to them, and none of theirs to it, so turning it on or off leaves their
- * templates as they were. For now it holds a turn queue, its dead-letter queue and alarm, the chat
+ * The coworker (NIC-1490), only with `coworker.enabled`. It takes nothing from another stack and
+ * gives nothing to one, so turning it on leaves the reviewer's templates as they were, and a copy
+ * left deployed after it's turned off blocks no other stack's update or delete. Its alarm doesn't
+ * notify the deployment's alarm topic, which would import it from Meta. For now it holds a turn queue, its dead-letter queue and alarm, the chat
  * credentials secret and a worker that takes no turns.
  */
 export class CoworkerStack extends Stack {

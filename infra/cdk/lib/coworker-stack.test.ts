@@ -44,13 +44,9 @@ describe("the coworker stack", () => {
     }
   });
 
-  it("takes only the alarm topic from another stack", () => {
-    // The topic's export already exists for the reviewer's alarms, so Meta doesn't change.
-    expect(on.coworker?.dependencies.map((stack) => stack.stackName)).toEqual([STACK_NAMES.meta]);
-    const imports = JSON.stringify(onTemplates.get(STACK_NAMES.coworker)).match(
-      /"Fn::ImportValue":"[^"]+"/g,
-    );
-    expect(imports).toEqual([expect.stringContaining(`${STACK_NAMES.meta}:`)]);
+  it("takes nothing from another stack, so one left deployed blocks no other", () => {
+    expect(on.coworker?.dependencies).toHaveLength(0);
+    expect(JSON.stringify(onTemplates.get(STACK_NAMES.coworker))).not.toContain("Fn::ImportValue");
   });
 
   it("runs the worker from an encrypted queue with a dead-letter queue and alarm", () => {
@@ -68,9 +64,9 @@ describe("the coworker stack", () => {
       Architectures: ["arm64"],
     });
     template.resourceCountIs("AWS::SecretsManager::Secret", 1);
-    // Its alarm notifies the deployment's alarm topic, as every stack's does.
+    // Its alarm notifies nothing: the alarm topic is Meta's (app.ts).
     template.hasResourceProperties("AWS::CloudWatch::Alarm", {
-      AlarmActions: [{ "Fn::ImportValue": Match.stringLikeRegexp("AlarmTopic") }],
+      AlarmActions: Match.absent(),
     });
   });
 });

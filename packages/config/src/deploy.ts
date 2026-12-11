@@ -929,7 +929,7 @@ export const deployConfigSchema = z
       .strict()
       .default({ enabled: false })
       .describe(
-        "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
+        "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its alarm doesn't notify `alarms` yet. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
       ),
   })
   .strict()
