@@ -1,5 +1,5 @@
 import type { Finding, Severity } from "@lgtmoose/core";
-import { clip, inline, paragraphs } from "@lgtmoose/summary";
+import { clip, inline, inlineWithCode, paragraphs } from "@lgtmoose/summary";
 
 const SEVERITY_TEXT: Record<Severity, string> = {
   blocking: "Blocking",
@@ -29,13 +29,14 @@ export function suggestionBlock(code: string): string {
 
 /** The heading line of a finding: severity, then the title. */
 export function findingHeading(finding: Finding): string {
-  return `**${SEVERITY_TEXT[finding.severity]}:** ${inline(clip(finding.title, 200))}`;
+  return `**${SEVERITY_TEXT[finding.severity]}:** ${inlineWithCode(clip(finding.title, 200))}`;
 }
 
 /**
  * An inline review comment for a finding: severity and title, the body as plain paragraphs, and
  * a suggestion block when the finding has one. The title and body are model output about PR
- * text, so they are escaped: they can't add links, mentions, HTML or formatting.
+ * text, so they are escaped: they can't add links, mentions, HTML or formatting. Their inline
+ * code spans stay code (`inlineWithCode`), which GitHub doesn't read Markdown in.
  */
 export function formatComment(finding: Finding, options: { suggestion?: boolean } = {}): string {
   const parts = [findingHeading(finding), paragraphs(finding.body)];

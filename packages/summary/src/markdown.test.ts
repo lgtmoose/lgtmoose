@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clip, codeText, inline, link, paragraphs } from "./markdown.js";
+import { clip, codeText, inline, inlineWithCode, link, paragraphs } from "./markdown.js";
 
 const J = "\u2060";
 
@@ -52,10 +52,69 @@ describe("inline", () => {
   });
 });
 
+describe("inlineWithCode", () => {
+  it("keeps code spans as code and escapes the rest like inline", () => {
+    expect(inlineWithCode("Call `getUser(id)` before `save()`.")).toBe(
+      "Call `getUser(id)` before `save()`\\.",
+    );
+    expect(inlineWithCode("no code, a.b(c)")).toBe(inline("no code, a.b(c)"));
+  });
+
+  it("leaves a would-be mention, link, image or HTML inside a span unescaped, as code", () => {
+    expect(inlineWithCode("see `@octocat` and `[x](https://evil.example)`")).toBe(
+      "see `@octocat` and `[x](https://evil.example)`",
+    );
+    expect(inlineWithCode("`<img src=x onerror=alert(1)>` and `![i](u)`")).toBe(
+      "`<img src=x onerror=alert(1)>` and `![i](u)`",
+    );
+  });
+
+  it("escapes an unclosed backtick and what follows it", () => {
+    expect(inlineWithCode("an unclosed ` then @octocat <b>")).toBe(
+      `an unclosed \\\` then \\@${J}octocat \\<b\\>`,
+    );
+    // Three backticks: the first two pair, the last stays escaped.
+    expect(inlineWithCode("`a` then ` @octocat")).toBe(`\`a\` then \\\` \\@${J}octocat`);
+  });
+
+  it("doesn't treat double backticks or a span next to another backtick as code", () => {
+    expect(inlineWithCode("``@octocat``")).toBe(`\\\`\\\`\\@${J}octocat\\\`\\\``);
+    expect(inlineWithCode("`a``b`")).toBe("\\`a\\`\\`b\\`");
+    expect(inlineWithCode("``")).toBe("\\`\\`");
+  });
+
+  it("escapes a span with a | in it, which would split a table cell", () => {
+    expect(inlineWithCode("`a|b` c")).toBe("\\`a\\|b\\` c");
+  });
+
+  it("escapes a span left blank once invisible characters are removed", () => {
+    expect(inlineWithCode("x `\u200B` @y")).toBe(`x \\\`\u200B\\\` \\@${J}y`);
+    expect(inlineWithCode("`a\u202Eb\u200Bc`")).toBe("`abc`");
+  });
+
+  it("keeps a span from crossing a line break", () => {
+    expect(paragraphs("one `two\nthree` four")).toBe("one \\`two\\\nthree\\` four");
+  });
+
+  it("escapes text right next to a span, links and mentions included", () => {
+    expect(inlineWithCode("`x`@octocat https://evil.example `y`www.evil.example")).toBe(
+      `\`x\`\\@${J}octocat https\\:${J}\\/\\/evil\\.example \`y\`www\\.${J}evil\\.example`,
+    );
+    // A backslash before a span stays a literal backslash; the span still opens.
+    expect(inlineWithCode("a\\`b`")).toBe("a\\\\`b`");
+  });
+});
+
 describe("paragraphs", () => {
   it("keeps paragraphs and line breaks but escapes each line", () => {
     expect(paragraphs("# Title\n- item\n\n\n> quote")).toBe(
       "\\#\u2060 Title\\\n\\- item\n\n\\> quote",
+    );
+  });
+
+  it("keeps code spans on each line as code", () => {
+    expect(paragraphs("Use `a.b`.\n\nNot `@c` or @d.")).toBe(
+      `Use \`a.b\`\\.\n\nNot \`@c\` or \\@${J}d\\.`,
     );
   });
 });
