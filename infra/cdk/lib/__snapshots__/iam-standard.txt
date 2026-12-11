@@ -82,6 +82,52 @@ Lgtmoose-Api/JobQueueEE3AD499 UpdateReplacePolicy "Delete"
 Lgtmoose-Api/JobQueueEE3AD499 VisibilityTimeout 300
 Lgtmoose-Api/JobQueuePolicy1B11027A PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:JobQueueEE3AD499.Arn⟫"}
 Lgtmoose-Api/JobQueuePolicy1B11027A Queues ["⟪Ref:JobQueueEE3AD499⟫"]
+Lgtmoose-Coworker Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
+Lgtmoose-Coworker Rules/CheckBootstrapVersion {"Assertions":[{"Assert":{"Fn::Not":[{"Fn::Contains":[["1","2","3","4","5"],"⟪Ref:BootstrapVersion⟫"]}]},"AssertDescription":"CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."}]}
+Lgtmoose-Coworker/ChatSecret7D481CD7 DeletionPolicy "Delete"
+Lgtmoose-Coworker/ChatSecret7D481CD7 Description "LGTMoose coworker: the chat app's credentials"
+Lgtmoose-Coworker/ChatSecret7D481CD7 GenerateSecretString {}
+Lgtmoose-Coworker/ChatSecret7D481CD7 UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 AlarmDescription "Coworker turns failed every attempt and are in the dead-letter queue."
+Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 ComparisonOperator "GreaterThanThreshold"
+Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 Dimensions [{"Name":"QueueName","Value":"⟪GetAtt:TurnDeadLetterQueue58BCF60B.QueueName⟫"}]
+Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 EvaluationPeriods 1
+Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 MetricName "ApproximateNumberOfMessagesVisible"
+Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 Namespace "AWS/SQS"
+Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 Period 300
+Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 Statistic "Maximum"
+Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 Threshold 0
+Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 TreatMissingData "notBreaching"
+Lgtmoose-Coworker/TurnDeadLetterQueue58BCF60B DeletionPolicy "Delete"
+Lgtmoose-Coworker/TurnDeadLetterQueue58BCF60B MessageRetentionPeriod 1209600
+Lgtmoose-Coworker/TurnDeadLetterQueue58BCF60B SqsManagedSseEnabled true
+Lgtmoose-Coworker/TurnDeadLetterQueue58BCF60B UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/TurnDeadLetterQueuePolicy56789A47 PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:TurnDeadLetterQueue58BCF60B.Arn⟫"}
+Lgtmoose-Coworker/TurnDeadLetterQueuePolicy56789A47 Queues ["⟪Ref:TurnDeadLetterQueue58BCF60B⟫"]
+Lgtmoose-Coworker/TurnQueueF39484FE DeletionPolicy "Delete"
+Lgtmoose-Coworker/TurnQueueF39484FE MessageRetentionPeriod 345600
+Lgtmoose-Coworker/TurnQueueF39484FE RedrivePolicy {"deadLetterTargetArn":"⟪GetAtt:TurnDeadLetterQueue58BCF60B.Arn⟫","maxReceiveCount":3}
+Lgtmoose-Coworker/TurnQueueF39484FE SqsManagedSseEnabled true
+Lgtmoose-Coworker/TurnQueueF39484FE UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/TurnQueueF39484FE VisibilityTimeout 180
+Lgtmoose-Coworker/TurnQueuePolicy45CD896E PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:TurnQueueF39484FE.Arn⟫"}
+Lgtmoose-Coworker/TurnQueuePolicy45CD896E Queues ["⟪Ref:TurnQueueF39484FE⟫"]
+Lgtmoose-Coworker/TurnWorkerBFD12EDF Architectures ["arm64"]
+Lgtmoose-Coworker/TurnWorkerBFD12EDF Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/TurnWorker/Code⟫.zip"}
+Lgtmoose-Coworker/TurnWorkerBFD12EDF Handler "index.handler"
+Lgtmoose-Coworker/TurnWorkerBFD12EDF LoggingConfig {"LogGroup":"⟪Ref:TurnWorkerLogs2CA7EAC8⟫"}
+Lgtmoose-Coworker/TurnWorkerBFD12EDF Role "⟪GetAtt:TurnWorkerServiceRole6B0140E2.Arn⟫"
+Lgtmoose-Coworker/TurnWorkerBFD12EDF Runtime "nodejs24.x"
+Lgtmoose-Coworker/TurnWorkerLogs2CA7EAC8 DeletionPolicy "Delete"
+Lgtmoose-Coworker/TurnWorkerLogs2CA7EAC8 UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/TurnWorkerServiceRole6B0140E2 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
+Lgtmoose-Coworker/TurnWorkerServiceRole6B0140E2 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
+Lgtmoose-Coworker/TurnWorkerServiceRole6B0140E2 {"Action":["sqs:ChangeMessageVisibility","sqs:DeleteMessage","sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:ReceiveMessage"],"Effect":"Allow","Resource":"⟪GetAtt:TurnQueueF39484FE.Arn⟫"}
+Lgtmoose-Coworker/TurnWorkerServiceRoleDefaultPolicy48E82D64 Roles ["⟪Ref:TurnWorkerServiceRole6B0140E2⟫"]
+Lgtmoose-Coworker/TurnWorkerSqsEventSourceLgtmooseCoworkerTurnQueueF5F05586237E7EB2 BatchSize 1
+Lgtmoose-Coworker/TurnWorkerSqsEventSourceLgtmooseCoworkerTurnQueueF5F05586237E7EB2 EventSourceArn "⟪GetAtt:TurnQueueF39484FE.Arn⟫"
+Lgtmoose-Coworker/TurnWorkerSqsEventSourceLgtmooseCoworkerTurnQueueF5F05586237E7EB2 FunctionName "⟪Ref:TurnWorkerBFD12EDF⟫"
+Lgtmoose-Coworker/TurnWorkerSqsEventSourceLgtmooseCoworkerTurnQueueF5F05586237E7EB2 FunctionResponseTypes ["ReportBatchItemFailures"]
 Lgtmoose-Dashboard Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
 Lgtmoose-Dashboard Rules/CheckBootstrapVersion {"Assertions":[{"Assert":{"Fn::Not":[{"Fn::Contains":[["1","2","3","4","5"],"⟪Ref:BootstrapVersion⟫"]}]},"AssertDescription":"CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."}]}
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Architectures ["arm64"]

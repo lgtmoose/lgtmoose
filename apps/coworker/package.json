@@ -1,0 +1,18 @@
+{
+  "name": "@lgtmoose/coworker",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The coworker: answers people in chat. Deployed only with coworker.enabled. A scaffold for now: its worker takes no turns.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --type-aware --deny-warnings -c ../../.oxlintrc.json .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.164",
+    "typescript": "catalog:"
+  }
+}

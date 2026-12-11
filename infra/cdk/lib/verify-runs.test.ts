@@ -91,10 +91,18 @@ const images = [
 ];
 const verify = { enabled: true, repos, hosts, images };
 
-/** The config shapes the IAM scan runs on. Lean is the default; personal has personal providers. */
+/**
+ * The config shapes the IAM scan runs on. Lean is the default; standard also has the coworker's
+ * stack (NIC-1490), so its grants are in a snapshot; personal has personal providers.
+ */
 const CONFIGS = {
   lean: parseDeployConfig({ ...base, verify }),
-  standard: parseDeployConfig({ ...base, profile: "standard", verify }),
+  standard: parseDeployConfig({
+    ...base,
+    profile: "standard",
+    verify,
+    coworker: { enabled: true },
+  }),
   personal: parseDeployConfig({
     ...base,
     providers: [

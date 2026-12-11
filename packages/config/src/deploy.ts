@@ -913,6 +913,24 @@ export const deployConfigSchema = z
       .describe(
         "Deploy the dashboard (Lgtmoose-Dashboard): a CloudFront site where members of allowedOrgs sign in with GitHub and see open findings and review runs for the repositories they can see. false: no dashboard stack.",
       ),
+    /**
+     * The coworker (NIC-1490): its own stack, separate from the reviewer's. Off by default; turning
+     * it on adds Lgtmoose-Coworker and changes no other stack.
+     */
+    coworker: z
+      .object({
+        enabled: z
+          .boolean()
+          .default(false)
+          .describe(
+            "Deploy the coworker stack (Lgtmoose-Coworker). An early scaffold: it takes no turns yet.",
+          ),
+      })
+      .strict()
+      .default({ enabled: false })
+      .describe(
+        "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its dead-letter alarm notifies no one yet. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
+      ),
   })
   .strict()
   .superRefine((config, ctx) => {

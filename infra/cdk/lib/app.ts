@@ -21,6 +21,7 @@ import {
   type ProviderConfig,
 } from "@lgtmoose/config";
 import { ApiStack } from "./api-stack.js";
+import { CoworkerStack } from "./coworker-stack.js";
 import { DashboardStack } from "./dashboard-stack.js";
 import { DATABASE_NAME, DataStack } from "./data-stack.js";
 import { MetaStack } from "./meta-stack.js";
@@ -51,6 +52,8 @@ export interface LgtmooseStacks {
   workflow: WorkflowStack;
   /** Undefined with `dashboard: false`. */
   dashboard: DashboardStack | undefined;
+  /** Undefined unless `coworker.enabled`. */
+  coworker: CoworkerStack | undefined;
 }
 
 /**
@@ -206,10 +209,24 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
 
   notifyAlarms(app, meta.alarmTopic);
 
-  return { app, meta, network, data, api, proxy, workflow, dashboard };
+  // The coworker (NIC-1490), built after the alarms are wired. With `alarms.email` the topic is
+  // Meta's, and an action on it would import Meta's export: a coworker stack left deployed after
+  // it's turned off would then stop `lgtmoose destroy`. So it takes nothing from another stack, and
+  // its alarm only changes state in CloudWatch, with `alarms.topicArn` too for now.
+  const coworker = config.coworker.enabled
+    ? new CoworkerStack(app, STACK_NAMES.coworker, {
+        env,
+        logRetention: config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
+      })
+    : undefined;
+
+  return { app, meta, network, data, api, proxy, workflow, dashboard, coworker };
 }
 
-/** Every alarm in the app, in any stack, notifies `topic` when it goes into ALARM. */
+/**
+ * Every alarm in the app so far, in any stack, notifies `topic` when it goes into ALARM. Stacks
+ * built after this call (the coworker's) are left out.
+ */
 function notifyAlarms(app: App, topic: ITopic | undefined): void {
   if (topic === undefined) return;
   const action = new SnsAction(topic);
