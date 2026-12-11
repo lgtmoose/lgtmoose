@@ -264,13 +264,13 @@
       "properties": {
         "pending": {
           "default": "Ready for Review",
-          "description": "Set when a review holds for a person: it was incomplete, or flagged a prompt-injection attempt.",
+          "description": "Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, or it flagged a prompt-injection attempt.",
           "type": "string",
           "minLength": 1
         },
         "changes": {
           "default": "Requires Changes",
-          "description": "Set when blocking or should-fix findings are open.",
+          "description": "Set when blocking findings are open: the review requests changes.",
           "type": "string",
           "minLength": 1
         },
