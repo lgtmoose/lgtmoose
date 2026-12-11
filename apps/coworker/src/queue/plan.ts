@@ -40,7 +40,7 @@ export interface PlanLimits {
  * same answer for the same inputs. Per thread:
  * - A stop interrupts the running turn it names, or drops that turn while it is still queued.
  *   A stop for any other turn is stale and dropped: it can't stop a newer turn.
- * - Only the newest turn in a thread, by `receivedAt`, can start. As the turn job contract says,
+ * - Only the newest turn in a thread that no stop names, by `receivedAt`, can start. As the turn job contract says,
  *   a newer message stops an older turn: older queued turns are dropped, and an older running
  *   turn is interrupted. A queued turn older than the running one is dropped and never starts.
  * - A turn that would start in a workspace at its cap waits. Replacing a thread's running turn

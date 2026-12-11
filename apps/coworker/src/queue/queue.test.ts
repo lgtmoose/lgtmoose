@@ -87,6 +87,16 @@ describe("plan", () => {
     ]);
   });
 
+  it("starts an older turn when the newer one was stopped before it started", () => {
+    expect(
+      plan([q("a", turn("m1", 1)), q("b", turn("m2", 2)), q("s", stop("m2", 3))], [], limits),
+    ).toEqual([
+      { kind: "drop", id: "s", reason: "stopped" },
+      { kind: "drop", id: "b", reason: "stopped" },
+      { kind: "start", id: "a" },
+    ]);
+  });
+
   it("drops a late stop for an older turn without touching the newer one", () => {
     expect(plan([q("s", stop("m1", 3))], [run(turn("m2", 2))], limits)).toEqual([
       { kind: "drop", id: "s", reason: "stale-stop" },
