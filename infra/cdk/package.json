@@ -20,7 +20,7 @@
     "@lgtmoose/gateway": "workspace:*",
     "@lgtmoose/harness": "workspace:*",
     "@lgtmoose/pipeline": "workspace:*",
-    "aws-cdk-lib": "^2.276.0",
+    "aws-cdk-lib": "^2.278.0",
     "constructs": "^10.8.1"
   },
   "devDependencies": {
