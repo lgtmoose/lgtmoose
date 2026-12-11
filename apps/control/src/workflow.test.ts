@@ -4898,8 +4898,11 @@ describe("later runs", { timeout: 30_000 }, () => {
     const checks = (h: ReturnType<typeof harness>) =>
       shadowRecords(h.objects, "check-run").map((check) => check.conclusion);
 
+    /** A repository whose automatic reviews pause after two. */
+    const PAUSING = "review:\n  auto_pause_after: 2\n";
+
     it("turns the check red for an open blocking verify finding, and clears it once none is open", async () => {
-      const h = harness();
+      const h = harness({ config: PAUSING });
       let open = 0;
       h.deps.findings.openVerifyBlocking = async () => open;
       expect((await review(h, 1)).posted).toMatchObject({ event: "APPROVE" });
@@ -4932,8 +4935,36 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(shadowRecords(h.objects, "review")).toHaveLength(1);
       expect(h.runs.pr.lastReviewEvent).toBe("APPROVE");
       expect(h.runs.pr.statusLabel).toBe(approved);
-      // Nobody asked for a review: the automatic-review count stays as it was.
+      // Nobody asked for a review: the count isn't started over, and neither decision run takes
+      // the place of the run a request left out of it.
       expect(h.runs.pause.arms).toEqual([]);
+      expect(h.runs.pause.noted).toEqual([]);
+    });
+
+    it("doesn't count decision runs between pushes toward auto_pause_after", async () => {
+      const h = harness({ config: PAUSING });
+      let open = 0;
+      h.deps.findings.openVerifyBlocking = async () => open;
+      await review(h, 1);
+      // One automatic review so far (the store counts; its query leaves out runs that review no
+      // code, run-store.test.ts).
+      h.runs.pause.reviews = 1;
+      for (const [n, blocking] of [
+        [2, 1],
+        [3, 0],
+      ] as const) {
+        open = blocking;
+        const prepared = await prepare(h.deps, decide(), exec(n), SETTINGS);
+        expect(prepared).toMatchObject({ superseded: false, batches: [] });
+        await post(h.deps, prepared.runId);
+        expect(h.runs.runs.get(prepared.runId)?.reviewsCode).toBe(false);
+      }
+      expect(h.runs.pause).toMatchObject({ reviews: 1, arms: [], noted: [], resets: 0 });
+      // The next push is reviewed: only one automatic review counts.
+      await addOther();
+      const next = await review(h, 4);
+      expect(next.prepared).toMatchObject({ superseded: false });
+      expect(next.posted).toMatchObject({ reviewed: true });
     });
 
     it("decides nothing on a head that isn't reviewed: its review counts the findings", async () => {

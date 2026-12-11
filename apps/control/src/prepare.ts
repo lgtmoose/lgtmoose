@@ -1250,7 +1250,8 @@ async function triggered(
   // A review someone asked for starts the automatic-review count over, including when it then
   // waits for CI. The head is remembered so the run CI releases can be left out of the count
   // without also dropping reviews that finished while it waited. A verify run's decision
-  // (NIC-1396) isn't anyone asking: it leaves the count as it is.
+  // (NIC-1396) isn't anyone asking: it doesn't start the count over, nor take the excluded run's
+  // place below. It reviews no code, so the count leaves it out (`automaticReviews`).
   if (
     (job.requested === "review" || job.requested === "full_review") &&
     job.verifySettled !== true
@@ -1317,8 +1318,8 @@ async function triggered(
     : undefined;
   if (gate.review && ci?.wait !== true) {
     const fulfillsRequest =
-      job.requested === "review" ||
-      job.requested === "full_review" ||
+      ((job.requested === "review" || job.requested === "full_review") &&
+        job.verifySettled !== true) ||
       (job.kind === "pr_checks" && armedHead === pr.headSha);
     if (fulfillsRequest) {
       // Leaves this run out of the count. A push on the same commit does not: that is another review.
