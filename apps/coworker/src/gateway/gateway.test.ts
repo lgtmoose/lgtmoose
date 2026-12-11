@@ -20,12 +20,15 @@ function tool(name: string, readOnly = true): ToolDescriptor {
   return { name, description: name, inputSchema: { type: "object" }, readOnly };
 }
 
-function setup(options: { runs?: RunToken[]; fail?: boolean } = {}) {
+function setup(options: { runs?: RunToken[]; fail?: boolean; listFails?: boolean } = {}) {
   const calls: { principal: Principal; tool: string; args: unknown }[] = [];
   const audit: AuditEntry[] = [];
   const linear: ToolSource = {
     name: "linear",
-    listTools: async () => [tool("get_issue"), tool("save_issue", false), tool("list_teams")],
+    listTools: async () => {
+      if (options.listFails) throw new Error("linear down");
+      return [tool("get_issue"), tool("save_issue", false), tool("list_teams")];
+    },
     call: async (principal, name, args) => {
       calls.push({ principal, tool: name, args });
       if (options.fail) throw new Error("linear down");
@@ -152,6 +155,13 @@ describe("the tool gateway", () => {
       error: { code: "tool-failed", message: "The tool linear__get_issue failed." },
     });
     expect(audit[0]).toMatchObject({ outcome: "tool-failed" });
+  });
+
+  it("audits a call whose source can't list its tools", async () => {
+    const { gateway, calls, audit } = setup({ listFails: true });
+    expect(await gateway.call(token, getIssue)).toMatchObject({ error: { code: "tool-failed" } });
+    expect(calls).toEqual([]);
+    expect(audit[0]).toMatchObject({ outcome: "tool-failed", tool: "linear__get_issue" });
   });
 
   it("never logs argument values", async () => {

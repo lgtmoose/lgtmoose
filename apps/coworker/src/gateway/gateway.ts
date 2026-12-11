@@ -125,11 +125,17 @@ export function createGateway(config: GatewayConfig): ToolGateway {
         return refuse("token-invalid", "This run's token is missing, expired or not valid.");
       }
       const source = sources.get(call.name.split(SEPARATOR, 1)[0] ?? "");
-      const tool =
-        source === undefined
-          ? undefined
-          : (await readTools(source, run)).find((offered) => offered.name === call.name);
-      if (source === undefined || tool === undefined) {
+      if (source === undefined) {
+        return refuse("tool-not-allowed", `The tool ${call.name} isn't available to this run.`);
+      }
+      let offered;
+      try {
+        offered = await readTools(source, run);
+      } catch {
+        return refuse("tool-failed", `The tool ${call.name} failed.`);
+      }
+      const tool = offered.find((candidate) => candidate.name === call.name);
+      if (tool === undefined) {
         return refuse("tool-not-allowed", `The tool ${call.name} isn't available to this run.`);
       }
       if (args === undefined) {
