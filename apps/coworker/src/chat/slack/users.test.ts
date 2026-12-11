@@ -1,0 +1,240 @@
+import { describe, expect, it } from "vitest";
+
+import { resolveAudience } from "../../audience/index.js";
+import { resolvePrincipal } from "../../identity/index.js";
+import {
+  createSlackUsers,
+  SlackApiError,
+  slackMembers,
+  slackProfile,
+  type SlackCall,
+} from "./index.js";
+
+const workspace = { platform: "slack" as const, workspaceId: "T1" };
+
+const USERS: Record<string, Record<string, unknown>> = {
+  U1: { id: "U1", is_email_confirmed: true, profile: { email: " Ann@Example.com " } },
+  U2: { id: "U2", is_restricted: true, is_email_confirmed: true, profile: { email: "g@x.com" } },
+  U3: { id: "U3", is_ultra_restricted: true, profile: {} },
+  // A person who authorised the app is still a person.
+  U4: {
+    id: "U4",
+    is_app_user: true,
+    is_email_confirmed: true,
+    profile: { email: "ann@example.com" },
+  },
+  B1: { id: "B1", is_bot: true, is_email_confirmed: true, profile: { email: "bot@x.com" } },
+  D1: { id: "D1", deleted: true, is_email_confirmed: true, profile: { email: "gone@x.com" } },
+  N1: { id: "N1", is_email_confirmed: false, profile: { email: "new@x.com" } },
+  // From another organisation (Slack Connect), with an email that matches a person here.
+  E1: { id: "E1", team_id: "T9", is_email_confirmed: true, profile: { email: "ann@example.com" } },
+  S1: {
+    id: "S1",
+    is_stranger: true,
+    is_email_confirmed: true,
+    profile: { email: "ann@example.com" },
+  },
+  // Slack sent no team.
+  M1: { id: "M1", team_id: null, is_email_confirmed: true, profile: { email: "ann@example.com" } },
+};
+for (const user of Object.values(USERS)) {
+  if (!("team_id" in user)) user.team_id = "T1";
+  if (user.team_id === null) delete user.team_id;
+}
+
+function slack(pages: unknown[][] = []) {
+  const log: Array<{ method: string; body: Record<string, unknown> }> = [];
+  const call = (async (method: string, body: Record<string, unknown>) => {
+    log.push({ method, body });
+    if (method === "users.info") {
+      const user = USERS[String(body.user)];
+      if (user === undefined) throw new SlackApiError(method, "user_not_found");
+      return { ok: true, user };
+    }
+    const index = body.cursor === undefined ? 0 : Number(body.cursor);
+    const next = index + 1 < pages.length ? String(index + 1) : "";
+    return { ok: true, members: pages[index], response_metadata: { next_cursor: next } };
+  }) as SlackCall;
+  return { call, log };
+}
+
+describe("createSlackUsers", () => {
+  it("reuses a user for maxAgeMs, then reads it again", async () => {
+    let clock = 0;
+    const { call, log } = slack();
+    const users = createSlackUsers(call, { maxAgeMs: 1000, now: () => clock });
+
+    await Promise.all([users.get("U1"), users.get("U1")]);
+    clock = 999;
+    await users.get("U1");
+    expect(log).toHaveLength(1);
+    clock = 1000;
+    await users.get("U1");
+    expect(log).toHaveLength(2);
+  });
+
+  it("answers undefined for a user Slack doesn't know, and doesn't keep a failed lookup", async () => {
+    let fail = true;
+    const call = (async () => {
+      if (fail) throw new SlackApiError("users.info", "ratelimited", 1);
+      return { ok: true, user: USERS.U1 };
+    }) as SlackCall;
+    const users = createSlackUsers(call, { maxAgeMs: 60_000 });
+
+    await expect(users.get("U1")).rejects.toMatchObject({ code: "ratelimited" });
+    fail = false;
+    await expect(users.get("U1")).resolves.toMatchObject({ id: "U1" });
+    await expect(
+      createSlackUsers(slack().call, { maxAgeMs: 1 }).get("U9"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("refuses an answer for another user", async () => {
+    const call = (async () => ({ ok: true, user: USERS.U2 })) as SlackCall;
+
+    await expect(createSlackUsers(call, { maxAgeMs: 1 }).get("U1")).rejects.toMatchObject({
+      code: "invalid_response",
+    });
+  });
+});
+
+describe("slackProfile", () => {
+  function identity() {
+    const users = createSlackUsers(slack().call, { maxAgeMs: 60_000 });
+    return {
+      profile: slackProfile(users),
+      personByEmail: async (email: string) => (email === "ann@example.com" ? "p-ann" : undefined),
+    };
+  }
+
+  it("maps a person with a confirmed email", async () => {
+    await expect(resolvePrincipal(identity(), { ...workspace, userId: "U1" })).resolves.toEqual({
+      ok: true,
+      principal: { personId: "p-ann", chat: { ...workspace, userId: "U1" } },
+    });
+  });
+
+  it.each([
+    ["U9", "unknown-account"],
+    ["D1", "deactivated"],
+    ["N1", "no-confirmed-email"],
+    ["B1", "no-confirmed-email"],
+    ["U3", "no-confirmed-email"],
+    ["U2", "unmapped"],
+    ["E1", "unknown-account"],
+    ["S1", "unknown-account"],
+    ["M1", "unknown-account"],
+  ])("refuses %s as %s", async (userId, reason) => {
+    await expect(resolvePrincipal(identity(), { ...workspace, userId })).resolves.toMatchObject({
+      ok: false,
+      reason,
+    });
+  });
+
+  it("maps a person who authorised the app", async () => {
+    await expect(
+      resolvePrincipal(identity(), { ...workspace, userId: "U4" }),
+    ).resolves.toMatchObject({
+      ok: true,
+    });
+  });
+
+  it("knows no Teams account", async () => {
+    await expect(
+      identity().profile({ platform: "teams", workspaceId: "T1", userId: "U1" }),
+    ).resolves.toBeUndefined();
+  });
+});
+
+describe("slackMembers", () => {
+  it("types each member across pages, leaving out deactivated accounts", async () => {
+    const { call, log } = slack([
+      ["UBOT", "U1", "U2"],
+      ["U3", "B1", "D1", "X9", "U1"],
+    ]);
+    const members = slackMembers(call, createSlackUsers(call, { maxAgeMs: 60_000 }), {
+      botUserId: "UBOT",
+    });
+
+    await expect(members(workspace, "C1")).resolves.toEqual([
+      { account: { ...workspace, userId: "UBOT" }, kind: "self" },
+      { account: { ...workspace, userId: "U1" }, kind: "person" },
+      { account: { ...workspace, userId: "U2" }, kind: "guest" },
+      { account: { ...workspace, userId: "U3" }, kind: "guest" },
+      { account: { ...workspace, userId: "B1" }, kind: "bot" },
+      { account: { ...workspace, userId: "X9" }, kind: "guest" },
+    ]);
+    const pagesAsked = log.filter((entry) => entry.method === "conversations.members");
+    expect(pagesAsked.map((entry) => entry.body)).toEqual([
+      { channel: "C1", limit: 1000 },
+      { channel: "C1", limit: 1000, cursor: "1" },
+    ]);
+  });
+
+  it("counts a member from another organisation as an unmapped guest", async () => {
+    const { call } = slack([["UBOT", "U1", "E1", "S1", "U4"]]);
+    const users = createSlackUsers(call, { maxAgeMs: 60_000 });
+    const identity = {
+      profile: slackProfile(users),
+      personByEmail: async (email: string) => (email === "ann@example.com" ? "p-ann" : undefined),
+    };
+    const source = {
+      members: slackMembers(call, users, { botUserId: "UBOT" }),
+      personFor: async (account: Parameters<typeof identity.profile>[0]) => {
+        const result = await resolvePrincipal(identity, account);
+        return result.ok ? result.principal.personId : undefined;
+      },
+      readable: async (_personId: string, resources: readonly string[]) => resources,
+    };
+
+    const audience = await resolveAudience(source, workspace, "C1", ["org:1"]);
+    expect(
+      audience.map((member) => [member.personId, member.guest, member.readableResources]),
+    ).toEqual([
+      ["p-ann", false, ["org:1"]],
+      ["unmapped:slack:T1:E1", true, []],
+      ["unmapped:slack:T1:S1", true, []],
+      ["p-ann", false, ["org:1"]],
+    ]);
+  });
+
+  it("throws when a lookup fails, so nothing is posted to the thread", async () => {
+    const call = (async (method: string) => {
+      if (method === "users.info") throw new SlackApiError(method, "timeout");
+      return { ok: true, members: ["U1"] };
+    }) as SlackCall;
+    const members = slackMembers(call, createSlackUsers(call, { maxAgeMs: 1 }), {
+      botUserId: "UBOT",
+    });
+
+    await expect(members(workspace, "C1")).rejects.toMatchObject({ code: "timeout" });
+  });
+
+  it("feeds the audience check, reading each user once", async () => {
+    const { call, log } = slack([["UBOT", "U1", "U2", "B1"]]);
+    const users = createSlackUsers(call, { maxAgeMs: 60_000 });
+    const identity = {
+      profile: slackProfile(users),
+      personByEmail: async (email: string) =>
+        ({ "ann@example.com": "p-ann", "g@x.com": "p-guest" })[email],
+    };
+    const source = {
+      members: slackMembers(call, users, { botUserId: "UBOT" }),
+      personFor: async (account: Parameters<typeof identity.profile>[0]) => {
+        const result = await resolvePrincipal(identity, account);
+        return result.ok ? result.principal.personId : undefined;
+      },
+      readable: async (_personId: string, resources: readonly string[]) => resources,
+    };
+
+    const audience = await resolveAudience(source, workspace, "C1", ["org:1"]);
+    expect(
+      audience.map((member) => [member.personId, member.guest, member.readableResources]),
+    ).toEqual([
+      ["p-ann", false, ["org:1"]],
+      ["p-guest", true, ["org:1"]],
+      ["unmapped:slack:T1:B1", true, []],
+    ]);
+    expect(log.filter((entry) => entry.method === "users.info")).toHaveLength(3);
+  });
+});

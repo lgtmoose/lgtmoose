@@ -19,3 +19,12 @@ export {
 export { createSlackCall, SlackApiError, type SlackCall, type SlackWebOptions } from "./web.js";
 export { createSlackPoster } from "./poster.js";
 export { createSlackThreadReader, type SlackThreadOptions } from "./thread.js";
+export {
+  createSlackUsers,
+  slackMembers,
+  slackProfile,
+  type SlackMembersOptions,
+  type SlackUser,
+  type SlackUsers,
+  type SlackUsersOptions,
+} from "./users.js";
