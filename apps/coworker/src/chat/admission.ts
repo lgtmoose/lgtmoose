@@ -5,8 +5,8 @@ export interface ChannelState {
   /** Shared with another workspace (a Slack Connect channel). */
   readonly shared: boolean;
   /**
-   * Paused since it was made public, until an admin allows the coworker there again. The admin
-   * page and the chat adapter set it; this only reads it.
+   * Paused until an admin allows the coworker there again: by an admin, or when the channel was
+   * made public. The admin page and the chat adapter set it; this only reads it.
    */
   readonly paused: boolean;
 }
@@ -30,8 +30,7 @@ const REPLIES: Record<RefusalReason, string> = {
   guest: "Sorry, I only answer staff here, so I can't help with this one.",
   "shared-channel":
     "Sorry, I don't answer in channels shared with other workspaces. Ask me in a DM instead.",
-  "paused-channel":
-    "I'm paused in this channel since it was made public. An admin can turn me back on here.",
+  "paused-channel": "I'm paused in this channel. An admin can turn me back on here.",
 };
 
 /**
