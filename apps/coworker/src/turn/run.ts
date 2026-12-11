@@ -85,8 +85,11 @@ export interface TurnDeps {
   readonly model: ModelPort;
   readonly decide: Decide;
   readonly spend: SpendGate;
-  /** Called with the alert percents a turn's cost reached for the first time this month. */
-  readonly spendAlert?: (percents: readonly number[]) => void;
+  /**
+   * Called with the alert percents a turn's cost reached for the first time this month. The turn
+   * waits for it; an error from it is dropped, and that alert isn't offered again.
+   */
+  readonly spendAlert?: (percents: readonly number[]) => void | Promise<void>;
   readonly system: string;
   readonly caps: TurnCaps;
   readonly pricing: Pricing;
@@ -122,9 +125,9 @@ export const OVER_BUDGET_NOTICE =
  * 1. Finds who asked (`resolvePrincipal`). Anyone it refuses gets its reply in the thread, and
  *    nothing is read.
  * 2. Reserves the turn's cost cap (`caps.maxCostUsd`) from the month's spend cap. When that would
- *    pass the cap, or the cap can't be read, the thread gets a notice and nothing is read. The
- *    turn's cost is recorded once it is known: what the loop spent, all of the reservation when
- *    the loop threw, or nothing when the turn stopped before the loop.
+ *    pass the cap, or the cap can't be read, the thread gets a notice and nothing is read. Once
+ *    the turn has ended, after its reply, its cost is recorded: what the loop spent, all of the
+ *    reservation when the loop threw, or nothing when the turn stopped before the loop.
  * 3. Posts the working message with its stop button.
  * 4. Reads the thread, issues the run token and runs the loop, streaming the reply into the
  *    working message while `ReplyStream` allows it.
@@ -168,23 +171,29 @@ export async function runChatTurn(
     await deps.poster.post(where, noticeReply(OVER_BUDGET_NOTICE));
     return { kind: "over-budget" };
   }
-  const reservationId = reservation.id;
-  let settled = false;
-  const settle = async (costUsd: number): Promise<void> => {
-    if (settled) return;
-    settled = true;
-    try {
-      const { alerts } = await deps.spend.settle(reservationId, costUsd);
-      if (alerts.length > 0) deps.spendAlert?.(alerts);
-    } catch {
-      // The reservation keeps counting in full, so the cap errs toward spending less.
-    }
-  };
-
+  // What the turn spent, recorded once it has answered, so a slow database can't hold the reply.
+  const spent = { usd: 0 };
   try {
-    return await answer(job, deps, interrupt, { principal, account, where, now, settle });
+    return await answer(job, deps, interrupt, { principal, account, where, now, spent });
   } finally {
-    await settle(0);
+    await settle(deps, reservation.id, spent.usd);
+  }
+}
+
+/** Records a turn's cost and passes on the alerts it reached. Never throws. */
+async function settle(deps: TurnDeps, id: number, costUsd: number): Promise<void> {
+  let alerts: readonly number[];
+  try {
+    ({ alerts } = await deps.spend.settle(id, costUsd));
+  } catch {
+    // The reservation keeps counting in full, so the cap errs toward spending less.
+    return;
+  }
+  if (alerts.length === 0 || deps.spendAlert === undefined) return;
+  try {
+    await deps.spendAlert(alerts);
+  } catch {
+    // Sending alerts is the caller's job; a failure here must not fail the turn.
   }
 }
 
@@ -193,15 +202,15 @@ interface Started {
   readonly account: ChatAccount;
   readonly where: ThreadRef;
   readonly now: () => number;
-  /** Records the turn's cost against its reservation; only the first call counts. */
-  readonly settle: (costUsd: number) => Promise<void>;
+  /** What the turn spent, which `runChatTurn` records against its reservation at the end. */
+  readonly spent: { usd: number };
 }
 
 async function answer(
   job: TurnRequest,
   deps: TurnDeps,
   interrupt: AbortSignal,
-  { principal, account, where, now, settle }: Started,
+  { principal, account, where, now, spent }: Started,
 ): Promise<TurnResult> {
   const workspace = { platform: job.platform, workspaceId: job.workspaceId };
   const workingId = await deps.poster.post(where, workingMessage(job.messageId));
@@ -261,11 +270,11 @@ async function answer(
     });
   } catch {
     // What the loop spent before it threw is unknown, so all of the reservation counts.
-    await settle(deps.caps.maxCostUsd);
+    spent.usd = deps.caps.maxCostUsd;
     await stream.finish(deps.previewSettleMs);
     return fail("run");
   }
-  await settle(outcome.usage.costUsd);
+  spent.usd = outcome.usage.costUsd;
   await stream.finish(deps.previewSettleMs);
 
   let audience: AudienceMember[] = [];

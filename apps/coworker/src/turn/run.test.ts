@@ -472,7 +472,12 @@ describe("runChatTurn", () => {
     const reached = spendGate({ settle: async () => ({ alerts: [75, 90] }) });
     await runChatTurn(
       job,
-      deps({ spend: reached.gate, spendAlert: (percents) => alerts.push(percents) }),
+      deps({
+        spend: reached.gate,
+        spendAlert: (percents) => {
+          alerts.push(percents);
+        },
+      }),
       live(),
     );
     expect(alerts).toEqual([[75, 90]]);
@@ -485,5 +490,62 @@ describe("runChatTurn", () => {
     const result = await runChatTurn(job, deps({ spend: broken.gate }), live());
     expect(result.kind).toBe("answered");
     expect(broken.settled).toHaveLength(1);
+  });
+
+  it("records a stopped turn's real cost, not its whole reservation", async () => {
+    const { gate, settled } = spendGate();
+    const stop = new AbortController();
+    const result = await runChatTurn(
+      job,
+      deps({
+        spend: gate,
+        model: model([callTool("partake__sales"), say("never")], () => stop.abort()),
+      }),
+      stop.signal,
+    );
+    expect(result).toMatchObject({ kind: "answered", status: { kind: "interrupted" } });
+    // One request of 10 input and 10 output tokens at $1 per million each.
+    expect(settled).toEqual([{ id: 7, usd: 0.00002 }]);
+  });
+
+  it("answers before it records the cost", async () => {
+    const order: string[] = [];
+    const { p } = poster();
+    const tracking: ChatPoster = {
+      ...p,
+      update: async (channel, id, m) => {
+        order.push("update");
+        await p.update(channel, id, m);
+      },
+    };
+    const { gate } = spendGate({
+      settle: async () => {
+        order.push("settle");
+        return { alerts: [] };
+      },
+    });
+    await runChatTurn(job, deps({ spend: gate, poster: tracking }), live());
+    expect(order.at(-1)).toBe("settle");
+  });
+
+  it("answers when passing an alert on fails, whether it throws or rejects", async () => {
+    const { gate } = spendGate({ settle: async () => ({ alerts: [75] }) });
+    const throwing = await runChatTurn(
+      job,
+      deps({
+        spend: gate,
+        spendAlert: () => {
+          throw new Error("Slack is down");
+        },
+      }),
+      live(),
+    );
+    expect(throwing.kind).toBe("answered");
+    const rejecting = await runChatTurn(
+      job,
+      deps({ spend: gate, spendAlert: async () => Promise.reject(new Error("Slack is down")) }),
+      live(),
+    );
+    expect(rejecting.kind).toBe("answered");
   });
 });
