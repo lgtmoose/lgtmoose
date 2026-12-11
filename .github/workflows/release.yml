@@ -122,8 +122,8 @@ jobs:
         image:
           - { name: control, file: apps/control/Dockerfile, context: . }
           - { name: egress-proxy, file: apps/egress-proxy/Dockerfile, context: apps/egress-proxy }
-          # Without build args: the Grok Build CLI isn't installed, since its checksum isn't recorded
-          # (sandboxBuildArgs in infra/cdk). Deploy from a build to use grok-build.
+          # Without build args, so the Grok Build CLI isn't installed (sandboxBuildArgs in infra/cdk
+          # passes them only for a deploy with a grok-build provider). Deploy from a build to use it.
           - { name: sandbox, file: infra/sandbox/Dockerfile, context: . }
           # The verify runner (NIC-1358): the fetch and executor containers of a verify run.
           - { name: verify-runner, file: apps/verify-runner/Dockerfile, context: . }

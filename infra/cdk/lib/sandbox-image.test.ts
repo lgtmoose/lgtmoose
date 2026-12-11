@@ -20,32 +20,62 @@ afterEach(() => {
   vi.resetModules();
 });
 
+/** Mocks @lgtmoose/harness's checksums with `sha` and re-imports `module` against the mock. */
+async function withChecksums<T>(sha: Record<"amd64" | "arm64", string>, module: () => Promise<T>) {
+  vi.doMock("@lgtmoose/harness", async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
+    GROK_BUILD_VERSION,
+    GROK_BUILD_SHA256: sha,
+  }));
+  vi.resetModules();
+  return module();
+}
+
+const NO_CHECKSUM = { amd64: "", arm64: "" };
+
 describe("sandboxBuildArgs", () => {
   it("installs no Grok Build CLI when no provider uses grok-build", () => {
     expect(sandboxBuildArgs(config([CLAUDE]).providers, false)).toEqual({});
   });
 
-  it("refuses a grok-build provider while the checksum is missing, saying what to do", () => {
-    expect(GROK_BUILD_SHA256[IMAGE_ARCH]).toBe("");
-    expect(() => sandboxBuildArgs(config([CLAUDE, CURSOR]).providers, false)).toThrow(
+  it("passes the pinned build's recorded checksum for the image architecture", () => {
+    expect(GROK_BUILD_SHA256[IMAGE_ARCH]).toMatch(/^[0-9a-f]{64}$/);
+    for (const allowUnverified of [false, true]) {
+      expect(sandboxBuildArgs(config([CURSOR]).providers, allowUnverified)).toEqual({
+        INSTALL_GROK_BUILD: "1",
+        GROK_BUILD_VERSION,
+        GROK_BUILD_SHA256: GROK_BUILD_SHA256[IMAGE_ARCH],
+      });
+    }
+  });
+
+  it("refuses a grok-build provider while the checksum is missing, saying what to do", async () => {
+    const { sandboxBuildArgs: noSha } = await withChecksums(
+      NO_CHECKSUM,
+      () => import("./sandbox-image.js"),
+    );
+    expect(() => noSha(config([CLAUDE, CURSOR]).providers, false)).toThrow(
       new RegExp(`cursor.*GROK_BUILD_SHA256\\.${IMAGE_ARCH}.*${ALLOW_UNVERIFIED_GROK_BUILD_ENV}=1`),
     );
   });
 
-  it("installs it unverified only when the deploy allows that", () => {
-    expect(sandboxBuildArgs(config([CURSOR]).providers, true)).toEqual({
+  it("installs it unverified without a checksum only when the deploy allows that", async () => {
+    const { sandboxBuildArgs: noSha } = await withChecksums(
+      NO_CHECKSUM,
+      () => import("./sandbox-image.js"),
+    );
+    expect(noSha(config([CURSOR]).providers, true)).toEqual({
       INSTALL_GROK_BUILD: "1",
       GROK_BUILD_VERSION,
       ALLOW_UNVERIFIED_GROK_BUILD: "1",
     });
   });
 
-  it("passes the image architecture's checksum once it's recorded", async () => {
-    vi.doMock("@lgtmoose/harness", () => ({
-      GROK_BUILD_VERSION,
-      GROK_BUILD_SHA256: { amd64: "a".repeat(64), arm64: "b".repeat(64) },
-    }));
-    const { sandboxBuildArgs: withSha } = await import("./sandbox-image.js");
+  it("passes the image architecture's checksum, not the other one", async () => {
+    const { sandboxBuildArgs: withSha } = await withChecksums(
+      { amd64: "a".repeat(64), arm64: "b".repeat(64) },
+      () => import("./sandbox-image.js"),
+    );
     expect(withSha(config([CURSOR]).providers, false)).toEqual({
       INSTALL_GROK_BUILD: "1",
       GROK_BUILD_VERSION,
@@ -72,16 +102,30 @@ describe("the Workflow stack's sandbox image", () => {
     expect(sandboxImageBuildArgs(app)).not.toHaveProperty("INSTALL_GROK_BUILD");
   }, 120_000);
 
-  it("fails synth for a grok-build provider without the checksum or the opt-out", () => {
-    expect(() => buildApp(config([CLAUDE, CURSOR]), appWithoutBundling())).toThrow(
+  it("installs the pinned Grok Build CLI, verified, for a grok-build provider", () => {
+    const app = appWithoutBundling();
+    buildApp(config([CLAUDE, CURSOR]), app);
+    const args = sandboxImageBuildArgs(app);
+    expect(args).toMatchObject({
+      INSTALL_GROK_BUILD: "1",
+      GROK_BUILD_VERSION,
+      GROK_BUILD_SHA256: GROK_BUILD_SHA256[IMAGE_ARCH],
+    });
+    expect(args).not.toHaveProperty("ALLOW_UNVERIFIED_GROK_BUILD");
+  }, 120_000);
+
+  it("fails synth for a grok-build provider without the checksum or the opt-out", async () => {
+    const { buildApp: noSha } = await withChecksums(NO_CHECKSUM, () => import("./app.js"));
+    expect(() => noSha(config([CLAUDE, CURSOR]), appWithoutBundling())).toThrow(
       ALLOW_UNVERIFIED_GROK_BUILD_ENV,
     );
   }, 120_000);
 
-  it(`installs Grok Build unverified with ${ALLOW_UNVERIFIED_GROK_BUILD_ENV}=1`, () => {
+  it(`installs Grok Build unverified with ${ALLOW_UNVERIFIED_GROK_BUILD_ENV}=1 and no checksum`, async () => {
     vi.stubEnv(ALLOW_UNVERIFIED_GROK_BUILD_ENV, "1");
+    const { buildApp: noSha } = await withChecksums(NO_CHECKSUM, () => import("./app.js"));
     const app = appWithoutBundling();
-    buildApp(config([CLAUDE, CURSOR]), app);
+    noSha(config([CLAUDE, CURSOR]), app);
     expect(sandboxImageBuildArgs(app)).toMatchObject({
       INSTALL_GROK_BUILD: "1",
       GROK_BUILD_VERSION,

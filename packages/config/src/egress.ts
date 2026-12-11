@@ -34,7 +34,8 @@ const PROVIDER_HOSTS: Record<
     "access-token": ["chatgpt.com", "auth.openai.com"],
     "api-key": ["api.openai.com"],
   },
-  // The hosts the CLI used before it became Grok Build; whether they changed is not confirmed yet.
+  // The hosts the CLI used before it became Grok Build. Its default endpoint is still api2.cursor.sh
+  // (`agent --help`, 2026.12.10-bbb5732).
   // Its network configuration docs (https://cursor.com/docs/enterprise/network-configuration)
   // name api2.cursor.sh for most API traffic and api5.cursor.sh for agent requests. Its Tab
   // (api3, api4, gcpp) and codebase-search (repo42) hosts aren't used by a headless review.

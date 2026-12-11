@@ -4,8 +4,8 @@ import { classifyFailure, limitTimes, type LimitFailure } from "../limits.js";
 import type { HarnessUsage } from "../harness.js";
 
 /**
- * What `agent -p --output-format json` prints when a run succeeds: one JSON object (see
- * https://cursor.com/docs/cli/reference/output-format). `result` holds the final answer text.
+ * What `agent -p --output-format json` prints when a run succeeds: one JSON object, the same in
+ * the pinned build and in 2026.12.10-bbb5732. `result` holds the final answer text.
  * Recent versions add `usage` with camelCase token counts. On failure the CLI exits non-zero
  * and writes the error to stderr instead. Unknown fields are ignored, as the docs ask.
  */
