@@ -121,16 +121,25 @@ describe("an MCP tool source", () => {
 
 describe("connecting over Streamable HTTP", () => {
   let server: Server | undefined;
-  afterEach(() => new Promise<void>((done) => (server ? server.close(() => done()) : done())));
+  afterEach(
+    () =>
+      new Promise<void>((done) => {
+        if (!server) return done();
+        server.close(() => done());
+        server.closeAllConnections();
+      }),
+  );
 
   /** Stateless by default; with a session id generator, one session at a time. */
   async function serve(
     sessionIds?: () => string,
+    { hangOnDelete = false } = {},
   ): Promise<{ url: URL; seen: { method: string; headers: IncomingHttpHeaders }[] }> {
     const seen: { method: string; headers: IncomingHttpHeaders }[] = [];
     let session: StreamableHTTPServerTransport | undefined;
     server = createServer((req, res) => {
       seen.push({ method: req.method ?? "", headers: req.headers });
+      if (hangOnDelete && req.method === "DELETE") return;
       if (session !== undefined) {
         void session.handleRequest(req, res);
         return;
@@ -177,6 +186,15 @@ describe("connecting over Streamable HTTP", () => {
     const { url, seen } = await serve(randomUUID);
     const connection = await connectHttp({ url, headers: {}, timeoutMs: 5000 });
     await connection.close();
+    expect(seen.map(({ method }) => method)).toContain("DELETE");
+  });
+
+  it("gives up on ending the session after one request's time", async () => {
+    const { url, seen } = await serve(randomUUID, { hangOnDelete: true });
+    const connection = await connectHttp({ url, headers: {}, timeoutMs: 200 });
+    const started = Date.now();
+    await connection.close();
+    expect(Date.now() - started).toBeLessThan(2000);
     expect(seen.map(({ method }) => method)).toContain("DELETE");
   });
 });

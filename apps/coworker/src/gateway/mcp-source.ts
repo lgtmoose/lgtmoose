@@ -119,8 +119,9 @@ export interface HttpConnectionOptions {
 /**
  * Opens a connection over Streamable HTTP with the MCP SDK. Redirects are followed only within the
  * server's origin (the SDK's default), so the credential isn't sent to another host. Closing it ends
- * the server's session. `timeoutMs` bounds each request; it doesn't bound the notification the SDK
- * sends after `initialize`.
+ * the server's session, waiting at most `timeoutMs` for the server. A connect that fails leaves its
+ * session to the server's own expiry. `timeoutMs` bounds each request; it doesn't bound the
+ * notification the SDK sends after `initialize`.
  */
 export async function connectHttp(options: HttpConnectionOptions): Promise<McpConnection> {
   const transport = new StreamableHTTPClientTransport(options.url, {
@@ -142,8 +143,14 @@ export async function connectHttp(options: HttpConnectionOptions): Promise<McpCo
       )) as McpCallResult;
     },
     async close() {
-      // Ends the server's session (an HTTP DELETE) before the client aborts its requests.
-      await transport.terminateSession().catch(() => undefined);
+      // Ends the server's session (an HTTP DELETE) before the client aborts its requests. The
+      // DELETE gets one request's time; then closing the client aborts it.
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        transport.terminateSession().catch(() => undefined),
+        new Promise((done) => (timer = setTimeout(done, options.timeoutMs))),
+      ]);
+      clearTimeout(timer);
       await client.close();
     },
   };
