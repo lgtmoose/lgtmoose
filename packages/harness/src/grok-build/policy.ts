@@ -72,9 +72,9 @@ export function grokBuildPermissions(workspace: string): { allow: string[]; deny
  *
  * `sandbox.readBoundary: "workspace"` makes the CLI refuse a read outside its workspace roots
  * (the run's working directory, the workspace copy), the `Read` allow rules and a fixed list of
- * system paths such as `/usr/lib` and `/etc/ssl/certs`, which the deny rules cover. The Read tool
- * asks for approval, which a headless run without `--force` refuses, and Grep drops such files
- * from its results. The pinned CLI checks this on each tool call itself, not in its kernel
+ * system paths such as `/usr/lib` and `/etc/ssl/certs`, most of which the deny rules cover (not
+ * `/lib64`, `/nix/store` or `/nix/var/nix/profiles`). The Read tool asks for approval, which a
+ * headless run without `--force` refuses, and Grep drops such files from its results. The pinned CLI checks this on each tool call itself, not in its kernel
  * sandbox, so it holds with `--sandbox disabled` (`grokBuildArgs`). Without it the boundary is
  * "system", and a read is blocked only by a deny rule. Two limits, from the pinned CLI's code: it
  * honours the setting only while its vendor's read-control feature flag
