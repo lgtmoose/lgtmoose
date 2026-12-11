@@ -1,4 +1,11 @@
-import { learningEvents, learnings, type Database } from "@lgtmoose/db";
+import {
+  DEFAULT_TENANT_ID,
+  assertTenantId,
+  learningEvents,
+  learnings,
+  withTenant,
+  type Database,
+} from "@lgtmoose/db";
 import {
   and,
   asc,
@@ -54,8 +61,9 @@ function toLearning(row: Row): Learning {
   };
 }
 
-function eventRows(learningId: string, events: readonly NewLearningEvent[]) {
+function eventRows(tenantId: string, learningId: string, events: readonly NewLearningEvent[]) {
   return events.map((event) => ({
+    tenantId,
     learningId,
     type: event.type,
     actor: event.actor,
@@ -69,13 +77,16 @@ function eventRows(learningId: string, events: readonly NewLearningEvent[]) {
 export function drizzleLearningStore(
   db: Database,
   now: () => Date = () => new Date(),
+  tenantId: string = DEFAULT_TENANT_ID,
 ): LearningStore {
+  assertTenantId(tenantId);
   return {
     async insert(learning, events) {
-      return db.transaction(async (tx) => {
+      return withTenant(db, tenantId, async (tx) => {
         const [row] = await tx
           .insert(learnings)
           .values({
+            tenantId,
             org: learning.org,
             repo: learning.repo ?? null,
             pathGlob: learning.pathGlob ?? null,
@@ -100,6 +111,7 @@ export function drizzleLearningStore(
             .from(learnings)
             .where(
               and(
+                eq(learnings.tenantId, tenantId),
                 eq(learnings.sourceRepo, learning.sourceRepo),
                 eq(learnings.sourceCommentId, learning.sourceCommentId ?? -1),
               ),
@@ -107,43 +119,59 @@ export function drizzleLearningStore(
           if (existing === undefined) throw new Error("A conflicting learning vanished.");
           return { learning: toLearning(existing), created: false };
         }
-        if (events.length > 0) await tx.insert(learningEvents).values(eventRows(row.id, events));
+        if (events.length > 0) {
+          await tx.insert(learningEvents).values(eventRows(tenantId, row.id, events));
+        }
         return { learning: toLearning(row), created: true };
       });
     },
     async get(id) {
-      const [row] = await db.select(rowColumns).from(learnings).where(eq(learnings.id, id));
-      return row === undefined ? undefined : toLearning(row);
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select(rowColumns)
+          .from(learnings)
+          .where(and(eq(learnings.tenantId, tenantId), eq(learnings.id, id)));
+        return row === undefined ? undefined : toLearning(row);
+      });
     },
     async transition(id, from, to, event) {
-      return db.transaction(async (tx) => {
+      return withTenant(db, tenantId, async (tx) => {
         const at = now();
         const [row] = await tx
           .update(learnings)
           .set({ status: to, updatedAt: at, ...(to === "retired" ? { retiredAt: at } : {}) })
-          .where(and(eq(learnings.id, id), inArray(learnings.status, [...from])))
+          .where(
+            and(
+              eq(learnings.tenantId, tenantId),
+              eq(learnings.id, id),
+              inArray(learnings.status, [...from]),
+            ),
+          )
           .returning(rowColumns);
         if (row === undefined) return undefined;
-        await tx.insert(learningEvents).values(eventRows(id, [event]));
+        await tx.insert(learningEvents).values(eventRows(tenantId, id, [event]));
         return toLearning(row);
       });
     },
     async list({ org, repo, status }) {
-      const where: SQL[] = [eq(learnings.org, org)];
+      const where: SQL[] = [eq(learnings.tenantId, tenantId), eq(learnings.org, org)];
       if (repo !== undefined) {
         const either = or(eq(learnings.repo, repo), isNull(learnings.repo));
         if (either !== undefined) where.push(either);
       }
       if (status !== undefined) where.push(eq(learnings.status, status));
-      const rows = await db
-        .select(rowColumns)
-        .from(learnings)
-        .where(and(...where))
-        .orderBy(desc(learnings.createdAt), desc(learnings.id));
-      return rows.map(toLearning);
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select(rowColumns)
+          .from(learnings)
+          .where(and(...where))
+          .orderBy(desc(learnings.createdAt), desc(learnings.id));
+        return rows.map(toLearning);
+      });
     },
     async countPending(org, author, except) {
       const where: SQL[] = [
+        eq(learnings.tenantId, tenantId),
         eq(learnings.org, org),
         eq(learnings.status, "pending"),
         sql`lower(${learnings.author}) = lower(${author})`,
@@ -153,41 +181,48 @@ export function drizzleLearningStore(
           sql`not (${learnings.sourceRepo} = ${except.sourceRepo} and ${learnings.sourceCommentId} is not distinct from ${except.sourceCommentId})`,
         );
       }
-      const [row] = await db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(learnings)
-        .where(and(...where));
-      return row?.count ?? 0;
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(learnings)
+          .where(and(...where));
+        return row?.count ?? 0;
+      });
     },
     async events(learningId) {
-      const rows = await db
-        .select()
-        .from(learningEvents)
-        .where(eq(learningEvents.learningId, learningId))
-        .orderBy(asc(learningEvents.seq));
-      return rows.map((row): LearningEvent => ({
-        learningId: row.learningId,
-        type: row.type,
-        actor: row.actor,
-        actorPermission: toCheckedPermission(row.actorPermission),
-        githubCommentId: row.githubCommentId ?? undefined,
-        ...(row.findingId === null ? {} : { findingId: row.findingId }),
-        createdAt: row.createdAt,
-      }));
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select()
+          .from(learningEvents)
+          .where(
+            and(eq(learningEvents.tenantId, tenantId), eq(learningEvents.learningId, learningId)),
+          )
+          .orderBy(asc(learningEvents.seq));
+        return rows.map((row): LearningEvent => ({
+          learningId: row.learningId,
+          type: row.type,
+          actor: row.actor,
+          actorPermission: toCheckedPermission(row.actorPermission),
+          githubCommentId: row.githubCommentId ?? undefined,
+          ...(row.findingId === null ? {} : { findingId: row.findingId }),
+          createdAt: row.createdAt,
+        }));
+      });
     },
     async recordOutcome(ids, outcome, at) {
       const unique = [...new Set(ids)];
       if (unique.length === 0) return;
-      await db.transaction(async (tx) => {
+      await withTenant(db, tenantId, async (tx) => {
         // Not retired, and without this outcome for this finding yet: a retried post adds none.
         const fresh = await tx
           .select({ id: learnings.id })
           .from(learnings)
           .where(
             and(
+              eq(learnings.tenantId, tenantId),
               inArray(learnings.id, unique),
               ne(learnings.status, "retired"),
-              sql`not exists (select 1 from ${learningEvents} e where e.learning_id = ${learnings.id} and e.type = ${outcome.type} and e.finding_id = ${outcome.findingId})`,
+              sql`not exists (select 1 from ${learningEvents} e where e.tenant_id = ${tenantId} and e.learning_id = ${learnings.id} and e.type = ${outcome.type} and e.finding_id = ${outcome.findingId})`,
             ),
           )
           .for("update");
@@ -197,10 +232,11 @@ export function drizzleLearningStore(
           await tx
             .update(learnings)
             .set({ hits: sql`${learnings.hits} + 1`, lastUsedAt: at })
-            .where(inArray(learnings.id, targets));
+            .where(and(eq(learnings.tenantId, tenantId), inArray(learnings.id, targets)));
         }
         await tx.insert(learningEvents).values(
           targets.map((learningId) => ({
+            tenantId,
             learningId,
             type: outcome.type,
             actor: SYSTEM_ACTOR,
@@ -212,94 +248,117 @@ export function drizzleLearningStore(
       });
     },
     async notFollowedSince(org, since) {
-      const rows = await db
-        .select({ id: learningEvents.learningId, count: sql<number>`count(*)::int` })
-        .from(learningEvents)
-        .innerJoin(learnings, eq(learnings.id, learningEvents.learningId))
-        .where(
-          and(
-            eq(learnings.org, org),
-            eq(learningEvents.type, "not_followed"),
-            sql`${learningEvents.createdAt} >= ${since.toISOString()}::timestamptz`,
-          ),
-        )
-        .groupBy(learningEvents.learningId);
-      return new Map(rows.map((row) => [row.id, row.count]));
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({ id: learningEvents.learningId, count: sql<number>`count(*)::int` })
+          .from(learningEvents)
+          .innerJoin(learnings, eq(learnings.id, learningEvents.learningId))
+          .where(
+            and(
+              eq(learningEvents.tenantId, tenantId),
+              eq(learnings.tenantId, tenantId),
+              eq(learnings.org, org),
+              eq(learningEvents.type, "not_followed"),
+              sql`${learningEvents.createdAt} >= ${since.toISOString()}::timestamptz`,
+            ),
+          )
+          .groupBy(learningEvents.learningId);
+        return new Map(rows.map((row) => [row.id, row.count]));
+      });
     },
     async patterned(repo) {
-      const rows = await db
-        .select(rowColumns)
-        .from(learnings)
-        .where(
-          and(
-            eq(learnings.repo, repo),
-            isNotNull(learnings.patternKey),
-            ne(learnings.status, "retired"),
-          ),
-        )
-        .orderBy(desc(learnings.createdAt), desc(learnings.id));
-      return rows.map(toLearning);
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select(rowColumns)
+          .from(learnings)
+          .where(
+            and(
+              eq(learnings.tenantId, tenantId),
+              eq(learnings.repo, repo),
+              isNotNull(learnings.patternKey),
+              ne(learnings.status, "retired"),
+            ),
+          )
+          .orderBy(desc(learnings.createdAt), desc(learnings.id));
+        return rows.map(toLearning);
+      });
     },
     async missingEmbeddings(ids, model) {
       if (ids.length === 0) return [];
-      const rows = await db
-        .select({ id: learnings.id })
-        .from(learnings)
-        .where(
-          and(
-            inArray(learnings.id, [...ids]),
-            or(
-              isNull(learnings.embedding),
-              isNull(learnings.embeddingModel),
-              ne(learnings.embeddingModel, model),
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({ id: learnings.id })
+          .from(learnings)
+          .where(
+            and(
+              eq(learnings.tenantId, tenantId),
+              inArray(learnings.id, [...ids]),
+              or(
+                isNull(learnings.embedding),
+                isNull(learnings.embeddingModel),
+                ne(learnings.embeddingModel, model),
+              ),
             ),
-          ),
-        );
-      const missing = new Set(rows.map((row) => row.id));
-      return ids.filter((id) => missing.has(id));
+          );
+        const missing = new Set(rows.map((row) => row.id));
+        return ids.filter((id) => missing.has(id));
+      });
     },
     async setEmbedding(id, model, embedding) {
-      await db
-        .update(learnings)
-        .set({ embedding: [...embedding], embeddingModel: model })
-        .where(eq(learnings.id, id));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(learnings)
+          .set({ embedding: [...embedding], embeddingModel: model })
+          .where(and(eq(learnings.tenantId, tenantId), eq(learnings.id, id)));
+      });
     },
     async nearest(ids, model, embedding, limit) {
       if (ids.length === 0 || limit <= 0) return [];
       const distance = cosineDistance(learnings.embedding, [...embedding]);
-      const rows = await db
-        .select({ id: learnings.id })
-        .from(learnings)
-        .where(
-          and(
-            inArray(learnings.id, [...ids]),
-            isNotNull(learnings.embedding),
-            eq(learnings.embeddingModel, model),
-          ),
-        )
-        .orderBy(distance, asc(learnings.id))
-        .limit(limit);
-      return rows.map((row) => row.id);
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({ id: learnings.id })
+          .from(learnings)
+          .where(
+            and(
+              eq(learnings.tenantId, tenantId),
+              inArray(learnings.id, [...ids]),
+              isNotNull(learnings.embedding),
+              eq(learnings.embeddingModel, model),
+            ),
+          )
+          .orderBy(distance, asc(learnings.id))
+          .limit(limit);
+        return rows.map((row) => row.id);
+      });
     },
     async recordUse(ids, at) {
       const unique = [...new Set(ids)];
       if (unique.length === 0) return;
-      await db
-        .update(learnings)
-        .set({ hits: sql`${learnings.hits} + 1`, lastUsedAt: at })
-        .where(inArray(learnings.id, unique));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(learnings)
+          .set({ hits: sql`${learnings.hits} + 1`, lastUsedAt: at })
+          .where(and(eq(learnings.tenantId, tenantId), inArray(learnings.id, unique)));
+      });
     },
     async unusedSince(before, limit) {
       const since = sql`coalesce(${learnings.lastUsedAt}, ${learnings.createdAt})`;
-      const rows = await db
-        .select(rowColumns)
-        .from(learnings)
-        .where(
-          and(eq(learnings.status, "active"), sql`${since} < ${before.toISOString()}::timestamptz`),
-        )
-        .orderBy(since, asc(learnings.id))
-        .limit(limit);
-      return rows.map(toLearning);
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select(rowColumns)
+          .from(learnings)
+          .where(
+            and(
+              eq(learnings.tenantId, tenantId),
+              eq(learnings.status, "active"),
+              sql`${since} < ${before.toISOString()}::timestamptz`,
+            ),
+          )
+          .orderBy(since, asc(learnings.id))
+          .limit(limit);
+        return rows.map(toLearning);
+      });
     },
   };
 }

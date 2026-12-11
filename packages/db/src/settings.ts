@@ -1,5 +1,6 @@
-import { asc, eq, sql } from "drizzle-orm";
-import { settingEvents, settings } from "./schema.js";
+import { and, asc, eq, sql } from "drizzle-orm";
+import { DEFAULT_TENANT_ID, settingEvents, settings } from "./schema.js";
+import { assertTenantId, withTenant } from "./tenant.js";
 import type { Database } from "./usage.js";
 
 /**
@@ -26,11 +27,24 @@ export interface StoredSetting {
 /** One lock for every change: they're rare. */
 const LOCK_KEY = "lgtmoose:settings";
 
-export function postgresSettings(db: Database) {
+export function postgresSettings(db: Database, tenantId: string = DEFAULT_TENANT_ID) {
+  assertTenantId(tenantId);
+  const lockKey = `${LOCK_KEY}:${tenantId}`;
   return {
     /** Every override, by key. */
     async list(): Promise<StoredSetting[]> {
-      return db.select().from(settings).orderBy(asc(settings.key));
+      return withTenant(db, tenantId, (tx) =>
+        tx
+          .select({
+            key: settings.key,
+            value: settings.value,
+            updatedBy: settings.updatedBy,
+            updatedAt: settings.updatedAt,
+          })
+          .from(settings)
+          .where(eq(settings.tenantId, tenantId))
+          .orderBy(asc(settings.key)),
+      );
     },
     /**
      * Sets (`value` given) or removes (`value` undefined) the override for `key`, if `check`,
@@ -44,9 +58,17 @@ export function postgresSettings(db: Database) {
       who: SettingChanger,
       check: (overrides: Record<string, unknown>) => string | undefined,
     ): Promise<{ refused: string } | { before: StoredSetting | undefined }> {
-      return db.transaction(async (tx) => {
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${LOCK_KEY}, 0))`);
-        const rows = await tx.select().from(settings);
+      return withTenant(db, tenantId, async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+        const rows = await tx
+          .select({
+            key: settings.key,
+            value: settings.value,
+            updatedBy: settings.updatedBy,
+            updatedAt: settings.updatedAt,
+          })
+          .from(settings)
+          .where(eq(settings.tenantId, tenantId));
         const overrides: Record<string, unknown> = Object.fromEntries(
           rows.filter((row) => row.key !== key).map((row) => [row.key, row.value]),
         );
@@ -55,11 +77,13 @@ export function postgresSettings(db: Database) {
         if (refused !== undefined) return { refused };
         const login = who.login;
         if (value === undefined) {
-          await tx.delete(settings).where(eq(settings.key, key));
+          await tx
+            .delete(settings)
+            .where(and(eq(settings.tenantId, tenantId), eq(settings.key, key)));
         } else {
           await tx
             .insert(settings)
-            .values({ key, value, updatedBy: login })
+            .values({ tenantId, key, value, updatedBy: login })
             .onConflictDoUpdate({
               target: [settings.tenantId, settings.key],
               set: { value, updatedBy: login, updatedAt: new Date() },
@@ -67,6 +91,7 @@ export function postgresSettings(db: Database) {
         }
         const before = rows.find((row) => row.key === key);
         await tx.insert(settingEvents).values({
+          tenantId,
           key,
           oldValue: before?.value ?? null,
           newValue: value ?? null,
@@ -82,7 +107,10 @@ export function postgresSettings(db: Database) {
 export type PostgresSettings = ReturnType<typeof postgresSettings>;
 
 /** Every override as `{ key: value }`, for `applyRuntimeSettings`. */
-export async function readSettingOverrides(db: Database): Promise<Record<string, unknown>> {
-  const rows = await postgresSettings(db).list();
+export async function readSettingOverrides(
+  db: Database,
+  tenantId: string = DEFAULT_TENANT_ID,
+): Promise<Record<string, unknown>> {
+  const rows = await postgresSettings(db, tenantId).list();
   return Object.fromEntries(rows.map((row) => [row.key, row.value]));
 }

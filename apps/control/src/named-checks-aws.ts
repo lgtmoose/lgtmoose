@@ -1,5 +1,12 @@
 import type { CheckResult } from "@lgtmoose/core";
-import { namedCheckDecisions, namedCheckOverrides, reviewRuns } from "@lgtmoose/db";
+import {
+  DEFAULT_TENANT_ID,
+  assertTenantId,
+  namedCheckDecisions,
+  namedCheckOverrides,
+  reviewRuns,
+  withTenant,
+} from "@lgtmoose/db";
 import { and, asc, eq, gt, notInArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "./database.js";
@@ -18,7 +25,11 @@ const RESULTS = new Set(["pass", "fail", "inconclusive"]);
  * `named_check_decisions`, keyed by the PR's `owner/name` in lowercase and its number. A row with
  * a mode or result the code doesn't know is left out, not trusted.
  */
-export function drizzleNamedCheckStore(db: Db): NamedCheckStore {
+export function drizzleNamedCheckStore(
+  db: Db,
+  tenantId: string = DEFAULT_TENANT_ID,
+): NamedCheckStore {
+  assertTenantId(tenantId);
   /**
    * Holds the PR's named-check lock until the transaction ends, so two decisions recorded for one
    * PR at once (two runs posting) take turns: a delete and insert of the same rows at once would
@@ -26,39 +37,41 @@ export function drizzleNamedCheckStore(db: Db): NamedCheckStore {
    */
   const lockPr = (tx: Pick<Db, "execute">, repo: string, n: number) =>
     tx.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${`lgtmoose:named-checks:${repo.toLowerCase()}#${n}`}, 0))`,
+      sql`select pg_advisory_xact_lock(hashtextextended(${`lgtmoose:named-checks:${tenantId}:${repo.toLowerCase()}#${n}`}, 0))`,
     );
   const pr = (
     table: typeof namedCheckOverrides | typeof namedCheckDecisions,
     repo: string,
     n: number,
-  ) => and(eq(table.repo, repo.toLowerCase()), eq(table.prNumber, n));
+  ) => and(eq(table.tenantId, tenantId), eq(table.repo, repo.toLowerCase()), eq(table.prNumber, n));
   return {
     async overrides(repo, prNumber) {
-      const rows = await db
-        .select()
-        .from(namedCheckOverrides)
-        .where(pr(namedCheckOverrides, repo, prNumber))
-        .orderBy(asc(namedCheckOverrides.updatedAt), asc(namedCheckOverrides.name));
-      return rows
-        .flatMap((row): StoredCheckOverride[] =>
-          MODES.has(row.mode)
-            ? [
-                {
-                  name: row.name,
-                  instruction: row.instruction,
-                  mode: row.mode as StoredCheckOverride["mode"],
-                  login: row.login,
-                },
-              ]
-            : [],
-        )
-        .slice(-MAX_CHECK_OVERRIDES);
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select()
+          .from(namedCheckOverrides)
+          .where(pr(namedCheckOverrides, repo, prNumber))
+          .orderBy(asc(namedCheckOverrides.updatedAt), asc(namedCheckOverrides.name));
+        return rows
+          .flatMap((row): StoredCheckOverride[] =>
+            MODES.has(row.mode)
+              ? [
+                  {
+                    name: row.name,
+                    instruction: row.instruction,
+                    mode: row.mode as StoredCheckOverride["mode"],
+                    login: row.login,
+                  },
+                ]
+              : [],
+          )
+          .slice(-MAX_CHECK_OVERRIDES);
+      });
     },
     async saveOverride(repo, prNumber, override, defined) {
       const names = defined.map((check) => check.name.toLowerCase());
       const name = override.name.toLowerCase();
-      await db.transaction(async (tx) => {
+      await withTenant(db, tenantId, async (tx) => {
         // Checks the base branch no longer defines at all (`defined` includes those turned off):
         // their overrides can never apply again. One turned off keeps its override.
         await tx
@@ -74,6 +87,7 @@ export function drizzleNamedCheckStore(db: Db): NamedCheckStore {
         await tx
           .insert(namedCheckOverrides)
           .values({
+            tenantId,
             repo: repo.toLowerCase(),
             prNumber,
             name,
@@ -98,29 +112,31 @@ export function drizzleNamedCheckStore(db: Db): NamedCheckStore {
       });
     },
     async decided(repo, prNumber) {
-      const rows = await db
-        .select()
-        .from(namedCheckDecisions)
-        .where(pr(namedCheckDecisions, repo, prNumber))
-        .orderBy(asc(namedCheckDecisions.name));
-      return rows.flatMap((row): DecidedCheck[] =>
-        MODES.has(row.mode) && RESULTS.has(row.result)
-          ? [
-              {
-                headSha: row.headSha,
-                base: row.base,
-                name: row.name,
-                instruction: row.instruction,
-                mode: row.mode as DecidedCheck["mode"],
-                result: row.result as CheckResult,
-                overridden: row.overridden,
-              },
-            ]
-          : [],
-      );
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select()
+          .from(namedCheckDecisions)
+          .where(pr(namedCheckDecisions, repo, prNumber))
+          .orderBy(asc(namedCheckDecisions.name));
+        return rows.flatMap((row): DecidedCheck[] =>
+          MODES.has(row.mode) && RESULTS.has(row.result)
+            ? [
+                {
+                  headSha: row.headSha,
+                  base: row.base,
+                  name: row.name,
+                  instruction: row.instruction,
+                  mode: row.mode as DecidedCheck["mode"],
+                  result: row.result as CheckResult,
+                  overridden: row.overridden,
+                },
+              ]
+            : [],
+        );
+      });
     },
     async recordDecision(repo, prNumber, checks, runId) {
-      await db.transaction(async (tx) => {
+      await withTenant(db, tenantId, async (tx) => {
         await lockPr(tx, repo, prNumber);
         // The lock puts the writes in turn, not in order: a run that started before the one whose
         // decision is stored (an older head's, posting late) leaves that decision alone.
@@ -134,6 +150,8 @@ export function drizzleNamedCheckStore(db: Db): NamedCheckStore {
             .where(
               and(
                 pr(namedCheckDecisions, repo, prNumber),
+                eq(reviewRuns.tenantId, tenantId),
+                eq(mine.tenantId, tenantId),
                 gt(reviewRuns.createdAt, mine.createdAt),
               ),
             )
@@ -144,6 +162,7 @@ export function drizzleNamedCheckStore(db: Db): NamedCheckStore {
         if (checks.length === 0) return;
         await tx.insert(namedCheckDecisions).values(
           checks.map((check) => ({
+            tenantId,
             repo: repo.toLowerCase(),
             prNumber,
             headSha: check.headSha,

@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
-import { reviewRuns, spendLedger } from "./schema.js";
+import { DEFAULT_TENANT_ID, reviewRuns, spendLedger } from "./schema.js";
+import { assertTenantId, withTenant } from "./tenant.js";
 import type { Database } from "./usage.js";
 
 /**
@@ -83,7 +84,12 @@ export interface UnsettledRun {
 
 const money = (value: unknown) => Number(value ?? 0);
 
-async function snapshotOf(db: Database, target: SpendTarget, now: Date): Promise<SpendSnapshot> {
+async function snapshotOf(
+  db: Database,
+  tenantId: string,
+  target: SpendTarget,
+  now: Date,
+): Promise<SpendSnapshot> {
   const repo = target.repo.toLowerCase();
   const { month, day } = spendPeriod(now);
   const [totals] = await db
@@ -94,7 +100,13 @@ async function snapshotOf(db: Database, target: SpendTarget, now: Date): Promise
       prDayRuns: sql<number>`count(*) filter (where ${spendLedger.repo} = ${repo} and ${spendLedger.prNumber} = ${target.prNumber} and ${spendLedger.day} = ${day})`,
     })
     .from(spendLedger)
-    .where(and(eq(spendLedger.month, month), eq(spendLedger.kind, MODEL)));
+    .where(
+      and(
+        eq(spendLedger.tenantId, tenantId),
+        eq(spendLedger.month, month),
+        eq(spendLedger.kind, MODEL),
+      ),
+    );
   const [history] = await db
     .select({
       cost: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)`,
@@ -103,6 +115,7 @@ async function snapshotOf(db: Database, target: SpendTarget, now: Date): Promise
     .from(spendLedger)
     .where(
       and(
+        eq(spendLedger.tenantId, tenantId),
         eq(spendLedger.kind, MODEL),
         eq(spendLedger.settled, true),
         gt(spendLedger.createdAt, new Date(now.getTime() - HISTORY_MS)),
@@ -118,10 +131,13 @@ async function snapshotOf(db: Database, target: SpendTarget, now: Date): Promise
   };
 }
 
-export function postgresSpend(db: Database) {
+export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID) {
+  assertTenantId(tenantId);
+  const lockKey = `${LOCK_KEY}:${tenantId}`;
   return {
     /** What's spent now, without reserving: for a check before the clone. */
-    snapshot: (target: SpendTarget, now: Date) => snapshotOf(db, target, now),
+    snapshot: (target: SpendTarget, now: Date) =>
+      withTenant(db, tenantId, (tx) => snapshotOf(tx, tenantId, target, now)),
     /**
      * Reads what's spent and, if `decide` returns a reservation, records it for `runId`, all
      * under the spend lock: another run's reservation is either seen or waits for this one.
@@ -133,15 +149,16 @@ export function postgresSpend(db: Database) {
       now: Date,
       decide: (snapshot: SpendSnapshot) => T,
     ): Promise<{ snapshot: SpendSnapshot; decision: T }> {
-      return db.transaction(async (tx) => {
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${LOCK_KEY}, 0))`);
-        const snapshot = await snapshotOf(tx as unknown as Database, target, now);
+      return withTenant(db, tenantId, async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+        const snapshot = await snapshotOf(tx, tenantId, target, now);
         const decision = decide(snapshot);
         if (decision !== undefined && decision.batches > 0) {
           const { month, day } = spendPeriod(now);
           await tx
             .insert(spendLedger)
             .values({
+              tenantId,
               runId,
               repo: target.repo.toLowerCase(),
               prNumber: target.prNumber,
@@ -180,9 +197,9 @@ export function postgresSpend(db: Database) {
           | undefined,
       ) => SpendReservation | undefined,
     ): Promise<{ settled: boolean; dispatched: DispatchedBatchRow[]; added?: SpendReservation }> {
-      return db.transaction(async (tx) => {
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${LOCK_KEY}, 0))`);
-        const snapshot = await snapshotOf(tx as unknown as Database, target, now);
+      return withTenant(db, tenantId, async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+        const snapshot = await snapshotOf(tx, tenantId, target, now);
         const [before] = await tx
           .select({
             costUsd: spendLedger.costUsd,
@@ -192,7 +209,7 @@ export function postgresSpend(db: Database) {
             day: spendLedger.day,
           })
           .from(spendLedger)
-          .where(eq(spendLedger.runId, runId))
+          .where(and(eq(spendLedger.tenantId, tenantId), eq(spendLedger.runId, runId)))
           .for("update");
         const existing =
           before === undefined
@@ -213,6 +230,7 @@ export function postgresSpend(db: Database) {
         if (before === undefined) {
           const { month, day } = spendPeriod(now);
           await tx.insert(spendLedger).values({
+            tenantId,
             runId,
             repo: target.repo.toLowerCase(),
             prNumber: target.prNumber,
@@ -231,7 +249,7 @@ export function postgresSpend(db: Database) {
               dispatched,
               updatedAt: sql`now()`,
             })
-            .where(eq(spendLedger.runId, runId));
+            .where(and(eq(spendLedger.tenantId, tenantId), eq(spendLedger.runId, runId)));
         }
         return { settled: false, dispatched, added };
       });
@@ -249,8 +267,8 @@ export function postgresSpend(db: Database) {
       capUsd: number,
       now: Date,
     ): Promise<{ reserved: boolean; repoMonthUsd: number }> {
-      return db.transaction(async (tx) => {
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${LOCK_KEY}, 0))`);
+      return withTenant(db, tenantId, async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
         const repo = target.repo.toLowerCase();
         const { month, day } = spendPeriod(now);
         const [totals] = await tx
@@ -258,6 +276,7 @@ export function postgresSpend(db: Database) {
           .from(spendLedger)
           .where(
             and(
+              eq(spendLedger.tenantId, tenantId),
               eq(spendLedger.kind, VERIFY_COMPUTE),
               eq(spendLedger.repo, repo),
               eq(spendLedger.month, month),
@@ -267,12 +286,13 @@ export function postgresSpend(db: Database) {
         const [mine] = await tx
           .select({ runId: spendLedger.runId })
           .from(spendLedger)
-          .where(eq(spendLedger.runId, runId));
+          .where(and(eq(spendLedger.tenantId, tenantId), eq(spendLedger.runId, runId)));
         if (mine !== undefined) return { reserved: true, repoMonthUsd };
         if (repoMonthUsd + costUsd > capUsd) return { reserved: false, repoMonthUsd };
         await tx
           .insert(spendLedger)
           .values({
+            tenantId,
             runId,
             repo,
             prNumber: target.prNumber,
@@ -296,7 +316,7 @@ export function postgresSpend(db: Database) {
     ): Promise<
       { repo: string; month: string; reservedUsd: number; wasSettled: boolean } | undefined
     > {
-      return db.transaction(async (tx) => {
+      return withTenant(db, tenantId, async (tx) => {
         const [before] = await tx
           .select({
             repo: spendLedger.repo,
@@ -305,13 +325,13 @@ export function postgresSpend(db: Database) {
             settled: spendLedger.settled,
           })
           .from(spendLedger)
-          .where(eq(spendLedger.runId, runId))
+          .where(and(eq(spendLedger.tenantId, tenantId), eq(spendLedger.runId, runId)))
           .for("update");
         if (before === undefined) return undefined;
         await tx
           .update(spendLedger)
           .set({ costUsd: costUsd.toFixed(4), settled: true, updatedAt: sql`now()` })
-          .where(eq(spendLedger.runId, runId));
+          .where(and(eq(spendLedger.tenantId, tenantId), eq(spendLedger.runId, runId)));
         return {
           repo: before.repo,
           month: before.month,
@@ -325,33 +345,41 @@ export function postgresSpend(db: Database) {
      * runs a newer push stopped, or that failed after their batches ran.
      */
     async unsettled(before: Date, limit: number): Promise<UnsettledRun[]> {
-      const rows = await db
-        .select({
-          runId: spendLedger.runId,
-          costUsd: spendLedger.costUsd,
-          batches: spendLedger.batches,
-          dispatched: spendLedger.dispatched,
-        })
-        .from(spendLedger)
-        .where(
-          and(
-            eq(spendLedger.kind, MODEL),
-            eq(spendLedger.settled, false),
-            lt(spendLedger.createdAt, before),
-          ),
-        )
-        .orderBy(asc(spendLedger.createdAt))
-        .limit(limit);
-      return rows.map((row) => ({
-        runId: row.runId,
-        costUsd: money(row.costUsd),
-        batches: row.batches,
-        dispatched: row.dispatched,
-      }));
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({
+            runId: spendLedger.runId,
+            costUsd: spendLedger.costUsd,
+            batches: spendLedger.batches,
+            dispatched: spendLedger.dispatched,
+          })
+          .from(spendLedger)
+          .where(
+            and(
+              eq(spendLedger.tenantId, tenantId),
+              eq(spendLedger.kind, MODEL),
+              eq(spendLedger.settled, false),
+              lt(spendLedger.createdAt, before),
+            ),
+          )
+          .orderBy(asc(spendLedger.createdAt))
+          .limit(limit);
+        return rows.map((row) => ({
+          runId: row.runId,
+          costUsd: money(row.costUsd),
+          batches: row.batches,
+          dispatched: row.dispatched,
+        }));
+      });
     },
     /** Records the cap that kept batches of the run from running. */
     async markCapped(runId: string, kind: string): Promise<void> {
-      await db.update(reviewRuns).set({ spendCap: kind }).where(eq(reviewRuns.id, runId));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(reviewRuns)
+          .set({ spendCap: kind })
+          .where(and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.id, runId)));
+      });
     },
     /**
      * The cap on the PR's latest posted run at `headSha` other than `exceptRunId`, if that run
@@ -362,53 +390,65 @@ export function postgresSpend(db: Database) {
       headSha: string,
       exceptRunId: string,
     ): Promise<string | undefined> {
-      const [latest] = await db
-        .select({ spendCap: reviewRuns.spendCap })
-        .from(reviewRuns)
-        .where(
-          and(
-            eq(reviewRuns.pullRequestId, pullRequestId),
-            eq(reviewRuns.headSha, headSha),
-            ne(reviewRuns.id, exceptRunId),
-            eq(reviewRuns.status, "succeeded"),
-          ),
-        )
-        .orderBy(desc(reviewRuns.createdAt))
-        .limit(1);
-      return latest?.spendCap ?? undefined;
+      return withTenant(db, tenantId, async (tx) => {
+        const [latest] = await tx
+          .select({ spendCap: reviewRuns.spendCap })
+          .from(reviewRuns)
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.pullRequestId, pullRequestId),
+              eq(reviewRuns.headSha, headSha),
+              ne(reviewRuns.id, exceptRunId),
+              eq(reviewRuns.status, "succeeded"),
+            ),
+          )
+          .orderBy(desc(reviewRuns.createdAt))
+          .limit(1);
+        return latest?.spendCap ?? undefined;
+      });
     },
     /** This month's spend for the deployment and for each of `repos` (lower-cased keys). */
     async monthTotals(
       repos: readonly string[],
       now: Date,
     ): Promise<{ monthUsd: number; repos: Map<string, number> }> {
-      const { month } = spendPeriod(now);
-      const [all] = await db
-        .select({ cost: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)` })
-        .from(spendLedger)
-        .where(and(eq(spendLedger.month, month), eq(spendLedger.kind, MODEL)));
-      const lowered = [...new Set(repos.map((repo) => repo.toLowerCase()))];
-      const rows =
-        lowered.length === 0
-          ? []
-          : await db
-              .select({
-                repo: spendLedger.repo,
-                cost: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)`,
-              })
-              .from(spendLedger)
-              .where(
-                and(
-                  eq(spendLedger.month, month),
-                  eq(spendLedger.kind, MODEL),
-                  inArray(spendLedger.repo, lowered),
-                ),
-              )
-              .groupBy(spendLedger.repo);
-      return {
-        monthUsd: money(all?.cost),
-        repos: new Map(rows.map((row) => [row.repo, money(row.cost)])),
-      };
+      return withTenant(db, tenantId, async (tx) => {
+        const { month } = spendPeriod(now);
+        const [all] = await tx
+          .select({ cost: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)` })
+          .from(spendLedger)
+          .where(
+            and(
+              eq(spendLedger.tenantId, tenantId),
+              eq(spendLedger.month, month),
+              eq(spendLedger.kind, MODEL),
+            ),
+          );
+        const lowered = [...new Set(repos.map((repo) => repo.toLowerCase()))];
+        const rows =
+          lowered.length === 0
+            ? []
+            : await tx
+                .select({
+                  repo: spendLedger.repo,
+                  cost: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)`,
+                })
+                .from(spendLedger)
+                .where(
+                  and(
+                    eq(spendLedger.tenantId, tenantId),
+                    eq(spendLedger.month, month),
+                    eq(spendLedger.kind, MODEL),
+                    inArray(spendLedger.repo, lowered),
+                  ),
+                )
+                .groupBy(spendLedger.repo);
+        return {
+          monthUsd: money(all?.cost),
+          repos: new Map(rows.map((row) => [row.repo, money(row.cost)])),
+        };
+      });
     },
   };
 }

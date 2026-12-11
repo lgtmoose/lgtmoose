@@ -1,4 +1,11 @@
-import { pullRequestDispatches, pullRequests, reviewRuns } from "@lgtmoose/db";
+import {
+  DEFAULT_TENANT_ID,
+  assertTenantId,
+  pullRequestDispatches,
+  pullRequests,
+  reviewRuns,
+  withTenant,
+} from "@lgtmoose/db";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { TurnedAwayReason } from "@lgtmoose/core";
 import type { Db } from "./database.js";
@@ -84,86 +91,93 @@ export interface WaitingStore {
 }
 
 /** The store on the database: each PR's newest run, and when its wait began. */
-export function drizzleWaitingStore(db: Db): WaitingStore {
+export function drizzleWaitingStore(db: Db, tenantId: string = DEFAULT_TENANT_ID): WaitingStore {
+  assertTenantId(tenantId);
   const runOrder = sql`coalesce(${reviewRuns.eventAt}, ${reviewRuns.createdAt})`;
   return {
     async waitingOnCredentials(repos, limit) {
       if (repos.length === 0) return [];
-      const newest = await db
-        .selectDistinctOn([reviewRuns.pullRequestId], {
-          pullRequestId: reviewRuns.pullRequestId,
-          repo: pullRequests.repo,
-          number: pullRequests.number,
-          author: pullRequests.author,
-          authorId: pullRequests.authorId,
-          status: reviewRuns.status,
-          turnedAway: reviewRuns.turnedAway,
-          requeuedAt: reviewRuns.credentialsRequeuedAt,
-        })
-        .from(reviewRuns)
-        .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
-        // Closed PRs aren't waiting on anything.
-        .leftJoin(
-          pullRequestDispatches,
-          and(
-            eq(pullRequestDispatches.repo, sql`lower(${pullRequests.repo})`),
-            eq(pullRequestDispatches.number, pullRequests.number),
-          ),
-        )
-        .where(
-          and(
-            inArray(sql`lower(${pullRequests.repo})`, [...repos]),
-            isNull(pullRequestDispatches.closedAt),
-            // Drafts, skip-labelled PRs and closed ones the reconciler no longer saw open, which
-            // it doesn't review either (`recordOutOfReview`).
-            eq(pullRequests.outOfReview, false),
-            decidesCredentialsWait,
-          ),
-        )
-        .orderBy(reviewRuns.pullRequestId, desc(runOrder));
-      const waiting = newest.filter(reviewWaitsOnCredentials);
-      if (waiting.length === 0) return [];
-      // Since the first of the PR's turned-away runs after its last run that wasn't one.
-      const runs = await db
-        .select({
-          pullRequestId: reviewRuns.pullRequestId,
-          status: reviewRuns.status,
-          turnedAway: reviewRuns.turnedAway,
-          eventAt: reviewRuns.eventAt,
-          createdAt: reviewRuns.createdAt,
-        })
-        .from(reviewRuns)
-        .where(
-          and(
-            inArray(
-              reviewRuns.pullRequestId,
-              waiting.map((row) => row.pullRequestId),
+      return withTenant(db, tenantId, async (tx) => {
+        const newest = await tx
+          .selectDistinctOn([reviewRuns.pullRequestId], {
+            pullRequestId: reviewRuns.pullRequestId,
+            repo: pullRequests.repo,
+            number: pullRequests.number,
+            author: pullRequests.author,
+            authorId: pullRequests.authorId,
+            status: reviewRuns.status,
+            turnedAway: reviewRuns.turnedAway,
+            requeuedAt: reviewRuns.credentialsRequeuedAt,
+          })
+          .from(reviewRuns)
+          .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+          // Closed PRs aren't waiting on anything.
+          .leftJoin(
+            pullRequestDispatches,
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, sql`lower(${pullRequests.repo})`),
+              eq(pullRequestDispatches.number, pullRequests.number),
             ),
-            decidesCredentialsWait,
-          ),
-        )
-        .orderBy(reviewRuns.pullRequestId, desc(runOrder));
-      const since = new Map<string, Date>();
-      const done = new Set<string>();
-      for (const run of runs) {
-        if (done.has(run.pullRequestId)) continue;
-        if (run.status !== "turned_away" || run.turnedAway !== "credentials_required") {
-          done.add(run.pullRequestId);
-          continue;
+          )
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(pullRequests.tenantId, tenantId),
+              inArray(sql`lower(${pullRequests.repo})`, [...repos]),
+              isNull(pullRequestDispatches.closedAt),
+              // Drafts, skip-labelled PRs and closed ones the reconciler no longer saw open, which
+              // it doesn't review either (`recordOutOfReview`).
+              eq(pullRequests.outOfReview, false),
+              decidesCredentialsWait,
+            ),
+          )
+          .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+        const waiting = newest.filter(reviewWaitsOnCredentials);
+        if (waiting.length === 0) return [];
+        // Since the first of the PR's turned-away runs after its last run that wasn't one.
+        const runs = await tx
+          .select({
+            pullRequestId: reviewRuns.pullRequestId,
+            status: reviewRuns.status,
+            turnedAway: reviewRuns.turnedAway,
+            eventAt: reviewRuns.eventAt,
+            createdAt: reviewRuns.createdAt,
+          })
+          .from(reviewRuns)
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              inArray(
+                reviewRuns.pullRequestId,
+                waiting.map((row) => row.pullRequestId),
+              ),
+              decidesCredentialsWait,
+            ),
+          )
+          .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+        const since = new Map<string, Date>();
+        const done = new Set<string>();
+        for (const run of runs) {
+          if (done.has(run.pullRequestId)) continue;
+          if (run.status !== "turned_away" || run.turnedAway !== "credentials_required") {
+            done.add(run.pullRequestId);
+            continue;
+          }
+          // The run's own time, as the runs are ordered (`runOrder`).
+          since.set(run.pullRequestId, run.eventAt ?? run.createdAt);
         }
-        // The run's own time, as the runs are ordered (`runOrder`).
-        since.set(run.pullRequestId, run.eventAt ?? run.createdAt);
-      }
-      return waiting
-        .map((row) => ({
-          repo: row.repo,
-          number: row.number,
-          author: row.author,
-          authorId: row.authorId ?? undefined,
-          since: since.get(row.pullRequestId) ?? new Date(0),
-        }))
-        .sort((a, b) => a.since.getTime() - b.since.getTime())
-        .slice(0, limit);
+        return waiting
+          .map((row) => ({
+            repo: row.repo,
+            number: row.number,
+            author: row.author,
+            authorId: row.authorId ?? undefined,
+            since: since.get(row.pullRequestId) ?? new Date(0),
+          }))
+          .sort((a, b) => a.since.getTime() - b.since.getTime())
+          .slice(0, limit);
+      });
     },
   };
 }

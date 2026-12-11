@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -10,8 +11,9 @@ import {
   postgresExecutions,
 } from "./local.js";
 import { postgresRunners, runExclusive } from "./runners.js";
-import { pullRequests, reviewRuns } from "./schema.js";
+import { pullRequests, reviewRuns, tenants } from "./schema.js";
 import { postgresSpend } from "./spend.js";
+import { TENANT_SETTING, withTenant } from "./tenant.js";
 import { MIGRATIONS_FOLDER, runMigrations } from "./migrate.js";
 
 /**
@@ -329,5 +331,110 @@ describe.skipIf(adminUrl === undefined)("local stand-ins on Postgres", () => {
         admin.release();
       }
     }
+  });
+
+  it("sets app.tenant_id inside withTenant and resets it on the pooled connection after commit and rollback", async () => {
+    const singlePool = new pg.Pool({ connectionString: databaseUrl(), max: 1 });
+    singlePool.on("error", onError);
+    try {
+      const db = drizzle({ client: singlePool });
+      const tenantA = "11111111-1111-4111-8111-111111111111";
+      const tenantB = "22222222-2222-4222-8222-222222222222";
+      const readSetting = async (executor: { execute: typeof db.execute }) => {
+        const res = (await executor.execute(
+          sql`select pg_backend_pid() as pid, current_setting(${TENANT_SETTING}, true) as val`,
+        )) as unknown as { rows: { pid: number; val: string | null }[] };
+        return res.rows[0];
+      };
+
+      const before = await readSetting(db);
+      expect(before?.val === null || before?.val === "").toBe(true);
+
+      const inside = await withTenant(db, tenantA, async (tx) => readSetting(tx));
+      expect(inside?.pid).toBe(before?.pid);
+      expect(inside?.val).toBe(tenantA);
+
+      const afterCommit = await readSetting(db);
+      expect(afterCommit?.pid).toBe(before?.pid);
+      expect(afterCommit?.val === null || afterCommit?.val === "").toBe(true);
+
+      await expect(
+        withTenant(db, tenantB, async (tx) => {
+          const row = await readSetting(tx);
+          expect(row?.pid).toBe(before?.pid);
+          expect(row?.val).toBe(tenantB);
+          throw new Error("rollback test");
+        }),
+      ).rejects.toThrow("rollback test");
+
+      const afterRollback = await readSetting(db);
+      expect(afterRollback?.pid).toBe(before?.pid);
+      expect(afterRollback?.val === null || afterRollback?.val === "").toBe(true);
+    } finally {
+      await singlePool.end();
+    }
+  });
+
+  it("isolates concurrent postgresExecutions and PostgresQueue operations across two tenants", async () => {
+    const db = drizzle({ client: pool });
+    const tenantA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const tenantB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    await db
+      .insert(tenants)
+      .values([
+        {
+          id: tenantA,
+          githubInstallationId: 2001,
+          login: "conc-a",
+          accountType: "Organization",
+          plan: "pro",
+        },
+        {
+          id: tenantB,
+          githubInstallationId: 2002,
+          login: "conc-b",
+          accountType: "Organization",
+          plan: "pro",
+        },
+      ])
+      .onConflictDoNothing();
+
+    const execA = postgresExecutions(db, tenantA);
+    const execB = postgresExecutions(db, tenantB);
+    const queueA = new PostgresQueue(db, "conc-mt", tenantA);
+    const queueB = new PostgresQueue(db, "conc-mt", tenantB);
+
+    const [startA, startB] = await Promise.all([
+      Promise.all(
+        Array.from({ length: 5 }, (_, i) => execA.start(`shared-${i}`, { tenant: "a", i })),
+      ),
+      Promise.all(
+        Array.from({ length: 5 }, (_, i) => execB.start(`shared-${i}`, { tenant: "b", i })),
+      ),
+    ]);
+    expect(startA.every((r) => r.started)).toBe(true);
+    expect(startB.every((r) => r.started)).toBe(true);
+
+    const [claimsA, claimsB] = await Promise.all([
+      execA.claim("runner-a", 10),
+      execB.claim("runner-b", 10),
+    ]);
+    expect(claimsA).toHaveLength(5);
+    expect(claimsB).toHaveLength(5);
+    expect(claimsA.every((e) => e.arn.startsWith(`local:execution:${tenantA}:`))).toBe(true);
+    expect(claimsB.every((e) => e.arn.startsWith(`local:execution:${tenantB}:`))).toBe(true);
+
+    const sendSeq = async (queue: PostgresQueue, prefix: string) => {
+      for (let i = 0; i < 4; i += 1) {
+        await queue.send({ groupId: "org/repo#1", dedupeId: `d-${i}`, body: `${prefix}-${i}` });
+      }
+    };
+    await Promise.all([sendSeq(queueA, "a"), sendSeq(queueB, "b")]);
+    const [recvA, recvB] = await Promise.all([
+      queueA.receive(10, 60_000),
+      queueB.receive(10, 60_000),
+    ]);
+    expect(recvA.map((m) => m.body)).toEqual(["a-0"]);
+    expect(recvB.map((m) => m.body)).toEqual(["b-0"]);
   });
 });

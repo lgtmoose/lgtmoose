@@ -7,9 +7,15 @@ import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { PostgresQueue, postgresArtifactStore, postgresExecutions } from "./local.js";
+import {
+  PostgresQueue,
+  localExecutionArn,
+  postgresArtifactStore,
+  postgresExecutions,
+} from "./local.js";
 import { MIGRATIONS_FOLDER } from "./migrate.js";
 import { postgresRunners } from "./runners.js";
+import { DEFAULT_TENANT_ID, tenants } from "./schema.js";
 
 const client = new PGlite({ extensions: { vector } });
 const db = drizzle(client);
@@ -248,5 +254,109 @@ describe("postgresExecutions", () => {
     await runners.register("runner-b", "host-b");
     expect(await runners.pruneStale(60_000)).toBe(1);
     expect(await runners.live(60_000)).toEqual(new Set(["runner-b"]));
+  });
+});
+
+describe("multi-tenant local stand-ins", () => {
+  const TENANT_A = "11111111-1111-4111-8111-111111111111";
+  const TENANT_B = "22222222-2222-4222-8222-222222222222";
+
+  beforeAll(async () => {
+    await db
+      .insert(tenants)
+      .values([
+        {
+          id: TENANT_A,
+          githubInstallationId: 1001,
+          login: "tenant-a",
+          accountType: "Organization",
+          plan: "pro",
+        },
+        {
+          id: TENANT_B,
+          githubInstallationId: 1002,
+          login: "tenant-b",
+          accountType: "Organization",
+          plan: "pro",
+        },
+      ])
+      .onConflictDoNothing();
+  });
+
+  it("computes localExecutionArn for DEFAULT_TENANT_ID and named tenants, and rejects bad tenant IDs", () => {
+    expect(localExecutionArn("pr-1")).toBe("local:execution:pr-1");
+    expect(localExecutionArn("pr-1", DEFAULT_TENANT_ID)).toBe("local:execution:pr-1");
+    expect(localExecutionArn("pr-1", TENANT_B)).toBe(`local:execution:${TENANT_B}:pr-1`);
+    expect(() => localExecutionArn("pr-1", "invalid")).toThrow(/Invalid tenant ID/);
+    expect(() => new PostgresQueue(db, "jobs", "invalid")).toThrow(/Invalid tenant ID/);
+    expect(() => postgresArtifactStore(db, "invalid")).toThrow(/Invalid tenant ID/);
+    expect(() => postgresExecutions(db, "invalid")).toThrow(/Invalid tenant ID/);
+  });
+
+  it("isolates PostgresQueue messages and head-of-line group blocking across tenants", async () => {
+    const queueA = new PostgresQueue(db, "mt-jobs", TENANT_A);
+    const queueB = new PostgresQueue(db, "mt-jobs", TENANT_B);
+    const deadA = new PostgresQueue(db, "mt-dead", TENANT_A);
+    const deadB = new PostgresQueue(db, "mt-dead", TENANT_B);
+
+    // Same groupId and dedupeId across two tenants must not collide or block each other.
+    expect(await queueA.send({ groupId: "acme/shop#1", dedupeId: "d-1", body: "a1" })).toBe(true);
+    expect(await queueB.send({ groupId: "acme/shop#1", dedupeId: "d-1", body: "b1" })).toBe(true);
+
+    // Tenant A locks acme/shop#1; tenant B can still receive its own acme/shop#1 message.
+    const takenA = await queueA.receive(10, 60_000);
+    expect(takenA.map((m) => m.body)).toEqual(["a1"]);
+
+    const takenB = await queueB.receive(10, 60_000);
+    expect(takenB.map((m) => m.body)).toEqual(["b1"]);
+
+    // Dead-lettering in tenant A stays isolated from tenant B.
+    if (takenA[0] === undefined) throw new Error("missing A");
+    await queueA.deadLetter(takenA[0], deadA, "bad");
+    expect((await deadA.receive(10, 60_000)).map((m) => JSON.parse(m.body).body)).toEqual(["a1"]);
+    expect(await deadB.receive(10, 60_000)).toEqual([]);
+
+    if (takenB[0] === undefined) throw new Error("missing B");
+    await queueB.ack(takenB[0].id);
+    expect(await queueA.prune(-1)).toBe(1);
+    expect(await queueB.prune(-1)).toBe(1);
+  });
+
+  it("isolates postgresArtifactStore keys across tenants", async () => {
+    const storeA = postgresArtifactStore(db, TENANT_A);
+    const storeB = postgresArtifactStore(db, TENANT_B);
+
+    const etagA = await storeA.createText("claims/lock", "from-a");
+    const etagB = await storeB.createText("claims/lock", "from-b");
+    expect(etagA).toBeDefined();
+    expect(etagB).toBeDefined();
+    expect(etagA).not.toBe(etagB);
+
+    expect(await storeA.getText("claims/lock")).toBe("from-a");
+    expect(await storeB.getText("claims/lock")).toBe("from-b");
+
+    // Replacing/deleting in tenant A does not affect tenant B's key.
+    await storeA.delete("claims/lock");
+    expect(await storeA.getText("claims/lock")).toBeUndefined();
+    expect(await storeB.getText("claims/lock")).toBe("from-b");
+  });
+
+  it("isolates postgresExecutions with the same execution name across tenants", async () => {
+    const execA = postgresExecutions(db, TENANT_A);
+    const execB = postgresExecutions(db, TENANT_B);
+
+    expect(execA.arnOf("pr-1")).toBe(`local:execution:${TENANT_A}:pr-1`);
+    expect(execB.arnOf("pr-1")).toBe(`local:execution:${TENANT_B}:pr-1`);
+
+    expect(await execA.start("pr-1", { tenant: "a" })).toEqual({ started: true });
+    expect(await execB.start("pr-1", { tenant: "b" })).toEqual({ started: true });
+
+    const claimedA = await execA.claim("runner-mt", 10);
+    expect(claimedA.map((e) => e.arn)).toEqual([execA.arnOf("pr-1")]);
+    expect(await execB.status(execB.arnOf("pr-1"))).toBe("RUNNING");
+
+    await execA.finish(execA.arnOf("pr-1"), "SUCCEEDED");
+    expect(await execA.status(execA.arnOf("pr-1"))).toBe("SUCCEEDED");
+    expect(await execB.status(execB.arnOf("pr-1"))).toBe("RUNNING");
   });
 });
