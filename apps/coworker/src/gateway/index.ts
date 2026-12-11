@@ -16,3 +16,13 @@ export {
   type PgRunStore,
   type RunOptions,
 } from "./runs.js";
+export {
+  connectHttp,
+  createMcpSource,
+  MAX_TOOL_PAGES,
+  type HttpConnectionOptions,
+  type McpCallResult,
+  type McpConnection,
+  type McpSourceConfig,
+  type McpTool,
+} from "./mcp-source.js";

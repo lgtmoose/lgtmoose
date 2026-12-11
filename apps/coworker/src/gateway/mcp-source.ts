@@ -1,0 +1,157 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+import type { LabelledField, Principal, ToolDescriptor } from "../contracts/index.js";
+import type { ToolSource } from "./gateway.js";
+
+/** A tool as an MCP server lists it: the parts the gateway reads. */
+export interface McpTool {
+  readonly name: string;
+  readonly description?: string | undefined;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly annotations?:
+    | {
+        readonly readOnlyHint?: boolean | undefined;
+        readonly destructiveHint?: boolean | undefined;
+      }
+    | undefined;
+}
+
+/** A tool call's result as an MCP server sends it: the parts the gateway reads. */
+export interface McpCallResult {
+  readonly isError?: boolean | undefined;
+  readonly structuredContent?: Readonly<Record<string, unknown>> | undefined;
+  readonly content?: readonly unknown[] | undefined;
+}
+
+/** One open connection to an MCP server, for one person. */
+export interface McpConnection {
+  listTools(cursor: string | undefined): Promise<{
+    readonly tools: readonly McpTool[];
+    readonly nextCursor?: string | undefined;
+  }>;
+  callTool(name: string, args: Readonly<Record<string, unknown>>): Promise<McpCallResult>;
+  close(): Promise<void>;
+}
+
+export interface McpSourceConfig {
+  /** The source's short name, the prefix of its tools' gateway names: `linear`, `sentry`. */
+  readonly name: string;
+  /** Opens a connection for this person, with the credential the source uses for them. */
+  connect(principal: Principal): Promise<McpConnection>;
+  /** Labels each field of a result. The label comes from the source, never from the model. */
+  label(principal: Principal, tool: string, result: unknown): readonly LabelledField[];
+}
+
+/** A server that pages its tool list past this many pages is cut off there. */
+export const MAX_TOOL_PAGES = 20;
+
+/**
+ * A tool source backed by an MCP server. Each call opens a connection for the person and closes it.
+ *
+ * A tool is read-only only when the server marks it `readOnlyHint: true` and not
+ * `destructiveHint: true`; anything else, an unmarked tool included, is treated as a write, which
+ * the gateway refuses. A call the server answers with `isError` throws, so the gateway reports it
+ * as `tool-failed`. A result is the server's `structuredContent` when it sends one, else its
+ * `content` blocks, as `{ content }`.
+ */
+export function createMcpSource(config: McpSourceConfig): ToolSource {
+  return {
+    name: config.name,
+
+    async listTools(principal) {
+      return withConnection(config, principal, async (connection) => {
+        const tools: ToolDescriptor[] = [];
+        let cursor: string | undefined;
+        for (let page = 0; page < MAX_TOOL_PAGES; page++) {
+          const listed = await connection.listTools(cursor);
+          tools.push(...listed.tools.map(describeTool));
+          cursor = listed.nextCursor;
+          if (cursor === undefined || cursor === "") break;
+        }
+        return tools;
+      });
+    },
+
+    async call(principal, tool, args) {
+      return withConnection(config, principal, async (connection) => {
+        const result = await connection.callTool(tool, args);
+        if (result.isError === true) throw new Error(`The tool ${tool} reported an error.`);
+        return result.structuredContent ?? { content: result.content ?? [] };
+      });
+    },
+
+    label: (principal, tool, result) => config.label(principal, tool, result),
+  };
+}
+
+async function withConnection<T>(
+  config: McpSourceConfig,
+  principal: Principal,
+  use: (connection: McpConnection) => Promise<T>,
+): Promise<T> {
+  const connection = await config.connect(principal);
+  try {
+    return await use(connection);
+  } finally {
+    await connection.close().catch(() => undefined);
+  }
+}
+
+function describeTool(tool: McpTool): ToolDescriptor {
+  return {
+    name: tool.name,
+    description: tool.description ?? "",
+    inputSchema: tool.inputSchema,
+    readOnly: tool.annotations?.readOnlyHint === true && tool.annotations.destructiveHint !== true,
+  };
+}
+
+export interface HttpConnectionOptions {
+  /** The server's Streamable HTTP endpoint. */
+  readonly url: URL;
+  /** Request headers, such as `Authorization`, for this person's credential. */
+  readonly headers: Readonly<Record<string, string>>;
+  /** How long one request may take. */
+  readonly timeoutMs: number;
+}
+
+/**
+ * Opens a connection over Streamable HTTP with the MCP SDK. Redirects are followed only within the
+ * server's origin (the SDK's default), so the credential isn't sent to another host. Closing it ends
+ * the server's session, waiting at most `timeoutMs` for the server. A connect that fails leaves its
+ * session to the server's own expiry. `timeoutMs` bounds each request; it doesn't bound the
+ * notification the SDK sends after `initialize`.
+ */
+export async function connectHttp(options: HttpConnectionOptions): Promise<McpConnection> {
+  const transport = new StreamableHTTPClientTransport(options.url, {
+    requestInit: { headers: { ...options.headers } },
+    redirectPolicy: "same-origin",
+  });
+  const client = new Client({ name: "lgtmoose-coworker", version: "0.0.0" });
+  const request = { timeout: options.timeoutMs };
+  await client.connect(transport, request);
+  return {
+    async listTools(cursor) {
+      return client.listTools(cursor === undefined ? {} : { cursor }, request);
+    },
+    async callTool(name, args) {
+      return (await client.callTool(
+        { name, arguments: { ...args } },
+        undefined,
+        request,
+      )) as McpCallResult;
+    },
+    async close() {
+      // Ends the server's session (an HTTP DELETE) before the client aborts its requests. The
+      // DELETE gets one request's time; then closing the client aborts it.
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        transport.terminateSession().catch(() => undefined),
+        new Promise((done) => (timer = setTimeout(done, options.timeoutMs))),
+      ]);
+      clearTimeout(timer);
+      await client.close();
+    },
+  };
+}

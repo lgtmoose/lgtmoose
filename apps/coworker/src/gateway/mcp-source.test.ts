@@ -1,0 +1,200 @@
+import { randomUUID } from "node:crypto";
+import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+
+import type { Principal } from "../contracts/index.js";
+import {
+  connectHttp,
+  createMcpSource,
+  MAX_TOOL_PAGES,
+  type McpConnection,
+  type McpTool,
+} from "./index.js";
+
+const principal = {} as Principal;
+
+function fakeConnection(overrides: Partial<McpConnection> = {}) {
+  const opened = { count: 0, closed: 0 };
+  const connection: McpConnection = {
+    listTools: async () => ({ tools: [] }),
+    callTool: async () => ({ content: [] }),
+    close: async () => {
+      opened.closed++;
+    },
+    ...overrides,
+  };
+  return { opened, connect: async () => (opened.count++, connection) };
+}
+
+const tool = (name: string, annotations?: McpTool["annotations"]): McpTool => ({
+  name,
+  inputSchema: { type: "object" },
+  annotations,
+});
+
+describe("an MCP tool source", () => {
+  it("treats a tool as read-only only when the server marks it so and not destructive", async () => {
+    const { connect } = fakeConnection({
+      listTools: async () => ({
+        tools: [
+          tool("read", { readOnlyHint: true }),
+          tool("unmarked"),
+          tool("write", { readOnlyHint: false }),
+          tool("both", { readOnlyHint: true, destructiveHint: true }),
+        ],
+      }),
+    });
+    const source = createMcpSource({ name: "linear", connect, label: () => [] });
+    const tools = await source.listTools(principal);
+    expect(tools.map((t) => [t.name, t.readOnly])).toEqual([
+      ["read", true],
+      ["unmarked", false],
+      ["write", false],
+      ["both", false],
+    ]);
+    expect(tools[0]).toMatchObject({ description: "", inputSchema: { type: "object" } });
+  });
+
+  it("follows the tool list's pages, up to a limit", async () => {
+    const asked: (string | undefined)[] = [];
+    const paged = fakeConnection({
+      listTools: async (cursor) => {
+        asked.push(cursor);
+        return cursor === undefined
+          ? { tools: [tool("a")], nextCursor: "2" }
+          : { tools: [tool("b")] };
+      },
+    });
+    const source = createMcpSource({ name: "s", connect: paged.connect, label: () => [] });
+    expect((await source.listTools(principal)).map((t) => t.name)).toEqual(["a", "b"]);
+    expect(asked).toEqual([undefined, "2"]);
+
+    let pages = 0;
+    const endless = fakeConnection({
+      listTools: async () => ({ tools: [tool(`t${pages++}`)], nextCursor: "more" }),
+    });
+    const looping = createMcpSource({ name: "s", connect: endless.connect, label: () => [] });
+    expect(await looping.listTools(principal)).toHaveLength(MAX_TOOL_PAGES);
+  });
+
+  it("returns structured content, else the content blocks, and throws on an error result", async () => {
+    const results = [
+      { structuredContent: { id: "NIC-1" }, content: [{ type: "text", text: "ignored" }] },
+      { content: [{ type: "text", text: "hello" }] },
+      { isError: true, content: [{ type: "text", text: "boom" }] },
+    ];
+    const { connect, opened } = fakeConnection({ callTool: async () => results.shift()! });
+    const source = createMcpSource({ name: "s", connect, label: () => [] });
+    expect(await source.call(principal, "t", {})).toEqual({ id: "NIC-1" });
+    expect(await source.call(principal, "t", {})).toEqual({
+      content: [{ type: "text", text: "hello" }],
+    });
+    await expect(source.call(principal, "t", {})).rejects.toThrow("reported an error");
+    expect(opened).toEqual({ count: 3, closed: 3 });
+  });
+
+  it("closes the connection when a call throws, and a failed close doesn't hide the result", async () => {
+    const { connect, opened } = fakeConnection({
+      callTool: async () => {
+        throw new Error("network");
+      },
+    });
+    const source = createMcpSource({ name: "s", connect, label: () => [] });
+    await expect(source.call(principal, "t", {})).rejects.toThrow("network");
+    expect(opened.closed).toBe(1);
+
+    const flaky = fakeConnection({
+      callTool: async () => ({ structuredContent: { ok: 1 } }),
+      close: async () => {
+        throw new Error("close failed");
+      },
+    });
+    const other = createMcpSource({ name: "s", connect: flaky.connect, label: () => [] });
+    expect(await other.call(principal, "t", {})).toEqual({ ok: 1 });
+  });
+});
+
+describe("connecting over Streamable HTTP", () => {
+  let server: Server | undefined;
+  afterEach(
+    () =>
+      new Promise<void>((done) => {
+        if (!server) return done();
+        server.close(() => done());
+        server.closeAllConnections();
+      }),
+  );
+
+  /** Stateless by default; with a session id generator, one session at a time. */
+  async function serve(
+    sessionIds?: () => string,
+    { hangOnDelete = false } = {},
+  ): Promise<{ url: URL; seen: { method: string; headers: IncomingHttpHeaders }[] }> {
+    const seen: { method: string; headers: IncomingHttpHeaders }[] = [];
+    let session: StreamableHTTPServerTransport | undefined;
+    server = createServer((req, res) => {
+      seen.push({ method: req.method ?? "", headers: req.headers });
+      if (hangOnDelete && req.method === "DELETE") return;
+      if (session !== undefined) {
+        void session.handleRequest(req, res);
+        return;
+      }
+      const mcp = new McpServer({ name: "test", version: "1.0.0" });
+      mcp.registerTool(
+        "get_issue",
+        {
+          description: "Reads an issue.",
+          inputSchema: { id: z.string() },
+          annotations: { readOnlyHint: true },
+        },
+        async ({ id }) => ({ content: [{ type: "text", text: `issue ${id}` }] }),
+      );
+      const transport = new StreamableHTTPServerTransport(
+        sessionIds === undefined ? {} : { sessionIdGenerator: sessionIds },
+      );
+      if (sessionIds === undefined) res.on("close", () => void transport.close());
+      else session = transport;
+      void mcp.connect(transport).then(() => transport.handleRequest(req, res));
+    });
+    await new Promise<void>((done) => server!.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    return { url: new URL(`http://127.0.0.1:${port}/mcp`), seen };
+  }
+
+  it("lists and calls tools, sending the person's credential on every request", async () => {
+    const { url, seen } = await serve();
+    const source = createMcpSource({
+      name: "linear",
+      connect: () => connectHttp({ url, headers: { authorization: "Bearer t" }, timeoutMs: 5000 }),
+      label: () => [],
+    });
+    const tools = await source.listTools(principal);
+    expect(tools).toEqual([expect.objectContaining({ name: "get_issue", readOnly: true })]);
+    expect(await source.call(principal, "get_issue", { id: "NIC-1" })).toEqual({
+      content: [{ type: "text", text: "issue NIC-1" }],
+    });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(({ headers }) => headers.authorization === "Bearer t")).toBe(true);
+  });
+
+  it("ends the server's session when it closes", async () => {
+    const { url, seen } = await serve(randomUUID);
+    const connection = await connectHttp({ url, headers: {}, timeoutMs: 5000 });
+    await connection.close();
+    expect(seen.map(({ method }) => method)).toContain("DELETE");
+  });
+
+  it("gives up on ending the session after one request's time", async () => {
+    const { url, seen } = await serve(randomUUID, { hangOnDelete: true });
+    const connection = await connectHttp({ url, headers: {}, timeoutMs: 200 });
+    const started = Date.now();
+    await connection.close();
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(seen.map(({ method }) => method)).toContain("DELETE");
+  });
+});
