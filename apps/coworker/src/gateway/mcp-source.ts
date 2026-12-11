@@ -118,7 +118,9 @@ export interface HttpConnectionOptions {
 
 /**
  * Opens a connection over Streamable HTTP with the MCP SDK. Redirects are followed only within the
- * server's origin (the SDK's default), so the credential isn't sent to another host.
+ * server's origin (the SDK's default), so the credential isn't sent to another host. Closing it ends
+ * the server's session. `timeoutMs` bounds each request; it doesn't bound the notification the SDK
+ * sends after `initialize`.
  */
 export async function connectHttp(options: HttpConnectionOptions): Promise<McpConnection> {
   const transport = new StreamableHTTPClientTransport(options.url, {
@@ -139,6 +141,10 @@ export async function connectHttp(options: HttpConnectionOptions): Promise<McpCo
         request,
       )) as McpCallResult;
     },
-    close: () => client.close(),
+    async close() {
+      // Ends the server's session (an HTTP DELETE) before the client aborts its requests.
+      await transport.terminateSession().catch(() => undefined);
+      await client.close();
+    },
   };
 }

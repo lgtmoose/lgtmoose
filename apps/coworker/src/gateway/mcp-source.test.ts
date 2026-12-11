@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -122,10 +123,18 @@ describe("connecting over Streamable HTTP", () => {
   let server: Server | undefined;
   afterEach(() => new Promise<void>((done) => (server ? server.close(() => done()) : done())));
 
-  async function serve(): Promise<{ url: URL; seen: IncomingHttpHeaders[] }> {
-    const seen: IncomingHttpHeaders[] = [];
+  /** Stateless by default; with a session id generator, one session at a time. */
+  async function serve(
+    sessionIds?: () => string,
+  ): Promise<{ url: URL; seen: { method: string; headers: IncomingHttpHeaders }[] }> {
+    const seen: { method: string; headers: IncomingHttpHeaders }[] = [];
+    let session: StreamableHTTPServerTransport | undefined;
     server = createServer((req, res) => {
-      seen.push(req.headers);
+      seen.push({ method: req.method ?? "", headers: req.headers });
+      if (session !== undefined) {
+        void session.handleRequest(req, res);
+        return;
+      }
       const mcp = new McpServer({ name: "test", version: "1.0.0" });
       mcp.registerTool(
         "get_issue",
@@ -136,8 +145,11 @@ describe("connecting over Streamable HTTP", () => {
         },
         async ({ id }) => ({ content: [{ type: "text", text: `issue ${id}` }] }),
       );
-      const transport = new StreamableHTTPServerTransport({});
-      res.on("close", () => void transport.close());
+      const transport = new StreamableHTTPServerTransport(
+        sessionIds === undefined ? {} : { sessionIdGenerator: sessionIds },
+      );
+      if (sessionIds === undefined) res.on("close", () => void transport.close());
+      else session = transport;
       void mcp.connect(transport).then(() => transport.handleRequest(req, res));
     });
     await new Promise<void>((done) => server!.listen(0, "127.0.0.1", done));
@@ -158,6 +170,13 @@ describe("connecting over Streamable HTTP", () => {
       content: [{ type: "text", text: "issue NIC-1" }],
     });
     expect(seen.length).toBeGreaterThan(0);
-    expect(seen.every((headers) => headers.authorization === "Bearer t")).toBe(true);
+    expect(seen.every(({ headers }) => headers.authorization === "Bearer t")).toBe(true);
+  });
+
+  it("ends the server's session when it closes", async () => {
+    const { url, seen } = await serve(randomUUID);
+    const connection = await connectHttp({ url, headers: {}, timeoutMs: 5000 });
+    await connection.close();
+    expect(seen.map(({ method }) => method)).toContain("DELETE");
   });
 });
