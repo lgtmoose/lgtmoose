@@ -1,7 +1,15 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { VERIFY_PLAN_KEY_PATTERN } from "@lgtmoose/config";
-import { findingEvents, findings, providerUsage, pullRequests, reviewRuns } from "@lgtmoose/db";
+import {
+  DEFAULT_TENANT_ID,
+  findingEvents,
+  findings,
+  providerUsage,
+  pullRequests,
+  reviewRuns,
+  withTenant,
+} from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { headKeys } from "@lgtmoose/pipeline";
@@ -1141,7 +1149,9 @@ describe("answering a finding with a token", () => {
     // What a dashboard still on the old code calls during a deploy.
     const blocking = await finding({ severity: "blocking", fingerprint: "b" });
     const old = (id: string, login: string) =>
-      db.execute(sql`select lgtmoose_decline_finding(${id}::uuid, ${login}, 'a reason') as done`);
+      withTenant(db, DEFAULT_TENANT_ID, (tx) =>
+        tx.execute(sql`select lgtmoose_decline_finding(${id}::uuid, ${login}, 'a reason') as done`),
+      );
     await expect(old(blocking, "bob")).rejects.toThrow();
     const result = (await old(blocking, "carol")) as unknown as { rows: { done: unknown }[] };
     expect(result.rows[0]?.done).toBe(true);
