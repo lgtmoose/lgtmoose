@@ -10,7 +10,12 @@ import { prepare } from "./prepare.js";
 import { isDeadToken } from "./sfn.js";
 import { planVerification } from "./verify.js";
 import type { VerifyCompute } from "./verify-compute.js";
-import { finishVerifyRun, prepareVerifyRun, verifyRunJobSchema } from "./verify-run-task.js";
+import {
+  finishVerifyRun,
+  prepareVerifyRun,
+  verifyRunJobSchema,
+  type ReviewQueue,
+} from "./verify-run-task.js";
 
 /** The task-token error for a prepare step that failed, as the state machine's catch sees it. */
 export const PREPARE_FAILED = "Lgtmoose.PrepareFailed";
@@ -49,6 +54,11 @@ export interface StepDeps extends ControlDeps {
    * verify workflow's steps fail.
    */
   verifyCompute?: VerifyCompute;
+  /**
+   * The gateway's job queue, where a verify run with `verify.blocking` asks for the PR's decision
+   * again (NIC-1396). Left out, it doesn't: the next review counts its findings.
+   */
+  reviewQueue?: ReviewQueue;
 }
 
 /** What `confirmedStatus` says when every check failed. */

@@ -624,6 +624,41 @@ describe("dispatch: pause and requested reviews", () => {
     });
   });
 
+  it("runs a verify run's decision only on its own head, and carries it onto nothing (NIC-1396)", async () => {
+    const decide = (overrides: Partial<DispatchJob>) =>
+      job({
+        requested: "review",
+        actor: "author",
+        claimsOnly: true,
+        verifySettled: true,
+        deliveryId: "verify-1",
+        ...overrides,
+      });
+    const f = fakeDeps();
+    f.reviewedHeads.add(NEW);
+    expect(await dispatch(f.deps, job())).toMatchObject({ action: "started" });
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    // For the head, even when the job is older than the PR's newest event.
+    expect(await dispatch(f.deps, decide({ eventAt: T1 }))).toMatchObject({ action: "retried" });
+    expect(f.executions.get(nameOf(NEW, "verify-1"))?.input).toMatchObject({
+      claimsOnly: true,
+      verifySettled: true,
+    });
+    // For a head the PR moved on from: stale, never the review a command would be.
+    const older = decide({ headSha: OLD, eventAt: T1, deliveryId: "verify-2" });
+    expect(await dispatch(f.deps, older)).toMatchObject({ action: "stale" });
+    expect(f.executions.has(nameOf(NEW, "verify-2"))).toBe(false);
+
+    // Beside the head's review under way: a duplicate, and nothing carried onto it.
+    const busy = fakeDeps();
+    await dispatch(busy.deps, job());
+    busy.runs.set(arn(nameOf(NEW)), "running");
+    expect(await dispatch(busy.deps, decide({ eventAt: T3 }))).toMatchObject({
+      action: "duplicate",
+    });
+    expect(busy.calls.filter((call) => call.startsWith("carry"))).toEqual([]);
+  });
+
   it("starts a run for replies at a reviewed head, but not on a paused PR", async () => {
     const f = fakeDeps();
     f.reviewedHeads.add(NEW);

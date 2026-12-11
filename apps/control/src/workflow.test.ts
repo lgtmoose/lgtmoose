@@ -4884,6 +4884,96 @@ describe("later runs", { timeout: 30_000 }, () => {
       findings: 1,
     });
   });
+
+  describe("a verify run's decision on a reviewed head (NIC-1396)", () => {
+    /** The job a verify run's finish queues for the head (`decideAfterVerifyRun`). */
+    const decide = (head = headSha): WorkflowJob => ({
+      ...JOB,
+      headSha: head,
+      requested: "review",
+      actor: "dev",
+      claimsOnly: true,
+      verifySettled: true,
+    });
+    const checks = (h: ReturnType<typeof harness>) =>
+      shadowRecords(h.objects, "check-run").map((check) => check.conclusion);
+
+    it("turns the check red for an open blocking verify finding, and clears it once none is open", async () => {
+      const h = harness();
+      let open = 0;
+      h.deps.findings.openVerifyBlocking = async () => open;
+      expect((await review(h, 1)).posted).toMatchObject({ event: "APPROVE" });
+      expect(checks(h)).toEqual(["success"]);
+      const approved = h.runs.pr.statusLabel;
+      expect(approved).toBeDefined();
+
+      // A blocking verify run failed a scenario at this head: decided again, with no batches.
+      open = 1;
+      const failed = await prepare(h.deps, decide(), exec(2), SETTINGS);
+      expect(failed).toMatchObject({ superseded: false, batches: [] });
+      expect(await post(h.deps, failed.runId)).toMatchObject({
+        event: "REQUEST_CHANGES",
+        reviewed: false,
+      });
+      expect(checks(h)).toEqual(["success", "failure"]);
+      expect(h.runs.pr.statusLabel).toBeDefined();
+      expect(h.runs.pr.statusLabel).not.toBe(approved);
+      expect(String(shadowRecords(h.objects, "summary-comment").at(-1)?.body)).toContain(
+        "a failed verify scenario blocks the merge",
+      );
+
+      // A later run passes it: decided again, and the check is green.
+      open = 0;
+      const passed = await prepare(h.deps, decide(), exec(3), SETTINGS);
+      expect(passed).toMatchObject({ superseded: false, batches: [] });
+      expect(await post(h.deps, passed.runId)).toMatchObject({ event: "APPROVE" });
+      expect(checks(h)).toEqual(["success", "failure", "success"]);
+      // The check run, the summary and the label change; no review is posted after the first.
+      expect(shadowRecords(h.objects, "review")).toHaveLength(1);
+      expect(h.runs.pr.lastReviewEvent).toBe("APPROVE");
+      expect(h.runs.pr.statusLabel).toBe(approved);
+      // Nobody asked for a review: the automatic-review count stays as it was.
+      expect(h.runs.pause.arms).toEqual([]);
+    });
+
+    it("decides nothing on a head that isn't reviewed: its review counts the findings", async () => {
+      const h = harness();
+      h.deps.findings.openVerifyBlocking = async () => 1;
+      const prepared = await prepare(h.deps, decide(), exec(1), SETTINGS);
+      expect(prepared).toMatchObject({ superseded: true, batches: [] });
+      expect(h.runs.runs.get(prepared.runId)).toMatchObject({
+        status: "turned_away",
+        turnedAway: "not_a_trigger",
+      });
+      expect(checks(h)).toEqual([]);
+    });
+
+    it("decides nothing for an older head", async () => {
+      const h = harness();
+      h.deps.findings.openVerifyBlocking = async () => 0;
+      await review(h, 1);
+      const older = headSha;
+      await addOther();
+      await review(h, 2);
+      h.deps.findings.openVerifyBlocking = async () => 1;
+      const prepared = await prepare(h.deps, decide(older), exec(3), SETTINGS);
+      expect(prepared).toMatchObject({ superseded: true, batches: [] });
+      expect(checks(h)).toEqual(["success", "success"]);
+    });
+
+    it("in shadow mode, decides as a shadow run: recorded, never posted", async () => {
+      const h = harness();
+      h.deps.shadow = true;
+      h.deps.findings.openVerifyBlocking = async () => 0;
+      await review(h, 1);
+      h.deps.findings.openVerifyBlocking = async () => 1;
+      const prepared = await prepare(h.deps, decide(), exec(2), SETTINGS);
+      expect(await post(h.deps, prepared.runId)).toMatchObject({ event: "REQUEST_CHANGES" });
+      // A shadow run: its review, check run and label stay in the shadow records.
+      expect(h.runs.runs.get(prepared.runId)?.shadow).toBe(true);
+      expect(h.runs.pr.reviewLive).toBeUndefined();
+    });
+  });
 });
 
 describe("readManifest", () => {

@@ -1,7 +1,9 @@
 import { ECSClient } from "@aws-sdk/client-ecs";
 import { PricingClient } from "@aws-sdk/client-pricing";
 import { SFNClient } from "@aws-sdk/client-sfn";
+import { SQSClient } from "@aws-sdk/client-sqs";
 import { awsControlDeps } from "./aws.js";
+import { sqsJobQueue } from "./conversation-aws.js";
 import { currentTaskArn, taskStatus, taskTimes } from "./ecs.js";
 import { describeStatus, errorName, isDeadToken, sendHeartbeat } from "./sfn.js";
 import {
@@ -66,6 +68,8 @@ async function main(): Promise<void> {
     requestHandler: { connectionTimeout: 5_000, requestTimeout: 10_000 },
   });
   const region = process.env.AWS_REGION?.trim() || process.env.AWS_DEFAULT_REGION?.trim();
+  // Set only where verify runs are on: a verify run asks for the PR's decision again (NIC-1396).
+  const jobQueueUrl = process.env.JOB_QUEUE_URL?.trim();
   try {
     await runCommand(
       {
@@ -74,6 +78,7 @@ async function main(): Promise<void> {
         heartbeat: (token) => sendHeartbeat(sfn, token),
         taskArn: () => currentTaskArn(process.env),
         taskStatus: (arn) => taskStatus(ecs, arn),
+        ...(jobQueueUrl ? { reviewQueue: sqsJobQueue(new SQSClient({}), jobQueueUrl) } : {}),
         verifyCompute: {
           hourlyUsd: cachedHourlyUsd(
             async () => {

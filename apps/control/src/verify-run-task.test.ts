@@ -820,6 +820,144 @@ describe("finishVerifyRun: settles the run from its result", () => {
   });
 });
 
+describe("finishVerifyRun: asks for the PR's decision again after a blocking run (NIC-1396)", () => {
+  const NONCE = "e".repeat(64);
+  const failing = JSON.stringify({
+    version: 1,
+    nonce: NONCE,
+    status: "completed",
+    scenarios: [
+      {
+        id: "cart",
+        verdict: "fail",
+        steps: [],
+        evidence: { consoleErrors: [], failedRequests: [] },
+      },
+    ],
+  });
+  const findings: VerifyFindingStore = {
+    openVerifyFindings: async () => ({ pullRequestId: "pull", findings: [] }),
+    raiseVerifyFindings: async () => undefined,
+    closeVerifyFindings: async () => undefined,
+  };
+
+  /** Finishes a run whose result failed a scenario, on a PR at `pr`'s head. */
+  async function finishOn(
+    row: VerifyRunRow,
+    options: {
+      pr?: { headSha: string; state: string };
+      reviewed?: boolean;
+      queue?: boolean;
+      send?: () => Promise<void>;
+    } = {},
+  ) {
+    const objects = new Map([[verifyRunKeys(ID).result, failing]]);
+    const runs = fakeStore({ ...row, nonce: NONCE });
+    const f = fakeDeps(objects);
+    const sent: unknown[] = [];
+    const reviewedAt: [string, string][] = [];
+    const github = f.deps.github.bind(f.deps);
+    const pr = options.pr ?? { headSha: HEAD, state: "open" };
+    const deps = {
+      ...f.deps,
+      github: async (installationId: number) => ({
+        ...(await github(installationId)),
+        reader: { pull: async () => ({ ...pr, author: "dev" }) },
+      }),
+      verifyRuns: runs.store,
+      verifyFindings: findings,
+      runs: {
+        headReview: async (pullRequestId: string, headSha: string) => {
+          reviewedAt.push([pullRequestId, headSha]);
+          return options.reviewed === false ? undefined : { runId: "run-1", complete: true };
+        },
+      },
+      ...(options.queue === false
+        ? {}
+        : {
+            reviewQueue: {
+              send: async (job: unknown) => {
+                await options.send?.();
+                sent.push(job);
+              },
+            },
+          }),
+    } as unknown as Parameters<typeof finishVerifyRun>[0];
+    await finishVerifyRun(deps, ID);
+    return { sent, reviewedAt, comments: f.comments, logged: f.logged, settled: runs.settled };
+  }
+  const BLOCKING: VerifyRunRow = { ...ROW, status: "running", blocking: true };
+
+  it("queues a claims-only decision for the reviewed head, after the run's comment", async () => {
+    const before = Date.now();
+    const { sent, reviewedAt, comments } = await finishOn(BLOCKING);
+    expect(comments).toHaveLength(1);
+    expect(reviewedAt).toEqual([["pull", HEAD]]);
+    expect(sent).toEqual([
+      {
+        kind: "pr_updated",
+        requested: "review",
+        claimsOnly: true,
+        verifySettled: true,
+        deliveryId: `verify-${ID}`,
+        installationId: 7,
+        repo: "acme/web",
+        prNumber: 12,
+        headSha: HEAD,
+        actor: "dev",
+        receivedAt: expect.any(String),
+        eventAt: expect.any(String),
+      },
+    ]);
+    const job = sent[0] as { eventAt: string };
+    expect(Date.parse(job.eventAt)).toBeGreaterThanOrEqual(before - 1000);
+  });
+
+  it("asks nothing for a run without verify.blocking", async () => {
+    const { sent, comments } = await finishOn({ ...BLOCKING, blocking: false });
+    expect(comments).toHaveLength(1);
+    expect(sent).toEqual([]);
+  });
+
+  it("asks nothing when the PR moved on from the run's head, or is closed", async () => {
+    const moved = await finishOn(BLOCKING, { pr: { headSha: "d".repeat(40), state: "open" } });
+    expect(moved.sent).toEqual([]);
+    expect(moved.logged).toContain("verify decision not asked: the run's head isn't the PR's");
+    const closed = await finishOn(BLOCKING, { pr: { headSha: HEAD, state: "closed" } });
+    expect(closed.sent).toEqual([]);
+  });
+
+  it("asks nothing for a head that isn't reviewed yet: its review counts the findings", async () => {
+    const { sent, logged } = await finishOn(BLOCKING, { reviewed: false });
+    expect(sent).toEqual([]);
+    expect(logged).toContain("verify decision not asked: the head isn't reviewed yet");
+  });
+
+  it("asks nothing for a run with no PR row, or where there's no job queue", async () => {
+    const row: VerifyRunRow = { ...BLOCKING };
+    delete row.installationId;
+    expect((await finishOn(row)).sent).toEqual([]);
+    expect((await finishOn(BLOCKING, { queue: false })).sent).toEqual([]);
+  });
+
+  it("asks nothing again when a finish finds the run already settled", async () => {
+    const { sent } = await finishOn({ ...BLOCKING, status: "failed" });
+    expect(sent).toEqual([]);
+  });
+
+  it("only logs a send that fails: the run is settled and its comment posted", async () => {
+    const { sent, settled, comments, logged } = await finishOn(BLOCKING, {
+      send: async () => {
+        throw new Error("throttled");
+      },
+    });
+    expect(sent).toEqual([]);
+    expect(settled).toEqual([{ status: "failed" }]);
+    expect(comments).toHaveLength(1);
+    expect(logged).toContain("verify decision not asked");
+  });
+});
+
 describe("the run task's presigned URLs", () => {
   it("are GETs for the checkout and the input for fetch, a PUT for the result for the executor, all the run's own", async () => {
     const signed: string[] = [];

@@ -372,6 +372,11 @@ export interface RunManifest {
    */
   reviewedBefore?: { complete: boolean };
   /**
+   * A claims-only run a verify run asked for (`WorkflowJob.verifySettled`, NIC-1396): post makes
+   * the decision again and updates the check run, the summary and the label, but posts no review.
+   */
+  verifySettled?: true;
+  /**
    * The earlier, unposted runs' review batches whose work this run picked up (`resumableWork`):
    * files of theirs are `review.done` here. The post step reads their attempts too, so a review
    * resumed from a batch that ran on the author's credentials says so in the credentials notice.
@@ -1244,8 +1249,12 @@ async function triggered(
   }
   // A review someone asked for starts the automatic-review count over, including when it then
   // waits for CI. The head is remembered so the run CI releases can be left out of the count
-  // without also dropping reviews that finished while it waited.
-  if (job.requested === "review" || job.requested === "full_review") {
+  // without also dropping reviews that finished while it waited. A verify run's decision
+  // (NIC-1396) isn't anyone asking: it leaves the count as it is.
+  if (
+    (job.requested === "review" || job.requested === "full_review") &&
+    job.verifySettled !== true
+  ) {
     await deps.runs.armRequestedReview(job.repo, job.prNumber, pr.headSha);
   }
   let armedHead = await deps.runs.requestedReviewHead(job.repo, job.prNumber);
@@ -1612,6 +1621,19 @@ export async function prepare(
   }
 
   const lastReviewed = run.lastReviewedSha;
+  // A verify run's decision (NIC-1396) that took over a full review a push carried is that
+  // review. Otherwise it decides again only on a head that was reviewed: on one that wasn't, the
+  // head's review counts the verify findings when it posts.
+  if (job.verifySettled === true && job.requested !== "review") {
+    const asked = { ...job };
+    delete asked.verifySettled;
+    job = asked;
+  }
+  if (job.verifySettled === true && lastReviewed !== pr.headSha) {
+    await deps.runs.turnAwayRun(run.runId, "not_a_trigger");
+    deps.log("verify decision not made: the head isn't reviewed", { runId: run.runId });
+    return { runId: run.runId, superseded: true, batches: [] };
+  }
   // A claims-only recheck (NIC-1206) is a `review` of a reviewed head: on another head, it's the
   // review it was asked as, and carrying a full review (NIC-1204), it's that full review.
   if (job.claimsOnly === true && (lastReviewed !== pr.headSha || job.requested !== "review")) {
@@ -2213,6 +2235,8 @@ export async function prepare(
     // unchecked, for later.
     if (
       claimsOnly &&
+      // A verify run's decision (NIC-1396): the PR's verify findings changed at this head.
+      job.verifySettled !== true &&
       keptRecheck === undefined &&
       keptJudges.length === 0 &&
       keptExplains.length === 0 &&
@@ -2467,6 +2491,7 @@ export async function prepare(
           }),
       ...(conversationOnly ? { conversationOnly: true as const } : {}),
       ...(reviewedBefore === undefined ? {} : { reviewedBefore }),
+      ...(claimsOnly && job.verifySettled === true ? { verifySettled: true as const } : {}),
       ...(resumedFrom.length === 0 ? {} : { resumedFrom }),
       ...(notices === undefined ? {} : { notices }),
       ...(hasNotice ? { credentialsNotice: { author: pr.author } } : {}),

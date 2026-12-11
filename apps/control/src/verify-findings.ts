@@ -15,7 +15,8 @@ import type { VerifyRunResult, VerifyRunRow } from "./verify-run-task.js";
  * A renamed scenario has a new ID: its old finding stays open until a person closes it.
  *
  * Its severity is `should_fix`, which no decision counts; a run with `verify.blocking` raises it
- * `blocking` (NIC-1380), and only those count, at the PR's next review (`openVerifyBlocking`).
+ * `blocking` (NIC-1380), and only those count (`openVerifyBlocking`): at the PR's next review, or
+ * when such a run settles for a reviewed head, at once (NIC-1396, `decideAfterVerifyRun`).
  */
 
 /** One failed scenario, as a finding. */
@@ -138,18 +139,19 @@ export function verifyOutcome(result: VerifyRunResult): {
 
 /**
  * Records a completed run's findings: raises one for each failed scenario, and closes the PR's
- * open verify findings, raised by an earlier run, whose scenario ID this run passed.
+ * open verify findings, raised by an earlier run, whose scenario ID this run passed. The PR's
+ * row ID, or undefined when nothing was recorded.
  */
 export async function recordVerifyFindings(
   deps: Pick<ControlDeps, "log"> & { verifyFindings: VerifyFindingStore },
   run: Pick<VerifyRunRow, "id" | "repo" | "prNumber" | "headSha" | "blocking">,
   result: VerifyRunResult,
-): Promise<void> {
-  if (result.status !== "completed") return;
+): Promise<string | undefined> {
+  if (result.status !== "completed") return undefined;
   const open = await deps.verifyFindings.openVerifyFindings(run.repo, run.prNumber);
   if (open === undefined) {
     deps.log("verify findings not recorded: the pull request has no row", { verifyRunId: run.id });
-    return;
+    return undefined;
   }
   const { failed, passed } = verifyOutcome(result);
   const closing = open.findings.flatMap((finding) =>
@@ -168,4 +170,5 @@ export async function recordVerifyFindings(
     raised: failed.length,
     closed: closing.length,
   });
+  return open.pullRequestId;
 }
