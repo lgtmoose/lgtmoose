@@ -226,6 +226,9 @@ importers:
       '@cfworker/json-schema':
         specifier: 4.1.8
         version: 4.1.8
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.2
+        version: 1.32.2(@cfworker/json-schema@4.1.8)(zod@4.6.7)
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@electric-sql/pglite@0.6.1)(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(pg@8.23.1)
