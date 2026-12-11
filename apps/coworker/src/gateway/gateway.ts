@@ -1,0 +1,180 @@
+import type {
+  LabelledField,
+  Principal,
+  RunToken,
+  ToolDescriptor,
+  ToolErrorCode,
+  ToolGateway,
+  ToolResult,
+} from "../contracts/index.js";
+
+/** One place tools come from: Partake's MCP server, Linear, Sentry or GitHub. */
+export interface ToolSource {
+  /** A short name, used as the prefix of its tools' names: `partake`, `linear`. */
+  readonly name: string;
+  /** The source's own tools, as it describes them. */
+  listTools(principal: Principal): Promise<readonly ToolDescriptor[]>;
+  /** Calls one tool for this person, with the credential the source uses for them. Throws on failure. */
+  call(
+    principal: Principal,
+    tool: string,
+    args: Readonly<Record<string, unknown>>,
+  ): Promise<unknown>;
+  /** Labels each field of a result. The label comes from the source, never from the model. */
+  label(principal: Principal, tool: string, result: unknown): readonly LabelledField[];
+}
+
+/** The gateway's own record of each turn, written when the turn starts. */
+export interface RunStore {
+  get(runId: string): Promise<RunToken | undefined>;
+}
+
+export interface AuditEntry {
+  readonly at: string;
+  readonly runId: string;
+  /** Undefined when the token named no run. */
+  readonly personId: string | undefined;
+  readonly tool: string;
+  /** The argument names only; values aren't logged. */
+  readonly argNames: readonly string[];
+  readonly outcome: "ok" | ToolErrorCode;
+  /** Bytes of the result's JSON, when the call succeeded. */
+  readonly resultBytes?: number;
+}
+
+export interface AuditLog {
+  record(entry: AuditEntry): Promise<void>;
+}
+
+export interface GatewayConfig {
+  readonly sources: readonly ToolSource[];
+  readonly runs: RunStore;
+  readonly audit: AuditLog;
+  /** Gateway names (`<source>__<tool>`) never offered or called, whatever the token lists. */
+  readonly excluded: readonly string[];
+  readonly now?: () => Date;
+}
+
+const SEPARATOR = "__";
+
+/**
+ * The tool gateway (NIC-1425). Every call:
+ * - is checked against the gateway's own record of the run, read by the token's `runId`. The
+ *   principal and tool list come from that record, never from the token the caller passed, and a
+ *   token that differs from it is refused. Run ids must be unguessable (random UUIDs).
+ * - may name only a tool that its source marks read-only, that the run's record lists and that
+ *   isn't excluded by name;
+ * - goes to the source with the run's principal, and comes back with the source's labels;
+ * - is written to the audit log, with argument names but not their values.
+ *
+ * Tools are offered as `<source>__<tool>`. Arguments are checked to be an object; checking them
+ * against the tool's `inputSchema` is left to the source.
+ */
+export function createGateway(config: GatewayConfig): ToolGateway {
+  const now = config.now ?? (() => new Date());
+  const sources = new Map(config.sources.map((source) => [source.name, source]));
+  const excluded = new Set(config.excluded);
+
+  async function runFor(token: RunToken): Promise<RunToken | undefined> {
+    const run = await config.runs.get(token.runId);
+    if (run === undefined || !sameRun(run, token)) {
+      return undefined;
+    }
+    const expires = Date.parse(run.expiresAt);
+    return Number.isNaN(expires) || now().getTime() >= expires ? undefined : run;
+  }
+
+  async function readTools(source: ToolSource, run: RunToken) {
+    const tools = await source.listTools(run.principal);
+    return tools
+      .map((tool) => ({ ...tool, name: `${source.name}${SEPARATOR}${tool.name}`, own: tool.name }))
+      .filter(
+        (tool) => tool.readOnly && !excluded.has(tool.name) && run.allowedTools.includes(tool.name),
+      );
+  }
+
+  return {
+    async listTools(token) {
+      const run = await runFor(token);
+      if (run === undefined) {
+        return [];
+      }
+      const lists = await Promise.all(config.sources.map((source) => readTools(source, run)));
+      return lists.flat().map(({ own: _own, ...tool }) => tool);
+    },
+
+    async call(token, call) {
+      const run = await runFor(token);
+      const args = isObject(call.args) ? call.args : undefined;
+      const audit = (outcome: AuditEntry["outcome"], resultBytes?: number) =>
+        config.audit.record({
+          at: now().toISOString(),
+          runId: token.runId,
+          personId: run?.principal.personId,
+          tool: call.name,
+          argNames: args === undefined ? [] : Object.keys(args),
+          outcome,
+          ...(resultBytes === undefined ? {} : { resultBytes }),
+        });
+      const refuse = async (code: ToolErrorCode, message: string): Promise<ToolResult> => {
+        await audit(code);
+        return { ok: false, error: { code, message } };
+      };
+
+      if (run === undefined) {
+        return refuse("token-invalid", "This run's token is missing, expired or not valid.");
+      }
+      const source = sources.get(call.name.split(SEPARATOR, 1)[0] ?? "");
+      if (source === undefined) {
+        return refuse("tool-not-allowed", `The tool ${call.name} isn't available to this run.`);
+      }
+      let offered;
+      try {
+        offered = await readTools(source, run);
+      } catch {
+        return refuse("tool-failed", `The tool ${call.name} failed.`);
+      }
+      const tool = offered.find((candidate) => candidate.name === call.name);
+      if (tool === undefined) {
+        return refuse("tool-not-allowed", `The tool ${call.name} isn't available to this run.`);
+      }
+      if (args === undefined) {
+        return refuse("invalid-arguments", "The arguments must be an object.");
+      }
+
+      let fields: readonly LabelledField[];
+      let resultBytes: number;
+      try {
+        const result = await source.call(run.principal, tool.own, args);
+        // A result the source can't label is a failure: nothing unlabelled reaches the model.
+        fields = source.label(run.principal, tool.own, result);
+        resultBytes = byteLength(result);
+      } catch {
+        return refuse("tool-failed", `The tool ${call.name} failed.`);
+      }
+      await audit("ok", resultBytes);
+      return { ok: true, fields };
+    },
+  };
+}
+
+function sameRun(stored: RunToken, given: RunToken): boolean {
+  return (
+    stored.runId === given.runId &&
+    stored.expiresAt === given.expiresAt &&
+    stored.principal.personId === given.principal.personId &&
+    stored.principal.chat.platform === given.principal.chat.platform &&
+    stored.principal.chat.workspaceId === given.principal.chat.workspaceId &&
+    stored.principal.chat.userId === given.principal.chat.userId &&
+    stored.allowedTools.length === given.allowedTools.length &&
+    stored.allowedTools.every((tool, index) => given.allowedTools[index] === tool)
+  );
+}
+
+function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function byteLength(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+}
