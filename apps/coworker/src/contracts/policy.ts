@@ -1,5 +1,20 @@
 import type { Label } from "./label.js";
-import type { Principal } from "./principal.js";
+import type { Principal, WorkspaceRef } from "./principal.js";
+
+/**
+ * One person who can read a thread, as the audience check resolved them before `decide` runs
+ * (NIC-1426), so `decide` needs no I/O.
+ */
+export interface AudienceMember {
+  readonly personId: string;
+  /** The workspace their chat account is in: another one for a Slack Connect guest. */
+  readonly workspace: WorkspaceRef;
+  /**
+   * Of the `source-access` resources in the turn's labels, the ones this person may read. A
+   * resource that isn't listed is one they may not read.
+   */
+  readonly readableResources: readonly string[];
+}
 
 /**
  * Where data may go (NIC-1436). M1 has three sinks: a reply in the thread, a DM to the asker, and
@@ -10,8 +25,8 @@ export type Sink =
       readonly kind: "thread-reply";
       readonly channelId: string;
       readonly threadId: string;
-      /** Everyone who can read the thread, by person id (NIC-1426). */
-      readonly audience: readonly string[];
+      /** Everyone who can read the thread. */
+      readonly audience: readonly AudienceMember[];
     }
   | { readonly kind: "dm"; readonly personId: string }
   | { readonly kind: "link"; readonly host: string; readonly within: "thread-reply" | "dm" };

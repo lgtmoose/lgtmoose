@@ -14,7 +14,10 @@
 # The write path: approval cards (NIC-1437), write tools (NIC-1438), the writes-off switch (NIC-1441).
 /apps/coworker/src/approvals/ @nickmeulen
 /apps/coworker/src/writes/ @nickmeulen
-# The coworker's secrets and IAM, and the gate that keeps it apart from the reviewer.
+# The coworker's secrets and IAM, and what keeps it apart from the reviewer: the scope gate, the
+# CI workflow that runs it, and the test that the reviewer's stacks don't change.
 /infra/cdk/lib/coworker-stack.ts @nickmeulen
+/infra/cdk/lib/coworker-stack.test.ts @nickmeulen
 /tools/coworker/ @nickmeulen
+/.github/workflows/ci.yml @nickmeulen
 /.github/CODEOWNERS @nickmeulen

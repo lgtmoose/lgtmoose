@@ -11,9 +11,12 @@ export interface Principal {
 
 export type ChatPlatform = "slack" | "teams";
 
-export interface ChatAccount {
+/** A Slack team or a Teams tenant. */
+export interface WorkspaceRef {
   readonly platform: ChatPlatform;
-  /** The Slack team or Teams tenant. */
   readonly workspaceId: string;
+}
+
+export interface ChatAccount extends WorkspaceRef {
   readonly userId: string;
 }

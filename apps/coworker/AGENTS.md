@@ -15,7 +15,7 @@ The coworker is built beside the reviewer and must never change how the reviewer
 - `src/contracts/`: the shared types every part of the coworker uses. Written by hand; see below.
 - `src/worker-lambda.ts`: the turn worker, fed by the turn queue.
 
-Later tickets add these folders under `src/`. The ones marked * are the security core: a person approves every change to them (`.github/CODEOWNERS`).
+Later tickets add these folders under `src/`. The ones marked * are the security core, owned by a person in `.github/CODEOWNERS`. GitHub asks that person to approve a change there only once `main`'s ruleset requires code-owner review; until then, ask for their review yourself.
 
 - `policy/`*: `decide()` (NIC-1436).
 - `identity/`*: who is asking (NIC-1504).
@@ -23,7 +23,7 @@ Later tickets add these folders under `src/`. The ones marked * are the security
 - `audience/`*: the audience check (NIC-1426).
 - `links/`*: the link filter (NIC-1476).
 - `approvals/`* and `writes/`*: the write path (NIC-1437, NIC-1438, NIC-1441).
-- `chat/`: the gateway handler for Slack and Teams events.
+- `chat/`: the chat handler for Slack and Teams events. It enqueues turn jobs.
 - `loop/`: the chat loop (NIC-1423).
 - `admin/`: the admin page.
 
@@ -51,4 +51,4 @@ The coworker answers in chat with read tools through the tool gateway. It has no
 
 - One ticket, one session, one branch, named after the ticket (`nic-1234-short-name`), in its own worktree so sessions don't collide.
 - Write the ticket's done-when as a test first. Run it against recorded chat events and tool answers once the test rig exists (NIC-1480). The ticket is done when that test passes in CI.
-- Open the pull request with its scope written down, as the repository's AGENTS.md asks. LGTMoose reviews every coworker pull request; a change to the security core also needs a person's approval.
+- Open the pull request with its scope written down, as the repository's AGENTS.md asks. LGTMoose reviews every coworker pull request. For a change to the security core, also ask its code owner for a review.

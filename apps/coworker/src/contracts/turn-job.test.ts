@@ -16,7 +16,7 @@ describe("TurnJobSchema", () => {
     expect(TurnJobSchema.parse({ ...event, kind: "turn", messageId: "1700000000.000200" })).toEqual(
       { ...event, kind: "turn", messageId: "1700000000.000200" },
     );
-    expect(TurnJobSchema.parse({ ...event, kind: "stop" }).kind).toBe("stop");
+    expect(TurnJobSchema.parse({ ...event, kind: "stop", messageId: "1" }).kind).toBe("stop");
   });
 
   it("refuses message text, so the queue holds nothing a person wrote", () => {
@@ -24,14 +24,17 @@ describe("TurnJobSchema", () => {
     expect(TurnJobSchema.safeParse(job).success).toBe(false);
   });
 
-  it("refuses an unknown version or kind, and a turn without its message", () => {
-    expect(TurnJobSchema.safeParse({ ...event, version: 2, kind: "stop" }).success).toBe(false);
-    expect(TurnJobSchema.safeParse({ ...event, kind: "remember" }).success).toBe(false);
+  it("refuses an unknown version or kind, and a turn or stop without its message", () => {
+    const job = { ...event, kind: "stop", messageId: "1" };
+    expect(TurnJobSchema.safeParse({ ...job, version: 2 }).success).toBe(false);
+    expect(TurnJobSchema.safeParse({ ...job, kind: "remember" }).success).toBe(false);
     expect(TurnJobSchema.safeParse({ ...event, kind: "turn" }).success).toBe(false);
+    // A stop must name its turn: the queue doesn't keep order.
+    expect(TurnJobSchema.safeParse({ ...event, kind: "stop" }).success).toBe(false);
   });
 
   it("refuses a time that isn't ISO-8601", () => {
-    const job = { ...event, kind: "stop", receivedAt: "yesterday" };
+    const job = { ...event, kind: "stop", messageId: "1", receivedAt: "yesterday" };
     expect(TurnJobSchema.safeParse(job).success).toBe(false);
   });
 });

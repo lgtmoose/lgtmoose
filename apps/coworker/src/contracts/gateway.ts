@@ -38,6 +38,8 @@ export type ToolErrorCode =
   | "token-invalid"
   /** The tool isn't on the token's list, or is excluded by name. */
   | "tool-not-allowed"
+  /** The arguments don't match the tool's `inputSchema`. Nothing was sent to the source. */
+  | "invalid-arguments"
   /** The source answered with an error. */
   | "tool-failed";
 

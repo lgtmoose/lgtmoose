@@ -1,3 +1,5 @@
+import type { WorkspaceRef } from "./principal.js";
+
 /**
  * A label on each field a tool returns (NIC-1436): who may read it, where it came from, and
  * whether its text may steer the model. The tool gateway sets it from the source (NIC-1425);
@@ -18,12 +20,12 @@ export type Source = "partake" | "github" | "linear" | "sentry" | "chat";
 
 /** Who may read a field. */
 export type Readers =
-  /** Anyone in the chat workspace. */
-  | { readonly kind: "workspace" }
+  /** Anyone in this chat workspace, and no one from another (a Slack Connect guest, say). */
+  | { readonly kind: "workspace"; readonly workspace: WorkspaceRef }
   /** Exactly these people, by person id. */
   | { readonly kind: "people"; readonly personIds: readonly string[] }
   /**
    * Whoever the source says may read `resource` (a Partake org, a GitHub repository, a Linear
-   * team). Checked against each person's own access when the audience is known (NIC-1426).
+   * team). The audience check resolves this for each person before `decide` runs (NIC-1426).
    */
   | { readonly kind: "source-access"; readonly resource: string };
