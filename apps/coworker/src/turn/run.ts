@@ -127,7 +127,8 @@ export const OVER_BUDGET_NOTICE =
  * 2. Reserves the turn's cost cap (`caps.maxCostUsd`) from the month's spend cap. When that would
  *    pass the cap, or the cap can't be read, the thread gets a notice and nothing is read. Once
  *    the turn has ended, after its reply, its cost is recorded: what the loop spent, all of the
- *    reservation when the loop threw, or nothing when the turn stopped before the loop.
+ *    reservation when the loop threw or may have stopped during a model request (`costOf`), or
+ *    nothing when the turn stopped before the loop.
  * 3. Posts the working message with its stop button.
  * 4. Reads the thread, issues the run token and runs the loop, streaming the reply into the
  *    working message while `ReplyStream` allows it.
@@ -274,7 +275,7 @@ async function answer(
     await stream.finish(deps.previewSettleMs);
     return fail("run");
   }
-  spent.usd = outcome.usage.costUsd;
+  spent.usd = costOf(outcome.status, outcome.usage.costUsd, deps.caps.maxCostUsd);
   await stream.finish(deps.previewSettleMs);
 
   let audience: AudienceMember[] = [];
@@ -331,6 +332,19 @@ async function deliver(
       await poster.update(job.channelId, workingId, plan.threadNotice);
       return;
   }
+}
+
+/**
+ * What a finished loop spent. The loop counts a model request only once it has answered, so a turn
+ * stopped, timed out or failed during a request didn't count what that request had streamed: it
+ * counts all of its reservation, at least, as a loop that threw does.
+ */
+function costOf(status: TurnStatus, countedUsd: number, reservedUsd: number): number {
+  const cutShort =
+    status.kind === "interrupted" ||
+    status.kind === "failed" ||
+    (status.kind === "capped" && status.cap === "time");
+  return cutShort ? Math.max(countedUsd, reservedUsd) : countedUsd;
 }
 
 /** The resources that source-access labels name, once each. */
