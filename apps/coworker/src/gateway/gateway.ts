@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import type {
   LabelledField,
   Principal,
@@ -67,8 +69,9 @@ const SEPARATOR = "__";
  * - goes to the source with the run's principal, and comes back with the source's labels;
  * - is written to the audit log, with argument names but not their values.
  *
- * Tools are offered as `<source>__<tool>`. Arguments are checked to be an object; checking them
- * against the tool's `inputSchema` is left to the source.
+ * Tools are offered as `<source>__<tool>`. Arguments must be an object that matches the tool's
+ * `inputSchema` (`checkArguments`); otherwise nothing is sent to the source. A schema the checker
+ * can't read fails the call closed, as `tool-failed`.
  */
 export function createGateway(config: GatewayConfig): ToolGateway {
   const now = config.now ?? (() => new Date());
@@ -141,6 +144,16 @@ export function createGateway(config: GatewayConfig): ToolGateway {
       if (args === undefined) {
         return refuse("invalid-arguments", "The arguments must be an object.");
       }
+      const checked = checkArguments(tool.inputSchema, args);
+      if (checked.kind === "unreadable-schema") {
+        return refuse("tool-failed", `The tool ${call.name} failed.`);
+      }
+      if (checked.kind === "mismatch") {
+        return refuse(
+          "invalid-arguments",
+          `The arguments don't match ${call.name}: ${checked.problems}`,
+        );
+      }
 
       let fields: readonly LabelledField[];
       let resultBytes: number;
@@ -156,6 +169,47 @@ export function createGateway(config: GatewayConfig): ToolGateway {
       return { ok: true, fields };
     },
   };
+}
+
+/** At most this many problems are named back to the model. */
+const MAX_ISSUES = 3;
+
+/** What `checkArguments` found. */
+export type ArgumentCheck =
+  | { readonly kind: "ok" }
+  | { readonly kind: "mismatch"; readonly problems: string }
+  | { readonly kind: "unreadable-schema" };
+
+/**
+ * Checks arguments against a tool's JSON Schema, with zod's interpreter (no generated code). Gives
+ * "ok", the problems found (where and what, never the values), or "unreadable-schema" for a schema
+ * zod can't read, such as one with `if`/`then` or an external `$ref`.
+ *
+ * Not covered: a source whose schema's `pattern` is slow to match (the schema is the source's).
+ */
+export function checkArguments(
+  inputSchema: Readonly<Record<string, unknown>>,
+  args: Readonly<Record<string, unknown>>,
+): ArgumentCheck {
+  let schema: z.ZodType;
+  try {
+    schema = z.fromJSONSchema(inputSchema as Parameters<typeof z.fromJSONSchema>[0]);
+  } catch {
+    return { kind: "unreadable-schema" };
+  }
+  let result;
+  try {
+    result = schema.safeParse(args);
+  } catch {
+    return { kind: "unreadable-schema" };
+  }
+  if (result.success) return { kind: "ok" };
+  const issues = result.error.issues.slice(0, MAX_ISSUES).map((issue) => {
+    const where = issue.path.length === 0 ? "(the arguments)" : issue.path.map(String).join(".");
+    return `${where}: ${issue.message}`;
+  });
+  const more = result.error.issues.length - issues.length;
+  return { kind: "mismatch", problems: issues.join("; ") + (more > 0 ? `; and ${more} more` : "") };
 }
 
 function sameRun(stored: RunToken, given: RunToken): boolean {

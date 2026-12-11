@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Principal, RunToken, ToolDescriptor } from "../contracts/index.js";
-import { createGateway, type AuditEntry, type ToolSource } from "./index.js";
+import { checkArguments, createGateway, type AuditEntry, type ToolSource } from "./index.js";
 
 const ana: Principal = {
   personId: "p-ana",
@@ -168,5 +168,103 @@ describe("the tool gateway", () => {
     const { gateway, audit } = setup();
     await gateway.call(token, { name: "linear__get_issue", args: { id: "secret-value" } });
     expect(JSON.stringify(audit)).not.toContain("secret-value");
+  });
+});
+
+describe("checking arguments against the tool's schema", () => {
+  const schema = {
+    type: "object",
+    properties: {
+      id: { type: "string", pattern: "^NIC-\\d+$" },
+      limit: { type: "integer", maximum: 50 },
+    },
+    required: ["id"],
+  };
+
+  it("accepts arguments that match, extra keys included unless the schema forbids them", () => {
+    expect(checkArguments({ type: "object" }, { anything: 1 })).toEqual({ kind: "ok" });
+    expect(checkArguments(schema, { id: "NIC-1", extra: true })).toEqual({ kind: "ok" });
+  });
+
+  it("names where each problem is, without the values", () => {
+    const checked = checkArguments(schema, { id: "secret-value", limit: 99 });
+    expect(checked.kind).toBe("mismatch");
+    const problems = checked.kind === "mismatch" ? checked.problems : "";
+    expect(problems).toMatch(/^id: .*; limit: Too big/);
+    expect(problems).not.toContain("secret-value");
+    expect(checkArguments({ type: "object", additionalProperties: false }, { b: "x" })).toEqual({
+      kind: "mismatch",
+      problems: '(the arguments): Unrecognized key: "b"',
+    });
+  });
+
+  // Built from text: a literal object with a `then` key reads as a promise to the linter.
+  const conditional = JSON.parse('{"type":"object","if":{},"then":{}}') as Record<string, unknown>;
+
+  it("names at most three problems", () => {
+    const four = {
+      type: "object",
+      properties: {
+        a: { type: "string" },
+        b: { type: "string" },
+        c: { type: "string" },
+        d: { type: "string" },
+      },
+    };
+    expect(checkArguments(four, { a: 1, b: 1, c: 1, d: 1 })).toMatchObject({
+      problems: expect.stringMatching(/; and 1 more$/),
+    });
+  });
+
+  it("can't read a schema with conditions or an external reference", () => {
+    expect(checkArguments(conditional, {})).toEqual({ kind: "unreadable-schema" });
+    expect(
+      checkArguments({ type: "object", properties: { a: { $ref: "https://x.test/a" } } }, {}),
+    ).toEqual({ kind: "unreadable-schema" });
+  });
+
+  it("sends nothing to the source when the arguments don't match, or the schema can't be read", async () => {
+    const calls: unknown[] = [];
+    const audit: AuditEntry[] = [];
+    const linear: ToolSource = {
+      name: "linear",
+      listTools: async () => [
+        { name: "get_issue", description: "", inputSchema: schema, readOnly: true },
+        {
+          name: "odd",
+          description: "",
+          inputSchema: conditional,
+          readOnly: true,
+        },
+      ],
+      call: async (_principal, _tool, args) => {
+        calls.push(args);
+        return {};
+      },
+      label: () => [],
+    };
+    const run = { ...token, allowedTools: ["linear__get_issue", "linear__odd"] };
+    const gateway = createGateway({
+      sources: [linear],
+      runs: { get: async () => run },
+      audit: { record: async (entry) => void audit.push(entry) },
+      excluded: [],
+      now: () => NOW,
+    });
+
+    expect(await gateway.call(run, { name: "linear__get_issue", args: { id: 7 } })).toMatchObject({
+      ok: false,
+      error: { code: "invalid-arguments" },
+    });
+    expect(await gateway.call(run, { name: "linear__odd", args: {} })).toMatchObject({
+      ok: false,
+      error: { code: "tool-failed" },
+    });
+    expect(calls).toEqual([]);
+    expect(audit.map((entry) => entry.outcome)).toEqual(["invalid-arguments", "tool-failed"]);
+    expect((await gateway.call(run, { name: "linear__get_issue", args: { id: "NIC-7" } })).ok).toBe(
+      true,
+    );
+    expect(calls).toEqual([{ id: "NIC-7" }]);
   });
 });
