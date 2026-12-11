@@ -6,4 +6,11 @@ export {
   type RunStore,
   type ToolSource,
 } from "./gateway.js";
-export { createAuditLog, createRunStore, type PgRunStore, type RunOptions } from "./runs.js";
+export {
+  auditName,
+  createAuditLog,
+  createRunStore,
+  MAX_AUDIT_NAME,
+  type PgRunStore,
+  type RunOptions,
+} from "./runs.js";

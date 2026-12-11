@@ -82,7 +82,22 @@ export function createRunStore(pool: pg.Pool, options: RunOptions) {
 
 export type PgRunStore = ReturnType<typeof createRunStore>;
 
-/** The gateway's audit log on Postgres: one row per call, argument names but not their values. */
+/** The longest tool or argument name the audit log keeps; longer ones are cut. */
+export const MAX_AUDIT_NAME = 200;
+const MAX_INT = 2_147_483_647;
+
+/**
+ * A name the model chose, as the audit log can store it: NUL, which Postgres text can't hold, is
+ * written as `\u0000`, and the name is cut at `MAX_AUDIT_NAME` characters.
+ */
+export function auditName(name: string): string {
+  return name.replaceAll("\0", "\\u0000").slice(0, MAX_AUDIT_NAME);
+}
+
+/**
+ * The gateway's audit log on Postgres: one row per call, argument names but not their values. The
+ * tool and argument names come from the model, so they go through `auditName` first.
+ */
 export function createAuditLog(pool: pg.Pool): AuditLog {
   return {
     async record(entry: AuditEntry): Promise<void> {
@@ -94,10 +109,10 @@ export function createAuditLog(pool: pg.Pool): AuditLog {
           entry.at,
           entry.runId,
           entry.personId ?? null,
-          entry.tool,
-          [...entry.argNames],
+          auditName(entry.tool),
+          entry.argNames.map(auditName),
           entry.outcome,
-          entry.resultBytes ?? null,
+          entry.resultBytes === undefined ? null : Math.min(entry.resultBytes, MAX_INT),
         ],
       );
     },

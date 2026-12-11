@@ -128,4 +128,24 @@ describe.skipIf(adminUrl === undefined)("the gateway's runs on Postgres", () => 
     ]);
     expect(JSON.stringify(rows.rows)).not.toContain("secret-value");
   });
+
+  it("answers and audits a call whose names hold NUL", async () => {
+    const runs = createRunStore(pool, { allowedTools: ["linear__get_issue"] });
+    const gateway = createGateway({
+      sources: [linear],
+      runs,
+      audit: createAuditLog(pool),
+      excluded: [],
+    });
+    const token = await runs.issue(ana, new Date(Date.now() + 60_000));
+    const ok = await gateway.call(token, { name: "linear__get_issue", args: { "\0": 1 } });
+    const refused = await gateway.call(token, { name: "linear\0", args: {} });
+    expect(ok.ok).toBe(true);
+    expect(refused).toMatchObject({ ok: false, error: { code: "tool-not-allowed" } });
+    const rows = await pool.query("select tool, arg_names from coworker_tool_audit order by id");
+    expect(rows.rows).toEqual([
+      { tool: "linear__get_issue", arg_names: ["\\u0000"] },
+      { tool: "linear\\u0000", arg_names: [] },
+    ]);
+  });
 });
