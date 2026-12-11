@@ -223,7 +223,10 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
   return { app, meta, network, data, api, proxy, workflow, dashboard, coworker };
 }
 
-/** Every alarm in the app, in any stack, notifies `topic` when it goes into ALARM. */
+/**
+ * Every alarm in the app so far, in any stack, notifies `topic` when it goes into ALARM. Stacks
+ * built after this call (the coworker's) are left out.
+ */
 function notifyAlarms(app: App, topic: ITopic | undefined): void {
   if (topic === undefined) return;
   const action = new SnsAction(topic);

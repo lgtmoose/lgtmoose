@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import { Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
 import { Alarm, ComparisonOperator, TreatMissingData } from "aws-cdk-lib/aws-cloudwatch";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
 import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
@@ -78,7 +78,5 @@ export class CoworkerStack extends Stack {
     worker.addEventSource(
       new SqsEventSource(this.turnQueue, { batchSize: 1, reportBatchItemFailures: true }),
     );
-
-    new CfnOutput(this, "TurnQueueUrl", { value: this.turnQueue.queueUrl });
   }
 }
