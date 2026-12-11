@@ -209,10 +209,10 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
 
   notifyAlarms(app, meta.alarmTopic);
 
-  // The coworker (NIC-1490), built after the alarms are wired: an alarm action would import Meta's
-  // topic, and a coworker stack left deployed after it's turned off would then hold Meta's export
-  // and stop `lgtmoose destroy`. So it takes nothing from another stack, and its alarm only changes
-  // state in CloudWatch.
+  // The coworker (NIC-1490), built after the alarms are wired. With `alarms.email` the topic is
+  // Meta's, and an action on it would import Meta's export: a coworker stack left deployed after
+  // it's turned off would then stop `lgtmoose destroy`. So it takes nothing from another stack, and
+  // its alarm only changes state in CloudWatch, with `alarms.topicArn` too for now.
   const coworker = config.coworker.enabled
     ? new CoworkerStack(app, STACK_NAMES.coworker, {
         env,

@@ -845,7 +845,7 @@
       "default": {
         "enabled": false
       },
-      "description": "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its alarm doesn't notify `alarms` yet. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
+      "description": "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its dead-letter alarm notifies no one yet. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
       "type": "object",
       "properties": {
         "enabled": {
