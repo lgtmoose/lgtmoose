@@ -33,12 +33,29 @@ describe("decide", () => {
     });
   });
 
-  it("comments when only should-fix findings are open, without failing the check", () => {
+  it("comments when only should-fix findings are open, with the pending label and a neutral check", () => {
     expect(decide(open("should_fix", "nit"), CLEAN, config())).toMatchObject({
       outcome: "comment",
       event: "COMMENT",
-      label: "changes-requested",
+      label: "needs-review",
       conclusion: "neutral",
+    });
+  });
+
+  it("never sets the changes label on a comment, whatever the findings and holds (NIC-1531)", () => {
+    const contexts = [CLEAN, { ...CLEAN, complete: false }, { ...CLEAN, injectionFlagged: true }];
+    const gates = [config(), config({ approve: false }), config({ check_run: "optional" })];
+    for (const context of contexts) {
+      for (const gate of gates) {
+        for (const findings of [open(), open("nit"), open("should_fix", "nit")]) {
+          const decision = decide(findings, context, gate);
+          if (decision.event === "COMMENT") expect(decision.label).not.toBe("changes-requested");
+        }
+      }
+    }
+    expect(decide(open("should_fix"), CLEAN, config({ approve: false }))).toMatchObject({
+      outcome: "comment",
+      label: "needs-review",
     });
   });
 
@@ -82,7 +99,7 @@ describe("decide", () => {
     const held = { ...CLEAN, complete: false };
     expect(decide(open("should_fix"), held, config())).toMatchObject({
       event: "COMMENT",
-      label: "changes-requested",
+      label: "needs-review",
       conclusion: "action_required",
       holds: ["incomplete"],
     });
@@ -158,8 +175,9 @@ describe("decide", () => {
   });
 
   it("uses the default labels and gate without a config", () => {
+    expect(decide(open("blocking"), CLEAN).label).toBe("Requires Changes");
     expect(decide(open("should_fix"), CLEAN)).toMatchObject({
-      label: "Requires Changes",
+      label: "Ready for Review",
       conclusion: "neutral",
     });
     expect(decide(open(), { ...CLEAN, complete: false }).label).toBe("Ready for Review");

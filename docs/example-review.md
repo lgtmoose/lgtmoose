@@ -52,4 +52,4 @@
 > | Should fix | src\/total\.ts:10\-12 | No test for an empty list |
 > | Nit        | src\/app\.ts:2        | Unused import             |
 >
-> _Model usage, costs estimated at the configured tier prices: claude (48.2k in, 3.1k out, est. \$0.19, billed by the vendor)_
+> _Model usage, costs estimated at the configured tier prices: claude (48.2k in (41.0k cached), 3.1k out, est. \$0.19, billed by the vendor)_

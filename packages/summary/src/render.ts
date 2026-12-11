@@ -206,7 +206,10 @@ export interface ProviderUsage {
   providerId: string;
   /** Runs that produced output. */
   runs: number;
+  /** Every input token, cache reads and writes included: the tokens the cost estimate prices. */
   inputTokens: number;
+  /** The part of `inputTokens` that was cache reads and writes. */
+  cachedInputTokens: number;
   outputTokens: number;
   costUsd: number;
   /** Rate limits, used-up plans and rejected credentials. */
@@ -711,16 +714,23 @@ function estimate(usd: number): string {
   return `est. \\$${usd.toFixed(2)}`;
 }
 
+/** `120.0k in (100.0k cached)`: input with its cached part, when there was one. */
+function inputTokens(entry: ProviderUsage): string {
+  const cached = entry.cachedInputTokens > 0 ? ` (${compact(entry.cachedInputTokens)} cached)` : "";
+  return `${compact(entry.inputTokens)} in${cached}`;
+}
+
 /**
- * The footer: per provider, tokens in and out, the estimated cost, who pays (not for the author's
- * own credentials), and limit hits and fallbacks when there were any. Provider ids come from the
- * deploy config, but are escaped all the same.
+ * The footer: per provider, tokens in (cached ones included, and counted on their own) and out,
+ * the estimated cost, who pays (not for the author's own credentials), and limit hits and
+ * fallbacks when there were any. Provider ids come from the deploy config, but are escaped all
+ * the same.
  */
 function renderUsage(usage: readonly ProviderUsage[]): string | undefined {
   if (usage.length === 0) return undefined;
   const parts = usage.slice(0, USAGE_LIMIT).map((entry) => {
     const details = [
-      `${compact(entry.inputTokens)} in, ${compact(entry.outputTokens)} out`,
+      `${inputTokens(entry)}, ${compact(entry.outputTokens)} out`,
       estimate(entry.costUsd),
     ];
     if (entry.authorCredential !== true) {

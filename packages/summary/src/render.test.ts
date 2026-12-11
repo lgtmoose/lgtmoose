@@ -132,7 +132,7 @@ describe("renderSummary", () => {
     expect(renderSummary(input())).toMatchSnapshot();
   });
 
-  it("ends with model usage per provider: estimated cost and who pays, escaped (NIC-1507)", () => {
+  it("ends with model usage per provider: input with its cached part, estimated cost and who pays, escaped (NIC-1507, NIC-1531)", () => {
     const text = renderSummary(
       input({
         usage: [
@@ -140,6 +140,7 @@ describe("renderSummary", () => {
             providerId: "claude-max",
             runs: 0,
             inputTokens: 0,
+            cachedInputTokens: 0,
             outputTokens: 0,
             costUsd: 0,
             limitHits: 1,
@@ -150,6 +151,7 @@ describe("renderSummary", () => {
             providerId: "api_key*",
             runs: 4,
             inputTokens: 123_456,
+            cachedInputTokens: 100_000,
             outputTokens: 7_890,
             costUsd: 0.4213,
             limitHits: 0,
@@ -160,6 +162,7 @@ describe("renderSummary", () => {
             providerId: "gone",
             runs: 1,
             inputTokens: 10,
+            cachedInputTokens: 0,
             outputTokens: 2,
             costUsd: 0.0001,
             limitHits: 0,
@@ -169,6 +172,7 @@ describe("renderSummary", () => {
             providerId: "",
             runs: 1,
             inputTokens: 1_000,
+            cachedInputTokens: 900,
             outputTokens: 100,
             costUsd: 0.01,
             limitHits: 1,
@@ -182,9 +186,9 @@ describe("renderSummary", () => {
     expect(text.trimEnd().split("\n").at(-1)).toBe(
       "_Model usage, costs estimated at the configured tier prices: " +
         "claude\\-max (0 in, 0 out, est. \\$0.00, person\\'s plan, 1 limit hit, 3 fallbacks) · " +
-        "api\\_key\\* (123.5k in, 7.9k out, est. \\$0.42, billed by the vendor) · " +
+        "api\\_key\\* (123.5k in (100.0k cached), 7.9k out, est. \\$0.42, billed by the vendor) · " +
         "gone (10 in, 2 out, est. < \\$0.01, payer unknown) · " +
-        "author\\'s credential (1.0k in, 100 out, est. \\$0.01, 1 limit hit, 1 fallback)_",
+        "author\\'s credential (1.0k in (900 cached), 100 out, est. \\$0.01, 1 limit hit, 1 fallback)_",
     );
   });
 

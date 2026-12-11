@@ -295,13 +295,13 @@ export const repoConfigSchema = z
           .min(1)
           .default("Ready for Review")
           .describe(
-            "Set when a review holds for a person: it was incomplete, or flagged a prompt-injection attempt.",
+            "Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, or it flagged a prompt-injection attempt.",
           ),
         changes: z
           .string()
           .min(1)
           .default("Requires Changes")
-          .describe("Set when blocking or should-fix findings are open."),
+          .describe("Set when blocking findings are open: the review requests changes."),
         approved: z
           .string()
           .min(1)
