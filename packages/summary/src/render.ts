@@ -106,7 +106,7 @@ export interface SummaryInput {
    * escaped text, under a heading that says it's a plan, not a result.
    */
   verifyPlan?: VerifyPlan;
-  /** Convention files that matched but were left out of the prompt to stay within limits. */
+  /** Convention files with rules of their own, left out of the prompt to stay within limits. */
   conventionFilesOmitted?: readonly string[];
   /** Convention files that matched but were left out as copies of one the review read. */
   conventionFilesCopies?: readonly string[];
@@ -455,7 +455,7 @@ function renderStatus(input: SummaryInput): string {
   const omitted = input.conventionFilesOmitted ?? [];
   if (omitted.length > 0) {
     lines.push(
-      `- **Convention files left out** (over the size limit): ${count(omitted.length, "file")}`,
+      `- **Convention files left out** (over the file count or total size limit): ${count(omitted.length, "file")}`,
       ...bullets(omitted),
     );
   }
@@ -463,7 +463,7 @@ function renderStatus(input: SummaryInput): string {
   const copies = input.conventionFilesCopies ?? [];
   if (copies.length > 0) {
     lines.push(
-      `- **Convention files read once** (same rules as another file): ${count(copies.length, "file")}`,
+      `- **Convention files skipped as copies** (same rules as a file the review read): ${count(copies.length, "file")}`,
       ...bullets(copies),
     );
   }

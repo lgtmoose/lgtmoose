@@ -93,6 +93,46 @@ describe("readConventionFilesAt", () => {
     expect(omitted).toEqual([]);
   });
 
+  it("lists copies as read once when the files with rules of their own fill the limits", async () => {
+    // A repository with the same rules in three files (about 33 KB each, apart from a title)
+    // and 18 editor rule files of 55,607 bytes: the 21 matches pass the 20-file limit.
+    const line = (name: string, i: number) => `- ${name} rule ${i}: keep one review label.`;
+    const text = (name: string, bytes: number) => {
+      const lines: string[] = [];
+      for (let i = 0; lines.join("\n").length < bytes; i++) lines.push(line(name, i));
+      return `${lines.join("\n").slice(0, bytes - 1)}\n`;
+    };
+    const rules = text("shared", 33_200);
+    const copy = (title: string, bytes: number) => `# ${title}\n${rules}`.slice(0, bytes);
+    const mdc: Record<string, string> = { ".cursor/rules/a00.mdc": text("big", 30_000) };
+    for (let i = 1; i < 18; i++) {
+      mdc[`.cursor/rules/a${String(i).padStart(2, "0")}.mdc`] = text(`r${i}`, 1_506);
+    }
+    const sha = await commit({
+      ...mdc,
+      ".github/copilot-instructions.md": copy("Copilot", 33_051),
+      "AGENTS.md": copy("Agents", 33_117),
+      "CLAUDE.md": copy("Claude", 33_117),
+    });
+    const { files, omitted, copies } = await readConventionFilesAt(repo, sha);
+    expect(files.map((file) => file.path)).toEqual([
+      ...Object.keys(mdc),
+      ".github/copilot-instructions.md",
+    ]);
+    expect(copies).toEqual(["AGENTS.md", "CLAUDE.md"]);
+    expect(omitted).toEqual([]);
+  });
+
+  it("lists a copy as read once past the total size limit, and a file of its own as left out", async () => {
+    const rules = Array.from({ length: 10 }, (_, i) => `Rule ${i}.`).join("\n");
+    const sha = await commit({ "a.md": rules, "b.md": rules, "c.md": "Other rules." });
+    expect(await readConventionFilesAt(repo, sha, { globs: ["*.md"], maxTotalBytes: 20 })).toEqual({
+      files: [{ path: "a.md", text: rules.slice(0, 20), truncated: true }],
+      omitted: ["c.md"],
+      copies: ["b.md"],
+    });
+  });
+
   it("ignores symlinks in the tree", async () => {
     await writeFile(join(dir, "real.md"), "real");
     await symlink("real.md", join(dir, "AGENTS.md"));
