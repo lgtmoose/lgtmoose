@@ -2,8 +2,9 @@ import { HarnessError } from "../harness.js";
 
 /**
  * How the Grok Build CLI reaches the model. A user's API key and a service account's key are both
- * sent as `CURSOR_API_KEY`. Matches `HARNESS_AUTH["grok-build"]` in @lgtmoose/config. The variable is
- * the one the CLI read before it became Grok Build; whether it changed is not confirmed yet.
+ * sent as `CURSOR_API_KEY`. Matches `HARNESS_AUTH["grok-build"]` in @lgtmoose/config. The CLI still
+ * reads it since it became Grok Build; 2026.12.10-bbb5732 also reads `GROK_BUILD_API_KEY`, which the
+ * run doesn't set.
  */
 export type GrokBuildAuthMethod = "api-key" | "service-account";
 

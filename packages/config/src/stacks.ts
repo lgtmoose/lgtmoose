@@ -70,9 +70,9 @@ export const CDK_CONTEXT = {
    */
   purge: "lgtmoose:purge",
   /**
-   * Builds the sandbox image with the Grok Build CLI although its checksum isn't recorded yet. The
-   * same as `LGTMOOSE_ALLOW_UNVERIFIED_GROK_BUILD=1`; without either, a grok-build provider fails
-   * synth until the checksum is in packages/harness/src/version.ts.
+   * Builds the sandbox image with the Grok Build CLI when its checksum isn't recorded. The same as
+   * `LGTMOOSE_ALLOW_UNVERIFIED_GROK_BUILD=1`; without either, a grok-build provider fails synth
+   * while the image architecture's checksum in packages/harness/src/version.ts is empty.
    */
   allowUnverifiedGrokBuild: "lgtmoose:allowUnverifiedGrokBuild",
 } as const;

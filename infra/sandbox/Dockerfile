@@ -26,8 +26,8 @@ RUN pnpm install --frozen-lockfile \
 # and the final image needs no curl. Without a checksum the build fails, since an unverified
 # binary would run with a model key, unless ALLOW_UNVERIFIED_GROK_BUILD=1 is passed too. Without
 # INSTALL_GROK_BUILD this stage leaves an empty directory and downloads nothing.
-# The download host, the binary names (agent, cursor-agent) and CURSOR_API_KEY are the ones the
-# CLI used before it became Grok Build; whether they changed is not confirmed yet.
+# Since it became Grok Build, that installer still downloads from downloads.cursor.com and installs
+# agent and cursor-agent, and the CLI still reads CURSOR_API_KEY (checked against 2026.12.10-bbb5732).
 FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS grok-build
 
 ARG INSTALL_GROK_BUILD=

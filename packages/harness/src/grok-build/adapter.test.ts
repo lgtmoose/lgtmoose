@@ -474,6 +474,8 @@ describe("GrokBuildHarness", () => {
 
   it.each([
     ["You've hit your usage limit. Upgrade to Pro for more.", "plan_limit"],
+    // A service account's monthly spend limit, as Grok Build's service-account docs word it.
+    ["Service account spend limit reached", "plan_limit"],
     ["Error: rate limit exceeded, try again in 30 seconds", "rate_limit"],
     ["Authentication required. Run agent login or set CURSOR_API_KEY.", "auth"],
   ] as const)("classifies the error result %j as %s for the fallback chain", async (text, kind) => {

@@ -38,10 +38,10 @@ arm64):
 Then it creates the GitHub release: the changelog section, a table of digests, the
 `gh attestation verify` commands, and the `images` config that deploys exactly those images.
 
-**The sandbox image has no Grok Build CLI.** Its checksum for linux/arm64 isn't recorded yet
-(`GROK_BUILD_SHA256` in `packages/harness/src/version.ts`), so a published image would have to
-install it unverified. The config refuses `grok-build` with release images; deploy from a build
-to use it.
+**The sandbox image has no Grok Build CLI.** The release builds it without build args, and the
+Workflow stack passes the CLI's version and checksum (`GROK_BUILD_SHA256` in
+`packages/harness/src/version.ts`) only when it builds the image for a deploy with a `grok-build`
+provider. The config refuses `grok-build` with release images; deploy from a build to use it.
 
 Pull requests that change `.github/workflows/release.yml` or `tools/release/` run steps 2 and 3
 as a dry run, without logging in, pushing or attesting.
