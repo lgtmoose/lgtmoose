@@ -20,7 +20,10 @@ export type Source = "partake" | "github" | "linear" | "sentry" | "chat";
 
 /** Who may read a field. */
 export type Readers =
-  /** Anyone in this chat workspace, and no one from another (a Slack Connect guest, say). */
+  /**
+   * The staff of this chat workspace: not its guests, and no one from another workspace (a Slack
+   * Connect user, say).
+   */
   | { readonly kind: "workspace"; readonly workspace: WorkspaceRef }
   /** Exactly these people, by person id. */
   | { readonly kind: "people"; readonly personIds: readonly string[] }
