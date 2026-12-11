@@ -39,7 +39,8 @@ const PERIOD = `to_char(now() at time zone 'UTC', 'YYYY-MM')`;
  *   when the month's spend and open reservations, plus this one, would pass the cap. So turns that
  *   run at once can't pass it together, by more than nothing.
  * - `settle` records what the turn cost in place of its reservation, and returns each alert percent
- *   the month has now reached for the first time.
+ *   that the month's settled spend has now reached for the first time. Open reservations don't count
+ *   toward alerts, since a turn usually costs far less than it reserves.
  * - `byChannel` is the month's spend per channel, for the dashboard.
  *
  * A reservation whose turn never settles (a worker that crashed) keeps counting at its full
@@ -67,9 +68,10 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
     }
   }
 
-  async function monthSpend(client: pg.PoolClient, period?: string): Promise<number> {
+  /** The month's spend: settled turns at their cost and, with `open`, open ones at their reservation. */
+  async function monthSpend(client: pg.PoolClient, period?: string, open = true): Promise<number> {
     const result = await client.query<{ spent: number | null }>(
-      `select sum(coalesce(cost_usd, reserved_usd))::double precision as spent
+      `select sum(${open ? "coalesce(cost_usd, reserved_usd)" : "cost_usd"})::double precision as spent
        from coworker_spend where period = ${period === undefined ? PERIOD : "$1"}`,
       period === undefined ? [] : [period],
     );
@@ -99,7 +101,7 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
 
     /**
      * Records what the turn cost. Settling twice changes nothing. Returns the alert percents the
-     * month reached for the first time, which the caller sends.
+     * month's settled spend reached for the first time, which the caller sends.
      */
     async settle(id: number, costUsd: number): Promise<{ readonly alerts: readonly number[] }> {
       if (!(Number.isFinite(costUsd) && costUsd >= 0)) {
@@ -113,7 +115,8 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
         );
         const period = updated.rows[0]?.period;
         if (period === undefined) return { alerts: [] };
-        const reached = alertPercentsReached(await monthSpend(client, period), options.capUsd);
+        const settled = await monthSpend(client, period, false);
+        const reached = alertPercentsReached(settled, options.capUsd);
         if (reached.length === 0) return { alerts: [] };
         const inserted = await client.query<{ percent: number }>(
           `insert into coworker_spend_alerts (period, percent)

@@ -73,12 +73,24 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
       if (!reservation.ok) throw new Error("expected a reservation");
       ids.push(reservation.id);
     }
-    // Open reservations count: 4 of 10 reserved, nothing alerted yet.
+    // Alerts follow settled spend only: four dollars reserved is not four dollars spent.
     expect(await budget.settle(ids[0]!, 1)).toEqual({ alerts: [] });
-    expect(await budget.settle(ids[1]!, 5.5)).toEqual({ alerts: [75] });
+    expect(await budget.settle(ids[1]!, 7)).toEqual({ alerts: [75] });
     expect(await budget.settle(ids[1]!, 9)).toEqual({ alerts: [] });
-    expect(await budget.settle(ids[2]!, 2)).toEqual({ alerts: [90] });
-    expect(await budget.settle(ids[3]!, 1)).toEqual({ alerts: [] });
+    expect(await budget.settle(ids[2]!, 1.5)).toEqual({ alerts: [90] });
+    expect(await budget.settle(ids[3]!, 0)).toEqual({ alerts: [] });
+  });
+
+  it("doesn't alert on open reservations, so a later real crossing still alerts", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 100 });
+    const ids: number[] = [];
+    for (let i = 0; i < 11; i += 1) {
+      const reservation = await budget.reserve(general, 8);
+      if (!reservation.ok) throw new Error("expected a reservation");
+      ids.push(reservation.id);
+    }
+    expect(await budget.settle(ids[0]!, 0.5)).toEqual({ alerts: [] });
+    expect(await budget.settle(ids[1]!, 80)).toEqual({ alerts: [75] });
   });
 
   it("reports the month's spend per channel, most first", async () => {
