@@ -1,6 +1,6 @@
 # Example: a review's summary comment
 
-**This is an example, not a real review.** It's the summary comment as LGTMoose's renderer (`packages/summary`) writes it for the made-up pull request in its own tests, with the ticket section left out: it only appears when a ticket provider is set up (see [Ticket coverage](tickets.md)). The usage line at the end is made up too; a real review's says what its own run used ([Model usage](costs.md#model-usage)). A real review also posts inline comments on the lines its findings cite, a check run and a status label.
+**This is an example, not a real review.** It's the summary comment as LGTMoose's renderer (`packages/summary`) writes it for the made-up pull request in its own tests, with the ticket section left out: it only appears when a ticket provider is set up (see [Ticket coverage](tickets.md)). The usage line at the end is made up too; a real review's says what its own run used ([Model usage](costs.md#model-usage)). The table of changed files is collapsed under **Files**, so the open findings come first on a large pull request; click it to see each file. A real review also posts inline comments on the lines its findings cite, a check run and a status label.
 
 > ## LGTMoose review
 >
@@ -14,6 +14,9 @@
 >
 > 5 files changed, +246 −14.
 >
+> <details>
+> <summary>Files</summary>
+>
 > | File                              | Status   | Lines   | Review                       |
 > | --------------------------------- | -------- | ------- | ---------------------------- |
 > | package\-lock\.json               | modified | +40 −12 | skipped (lockfile)           |
@@ -21,6 +24,8 @@
 > | src\/sum\.ts → src\/math\/sum\.ts | renamed  | +0 −0   | moved only                   |
 > | src\/total\.ts                    | modified | +3 −1   | full review                  |
 > | vendor\/lib\/a\.js                | added    | +200 −0 | skipped (vendored, new code) |
+>
+> </details>
 >
 > ### Review status
 >

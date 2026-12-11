@@ -1,4 +1,4 @@
-import { blockerText, type Finding } from "@lgtmoose/core";
+import { blockerLine, blockerText, type Finding, type FindingBlocker } from "@lgtmoose/core";
 import type { FileDiff, Hunk } from "@lgtmoose/git";
 import type { PlannedFile, SkippedFile } from "@lgtmoose/planner";
 import { describe, expect, it } from "vitest";
@@ -440,8 +440,10 @@ describe("renderSummary", () => {
         walkthrough: "<details><summary>hi</summary>\n![t](https://evil.example/p.png) @team",
       }),
     );
-    // Every <, ! and [ from the untrusted text is backslash-escaped.
-    expect(text).not.toMatch(/(^|[^\\])<(img|\/?details)/m);
+    // Every <, ! and [ from the untrusted text is backslash-escaped; the only HTML is the file
+    // table's own fixed lines.
+    const html = text.split("\n").filter((line) => /(^|[^\\])<[a-z/]/i.test(line));
+    expect(html).toEqual(["<details>", "<summary>Files</summary>", "</details>"]);
     expect(text).not.toMatch(/(^|[^\\])!\[/m);
     expect(text).toContain("x \\| y \\<\\/details\\>\\<img src\\=x\\> \\@\u2060octocat \\#\u20601");
     expect(text).toContain("src\\/a\\|b\\.ts:9");
@@ -484,6 +486,38 @@ describe("renderSummary", () => {
       input({ files, plan: { files: files.map((f, i) => planned(f, "full", i)), skipped: [] } }),
     );
     expect(text).not.toMatch(/(^|[^\\])<img/m);
+    // The only <summary> is the fixed one around the whole table; folders get headings.
+    expect(text.split("\n").filter((line) => line.includes("<summary>"))).toEqual([
+      "<summary>Files</summary>",
+    ]);
+  });
+
+  // NIC-1530: the file table is collapsed, so the open findings come before its rows.
+  it("collapses the file table, small or grouped, and keeps the totals line in view", () => {
+    const many = Array.from({ length: 12 }, (_, i) => file(`packages/core/src/f${i}.ts`));
+    for (const text of [
+      renderSummary(input()),
+      renderSummary(
+        input({
+          files: many,
+          plan: { files: many.map((f, i) => planned(f, "full", i)), skipped: [] },
+        }),
+      ),
+    ]) {
+      const open = text.indexOf("<details>\n<summary>Files</summary>\n\n");
+      const close = text.indexOf("\n\n</details>\n");
+      expect(open).toBeGreaterThan(text.indexOf(" changed, +"));
+      expect(text.indexOf("| File | Status | Lines | Review |")).toBeGreaterThan(open);
+      expect(text.lastIndexOf("| modified |")).toBeLessThan(close);
+      expect(close).toBeLessThan(text.indexOf("### Open findings"));
+    }
+  });
+
+  it("leaves out the collapsed block when the file table itself is cut", () => {
+    const files = Array.from({ length: 3000 }, (_, i) => file(`folder-${i}/f.ts`));
+    const text = renderSummary(input({ files, plan: { files: [], skipped: [] } }));
+    expect(text).toContain("3000 files changed");
+    expect(text).toMatch(/Left out to stay under GitHub's comment size limit: .*the file table/);
     expect(text).not.toContain("<details>");
   });
 
@@ -542,6 +576,36 @@ describe("renderSummary", () => {
     expect(text.split("\n").find((line) => line.includes("Another reviewer"))).toMatch(/\| — \|$/);
     // Without reasons, the table is as it was.
     expect(renderSummary(input())).toContain("| Severity | Where | Finding |\n");
+  });
+
+  // NIC-1530: a reason two or more open findings all share is said once, not in every row.
+  it("states a reason every open finding shares once, above the table", () => {
+    const last = finding({ severity: "should_fix", title: "No test" });
+    const findings = [finding(), finding({ severity: "nit", title: "Unused import" }), last];
+    const blocker: FindingBlocker = { reason: "not_rechecked" };
+    const text = renderSummary(
+      input({ findings, blockers: new Map(findings.map((f) => [f, blocker])) }),
+    );
+    const line = blockerLine(blocker);
+    expect(text).toContain(
+      `### Open findings\n\n**Still open because** (every finding below): ${line}\n\n| Severity | Where | Finding |\n`,
+    );
+    expect(text.split(line)).toHaveLength(2);
+    expect(text).not.toContain("Still open because |");
+    // Different reasons keep the column.
+    const mixed = renderSummary(
+      input({
+        findings,
+        blockers: new Map(
+          findings.map((f): [Finding, FindingBlocker] => [
+            f,
+            f === last ? { reason: "new" } : blocker,
+          ]),
+        ),
+      }),
+    );
+    expect(mixed).toContain("| Severity | Where | Finding | Still open because |");
+    expect(mixed).not.toContain("(every finding below)");
   });
 
   it("lists a small change without grouping", () => {

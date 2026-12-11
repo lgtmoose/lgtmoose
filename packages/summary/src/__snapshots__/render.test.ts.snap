@@ -13,6 +13,9 @@ Moves sum into src\\/math and updates the import\\.
 
 5 files changed, +246 −14.
 
+<details>
+<summary>Files</summary>
+
 | File | Status | Lines | Review |
 | --- | --- | --- | --- |
 | package\\-lock\\.json | modified | +40 −12 | skipped (lockfile) |
@@ -20,6 +23,8 @@ Moves sum into src\\/math and updates the import\\.
 | src\\/sum\\.ts → src\\/math\\/sum\\.ts | renamed | +0 −0 | moved only |
 | src\\/total\\.ts | modified | +3 −1 | full review |
 | vendor\\/lib\\/a\\.js | added | +200 −0 | skipped (vendored, new code) |
+
+</details>
 
 ### Review status
 
