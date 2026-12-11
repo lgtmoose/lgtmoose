@@ -41,7 +41,8 @@ const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
  * - Previews are off.
  *
  * `label` is the label for everything the reply carries. `within` is the sink the reply itself
- * goes to; the caller decides that sink separately.
+ * goes to; the caller decides that sink separately. Slack refuses a section longer than 3,000
+ * characters, so the caller splits a longer reply into several messages first.
  */
 export function buildReply(
   text: string,
