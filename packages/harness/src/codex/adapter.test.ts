@@ -196,11 +196,42 @@ describe("CodexHarness", () => {
     ]);
     const result = await run(harness);
     expect(result.output.findings).toHaveLength(1);
-    expect(result.usage?.inputTokens).toBe(120);
     const calls = (await fake?.calls()) ?? [];
     expect(calls[1]?.argv.slice(0, 2)).toEqual(["exec", "resume"]);
     expect(calls[1]?.argv.at(-2)).toBe("thread-9");
     expect(calls[1]?.stdin).toContain("did not match the required JSON schema");
+  });
+
+  it("counts a resumed thread's usage once: the resumed run reports the thread's total", async () => {
+    const repairTurn = { input_tokens: 30, cached_input_tokens: 10, output_tokens: 5 };
+    const harness = await harnessFor([
+      { lines: codexTurn("not json", "thread-9"), lastMessage: "not json" },
+      { lines: codexTurn(ANSWER, "thread-9", repairTurn), lastMessage: ANSWER },
+    ]);
+    const result = await run(harness);
+    // Both turns, each once: 130 input with 50 cached, and 25 output.
+    expect(result.usage).toEqual({ inputTokens: 80, outputTokens: 25, cacheReadTokens: 50 });
+  });
+
+  it("takes a resumed run's total when the first run reported no usage", async () => {
+    const harness = await harnessFor([
+      { lines: codexTurn("not json", "thread-9", null), lastMessage: "not json" },
+      { lines: codexTurn(ANSWER, "thread-9"), lastMessage: ANSWER },
+    ]);
+    const result = await run(harness);
+    expect(result.usage).toEqual({ inputTokens: 60, outputTokens: 20, cacheReadTokens: 40 });
+  });
+
+  it("adds both runs' usage when the repair is a fresh run, not a resume", async () => {
+    const repairTurn = { input_tokens: 30, cached_input_tokens: 10, output_tokens: 5 };
+    const harness = await harnessFor([
+      { lines: codexTurn("not json", null), lastMessage: "not json" },
+      { lines: codexTurn(ANSWER, "thread-2", repairTurn), lastMessage: ANSWER },
+    ]);
+    const result = await run(harness);
+    const calls = (await fake?.calls()) ?? [];
+    expect(calls[1]?.argv[1]).not.toBe("resume");
+    expect(result.usage).toEqual({ inputTokens: 80, outputTokens: 25, cacheReadTokens: 50 });
   });
 
   it("fails with invalid_output after the repair retry fails too", async () => {

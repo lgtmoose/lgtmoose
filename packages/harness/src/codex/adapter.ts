@@ -297,13 +297,17 @@ export class CodexHarness implements Harness {
       // Resume the same thread so the model sees its answer; without a thread id (it never
       // started properly) a fresh run with the problems appended is the best there is.
       const repair = repairPrompt(first.problems);
+      const resumed = threadId !== undefined;
       const second = await attempt(
         2,
-        threadId === undefined
-          ? `${fullPrompt(options)}${schema.promptSuffix}\n\n${repair}`
-          : repair,
+        resumed ? repair : `${fullPrompt(options)}${schema.promptSuffix}\n\n${repair}`,
       );
-      if (second.kind === "ok") return success(second, addUsage(first.usage, second.usage), keys);
+      if (second.kind === "ok") {
+        // A resumed run's usage is the thread's total: `exec resume` seeds it from the saved
+        // session, so it already counts the first run (whether or not that run reported it).
+        const usage = resumed ? second.usage : addUsage(first.usage, second.usage);
+        return success(second, usage, keys);
+      }
       throw new HarnessError(
         "invalid_output",
         truncate(

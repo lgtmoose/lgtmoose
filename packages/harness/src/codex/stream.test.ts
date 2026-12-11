@@ -43,6 +43,16 @@ describe("parseCodexEvents", () => {
     expect(run.usage).toEqual(expected);
   });
 
+  it("takes the last turn.completed's usage: each is the thread's running total", () => {
+    const run = parseCodexEvents(
+      jsonl(
+        { type: "turn.completed", usage: { input_tokens: 10, output_tokens: 3 } },
+        { type: "turn.completed", usage: { input_tokens: 25, output_tokens: 7 } },
+      ),
+    );
+    expect(run.usage).toEqual({ inputTokens: 25, outputTokens: 7 });
+  });
+
   it("takes the failure from turn.failed, and ignores reconnect notices", () => {
     const run = parseCodexEvents(
       jsonl(
