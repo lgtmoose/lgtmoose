@@ -208,6 +208,36 @@ describe("GrokBuildHarness", () => {
     expect(store.objects.get("transcripts/run-1/1.jsonl")).toContain('"type":"lgtmoose_harness"');
   });
 
+  it("uses the answer when the CLI kept the run's cli-config.json", async () => {
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
+    const result = await run(harness);
+    expect(result.output).toEqual({ findings: [{ title: "Off by one" }] });
+  });
+
+  it("fails as a process error when the CLI rejected the run's cli-config.json", async () => {
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER), rejectConfig: true }]);
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("process");
+    expect(error.message).toContain("rejected the run's cli-config.json");
+    expect(error.message).toContain("deny rules weren't applied");
+    // No repair attempt, and the transcript is kept for the logs.
+    expect(await fake!.calls()).toHaveLength(1);
+    expect(error.transcriptKeys).toEqual(["transcripts/run-1/1.jsonl"]);
+  });
+
+  it("fails when the CLI rejected the run's cli-config.json on the resumed repair attempt", async () => {
+    const harness = await harnessFor([
+      { stdout: grokBuildResult("not json") },
+      { stdout: grokBuildResult(ANSWER), rejectConfig: true },
+    ]);
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("process");
+    expect(error.message).toContain("rejected the run's cli-config.json");
+    const calls = await fake!.calls();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.argv).toContain("--resume");
+  });
+
   it("passes only the key, PATH, proxy and hardening variables, in a fresh home", async () => {
     const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
     await run(harness);

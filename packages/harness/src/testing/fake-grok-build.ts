@@ -13,6 +13,11 @@ export interface FakeGrokBuildResponse {
   hang?: boolean;
   /** Writes an empty file at this path in the checkout, making its directories. */
   touch?: string;
+  /**
+   * Rejects the run's `cli-config.json` as the pinned CLI does: renames it to
+   * `cli-config.json.bad` and writes its defaults in its place.
+   */
+  rejectConfig?: boolean;
 }
 
 export interface FakeGrokBuildCall {
@@ -68,6 +73,10 @@ const r = responses[Math.min(n, responses.length - 1)];
 if (r.touch) {
   fs.mkdirSync(path.dirname(r.touch), { recursive: true });
   fs.writeFileSync(r.touch, "");
+}
+if (r.rejectConfig) {
+  fs.renameSync(configPath, configPath + ".bad");
+  fs.writeFileSync(configPath, JSON.stringify({ version: 1 }, null, 2) + "\\n");
 }
 if (r.stdout) process.stdout.write(r.stdout);
 if (r.stderr) process.stderr.write(r.stderr);

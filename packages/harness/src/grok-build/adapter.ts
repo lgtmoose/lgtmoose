@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -199,6 +199,7 @@ export class GrokBuildHarness implements Harness {
         });
         const key = transcriptKey(runId, n);
         await saveAttemptTranscript(this.options.transcripts, key, proc, n, secrets, keys);
+        await failIfConfigRejected(home, keys);
         const result = findGrokBuildResult(proc.stdout);
         failIfUnusable(proc, result, secrets, keys, options.timeoutMs);
         sessionId = result.session_id ?? sessionId;
@@ -331,6 +332,26 @@ async function deliver(workspace: string, taskDir: string, n: number, raw: strin
     "Read all of it with the Read tool, in parts until its end, then do exactly what it says.",
     "Don't review that file itself: it isn't part of the checkout.",
   ].join(" ");
+}
+
+/**
+ * Fails the attempt when the CLI rejected the run's `cli-config.json`: the pinned CLI then renames
+ * it to `cli-config.json.bad` and runs on its defaults, without the deny rules or the read
+ * boundary (`grokBuildCliConfig`), and says nothing. The run's home is new (`mkdir(home)` fails
+ * on one that exists), so a backup there is this run's.
+ */
+async function failIfConfigRejected(home: string, keys: readonly string[]): Promise<void> {
+  const backup = join(home, ".cursor", "cli-config.json.bad");
+  const rejected = await access(backup).then(
+    () => true,
+    () => false,
+  );
+  if (!rejected) return;
+  throw new HarnessError(
+    "process",
+    "agent rejected the run's cli-config.json and replaced it with its defaults (it saved the original as cli-config.json.bad), so the run's deny rules weren't applied. Its answer isn't used. Check the settings grokBuildCliConfig writes against the CLI version.",
+    { transcriptKeys: keys },
+  );
 }
 
 /** Throws the right HarnessError when a run didn't print a successful result. */

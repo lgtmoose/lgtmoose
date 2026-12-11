@@ -81,7 +81,8 @@ export function grokBuildPermissions(workspace: string): { allow: string[]; deny
  * honours the setting only while its vendor's read-control feature flag
  * (`sandbox_read_control_portal`) is on for the account, else it falls back to "system"; and its
  * directory listing (`ls`) isn't checked against the boundary or the deny rules. The CLI accepts
- * the key; a config holding a value it rejects is replaced with its defaults, deny rules and all.
+ * the key; a config holding a value it rejects is renamed to `cli-config.json.bad` and replaced
+ * with its defaults, deny rules and all, so the adapter fails an attempt that leaves that backup.
  */
 export function grokBuildCliConfig(workspace: string): string {
   return `${JSON.stringify(
