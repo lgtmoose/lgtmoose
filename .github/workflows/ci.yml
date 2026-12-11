@@ -48,6 +48,24 @@ jobs:
       - name: Migrations match the schema
         run: pnpm turbo run check-migrations
 
+  # A pull request that changes the coworker leaves the reviewer's apps and packages alone
+  # (NIC-1490, tools/coworker/check-scope.mjs).
+  coworker-scope:
+    name: coworker scope
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Test the gate
+        run: node --test tools/coworker/check-scope.test.mjs
+      - name: Check this pull request
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: node tools/coworker/check-scope.mjs "$BASE"
+
   # Oxlint's type-aware rules need the same built dependency types as typecheck.
   typecheck:
     name: typecheck, lint
