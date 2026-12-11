@@ -104,16 +104,17 @@ function forGate(
  * ones from other reviewers) and how the run went. The model never decides this.
  *
  * - Any open blocking finding: REQUEST_CHANGES, the changes label, a failing check.
- * - Otherwise any open should-fix finding: COMMENT, the changes label, a neutral check (a real
- *   problem, but not one that blocks the merge).
+ * - Otherwise any open should-fix finding: COMMENT, the pending label, a neutral check (a real
+ *   problem, but not one that blocks the merge). The label follows the decision: a comment never
+ *   sets the changes label, which says the merge is held.
  * - Otherwise APPROVE, the approved label and a passing check. Nits never block.
  *
  * It never approves when the review is incomplete or a prompt-injection attempt was flagged.
- * Without blocking findings those post COMMENT with a check that asks a person to look
- * (`action_required`), and the pending label unless should-fix findings are open. With
- * `gate.approve: false` a clean review posts COMMENT instead of APPROVE but keeps the approved
- * label and a passing check. When the head moved during the run, the decision is skipped: the
- * post is a COMMENT, labels are left alone and the check is marked skipped.
+ * Without blocking findings those post COMMENT with the pending label and a check that asks a
+ * person to look (`action_required`). With `gate.approve: false` a clean review posts COMMENT
+ * instead of APPROVE but keeps the approved label and a passing check. When the head moved
+ * during the run, the decision is skipped: the post is a COMMENT, labels are left alone and the
+ * check is marked skipped.
  *
  * `gate.check_run: optional` turns failing and held checks into neutral ones; `off` posts no
  * check run. `gate.nit_cap` limits how many nits are posted; it doesn't affect the decision.
@@ -153,7 +154,7 @@ export function decide(
   }
   if (counts.should_fix > 0) {
     const conclusion = held ? "action_required" : "neutral";
-    return result("comment", "COMMENT", labels.changes, conclusion, holds);
+    return result("comment", "COMMENT", labels.pending, conclusion, holds);
   }
   if (held) return result("comment", "COMMENT", labels.pending, "action_required", holds);
   const event = gate.approve ? "APPROVE" : "COMMENT";

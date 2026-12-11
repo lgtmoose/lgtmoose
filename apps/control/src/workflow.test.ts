@@ -5535,6 +5535,31 @@ describe("spend caps (NIC-1079)", () => {
       );
     });
 
+    it("counts cache reads and writes as input, as the cost estimate does (NIC-1531)", async () => {
+      const h = harness();
+      h.deps.providers = { claude: { harness: "claude-code", auth: "api-key" } };
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      const reviewed = {
+        inputTokens: 10,
+        outputTokens: 2_600,
+        cacheReadTokens: 100_000,
+        cacheWriteTokens: 20_000,
+      };
+      await attempt(h, {
+        position: 0,
+        credential: { kind: "provider", providerId: "claude" },
+        outcome: "reviewed",
+        usage: reviewed,
+      });
+      h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ usage: reviewed })));
+      await post(h.deps, RUN_ID);
+      // At the standard tier: 10 × $3 + 2,600 × $15 + 100k × $0.30 + 20k × $3.75 per million.
+      expect(usageLine(h)).toBe(
+        "_Model usage, costs estimated at the configured tier prices: " +
+          "claude (120.0k in (120.0k cached), 2.6k out, est. \\$0.14, billed by the vendor)_",
+      );
+    });
+
     it("leaves the line out for a run with no recorded attempts", async () => {
       const h = harness();
       await prepare(h.deps, JOB, EXECUTION, SETTINGS);
