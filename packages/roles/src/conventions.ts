@@ -76,9 +76,9 @@ function isCopyOfKept(text: string, files: readonly ConventionFile[]): boolean {
  * Sorts matched files, in path order, into kept files, copies and omitted paths. A copy of a
  * kept file goes in `copies` whatever the limits, since its rules reached the reviewer; only a
  * file with rules of its own counts against the file and total-size limits. Copies are checked
- * against the text the reviewer gets, so a copy of a file the total limit cut is left out.
- * Once the limits are reached, `maxFiles` more matches are checked for copies; the rest are
- * omitted unread.
+ * against the text the reviewer gets, so a copy of a file the total limit cut is left out when
+ * the cut removed more than a tenth of its lines. Once the limits are reached, `maxFiles` more
+ * matches are checked for copies; the rest are omitted without a check.
  */
 function conventionSorter(maxFiles: number, maxTotalBytes: number) {
   const files: ConventionFile[] = [];
