@@ -82,13 +82,18 @@ function replyLabel(principal: Principal): Label {
 
 function messagesFor(input: ReplyInput, within: "thread-reply" | "dm"): SlackReply[] {
   let text = input.text.trim() === "" ? EMPTY_REPLY : input.text;
-  // Each pass keeps a link only if `decide` runs it for that label, so a link survives only if
-  // every label allows it. A removed link is plain text, which later passes leave alone.
-  for (const label of [replyLabel(input.principal), ...input.labels]) {
-    text = buildReply(text, label, input.principal, within, input.decide).reply.text;
+  // Each pass keeps a link only if `decide` runs it for that label. Removing a link nested in
+  // another's label can complete the outer link after earlier labels' passes, so the passes repeat
+  // until a whole round changes nothing: then every link left passed every label.
+  const labels = [replyLabel(input.principal), ...input.labels];
+  for (let before = ""; text !== before;) {
+    before = text;
+    for (const label of labels) {
+      text = buildReply(text, label, input.principal, within, input.decide).reply.text;
+    }
   }
-  // Splitting moves no link, so each part's links are the ones that passed; building each part
-  // again only wraps it as a message.
+  // A part is a slice of the text, so every link in it is a link of the whole, which passed:
+  // building each part again changes nothing and only wraps it as a message.
   return splitReply(text).map(
     (part) =>
       buildReply(part, replyLabel(input.principal), input.principal, within, input.decide).reply,

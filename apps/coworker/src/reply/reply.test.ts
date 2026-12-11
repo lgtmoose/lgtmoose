@@ -113,6 +113,31 @@ describe("planReply", () => {
     expect(plan.messages.filter((m) => m.text.includes(link))).toHaveLength(1);
   });
 
+  it("leaves no link that skipped a label when links are nested", () => {
+    const plan = planReply(
+      input({
+        labels: [workspaceLabel, untrusted],
+        text: "See <https://github.com/attacker/r?d=SECRET|<https://github.com/x|docs>>",
+      }),
+    );
+    const posted = plan.kind === "thread" ? texts(plan.messages) : [];
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).not.toContain("<");
+    expect(posted[0]).not.toContain("SECRET");
+  });
+
+  it("keeps every message within Slack's limit when nested links are removed", () => {
+    const nested = "<https://a.example|<https://b.example|<https://c.example|x>>> ";
+    const plan = planReply(input({ text: nested.repeat(Math.ceil(2990 / nested.length)) }));
+
+    expect(plan.kind).toBe("thread");
+    if (plan.kind !== "thread") return;
+    for (const message of plan.messages) {
+      expect(message.text.length).toBeLessThanOrEqual(MAX_REPLY_CHARS);
+      expect(message.text).not.toContain("<");
+    }
+  });
+
   it("says so when the model wrote nothing", () => {
     const plan = planReply(input({ text: "  " }));
     expect(plan.kind === "thread" && texts(plan.messages)).toEqual(["_I have no answer to give._"]);
