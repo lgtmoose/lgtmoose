@@ -84,9 +84,18 @@ export function parseCodexEvents(stdout: string): CodexRun {
   return run;
 }
 
+/**
+ * Codex's `input_tokens` includes `cached_input_tokens`, as the Responses API's does (Codex's own
+ * `TokenUsage::non_cached_input` subtracts them). Other harnesses report input without the cached
+ * part, and the cost estimate and usage line add cache reads to it, so take them out here.
+ */
 function usageOf(usage: CodexUsage | undefined): HarnessUsage {
   const out: HarnessUsage = {};
-  if (typeof usage?.input_tokens === "number") out.inputTokens = usage.input_tokens;
+  const cached =
+    typeof usage?.cached_input_tokens === "number" ? Math.max(usage.cached_input_tokens, 0) : 0;
+  if (typeof usage?.input_tokens === "number") {
+    out.inputTokens = Math.max(usage.input_tokens - cached, 0);
+  }
   if (typeof usage?.output_tokens === "number") out.outputTokens = usage.output_tokens;
   if (typeof usage?.cached_input_tokens === "number") {
     out.cacheReadTokens = usage.cached_input_tokens;

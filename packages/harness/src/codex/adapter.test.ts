@@ -140,7 +140,7 @@ describe("CodexHarness", () => {
     const harness = await harnessFor([{ lines: codexTurn(ANSWER), lastMessage: ANSWER }]);
     const result = await run(harness);
     expect(result.output).toEqual({ findings: [{ title: "Off by one" }] });
-    expect(result.usage).toEqual({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 40 });
+    expect(result.usage).toEqual({ inputTokens: 60, outputTokens: 20, cacheReadTokens: 40 });
     expect(result.transcriptKey).toBe("transcripts/run-1/1.jsonl");
     expect(store.objects.get("transcripts/run-1/1.jsonl")).toContain("turn.completed");
   });
@@ -196,7 +196,7 @@ describe("CodexHarness", () => {
     ]);
     const result = await run(harness);
     expect(result.output.findings).toHaveLength(1);
-    expect(result.usage?.inputTokens).toBe(200);
+    expect(result.usage?.inputTokens).toBe(120);
     const calls = (await fake?.calls()) ?? [];
     expect(calls[1]?.argv.slice(0, 2)).toEqual(["exec", "resume"]);
     expect(calls[1]?.argv.at(-2)).toBe("thread-9");
