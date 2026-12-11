@@ -359,6 +359,41 @@ describe("runTurn", () => {
     expect(requests).toHaveLength(1);
   });
 
+  it("stops at the time cap while a tool call hangs", async () => {
+    const { model, requests } = scripted([callTools(["a", "linear__get_issue", {}]), say("never")]);
+    const { gw } = gateway(() => new Promise<ToolResult>(() => {}));
+
+    const outcome = await runTurn(turn({ model, gateway: gw, caps: { ...CAPS, maxMs: 30 } }));
+
+    expect(outcome.status).toEqual({ kind: "capped", cap: "time" });
+    expect(requests).toHaveLength(1);
+  });
+
+  it("stops on an interrupt while a tool call hangs, keeping only the results already read", async () => {
+    const stop = new AbortController();
+    const { model } = scripted([
+      callTools(["a", "linear__get_issue", {}], ["b", "sentry__get_issue", {}]),
+    ]);
+    let release: () => void = () => {};
+    const { gw } = gateway((call) => {
+      if (call.name === "linear__get_issue") {
+        setTimeout(() => stop.abort(), 5);
+        return { ok: true, fields: [{ path: "/t", value: "x", label: workspace }] };
+      }
+      return new Promise<ToolResult>((resolve) => {
+        release = () =>
+          resolve({ ok: true, fields: [{ path: "/m", value: "y", label: sentryLabel }] });
+      });
+    });
+
+    const outcome = await runTurn(turn({ model, gateway: gw, interrupt: stop.signal }));
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(outcome.status).toEqual({ kind: "interrupted" });
+    expect(outcome.labels).toEqual([workspace]);
+  });
+
   it("runs no tools when the reply was cut at max_tokens", async () => {
     const { model } = scripted([
       message(

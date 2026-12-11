@@ -37,7 +37,8 @@ export interface Pricing {
 
 /**
  * Per-turn caps (NIC-1423). They are checked before each model request and before each round of
- * tool calls, and time also aborts a request in flight. Tokens and cost are known only once a
+ * tool calls, and time and an interrupt also stop a request or a round of tool calls
+ * in flight. Tokens and cost are known only once a
  * request ends, so the request that crosses one of those caps runs to its end: a turn can pass
  * them by up to one request.
  */
@@ -196,15 +197,47 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     if (input.interrupt.aborted) return outcome({ kind: "interrupted" });
 
     usage.toolCalls += calls.length;
-    const results = await Promise.all(
+    // The gateway takes no signal, so a slow call is raced, not cancelled: the turn stops on time
+    // or on an interrupt, and a call still running is left to finish unread.
+    const toolTimeout = AbortSignal.timeout(Math.max(timeLeft(), 1));
+    let finished = false;
+    const round = Promise.all(
       calls.map(async (call) => {
         const result = await callTool(input.gateway, input.token, call);
+        // A result that arrives after the turn stopped is not read, so its labels aren't kept.
+        if (finished) return undefined;
         if (result.fields !== undefined) labels.push(...result.fields.map((field) => field.label));
         return toolResultBlock(call.id, result, input.maxToolResultChars);
       }),
     );
-    messages.push({ role: "user", content: results });
+    const stopped = await Promise.race([
+      round.then((results) => ({ results })),
+      aborted(AbortSignal.any([input.interrupt, toolTimeout])),
+    ]);
+    finished = true;
+    if (!("results" in stopped)) {
+      return outcome(
+        input.interrupt.aborted ? { kind: "interrupted" } : { kind: "capped", cap: "time" },
+      );
+    }
+    messages.push({
+      role: "user",
+      content: stopped.results.filter(
+        (block): block is Anthropic.ToolResultBlockParam => block !== undefined,
+      ),
+    });
   }
+}
+
+/** Resolves once `signal` aborts. */
+function aborted(signal: AbortSignal): Promise<{ readonly aborted: true }> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve({ aborted: true });
+      return;
+    }
+    signal.addEventListener("abort", () => resolve({ aborted: true }), { once: true });
+  });
 }
 
 /** Gateway descriptors as model tools, sorted by name. A schema that isn't an object is skipped. */
