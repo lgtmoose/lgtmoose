@@ -41,14 +41,15 @@ export function check(changed) {
 
 /**
  * The paths changed since `base`, in the repository at `cwd`. A move lists both its paths
- * (`--no-renames`), so a file moved out of a reviewer app counts as a change to that app.
+ * (`--no-renames`), so a file moved out of a reviewer app counts as a change to that app. Paths
+ * come NUL-separated and unquoted (`-z`), so a name with unusual characters still matches.
  */
 export function changedPaths(base, cwd = process.cwd()) {
-  return execFileSync("git", ["diff", "--name-only", "--no-renames", `${base}...HEAD`], {
+  return execFileSync("git", ["diff", "--name-only", "--no-renames", "-z", `${base}...HEAD`], {
     cwd,
     encoding: "utf8",
   })
-    .split("\n")
+    .split("\0")
     .filter((line) => line !== "");
 }
 

@@ -58,9 +58,9 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       - uses: ./.github/actions/setup
-      - run: pnpm turbo run typecheck lint $AFFECTED
       # A pull request that changes the coworker leaves the reviewer's apps and packages alone
-      # (NIC-1490, tools/coworker/check-scope.mjs). A second's work, so it shares this job.
+      # (NIC-1490, tools/coworker/check-scope.mjs). A second's work, so it shares this job,
+      # and runs first, so a type error doesn't hide it.
       - name: Test the coworker scope gate
         if: github.event_name == 'pull_request'
         run: node --test tools/coworker/check-scope.test.mjs
@@ -69,6 +69,7 @@ jobs:
         env:
           BASE: origin/${{ github.base_ref }}
         run: node tools/coworker/check-scope.mjs "$BASE"
+      - run: pnpm turbo run typecheck lint $AFFECTED
 
   test:
     runs-on: ubuntu-latest

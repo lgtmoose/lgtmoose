@@ -55,20 +55,31 @@ describe("changedPaths", () => {
   it("lists both paths of a move, so moving a reviewer file into the coworker fails", () => {
     const repo = mkdtempSync(join(tmpdir(), "coworker-scope-"));
     try {
-      const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+      // Signing off: a contributor's global config may sign every commit.
+      const git = (...args) =>
+        execFileSync("git", ["-c", "commit.gpgsign=false", ...args], {
+          cwd: repo,
+          encoding: "utf8",
+        });
       git("init", "-q", "-b", "main");
       git("config", "user.email", "test@example.com");
       git("config", "user.name", "test");
       mkdirSync(join(repo, "apps/control/src"), { recursive: true });
       writeFileSync(join(repo, "apps/control/src/util.ts"), "export const util = 1;\n");
+      writeFileSync(join(repo, "apps/control/src/café.ts"), "export const cafe = 1;\n");
       git("add", ".");
       git("commit", "-q", "-m", "base");
       git("checkout", "-q", "-b", "move");
       mkdirSync(join(repo, "apps/coworker/src"), { recursive: true });
       git("mv", "apps/control/src/util.ts", "apps/coworker/src/util.ts");
+      git("rm", "-q", "apps/control/src/café.ts");
       git("commit", "-q", "-m", "move");
       const changed = changedPaths("main", repo);
-      assert.deepEqual(changed.sort(), ["apps/control/src/util.ts", "apps/coworker/src/util.ts"]);
+      assert.deepEqual(changed.sort(), [
+        "apps/control/src/café.ts",
+        "apps/control/src/util.ts",
+        "apps/coworker/src/util.ts",
+      ]);
       assert.equal(check(changed).length, 1);
     } finally {
       rmSync(repo, { recursive: true, force: true });
