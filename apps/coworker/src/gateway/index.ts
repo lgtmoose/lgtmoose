@@ -26,3 +26,10 @@ export {
   type McpSourceConfig,
   type McpTool,
 } from "./mcp-source.js";
+export {
+  askerOnly,
+  EXCLUDED_TOOLS,
+  SOURCE_TIMEOUT_MS,
+  teamSources,
+  type TeamSourceConfig,
+} from "./sources.js";
