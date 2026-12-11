@@ -1,0 +1,60 @@
+import type { Label } from "./label.js";
+import type { Principal } from "./principal.js";
+
+/**
+ * A turn's permission to call tools (NIC-1425). Issued when the turn starts, it names the run and
+ * the asker, lists the tools the turn may call and expires with the turn. The model never sees it.
+ */
+export interface RunToken {
+  readonly runId: string;
+  readonly principal: Principal;
+  readonly allowedTools: readonly string[];
+  /** ISO-8601. A call after this is refused. */
+  readonly expiresAt: string;
+}
+
+export interface ToolDescriptor {
+  readonly name: string;
+  readonly description: string;
+  /** JSON Schema for the arguments. */
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly readOnly: boolean;
+}
+
+export interface ToolCall {
+  readonly name: string;
+  readonly args: unknown;
+}
+
+/** One field of a result, with the label the gateway gave it. `path` is a JSON pointer. */
+export interface LabelledField {
+  readonly path: string;
+  readonly value: unknown;
+  readonly label: Label;
+}
+
+export type ToolErrorCode =
+  /** The token is missing, expired or another run's. */
+  | "token-invalid"
+  /** The tool isn't on the token's list, or is excluded by name. */
+  | "tool-not-allowed"
+  /** The arguments don't match the tool's `inputSchema`. Nothing was sent to the source. */
+  | "invalid-arguments"
+  /** The source answered with an error. */
+  | "tool-failed";
+
+export type ToolResult =
+  | { readonly ok: true; readonly fields: readonly LabelledField[] }
+  | {
+      readonly ok: false;
+      readonly error: { readonly code: ToolErrorCode; readonly message: string };
+    };
+
+/**
+ * Every tool call goes through the gateway: it checks the token, calls the source with the right
+ * credential, labels each field and writes the audit log.
+ */
+export interface ToolGateway {
+  listTools(token: RunToken): Promise<readonly ToolDescriptor[]>;
+  call(token: RunToken, call: ToolCall): Promise<ToolResult>;
+}

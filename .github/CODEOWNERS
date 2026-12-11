@@ -1,0 +1,23 @@
+# A person approves changes to the coworker's security core (NIC-1506). This takes effect only
+# while main's ruleset requires a review from code owners. The folders match the layout in
+# apps/coworker/AGENTS.md; some don't exist yet.
+
+# The shared contracts and the policy: decide(), labels, principals.
+/apps/coworker/src/contracts/ @nickmeulen
+/apps/coworker/src/policy/ @nickmeulen
+# Who is asking (NIC-1504), the tool gateway (NIC-1425), the audience check (NIC-1426) and the
+# link filter (NIC-1476).
+/apps/coworker/src/identity/ @nickmeulen
+/apps/coworker/src/gateway/ @nickmeulen
+/apps/coworker/src/audience/ @nickmeulen
+/apps/coworker/src/links/ @nickmeulen
+# The write path: approval cards (NIC-1437), write tools (NIC-1438), the writes-off switch (NIC-1441).
+/apps/coworker/src/approvals/ @nickmeulen
+/apps/coworker/src/writes/ @nickmeulen
+# The coworker's secrets and IAM, and what keeps it apart from the reviewer: the scope gate, the
+# CI workflow that runs it, and the test that the reviewer's stacks don't change.
+/infra/cdk/lib/coworker-stack.ts @nickmeulen
+/infra/cdk/lib/coworker-stack.test.ts @nickmeulen
+/tools/coworker/ @nickmeulen
+/.github/workflows/ci.yml @nickmeulen
+/.github/CODEOWNERS @nickmeulen
