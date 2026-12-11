@@ -101,3 +101,18 @@ export function classifyGrokBuildFailure(whole: string): LimitFailure | undefine
   if (RESOURCE_EXHAUSTED.test(message)) return { kind: "rate_limit", ...limitTimes(message) };
   return AUTH_FAILURE.test(message) ? { kind: "auth" } : undefined;
 }
+
+/**
+ * The two messages the CLI writes to stderr when it refuses to start for its key, before it runs
+ * anything, then exits 1 with no result: "⚠ Warning: The provided API key is invalid." (in
+ * color) when the server refused the key, and "Error: Authentication required. Run 'agent
+ * login', ..." when it has no key or login. From the bundled code of the pinned build and
+ * 2026.12.10-bbb5732. Only these sentences, as the CLI writes them: any other wording on stderr
+ * is still left alone (see `classifyMachineSignals`).
+ */
+const KEY_REFUSED = /\bThe provided API key is invalid\.|\bError: Authentication required\./;
+
+/** Whether stderr holds the CLI's own refusal of its key (`KEY_REFUSED`). */
+export function isGrokBuildKeyRefusal(stderr: string): boolean {
+  return KEY_REFUSED.test(stderr);
+}
