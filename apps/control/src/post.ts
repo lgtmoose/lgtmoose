@@ -1212,7 +1212,7 @@ function usageRecord(batch: AttemptedBatch, budgets: Pick<Budgets, "prices"> | u
  * deploy config; unknown for one the config no longer has). The PR author's own credentials are
  * one entry with no provider id or payer (`ProviderUsage.authorCredential`): the summary may be
  * public, and the payer would say what they stored. An attempt that never ran (`busy`) is left
- * out.
+ * out. Input counts cache reads and writes, as the cost estimate does.
  */
 function summaryUsage(deps: ControlDeps, attempted: readonly AttemptedBatch[]): ProviderUsage[] {
   const usage = new Map<string, ProviderUsage>();
@@ -1230,6 +1230,7 @@ function summaryUsage(deps: ControlDeps, attempted: readonly AttemptedBatch[]): 
           providerId: credential.kind === "person" ? "" : credential.providerId,
           runs: 0,
           inputTokens: 0,
+          cachedInputTokens: 0,
           outputTokens: 0,
           costUsd: 0,
           limitHits: 0,
@@ -1241,7 +1242,10 @@ function summaryUsage(deps: ControlDeps, attempted: readonly AttemptedBatch[]): 
       }
       if (attempt.usage !== undefined) {
         entry.runs += 1;
-        entry.inputTokens += attempt.usage.inputTokens ?? 0;
+        // Cache reads and writes count as input, as the cost estimate prices them.
+        const cached = (attempt.usage.cacheReadTokens ?? 0) + (attempt.usage.cacheWriteTokens ?? 0);
+        entry.inputTokens += (attempt.usage.inputTokens ?? 0) + cached;
+        entry.cachedInputTokens += cached;
         entry.outputTokens += attempt.usage.outputTokens ?? 0;
         entry.costUsd += attempt.usage.costUsd ?? 0;
       }
