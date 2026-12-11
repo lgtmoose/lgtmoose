@@ -1,5 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 
 import type { LabelledField, Principal, ToolDescriptor } from "../contracts/index.js";
 import type { ToolSource } from "./gateway.js";
@@ -133,7 +134,13 @@ export async function connectHttp(options: HttpConnectionOptions): Promise<McpCo
   await client.connect(transport, request);
   return {
     async listTools(cursor) {
-      return client.listTools(cursor === undefined ? {} : { cursor }, request);
+      // Sent as a plain request: the SDK's `listTools` also compiles each tool's `outputSchema`,
+      // which the gateway doesn't use, and one schema it can't compile would hide every tool.
+      return client.request(
+        { method: "tools/list", params: cursor === undefined ? {} : { cursor } },
+        ListToolsResultSchema,
+        request,
+      );
     },
     async callTool(name, args) {
       return (await client.callTool(

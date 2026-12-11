@@ -102,8 +102,13 @@ export function createGateway(config: GatewayConfig): ToolGateway {
       if (run === undefined) {
         return [];
       }
-      const lists = await Promise.all(config.sources.map((source) => readTools(source, run)));
-      return lists.flat().map(({ own: _own, ...tool }) => tool);
+      // A source that fails to list offers no tools this time; the other sources still do.
+      const lists = await Promise.allSettled(
+        config.sources.map((source) => readTools(source, run)),
+      );
+      return lists
+        .flatMap((list) => (list.status === "fulfilled" ? list.value : []))
+        .map(({ own: _own, ...tool }) => tool);
     },
 
     async call(token, call) {
