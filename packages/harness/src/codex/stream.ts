@@ -1,11 +1,11 @@
 import type { HarnessUsage } from "../harness.js";
-import { addUsage } from "../usage.js";
 
 /**
  * What a `codex exec --json` run printed, from its JSONL events (checked against Codex 0.166):
  * `thread.started` (with `thread_id`), `turn.started`, `item.*` (an `agent_message` item holds
- * the answer text), `turn.completed` (with `usage`), `turn.failed` (with `error.message`) and
- * `error` (with `message`; "Reconnecting…" ones are retries, not failures).
+ * the answer text), `turn.completed` (with `usage`, the thread's running total), `turn.failed`
+ * (with `error.message`) and `error` (with `message`; "Reconnecting…" ones are retries, not
+ * failures).
  */
 export interface CodexRun {
   threadId?: string;
@@ -61,7 +61,8 @@ export function parseCodexEvents(stdout: string): CodexRun {
       }
       case "turn.completed": {
         run.completed = true;
-        run.usage = addUsage(run.usage, usageOf(record(event.usage) as CodexUsage | undefined));
+        // The thread's running total, not the turn's, so the last one is the run's usage.
+        run.usage = usageOf(record(event.usage) as CodexUsage | undefined);
         break;
       }
       case "turn.failed": {

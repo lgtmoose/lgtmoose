@@ -70,7 +70,26 @@ process.stdin.on("end", () => {
   );
   const r = responses[Math.min(n, responses.length - 1)];
   if (r.writeAuth !== undefined) fs.writeFileSync(authPath, r.writeAuth);
-  for (const line of r.lines ?? []) process.stdout.write(JSON.stringify(line) + "\\n");
+  // Like Codex, turn.completed reports the thread's running total, and \`exec resume\` starts
+  // from the total saved for the thread: a response's usage is its own turn's.
+  const totalsFile = dir + "/totals.json";
+  const totals = fs.existsSync(totalsFile) ? JSON.parse(fs.readFileSync(totalsFile, "utf8")) : {};
+  let thread = argv[1] === "resume" ? argv[argv.length - 2] : undefined;
+  let total = thread === undefined ? undefined : totals[thread];
+  for (const line of r.lines ?? []) {
+    let event = line;
+    if (line?.type === "thread.started") thread = line.thread_id;
+    if (line?.type === "turn.completed" && line.usage) {
+      total = { ...total };
+      for (const [k, v] of Object.entries(line.usage)) total[k] = (total[k] ?? 0) + v;
+      event = { ...line, usage: total };
+    }
+    process.stdout.write(JSON.stringify(event) + "\\n");
+  }
+  if (thread !== undefined && total !== undefined) {
+    totals[thread] = total;
+    fs.writeFileSync(totalsFile, JSON.stringify(totals));
+  }
   const out = flag("-o");
   if (r.lastMessage !== undefined && out) fs.writeFileSync(out, r.lastMessage);
   if (r.stderr) process.stderr.write(r.stderr);
@@ -101,15 +120,22 @@ process.stdin.on("end", () => {
   }
 }
 
-/** The events of a successful turn, with the answer as the agent's last message. */
-export function codexTurn(answer: string, threadId = "thread-1"): unknown[] {
+/** The turn's own usage in `codexTurn`'s `turn.completed`. */
+const CODEX_TURN_USAGE = { input_tokens: 100, cached_input_tokens: 40, output_tokens: 20 };
+
+/**
+ * The events of a successful turn, with the answer as the agent's last message. `usage` is the
+ * turn's own (the fake reports the thread's running total); `null` leaves it off.
+ */
+export function codexTurn(
+  answer: string,
+  threadId: string | null = "thread-1",
+  usage: Record<string, number> | null = CODEX_TURN_USAGE,
+): unknown[] {
   return [
-    { type: "thread.started", thread_id: threadId },
+    ...(threadId === null ? [] : [{ type: "thread.started", thread_id: threadId }]),
     { type: "turn.started" },
     { type: "item.completed", item: { id: "item_0", type: "agent_message", text: answer } },
-    {
-      type: "turn.completed",
-      usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 20 },
-    },
+    { type: "turn.completed", ...(usage === null ? {} : { usage }) },
   ];
 }
