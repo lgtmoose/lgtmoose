@@ -15,6 +15,9 @@ export function normalEmail(email: string): string | undefined {
   return normal;
 }
 
+/** A uuid in its usual form, in either case: the only ids the list has. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 interface Row {
   id: string;
   email: string;
@@ -49,8 +52,8 @@ export function createPersonStore(pool: pg.Pool) {
     },
 
     /**
-     * Adds a person, or renames the one with this email, and returns them. Throws a RangeError for
-     * something that isn't an email.
+     * Adds a person, or renames the one with this email when a name is given (a missing or blank
+     * name keeps theirs), and returns them. Throws a RangeError for something that isn't an email.
      */
     async add(input: { readonly email: string; readonly name?: string }): Promise<Person> {
       const email = normalEmail(input.email);
@@ -58,7 +61,7 @@ export function createPersonStore(pool: pg.Pool) {
       const name = input.name?.trim() || null;
       const result = await pool.query<Row>(
         `insert into coworker_people (email, name) values ($1, $2)
-         on conflict (email) do update set name = excluded.name
+         on conflict (email) do update set name = coalesce(excluded.name, coworker_people.name)
          returning id, email, name`,
         [email, name],
       );
@@ -69,7 +72,8 @@ export function createPersonStore(pool: pg.Pool) {
 
     /** Removes a person. True when they were on the list. */
     async remove(id: string): Promise<boolean> {
-      const result = await pool.query("delete from coworker_people where id::text = $1", [id]);
+      if (!UUID.test(id)) return false;
+      const result = await pool.query("delete from coworker_people where id = $1::uuid", [id]);
       return result.rowCount === 1;
     },
 

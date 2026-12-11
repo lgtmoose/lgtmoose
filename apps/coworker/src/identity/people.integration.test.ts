@@ -54,6 +54,8 @@ describe.skipIf(adminUrl === undefined)("the person list on Postgres", () => {
     const second = await store.add({ email: "ANA@partake.test", name: " Ana Lopez " });
     expect(second).toEqual({ id: first.id, email: "ana@partake.test", name: "Ana Lopez" });
     expect(await store.list()).toEqual([second]);
+    // A later add without a name keeps the name.
+    expect(await store.add({ email: "ana@partake.test", name: " " })).toEqual(second);
   });
 
   it("refuses an add that isn't an email, and a row that isn't normal", async () => {
@@ -76,7 +78,7 @@ describe.skipIf(adminUrl === undefined)("the person list on Postgres", () => {
     const account = { platform: "slack", workspaceId: "T1", userId: "U1" } as const;
     expect((await resolvePrincipal(identity, account)).ok).toBe(true);
 
-    expect(await store.remove(ana.id)).toBe(true);
+    expect(await store.remove(ana.id.toUpperCase())).toBe(true);
     expect(await store.remove(ana.id)).toBe(false);
     expect(await store.remove("not-a-uuid")).toBe(false);
     expect(await resolvePrincipal(identity, account)).toMatchObject({
