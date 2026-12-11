@@ -1,5 +1,6 @@
 export {
   runTurn,
+  ModelBusyError,
   statusNotice,
   type CapKind,
   type ModelPort,
