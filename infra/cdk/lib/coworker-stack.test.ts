@@ -63,10 +63,70 @@ describe("the coworker stack", () => {
       Runtime: "nodejs24.x",
       Architectures: ["arm64"],
     });
-    template.resourceCountIs("AWS::SecretsManager::Secret", 1);
+    // The chat credentials and the database's generated credentials.
+    template.resourceCountIs("AWS::SecretsManager::Secret", 2);
     // Its alarm notifies nothing: the alarm topic is Meta's (app.ts).
     template.hasResourceProperties("AWS::CloudWatch::Alarm", {
       AlarmActions: Match.absent(),
     });
   });
+
+  it("keeps its own Postgres in its own VPC, reachable only from the worker", () => {
+    const template = Template.fromStack(on.coworker!);
+    template.resourceCountIs("AWS::EC2::VPC", 1);
+    template.hasResourceProperties("AWS::EC2::VPC", { CidrBlock: "10.1.0.0/16" });
+    template.resourceCountIs("AWS::RDS::DBInstance", 1);
+    template.hasResourceProperties("AWS::RDS::DBInstance", {
+      Engine: "postgres",
+      DBInstanceClass: "db.t4g.micro",
+      DBName: "coworker",
+      PubliclyAccessible: false,
+      StorageEncrypted: true,
+      MultiAZ: false,
+      DeletionProtection: true,
+    });
+    template.hasResource("AWS::RDS::DBInstance", { DeletionPolicy: "Snapshot" });
+    template.hasResourceProperties("AWS::RDS::DBParameterGroup", {
+      Parameters: { "rds.force_ssl": "1" },
+    });
+    // The database takes Postgres from the worker's security group and nothing else.
+    const ingress = template.findResources("AWS::EC2::SecurityGroupIngress", {
+      Properties: { FromPort: 5432 },
+    });
+    expect(Object.keys(ingress)).toHaveLength(1);
+    expect(JSON.stringify(Object.values(ingress)[0])).toContain("WorkerSg");
+    template.hasResourceProperties("AWS::RDS::DBSubnetGroup", Match.anyValue());
+  });
+
+  it("puts the worker in the VPC, out through one NAT instance, with the database's address", () => {
+    const template = Template.fromStack(on.coworker!);
+    template.resourceCountIs("AWS::EC2::NatGateway", 0);
+    template.resourceCountIs("AWS::EC2::Instance", 1);
+    template.hasResourceProperties("AWS::EC2::Instance", { InstanceType: "t4g.micro" });
+    template.hasResourceProperties("AWS::Lambda::Function", {
+      VpcConfig: Match.objectLike({ SubnetIds: Match.anyValue() }),
+      Environment: {
+        Variables: Match.objectLike({
+          COWORKER_DATABASE_NAME: "coworker",
+          COWORKER_DATABASE_HOST: Match.anyValue(),
+          COWORKER_DATABASE_SECRET_ARN: Match.anyValue(),
+        }),
+      },
+    });
+  });
+
+  it("lets destroy remove the database, with a snapshot, and purge remove it without one", () => {
+    const config = parseDeployConfig({ ...EXAMPLE_CONFIG, coworker: { enabled: true } });
+    const destroy = appWithoutBundling();
+    destroy.node.setContext("lgtmoose:allowDatabaseDeletion", "true");
+    const destroyed = Template.fromStack(buildApp(config, destroy).coworker!);
+    destroyed.hasResourceProperties("AWS::RDS::DBInstance", { DeletionProtection: false });
+    destroyed.hasResource("AWS::RDS::DBInstance", { DeletionPolicy: "Snapshot" });
+
+    const purge = appWithoutBundling();
+    purge.node.setContext("lgtmoose:purge", "true");
+    const purged = Template.fromStack(buildApp(config, purge).coworker!);
+    purged.hasResourceProperties("AWS::RDS::DBInstance", { DeletionProtection: false });
+    purged.hasResource("AWS::RDS::DBInstance", { DeletionPolicy: "Delete" });
+  }, 120_000);
 });
