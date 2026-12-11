@@ -123,14 +123,35 @@ describe("readConventionFilesAt", () => {
     expect(omitted).toEqual([]);
   });
 
-  it("lists a copy as read once past the total size limit, and a file of its own as left out", async () => {
+  it("lists a copy of a file the total size limit cut as left out", async () => {
     const rules = Array.from({ length: 10 }, (_, i) => `Rule ${i}.`).join("\n");
     const sha = await commit({ "a.md": rules, "b.md": rules, "c.md": "Other rules." });
     expect(await readConventionFilesAt(repo, sha, { globs: ["*.md"], maxTotalBytes: 20 })).toEqual({
       files: [{ path: "a.md", text: rules.slice(0, 20), truncated: true }],
+      omitted: ["b.md", "c.md"],
+      copies: [],
+    });
+  });
+
+  it("checks one batch past the limits for copies and omits the rest unread", async () => {
+    const sha = await commit({ "a.md": "A rules.", "b.md": "A rules.\n", "c.md": "C rules." });
+    const read: string[] = [];
+    const spy = {
+      ...repo,
+      readBlobs: (shas: Iterable<string>) => {
+        const batch = [...shas];
+        read.push(...batch);
+        return repo.readBlobs(batch);
+      },
+    };
+    expect(await readConventionFilesAt(spy, sha, { globs: ["*.md"], maxFiles: 1 })).toEqual({
+      files: [{ path: "a.md", text: "A rules." }],
       omitted: ["c.md"],
       copies: ["b.md"],
     });
+    const cBlob = (await git("rev-parse", `${sha}:c.md`)).trim();
+    expect(read).toHaveLength(2);
+    expect(read).not.toContain(cBlob);
   });
 
   it("ignores symlinks in the tree", async () => {

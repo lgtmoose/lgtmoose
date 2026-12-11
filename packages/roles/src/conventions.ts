@@ -25,10 +25,10 @@ export interface ReadConventionsOptions {
 /** The convention files read, and the matching paths that were not. */
 export interface ConventionFiles {
   files: ConventionFile[];
-  /** Paths with rules of their own, left out to stay within the file and total-size limits. */
+  /** Paths whose rules didn't reach the reviewer, left out to stay within the limits. */
   omitted: string[];
   /**
-   * Paths left out because their text is a copy or near copy of a file in `files`, whatever
+   * Paths left out because their text is a copy or near copy of a file in `files`, even past
    * the limits: their rules reached the reviewer through that file.
    */
   copies: string[];
@@ -76,23 +76,30 @@ function isCopyOfKept(text: string, files: readonly ConventionFile[]): boolean {
  * Sorts matched files, in path order, into kept files, copies and omitted paths. A copy of a
  * kept file goes in `copies` whatever the limits, since its rules reached the reviewer; only a
  * file with rules of its own counts against the file and total-size limits. Copies are checked
- * against each kept file's whole text (up to `maxBytes`), not the part the total limit kept.
+ * against the text the reviewer gets, so a copy of a file the total limit cut is left out.
+ * Once the limits are reached, `maxFiles` more matches are checked for copies; the rest are
+ * omitted unread.
  */
 function conventionSorter(maxFiles: number, maxTotalBytes: number) {
   const files: ConventionFile[] = [];
   const omitted: string[] = [];
   const copies: string[] = [];
-  const whole: ConventionFile[] = [];
   let remaining = maxTotalBytes;
+  let checkedPastLimits = 0;
+  const full = () => files.length >= maxFiles || remaining <= 0;
   return {
     result: (): ConventionFiles => ({ files, omitted, copies }),
+    /** Whether the next match is worth reading; if not, pass it to `omit`. */
+    wantsMore: () => !full() || checkedPastLimits < maxFiles,
+    omit: (path: string) => void omitted.push(path),
     /** Places one file; `text` is cut to `maxBytes` already, and `truncated` says if it was. */
     add(path: string, text: string, truncated: boolean): void {
-      if (isCopyOfKept(text, whole)) {
+      if (full()) checkedPastLimits++;
+      if (isCopyOfKept(text, files)) {
         copies.push(path);
         return;
       }
-      if (files.length >= maxFiles || remaining <= 0) {
+      if (full()) {
         omitted.push(path);
         return;
       }
@@ -101,7 +108,6 @@ function conventionSorter(maxFiles: number, maxTotalBytes: number) {
       // Cutting can split a multi-byte character; the decoder replaces the stray bytes.
       const kept = cut ? bytes.subarray(0, remaining).toString("utf8") : text;
       remaining -= Buffer.byteLength(kept, "utf8");
-      whole.push({ path, text });
       files.push(truncated || cut ? { path, text: kept, truncated: true } : { path, text: kept });
     },
   };
@@ -160,6 +166,10 @@ export async function readConventionFiles(
     if (!stat.isFile()) continue;
     // Catches a symlinked parent folder, which lstat on the file itself doesn't see.
     if (!isInside(root, await realpath(full))) continue;
+    if (!sorter.wantsMore()) {
+      sorter.omit(path);
+      continue;
+    }
     const { text, truncated } = await readCapped(full, maxBytes);
     sorter.add(path, text, truncated);
   }
@@ -203,19 +213,25 @@ export async function readConventionFilesAt(
   matches.sort((a, b) => byCodeUnit(a.path, b.path));
 
   const sorter = conventionSorter(maxFiles, maxTotalBytes);
-  // Every match is read, to tell copies from files past the limits, in batches of `maxFiles`
-  // so no more blobs are held at once than the kept files need.
+  // Matches are read in batches of `maxFiles`, to tell copies from files past the limits, until
+  // the sorter wants no more: at most one batch past the limits. The rest are omitted unread.
   const batchSize = Math.max(maxFiles, 1);
-  for (let start = 0; start < matches.length; start += batchSize) {
+  let start = 0;
+  for (; start < matches.length && sorter.wantsMore(); start += batchSize) {
     const batch = matches.slice(start, start + batchSize);
     const blobs = await repo.readBlobs(batch.map((match) => match.blob));
     for (const { path, blob } of batch) {
       const content = blobs.get(blob);
       if (content === undefined) continue;
+      if (!sorter.wantsMore()) {
+        sorter.omit(path);
+        continue;
+      }
       // Cutting can split a multi-byte character; the decoder replaces the stray bytes.
       const text = content.subarray(0, maxBytes).toString("utf8");
       sorter.add(path, text, content.length > maxBytes);
     }
   }
+  for (const { path } of matches.slice(start)) sorter.omit(path);
   return sorter.result();
 }
