@@ -53,7 +53,7 @@ export const GROK_BUILD_DENIED_TOOLS = [
  * The run's permissions for a workspace at `workspace` (a real, absolute path). The allow rule
  * isn't what confines reads: the pinned CLI blocks a read only by an explicit deny rule, unless
  * its read boundary is the workspace (`grokBuildCliConfig`). Under that boundary, the allow rule
- * is the one path outside the CLI's workspace roots that reads may reach, and it names the
+ * is the one path outside the CLI's workspace roots that the run's rules add, and it names the
  * workspace anyway. There is no `Read(**)`: unlike Claude Code's `--restricted`, it isn't
  * confined to the workspace, so a prompt-injected model could read the key from
  * `/proc/self/environ` and encode it into a finding. The denies hold whether or not the read
