@@ -12,11 +12,14 @@ import {
   personChainCooldownKey,
 } from "@lgtmoose/config";
 import {
+  DEFAULT_TENANT_ID,
   PERSON_USAGE_PROVIDER,
+  assertTenantId,
   providerCooldowns,
   providerUsage,
   pullRequests,
   reviewRuns,
+  withTenant,
 } from "@lgtmoose/db";
 import {
   PERSON_RECOVERY_DAYS,
@@ -197,71 +200,85 @@ function reasonCode(value: unknown): string | undefined {
 }
 
 /** The Contributors page's database reads. */
-export function drizzleContributorStore(db: Db): ContributorStore {
+export function drizzleContributorStore(
+  db: Db,
+  tenantId: string = DEFAULT_TENANT_ID,
+): ContributorStore {
+  assertTenantId(tenantId);
   return {
     async contributors(repos, limit) {
       if (repos.length === 0) return [];
-      const rows = await db
-        .select({
-          userId: pullRequests.authorId,
-          login: pullRequests.author,
-          lastReviewedAt: sql<Date | string>`max(${reviewRuns.createdAt})`,
-        })
-        .from(pullRequests)
-        .innerJoin(
-          reviewRuns,
-          and(eq(reviewRuns.pullRequestId, pullRequests.id), eq(reviewRuns.status, "succeeded")),
-        )
-        .where(inArray(sql`lower(${pullRequests.repo})`, [...repos]))
-        .groupBy(pullRequests.authorId, pullRequests.author)
-        .orderBy(desc(sql`max(${reviewRuns.createdAt})`));
-      // One person per user ID, under their newest login. A login with no ID recorded yet is
-      // folded into the person whose newest login it is (a login names one account at a time),
-      // with the later of their last reviews; a login someone had before renaming stays its own
-      // row, since it may have been someone else's since.
-      const byId = new Map<number, Contributor>();
-      const loginsOnly = new Map<string, Contributor>();
-      for (const row of rows) {
-        const lastReviewedAt = new Date(row.lastReviewedAt);
-        const userId = toId(row.userId);
-        if (userId === undefined) {
-          const key = row.login.toLowerCase();
-          if (!loginsOnly.has(key)) {
-            loginsOnly.set(key, { userId: undefined, login: row.login, lastReviewedAt });
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({
+            userId: pullRequests.authorId,
+            login: pullRequests.author,
+            lastReviewedAt: sql<Date | string>`max(${reviewRuns.createdAt})`,
+          })
+          .from(pullRequests)
+          .innerJoin(
+            reviewRuns,
+            and(eq(reviewRuns.pullRequestId, pullRequests.id), eq(reviewRuns.status, "succeeded")),
+          )
+          .where(
+            and(
+              eq(pullRequests.tenantId, tenantId),
+              eq(reviewRuns.tenantId, tenantId),
+              inArray(sql`lower(${pullRequests.repo})`, [...repos]),
+            ),
+          )
+          .groupBy(pullRequests.authorId, pullRequests.author)
+          .orderBy(desc(sql`max(${reviewRuns.createdAt})`));
+        // One person per user ID, under their newest login. A login with no ID recorded yet is
+        // folded into the person whose newest login it is (a login names one account at a time),
+        // with the later of their last reviews; a login someone had before renaming stays its own
+        // row, since it may have been someone else's since.
+        const byId = new Map<number, Contributor>();
+        const loginsOnly = new Map<string, Contributor>();
+        for (const row of rows) {
+          const lastReviewedAt = new Date(row.lastReviewedAt);
+          const userId = toId(row.userId);
+          if (userId === undefined) {
+            const key = row.login.toLowerCase();
+            if (!loginsOnly.has(key)) {
+              loginsOnly.set(key, { userId: undefined, login: row.login, lastReviewedAt });
+            }
+            continue;
           }
-          continue;
+          if (!byId.has(userId)) byId.set(userId, { userId, login: row.login, lastReviewedAt });
         }
-        if (!byId.has(userId)) byId.set(userId, { userId, login: row.login, lastReviewedAt });
-      }
-      // Each newest login and its person; `null` when two user IDs share one (a login renamed
-      // away and taken by someone else): then which of them a login-only row was is unknown.
-      const byNewestLogin = new Map<string, Contributor | null>();
-      for (const person of byId.values()) {
-        const key = person.login.toLowerCase();
-        byNewestLogin.set(key, byNewestLogin.has(key) ? null : person);
-      }
-      const alone: Contributor[] = [];
-      for (const [key, row] of loginsOnly) {
-        const person = byNewestLogin.get(key);
-        if (person === undefined || person === null) {
-          alone.push(row);
-        } else if (row.lastReviewedAt > person.lastReviewedAt) {
-          person.lastReviewedAt = row.lastReviewedAt;
+        // Each newest login and its person; `null` when two user IDs share one (a login renamed
+        // away and taken by someone else): then which of them a login-only row was is unknown.
+        const byNewestLogin = new Map<string, Contributor | null>();
+        for (const person of byId.values()) {
+          const key = person.login.toLowerCase();
+          byNewestLogin.set(key, byNewestLogin.has(key) ? null : person);
         }
-      }
-      return [...byId.values(), ...alone]
-        .sort((a, b) => b.lastReviewedAt.getTime() - a.lastReviewedAt.getTime())
-        .slice(0, limit);
+        const alone: Contributor[] = [];
+        for (const [key, row] of loginsOnly) {
+          const person = byNewestLogin.get(key);
+          if (person === undefined || person === null) {
+            alone.push(row);
+          } else if (row.lastReviewedAt > person.lastReviewedAt) {
+            person.lastReviewedAt = row.lastReviewedAt;
+          }
+        }
+        return [...byId.values(), ...alone]
+          .sort((a, b) => b.lastReviewedAt.getTime() - a.lastReviewedAt.getTime())
+          .slice(0, limit);
+      });
     },
     async personProviders(userId) {
-      const rows = await db
-        .selectDistinct({ providerId: providerUsage.providerId })
-        .from(providerUsage)
-        .where(eq(providerUsage.personId, userId));
-      const ids = rows.map((row) =>
-        row.providerId === PERSON_USAGE_PROVIDER ? LEGACY_PERSONAL_PROVIDER_ID : row.providerId,
-      );
-      return [...new Set(ids)].sort();
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .selectDistinct({ providerId: providerUsage.providerId })
+          .from(providerUsage)
+          .where(and(eq(providerUsage.tenantId, tenantId), eq(providerUsage.personId, userId)));
+        const ids = rows.map((row) =>
+          row.providerId === PERSON_USAGE_PROVIDER ? LEGACY_PERSONAL_PROVIDER_ID : row.providerId,
+        );
+        return [...new Set(ids)].sort();
+      });
     },
     async personUse(userIds, now, repos, providerId = LEGACY_PERSONAL_PROVIDER_ID) {
       const use = new Map<number, PersonUse>();
@@ -277,6 +294,7 @@ export function drizzleContributorStore(db: Db): ContributorStore {
       // stayed busy (`skipPerson`, reason `busy`), which never sent it. A run whose attempts on
       // it were all busy isn't a use.
       const people = and(
+        eq(providerUsage.tenantId, tenantId),
         isNotNull(providerUsage.personId),
         inArray(providerUsage.providerId, ids),
         inArray(providerUsage.personId, [...userIds]),
@@ -284,76 +302,87 @@ export function drizzleContributorStore(db: Db): ContributorStore {
       );
       const scope =
         repos === undefined
-          ? people
-          : and(people, inArray(sql`lower(${pullRequests.repo})`, [...repos]));
-      // Each person's newest run on their token: by the run's start, then the rows' time, then
-      // the run's ID, so a tie never picks one at random.
-      const newest = await db
-        .selectDistinctOn([providerUsage.personId], {
-          userId: providerUsage.personId,
-          runId: providerUsage.runId,
-        })
-        .from(providerUsage)
-        .innerJoin(reviewRuns, eq(providerUsage.runId, reviewRuns.id))
-        .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
-        .where(scope)
-        .orderBy(
-          providerUsage.personId,
-          desc(reviewRuns.createdAt),
-          desc(providerUsage.createdAt),
-          desc(providerUsage.runId),
-        );
-      // All of that run's rows on the person's token: its batches share one `created_at`.
-      const rows =
-        newest.length === 0
-          ? []
-          : await db
-              .select({
-                userId: providerUsage.personId,
-                runId: providerUsage.runId,
-                createdAt: providerUsage.createdAt,
-                limitHit: providerUsage.limitHit,
-                fellBackTo: providerUsage.fellBackTo,
-                fallback: sql<unknown>`${providerUsage.details} -> 'personFallback'`,
-                outcome: sql<unknown>`${providerUsage.details} ->> 'outcome'`,
-                attemptReason: sql<unknown>`${providerUsage.details} ->> 'reason'`,
-              })
-              .from(providerUsage)
-              .where(
-                and(
-                  people,
-                  inArray(
-                    providerUsage.runId,
-                    newest.map((entry) => entry.runId),
+          ? and(people, eq(reviewRuns.tenantId, tenantId), eq(pullRequests.tenantId, tenantId))
+          : and(
+              people,
+              eq(reviewRuns.tenantId, tenantId),
+              eq(pullRequests.tenantId, tenantId),
+              inArray(sql`lower(${pullRequests.repo})`, [...repos]),
+            );
+      return withTenant(db, tenantId, async (tx) => {
+        // Each person's newest run on their token: by the run's start, then the rows' time, then
+        // the run's ID, so a tie never picks one at random.
+        const newest = await tx
+          .selectDistinctOn([providerUsage.personId], {
+            userId: providerUsage.personId,
+            runId: providerUsage.runId,
+          })
+          .from(providerUsage)
+          .innerJoin(reviewRuns, eq(providerUsage.runId, reviewRuns.id))
+          .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+          .where(scope)
+          .orderBy(
+            providerUsage.personId,
+            desc(reviewRuns.createdAt),
+            desc(providerUsage.createdAt),
+            desc(providerUsage.runId),
+          );
+        // All of that run's rows on the person's token: its batches share one `created_at`.
+        const rows =
+          newest.length === 0
+            ? []
+            : await tx
+                .select({
+                  userId: providerUsage.personId,
+                  runId: providerUsage.runId,
+                  createdAt: providerUsage.createdAt,
+                  limitHit: providerUsage.limitHit,
+                  fellBackTo: providerUsage.fellBackTo,
+                  fallback: sql<unknown>`${providerUsage.details} -> 'personFallback'`,
+                  outcome: sql<unknown>`${providerUsage.details} ->> 'outcome'`,
+                  attemptReason: sql<unknown>`${providerUsage.details} ->> 'reason'`,
+                })
+                .from(providerUsage)
+                .where(
+                  and(
+                    people,
+                    inArray(
+                      providerUsage.runId,
+                      newest.map((entry) => entry.runId),
+                    ),
                   ),
-                ),
-              );
-      const keys = userIds.map(cooldownKey);
-      const cooldowns =
-        repos !== undefined
-          ? []
-          : await db
-              .select()
-              .from(providerCooldowns)
-              .where(
-                and(inArray(providerCooldowns.providerId, keys), gt(providerCooldowns.until, now)),
-              );
-      for (const userId of userIds) {
-        const run = newest.find((entry) => toId(entry.userId) === userId);
-        const runRows = rows.filter(
-          (row) => toId(row.userId) === userId && row.runId === run?.runId,
-        );
-        const cooldown = cooldowns.find((entry) => entry.providerId === cooldownKey(userId));
-        if (runRows.length === 0 && cooldown === undefined) continue;
-        use.set(userId, {
-          ...(runRows.length === 0
-            ? { lastUsedAt: undefined, limitHit: false, fellBackTo: undefined, reason: undefined }
-            : worstUse(runRows)),
-          coolingDownUntil: cooldown?.until,
-          coolingDownReason: cooldown?.reason,
-        });
-      }
-      return use;
+                );
+        const keys = userIds.map(cooldownKey);
+        const cooldowns =
+          repos !== undefined
+            ? []
+            : await tx
+                .select()
+                .from(providerCooldowns)
+                .where(
+                  and(
+                    eq(providerCooldowns.tenantId, tenantId),
+                    inArray(providerCooldowns.providerId, keys),
+                    gt(providerCooldowns.until, now),
+                  ),
+                );
+        for (const userId of userIds) {
+          const run = newest.find((entry) => toId(entry.userId) === userId);
+          const runRows = rows.filter(
+            (row) => toId(row.userId) === userId && row.runId === run?.runId,
+          );
+          const cooldown = cooldowns.find((entry) => entry.providerId === cooldownKey(userId));
+          if (runRows.length === 0 && cooldown === undefined) continue;
+          use.set(userId, {
+            ...(runRows.length === 0
+              ? { lastUsedAt: undefined, limitHit: false, fellBackTo: undefined, reason: undefined }
+              : worstUse(runRows)),
+            coolingDownUntil: cooldown?.until,
+            coolingDownReason: cooldown?.reason,
+          });
+        }
+        return use;
+      });
     },
   };
 }

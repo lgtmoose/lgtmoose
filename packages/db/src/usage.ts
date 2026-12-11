@@ -1,7 +1,8 @@
 import { RESERVED_PROVIDER_ID, isCooldownReason } from "@lgtmoose/config";
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
-import { providerCooldowns, providerUsage } from "./schema.js";
+import { DEFAULT_TENANT_ID, providerCooldowns, providerUsage } from "./schema.js";
+import { assertTenantId, withTenant } from "./tenant.js";
 
 /** Any Drizzle Postgres database: node-postgres in the tasks, PGlite in tests. */
 export type Database = PgDatabase<PgQueryResultHKT, Record<string, unknown>>;
@@ -48,12 +49,15 @@ export function providerUsageRows(
   runId: string,
   role: string,
   attempts: readonly ProviderUsageAttempt[],
+  tenantId?: string,
 ): ProviderUsageRow[] {
+  if (tenantId !== undefined) assertTenantId(tenantId);
   return attempts.map((attempt, i) => {
     const next = attempts[i + 1];
     const movedOn = attempt.outcome !== "ok" && attempt.outcome !== "failed";
     const usage = attempt.usage;
     return {
+      ...(tenantId === undefined ? {} : { tenantId }),
       runId,
       providerId: attempt.providerId,
       role,
@@ -79,13 +83,27 @@ export function providerUsageRows(
   });
 }
 
+function withRowTenant(rows: readonly ProviderUsageRow[], tenantId: string): ProviderUsageRow[] {
+  return rows.map((row) => {
+    if (row.tenantId !== undefined && row.tenantId !== tenantId) {
+      throw new Error("Provider usage row tenantId does not match active tenant.");
+    }
+    return { ...row, tenantId };
+  });
+}
+
 /** Writes usage rows. No rows, no query. */
 export async function insertProviderUsage(
   db: Database,
   rows: readonly ProviderUsageRow[],
+  tenantId: string = DEFAULT_TENANT_ID,
 ): Promise<void> {
+  assertTenantId(tenantId);
   if (rows.length === 0) return;
-  await db.insert(providerUsage).values([...rows]);
+  const scoped = withRowTenant(rows, tenantId);
+  await withTenant(db, tenantId, async (tx) => {
+    await tx.insert(providerUsage).values(scoped);
+  });
 }
 
 /**
@@ -150,7 +168,9 @@ export function batchUsageRows(
     role: string;
     attempts: readonly BatchCredentialAttempt[];
   }[],
+  tenantId?: string,
 ): ProviderUsageRow[] {
+  if (tenantId !== undefined) assertTenantId(tenantId);
   // A person's attempt names its personal provider; one recorded before them, `person`.
   const nameOf = (attempt: BatchCredentialAttempt) =>
     attempt.credential.kind === "provider"
@@ -163,6 +183,7 @@ export function batchUsageRows(
       const limit = isCooldownReason(attempt.reason) && attempt.outcome !== "reviewed";
       const usage = attempt.usage;
       return {
+        ...(tenantId === undefined ? {} : { tenantId }),
         runId,
         providerId: nameOf(attempt),
         role: batch.role,
@@ -203,17 +224,21 @@ export async function replaceBatchUsage(
   db: Database,
   runId: string,
   rows: readonly ProviderUsageRow[],
+  tenantId: string = DEFAULT_TENANT_ID,
 ): Promise<void> {
-  await db.transaction(async (tx) => {
+  assertTenantId(tenantId);
+  const scoped = withRowTenant(rows, tenantId);
+  await withTenant(db, tenantId, async (tx) => {
     await tx
       .delete(providerUsage)
       .where(
         and(
+          eq(providerUsage.tenantId, tenantId),
           eq(providerUsage.runId, runId),
           sql`${providerUsage.details}->>'source' = ${WORKFLOW_USAGE_SOURCE}`,
         ),
       );
-    if (rows.length > 0) await tx.insert(providerUsage).values([...rows]);
+    if (scoped.length > 0) await tx.insert(providerUsage).values(scoped);
   });
 }
 
@@ -222,34 +247,44 @@ export async function replaceBatchUsage(
  * `@lgtmoose/harness`'s `CooldownStore`, so a `FallbackHarness` can use it directly.
  */
 export class DbCooldownStore {
-  constructor(private readonly db: Database) {}
+  constructor(
+    private readonly db: Database,
+    private readonly tenantId: string = DEFAULT_TENANT_ID,
+  ) {
+    assertTenantId(tenantId);
+  }
 
   async cooledUntil(providerIds: readonly string[], now: Date): Promise<Map<string, Date>> {
     if (providerIds.length === 0) return new Map();
-    const rows = await this.db
-      .select({ providerId: providerCooldowns.providerId, until: providerCooldowns.until })
-      .from(providerCooldowns)
-      .where(
-        and(
-          inArray(providerCooldowns.providerId, [...providerIds]),
-          gt(providerCooldowns.until, now),
-        ),
-      );
-    return new Map(rows.map((row) => [row.providerId, row.until]));
+    return withTenant(this.db, this.tenantId, async (tx) => {
+      const rows = await tx
+        .select({ providerId: providerCooldowns.providerId, until: providerCooldowns.until })
+        .from(providerCooldowns)
+        .where(
+          and(
+            eq(providerCooldowns.tenantId, this.tenantId),
+            inArray(providerCooldowns.providerId, [...providerIds]),
+            gt(providerCooldowns.until, now),
+          ),
+        );
+      return new Map(rows.map((row) => [row.providerId, row.until]));
+    });
   }
 
   /** Stores the cooldown, keeping a later one that's already there (and its reason). */
   async coolDown(providerId: string, until: Date, reason: string): Promise<void> {
-    await this.db
-      .insert(providerCooldowns)
-      .values({ providerId, until, reason })
-      .onConflictDoUpdate({
-        target: [providerCooldowns.tenantId, providerCooldowns.providerId],
-        set: {
-          until: sql`greatest(${providerCooldowns.until}, excluded.until)`,
-          reason: sql`case when excluded.until > ${providerCooldowns.until} then excluded.reason else ${providerCooldowns.reason} end`,
-          updatedAt: sql`now()`,
-        },
-      });
+    await withTenant(this.db, this.tenantId, async (tx) => {
+      await tx
+        .insert(providerCooldowns)
+        .values({ tenantId: this.tenantId, providerId, until, reason })
+        .onConflictDoUpdate({
+          target: [providerCooldowns.tenantId, providerCooldowns.providerId],
+          set: {
+            until: sql`greatest(${providerCooldowns.until}, excluded.until)`,
+            reason: sql`case when excluded.until > ${providerCooldowns.until} then excluded.reason else ${providerCooldowns.reason} end`,
+            updatedAt: sql`now()`,
+          },
+        });
+    });
   }
 }

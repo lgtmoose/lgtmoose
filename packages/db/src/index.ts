@@ -51,3 +51,4 @@ export {
   type SettingChanger,
   type StoredSetting,
 } from "./settings.js";
+export { TENANT_SETTING, assertTenantId, isTenantId, withTenant } from "./tenant.js";

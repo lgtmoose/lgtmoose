@@ -121,8 +121,8 @@ async function main(): Promise<void> {
       enabled: personalCredentials,
       ...(providers === undefined ? {} : { providers }),
     },
-    feedbackReport: viewFeedbackReport(pool),
-    verifyPlan: viewVerifyPlan(pool),
+    feedbackReport: viewFeedbackReport(db),
+    verifyPlan: viewVerifyPlan(db),
     github: githubDashboard({ timeoutMs: 8000 }),
     // Read on each sign-in until it's there, so storing it later needs no restart.
     async oauthClient() {

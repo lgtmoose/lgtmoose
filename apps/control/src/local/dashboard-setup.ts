@@ -1,6 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { link, readFile, rm, writeFile } from "node:fs/promises";
-import { DASHBOARD_REPORT_VIEW, DASHBOARD_VERIFY_PLAN_VIEW } from "@lgtmoose/db";
+import {
+  DASHBOARD_REPORT_VIEW,
+  DASHBOARD_VERIFY_PLAN_VIEW,
+  DEFAULT_TENANT_ID,
+  assertTenantId,
+  withTenant,
+} from "@lgtmoose/db";
+import { sql } from "drizzle-orm";
+import type { Db } from "../database.js";
 import { readSecretFile, secretFile } from "./secrets.js";
 
 /** The compose dashboard's settings (NIC-1056), apart from its entrypoint so they're tested. */
@@ -55,17 +63,30 @@ export async function signingKey(dir: string): Promise<Buffer> {
   return Buffer.from(value, "utf8");
 }
 
+type ReportPool = { query(text: string): Promise<{ rows: { body: Buffer }[] }> };
+type PlanPool = { query(text: string, values: unknown[]): Promise<{ rows: { body: Buffer }[] }> };
+
 /**
  * The feedback report, read through the view of that one artifact the dashboard's login may
  * read (`DASHBOARD_REPORT_VIEW`), not the `artifacts` table. Undefined until the reconciler has
  * written one.
  */
-export function viewFeedbackReport(pool: {
-  query(text: string): Promise<{ rows: { body: Buffer }[] }>;
-}): () => Promise<unknown> {
+export function viewFeedbackReport(
+  source: Db | ReportPool,
+  tenantId: string = DEFAULT_TENANT_ID,
+): () => Promise<unknown> {
+  assertTenantId(tenantId);
   return async () => {
-    const result = await pool.query(`select body from ${DASHBOARD_REPORT_VIEW}`);
-    const row = result.rows[0];
+    const rows =
+      "execute" in source
+        ? await withTenant(source, tenantId, async (tx) => {
+            const result = (await tx.execute(
+              sql`select body from ${sql.raw(DASHBOARD_REPORT_VIEW)}`,
+            )) as unknown as { rows: { body: Buffer }[] };
+            return result.rows;
+          })
+        : (await source.query(`select body from ${DASHBOARD_REPORT_VIEW}`)).rows;
+    const row = rows[0];
     return row === undefined ? undefined : (JSON.parse(row.body.toString("utf8")) as unknown);
   };
 }
@@ -74,14 +95,25 @@ export function viewFeedbackReport(pool: {
  * A head's verification plan as stored (NIC-1284), read through the view of those artifacts the
  * dashboard's login may read (`DASHBOARD_VERIFY_PLAN_VIEW`). Undefined when there's none.
  */
-export function viewVerifyPlan(pool: {
-  query(text: string, values: unknown[]): Promise<{ rows: { body: Buffer }[] }>;
-}): (key: string) => Promise<string | undefined> {
+export function viewVerifyPlan(
+  source: Db | PlanPool,
+  tenantId: string = DEFAULT_TENANT_ID,
+): (key: string) => Promise<string | undefined> {
+  assertTenantId(tenantId);
   return async (key) => {
-    const result = await pool.query(
-      `select body from ${DASHBOARD_VERIFY_PLAN_VIEW} where key = $1`,
-      [key],
-    );
-    return result.rows[0]?.body.toString("utf8");
+    const rows =
+      "execute" in source
+        ? await withTenant(source, tenantId, async (tx) => {
+            const result = (await tx.execute(
+              sql`select body from ${sql.raw(DASHBOARD_VERIFY_PLAN_VIEW)} where key = ${key}`,
+            )) as unknown as { rows: { body: Buffer }[] };
+            return result.rows;
+          })
+        : (
+            await source.query(`select body from ${DASHBOARD_VERIFY_PLAN_VIEW} where key = $1`, [
+              key,
+            ])
+          ).rows;
+    return rows[0]?.body.toString("utf8");
   };
 }

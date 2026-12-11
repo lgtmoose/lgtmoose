@@ -2,12 +2,15 @@ import { parseDeclineList, parseVerifyRunsBlock } from "@lgtmoose/config";
 import { SendMessageCommand, type SQSClient } from "@aws-sdk/client-sqs";
 import { reviewJobGroupId } from "@lgtmoose/core";
 import {
+  DEFAULT_TENANT_ID,
+  assertTenantId,
   findingEvents,
   findings,
   pendingReplies,
   pullRequestDispatches,
   pullRequests,
   verifyRuns,
+  withTenant,
 } from "@lgtmoose/db";
 import { GitHubError, repoPath, type GitHubClient } from "@lgtmoose/poster";
 import {
@@ -255,15 +258,21 @@ function toStored(row: {
 export function drizzleConversationStore(
   db: Db,
   now: () => Date = () => new Date(),
+  tenantId: string = DEFAULT_TENANT_ID,
 ): ConversationStore {
-  const dispatch = drizzleDispatchStore(db, now);
+  assertTenantId(tenantId);
+  const dispatch = drizzleDispatchStore(db, now, tenantId);
   // The handle-hint claims this store made, by PR and claimant, and when (NIC-1119): a release
   // clears only the claim it made, never a later one.
   const claims = new Map<string, Date>();
   const claimKey = (repo: string, number: number, claimant: string) =>
     `${lower(repo)}#${number}#${claimant}`;
   const ofPull = (repo: string, number: number) =>
-    and(sql`lower(${pullRequests.repo}) = ${lower(repo)}`, eq(pullRequests.number, number));
+    and(
+      eq(pullRequests.tenantId, tenantId),
+      sql`lower(${pullRequests.repo}) = ${lower(repo)}`,
+      eq(pullRequests.number, number),
+    );
   return {
     async setPaused(repo, number, by) {
       const values = {
@@ -278,104 +287,123 @@ export function drizzleConversationStore(
             }
           : {}),
       };
-      await db
-        .insert(pullRequestDispatches)
-        // A PR the dispatcher hasn't seen yet: no event acted on, so any job is newer.
-        .values({ repo: lower(repo), number, lastEventAt: new Date(0), ...values })
-        .onConflictDoUpdate({
-          target: [
-            pullRequestDispatches.tenantId,
-            pullRequestDispatches.repo,
-            pullRequestDispatches.number,
-          ],
-          set: { ...values, updatedAt: now() },
-        });
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .insert(pullRequestDispatches)
+          // A PR the dispatcher hasn't seen yet: no event acted on, so any job is newer.
+          .values({ tenantId, repo: lower(repo), number, lastEventAt: new Date(0), ...values })
+          .onConflictDoUpdate({
+            target: [
+              pullRequestDispatches.tenantId,
+              pullRequestDispatches.repo,
+              pullRequestDispatches.number,
+            ],
+            set: { ...values, updatedAt: now() },
+          });
+      });
     },
     reviewedHead: (repo, number, headSha) => dispatch.reviewed(repo, number, headSha),
     async pendingFixClaims(repo, number, headSha, shadow) {
-      const [row] = await db
-        .select({ id: findings.id })
-        .from(findings)
-        .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
-        .where(
-          and(
-            ofPull(repo, number),
-            eq(findings.source, "self"),
-            inArray(findings.status, ["open", "outdated"]),
-            isNotNull(findings.fixClaimedAt),
-            // A claim checked at this head without settling waits for a push or a new claim
-            // (NIC-1201): a recheck now would only say the same.
-            or(isNull(findings.fixClaimCheckedSha), ne(findings.fixClaimCheckedSha, headSha)),
-            // What the recheck can take, as prepare reads it: a placed finding raised at a full
-            // commit, posted (not an unanswered shadow one), with no reply waiting for the judge,
-            // which answers it instead. Prepare marks any other claim it can't take as checked.
-            isNotNull(findings.path),
-            isNotNull(findings.line),
-            isNotNull(findings.side),
-            sql`${findings.raisedAtSha} ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'`,
-            // In shadow mode the recheck takes those too.
-            ...(shadow ? [] : [not(unpostedShadow())]),
-            notExists(
-              db
-                .select({ one: sql`1` })
-                .from(pendingReplies)
-                .where(
-                  and(
-                    eq(pendingReplies.findingId, findings.id),
-                    eq(pendingReplies.kind, "reply"),
-                    eq(pendingReplies.status, "pending"),
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ id: findings.id })
+          .from(findings)
+          .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              ofPull(repo, number),
+              eq(findings.source, "self"),
+              inArray(findings.status, ["open", "outdated"]),
+              isNotNull(findings.fixClaimedAt),
+              // A claim checked at this head without settling waits for a push or a new claim
+              // (NIC-1201): a recheck now would only say the same.
+              or(isNull(findings.fixClaimCheckedSha), ne(findings.fixClaimCheckedSha, headSha)),
+              // What the recheck can take, as prepare reads it: a placed finding raised at a full
+              // commit, posted (not an unanswered shadow one), with no reply waiting for the judge,
+              // which answers it instead. Prepare marks any other claim it can't take as checked.
+              isNotNull(findings.path),
+              isNotNull(findings.line),
+              isNotNull(findings.side),
+              sql`${findings.raisedAtSha} ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'`,
+              // In shadow mode the recheck takes those too.
+              ...(shadow ? [] : [not(unpostedShadow())]),
+              notExists(
+                tx
+                  .select({ one: sql`1` })
+                  .from(pendingReplies)
+                  .where(
+                    and(
+                      eq(pendingReplies.tenantId, tenantId),
+                      eq(pendingReplies.findingId, findings.id),
+                      eq(pendingReplies.kind, "reply"),
+                      eq(pendingReplies.status, "pending"),
+                    ),
                   ),
-                ),
+              ),
             ),
-          ),
-        )
-        .limit(1);
-      return row !== undefined;
+          )
+          .limit(1);
+        return row !== undefined;
+      });
     },
     async findingByComment(repo, number, commentId) {
-      const [row] = await db
-        .select(findingColumns)
-        .from(findings)
-        .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
-        .where(
-          and(
-            ofPull(repo, number),
-            eq(findings.source, "self"),
-            eq(findings.githubCommentId, commentId),
-          ),
-        )
-        .limit(1);
-      return row === undefined ? undefined : toStored(row);
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select(findingColumns)
+          .from(findings)
+          .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              ofPull(repo, number),
+              eq(findings.source, "self"),
+              eq(findings.githubCommentId, commentId),
+            ),
+          )
+          .limit(1);
+        return row === undefined ? undefined : toStored(row);
+      });
     },
     async findingsAt(repo, number, path, line) {
-      const rows = await db
-        .select(findingColumns)
-        .from(findings)
-        .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
-        .where(
-          and(
-            ofPull(repo, number),
-            eq(findings.source, "self"),
-            eq(findings.path, path),
-            gte(findings.line, line),
-            or(
-              lte(findings.startLine, line),
-              and(isNull(findings.startLine), eq(findings.line, line)),
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select(findingColumns)
+          .from(findings)
+          .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              ofPull(repo, number),
+              eq(findings.source, "self"),
+              eq(findings.path, path),
+              gte(findings.line, line),
+              or(
+                lte(findings.startLine, line),
+                and(isNull(findings.startLine), eq(findings.line, line)),
+              ),
             ),
-          ),
-        )
-        .limit(3);
-      return rows.map(toStored);
+          )
+          .limit(3);
+        return rows.map(toStored);
+      });
     },
     async decline(findingId, login, commentId) {
-      return db.transaction(async (tx) => {
+      return withTenant(db, tenantId, async (tx) => {
         const [row] = await tx
           .update(findings)
           .set({ status: "declined", updatedAt: now() })
-          .where(and(eq(findings.id, findingId), inArray(findings.status, ["open", "outdated"])))
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              eq(findings.id, findingId),
+              inArray(findings.status, ["open", "outdated"]),
+            ),
+          )
           .returning({ sha: findings.raisedAtSha });
         if (row === undefined) return false;
         await tx.insert(findingEvents).values({
+          tenantId,
           findingId,
           type: "declined",
           actor: "human",
@@ -388,147 +416,170 @@ export function drizzleConversationStore(
     },
     async heldDecline(findingId, blocker, headSha) {
       // NIC-1202: only while it's open or outdated; the next run keeps it unless it knows better.
-      await db
-        .update(findings)
-        .set({
-          blocker: blocker.reason,
-          blockerDetail: blocker.detail ?? null,
-          // No run's head: a person said this, between runs. On the database's clock, as a run's
-          // read time and a fix claim are, so a run that read the findings earlier leaves it.
-          blockerSha: null,
-          blockerAt: sql`now()`,
-        })
-        .where(
-          and(
-            eq(findings.id, findingId),
-            inArray(findings.status, ["open", "outdated"]),
-            // Marked fixed and waiting for a recheck: that's what it shows, not this. One a
-            // recheck already checked at the PR's head now isn't waiting, and the decline is its
-            // reason; checked at an older head, a recheck takes it again.
-            or(isNull(findings.fixClaimedAt), eq(findings.fixClaimCheckedSha, headSha)),
-          ),
-        );
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(findings)
+          .set({
+            blocker: blocker.reason,
+            blockerDetail: blocker.detail ?? null,
+            // No run's head: a person said this, between runs. On the database's clock, as a run's
+            // read time and a fix claim are, so a run that read the findings earlier leaves it.
+            blockerSha: null,
+            blockerAt: sql`now()`,
+          })
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              eq(findings.id, findingId),
+              inArray(findings.status, ["open", "outdated"]),
+              // Marked fixed and waiting for a recheck: that's what it shows, not this. One a
+              // recheck already checked at the PR's head now isn't waiting, and the decline is its
+              // reason; checked at an older head, a recheck takes it again.
+              or(isNull(findings.fixClaimedAt), eq(findings.fixClaimCheckedSha, headSha)),
+            ),
+          );
+      });
     },
     async declineReason(findingId) {
-      const [row] = await db
-        .select({
-          author: findingEvents.actorLogin,
-          body: pendingReplies.body,
-          // A decline from the CLI or the dashboard (NIC-1140): its reason, with no reply.
-          reason: findingEvents.reason,
-        })
-        .from(findingEvents)
-        .leftJoin(pendingReplies, eq(pendingReplies.githubCommentId, findingEvents.githubCommentId))
-        .where(
-          and(
-            eq(findingEvents.findingId, findingId),
-            inArray(findingEvents.type, ["declined", "dispute_answered"]),
-            isNotNull(findingEvents.actorLogin),
-            or(isNotNull(pendingReplies.body), isNotNull(findingEvents.reason)),
-          ),
-        )
-        .orderBy(desc(findingEvents.createdAt))
-        .limit(1);
-      const body = row?.body ?? row?.reason ?? undefined;
-      return row === undefined || row.author === null || body === undefined
-        ? undefined
-        : { author: row.author, body };
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({
+            author: findingEvents.actorLogin,
+            body: pendingReplies.body,
+            // A decline from the CLI or the dashboard (NIC-1140): its reason, with no reply.
+            reason: findingEvents.reason,
+          })
+          .from(findingEvents)
+          .leftJoin(
+            pendingReplies,
+            and(
+              eq(pendingReplies.tenantId, tenantId),
+              eq(pendingReplies.githubCommentId, findingEvents.githubCommentId),
+            ),
+          )
+          .where(
+            and(
+              eq(findingEvents.tenantId, tenantId),
+              eq(findingEvents.findingId, findingId),
+              inArray(findingEvents.type, ["declined", "dispute_answered"]),
+              isNotNull(findingEvents.actorLogin),
+              or(isNotNull(pendingReplies.body), isNotNull(findingEvents.reason)),
+            ),
+          )
+          .orderBy(desc(findingEvents.createdAt))
+          .limit(1);
+        const body = row?.body ?? row?.reason ?? undefined;
+        return row === undefined || row.author === null || body === undefined
+          ? undefined
+          : { author: row.author, body };
+      });
     },
     async commentsThrough(repo, number, at) {
-      await db
-        .update(pullRequests)
-        .set({
-          commentsThrough: sql`greatest(coalesce(${pullRequests.commentsThrough}, ${at}), ${at})`,
-          updatedAt: now(),
-        })
-        .where(ofPull(repo, number));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(pullRequests)
+          .set({
+            commentsThrough: sql`greatest(coalesce(${pullRequests.commentsThrough}, ${at}), ${at})`,
+            updatedAt: now(),
+          })
+          .where(ofPull(repo, number));
+      });
     },
     async claimHandleHint(repo, number, claimant) {
       const at = now();
       const stale = new Date(at.getTime() - HANDLE_HINT_CLAIM_MS);
       const retry = new Date(at.getTime() - HANDLE_HINT_RETRY_MS);
       const d = pullRequestDispatches;
-      // One statement: two comments handled at once can't both claim it. A claim whose hint was
-      // never posted is taken again by the same comment's retry once no attempt can still be
-      // posting (`HANDLE_HINT_RETRY_MS`), or by any comment once it's stale (the Lambda died in
-      // between). A posted hint is never claimed again.
-      const rows = await db
-        .insert(d)
-        .values({
-          repo: lower(repo),
-          number,
-          lastEventAt: new Date(0),
-          handleHintAt: at,
-          handleHintClaimant: claimant,
-        })
-        .onConflictDoUpdate({
-          target: [d.tenantId, d.repo, d.number],
-          set: {
+      return withTenant(db, tenantId, async (tx) => {
+        // One statement: two comments handled at once can't both claim it. A claim whose hint was
+        // never posted is taken again by the same comment's retry once no attempt can still be
+        // posting (`HANDLE_HINT_RETRY_MS`), or by any comment once it's stale (the Lambda died in
+        // between). A posted hint is never claimed again.
+        const rows = await tx
+          .insert(d)
+          .values({
+            tenantId,
+            repo: lower(repo),
+            number,
+            lastEventAt: new Date(0),
             handleHintAt: at,
-            handleHintPosted: false,
             handleHintClaimant: claimant,
-            updatedAt: at,
-          },
-          setWhere: sql`(${d.handleHintAt} is null and not ${d.handleHintPosted}) or (not ${d.handleHintPosted} and (${d.handleHintAt} < ${stale} or (${d.handleHintClaimant} = ${claimant} and ${d.handleHintAt} < ${retry})))`,
-        })
-        .returning({ repo: d.repo });
-      if (rows.length > 0) {
-        // What a failed post gives back: this claim, and no later one.
-        claims.set(claimKey(repo, number, claimant), at);
-        return "claimed";
-      }
-      // Not ours to post now: say whose it is and whether it was posted, so this comment is
-      // never told it did nothing when it, or another comment still posting, has the hint.
-      const [held] = await db
-        .select({ posted: d.handleHintPosted, claimant: d.handleHintClaimant })
-        .from(d)
-        .where(and(eq(d.repo, lower(repo)), eq(d.number, number)));
-      const posted = held?.posted === true;
-      if (held?.claimant === claimant) return posted ? "mine-posted" : "mine-pending";
-      return posted ? "other-posted" : "other-pending";
+          })
+          .onConflictDoUpdate({
+            target: [d.tenantId, d.repo, d.number],
+            set: {
+              handleHintAt: at,
+              handleHintPosted: false,
+              handleHintClaimant: claimant,
+              updatedAt: at,
+            },
+            setWhere: sql`(${d.handleHintAt} is null and not ${d.handleHintPosted}) or (not ${d.handleHintPosted} and (${d.handleHintAt} < ${stale} or (${d.handleHintClaimant} = ${claimant} and ${d.handleHintAt} < ${retry})))`,
+          })
+          .returning({ repo: d.repo });
+        if (rows.length > 0) {
+          // What a failed post gives back: this claim, and no later one.
+          claims.set(claimKey(repo, number, claimant), at);
+          return "claimed";
+        }
+        // Not ours to post now: say whose it is and whether it was posted, so this comment is
+        // never told it did nothing when it, or another comment still posting, has the hint.
+        const [held] = await tx
+          .select({ posted: d.handleHintPosted, claimant: d.handleHintClaimant })
+          .from(d)
+          .where(and(eq(d.tenantId, tenantId), eq(d.repo, lower(repo)), eq(d.number, number)));
+        const posted = held?.posted === true;
+        if (held?.claimant === claimant) return posted ? "mine-posted" : "mine-pending";
+        return posted ? "other-posted" : "other-pending";
+      });
     },
     async handleHintPosted(repo, number) {
       // Posted: nothing of this PR's is released any more.
       const prefix = `${lower(repo)}#${number}#`;
       for (const key of claims.keys()) if (key.startsWith(prefix)) claims.delete(key);
-      await db
-        .update(pullRequestDispatches)
-        .set({ handleHintPosted: true, updatedAt: now() })
-        .where(
-          and(
-            eq(pullRequestDispatches.repo, lower(repo)),
-            eq(pullRequestDispatches.number, number),
-          ),
-        );
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(pullRequestDispatches)
+          .set({ handleHintPosted: true, updatedAt: now() })
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, lower(repo)),
+              eq(pullRequestDispatches.number, number),
+            ),
+          );
+      });
     },
     async recordVerifyRun(run) {
       // A redelivered comment records nothing new (NIC-1319): it gets the first one's ID.
       const repo = lower(run.repo);
-      const [made] = await db
-        .insert(verifyRuns)
-        .values({ ...run, repo })
-        .onConflictDoNothing({
-          target: [
-            verifyRuns.tenantId,
-            verifyRuns.repo,
-            verifyRuns.prNumber,
-            verifyRuns.requestKey,
-          ],
-        })
-        .returning({ id: verifyRuns.id });
-      if (made !== undefined) return made.id;
-      const [held] = await db
-        .select({ id: verifyRuns.id })
-        .from(verifyRuns)
-        .where(
-          and(
-            eq(verifyRuns.repo, repo),
-            eq(verifyRuns.prNumber, run.prNumber),
-            eq(verifyRuns.requestKey, run.requestKey),
-          ),
-        );
-      if (held === undefined) throw new Error("The verify run was neither recorded nor found.");
-      return held.id;
+      return withTenant(db, tenantId, async (tx) => {
+        const [made] = await tx
+          .insert(verifyRuns)
+          .values({ tenantId, ...run, repo })
+          .onConflictDoNothing({
+            target: [
+              verifyRuns.tenantId,
+              verifyRuns.repo,
+              verifyRuns.prNumber,
+              verifyRuns.requestKey,
+            ],
+          })
+          .returning({ id: verifyRuns.id });
+        if (made !== undefined) return made.id;
+        const [held] = await tx
+          .select({ id: verifyRuns.id })
+          .from(verifyRuns)
+          .where(
+            and(
+              eq(verifyRuns.tenantId, tenantId),
+              eq(verifyRuns.repo, repo),
+              eq(verifyRuns.prNumber, run.prNumber),
+              eq(verifyRuns.requestKey, run.requestKey),
+            ),
+          );
+        if (held === undefined) throw new Error("The verify run was neither recorded nor found.");
+        return held.id;
+      });
     },
     async releaseHandleHint(repo, number, claimant) {
       // Only the claim this store made for this claimant, still unposted: never one another
@@ -537,23 +588,26 @@ export function drizzleConversationStore(
       const at = claims.get(key);
       if (at === undefined) return;
       claims.delete(key);
-      await db
-        .update(pullRequestDispatches)
-        .set({
-          handleHintAt: null,
-          handleHintPosted: false,
-          handleHintClaimant: null,
-          updatedAt: now(),
-        })
-        .where(
-          and(
-            eq(pullRequestDispatches.repo, lower(repo)),
-            eq(pullRequestDispatches.number, number),
-            eq(pullRequestDispatches.handleHintClaimant, claimant),
-            eq(pullRequestDispatches.handleHintAt, at),
-            eq(pullRequestDispatches.handleHintPosted, false),
-          ),
-        );
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(pullRequestDispatches)
+          .set({
+            handleHintAt: null,
+            handleHintPosted: false,
+            handleHintClaimant: null,
+            updatedAt: now(),
+          })
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, lower(repo)),
+              eq(pullRequestDispatches.number, number),
+              eq(pullRequestDispatches.handleHintClaimant, claimant),
+              eq(pullRequestDispatches.handleHintAt, at),
+              eq(pullRequestDispatches.handleHintPosted, false),
+            ),
+          );
+      });
     },
   };
 }

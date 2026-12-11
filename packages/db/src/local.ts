@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { and, eq, sql } from "drizzle-orm";
-import { artifacts, jobQueue, localExecutions, localRunners } from "./schema.js";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { DEFAULT_TENANT_ID, artifacts, jobQueue, localExecutions, localRunners } from "./schema.js";
+import { assertTenantId, withTenant } from "./tenant.js";
 import type { Database } from "./usage.js";
 
 /**
@@ -47,16 +48,21 @@ export class PostgresQueue {
   constructor(
     private readonly db: Database,
     readonly name: string,
-  ) {}
+    private readonly tenantId: string = DEFAULT_TENANT_ID,
+  ) {
+    assertTenantId(tenantId);
+  }
 
   /** Adds a message. Returns false when its `dedupeId` was already queued (and drops it). */
   async send(message: { groupId: string; dedupeId: string; body: string }): Promise<boolean> {
-    const inserted = await this.db
-      .insert(jobQueue)
-      .values({ queue: this.name, ...message })
-      .onConflictDoNothing({ target: [jobQueue.tenantId, jobQueue.queue, jobQueue.dedupeId] })
-      .returning({ id: jobQueue.id });
-    return inserted.length > 0;
+    return withTenant(this.db, this.tenantId, async (tx) => {
+      const inserted = await tx
+        .insert(jobQueue)
+        .values({ tenantId: this.tenantId, queue: this.name, ...message })
+        .onConflictDoNothing({ target: [jobQueue.tenantId, jobQueue.queue, jobQueue.dedupeId] })
+        .returning({ id: jobQueue.id });
+      return inserted.length > 0;
+    });
   }
 
   /**
@@ -64,46 +70,57 @@ export class PostgresQueue {
    * `visibilityMs`.
    */
   async receive(max: number, visibilityMs: number): Promise<QueuedMessage[]> {
-    const taken = await rows<{
-      id: string | number;
-      group_id: string;
-      body: string;
-      receive_count: number;
-    }>(
-      this.db,
-      sql`
-        update ${jobQueue}
-        set locked_until = now() + make_interval(secs => ${visibilityMs / 1000}),
-            receive_count = receive_count + 1
-        where id in (
-          select q.id from ${jobQueue} q
-          where q.queue = ${this.name}
-            and q.done_at is null
-            and (q.locked_until is null or q.locked_until <= now())
-            and not exists (
-              select 1 from ${jobQueue} o
-              where o.queue = q.queue and o.group_id = q.group_id
-                and o.done_at is null and o.id < q.id
-            )
-          order by q.id
-          limit ${max}
-          for update skip locked
-        )
-        returning id, group_id, body, receive_count`,
-    );
-    return taken
-      .map((row) => ({
-        id: Number(row.id),
-        groupId: row.group_id,
-        body: row.body,
-        receiveCount: Number(row.receive_count),
-      }))
-      .sort((a, b) => a.id - b.id);
+    return withTenant(this.db, this.tenantId, async (tx) => {
+      const taken = await rows<{
+        id: string | number;
+        group_id: string;
+        body: string;
+        receive_count: number;
+      }>(
+        tx,
+        sql`
+          update ${jobQueue}
+          set locked_until = now() + make_interval(secs => ${visibilityMs / 1000}),
+              receive_count = receive_count + 1
+          where id in (
+            select q.id from ${jobQueue} q
+            where q.tenant_id = ${this.tenantId}
+              and q.queue = ${this.name}
+              and q.done_at is null
+              and (q.locked_until is null or q.locked_until <= now())
+              and not exists (
+                select 1 from ${jobQueue} o
+                where o.tenant_id = q.tenant_id
+                  and o.queue = q.queue
+                  and o.group_id = q.group_id
+                  and o.done_at is null
+                  and o.id < q.id
+              )
+            order by q.id
+            limit ${max}
+            for update skip locked
+          )
+          returning id, group_id, body, receive_count`,
+      );
+      return taken
+        .map((row) => ({
+          id: Number(row.id),
+          groupId: row.group_id,
+          body: row.body,
+          receiveCount: Number(row.receive_count),
+        }))
+        .sort((a, b) => a.id - b.id);
+    });
   }
 
   /** The message was handled: the next of its group can go. */
   async ack(id: number): Promise<void> {
-    await this.db.update(jobQueue).set({ doneAt: new Date() }).where(eq(jobQueue.id, id));
+    await withTenant(this.db, this.tenantId, async (tx) => {
+      await tx
+        .update(jobQueue)
+        .set({ doneAt: new Date() })
+        .where(and(eq(jobQueue.tenantId, this.tenantId), eq(jobQueue.id, id)));
+    });
   }
 
   /**
@@ -112,10 +129,18 @@ export class PostgresQueue {
    * clock `receive` compares against, so a delay of 0 is due on the next receive.
    */
   async retryLater(id: number, delayMs: number): Promise<void> {
-    await this.db
-      .update(jobQueue)
-      .set({ lockedUntil: sql`now() + make_interval(secs => ${delayMs / 1000})` })
-      .where(and(eq(jobQueue.id, id), sql`${jobQueue.doneAt} is null`));
+    await withTenant(this.db, this.tenantId, async (tx) => {
+      await tx
+        .update(jobQueue)
+        .set({ lockedUntil: sql`now() + make_interval(secs => ${delayMs / 1000})` })
+        .where(
+          and(
+            eq(jobQueue.tenantId, this.tenantId),
+            eq(jobQueue.id, id),
+            sql`${jobQueue.doneAt} is null`,
+          ),
+        );
+    });
   }
 
   /**
@@ -127,32 +152,39 @@ export class PostgresQueue {
     dead: { readonly name: string },
     reason: string,
   ): Promise<void> {
-    await this.db.transaction(async (tx) => {
+    await withTenant(this.db, this.tenantId, async (tx) => {
       await tx
         .insert(jobQueue)
         .values({
+          tenantId: this.tenantId,
           queue: dead.name,
           groupId: message.groupId,
           dedupeId: `${this.name}:${message.id}`,
           body: JSON.stringify({ queue: this.name, reason, body: message.body }),
         })
         .onConflictDoNothing({ target: [jobQueue.tenantId, jobQueue.queue, jobQueue.dedupeId] });
-      await tx.update(jobQueue).set({ doneAt: new Date() }).where(eq(jobQueue.id, message.id));
+      await tx
+        .update(jobQueue)
+        .set({ doneAt: new Date() })
+        .where(and(eq(jobQueue.tenantId, this.tenantId), eq(jobQueue.id, message.id)));
     });
   }
 
   /** Deletes messages done more than `keepMs` ago. */
   async prune(keepMs = DEDUPE_KEEP_MS): Promise<number> {
-    const deleted = await this.db
-      .delete(jobQueue)
-      .where(
-        and(
-          eq(jobQueue.queue, this.name),
-          sql`${jobQueue.doneAt} < ${new Date(Date.now() - keepMs)}`,
-        ),
-      )
-      .returning({ id: jobQueue.id });
-    return deleted.length;
+    return withTenant(this.db, this.tenantId, async (tx) => {
+      const deleted = await tx
+        .delete(jobQueue)
+        .where(
+          and(
+            eq(jobQueue.tenantId, this.tenantId),
+            eq(jobQueue.queue, this.name),
+            sql`${jobQueue.doneAt} < ${new Date(Date.now() - keepMs)}`,
+          ),
+        )
+        .returning({ id: jobQueue.id });
+      return deleted.length;
+    });
   }
 }
 
@@ -165,29 +197,32 @@ export class PostgresQueue {
  * The conditions are single SQL statements on the object's row, so they're atomic however many
  * processes write at once.
  */
-export function postgresArtifactStore(db: Database) {
+export function postgresArtifactStore(db: Database, tenantId: string = DEFAULT_TENANT_ID) {
+  assertTenantId(tenantId);
   const newEtag = () => `"${randomUUID()}"`;
-  const current = async (key: string) => {
-    const [row] = await db
+  const current = async (tx: Database, key: string) => {
+    const [row] = await tx
       .select({ body: artifacts.body, etag: artifacts.etag })
       .from(artifacts)
-      .where(eq(artifacts.key, key));
+      .where(and(eq(artifacts.tenantId, tenantId), eq(artifacts.key, key)));
     return row;
   };
   /** For a failed condition: our own earlier write counts. */
-  const ifSame = async (key: string, body: Buffer) => {
-    const row = await current(key);
+  const ifSame = async (tx: Database, key: string, body: Buffer) => {
+    const row = await current(tx, key);
     return row !== undefined && Buffer.from(row.body).equals(body) ? row.etag : undefined;
   };
   const put = async (key: string, body: Buffer, contentType: string) => {
     const etag = newEtag();
-    await db
-      .insert(artifacts)
-      .values({ key, body, etag, contentType })
-      .onConflictDoUpdate({
-        target: [artifacts.tenantId, artifacts.key],
-        set: { body, etag, contentType, updatedAt: new Date() },
-      });
+    await withTenant(db, tenantId, async (tx) => {
+      await tx
+        .insert(artifacts)
+        .values({ tenantId, key, body, etag, contentType })
+        .onConflictDoUpdate({
+          target: [artifacts.tenantId, artifacts.key],
+          set: { body, etag, contentType, updatedAt: new Date() },
+        });
+    });
   };
   return {
     putText: (key: string, body: string) => put(key, Buffer.from(body, "utf8"), "text/plain"),
@@ -196,61 +231,86 @@ export function postgresArtifactStore(db: Database) {
     },
     async createText(key: string, body: string): Promise<string | undefined> {
       const bytes = Buffer.from(body, "utf8");
-      const [row] = await db
-        .insert(artifacts)
-        .values({ key, body: bytes, etag: newEtag() })
-        .onConflictDoNothing({ target: [artifacts.tenantId, artifacts.key] })
-        .returning({ etag: artifacts.etag });
-      return row?.etag ?? (await ifSame(key, bytes));
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .insert(artifacts)
+          .values({ tenantId, key, body: bytes, etag: newEtag() })
+          .onConflictDoNothing({ target: [artifacts.tenantId, artifacts.key] })
+          .returning({ etag: artifacts.etag });
+        return row?.etag ?? (await ifSame(tx, key, bytes));
+      });
     },
     async replaceText(key: string, body: string, etag: string): Promise<string | undefined> {
       const bytes = Buffer.from(body, "utf8");
-      const [row] = await db
-        .update(artifacts)
-        .set({ body: bytes, etag: newEtag(), updatedAt: new Date() })
-        .where(and(eq(artifacts.key, key), eq(artifacts.etag, etag)))
-        .returning({ etag: artifacts.etag });
-      return row?.etag ?? (await ifSame(key, bytes));
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .update(artifacts)
+          .set({ body: bytes, etag: newEtag(), updatedAt: new Date() })
+          .where(
+            and(eq(artifacts.tenantId, tenantId), eq(artifacts.key, key), eq(artifacts.etag, etag)),
+          )
+          .returning({ etag: artifacts.etag });
+        return row?.etag ?? (await ifSame(tx, key, bytes));
+      });
     },
     async getTagged(key: string): Promise<{ text: string; etag: string } | undefined> {
-      const row = await current(key);
-      return row === undefined
-        ? undefined
-        : { text: Buffer.from(row.body).toString("utf8"), etag: row.etag };
+      return withTenant(db, tenantId, async (tx) => {
+        const row = await current(tx, key);
+        return row === undefined
+          ? undefined
+          : { text: Buffer.from(row.body).toString("utf8"), etag: row.etag };
+      });
     },
     async deleteIfMatch(key: string, etag: string): Promise<void> {
-      await db.delete(artifacts).where(and(eq(artifacts.key, key), eq(artifacts.etag, etag)));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .delete(artifacts)
+          .where(
+            and(eq(artifacts.tenantId, tenantId), eq(artifacts.key, key), eq(artifacts.etag, etag)),
+          );
+      });
     },
     /** Deletes the object, whatever its version; one that isn't there is fine. */
     async delete(key: string): Promise<void> {
-      await db.delete(artifacts).where(eq(artifacts.key, key));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .delete(artifacts)
+          .where(and(eq(artifacts.tenantId, tenantId), eq(artifacts.key, key)));
+      });
     },
     async getText(key: string): Promise<string | undefined> {
-      const row = await current(key);
-      return row === undefined ? undefined : Buffer.from(row.body).toString("utf8");
+      return withTenant(db, tenantId, async (tx) => {
+        const row = await current(tx, key);
+        return row === undefined ? undefined : Buffer.from(row.body).toString("utf8");
+      });
     },
     /** The object's bytes and type, for the sandboxes' artifact endpoint. */
     async getObject(key: string): Promise<{ body: Buffer; contentType: string } | undefined> {
-      const [row] = await db
-        .select({ body: artifacts.body, contentType: artifacts.contentType })
-        .from(artifacts)
-        .where(eq(artifacts.key, key));
-      return row === undefined
-        ? undefined
-        : { body: Buffer.from(row.body), contentType: row.contentType };
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ body: artifacts.body, contentType: artifacts.contentType })
+          .from(artifacts)
+          .where(and(eq(artifacts.tenantId, tenantId), eq(artifacts.key, key)));
+        return row === undefined
+          ? undefined
+          : { body: Buffer.from(row.body), contentType: row.contentType };
+      });
     },
     /** Deletes objects whose key starts with `prefix` and that weren't written since `before`. */
     async deleteOlder(prefix: string, before: Date): Promise<number> {
-      const deleted = await db
-        .delete(artifacts)
-        .where(
-          and(
-            sql`starts_with(${artifacts.key}, ${prefix})`,
-            sql`${artifacts.updatedAt} < ${before}`,
-          ),
-        )
-        .returning({ key: artifacts.key });
-      return deleted.length;
+      return withTenant(db, tenantId, async (tx) => {
+        const deleted = await tx
+          .delete(artifacts)
+          .where(
+            and(
+              eq(artifacts.tenantId, tenantId),
+              sql`starts_with(${artifacts.key}, ${prefix})`,
+              sql`${artifacts.updatedAt} < ${before}`,
+            ),
+          )
+          .returning({ key: artifacts.key });
+        return deleted.length;
+      });
     },
   };
 }
@@ -266,9 +326,15 @@ export interface LocalExecution {
   owner: string | undefined;
 }
 
-/** `local:execution:<name>`: what Step Functions' execution ARN is locally. */
-export function localExecutionArn(name: string): string {
-  return `local:execution:${name}`;
+/**
+ * `local:execution:<name>` for the default self-hosted tenant, or
+ * `local:execution:<tenantId>:<name>` for any other tenant (NIC-1618).
+ */
+export function localExecutionArn(name: string, tenantId: string = DEFAULT_TENANT_ID): string {
+  assertTenantId(tenantId);
+  return tenantId === DEFAULT_TENANT_ID
+    ? `local:execution:${name}`
+    : `local:execution:${tenantId}:${name}`;
 }
 
 /**
@@ -276,68 +342,97 @@ export function localExecutionArn(name: string): string {
  * it again with the same input while it runs returns it (as `StartExecution` does), so a
  * redelivered job starts nothing new.
  */
-export function postgresExecutions(db: Database) {
-  const read = async (arn: string): Promise<LocalExecution | undefined> => {
-    const [row] = await db.select().from(localExecutions).where(eq(localExecutions.arn, arn));
-    return row === undefined
-      ? undefined
-      : {
-          arn: row.arn,
-          name: row.name,
-          input: row.input,
-          status: row.status,
-          owner: row.owner ?? undefined,
-        };
+export function postgresExecutions(db: Database, tenantId: string = DEFAULT_TENANT_ID) {
+  assertTenantId(tenantId);
+  const toExecution = (row: typeof localExecutions.$inferSelect): LocalExecution => ({
+    arn: row.arn,
+    name: row.name,
+    input: row.input,
+    status: row.status,
+    owner: row.owner ?? undefined,
+  });
+  const read = async (tx: Database, arn: string): Promise<LocalExecution | undefined> => {
+    const [row] = await tx
+      .select()
+      .from(localExecutions)
+      .where(and(eq(localExecutions.tenantId, tenantId), eq(localExecutions.arn, arn)));
+    return row === undefined ? undefined : toExecution(row);
   };
   return {
-    arnOf: localExecutionArn,
+    arnOf: (name: string) => localExecutionArn(name, tenantId),
     async start(name: string, input: unknown): Promise<{ started: boolean }> {
-      const arn = localExecutionArn(name);
-      const inserted = await db
-        .insert(localExecutions)
-        .values({ arn, name, input, status: "RUNNING" })
-        .onConflictDoNothing()
-        .returning({ arn: localExecutions.arn });
-      if (inserted.length > 0) return { started: true };
-      const existing = await read(arn);
-      const same =
-        existing?.status === "RUNNING" && JSON.stringify(existing.input) === JSON.stringify(input);
-      return { started: same };
+      return withTenant(db, tenantId, async (tx) => {
+        const arn = localExecutionArn(name, tenantId);
+        const inserted = await tx
+          .insert(localExecutions)
+          .values({ arn, tenantId, name, input, status: "RUNNING" })
+          .onConflictDoNothing()
+          .returning({ arn: localExecutions.arn });
+        if (inserted.length > 0) return { started: true };
+        const existing = await read(tx, arn);
+        const same =
+          existing?.status === "RUNNING" &&
+          JSON.stringify(existing.input) === JSON.stringify(input);
+        return { started: same };
+      });
     },
     async status(arn: string): Promise<string | undefined> {
-      return (await read(arn))?.status;
+      return withTenant(db, tenantId, async (tx) => (await read(tx, arn))?.status);
     },
     /** The `deliveryId` of the job the execution was started with, if there is one. */
     async deliveryOf(arn: string): Promise<string | undefined> {
-      const input = (await read(arn))?.input;
-      if (typeof input !== "object" || input === null || !("deliveryId" in input)) return undefined;
-      return typeof input.deliveryId === "string" ? input.deliveryId : undefined;
+      return withTenant(db, tenantId, async (tx) => {
+        const input = (await read(tx, arn))?.input;
+        if (typeof input !== "object" || input === null || !("deliveryId" in input)) {
+          return undefined;
+        }
+        return typeof input.deliveryId === "string" ? input.deliveryId : undefined;
+      });
     },
     /** Stops a running execution; one that has ended, or never started, is left as it is. */
     async stop(arn: string, cause: string): Promise<void> {
-      await db
-        .update(localExecutions)
-        .set({ status: "ABORTED", cause, updatedAt: new Date() })
-        .where(and(eq(localExecutions.arn, arn), eq(localExecutions.status, "RUNNING")));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(localExecutions)
+          .set({ status: "ABORTED", cause, updatedAt: new Date() })
+          .where(
+            and(
+              eq(localExecutions.tenantId, tenantId),
+              eq(localExecutions.arn, arn),
+              eq(localExecutions.status, "RUNNING"),
+            ),
+          );
+      });
     },
-    get: read,
+    get: (arn: string): Promise<LocalExecution | undefined> =>
+      withTenant(db, tenantId, (tx) => read(tx, arn)),
     /** Takes up to `max` running executions nobody runs yet, for `owner`. */
     async claim(owner: string, max: number): Promise<LocalExecution[]> {
-      const taken = await rows<{ arn: string }>(
-        db,
-        sql`
-          update ${localExecutions} set owner = ${owner}, updated_at = now()
-          where arn in (
-            select arn from ${localExecutions}
-            where status = 'RUNNING' and owner is null
-            order by created_at
-            limit ${max}
-            for update skip locked
-          )
-          returning arn`,
-      );
-      const found = await Promise.all(taken.map((row) => read(row.arn)));
-      return found.filter((execution): execution is LocalExecution => execution !== undefined);
+      return withTenant(db, tenantId, async (tx) => {
+        const taken = await rows<{ arn: string }>(
+          tx,
+          sql`
+            update ${localExecutions} set owner = ${owner}, updated_at = now()
+            where arn in (
+              select arn from ${localExecutions}
+              where tenant_id = ${tenantId}
+                and status = 'RUNNING'
+                and owner is null
+              order by created_at
+              limit ${max}
+              for update skip locked
+            )
+            returning arn`,
+        );
+        if (taken.length === 0) return [];
+        const arns = taken.map((row) => row.arn);
+        const found = await tx
+          .select()
+          .from(localExecutions)
+          .where(and(eq(localExecutions.tenantId, tenantId), inArray(localExecutions.arn, arns)))
+          .orderBy(asc(localExecutions.createdAt));
+        return found.map(toExecution);
+      });
     },
     /**
      * Takes the running executions whose runner has stopped, for `owner` to fail, as a lost ECS
@@ -350,48 +445,65 @@ export function postgresExecutions(db: Database) {
       owner: string,
       staleMs: number,
     ): Promise<{ arn: string; previousOwner: string }[]> {
-      const taken = await rows<{ arn: string; previous_owner: string }>(
-        db,
-        sql`
-          update ${localExecutions} x set owner = ${owner}, updated_at = now()
-          from (
-            select e.arn, e.owner from ${localExecutions} e
-            where e.status = 'RUNNING'
-              and e.owner is not null
-              and e.owner <> ${owner}
-              and not exists (
-                select 1 from ${localRunners} r
-                where r.id = e.owner
-                  and r.last_seen > now() - make_interval(secs => ${staleMs / 1000})
-              )
-          ) stale
-          -- Compare and set on the owner: a run another runner took meanwhile has a new owner
-          -- when this update gets its row, so it's left alone. (A row lock with SKIP LOCKED
-          -- isn't enough: its recheck doesn't look at local_runners again.)
-          where x.arn = stale.arn and x.owner = stale.owner and x.status = 'RUNNING'
-          returning x.arn, stale.owner as previous_owner`,
-      );
-      return taken.map((row) => ({ arn: row.arn, previousOwner: row.previous_owner }));
+      return withTenant(db, tenantId, async (tx) => {
+        const taken = await rows<{ arn: string; previous_owner: string }>(
+          tx,
+          sql`
+            update ${localExecutions} x set owner = ${owner}, updated_at = now()
+            from (
+              select e.arn, e.owner from ${localExecutions} e
+              where e.tenant_id = ${tenantId}
+                and e.status = 'RUNNING'
+                and e.owner is not null
+                and e.owner <> ${owner}
+                and not exists (
+                  select 1 from ${localRunners} r
+                  where r.id = e.owner
+                    and r.last_seen > now() - make_interval(secs => ${staleMs / 1000})
+                )
+            ) stale
+            -- Compare and set on the owner: a run another runner took meanwhile has a new owner
+            -- when this update gets its row, so it's left alone. (A row lock with SKIP LOCKED
+            -- isn't enough: its recheck doesn't look at local_runners again.)
+            where x.tenant_id = ${tenantId}
+              and x.arn = stale.arn
+              and x.owner = stale.owner
+              and x.status = 'RUNNING'
+            returning x.arn, stale.owner as previous_owner`,
+        );
+        return taken.map((row) => ({ arn: row.arn, previousOwner: row.previous_owner }));
+      });
     },
     /** Deletes executions that ended before `before` (the retention sweep). */
     async pruneEnded(before: Date): Promise<number> {
-      const deleted = await db
-        .delete(localExecutions)
-        .where(
-          and(
-            sql`${localExecutions.status} <> 'RUNNING'`,
-            sql`${localExecutions.updatedAt} < ${before}`,
-          ),
-        )
-        .returning({ arn: localExecutions.arn });
-      return deleted.length;
+      return withTenant(db, tenantId, async (tx) => {
+        const deleted = await tx
+          .delete(localExecutions)
+          .where(
+            and(
+              eq(localExecutions.tenantId, tenantId),
+              sql`${localExecutions.status} <> 'RUNNING'`,
+              sql`${localExecutions.updatedAt} < ${before}`,
+            ),
+          )
+          .returning({ arn: localExecutions.arn });
+        return deleted.length;
+      });
     },
     /** Ends a running execution: SUCCEEDED or FAILED. One stopped meanwhile stays ABORTED. */
     async finish(arn: string, status: "SUCCEEDED" | "FAILED", cause?: string): Promise<void> {
-      await db
-        .update(localExecutions)
-        .set({ status, cause: cause ?? null, owner: null, updatedAt: new Date() })
-        .where(and(eq(localExecutions.arn, arn), eq(localExecutions.status, "RUNNING")));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(localExecutions)
+          .set({ status, cause: cause ?? null, owner: null, updatedAt: new Date() })
+          .where(
+            and(
+              eq(localExecutions.tenantId, tenantId),
+              eq(localExecutions.arn, arn),
+              eq(localExecutions.status, "RUNNING"),
+            ),
+          );
+      });
     },
   };
 }

@@ -1,4 +1,12 @@
-import { STALE_RESERVATION_MS, pendingReplies, pullRequests, reviewRuns } from "@lgtmoose/db";
+import {
+  DEFAULT_TENANT_ID,
+  STALE_RESERVATION_MS,
+  assertTenantId,
+  pendingReplies,
+  pullRequests,
+  reviewRuns,
+  withTenant,
+} from "@lgtmoose/db";
 import { redactSensitive } from "@lgtmoose/learnings";
 import {
   and,
@@ -49,19 +57,27 @@ interface Row {
 }
 
 /** `pending_replies` in Postgres. */
-export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): ReplyStore {
+export function drizzleReplyStore(
+  db: Db,
+  now: () => Date = () => new Date(),
+  tenantId: string = DEFAULT_TENANT_ID,
+): ReplyStore {
+  assertTenantId(tenantId);
   const finish: ReplyStore["finish"] = async (ids, status, runId) => {
     if (ids.length === 0) return;
-    await db
-      .update(pendingReplies)
-      .set({ status, updatedAt: now() })
-      .where(
-        and(
-          inArray(pendingReplies.id, [...ids]),
-          eq(pendingReplies.status, "pending"),
-          runId === undefined ? undefined : eq(pendingReplies.claimedBy, runId),
-        ),
-      );
+    await withTenant(db, tenantId, async (tx) => {
+      await tx
+        .update(pendingReplies)
+        .set({ status, updatedAt: now() })
+        .where(
+          and(
+            eq(pendingReplies.tenantId, tenantId),
+            inArray(pendingReplies.id, [...ids]),
+            eq(pendingReplies.status, "pending"),
+            runId === undefined ? undefined : eq(pendingReplies.claimedBy, runId),
+          ),
+        );
+    });
   };
   /** Rows of the PR's replies, or its explains of either kind. */
   const ofKind = (kind: AnyPgColumn, what: "reply" | "explain") =>
@@ -70,13 +86,14 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
    * Whether the run that took a row has ended (NIC-1210), or started longer ago than a run can
    * last (`CLAIM_LAPSES_AFTER_MS`). False for a row no run took.
    */
-  const ended = (table: Row, at: Date) =>
+  const ended = (tx: Db, table: Row, at: Date) =>
     exists(
-      db
+      tx
         .select({ id: reviewRuns.id })
         .from(reviewRuns)
         .where(
           and(
+            eq(reviewRuns.tenantId, tenantId),
             eq(reviewRuns.id, table.claimedBy),
             or(
               inArray(reviewRuns.status, ENDED),
@@ -93,11 +110,11 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
    * this run did. Read on the row itself, so a concurrent update that waits on the row checks it
    * again against the row as the first one left it.
    */
-  const claimable = (table: Row, runId: string, at: Date) =>
-    or(isNull(table.claimedBy), eq(table.claimedBy, runId), ended(table, at));
+  const claimable = (tx: Db, table: Row, runId: string, at: Date) =>
+    or(isNull(table.claimedBy), eq(table.claimedBy, runId), ended(tx, table, at));
   /** Whether a run other than `runId`, not ended, holds a row. */
-  const heldElsewhere = (table: Row, runId: string, at: Date) =>
-    and(ne(table.claimedBy, runId), not(ended(table, at)));
+  const heldElsewhere = (tx: Db, table: Row, runId: string, at: Date) =>
+    and(ne(table.claimedBy, runId), not(ended(tx, table, at)));
   /** `a`'s row came after `b`'s: by when it was made, then by ID, so a tie still orders. */
   const after = (a: Row, b: Row) => sql`(${a.createdAt}, ${a.id}) > (${b.createdAt}, ${b.id})`;
   /** `take`'s claim, in its transaction once it holds the PR's lock. */
@@ -119,16 +136,18 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
       .from(pendingReplies)
       .where(
         and(
+          eq(pendingReplies.tenantId, tenantId),
           eq(pendingReplies.pullRequestId, pullRequestId),
           eq(pendingReplies.status, "pending"),
           ofKind(pendingReplies.kind, what),
-          claimable(pendingReplies, runId, at),
+          claimable(tx, pendingReplies, runId, at),
           notExists(
-            db
+            tx
               .select({ id: newer.id })
               .from(newer)
               .where(
                 and(
+                  eq(newer.tenantId, tenantId),
                   eq(newer.findingId, pendingReplies.findingId),
                   eq(newer.status, "pending"),
                   ofKind(newer.kind, what),
@@ -137,15 +156,16 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
               ),
           ),
           notExists(
-            db
+            tx
               .select({ id: others.id })
               .from(others)
               .where(
                 and(
+                  eq(others.tenantId, tenantId),
                   eq(others.findingId, pendingReplies.findingId),
                   eq(others.status, "pending"),
                   ofKind(others.kind, what),
-                  heldElsewhere(others, runId, at),
+                  heldElsewhere(tx, others, runId, at),
                 ),
               ),
           ),
@@ -160,9 +180,10 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
       .set({ claimedBy: runId, updatedAt: at })
       .where(
         and(
+          eq(pendingReplies.tenantId, tenantId),
           inArray(pendingReplies.id, latest),
           eq(pendingReplies.status, "pending"),
-          claimable(pendingReplies, runId, at),
+          claimable(tx, pendingReplies, runId, at),
         ),
       )
       .returning();
@@ -175,16 +196,18 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
       .set({ status: "skipped", updatedAt: at })
       .where(
         and(
+          eq(pendingReplies.tenantId, tenantId),
           eq(pendingReplies.pullRequestId, pullRequestId),
           eq(pendingReplies.status, "pending"),
           ofKind(pendingReplies.kind, what),
-          claimable(pendingReplies, runId, at),
+          claimable(tx, pendingReplies, runId, at),
           exists(
-            db
+            tx
               .select({ id: taken.id })
               .from(taken)
               .where(
                 and(
+                  eq(taken.tenantId, tenantId),
                   inArray(
                     taken.id,
                     rows.map((row) => row.id),
@@ -208,108 +231,131 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
   };
   return {
     async add({ repo, prNumber, findingId, commentId, author, body, kind = "reply" }) {
-      const [pull] = await db
-        .select({ id: pullRequests.id })
-        .from(pullRequests)
-        .where(
-          and(
-            sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
-            eq(pullRequests.number, prNumber),
-          ),
-        )
-        .limit(1);
-      if (pull === undefined) return false;
-      // Redacted before it's stored: a reply can quote a credential.
-      const text = redactSensitive(body.slice(0, MAX_REPLY_BODY)).text;
-      const rows = await db
-        .insert(pendingReplies)
-        .values({
-          pullRequestId: pull.id,
-          findingId,
-          githubCommentId: commentId,
-          author,
-          body: text,
-          kind,
-        })
-        .onConflictDoNothing({ target: [pendingReplies.tenantId, pendingReplies.githubCommentId] })
-        .returning({ id: pendingReplies.id });
-      return rows.length > 0;
+      return withTenant(db, tenantId, async (tx) => {
+        const [pull] = await tx
+          .select({ id: pullRequests.id })
+          .from(pullRequests)
+          .where(
+            and(
+              eq(pullRequests.tenantId, tenantId),
+              sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+              eq(pullRequests.number, prNumber),
+            ),
+          )
+          .limit(1);
+        if (pull === undefined) return false;
+        // Redacted before it's stored: a reply can quote a credential.
+        const text = redactSensitive(body.slice(0, MAX_REPLY_BODY)).text;
+        const rows = await tx
+          .insert(pendingReplies)
+          .values({
+            tenantId,
+            pullRequestId: pull.id,
+            findingId,
+            githubCommentId: commentId,
+            author,
+            body: text,
+            kind,
+          })
+          .onConflictDoNothing({
+            target: [pendingReplies.tenantId, pendingReplies.githubCommentId],
+          })
+          .returning({ id: pendingReplies.id });
+        return rows.length > 0;
+      });
     },
     async take({ pullRequestId, runId }, limit, what = "reply") {
       if (limit <= 0) return [];
       // One take of a PR at a time: the next one sees what this one claimed, so it can't take
       // a newer reply on a finding this one took (its snapshot would miss the claim).
-      return db.transaction(async (tx) => {
+      return withTenant(db, tenantId, async (tx) => {
         await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${`lgtmoose:replies:${pullRequestId}`}, 0))`,
+          sql`select pg_advisory_xact_lock(hashtextextended(${`lgtmoose:replies:${tenantId}:${pullRequestId}`}, 0))`,
         );
         return claim(tx, { pullRequestId, runId }, limit, what);
       });
     },
     async held({ pullRequestId, runId }) {
-      const rows = await db
-        .selectDistinct({ findingId: pendingReplies.findingId })
-        .from(pendingReplies)
-        .where(
-          and(
-            eq(pendingReplies.pullRequestId, pullRequestId),
-            eq(pendingReplies.status, "pending"),
-            eq(pendingReplies.kind, "reply"),
-            heldElsewhere(pendingReplies, runId, now()),
-          ),
-        );
-      return rows.map((row) => row.findingId);
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .selectDistinct({ findingId: pendingReplies.findingId })
+          .from(pendingReplies)
+          .where(
+            and(
+              eq(pendingReplies.tenantId, tenantId),
+              eq(pendingReplies.pullRequestId, pullRequestId),
+              eq(pendingReplies.status, "pending"),
+              eq(pendingReplies.kind, "reply"),
+              heldElsewhere(tx, pendingReplies, runId, now()),
+            ),
+          );
+        return rows.map((row) => row.findingId);
+      });
     },
     async stillHeld(runId, commentIds) {
       if (commentIds.length === 0) return new Set();
-      const rows = await db
-        .select({ commentId: pendingReplies.githubCommentId })
-        .from(pendingReplies)
-        .where(
-          and(
-            inArray(pendingReplies.githubCommentId, [...commentIds]),
-            eq(pendingReplies.status, "pending"),
-            eq(pendingReplies.claimedBy, runId),
-          ),
-        );
-      return new Set(rows.map((row) => row.commentId));
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({ commentId: pendingReplies.githubCommentId })
+          .from(pendingReplies)
+          .where(
+            and(
+              eq(pendingReplies.tenantId, tenantId),
+              inArray(pendingReplies.githubCommentId, [...commentIds]),
+              eq(pendingReplies.status, "pending"),
+              eq(pendingReplies.claimedBy, runId),
+            ),
+          );
+        return new Set(rows.map((row) => row.commentId));
+      });
     },
     finish,
     async release(run) {
-      await db
-        .update(pendingReplies)
-        .set({ claimedBy: null, updatedAt: now() })
-        .where(
-          and(
-            "runId" in run
-              ? eq(pendingReplies.claimedBy, run.runId)
-              : inArray(
-                  pendingReplies.claimedBy,
-                  db
-                    .select({ id: reviewRuns.id })
-                    .from(reviewRuns)
-                    .where(eq(reviewRuns.executionArn, run.executionArn)),
-                ),
-            eq(pendingReplies.status, "pending"),
-          ),
-        );
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(pendingReplies)
+          .set({ claimedBy: null, updatedAt: now() })
+          .where(
+            and(
+              eq(pendingReplies.tenantId, tenantId),
+              "runId" in run
+                ? eq(pendingReplies.claimedBy, run.runId)
+                : inArray(
+                    pendingReplies.claimedBy,
+                    tx
+                      .select({ id: reviewRuns.id })
+                      .from(reviewRuns)
+                      .where(
+                        and(
+                          eq(reviewRuns.tenantId, tenantId),
+                          eq(reviewRuns.executionArn, run.executionArn),
+                        ),
+                      ),
+                  ),
+              eq(pendingReplies.status, "pending"),
+            ),
+          );
+      });
     },
     async failed(ids, runId) {
       if (ids.length === 0) return;
-      await db
-        .update(pendingReplies)
-        .set({
-          attempts: sql`${pendingReplies.attempts} + 1`,
-          status: sql`case when ${pendingReplies.attempts} + 1 >= ${MAX_JUDGE_ATTEMPTS} then 'skipped'::pending_reply_status else ${pendingReplies.status} end`,
-          updatedAt: now(),
-        })
-        .where(
-          and(
-            inArray(pendingReplies.id, [...ids]),
-            eq(pendingReplies.status, "pending"),
-            runId === undefined ? undefined : eq(pendingReplies.claimedBy, runId),
-          ),
-        );
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(pendingReplies)
+          .set({
+            attempts: sql`${pendingReplies.attempts} + 1`,
+            status: sql`case when ${pendingReplies.attempts} + 1 >= ${MAX_JUDGE_ATTEMPTS} then 'skipped'::pending_reply_status else ${pendingReplies.status} end`,
+            updatedAt: now(),
+          })
+          .where(
+            and(
+              eq(pendingReplies.tenantId, tenantId),
+              inArray(pendingReplies.id, [...ids]),
+              eq(pendingReplies.status, "pending"),
+              runId === undefined ? undefined : eq(pendingReplies.claimedBy, runId),
+            ),
+          );
+      });
     },
   };
 }

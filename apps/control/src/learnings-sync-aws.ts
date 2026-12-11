@@ -1,4 +1,10 @@
-import { learningSyncChecks, learningSyncs } from "@lgtmoose/db";
+import {
+  DEFAULT_TENANT_ID,
+  assertTenantId,
+  learningSyncChecks,
+  learningSyncs,
+  withTenant,
+} from "@lgtmoose/db";
 import {
   GitHubClient,
   GitHubError,
@@ -28,63 +34,98 @@ import { NotAFile, fileTextAt } from "./repo-config.js";
 export function drizzleLearningSyncStore(
   db: Db,
   now: () => Date = () => new Date(),
+  tenantId: string = DEFAULT_TENANT_ID,
 ): LearningSyncStore {
+  assertTenantId(tenantId);
   return {
     async latest(repo) {
-      const [row] = await db
-        .select()
-        .from(learningSyncs)
-        .where(and(eq(learningSyncs.repo, repo), isNull(learningSyncs.settledAt)))
-        .orderBy(desc(learningSyncs.createdAt))
-        .limit(1);
-      return row === undefined
-        ? undefined
-        : ({
-            id: row.id,
-            repo: row.repo,
-            prNumber: row.prNumber,
-            commitSha: row.commitSha,
-            contentSha256: row.contentSha256,
-            learningIds: row.learningIds,
-          } satisfies LearningSyncRecord);
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(learningSyncs)
+          .where(
+            and(
+              eq(learningSyncs.tenantId, tenantId),
+              eq(learningSyncs.repo, repo),
+              isNull(learningSyncs.settledAt),
+            ),
+          )
+          .orderBy(desc(learningSyncs.createdAt))
+          .limit(1);
+        return row === undefined
+          ? undefined
+          : ({
+              id: row.id,
+              repo: row.repo,
+              prNumber: row.prNumber,
+              commitSha: row.commitSha,
+              contentSha256: row.contentSha256,
+              learningIds: row.learningIds,
+            } satisfies LearningSyncRecord);
+      });
     },
     async record(input) {
-      await db.transaction(async (tx) => {
+      await withTenant(db, tenantId, async (tx) => {
         await tx
           .update(learningSyncs)
           .set({ settledAt: now() })
-          .where(and(eq(learningSyncs.repo, input.repo), isNull(learningSyncs.settledAt)));
-        await tx.insert(learningSyncs).values({ ...input, learningIds: [...input.learningIds] });
+          .where(
+            and(
+              eq(learningSyncs.tenantId, tenantId),
+              eq(learningSyncs.repo, input.repo),
+              isNull(learningSyncs.settledAt),
+            ),
+          );
+        await tx
+          .insert(learningSyncs)
+          .values({ tenantId, ...input, learningIds: [...input.learningIds] });
       });
     },
     async settle(id) {
-      await db
-        .update(learningSyncs)
-        .set({ settledAt: now() })
-        .where(and(eq(learningSyncs.id, id), isNull(learningSyncs.settledAt)));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(learningSyncs)
+          .set({ settledAt: now() })
+          .where(
+            and(
+              eq(learningSyncs.tenantId, tenantId),
+              eq(learningSyncs.id, id),
+              isNull(learningSyncs.settledAt),
+            ),
+          );
+      });
     },
     async unsettledRepos() {
-      const rows = await db
-        .selectDistinct({ repo: learningSyncs.repo })
-        .from(learningSyncs)
-        .where(isNull(learningSyncs.settledAt));
-      return new Set(rows.map((row) => row.repo));
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .selectDistinct({ repo: learningSyncs.repo })
+          .from(learningSyncs)
+          .where(and(eq(learningSyncs.tenantId, tenantId), isNull(learningSyncs.settledAt)));
+        return new Set(rows.map((row) => row.repo));
+      });
     },
     async checks() {
-      const rows = await db.select().from(learningSyncChecks);
-      return new Map(
-        rows.map((row) => [row.repo, { at: row.checkedAt, enabled: row.syncEnabled }]),
-      );
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select()
+          .from(learningSyncChecks)
+          .where(eq(learningSyncChecks.tenantId, tenantId));
+        return new Map(
+          rows.map((row) => [row.repo, { at: row.checkedAt, enabled: row.syncEnabled }]),
+        );
+      });
     },
     async markChecked(repo, enabled) {
       const at = now();
-      await db
-        .insert(learningSyncChecks)
-        .values({ repo, checkedAt: at, syncEnabled: enabled })
-        .onConflictDoUpdate({
-          target: [learningSyncChecks.tenantId, learningSyncChecks.repo],
-          set: { checkedAt: at, syncEnabled: enabled },
-        });
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .insert(learningSyncChecks)
+          .values({ tenantId, repo, checkedAt: at, syncEnabled: enabled })
+          .onConflictDoUpdate({
+            target: [learningSyncChecks.tenantId, learningSyncChecks.repo],
+            set: { checkedAt: at, syncEnabled: enabled },
+          });
+      });
     },
   };
 }

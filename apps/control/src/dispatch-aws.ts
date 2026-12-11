@@ -2,12 +2,15 @@ import { SendMessageCommand, type SQSClient } from "@aws-sdk/client-sqs";
 import { reviewJobGroupId } from "@lgtmoose/core";
 import { StartExecutionCommand, StopExecutionCommand, type SFNClient } from "@aws-sdk/client-sfn";
 import {
+  DEFAULT_TENANT_ID,
+  assertTenantId,
   dispatchedExecutions,
   findingEvents,
   findings,
   pullRequestDispatches,
   pullRequests,
   reviewRuns,
+  withTenant,
 } from "@lgtmoose/db";
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { added, asksFor, carriedSchema, type Carried } from "./job.js";
@@ -117,25 +120,33 @@ function readRequest(stored: unknown): Carried | undefined {
 }
 
 /** The dispatcher's tables, and `review_runs` for the runs of the executions it stops. */
-export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date()): DispatchStore {
+export function drizzleDispatchStore(
+  db: Db,
+  now: () => Date = () => new Date(),
+  tenantId: string = DEFAULT_TENANT_ID,
+): DispatchStore {
+  assertTenantId(tenantId);
   return {
     async latest(repo, number) {
-      const [row] = await db
-        .select()
-        .from(pullRequestDispatches)
-        .where(
-          and(
-            eq(pullRequestDispatches.repo, lower(repo)),
-            eq(pullRequestDispatches.number, number),
-          ),
-        );
-      return row === undefined
-        ? undefined
-        : {
-            eventAt: row.lastEventAt,
-            closed: row.closedAt !== null,
-            ...(row.lastEventHead === null ? {} : { headSha: row.lastEventHead }),
-          };
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(pullRequestDispatches)
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, lower(repo)),
+              eq(pullRequestDispatches.number, number),
+            ),
+          );
+        return row === undefined
+          ? undefined
+          : {
+              eventAt: row.lastEventAt,
+              closed: row.closedAt !== null,
+              ...(row.lastEventHead === null ? {} : { headSha: row.lastEventHead }),
+            };
+      });
     },
     async advance(repo, number, eventAt, closed, headSha) {
       const values = {
@@ -144,35 +155,44 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         // An event without a head (a close, say) leaves the head the PR had.
         ...(headSha === undefined ? {} : { lastEventHead: headSha }),
       };
-      await db
-        .insert(pullRequestDispatches)
-        .values({ repo: lower(repo), number, ...values })
-        .onConflictDoUpdate({
-          target: [
-            pullRequestDispatches.tenantId,
-            pullRequestDispatches.repo,
-            pullRequestDispatches.number,
-          ],
-          set: { ...values, updatedAt: now() },
-        });
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .insert(pullRequestDispatches)
+          .values({ tenantId, repo: lower(repo), number, ...values })
+          .onConflictDoUpdate({
+            target: [
+              pullRequestDispatches.tenantId,
+              pullRequestDispatches.repo,
+              pullRequestDispatches.number,
+            ],
+            set: { ...values, updatedAt: now() },
+          });
+      });
     },
     async record(repo, number, execution) {
-      await db
-        .insert(dispatchedExecutions)
-        .values({ repo: lower(repo), number, ...execution })
-        // Recorded again (a job whose start is a duplicate of it): left as it is.
-        .onConflictDoNothing();
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .insert(dispatchedExecutions)
+          .values({ tenantId, repo: lower(repo), number, ...execution })
+          // Recorded again (a job whose start is a duplicate of it): left as it is.
+          .onConflictDoNothing();
+      });
     },
     async carry(executionArn, carried) {
       if (!asksFor(carried)) return;
       // `added`: the stronger command, the stored one on a tie, and the stored labels first,
       // then the new ones, at most five (NIC-1204). A stored value this version can't read is
       // replaced, with a warning once the write is in.
-      const outcome = await db.transaction(async (tx) => {
+      const outcome = await withTenant(db, tenantId, async (tx) => {
         const [row] = await tx
           .select({ merged: dispatchedExecutions.mergedRequest })
           .from(dispatchedExecutions)
-          .where(eq(dispatchedExecutions.executionArn, executionArn))
+          .where(
+            and(
+              eq(dispatchedExecutions.tenantId, tenantId),
+              eq(dispatchedExecutions.executionArn, executionArn),
+            ),
+          )
           .for("update");
         if (row === undefined) return undefined;
         const unreadable = row.merged !== null && !carriedSchema.safeParse(row.merged).success;
@@ -182,7 +202,12 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         await tx
           .update(dispatchedExecutions)
           .set({ mergedRequest: merged })
-          .where(eq(dispatchedExecutions.executionArn, executionArn));
+          .where(
+            and(
+              eq(dispatchedExecutions.tenantId, tenantId),
+              eq(dispatchedExecutions.executionArn, executionArn),
+            ),
+          );
         return { unreadable, dropped };
       });
       if (outcome?.unreadable === true) {
@@ -194,59 +219,67 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
     },
     async noteDelivery(repo, number, deliveryId) {
       const deliveries = pullRequestDispatches.commandDeliveries;
-      await db
-        .update(pullRequestDispatches)
-        // The newest 50: appended, then cut from the front.
-        .set({
-          commandDeliveries: sql`(array_append(coalesce(${deliveries}, '{}'::text[]), ${deliveryId}::text))[greatest(1, coalesce(cardinality(${deliveries}), 0) + 1 - 49):]`,
-        })
-        .where(
-          and(
-            eq(pullRequestDispatches.repo, lower(repo)),
-            eq(pullRequestDispatches.number, number),
-          ),
-        );
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(pullRequestDispatches)
+          // The newest 50: appended, then cut from the front.
+          .set({
+            commandDeliveries: sql`(array_append(coalesce(${deliveries}, '{}'::text[]), ${deliveryId}::text))[greatest(1, coalesce(cardinality(${deliveries}), 0) + 1 - 49):]`,
+          })
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, lower(repo)),
+              eq(pullRequestDispatches.number, number),
+            ),
+          );
+      });
     },
     async startedFor(repo, number, deliveryId) {
-      const [noted] = await db
-        .select({ number: pullRequestDispatches.number })
-        .from(pullRequestDispatches)
-        .where(
-          and(
-            eq(pullRequestDispatches.repo, lower(repo)),
-            eq(pullRequestDispatches.number, number),
-            sql`${deliveryId}::text = any(${pullRequestDispatches.commandDeliveries})`,
-          ),
-        )
-        .limit(1);
-      return noted !== undefined;
+      return withTenant(db, tenantId, async (tx) => {
+        const [noted] = await tx
+          .select({ number: pullRequestDispatches.number })
+          .from(pullRequestDispatches)
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, lower(repo)),
+              eq(pullRequestDispatches.number, number),
+              sql`${deliveryId}::text = any(${pullRequestDispatches.commandDeliveries})`,
+            ),
+          )
+          .limit(1);
+        return noted !== undefined;
+      });
     },
     async runState(executionArn) {
-      const [row] = await db
-        .select({
-          status: reviewRuns.status,
-          reviewsCode: reviewRuns.reviewsCode,
-          repliesTakenAt: reviewRuns.repliesTakenAt,
-        })
-        .from(reviewRuns)
-        .where(eq(reviewRuns.executionArn, executionArn))
-        .limit(1);
-      if (row === undefined) return "preparing";
-      if (row.status === "succeeded" || row.status === "covered") return "reviewing";
-      // Not `failed`: the failure path (`fail`) marks the run failed and posts nothing after, so
-      // an execution still RUNNING with a failed run is only ending. A running run once it's
-      // planned: reviewing code (an empty plan still is), or only judging replies and answering
-      // explains. One still preparing may yet be turned away by its trigger, or take the PR's
-      // replies (NIC-1209). A turned-away run (NIC-1221) is waiting, as a superseded one: it
-      // reviews nothing. One not planned yet that took the PR's replies takes no more (NIC-1288).
-      if (row.status === "queued") return "preparing";
-      if (row.status !== "running") return "waiting";
-      if (row.reviewsCode === null) return row.repliesTakenAt === null ? "preparing" : "taken";
-      return row.reviewsCode ? "reviewing" : "conversation";
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({
+            status: reviewRuns.status,
+            reviewsCode: reviewRuns.reviewsCode,
+            repliesTakenAt: reviewRuns.repliesTakenAt,
+          })
+          .from(reviewRuns)
+          .where(and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.executionArn, executionArn)))
+          .limit(1);
+        if (row === undefined) return "preparing";
+        if (row.status === "succeeded" || row.status === "covered") return "reviewing";
+        // Not `failed`: the failure path (`fail`) marks the run failed and posts nothing after, so
+        // an execution still RUNNING with a failed run is only ending. A running run once it's
+        // planned: reviewing code (an empty plan still is), or only judging replies and answering
+        // explains. One still preparing may yet be turned away by its trigger, or take the PR's
+        // replies (NIC-1209). A turned-away run (NIC-1221) is waiting, as a superseded one: it
+        // reviews nothing. One not planned yet that took the PR's replies takes no more (NIC-1288).
+        if (row.status === "queued") return "preparing";
+        if (row.status !== "running") return "waiting";
+        if (row.reviewsCode === null) return row.repliesTakenAt === null ? "preparing" : "taken";
+        return row.reviewsCode ? "reviewing" : "conversation";
+      });
     },
     async unstopped(repo, number) {
-      return (
-        db
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
           .select({
             executionArn: dispatchedExecutions.executionArn,
             headSha: dispatchedExecutions.headSha,
@@ -257,6 +290,7 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
           .from(dispatchedExecutions)
           .where(
             and(
+              eq(dispatchedExecutions.tenantId, tenantId),
               eq(dispatchedExecutions.repo, lower(repo)),
               eq(dispatchedExecutions.number, number),
               isNull(dispatchedExecutions.stoppedAt),
@@ -267,68 +301,83 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
             asc(dispatchedExecutions.eventAt),
             asc(dispatchedExecutions.createdAt),
             asc(dispatchedExecutions.executionArn),
-          )
-          .then((rows) =>
-            rows.map(({ request, merged, ...execution }) => {
-              const own = readRequest(request);
-              const others = readRequest(merged);
-              return {
-                ...execution,
-                ...(own === undefined ? {} : { request: own }),
-                ...(others === undefined ? {} : { merged: others }),
-              };
-            }),
-          )
-      );
+          );
+        return rows.map(({ request, merged, ...execution }) => {
+          const own = readRequest(request);
+          const others = readRequest(merged);
+          return {
+            ...execution,
+            ...(own === undefined ? {} : { request: own }),
+            ...(others === undefined ? {} : { merged: others }),
+          };
+        });
+      });
     },
     async supersedeRun(executionArn) {
-      await db
-        .update(reviewRuns)
-        .set({ status: "superseded", finishedAt: now() })
-        .where(
-          and(
-            eq(reviewRuns.executionArn, executionArn),
-            inArray(reviewRuns.status, ["queued", "running"]),
-          ),
-        );
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(reviewRuns)
+          .set({ status: "superseded", finishedAt: now() })
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.executionArn, executionArn),
+              inArray(reviewRuns.status, ["queued", "running"]),
+            ),
+          );
+      });
     },
     async markStopped(executionArn) {
-      await db
-        .update(dispatchedExecutions)
-        .set({ stoppedAt: now() })
-        .where(eq(dispatchedExecutions.executionArn, executionArn));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(dispatchedExecutions)
+          .set({ stoppedAt: now() })
+          .where(
+            and(
+              eq(dispatchedExecutions.tenantId, tenantId),
+              eq(dispatchedExecutions.executionArn, executionArn),
+            ),
+          );
+      });
     },
     async paused(repo, number) {
-      const [row] = await db
-        .select({ pausedAt: pullRequestDispatches.pausedAt })
-        .from(pullRequestDispatches)
-        .where(
-          and(
-            eq(pullRequestDispatches.repo, lower(repo)),
-            eq(pullRequestDispatches.number, number),
-          ),
-        );
-      return row?.pausedAt !== undefined && row.pausedAt !== null;
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ pausedAt: pullRequestDispatches.pausedAt })
+          .from(pullRequestDispatches)
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, lower(repo)),
+              eq(pullRequestDispatches.number, number),
+            ),
+          );
+        return row?.pausedAt !== undefined && row.pausedAt !== null;
+      });
     },
     async reviewed(repo, number, headSha) {
-      const [row] = await db
-        .select({ id: reviewRuns.id })
-        .from(reviewRuns)
-        .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
-        .where(
-          and(
-            // As the job spells it, like the prepare step records it.
-            eq(pullRequests.repo, repo),
-            eq(pullRequests.number, number),
-            eq(reviewRuns.headSha, headSha),
-            // Covered: another run's review is on the head.
-            inArray(reviewRuns.status, ["succeeded", "covered"]),
-            // A run a spend cap kept batches from didn't review all of its head (NIC-1079).
-            isNull(reviewRuns.spendCap),
-          ),
-        )
-        .limit(1);
-      return row !== undefined;
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ id: reviewRuns.id })
+          .from(reviewRuns)
+          .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(pullRequests.tenantId, tenantId),
+              // As the job spells it, like the prepare step records it.
+              eq(pullRequests.repo, repo),
+              eq(pullRequests.number, number),
+              eq(reviewRuns.headSha, headSha),
+              // Covered: another run's review is on the head.
+              inArray(reviewRuns.status, ["succeeded", "covered"]),
+              // A run a spend cap kept batches from didn't review all of its head (NIC-1079).
+              isNull(reviewRuns.spendCap),
+            ),
+          )
+          .limit(1);
+        return row !== undefined;
+      });
     },
     async followThread(repo, number, firstCommentId, resolved, actor) {
       // Unresolving also reopens a finding we closed after a reply and resolved the thread of
@@ -336,7 +385,7 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
       const from = resolved
         ? (["open", "outdated"] as const)
         : (["resolved_by_human", "fixed", "disputed", "declined"] as const);
-      return db.transaction(async (tx) => {
+      return withTenant(db, tenantId, async (tx) => {
         const rows = await tx
           .select({
             id: findings.id,
@@ -348,6 +397,8 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
           .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
           .where(
             and(
+              eq(findings.tenantId, tenantId),
+              eq(pullRequests.tenantId, tenantId),
               sql`lower(${pullRequests.repo}) = ${lower(repo)}`,
               eq(pullRequests.number, number),
               eq(findings.source, "self"),
@@ -371,15 +422,19 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
               updatedAt: now(),
             })
             .where(
-              inArray(
-                findings.id,
-                moved.map((row) => row.id),
+              and(
+                eq(findings.tenantId, tenantId),
+                inArray(
+                  findings.id,
+                  moved.map((row) => row.id),
+                ),
               ),
             );
         }
         if (rows.length > 0) {
           await tx.insert(findingEvents).values(
             rows.map((row) => ({
+              tenantId,
               findingId: row.id,
               type: resolved ? ("resolved" as const) : ("unresolved" as const),
               actor: "human" as const,
@@ -402,32 +457,40 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
  * before it starts any execution, so a run that waits always finds it; without one there's
  * nothing to record and the wait starts afresh each time.
  */
-export function drizzleChecksWaits(db: Db): ChecksWaitStore {
+export function drizzleChecksWaits(db: Db, tenantId: string = DEFAULT_TENANT_ID): ChecksWaitStore {
+  assertTenantId(tenantId);
   const where = (repo: string, number: number) =>
-    and(eq(pullRequestDispatches.repo, lower(repo)), eq(pullRequestDispatches.number, number));
-  const get = async (repo: string, number: number): Promise<ChecksWait | undefined> => {
-    const [row] = await db
-      .select({
-        headSha: pullRequestDispatches.checksWaitSha,
-        since: pullRequestDispatches.checksWaitSince,
-        state: pullRequestDispatches.checksWaitState,
-        request: pullRequestDispatches.checksWaitRequest,
-      })
-      .from(pullRequestDispatches)
-      .where(where(repo, number));
-    if (row?.headSha === undefined || row.headSha === null || row.since === null) return undefined;
-    const request = readRequest(row.request);
-    return {
-      headSha: row.headSha,
-      since: row.since,
-      state: row.state ?? undefined,
-      ...(request === undefined ? {} : { request }),
-    };
-  };
+    and(
+      eq(pullRequestDispatches.tenantId, tenantId),
+      eq(pullRequestDispatches.repo, lower(repo)),
+      eq(pullRequestDispatches.number, number),
+    );
+  const get = (repo: string, number: number): Promise<ChecksWait | undefined> =>
+    withTenant(db, tenantId, async (tx) => {
+      const [row] = await tx
+        .select({
+          headSha: pullRequestDispatches.checksWaitSha,
+          since: pullRequestDispatches.checksWaitSince,
+          state: pullRequestDispatches.checksWaitState,
+          request: pullRequestDispatches.checksWaitRequest,
+        })
+        .from(pullRequestDispatches)
+        .where(where(repo, number));
+      if (row?.headSha === undefined || row.headSha === null || row.since === null) {
+        return undefined;
+      }
+      const request = readRequest(row.request);
+      return {
+        headSha: row.headSha,
+        since: row.since,
+        state: row.state ?? undefined,
+        ...(request === undefined ? {} : { request }),
+      };
+    });
   return {
     get,
     async wait(repo, number, headSha, state, now, request) {
-      return db.transaction(async (tx) => {
+      return withTenant(db, tenantId, async (tx) => {
         const [row] = await tx
           .select({
             headSha: pullRequestDispatches.checksWaitSha,
@@ -474,29 +537,34 @@ export function drizzleChecksWaits(db: Db): ChecksWaitStore {
       });
     },
     async clear(repo, number) {
-      await db
-        .update(pullRequestDispatches)
-        .set({
-          checksWaitSha: null,
-          checksWaitSince: null,
-          checksWaitState: null,
-          checksWaitRequest: null,
-        })
-        .where(and(where(repo, number), sql`${pullRequestDispatches.checksWaitSha} is not null`));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(pullRequestDispatches)
+          .set({
+            checksWaitSha: null,
+            checksWaitSince: null,
+            checksWaitState: null,
+            checksWaitRequest: null,
+          })
+          .where(and(where(repo, number), sql`${pullRequestDispatches.checksWaitSha} is not null`));
+      });
     },
     async byHead(repo, sha) {
-      const rows = await db
-        .select({ number: pullRequestDispatches.number })
-        .from(pullRequestDispatches)
-        .where(
-          and(
-            eq(pullRequestDispatches.repo, lower(repo)),
-            eq(pullRequestDispatches.checksWaitSha, sha),
-            isNotNull(pullRequestDispatches.checksWaitSince),
-          ),
-        )
-        .orderBy(pullRequestDispatches.number);
-      return rows.map((row) => row.number);
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({ number: pullRequestDispatches.number })
+          .from(pullRequestDispatches)
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, lower(repo)),
+              eq(pullRequestDispatches.checksWaitSha, sha),
+              isNotNull(pullRequestDispatches.checksWaitSince),
+            ),
+          )
+          .orderBy(pullRequestDispatches.number);
+        return rows.map((row) => row.number);
+      });
     },
   };
 }

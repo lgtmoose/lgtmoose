@@ -17,6 +17,8 @@ import {
   type ReviewEvent,
 } from "@lgtmoose/core";
 import {
+  DEFAULT_TENANT_ID,
+  assertTenantId,
   filesReviewed,
   findingEvents,
   findings,
@@ -29,6 +31,8 @@ import {
   pullRequests,
   readSettingOverrides,
   reviewRuns,
+  withTenant,
+  type Database,
 } from "@lgtmoose/db";
 import { budgetsSchema, type Budgets, type RuntimeConfig } from "@lgtmoose/config";
 import { cloneAtSha, githubCloneUrl } from "@lgtmoose/git";
@@ -148,6 +152,7 @@ const runOrder = orderOf(reviewRuns);
 async function newerRunPosted(
   db: Pick<Db, "select">,
   run: { runId: string; pullRequestId: string },
+  tenantId: string,
 ): Promise<boolean> {
   // Another run that wrote PR-level state: it succeeded, or it was covered and wrote the PR's
   // outputs. A covered run that wrote nothing doesn't count: it never stands in for the run
@@ -157,6 +162,7 @@ async function newerRunPosted(
     .from(reviewRuns)
     .where(
       and(
+        eq(reviewRuns.tenantId, tenantId),
         eq(reviewRuns.pullRequestId, run.pullRequestId),
         ne(reviewRuns.id, run.runId),
         eq(reviewRuns.wrotePr, true),
@@ -167,7 +173,7 @@ async function newerRunPosted(
           sql`(${db
             .select({ order: orderOf(self) })
             .from(self)
-            .where(eq(self.id, run.runId))})`,
+            .where(and(eq(self.tenantId, tenantId), eq(self.id, run.runId)))})`,
         ),
       ),
     )
@@ -192,13 +198,14 @@ async function recordOnPr(
     review?: { event: ReviewEvent; id: number | undefined } | undefined;
   },
   now: () => Date,
+  tenantId: string,
 ): Promise<void> {
   await tx
     .select({ id: pullRequests.id })
     .from(pullRequests)
-    .where(eq(pullRequests.id, run.pullRequestId))
+    .where(and(eq(pullRequests.tenantId, tenantId), eq(pullRequests.id, run.pullRequestId)))
     .for("update");
-  if (await newerRunPosted(tx, run)) return;
+  if (await newerRunPosted(tx, run, tenantId)) return;
   // Whether the review it records was on GitHub (NIC-1141): a shadow run's wasn't. Only with a
   // review: a label-only write (a covered run's) leaves it as the review it goes with.
   const [mode] =
@@ -207,7 +214,7 @@ async function recordOnPr(
       : await tx
           .select({ shadow: reviewRuns.shadow })
           .from(reviewRuns)
-          .where(eq(reviewRuns.id, run.runId));
+          .where(and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.id, run.runId)));
   await tx
     .update(pullRequests)
     .set({
@@ -220,13 +227,18 @@ async function recordOnPr(
       summaryCommentId: pr.summaryCommentId ?? null,
       updatedAt: now(),
     })
-    .where(eq(pullRequests.id, run.pullRequestId));
+    .where(and(eq(pullRequests.tenantId, tenantId), eq(pullRequests.id, run.pullRequestId)));
 }
 
 /** `review_runs` and `pull_requests` with drizzle. */
-export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): RunStore {
-  async function record(runId: string): Promise<RunRecord | undefined> {
-    const [row] = await db
+export function drizzleRunStore(
+  db: Db,
+  now: () => Date = () => new Date(),
+  tenantId: string = DEFAULT_TENANT_ID,
+): RunStore {
+  assertTenantId(tenantId);
+  async function record(tx: Db, runId: string): Promise<RunRecord | undefined> {
+    const [row] = await tx
       .select({
         runId: reviewRuns.id,
         pullRequestId: reviewRuns.pullRequestId,
@@ -241,7 +253,13 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
       })
       .from(reviewRuns)
       .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
-      .where(eq(reviewRuns.id, runId));
+      .where(
+        and(
+          eq(reviewRuns.tenantId, tenantId),
+          eq(pullRequests.tenantId, tenantId),
+          eq(reviewRuns.id, runId),
+        ),
+      );
     return row === undefined
       ? undefined
       : {
@@ -267,165 +285,210 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
       excludedAutomaticRunId: string | null;
     },
   ) =>
-    db
-      .insert(pullRequestDispatches)
-      .values({ repo: repo.toLowerCase(), number, lastEventAt: new Date(0), ...values })
-      .onConflictDoUpdate({
-        target: [
-          pullRequestDispatches.tenantId,
-          pullRequestDispatches.repo,
-          pullRequestDispatches.number,
-        ],
-        set: { ...values, updatedAt: now() },
-      });
+    withTenant(db, tenantId, async (tx) => {
+      await tx
+        .insert(pullRequestDispatches)
+        .values({ tenantId, repo: repo.toLowerCase(), number, lastEventAt: new Date(0), ...values })
+        .onConflictDoUpdate({
+          target: [
+            pullRequestDispatches.tenantId,
+            pullRequestDispatches.repo,
+            pullRequestDispatches.number,
+          ],
+          set: { ...values, updatedAt: now() },
+        });
+    });
 
   return {
     async startRun(input) {
-      // A retried prepare step finds the run its first attempt recorded.
-      const [existing] = await db
-        .select({ id: reviewRuns.id })
-        .from(reviewRuns)
-        .where(eq(reviewRuns.executionArn, input.executionArn));
-      if (existing !== undefined) {
-        const run = await record(existing.id);
-        if (run !== undefined) return run;
-      }
-      const [pull] = await db
-        .insert(pullRequests)
-        .values({
-          installationId: input.installationId,
-          repo: input.repo,
-          number: input.number,
-          author: input.author,
-          ...(input.authorId === undefined ? {} : { authorId: input.authorId }),
-          headSha: input.headSha,
-          baseSha: input.baseSha,
-        })
-        .onConflictDoUpdate({
-          target: [pullRequests.tenantId, pullRequests.repo, pullRequests.number],
-          set: {
+      return withTenant(db, tenantId, async (tx) => {
+        // A retried prepare step finds the run its first attempt recorded.
+        const [existing] = await tx
+          .select({ id: reviewRuns.id })
+          .from(reviewRuns)
+          .where(
+            and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.executionArn, input.executionArn)),
+          );
+        if (existing !== undefined) {
+          const run = await record(tx, existing.id);
+          if (run !== undefined) return run;
+        }
+        const [pull] = await tx
+          .insert(pullRequests)
+          .values({
+            tenantId,
             installationId: input.installationId,
+            repo: input.repo,
+            number: input.number,
             author: input.author,
             ...(input.authorId === undefined ? {} : { authorId: input.authorId }),
             headSha: input.headSha,
             baseSha: input.baseSha,
-            updatedAt: now(),
-          },
-        })
-        .returning({ id: pullRequests.id, lastReviewedSha: pullRequests.lastReviewedSha });
-      if (pull === undefined) throw new Error("The pull request wasn't recorded.");
-      const [run] = await db
-        .insert(reviewRuns)
-        .values({
-          pullRequestId: pull.id,
-          headSha: input.headSha,
-          // Until the prepare step has diffed the PR (see `setPlan`).
-          kind: pull.lastReviewedSha === null ? "first" : "incremental",
-          status: "running",
-          executionArn: input.executionArn,
-          eventAt: input.eventAt ?? null,
-          startedAt: now(),
-        })
-        .returning({ id: reviewRuns.id });
-      const recorded = run === undefined ? undefined : await record(run.id);
-      if (recorded === undefined) throw new Error("The review run wasn't recorded.");
-      return recorded;
+          })
+          .onConflictDoUpdate({
+            target: [pullRequests.tenantId, pullRequests.repo, pullRequests.number],
+            set: {
+              installationId: input.installationId,
+              author: input.author,
+              ...(input.authorId === undefined ? {} : { authorId: input.authorId }),
+              headSha: input.headSha,
+              baseSha: input.baseSha,
+              updatedAt: now(),
+            },
+          })
+          .returning({ id: pullRequests.id, lastReviewedSha: pullRequests.lastReviewedSha });
+        if (pull === undefined) throw new Error("The pull request wasn't recorded.");
+        const [run] = await tx
+          .insert(reviewRuns)
+          .values({
+            tenantId,
+            pullRequestId: pull.id,
+            headSha: input.headSha,
+            // Until the prepare step has diffed the PR (see `setPlan`).
+            kind: pull.lastReviewedSha === null ? "first" : "incremental",
+            status: "running",
+            executionArn: input.executionArn,
+            eventAt: input.eventAt ?? null,
+            startedAt: now(),
+          })
+          .returning({ id: reviewRuns.id });
+        const recorded = run === undefined ? undefined : await record(tx, run.id);
+        if (recorded === undefined) throw new Error("The review run wasn't recorded.");
+        return recorded;
+      });
     },
-    getRun: record,
+    getRun: (runId) => withTenant(db, tenantId, (tx) => record(tx, runId)),
     async headReview(pullRequestId, headSha) {
-      const [row] = await db
-        .select({ id: reviewRuns.id, complete: reviewRuns.complete })
-        .from(reviewRuns)
-        .where(
-          and(
-            eq(reviewRuns.pullRequestId, pullRequestId),
-            eq(reviewRuns.headSha, headSha),
-            eq(reviewRuns.status, "succeeded"),
-            // Runs from before it was kept reviewed code.
-            sql`coalesce(${reviewRuns.reviewsCode}, true)`,
-          ),
-        )
-        .orderBy(desc(reviewRuns.createdAt))
-        .limit(1);
-      return row === undefined ? undefined : { runId: row.id, complete: row.complete === true };
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ id: reviewRuns.id, complete: reviewRuns.complete })
+          .from(reviewRuns)
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.pullRequestId, pullRequestId),
+              eq(reviewRuns.headSha, headSha),
+              eq(reviewRuns.status, "succeeded"),
+              // Runs from before it was kept reviewed code.
+              sql`coalesce(${reviewRuns.reviewsCode}, true)`,
+            ),
+          )
+          .orderBy(desc(reviewRuns.createdAt))
+          .limit(1);
+        return row === undefined ? undefined : { runId: row.id, complete: row.complete === true };
+      });
     },
     async takingReplies(runId) {
-      await db.update(reviewRuns).set({ repliesTakenAt: now() }).where(eq(reviewRuns.id, runId));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(reviewRuns)
+          .set({ repliesTakenAt: now() })
+          .where(and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.id, runId)));
+      });
     },
     async setPlan(runId, plan) {
-      await db
-        .update(reviewRuns)
-        .set({
-          filesTotal: plan.filesTotal,
-          kind: plan.kind,
-          fromSha: plan.fromSha ?? null,
-          // A run kept from the code (one for replies or `explain`) doesn't review it (NIC-1204).
-          reviewsCode: plan.reviewsCode ?? true,
-        })
-        .where(eq(reviewRuns.id, runId));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(reviewRuns)
+          .set({
+            filesTotal: plan.filesTotal,
+            kind: plan.kind,
+            fromSha: plan.fromSha ?? null,
+            // A run kept from the code (one for replies or `explain`) doesn't review it (NIC-1204).
+            reviewsCode: plan.reviewsCode ?? true,
+          })
+          .where(and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.id, runId)));
+      });
     },
     async reviewedFiles(pullRequestId) {
-      // The latest posted run's record of each path.
-      const rows = await db
-        .selectDistinctOn([filesReviewed.path], {
-          path: filesReviewed.path,
-          blobSha: filesReviewed.blobSha,
-          baseBlobSha: filesReviewed.baseBlobSha,
-          depth: filesReviewed.depth,
-          reviewedAt: reviewRuns.headSha,
-        })
-        .from(filesReviewed)
-        .innerJoin(reviewRuns, eq(filesReviewed.runId, reviewRuns.id))
-        .where(and(eq(reviewRuns.pullRequestId, pullRequestId), eq(reviewRuns.status, "succeeded")))
-        .orderBy(filesReviewed.path, desc(reviewRuns.createdAt), desc(filesReviewed.createdAt));
-      // Runs never record "skipped"; the enum has it for files the planner left out.
-      return rows.flatMap((row) =>
-        row.depth === "skipped"
-          ? []
-          : [{ ...row, baseBlobSha: row.baseBlobSha ?? undefined, depth: row.depth }],
-      );
+      return withTenant(db, tenantId, async (tx) => {
+        // The latest posted run's record of each path.
+        const rows = await tx
+          .selectDistinctOn([filesReviewed.path], {
+            path: filesReviewed.path,
+            blobSha: filesReviewed.blobSha,
+            baseBlobSha: filesReviewed.baseBlobSha,
+            depth: filesReviewed.depth,
+            reviewedAt: reviewRuns.headSha,
+          })
+          .from(filesReviewed)
+          .innerJoin(reviewRuns, eq(filesReviewed.runId, reviewRuns.id))
+          .where(
+            and(
+              eq(filesReviewed.tenantId, tenantId),
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.pullRequestId, pullRequestId),
+              eq(reviewRuns.status, "succeeded"),
+            ),
+          )
+          .orderBy(filesReviewed.path, desc(reviewRuns.createdAt), desc(reviewRuns.createdAt));
+        // Runs never record "skipped"; the enum has it for files the planner left out.
+        return rows.flatMap((row) =>
+          row.depth === "skipped"
+            ? []
+            : [{ ...row, baseBlobSha: row.baseBlobSha ?? undefined, depth: row.depth }],
+        );
+      });
     },
     async recordFiles(runId, files) {
-      for (let i = 0; i < files.length; i += INSERT_CHUNK) {
-        await db
-          .insert(filesReviewed)
-          .values(
-            files
-              .slice(i, i + INSERT_CHUNK)
-              .map((file) => ({ runId, ...file, baseBlobSha: file.baseBlobSha ?? null })),
-          )
-          .onConflictDoNothing();
-      }
+      if (files.length === 0) return;
+      await withTenant(db, tenantId, async (tx) => {
+        for (let i = 0; i < files.length; i += INSERT_CHUNK) {
+          await tx
+            .insert(filesReviewed)
+            .values(
+              files.slice(i, i + INSERT_CHUNK).map((file) => ({
+                tenantId,
+                runId,
+                ...file,
+                baseBlobSha: file.baseBlobSha ?? null,
+              })),
+            )
+            .onConflictDoNothing();
+        }
+      });
     },
     async unpostedRuns(pullRequestId, exceptRunId, limit) {
-      const [posted] = await db
-        .select({ at: max(reviewRuns.createdAt) })
-        .from(reviewRuns)
-        .where(
-          and(eq(reviewRuns.pullRequestId, pullRequestId), eq(reviewRuns.status, "succeeded")),
-        );
-      const since = posted?.at ?? undefined;
-      const rows = await db
-        .select({ id: reviewRuns.id })
-        .from(reviewRuns)
-        .where(
-          and(
-            eq(reviewRuns.pullRequestId, pullRequestId),
-            ne(reviewRuns.id, exceptRunId),
-            ne(reviewRuns.status, "succeeded"),
-            ...(since === undefined ? [] : [gt(reviewRuns.createdAt, since)]),
-          ),
-        )
-        .orderBy(desc(reviewRuns.createdAt))
-        .limit(limit);
-      return rows.map((row) => row.id);
+      return withTenant(db, tenantId, async (tx) => {
+        const [posted] = await tx
+          .select({ at: max(reviewRuns.createdAt) })
+          .from(reviewRuns)
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.pullRequestId, pullRequestId),
+              eq(reviewRuns.status, "succeeded"),
+            ),
+          );
+        const since = posted?.at ?? undefined;
+        const rows = await tx
+          .select({ id: reviewRuns.id })
+          .from(reviewRuns)
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.pullRequestId, pullRequestId),
+              ne(reviewRuns.id, exceptRunId),
+              ne(reviewRuns.status, "succeeded"),
+              ...(since === undefined ? [] : [gt(reviewRuns.createdAt, since)]),
+            ),
+          )
+          .orderBy(desc(reviewRuns.createdAt))
+          .limit(limit);
+        return rows.map((row) => row.id);
+      });
     },
     async recordBatchCredentials(runId, batches) {
-      await replaceBatchUsage(db, runId, batchUsageRows(runId, batches));
+      await replaceBatchUsage(
+        db as unknown as Database,
+        runId,
+        batchUsageRows(runId, batches, tenantId),
+        tenantId,
+      );
     },
-    personCooldowns: new DbCooldownStore(db),
+    personCooldowns: new DbCooldownStore(db as unknown as Database, tenantId),
     async succeedRun(runId, result) {
-      await db.transaction(async (tx) => {
+      await withTenant(db, tenantId, async (tx) => {
         // It posted, so it succeeded, even if it was superseded or failed while posting.
         const [run] = await tx
           .update(reviewRuns)
@@ -455,16 +518,16 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             // after is compared with when findings were retired.
             finishedAt: sql`now()`,
           })
-          .where(eq(reviewRuns.id, runId))
+          .where(and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.id, runId)))
           .returning({ runId: reviewRuns.id, pullRequestId: reviewRuns.pullRequestId });
         if (run === undefined) throw new Error(`No review run ${runId}.`);
         // The PR's record is the newest posted run's: an older run that finished posting later
         // (stopped mid-post, say) leaves it to the newer one.
-        await recordOnPr(tx, run, result, now);
+        await recordOnPr(tx, run, result, now, tenantId);
       });
     },
     async coverRun(runId, result) {
-      await db.transaction(async (tx) => {
+      await withTenant(db, tenantId, async (tx) => {
         const [run] = await tx
           .update(reviewRuns)
           .set({
@@ -476,94 +539,128 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             costUsd: result.costUsd === undefined ? null : result.costUsd.toFixed(4),
             finishedAt: now(),
           })
-          .where(eq(reviewRuns.id, runId))
+          .where(and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.id, runId)))
           .returning({ runId: reviewRuns.id, pullRequestId: reviewRuns.pullRequestId });
         if (run === undefined) throw new Error(`No review run ${runId}.`);
-        if (result.pr !== undefined) await recordOnPr(tx, run, result.pr, now);
+        if (result.pr !== undefined) await recordOnPr(tx, run, result.pr, now, tenantId);
       });
     },
     async newerRunPosted(run) {
-      return newerRunPosted(db, run);
+      return withTenant(db, tenantId, (tx) => newerRunPosted(tx, run, tenantId));
     },
     async failRun(executionArn, error) {
       // A run that already finished (or was superseded or turned away) keeps its status.
-      await db
-        .update(reviewRuns)
-        .set({ status: "failed", error, finishedAt: now() })
-        .where(
-          and(
-            eq(reviewRuns.executionArn, executionArn),
-            inArray(reviewRuns.status, ["queued", "running"]),
-          ),
-        );
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(reviewRuns)
+          .set({ status: "failed", error, finishedAt: now() })
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.executionArn, executionArn),
+              inArray(reviewRuns.status, ["queued", "running"]),
+            ),
+          );
+      });
     },
     async recordShadow(runId, shadow) {
-      await db.update(reviewRuns).set({ shadow }).where(eq(reviewRuns.id, runId));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(reviewRuns)
+          .set({ shadow })
+          .where(and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.id, runId)));
+      });
     },
     async supersedeRun(runId) {
       // A run that already finished (or failed) keeps its status.
-      await db
-        .update(reviewRuns)
-        .set({ status: "superseded", finishedAt: now() })
-        .where(and(eq(reviewRuns.id, runId), inArray(reviewRuns.status, ["queued", "running"])));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(reviewRuns)
+          .set({ status: "superseded", finishedAt: now() })
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.id, runId),
+              inArray(reviewRuns.status, ["queued", "running"]),
+            ),
+          );
+      });
     },
     async turnAwayRun(runId, reason, job) {
       // As `supersedeRun` (NIC-1221): a run that already finished keeps its status.
-      await db
-        .update(reviewRuns)
-        .set({
-          status: "turned_away",
-          turnedAway: reason,
-          finishedAt: now(),
-          ...(job?.kind === undefined ? {} : { turnedAwayKind: job.kind }),
-          ...(job?.requested === undefined ? {} : { turnedAwayRequested: job.requested }),
-          ...(job?.actor === undefined ? {} : { turnedAwayActor: job.actor }),
-        })
-        .where(and(eq(reviewRuns.id, runId), inArray(reviewRuns.status, ["queued", "running"])));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(reviewRuns)
+          .set({
+            status: "turned_away",
+            turnedAway: reason,
+            finishedAt: now(),
+            ...(job?.kind === undefined ? {} : { turnedAwayKind: job.kind }),
+            ...(job?.requested === undefined ? {} : { turnedAwayRequested: job.requested }),
+            ...(job?.actor === undefined ? {} : { turnedAwayActor: job.actor }),
+          })
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.id, runId),
+              inArray(reviewRuns.status, ["queued", "running"]),
+            ),
+          );
+      });
     },
     async automaticReviews(repo, number) {
-      const [dispatch] = await db
-        .select({
-          resetAt: pullRequestDispatches.reviewCountResetAt,
-          excludedRunId: pullRequestDispatches.excludedAutomaticRunId,
-        })
-        .from(pullRequestDispatches)
-        .where(
-          and(
-            eq(pullRequestDispatches.repo, repo.toLowerCase()),
-            eq(pullRequestDispatches.number, number),
-          ),
-        );
-      const [row] = await db
-        .select({ reviews: count() })
-        .from(reviewRuns)
-        .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
-        .where(
-          and(
-            sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
-            eq(pullRequests.number, number),
-            eq(reviewRuns.status, "succeeded"),
-            inArray(reviewRuns.kind, ["first", "incremental"]),
-            // A run that reviewed no code (a claims-only run, NIC-1206, NIC-1396) isn't a review.
-            sql`coalesce(${reviewRuns.reviewsCode}, true)`,
-            isNull(reviewRuns.spendCap),
-            ...(dispatch?.resetAt == null ? [] : [gt(reviewRuns.startedAt, dispatch.resetAt)]),
-            ...(dispatch?.excludedRunId == null ? [] : [ne(reviewRuns.id, dispatch.excludedRunId)]),
-          ),
-        );
-      return row?.reviews ?? 0;
+      return withTenant(db, tenantId, async (tx) => {
+        const [dispatch] = await tx
+          .select({
+            resetAt: pullRequestDispatches.reviewCountResetAt,
+            excludedRunId: pullRequestDispatches.excludedAutomaticRunId,
+          })
+          .from(pullRequestDispatches)
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, repo.toLowerCase()),
+              eq(pullRequestDispatches.number, number),
+            ),
+          );
+        const [row] = await tx
+          .select({ reviews: count() })
+          .from(reviewRuns)
+          .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(pullRequests.tenantId, tenantId),
+              sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+              eq(pullRequests.number, number),
+              eq(reviewRuns.status, "succeeded"),
+              inArray(reviewRuns.kind, ["first", "incremental"]),
+              // A run that reviewed no code (a claims-only run, NIC-1206, NIC-1396) isn't a review.
+              sql`coalesce(${reviewRuns.reviewsCode}, true)`,
+              isNull(reviewRuns.spendCap),
+              ...(dispatch?.resetAt == null ? [] : [gt(reviewRuns.startedAt, dispatch.resetAt)]),
+              ...(dispatch?.excludedRunId == null
+                ? []
+                : [ne(reviewRuns.id, dispatch.excludedRunId)]),
+            ),
+          );
+        return row?.reviews ?? 0;
+      });
     },
     async paused(repo, number) {
-      const [row] = await db
-        .select({ pausedAt: pullRequestDispatches.pausedAt })
-        .from(pullRequestDispatches)
-        .where(
-          and(
-            eq(pullRequestDispatches.repo, repo.toLowerCase()),
-            eq(pullRequestDispatches.number, number),
-          ),
-        );
-      return row?.pausedAt !== undefined && row.pausedAt !== null;
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ pausedAt: pullRequestDispatches.pausedAt })
+          .from(pullRequestDispatches)
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, repo.toLowerCase()),
+              eq(pullRequestDispatches.number, number),
+            ),
+          );
+        return row?.pausedAt !== undefined && row.pausedAt !== null;
+      });
     },
     async resetAutomaticReviews(repo, number) {
       await writeReviewCount(repo, number, {
@@ -580,46 +677,62 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
       });
     },
     async requestedReviewHead(repo, number) {
-      const [row] = await db
-        .select({ head: pullRequestDispatches.reviewRequestHead })
-        .from(pullRequestDispatches)
-        .where(
-          and(
-            eq(pullRequestDispatches.repo, repo.toLowerCase()),
-            eq(pullRequestDispatches.number, number),
-          ),
-        );
-      return row?.head ?? undefined;
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ head: pullRequestDispatches.reviewRequestHead })
+          .from(pullRequestDispatches)
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, repo.toLowerCase()),
+              eq(pullRequestDispatches.number, number),
+            ),
+          );
+        return row?.head ?? undefined;
+      });
     },
     async forgetRequestedReview(repo, number) {
-      await db
-        .update(pullRequestDispatches)
-        .set({ reviewRequestHead: null, updatedAt: now() })
-        .where(
-          and(
-            eq(pullRequestDispatches.repo, repo.toLowerCase()),
-            eq(pullRequestDispatches.number, number),
-          ),
-        );
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(pullRequestDispatches)
+          .set({ reviewRequestHead: null, updatedAt: now() })
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, repo.toLowerCase()),
+              eq(pullRequestDispatches.number, number),
+            ),
+          );
+      });
     },
     async noteRequestedRun(repo, number, runId) {
-      await db
-        .update(pullRequestDispatches)
-        .set({ excludedAutomaticRunId: runId, reviewRequestHead: null, updatedAt: now() })
-        .where(
-          and(
-            eq(pullRequestDispatches.repo, repo.toLowerCase()),
-            eq(pullRequestDispatches.number, number),
-          ),
-        );
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(pullRequestDispatches)
+          .set({ excludedAutomaticRunId: runId, reviewRequestHead: null, updatedAt: now() })
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, repo.toLowerCase()),
+              eq(pullRequestDispatches.number, number),
+            ),
+          );
+      });
     },
     async carriesConversation(executionArn) {
-      const [row] = await db
-        .select({ merged: dispatchedExecutions.mergedRequest })
-        .from(dispatchedExecutions)
-        .where(eq(dispatchedExecutions.executionArn, executionArn))
-        .limit(1);
-      return carriedSchema.safeParse(row?.merged).data?.conversation === true;
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ merged: dispatchedExecutions.mergedRequest })
+          .from(dispatchedExecutions)
+          .where(
+            and(
+              eq(dispatchedExecutions.tenantId, tenantId),
+              eq(dispatchedExecutions.executionArn, executionArn),
+            ),
+          )
+          .limit(1);
+        return carriedSchema.safeParse(row?.merged).data?.conversation === true;
+      });
     },
   };
 }
@@ -660,98 +773,110 @@ function alsoAtOf(row: { alsoAt: unknown }): { alsoAt?: FindingPlace[] } {
 }
 
 /** Our own findings in `findings`, with a `finding_events` row for each change. */
-export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()): FindingStore {
+export function drizzleFindingStore(
+  db: Db,
+  now: () => Date = () => new Date(),
+  tenantId: string = DEFAULT_TENANT_ID,
+): FindingStore {
+  assertTenantId(tenantId);
   return {
     async closedFindings(pullRequestId) {
-      const rows = await db
-        .select()
-        .from(findings)
-        .where(
-          and(
-            eq(findings.pullRequestId, pullRequestId),
-            // A dispute the judge upheld is closed like a declined finding: raised again, dropped.
-            inArray(findings.status, ["resolved_by_human", "declined", "disputed"]),
-            eq(findings.source, "self"),
-          ),
-        )
-        .orderBy(asc(findings.createdAt));
-      return rows.flatMap((row) =>
-        row.path === null || row.line === null || row.side === null
-          ? []
-          : [
-              {
-                id: row.id,
-                fingerprint: row.fingerprint,
-                ruleCategory: row.ruleCategory,
-                severity: row.severity,
-                path: row.path,
-                line: row.line,
-                startLine: row.startLine ?? undefined,
-                side: row.side,
-                title: row.title,
-                body: row.body,
-                raisedAtSha: row.raisedAtSha,
-                githubCommentId: row.githubCommentId ?? undefined,
-                basePath: row.basePath ?? undefined,
-                ...alsoAtOf(row),
-              },
-            ],
-      );
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select()
+          .from(findings)
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              eq(findings.pullRequestId, pullRequestId),
+              // A dispute the judge upheld is closed like a declined finding: raised again, dropped.
+              inArray(findings.status, ["resolved_by_human", "declined", "disputed"]),
+              eq(findings.source, "self"),
+            ),
+          )
+          .orderBy(asc(findings.createdAt));
+        return rows.flatMap((row) =>
+          row.path === null || row.line === null || row.side === null
+            ? []
+            : [
+                {
+                  id: row.id,
+                  fingerprint: row.fingerprint,
+                  ruleCategory: row.ruleCategory,
+                  severity: row.severity,
+                  path: row.path,
+                  line: row.line,
+                  startLine: row.startLine ?? undefined,
+                  side: row.side,
+                  title: row.title,
+                  body: row.body,
+                  raisedAtSha: row.raisedAtSha,
+                  githubCommentId: row.githubCommentId ?? undefined,
+                  basePath: row.basePath ?? undefined,
+                  ...alsoAtOf(row),
+                },
+              ],
+        );
+      });
     },
     async trackedFindings(pullRequestId) {
-      const rows = await db
-        .select({ ...getTableColumns(findings), unpostedShadow: unpostedShadow() })
-        .from(findings)
-        .where(
-          and(
-            eq(findings.pullRequestId, pullRequestId),
-            inArray(findings.status, ["open", "outdated"]),
-            eq(findings.source, "self"),
-          ),
-        )
-        .orderBy(asc(findings.createdAt));
-      return rows.flatMap((row) =>
-        row.path === null ||
-        row.line === null ||
-        row.side === null ||
-        (row.status !== "open" && row.status !== "outdated")
-          ? []
-          : [
-              {
-                id: row.id,
-                fingerprint: row.fingerprint,
-                ruleCategory: row.ruleCategory,
-                severity: row.severity,
-                path: row.path,
-                line: row.line,
-                startLine: row.startLine ?? undefined,
-                side: row.side,
-                title: row.title,
-                body: row.body,
-                raisedAtSha: row.raisedAtSha,
-                status: row.status,
-                githubCommentId: row.githubCommentId ?? undefined,
-                basePath: row.basePath ?? undefined,
-                ...(row.fixClaimedAt === null
-                  ? {}
-                  : { fixClaimedAt: row.fixClaimedAt.toISOString() }),
-                ...(row.fixClaimedAt === null || row.fixClaimCheckedSha === null
-                  ? {}
-                  : { fixClaimCheckedSha: row.fixClaimCheckedSha }),
-                ...(row.unpostedShadow === true ? { unpostedShadow: true } : {}),
-                ...alsoAtOf(row),
-                ...blockerOf(row),
-                ...(row.blocker === null || row.blockerSha === null
-                  ? {}
-                  : { blockerSha: row.blockerSha }),
-                ...(row.blocker === null || row.blockerAt === null
-                  ? {}
-                  : { blockerAt: row.blockerAt.toISOString() }),
-              },
-            ],
-      );
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({ ...getTableColumns(findings), unpostedShadow: unpostedShadow() })
+          .from(findings)
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              eq(findings.pullRequestId, pullRequestId),
+              inArray(findings.status, ["open", "outdated"]),
+              eq(findings.source, "self"),
+            ),
+          )
+          .orderBy(asc(findings.createdAt));
+        return rows.flatMap((row) =>
+          row.path === null ||
+          row.line === null ||
+          row.side === null ||
+          (row.status !== "open" && row.status !== "outdated")
+            ? []
+            : [
+                {
+                  id: row.id,
+                  fingerprint: row.fingerprint,
+                  ruleCategory: row.ruleCategory,
+                  severity: row.severity,
+                  path: row.path,
+                  line: row.line,
+                  startLine: row.startLine ?? undefined,
+                  side: row.side,
+                  title: row.title,
+                  body: row.body,
+                  raisedAtSha: row.raisedAtSha,
+                  status: row.status,
+                  githubCommentId: row.githubCommentId ?? undefined,
+                  basePath: row.basePath ?? undefined,
+                  ...(row.fixClaimedAt === null
+                    ? {}
+                    : { fixClaimedAt: row.fixClaimedAt.toISOString() }),
+                  ...(row.fixClaimedAt === null || row.fixClaimCheckedSha === null
+                    ? {}
+                    : { fixClaimCheckedSha: row.fixClaimCheckedSha }),
+                  ...(row.unpostedShadow === true ? { unpostedShadow: true } : {}),
+                  ...alsoAtOf(row),
+                  ...blockerOf(row),
+                  ...(row.blocker === null || row.blockerSha === null
+                    ? {}
+                    : { blockerSha: row.blockerSha }),
+                  ...(row.blocker === null || row.blockerAt === null
+                    ? {}
+                    : { blockerAt: row.blockerAt.toISOString() }),
+                },
+              ],
+        );
+      });
     },
     async setBlockers(pullRequestId, blockers, sha, asOf) {
+      if (blockers.length === 0) return;
       // NIC-1202: one update per reason and detail, each by fingerprint, open or outdated only,
       // stamped when the run read them. One marked fixed or given a reason since keeps what it
       // has: the run never saw that.
@@ -762,43 +887,48 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
         ({ blocker, headless }) =>
           `${blocker.reason}\u0000${blocker.detail ?? ""}\u0000${headless === true}`,
       );
-      for (const group of groups.values()) {
-        const [{ blocker, headless }] = group as [(typeof group)[number]];
-        await db
-          .update(findings)
-          .set({
-            blocker: blocker.reason,
-            blockerDetail: blocker.detail ?? null,
-            // A person's decline said once: no run's head, so later runs carry it.
-            blockerSha: headless === true ? null : sha,
-            blockerAt: at,
-          })
-          .where(
-            and(
-              eq(findings.pullRequestId, pullRequestId),
-              eq(findings.source, "self"),
-              inArray(findings.status, ["open", "outdated"]),
-              inArray(
-                findings.fingerprint,
-                group.map((entry) => entry.fingerprint),
+      await withTenant(db, tenantId, async (tx) => {
+        for (const group of groups.values()) {
+          const [{ blocker, headless }] = group as [(typeof group)[number]];
+          await tx
+            .update(findings)
+            .set({
+              blocker: blocker.reason,
+              blockerDetail: blocker.detail ?? null,
+              // A person's decline said once: no run's head, so later runs carry it.
+              blockerSha: headless === true ? null : sha,
+              blockerAt: at,
+            })
+            .where(
+              and(
+                eq(findings.tenantId, tenantId),
+                eq(findings.pullRequestId, pullRequestId),
+                eq(findings.source, "self"),
+                inArray(findings.status, ["open", "outdated"]),
+                inArray(
+                  findings.fingerprint,
+                  group.map((entry) => entry.fingerprint),
+                ),
+                // A claim is kept to the millisecond: one in the read's millisecond may have come
+                // after the read, so it counts as newer. A reason is compared exactly.
+                sql`coalesce(${findings.fixClaimedAt} < date_trunc('milliseconds', ${at}), true) and coalesce(${findings.blockerAt} <= ${at}, true)`,
               ),
-              // A claim is kept to the millisecond: one in the read's millisecond may have come
-              // after the read, so it counts as newer. A reason is compared exactly.
-              sql`coalesce(${findings.fixClaimedAt} < date_trunc('milliseconds', ${at}), true) and coalesce(${findings.blockerAt} <= ${at}, true)`,
-            ),
-          );
-      }
+            );
+        }
+      });
     },
     async clock() {
       // ISO, to the microsecond, in UTC: what JavaScript and Postgres both read.
-      const result = (await db.execute(
-        sql`select to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at`,
-      )) as unknown as { rows: { at: unknown }[] };
-      return String(result.rows[0]?.at);
+      return withTenant(db, tenantId, async (tx) => {
+        const result = (await tx.execute(
+          sql`select to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at`,
+        )) as unknown as { rows: { at: unknown }[] };
+        return String(result.rows[0]?.at);
+      });
     },
     async saveFindings(pullRequestId, runId, headSha, posted) {
       if (posted.length === 0) return;
-      await db.transaction(async (tx) => {
+      await withTenant(db, tenantId, async (tx) => {
         for (let i = 0; i < posted.length; i += INSERT_CHUNK) {
           const rows = await tx
             .insert(findings)
@@ -807,6 +937,7 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
                 .slice(i, i + INSERT_CHUNK)
                 .map(
                   ({ finding, fingerprint, githubCommentId, basePath, learningIds, alsoAt }) => ({
+                    tenantId,
                     pullRequestId,
                     runId,
                     fingerprint,
@@ -869,6 +1000,7 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
           if (rows.length === 0) continue;
           await tx.insert(findingEvents).values(
             rows.map((row) => ({
+              tenantId,
               findingId: row.id,
               type: "raised" as const,
               actor: "self",
@@ -879,15 +1011,22 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
       });
     },
     async retireShadowFindings(pullRequestId, sha) {
-      return db.transaction(async (tx) => {
+      return withTenant(db, tenantId, async (tx) => {
         const rows = await tx
           .update(findings)
           .set({ status: "shadow", updatedAt: now() })
-          .where(and(eq(findings.pullRequestId, pullRequestId), unpostedShadow()))
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              eq(findings.pullRequestId, pullRequestId),
+              unpostedShadow(),
+            ),
+          )
           .returning({ id: findings.id });
         if (rows.length > 0) {
           await tx.insert(findingEvents).values(
             rows.map((row) => ({
+              tenantId,
               findingId: row.id,
               type: "shadow_retired" as const,
               actor: "self",
@@ -899,25 +1038,36 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
       });
     },
     async openVerifyBlocking(pullRequestId) {
-      const rows = await db
-        .select({ id: findings.id })
-        .from(findings)
-        .where(
-          and(
-            eq(findings.pullRequestId, pullRequestId),
-            eq(findings.source, "verify"),
-            eq(findings.status, "open"),
-            eq(findings.severity, "blocking"),
-          ),
-        );
-      return rows.length;
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({ id: findings.id })
+          .from(findings)
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              eq(findings.pullRequestId, pullRequestId),
+              eq(findings.source, "verify"),
+              eq(findings.status, "open"),
+              eq(findings.severity, "blocking"),
+            ),
+          );
+        return rows.length;
+      });
     },
     async retiredShadowFindings(pullRequestId) {
-      const rows = await db
-        .select({ fingerprint: findings.fingerprint })
-        .from(findings)
-        .where(and(eq(findings.pullRequestId, pullRequestId), retiredSinceFullReview()));
-      return rows.map((row) => row.fingerprint);
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({ fingerprint: findings.fingerprint })
+          .from(findings)
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              eq(findings.pullRequestId, pullRequestId),
+              retiredSinceFullReview(),
+            ),
+          );
+        return rows.map((row) => row.fingerprint);
+      });
     },
     markOutdated: (ids, sha) => moveStatus(ids, "open", "outdated", "outdated", sha),
     reopen: (ids, sha) => moveStatus(ids, "outdated", "open", "raised", sha),
@@ -928,14 +1078,19 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
             ? [thread.firstCommentId]
             : [],
         );
-      const move = async (
-        commentIds: number[],
-        from: ("open" | "outdated" | "resolved_by_human")[],
-        to: "open" | "resolved_by_human",
-        type: "resolved" | "unresolved",
-      ) => {
-        if (commentIds.length === 0) return 0;
-        return db.transaction(async (tx) => {
+      const resolvedIds = ids(true);
+      const unresolvedIds = ids(false);
+      if (resolvedIds.length === 0 && unresolvedIds.length === 0) {
+        return { resolved: 0, unresolved: 0 };
+      }
+      return withTenant(db, tenantId, async (tx) => {
+        const move = async (
+          commentIds: number[],
+          from: ("open" | "outdated" | "resolved_by_human")[],
+          to: "open" | "resolved_by_human",
+          type: "resolved" | "unresolved",
+        ) => {
+          if (commentIds.length === 0) return 0;
           const rows = await tx
             .update(findings)
             .set({
@@ -948,6 +1103,7 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
             })
             .where(
               and(
+                eq(findings.tenantId, tenantId),
                 eq(findings.pullRequestId, pullRequestId),
                 eq(findings.source, "self"),
                 inArray(findings.status, from),
@@ -958,6 +1114,7 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
           if (rows.length > 0) {
             await tx.insert(findingEvents).values(
               rows.map((row) => ({
+                tenantId,
                 findingId: row.id,
                 type,
                 actor: "human",
@@ -967,19 +1124,24 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
             );
           }
           return rows.length;
-        });
-      };
-      const resolved = await move(ids(true), ["open", "outdated"], "resolved_by_human", "resolved");
-      // Unresolved again: open again (the next follow decides whether its line still stands).
-      // Only findings a resolved thread closed: a thread that's unresolved now may never have
-      // been resolved, so findings closed after a reply are reopened only by the unresolve
-      // webhook itself (`followThread`).
-      const unresolved = await move(ids(false), ["resolved_by_human"], "open", "unresolved");
-      return { resolved, unresolved };
+        };
+        const resolved = await move(
+          resolvedIds,
+          ["open", "outdated"],
+          "resolved_by_human",
+          "resolved",
+        );
+        // Unresolved again: open again (the next follow decides whether its line still stands).
+        // Only findings a resolved thread closed: a thread that's unresolved now may never have
+        // been resolved, so findings closed after a reply are reopened only by the unresolve
+        // webhook itself (`followThread`).
+        const unresolved = await move(unresolvedIds, ["resolved_by_human"], "open", "unresolved");
+        return { resolved, unresolved };
+      });
     },
     async escalate(changes, sha) {
       if (changes.length === 0) return;
-      await db.transaction(async (tx) => {
+      await withTenant(db, tenantId, async (tx) => {
         for (const { id, severity } of changes) {
           // Upwards only: from a less severe level than the new one.
           const lower = SEVERITIES.slice(severityRank(severity) + 1);
@@ -989,6 +1151,7 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
             .set({ severity, updatedAt: now() })
             .where(
               and(
+                eq(findings.tenantId, tenantId),
                 eq(findings.id, id),
                 eq(findings.status, "open"),
                 inArray(findings.severity, lower),
@@ -998,19 +1161,26 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
           if (rows.length === 0) continue;
           await tx
             .insert(findingEvents)
-            .values({ findingId: id, type: "escalated", actor: "self", sha });
+            .values({ tenantId, findingId: id, type: "escalated", actor: "self", sha });
         }
       });
     },
     async closeForReply(findingId, status, reply, sha) {
-      return db.transaction(async (tx) => {
+      return withTenant(db, tenantId, async (tx) => {
         const [row] = await tx
           .update(findings)
           .set({ status, updatedAt: now() })
-          .where(and(eq(findings.id, findingId), inArray(findings.status, ["open", "outdated"])))
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              eq(findings.id, findingId),
+              inArray(findings.status, ["open", "outdated"]),
+            ),
+          )
           .returning({ id: findings.id });
         if (row === undefined) return false;
         await tx.insert(findingEvents).values({
+          tenantId,
           findingId,
           // A declined finding is the person's decision; fixed and disputed are ours, on the
           // judge's answer and the checks around it.
@@ -1024,11 +1194,17 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
       });
     },
     async closeFixed(findingId, sha) {
-      return db.transaction(async (tx) => {
+      return withTenant(db, tenantId, async (tx) => {
         const [row] = await tx
           .update(findings)
           .set({ status: "fixed", updatedAt: now() })
-          .where(and(eq(findings.id, findingId), inArray(findings.status, ["open", "outdated"])))
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              eq(findings.id, findingId),
+              inArray(findings.status, ["open", "outdated"]),
+            ),
+          )
           .returning({ id: findings.id, commentId: findings.githubCommentId });
         if (row === undefined) {
           // Closed already: ours if it's `fixed` by our own event at this commit, the recheck's
@@ -1039,6 +1215,8 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
             .innerJoin(findings, eq(findings.id, findingEvents.findingId))
             .where(
               and(
+                eq(findingEvents.tenantId, tenantId),
+                eq(findings.tenantId, tenantId),
                 eq(findingEvents.findingId, findingId),
                 eq(findings.status, "fixed"),
                 eq(findingEvents.type, "fixed"),
@@ -1052,6 +1230,7 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
         }
         // Ours, on the recheck's verdict and the checks around it: no person's reply.
         await tx.insert(findingEvents).values({
+          tenantId,
           findingId,
           type: "fixed",
           actor: "self",
@@ -1062,66 +1241,82 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
       });
     },
     async recordReply(findingId, type, commentId, sha) {
-      await db
-        .insert(findingEvents)
-        .values({ findingId, type, actor: "self", sha, githubCommentId: commentId });
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .insert(findingEvents)
+          .values({ tenantId, findingId, type, actor: "self", sha, githubCommentId: commentId });
+      });
     },
     async clearFixClaims(claims) {
-      for (const claim of claims) {
-        await db
-          .update(findings)
-          .set({
-            fixClaimedAt: null,
-            fixClaimedBy: null,
-            fixClaimCheckedSha: null,
-            updatedAt: now(),
-          })
-          .where(
-            and(
-              eq(findings.id, claim.findingId),
-              eq(findings.fixClaimedAt, new Date(claim.fixClaimedAt)),
-            ),
-          );
-      }
+      if (claims.length === 0) return;
+      await withTenant(db, tenantId, async (tx) => {
+        for (const claim of claims) {
+          await tx
+            .update(findings)
+            .set({
+              fixClaimedAt: null,
+              fixClaimedBy: null,
+              fixClaimCheckedSha: null,
+              updatedAt: now(),
+            })
+            .where(
+              and(
+                eq(findings.tenantId, tenantId),
+                eq(findings.id, claim.findingId),
+                eq(findings.fixClaimedAt, new Date(claim.fixClaimedAt)),
+              ),
+            );
+        }
+      });
     },
     async markFixClaimsChecked(claims, headSha) {
-      for (const claim of claims) {
-        await db
-          .update(findings)
-          .set({ fixClaimCheckedSha: headSha, updatedAt: now() })
-          .where(
-            and(
-              eq(findings.id, claim.findingId),
-              eq(findings.fixClaimedAt, new Date(claim.fixClaimedAt)),
-            ),
-          );
-      }
+      if (claims.length === 0) return;
+      await withTenant(db, tenantId, async (tx) => {
+        for (const claim of claims) {
+          await tx
+            .update(findings)
+            .set({ fixClaimCheckedSha: headSha, updatedAt: now() })
+            .where(
+              and(
+                eq(findings.tenantId, tenantId),
+                eq(findings.id, claim.findingId),
+                eq(findings.fixClaimedAt, new Date(claim.fixClaimedAt)),
+              ),
+            );
+        }
+      });
     },
     async fixedCommentIds(pullRequestId) {
-      const rows = await db
-        .select({ id: findings.githubCommentId })
-        .from(findings)
-        .where(
-          and(
-            eq(findings.pullRequestId, pullRequestId),
-            eq(findings.source, "self"),
-            eq(findings.status, "fixed"),
-          ),
-        );
-      return rows.flatMap((row) => (row.id === null ? [] : [row.id]));
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({ id: findings.githubCommentId })
+          .from(findings)
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              eq(findings.pullRequestId, pullRequestId),
+              eq(findings.source, "self"),
+              eq(findings.status, "fixed"),
+            ),
+          );
+        return rows.flatMap((row) => (row.id === null ? [] : [row.id]));
+      });
     },
     async disputesAnswered(ids) {
       if (ids.length === 0) return new Set();
-      const rows = await db
-        .selectDistinct({ id: findingEvents.findingId })
-        .from(findingEvents)
-        .where(
-          and(
-            inArray(findingEvents.findingId, [...ids]),
-            eq(findingEvents.type, "dispute_answered"),
-          ),
-        );
-      return new Set(rows.map((row) => row.id));
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .selectDistinct({ id: findingEvents.findingId })
+          .from(findingEvents)
+          .where(
+            and(
+              eq(findingEvents.tenantId, tenantId),
+              inArray(findingEvents.findingId, [...ids]),
+              eq(findingEvents.type, "dispute_answered"),
+            ),
+          );
+        return new Set(rows.map((row) => row.id));
+      });
     },
   };
 
@@ -1134,19 +1329,25 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
     sha: string,
   ): Promise<void> {
     if (ids.length === 0) return;
-    await db.transaction(async (tx) => {
+    await withTenant(db, tenantId, async (tx) => {
       for (let i = 0; i < ids.length; i += INSERT_CHUNK) {
         const rows = await tx
           .update(findings)
           .set({ status: to, updatedAt: now() })
           .where(
-            and(inArray(findings.id, ids.slice(i, i + INSERT_CHUNK)), eq(findings.status, from)),
+            and(
+              eq(findings.tenantId, tenantId),
+              inArray(findings.id, ids.slice(i, i + INSERT_CHUNK)),
+              eq(findings.status, from),
+            ),
           )
           .returning({ id: findings.id });
         if (rows.length === 0) continue;
         await tx
           .insert(findingEvents)
-          .values(rows.map((row) => ({ findingId: row.id, type: event, actor: "self", sha })));
+          .values(
+            rows.map((row) => ({ tenantId, findingId: row.id, type: event, actor: "self", sha })),
+          );
       }
     });
   }
@@ -1339,6 +1540,8 @@ export interface ControlParts {
   firstShared?: number;
   /** The runtime settings' `providers`, for who pays for each (`ControlDeps.providers`). */
   providers?: ControlDeps["providers"];
+  /** Tenant ID scoping database operations; defaults to `DEFAULT_TENANT_ID`. */
+  tenantId?: string;
 }
 
 /**
@@ -1348,8 +1551,10 @@ export interface ControlParts {
  */
 export function controlDepsFor(parts: ControlParts): ControlDeps {
   const { app, db, store, embedder, tickets, maxPendingLearnings } = parts;
+  const tenantId = parts.tenantId ?? DEFAULT_TENANT_ID;
+  assertTenantId(tenantId);
   const options = { shadow: parts.shadow };
-  const learningStore = drizzleLearningStore(db);
+  const learningStore = drizzleLearningStore(db, undefined, tenantId);
 
   let slugOnce: Promise<string> | undefined;
   const slug = () => {
@@ -1370,11 +1575,11 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
 
   return {
     store,
-    runs: drizzleRunStore(db),
-    findings: drizzleFindingStore(db),
-    namedChecks: drizzleNamedCheckStore(db),
-    verifyRuns: drizzleVerifyRunStore(db),
-    verifyFindings: drizzleVerifyFindingStore(db),
+    runs: drizzleRunStore(db, undefined, tenantId),
+    findings: drizzleFindingStore(db, undefined, tenantId),
+    namedChecks: drizzleNamedCheckStore(db, tenantId),
+    verifyRuns: drizzleVerifyRunStore(db, undefined, tenantId),
+    verifyFindings: drizzleVerifyFindingStore(db, undefined, tenantId),
     tokens: parts.tokens,
     ...(parts.commandAliases === undefined ? {} : { commandAliases: parts.commandAliases }),
     shadow: parts.shadow,
@@ -1456,7 +1661,7 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
     },
     archive: tarArchive,
     log,
-    replies: drizzleReplyStore(db),
+    replies: drizzleReplyStore(db, undefined, tenantId),
     async proposeLearning(installationId, proposal) {
       const client = new GitHubClient({
         token: installationTokenProvider({
@@ -1509,11 +1714,12 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
         }),
       ...(maxPendingLearnings === undefined ? {} : { maxPendingPerAuthor: maxPendingLearnings }),
       ...(parts.repeatThreshold === undefined ? {} : { repeatThreshold: parts.repeatThreshold }),
+      tenantId,
       log,
     }),
     ...(tickets === undefined ? {} : { tickets }),
     bootstrap: {
-      store: drizzleBootstrapStore(db),
+      store: drizzleBootstrapStore(db, undefined, tenantId),
       async github(installationId) {
         const client = new GitHubClient({
           token: installationTokenProvider({
@@ -1543,10 +1749,10 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
       ],
     },
     spend: {
-      store: postgresSpend(db as unknown as Parameters<typeof postgresSpend>[0]),
+      store: postgresSpend(db as unknown as Parameters<typeof postgresSpend>[0], tenantId),
       budgets: parts.budgets ?? budgetsSchema.parse({}),
       ...(parts.firstShared === undefined ? {} : { firstShared: parts.firstShared }),
     },
-    checksWaits: drizzleChecksWaits(db),
+    checksWaits: drizzleChecksWaits(db, tenantId),
   };
 }

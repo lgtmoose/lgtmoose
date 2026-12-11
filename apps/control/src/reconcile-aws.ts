@@ -1,6 +1,14 @@
 import { SendMessageCommand, type SQSClient } from "@aws-sdk/client-sqs";
 import { statusLabels, type RepoConfig } from "@lgtmoose/config";
-import { pendingReplies, pullRequestDispatches, pullRequests, reviewRuns } from "@lgtmoose/db";
+import {
+  DEFAULT_TENANT_ID,
+  assertTenantId,
+  pendingReplies,
+  pullRequestDispatches,
+  pullRequests,
+  reviewRuns,
+  withTenant,
+} from "@lgtmoose/db";
 import {
   GitHubClient,
   GitHubError,
@@ -29,240 +37,281 @@ import type {
 } from "./reconcile.js";
 
 /** `pull_requests` and `review_runs`, as the reconciler reads and restores them. */
-export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()): ReconcileStore {
+export function drizzleReconcileStore(
+  db: Db,
+  now: () => Date = () => new Date(),
+  tenantId: string = DEFAULT_TENANT_ID,
+): ReconcileStore {
+  assertTenantId(tenantId);
   // A run's place among its PR's runs: its event time, else when its row was made.
   const runOrder = sql`coalesce(${reviewRuns.eventAt}, ${reviewRuns.createdAt})`;
   return {
     async pullRequests(repo, numbers) {
       if (numbers !== undefined && numbers.length === 0) return new Map();
-      const rows = await db
-        .select({
-          id: pullRequests.id,
-          number: pullRequests.number,
-          headSha: pullRequests.headSha,
-          lastReviewedSha: pullRequests.lastReviewedSha,
-          statusLabel: pullRequests.statusLabel,
-          commentsThrough: pullRequests.commentsThrough,
-          reviewShadow: pullRequests.reviewShadow,
-          outOfReview: pullRequests.outOfReview,
-        })
-        .from(pullRequests)
-        // GitHub names are case-insensitive; rows keep the spelling a job had.
-        .where(
-          and(
-            sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
-            numbers === undefined ? undefined : inArray(pullRequests.number, [...numbers]),
-          ),
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({
+            id: pullRequests.id,
+            number: pullRequests.number,
+            headSha: pullRequests.headSha,
+            lastReviewedSha: pullRequests.lastReviewedSha,
+            statusLabel: pullRequests.statusLabel,
+            commentsThrough: pullRequests.commentsThrough,
+            reviewShadow: pullRequests.reviewShadow,
+            outOfReview: pullRequests.outOfReview,
+          })
+          .from(pullRequests)
+          // GitHub names are case-insensitive; rows keep the spelling a job had.
+          .where(
+            and(
+              eq(pullRequests.tenantId, tenantId),
+              sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+              numbers === undefined ? undefined : inArray(pullRequests.number, [...numbers]),
+            ),
+          );
+        return new Map(
+          rows.map((row) => [
+            row.number,
+            {
+              id: row.id,
+              headSha: row.headSha,
+              lastReviewedSha: row.lastReviewedSha ?? undefined,
+              statusLabel: row.statusLabel ?? undefined,
+              commentsThrough: row.commentsThrough ?? undefined,
+              ...(row.reviewShadow === false ? { reviewLive: true } : {}),
+              ...(row.outOfReview ? { outOfReview: true } : {}),
+            },
+          ]),
         );
-      return new Map(
-        rows.map((row) => [
-          row.number,
-          {
-            id: row.id,
-            headSha: row.headSha,
-            lastReviewedSha: row.lastReviewedSha ?? undefined,
-            statusLabel: row.statusLabel ?? undefined,
-            commentsThrough: row.commentsThrough ?? undefined,
-            ...(row.reviewShadow === false ? { reviewLive: true } : {}),
-            ...(row.outOfReview ? { outOfReview: true } : {}),
-          },
-        ]),
-      );
+      });
     },
     async postedRunAt(pullRequestId, headSha) {
-      const [row] = await db
-        .select({
-          runId: reviewRuns.id,
-          headSha: reviewRuns.headSha,
-          statusLabel: reviewRuns.statusLabel,
-          reviewEvent: reviewRuns.reviewEvent,
-          reviewId: reviewRuns.reviewId,
-          shadow: reviewRuns.shadow,
-        })
-        .from(reviewRuns)
-        .where(
-          and(
-            eq(reviewRuns.pullRequestId, pullRequestId),
-            eq(reviewRuns.headSha, headSha),
-            eq(reviewRuns.wrotePr, true),
-          ),
-        )
-        .orderBy(desc(runOrder))
-        .limit(1);
-      return row === undefined
-        ? undefined
-        : {
-            runId: row.runId,
-            headSha: row.headSha,
-            statusLabel: row.statusLabel ?? undefined,
-            reviewEvent: row.reviewEvent ?? undefined,
-            reviewId: row.reviewId ?? undefined,
-            shadow: row.shadow,
-          };
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({
+            runId: reviewRuns.id,
+            headSha: reviewRuns.headSha,
+            statusLabel: reviewRuns.statusLabel,
+            reviewEvent: reviewRuns.reviewEvent,
+            reviewId: reviewRuns.reviewId,
+            shadow: reviewRuns.shadow,
+          })
+          .from(reviewRuns)
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.pullRequestId, pullRequestId),
+              eq(reviewRuns.headSha, headSha),
+              eq(reviewRuns.wrotePr, true),
+            ),
+          )
+          .orderBy(desc(runOrder))
+          .limit(1);
+        return row === undefined
+          ? undefined
+          : {
+              runId: row.runId,
+              headSha: row.headSha,
+              statusLabel: row.statusLabel ?? undefined,
+              reviewEvent: row.reviewEvent ?? undefined,
+              reviewId: row.reviewId ?? undefined,
+              shadow: row.shadow,
+            };
+      });
     },
     async restore(pullRequestId, recordedHead, run) {
-      const updated = await db
-        .update(pullRequests)
-        .set({
-          headSha: run.headSha,
-          lastReviewedSha: run.headSha,
-          ...(run.statusLabel === undefined ? {} : { statusLabel: run.statusLabel }),
-          // Without a review of its own (a quiet or covered run), none is recorded: the next
-          // run then posts one rather than trust a review of another head.
-          lastReviewEvent: run.reviewEvent ?? null,
-          lastReviewId: run.reviewId ?? null,
-          // Whether that record was on GitHub (NIC-1141): not known, not trusted.
-          reviewShadow: run.shadow ?? null,
-          updatedAt: now(),
-        })
-        .where(and(eq(pullRequests.id, pullRequestId), eq(pullRequests.headSha, recordedHead)))
-        .returning({ id: pullRequests.id });
-      return updated.length > 0;
+      return withTenant(db, tenantId, async (tx) => {
+        const updated = await tx
+          .update(pullRequests)
+          .set({
+            headSha: run.headSha,
+            lastReviewedSha: run.headSha,
+            ...(run.statusLabel === undefined ? {} : { statusLabel: run.statusLabel }),
+            // Without a review of its own (a quiet or covered run), none is recorded: the next
+            // run then posts one rather than trust a review of another head.
+            lastReviewEvent: run.reviewEvent ?? null,
+            lastReviewId: run.reviewId ?? null,
+            // Whether that record was on GitHub (NIC-1141): not known, not trusted.
+            reviewShadow: run.shadow ?? null,
+            updatedAt: now(),
+          })
+          .where(
+            and(
+              eq(pullRequests.tenantId, tenantId),
+              eq(pullRequests.id, pullRequestId),
+              eq(pullRequests.headSha, recordedHead),
+            ),
+          )
+          .returning({ id: pullRequests.id });
+        return updated.length > 0;
+      });
     },
     async pendingReply(pullRequestId) {
-      const [row] = await db
-        .select({
-          id: pendingReplies.id,
-          attempts: pendingReplies.attempts,
-          kind: pendingReplies.kind,
-        })
-        .from(pendingReplies)
-        .where(
-          and(
-            eq(pendingReplies.pullRequestId, pullRequestId),
-            eq(pendingReplies.status, "pending"),
-            // Not one just recorded: its own run was asked for and is likely under way.
-            lt(pendingReplies.createdAt, new Date(now().getTime() - PENDING_REPLY_GRACE_MS)),
-          ),
-        )
-        .orderBy(asc(pendingReplies.createdAt))
-        .limit(1);
-      return row;
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({
+            id: pendingReplies.id,
+            attempts: pendingReplies.attempts,
+            kind: pendingReplies.kind,
+          })
+          .from(pendingReplies)
+          .where(
+            and(
+              eq(pendingReplies.tenantId, tenantId),
+              eq(pendingReplies.pullRequestId, pullRequestId),
+              eq(pendingReplies.status, "pending"),
+              // Not one just recorded: its own run was asked for and is likely under way.
+              lt(pendingReplies.createdAt, new Date(now().getTime() - PENDING_REPLY_GRACE_MS)),
+            ),
+          )
+          .orderBy(asc(pendingReplies.createdAt))
+          .limit(1);
+        return row;
+      });
     },
     async waitingOnCredentials(repo, numbers) {
       if (numbers.length === 0) return new Map();
-      // Each of these PRs' newest run, and its newest run that says whether it waits on
-      // credentials (`decidesCredentialsWait`): a superseded run, or one for replies the gate
-      // turned away, leaves the PR as the run before it left it.
-      const newest = (deciding: boolean) =>
-        db
+      return withTenant(db, tenantId, async (tx) => {
+        // Each of these PRs' newest run, and its newest run that says whether it waits on
+        // credentials (`decidesCredentialsWait`): a superseded run, or one for replies the gate
+        // turned away, leaves the PR as the run before it left it.
+        const newest = (deciding: boolean) =>
+          tx
+            .selectDistinctOn([reviewRuns.pullRequestId], {
+              number: pullRequests.number,
+              runId: reviewRuns.id,
+              headSha: reviewRuns.headSha,
+              status: reviewRuns.status,
+              turnedAway: reviewRuns.turnedAway,
+              kind: reviewRuns.turnedAwayKind,
+              requested: reviewRuns.turnedAwayRequested,
+              actor: reviewRuns.turnedAwayActor,
+              requeuedAt: reviewRuns.credentialsRequeuedAt,
+              authorId: pullRequests.authorId,
+              eventAt: reviewRuns.eventAt,
+              createdAt: reviewRuns.createdAt,
+            })
+            .from(reviewRuns)
+            .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+            .where(
+              and(
+                eq(reviewRuns.tenantId, tenantId),
+                eq(pullRequests.tenantId, tenantId),
+                sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+                inArray(pullRequests.number, [...numbers]),
+                ...(deciding ? [decidesCredentialsWait] : []),
+              ),
+            )
+            .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+        const decided = await newest(true);
+        const latest = await newest(false);
+        const turnedAway = (row: { status: string; turnedAway: string | null }, reason: string) =>
+          row.status === "turned_away" && row.turnedAway === reason;
+        const rowOf = (row: (typeof decided)[number], waitsFor: "review" | "replies") => ({
+          runId: row.runId,
+          headSha: row.headSha,
+          authorId: row.authorId ?? undefined,
+          // The run's own time, as the runs are ordered (`runOrder`).
+          since: row.eventAt ?? row.createdAt,
+          waitsFor,
+          ...(row.kind === null ? {} : { kind: row.kind }),
+          ...(row.requested === null ? {} : { requested: row.requested }),
+          ...(row.actor === null ? {} : { actor: row.actor }),
+        });
+        const waiting = new Map<number, CredentialsWaitRow>();
+        // A run the reconciler queued a run for already waits no more: that one was queued once,
+        // and whatever became of it (dropped on a paused PR, say), it isn't queued again.
+        const queued = (row: { requeuedAt: Date | null }) => row.requeuedAt !== null;
+        for (const row of latest) {
+          if (queued(row)) continue;
+          // Its replies wait on the author's credentials, though its code doesn't.
+          if (
+            turnedAway(row, "conversation_credentials") ||
+            turnedAway(row, "credentials_reviewed_head")
+          ) {
+            waiting.set(row.number, rowOf(row, "replies"));
+          }
+        }
+        const newestOf = new Map(latest.map((row) => [row.number, row]));
+        for (const row of decided) {
+          // A review queued again (`queued`) waits no more; a newer run for replies turned away,
+          // set above, still does.
+          if (!reviewWaitsOnCredentials(row)) continue;
+          // Every run after it decides nothing (`decidesCredentialsWait`): a push its trigger turned
+          // away (under `label_once`, say), a run for replies turned away, a superseded one. The
+          // PR still waits, on the newest one's head now.
+          const newestRow = newestOf.get(row.number);
+          const carried =
+            newestRow !== undefined &&
+            newestRow.runId !== row.runId &&
+            newestRow.headSha !== row.headSha;
+          waiting.set(row.number, {
+            ...rowOf(row, "review"),
+            ...(carried ? { carriedTo: newestRow.headSha } : {}),
+          });
+        }
+        return waiting;
+      });
+    },
+    async skippedHeads(repo, numbers) {
+      if (numbers.length === 0) return new Map();
+      return withTenant(db, tenantId, async (tx) => {
+        // Each PR's newest run that decides its wait (`decidesCredentialsWait`), as above.
+        const rows = await tx
           .selectDistinctOn([reviewRuns.pullRequestId], {
             number: pullRequests.number,
-            runId: reviewRuns.id,
             headSha: reviewRuns.headSha,
             status: reviewRuns.status,
             turnedAway: reviewRuns.turnedAway,
-            kind: reviewRuns.turnedAwayKind,
-            requested: reviewRuns.turnedAwayRequested,
-            actor: reviewRuns.turnedAwayActor,
-            requeuedAt: reviewRuns.credentialsRequeuedAt,
-            authorId: pullRequests.authorId,
-            eventAt: reviewRuns.eventAt,
-            createdAt: reviewRuns.createdAt,
           })
           .from(reviewRuns)
           .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
           .where(
             and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(pullRequests.tenantId, tenantId),
               sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
               inArray(pullRequests.number, [...numbers]),
-              ...(deciding ? [decidesCredentialsWait] : []),
+              decidesCredentialsWait,
             ),
           )
           .orderBy(reviewRuns.pullRequestId, desc(runOrder));
-      const [decided, latest] = await Promise.all([newest(true), newest(false)]);
-      const turnedAway = (row: { status: string; turnedAway: string | null }, reason: string) =>
-        row.status === "turned_away" && row.turnedAway === reason;
-      const rowOf = (row: (typeof decided)[number], waitsFor: "review" | "replies") => ({
-        runId: row.runId,
-        headSha: row.headSha,
-        authorId: row.authorId ?? undefined,
-        // The run's own time, as the runs are ordered (`runOrder`).
-        since: row.eventAt ?? row.createdAt,
-        waitsFor,
-        ...(row.kind === null ? {} : { kind: row.kind }),
-        ...(row.requested === null ? {} : { requested: row.requested }),
-        ...(row.actor === null ? {} : { actor: row.actor }),
+        const skipped = new Map<number, string>();
+        for (const row of rows) {
+          if (row.status === "turned_away" && row.turnedAway === "bot_or_fork") {
+            skipped.set(row.number, row.headSha);
+          }
+        }
+        return skipped;
       });
-      const waiting = new Map<number, CredentialsWaitRow>();
-      // A run the reconciler queued a run for already waits no more: that one was queued once,
-      // and whatever became of it (dropped on a paused PR, say), it isn't queued again.
-      const queued = (row: { requeuedAt: Date | null }) => row.requeuedAt !== null;
-      for (const row of latest) {
-        if (queued(row)) continue;
-        // Its replies wait on the author's credentials, though its code doesn't.
-        if (
-          turnedAway(row, "conversation_credentials") ||
-          turnedAway(row, "credentials_reviewed_head")
-        ) {
-          waiting.set(row.number, rowOf(row, "replies"));
-        }
-      }
-      const newestOf = new Map(latest.map((row) => [row.number, row]));
-      for (const row of decided) {
-        // A review queued again (`queued`) waits no more; a newer run for replies turned away,
-        // set above, still does.
-        if (!reviewWaitsOnCredentials(row)) continue;
-        // Every run after it decides nothing (`decidesCredentialsWait`): a push its trigger turned
-        // away (under `label_once`, say), a run for replies turned away, a superseded one. The
-        // PR still waits, on the newest one's head now.
-        const newest = newestOf.get(row.number);
-        const carried =
-          newest !== undefined && newest.runId !== row.runId && newest.headSha !== row.headSha;
-        waiting.set(row.number, {
-          ...rowOf(row, "review"),
-          ...(carried ? { carriedTo: newest.headSha } : {}),
-        });
-      }
-      return waiting;
-    },
-    async skippedHeads(repo, numbers) {
-      if (numbers.length === 0) return new Map();
-      // Each PR's newest run that decides its wait (`decidesCredentialsWait`), as above.
-      const rows = await db
-        .selectDistinctOn([reviewRuns.pullRequestId], {
-          number: pullRequests.number,
-          headSha: reviewRuns.headSha,
-          status: reviewRuns.status,
-          turnedAway: reviewRuns.turnedAway,
-        })
-        .from(reviewRuns)
-        .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
-        .where(
-          and(
-            sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
-            inArray(pullRequests.number, [...numbers]),
-            decidesCredentialsWait,
-          ),
-        )
-        .orderBy(reviewRuns.pullRequestId, desc(runOrder));
-      const skipped = new Map<number, string>();
-      for (const row of rows) {
-        if (row.status === "turned_away" && row.turnedAway === "bot_or_fork") {
-          skipped.set(row.number, row.headSha);
-        }
-      }
-      return skipped;
     },
     async markOutOfReview(pullRequestId, outOfReview) {
-      await db.update(pullRequests).set({ outOfReview }).where(eq(pullRequests.id, pullRequestId));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(pullRequests)
+          .set({ outOfReview })
+          .where(and(eq(pullRequests.tenantId, tenantId), eq(pullRequests.id, pullRequestId)));
+      });
     },
     async closedCandidates(repo, openNumbers, limit) {
-      const rows = await db
-        .select({ number: pullRequests.number })
-        .from(pullRequests)
-        .where(
-          and(
-            sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
-            eq(pullRequests.outOfReview, false),
-            openNumbers.length === 0
-              ? undefined
-              : notInArray(pullRequests.number, [...openNumbers]),
-          ),
-        )
-        .orderBy(desc(pullRequests.updatedAt), desc(pullRequests.number))
-        .limit(limit);
-      return rows.map((row) => row.number);
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({ number: pullRequests.number })
+          .from(pullRequests)
+          .where(
+            and(
+              eq(pullRequests.tenantId, tenantId),
+              sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+              eq(pullRequests.outOfReview, false),
+              openNumbers.length === 0
+                ? undefined
+                : notInArray(pullRequests.number, [...openNumbers]),
+            ),
+          )
+          .orderBy(desc(pullRequests.updatedAt), desc(pullRequests.number))
+          .limit(limit);
+        return rows.map((row) => row.number);
+      });
     },
     async markClosedOutOfReview(repo, which) {
       if ("numbers" in which && which.numbers.length === 0) return 0;
@@ -272,51 +321,62 @@ export function drizzleReconcileStore(db: Db, now: () => Date = () => new Date()
         "except" in which && which.except.length > 0
           ? notInArray(pullRequests.number, [...which.except])
           : undefined;
-      const marked = await db
-        .update(pullRequests)
-        .set({ outOfReview: true })
-        .where(
-          and(
-            sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
-            eq(pullRequests.outOfReview, false),
-            only,
-            except,
-          ),
-        )
-        .returning({ id: pullRequests.id });
-      return marked.length;
+      return withTenant(db, tenantId, async (tx) => {
+        const marked = await tx
+          .update(pullRequests)
+          .set({ outOfReview: true })
+          .where(
+            and(
+              eq(pullRequests.tenantId, tenantId),
+              sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+              eq(pullRequests.outOfReview, false),
+              only,
+              except,
+            ),
+          )
+          .returning({ id: pullRequests.id });
+        return marked.length;
+      });
     },
     async credentialsRequeued(runId) {
-      await db
-        .update(reviewRuns)
-        .set({ credentialsRequeuedAt: now() })
-        .where(eq(reviewRuns.id, runId));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(reviewRuns)
+          .set({ credentialsRequeuedAt: now() })
+          .where(and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.id, runId)));
+      });
     },
     async checksWaits(repo) {
-      const rows = await db
-        .select({
-          number: pullRequestDispatches.number,
-          headSha: pullRequestDispatches.checksWaitSha,
-          since: pullRequestDispatches.checksWaitSince,
-          state: pullRequestDispatches.checksWaitState,
-        })
-        .from(pullRequestDispatches)
-        .where(
-          and(
-            eq(pullRequestDispatches.repo, repo.toLowerCase()),
-            isNotNull(pullRequestDispatches.checksWaitSha),
-          ),
-        );
-      const waits = new Map<number, { headSha: string; since: Date; state: string | undefined }>();
-      for (const row of rows) {
-        if (row.headSha === null || row.since === null) continue;
-        waits.set(row.number, {
-          headSha: row.headSha,
-          since: row.since,
-          state: row.state ?? undefined,
-        });
-      }
-      return waits;
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({
+            number: pullRequestDispatches.number,
+            headSha: pullRequestDispatches.checksWaitSha,
+            since: pullRequestDispatches.checksWaitSince,
+            state: pullRequestDispatches.checksWaitState,
+          })
+          .from(pullRequestDispatches)
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, repo.toLowerCase()),
+              isNotNull(pullRequestDispatches.checksWaitSha),
+            ),
+          );
+        const waits = new Map<
+          number,
+          { headSha: string; since: Date; state: string | undefined }
+        >();
+        for (const row of rows) {
+          if (row.headSha === null || row.since === null) continue;
+          waits.set(row.number, {
+            headSha: row.headSha,
+            since: row.since,
+            state: row.state ?? undefined,
+          });
+        }
+        return waits;
+      });
     },
   };
 }

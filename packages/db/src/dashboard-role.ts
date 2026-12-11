@@ -13,7 +13,7 @@ import pg from "pg";
  * - approving or retiring a learning: UPDATE of `status`, `updated_at` and `retired_at` on
  *   `learnings`, and INSERT on `learning_events`. Whether a person may is decided by
  *   `approveLearning` and `forgetLearning` from what GitHub said at sign-in, as on AWS;
- * - which learnings weren't followed (NIC-1081): SELECT of `learning_id`, `type` and
+ * - which learnings weren't followed (NIC-1081): SELECT of `tenant_id`, `learning_id`, `type` and
  *   `created_at` on `learning_events`, not who did what;
  * - the feedback report, through the `dashboard_feedback_report` view of that one artifact, not
  *   the `artifacts` table, which holds transcripts and run data;
@@ -90,12 +90,12 @@ export async function ensureDashboardRole(
   await client.query(`grant insert on table setting_events to ${name}`);
   // What the learnings page counts (NIC-1081): which learning, what happened, and when. Not who.
   await client.query(
-    `grant select (learning_id, type, created_at) on table learning_events to ${name}`,
+    `grant select (tenant_id, learning_id, type, created_at) on table learning_events to ${name}`,
   );
   // Whether a finding raised in shadow mode was answered since (NIC-1141): its events' kind,
   // time, and whether a person was behind one (`human`). Not who, nor what they said.
   await client.query(
-    `grant select (finding_id, type, human, created_at) on table finding_events to ${name}`,
+    `grant select (tenant_id, finding_id, type, human, created_at) on table finding_events to ${name}`,
   );
   await client.query(`grant select on table ${DASHBOARD_REPORT_VIEW} to ${name}`);
   await client.query(`grant select on table ${DASHBOARD_VERIFY_PLAN_VIEW} to ${name}`);

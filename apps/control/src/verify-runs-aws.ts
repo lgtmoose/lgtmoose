@@ -1,54 +1,86 @@
 import type { VerifyRunSetup } from "@lgtmoose/config";
-import { findingEvents, findings, pullRequests, verifyRuns } from "@lgtmoose/db";
+import {
+  DEFAULT_TENANT_ID,
+  assertTenantId,
+  findingEvents,
+  findings,
+  pullRequests,
+  verifyRuns,
+  withTenant,
+} from "@lgtmoose/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "./database.js";
 import type { VerifyFindingStore } from "./verify-findings.js";
 import type { VerifyRunStore } from "./verify-run-task.js";
 
 /** `verify_runs` with drizzle, for the verify workflow (NIC-1357). */
-export function drizzleVerifyRunStore(db: Db, now: () => Date = () => new Date()): VerifyRunStore {
+export function drizzleVerifyRunStore(
+  db: Db,
+  now: () => Date = () => new Date(),
+  tenantId: string = DEFAULT_TENANT_ID,
+): VerifyRunStore {
+  assertTenantId(tenantId);
   return {
     async get(id) {
-      const [found] = await db
-        .select({ row: verifyRuns, installationId: pullRequests.installationId })
-        .from(verifyRuns)
-        // The PR's row, for the installation its comment is posted as (NIC-1380).
-        .leftJoin(
-          pullRequests,
-          and(
-            sql`lower(${pullRequests.repo}) = lower(${verifyRuns.repo})`,
-            eq(pullRequests.number, verifyRuns.prNumber),
-          ),
-        )
-        .where(eq(verifyRuns.id, id));
-      if (found === undefined) return undefined;
-      const { row } = found;
-      return {
-        id: row.id,
-        repo: row.repo,
-        prNumber: row.prNumber,
-        headSha: row.headSha,
-        // Written from `verifyRunSetup` when the run was accepted.
-        setup: row.setup as VerifyRunSetup,
-        status: row.status,
-        blocking: row.blocking,
-        ...(found.installationId === null ? {} : { installationId: found.installationId }),
-        ...(row.nonce === null ? {} : { nonce: row.nonce }),
-      };
+      return withTenant(db, tenantId, async (tx) => {
+        const [found] = await tx
+          .select({ row: verifyRuns, installationId: pullRequests.installationId })
+          .from(verifyRuns)
+          // The PR's row, for the installation its comment is posted as (NIC-1380).
+          .leftJoin(
+            pullRequests,
+            and(
+              eq(pullRequests.tenantId, tenantId),
+              sql`lower(${pullRequests.repo}) = lower(${verifyRuns.repo})`,
+              eq(pullRequests.number, verifyRuns.prNumber),
+            ),
+          )
+          .where(and(eq(verifyRuns.tenantId, tenantId), eq(verifyRuns.id, id)));
+        if (found === undefined) return undefined;
+        const { row } = found;
+        return {
+          id: row.id,
+          repo: row.repo,
+          prNumber: row.prNumber,
+          headSha: row.headSha,
+          // Written from `verifyRunSetup` when the run was accepted.
+          setup: row.setup as VerifyRunSetup,
+          status: row.status,
+          blocking: row.blocking,
+          ...(found.installationId === null ? {} : { installationId: found.installationId }),
+          ...(row.nonce === null ? {} : { nonce: row.nonce }),
+        };
+      });
     },
     async begin(id, nonce) {
-      await db
-        .update(verifyRuns)
-        .set({ status: "running", nonce, updatedAt: now() })
-        .where(and(eq(verifyRuns.id, id), inArray(verifyRuns.status, ["queued", "running"])));
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(verifyRuns)
+          .set({ status: "running", nonce, updatedAt: now() })
+          .where(
+            and(
+              eq(verifyRuns.tenantId, tenantId),
+              eq(verifyRuns.id, id),
+              inArray(verifyRuns.status, ["queued", "running"]),
+            ),
+          );
+      });
     },
     async settle(id, status, reason) {
-      const rows = await db
-        .update(verifyRuns)
-        .set({ status, reason: reason ?? null, updatedAt: now() })
-        .where(and(eq(verifyRuns.id, id), inArray(verifyRuns.status, ["queued", "running"])))
-        .returning({ id: verifyRuns.id });
-      return rows.length > 0;
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .update(verifyRuns)
+          .set({ status, reason: reason ?? null, updatedAt: now() })
+          .where(
+            and(
+              eq(verifyRuns.tenantId, tenantId),
+              eq(verifyRuns.id, id),
+              inArray(verifyRuns.status, ["queued", "running"]),
+            ),
+          )
+          .returning({ id: verifyRuns.id });
+        return rows.length > 0;
+      });
     },
   };
 }
@@ -57,47 +89,54 @@ export function drizzleVerifyRunStore(db: Db, now: () => Date = () => new Date()
 export function drizzleVerifyFindingStore(
   db: Db,
   now: () => Date = () => new Date(),
+  tenantId: string = DEFAULT_TENANT_ID,
 ): VerifyFindingStore {
+  assertTenantId(tenantId);
   return {
     async openVerifyFindings(repo, prNumber) {
-      const [pull] = await db
-        .select({ id: pullRequests.id })
-        .from(pullRequests)
-        .where(
-          and(
-            sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
-            eq(pullRequests.number, prNumber),
+      return withTenant(db, tenantId, async (tx) => {
+        const [pull] = await tx
+          .select({ id: pullRequests.id })
+          .from(pullRequests)
+          .where(
+            and(
+              eq(pullRequests.tenantId, tenantId),
+              sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+              eq(pullRequests.number, prNumber),
+            ),
+          );
+        if (pull === undefined) return undefined;
+        const rows = await tx
+          .select({
+            id: findings.id,
+            scenarioId: findings.scenarioId,
+            verifyRunId: findings.verifyRunId,
+          })
+          .from(findings)
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              eq(findings.pullRequestId, pull.id),
+              eq(findings.source, "verify"),
+              eq(findings.status, "open"),
+            ),
+          );
+        return {
+          pullRequestId: pull.id,
+          findings: rows.flatMap((row) =>
+            row.scenarioId === null ? [] : [{ ...row, scenarioId: row.scenarioId }],
           ),
-        );
-      if (pull === undefined) return undefined;
-      const rows = await db
-        .select({
-          id: findings.id,
-          scenarioId: findings.scenarioId,
-          verifyRunId: findings.verifyRunId,
-        })
-        .from(findings)
-        .where(
-          and(
-            eq(findings.pullRequestId, pull.id),
-            eq(findings.source, "verify"),
-            eq(findings.status, "open"),
-          ),
-        );
-      return {
-        pullRequestId: pull.id,
-        findings: rows.flatMap((row) =>
-          row.scenarioId === null ? [] : [{ ...row, scenarioId: row.scenarioId }],
-        ),
-      };
+        };
+      });
     },
     async raiseVerifyFindings(pullRequestId, verifyRunId, headSha, raised, severity) {
       if (raised.length === 0) return;
-      await db.transaction(async (tx) => {
+      await withTenant(db, tenantId, async (tx) => {
         const rows = await tx
           .insert(findings)
           .values(
             raised.map((finding) => ({
+              tenantId,
               pullRequestId,
               source: "verify" as const,
               verifyRunId,
@@ -132,6 +171,7 @@ export function drizzleVerifyFindingStore(
         if (rows.length === 0) return;
         await tx.insert(findingEvents).values(
           rows.map((row) => ({
+            tenantId,
             findingId: row.id,
             type: "raised" as const,
             actor: "self",
@@ -142,12 +182,13 @@ export function drizzleVerifyFindingStore(
     },
     async closeVerifyFindings(ids, headSha) {
       if (ids.length === 0) return;
-      await db.transaction(async (tx) => {
+      await withTenant(db, tenantId, async (tx) => {
         const rows = await tx
           .update(findings)
           .set({ status: "fixed", updatedAt: now() })
           .where(
             and(
+              eq(findings.tenantId, tenantId),
               inArray(findings.id, [...ids]),
               eq(findings.source, "verify"),
               eq(findings.status, "open"),
@@ -157,6 +198,7 @@ export function drizzleVerifyFindingStore(
         if (rows.length === 0) return;
         await tx.insert(findingEvents).values(
           rows.map((row) => ({
+            tenantId,
             findingId: row.id,
             type: "fixed" as const,
             actor: "self",
