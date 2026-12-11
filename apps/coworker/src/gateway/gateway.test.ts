@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Principal, RunToken, ToolDescriptor } from "../contracts/index.js";
-import { createGateway, type AuditEntry, type ToolSource } from "./index.js";
+import { checkArguments, createGateway, type AuditEntry, type ToolSource } from "./index.js";
 
 const ana: Principal = {
   personId: "p-ana",
@@ -168,5 +168,138 @@ describe("the tool gateway", () => {
     const { gateway, audit } = setup();
     await gateway.call(token, { name: "linear__get_issue", args: { id: "secret-value" } });
     expect(JSON.stringify(audit)).not.toContain("secret-value");
+  });
+});
+
+describe("checking arguments against the tool's schema", () => {
+  const schema = {
+    type: "object",
+    properties: {
+      id: { type: "string", pattern: "^NIC-\\d+$" },
+      limit: { type: "integer", maximum: 50 },
+    },
+    required: ["id"],
+  };
+
+  it("accepts arguments that match, extra keys included unless the schema forbids them", () => {
+    expect(checkArguments({ type: "object" }, { anything: 1 })).toEqual({ kind: "ok" });
+    expect(checkArguments(schema, { id: "NIC-1", extra: true })).toEqual({ kind: "ok" });
+  });
+
+  const problemsOf = (inputSchema: Record<string, unknown>, args: Record<string, unknown>) => {
+    const checked = checkArguments(inputSchema, args);
+    return checked.kind === "mismatch" ? checked.problems : checked.kind;
+  };
+
+  it("names where each problem is and the rule it breaks, without the values", () => {
+    const problems = problemsOf(schema, { id: "secret-value", limit: 99 });
+    expect(problems).toBe(
+      'id: breaks the schema\'s "pattern" rule; limit: breaks the schema\'s "maximum" rule',
+    );
+    expect(problemsOf(schema, {})).toBe('(the arguments): is missing "id"');
+  });
+
+  it("hides keys in the arguments that the schema doesn't name", () => {
+    const map = {
+      type: "object",
+      properties: { m: { type: "object", additionalProperties: { type: "number" } } },
+    };
+    expect(problemsOf(map, { m: { "ssn-123-45-6789": "v" } })).toBe(
+      'm.<key>: breaks the schema\'s "type" rule',
+    );
+    expect(
+      problemsOf({ type: "object", additionalProperties: false }, { "user@example.com": 1 }),
+    ).toBe("<key>: is not allowed");
+    expect(problemsOf(map, { m: { "4111111111111111": "v" } })).toBe(
+      'm.<key>: breaks the schema\'s "type" rule',
+    );
+    const list = {
+      type: "object",
+      properties: { l: { type: "array", items: { type: "number" } } },
+    };
+    expect(problemsOf(list, { l: [1, "x"] })).toBe('l.1: breaks the schema\'s "type" rule');
+  });
+
+  it("reads the schema forms MCP tools use", () => {
+    const either = {
+      type: "object",
+      properties: { id: { type: "string" }, name: { type: "string" } },
+      oneOf: [{ required: ["id"] }, { required: ["name"] }],
+    };
+    expect(checkArguments(either, { id: "x" })).toEqual({ kind: "ok" });
+    expect(checkArguments(either, {}).kind).toBe("mismatch");
+    expect(checkArguments({ type: "object", required: ["a"] }, {}).kind).toBe("mismatch");
+    const defined = {
+      $schema: "http://json-schema.org/draft-07/schema#",
+      type: "object",
+      properties: { a: { $ref: "#/definitions/E" }, b: { $ref: "#/properties/a" } },
+      definitions: { E: { enum: ["x", "y"] } },
+    };
+    expect(checkArguments(defined, { a: "x", b: "y" })).toEqual({ kind: "ok" });
+    expect(problemsOf(defined, { b: "z" })).toBe('b: breaks the schema\'s "enum" rule');
+  });
+
+  it("names at most three problems", () => {
+    const four = {
+      type: "object",
+      properties: {
+        a: { type: "string" },
+        b: { type: "string" },
+        c: { type: "string" },
+        d: { type: "string" },
+      },
+    };
+    expect(problemsOf(four, { a: 1, b: 1, c: 1, d: 1 })).toMatch(/; and 1 more$/);
+  });
+
+  it("can't read a schema that refers to another document", () => {
+    expect(
+      checkArguments({ type: "object", properties: { a: { $ref: "https://x.test/a" } } }, { a: 1 }),
+    ).toEqual({ kind: "unreadable-schema" });
+  });
+
+  it("sends nothing to the source when the arguments don't match, or the schema can't be read", async () => {
+    const calls: unknown[] = [];
+    const audit: AuditEntry[] = [];
+    const linear: ToolSource = {
+      name: "linear",
+      listTools: async () => [
+        { name: "get_issue", description: "", inputSchema: schema, readOnly: true },
+        {
+          name: "odd",
+          description: "",
+          inputSchema: { type: "object", properties: { a: { $ref: "https://x.test/a" } } },
+          readOnly: true,
+        },
+      ],
+      call: async (_principal, _tool, args) => {
+        calls.push(args);
+        return {};
+      },
+      label: () => [],
+    };
+    const run = { ...token, allowedTools: ["linear__get_issue", "linear__odd"] };
+    const gateway = createGateway({
+      sources: [linear],
+      runs: { get: async () => run },
+      audit: { record: async (entry) => void audit.push(entry) },
+      excluded: [],
+      now: () => NOW,
+    });
+
+    expect(await gateway.call(run, { name: "linear__get_issue", args: { id: 7 } })).toMatchObject({
+      ok: false,
+      error: { code: "invalid-arguments" },
+    });
+    expect(await gateway.call(run, { name: "linear__odd", args: { a: 1 } })).toMatchObject({
+      ok: false,
+      error: { code: "tool-failed" },
+    });
+    expect(calls).toEqual([]);
+    expect(audit.map((entry) => entry.outcome)).toEqual(["invalid-arguments", "tool-failed"]);
+    expect((await gateway.call(run, { name: "linear__get_issue", args: { id: "NIC-7" } })).ok).toBe(
+      true,
+    );
+    expect(calls).toEqual([{ id: "NIC-7" }]);
   });
 });

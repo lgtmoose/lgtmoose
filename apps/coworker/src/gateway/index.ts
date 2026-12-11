@@ -1,4 +1,6 @@
 export {
+  checkArguments,
+  type ArgumentCheck,
   createGateway,
   type AuditEntry,
   type AuditLog,
