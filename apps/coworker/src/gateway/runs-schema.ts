@@ -1,0 +1,31 @@
+import { bigserial, integer, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+
+const tz = { withTimezone: true } as const;
+
+/**
+ * The gateway's own record of each run (NIC-1425), written when a turn starts. The gateway reads
+ * the principal and the tool list from here, never from the token a caller passes.
+ */
+export const runs = pgTable("coworker_runs", {
+  runId: uuid().primaryKey(),
+  personId: text().notNull(),
+  platform: text().notNull(),
+  workspaceId: text().notNull(),
+  userId: text().notNull(),
+  /** In the order they were issued: the gateway compares the token's list to this one. */
+  allowedTools: text().array().notNull(),
+  expiresAt: timestamp({ ...tz, precision: 3 }).notNull(),
+  createdAt: timestamp(tz).defaultNow().notNull(),
+});
+
+/** Every tool call the gateway answered: argument names, never their values. */
+export const toolAudit = pgTable("coworker_tool_audit", {
+  id: bigserial({ mode: "number" }).primaryKey(),
+  at: timestamp(tz).notNull(),
+  runId: text().notNull(),
+  personId: text(),
+  tool: text().notNull(),
+  argNames: text().array().notNull(),
+  outcome: text().notNull(),
+  resultBytes: integer(),
+});
