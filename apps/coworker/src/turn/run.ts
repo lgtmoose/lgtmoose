@@ -41,7 +41,12 @@ export interface ThreadRef {
 export interface ChatPoster {
   /** Posts in the thread and resolves with the new message's id. */
   post(thread: ThreadRef, message: SlackReply | WorkingMessage): Promise<string>;
-  /** Replaces a message the coworker posted. */
+  /**
+   * Replaces a message the coworker posted. Updates to one message must land in the order they
+   * were called: a call waits for the earlier ones to that message to settle, and each gives up
+   * after a time limit of its own. A streamed preview that is slow to post can then never land
+   * on top of the finished reply.
+   */
   update(channelId: string, messageId: string, message: SlackReply | WorkingMessage): Promise<void>;
   /** Sends messages to the account by DM, in order. */
   dm(account: ChatAccount, messages: readonly SlackReply[]): Promise<void>;
@@ -84,7 +89,10 @@ export type TurnResult =
   | { readonly kind: "refused-asker"; readonly reason: string }
   | { readonly kind: "answered"; readonly status: TurnStatus; readonly delivery: ReplyPlan["kind"] }
   /** Something failed outside the model loop: the working message says so. */
-  | { readonly kind: "failed"; readonly stage: "thread" | "run" | "deliver" };
+  | { readonly kind: "failed"; readonly stage: Stage };
+
+/** Where a turn failed: reading the thread, starting the run, the loop, or posting the reply. */
+type Stage = "thread" | "start" | "run" | "deliver";
 
 const FAILED_NOTICE = "_Something went wrong, so I stopped. Try again in a moment._";
 
@@ -123,7 +131,7 @@ export async function runChatTurn(
   }
   const principal = asker.principal;
   const workingId = await deps.poster.post(where, workingMessage(job.messageId));
-  const fail = async (stage: "thread" | "run" | "deliver"): Promise<TurnResult> => {
+  const fail = async (stage: Stage): Promise<TurnResult> => {
     await deps.poster
       .update(job.channelId, workingId, noticeReply(FAILED_NOTICE))
       .catch(() => undefined);
@@ -135,12 +143,16 @@ export async function runChatTurn(
   let token: RunToken;
   try {
     messages = await deps.thread.read(job);
+  } catch {
+    return fail("thread");
+  }
+  try {
     // Resources aren't known yet: a field labelled for one stops the stream, and the finished
     // reply reads the audience again with its resources.
     startAudience = await resolveAudience(deps.audience, workspace, job.channelId, []);
     token = await deps.runs.issue(principal, new Date(now() + deps.caps.maxMs));
   } catch {
-    return fail("thread");
+    return fail("start");
   }
 
   const context = {
@@ -194,13 +206,13 @@ export async function runChatTurn(
     audience = [];
   }
 
-  const notice = statusNotice(outcome.status);
-  const text = [outcome.text, notice]
-    .filter((part) => part !== undefined && part !== "")
-    .join("\n\n");
-  const plan = planReply({ ...context, text, labels: outcome.labels, audience });
-
+  let plan: ReplyPlan;
   try {
+    const notice = statusNotice(outcome.status);
+    const text = [outcome.text, notice]
+      .filter((part) => part !== undefined && part !== "")
+      .join("\n\n");
+    plan = planReply({ ...context, text, labels: outcome.labels, audience });
     await deliver(plan, deps.poster, job, workingId, account);
   } catch {
     return fail("deliver");

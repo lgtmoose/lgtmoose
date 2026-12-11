@@ -321,4 +321,41 @@ describe("runChatTurn", () => {
       { kind: "post", text: "b".repeat(2_500), stop: false },
     ]);
   });
+
+  it("replaces the working message with a failure notice when the run can't start", async () => {
+    const { p, log } = poster();
+    const result = await runChatTurn(
+      job,
+      deps({
+        poster: p,
+        runs: {
+          issue: async () => {
+            throw new Error("store down");
+          },
+        },
+      }),
+      live(),
+    );
+
+    expect(result).toEqual({ kind: "failed", stage: "start" });
+    expect(log.at(-1)).toMatchObject({ kind: "update", id: "m1", stop: false });
+  });
+
+  it("replaces the working message with a failure notice when the reply can't be planned", async () => {
+    const { p, log } = poster();
+    const result = await runChatTurn(
+      job,
+      deps({
+        poster: p,
+        model: model([callTool("partake__sales"), say("Done.")]),
+        decide: () => {
+          throw new Error("unknown readers");
+        },
+      }),
+      live(),
+    );
+
+    expect(result).toEqual({ kind: "failed", stage: "deliver" });
+    expect(log.at(-1)).toMatchObject({ kind: "update", id: "m1", stop: false });
+  });
 });
