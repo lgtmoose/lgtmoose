@@ -17,7 +17,10 @@ const COWORKER = /^apps\/coworker\//;
 /** Workspace packages the reviewer and the coworker both change. */
 const SHARED_PACKAGES = new Set(["config"]);
 
-/** Whether a path is in a reviewer app or package: any app but the coworker, any package not shared. */
+/**
+ * Whether a path is in a reviewer app or package: any app but the coworker, and any package but
+ * the shared ones.
+ */
 export function isReviewerPath(path) {
   const app = /^apps\/([^/]+)\//.exec(path);
   if (app !== null) return app[1] !== "coworker";
@@ -36,16 +39,22 @@ export function check(changed) {
   ];
 }
 
-function main(base) {
-  if (base === undefined) throw new Error("Usage: check-scope.mjs <base-ref>");
-  const changed = execFileSync(
-    "git",
-    ["diff", "--name-only", "--diff-filter=ACMRD", `${base}...HEAD`],
-    { encoding: "utf8" },
-  )
+/**
+ * The paths changed since `base`, in the repository at `cwd`. A move lists both its paths
+ * (`--no-renames`), so a file moved out of a reviewer app counts as a change to that app.
+ */
+export function changedPaths(base, cwd = process.cwd()) {
+  return execFileSync("git", ["diff", "--name-only", "--no-renames", `${base}...HEAD`], {
+    cwd,
+    encoding: "utf8",
+  })
     .split("\n")
     .filter((line) => line !== "");
-  const problems = check(changed);
+}
+
+function main(base) {
+  if (base === undefined) throw new Error("Usage: check-scope.mjs <base-ref>");
+  const problems = check(changedPaths(base));
   if (problems.length > 0) {
     for (const problem of problems) console.error(`::error::${problem}`);
     process.exitCode = 1;
