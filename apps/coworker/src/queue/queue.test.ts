@@ -103,6 +103,21 @@ describe("plan", () => {
     ]);
   });
 
+  it("lets only the person who asked stop a running turn", () => {
+    expect(
+      plan([q("s", stop("m1", 3, { userId: "U-ben" }))], [run(turn("m1", 1))], limits),
+    ).toEqual([{ kind: "drop", id: "s", reason: "not-asker" }]);
+  });
+
+  it("lets only the person who asked stop a queued turn, which then starts", () => {
+    expect(
+      plan([q("a", turn("m1", 1)), q("s", stop("m1", 2, { userId: "U-ben" }))], [], limits),
+    ).toEqual([
+      { kind: "drop", id: "s", reason: "not-asker" },
+      { kind: "start", id: "a" },
+    ]);
+  });
+
   it("keeps threads apart", () => {
     const other = { threadId: "200.1" };
     const steps = plan([q("a", turn("m1", 1)), q("b", turn("m2", 2, other))], [], limits);

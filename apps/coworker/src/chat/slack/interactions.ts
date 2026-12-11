@@ -37,7 +37,7 @@ export type SlackInteractionAction =
 /**
  * Reads a verified interactivity body: form-encoded, with the JSON in its `payload` field. A click
  * on the stop button becomes a stop job for the turn its value names. Every other interaction is
- * ignored. Who may stop a turn is the worker's check, not this one.
+ * ignored. Who may stop a turn is the queue's check (`plan`): only the person who asked.
  */
 export function readSlackInteraction(rawBody: string, receivedAt: Date): SlackInteractionAction {
   const payload = new URLSearchParams(rawBody).get("payload");
