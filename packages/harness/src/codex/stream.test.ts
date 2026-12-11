@@ -23,8 +23,24 @@ describe("parseCodexEvents", () => {
       threadId: "t-1",
       lastMessage: '{"ok":true}',
       completed: true,
-      usage: { inputTokens: 10, outputTokens: 3, cacheReadTokens: 4 },
+      usage: { inputTokens: 6, outputTokens: 3, cacheReadTokens: 4 },
     });
+  });
+
+  it.each([
+    [
+      { input_tokens: 100, cached_input_tokens: 40 },
+      { inputTokens: 60, cacheReadTokens: 40 },
+    ],
+    [{ input_tokens: 100 }, { inputTokens: 100 }],
+    [
+      { input_tokens: 10, cached_input_tokens: 25 },
+      { inputTokens: 0, cacheReadTokens: 25 },
+    ],
+    [{ cached_input_tokens: 40 }, { cacheReadTokens: 40 }],
+  ])("reports input %j without the cached part as %j", (usage, expected) => {
+    const run = parseCodexEvents(jsonl({ type: "turn.completed", usage }));
+    expect(run.usage).toEqual(expected);
   });
 
   it("takes the failure from turn.failed, and ignores reconnect notices", () => {
