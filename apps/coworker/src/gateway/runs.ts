@@ -140,6 +140,9 @@ export interface PruneResult {
  * Deletes runs that have expired and audit rows past the retention period, in batches. A run is
  * deleted once `expires_at` has passed, when the gateway already refuses its token. Meant for a
  * scheduled job; safe to run while the gateway serves calls.
+ *
+ * Not covered: a `now` so early that the audit cutoff falls before the earliest date Postgres
+ * stores (4713 BC). Then the audit delete fails after the runs delete has run.
  */
 export async function pruneGatewayRecords(
   pool: pg.Pool,
