@@ -41,7 +41,7 @@ Then install the App on your repositories. Setup prints the App's handle, such a
 
 ## Documentation
 
-The docs are in [`docs/`](docs/index.md), and published to GitHub Pages from `main`. Each push to `main` also starts the site's docs build in lgtmoose/cloud (`.github/workflows/docs-dispatch.yml`).
+The docs are in [`docs/`](docs/index.md), published at [lgtmoose.dev/docs](https://lgtmoose.dev/docs) and on GitHub Pages from `main`. Each push to `main` also starts the site's docs build in `lgtmoose/cloud` (`.github/workflows/docs-dispatch.yml`).
 
 - [Architecture](docs/architecture.md): the components, how a review runs, and the security controls
 - [Configuration reference](docs/configuration.md), [Providers and auth](docs/credentials.md), [Rule packs](docs/rule-packs.md)
@@ -113,6 +113,12 @@ pnpm --filter @lgtmoose/config schema && pnpm --filter @lgtmoose/config docs
 4. **M4:** quality: parallel batches, cross-file pass, verifier, evals
 5. **M5:** conversation and learning: reply judge, commands, learnings, dashboard
 6. **M6:** public release v0.1.0
+
+## LGTMoose Cloud and open-core policy
+
+LGTMoose follows an open-core model: **if self-hosters run it, it is open; if only we run it, it is private.** Everything self-hosters deploy — the reviewer core, sandboxes, learning store, verify runs, CLI, dashboard, and AWS/Docker Compose infrastructure — stays open source under Apache-2.0 in this repository. Only the parts that operate [LGTMoose Cloud](https://lgtmoose.dev) (currently in private beta) live in the private `lgtmoose/cloud` repository: billing (GitHub Marketplace and Stripe), the staff admin console, the marketing site, and the Cloud deployment.
+
+See [lgtmoose.dev](https://lgtmoose.dev), [Pricing](https://lgtmoose.dev/pricing), and [Docs](https://lgtmoose.dev/docs).
 
 ## License
 
