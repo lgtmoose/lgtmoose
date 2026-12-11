@@ -1,4 +1,5 @@
 import { STOP_ACTION_ID } from "../chat/slack/index.js";
+import type { SlackReply } from "../links/index.js";
 
 /** A Slack `chat.postMessage` body for the message a turn shows while it works. */
 export interface WorkingMessage {
@@ -28,12 +29,16 @@ export const WORKING_TEXT = "_Working on it…_";
  * The message a turn posts in the thread when it starts (NIC-1423), with the stop button. The
  * button's value is the `messageId` of the turn it stops, as `readSlackInteraction` reads it. The
  * finished reply replaces this message, which removes the button.
+ *
+ * `preview` replaces the working text with a streamed preview, which keeps the button. Pass only
+ * a preview that `ReplyStream` built: its links are already filtered.
  */
-export function workingMessage(messageId: string): WorkingMessage {
+export function workingMessage(messageId: string, preview?: SlackReply): WorkingMessage {
+  const text = preview?.text ?? WORKING_TEXT;
   return {
-    text: WORKING_TEXT,
+    text,
     blocks: [
-      { type: "section", text: { type: "mrkdwn", text: WORKING_TEXT, verbatim: true } },
+      { type: "section", text: { type: "mrkdwn", text, verbatim: true } },
       {
         type: "actions",
         elements: [
