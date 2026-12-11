@@ -43,7 +43,9 @@ const REPLIES: Record<IdentityRefusal, string> = {
  * - an account with no email, or one whose email isn't confirmed;
  * - an email that isn't on the coworker's person list.
  *
- * Emails are compared trimmed and in lower case.
+ * Emails are compared trimmed and in lower case. The lookup doesn't check the account's workspace:
+ * pass only accounts from the home workspace. Admission (`admit`) refuses askers from another
+ * workspace and shared channels, so the chat handler and the audience check see no others.
  */
 export async function resolvePrincipal(
   source: IdentitySource,
