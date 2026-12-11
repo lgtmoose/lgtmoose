@@ -7,8 +7,13 @@ import type { Principal, WorkspaceRef } from "./principal.js";
  */
 export interface AudienceMember {
   readonly personId: string;
-  /** The workspace their chat account is in: another one for a Slack Connect guest. */
+  /** The workspace their chat account is in: another one for a Slack Connect user. */
   readonly workspace: WorkspaceRef;
+  /**
+   * A guest of their workspace (a Slack single- or multi-channel guest, a Teams guest). A guest is
+   * not staff, so they never count as a reader of data labelled for the whole workspace.
+   */
+  readonly guest: boolean;
   /**
    * Of the `source-access` resources in the turn's labels, the ones this person may read. A
    * resource that isn't listed is one they may not read.
