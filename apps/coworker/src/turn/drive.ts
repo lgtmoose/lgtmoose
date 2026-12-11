@@ -47,8 +47,8 @@ export type DriveOutcome = "finished" | "retry" | "lost";
  *
  * A turn that returns is finished whatever its result: a failure already replaced the working
  * message with a notice, so running it again would answer twice. A turn that throws failed before
- * its working message was posted (`runChatTurn` throws only from the asker check or its first
- * post), so it is retried, unless it was stopped meanwhile: then it is finished, which drops it.
+ * its working message was posted (`runChatTurn` throws only from the asker check, a notice it
+ * posts in place of the turn, or its first post), so it is retried, unless it was stopped meanwhile: then it is finished, which drops it.
  * Every call to the queue names this start (`attempt`), so it can't end a later start of the turn.
  *
  * Aborting is all a worker can do: a run that already posted keeps what it posted.

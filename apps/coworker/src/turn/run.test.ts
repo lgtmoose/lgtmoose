@@ -8,7 +8,13 @@ import type { SlackReply } from "../links/index.js";
 import type { ModelPort } from "../loop/index.js";
 import { createDecide } from "../policy/index.js";
 import { DM_NOTICE, type WorkingMessage } from "../reply/index.js";
-import { runChatTurn, type ChatPoster, type TurnDeps } from "./index.js";
+import {
+  OVER_BUDGET_NOTICE,
+  runChatTurn,
+  type ChatPoster,
+  type SpendGate,
+  type TurnDeps,
+} from "./index.js";
 
 const job: Extract<TurnJob, { kind: "turn" }> = {
   version: 1,
@@ -136,6 +142,23 @@ function gateway(label: Label): ToolGateway {
   };
 }
 
+/** A spend gate that records what it was asked, allowing every turn unless told otherwise. */
+function spendGate(answer: Partial<SpendGate> = {}) {
+  const reserved: { place: unknown; usd: number }[] = [];
+  const settled: { id: number; usd: number }[] = [];
+  const gate: SpendGate = {
+    reserve: async (place, usd) => {
+      reserved.push({ place, usd });
+      return answer.reserve ? answer.reserve(place, usd) : { ok: true, id: 7 };
+    },
+    settle: async (id, usd) => {
+      settled.push({ id, usd });
+      return answer.settle ? answer.settle(id, usd) : { alerts: [] };
+    },
+  };
+  return { gate, reserved, settled };
+}
+
 function deps(overrides: Partial<TurnDeps> = {}): TurnDeps {
   return {
     identity,
@@ -153,6 +176,7 @@ function deps(overrides: Partial<TurnDeps> = {}): TurnDeps {
     gateway: gateway(workspaceLabel),
     model: model([say("Fine.")]),
     decide: createDecide({ linkHosts: ["github.com"] }),
+    spend: spendGate().gate,
     system: "You are the coworker.",
     caps: { maxToolCalls: 5, maxTokens: 100_000, maxMs: 60_000, maxCostUsd: 1 },
     pricing: { inputPerMTok: 1, outputPerMTok: 1, cacheWritePerMTok: 1, cacheReadPerMTok: 1 },
@@ -357,5 +381,109 @@ describe("runChatTurn", () => {
 
     expect(result).toEqual({ kind: "failed", stage: "deliver" });
     expect(log.at(-1)).toMatchObject({ kind: "update", id: "m1", stop: false });
+  });
+
+  it("reserves the turn's cost cap in its channel and records what the loop spent", async () => {
+    const { gate, reserved, settled } = spendGate();
+    const result = await runChatTurn(job, deps({ spend: gate }), live());
+    expect(result.kind).toBe("answered");
+    expect(reserved).toEqual([{ place: { workspaceId: "T1", channelId: "C1" }, usd: 1 }]);
+    // One request of 10 input and 10 output tokens at $1 per million each.
+    expect(settled).toEqual([{ id: 7, usd: 0.00002 }]);
+  });
+
+  it("says the month's limit is reached and reads nothing when the reservation is declined", async () => {
+    const { p, log } = poster();
+    let read = false;
+    const { gate, settled } = spendGate({
+      reserve: async () => ({ ok: false, spentUsd: 99.5, capUsd: 100 }),
+    });
+    const result = await runChatTurn(
+      job,
+      deps({
+        spend: gate,
+        poster: p,
+        thread: {
+          read: async () => {
+            read = true;
+            return [];
+          },
+        },
+      }),
+      live(),
+    );
+    expect(result).toEqual({ kind: "over-budget" });
+    expect(log).toEqual([{ kind: "post", text: OVER_BUDGET_NOTICE, stop: false }]);
+    expect(read).toBe(false);
+    expect(settled).toEqual([]);
+  });
+
+  it("posts a failure notice and runs nothing when the spend cap can't be read", async () => {
+    const { p, log } = poster();
+    const { gate } = spendGate({
+      reserve: async () => {
+        throw new Error("database down");
+      },
+    });
+    const result = await runChatTurn(job, deps({ spend: gate, poster: p }), live());
+    expect(result).toEqual({ kind: "failed", stage: "budget" });
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({ kind: "post", stop: false });
+  });
+
+  it("records nothing spent when the turn fails before the loop", async () => {
+    const { gate, settled } = spendGate();
+    const thread = {
+      read: async (): Promise<never> => {
+        throw new Error("Slack is down");
+      },
+    };
+    const result = await runChatTurn(job, deps({ spend: gate, thread }), live());
+    expect(result).toEqual({ kind: "failed", stage: "thread" });
+    expect(settled).toEqual([{ id: 7, usd: 0 }]);
+  });
+
+  it("records all of the reservation when the loop throws", async () => {
+    const { gate, settled } = spendGate();
+    // A malformed answer throws inside the loop, outside its own error handling.
+    const broken: ModelPort = { send: async () => undefined as unknown as Anthropic.Message };
+    const result = await runChatTurn(job, deps({ spend: gate, model: broken }), live());
+    expect(result).toEqual({ kind: "failed", stage: "run" });
+    expect(settled).toEqual([{ id: 7, usd: 1 }]);
+  });
+
+  it("records nothing spent and throws when the working message can't be posted", async () => {
+    const { gate, settled } = spendGate();
+    const { p } = poster();
+    const failing: ChatPoster = {
+      ...p,
+      post: async () => {
+        throw new Error("Slack is down");
+      },
+    };
+    await expect(runChatTurn(job, deps({ spend: gate, poster: failing }), live())).rejects.toThrow(
+      "Slack is down",
+    );
+    expect(settled).toEqual([{ id: 7, usd: 0 }]);
+  });
+
+  it("passes the alerts a turn's cost reached on, and answers when recording fails", async () => {
+    const alerts: (readonly number[])[] = [];
+    const reached = spendGate({ settle: async () => ({ alerts: [75, 90] }) });
+    await runChatTurn(
+      job,
+      deps({ spend: reached.gate, spendAlert: (percents) => alerts.push(percents) }),
+      live(),
+    );
+    expect(alerts).toEqual([[75, 90]]);
+
+    const broken = spendGate({
+      settle: async () => {
+        throw new Error("database down");
+      },
+    });
+    const result = await runChatTurn(job, deps({ spend: broken.gate }), live());
+    expect(result.kind).toBe("answered");
+    expect(broken.settled).toHaveLength(1);
   });
 });
