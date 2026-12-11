@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { Validator, type OutputUnit, type SchemaDraft } from "@cfworker/json-schema";
 
 import type {
   LabelledField,
@@ -70,7 +70,7 @@ const SEPARATOR = "__";
  * - is written to the audit log, with argument names but not their values.
  *
  * Tools are offered as `<source>__<tool>`. Arguments must be an object that matches the tool's
- * `inputSchema` (`checkArguments`); otherwise nothing is sent to the source. A schema the checker
+ * `inputSchema` (`checkArguments`); otherwise nothing is sent to the source. A schema the validator
  * can't read fails the call closed, as `tool-failed`.
  */
 export function createGateway(config: GatewayConfig): ToolGateway {
@@ -181,35 +181,121 @@ export type ArgumentCheck =
   | { readonly kind: "unreadable-schema" };
 
 /**
- * Checks arguments against a tool's JSON Schema, with zod's interpreter (no generated code). Gives
- * "ok", the problems found (where and what, never the values), or "unreadable-schema" for a schema
- * zod can't read, such as one with `if`/`then` or an external `$ref`.
+ * Checks arguments against a tool's JSON Schema with `@cfworker/json-schema`, a full validator that
+ * interprets the schema (no generated code). Its draft is read from `$schema`; with none, 2020-12,
+ * as MCP says. `format` is enforced.
  *
- * Not covered: a source whose schema's `pattern` is slow to match (the schema is the source's).
+ * Gives "ok"; the problems found; or "unreadable-schema" when the validator throws, as when it
+ * reaches a `$ref` to another document. A problem names where it is and the schema rule it breaks,
+ * never a value: the validator's own messages quote values, so they are not used, and a key in the
+ * arguments that the schema doesn't name is shown as `<key>`.
+ *
+ * Not covered: a source whose schema's `pattern` is slow to match (the schema is the source's), and
+ * OpenAPI's `nullable`, which isn't JSON Schema.
  */
 export function checkArguments(
   inputSchema: Readonly<Record<string, unknown>>,
   args: Readonly<Record<string, unknown>>,
 ): ArgumentCheck {
-  let schema: z.ZodType;
+  let errors: readonly OutputUnit[];
   try {
-    schema = z.fromJSONSchema(inputSchema as Parameters<typeof z.fromJSONSchema>[0]);
+    const result = new Validator(inputSchema, draftOf(inputSchema), false).validate(args);
+    if (result.valid) return { kind: "ok" };
+    errors = result.errors;
   } catch {
     return { kind: "unreadable-schema" };
   }
-  let result;
-  try {
-    result = schema.safeParse(args);
-  } catch {
-    return { kind: "unreadable-schema" };
+  const named = declaredNames(inputSchema);
+  const leaves = errors.filter((error) => !SUMMARY_KEYWORDS.has(error.keyword));
+  const problems = [
+    ...new Set((leaves.length > 0 ? leaves : errors).map((error) => describe(error, named))),
+  ];
+  const shown = problems.slice(0, MAX_ISSUES);
+  const more = problems.length - shown.length;
+  return {
+    kind: "mismatch",
+    problems: shown.join("; ") + (more > 0 ? `; and ${more} more` : ""),
+  };
+}
+
+/** Keywords whose error only says that a part below it failed; that part has its own error. */
+const SUMMARY_KEYWORDS = new Set([
+  "properties",
+  "patternProperties",
+  "additionalProperties",
+  "items",
+  "prefixItems",
+  "additionalItems",
+  "$ref",
+  "$recursiveRef",
+  "$dynamicRef",
+  "allOf",
+]);
+
+function draftOf(schema: Readonly<Record<string, unknown>>): SchemaDraft {
+  const declared = typeof schema.$schema === "string" ? schema.$schema : "";
+  if (declared.includes("draft-04")) return "4";
+  if (declared.includes("draft-06") || declared.includes("draft-07")) return "7";
+  if (declared.includes("2019-09")) return "2019-09";
+  return "2020-12";
+}
+
+function describe(error: OutputUnit, named: ReadonlySet<string>): string {
+  const where = placeOf(error.instanceLocation, named);
+  if (error.keyword === "false") return `${where}: is not allowed`;
+  if (error.keyword === "required") {
+    // The missing name comes from the schema's `required` list, not from the arguments.
+    const missing = /required property "(.*)"/.exec(error.error)?.[1];
+    if (missing !== undefined) return `${where}: is missing "${missing}"`;
   }
-  if (result.success) return { kind: "ok" };
-  const issues = result.error.issues.slice(0, MAX_ISSUES).map((issue) => {
-    const where = issue.path.length === 0 ? "(the arguments)" : issue.path.map(String).join(".");
-    return `${where}: ${issue.message}`;
-  });
-  const more = result.error.issues.length - issues.length;
-  return { kind: "mismatch", problems: issues.join("; ") + (more > 0 ? `; and ${more} more` : "") };
+  return `${where}: breaks the schema's "${error.keyword}" rule`;
+}
+
+/** The instance location as a dotted path, with keys the schema doesn't name hidden. */
+function placeOf(location: string, named: ReadonlySet<string>): string {
+  const segments = location
+    .replace(/^#\/?/, "")
+    .split("/")
+    .filter((segment) => segment !== "");
+  if (segments.length === 0) return "(the arguments)";
+  return segments
+    .map((segment) => {
+      const key = decodeSegment(segment);
+      return /^\d+$/.test(key) || named.has(key) ? key : "<key>";
+    })
+    .join(".");
+}
+
+function decodeSegment(segment: string): string {
+  let decoded = segment;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    // Left as it is; it is shown only if the schema names it.
+  }
+  return decoded.replaceAll("~1", "/").replaceAll("~0", "~");
+}
+
+/** Every property name declared anywhere in the schema. */
+function declaredNames(schema: unknown): Set<string> {
+  const names = new Set<string>();
+  const seen = new Set<unknown>();
+  const walk = (node: unknown): void => {
+    if (typeof node !== "object" || node === null || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const record = node as Record<string, unknown>;
+    const properties = record.properties;
+    if (typeof properties === "object" && properties !== null && !Array.isArray(properties)) {
+      for (const name of Object.keys(properties)) names.add(name);
+    }
+    for (const value of Object.values(record)) walk(value);
+  };
+  walk(schema);
+  return names;
 }
 
 function sameRun(stored: RunToken, given: RunToken): boolean {
