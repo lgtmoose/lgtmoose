@@ -127,8 +127,8 @@ export const OVER_BUDGET_NOTICE =
  * 2. Reserves the turn's cost cap (`caps.maxCostUsd`) from the month's spend cap. When that would
  *    pass the cap, or the cap can't be read, the thread gets a notice and nothing is read. Once
  *    the turn has ended, after its reply, its cost is recorded: what the loop spent, all of the
- *    reservation when the loop threw or may have stopped during a model request (`costOf`), or
- *    nothing when the turn stopped before the loop.
+ *    reservation when the loop threw or ended interrupted, out of time or failed for any reason
+ *    (`costOf`), or nothing when the turn stopped before the loop.
  * 3. Posts the working message with its stop button.
  * 4. Reads the thread, issues the run token and runs the loop, streaming the reply into the
  *    working message while `ReplyStream` allows it.
@@ -336,8 +336,9 @@ async function deliver(
 
 /**
  * What a finished loop spent. The loop counts a model request only once it has answered, so a turn
- * stopped, timed out or failed during a request didn't count what that request had streamed: it
- * counts all of its reservation, at least, as a loop that threw does.
+ * that ended interrupted, out of time or failed may not have counted a request it cut short. Such
+ * a turn counts all of its reservation, at least, as a loop that threw does. That counts high when
+ * no request was cut short: a stop between requests, or a failure such as an unreadable tool list.
  */
 function costOf(status: TurnStatus, countedUsd: number, reservedUsd: number): number {
   const cutShort =
