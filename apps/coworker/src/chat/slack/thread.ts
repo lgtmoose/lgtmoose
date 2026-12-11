@@ -68,10 +68,13 @@ export function createSlackThreadReader(
         throw new Error("The asker's message is not the last in the thread");
       }
 
+      // The asker's message is always a user turn, whatever its subtype (a file, a `/me`).
+      const spoken = upTo.flatMap((message) => {
+        const side = message === last ? ("user" as const) : sideOf(message, options.botUserId);
+        return side === undefined ? [] : [{ message, side }];
+      });
       const turns: Anthropic.MessageParam[] = [];
-      for (const message of upTo.slice(-options.maxMessages)) {
-        const side = sideOf(message, options.botUserId);
-        if (side === undefined) continue;
+      for (const { message, side } of spoken.slice(-Math.max(options.maxMessages, 1))) {
         const text = cut(
           typeof message.text === "string" ? message.text : "",
           options.maxMessageChars,
@@ -93,10 +96,17 @@ export function createSlackThreadReader(
   };
 }
 
+const PERSON_SUBTYPES: ReadonlySet<unknown> = new Set([
+  "thread_broadcast",
+  "file_share",
+  "me_message",
+]);
+
 function sideOf(message: SlackMessage, botUserId: string): "user" | "assistant" | undefined {
   if (message.user === botUserId) return "assistant";
-  // Joins, leaves, topic changes and other apps' posts carry a subtype or a bot id.
-  if (message.subtype !== undefined && message.subtype !== "thread_broadcast") return undefined;
+  // Joins, leaves, topic changes and other apps' posts carry a subtype or a bot id. A person's
+  // own posts may carry one too: a reply also sent to the channel, a file, a `/me`.
+  if (message.subtype !== undefined && !PERSON_SUBTYPES.has(message.subtype)) return undefined;
   if (message.bot_id !== undefined) return undefined;
   return typeof message.user === "string" ? "user" : undefined;
 }

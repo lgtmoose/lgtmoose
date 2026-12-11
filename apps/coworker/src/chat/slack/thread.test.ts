@@ -81,6 +81,44 @@ describe("createSlackThreadReader", () => {
     ]);
   });
 
+  it("keeps the asker's message when it carries a file, and still skips others' system messages", async () => {
+    const { read } = reader([
+      {
+        messages: [
+          { ts: "100.000100", user: "U2", text: "Old question" },
+          { ts: "100.000200", subtype: "channel_join", user: "U3", text: "joined" },
+          { ts: "100.000300", user: "U2", subtype: "file_share", text: "chart" },
+          { ts: "100.000500", user: "U1", subtype: "file_share", text: "What about this?" },
+        ],
+      },
+    ]);
+
+    await expect(read.read(job)).resolves.toEqual([
+      { role: "user", content: "<@U2>: Old question\n\n<@U2>: chart\n\n<@U1>: What about this?" },
+    ]);
+  });
+
+  it("counts the last messages after skipping the ones it doesn't read", async () => {
+    const call = (async () => ({
+      ok: true,
+      messages: [
+        { ts: "100.000100", user: "U2", text: "first" },
+        { ts: "100.000200", bot_id: "B9", text: "app" },
+        { ts: "100.000300", subtype: "channel_join", user: "U3", text: "joined" },
+        { ts: "100.000500", user: "U1", text: "second" },
+      ],
+    })) as SlackCall;
+    const read = createSlackThreadReader(call, {
+      botUserId: "UBOT",
+      maxMessages: 2,
+      maxMessageChars: 40,
+    });
+
+    await expect(read.read(job)).resolves.toEqual([
+      { role: "user", content: "<@U2>: first\n\n<@U1>: second" },
+    ]);
+  });
+
   it("refuses a thread whose last message isn't the asker's", async () => {
     const { read } = reader([{ messages: [{ ts: "100.000100", user: "U2", text: "hi" }] }]);
 

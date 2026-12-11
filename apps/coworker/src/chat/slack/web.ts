@@ -28,8 +28,9 @@ export type SlackCall = <T extends Record<string, unknown>>(
 ) => Promise<T & { readonly ok: true }>;
 
 /**
- * A minimal Slack Web API client (NIC-1423): one POST per call, with the bot token, a JSON body
- * and a time limit. It doesn't retry: a 429 throws with Slack's `Retry-After`, and the caller
+ * A minimal Slack Web API client (NIC-1423): one POST per call, with the bot token, a form body
+ * and a time limit. The body is form-encoded because Slack's read methods, such as
+ * `conversations.replies`, don't read JSON; nested values such as `blocks` are sent as JSON text. It doesn't retry: a 429 throws with Slack's `Retry-After`, and the caller
  * decides. Slack answers most errors with HTTP 200 and `ok: false`, which also throws.
  */
 export function createSlackCall(options: SlackWebOptions): SlackCall {
@@ -45,9 +46,9 @@ export function createSlackCall(options: SlackWebOptions): SlackCall {
         method: "POST",
         headers: {
           authorization: `Bearer ${options.token}`,
-          "content-type": "application/json; charset=utf-8",
+          "content-type": "application/x-www-form-urlencoded; charset=utf-8",
         },
-        body: JSON.stringify(body),
+        body: formBody(body),
         signal: AbortSignal.timeout(Math.max(Math.ceil(options.timeoutMs), 1)),
       });
     } catch (error) {
@@ -55,7 +56,8 @@ export function createSlackCall(options: SlackWebOptions): SlackCall {
       throw new SlackApiError(method, timedOut ? "timeout" : "network");
     }
     if (response.status === 429) {
-      const seconds = Number(response.headers.get("retry-after"));
+      const header = response.headers.get("retry-after");
+      const seconds = header === null || header.trim() === "" ? Number.NaN : Number(header);
       throw new SlackApiError(
         method,
         "ratelimited",
@@ -65,10 +67,31 @@ export function createSlackCall(options: SlackWebOptions): SlackCall {
     if (!response.ok) {
       throw new SlackApiError(method, `http_${response.status}`);
     }
-    const json = (await response.json()) as { ok?: unknown; error?: unknown };
+    let json: { ok?: unknown; error?: unknown };
+    try {
+      json = (await response.json()) as { ok?: unknown; error?: unknown };
+    } catch (error) {
+      const timedOut = error instanceof Error && error.name === "TimeoutError";
+      throw new SlackApiError(method, timedOut ? "timeout" : "invalid_response");
+    }
     if (json.ok !== true) {
       throw new SlackApiError(method, typeof json.error === "string" ? json.error : "unknown");
     }
     return json as T & { readonly ok: true };
   };
+}
+
+function formBody(body: Readonly<Record<string, unknown>>): URLSearchParams {
+  const form = new URLSearchParams();
+  for (const [key, value] of Object.entries(body)) {
+    if (value === undefined) continue;
+    form.set(key, formValue(value));
+  }
+  return form;
+}
+
+function formValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return JSON.stringify(value);
 }
