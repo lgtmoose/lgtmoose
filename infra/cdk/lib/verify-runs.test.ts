@@ -3016,7 +3016,7 @@ describe("the verify workflow (NIC-1357)", () => {
     // Request-response: the workflow keeps the task's ARN, to stop it by.
     expect(start.Resource).toMatch(/:states:::ecs:runTask$/);
     expect(start.Parameters).toMatchObject({
-      "TaskDefinition.$": "$.runTask.arn",
+      "TaskDefinition.$": "$.runTask.family",
       LaunchType: "FARGATE",
       NetworkConfiguration: { AwsvpcConfiguration: { AssignPublicIp: "DISABLED" } },
     });
@@ -3034,9 +3034,12 @@ describe("the verify workflow (NIC-1357)", () => {
         },
       ],
     });
-    // The fixed map: the image prepare names picks its task definition; any other is recorded
-    // as blocked.
+    // The fixed map: the image prepare names picks its task definition's family, with no
+    // revision, so a deploy during a run doesn't take away the revision it named (NIC-1400); any
+    // other image is recorded as blocked.
     const tasks = runTasks(on);
+    const families = tasks.map(({ resource }) => resource.Properties?.Family);
+    expect(families).toEqual([expect.any(String), expect.any(String)]);
     expect(states["RunTask?"]).toEqual({
       Type: "Choice",
       Choices: [
@@ -3049,10 +3052,10 @@ describe("the verify workflow (NIC-1357)", () => {
       Type: "Pass",
       Comment: "node24",
       ResultPath: "$.runTask",
-      Parameters: { arn: `⟪${tasks[0]?.id}⟫` },
+      Parameters: { family: families[0] },
       Next: "StartRunner",
     });
-    expect(states.RunTask2).toMatchObject({ Parameters: { arn: `⟪${tasks[1]?.id}⟫` } });
+    expect(states.RunTask2).toMatchObject({ Parameters: { family: families[1] } });
     expect(states.NoRunTask).toEqual({
       Type: "Pass",
       Parameters: { Error: "no run task for this base image" },
@@ -3106,6 +3109,22 @@ describe("the verify workflow (NIC-1357)", () => {
     expect(listed(passing[0]?.statement.Resource).map((resource) => idOf(resource))).toEqual([
       executionRole,
     ]);
+    // It runs any revision of the run tasks' families, and nothing else (NIC-1400).
+    const running = statementsIn(on)
+      .filter(({ id }) => id.startsWith("VerifyWorkflowStartRunnerPolicy"))
+      .filter(({ statement }) => listed(statement.Action).includes("ecs:RunTask"));
+    expect(running).toHaveLength(1);
+    expect(
+      listed(running[0]?.statement.Resource).map((resource) => canonical(resource, undefined)),
+    ).toEqual(
+      runTasks(on).map(({ resource }) =>
+        expect.stringMatching(
+          new RegExp(
+            `^arn:⟪Partition⟫:ecs:[a-z0-9-]+:\\d{12}:task-definition/${String(resource.Properties?.Family)}:\\*$`,
+          ),
+        ),
+      ),
+    );
   });
 
   it("records a start that gave no task as blocked, through FinishFailed", () => {
