@@ -1,6 +1,14 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CustomResource, Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import {
+  CfnResource,
+  CustomResource,
+  Duration,
+  RemovalPolicy,
+  Stack,
+  Tags,
+  type StackProps,
+} from "aws-cdk-lib";
 import { Alarm, ComparisonOperator, TreatMissingData } from "aws-cdk-lib/aws-cloudwatch";
 import {
   AmazonLinuxCpuType,
@@ -28,11 +36,11 @@ import {
   PostgresEngineVersion,
   StorageType,
 } from "aws-cdk-lib/aws-rds";
-import { Secret } from "aws-cdk-lib/aws-secretsmanager";
+import { CfnSecret, Secret } from "aws-cdk-lib/aws-secretsmanager";
 import { Queue, QueueEncryption } from "aws-cdk-lib/aws-sqs";
 import { Provider } from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
-import { hashDirectory } from "./data-stack.js";
+import { FREE_STORAGE_ALARM_BYTES, hashDirectory } from "./data-stack.js";
 import { lgtmooseFunction } from "./lambda.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -184,6 +192,28 @@ export class CoworkerStack extends Stack {
     });
     const databaseSecret = this.database.secret;
     if (databaseSecret === undefined) throw new Error("the coworker database has no secret");
+    // The database outlives the stack as a snapshot, so its credential must too, as the
+    // reviewer's does (data-stack.ts). `database.secret` is the target attachment, so retain the
+    // generated CfnSecret itself. With --purge there's no snapshot left for it to unlock.
+    const generatedSecret = this.database.node.findAll().find((c) => c instanceof CfnSecret);
+    if (!(generatedSecret instanceof CfnSecret)) throw new Error("generated secret not found");
+    generatedSecret.applyRemovalPolicy(purge ? RemovalPolicy.DESTROY : RemovalPolicy.RETAIN);
+    Tags.of(generatedSecret).add("lgtmoose:stack", this.stackName);
+    // Pair the database, and through copied tags its final snapshot, with the secret that
+    // unlocks it, by the secret's own ARN (the attachment's would make a dependency cycle).
+    const databaseResource = this.database.node.defaultChild;
+    if (databaseResource instanceof CfnResource) {
+      Tags.of(databaseResource).add("lgtmoose:credentials-secret", generatedSecret.ref);
+    }
+    new Alarm(this, "DatabaseStorageAlarm", {
+      alarmDescription:
+        "The coworker's database has under 2 GiB of free storage. Storage grows on its own up to 50 GiB; past that, raise maxAllocatedStorage.",
+      metric: this.database.metricFreeStorageSpace({ period: Duration.minutes(5) }),
+      threshold: FREE_STORAGE_ALARM_BYTES,
+      comparisonOperator: ComparisonOperator.LESS_THAN_THRESHOLD,
+      evaluationPeriods: 1,
+      treatMissingData: TreatMissingData.NOT_BREACHING,
+    });
 
     const databaseEnvironment = {
       COWORKER_DATABASE_NAME,
