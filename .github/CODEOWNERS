@@ -11,6 +11,7 @@
 /apps/coworker/src/gateway/ @nickmeulen
 /apps/coworker/src/audience/ @nickmeulen
 /apps/coworker/src/links/ @nickmeulen
+/apps/coworker/src/reply/ @nickmeulen
 # The write path: approval cards (NIC-1437), write tools (NIC-1438), the writes-off switch (NIC-1441).
 /apps/coworker/src/approvals/ @nickmeulen
 /apps/coworker/src/writes/ @nickmeulen
