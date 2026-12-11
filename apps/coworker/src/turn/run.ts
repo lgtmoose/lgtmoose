@@ -10,6 +10,7 @@ import type {
   TurnJob,
 } from "../contracts/index.js";
 import type { SlackReply } from "../links/index.js";
+import type { Reservation, SpendPlace } from "../model/index.js";
 import { resolveAudience, type AudienceSource } from "../audience/index.js";
 import { resolvePrincipal, type IdentitySource } from "../identity/index.js";
 import {
@@ -68,6 +69,12 @@ export interface RunIssuer {
   issue(principal: RunToken["principal"], expiresAt: Date): Promise<RunToken>;
 }
 
+/** The organisation's monthly spend cap (`createSpendBudget`, NIC-1491). */
+export interface SpendGate {
+  reserve(place: SpendPlace, reserveUsd: number): Promise<Reservation>;
+  settle(id: number, costUsd: number): Promise<{ readonly alerts: readonly number[] }>;
+}
+
 export interface TurnDeps {
   readonly identity: IdentitySource;
   readonly audience: AudienceSource;
@@ -77,6 +84,12 @@ export interface TurnDeps {
   readonly gateway: ToolGateway;
   readonly model: ModelPort;
   readonly decide: Decide;
+  readonly spend: SpendGate;
+  /**
+   * Called with the alert percents a turn's cost reached for the first time this month. The turn
+   * waits for it; an error from it is dropped, and that alert isn't offered again.
+   */
+  readonly spendAlert?: (percents: readonly number[]) => void | Promise<void>;
   readonly system: string;
   readonly caps: TurnCaps;
   readonly pricing: Pricing;
@@ -90,24 +103,36 @@ export interface TurnDeps {
 
 export type TurnResult =
   | { readonly kind: "refused-asker"; readonly reason: string }
+  /** The month's spend cap would be passed, so the turn didn't start: the thread says so. */
+  | { readonly kind: "over-budget" }
   | { readonly kind: "answered"; readonly status: TurnStatus; readonly delivery: ReplyPlan["kind"] }
   /** Something failed outside the model loop: the working message says so. */
   | { readonly kind: "failed"; readonly stage: Stage };
 
-/** Where a turn failed: reading the thread, starting the run, the loop, or posting the reply. */
-type Stage = "thread" | "start" | "run" | "deliver";
+/**
+ * Where a turn failed: checking the spend cap, reading the thread, starting the run, the loop, or
+ * posting the reply.
+ */
+type Stage = "budget" | "thread" | "start" | "run" | "deliver";
 
 const FAILED_NOTICE = "_Something went wrong, so I stopped. Try again in a moment._";
+export const OVER_BUDGET_NOTICE =
+  "_I've reached this month's spending limit, so I can't answer now. An admin can raise the limit._";
 
 /**
  * Runs one chat turn from its job to its reply (NIC-1423):
  *
  * 1. Finds who asked (`resolvePrincipal`). Anyone it refuses gets its reply in the thread, and
  *    nothing is read.
- * 2. Posts the working message with its stop button.
- * 3. Reads the thread, issues the run token and runs the loop, streaming the reply into the
+ * 2. Reserves the turn's cost cap (`caps.maxCostUsd`) from the month's spend cap. When that would
+ *    pass the cap, or the cap can't be read, the thread gets a notice and nothing is read. Once
+ *    the turn has ended, after its reply, its cost is recorded: what the loop spent, all of the
+ *    reservation when the loop threw or ended interrupted, out of time or failed for any reason
+ *    (`costOf`), or nothing when the turn stopped before the loop.
+ * 3. Posts the working message with its stop button.
+ * 4. Reads the thread, issues the run token and runs the loop, streaming the reply into the
  *    working message while `ReplyStream` allows it.
- * 4. Reads who can see the thread again, now, and posts the finished reply where `planReply`
+ * 5. Reads who can see the thread again, now, and posts the finished reply where `planReply`
  *    says: the thread, a DM with a notice in the thread, or only a refusal. A turn that stopped
  *    early says why after its text. If the audience can't be read, the thread isn't used.
  *
@@ -125,7 +150,6 @@ export async function runChatTurn(
     userId: job.userId,
   };
   const where: ThreadRef = { channelId: job.channelId, threadId: job.threadId };
-  const workspace = { platform: job.platform, workspaceId: job.workspaceId };
 
   const asker = await resolvePrincipal(deps.identity, account);
   if (!asker.ok) {
@@ -133,6 +157,63 @@ export async function runChatTurn(
     return { kind: "refused-asker", reason: asker.reason };
   }
   const principal = asker.principal;
+
+  let reservation: Reservation;
+  try {
+    reservation = await deps.spend.reserve(
+      { workspaceId: job.workspaceId, channelId: job.channelId },
+      deps.caps.maxCostUsd,
+    );
+  } catch {
+    await deps.poster.post(where, noticeReply(FAILED_NOTICE));
+    return { kind: "failed", stage: "budget" };
+  }
+  if (!reservation.ok) {
+    await deps.poster.post(where, noticeReply(OVER_BUDGET_NOTICE));
+    return { kind: "over-budget" };
+  }
+  // What the turn spent, recorded once it has answered, so a slow database can't hold the reply.
+  const spent = { usd: 0 };
+  try {
+    return await answer(job, deps, interrupt, { principal, account, where, now, spent });
+  } finally {
+    await settle(deps, reservation.id, spent.usd);
+  }
+}
+
+/** Records a turn's cost and passes on the alerts it reached. Never throws. */
+async function settle(deps: TurnDeps, id: number, costUsd: number): Promise<void> {
+  let alerts: readonly number[];
+  try {
+    ({ alerts } = await deps.spend.settle(id, costUsd));
+  } catch {
+    // The reservation keeps counting in full, so the cap errs toward spending less.
+    return;
+  }
+  if (alerts.length === 0 || deps.spendAlert === undefined) return;
+  try {
+    await deps.spendAlert(alerts);
+  } catch {
+    // Sending alerts is the caller's job; a failure here must not fail the turn.
+  }
+}
+
+interface Started {
+  readonly principal: RunToken["principal"];
+  readonly account: ChatAccount;
+  readonly where: ThreadRef;
+  readonly now: () => number;
+  /** What the turn spent, which `runChatTurn` records against its reservation at the end. */
+  readonly spent: { usd: number };
+}
+
+async function answer(
+  job: TurnRequest,
+  deps: TurnDeps,
+  interrupt: AbortSignal,
+  { principal, account, where, now, spent }: Started,
+): Promise<TurnResult> {
+  const workspace = { platform: job.platform, workspaceId: job.workspaceId };
   const workingId = await deps.poster.post(where, workingMessage(job.messageId));
   const fail = async (stage: Stage): Promise<TurnResult> => {
     await deps.poster
@@ -189,9 +270,12 @@ export async function runChatTurn(
       now,
     });
   } catch {
+    // What the loop spent before it threw is unknown, so all of the reservation counts.
+    spent.usd = deps.caps.maxCostUsd;
     await stream.finish(deps.previewSettleMs);
     return fail("run");
   }
+  spent.usd = costOf(outcome.status, outcome.usage.costUsd, deps.caps.maxCostUsd);
   await stream.finish(deps.previewSettleMs);
 
   let audience: AudienceMember[] = [];
@@ -248,6 +332,20 @@ async function deliver(
       await poster.update(job.channelId, workingId, plan.threadNotice);
       return;
   }
+}
+
+/**
+ * What a finished loop spent. The loop counts a model request only once it has answered, so a turn
+ * that ended interrupted, out of time or failed may not have counted a request it cut short. Such
+ * a turn counts all of its reservation, at least, as a loop that threw does. That counts high when
+ * no request was cut short: a stop between requests, or a failure such as an unreadable tool list.
+ */
+function costOf(status: TurnStatus, countedUsd: number, reservedUsd: number): number {
+  const cutShort =
+    status.kind === "interrupted" ||
+    status.kind === "failed" ||
+    (status.kind === "capped" && status.cap === "time");
+  return cutShort ? Math.max(countedUsd, reservedUsd) : countedUsd;
 }
 
 /** The resources that source-access labels name, once each. */
