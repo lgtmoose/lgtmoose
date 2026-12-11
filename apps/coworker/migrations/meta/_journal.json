@@ -8,6 +8,13 @@
       "when": 1797009025926,
       "tag": "0000_turn-queue",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797025555569,
+      "tag": "0001_spend-budget",
+      "breakpoints": true
     }
   ]
 }
