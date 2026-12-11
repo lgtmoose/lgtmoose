@@ -24,9 +24,13 @@ export async function ensureGatewayRole(
   const secret = pg.escapeLiteral(password);
   const exists = await client.query("select 1 from pg_roles where rolname = $1", [role]);
   if (exists.rowCount === 0) {
-    await client.query(`create role ${name} login password ${secret}`);
+    await client.query(
+      `create role ${name} login nosuperuser nocreatedb nocreaterole nobypassrls password ${secret}`,
+    );
   } else {
-    await client.query(`alter role ${name} login password ${secret}`);
+    await client.query(
+      `alter role ${name} login nosuperuser nocreatedb nocreaterole nobypassrls password ${secret}`,
+    );
   }
   await client.query(`revoke all on all tables in schema public from ${name}`);
   await client.query(`revoke all on all sequences in schema public from ${name}`);
@@ -38,4 +42,5 @@ export async function ensureGatewayRole(
     `grant select (id, tenant_id, queue, dedupe_id) on table job_queue to ${name}`,
   );
   await client.query(`grant usage on sequence job_queue_id_seq to ${name}`);
+  await client.query(`grant execute on function lgtmoose_current_tenant_id() to ${name}`);
 }

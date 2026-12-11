@@ -10,6 +10,7 @@ export {
   type PostgresExecutions,
   type QueuedMessage,
 } from "./local.js";
+export { APP_ROLE, ensureAppRole } from "./app-role.js";
 export { GATEWAY_ROLE, ensureGatewayRole } from "./gateway-role.js";
 export {
   DASHBOARD_REPORT_VIEW,

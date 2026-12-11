@@ -1,11 +1,17 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { and, cosineDistance, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { APP_ROLE, ensureAppRole } from "./app-role.js";
+import { ensureDashboardRole } from "./dashboard-role.js";
+import { ensureGatewayRole } from "./gateway-role.js";
 import { MIGRATIONS_FOLDER } from "./migrate.js";
 import * as schema from "./schema.js";
+import { withTenant } from "./tenant.js";
 
 const {
   DEFAULT_TENANT_ID,
@@ -525,5 +531,118 @@ describe("schema", () => {
       ),
       /expected 1024 dimensions/,
     );
+  });
+
+  it("enables and forces tenant_isolation RLS across all 27 tenant-owned tables only", async () => {
+    const rlsTables = await client.query<{
+      relname: string;
+      relrowsecurity: boolean;
+      relforcerowsecurity: boolean;
+    }>(
+      `select c.relname, c.relrowsecurity, c.relforcerowsecurity
+       from pg_class c
+       join pg_namespace n on n.oid = c.relnamespace
+       where n.nspname = 'public' and c.relkind = 'r'
+       order by c.relname`,
+    );
+    const enabled = rlsTables.rows
+      .filter((row) => row.relrowsecurity && row.relforcerowsecurity)
+      .map((row) => row.relname);
+    expect(enabled).toEqual([
+      "artifacts",
+      "dashboard_sessions",
+      "dispatched_executions",
+      "feedback",
+      "files_reviewed",
+      "finding_events",
+      "findings",
+      "job_queue",
+      "learning_bootstrap_items",
+      "learning_bootstraps",
+      "learning_events",
+      "learning_sync_checks",
+      "learning_syncs",
+      "learnings",
+      "local_executions",
+      "named_check_decisions",
+      "named_check_overrides",
+      "pending_replies",
+      "provider_cooldowns",
+      "provider_usage",
+      "pull_request_dispatches",
+      "pull_requests",
+      "review_runs",
+      "setting_events",
+      "settings",
+      "spend_ledger",
+      "verify_runs",
+    ]);
+
+    const disabled = rlsTables.rows
+      .filter((row) => !row.relrowsecurity && !row.relforcerowsecurity)
+      .map((row) => row.relname);
+    expect(disabled).toEqual(["local_runners", "local_schedules", "tenants"]);
+
+    const policies = await client.query<{ tablename: string; policyname: string }>(
+      `select tablename, policyname from pg_policies where schemaname = 'public' order by tablename`,
+    );
+    expect(policies.rows).toHaveLength(27);
+    expect(policies.rows.every((row) => row.policyname === "tenant_isolation")).toBe(true);
+
+    const unset = await client.query<{ id: string | null }>(
+      `select lgtmoose_current_tenant_id() as id`,
+    );
+    expect(unset.rows[0]?.id).toBeNull();
+
+    const active = await withTenant(db, DEFAULT_TENANT_ID, async (tx) => {
+      const res = (await tx.execute(sql`select lgtmoose_current_tenant_id() as id`)) as unknown as {
+        rows: { id: string | null }[];
+      };
+      return res.rows[0]?.id ?? null;
+    });
+    expect(active).toBe(DEFAULT_TENANT_ID);
+  });
+
+  it("enforces NOSUPERUSER and NOBYPASSRLS across role helpers", async () => {
+    const queries: string[] = [];
+    let rowCount = 0;
+    const fakeClient = {
+      async query(text: string) {
+        queries.push(text);
+        return { rowCount, rows: [] };
+      },
+    } as unknown as Parameters<typeof ensureAppRole>[0];
+    await expect(ensureAppRole(fakeClient, "short")).rejects.toThrow(/16\+ characters/);
+    await ensureAppRole(fakeClient, "very-strong-app-password-123");
+    await ensureDashboardRole(fakeClient, "very-strong-dash-password-123", {
+      reportKey: "feedback/report.json",
+    });
+    await ensureGatewayRole(fakeClient, "very-strong-gw-password-123");
+
+    rowCount = 1;
+    await ensureAppRole(fakeClient, "very-strong-app-password-123");
+    await ensureDashboardRole(fakeClient, "very-strong-dash-password-123", {
+      reportKey: "feedback/report.json",
+    });
+    await ensureGatewayRole(fakeClient, "very-strong-gw-password-123");
+
+    const roleStatements = queries.filter(
+      (q) => q.startsWith("create role ") || q.startsWith("alter role "),
+    );
+    expect(roleStatements).toHaveLength(6);
+    for (const stmt of roleStatements) {
+      expect(stmt).toContain("nosuperuser");
+      expect(stmt).toContain("nocreatedb");
+      expect(stmt).toContain("nocreaterole");
+      expect(stmt).toContain("nobypassrls");
+    }
+    expect(queries.some((q) => q.includes(`create role "${APP_ROLE}"`))).toBe(true);
+
+    const sql0050 = readFileSync(
+      join(MIGRATIONS_FOLDER, "0050_rls-and-security-definer.sql"),
+      "utf8",
+    );
+    expect(sql0050).not.toMatch(/\bbypassrls\b/i);
+    expect(sql0050).toContain("FORCE ROW LEVEL SECURITY");
   });
 });

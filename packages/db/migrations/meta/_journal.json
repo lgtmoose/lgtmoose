@@ -344,6 +344,13 @@
       "when": 1797001271893,
       "tag": "0049_tenants-and-tenant-id",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1797031769622,
+      "tag": "0050_rls-and-security-definer",
+      "breakpoints": true
     }
   ]
 }

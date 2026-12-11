@@ -61,18 +61,27 @@ export async function ensureDashboardRole(
   const secret = pg.escapeLiteral(password);
   const exists = await client.query("select 1 from pg_roles where rolname = $1", [role]);
   if (exists.rowCount === 0) {
-    await client.query(`create role ${name} login password ${secret}`);
+    await client.query(
+      `create role ${name} login nosuperuser nocreatedb nocreaterole nobypassrls password ${secret}`,
+    );
   } else {
-    await client.query(`alter role ${name} login password ${secret}`);
+    await client.query(
+      `alter role ${name} login nosuperuser nocreatedb nocreaterole nobypassrls password ${secret}`,
+    );
   }
-  // A view runs with its owner's rights: the role reads this row of `artifacts` and no other.
+  // A view runs with its owner's rights: the role reads this row of `artifacts` and no other,
+  // scoped explicitly to the active tenant (`lgtmoose_current_tenant_id()`).
   await client.query(
     `create or replace view ${DASHBOARD_REPORT_VIEW} as
-       select body, updated_at from artifacts where key = ${pg.escapeLiteral(options.reportKey)}`,
+       select body, updated_at from artifacts
+       where key = ${pg.escapeLiteral(options.reportKey)}
+         and tenant_id = lgtmoose_current_tenant_id()`,
   );
   await client.query(
     `create or replace view ${DASHBOARD_VERIFY_PLAN_VIEW} as
-       select key, body from artifacts where key like 'runs/heads/%/verify-plan.json'`,
+       select key, body from artifacts
+       where key like 'runs/heads/%/verify-plan.json'
+         and tenant_id = lgtmoose_current_tenant_id()`,
   );
   await client.query(`revoke all on all tables in schema public from ${name}`);
   await client.query(`revoke all on all sequences in schema public from ${name}`);
@@ -99,6 +108,7 @@ export async function ensureDashboardRole(
   );
   await client.query(`grant select on table ${DASHBOARD_REPORT_VIEW} to ${name}`);
   await client.query(`grant select on table ${DASHBOARD_VERIFY_PLAN_VIEW} to ${name}`);
+  await client.query(`grant execute on function lgtmoose_current_tenant_id() to ${name}`);
   // Answering a finding (NIC-1140): only through these two functions (migrations 0026 and 0028), which
   // allow one transition each on LGTMoose's own open or outdated findings and write its event.
   // No write on `findings` or `finding_events` itself. Whether a person may answer is decided
