@@ -246,7 +246,7 @@ async function removeRoot(root: string): Promise<void> {
 
 /**
  * Copies the checkout at `cwd` into the run's `root` (see `copyWorkspace`), returning the copy's
- * real path, which is the CLI's working directory and its read allowlist. A failure is a
+ * real path, which is the CLI's working directory and its read boundary. A failure is a
  * `process` HarnessError.
  */
 async function copyCheckout(

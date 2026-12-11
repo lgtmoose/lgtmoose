@@ -30,7 +30,7 @@ import {
   MAX_GROK_BUILD_PROMPT_BYTES,
   type GrokBuildHarnessOptions,
 } from "./adapter.js";
-import { GROK_BUILD_DENIED_TOOLS, grokBuildPermissions } from "./policy.js";
+import { GROK_BUILD_DENIED_TOOLS, grokBuildCliConfig, grokBuildPermissions } from "./policy.js";
 import type * as Workspace from "./workspace.js";
 import { copyWorkspace } from "./workspace.js";
 
@@ -278,6 +278,7 @@ describe("GrokBuildHarness", () => {
     const [call] = await fake!.calls();
     const config = JSON.parse(call?.cliConfig ?? "{}") as {
       permissions?: { allow: string[]; deny: string[] };
+      sandbox?: { readBoundary?: string };
     };
     const workspace = call?.cwd ?? "";
     expect(workspace.startsWith(await realpath(tmpRoot))).toBe(true);
@@ -286,6 +287,20 @@ describe("GrokBuildHarness", () => {
     expect(config.permissions?.deny).toEqual(
       expect.arrayContaining([...GROK_BUILD_DENIED_TOOLS, "Read(/proc/**)", "Read(~/**)"]),
     );
+    // Without it the CLI's read boundary is "system", where only a deny rule blocks a read.
+    expect(config.sandbox).toEqual({ readBoundary: "workspace" });
+  });
+
+  it("writes the CLI config with the workspace read boundary", () => {
+    const config = JSON.parse(grokBuildCliConfig("/tmp/lgtmoose-grok-build-x/checkout")) as Record<
+      string,
+      unknown
+    >;
+    // The pinned CLI replaces a config holding a value it rejects with its defaults, deny rules
+    // and all, so pin the shape it was checked with.
+    expect(Object.keys(config).sort()).toEqual(["editor", "permissions", "sandbox", "version"]);
+    expect(config.sandbox).toEqual({ readBoundary: "workspace" });
+    expect(config.permissions).toEqual(grokBuildPermissions("/tmp/lgtmoose-grok-build-x/checkout"));
   });
 
   it("denies the roots that don't hold the workspace, and no root that does", () => {
