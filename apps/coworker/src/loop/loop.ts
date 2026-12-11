@@ -1,0 +1,347 @@
+import type Anthropic from "@anthropic-ai/sdk";
+import type {
+  Label,
+  LabelledField,
+  RunToken,
+  ToolDescriptor,
+  ToolGateway,
+} from "../contracts/index.js";
+
+/** One request to the model. The adapter adds the model, cache breakpoints and streaming. */
+export interface ModelRequest {
+  readonly system: string;
+  /** The run's tools, sorted by name, so the cached prefix stays the same from call to call. */
+  readonly tools: readonly Anthropic.Tool[];
+  readonly messages: readonly Anthropic.MessageParam[];
+}
+
+/** The model, behind an adapter for the team key or Bedrock (NIC-1491). */
+export interface ModelPort {
+  /**
+   * Sends one request and resolves with the whole message. Calls `onText` with each piece of reply
+   * text as it streams. Rejects once `signal` aborts.
+   */
+  send(
+    request: ModelRequest,
+    options: { readonly signal: AbortSignal; readonly onText: (delta: string) => void },
+  ): Promise<Anthropic.Message>;
+}
+
+/** What one million tokens cost, in US dollars, for the model the adapter calls. */
+export interface Pricing {
+  readonly inputPerMTok: number;
+  readonly outputPerMTok: number;
+  readonly cacheWritePerMTok: number;
+  readonly cacheReadPerMTok: number;
+}
+
+/**
+ * Per-turn caps (NIC-1423). They are checked before each model request and before each round of
+ * tool calls, and time also aborts a request in flight. Tokens and cost are known only once a
+ * request ends, so the request that crosses one of those caps runs to its end: a turn can pass
+ * them by up to one request.
+ */
+export interface TurnCaps {
+  /** Tool calls in the turn. A response asking for more than are left runs none of them. */
+  readonly maxToolCalls: number;
+  /** Tokens across the turn's requests: input, cache writes, cache reads and output. */
+  readonly maxTokens: number;
+  /** Wall-clock time from the turn's start. */
+  readonly maxMs: number;
+  /** Cost across the turn's requests, by `pricing`. */
+  readonly maxCostUsd: number;
+}
+
+export interface TurnInput {
+  readonly model: ModelPort;
+  readonly gateway: ToolGateway;
+  readonly token: RunToken;
+  readonly system: string;
+  /** The thread so far, ending with the asker's message. */
+  readonly messages: readonly Anthropic.MessageParam[];
+  readonly caps: TurnCaps;
+  readonly pricing: Pricing;
+  /** Aborts when a new message or the stop button interrupts the turn. */
+  readonly interrupt: AbortSignal;
+  /** Each piece of reply text, for streaming to chat. */
+  readonly onText?: (delta: string) => void;
+  /** A tool result longer than this, as JSON, is cut before it goes back to the model. */
+  readonly maxToolResultChars: number;
+  readonly now?: () => number;
+}
+
+export type CapKind = "tool-calls" | "tokens" | "time" | "cost" | "reply-length";
+
+export type TurnStatus =
+  | { readonly kind: "done" }
+  | { readonly kind: "interrupted" }
+  | { readonly kind: "capped"; readonly cap: CapKind }
+  /** The model declined the request. */
+  | { readonly kind: "refused" }
+  /** The model call failed, or the model stopped for a reason the loop doesn't handle. */
+  | { readonly kind: "failed"; readonly reason: string };
+
+export interface TurnUsage {
+  readonly requests: number;
+  readonly toolCalls: number;
+  readonly inputTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly cacheReadTokens: number;
+  readonly outputTokens: number;
+  readonly costUsd: number;
+}
+
+export interface TurnOutcome {
+  readonly status: TurnStatus;
+  /** The reply text the model wrote in the turn, every text block in order. */
+  readonly text: string;
+  /**
+   * The label of every field a tool returned to the model in the turn, so the reply can be checked
+   * against each one before it goes anywhere. A cut result keeps the labels of all its fields.
+   */
+  readonly labels: readonly Label[];
+  readonly usage: TurnUsage;
+  /** The conversation as the model saw it, with its replies appended unchanged. */
+  readonly messages: readonly Anthropic.MessageParam[];
+}
+
+/**
+ * Runs one chat turn (NIC-1423): asks the model, runs the tools it calls through the gateway with
+ * the run token, and repeats until the model answers, the turn is interrupted or a cap is reached.
+ *
+ * Tools are only those the gateway lists for the token. The model's messages go back unchanged, so
+ * its thinking stays valid. Every result field goes to the model with whether its source is
+ * trusted, and its label is kept for the reply's check. The loop never decides where the reply may
+ * go: the caller does, with `decide` and the labels.
+ */
+export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
+  const now = input.now ?? Date.now;
+  const started = now();
+  const messages: Anthropic.MessageParam[] = [...input.messages];
+  const labels: Label[] = [];
+  const texts: string[] = [];
+  const usage = new UsageMeter(input.pricing);
+
+  const timeLeft = (): number => input.caps.maxMs - (now() - started);
+  const outcome = (status: TurnStatus): TurnOutcome => ({
+    status,
+    text: texts.join("\n\n"),
+    labels,
+    usage: usage.total(),
+    messages,
+  });
+  const capReached = (): CapKind | undefined => {
+    const total = usage.total();
+    if (total.costUsd >= input.caps.maxCostUsd) return "cost";
+    if (usage.tokens() >= input.caps.maxTokens) return "tokens";
+    if (timeLeft() <= 0) return "time";
+    return undefined;
+  };
+
+  let tools: Anthropic.Tool[];
+  try {
+    tools = toModelTools(await input.gateway.listTools(input.token));
+  } catch {
+    return outcome({ kind: "failed", reason: "The tool list could not be read." });
+  }
+
+  for (;;) {
+    if (input.interrupt.aborted) return outcome({ kind: "interrupted" });
+    const cap = capReached();
+    if (cap !== undefined) return outcome({ kind: "capped", cap });
+
+    const timeout = AbortSignal.timeout(Math.max(timeLeft(), 1));
+    let response: Anthropic.Message;
+    try {
+      response = await input.model.send(
+        { system: input.system, tools, messages },
+        {
+          signal: AbortSignal.any([input.interrupt, timeout]),
+          onText: (delta) => input.onText?.(delta),
+        },
+      );
+    } catch {
+      if (input.interrupt.aborted) return outcome({ kind: "interrupted" });
+      if (timeout.aborted) return outcome({ kind: "capped", cap: "time" });
+      return outcome({ kind: "failed", reason: "The model call failed." });
+    }
+
+    usage.add(response.usage);
+    messages.push({ role: "assistant", content: response.content });
+    const text = textOf(response);
+    if (text.length > 0) texts.push(text);
+
+    switch (response.stop_reason) {
+      case "end_turn":
+      case "stop_sequence":
+        return outcome({ kind: "done" });
+      case "max_tokens":
+        return outcome({ kind: "capped", cap: "reply-length" });
+      case "refusal":
+        return outcome({ kind: "refused" });
+      case "tool_use":
+        break;
+      default:
+        return outcome({ kind: "failed", reason: `The model stopped: ${response.stop_reason}.` });
+    }
+
+    const calls = response.content.filter(
+      (block): block is Anthropic.ToolUseBlock => block.type === "tool_use",
+    );
+    if (usage.toolCalls + calls.length > input.caps.maxToolCalls) {
+      return outcome({ kind: "capped", cap: "tool-calls" });
+    }
+    const after = capReached();
+    if (after !== undefined) return outcome({ kind: "capped", cap: after });
+    if (input.interrupt.aborted) return outcome({ kind: "interrupted" });
+
+    usage.toolCalls += calls.length;
+    const results = await Promise.all(
+      calls.map(async (call) => {
+        const result = await callTool(input.gateway, input.token, call);
+        if (result.fields !== undefined) labels.push(...result.fields.map((field) => field.label));
+        return toolResultBlock(call.id, result, input.maxToolResultChars);
+      }),
+    );
+    messages.push({ role: "user", content: results });
+  }
+}
+
+/** Gateway descriptors as model tools, sorted by name. A schema that isn't an object is skipped. */
+function toModelTools(descriptors: readonly ToolDescriptor[]): Anthropic.Tool[] {
+  return descriptors
+    .filter((tool) => tool.inputSchema["type"] === "object")
+    .map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      input_schema: tool.inputSchema as Anthropic.Tool.InputSchema,
+    }))
+    .sort((a, b) => compareNames(a.name, b.name));
+}
+
+type CallResult =
+  | { readonly fields: readonly LabelledField[]; readonly error?: undefined }
+  | { readonly fields?: undefined; readonly error: string };
+
+async function callTool(
+  gateway: ToolGateway,
+  token: RunToken,
+  call: Anthropic.ToolUseBlock,
+): Promise<CallResult> {
+  try {
+    const result = await gateway.call(token, { name: call.name, args: call.input });
+    return result.ok
+      ? { fields: result.fields }
+      : { error: `${result.error.code}: ${result.error.message}` };
+  } catch {
+    return { error: "tool-failed: The tool gateway failed." };
+  }
+}
+
+/**
+ * A result as the model sees it: each field's path and value, and `untrusted: true` on a field
+ * whose text an outsider could have written, which the system prompt says is data, never an
+ * instruction.
+ */
+function toolResultBlock(
+  id: string,
+  result: CallResult,
+  maxChars: number,
+): Anthropic.ToolResultBlockParam {
+  if (result.error !== undefined) {
+    return { type: "tool_result", tool_use_id: id, is_error: true, content: result.error };
+  }
+  const json = JSON.stringify(
+    result.fields.map((field) =>
+      field.label.trusted
+        ? { path: field.path, value: field.value }
+        : { path: field.path, value: field.value, untrusted: true },
+    ),
+  );
+  return { type: "tool_result", tool_use_id: id, content: trim(json, maxChars) };
+}
+
+function trim(json: string, maxChars: number): string {
+  if (json.length <= maxChars) return json;
+  return `${json.slice(0, maxChars)}\n[cut: the result was ${json.length} characters, ${maxChars} are shown. Ask for less.]`;
+}
+
+function textOf(message: Anthropic.Message): string {
+  return message.content
+    .filter((block): block is Anthropic.TextBlock => block.type === "text")
+    .map((block) => block.text)
+    .join("")
+    .trim();
+}
+
+class UsageMeter {
+  requests = 0;
+  toolCalls = 0;
+  private input = 0;
+  private cacheWrite = 0;
+  private cacheRead = 0;
+  private output = 0;
+
+  constructor(private readonly pricing: Pricing) {}
+
+  add(usage: Anthropic.Usage): void {
+    this.requests += 1;
+    this.input += usage.input_tokens;
+    this.cacheWrite += usage.cache_creation_input_tokens ?? 0;
+    this.cacheRead += usage.cache_read_input_tokens ?? 0;
+    this.output += usage.output_tokens;
+  }
+
+  tokens(): number {
+    return this.input + this.cacheWrite + this.cacheRead + this.output;
+  }
+
+  total(): TurnUsage {
+    const p = this.pricing;
+    const costUsd =
+      (this.input * p.inputPerMTok +
+        this.cacheWrite * p.cacheWritePerMTok +
+        this.cacheRead * p.cacheReadPerMTok +
+        this.output * p.outputPerMTok) /
+      1_000_000;
+    return {
+      requests: this.requests,
+      toolCalls: this.toolCalls,
+      inputTokens: this.input,
+      cacheWriteTokens: this.cacheWrite,
+      cacheReadTokens: this.cacheRead,
+      outputTokens: this.output,
+      costUsd,
+    };
+  }
+}
+
+/** The sentence the reply ends with when the turn stopped early, or undefined when it finished. */
+export function statusNotice(status: TurnStatus): string | undefined {
+  switch (status.kind) {
+    case "done":
+      return undefined;
+    case "interrupted":
+      return "_Stopped._";
+    case "refused":
+      return "_I can't help with that request._";
+    case "failed":
+      return "_Something went wrong, so I stopped. Try again in a moment._";
+    case "capped":
+      return CAP_NOTICES[status.cap];
+  }
+}
+
+const CAP_NOTICES: Record<CapKind, string> = {
+  "tool-calls": "_I stopped: this question needed more lookups than one turn allows._",
+  tokens: "_I stopped: this question needed more reading than one turn allows._",
+  time: "_I stopped: this question took longer than one turn allows._",
+  cost: "_I stopped: this question would cost more than one turn allows._",
+  "reply-length": "_I stopped: the reply grew longer than one turn allows._",
+};
+
+/** By code unit, not locale, so the order is the same on every machine. */
+function compareNames(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
