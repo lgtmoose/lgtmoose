@@ -27,7 +27,7 @@ interface RunRow {
  * is the gateway's `RunStore`. A token is only as good as its row: the gateway compares the two
  * and refuses a token that differs or has expired.
  *
- * Not covered: deleting runs once they have expired.
+ * Expired runs are deleted by `pruneGatewayRecords`.
  */
 export function createRunStore(pool: pg.Pool, options: RunOptions) {
   const allowedTools = [...options.allowedTools];
@@ -117,4 +117,76 @@ export function createAuditLog(pool: pg.Pool): AuditLog {
       );
     },
   };
+}
+
+/** The longest audit retention `pruneGatewayRecords` takes: 100 years. */
+export const MAX_AUDIT_RETENTION_DAYS = 36_500;
+
+export interface PruneOptions {
+  readonly now: Date;
+  /** Audit rows older than this many days are deleted. At most `MAX_AUDIT_RETENTION_DAYS`. */
+  readonly auditRetentionDays: number;
+  /** Rows deleted per statement, so no delete holds its locks long. Default 5000. */
+  readonly batchSize?: number;
+}
+
+/** What `pruneGatewayRecords` deleted. */
+export interface PruneResult {
+  readonly runs: number;
+  readonly auditRows: number;
+}
+
+/**
+ * Deletes runs that have expired and audit rows past the retention period, in batches. A run is
+ * deleted once `expires_at` has passed, when the gateway already refuses its token. Meant for a
+ * scheduled job; safe to run while the gateway serves calls.
+ *
+ * Not covered: a `now` so early that the audit cutoff falls before the earliest date Postgres
+ * stores (4713 BC). Then the audit delete fails after the runs delete has run.
+ */
+export async function pruneGatewayRecords(
+  pool: pg.Pool,
+  options: PruneOptions,
+): Promise<PruneResult> {
+  const { now, auditRetentionDays } = options;
+  const batchSize = options.batchSize ?? 5000;
+  if (Number.isNaN(now.getTime())) throw new RangeError("now must be a date");
+  if (!(auditRetentionDays > 0 && auditRetentionDays <= MAX_AUDIT_RETENTION_DAYS)) {
+    throw new RangeError(
+      `auditRetentionDays must be above 0 and at most ${MAX_AUDIT_RETENTION_DAYS}`,
+    );
+  }
+  if (!Number.isInteger(batchSize) || batchSize < 1) {
+    throw new RangeError("batchSize must be a whole number above 0");
+  }
+  const auditCutoff = new Date(now.getTime() - auditRetentionDays * 86_400_000);
+  const runs = await deleteInBatches(
+    pool,
+    `delete from coworker_runs where run_id in
+       (select run_id from coworker_runs where expires_at < $1 limit $2)`,
+    now,
+    batchSize,
+  );
+  const auditRows = await deleteInBatches(
+    pool,
+    `delete from coworker_tool_audit where id in
+       (select id from coworker_tool_audit where at < $1 limit $2)`,
+    auditCutoff,
+    batchSize,
+  );
+  return { runs, auditRows };
+}
+
+async function deleteInBatches(
+  pool: pg.Pool,
+  sql: string,
+  before: Date,
+  batchSize: number,
+): Promise<number> {
+  let total = 0;
+  for (;;) {
+    const deleted = (await pool.query(sql, [before, batchSize])).rowCount ?? 0;
+    total += deleted;
+    if (deleted < batchSize) return total;
+  }
 }
