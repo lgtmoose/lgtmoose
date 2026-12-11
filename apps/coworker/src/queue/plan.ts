@@ -9,14 +9,20 @@ export interface QueuedJob {
 
 /** A turn that is running now. */
 export interface RunningTurn {
+  readonly id: string;
   readonly job: Extract<TurnJob, { kind: "turn" }>;
 }
 
 export type Step =
   /** Start this queued turn. */
   | { readonly kind: "start"; readonly id: string }
-  /** Stop the running turn answering `messageId`. Done before any start in the same thread. */
-  | { readonly kind: "interrupt"; readonly messageId: string; readonly reason: InterruptReason }
+  /** Stop the running turn `id`, which answers `messageId`. Done before any start in its thread. */
+  | {
+      readonly kind: "interrupt";
+      readonly id: string;
+      readonly messageId: string;
+      readonly reason: InterruptReason;
+    }
   /** Remove this queued job without running it. */
   | { readonly kind: "drop"; readonly id: string; readonly reason: DropReason }
   /** Leave this queued turn for later: its workspace is at its cap. */
@@ -72,7 +78,12 @@ export function plan(
     for (const stop of entries.filter((entry) => entry.job.kind === "stop")) {
       const target = stop.job.messageId;
       if (current?.job.messageId === target) {
-        steps.push({ kind: "interrupt", messageId: target, reason: "stop-pressed" });
+        steps.push({
+          kind: "interrupt",
+          id: current.id,
+          messageId: target,
+          reason: "stop-pressed",
+        });
         steps.push({ kind: "drop", id: stop.id, reason: "stopped" });
         const workspace = workspaceKey(current.job);
         runningPerWorkspace.set(workspace, (runningPerWorkspace.get(workspace) ?? 1) - 1);
@@ -117,7 +128,12 @@ export function plan(
       continue;
     }
     if (current !== undefined) {
-      steps.push({ kind: "interrupt", messageId: current.job.messageId, reason: "newer-message" });
+      steps.push({
+        kind: "interrupt",
+        id: current.id,
+        messageId: current.job.messageId,
+        reason: "newer-message",
+      });
     } else {
       runningPerWorkspace.set(workspace, count + 1);
     }

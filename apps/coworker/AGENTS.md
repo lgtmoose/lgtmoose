@@ -24,7 +24,7 @@ Later tickets add these folders under `src/`. The ones marked * are the security
 - `links/`*: the link filter (NIC-1476).
 - `approvals/`* and `writes/`*: the write path (NIC-1437, NIC-1438, NIC-1441).
 - `chat/`: the chat handler for Slack and Teams events. It enqueues turn jobs.
-- `queue/`: the turn queue: dedupe keys and what runs next in each thread (NIC-1419).
+- `queue/`: the turn queue: dedupe keys, what runs next in each thread, and its Postgres store (NIC-1419).
 - `loop/`: the chat loop (NIC-1423).
 - `admin/`: the admin page.
 

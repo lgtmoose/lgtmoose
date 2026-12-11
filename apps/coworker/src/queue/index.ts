@@ -1,4 +1,5 @@
 export { dedupeKeys, threadKey } from "./keys.js";
+export { MIGRATIONS_FOLDER, runMigrations } from "./migrate.js";
 export {
   plan,
   type DropReason,
@@ -8,3 +9,11 @@ export {
   type RunningTurn,
   type Step,
 } from "./plan.js";
+export {
+  createTurnQueue,
+  type Heartbeat,
+  type QueueOptions,
+  type ScheduleResult,
+  type StartedTurn,
+  type TurnQueue,
+} from "./store.js";
