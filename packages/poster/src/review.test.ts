@@ -20,6 +20,18 @@ describe("formatComment", () => {
     expect(text).toContain("\\@\u2060admin");
   });
 
+  it("keeps inline code spans in the title and body as code", () => {
+    const text = formatComment(
+      finding({
+        title: "`total()` skips the last item",
+        body: "The loop in `sum(items)` stops at `items.length - 1`.\nAn unclosed ` then @admin.",
+      }),
+    );
+    expect(text).toBe(
+      "**Blocking:** `total()` skips the last item\n\nThe loop in `sum(items)` stops at `items.length - 1`\\.\\\nAn unclosed \\` then \\@\u2060admin\\.",
+    );
+  });
+
   it("uses a fence longer than any backtick run in the suggestion", () => {
     expect(suggestionBlock("a ```` b")).toBe("`````suggestion\na ```` b\n`````");
   });

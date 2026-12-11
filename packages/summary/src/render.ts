@@ -9,7 +9,7 @@ import {
 } from "@lgtmoose/core";
 import type { FileDiff } from "@lgtmoose/git";
 import type { Plan, ReadingDepth, SkipReason, SkippedFile } from "@lgtmoose/planner";
-import { clip, inline, link, paragraphs } from "./markdown.js";
+import { clip, inline, inlineWithCode, link, paragraphs } from "./markdown.js";
 
 /** GitHub refuses issue and PR comments longer than this. */
 export const GITHUB_COMMENT_LIMIT = 65_536;
@@ -525,7 +525,7 @@ function renderFindings(
         : `${finding.start_line}\\-${finding.line}`;
     const where = `${inline(finding.path)}:${range}`;
     lines.push(
-      `| ${SEVERITY_TEXT[finding.severity]} | ${where} | ${inline(clip(finding.title, 200))} |${why ? ` ${cells[i]} |` : ""}`,
+      `| ${SEVERITY_TEXT[finding.severity]} | ${where} | ${inlineWithCode(clip(finding.title, 200))} |${why ? ` ${cells[i]} |` : ""}`,
     );
   }
   if (sorted.length > rows) lines.push("", `…and ${count(sorted.length - rows, "more finding")}.`);

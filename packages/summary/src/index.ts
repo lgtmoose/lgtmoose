@@ -24,4 +24,4 @@ export {
   type LabelSyncInput,
   type LabelSyncResult,
 } from "./labels.js";
-export { clip, codeText, inline, link, paragraphs } from "./markdown.js";
+export { clip, codeText, inline, inlineWithCode, link, paragraphs } from "./markdown.js";

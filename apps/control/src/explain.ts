@@ -8,7 +8,7 @@ import {
   type InjectionKind,
 } from "@lgtmoose/pipeline";
 import { buildExplainPrompt, codeExcerpt } from "@lgtmoose/roles";
-import { inline, paragraphs } from "@lgtmoose/summary";
+import { inline, inlineWithCode, paragraphs } from "@lgtmoose/summary";
 import { z } from "zod";
 import type { ArtifactStore, ControlDeps, FindingRecord } from "./ports.js";
 import {
@@ -69,7 +69,7 @@ function where(finding: Pick<ExplainedFinding, "path" | "line">): string {
 /** A finding as a short Markdown block: its fields escaped, its text as plain paragraphs. */
 export function describeFinding(finding: ExplainedFinding): string {
   return [
-    `**${inline(finding.title)}**`,
+    `**${inlineWithCode(finding.title)}**`,
     "",
     `Severity: ${finding.severity}. Category: ${inline(finding.ruleCategory)}. Where: ${where(finding)}. Status: ${finding.status}. Raised at ${short(finding.raisedAtSha)}.`,
     "",
@@ -84,7 +84,7 @@ export function explanationReply(finding: ExplainedFinding, explanation: Explana
       ? []
       : ["", `See ${inline(finding.path)} line ${explanation.line}.`];
   return [
-    `**${inline(finding.title)}** (${where(finding)})`,
+    `**${inlineWithCode(finding.title)}** (${where(finding)})`,
     "",
     paragraphs(explanation.text),
     ...see,
