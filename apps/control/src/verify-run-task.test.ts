@@ -271,12 +271,12 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
     expect(f.secretsRead).toEqual([SECRET]);
   });
 
-  it("blocks the run as env_unreadable, naming only the AWS error, when the secret can't be read", async () => {
+  it("blocks the run as env_unreadable, naming only the AWS error, when the secret doesn't exist", async () => {
     const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
-    const denied = Object.assign(new Error(`no access to ${SECRET}`), {
-      name: "AccessDeniedException",
+    const missing = Object.assign(new Error(`no secret ${SECRET}`), {
+      name: "ResourceNotFoundException",
     });
-    const f = fakeDeps(objects, () => Promise.reject(denied));
+    const f = fakeDeps(objects, () => Promise.reject(missing));
     const runs = fakeStore(ROW);
     await expect(
       prepareVerifyRun(
@@ -287,7 +287,8 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
     expect(runs.settled).toEqual([
       {
         status: "blocked",
-        reason: "the environment's secret couldn't be read (env_unreadable): AccessDeniedException",
+        reason:
+          "the environment's secret couldn't be read (env_unreadable): ResourceNotFoundException",
       },
     ]);
     // Nothing is cloned or written, and the run never starts.
@@ -430,6 +431,76 @@ describe("prepareVerifyRun: the run's runner compute against its repository's ve
   });
 });
 
+describe("a retried prepare whose secret read fails for a moment (NIC-1411)", () => {
+  const compute: VerifyCompute = { hourlyUsd: async () => 0.6, taskTimes: async () => undefined };
+
+  it("throws, naming only the AWS error, and blocks, reserves and comments nothing", async () => {
+    for (const name of ["ThrottlingException", "AccessDeniedException", "TimeoutError"]) {
+      const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
+      const failure = Object.assign(new Error(`can't reach ${SECRET}`), { name });
+      const f = fakeDeps(objects, () => Promise.reject(failure));
+      const ledger = fakeSpend(true);
+      const runs = fakeStore(ROW);
+      const prepared = prepareVerifyRun(
+        { ...f.deps, spend: ledger.spend, verifyCompute: compute, verifyRuns: runs.store },
+        { verifyRunId: ID, installationId: 7 },
+      );
+      await expect(prepared).rejects.toThrow(
+        new Error(`The environment's secret couldn't be read: ${name}`),
+      );
+      await expect(prepared).rejects.not.toThrow(SECRET);
+      expect(runs.settled).toEqual([]);
+      expect(ledger.calls).toEqual([]);
+      expect(f.comments).toEqual([]);
+    }
+  });
+
+  it("leaves the first attempt's reservation and input to the workflow's finish, which settles at 0 and deletes it", async () => {
+    const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
+    const ledger = fakeSpend(true);
+    const runs = fakeStore(ROW);
+    const job = { verifyRunId: ID, installationId: 7 };
+    // Attempt 1 reserves and writes the input; its task token report then fails, so it's retried.
+    const first = fakeDeps(objects);
+    await prepareVerifyRun(
+      { ...first.deps, spend: ledger.spend, verifyCompute: compute, verifyRuns: runs.store },
+      job,
+    );
+    expect(objects.has(verifyRunKeys(ID).input)).toBe(true);
+    // Attempt 2's secret read is throttled: the step fails rather than blocking the run.
+    const throttled = Object.assign(new Error("Rate exceeded"), { name: "ThrottlingException" });
+    const second = fakeDeps(objects, () => Promise.reject(throttled));
+    await expect(
+      prepareVerifyRun(
+        { ...second.deps, spend: ledger.spend, verifyCompute: compute, verifyRuns: runs.store },
+        job,
+      ),
+    ).rejects.toThrow("ThrottlingException");
+    expect(runs.settled).toEqual([]);
+    // Its retries spent, the workflow's FinishFailed runs finish with the error and no task.
+    const finishing = fakeDeps(objects);
+    await finishVerifyRun(
+      {
+        ...finishing.deps,
+        spend: ledger.spend,
+        verifyCompute: compute,
+        verifyRuns: runs.store,
+        verifyFindings: {} as VerifyFindingStore,
+      },
+      ID,
+      "Lgtmoose.VerifyRunPrepareFailed",
+    );
+    expect(finishing.deleted).toEqual([verifyRunKeys(ID).input]);
+    expect(objects.has(verifyRunKeys(ID).input)).toBe(false);
+    expect(ledger.calls.map(([call]) => call)).toEqual(["reserve", "settle"]);
+    expect(ledger.calls.at(-1)).toEqual(["settle", ID, 0]);
+    expect(runs.settled).toEqual([
+      expect.objectContaining({ status: "blocked", reason: expect.stringContaining("failed") }),
+    ]);
+    expect(finishing.comments).toHaveLength(1);
+  });
+});
+
 describe("finishVerifyRun: settles the run's runner compute at the time ECS reports", () => {
   const TASK = "arn:aws:ecs:eu-west-1:123456789012:task/lgtmoose/abc";
   const finishCompute = async (taskArn: string | undefined, compute: Partial<VerifyCompute>) => {
@@ -475,6 +546,35 @@ describe("finishVerifyRun: settles the run's runner compute at the time ECS repo
       taskTimes: async () => ({ stoppedAt: new Date("2026-12-01T10:15:00Z") }),
     });
     expect(unpulled.calls).toEqual([["settle", ID, 0]]);
+  });
+
+  it("still settles and records the run when the input's delete fails (NIC-1411)", async () => {
+    const ledger = fakeSpend(true);
+    const runs = fakeStore({ ...ROW, status: "running" });
+    const f = fakeDeps(new Map());
+    const store = {
+      ...f.deps.store,
+      delete: async () => {
+        throw Object.assign(new Error(`can't delete ${verifyRunKeys(ID).input}`), {
+          name: "ServiceUnavailable",
+        });
+      },
+    };
+    await finishVerifyRun(
+      {
+        ...f.deps,
+        store,
+        spend: ledger.spend,
+        verifyRuns: runs.store,
+        verifyFindings: {} as VerifyFindingStore,
+        verifyCompute: NO_COMPUTE,
+      },
+      ID,
+    );
+    expect(ledger.calls).toEqual([["settle", ID, 0]]);
+    expect(runs.settled).toEqual([{ status: "blocked", reason: "the runner left no result" }]);
+    expect(f.comments).toHaveLength(1);
+    expect(f.logged).toContain("verify run input not deleted; the lifecycle rule removes it");
   });
 
   it("leaves the reservation while ECS reports no stop, doesn't know the task, or can't be asked", async () => {

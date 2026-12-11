@@ -22,8 +22,8 @@ import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./
  *    the run's head commit, packs it (without `.git`) into `runs/<id>/checkout.tar.gz` as the
  *    review path does, and writes the runner's input, with the environment's values and a new
  *    nonce for the run (NIC-1398), which it records. A run that can't be given to the runner as
- *    it is today (a ready URL off loopback, no scenarios for the head, an environment that can't
- *    be read) is recorded `blocked` here and never starts. So is one whose runner compute would
+ *    it is today (a ready URL off loopback, no scenarios for the head, a secret that doesn't
+ *    exist or isn't an environment) is recorded `blocked` here and never starts. So is one whose runner compute would
  *    pass its repository's verify cap this month (NIC-1381): before the clone, it reserves the
  *    run task's longest time (its limit and the start-up allowance) at the task's Fargate price
  *    in the spend ledger. It tells the workflow the run's base image, by name.
@@ -173,7 +173,12 @@ export type VerifyRunJob = z.infer<typeof verifyRunJobSchema>;
  */
 export type VerifyRunPrepared = { run: false } | { run: true; image: string; polls: number };
 
-/** Why a run's environment secret couldn't be read: the AWS error's name, or what it isn't. */
+/**
+ * Why a run's environment secret couldn't be read: a secret that doesn't exist, or a value that
+ * isn't an environment. Any other read error (throttling, the network, access) throws, so the
+ * workflow retries prepare and, failing that, its finish deletes the input and settles the run's
+ * reservation at 0: a retried prepare may hold an earlier attempt's of both (NIC-1411).
+ */
 async function readEnvironment(
   read: (secretName: string) => Promise<string>,
   secretName: string,
@@ -183,7 +188,9 @@ async function readEnvironment(
     text = await read(secretName);
   } catch (error) {
     // The name only: the SDK's message can name the secret's ARN.
-    return { unreadable: error instanceof Error ? error.name : "unknown error" };
+    const name = error instanceof Error ? error.name : "unknown error";
+    if (name === "ResourceNotFoundException") return { unreadable: name };
+    throw new Error(`The environment's secret couldn't be read: ${name}`);
   }
   try {
     return { env: parseVerifyEnvironmentValue(text) };
@@ -411,7 +418,8 @@ async function settleCompute(
 /**
  * Records how a run ended, once its task is stopped. `error` is the workflow's error name when a
  * step failed. `taskArn` is the run task's, when one started. First it deletes the run's input,
- * which holds the environment's values (the bucket's lifecycle rule is the backstop), and the
+ * which holds the environment's values (a failed delete is only logged: the bucket's lifecycle
+ * rule removes it, and the run is still settled and recorded), and the
  * task's time settles the run's reservation (`settleCompute`). Only a run still `queued` or
  * `running` changes. A result without the run's nonce settles it blocked (`RESULT_UNVERIFIED`),
  * and touches no findings. A completed result records the run's findings, then settles the run
@@ -431,7 +439,15 @@ export async function finishVerifyRun(
   taskArn?: string,
 ): Promise<void> {
   const keys = verifyRunKeys(verifyRunId);
-  await deps.store.delete(keys.input);
+  try {
+    await deps.store.delete(keys.input);
+  } catch (deleteError) {
+    // The bucket's lifecycle rule removes it later; the run is still settled and recorded.
+    deps.log("verify run input not deleted; the lifecycle rule removes it", {
+      verifyRunId,
+      error: deleteError instanceof Error ? deleteError.name : String(deleteError),
+    });
+  }
   await settleCompute(deps, verifyRunId, taskArn);
   const text = await deps.store.getText(keys.result);
   let reason: string;
