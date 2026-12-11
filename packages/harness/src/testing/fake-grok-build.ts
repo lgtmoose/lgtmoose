@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { GROK_BUILD_VERSION } from "../version.js";
 
 /** What the fake `agent` does on one invocation. */
 export interface FakeGrokBuildResponse {
@@ -32,9 +33,26 @@ export interface FakeGrokBuildCall {
   taskFile?: string;
 }
 
+/** What the fake `agent --version` does. */
+export interface FakeGrokBuildVersionResponse {
+  stdout?: string;
+  stderr?: string;
+  exitCode?: number;
+  /** Ignore SIGTERM and never exit. */
+  hang?: boolean;
+}
+
+/** How the fake `agent --version` was called. */
+export interface FakeGrokBuildVersionCall {
+  env: Record<string, string>;
+  cwd: string;
+}
+
 /**
  * A stand-in `agent` binary: a Node script that records how it was called and replies with
  * canned output. Invocation n gets `responses[n]`, or the last one once they run out.
+ * `agent --version` is answered apart (`version`, the pinned build's by default) and recorded in
+ * `versionCalls`, not `calls`.
  */
 export class FakeGrokBuild {
   private constructor(
@@ -42,7 +60,10 @@ export class FakeGrokBuild {
     readonly binaryPath: string,
   ) {}
 
-  static async create(responses: readonly FakeGrokBuildResponse[]): Promise<FakeGrokBuild> {
+  static async create(
+    responses: readonly FakeGrokBuildResponse[],
+    version: FakeGrokBuildVersionResponse = { stdout: `${GROK_BUILD_VERSION}\n` },
+  ): Promise<FakeGrokBuild> {
     const dir = await mkdtemp(join(tmpdir(), "lgtmoose-fake-grok-build-"));
     const binaryPath = join(dir, "agent");
     const script = `#!${process.execPath}
@@ -50,6 +71,22 @@ const fs = require("node:fs");
 const path = require("node:path");
 const dir = ${JSON.stringify(dir)};
 const responses = ${JSON.stringify(responses)};
+const version = ${JSON.stringify(version)};
+if (process.argv.length === 3 && process.argv[2] === "--version") {
+  fs.appendFileSync(
+    dir + "/version-calls.jsonl",
+    JSON.stringify({ env: process.env, cwd: process.cwd() }) + "\\n",
+  );
+  if (version.stdout) process.stdout.write(version.stdout);
+  if (version.stderr) process.stderr.write(version.stderr);
+  if (version.hang) {
+    process.on("SIGTERM", () => {});
+    setInterval(() => {}, 1000);
+  } else {
+    process.exitCode = version.exitCode ?? 0;
+  }
+  return;
+}
 const callsFile = dir + "/calls.jsonl";
 const n = fs.existsSync(callsFile)
   ? fs.readFileSync(callsFile, "utf8").split("\\n").filter(Boolean).length
@@ -99,6 +136,15 @@ if (r.hang) {
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line) as FakeGrokBuildCall);
+  }
+
+  async versionCalls(): Promise<FakeGrokBuildVersionCall[]> {
+    const file = join(this.dir, "version-calls.jsonl");
+    if (!existsSync(file)) return [];
+    return (await readFile(file, "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as FakeGrokBuildVersionCall);
   }
 
   async destroy(): Promise<void> {

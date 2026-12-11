@@ -21,8 +21,10 @@ import {
   grokBuildResult,
   FakeGrokBuild,
   type FakeGrokBuildResponse,
+  type FakeGrokBuildVersionResponse,
 } from "../testing/fake-grok-build.js";
 import { MemoryTranscriptStore } from "../transcript.js";
+import { GROK_BUILD_VERSION } from "../version.js";
 import {
   GrokBuildHarness,
   grokBuildArgs,
@@ -75,8 +77,9 @@ afterEach(async () => {
 async function harnessFor(
   responses: readonly FakeGrokBuildResponse[],
   options: Partial<GrokBuildHarnessOptions> = {},
+  version?: FakeGrokBuildVersionResponse,
 ): Promise<GrokBuildHarness> {
-  fake = await FakeGrokBuild.create(responses);
+  fake = await FakeGrokBuild.create(responses, version);
   return new GrokBuildHarness({
     transcripts: store,
     binaryPath: fake.binaryPath,
@@ -755,6 +758,116 @@ describe("GrokBuildHarness", () => {
 
   it("reports a missing binary as a process error", async () => {
     const harness = await harnessFor([{ stdout: "" }], { binaryPath: join(cwd, "no-agent") });
-    expect((await failure(run(harness))).kind).toBe("process");
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("process");
+    // The version check is the first thing that starts it.
+    expect(error.message).toContain("Could not start agent to check its version");
+  });
+
+  it("leaves CURSOR_CONFIG_DIR and XDG_CONFIG_HOME unset, so the CLI reads the run's home", async () => {
+    // The pinned CLI reads $CURSOR_CONFIG_DIR, else $XDG_CONFIG_HOME/cursor, before ~/.cursor.
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }], {
+      env: {
+        PATH: process.env.PATH,
+        CURSOR_API_KEY: API_KEY,
+        CURSOR_CONFIG_DIR: join(cwd, "cursor-config"),
+        XDG_CONFIG_HOME: join(cwd, "xdg"),
+      },
+    });
+    await run(harness);
+    const envs = [...(await fake!.calls()), ...(await fake!.versionCalls())].map((c) => c.env);
+    expect(envs).toHaveLength(2);
+    for (const env of envs) {
+      expect(env.CURSOR_CONFIG_DIR).toBeUndefined();
+      expect(env.XDG_CONFIG_HOME).toBeUndefined();
+      expect(env.HOME?.startsWith(tmpRoot)).toBe(true);
+    }
+  });
+});
+
+describe("GrokBuildHarness version check", () => {
+  it("runs once agent --version reports the pinned build, with the run's env and directory", async () => {
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
+    const result = await run(harness);
+    expect(result.output).toEqual({ findings: [{ title: "Off by one" }] });
+    const [check, ...more] = await fake!.versionCalls();
+    expect(more).toEqual([]);
+    const [call] = await fake!.calls();
+    expect(check?.env).toEqual(call?.env);
+    expect(check?.cwd).toBe(call?.cwd);
+  });
+
+  it("checks once per run, not again for the repair attempt", async () => {
+    const harness = await harnessFor([
+      { stdout: grokBuildResult("not json") },
+      { stdout: grokBuildResult(ANSWER) },
+    ]);
+    await run(harness);
+    expect(await fake!.calls()).toHaveLength(2);
+    expect(await fake!.versionCalls()).toHaveLength(1);
+  });
+
+  it.each([
+    ["the unified grok CLI's", "grok 2.0.6\n"],
+    ["another Cursor-line build", "2026.12.10-bbb5732\n"],
+    ["the pinned build with more", `${GROK_BUILD_VERSION}\nupdate available\n`],
+    ["nothing", ""],
+  ])("refuses %s version before the model runs", async (_, stdout) => {
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }], {}, { stdout });
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("process");
+    expect(error.message).toContain(
+      stdout === "" ? "reported nothing" : `reported ${JSON.stringify(stdout.trim())}`,
+    );
+    expect(error.message).toContain(`not ${GROK_BUILD_VERSION}`);
+    expect(error.message).toContain("deny rules");
+    expect(await fake!.calls()).toEqual([]);
+    expect(error.transcriptKeys).toEqual([]);
+    expect(await readdir(tmpRoot)).toEqual([]);
+  });
+
+  it("refuses when agent --version fails", async () => {
+    const harness = await harnessFor(
+      [{ stdout: grokBuildResult(ANSWER) }],
+      {},
+      { stderr: `unknown option --version ${API_KEY}`, exitCode: 2 },
+    );
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("process");
+    expect(error.message).toContain("agent --version exited (code 2)");
+    expect(error.message).toContain("unknown option");
+    expect(error.message).not.toContain(API_KEY);
+    expect(error.message).toContain(GROK_BUILD_VERSION);
+    expect(await fake!.calls()).toEqual([]);
+  });
+
+  it("fails as timeout when the run's deadline passes during the version check", async () => {
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }], {}, { hang: true });
+    const error = await failure(run(harness, { timeoutMs: 300 }));
+    expect(error.kind).toBe("timeout");
+    expect(error.message).toBe("Timed out after 300 ms.");
+    expect(vi.mocked(runProcess).mock.calls[0]![0].timeoutMs).toBeLessThanOrEqual(300);
+    expect(await fake!.calls()).toEqual([]);
+    expect(await readdir(tmpRoot)).toEqual([]);
+  });
+
+  it("refuses as a process error when the version check passes its own limit first", async () => {
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
+    // The run has a minute; the check stops at its own 30 seconds.
+    vi.mocked(runProcess).mockImplementationOnce((options) =>
+      Promise.resolve({
+        stdout: "",
+        stderr: "",
+        exitCode: null,
+        signal: "SIGKILL",
+        stopped: "timeout",
+        ...(options.timeoutMs === 30_000 ? {} : { spawnError: new Error("wrong limit") }),
+      }),
+    );
+    const error = await failure(run(harness, { timeoutMs: 60_000 }));
+    expect(error.kind).toBe("process");
+    expect(error.message).toContain("agent --version timed out after 30000 ms");
+    expect(error.message).toContain(GROK_BUILD_VERSION);
+    expect(await fake!.calls()).toEqual([]);
   });
 });
