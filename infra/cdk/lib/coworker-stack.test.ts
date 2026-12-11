@@ -86,6 +86,23 @@ describe("the coworker stack", () => {
       DeletionProtection: true,
     });
     template.hasResource("AWS::RDS::DBInstance", { DeletionPolicy: "Snapshot" });
+    // Its credential outlives the stack with the snapshot, and the snapshot names it.
+    template.hasResource("AWS::SecretsManager::Secret", {
+      DeletionPolicy: "Retain",
+      Properties: Match.objectLike({
+        Tags: Match.arrayWith([{ Key: "lgtmoose:stack", Value: "Lgtmoose-Coworker" }]),
+      }),
+    });
+    template.hasResourceProperties("AWS::RDS::DBInstance", {
+      Tags: Match.arrayWith([
+        { Key: "lgtmoose:credentials-secret", Value: { Ref: Match.stringLikeRegexp("Secret") } },
+      ]),
+    });
+    template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      MetricName: "FreeStorageSpace",
+      ComparisonOperator: "LessThanThreshold",
+      AlarmActions: Match.absent(),
+    });
     template.hasResourceProperties("AWS::RDS::DBParameterGroup", {
       Parameters: { "rds.force_ssl": "1" },
     });
@@ -128,6 +145,17 @@ describe("the coworker stack", () => {
     const purged = Template.fromStack(buildApp(config, purge).coworker!);
     purged.hasResourceProperties("AWS::RDS::DBInstance", { DeletionProtection: false });
     purged.hasResource("AWS::RDS::DBInstance", { DeletionPolicy: "Delete" });
+    purged.resourcePropertiesCountIs(
+      "AWS::SecretsManager::Secret",
+      { Tags: Match.arrayWith([{ Key: "lgtmoose:stack", Value: "Lgtmoose-Coworker" }]) },
+      1,
+    );
+    purged.hasResource("AWS::SecretsManager::Secret", {
+      DeletionPolicy: "Delete",
+      Properties: Match.objectLike({
+        Tags: Match.arrayWith([{ Key: "lgtmoose:stack", Value: "Lgtmoose-Coworker" }]),
+      }),
+    });
   }, 120_000);
 
   it("runs its own migrations at deploy, before the worker changes", () => {
