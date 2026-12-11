@@ -377,7 +377,6 @@ class UsageMeter {
   }
 }
 
-/** The sentence the reply ends with when the turn stopped early, or undefined when it finished. */
 /**
  * What a `ModelPort` throws when the provider is rate-limited or overloaded after its own retries,
  * so the reply can say it is busy rather than broken.
@@ -386,6 +385,7 @@ export class ModelBusyError extends Error {
   override readonly name = "ModelBusyError";
 }
 
+/** The sentence the reply ends with when the turn stopped early, or undefined when it finished. */
 export function statusNotice(status: TurnStatus): string | undefined {
   switch (status.kind) {
     case "done":
