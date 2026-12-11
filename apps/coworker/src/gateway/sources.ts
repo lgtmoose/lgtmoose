@@ -24,14 +24,17 @@ export function askerOnly(source: Source) {
 
 /**
  * Tools never offered or called, whatever a run lists, by gateway name (NIC-1425): Sentry's
- * replay, attachment and user-report tools. A tool that returns cardholder data is added here
- * when a source has one.
+ * replay, attachment and user-report tools, and its generic fetcher, which takes a replay's URL or
+ * id. A tool that returns cardholder data is added here when a source has one.
+ *
+ * Not covered: user feedback that Sentry files as issues, which its issue tools return.
  */
 export const EXCLUDED_TOOLS: readonly string[] = [
   "sentry__get_replay_details",
   "sentry__search_replays",
   "sentry__get_event_attachment",
   "sentry__get_issue_user_reports",
+  "sentry__get_sentry_resource",
 ];
 
 /** A source the coworker reads with the team's own read-only token. */

@@ -48,13 +48,14 @@ describe("team sources", () => {
     ).toThrow("configured twice");
   });
 
-  it("exclude Sentry's replay, attachment and user-report tools by gateway name", () => {
+  it("exclude Sentry's replay, attachment, user-report and generic fetch tools by gateway name", () => {
     expect(EXCLUDED_TOOLS).toEqual(
       expect.arrayContaining([
         "sentry__get_replay_details",
         "sentry__search_replays",
         "sentry__get_event_attachment",
         "sentry__get_issue_user_reports",
+        "sentry__get_sentry_resource",
       ]),
     );
   });
