@@ -1,0 +1,160 @@
+import { describe, expect, it } from "vitest";
+
+import type { TurnJob } from "../contracts/index.js";
+import { dedupeKeys, plan, type QueuedJob, type RunningTurn } from "./index.js";
+
+type Turn = Extract<TurnJob, { kind: "turn" }>;
+
+function turn(messageId: string, second: number, place: Partial<TurnJob> = {}): Turn {
+  return {
+    version: 1,
+    kind: "turn",
+    messageId,
+    platform: "slack",
+    workspaceId: "T1",
+    channelId: "C1",
+    threadId: "100.1",
+    userId: "U-ana",
+    receivedAt: `2026-12-11T12:00:${String(second).padStart(2, "0")}.000Z`,
+    ...place,
+  } as Turn;
+}
+
+function stop(messageId: string, second: number, place: Partial<TurnJob> = {}): TurnJob {
+  return { ...turn(messageId, second, place), kind: "stop" };
+}
+
+const q = (id: string, job: TurnJob): QueuedJob => ({ id, job });
+const run = (job: Turn): RunningTurn => ({ job });
+const limits = { maxRunningPerWorkspace: 2 };
+
+describe("dedupeKeys", () => {
+  it("keys on the event and on the message, so one DM message seen twice runs once", () => {
+    const asMessage = dedupeKeys(turn("m1", 1), "Ev-message");
+    const asMention = dedupeKeys(turn("m1", 1), "Ev-mention");
+    expect(asMessage[0]).not.toBe(asMention[0]);
+    expect(asMessage[1]).toBe(asMention[1]);
+  });
+
+  it("keeps a turn and its stop apart, and workspaces apart", () => {
+    expect(dedupeKeys(turn("m1", 1), "e")[1]).not.toBe(dedupeKeys(stop("m1", 2), "e2")[1]);
+    expect(dedupeKeys(turn("m1", 1), "e")).not.toEqual(
+      dedupeKeys(turn("m1", 1, { workspaceId: "T2" }), "e"),
+    );
+  });
+});
+
+describe("plan", () => {
+  it("starts a turn in an idle thread", () => {
+    expect(plan([q("a", turn("m1", 1))], [], limits)).toEqual([{ kind: "start", id: "a" }]);
+  });
+
+  it("runs two messages in one thread in order: the newer one replaces the older", () => {
+    const first = plan([q("a", turn("m1", 1))], [], limits);
+    expect(first).toEqual([{ kind: "start", id: "a" }]);
+    const second = plan([q("b", turn("m2", 2))], [run(turn("m1", 1))], limits);
+    expect(second).toEqual([
+      { kind: "interrupt", messageId: "m1", reason: "newer-message" },
+      { kind: "start", id: "b" },
+    ]);
+  });
+
+  it("starts only the newest of several queued turns in a thread, by receivedAt", () => {
+    const steps = plan([q("b", turn("m2", 2)), q("a", turn("m1", 1))], [], limits);
+    expect(steps).toEqual([
+      { kind: "drop", id: "a", reason: "superseded" },
+      { kind: "start", id: "b" },
+    ]);
+  });
+
+  it("never starts a turn older than the one running", () => {
+    expect(plan([q("a", turn("m1", 1))], [run(turn("m2", 2))], limits)).toEqual([
+      { kind: "drop", id: "a", reason: "superseded" },
+    ]);
+  });
+
+  it("stops the running turn a stop names", () => {
+    expect(plan([q("s", stop("m1", 3))], [run(turn("m1", 1))], limits)).toEqual([
+      { kind: "interrupt", messageId: "m1", reason: "stop-pressed" },
+      { kind: "drop", id: "s", reason: "stopped" },
+    ]);
+  });
+
+  it("drops a queued turn its stop names, before it starts", () => {
+    expect(plan([q("a", turn("m1", 1)), q("s", stop("m1", 2))], [], limits)).toEqual([
+      { kind: "drop", id: "s", reason: "stopped" },
+      { kind: "drop", id: "a", reason: "stopped" },
+    ]);
+  });
+
+  it("drops a late stop for an older turn without touching the newer one", () => {
+    expect(plan([q("s", stop("m1", 3))], [run(turn("m2", 2))], limits)).toEqual([
+      { kind: "drop", id: "s", reason: "stale-stop" },
+    ]);
+  });
+
+  it("keeps threads apart", () => {
+    const other = { threadId: "200.1" };
+    const steps = plan([q("a", turn("m1", 1)), q("b", turn("m2", 2, other))], [], limits);
+    expect(steps).toEqual([
+      { kind: "start", id: "a" },
+      { kind: "start", id: "b" },
+    ]);
+  });
+
+  it("makes a turn wait when its workspace is at the cap, but not another workspace's", () => {
+    const busy = [run(turn("x", 1, { threadId: "1" })), run(turn("y", 1, { threadId: "2" }))];
+    const steps = plan(
+      [q("a", turn("m1", 2)), q("b", turn("m2", 2, { workspaceId: "T2" }))],
+      busy,
+      limits,
+    );
+    expect(steps).toEqual([
+      { kind: "wait", id: "a" },
+      { kind: "start", id: "b" },
+    ]);
+  });
+
+  it("counts places as it starts turns, so it never goes over the cap", () => {
+    const steps = plan(
+      [
+        q("a", turn("m1", 1, { threadId: "1" })),
+        q("b", turn("m2", 1, { threadId: "2" })),
+        q("c", turn("m3", 1, { threadId: "3" })),
+      ],
+      [],
+      limits,
+    );
+    expect(steps.filter((step) => step.kind === "start")).toHaveLength(2);
+    expect(steps).toContainEqual({ kind: "wait", id: "c" });
+  });
+
+  it("lets a newer message replace its thread's turn at the cap", () => {
+    const busy = [run(turn("x", 1)), run(turn("y", 1, { threadId: "2" }))];
+    expect(plan([q("a", turn("m1", 2))], busy, limits)).toEqual([
+      { kind: "interrupt", messageId: "x", reason: "newer-message" },
+      { kind: "start", id: "a" },
+    ]);
+  });
+
+  it("frees a place when a stop ends a running turn", () => {
+    const busy = [run(turn("x", 1, { threadId: "1" })), run(turn("y", 1, { threadId: "2" }))];
+    const steps = plan(
+      [q("s", stop("x", 2, { threadId: "1" })), q("a", turn("m1", 3, { threadId: "1" }))],
+      busy,
+      limits,
+    );
+    expect(steps).toEqual([
+      { kind: "interrupt", messageId: "x", reason: "stop-pressed" },
+      { kind: "drop", id: "s", reason: "stopped" },
+      { kind: "start", id: "a" },
+    ]);
+  });
+
+  it("on a receivedAt tie, starts the turn enqueued later", () => {
+    expect(plan([q("a", turn("m1", 1)), q("b", turn("m2", 1))], [], limits)).toEqual([
+      { kind: "drop", id: "a", reason: "superseded" },
+      { kind: "start", id: "b" },
+    ]);
+  });
+});
