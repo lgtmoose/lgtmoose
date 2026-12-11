@@ -214,6 +214,9 @@ importers:
 
   apps/coworker:
     dependencies:
+      '@anthropic-ai/sdk':
+        specifier: ^1.8.0
+        version: 1.8.0(zod@4.6.7)
       '@aws-sdk/client-secrets-manager':
         specifier: ^3.1179.0
         version: 3.1179.0
