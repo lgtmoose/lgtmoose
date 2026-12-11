@@ -52,6 +52,10 @@ describe("verifySlackRequest", () => {
     });
   });
 
+  it("throws on an empty secret, which would let anyone sign", () => {
+    expect(() => verifySlackRequest(signed({ a: 1 }, nowSeconds, ""), "", now)).toThrow(/empty/);
+  });
+
   it("refuses a timestamp more than five minutes away, either way", () => {
     for (const offset of [-301, 301]) {
       const request = signed({ a: 1 }, String(Number(nowSeconds) + offset));
@@ -103,6 +107,14 @@ describe("readSlackEvent", () => {
         type: "message",
         channel_type: "im",
         subtype: "message_changed",
+        channel: "D1",
+        user: "U1",
+        ts: "1.0",
+      }),
+      callback({
+        type: "message",
+        channel_type: "im",
+        subtype: "file_share",
         channel: "D1",
         user: "U1",
         ts: "1.0",

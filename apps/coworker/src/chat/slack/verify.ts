@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-/** Slack's limit: a request signed more than five minutes from now is refused, so it can't be replayed later. */
+/** Slack's limit: a request signed more than five minutes from now is refused, so it can't be replayed. */
 export const MAX_SKEW_SECONDS = 300;
 
 export interface SignedRequest {
@@ -25,6 +25,10 @@ export function verifySlackRequest(
   signingSecret: string,
   now: Date,
 ): VerifyResult {
+  // With an empty secret anyone could sign a request, so a missing secret is a deploy error.
+  if (signingSecret === "") {
+    throw new Error("The Slack signing secret is empty.");
+  }
   const { timestamp, signature, rawBody } = request;
   if (!timestamp || !signature || !/^\d+$/.test(timestamp)) {
     return { ok: false, reason: "missing-headers" };

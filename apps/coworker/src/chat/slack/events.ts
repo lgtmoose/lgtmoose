@@ -38,8 +38,9 @@ export type SlackEventAction =
 
 /**
  * Reads a verified Events API body. A person's app mention, or their message in a DM with the app,
- * becomes a turn. Everything else is ignored: other event types, edits and other message subtypes,
- * and messages from bots, the coworker's own replies included.
+ * becomes a turn. Everything else is ignored: other event types, messages from bots (the coworker's
+ * own replies included), and every DM with a subtype: edits, and also a DM sent with a file
+ * (`file_share`), which the coworker can't read yet.
  */
 export function readSlackEvent(rawBody: string, receivedAt: Date): SlackEventAction {
   let json: unknown;
