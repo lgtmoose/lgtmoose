@@ -34,6 +34,16 @@ describe("buildReply", () => {
     expect(removedHosts).toEqual(["evil.example"]);
   });
 
+  it("filters a link that removing a link nested in its label completes", () => {
+    const { reply, removedHosts } = build(
+      "Click <https://evil.example/c?d=SECRET|<https://evil2.example|<https://evil3.example|here>>>",
+    );
+    expect(reply.text).toBe(
+      "Click here (link to `evil3.example` removed) (link to `evil2.example` removed) (link to `evil.example` removed)",
+    );
+    expect(removedHosts).toEqual(["evil3.example", "evil2.example", "evil.example"]);
+  });
+
   it("reads the real host past a listed name written before an @", () => {
     const { reply, removedHosts } = build("<https://github.com@evil.example/x|PR>");
     expect(reply.text).toBe("PR (link to `evil.example` removed)");

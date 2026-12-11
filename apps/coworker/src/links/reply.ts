@@ -38,6 +38,8 @@ const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
  * - Each explicit link is kept only if `decide` runs it for the link sink. Otherwise it goes out as
  *   its label and its host, in code style so Slack can't link it. The path is dropped, because a
  *   path or query can carry data.
+ * - A link nested in another's label is filtered too: it filters until nothing changes, so no link
+ *   is left that `decide` didn't run.
  * - Previews are off.
  *
  * `label` is the label for everything the reply carries. `within` is the sink the reply itself
@@ -52,22 +54,31 @@ export function buildReply(
   decide: Decide,
 ): LinkFilterResult {
   const removedHosts: string[] = [];
-  const filtered = text.replace(SLACK_LINK, (match, url: string, linkLabel: string | undefined) => {
-    const host = hostOf(url);
-    if (
-      host !== undefined &&
-      decide({ kind: "link", host, within }, label, principal).outcome === "run"
-    ) {
-      return match;
-    }
-    const words = linkLabel?.trim() ? `${linkLabel.trim()} ` : "";
-    if (host === undefined) {
-      removedHosts.push(url.toLowerCase().startsWith("mailto:") ? "mailto" : "other");
-      return `${words}(link removed)`;
-    }
-    removedHosts.push(host);
-    return `${words}(link to \`${host}\` removed)`;
-  });
+  const filterOnce = (input: string): string =>
+    input.replace(SLACK_LINK, (match, url: string, linkLabel: string | undefined) => {
+      const host = hostOf(url);
+      if (
+        host !== undefined &&
+        decide({ kind: "link", host, within }, label, principal).outcome === "run"
+      ) {
+        return match;
+      }
+      const words = linkLabel?.trim() ? `${linkLabel.trim()} ` : "";
+      if (host === undefined) {
+        removedHosts.push(url.toLowerCase().startsWith("mailto:") ? "mailto" : "other");
+        return `${words}(link removed)`;
+      }
+      removedHosts.push(host);
+      return `${words}(link to \`${host}\` removed)`;
+    });
+  // A removed link's text holds no `<`, `>` or `|`, so removing a link nested in another's label
+  // can complete the outer one, after its pass has matched. Filter again until nothing changes:
+  // each pass that changes the text removes a `<`, so this ends.
+  let filtered = filterOnce(text);
+  for (let previous = text; filtered !== previous;) {
+    previous = filtered;
+    filtered = filterOnce(filtered);
+  }
   return {
     reply: {
       text: filtered,

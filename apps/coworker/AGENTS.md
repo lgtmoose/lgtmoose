@@ -22,6 +22,7 @@ Later tickets add these folders under `src/`. The ones marked * are the security
 - `gateway/`*: the tool gateway (NIC-1425).
 - `audience/`*: the audience check (NIC-1426).
 - `links/`*: the link filter (NIC-1476).
+- `reply/`*: where a reply goes (the thread, a DM or nowhere) and the messages it posts (NIC-1423).
 - `approvals/`* and `writes/`*: the write path (NIC-1437, NIC-1438, NIC-1441).
 - `chat/`: the chat handler for Slack and Teams events. It enqueues turn jobs.
 - `queue/`: the turn queue: dedupe keys, what runs next in each thread, and its Postgres store (NIC-1419).
