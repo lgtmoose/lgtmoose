@@ -1,0 +1,289 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { Heartbeat, StartedTurn } from "../queue/index.js";
+import { drainTurns, driveTurn, type TurnLeases } from "./index.js";
+import type { TurnResult } from "./run.js";
+
+const turn = (id: string): StartedTurn => ({
+  id,
+  attempt: 1,
+  job: {
+    version: 1,
+    kind: "turn",
+    platform: "slack",
+    workspaceId: "T1",
+    channelId: "C1",
+    threadId: "1.0",
+    userId: "U1",
+    messageId: `${id}.0`,
+    receivedAt: "2027-01-04T09:00:00.000Z",
+  },
+});
+
+const OPTS = { heartbeatMs: 100, leaseMs: 1000, leasedAt: 0, now: () => Date.now() };
+
+const answered: TurnResult = { kind: "answered", status: { kind: "done" }, delivery: "thread" };
+
+function leases(beats: Array<Heartbeat | Error | "hang"> = []) {
+  const log: string[] = [];
+  const fake: TurnLeases = {
+    schedule: async () => ({ started: [turn("a"), turn("b")] }),
+    heartbeat: async ({ id }) => {
+      log.push(`beat ${id}`);
+      const next = beats.shift() ?? { kind: "continue" };
+      if (next === "hang") return new Promise<Heartbeat>(() => undefined);
+      if (next instanceof Error) throw next;
+      return next;
+    },
+    finish: async ({ id, attempt }) => {
+      log.push(`finish ${id}#${attempt}`);
+      return true;
+    },
+    fail: async ({ id, attempt }) => {
+      log.push(`fail ${id}#${attempt}`);
+      return true;
+    },
+  };
+  return { fake, log };
+}
+
+/** A run that waits until it is aborted, or until `release` is called. */
+function waitingRun() {
+  let release!: () => void;
+  const seen: { signal?: AbortSignal } = {};
+  const run = (_job: unknown, signal: AbortSignal) =>
+    new Promise<TurnResult>((resolve) => {
+      seen.signal = signal;
+      release = () => resolve(answered);
+      signal.addEventListener("abort", () =>
+        resolve({ kind: "answered", status: { kind: "interrupted" }, delivery: "thread" }),
+      );
+    });
+  return { run, seen, release: () => release() };
+}
+
+describe("driveTurn", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("heartbeats while the turn runs, then finishes it", async () => {
+    const { fake, log } = leases();
+    const { run, release } = waitingRun();
+    const outcome = driveTurn(turn("a"), fake, run, OPTS);
+
+    await vi.advanceTimersByTimeAsync(250);
+    release();
+    await expect(outcome).resolves.toBe("finished");
+    expect(log).toEqual(["beat a", "beat a", "finish a#1"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(log).toHaveLength(3);
+  });
+
+  it("aborts the run when the turn is stopped, then finishes it", async () => {
+    const { fake, log } = leases([
+      { kind: "continue" },
+      { kind: "interrupted", reason: "stop-pressed" },
+    ]);
+    const { run, seen } = waitingRun();
+    const outcome = driveTurn(turn("a"), fake, run, OPTS);
+
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(outcome).resolves.toBe("finished");
+    expect(seen.signal?.aborted).toBe(true);
+    expect(log).toEqual(["beat a", "beat a", "finish a#1"]);
+  });
+
+  it("aborts the run when the lease is lost, and tells the queue nothing", async () => {
+    const { fake, log } = leases([{ kind: "lost" }]);
+    const { run, seen } = waitingRun();
+    const outcome = driveTurn(turn("a"), fake, run, OPTS);
+
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(outcome).resolves.toBe("lost");
+    expect(seen.signal?.aborted).toBe(true);
+    expect(log).toEqual(["beat a"]);
+  });
+
+  it("keeps going when a heartbeat fails", async () => {
+    const { fake, log } = leases([new Error("db down"), { kind: "continue" }]);
+    const { run, seen, release } = waitingRun();
+    const outcome = driveTurn(turn("a"), fake, run, OPTS);
+
+    await vi.advanceTimersByTimeAsync(200);
+    expect(seen.signal?.aborted).toBe(false);
+    release();
+    await expect(outcome).resolves.toBe("finished");
+    expect(log).toEqual(["beat a", "beat a", "finish a#1"]);
+  });
+
+  it("gives up a heartbeat early when heartbeats keep failing, and lets the queue decide", async () => {
+    const { fake, log } = leases(Array.from({ length: 20 }, () => new Error("db down")));
+    const { run, seen } = waitingRun();
+    const outcome = driveTurn(turn("a"), fake, run, OPTS);
+
+    // The lease, from 0, runs out at 1000; the tick at 900 would be too close, so give up at 800.
+    await vi.advanceTimersByTimeAsync(700);
+    expect(seen.signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(seen.signal?.aborted).toBe(true);
+    // The queue still holds the lease in this fake, so the turn is finished, not run again.
+    await expect(outcome).resolves.toBe("finished");
+    expect(log.at(-1)).toBe("finish a#1");
+  });
+
+  it("reports lost when it gave up and the queue agrees the lease is gone", async () => {
+    const { fake } = leases(Array.from({ length: 20 }, () => new Error("db down")));
+    const { run } = waitingRun();
+    const outcome = driveTurn(turn("a"), { ...fake, finish: async () => false }, run, OPTS);
+
+    await vi.advanceTimersByTimeAsync(800);
+    await expect(outcome).resolves.toBe("lost");
+  });
+
+  it("gives up when a heartbeat hangs", async () => {
+    const { fake, log } = leases([{ kind: "continue" }, "hang"]);
+    const { run, seen } = waitingRun();
+    const outcome = driveTurn(turn("a"), fake, run, OPTS);
+
+    // The first beat, sent at 100, extends the lease until 1100: give up at 900.
+    await vi.advanceTimersByTimeAsync(800);
+    expect(seen.signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(seen.signal?.aborted).toBe(true);
+    await expect(outcome).resolves.toBe("finished");
+    expect(log).toEqual(["beat a", "beat a", "finish a#1"]);
+  });
+
+  it("counts the lease from before the turn was started", async () => {
+    const { fake } = leases(Array.from({ length: 20 }, () => new Error("db down")));
+    const { run, seen } = waitingRun();
+    vi.setSystemTime(500);
+    const outcome = driveTurn(turn("a"), fake, run, { ...OPTS, leasedAt: 0 });
+
+    await vi.advanceTimersByTimeAsync(200);
+    expect(seen.signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(seen.signal?.aborted).toBe(true);
+    await outcome;
+  });
+
+  it("retries a turn that threw after it gave up on the lease, since it wasn't stopped", async () => {
+    const { fake, log } = leases(Array.from({ length: 20 }, () => new Error("db down")));
+    const outcome = driveTurn(
+      turn("a"),
+      fake,
+      (_job, signal) =>
+        new Promise<TurnResult>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("post failed")));
+        }),
+      OPTS,
+    );
+
+    await vi.advanceTimersByTimeAsync(800);
+    await expect(outcome).resolves.toBe("retry");
+    expect(log.at(-1)).toBe("fail a#1");
+  });
+
+  it("refuses a heartbeat that isn't well under the lease", async () => {
+    const { fake } = leases();
+    await expect(
+      driveTurn(turn("a"), fake, async () => answered, { ...OPTS, heartbeatMs: 400 }),
+    ).rejects.toThrow(RangeError);
+    await expect(
+      drainTurns(fake, async () => answered, { heartbeatMs: 0, leaseMs: 1000 }),
+    ).rejects.toThrow(RangeError);
+  });
+
+  it("reports lost when the queue no longer lets it fail the turn", async () => {
+    const { fake } = leases();
+    await expect(
+      driveTurn(
+        turn("a"),
+        { ...fake, fail: async () => false },
+        async () => Promise.reject(new Error("post failed")),
+        OPTS,
+      ),
+    ).resolves.toBe("lost");
+  });
+
+  it("drops a turn that was stopped and then threw, instead of retrying it", async () => {
+    const { fake, log } = leases([{ kind: "interrupted", reason: "stop-pressed" }]);
+    const outcome = driveTurn(
+      turn("a"),
+      fake,
+      (_job, signal) =>
+        new Promise<TurnResult>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("post failed")));
+        }),
+      OPTS,
+    );
+
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(outcome).resolves.toBe("finished");
+    expect(log).toEqual(["beat a", "finish a#1"]);
+  });
+
+  it("retries a run that threw", async () => {
+    const { fake, log } = leases();
+    const outcome = driveTurn(
+      turn("a"),
+      fake,
+      async () => Promise.reject(new Error("post failed")),
+      OPTS,
+    );
+
+    await expect(outcome).resolves.toBe("retry");
+    expect(log).toEqual(["fail a#1"]);
+  });
+
+  it("finishes a run that returned a failure, so it doesn't answer twice", async () => {
+    const { fake, log } = leases();
+    const outcome = driveTurn(
+      turn("a"),
+      fake,
+      async () => ({ kind: "failed", stage: "run" }) satisfies TurnResult,
+      OPTS,
+    );
+
+    await expect(outcome).resolves.toBe("finished");
+    expect(log).toEqual(["finish a#1"]);
+  });
+
+  it("reports lost when the queue can't be told", async () => {
+    const { fake } = leases();
+    const outcome = driveTurn(
+      turn("a"),
+      { ...fake, finish: async () => Promise.reject(new Error("db down")) },
+      async () => answered,
+      OPTS,
+    );
+    await expect(outcome).resolves.toBe("lost");
+    await expect(
+      driveTurn(turn("a"), { ...fake, finish: async () => false }, async () => answered, OPTS),
+    ).resolves.toBe("lost");
+  });
+});
+
+describe("drainTurns", () => {
+  it("runs every started turn side by side", async () => {
+    const { fake, log } = leases();
+    const order: string[] = [];
+    const outcomes = await drainTurns(
+      fake,
+      async (job) => {
+        order.push(`start ${job.messageId}`);
+        await Promise.resolve();
+        order.push(`end ${job.messageId}`);
+        return answered;
+      },
+      { heartbeatMs: 1000, leaseMs: 10_000 },
+    );
+
+    expect(outcomes).toEqual(["finished", "finished"]);
+    expect(order.slice(0, 2)).toEqual(["start a.0", "start b.0"]);
+    expect(log.sort()).toEqual(["finish a#1", "finish b#1"]);
+  });
+});

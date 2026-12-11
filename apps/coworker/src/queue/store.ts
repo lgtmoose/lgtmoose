@@ -20,6 +20,9 @@ export interface StartedTurn {
   readonly attempt: number;
 }
 
+/** One start of a turn: its id and which start it is. */
+export type TurnStart = Pick<StartedTurn, "id" | "attempt">;
+
 export interface ScheduleResult {
   readonly started: readonly StartedTurn[];
   /** Turns left queued because their workspace is at its cap. */
@@ -157,15 +160,19 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
       });
     },
 
-    /** Extends the turn's lease, and says whether to stop. */
-    async heartbeat(id: string): Promise<Heartbeat> {
+    /**
+     * Extends the turn's lease, and says whether to stop. Each call names the start it is for
+     * (`attempt`), so a worker whose lease ran out can't touch the turn's next start.
+     */
+    async heartbeat(turn: TurnStart): Promise<Heartbeat> {
       const result = await pool.query<{ state: string; interrupt_reason: string | null }>(
         `update coworker_turn_jobs
          set lease_until = case when state = 'running'
            then now() + make_interval(secs => $2::double precision) else lease_until end
-         where id = $1 and state in ('running', 'interrupted') and lease_until > now()
+         where id = $1 and attempts = $3 and state in ('running', 'interrupted')
+           and lease_until > now()
          returning state, interrupt_reason`,
-        [id, options.leaseSeconds],
+        [turn.id, options.leaseSeconds, turn.attempt],
       );
       const row = result.rows[0];
       if (row === undefined) return { kind: "lost" };
@@ -175,23 +182,29 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     },
 
     /** Marks the turn finished. Returns false when it was no longer this worker's. */
-    async finish(id: string): Promise<boolean> {
+    async finish(turn: TurnStart): Promise<boolean> {
       const result = await pool.query(
         `update coworker_turn_jobs set state = case when state = 'interrupted'
            then 'dropped' else 'done' end,
            drop_reason = case when state = 'interrupted' then 'interrupted' else drop_reason end
-         where id = $1 and state in ('running', 'interrupted') and lease_until > now()`,
-        [id],
+         where id = $1 and attempts = $2 and state in ('running', 'interrupted')
+           and lease_until > now()`,
+        [turn.id, turn.attempt],
       );
       return result.rowCount === 1;
     },
 
-    /** The turn failed: queue it again after a backoff, or mark it failed when out of attempts. */
-    async fail(id: string): Promise<void> {
-      await pool.query(
-        `update coworker_turn_jobs set ${retryOrFail("$2", "$3")} where id = $1 and state = 'running'`,
-        [id, options.maxAttempts, options.retryAfterSeconds],
+    /**
+     * The turn failed: queue it again after a backoff, or mark it failed when out of attempts.
+     * Returns false, and does nothing, when the turn is no longer this worker's.
+     */
+    async fail(turn: TurnStart): Promise<boolean> {
+      const result = await pool.query(
+        `update coworker_turn_jobs set ${retryOrFail("$2", "$3")}
+         where id = $1 and attempts = $4 and state = 'running' and lease_until > now()`,
+        [turn.id, options.maxAttempts, options.retryAfterSeconds, turn.attempt],
       );
+      return result.rowCount === 1;
     },
   };
 
