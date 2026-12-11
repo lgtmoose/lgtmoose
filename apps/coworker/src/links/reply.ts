@@ -68,7 +68,9 @@ export function buildReply(
   const removedHosts: string[] = [];
   const filterOnce = (input: string): string =>
     input
-      .replace(SLACK_SPECIAL, special)
+      .replace(SLACK_SPECIAL, (_match, body: string, linkLabel: string | undefined) =>
+        special(body, linkLabel, removedHosts),
+      )
       .replace(SLACK_LINK, (match, url: string, linkLabel: string | undefined) => {
         const host = hostOf(url);
         if (
@@ -104,14 +106,23 @@ export function buildReply(
   };
 }
 
-/** The plain text for a special token, which notifies no one and links nowhere. */
-function special(_match: string, body: string, label: string | undefined): string {
-  const name = (body.split("^")[0] ?? "").trim().toLowerCase();
+/**
+ * The plain text for a special token, which notifies no one and links nowhere. A date's link is
+ * dropped and its host recorded in `removedHosts`. A token Slack doesn't define, such as
+ * `<!DOCTYPE html>` in a code answer, is shown as written, escaped so Slack doesn't read it.
+ */
+function special(body: string, label: string | undefined, removedHosts: string[]): string {
+  const parts = body.split("^");
+  const name = (parts[0] ?? "").trim().toLowerCase();
   const words = label?.trim() ?? "";
   if (BROADCASTS.has(name)) return `\`@${name}\``;
   if (name === "subteam") return `\`${words === "" ? "@group" : words}\``;
-  if (name === "date") return words === "" ? "(date)" : words;
-  return words;
+  if (name === "date") {
+    const link = parts[3]?.trim();
+    if (link !== undefined && link !== "") removedHosts.push(hostOf(link) ?? "other");
+    return words === "" ? "(date)" : words;
+  }
+  return `&lt;!${body}${label === undefined ? "" : `|${label}`}&gt;`;
 }
 
 /** The host of an http(s) URL; undefined for any other scheme or a URL that doesn't parse. */

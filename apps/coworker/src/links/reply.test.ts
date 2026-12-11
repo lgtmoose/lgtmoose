@@ -81,6 +81,15 @@ describe("buildReply", () => {
     );
     expect(reply.text).toBe("Due Nov 14, (date).");
     expect(reply.text).not.toContain("evil.example");
+    expect(build("<!date^1^{date}^https://evil.example/x|d>").removedHosts).toEqual([
+      "evil.example",
+    ]);
+  });
+
+  it("shows a token Slack doesn't define as written, escaped", () => {
+    expect(build("Start with <!DOCTYPE html> and <!x|y>.").reply.text).toBe(
+      "Start with &lt;!DOCTYPE html&gt; and &lt;!x|y&gt;.",
+    );
   });
 
   it("filters a link nested in a token's label, and a token nested in a link's label", () => {
