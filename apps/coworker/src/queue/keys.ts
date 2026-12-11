@@ -5,14 +5,17 @@ import type { TurnJob } from "../contracts/index.js";
  * before.
  * - The chat event: Slack retries an event it thinks we missed, with the same event id.
  * - The message: in a DM, one message that also mentions the app arrives as both a `message.im`
- *   and an `app_mention` event, with different event ids. For a stop job, this keeps one stop per
- *   turn, so a second click does nothing.
+ *   and an `app_mention` event, with different event ids. For a stop job, it also names who
+ *   pressed: one stop per person per turn, so a second click does nothing, and a click from
+ *   someone who may not stop the turn (`plan` drops it) can't use up the asker's.
  */
 export function dedupeKeys(job: TurnJob, eventId: string): readonly [string, string] {
   const workspace = `${job.platform}:${job.workspaceId}`;
   return [
     `event:${workspace}:${eventId}`,
-    `${job.kind}:${workspace}:${job.channelId}:${job.messageId}`,
+    job.kind === "stop"
+      ? `stop:${workspace}:${job.channelId}:${job.messageId}:${job.userId}`
+      : `turn:${workspace}:${job.channelId}:${job.messageId}`,
   ];
 }
 

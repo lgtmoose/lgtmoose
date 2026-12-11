@@ -44,6 +44,34 @@ describe("dedupeKeys", () => {
   });
 });
 
+describe("dedupe and plan together", () => {
+  it("lets the asker stop a turn after someone else's stop was dropped", () => {
+    const seen = new Set<string>();
+    const enqueue = (job: TurnJob, eventId: string) => {
+      const keys = dedupeKeys(job, eventId);
+      if (keys.some((key) => seen.has(key))) return false;
+      keys.forEach((key) => seen.add(key));
+      return true;
+    };
+    const running = [run(turn("m1", 1))];
+
+    const bystander = stop("m1", 2, { userId: "U-ben" });
+    expect(enqueue(bystander, "e-ben")).toBe(true);
+    expect(plan([q("s1", bystander)], running, limits)).toEqual([
+      { kind: "drop", id: "s1", reason: "not-asker" },
+    ]);
+
+    const asker = stop("m1", 3);
+    expect(enqueue(asker, "e-ana")).toBe(true);
+    expect(plan([q("s2", asker)], running, limits)).toEqual([
+      { kind: "interrupt", id: "run-m1", messageId: "m1", reason: "stop-pressed" },
+      { kind: "drop", id: "s2", reason: "stopped" },
+    ]);
+    // A second click by the asker is still a duplicate.
+    expect(enqueue(stop("m1", 4), "e-ana-2")).toBe(false);
+  });
+});
+
 describe("plan", () => {
   it("starts a turn in an idle thread", () => {
     expect(plan([q("a", turn("m1", 1))], [], limits)).toEqual([{ kind: "start", id: "a" }]);
