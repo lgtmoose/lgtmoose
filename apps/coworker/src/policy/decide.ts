@@ -94,8 +94,9 @@ function dm(personId: string, readers: Readers, principal: Principal): Decision 
 
 /**
  * A link may go out only to a listed host, and only when its text is trusted: an outsider who
- * wrote a link into untrusted text could use it to carry data to their server. The text around the
- * link is decided as its own thread reply or DM.
+ * wrote a link into untrusted text could use it to carry data to their server. This checks only
+ * where the link points. The link is also part of its reply, so the caller decides the same field
+ * for the reply's own sink as well (the thread reply or DM that `within` names).
  */
 function link(host: string, label: Label, linkHosts: ReadonlySet<string>): Decision {
   if (!label.trusted) {
