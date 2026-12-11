@@ -83,11 +83,64 @@ Lgtmoose-Api/JobQueueEE3AD499 VisibilityTimeout 300
 Lgtmoose-Api/JobQueuePolicy1B11027A PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:JobQueueEE3AD499.Arn⟫"}
 Lgtmoose-Api/JobQueuePolicy1B11027A Queues ["⟪Ref:JobQueueEE3AD499⟫"]
 Lgtmoose-Coworker Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
+Lgtmoose-Coworker Parameters/SsmParameterValueawsserviceamiamazonlinuxlatestal2023amikernel61arm64C96584B6F00A464EAD1953AFF4B05118Parameter {"Default":"/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.1-arm64","Type":"AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>"}
 Lgtmoose-Coworker Rules/CheckBootstrapVersion {"Assertions":[{"Assert":{"Fn::Not":[{"Fn::Contains":[["1","2","3","4","5"],"⟪Ref:BootstrapVersion⟫"]}]},"AssertDescription":"CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."}]}
 Lgtmoose-Coworker/ChatSecret7D481CD7 DeletionPolicy "Delete"
 Lgtmoose-Coworker/ChatSecret7D481CD7 Description "LGTMoose coworker: the chat app's credentials"
 Lgtmoose-Coworker/ChatSecret7D481CD7 GenerateSecretString {}
 Lgtmoose-Coworker/ChatSecret7D481CD7 UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/DatabaseB269D8BB AllocatedStorage "20"
+Lgtmoose-Coworker/DatabaseB269D8BB BackupRetentionPeriod 7
+Lgtmoose-Coworker/DatabaseB269D8BB CopyTagsToSnapshot true
+Lgtmoose-Coworker/DatabaseB269D8BB DBInstanceClass "db.t4g.micro"
+Lgtmoose-Coworker/DatabaseB269D8BB DBName "coworker"
+Lgtmoose-Coworker/DatabaseB269D8BB DBParameterGroupName "⟪Ref:DatabaseParams946ED6E7⟫"
+Lgtmoose-Coworker/DatabaseB269D8BB DBSubnetGroupName "⟪Ref:DatabaseSubnetGroup7D60F180⟫"
+Lgtmoose-Coworker/DatabaseB269D8BB DeletionPolicy "Snapshot"
+Lgtmoose-Coworker/DatabaseB269D8BB DeletionProtection true
+Lgtmoose-Coworker/DatabaseB269D8BB EnableCloudwatchLogsExports ["postgresql"]
+Lgtmoose-Coworker/DatabaseB269D8BB Engine "postgres"
+Lgtmoose-Coworker/DatabaseB269D8BB EngineVersion "18"
+Lgtmoose-Coworker/DatabaseB269D8BB MasterUserPassword "{{resolve:secretsmanager:⟪Ref:LgtmooseCoworkerDatabaseSecret3C486F013fdaad7efa858a3daf9490cf0a702aeb⟫:SecretString:password::}}"
+Lgtmoose-Coworker/DatabaseB269D8BB MasterUsername "coworker"
+Lgtmoose-Coworker/DatabaseB269D8BB MaxAllocatedStorage 50
+Lgtmoose-Coworker/DatabaseB269D8BB MultiAZ false
+Lgtmoose-Coworker/DatabaseB269D8BB PubliclyAccessible false
+Lgtmoose-Coworker/DatabaseB269D8BB StorageEncrypted true
+Lgtmoose-Coworker/DatabaseB269D8BB StorageType "gp3"
+Lgtmoose-Coworker/DatabaseB269D8BB UpdateReplacePolicy "Snapshot"
+Lgtmoose-Coworker/DatabaseB269D8BB VPCSecurityGroups ["⟪GetAtt:DatabaseSgBF3CBC42.GroupId⟫"]
+Lgtmoose-Coworker/DatabaseLogRetentionpostgresqlFBE8A947 LogGroupName "/aws/rds/instance/⟪Ref:DatabaseB269D8BB⟫/postgresql"
+Lgtmoose-Coworker/DatabaseLogRetentionpostgresqlFBE8A947 ServiceToken "⟪GetAtt:LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A.Arn⟫"
+Lgtmoose-Coworker/DatabaseParams946ED6E7 Description "Parameter group for postgres18"
+Lgtmoose-Coworker/DatabaseParams946ED6E7 Family "postgres18"
+Lgtmoose-Coworker/DatabaseParams946ED6E7 Parameters {"rds.force_ssl":"1"}
+Lgtmoose-Coworker/DatabaseSecretAttachmentE5D1B020 SecretId "⟪Ref:LgtmooseCoworkerDatabaseSecret3C486F013fdaad7efa858a3daf9490cf0a702aeb⟫"
+Lgtmoose-Coworker/DatabaseSecretAttachmentE5D1B020 TargetId "⟪Ref:DatabaseB269D8BB⟫"
+Lgtmoose-Coworker/DatabaseSecretAttachmentE5D1B020 TargetType "AWS::RDS::DBInstance"
+Lgtmoose-Coworker/DatabaseSgBF3CBC42 GroupDescription "LGTMoose coworker: Postgres"
+Lgtmoose-Coworker/DatabaseSgBF3CBC42 SecurityGroupEgress [{"CidrIp":"255.255.255.255/32","Description":"Disallow all traffic","FromPort":252,"IpProtocol":"icmp","ToPort":86}]
+Lgtmoose-Coworker/DatabaseSgBF3CBC42 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/DatabaseSgfromLgtmooseCoworkerWorkerSgD6C1991F5432007B2378 Description "The turn worker"
+Lgtmoose-Coworker/DatabaseSgfromLgtmooseCoworkerWorkerSgD6C1991F5432007B2378 FromPort 5432
+Lgtmoose-Coworker/DatabaseSgfromLgtmooseCoworkerWorkerSgD6C1991F5432007B2378 GroupId "⟪GetAtt:DatabaseSgBF3CBC42.GroupId⟫"
+Lgtmoose-Coworker/DatabaseSgfromLgtmooseCoworkerWorkerSgD6C1991F5432007B2378 IpProtocol "tcp"
+Lgtmoose-Coworker/DatabaseSgfromLgtmooseCoworkerWorkerSgD6C1991F5432007B2378 SourceSecurityGroupId "⟪GetAtt:WorkerSgD9B79631.GroupId⟫"
+Lgtmoose-Coworker/DatabaseSgfromLgtmooseCoworkerWorkerSgD6C1991F5432007B2378 ToPort 5432
+Lgtmoose-Coworker/DatabaseSubnetGroup7D60F180 DBSubnetGroupDescription "Subnet group for Database database"
+Lgtmoose-Coworker/DatabaseSubnetGroup7D60F180 SubnetIds ["⟪Ref:VpcdataSubnet1SubnetE2B009FB⟫","⟪Ref:VpcdataSubnet2SubnetAD08DFFF⟫"]
+Lgtmoose-Coworker/LgtmooseCoworkerDatabaseSecret3C486F013fdaad7efa858a3daf9490cf0a702aeb DeletionPolicy "Delete"
+Lgtmoose-Coworker/LgtmooseCoworkerDatabaseSecret3C486F013fdaad7efa858a3daf9490cf0a702aeb Description "Generated by the CDK for stack: ⟪Ref:AWS::StackName⟫"
+Lgtmoose-Coworker/LgtmooseCoworkerDatabaseSecret3C486F013fdaad7efa858a3daf9490cf0a702aeb GenerateSecretString {"ExcludeCharacters":" %+~`#$&*()|[]{}:;<>?!'/@\"\\","GenerateStringKey":"password","PasswordLength":30,"SecretStringTemplate":"{\"username\":\"coworker\"}"}
+Lgtmoose-Coworker/LgtmooseCoworkerDatabaseSecret3C486F013fdaad7efa858a3daf9490cf0a702aeb UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8a/Code⟫.zip"}
+Lgtmoose-Coworker/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Handler "index.handler"
+Lgtmoose-Coworker/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Role "⟪GetAtt:LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB.Arn⟫"
+Lgtmoose-Coworker/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Runtime "nodejs24.x"
+Lgtmoose-Coworker/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
+Lgtmoose-Coworker/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
+Lgtmoose-Coworker/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB {"Action":["logs:DeleteRetentionPolicy","logs:PutRetentionPolicy"],"Effect":"Allow","Resource":"*"}
+Lgtmoose-Coworker/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRoleDefaultPolicyADDA7DEB Roles ["⟪Ref:LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB⟫"]
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 AlarmDescription "Coworker turns failed every attempt and are in the dead-letter queue."
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 ComparisonOperator "GreaterThanThreshold"
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 Dimensions [{"Name":"QueueName","Value":"⟪GetAtt:TurnDeadLetterQueue58BCF60B.QueueName⟫"}]
@@ -114,20 +167,106 @@ Lgtmoose-Coworker/TurnQueuePolicy45CD896E PolicyDocument {"Action":"sqs:*","Cond
 Lgtmoose-Coworker/TurnQueuePolicy45CD896E Queues ["⟪Ref:TurnQueueF39484FE⟫"]
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Architectures ["arm64"]
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/TurnWorker/Code⟫.zip"}
+Lgtmoose-Coworker/TurnWorkerBFD12EDF Environment {"Variables":{"COWORKER_DATABASE_HOST":"⟪GetAtt:DatabaseB269D8BB.Endpoint.Address⟫","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}}
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Handler "index.handler"
 Lgtmoose-Coworker/TurnWorkerBFD12EDF LoggingConfig {"LogGroup":"⟪Ref:TurnWorkerLogs2CA7EAC8⟫"}
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Role "⟪GetAtt:TurnWorkerServiceRole6B0140E2.Arn⟫"
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Runtime "nodejs24.x"
+Lgtmoose-Coworker/TurnWorkerBFD12EDF VpcConfig {"SecurityGroupIds":["⟪GetAtt:WorkerSgD9B79631.GroupId⟫"],"SubnetIds":["⟪Ref:VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:VpcappSubnet2Subnet2449FB56⟫"]}
 Lgtmoose-Coworker/TurnWorkerLogs2CA7EAC8 DeletionPolicy "Delete"
 Lgtmoose-Coworker/TurnWorkerLogs2CA7EAC8 UpdateReplacePolicy "Delete"
-Lgtmoose-Coworker/TurnWorkerServiceRole6B0140E2 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
+Lgtmoose-Coworker/TurnWorkerServiceRole6B0140E2 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole","arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"]
 Lgtmoose-Coworker/TurnWorkerServiceRole6B0140E2 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
+Lgtmoose-Coworker/TurnWorkerServiceRole6B0140E2 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}
 Lgtmoose-Coworker/TurnWorkerServiceRole6B0140E2 {"Action":["sqs:ChangeMessageVisibility","sqs:DeleteMessage","sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:ReceiveMessage"],"Effect":"Allow","Resource":"⟪GetAtt:TurnQueueF39484FE.Arn⟫"}
 Lgtmoose-Coworker/TurnWorkerServiceRoleDefaultPolicy48E82D64 Roles ["⟪Ref:TurnWorkerServiceRole6B0140E2⟫"]
 Lgtmoose-Coworker/TurnWorkerSqsEventSourceLgtmooseCoworkerTurnQueueF5F05586237E7EB2 BatchSize 1
 Lgtmoose-Coworker/TurnWorkerSqsEventSourceLgtmooseCoworkerTurnQueueF5F05586237E7EB2 EventSourceArn "⟪GetAtt:TurnQueueF39484FE.Arn⟫"
 Lgtmoose-Coworker/TurnWorkerSqsEventSourceLgtmooseCoworkerTurnQueueF5F05586237E7EB2 FunctionName "⟪Ref:TurnWorkerBFD12EDF⟫"
 Lgtmoose-Coworker/TurnWorkerSqsEventSourceLgtmooseCoworkerTurnQueueF5F05586237E7EB2 FunctionResponseTypes ["ReportBatchItemFailures"]
+Lgtmoose-Coworker/Vpc8378EB38 CidrBlock "10.1.0.0/16"
+Lgtmoose-Coworker/Vpc8378EB38 EnableDnsHostnames true
+Lgtmoose-Coworker/Vpc8378EB38 EnableDnsSupport true
+Lgtmoose-Coworker/Vpc8378EB38 InstanceTenancy "default"
+Lgtmoose-Coworker/VpcNatSecurityGroup8DA26EDC GroupDescription "Security Group for NAT instances"
+Lgtmoose-Coworker/VpcNatSecurityGroup8DA26EDC SecurityGroupEgress [{"CidrIp":"0.0.0.0/0","Description":"Allow all outbound traffic by default","IpProtocol":"-1"}]
+Lgtmoose-Coworker/VpcNatSecurityGroup8DA26EDC SecurityGroupIngress [{"CidrIp":"⟪GetAtt:Vpc8378EB38.CidrBlock⟫","Description":"from ⟪GetAtt:Vpc8378EB38.CidrBlock⟫:ALL TRAFFIC","IpProtocol":"-1"}]
+Lgtmoose-Coworker/VpcNatSecurityGroup8DA26EDC VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/VpcVPCGWBF912B6E InternetGatewayId "⟪Ref:VpcIGWD7BA715C⟫"
+Lgtmoose-Coworker/VpcVPCGWBF912B6E VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/VpcappSubnet1DefaultRoute64294A8F DestinationCidrBlock "0.0.0.0/0"
+Lgtmoose-Coworker/VpcappSubnet1DefaultRoute64294A8F InstanceId "⟪Ref:VpcpublicSubnet1NatInstance6B5DA608⟫"
+Lgtmoose-Coworker/VpcappSubnet1DefaultRoute64294A8F RouteTableId "⟪Ref:VpcappSubnet1RouteTable072E8E09⟫"
+Lgtmoose-Coworker/VpcappSubnet1RouteTable072E8E09 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/VpcappSubnet1RouteTableAssociation168BF781 RouteTableId "⟪Ref:VpcappSubnet1RouteTable072E8E09⟫"
+Lgtmoose-Coworker/VpcappSubnet1RouteTableAssociation168BF781 SubnetId "⟪Ref:VpcappSubnet1SubnetAE489B2F⟫"
+Lgtmoose-Coworker/VpcappSubnet1SubnetAE489B2F AvailabilityZone "dummy1a"
+Lgtmoose-Coworker/VpcappSubnet1SubnetAE489B2F CidrBlock "10.1.4.0/22"
+Lgtmoose-Coworker/VpcappSubnet1SubnetAE489B2F MapPublicIpOnLaunch false
+Lgtmoose-Coworker/VpcappSubnet1SubnetAE489B2F VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/VpcappSubnet2DefaultRouteEBCCC1EA DestinationCidrBlock "0.0.0.0/0"
+Lgtmoose-Coworker/VpcappSubnet2DefaultRouteEBCCC1EA InstanceId "⟪Ref:VpcpublicSubnet1NatInstance6B5DA608⟫"
+Lgtmoose-Coworker/VpcappSubnet2DefaultRouteEBCCC1EA RouteTableId "⟪Ref:VpcappSubnet2RouteTableB76BFC59⟫"
+Lgtmoose-Coworker/VpcappSubnet2RouteTableAssociation81E96A75 RouteTableId "⟪Ref:VpcappSubnet2RouteTableB76BFC59⟫"
+Lgtmoose-Coworker/VpcappSubnet2RouteTableAssociation81E96A75 SubnetId "⟪Ref:VpcappSubnet2Subnet2449FB56⟫"
+Lgtmoose-Coworker/VpcappSubnet2RouteTableB76BFC59 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/VpcappSubnet2Subnet2449FB56 AvailabilityZone "dummy1b"
+Lgtmoose-Coworker/VpcappSubnet2Subnet2449FB56 CidrBlock "10.1.8.0/22"
+Lgtmoose-Coworker/VpcappSubnet2Subnet2449FB56 MapPublicIpOnLaunch false
+Lgtmoose-Coworker/VpcappSubnet2Subnet2449FB56 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/VpcdataSubnet1RouteTableAF5F53E0 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/VpcdataSubnet1RouteTableAssociation9E9FDBBB RouteTableId "⟪Ref:VpcdataSubnet1RouteTableAF5F53E0⟫"
+Lgtmoose-Coworker/VpcdataSubnet1RouteTableAssociation9E9FDBBB SubnetId "⟪Ref:VpcdataSubnet1SubnetE2B009FB⟫"
+Lgtmoose-Coworker/VpcdataSubnet1SubnetE2B009FB AvailabilityZone "dummy1a"
+Lgtmoose-Coworker/VpcdataSubnet1SubnetE2B009FB CidrBlock "10.1.12.0/24"
+Lgtmoose-Coworker/VpcdataSubnet1SubnetE2B009FB MapPublicIpOnLaunch false
+Lgtmoose-Coworker/VpcdataSubnet1SubnetE2B009FB VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/VpcdataSubnet2RouteTable94FA483A VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/VpcdataSubnet2RouteTableAssociation6C8F2058 RouteTableId "⟪Ref:VpcdataSubnet2RouteTable94FA483A⟫"
+Lgtmoose-Coworker/VpcdataSubnet2RouteTableAssociation6C8F2058 SubnetId "⟪Ref:VpcdataSubnet2SubnetAD08DFFF⟫"
+Lgtmoose-Coworker/VpcdataSubnet2SubnetAD08DFFF AvailabilityZone "dummy1b"
+Lgtmoose-Coworker/VpcdataSubnet2SubnetAD08DFFF CidrBlock "10.1.13.0/24"
+Lgtmoose-Coworker/VpcdataSubnet2SubnetAD08DFFF MapPublicIpOnLaunch false
+Lgtmoose-Coworker/VpcdataSubnet2SubnetAD08DFFF VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/VpcpublicSubnet1DefaultRouteB88F9E93 DestinationCidrBlock "0.0.0.0/0"
+Lgtmoose-Coworker/VpcpublicSubnet1DefaultRouteB88F9E93 GatewayId "⟪Ref:VpcIGWD7BA715C⟫"
+Lgtmoose-Coworker/VpcpublicSubnet1DefaultRouteB88F9E93 RouteTableId "⟪Ref:VpcpublicSubnet1RouteTable15C15F8E⟫"
+Lgtmoose-Coworker/VpcpublicSubnet1NatInstance6B5DA608 AvailabilityZone "dummy1a"
+Lgtmoose-Coworker/VpcpublicSubnet1NatInstance6B5DA608 IamInstanceProfile "⟪Ref:VpcpublicSubnet1NatInstanceInstanceProfileBFDE842A⟫"
+Lgtmoose-Coworker/VpcpublicSubnet1NatInstance6B5DA608 ImageId "⟪Ref:SsmParameterValueawsserviceamiamazonlinuxlatestal2023amikernel61arm64C96584B6F00A464EAD1953AFF4B05118Parameter⟫"
+Lgtmoose-Coworker/VpcpublicSubnet1NatInstance6B5DA608 InstanceType "t4g.micro"
+Lgtmoose-Coworker/VpcpublicSubnet1NatInstance6B5DA608 SecurityGroupIds ["⟪GetAtt:VpcNatSecurityGroup8DA26EDC.GroupId⟫"]
+Lgtmoose-Coworker/VpcpublicSubnet1NatInstance6B5DA608 SourceDestCheck false
+Lgtmoose-Coworker/VpcpublicSubnet1NatInstance6B5DA608 SubnetId "⟪Ref:VpcpublicSubnet1Subnet2BB74ED7⟫"
+Lgtmoose-Coworker/VpcpublicSubnet1NatInstance6B5DA608 UserData {"Fn::Base64":"#!/bin/bash\nset -euo pipefail\ndd if=/dev/zero of=/swapfile bs=1M count=512\nchmod 600 /swapfile\nmkswap /swapfile\nswapon /swapfile\ninstalled=0\nfor attempt in 1 2 3 4 5; do\n  if yum install iptables-services -y; then installed=1; break; fi\n  sleep 5\ndone\ntest \"$installed\" = 1\necho \"net.ipv4.ip_forward=1\" > /etc/sysctl.d/custom-ip-forwarding.conf\nsysctl -p /etc/sysctl.d/custom-ip-forwarding.conf\nnic=$(/sbin/ip -4 route show default | awk '{print $5; exit}')\ntest -n \"$nic\"\n/sbin/iptables -t nat -A POSTROUTING -o \"$nic\" -j MASQUERADE\n/sbin/iptables -P FORWARD ACCEPT\n/sbin/iptables -F FORWARD\n/sbin/iptables-save > /etc/sysconfig/iptables\nsystemctl enable iptables\nsystemctl start iptables"}
+Lgtmoose-Coworker/VpcpublicSubnet1NatInstanceInstanceProfileBFDE842A Roles ["⟪Ref:VpcpublicSubnet1NatInstanceInstanceRoleE2CB6C6C⟫"]
+Lgtmoose-Coworker/VpcpublicSubnet1NatInstanceInstanceRoleE2CB6C6C trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"}}
+Lgtmoose-Coworker/VpcpublicSubnet1RouteTable15C15F8E VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/VpcpublicSubnet1RouteTableAssociation4E83B6E4 RouteTableId "⟪Ref:VpcpublicSubnet1RouteTable15C15F8E⟫"
+Lgtmoose-Coworker/VpcpublicSubnet1RouteTableAssociation4E83B6E4 SubnetId "⟪Ref:VpcpublicSubnet1Subnet2BB74ED7⟫"
+Lgtmoose-Coworker/VpcpublicSubnet1Subnet2BB74ED7 AvailabilityZone "dummy1a"
+Lgtmoose-Coworker/VpcpublicSubnet1Subnet2BB74ED7 CidrBlock "10.1.0.0/24"
+Lgtmoose-Coworker/VpcpublicSubnet1Subnet2BB74ED7 MapPublicIpOnLaunch true
+Lgtmoose-Coworker/VpcpublicSubnet1Subnet2BB74ED7 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/VpcpublicSubnet2DefaultRoute732F0BEB DestinationCidrBlock "0.0.0.0/0"
+Lgtmoose-Coworker/VpcpublicSubnet2DefaultRoute732F0BEB GatewayId "⟪Ref:VpcIGWD7BA715C⟫"
+Lgtmoose-Coworker/VpcpublicSubnet2DefaultRoute732F0BEB RouteTableId "⟪Ref:VpcpublicSubnet2RouteTableC5A6DF77⟫"
+Lgtmoose-Coworker/VpcpublicSubnet2RouteTableAssociationCCE257FF RouteTableId "⟪Ref:VpcpublicSubnet2RouteTableC5A6DF77⟫"
+Lgtmoose-Coworker/VpcpublicSubnet2RouteTableAssociationCCE257FF SubnetId "⟪Ref:VpcpublicSubnet2SubnetE34B022A⟫"
+Lgtmoose-Coworker/VpcpublicSubnet2RouteTableC5A6DF77 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/VpcpublicSubnet2SubnetE34B022A AvailabilityZone "dummy1b"
+Lgtmoose-Coworker/VpcpublicSubnet2SubnetE34B022A CidrBlock "10.1.1.0/24"
+Lgtmoose-Coworker/VpcpublicSubnet2SubnetE34B022A MapPublicIpOnLaunch true
+Lgtmoose-Coworker/VpcpublicSubnet2SubnetE34B022A VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/WorkerSgD9B79631 GroupDescription "LGTMoose coworker: the turn worker"
+Lgtmoose-Coworker/WorkerSgD9B79631 SecurityGroupEgress [{"CidrIp":"0.0.0.0/0","Description":"HTTPS to chat, tools and AWS","FromPort":443,"IpProtocol":"tcp","ToPort":443}]
+Lgtmoose-Coworker/WorkerSgD9B79631 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Coworker/WorkerSgtoLgtmooseCoworkerDatabaseSg1C707553543214A5AE7B Description "The turn worker"
+Lgtmoose-Coworker/WorkerSgtoLgtmooseCoworkerDatabaseSg1C707553543214A5AE7B DestinationSecurityGroupId "⟪GetAtt:DatabaseSgBF3CBC42.GroupId⟫"
+Lgtmoose-Coworker/WorkerSgtoLgtmooseCoworkerDatabaseSg1C707553543214A5AE7B FromPort 5432
+Lgtmoose-Coworker/WorkerSgtoLgtmooseCoworkerDatabaseSg1C707553543214A5AE7B GroupId "⟪GetAtt:WorkerSgD9B79631.GroupId⟫"
+Lgtmoose-Coworker/WorkerSgtoLgtmooseCoworkerDatabaseSg1C707553543214A5AE7B IpProtocol "tcp"
+Lgtmoose-Coworker/WorkerSgtoLgtmooseCoworkerDatabaseSg1C707553543214A5AE7B ToPort 5432
 Lgtmoose-Dashboard Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
 Lgtmoose-Dashboard Rules/CheckBootstrapVersion {"Assertions":[{"Assert":{"Fn::Not":[{"Fn::Contains":[["1","2","3","4","5"],"⟪Ref:BootstrapVersion⟫"]}]},"AssertDescription":"CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."}]}
 Lgtmoose-Dashboard/CustomCDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C81C01536 Architectures ["arm64"]
@@ -344,7 +483,7 @@ Lgtmoose-Data/LgtmooseDataDatabaseSecret8281C14A3fdaad7efa858a3daf9490cf0a702aeb
 Lgtmoose-Data/LgtmooseDataDatabaseSecret8281C14A3fdaad7efa858a3daf9490cf0a702aeb Description "Generated by the CDK for stack: ⟪Ref:AWS::StackName⟫"
 Lgtmoose-Data/LgtmooseDataDatabaseSecret8281C14A3fdaad7efa858a3daf9490cf0a702aeb GenerateSecretString {"ExcludeCharacters":" %+~`#$&*()|[]{}:;<>?!'/@\"\\","GenerateStringKey":"password","PasswordLength":30,"SecretStringTemplate":"{\"username\":\"lgtmoose\"}"}
 Lgtmoose-Data/LgtmooseDataDatabaseSecret8281C14A3fdaad7efa858a3daf9490cf0a702aeb UpdateReplacePolicy "Retain"
-Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8a/Code⟫.zip"}
+Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8a/Code⟫.zip"}
 Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Handler "index.handler"
 Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Role "⟪GetAtt:LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB.Arn⟫"
 Lgtmoose-Data/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aFD4BFC8A Runtime "nodejs24.x"

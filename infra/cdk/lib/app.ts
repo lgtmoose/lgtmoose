@@ -217,6 +217,8 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     ? new CoworkerStack(app, STACK_NAMES.coworker, {
         env,
         logRetention: config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
+        allowDatabaseDeletion: isTrue(app.node.tryGetContext(ALLOW_DATABASE_DELETION)),
+        purge: isTrue(app.node.tryGetContext(PURGE_DATA)),
       })
     : undefined;
 

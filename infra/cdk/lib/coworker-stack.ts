@@ -2,8 +2,32 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
 import { Alarm, ComparisonOperator, TreatMissingData } from "aws-cdk-lib/aws-cloudwatch";
+import {
+  AmazonLinuxCpuType,
+  InstanceClass,
+  InstanceSize,
+  InstanceType,
+  IpAddresses,
+  MachineImage,
+  NatProvider,
+  NatTrafficDirection,
+  Peer,
+  Port,
+  SecurityGroup,
+  SubnetType,
+  UserData,
+  Vpc,
+} from "aws-cdk-lib/aws-ec2";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
-import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
+import { LogGroup, RetentionDays } from "aws-cdk-lib/aws-logs";
+import {
+  Credentials,
+  DatabaseInstance,
+  DatabaseInstanceEngine,
+  ParameterGroup,
+  PostgresEngineVersion,
+  StorageType,
+} from "aws-cdk-lib/aws-rds";
 import { Secret } from "aws-cdk-lib/aws-secretsmanager";
 import { Queue, QueueEncryption } from "aws-cdk-lib/aws-sqs";
 import type { Construct } from "constructs";
@@ -16,9 +40,18 @@ const WORKER_HANDLER = join(REPO_ROOT, "apps/coworker/src/worker-lambda.ts");
 const WORKER_TIMEOUT = Duration.seconds(30);
 /** Attempts before a job moves to the dead-letter queue. */
 const MAX_TURN_ATTEMPTS = 3;
+const POSTGRES_PORT = 5432;
+/** The coworker's database name: the turn queue's tables (NIC-1419). */
+export const COWORKER_DATABASE_NAME = "coworker";
+/** Apart from the reviewer's VPC (10.0.0.0/16), so the two could be peered later. */
+export const COWORKER_VPC_CIDR = "10.1.0.0/16";
 
 export interface CoworkerStackProps extends StackProps {
   logRetention: RetentionDays;
+  /** Allow deleting the database with the stack (`lgtmoose destroy`); it leaves a snapshot. */
+  allowDatabaseDeletion?: boolean;
+  /** Delete the database with no snapshot (`lgtmoose destroy --purge`). */
+  purge?: boolean;
 }
 
 /**
@@ -28,11 +61,17 @@ export interface CoworkerStackProps extends StackProps {
  * notify the deployment's alarm topic, which would import it from Meta. For now it holds a turn
  * queue, its dead-letter queue and alarm, the chat credentials secret and a worker that takes no
  * turns.
+ *
+ * Its Postgres (NIC-1419) is its own too, in its own VPC: the database in isolated subnets, which
+ * only the worker may reach, and the worker in private subnets that reach the internet (Slack, the
+ * tools, the model API) through one NAT instance, as the reviewer's lean profile does.
  */
 export class CoworkerStack extends Stack {
   readonly turnQueue: Queue;
   readonly deadLetterQueue: Queue;
   readonly chatSecret: Secret;
+  readonly vpc: Vpc;
+  readonly database: DatabaseInstance;
 
   constructor(scope: Construct, id: string, props: CoworkerStackProps) {
     super(scope, id, props);
@@ -67,10 +106,90 @@ export class CoworkerStack extends Stack {
       description: "LGTMoose coworker: the chat app's credentials",
     });
 
+    const nat = NatProvider.instanceV2({
+      // As the reviewer's lean NAT (network-stack.ts): nano is too small to install iptables.
+      instanceType: InstanceType.of(InstanceClass.T4G, InstanceSize.MICRO),
+      machineImage: MachineImage.latestAmazonLinux2023({ cpuType: AmazonLinuxCpuType.ARM_64 }),
+      defaultAllowedTraffic: NatTrafficDirection.OUTBOUND_ONLY,
+      userData: natUserData(),
+    });
+    // Two AZs, because an RDS subnet group needs two; one NAT for both.
+    this.vpc = new Vpc(this, "Vpc", {
+      ipAddresses: IpAddresses.cidr(COWORKER_VPC_CIDR),
+      maxAzs: 2,
+      natGateways: 1,
+      natGatewayProvider: nat,
+      subnetConfiguration: [
+        { name: "public", subnetType: SubnetType.PUBLIC, cidrMask: 24 },
+        { name: "app", subnetType: SubnetType.PRIVATE_WITH_EGRESS, cidrMask: 22 },
+        { name: "data", subnetType: SubnetType.PRIVATE_ISOLATED, cidrMask: 24 },
+      ],
+    });
+    // The NAT instance accepts traffic from inside the VPC only, never from the internet.
+    nat.connections.allowFrom(Peer.ipv4(this.vpc.vpcCidrBlock), Port.allTraffic());
+
+    const workerSecurityGroup = new SecurityGroup(this, "WorkerSg", {
+      vpc: this.vpc,
+      description: "LGTMoose coworker: the turn worker",
+      allowAllOutbound: false,
+    });
+    workerSecurityGroup.addEgressRule(
+      Peer.anyIpv4(),
+      Port.tcp(443),
+      "HTTPS to chat, tools and AWS",
+    );
+    const databaseSecurityGroup = new SecurityGroup(this, "DatabaseSg", {
+      vpc: this.vpc,
+      description: "LGTMoose coworker: Postgres",
+      allowAllOutbound: false,
+    });
+    workerSecurityGroup.connections.allowTo(
+      databaseSecurityGroup,
+      Port.tcp(POSTGRES_PORT),
+      "The turn worker",
+    );
+
+    const purge = props.purge ?? false;
+    const engine = DatabaseInstanceEngine.postgres({ version: PostgresEngineVersion.VER_18 });
+    this.database = new DatabaseInstance(this, "Database", {
+      engine,
+      vpc: this.vpc,
+      vpcSubnets: { subnetGroupName: "data" },
+      securityGroups: [databaseSecurityGroup],
+      credentials: Credentials.fromGeneratedSecret("coworker"),
+      databaseName: COWORKER_DATABASE_NAME,
+      instanceType: InstanceType.of(InstanceClass.T4G, InstanceSize.MICRO),
+      allocatedStorage: 20,
+      maxAllocatedStorage: 50,
+      storageType: StorageType.GP3,
+      storageEncrypted: true,
+      multiAz: false,
+      publiclyAccessible: false,
+      backupRetention: Duration.days(7),
+      deletionProtection: !(props.allowDatabaseDeletion || purge),
+      removalPolicy: purge ? RemovalPolicy.DESTROY : RemovalPolicy.SNAPSHOT,
+      cloudwatchLogsExports: ["postgresql"],
+      cloudwatchLogsRetention: RetentionDays.ONE_WEEK,
+      parameterGroup: new ParameterGroup(this, "DatabaseParams", {
+        engine,
+        parameters: { "rds.force_ssl": "1" },
+      }),
+    });
+    const databaseSecret = this.database.secret;
+    if (databaseSecret === undefined) throw new Error("the coworker database has no secret");
+
     const worker = lgtmooseFunction(this, "TurnWorker", {
       entry: WORKER_HANDLER,
       memorySize: 256,
       timeout: WORKER_TIMEOUT,
+      vpc: this.vpc,
+      vpcSubnets: { subnetGroupName: "app" },
+      securityGroups: [workerSecurityGroup],
+      environment: {
+        COWORKER_DATABASE_HOST: this.database.instanceEndpoint.hostname,
+        COWORKER_DATABASE_NAME,
+        COWORKER_DATABASE_SECRET_ARN: databaseSecret.secretArn,
+      },
       logGroup: new LogGroup(this, "TurnWorkerLogs", {
         retention: props.logRetention,
         removalPolicy: RemovalPolicy.DESTROY,
@@ -79,5 +198,41 @@ export class CoworkerStack extends Stack {
     worker.addEventSource(
       new SqsEventSource(this.turnQueue, { batchSize: 1, reportBatchItemFailures: true }),
     );
+    databaseSecret.grantRead(worker);
   }
+}
+
+/**
+ * Boot script for the NAT instance. Copied from the reviewer's lean NAT (`leanNatUserData` in
+ * network-stack.ts), so a change there doesn't change the coworker: Amazon Linux 2023 has no
+ * `route` command, so CDK's default script never adds the masquerade rule.
+ */
+function natUserData(): UserData {
+  const userData = UserData.forLinux();
+  userData.addCommands(
+    "set -euo pipefail",
+    // The root volume is XFS, where a fallocate'd file has holes and cannot be swap.
+    "dd if=/dev/zero of=/swapfile bs=1M count=512",
+    "chmod 600 /swapfile",
+    "mkswap /swapfile",
+    "swapon /swapfile",
+    // cloud-init also runs dnf, and that can delete this install's cache mid-transaction.
+    "installed=0",
+    "for attempt in 1 2 3 4 5; do",
+    "  if yum install iptables-services -y; then installed=1; break; fi",
+    "  sleep 5",
+    "done",
+    'test "$installed" = 1',
+    'echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/custom-ip-forwarding.conf',
+    "sysctl -p /etc/sysctl.d/custom-ip-forwarding.conf",
+    "nic=$(/sbin/ip -4 route show default | awk '{print $5; exit}')",
+    'test -n "$nic"',
+    '/sbin/iptables -t nat -A POSTROUTING -o "$nic" -j MASQUERADE',
+    "/sbin/iptables -P FORWARD ACCEPT",
+    "/sbin/iptables -F FORWARD",
+    "/sbin/iptables-save > /etc/sysconfig/iptables",
+    "systemctl enable iptables",
+    "systemctl start iptables",
+  );
+  return userData;
 }
