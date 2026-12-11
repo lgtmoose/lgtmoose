@@ -28,8 +28,9 @@ export interface MessagesClient {
 }
 
 /**
- * A client for the provider. The SDK retries a throttled or failed request with backoff
- * (`maxRetries`) before the call fails.
+ * A client for the provider. The SDK retries a request the provider throttles or fails before the
+ * stream starts, with backoff (`maxRetries`). An error inside a stream that has started, such as
+ * an overload, is not retried: the call fails.
  */
 export function createClient(provider: ModelProvider, maxRetries = 2): MessagesClient {
   switch (provider.kind) {
