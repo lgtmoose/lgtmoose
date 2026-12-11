@@ -202,7 +202,7 @@ export class VerifyWorkflow extends Construct {
         Resource: `arn:${Aws.PARTITION}:states:::ecs:runTask`,
         Parameters: {
           Cluster: props.cluster.clusterArn,
-          "TaskDefinition.$": "$.runTask.arn",
+          "TaskDefinition.$": "$.runTask.family",
           LaunchType: "FARGATE",
           NetworkConfiguration: {
             AwsvpcConfiguration: {
@@ -295,14 +295,17 @@ export class VerifyWorkflow extends Construct {
       step.addCatch(finishFailed, { errors: [Errors.ALL], resultPath: "$.error" });
     }
     start.addCatch(finishFailed, { errors: [Errors.ALL], resultPath: "$.error" });
-    // The fixed map from base image to run task: a Choice on prepare's `image`, a Pass each.
+    // The fixed map from base image to run task: a Choice on prepare's `image`, a Pass each. The
+    // Pass names the task definition's family, with no revision, so RunTask starts its latest
+    // revision: an execution keeps the definition it started with, and a deploy while it runs
+    // deregisters the revision it would have named.
     const pickTask = new Choice(this, "RunTask?");
     props.runner.tasks.forEach(({ image, taskDefinition }, index) => {
       pickTask.when(
         Condition.stringEquals("$.prepared.image", image),
         new Pass(this, `RunTask${index + 1}`, {
           comment: image,
-          parameters: { arn: taskDefinition.taskDefinitionArn },
+          parameters: { family: taskDefinition.family },
           resultPath: "$.runTask",
         }).next(start),
       );
@@ -343,16 +346,22 @@ export class VerifyWorkflow extends Construct {
         includeExecutionData: false,
       },
     });
-    // The start runs only the run tasks, and may pass only their execution role: they have no
-    // task role. A policy of its own, as the state machine's default policy is already long.
+    // The start runs only the run tasks, any revision of their families (`:*`), and may pass only
+    // their execution role: they have no task role. A policy of its own, as the state machine's
+    // default policy is already long.
     new Policy(this, "StartRunnerPolicy", {
       roles: [this.stateMachine.role],
       statements: [
         new PolicyStatement({
           effect: Effect.ALLOW,
           actions: ["ecs:RunTask"],
-          resources: props.runner.tasks.map(
-            ({ taskDefinition }) => taskDefinition.taskDefinitionArn,
+          resources: props.runner.tasks.map(({ taskDefinition }) =>
+            Stack.of(this).formatArn({
+              service: "ecs",
+              resource: "task-definition",
+              resourceName: `${taskDefinition.family}:*`,
+              arnFormat: ArnFormat.SLASH_RESOURCE_NAME,
+            }),
           ),
         }),
         new PolicyStatement({
