@@ -146,7 +146,7 @@ export function createGateway(config: GatewayConfig): ToolGateway {
       }
       const checked = checkArguments(tool.inputSchema, args);
       if (checked.kind === "unreadable-schema") {
-        return refuse("tool-failed", `The tool ${call.name} failed.`);
+        return refuse("tool-failed", `The tool ${call.name} failed: its schema can't be checked.`);
       }
       if (checked.kind === "mismatch") {
         return refuse(
@@ -190,8 +190,12 @@ export type ArgumentCheck =
  * never a value: the validator's own messages quote values, so they are not used, and a key in the
  * arguments that the schema doesn't name is shown as `<key>`.
  *
- * Not covered: a source whose schema's `pattern` is slow to match (the schema is the source's), and
- * OpenAPI's `nullable`, which isn't JSON Schema.
+ * A `pattern` the validator can't compile (it compiles with the `u` flag, so `\-` outside a class
+ * or Python's `(?P<x>...)` won't) makes every call that reaches it fail as unreadable.
+ *
+ * Not covered: a schema whose `pattern` is slow to match, or whose unions recurse, so that a deep
+ * argument tree takes seconds to check (the schema is the source's); and OpenAPI 3.0 forms that
+ * aren't JSON Schema, such as `nullable` and a boolean `exclusiveMinimum` or `exclusiveMaximum`.
  */
 export function checkArguments(
   inputSchema: Readonly<Record<string, unknown>>,
@@ -208,7 +212,7 @@ export function checkArguments(
   const named = declaredNames(inputSchema);
   const leaves = errors.filter((error) => !SUMMARY_KEYWORDS.has(error.keyword));
   const problems = [
-    ...new Set((leaves.length > 0 ? leaves : errors).map((error) => describe(error, named))),
+    ...new Set((leaves.length > 0 ? leaves : errors).map((error) => describe(error, named, args))),
   ];
   const shown = problems.slice(0, MAX_ISSUES);
   const more = problems.length - shown.length;
@@ -240,8 +244,8 @@ function draftOf(schema: Readonly<Record<string, unknown>>): SchemaDraft {
   return "2020-12";
 }
 
-function describe(error: OutputUnit, named: ReadonlySet<string>): string {
-  const where = placeOf(error.instanceLocation, named);
+function describe(error: OutputUnit, named: ReadonlySet<string>, args: unknown): string {
+  const where = placeOf(error.instanceLocation, named, args);
   if (error.keyword === "false") return `${where}: is not allowed`;
   if (error.keyword === "required") {
     // The missing name comes from the schema's `required` list, not from the arguments.
@@ -251,17 +255,26 @@ function describe(error: OutputUnit, named: ReadonlySet<string>): string {
   return `${where}: breaks the schema's "${error.keyword}" rule`;
 }
 
-/** The instance location as a dotted path, with keys the schema doesn't name hidden. */
-function placeOf(location: string, named: ReadonlySet<string>): string {
+/**
+ * The instance location as a dotted path. A segment is shown when it is an index into an array, or a
+ * key the schema names; any other key, digits included, is hidden.
+ */
+function placeOf(location: string, named: ReadonlySet<string>, args: unknown): string {
   const segments = location
     .replace(/^#\/?/, "")
     .split("/")
     .filter((segment) => segment !== "");
   if (segments.length === 0) return "(the arguments)";
+  let node: unknown = args;
   return segments
     .map((segment) => {
       const key = decodeSegment(segment);
-      return /^\d+$/.test(key) || named.has(key) ? key : "<key>";
+      const shown = Array.isArray(node) ? /^\d+$/.test(key) : named.has(key);
+      node =
+        typeof node === "object" && node !== null
+          ? (node as Record<string, unknown>)[key]
+          : undefined;
+      return shown ? key : "<key>";
     })
     .join(".");
 }

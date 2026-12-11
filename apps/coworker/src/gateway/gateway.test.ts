@@ -210,6 +210,14 @@ describe("checking arguments against the tool's schema", () => {
     expect(
       problemsOf({ type: "object", additionalProperties: false }, { "user@example.com": 1 }),
     ).toBe("<key>: is not allowed");
+    expect(problemsOf(map, { m: { "4111111111111111": "v" } })).toBe(
+      'm.<key>: breaks the schema\'s "type" rule',
+    );
+    const list = {
+      type: "object",
+      properties: { l: { type: "array", items: { type: "number" } } },
+    };
+    expect(problemsOf(list, { l: [1, "x"] })).toBe('l.1: breaks the schema\'s "type" rule');
   });
 
   it("reads the schema forms MCP tools use", () => {
