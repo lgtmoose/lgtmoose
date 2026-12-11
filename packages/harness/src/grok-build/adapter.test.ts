@@ -505,7 +505,7 @@ describe("GrokBuildHarness", () => {
     "Error: rate limit exceeded, try again in 30 seconds",
     "Authentication required. Run agent login or set CURSOR_API_KEY.",
   ])(
-    "reads only machine signals in stderr without an error result: %j is a process error",
+    "reads no other wording in stderr without an error result: %j is a process error",
     async (stderr) => {
       const harness = await harnessFor([{ stderr, exitCode: 1 }]);
       expect((await failure(run(harness))).kind).toBe("process");
@@ -624,6 +624,40 @@ describe("GrokBuildHarness", () => {
   it("classifies stderr when there's no error result", async () => {
     const harness = await harnessFor([{ stderr: "Error: [unauthenticated] bad key", exitCode: 1 }]);
     expect((await failure(run(harness))).kind).toBe("auth");
+  });
+
+  it.each([
+    [
+      "\u001b[33m⚠ Warning: The provided API key is invalid.\u001b[0m\nPlease check you have the right key, create a new one, or authenticate without it.\n",
+      "The provided API key is invalid.",
+    ],
+    [
+      "Error: Authentication required. Run 'agent login', pass --api-key/--auth-token, or set CURSOR_API_KEY/CURSOR_AUTH_TOKEN.\n",
+      "Error: Authentication required.",
+    ],
+  ])("fails as auth when the CLI refuses its key on stderr: %j", async (stderr, shown) => {
+    const harness = await harnessFor([{ stderr, exitCode: 1 }]);
+    const error = await failure(run(harness));
+    expect(error.kind).toBe("auth");
+    expect(error.message).toContain(shown);
+  });
+
+  it("reads the CLI's key refusal only on a failed exit with no result", async () => {
+    const stderr = "Error: Authentication required. Run 'agent login'.\n";
+    const errorResult = `${JSON.stringify({
+      type: "result",
+      subtype: "error",
+      is_error: true,
+      result: "The model returned malformed tool calls.",
+    })}\n`;
+    const harness = await harnessFor([
+      { stdout: errorResult, stderr, exitCode: 1 },
+      { stderr, exitCode: 0 },
+      { stdout: grokBuildResult(ANSWER), stderr },
+    ]);
+    expect((await failure(run(harness))).kind).toBe("process");
+    expect((await failure(run(harness))).kind).toBe("process");
+    expect((await run(harness)).output).toEqual({ findings: [{ title: "Off by one" }] });
   });
 
   it("treats an error result as a failure", async () => {

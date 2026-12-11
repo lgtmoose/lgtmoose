@@ -27,6 +27,7 @@ import {
   classifyGrokBuildFailure,
   grokBuildUsage,
   findGrokBuildResult,
+  isGrokBuildKeyRefusal,
   type GrokBuildResult,
 } from "./result.js";
 import { copyWorkspace, type WorkspaceCopy } from "./workspace.js";
@@ -367,6 +368,12 @@ function failIfUnusable(
   if (limit !== undefined) {
     const { kind, ...extra } = limit;
     throw fail(kind, `agent stopped: ${detail}`, extra);
+  }
+  // The CLI's refusal of its key is only on stderr, as wording; read it only on a failed exit
+  // with no result, where nothing else ran.
+  const failedExit = proc.exitCode !== null && proc.exitCode !== 0;
+  if (result === undefined && failedExit && isGrokBuildKeyRefusal(proc.stderr)) {
+    throw fail("auth", `agent stopped: ${detail}`);
   }
   throw fail("process", `agent exited (${exitText(proc)}) without a result: ${detail}`);
 }
