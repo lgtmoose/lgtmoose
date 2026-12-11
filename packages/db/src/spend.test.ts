@@ -27,7 +27,7 @@ async function newRun(repo: string, number: number, headSha = "a".repeat(40)) {
     .insert(pullRequests)
     .values({ installationId: 1, repo, number, author: "dana", headSha, baseSha: "b".repeat(40) })
     .onConflictDoUpdate({
-      target: [pullRequests.repo, pullRequests.number],
+      target: [pullRequests.tenantId, pullRequests.repo, pullRequests.number],
       set: { headSha },
     })
     .returning({ id: pullRequests.id });

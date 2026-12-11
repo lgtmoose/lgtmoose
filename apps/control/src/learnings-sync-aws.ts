@@ -82,7 +82,7 @@ export function drizzleLearningSyncStore(
         .insert(learningSyncChecks)
         .values({ repo, checkedAt: at, syncEnabled: enabled })
         .onConflictDoUpdate({
-          target: learningSyncChecks.repo,
+          target: [learningSyncChecks.tenantId, learningSyncChecks.repo],
           set: { checkedAt: at, syncEnabled: enabled },
         });
     },

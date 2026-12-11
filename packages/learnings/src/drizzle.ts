@@ -90,7 +90,9 @@ export function drizzleLearningStore(
             author: learning.author,
             authorPermission: learning.authorPermission,
           })
-          .onConflictDoNothing({ target: [learnings.sourceRepo, learnings.sourceCommentId] })
+          .onConflictDoNothing({
+            target: [learnings.tenantId, learnings.sourceRepo, learnings.sourceCommentId],
+          })
           .returning(rowColumns);
         if (row === undefined) {
           const [existing] = await tx

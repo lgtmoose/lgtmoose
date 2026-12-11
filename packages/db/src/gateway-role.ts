@@ -32,8 +32,10 @@ export async function ensureGatewayRole(
   await client.query(`revoke all on all sequences in schema public from ${name}`);
   await client.query(`grant usage on schema public to ${name}`);
   await client.query(`grant insert on table job_queue to ${name}`);
-  // `send` is `insert ... on conflict (queue, dedupe_id) do nothing returning id`: RETURNING
-  // needs SELECT on `id`, and the conflict target needs SELECT on its columns. Not on `body`.
-  await client.query(`grant select (id, queue, dedupe_id) on table job_queue to ${name}`);
+  // `send` is `insert ... on conflict (tenant_id, queue, dedupe_id) do nothing returning id`:
+  // RETURNING needs SELECT on `id`, and the conflict target needs SELECT on its columns. Not on `body`.
+  await client.query(
+    `grant select (id, tenant_id, queue, dedupe_id) on table job_queue to ${name}`,
+  );
   await client.query(`grant usage on sequence job_queue_id_seq to ${name}`);
 }

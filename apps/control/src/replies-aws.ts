@@ -231,7 +231,7 @@ export function drizzleReplyStore(db: Db, now: () => Date = () => new Date()): R
           body: text,
           kind,
         })
-        .onConflictDoNothing({ target: pendingReplies.githubCommentId })
+        .onConflictDoNothing({ target: [pendingReplies.tenantId, pendingReplies.githubCommentId] })
         .returning({ id: pendingReplies.id });
       return rows.length > 0;
     },

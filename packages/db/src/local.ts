@@ -54,7 +54,7 @@ export class PostgresQueue {
     const inserted = await this.db
       .insert(jobQueue)
       .values({ queue: this.name, ...message })
-      .onConflictDoNothing({ target: [jobQueue.queue, jobQueue.dedupeId] })
+      .onConflictDoNothing({ target: [jobQueue.tenantId, jobQueue.queue, jobQueue.dedupeId] })
       .returning({ id: jobQueue.id });
     return inserted.length > 0;
   }
@@ -136,7 +136,7 @@ export class PostgresQueue {
           dedupeId: `${this.name}:${message.id}`,
           body: JSON.stringify({ queue: this.name, reason, body: message.body }),
         })
-        .onConflictDoNothing({ target: [jobQueue.queue, jobQueue.dedupeId] });
+        .onConflictDoNothing({ target: [jobQueue.tenantId, jobQueue.queue, jobQueue.dedupeId] });
       await tx.update(jobQueue).set({ doneAt: new Date() }).where(eq(jobQueue.id, message.id));
     });
   }
@@ -185,7 +185,7 @@ export function postgresArtifactStore(db: Database) {
       .insert(artifacts)
       .values({ key, body, etag, contentType })
       .onConflictDoUpdate({
-        target: artifacts.key,
+        target: [artifacts.tenantId, artifacts.key],
         set: { body, etag, contentType, updatedAt: new Date() },
       });
   };
@@ -199,7 +199,7 @@ export function postgresArtifactStore(db: Database) {
       const [row] = await db
         .insert(artifacts)
         .values({ key, body: bytes, etag: newEtag() })
-        .onConflictDoNothing({ target: artifacts.key })
+        .onConflictDoNothing({ target: [artifacts.tenantId, artifacts.key] })
         .returning({ etag: artifacts.etag });
       return row?.etag ?? (await ifSame(key, bytes));
     },

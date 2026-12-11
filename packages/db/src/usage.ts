@@ -244,7 +244,7 @@ export class DbCooldownStore {
       .insert(providerCooldowns)
       .values({ providerId, until, reason })
       .onConflictDoUpdate({
-        target: providerCooldowns.providerId,
+        target: [providerCooldowns.tenantId, providerCooldowns.providerId],
         set: {
           until: sql`greatest(${providerCooldowns.until}, excluded.until)`,
           reason: sql`case when excluded.until > ${providerCooldowns.until} then excluded.reason else ${providerCooldowns.reason} end`,

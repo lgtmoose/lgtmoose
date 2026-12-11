@@ -61,7 +61,7 @@ export function postgresSettings(db: Database) {
             .insert(settings)
             .values({ key, value, updatedBy: login })
             .onConflictDoUpdate({
-              target: settings.key,
+              target: [settings.tenantId, settings.key],
               set: { value, updatedBy: login, updatedAt: new Date() },
             });
         }

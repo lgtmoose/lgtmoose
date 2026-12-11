@@ -148,7 +148,11 @@ export function drizzleDispatchStore(db: Db, now: () => Date = () => new Date())
         .insert(pullRequestDispatches)
         .values({ repo: lower(repo), number, ...values })
         .onConflictDoUpdate({
-          target: [pullRequestDispatches.repo, pullRequestDispatches.number],
+          target: [
+            pullRequestDispatches.tenantId,
+            pullRequestDispatches.repo,
+            pullRequestDispatches.number,
+          ],
           set: { ...values, updatedAt: now() },
         });
     },

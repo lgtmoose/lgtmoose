@@ -7,7 +7,27 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MIGRATIONS_FOLDER } from "./migrate.js";
 import * as schema from "./schema.js";
 
-const { pullRequests, reviewRuns, findings, learnings, EMBEDDING_DIMENSIONS } = schema;
+const {
+  DEFAULT_TENANT_ID,
+  artifacts,
+  findings,
+  jobQueue,
+  learningBootstraps,
+  learningSyncChecks,
+  learnings,
+  localExecutions,
+  namedCheckDecisions,
+  namedCheckOverrides,
+  providerCooldowns,
+  pullRequestDispatches,
+  pullRequests,
+  reviewRuns,
+  settings,
+  spendLedger,
+  tenants,
+  verifyRuns,
+  EMBEDDING_DIMENSIONS,
+} = schema;
 
 const client = new PGlite({ extensions: { vector } });
 const db = drizzle(client, { schema });
@@ -76,6 +96,7 @@ describe("migrations", () => {
       "setting_events",
       "settings",
       "spend_ledger",
+      "tenants",
       "verify_runs",
     ]);
   });
@@ -86,6 +107,312 @@ describe("migrations", () => {
 });
 
 describe("schema", () => {
+  it("seeds the default self-hosted tenant and defaults tenant_id across tenant-owned tables", async () => {
+    const [defaultTenant] = await db
+      .select()
+      .from(tenants)
+      .where(eq(tenants.id, DEFAULT_TENANT_ID));
+    expect(defaultTenant).toMatchObject({
+      id: DEFAULT_TENANT_ID,
+      login: "default",
+      accountType: "SelfHosted",
+      plan: "self_hosted",
+      status: "active",
+      githubInstallationId: null,
+      githubAccountId: null,
+    });
+
+    const columns = await client.query<{ table_name: string }>(
+      `select table_name from information_schema.columns
+       where table_schema = 'public' and column_name = 'tenant_id'
+       order by table_name`,
+    );
+    expect(columns.rows.map((row) => row.table_name)).toEqual([
+      "artifacts",
+      "dashboard_sessions",
+      "dispatched_executions",
+      "feedback",
+      "files_reviewed",
+      "finding_events",
+      "findings",
+      "job_queue",
+      "learning_bootstrap_items",
+      "learning_bootstraps",
+      "learning_events",
+      "learning_sync_checks",
+      "learning_syncs",
+      "learnings",
+      "local_executions",
+      "named_check_decisions",
+      "named_check_overrides",
+      "pending_replies",
+      "provider_cooldowns",
+      "provider_usage",
+      "pull_request_dispatches",
+      "pull_requests",
+      "review_runs",
+      "setting_events",
+      "settings",
+      "spend_ledger",
+      "verify_runs",
+    ]);
+
+    const [setting] = await db
+      .insert(settings)
+      .values({ key: "shadow", value: false, updatedBy: "admin" })
+      .returning();
+    expect(setting?.tenantId).toBe(DEFAULT_TENANT_ID);
+
+    const [artifact] = await db
+      .insert(artifacts)
+      .values({ key: "default/key", body: Buffer.from("ok"), etag: '"e1"' })
+      .returning();
+    expect(artifact?.tenantId).toBe(DEFAULT_TENANT_ID);
+
+    const [cooldown] = await db
+      .insert(providerCooldowns)
+      .values({
+        providerId: "claude",
+        until: new Date("2030-01-01T00:00:00Z"),
+        reason: "rate_limit",
+      })
+      .returning();
+    expect(cooldown?.tenantId).toBe(DEFAULT_TENANT_ID);
+
+    const [ledger] = await db
+      .insert(spendLedger)
+      .values({
+        runId: "10000000-0000-4000-8000-000000000001",
+        repo: "acme/default",
+        prNumber: 1,
+        month: "2026-12",
+        day: "2026-12-11",
+        costUsd: "1.2500",
+        batches: 1,
+      })
+      .returning();
+    expect(ledger?.tenantId).toBe(DEFAULT_TENANT_ID);
+  });
+
+  it("allows two tenants to coexist with identical natural keys and enforces tenant constraints", async () => {
+    const [tenantA] = await db
+      .insert(tenants)
+      .values({
+        githubInstallationId: 1001,
+        githubAccountId: 2001,
+        login: "acme",
+        accountType: "Organization",
+        plan: "pro",
+        status: "active",
+      })
+      .returning();
+    const [tenantB] = await db
+      .insert(tenants)
+      .values({
+        githubInstallationId: 1002,
+        githubAccountId: 2002,
+        login: "beta",
+        accountType: "Organization",
+        plan: "trial",
+        status: "trial",
+      })
+      .returning();
+    // Multiple tenants without a GitHub installation ID are allowed; duplicate non-null IDs fail.
+    await db.insert(tenants).values([
+      { login: "no-inst-1", accountType: "Organization" },
+      { login: "no-inst-2", accountType: "User" },
+    ]);
+    await expectDbError(
+      db.insert(tenants).values({
+        githubInstallationId: 1001,
+        login: "dup-inst",
+        accountType: "Organization",
+      }),
+      /tenants_github_installation_id_key/,
+    );
+    if (!tenantA || !tenantB) throw new Error("tenant insert failed");
+
+    await db.insert(settings).values([
+      { tenantId: tenantA.id, key: "budgets.monthlyUsd", value: 100, updatedBy: "alice" },
+      { tenantId: tenantB.id, key: "budgets.monthlyUsd", value: 200, updatedBy: "bob" },
+    ]);
+    await db.insert(artifacts).values([
+      { tenantId: tenantA.id, key: "shared/key", body: Buffer.from("a"), etag: '"a"' },
+      { tenantId: tenantB.id, key: "shared/key", body: Buffer.from("b"), etag: '"b"' },
+    ]);
+    await db.insert(providerCooldowns).values([
+      {
+        tenantId: tenantA.id,
+        providerId: "codex",
+        until: new Date("2030-01-01T00:00:00Z"),
+        reason: "rate_limit",
+      },
+      {
+        tenantId: tenantB.id,
+        providerId: "codex",
+        until: new Date("2030-01-01T00:00:00Z"),
+        reason: "auth",
+      },
+    ]);
+    await db.insert(learningSyncChecks).values([
+      {
+        tenantId: tenantA.id,
+        repo: "shared/repo",
+        checkedAt: new Date("2026-12-11T00:00:00Z"),
+        syncEnabled: true,
+      },
+      {
+        tenantId: tenantB.id,
+        repo: "shared/repo",
+        checkedAt: new Date("2026-12-11T00:00:00Z"),
+        syncEnabled: false,
+      },
+    ]);
+    await db.insert(pullRequestDispatches).values([
+      { tenantId: tenantA.id, repo: "shared/repo", number: 42, lastEventAt: new Date() },
+      { tenantId: tenantB.id, repo: "shared/repo", number: 42, lastEventAt: new Date() },
+    ]);
+    await db.insert(pullRequests).values([
+      {
+        tenantId: tenantA.id,
+        installationId: 1001,
+        repo: "shared/repo",
+        number: 42,
+        author: "alice",
+        headSha: "aaa",
+        baseSha: "bbb",
+      },
+      {
+        tenantId: tenantB.id,
+        installationId: 1002,
+        repo: "shared/repo",
+        number: 42,
+        author: "bob",
+        headSha: "ccc",
+        baseSha: "ddd",
+      },
+    ]);
+    await db.insert(namedCheckOverrides).values([
+      {
+        tenantId: tenantA.id,
+        repo: "shared/repo",
+        prNumber: 42,
+        name: "migrations",
+        instruction: "check",
+        mode: "error",
+        login: "alice",
+      },
+      {
+        tenantId: tenantB.id,
+        repo: "shared/repo",
+        prNumber: 42,
+        name: "migrations",
+        instruction: "check",
+        mode: "warning",
+        login: "bob",
+      },
+    ]);
+    await db.insert(namedCheckDecisions).values([
+      {
+        tenantId: tenantA.id,
+        repo: "shared/repo",
+        prNumber: 42,
+        headSha: "aaa",
+        base: "main",
+        name: "migrations",
+        instruction: "check",
+        mode: "error",
+        result: "pass",
+        overridden: false,
+      },
+      {
+        tenantId: tenantB.id,
+        repo: "shared/repo",
+        prNumber: 42,
+        headSha: "ccc",
+        base: "main",
+        name: "migrations",
+        instruction: "check",
+        mode: "warning",
+        result: "fail",
+        overridden: true,
+      },
+    ]);
+    await db.insert(jobQueue).values([
+      { tenantId: tenantA.id, queue: "jobs", groupId: "g", dedupeId: "d1", body: "{}" },
+      { tenantId: tenantB.id, queue: "jobs", groupId: "g", dedupeId: "d1", body: "{}" },
+    ]);
+    await db.insert(localExecutions).values([
+      {
+        arn: "local:execution:a:run1",
+        tenantId: tenantA.id,
+        name: "run1",
+        input: {},
+        status: "RUNNING",
+      },
+      {
+        arn: "local:execution:b:run1",
+        tenantId: tenantB.id,
+        name: "run1",
+        input: {},
+        status: "RUNNING",
+      },
+    ]);
+    await db.insert(learningBootstraps).values([
+      {
+        tenantId: tenantA.id,
+        repo: "shared/repo",
+        requestedBy: "alice",
+        maxPrs: 10,
+        maxCostUsd: "5.0000",
+      },
+      {
+        tenantId: tenantB.id,
+        repo: "shared/repo",
+        requestedBy: "bob",
+        maxPrs: 10,
+        maxCostUsd: "5.0000",
+      },
+    ]);
+    await db.insert(verifyRuns).values([
+      {
+        tenantId: tenantA.id,
+        repo: "shared/repo",
+        prNumber: 42,
+        headSha: "aaa",
+        baseRef: "main",
+        configSha: "bbb",
+        requestedBy: "alice",
+        requestKey: "req-1",
+        environment: "staging",
+        setup: {},
+        blocking: true,
+        status: "queued",
+      },
+      {
+        tenantId: tenantB.id,
+        repo: "shared/repo",
+        prNumber: 42,
+        headSha: "ccc",
+        baseRef: "main",
+        configSha: "ddd",
+        requestedBy: "bob",
+        requestKey: "req-1",
+        environment: "staging",
+        setup: {},
+        blocking: false,
+        status: "queued",
+      },
+    ]);
+
+    expect(
+      await db.select().from(settings).where(eq(settings.key, "budgets.monthlyUsd")),
+    ).toHaveLength(2);
+    expect(
+      await db.select().from(pullRequests).where(eq(pullRequests.repo, "shared/repo")),
+    ).toHaveLength(2);
+  });
+
   it("keeps one row per pull request and one finding per fingerprint", async () => {
     const [pr] = await db
       .insert(pullRequests)

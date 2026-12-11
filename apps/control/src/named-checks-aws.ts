@@ -83,6 +83,7 @@ export function drizzleNamedCheckStore(db: Db): NamedCheckStore {
           })
           .onConflictDoUpdate({
             target: [
+              namedCheckOverrides.tenantId,
               namedCheckOverrides.repo,
               namedCheckOverrides.prNumber,
               namedCheckOverrides.name,

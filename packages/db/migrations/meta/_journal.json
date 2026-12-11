@@ -337,6 +337,13 @@
       "when": 1796847576299,
       "tag": "0048_runtime-settings",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797001271893,
+      "tag": "0049_tenants-and-tenant-id",
+      "breakpoints": true
     }
   ]
 }

@@ -28,12 +28,66 @@ export const EMBEDDING_DIMENSIONS = 1024;
 // GitHub comment IDs are already above 2^31, so they are stored as bigint. `mode: "number"` is
 // safe: JavaScript numbers are exact up to 2^53.
 
+/**
+ * Default tenant ID for self-hosted deployments and rows migrated before multi-tenancy (NIC-1547).
+ */
+export const DEFAULT_TENANT_ID = "00000000-0000-0000-0000-000000000000";
+
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
 const updatedAt = () =>
   timestamp("updated_at", { withTimezone: true })
     .notNull()
     .defaultNow()
     .$onUpdate(() => new Date());
+
+export const tenantPlan = pgEnum("tenant_plan", [
+  "open_source",
+  "trial",
+  "pro",
+  "business",
+  "enterprise",
+  "self_hosted",
+]);
+export const tenantStatus = pgEnum("tenant_status", [
+  "pending",
+  "trial",
+  "active",
+  "suspended",
+  "deleted",
+]);
+
+/**
+ * Tenants (NIC-1547): a GitHub App installation / customer workspace, or the default self-hosted
+ * tenant (`DEFAULT_TENANT_ID`).
+ */
+export const tenants = pgTable(
+  "tenants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    githubInstallationId: bigint("github_installation_id", { mode: "number" }),
+    githubAccountId: bigint("github_account_id", { mode: "number" }),
+    login: text("login").notNull(),
+    accountType: text("account_type").notNull(),
+    plan: tenantPlan("plan").notNull().default("trial"),
+    status: tenantStatus("status").notNull().default("active"),
+    limits: jsonb("limits").$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("tenants_github_installation_id_key")
+      .on(t.githubInstallationId)
+      .where(sql`${t.githubInstallationId} is not null`),
+    index("tenants_github_account_idx").on(t.githubAccountId),
+    index("tenants_status_idx").on(t.status),
+  ],
+);
+
+const tenantId = () =>
+  uuid("tenant_id")
+    .notNull()
+    .default(DEFAULT_TENANT_ID)
+    .references(() => tenants.id);
 
 export const severity = pgEnum("severity", ["blocking", "should_fix", "nit"]);
 export const diffSide = pgEnum("diff_side", ["LEFT", "RIGHT"]);
@@ -115,6 +169,7 @@ export const pullRequests = pgTable(
   "pull_requests",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     installationId: integer("installation_id").notNull(),
     /** owner/name */
     repo: text("repo").notNull(),
@@ -154,13 +209,14 @@ export const pullRequests = pgTable(
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [uniqueIndex("pull_requests_repo_number_key").on(t.repo, t.number)],
+  (t) => [uniqueIndex("pull_requests_repo_number_key").on(t.tenantId, t.repo, t.number)],
 );
 
 export const reviewRuns = pgTable(
   "review_runs",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     pullRequestId: uuid("pull_request_id")
       .notNull()
       .references(() => pullRequests.id, { onDelete: "cascade" }),
@@ -278,13 +334,14 @@ export const reviewRuns = pgTable(
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
-  (t) => [index("review_runs_pull_request_idx").on(t.pullRequestId, t.createdAt)],
+  (t) => [index("review_runs_pull_request_idx").on(t.tenantId, t.pullRequestId, t.createdAt)],
 );
 
 export const filesReviewed = pgTable(
   "files_reviewed",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     runId: uuid("run_id")
       .notNull()
       .references(() => reviewRuns.id, { onDelete: "cascade" }),
@@ -298,13 +355,14 @@ export const filesReviewed = pgTable(
     depth: reviewDepth("depth").notNull(),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("files_reviewed_run_path_key").on(t.runId, t.path)],
+  (t) => [uniqueIndex("files_reviewed_run_path_key").on(t.tenantId, t.runId, t.path)],
 );
 
 export const findings = pgTable(
   "findings",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     pullRequestId: uuid("pull_request_id")
       .notNull()
       .references(() => pullRequests.id, { onDelete: "cascade" }),
@@ -379,9 +437,13 @@ export const findings = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
-    uniqueIndex("findings_pull_request_fingerprint_key").on(t.pullRequestId, t.fingerprint),
+    uniqueIndex("findings_pull_request_fingerprint_key").on(
+      t.tenantId,
+      t.pullRequestId,
+      t.fingerprint,
+    ),
     index("findings_open_idx")
-      .on(t.pullRequestId)
+      .on(t.tenantId, t.pullRequestId)
       .where(sql`${t.status} = 'open'`),
   ],
 );
@@ -390,6 +452,7 @@ export const findingEvents = pgTable(
   "finding_events",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     findingId: uuid("finding_id")
       .notNull()
       .references(() => findings.id, { onDelete: "cascade" }),
@@ -429,9 +492,9 @@ export const findingEvents = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
-    index("finding_events_finding_idx").on(t.findingId, t.createdAt),
+    index("finding_events_finding_idx").on(t.tenantId, t.findingId, t.createdAt),
     index("finding_events_learn_pending_idx")
-      .on(t.createdAt)
+      .on(t.tenantId, t.createdAt)
       .where(sql`${t.learnPending}`),
   ],
 );
@@ -465,6 +528,7 @@ export const pendingReplies = pgTable(
   "pending_replies",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     pullRequestId: uuid("pull_request_id")
       .notNull()
       .references(() => pullRequests.id, { onDelete: "cascade" }),
@@ -488,8 +552,13 @@ export const pendingReplies = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
-    uniqueIndex("pending_replies_comment_key").on(t.githubCommentId),
-    index("pending_replies_pull_request_idx").on(t.pullRequestId, t.status, t.createdAt),
+    uniqueIndex("pending_replies_comment_key").on(t.tenantId, t.githubCommentId),
+    index("pending_replies_pull_request_idx").on(
+      t.tenantId,
+      t.pullRequestId,
+      t.status,
+      t.createdAt,
+    ),
   ],
 );
 
@@ -503,6 +572,7 @@ export const namedCheckOverrides = pgTable(
   "named_check_overrides",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     repo: text("repo").notNull(),
     prNumber: integer("pr_number").notNull(),
     /** The check's name, as the config gives it (lowercase). */
@@ -515,7 +585,9 @@ export const namedCheckOverrides = pgTable(
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [uniqueIndex("named_check_overrides_pr_name_key").on(t.repo, t.prNumber, t.name)],
+  (t) => [
+    uniqueIndex("named_check_overrides_pr_name_key").on(t.tenantId, t.repo, t.prNumber, t.name),
+  ],
 );
 
 /**
@@ -528,6 +600,7 @@ export const namedCheckDecisions = pgTable(
   "named_check_decisions",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     repo: text("repo").notNull(),
     prNumber: integer("pr_number").notNull(),
     headSha: text("head_sha").notNull(),
@@ -549,13 +622,16 @@ export const namedCheckDecisions = pgTable(
     overridden: boolean("overridden").notNull(),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("named_check_decisions_pr_name_key").on(t.repo, t.prNumber, t.name)],
+  (t) => [
+    uniqueIndex("named_check_decisions_pr_name_key").on(t.tenantId, t.repo, t.prNumber, t.name),
+  ],
 );
 
 export const learnings = pgTable(
   "learnings",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     /** GitHub org or user the learning belongs to. */
     org: text("org").notNull(),
     /** owner/name, or null for an org-wide learning. */
@@ -595,10 +671,10 @@ export const learnings = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
-    index("learnings_scope_idx").on(t.org, t.repo, t.status),
+    index("learnings_scope_idx").on(t.tenantId, t.org, t.repo, t.status),
     index("learnings_embedding_idx").using("hnsw", t.embedding.op("vector_cosine_ops")),
     // One learning per source comment, so a retried proposal isn't stored twice.
-    uniqueIndex("learnings_source_comment_key").on(t.sourceRepo, t.sourceCommentId),
+    uniqueIndex("learnings_source_comment_key").on(t.tenantId, t.sourceRepo, t.sourceCommentId),
   ],
 );
 
@@ -607,6 +683,7 @@ export const learningEvents = pgTable(
   "learning_events",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     learningId: uuid("learning_id")
       .notNull()
       .references(() => learnings.id, { onDelete: "restrict" }),
@@ -623,13 +700,14 @@ export const learningEvents = pgTable(
     seq: bigint("seq", { mode: "number" }).notNull().generatedAlwaysAsIdentity(),
     createdAt: createdAt(),
   },
-  (t) => [index("learning_events_learning_idx").on(t.learningId, t.seq)],
+  (t) => [index("learning_events_learning_idx").on(t.tenantId, t.learningId, t.seq)],
 );
 
 export const providerUsage = pgTable(
   "provider_usage",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     runId: uuid("run_id")
       .notNull()
       .references(() => reviewRuns.id, { onDelete: "cascade" }),
@@ -652,8 +730,8 @@ export const providerUsage = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
-    index("provider_usage_provider_idx").on(t.providerId, t.createdAt),
-    index("provider_usage_person_idx").on(t.personId, t.createdAt),
+    index("provider_usage_provider_idx").on(t.tenantId, t.providerId, t.createdAt),
+    index("provider_usage_person_idx").on(t.tenantId, t.personId, t.createdAt),
   ],
 );
 
@@ -663,18 +741,24 @@ export const providerUsage = pgTable(
  * the next batch and the next run without another call. A PR author's own token sits out under
  * `person:<github user id>` (`personCooldownKey`, NIC-1230).
  */
-export const providerCooldowns = pgTable("provider_cooldowns", {
-  providerId: text("provider_id").primaryKey(),
-  until: timestamp("until", { withTimezone: true }).notNull(),
-  /** rate_limit, plan_limit or auth. */
-  reason: text("reason").notNull(),
-  updatedAt: updatedAt(),
-});
+export const providerCooldowns = pgTable(
+  "provider_cooldowns",
+  {
+    tenantId: tenantId(),
+    providerId: text("provider_id").notNull(),
+    until: timestamp("until", { withTimezone: true }).notNull(),
+    /** rate_limit, plan_limit or auth. */
+    reason: text("reason").notNull(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [primaryKey({ columns: [t.tenantId, t.providerId] })],
+);
 
 export const feedback = pgTable(
   "feedback",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     findingId: uuid("finding_id")
       .notNull()
       .references(() => findings.id, { onDelete: "cascade" }),
@@ -682,7 +766,14 @@ export const feedback = pgTable(
     actor: text("actor").notNull(),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("feedback_finding_actor_reaction_key").on(t.findingId, t.actor, t.reaction)],
+  (t) => [
+    uniqueIndex("feedback_finding_actor_reaction_key").on(
+      t.tenantId,
+      t.findingId,
+      t.actor,
+      t.reaction,
+    ),
+  ],
 );
 
 /**
@@ -693,6 +784,7 @@ export const feedback = pgTable(
 export const pullRequestDispatches = pgTable(
   "pull_request_dispatches",
   {
+    tenantId: tenantId(),
     repo: text("repo").notNull(),
     number: integer("number").notNull(),
     /** The newest event time (the PR's `updated_at`) the dispatcher has acted on. */
@@ -763,7 +855,7 @@ export const pullRequestDispatches = pgTable(
     handleHintClaimant: text("handle_hint_claimant"),
     updatedAt: updatedAt(),
   },
-  (t) => [primaryKey({ columns: [t.repo, t.number] })],
+  (t) => [primaryKey({ columns: [t.tenantId, t.repo, t.number] })],
 );
 
 /**
@@ -775,6 +867,7 @@ export const dispatchedExecutions = pgTable(
   "dispatched_executions",
   {
     executionArn: text("execution_arn").primaryKey(),
+    tenantId: tenantId(),
     repo: text("repo").notNull(),
     number: integer("number").notNull(),
     headSha: text("head_sha").notNull(),
@@ -797,7 +890,7 @@ export const dispatchedExecutions = pgTable(
   },
   (t) => [
     index("dispatched_executions_active_idx")
-      .on(t.repo, t.number)
+      .on(t.tenantId, t.repo, t.number)
       .where(sql`${t.stoppedAt} is null`),
   ],
 );
@@ -820,6 +913,7 @@ export const jobQueue = pgTable(
   "job_queue",
   {
     id: bigserial("id", { mode: "number" }).primaryKey(),
+    tenantId: tenantId(),
     queue: text("queue").notNull(),
     groupId: text("group_id").notNull(),
     dedupeId: text("dedupe_id").notNull(),
@@ -832,9 +926,9 @@ export const jobQueue = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
-    uniqueIndex("job_queue_dedupe_key").on(t.queue, t.dedupeId),
+    uniqueIndex("job_queue_dedupe_key").on(t.tenantId, t.queue, t.dedupeId),
     index("job_queue_waiting_idx")
-      .on(t.queue, t.groupId, t.id)
+      .on(t.tenantId, t.queue, t.groupId, t.id)
       .where(sql`${t.doneAt} is null`),
   ],
 );
@@ -843,13 +937,18 @@ export const jobQueue = pgTable(
  * The artifact store: S3's objects, with the conditional writes the post step's claims and the
  * credential leases rely on. Every write gives the object a new random `etag`.
  */
-export const artifacts = pgTable("artifacts", {
-  key: text("key").primaryKey(),
-  body: bytea("body").notNull(),
-  etag: text("etag").notNull(),
-  contentType: text("content_type").notNull().default("text/plain"),
-  updatedAt: updatedAt(),
-});
+export const artifacts = pgTable(
+  "artifacts",
+  {
+    tenantId: tenantId(),
+    key: text("key").notNull(),
+    body: bytea("body").notNull(),
+    etag: text("etag").notNull(),
+    contentType: text("content_type").notNull().default("text/plain"),
+    updatedAt: updatedAt(),
+  },
+  (t) => [primaryKey({ columns: [t.tenantId, t.key] })],
+);
 
 /**
  * Review workflow executions the local runner runs, by name, as Step Functions keeps them.
@@ -859,6 +958,7 @@ export const localExecutions = pgTable(
   "local_executions",
   {
     arn: text("arn").primaryKey(),
+    tenantId: tenantId(),
     name: text("name").notNull(),
     input: jsonb("input").notNull(),
     /** RUNNING, SUCCEEDED, FAILED or ABORTED, as Step Functions names them. */
@@ -871,9 +971,9 @@ export const localExecutions = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
-    uniqueIndex("local_executions_name_key").on(t.name),
+    uniqueIndex("local_executions_name_key").on(t.tenantId, t.name),
     index("local_executions_running_idx")
-      .on(t.createdAt)
+      .on(t.tenantId, t.createdAt)
       .where(sql`${t.status} = 'RUNNING'`),
   ],
 );
@@ -881,7 +981,8 @@ export const localExecutions = pgTable(
 /**
  * docker compose runners (NIC-1056): one row per runner process, its heartbeat in `last_seen`.
  * A runner whose heartbeat is stale has stopped: its executions and sandboxes are another
- * runner's to clean up, and a live runner's never are.
+ * runner's to clean up, and a live runner's never are. Host-level infrastructure table with no
+ * `tenant_id`.
  */
 export const localRunners = pgTable("local_runners", {
   /** The runner process's ID, as `local_executions.owner` and its sandboxes' label hold it. */
@@ -894,7 +995,8 @@ export const localRunners = pgTable("local_runners", {
 
 /**
  * docker compose schedules (NIC-1056): when each of the runners' scheduled jobs last ran, so
- * that with several runners each job runs about once per interval, not once per runner.
+ * that with several runners each job runs about once per interval, not once per runner. Host-level
+ * infrastructure table with no `tenant_id`.
  */
 export const localSchedules = pgTable("local_schedules", {
   name: text("name").primaryKey(),
@@ -912,6 +1014,7 @@ export const dashboardSessions = pgTable(
   {
     /** Hex SHA-256 of the cookie's token. */
     tokenHash: text("token_hash").primaryKey(),
+    tenantId: tenantId(),
     login: text("login").notNull(),
     /**
      * The person's numeric GitHub user ID, read at sign-in (NIC-1231): their own Claude token is
@@ -933,7 +1036,7 @@ export const dashboardSessions = pgTable(
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: createdAt(),
   },
-  (t) => [index("dashboard_sessions_expires_idx").on(t.expiresAt)],
+  (t) => [index("dashboard_sessions_expires_idx").on(t.tenantId, t.expiresAt)],
 );
 
 /**
@@ -951,6 +1054,7 @@ export const spendLedger = pgTable(
      * retention sweep removes old runs.
      */
     runId: uuid("run_id").primaryKey(),
+    tenantId: tenantId(),
     /** owner/name, lower case. */
     repo: text("repo").notNull(),
     /** The PR; 0 for a bootstrap, which no PR's caps cover. */
@@ -978,11 +1082,11 @@ export const spendLedger = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
-    index("spend_ledger_month_idx").on(t.month),
-    index("spend_ledger_repo_month_idx").on(t.repo, t.month),
-    index("spend_ledger_pr_day_idx").on(t.repo, t.prNumber, t.day),
+    index("spend_ledger_month_idx").on(t.tenantId, t.month),
+    index("spend_ledger_repo_month_idx").on(t.tenantId, t.repo, t.month),
+    index("spend_ledger_pr_day_idx").on(t.tenantId, t.repo, t.prNumber, t.day),
     // The reconciler's look for reservations post never settled.
-    index("spend_ledger_unsettled_idx").on(t.settled, t.createdAt),
+    index("spend_ledger_unsettled_idx").on(t.tenantId, t.settled, t.createdAt),
   ],
 );
 
@@ -1004,6 +1108,7 @@ export const learningBootstraps = pgTable(
   "learning_bootstraps",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     /** owner/name, lower case. */
     repo: text("repo").notNull(),
     /** Who asked: a dashboard login, or `operator` for the CLI. */
@@ -1031,9 +1136,9 @@ export const learningBootstraps = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
-    index("learning_bootstraps_repo_idx").on(t.repo, t.createdAt),
+    index("learning_bootstraps_repo_idx").on(t.tenantId, t.repo, t.createdAt),
     uniqueIndex("learning_bootstraps_active_key")
-      .on(t.repo)
+      .on(t.tenantId, t.repo)
       .where(sql`${t.status} in ('requested', 'running')`),
   ],
 );
@@ -1059,13 +1164,14 @@ export const learningBootstrapItems = pgTable(
     learningId: uuid("learning_id")
       .primaryKey()
       .references(() => learnings.id, { onDelete: "restrict" }),
+    tenantId: tenantId(),
     bootstrapId: uuid("bootstrap_id")
       .notNull()
       .references(() => learningBootstraps.id, { onDelete: "cascade" }),
     sources: jsonb("sources").$type<BootstrapSource[]>().notNull(),
     createdAt: createdAt(),
   },
-  (t) => [index("learning_bootstrap_items_bootstrap_idx").on(t.bootstrapId)],
+  (t) => [index("learning_bootstrap_items_bootstrap_idx").on(t.tenantId, t.bootstrapId)],
 );
 
 /**
@@ -1079,6 +1185,7 @@ export const learningSyncs = pgTable(
   "learning_syncs",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     /** owner/name, lower case. */
     repo: text("repo").notNull(),
     prNumber: integer("pr_number").notNull(),
@@ -1091,7 +1198,7 @@ export const learningSyncs = pgTable(
     settledAt: timestamp("settled_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
-  (t) => [index("learning_syncs_repo_idx").on(t.repo, t.createdAt)],
+  (t) => [index("learning_syncs_repo_idx").on(t.tenantId, t.repo, t.createdAt)],
 );
 
 /**
@@ -1100,12 +1207,17 @@ export const learningSyncs = pgTable(
  * off again the next day, so turning it on takes effect soon, and the least recently checked go
  * first, so a run whose time runs out leaves the rest to the next.
  */
-export const learningSyncChecks = pgTable("learning_sync_checks", {
-  /** owner/name, lower case. */
-  repo: text("repo").primaryKey(),
-  checkedAt: timestamp("checked_at", { withTimezone: true }).notNull(),
-  syncEnabled: boolean("sync_enabled").notNull(),
-});
+export const learningSyncChecks = pgTable(
+  "learning_sync_checks",
+  {
+    tenantId: tenantId(),
+    /** owner/name, lower case. */
+    repo: text("repo").notNull(),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull(),
+    syncEnabled: boolean("sync_enabled").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.tenantId, t.repo] })],
+);
 
 /**
  * A verify run's state (NIC-1247): queued when accepted, running once the runner starts, then
@@ -1129,6 +1241,7 @@ export const verifyRuns = pgTable(
   "verify_runs",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     /** owner/name, lower case. */
     repo: text("repo").notNull(),
     prNumber: integer("pr_number").notNull(),
@@ -1166,8 +1279,8 @@ export const verifyRuns = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
-    uniqueIndex("verify_runs_request_idx").on(t.repo, t.prNumber, t.requestKey),
-    index("verify_runs_pull_idx").on(t.repo, t.prNumber, t.createdAt),
+    uniqueIndex("verify_runs_request_idx").on(t.tenantId, t.repo, t.prNumber, t.requestKey),
+    index("verify_runs_pull_idx").on(t.tenantId, t.repo, t.prNumber, t.createdAt),
   ],
 );
 
@@ -1177,14 +1290,19 @@ export const verifyRuns = pgTable(
  * (`applyRuntimeSettings` in @lgtmoose/config). No row: the file's value. Written only through
  * the dashboard API, which checks the merged config before storing.
  */
-export const settings = pgTable("settings", {
-  /** A dotted path into the deploy config, one of `RUNTIME_SETTING_KEYS`. */
-  key: text("key").primaryKey(),
-  value: jsonb("value").notNull(),
-  /** The GitHub login that set it. */
-  updatedBy: text("updated_by").notNull(),
-  updatedAt: updatedAt(),
-});
+export const settings = pgTable(
+  "settings",
+  {
+    tenantId: tenantId(),
+    /** A dotted path into the deploy config, one of `RUNTIME_SETTING_KEYS`. */
+    key: text("key").notNull(),
+    value: jsonb("value").notNull(),
+    /** The GitHub login that set it. */
+    updatedBy: text("updated_by").notNull(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [primaryKey({ columns: [t.tenantId, t.key] })],
+);
 
 /**
  * Every change to a runtime setting (NIC-1408), written in the same transaction as the change.
@@ -1194,6 +1312,7 @@ export const settingEvents = pgTable(
   "setting_events",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
     /** The setting's dotted key. */
     key: text("key").notNull(),
     /** The override before the change; null when there was none (the file's value applied). */
@@ -1206,5 +1325,5 @@ export const settingEvents = pgTable(
     source: text("source", { enum: ["session", "token"] }).notNull(),
     createdAt: createdAt(),
   },
-  (t) => [index("setting_events_key_idx").on(t.key, t.createdAt)],
+  (t) => [index("setting_events_key_idx").on(t.tenantId, t.key, t.createdAt)],
 );
