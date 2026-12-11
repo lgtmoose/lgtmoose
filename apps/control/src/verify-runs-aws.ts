@@ -111,7 +111,7 @@ export function drizzleVerifyFindingStore(
             })),
           )
           .onConflictDoUpdate({
-            target: [findings.pullRequestId, findings.fingerprint],
+            target: [findings.tenantId, findings.pullRequestId, findings.fingerprint],
             set: {
               verifyRunId,
               title: sql`excluded.title`,

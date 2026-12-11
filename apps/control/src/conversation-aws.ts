@@ -283,7 +283,11 @@ export function drizzleConversationStore(
         // A PR the dispatcher hasn't seen yet: no event acted on, so any job is newer.
         .values({ repo: lower(repo), number, lastEventAt: new Date(0), ...values })
         .onConflictDoUpdate({
-          target: [pullRequestDispatches.repo, pullRequestDispatches.number],
+          target: [
+            pullRequestDispatches.tenantId,
+            pullRequestDispatches.repo,
+            pullRequestDispatches.number,
+          ],
           set: { ...values, updatedAt: now() },
         });
     },
@@ -458,7 +462,7 @@ export function drizzleConversationStore(
           handleHintClaimant: claimant,
         })
         .onConflictDoUpdate({
-          target: [d.repo, d.number],
+          target: [d.tenantId, d.repo, d.number],
           set: {
             handleHintAt: at,
             handleHintPosted: false,
@@ -504,7 +508,12 @@ export function drizzleConversationStore(
         .insert(verifyRuns)
         .values({ ...run, repo })
         .onConflictDoNothing({
-          target: [verifyRuns.repo, verifyRuns.prNumber, verifyRuns.requestKey],
+          target: [
+            verifyRuns.tenantId,
+            verifyRuns.repo,
+            verifyRuns.prNumber,
+            verifyRuns.requestKey,
+          ],
         })
         .returning({ id: verifyRuns.id });
       if (made !== undefined) return made.id;

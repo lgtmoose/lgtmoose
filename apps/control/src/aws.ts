@@ -271,7 +271,11 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
       .insert(pullRequestDispatches)
       .values({ repo: repo.toLowerCase(), number, lastEventAt: new Date(0), ...values })
       .onConflictDoUpdate({
-        target: [pullRequestDispatches.repo, pullRequestDispatches.number],
+        target: [
+          pullRequestDispatches.tenantId,
+          pullRequestDispatches.repo,
+          pullRequestDispatches.number,
+        ],
         set: { ...values, updatedAt: now() },
       });
 
@@ -298,7 +302,7 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
           baseSha: input.baseSha,
         })
         .onConflictDoUpdate({
-          target: [pullRequests.repo, pullRequests.number],
+          target: [pullRequests.tenantId, pullRequests.repo, pullRequests.number],
           set: {
             installationId: input.installationId,
             author: input.author,
@@ -824,7 +828,7 @@ export function drizzleFindingStore(db: Db, now: () => Date = () => new Date()):
                 ),
             )
             .onConflictDoUpdate({
-              target: [findings.pullRequestId, findings.fingerprint],
+              target: [findings.tenantId, findings.pullRequestId, findings.fingerprint],
               set: {
                 runId,
                 // Never lowered: the enum runs from blocking to nit, so the least is the most
