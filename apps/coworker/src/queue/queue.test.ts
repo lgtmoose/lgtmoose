@@ -25,7 +25,7 @@ function stop(messageId: string, second: number, place: Partial<TurnJob> = {}): 
 }
 
 const q = (id: string, job: TurnJob): QueuedJob => ({ id, job });
-const run = (job: Turn): RunningTurn => ({ job });
+const run = (job: Turn): RunningTurn => ({ id: `run-${job.messageId}`, job });
 const limits = { maxRunningPerWorkspace: 2 };
 
 describe("dedupeKeys", () => {
@@ -54,7 +54,7 @@ describe("plan", () => {
     expect(first).toEqual([{ kind: "start", id: "a" }]);
     const second = plan([q("b", turn("m2", 2))], [run(turn("m1", 1))], limits);
     expect(second).toEqual([
-      { kind: "interrupt", messageId: "m1", reason: "newer-message" },
+      { kind: "interrupt", id: "run-m1", messageId: "m1", reason: "newer-message" },
       { kind: "start", id: "b" },
     ]);
   });
@@ -75,7 +75,7 @@ describe("plan", () => {
 
   it("stops the running turn a stop names", () => {
     expect(plan([q("s", stop("m1", 3))], [run(turn("m1", 1))], limits)).toEqual([
-      { kind: "interrupt", messageId: "m1", reason: "stop-pressed" },
+      { kind: "interrupt", id: "run-m1", messageId: "m1", reason: "stop-pressed" },
       { kind: "drop", id: "s", reason: "stopped" },
     ]);
   });
@@ -142,7 +142,7 @@ describe("plan", () => {
   it("lets a newer message replace its thread's turn at the cap", () => {
     const busy = [run(turn("x", 1)), run(turn("y", 1, { threadId: "2" }))];
     expect(plan([q("a", turn("m1", 2))], busy, limits)).toEqual([
-      { kind: "interrupt", messageId: "x", reason: "newer-message" },
+      { kind: "interrupt", id: "run-x", messageId: "x", reason: "newer-message" },
       { kind: "start", id: "a" },
     ]);
   });
@@ -155,7 +155,7 @@ describe("plan", () => {
       limits,
     );
     expect(steps).toEqual([
-      { kind: "interrupt", messageId: "x", reason: "stop-pressed" },
+      { kind: "interrupt", id: "run-x", messageId: "x", reason: "stop-pressed" },
       { kind: "drop", id: "s", reason: "stopped" },
       { kind: "start", id: "a" },
     ]);

@@ -1,0 +1,176 @@
+import { randomBytes } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import type { TurnJob } from "../contracts/index.js";
+import { createTurnQueue, runMigrations, type TurnQueue } from "./index.js";
+import { SCHEDULE_LOCK } from "./store.js";
+
+/**
+ * Runs the queue against a real Postgres. Set LGTMOOSE_TEST_DATABASE_URL to an admin connection,
+ * as `@lgtmoose/db`'s integration tests do. CI's integration job always sets it.
+ */
+const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
+if (adminUrl === undefined && process.env.CI === "true") {
+  throw new Error("LGTMOOSE_TEST_DATABASE_URL must be set in CI");
+}
+
+function turn(messageId: string, second: number, place: Partial<TurnJob> = {}): TurnJob {
+  return {
+    version: 1,
+    kind: "turn",
+    messageId,
+    platform: "slack",
+    workspaceId: "T1",
+    channelId: "D1",
+    threadId: "100.1",
+    userId: "U-ana",
+    receivedAt: `2026-12-11T12:00:${String(second).padStart(2, "0")}.000Z`,
+    ...place,
+  } as TurnJob;
+}
+
+describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
+  const database = `coworker_test_${randomBytes(4).toString("hex")}`;
+  let pool: pg.Pool;
+  let queue: TurnQueue;
+
+  const options = {
+    leaseSeconds: 60,
+    maxAttempts: 2,
+    retryAfterSeconds: 0,
+    maxRunningPerWorkspace: 2,
+  };
+
+  beforeAll(async () => {
+    const admin = new pg.Client({ connectionString: adminUrl });
+    await admin.connect();
+    await admin.query(`create database ${database}`);
+    await admin.end();
+    const url = new URL(adminUrl ?? "");
+    url.pathname = `/${database}`;
+    await runMigrations({ connectionString: url.toString() });
+    await runMigrations({ connectionString: url.toString() });
+    pool = new pg.Pool({ connectionString: url.toString() });
+    queue = createTurnQueue(pool, options);
+  });
+
+  beforeEach(async () => {
+    await pool.query("truncate coworker_turn_jobs, coworker_turn_job_keys");
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    const admin = new pg.Client({ connectionString: adminUrl });
+    await admin.connect();
+    await admin.query(`drop database if exists ${database} with (force)`);
+    await admin.end();
+  });
+
+  /** Ends the turn's lease now, as if its worker crashed. */
+  const crash = (id: string) =>
+    pool.query(
+      `update coworker_turn_jobs set lease_until = now() - interval '1 second' where id = $1`,
+      [id],
+    );
+
+  it("ignores a duplicate event, and one DM message delivered as two events", async () => {
+    expect(await queue.enqueue(turn("m1", 1), "Ev1")).toBe("queued");
+    expect(await queue.enqueue(turn("m1", 1), "Ev1")).toBe("duplicate");
+    expect(await queue.enqueue(turn("m1", 1), "Ev2")).toBe("duplicate");
+    const { rows } = await pool.query("select count(*)::int as n from coworker_turn_jobs");
+    expect(rows[0].n).toBe(1);
+  });
+
+  it("keeps no keys of a duplicate, so its other key can still be used", async () => {
+    await queue.enqueue(turn("m1", 1), "Ev1");
+    expect(await queue.enqueue(turn("m2", 2), "Ev1")).toBe("duplicate");
+    expect(await queue.enqueue(turn("m2", 2), "Ev2")).toBe("queued");
+  });
+
+  it("runs two messages in one thread in order", async () => {
+    await queue.enqueue(turn("m1", 1), "Ev1");
+    const first = await queue.schedule();
+    expect(first.started.map((started) => started.job.messageId)).toEqual(["m1"]);
+
+    await queue.enqueue(turn("m2", 2), "Ev2");
+    const second = await queue.schedule();
+    expect(second.started.map((started) => started.job.messageId)).toEqual(["m2"]);
+    const firstId = first.started[0]?.id ?? "";
+    expect(await queue.heartbeat(firstId)).toEqual({
+      kind: "interrupted",
+      reason: "newer-message",
+    });
+    expect(await queue.finish(firstId)).toBe(true);
+    expect((await queue.schedule()).started).toEqual([]);
+  });
+
+  it("retries a turn once after a crash, and then fails it", async () => {
+    await queue.enqueue(turn("m1", 1), "Ev1");
+    const [first] = (await queue.schedule()).started;
+    expect(first?.attempt).toBe(1);
+    await crash(first?.id ?? "");
+    expect(await queue.heartbeat(first?.id ?? "")).toEqual({ kind: "lost" });
+    expect(await queue.finish(first?.id ?? "")).toBe(false);
+
+    const [retry] = (await queue.schedule()).started;
+    expect(retry).toMatchObject({ id: first?.id, attempt: 2 });
+    await crash(retry?.id ?? "");
+    expect((await queue.schedule()).started).toEqual([]);
+    const { rows } = await pool.query("select state from coworker_turn_jobs");
+    expect(rows).toEqual([{ state: "failed" }]);
+  });
+
+  it("waits out the retry delay before starting a failed turn again", async () => {
+    const slow = createTurnQueue(pool, { ...options, retryAfterSeconds: 3600 });
+    await slow.enqueue(turn("m1", 1), "Ev1");
+    const [first] = (await slow.schedule()).started;
+    await slow.fail(first?.id ?? "");
+    expect((await slow.schedule()).started).toEqual([]);
+  });
+
+  it("stops a running turn when its stop is pressed", async () => {
+    await queue.enqueue(turn("m1", 1), "Ev1");
+    const [running] = (await queue.schedule()).started;
+    await queue.enqueue({ ...turn("m1", 2), kind: "stop" }, "click:1");
+    await queue.schedule();
+    expect(await queue.heartbeat(running?.id ?? "")).toEqual({
+      kind: "interrupted",
+      reason: "stop-pressed",
+    });
+  });
+
+  it("never starts more than the cap, even when schedulers race", async () => {
+    for (const [index, thread] of ["1", "2", "3"].entries()) {
+      await queue.enqueue(turn(`m${thread}`, index, { threadId: thread }), `Ev${thread}`);
+    }
+    const results = await Promise.all([queue.schedule(), queue.schedule(), queue.schedule()]);
+    expect(results.flatMap((result) => result.started)).toHaveLength(2);
+    expect(results.flatMap((result) => result.waiting).length).toBeGreaterThan(0);
+  });
+
+  it("serializes schedulers: one waits while another holds the schedule lock", async () => {
+    const holder = await pool.connect();
+    try {
+      await holder.query("begin");
+      await holder.query("select pg_advisory_xact_lock($1)", [SCHEDULE_LOCK]);
+      let done = false;
+      const pending = queue.schedule().then(() => {
+        done = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(done).toBe(false);
+      await holder.query("commit");
+      await pending;
+      expect(done).toBe(true);
+    } finally {
+      holder.release();
+    }
+  });
+
+  it("refuses a job that doesn't match the turn job contract", async () => {
+    await expect(
+      queue.enqueue({ ...turn("m1", 1), text: "hi" } as unknown as TurnJob, "Ev1"),
+    ).rejects.toThrow();
+  });
+});

@@ -1,0 +1,217 @@
+import type pg from "pg";
+
+import { TurnJobSchema, type TurnJob } from "../contracts/index.js";
+import { dedupeKeys, threadKey } from "./keys.js";
+import { plan, type PlanLimits, type QueuedJob, type RunningTurn } from "./plan.js";
+
+export interface QueueOptions extends PlanLimits {
+  /** How long a started turn is held without a heartbeat. */
+  readonly leaseSeconds: number;
+  /** Starts per turn, counting the first. A crash or failure past this marks it failed. */
+  readonly maxAttempts: number;
+  /** The wait before the first retry; each later retry waits twice as long. */
+  readonly retryAfterSeconds: number;
+}
+
+export interface StartedTurn {
+  readonly id: string;
+  readonly job: Extract<TurnJob, { kind: "turn" }>;
+  /** 1 on the first start, 2 on the first retry. */
+  readonly attempt: number;
+}
+
+export interface ScheduleResult {
+  readonly started: readonly StartedTurn[];
+  /** Turns left queued because their workspace is at its cap. */
+  readonly waiting: readonly string[];
+}
+
+export type Heartbeat =
+  /** Keep going; the lease is extended. */
+  | { readonly kind: "continue" }
+  /** Stop now: a stop was pressed or a newer message came. Then call `finish`. */
+  | { readonly kind: "interrupted"; readonly reason: string }
+  /** The turn is no longer this worker's: its lease ran out. Stop without posting. */
+  | { readonly kind: "lost" };
+
+/** Thrown inside `enqueue`'s transaction to roll back a duplicate's keys. */
+const DUPLICATE = Symbol("duplicate");
+
+/** Serializes `schedule` across workers, so two can't start turns from the same view. */
+export const SCHEDULE_LOCK = 0x636f776f; // "cowo"
+
+/**
+ * The turn queue on Postgres (NIC-1419). The pure rules are `dedupeKeys` and `plan`; this applies
+ * them to the `coworker_turn_jobs` table.
+ *
+ * - `enqueue` records the job's dedupe keys and the job in one transaction, or nothing when a key
+ *   was seen before.
+ * - `schedule` takes a transaction-wide advisory lock, returns crashed turns (lease run out) to the
+ *   queue or fails them, runs `plan` over every open job and applies its steps.
+ * - A worker calls `heartbeat` while it runs a turn, then `finish` or `fail`.
+ *
+ * Times come from the database's clock, so workers' clocks don't matter.
+ */
+export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
+  async function inTransaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      const result = await work(client);
+      await client.query("commit");
+      return result;
+    } catch (error) {
+      await client.query("rollback").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  return {
+    /** Queues the job, or returns `duplicate` when it was seen before. */
+    async enqueue(job: TurnJob, eventId: string): Promise<"queued" | "duplicate"> {
+      const parsed = TurnJobSchema.parse(job);
+      return inTransaction<"queued" | "duplicate">(async (client) => {
+        const keys = dedupeKeys(parsed, eventId);
+        const inserted = await client.query(
+          `insert into coworker_turn_job_keys (key) values ($1), ($2)
+           on conflict do nothing returning key`,
+          [...keys],
+        );
+        if (inserted.rowCount !== keys.length) {
+          throw DUPLICATE;
+        }
+        await client.query(
+          `insert into coworker_turn_jobs (kind, message_id, thread_key, received_at, job)
+           values ($1, $2, $3, $4, $5)`,
+          [parsed.kind, parsed.messageId, threadKey(parsed), parsed.receivedAt, parsed],
+        );
+        return "queued";
+      }).catch((error: unknown) => {
+        if (error === DUPLICATE) return "duplicate";
+        throw error;
+      });
+    },
+
+    /** Decides and records what runs next. Call it after each enqueue and each finished turn. */
+    async schedule(): Promise<ScheduleResult> {
+      return inTransaction(async (client) => {
+        await client.query("select pg_advisory_xact_lock($1)", [SCHEDULE_LOCK]);
+        await recoverExpired(client);
+
+        const open = await client.query<{
+          id: string;
+          state: string;
+          job: TurnJob;
+          due: boolean;
+        }>(
+          `select id::text, state, job, run_after <= now() as due from coworker_turn_jobs
+           where state in ('queued', 'running') order by id`,
+        );
+        const queued: QueuedJob[] = [];
+        const running: RunningTurn[] = [];
+        const notDue = new Set<string>();
+        for (const row of open.rows) {
+          if (row.state === "running" && row.job.kind === "turn") {
+            running.push({ id: row.id, job: row.job });
+          } else if (row.state === "queued") {
+            queued.push({ id: row.id, job: row.job });
+            if (!row.due) notDue.add(row.id);
+          }
+        }
+
+        const started: StartedTurn[] = [];
+        const waiting: string[] = [];
+        for (const step of plan(queued, running, options)) {
+          if (step.kind === "drop") {
+            await client.query(
+              `update coworker_turn_jobs set state = 'dropped', drop_reason = $2 where id = $1`,
+              [step.id, step.reason],
+            );
+          } else if (step.kind === "interrupt") {
+            await client.query(
+              `update coworker_turn_jobs set state = 'interrupted', interrupt_reason = $2
+               where id = $1 and state = 'running'`,
+              [step.id, step.reason],
+            );
+          } else if (step.kind === "wait") {
+            waiting.push(step.id);
+          } else if (!notDue.has(step.id)) {
+            const row = await client.query<{ job: TurnJob; attempts: number }>(
+              `update coworker_turn_jobs set state = 'running', attempts = attempts + 1,
+                 lease_until = now() + make_interval(secs => $2::double precision)
+               where id = $1 and state = 'queued' returning job, attempts`,
+              [step.id, options.leaseSeconds],
+            );
+            const started_ = row.rows[0];
+            if (started_ !== undefined && started_.job.kind === "turn") {
+              started.push({ id: step.id, job: started_.job, attempt: started_.attempts });
+            }
+          }
+        }
+        return { started, waiting };
+      });
+    },
+
+    /** Extends the turn's lease, and says whether to stop. */
+    async heartbeat(id: string): Promise<Heartbeat> {
+      const result = await pool.query<{ state: string; interrupt_reason: string | null }>(
+        `update coworker_turn_jobs
+         set lease_until = case when state = 'running'
+           then now() + make_interval(secs => $2::double precision) else lease_until end
+         where id = $1 and state in ('running', 'interrupted') and lease_until > now()
+         returning state, interrupt_reason`,
+        [id, options.leaseSeconds],
+      );
+      const row = result.rows[0];
+      if (row === undefined) return { kind: "lost" };
+      return row.state === "interrupted"
+        ? { kind: "interrupted", reason: row.interrupt_reason ?? "unknown" }
+        : { kind: "continue" };
+    },
+
+    /** Marks the turn finished. Returns false when it was no longer this worker's. */
+    async finish(id: string): Promise<boolean> {
+      const result = await pool.query(
+        `update coworker_turn_jobs set state = case when state = 'interrupted'
+           then 'dropped' else 'done' end,
+           drop_reason = case when state = 'interrupted' then 'interrupted' else drop_reason end
+         where id = $1 and state in ('running', 'interrupted') and lease_until > now()`,
+        [id],
+      );
+      return result.rowCount === 1;
+    },
+
+    /** The turn failed: queue it again after a backoff, or mark it failed when out of attempts. */
+    async fail(id: string): Promise<void> {
+      await pool.query(
+        `update coworker_turn_jobs set ${retryOrFail("$2", "$3")} where id = $1 and state = 'running'`,
+        [id, options.maxAttempts, options.retryAfterSeconds],
+      );
+    },
+  };
+
+  async function recoverExpired(client: pg.PoolClient): Promise<void> {
+    await client.query(
+      `update coworker_turn_jobs set state = 'dropped', drop_reason = 'interrupted'
+       where state = 'interrupted' and lease_until <= now()`,
+    );
+    await client.query(
+      `update coworker_turn_jobs set ${retryOrFail("$1", "$2")}
+       where state = 'running' and lease_until <= now()`,
+      [options.maxAttempts, options.retryAfterSeconds],
+    );
+  }
+}
+
+/** The update for a turn that crashed or failed. Takes the parameters for max attempts and wait. */
+function retryOrFail(maxAttempts: string, retryAfterSeconds: string): string {
+  return `
+    state = case when attempts < ${maxAttempts}::integer then 'queued' else 'failed' end,
+    lease_until = null,
+    run_after = now() + make_interval(
+      secs => ${retryAfterSeconds}::double precision * power(2, greatest(attempts - 1, 0)))`;
+}
+
+export type TurnQueue = ReturnType<typeof createTurnQueue>;
