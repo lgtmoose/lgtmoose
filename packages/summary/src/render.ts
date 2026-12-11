@@ -504,22 +504,28 @@ function renderFindings(
       byPath(a.path, b.path) ||
       a.line - b.line,
   );
-  // A column for why each is still open, only when the run worked that out.
-  const why = blockers !== undefined && blockers.size > 0;
-  const lines = [
-    "### Open findings",
-    "",
+  // Why each is still open, only when the run worked that out: once above the table when every
+  // finding gives the same reason, else a column.
+  const cells =
+    blockers !== undefined && blockers.size > 0
+      ? sorted.map((finding) => blockerCell(blockers.get(finding)))
+      : [];
+  const shared = cells.length > 1 && cells.every((cell) => cell === cells[0]) && cells[0] !== "—";
+  const why = cells.length > 0 && !shared;
+  const lines = ["### Open findings", ""];
+  if (shared) lines.push(`**Still open because** (every finding below): ${cells[0]}`, "");
+  lines.push(
     why ? "| Severity | Where | Finding | Still open because |" : "| Severity | Where | Finding |",
     why ? "| --- | --- | --- | --- |" : "| --- | --- | --- |",
-  ];
-  for (const finding of sorted.slice(0, rows)) {
+  );
+  for (const [i, finding] of sorted.slice(0, rows).entries()) {
     const range =
       finding.start_line === undefined || finding.start_line === finding.line
         ? `${finding.line}`
         : `${finding.start_line}\\-${finding.line}`;
     const where = `${inline(finding.path)}:${range}`;
     lines.push(
-      `| ${SEVERITY_TEXT[finding.severity]} | ${where} | ${inline(clip(finding.title, 200))} |${why ? ` ${blockerCell(blockers.get(finding))} |` : ""}`,
+      `| ${SEVERITY_TEXT[finding.severity]} | ${where} | ${inline(clip(finding.title, 200))} |${why ? ` ${cells[i]} |` : ""}`,
     );
   }
   if (sorted.length > rows) lines.push("", `…and ${count(sorted.length - rows, "more finding")}.`);
@@ -558,11 +564,26 @@ function renderChanges(input: SummaryInput, ctx: Context, detail: Detail): strin
     `${count(files.length, "file")} changed, +${totals.added} −${totals.removed}.`,
   ];
   if (!detail.fileTable || files.length === 0) return lines.join("\n");
+  // Collapsed, so the open findings below come first however many files changed. The HTML holds
+  // only fixed text; the table follows a blank line, so it's Markdown and its escapes apply.
+  return [
+    ...lines,
+    "",
+    "<details>",
+    "<summary>Files</summary>",
+    ...fileTable(files, ctx, detail),
+    "",
+    "</details>",
+  ].join("\n");
+}
 
+/** The per-file table as lines, grouped by folder past `GROUP_FILES_OVER` files. */
+function fileTable(files: readonly FileDiff[], ctx: Context, detail: Detail): string[] {
+  const lines: string[] = [];
   if (files.length <= GROUP_FILES_OVER) {
     lines.push("", "| File | Status | Lines | Review |", "| --- | --- | --- | --- |");
     for (const file of files) lines.push(fileRow(file, ctx));
-    return lines.join("\n");
+    return lines;
   }
 
   const groups = new Map<string, FileDiff[]>();
@@ -575,10 +596,10 @@ function renderChanges(input: SummaryInput, ctx: Context, detail: Detail): strin
     const sum = sumCounts(members, ctx);
     lines.push(`| ${inline(key)} | ${members.length} | +${sum.added} −${sum.removed} |`);
   }
-  if (!detail.fileRows) return lines.join("\n");
+  if (!detail.fileRows) return lines;
   for (const [key, members] of [...groups].sort(([a], [b]) => byPath(a, b))) {
-    // A Markdown heading, not <details>: inside an HTML block backslash escapes don't apply, so a
-    // folder name could add HTML there.
+    // A Markdown heading, not a nested <details>: inside an HTML block backslash escapes don't
+    // apply, so a folder name in a <summary> could add HTML there.
     lines.push(
       "",
       `#### ${inline(key)} (${count(members.length, "file")})`,
@@ -588,7 +609,7 @@ function renderChanges(input: SummaryInput, ctx: Context, detail: Detail): strin
       ...members.map((file) => fileRow(file, ctx)),
     );
   }
-  return lines.join("\n");
+  return lines;
 }
 
 function renderTickets(tickets: TicketCoverage): string {
