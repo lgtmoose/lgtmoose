@@ -504,8 +504,8 @@ function renderFindings(
       byPath(a.path, b.path) ||
       a.line - b.line,
   );
-  // Why each is still open, only when the run worked that out: once above the table when every
-  // finding gives the same reason, else a column.
+  // Why each is still open, only when the run worked that out: once above the table when two or
+  // more findings all give the same reason, else a column.
   const cells =
     blockers !== undefined && blockers.size > 0
       ? sorted.map((finding) => blockerCell(blockers.get(finding)))

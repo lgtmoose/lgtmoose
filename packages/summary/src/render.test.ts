@@ -578,7 +578,7 @@ describe("renderSummary", () => {
     expect(renderSummary(input())).toContain("| Severity | Where | Finding |\n");
   });
 
-  // NIC-1530: a reason every open finding shares is said once, not in every row.
+  // NIC-1530: a reason two or more open findings all share is said once, not in every row.
   it("states a reason every open finding shares once, above the table", () => {
     const last = finding({ severity: "should_fix", title: "No test" });
     const findings = [finding(), finding({ severity: "nit", title: "Unused import" }), last];
