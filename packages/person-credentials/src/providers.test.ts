@@ -83,6 +83,7 @@ describe("checking a person's credential per auth method", () => {
     const grok = personalTokenWarning("lgtmoose", { harness: "grok-build", auth: "api-key" });
     expect(grok).toContain("forbid sharing a login");
     expect(grok).not.toContain("need checking again");
+    expect(grok).toContain("bot or script");
   });
 
   it("names the secrets directory in the removal hint under docker compose", () => {

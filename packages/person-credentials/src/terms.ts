@@ -78,8 +78,9 @@ API terms, which allow automated use. Your key reviews only the pull requests yo
 ${removal(cli, "OpenAI (platform API keys)", target)}`;
     default:
       return `It's your own Grok Build user API key: it bills to your own plan. SpaceXSI's consumer terms
-and the Master Services Agreement forbid sharing a login (see docs/providers.md). Your key
-reviews only the pull requests you open.
+and the Master Services Agreement forbid sharing a login (see docs/providers.md). Cursor's
+Acceptable Use Policy also lists access through a bot or script; whether that covers this use
+is for you to check. Your key reviews only the pull requests you open.
 ${removal(cli, "Grok Build", target)}`;
   }
 }
