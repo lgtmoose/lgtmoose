@@ -32,9 +32,10 @@ export type InterruptReason = "stop-pressed" | "newer-message";
 /**
  * - `stopped`: a stop job did its work, or stopped a turn before it started.
  * - `stale-stop`: a stop for a turn that isn't queued or running.
+ * - `not-asker`: a stop pressed by someone other than the person who asked. It changes nothing.
  * - `superseded`: a turn older than a newer message in its thread.
  */
-export type DropReason = "stopped" | "stale-stop" | "superseded";
+export type DropReason = "stopped" | "stale-stop" | "not-asker" | "superseded";
 
 export interface PlanLimits {
   /** At most this many turns run at once in one workspace. */
@@ -45,7 +46,8 @@ export interface PlanLimits {
  * What the queue does next (NIC-1419), from what is queued and what is running. Plain code, the
  * same answer for the same inputs. Per thread:
  * - A stop interrupts the running turn it names, or drops that turn while it is still queued.
- *   A stop for any other turn is stale and dropped: it can't stop a newer turn.
+ *   A stop for any other turn is stale and dropped: it can't stop a newer turn. Only the person
+ *   who asked may stop a turn: a stop from another account is dropped and changes nothing.
  * - Only the newest turn in a thread that no stop names, by `receivedAt`, can start. As the turn job contract says,
  *   a newer message stops an older turn: older queued turns are dropped, and an older running
  *   turn is interrupted. A queued turn older than the running one is dropped and never starts.
@@ -77,6 +79,13 @@ export function plan(
 
     for (const stop of entries.filter((entry) => entry.job.kind === "stop")) {
       const target = stop.job.messageId;
+      const asked = [current?.job, ...entries.map((entry) => entry.job)].find(
+        (job) => job?.kind === "turn" && job.messageId === target,
+      );
+      if (asked !== undefined && asked.userId !== stop.job.userId) {
+        steps.push({ kind: "drop", id: stop.id, reason: "not-asker" });
+        continue;
+      }
       if (current?.job.messageId === target) {
         steps.push({
           kind: "interrupt",
