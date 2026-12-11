@@ -27,8 +27,11 @@ describe("buildApp", () => {
   }, 60_000);
 
   it("uses the stack and output names the CLI drives", () => {
+    // The coworker's stack only with coworker.enabled (coworker-stack.test.ts).
     expect(assembly.stacks.map((s) => s.stackName).sort()).toEqual(
-      Object.values(STACK_NAMES).sort(),
+      Object.values(STACK_NAMES)
+        .filter((name) => name !== STACK_NAMES.coworker)
+        .sort(),
     );
     const outputs = (stack: { template: unknown }) =>
       Object.keys((stack.template as { Outputs?: object }).Outputs ?? {});

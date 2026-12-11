@@ -204,6 +204,7 @@ describe("parseDeployConfig", () => {
       // PR authors' own tokens are off unless asked for (NIC-1230).
       personalCredentials: { claude: false, concurrency: 2 },
       dashboard: true,
+      coworker: { enabled: false },
     });
   });
 

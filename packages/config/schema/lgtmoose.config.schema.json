@@ -840,6 +840,21 @@
       "default": true,
       "description": "Deploy the dashboard (Lgtmoose-Dashboard): a CloudFront site where members of allowedOrgs sign in with GitHub and see open findings and review runs for the repositories they can see. false: no dashboard stack.",
       "type": "boolean"
+    },
+    "coworker": {
+      "default": {
+        "enabled": false
+      },
+      "description": "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Deploy the coworker stack (Lgtmoose-Coworker). An early scaffold: it takes no turns yet.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "required": [

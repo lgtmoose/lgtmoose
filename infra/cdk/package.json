@@ -14,6 +14,7 @@
   "dependencies": {
     "@lgtmoose/config": "workspace:*",
     "@lgtmoose/control": "workspace:*",
+    "@lgtmoose/coworker": "workspace:*",
     "@lgtmoose/db": "workspace:*",
     "@lgtmoose/egress-proxy": "workspace:*",
     "@lgtmoose/gateway": "workspace:*",

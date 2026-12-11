@@ -21,6 +21,7 @@ import {
   type ProviderConfig,
 } from "@lgtmoose/config";
 import { ApiStack } from "./api-stack.js";
+import { CoworkerStack } from "./coworker-stack.js";
 import { DashboardStack } from "./dashboard-stack.js";
 import { DATABASE_NAME, DataStack } from "./data-stack.js";
 import { MetaStack } from "./meta-stack.js";
@@ -51,6 +52,8 @@ export interface LgtmooseStacks {
   workflow: WorkflowStack;
   /** Undefined with `dashboard: false`. */
   dashboard: DashboardStack | undefined;
+  /** Undefined unless `coworker.enabled`. */
+  coworker: CoworkerStack | undefined;
 }
 
 /**
@@ -204,9 +207,17 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     dashboard.addDependency(data);
   }
 
+  // The coworker (NIC-1490) takes nothing from the reviewer's stacks, so they don't change.
+  const coworker = config.coworker.enabled
+    ? new CoworkerStack(app, STACK_NAMES.coworker, {
+        env,
+        logRetention: config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
+      })
+    : undefined;
+
   notifyAlarms(app, meta.alarmTopic);
 
-  return { app, meta, network, data, api, proxy, workflow, dashboard };
+  return { app, meta, network, data, api, proxy, workflow, dashboard, coworker };
 }
 
 /** Every alarm in the app, in any stack, notifies `topic` when it goes into ALARM. */

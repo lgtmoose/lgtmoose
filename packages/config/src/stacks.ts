@@ -11,6 +11,8 @@ export const STACK_NAMES = {
   workflow: "Lgtmoose-Workflow",
   /** Only with `dashboard: true` (the default). */
   dashboard: "Lgtmoose-Dashboard",
+  /** Only with `coworker.enabled` (off by default). */
+  coworker: "Lgtmoose-Coworker",
 } as const;
 
 /** Stack outputs the CLI reads from `cdk deploy --outputs-file`. */
