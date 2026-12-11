@@ -132,6 +132,30 @@ function turn(overrides: Partial<TurnInput> & Pick<TurnInput, "model" | "gateway
 }
 
 describe("runTurn", () => {
+  it("streams each piece of text with the labels read before it, a blank line between requests", async () => {
+    const { model } = scripted([
+      message(
+        [
+          { type: "text", text: "Looking.", citations: null },
+          { type: "tool_use", id: "t1", name: "linear__get_issue", input: { id: "LIN-1" } },
+        ],
+        "tool_use",
+      ),
+      say("It is about login."),
+    ]);
+    const { gw } = gateway();
+    const streamed: Array<[string, Label[]]> = [];
+
+    await runTurn(
+      turn({ model, gateway: gw, onText: (delta, labels) => streamed.push([delta, [...labels]]) }),
+    );
+
+    expect(streamed).toEqual([
+      ["Looking.", []],
+      ["\n\nIt is about login.", [workspace]],
+    ]);
+  });
+
   it("runs a read-only turn end to end: tools through the gateway, results back, then a reply", async () => {
     const { model, requests } = scripted([
       callTools(["t1", "linear__get_issue", { id: "LIN-1" }]),

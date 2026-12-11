@@ -64,8 +64,13 @@ export interface TurnInput {
   readonly pricing: Pricing;
   /** Aborts when a new message or the stop button interrupts the turn. */
   readonly interrupt: AbortSignal;
-  /** Each piece of reply text, for streaming to chat. */
-  readonly onText?: (delta: string) => void;
+  /**
+   * Each piece of reply text, for streaming to chat, with the label of every field the turn has
+   * read so far. The text was written after those fields were read and before any other, so it can
+   * carry data only from them. A request's first piece after earlier text starts with a blank line.
+   * `labels` grows as the turn reads more: read it during the call, don't keep it.
+   */
+  readonly onText?: (delta: string, labels: readonly Label[]) => void;
   /** A tool result longer than this, as JSON, is cut before it goes back to the model. */
   readonly maxToolResultChars: number;
   readonly now?: () => number;
@@ -124,6 +129,13 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
   const texts: string[] = [];
   const usage = new UsageMeter(input.pricing);
 
+  let streamed = false;
+  const stream = (delta: string, first: boolean): void => {
+    if (input.onText === undefined || delta === "") return;
+    input.onText(first && streamed ? `\n\n${delta}` : delta, labels);
+    streamed = true;
+  };
+
   const timeLeft = (): number => input.caps.maxMs - (now() - started);
   const outcome = (status: TurnStatus): TurnOutcome => ({
     status,
@@ -153,13 +165,17 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     if (cap !== undefined) return outcome({ kind: "capped", cap });
 
     const timeout = AbortSignal.timeout(timerMs(timeLeft()));
+    let firstDelta = true;
     let response: Anthropic.Message;
     try {
       response = await input.model.send(
         { system: input.system, tools, messages },
         {
           signal: AbortSignal.any([input.interrupt, timeout]),
-          onText: (delta) => input.onText?.(delta),
+          onText: (delta) => {
+            stream(delta, firstDelta);
+            if (delta !== "") firstDelta = false;
+          },
         },
       );
     } catch {

@@ -48,19 +48,10 @@ const EMPTY_REPLY = "_I have no answer to give._";
  */
 export function planReply(input: ReplyInput): ReplyPlan {
   const { labels, principal, decide } = input;
-  const runsFor = (sink: Parameters<Decide>[0]): boolean =>
-    labels.every((label) => decide(sink, label, principal).outcome === "run");
-
-  const thread = {
-    kind: "thread-reply",
-    channelId: input.channelId,
-    threadId: input.threadId,
-    audience: input.audience,
-  } as const;
-  if (runsFor(thread)) {
+  if (threadMayRead(input, labels)) {
     return { kind: "thread", messages: messagesFor(input, "thread-reply") };
   }
-  if (runsFor({ kind: "dm", personId: principal.personId })) {
+  if (runsFor(decide, { kind: "dm", personId: principal.personId }, labels, principal)) {
     return {
       kind: "dm",
       messages: messagesFor(input, "dm"),
@@ -68,6 +59,29 @@ export function planReply(input: ReplyInput): ReplyPlan {
     };
   }
   return { kind: "refused", threadNotice: plain(REFUSED_NOTICE, input) };
+}
+
+/** Everything about a reply but its text and labels. */
+export type ReplyContext = Omit<ReplyInput, "text" | "labels">;
+
+function runsFor(
+  decide: Decide,
+  sink: Parameters<Decide>[0],
+  labels: readonly Label[],
+  principal: Principal,
+): boolean {
+  return labels.every((label) => decide(sink, label, principal).outcome === "run");
+}
+
+/** Whether `decide` runs every label for a reply in the thread, with the thread's audience. */
+export function threadMayRead(context: ReplyContext, labels: readonly Label[]): boolean {
+  const thread = {
+    kind: "thread-reply",
+    channelId: context.channelId,
+    threadId: context.threadId,
+    audience: context.audience,
+  } as const;
+  return runsFor(context.decide, thread, labels, context.principal);
 }
 
 /** The reply's own text: the model wrote it, so it is trusted, and the thread may read it. */
@@ -81,32 +95,52 @@ function replyLabel(principal: Principal): Label {
 }
 
 function messagesFor(input: ReplyInput, within: "thread-reply" | "dm"): SlackReply[] {
-  let text = input.text.trim() === "" ? EMPTY_REPLY : input.text;
+  const text = filterLinks(
+    input.text.trim() === "" ? EMPTY_REPLY : input.text,
+    input.labels,
+    input,
+    within,
+  );
+  // A part is a slice of the text, so every link in it is a link of the whole, which passed:
+  // building each part again changes nothing and only wraps it as a message.
+  return splitReply(text).map((part) => wrap(part, input, within));
+}
+
+/** Wraps text whose links already passed as a message. It holds no link `decide` didn't run. */
+export function wrap(
+  text: string,
+  context: ReplyContext,
+  within: "thread-reply" | "dm",
+): SlackReply {
+  return buildReply(text, replyLabel(context.principal), context.principal, within, context.decide)
+    .reply;
+}
+
+/**
+ * The text with every link that `decide` doesn't run for one of `labels`, or for the reply's own
+ * label, written out as plain text.
+ */
+export function filterLinks(
+  input: string,
+  labels: readonly Label[],
+  context: ReplyContext,
+  within: "thread-reply" | "dm",
+): string {
+  let text = input;
   // Each pass keeps a link only if `decide` runs it for that label. Removing a link nested in
   // another's label can complete the outer link after earlier labels' passes, so the passes repeat
   // until a whole round changes nothing: then every link left passed every label.
-  const labels = [replyLabel(input.principal), ...input.labels];
+  const all = [replyLabel(context.principal), ...labels];
   for (let before = ""; text !== before;) {
     before = text;
-    for (const label of labels) {
-      text = buildReply(text, label, input.principal, within, input.decide).reply.text;
+    for (const label of all) {
+      text = buildReply(text, label, context.principal, within, context.decide).reply.text;
     }
   }
-  // A part is a slice of the text, so every link in it is a link of the whole, which passed:
-  // building each part again changes nothing and only wraps it as a message.
-  return splitReply(text).map(
-    (part) =>
-      buildReply(part, replyLabel(input.principal), input.principal, within, input.decide).reply,
-  );
+  return text;
 }
 
 /** A notice with no data and no links. */
 function plain(text: string, input: ReplyInput): SlackReply {
-  return buildReply(
-    text,
-    replyLabel(input.principal),
-    input.principal,
-    "thread-reply",
-    input.decide,
-  ).reply;
+  return wrap(text, input, "thread-reply");
 }
