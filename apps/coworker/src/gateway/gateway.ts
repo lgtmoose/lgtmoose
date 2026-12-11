@@ -256,8 +256,8 @@ function describe(error: OutputUnit, named: ReadonlySet<string>, args: unknown):
 }
 
 /**
- * The instance location as a dotted path. A segment is shown when it is an index into an array, or a
- * key the schema names; any other key, digits included, is hidden.
+ * The instance location as a dotted path. A segment is shown when it is an index into an array or
+ * a key the schema names; any other key, digits included, is hidden.
  */
 function placeOf(location: string, named: ReadonlySet<string>, args: unknown): string {
   const segments = location
