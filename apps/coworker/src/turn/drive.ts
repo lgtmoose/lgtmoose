@@ -66,6 +66,8 @@ export async function driveTurn(
   let lost = false;
   /** The queue said the lease is gone, so asking it to finish is pointless. */
   let lostByQueue = false;
+  /** The queue said the turn was stopped (the stop button, or a newer message). */
+  let stopped = false;
   let done = false;
   let inFlight = false;
 
@@ -90,6 +92,7 @@ export async function driveTurn(
       lostByQueue = true;
       loseLease();
     } else if (answer?.kind === "interrupted") {
+      stopped = true;
       controller.abort(new Error(`The turn was stopped: ${answer.reason}`));
     } else if (answer?.kind === "continue") {
       extendedAt = Math.max(extendedAt, sentAt);
@@ -119,7 +122,8 @@ export async function driveTurn(
 
   if (lostByQueue) return "lost";
   try {
-    if (threw && !controller.signal.aborted) {
+    // Giving up on the lease isn't a stop: a turn that threw is still retried, if the queue agrees.
+    if (threw && !stopped) {
       return (await leases.fail(turn)) ? "retry" : "lost";
     }
     return (await leases.finish(turn)) ? "finished" : "lost";

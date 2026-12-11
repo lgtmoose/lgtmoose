@@ -170,6 +170,23 @@ describe("driveTurn", () => {
     await outcome;
   });
 
+  it("retries a turn that threw after it gave up on the lease, since it wasn't stopped", async () => {
+    const { fake, log } = leases(Array.from({ length: 20 }, () => new Error("db down")));
+    const outcome = driveTurn(
+      turn("a"),
+      fake,
+      (_job, signal) =>
+        new Promise<TurnResult>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("post failed")));
+        }),
+      OPTS,
+    );
+
+    await vi.advanceTimersByTimeAsync(800);
+    await expect(outcome).resolves.toBe("retry");
+    expect(log.at(-1)).toBe("fail a#1");
+  });
+
   it("refuses a heartbeat that isn't well under the lease", async () => {
     const { fake } = leases();
     await expect(
