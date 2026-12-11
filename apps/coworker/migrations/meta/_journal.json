@@ -15,6 +15,13 @@
       "when": 1797025555569,
       "tag": "0001_spend-budget",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797027003762,
+      "tag": "0002_people",
+      "breakpoints": true
     }
   ]
 }
