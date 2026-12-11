@@ -50,6 +50,9 @@ export const SCHEDULE_LOCK = 0x636f776f; // "cowo"
  *   queue or fails them, runs `plan` over every open job and applies its steps.
  * - A worker calls `heartbeat` while it runs a turn, then `finish` or `fail`.
  *
+ * The cap counts `running` turns. A turn asked to stop (`interrupted`) frees its place at once,
+ * though its worker may run until its next heartbeat, at most one lease.
+ *
  * Times come from the database's clock, so workers' clocks don't matter.
  */
 export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
