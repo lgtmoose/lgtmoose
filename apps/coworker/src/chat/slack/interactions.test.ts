@@ -57,6 +57,15 @@ describe("readSlackInteraction", () => {
     }
   });
 
+  it("reads the thread from the message when the container doesn't name it", () => {
+    const payload = {
+      ...click([{ action_id: STOP_ACTION_ID, value: "1.0" }]),
+      message: { thread_ts: "1700000000.000100" },
+    };
+    const action = readSlackInteraction(form(payload), now);
+    expect(action.kind === "stop" && action.job.threadId).toBe("1700000000.000100");
+  });
+
   it("uses the reply's own message as the thread when it isn't in one", () => {
     const action = readSlackInteraction(
       form(click([{ action_id: STOP_ACTION_ID, value: "1.0" }])),

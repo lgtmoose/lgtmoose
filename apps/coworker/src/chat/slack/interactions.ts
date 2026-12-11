@@ -17,6 +17,8 @@ const BlockActions = z.object({
     message_ts: z.string().min(1),
     thread_ts: z.string().min(1).optional(),
   }),
+  /** The message the button is on. Slack leaves it out for an ephemeral message. */
+  message: z.object({ thread_ts: z.string().min(1).optional() }).optional(),
   actions: z.array(
     z.object({
       action_id: z.string(),
@@ -68,8 +70,9 @@ export function readSlackInteraction(rawBody: string, receivedAt: Date): SlackIn
       platform: "slack",
       workspaceId: body.team.id,
       channelId: body.channel.id,
-      // The button is on the coworker's reply, inside the thread it answers.
-      threadId: body.container.thread_ts ?? body.container.message_ts,
+      // The button is on the coworker's reply, inside the thread it answers. Slack names that
+      // thread in `container` or in `message`, depending on the payload.
+      threadId: body.container.thread_ts ?? body.message?.thread_ts ?? body.container.message_ts,
       userId: body.user.id,
       receivedAt: receivedAt.toISOString(),
     },
