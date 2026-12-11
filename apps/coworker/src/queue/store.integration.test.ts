@@ -145,6 +145,15 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect((await slow.schedule()).started).toEqual([]);
   });
 
+  it("starts a crashed turn again at once, without the retry delay", async () => {
+    const slow = createTurnQueue(pool, { ...options, retryAfterSeconds: 3600 });
+    await slow.enqueue(turn("m1", 1), "Ev1");
+    const [first] = (await slow.schedule()).started;
+    await crash(first?.id ?? "");
+    const [retry] = (await slow.schedule()).started;
+    expect(retry).toMatchObject({ id: first?.id, attempt: 2 });
+  });
+
   it("stops a running turn when its stop is pressed", async () => {
     await queue.enqueue(turn("m1", 1), "Ev1");
     const [running] = (await queue.schedule()).started;

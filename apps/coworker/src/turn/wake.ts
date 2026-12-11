@@ -17,9 +17,10 @@ export interface WakeDeps {
 /**
  * How a wake-up ended for the message that woke the worker:
  * - `done`: the queue started nothing more, and every turn this wake-up ran is finished.
- * - `again`: a turn will be retried or was lost, or time ran short with turns maybe still queued.
- *   The waking message should come back later (SQS redelivers it), so the retry or the queue's
- *   recovery gets a wake-up of its own.
+ * - `again`: a turn failed (the queue retries it, or marks it failed when it is out of attempts),
+ *   a turn's lease was lost, or time ran short with turns maybe still queued. The waking message
+ *   should come back later (SQS redelivers it), so the retry or the queue's recovery gets a wake-up
+ *   of its own. A turn whose lease ran out is due again as soon as the queue recovers it.
  */
 export type WakeResult = "done" | "again";
 
@@ -33,7 +34,9 @@ export type WakeResult = "done" | "again";
  * Not covered: a retry whose backoff is longer than the waking message's redelivery delay (the SQS
  * visibility timeout). When the message comes back, the retry isn't due, so nothing starts and the
  * message is done; the retry waits for the next message in any thread. Keep the queue's longest
- * backoff (`retryAfterSeconds` doubled per attempt) under the visibility timeout.
+ * backoff (`retryAfterSeconds` doubled per attempt) under the visibility timeout. Also a lost
+ * lease that hasn't run out yet when the message comes back: the turn still looks running, so
+ * nothing starts. Keep the visibility timeout longer than the worker's timeout plus the lease.
  */
 export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
   let result: WakeResult = "done";
