@@ -20,6 +20,7 @@ import { runProcess, type ProcessResult } from "../process.js";
 import { redact, valueContainsSecret } from "../redact.js";
 import { transcriptKey, type TranscriptStore } from "../transcript.js";
 import { addUsage } from "../usage.js";
+import { GROK_BUILD_VERSION } from "../version.js";
 import { classifyReportedFailure } from "../limits.js";
 import { grokBuildAuth } from "./auth.js";
 import { grokBuildCliConfig } from "./policy.js";
@@ -38,7 +39,8 @@ export interface GrokBuildHarnessOptions {
   /**
    * The `agent` binary. Defaults to `agent` on PATH. It must be the CLI `GROK_BUILD_VERSION` names:
    * the unified `grok` CLI's installer also installs an `agent`, which doesn't read the run's
-   * permissions file (`grokBuildCliConfig`).
+   * permissions file (`grokBuildCliConfig`). Each run checks `agent --version` first and refuses
+   * any other version (`checkGrokBuildVersion`).
    */
   binaryPath?: string;
   /** Where the key, PATH and proxy settings come from. Defaults to `process.env`. */
@@ -57,6 +59,11 @@ export interface GrokBuildHarnessOptions {
   tmpRoot?: string;
 }
 
+/**
+ * The longest `agent --version` may take, within the run's own time limit. The pinned CLI answers
+ * in about half a second.
+ */
+const VERSION_CHECK_TIMEOUT_MS = 30_000;
 /** Stop a run whose output passes this size. */
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 /**
@@ -173,6 +180,18 @@ export class GrokBuildHarness implements Harness {
       // From here, so copying the checkout and setting up the run's home don't count against
       // the time limit; setup has its own (`withinSetupLimit`).
       const deadline = Date.now() + options.timeoutMs;
+      const command = this.options.binaryPath ?? "agent";
+      const killGraceMs = this.options.killGraceMs ?? 5000;
+      // Counts against the run's time limit, like the attempts.
+      await checkGrokBuildVersion({
+        command,
+        cwd: workspace,
+        env,
+        timeoutMs: Math.min(VERSION_CHECK_TIMEOUT_MS, options.timeoutMs),
+        killGraceMs,
+        secrets,
+        keys,
+      });
 
       let sessionId: string | undefined;
       const attempt = async (n: number, prompt: string): Promise<Attempt<T>> => {
@@ -183,7 +202,7 @@ export class GrokBuildHarness implements Harness {
           });
         }
         const proc = await runProcess({
-          command: this.options.binaryPath ?? "agent",
+          command,
           args: grokBuildArgs({
             ...(model === undefined ? {} : { model }),
             ...(sessionId === undefined ? {} : { resumeSessionId: sessionId }),
@@ -193,7 +212,7 @@ export class GrokBuildHarness implements Harness {
           env,
           input: "",
           timeoutMs,
-          killGraceMs: this.options.killGraceMs ?? 5000,
+          killGraceMs,
           maxOutputBytes: MAX_OUTPUT_BYTES,
           secrets,
         });
@@ -332,6 +351,64 @@ async function deliver(workspace: string, taskDir: string, n: number, raw: strin
     "Read all of it with the Read tool, in parts until its end, then do exactly what it says.",
     "Don't review that file itself: it isn't part of the checkout.",
   ].join(" ");
+}
+
+/**
+ * Refuses to run a CLI that isn't the pinned build: `agent --version` must print
+ * `GROK_BUILD_VERSION` and nothing else, as the pinned build does (`2026.11.10-731fb78`, on stdout,
+ * exit 0). The unified `grok` CLI's `agent` doesn't read the run's `cli-config.json`, so it would
+ * run without the deny rules. The check runs once per run, before the model does, with the
+ * run's environment and working directory: it takes about half a second, and a cache could miss
+ * a different `agent` on PATH. Any failure, a different version included, is a `process`
+ * HarnessError, which ends the fallback chain's run rather than moving on.
+ */
+async function checkGrokBuildVersion(options: {
+  command: string;
+  cwd: string;
+  env: Readonly<Record<string, string>>;
+  timeoutMs: number;
+  killGraceMs: number;
+  secrets: readonly string[];
+  keys: readonly string[];
+}): Promise<void> {
+  const { secrets, keys } = options;
+  const proc = await runProcess({
+    command: options.command,
+    args: ["--version"],
+    cwd: options.cwd,
+    env: options.env,
+    input: "",
+    timeoutMs: options.timeoutMs,
+    killGraceMs: options.killGraceMs,
+    maxOutputBytes: 64 * 1024,
+    secrets,
+  });
+  const found = proc.stdout.trim();
+  if (proc.spawnError === undefined && proc.exitCode === 0 && found === GROK_BUILD_VERSION) return;
+  const fail = (message: string): HarnessError =>
+    new HarnessError(
+      "process",
+      truncate(
+        redact(
+          `${message} The grok-build harness runs only the Grok Build CLI ${GROK_BUILD_VERSION} (the Cursor-line \`agent\`), so the run didn't start. Another \`agent\`, such as the unified grok CLI's, doesn't read the run's cli-config.json and would run without its deny rules. Install ${GROK_BUILD_VERSION}, or point binaryPath at it.`,
+          secrets,
+        ),
+      ),
+      { transcriptKeys: keys },
+    );
+  if (proc.spawnError) {
+    throw fail(`Could not start agent to check its version: ${proc.spawnError.message}.`);
+  }
+  if (proc.stopped !== undefined || proc.exitCode !== 0) {
+    const how =
+      proc.stopped === "timeout"
+        ? `timed out after ${options.timeoutMs} ms`
+        : `exited (${exitText(proc)})`;
+    const detail = [found, proc.stderr.trim()].filter(Boolean).join("\n") || "no output";
+    throw fail(`agent --version ${how}: ${detail.slice(0, 500)}.`);
+  }
+  const reported = found === "" ? "nothing" : JSON.stringify(found.slice(0, 200));
+  throw fail(`agent --version reported ${reported}, not ${GROK_BUILD_VERSION}.`);
 }
 
 /**
