@@ -12,14 +12,35 @@ import {
 
 const workspace = { platform: "slack" as const, workspaceId: "T1" };
 
-const USERS: Record<string, unknown> = {
+const USERS: Record<string, Record<string, unknown>> = {
   U1: { id: "U1", is_email_confirmed: true, profile: { email: " Ann@Example.com " } },
   U2: { id: "U2", is_restricted: true, is_email_confirmed: true, profile: { email: "g@x.com" } },
   U3: { id: "U3", is_ultra_restricted: true, profile: {} },
+  // A person who authorised the app is still a person.
+  U4: {
+    id: "U4",
+    is_app_user: true,
+    is_email_confirmed: true,
+    profile: { email: "ann@example.com" },
+  },
   B1: { id: "B1", is_bot: true, is_email_confirmed: true, profile: { email: "bot@x.com" } },
   D1: { id: "D1", deleted: true, is_email_confirmed: true, profile: { email: "gone@x.com" } },
   N1: { id: "N1", is_email_confirmed: false, profile: { email: "new@x.com" } },
+  // From another organisation (Slack Connect), with an email that matches a person here.
+  E1: { id: "E1", team_id: "T9", is_email_confirmed: true, profile: { email: "ann@example.com" } },
+  S1: {
+    id: "S1",
+    is_stranger: true,
+    is_email_confirmed: true,
+    profile: { email: "ann@example.com" },
+  },
+  // Slack sent no team.
+  M1: { id: "M1", team_id: null, is_email_confirmed: true, profile: { email: "ann@example.com" } },
 };
+for (const user of Object.values(USERS)) {
+  if (!("team_id" in user)) user.team_id = "T1";
+  if (user.team_id === null) delete user.team_id;
+}
 
 function slack(pages: unknown[][] = []) {
   const log: Array<{ method: string; body: Record<string, unknown> }> = [];
@@ -100,10 +121,21 @@ describe("slackProfile", () => {
     ["B1", "no-confirmed-email"],
     ["U3", "no-confirmed-email"],
     ["U2", "unmapped"],
+    ["E1", "unknown-account"],
+    ["S1", "unknown-account"],
+    ["M1", "unknown-account"],
   ])("refuses %s as %s", async (userId, reason) => {
     await expect(resolvePrincipal(identity(), { ...workspace, userId })).resolves.toMatchObject({
       ok: false,
       reason,
+    });
+  });
+
+  it("maps a person who authorised the app", async () => {
+    await expect(
+      resolvePrincipal(identity(), { ...workspace, userId: "U4" }),
+    ).resolves.toMatchObject({
+      ok: true,
     });
   });
 
@@ -136,6 +168,33 @@ describe("slackMembers", () => {
     expect(pagesAsked.map((entry) => entry.body)).toEqual([
       { channel: "C1", limit: 1000 },
       { channel: "C1", limit: 1000, cursor: "1" },
+    ]);
+  });
+
+  it("counts a member from another organisation as an unmapped guest", async () => {
+    const { call } = slack([["UBOT", "U1", "E1", "S1", "U4"]]);
+    const users = createSlackUsers(call, { maxAgeMs: 60_000 });
+    const identity = {
+      profile: slackProfile(users),
+      personByEmail: async (email: string) => (email === "ann@example.com" ? "p-ann" : undefined),
+    };
+    const source = {
+      members: slackMembers(call, users, { botUserId: "UBOT" }),
+      personFor: async (account: Parameters<typeof identity.profile>[0]) => {
+        const result = await resolvePrincipal(identity, account);
+        return result.ok ? result.principal.personId : undefined;
+      },
+      readable: async (_personId: string, resources: readonly string[]) => resources,
+    };
+
+    const audience = await resolveAudience(source, workspace, "C1", ["org:1"]);
+    expect(
+      audience.map((member) => [member.personId, member.guest, member.readableResources]),
+    ).toEqual([
+      ["p-ann", false, ["org:1"]],
+      ["unmapped:slack:T1:E1", true, []],
+      ["unmapped:slack:T1:S1", true, []],
+      ["p-ann", false, ["org:1"]],
     ]);
   });
 

@@ -6,6 +6,10 @@ import { SlackApiError, type SlackCall } from "./web.js";
 /** The parts of Slack's `users.info` user that the coworker reads. */
 export interface SlackUser {
   readonly id: string;
+  /** The user's own workspace (`team_id`), or undefined when Slack sent none. */
+  readonly teamId: string | undefined;
+  /** Slack's `is_stranger`: from an organisation this workspace shares no channel with. */
+  readonly stranger: boolean;
   readonly deleted: boolean;
   readonly isBot: boolean;
   /** A single- or multi-channel guest (`is_restricted`, `is_ultra_restricted`). */
@@ -66,8 +70,11 @@ async function lookUp(call: SlackCall, userId: string): Promise<SlackUser | unde
   const email = user.profile?.email;
   return {
     id: user.id,
+    teamId: typeof user.team_id === "string" ? user.team_id : undefined,
+    stranger: user.is_stranger === true,
     deleted: user.deleted === true,
-    isBot: user.is_bot === true || user.is_app_user === true || userId === "USLACKBOT",
+    // `is_app_user` is a person who authorised this app, not an app.
+    isBot: user.is_bot === true || userId === "USLACKBOT",
     isGuest: user.is_restricted === true || user.is_ultra_restricted === true,
     email: typeof email === "string" ? email : undefined,
     emailConfirmed: user.is_email_confirmed === true,
@@ -76,24 +83,31 @@ async function lookUp(call: SlackCall, userId: string): Promise<SlackUser | unde
 
 interface SlackUserJson {
   readonly id?: unknown;
+  readonly team_id?: unknown;
+  readonly is_stranger?: unknown;
   readonly deleted?: unknown;
   readonly is_bot?: unknown;
-  readonly is_app_user?: unknown;
   readonly is_restricted?: unknown;
   readonly is_ultra_restricted?: unknown;
   readonly is_email_confirmed?: unknown;
   readonly profile?: { readonly email?: unknown };
 }
 
+/** Whether the user belongs to this workspace. Missing `team_id` counts as another workspace. */
+function isHome(user: SlackUser, workspaceId: string): boolean {
+  return !user.stranger && user.teamId === workspaceId;
+}
+
 /**
  * The identity check's `profile` port for Slack (NIC-1504). An app or bot has no confirmed email,
- * so it is never a person.
+ * so it is never a person. A user from another workspace (Slack Connect, or another workspace of
+ * an Enterprise Grid org) is unknown here, so their email is never matched to a person.
  */
 export function slackProfile(users: SlackUsers) {
   return async (account: ChatAccount): Promise<ChatProfile | undefined> => {
     if (account.platform !== "slack") return undefined;
     const user = await users.get(account.userId);
-    if (user === undefined) return undefined;
+    if (user === undefined || !isHome(user, account.workspaceId)) return undefined;
     return {
       email: user.isBot ? undefined : user.email,
       emailConfirmed: !user.isBot && user.emailConfirmed,
@@ -110,7 +124,8 @@ export interface SlackMembersOptions {
 /**
  * The audience check's `members` port for Slack (NIC-1426): everyone in the channel, from
  * `conversations.members`, each typed with `users.info`. It fails closed: a member Slack doesn't
- * know counts as a guest, and any failed request throws. Deactivated accounts can't read the
+ * know, or one from another workspace, counts as a guest, and any failed request throws. Checking
+ * at post time catches someone who joined from another organisation during the turn. Deactivated accounts can't read the
  * channel, so they are left out.
  */
 export function slackMembers(call: SlackCall, users: SlackUsers, options: SlackMembersOptions) {
@@ -144,14 +159,15 @@ export function slackMembers(call: SlackCall, users: SlackUsers, options: SlackM
       }
       const user = await users.get(userId);
       if (user?.deleted === true) continue;
-      members.push({ account, kind: kindOf(user) });
+      members.push({ account, kind: kindOf(user, workspace.workspaceId) });
     }
     return members;
   };
 }
 
-function kindOf(user: SlackUser | undefined): ChannelMember["kind"] {
+function kindOf(user: SlackUser | undefined, workspaceId: string): ChannelMember["kind"] {
   if (user === undefined) return "guest";
   if (user.isBot) return "bot";
+  if (!isHome(user, workspaceId)) return "guest";
   return user.isGuest ? "guest" : "person";
 }
