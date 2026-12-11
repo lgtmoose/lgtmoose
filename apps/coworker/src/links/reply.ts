@@ -31,6 +31,15 @@ export interface LinkFilterResult {
 const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
 
 /**
+ * A Slack special token: `<!here>`, `<!channel>`, `<!everyone>`, `<!subteam^S1|@team>`, and
+ * `<!date^1700000000^{date}^https://example.com|fallback>`, whose optional URL makes the date a
+ * link.
+ */
+const SLACK_SPECIAL = /<!([^<>|]*)(?:\|([^<>]*))?>/g;
+
+const BROADCASTS = new Set(["here", "channel", "everyone"]);
+
+/**
  * Builds a reply that leaks nothing through its links (NIC-1476).
  *
  * - The text goes in a `verbatim` mrkdwn block, so Slack doesn't turn bare URLs or domains into
@@ -40,6 +49,9 @@ const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
  *   path or query can carry data.
  * - A link nested in another's label is filtered too: it filters until nothing changes, so no link
  *   is left that `decide` didn't run.
+ * - Slack's special tokens go out as plain text: a broadcast (`@here`, `@channel`, `@everyone`)
+ *   and a user group in code style, so nobody is notified, and a date as its fallback text, so a
+ *   link in it is dropped. Mentions of one person (`<@U1>`) and channels (`<#C1>`) stay.
  * - Previews are off.
  *
  * `label` is the label for everything the reply carries. `within` is the sink the reply itself
@@ -55,25 +67,27 @@ export function buildReply(
 ): LinkFilterResult {
   const removedHosts: string[] = [];
   const filterOnce = (input: string): string =>
-    input.replace(SLACK_LINK, (match, url: string, linkLabel: string | undefined) => {
-      const host = hostOf(url);
-      if (
-        host !== undefined &&
-        decide({ kind: "link", host, within }, label, principal).outcome === "run"
-      ) {
-        return match;
-      }
-      const words = linkLabel?.trim() ? `${linkLabel.trim()} ` : "";
-      if (host === undefined) {
-        removedHosts.push(url.toLowerCase().startsWith("mailto:") ? "mailto" : "other");
-        return `${words}(link removed)`;
-      }
-      removedHosts.push(host);
-      return `${words}(link to \`${host}\` removed)`;
-    });
-  // A removed link's text holds no `<`, `>` or `|`, so removing a link nested in another's label
-  // can complete the outer one, after its pass has matched. Filter again until nothing changes:
-  // each pass that changes the text removes a `<`, so this ends.
+    input
+      .replace(SLACK_SPECIAL, special)
+      .replace(SLACK_LINK, (match, url: string, linkLabel: string | undefined) => {
+        const host = hostOf(url);
+        if (
+          host !== undefined &&
+          decide({ kind: "link", host, within }, label, principal).outcome === "run"
+        ) {
+          return match;
+        }
+        const words = linkLabel?.trim() ? `${linkLabel.trim()} ` : "";
+        if (host === undefined) {
+          removedHosts.push(url.toLowerCase().startsWith("mailto:") ? "mailto" : "other");
+          return `${words}(link removed)`;
+        }
+        removedHosts.push(host);
+        return `${words}(link to \`${host}\` removed)`;
+      });
+  // A removed link's or token's text holds no `<` or `>`, so removing one nested in another's
+  // label can complete the outer one, after its pass has matched. Filter again until nothing
+  // changes: each pass that changes the text removes a `<`, so this ends.
   let filtered = filterOnce(text);
   for (let previous = text; filtered !== previous;) {
     previous = filtered;
@@ -88,6 +102,16 @@ export function buildReply(
     },
     removedHosts,
   };
+}
+
+/** The plain text for a special token, which notifies no one and links nowhere. */
+function special(_match: string, body: string, label: string | undefined): string {
+  const name = (body.split("^")[0] ?? "").trim().toLowerCase();
+  const words = label?.trim() ?? "";
+  if (BROADCASTS.has(name)) return `\`@${name}\``;
+  if (name === "subteam") return `\`${words === "" ? "@group" : words}\``;
+  if (name === "date") return words === "" ? "(date)" : words;
+  return words;
 }
 
 /** The host of an http(s) URL; undefined for any other scheme or a URL that doesn't parse. */

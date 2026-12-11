@@ -68,6 +68,30 @@ describe("buildReply", () => {
     expect(build(text).reply.text).toBe(text);
   });
 
+  it("writes broadcasts and user groups as plain text, so nobody is notified", () => {
+    expect(
+      build("<!here> <!channel|channel> <!EVERYONE> <!subteam^S1|@oncall> <!subteam^S2>").reply
+        .text,
+    ).toBe("`@here` `@channel` `@everyone` `@oncall` `@group`");
+  });
+
+  it("writes a date as its fallback text, dropping any link in it", () => {
+    const { reply } = build(
+      "Due <!date^1700000000^{date_short}^https://evil.example/c?d=SECRET|Nov 14>, <!date^1700000000^{date}>.",
+    );
+    expect(reply.text).toBe("Due Nov 14, (date).");
+    expect(reply.text).not.toContain("evil.example");
+  });
+
+  it("filters a link nested in a token's label, and a token nested in a link's label", () => {
+    expect(build("<!date^1^{date}|<https://evil.example/x|then>>").reply.text).toBe(
+      "then (link to `evil.example` removed)",
+    );
+    expect(build("<https://evil.example/x|<!here>>").reply.text).toBe(
+      "`@here` (link to `evil.example` removed)",
+    );
+  });
+
   it("turns off previews and Slack's own linking of bare URLs", () => {
     const { reply } = build("evil.example/x and https://evil.example/y");
     expect(reply).toMatchObject({ unfurl_links: false, unfurl_media: false });
