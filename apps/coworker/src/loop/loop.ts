@@ -47,7 +47,7 @@ export interface TurnCaps {
   readonly maxToolCalls: number;
   /** Tokens across the turn's requests: input, cache writes, cache reads and output. */
   readonly maxTokens: number;
-  /** Wall-clock time from the turn's start. */
+  /** Wall-clock time from the turn's start, in milliseconds: finite, and at most 2^31 - 1. */
   readonly maxMs: number;
   /** Cost across the turn's requests, by `pricing`. */
   readonly maxCostUsd: number;
@@ -97,8 +97,9 @@ export interface TurnOutcome {
   /** The reply text the model wrote in the turn, every text block in order. */
   readonly text: string;
   /**
-   * The label of every field a tool returned to the model in the turn, so the reply can be checked
-   * against each one before it goes anywhere. A cut result keeps the labels of all its fields.
+   * The label of every field a tool returned to the model in the turn, or that the turn read
+   * before it stopped, so the reply can be checked against each one before it goes anywhere. A cut
+   * result keeps the labels of all its fields.
    */
   readonly labels: readonly Label[];
   readonly usage: TurnUsage;
@@ -151,7 +152,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     const cap = capReached();
     if (cap !== undefined) return outcome({ kind: "capped", cap });
 
-    const timeout = AbortSignal.timeout(Math.max(timeLeft(), 1));
+    const timeout = AbortSignal.timeout(timerMs(timeLeft()));
     let response: Anthropic.Message;
     try {
       response = await input.model.send(
@@ -199,7 +200,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     usage.toolCalls += calls.length;
     // The gateway takes no signal, so a slow call is raced, not cancelled: the turn stops on time
     // or on an interrupt, and a call still running is left to finish unread.
-    const toolTimeout = AbortSignal.timeout(Math.max(timeLeft(), 1));
+    const toolTimeout = AbortSignal.timeout(timerMs(timeLeft()));
     let finished = false;
     const round = Promise.all(
       calls.map(async (call) => {
@@ -227,6 +228,11 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
       ),
     });
   }
+}
+
+/** A timer delay for `AbortSignal.timeout`, which takes only a whole number of milliseconds. */
+function timerMs(ms: number): number {
+  return Math.max(Math.ceil(ms), 1);
 }
 
 /** Resolves once `signal` aborts. */

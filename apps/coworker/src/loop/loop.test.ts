@@ -394,6 +394,15 @@ describe("runTurn", () => {
     expect(outcome.labels).toEqual([workspace]);
   });
 
+  it("keeps the time cap with a clock that has fractions of a millisecond", async () => {
+    const { model } = scripted([say("ok")]);
+    let clock = 0.5;
+    const outcome = await runTurn(
+      turn({ model, gateway: gateway().gw, now: () => (clock += 0.25) }),
+    );
+    expect(outcome.status).toEqual({ kind: "done" });
+  });
+
   it("runs no tools when the reply was cut at max_tokens", async () => {
     const { model } = scripted([
       message(
