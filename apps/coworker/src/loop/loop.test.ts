@@ -12,6 +12,7 @@ import type {
 } from "../contracts/index.js";
 import {
   runTurn,
+  ModelBusyError,
   statusNotice,
   type ModelPort,
   type ModelRequest,
@@ -468,6 +469,32 @@ describe("runTurn", () => {
     expect(refused.status).toEqual({ kind: "refused" });
     expect(failed.status).toEqual({ kind: "failed", reason: "The model call failed." });
     expect(paused.status).toEqual({ kind: "failed", reason: "The model stopped: pause_turn." });
+  });
+
+  it("reports a busy provider as busy, with its own notice", async () => {
+    const { gw } = gateway();
+    const outcome = await runTurn(
+      turn({
+        model: scripted([
+          async () => {
+            throw new ModelBusyError("The model provider is busy.");
+          },
+        ]).model,
+        gateway: gw,
+      }),
+    );
+
+    expect(outcome.status).toEqual({
+      kind: "failed",
+      reason: "The model provider is busy.",
+      busy: true,
+    });
+    expect(statusNotice(outcome.status)).toBe(
+      "_The model is busy right now, so I stopped. Try again in a few minutes._",
+    );
+    expect(statusNotice({ kind: "failed", reason: "The model call failed." })).toBe(
+      "_Something went wrong, so I stopped. Try again in a moment._",
+    );
   });
 
   it("fails the turn when the tool list can't be read, before calling the model", async () => {

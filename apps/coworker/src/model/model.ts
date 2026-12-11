@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { AnthropicBedrockMantle } from "@anthropic-ai/bedrock-sdk";
 
-import type { ModelPort } from "../loop/index.js";
+import { ModelBusyError, type ModelPort } from "../loop/index.js";
 
 /**
  * The deployment's one model credential (NIC-1491): an Anthropic API key, or Bedrock through the
@@ -29,8 +29,9 @@ export interface MessagesClient {
 
 /**
  * A client for the provider. The SDK retries a request the provider throttles or fails before the
- * stream starts, with backoff (`maxRetries`). An error inside a stream that has started, such as
- * an overload, is not retried: the call fails.
+ * stream starts, with backoff (`maxRetries`), and honours its `retry-after`. An error inside a
+ * stream that has started, such as an overload, is not retried: the call fails. `createModel`
+ * reports a throttle or overload that is still there as `ModelBusyError`.
  */
 export function createClient(provider: ModelProvider, maxRetries = 2): MessagesClient {
   switch (provider.kind) {
@@ -49,6 +50,9 @@ export function createClient(provider: ModelProvider, maxRetries = 2): MessagesC
  *   its last block, so each request in a turn reads the one before from the cache.
  * - Thinking is adaptive, at `effort`. The model's messages go back to the loop unchanged.
  * - Text streams to `onText` as it arrives; the call resolves with the whole message.
+ * - A request the provider still rate-limits (429) or finds overloaded (529, or an
+ *   `overloaded_error` in the stream) after the client's retries throws `ModelBusyError`; other
+ *   errors are thrown as they are.
  */
 export function createModel(client: MessagesClient, settings: ModelSettings): ModelPort {
   return {
@@ -67,7 +71,29 @@ export function createModel(client: MessagesClient, settings: ModelSettings): Mo
         { signal },
       );
       stream.on("text", (delta) => onText(delta));
-      return stream.finalMessage();
+      try {
+        return await stream.finalMessage();
+      } catch (error) {
+        if (isBusy(error))
+          throw new ModelBusyError("The model provider is busy.", { cause: error });
+        throw error;
+      }
     },
   };
+}
+
+const BUSY_STATUSES = new Set([429, 529]);
+const BUSY_TYPES = new Set(["rate_limit_error", "overloaded_error"]);
+
+/**
+ * A rate limit or an overload, from the Anthropic or the Bedrock client. Read by shape, since the
+ * two SDKs each have their own error classes: the HTTP status, or the error type in a stream.
+ */
+function isBusy(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { status, type } = error as { status?: unknown; type?: unknown };
+  return (
+    (typeof status === "number" && BUSY_STATUSES.has(status)) ||
+    (typeof type === "string" && BUSY_TYPES.has(type))
+  );
 }

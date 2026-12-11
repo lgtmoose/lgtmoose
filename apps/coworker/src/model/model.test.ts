@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { AnthropicBedrockMantle } from "@anthropic-ai/bedrock-sdk";
 import { describe, expect, it } from "vitest";
 
-import type { ModelRequest } from "../loop/index.js";
+import { ModelBusyError, type ModelRequest } from "../loop/index.js";
 import { createClient, createModel, type MessagesClient } from "./index.js";
 
 const final = { id: "msg", content: [], stop_reason: "end_turn" } as unknown as Anthropic.Message;
@@ -16,8 +16,8 @@ const request: ModelRequest = {
   messages: [{ role: "user", content: "hi" }],
 };
 
-/** A client whose stream emits `deltas` as text, then resolves with `final`. */
-function fakeClient(deltas: string[] = []) {
+/** A client whose stream emits `deltas` as text, then resolves with `final` or throws `fail`. */
+function fakeClient(deltas: string[] = [], fail?: unknown) {
   const calls: Array<{ params: Anthropic.MessageStreamParams; signal: AbortSignal | undefined }> =
     [];
   const client: MessagesClient = {
@@ -32,6 +32,7 @@ function fakeClient(deltas: string[] = []) {
           },
           async finalMessage() {
             for (const delta of deltas) for (const listener of listeners) listener(delta);
+            if (fail !== undefined) throw fail;
             return final;
           },
         };
@@ -97,6 +98,42 @@ describe("createModel", () => {
     });
 
     expect(text).toEqual(["Hello", " there"]);
+  });
+});
+
+describe("createModel when the provider is busy", () => {
+  const options = { signal: new AbortController().signal, onText: () => {} };
+  const send = (fail: unknown) =>
+    createModel(fakeClient([], fail).client, { model: "m", maxTokens: 100, effort: "low" }).send(
+      request,
+      options,
+    );
+  const body = (type: string) => ({ type: "error", error: { type, message: "busy" } });
+  const apiError = (status: number, type: string) =>
+    Anthropic.APIError.generate(status, body(type), "busy", new Headers());
+
+  it("reports a rate limit or an overload as busy", async () => {
+    await expect(send(apiError(429, "rate_limit_error"))).rejects.toBeInstanceOf(ModelBusyError);
+    await expect(send(apiError(529, "overloaded_error"))).rejects.toBeInstanceOf(ModelBusyError);
+  });
+
+  it("reports an overload inside a stream that had started as busy", async () => {
+    // As the SDK throws an `error` event read from the stream: no status, the event's type.
+    const inStream = new Anthropic.APIError(
+      undefined,
+      body("overloaded_error"),
+      undefined,
+      new Headers(),
+      "overloaded_error",
+    );
+    await expect(send(inStream)).rejects.toBeInstanceOf(ModelBusyError);
+  });
+
+  it("throws any other error as it is", async () => {
+    const invalid = apiError(400, "invalid_request_error");
+    await expect(send(invalid)).rejects.toBe(invalid);
+    const plain = new Error("socket hang up");
+    await expect(send(plain)).rejects.toBe(plain);
   });
 });
 

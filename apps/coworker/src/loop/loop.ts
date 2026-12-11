@@ -84,8 +84,11 @@ export type TurnStatus =
   | { readonly kind: "capped"; readonly cap: CapKind }
   /** The model declined the request. */
   | { readonly kind: "refused" }
-  /** The model call failed, or the model stopped for a reason the loop doesn't handle. */
-  | { readonly kind: "failed"; readonly reason: string };
+  /**
+   * The model call failed, or the model stopped for a reason the loop doesn't handle. `busy` when
+   * the provider was rate-limited or overloaded (`ModelBusyError`).
+   */
+  | { readonly kind: "failed"; readonly reason: string; readonly busy?: true };
 
 export interface TurnUsage {
   readonly requests: number;
@@ -178,9 +181,12 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
           },
         },
       );
-    } catch {
+    } catch (error) {
       if (input.interrupt.aborted) return outcome({ kind: "interrupted" });
       if (timeout.aborted) return outcome({ kind: "capped", cap: "time" });
+      if (error instanceof ModelBusyError) {
+        return outcome({ kind: "failed", reason: "The model provider is busy.", busy: true });
+      }
       return outcome({ kind: "failed", reason: "The model call failed." });
     }
 
@@ -372,6 +378,14 @@ class UsageMeter {
 }
 
 /** The sentence the reply ends with when the turn stopped early, or undefined when it finished. */
+/**
+ * What a `ModelPort` throws when the provider is rate-limited or overloaded after its own retries,
+ * so the reply can say it is busy rather than broken.
+ */
+export class ModelBusyError extends Error {
+  override readonly name = "ModelBusyError";
+}
+
 export function statusNotice(status: TurnStatus): string | undefined {
   switch (status.kind) {
     case "done":
@@ -381,7 +395,9 @@ export function statusNotice(status: TurnStatus): string | undefined {
     case "refused":
       return "_I can't help with that request._";
     case "failed":
-      return "_Something went wrong, so I stopped. Try again in a moment._";
+      return status.busy
+        ? "_The model is busy right now, so I stopped. Try again in a few minutes._"
+        : "_Something went wrong, so I stopped. Try again in a moment._";
     case "capped":
       return CAP_NOTICES[status.cap];
   }
