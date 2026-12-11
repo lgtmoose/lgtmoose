@@ -27,6 +27,7 @@ Later tickets add these folders under `src/`. The ones marked * are the security
 - `chat/`: the chat handler for Slack and Teams events. It enqueues turn jobs.
 - `queue/`: the turn queue: dedupe keys, what runs next in each thread, and its Postgres store (NIC-1419).
 - `loop/`: the chat loop (NIC-1423).
+- `turn/`: one turn from its job to its posted reply: the asker check, the working message, the loop, streaming and delivery (NIC-1423).
 - `model/`: the model client behind the loop, on the team key or Bedrock (NIC-1491).
 - `admin/`: the admin page.
 

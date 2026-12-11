@@ -23,8 +23,10 @@ export interface ReplyStreamInput extends ReplyContext {
  * message's length, the stream stops for good, and the finished reply's plan decides the rest:
  * the preview it showed held only what the thread may read.
  *
- * Text after an unclosed `<` waits for its `>`, so a link is shown only once it is whole and
- * filtered. The preview is a draft: the finished reply replaces it.
+ * Text from a `<` that may start a link (`<` then a scheme, or the start of one) waits for its
+ * `>`, so a link is shown only once it is whole and filtered. Text that arrives while a preview
+ * waits on the interval or on the one in flight is shown once that ends. The preview is a draft:
+ * the finished reply replaces it.
  *
  * Not covered: the audience is the one read when the turn started, so someone who joins the
  * thread during the turn may see a preview that was checked without them.
@@ -33,9 +35,12 @@ export class ReplyStream {
   readonly #input: ReplyStreamInput;
   readonly #now: () => number;
   #text = "";
+  /** The labels read when the latest text was written: every earlier piece's are among them. */
+  #labels: readonly Label[] = [];
   #shown = "";
   #lastShown = Number.NEGATIVE_INFINITY;
   #pending: Promise<void> | undefined;
+  #timer: ReturnType<typeof setTimeout> | undefined;
   #stopped = false;
 
   constructor(input: ReplyStreamInput) {
@@ -52,16 +57,61 @@ export class ReplyStream {
   push(delta: string, labels: readonly Label[]): void {
     if (this.#stopped) return;
     this.#text += delta;
-    if (!threadMayRead(this.#input, labels)) {
-      this.#stopped = true;
+    this.#labels = [...labels];
+    if (!threadMayRead(this.#input, this.#labels)) {
+      this.#stop();
       return;
     }
-    if (this.#pending !== undefined) return;
-    if (this.#now() - this.#lastShown < this.#input.minIntervalMs) return;
+    this.#flush();
+  }
 
-    const preview = filterLinks(whole(this.#text), labels, this.#input, "thread-reply").trim();
+  /**
+   * Stops the stream and waits for a preview in flight, at most `maxWaitMs`. The caller then posts
+   * the finished reply anyway, so the chat adapter sends updates to one message in order (see
+   * `ChatPoster.update`): a preview still in flight then lands before the reply. A preview whose
+   * request the adapter gave up on can still land late; it holds only what the thread could read
+   * when the turn started.
+   */
+  async finish(maxWaitMs: number): Promise<void> {
+    this.#stop();
+    const pending = this.#pending;
+    if (pending === undefined) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      pending,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, Math.max(maxWaitMs, 0));
+      }),
+    ]);
+    clearTimeout(timer);
+  }
+
+  #stop(): void {
+    this.#stopped = true;
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+  }
+
+  /** Shows the text so far now, or once the interval and the preview in flight allow. */
+  #flush(): void {
+    if (this.#stopped || this.#pending !== undefined || this.#timer !== undefined) return;
+    const wait = this.#lastShown + this.#input.minIntervalMs - this.#now();
+    if (wait > 0) {
+      this.#timer = setTimeout(() => {
+        this.#timer = undefined;
+        this.#flush();
+      }, wait);
+      return;
+    }
+
+    const preview = filterLinks(
+      whole(this.#text),
+      this.#labels,
+      this.#input,
+      "thread-reply",
+    ).trim();
     if (preview.length > MAX_REPLY_CHARS) {
-      this.#stopped = true;
+      this.#stop();
       return;
     }
     if (preview === "" || preview === this.#shown) return;
@@ -73,21 +123,16 @@ export class ReplyStream {
       .catch(() => undefined)
       .finally(() => {
         this.#pending = undefined;
+        this.#flush();
       });
-  }
-
-  /**
-   * Stops the stream and waits for a preview in flight, so the finished reply can replace it
-   * without a late preview landing on top.
-   */
-  async finish(): Promise<void> {
-    this.#stopped = true;
-    await this.#pending;
   }
 }
 
-/** The text up to an unclosed `<`, which may be the start of a link still streaming. */
+/** A `<` then nothing, or a scheme or the start of one: a link still streaming. */
+const OPEN_LINK = /<([a-z][a-z0-9+.-]*(:[^<>]*)?)?$/i;
+
+/** The text up to a link that is still streaming. */
 function whole(text: string): string {
-  const open = text.lastIndexOf("<");
-  return open !== -1 && !text.includes(">", open) ? text.slice(0, open) : text;
+  const open = OPEN_LINK.exec(text);
+  return open === null ? text : text.slice(0, open.index);
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AudienceMember, Label, Principal } from "../contracts/index.js";
 import type { SlackReply } from "../links/index.js";
@@ -53,13 +53,17 @@ function stream(overrides: Partial<ReplyStreamInput> = {}) {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("ReplyStream", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("shows the text so far while the labels read allow the thread", async () => {
     const { s, shown } = stream();
 
     s.push("LIN-1 is ", []);
     await settle();
     s.push("about login.", [workspaceLabel]);
-    await s.finish();
+    await s.finish(1000);
 
     expect(shown).toEqual(["LIN-1 is", "LIN-1 is about login."]);
   });
@@ -72,7 +76,7 @@ describe("ReplyStream", () => {
     s.push("Your balance is 12.", [anaOnly]);
     await settle();
     s.push(" More.", []);
-    await s.finish();
+    await s.finish(1000);
 
     expect(shown).toEqual(["Checking."]);
     expect(s.stopped).toBe(true);
@@ -84,7 +88,7 @@ describe("ReplyStream", () => {
     s.push("See <https://github.com/o/r|the PR", [untrusted]);
     await settle();
     s.push("> now.", [untrusted]);
-    await s.finish();
+    await s.finish(1000);
 
     expect(shown).toEqual(["See", "See the PR (link to `github.com` removed) now."]);
   });
@@ -93,7 +97,7 @@ describe("ReplyStream", () => {
     const { s, shown } = stream();
 
     s.push("See <https://github.com/o/r|the PR>.", [workspaceLabel]);
-    await s.finish();
+    await s.finish(1000);
 
     expect(shown).toEqual(["See <https://github.com/o/r|the PR>."]);
   });
@@ -104,25 +108,66 @@ describe("ReplyStream", () => {
     s.push("a".repeat(MAX_REPLY_CHARS), []);
     await settle();
     s.push("b", []);
-    await s.finish();
+    await s.finish(1000);
 
     expect(shown).toHaveLength(1);
     expect(s.stopped).toBe(true);
   });
 
-  it("waits the least interval between previews", async () => {
-    const { s, shown, tick } = stream({ minIntervalMs: 1000 });
+  it("waits the least interval between previews, then shows the text that waited", async () => {
+    vi.useFakeTimers();
+    const { s, shown } = stream({ minIntervalMs: 1000, now: () => Date.now() });
 
     s.push("One.", []);
-    await settle();
-    tick(500);
+    await vi.advanceTimersByTimeAsync(500);
     s.push(" Two.", []);
-    await settle();
-    tick(500);
     s.push(" Three.", []);
-    await s.finish();
+    expect(shown).toEqual(["One."]);
+    await vi.advanceTimersByTimeAsync(500);
+    await s.finish(1000);
 
     expect(shown).toEqual(["One.", "One. Two. Three."]);
+  });
+
+  it("shows text that arrived while a preview was in flight once it settles", async () => {
+    let release = () => {};
+    const shown: string[] = [];
+    const { s } = stream({
+      show: (preview) =>
+        new Promise<void>((resolve) => {
+          shown.push(preview.text);
+          release = resolve;
+        }),
+    });
+
+    s.push("One.", []);
+    s.push(" Two.", []);
+    release();
+    await settle();
+    release();
+    await s.finish(1000);
+
+    expect(shown).toEqual(["One.", "One. Two."]);
+  });
+
+  it("stops waiting for a preview that never settles after the time given", async () => {
+    vi.useFakeTimers();
+    const { s } = stream({ show: () => new Promise<void>(() => {}) });
+
+    s.push("One.", []);
+    const done = s.finish(5000);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    await expect(done).resolves.toBeUndefined();
+  });
+
+  it("holds back only a `<` that may start a link", async () => {
+    const { s, shown } = stream();
+
+    s.push("If x < 10 or a<b then <htt", []);
+    await s.finish(1000);
+
+    expect(shown).toEqual(["If x < 10 or a<b then"]);
   });
 
   it("sends no preview while one is in flight, and finish waits for it", async () => {
@@ -139,7 +184,7 @@ describe("ReplyStream", () => {
     s.push("One.", []);
     s.push(" Two.", []);
     let finished = false;
-    const done = s.finish().then(() => {
+    const done = s.finish(1000).then(() => {
       finished = true;
     });
     await settle();
@@ -166,7 +211,7 @@ describe("ReplyStream", () => {
     s.push("One.", []);
     await settle();
     s.push(" Two.", []);
-    await s.finish();
+    await s.finish(1000);
 
     expect(shown).toEqual(["One. Two."]);
   });
@@ -174,7 +219,7 @@ describe("ReplyStream", () => {
   it("shows nothing after finish", async () => {
     const { s, shown } = stream();
 
-    await s.finish();
+    await s.finish(1000);
     s.push("Late.", []);
     await settle();
 

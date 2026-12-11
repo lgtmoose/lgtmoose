@@ -140,6 +140,19 @@ export function filterLinks(
   return text;
 }
 
+/**
+ * A message of fixed text the coworker wrote itself, such as a refusal or a failure notice. Pass
+ * only text written in code: it carries no data and isn't filtered.
+ */
+export function noticeReply(text: string): SlackReply {
+  return {
+    text,
+    blocks: [{ type: "section", text: { type: "mrkdwn", text, verbatim: true } }],
+    unfurl_links: false,
+    unfurl_media: false,
+  };
+}
+
 /** A notice with no data and no links. */
 function plain(text: string, input: ReplyInput): SlackReply {
   return wrap(text, input, "thread-reply");
