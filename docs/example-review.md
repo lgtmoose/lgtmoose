@@ -36,9 +36,9 @@
 > - **Dependency changes to check:**
 >   - package\-lock\.json
 >     - 1 package resolves from evil\.example\.com\, not a known registry \(first at line 10\)
-> - **Convention files left out** (over the size limit): 1 file
+> - **Convention files left out** (over the file count or total size limit): 1 file
 >   - docs\/agents\/extra\.md
-> - **Convention files read once** (same rules as another file): 2 files
+> - **Convention files skipped as copies** (same rules as a file the review read): 2 files
 >   - AGENTS\.md
 >   - CLAUDE\.md
 > - **Rule pack problems** (check `rulepacks` in `.lgtmoose.yaml` and the files in `rules/`): 1 problem

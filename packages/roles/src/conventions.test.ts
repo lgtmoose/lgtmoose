@@ -101,6 +101,22 @@ describe("readConventionFiles", () => {
     });
   });
 
+  it("lists a copy as read once past the file limit, and a file of its own as left out", async () => {
+    const rules = Array.from({ length: 10 }, (_, i) => `Rule ${i}.`).join("\n");
+    await writeFile(join(checkout, "a.md"), rules);
+    await writeFile(join(checkout, "b.md"), "Other rules.");
+    await writeFile(join(checkout, "c.md"), rules);
+    await writeFile(join(checkout, "d.md"), "More rules.");
+    expect(await readConventionFiles(checkout, { globs: ["*.md"], maxFiles: 2 })).toEqual({
+      files: [
+        { path: "a.md", text: rules },
+        { path: "b.md", text: "Other rules." },
+      ],
+      omitted: ["d.md"],
+      copies: ["c.md"],
+    });
+  });
+
   it("caps the total size across files", async () => {
     await writeFile(join(checkout, "a.md"), "123456");
     await writeFile(join(checkout, "b.md"), "abcdef");

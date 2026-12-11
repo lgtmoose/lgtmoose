@@ -380,21 +380,23 @@ describe("renderSummary", () => {
     );
   });
 
-  it("lists convention files read once apart from those over the size limit", () => {
+  it("lists convention files skipped as copies apart from those over the limits", () => {
     const text = renderSummary(input());
     expect(text).toContain(
-      "- **Convention files left out** (over the size limit): 1 file\n  - docs\\/agents\\/extra\\.md\n",
+      "- **Convention files left out** (over the file count or total size limit): 1 file\n  - docs\\/agents\\/extra\\.md\n",
     );
     expect(text).toContain(
-      "- **Convention files read once** (same rules as another file): 2 files\n  - AGENTS\\.md\n  - CLAUDE\\.md\n",
+      "- **Convention files skipped as copies** (same rules as a file the review read): 2 files\n  - AGENTS\\.md\n  - CLAUDE\\.md\n",
     );
 
     // A run prepared before copies had their own list: its omitted paths render as before.
     const old: Partial<SummaryInput> = input();
     delete old.conventionFilesCopies;
     const before = renderSummary(old as SummaryInput);
-    expect(before).toContain("- **Convention files left out** (over the size limit): 1 file");
-    expect(before).not.toContain("read once");
+    expect(before).toContain(
+      "- **Convention files left out** (over the file count or total size limit): 1 file",
+    );
+    expect(before).not.toContain("skipped as copies");
   });
 
   it("leaves out ticket coverage and optional notes when there are none", () => {

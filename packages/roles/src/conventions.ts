@@ -25,9 +25,12 @@ export interface ReadConventionsOptions {
 /** The convention files read, and the matching paths that were not. */
 export interface ConventionFiles {
   files: ConventionFile[];
-  /** Paths left out to stay within the limits. */
+  /** Paths whose rules didn't reach the reviewer, left out to stay within the limits. */
   omitted: string[];
-  /** Paths left out because their text is a copy or near copy of a file in `files`. */
+  /**
+   * Paths left out because their text is a copy or near copy of a file in `files`, even past
+   * the limits: their rules reached the reviewer through that file.
+   */
   copies: string[];
 }
 
@@ -67,6 +70,47 @@ function isCopyOfKept(text: string, files: readonly ConventionFile[]): boolean {
     const added = lines.filter((line) => !kept.has(line)).length;
     return added / lines.length <= NEAR_COPY_NEW_LINES;
   });
+}
+
+/**
+ * Sorts matched files, in path order, into kept files, copies and omitted paths. A copy of a
+ * kept file goes in `copies` whatever the limits, since its rules reached the reviewer; only a
+ * file with rules of its own counts against the file and total-size limits. Copies are checked
+ * against the text the reviewer gets, so a copy of a file the total limit cut is left out when
+ * the cut removed more than a tenth of its lines. Once the limits are reached, `maxFiles` more
+ * matches are checked for copies; the rest are omitted without a check.
+ */
+function conventionSorter(maxFiles: number, maxTotalBytes: number) {
+  const files: ConventionFile[] = [];
+  const omitted: string[] = [];
+  const copies: string[] = [];
+  let remaining = maxTotalBytes;
+  let checkedPastLimits = 0;
+  const full = () => files.length >= maxFiles || remaining <= 0;
+  return {
+    result: (): ConventionFiles => ({ files, omitted, copies }),
+    /** Whether the next match is worth reading; if not, pass it to `omit`. */
+    wantsMore: () => !full() || checkedPastLimits < maxFiles,
+    omit: (path: string) => void omitted.push(path),
+    /** Places one file; `text` is cut to `maxBytes` already, and `truncated` says if it was. */
+    add(path: string, text: string, truncated: boolean): void {
+      if (full()) checkedPastLimits++;
+      if (isCopyOfKept(text, files)) {
+        copies.push(path);
+        return;
+      }
+      if (full()) {
+        omitted.push(path);
+        return;
+      }
+      const bytes = Buffer.from(text, "utf8");
+      const cut = bytes.length > remaining;
+      // Cutting can split a multi-byte character; the decoder replaces the stray bytes.
+      const kept = cut ? bytes.subarray(0, remaining).toString("utf8") : text;
+      remaining -= Buffer.byteLength(kept, "utf8");
+      files.push(truncated || cut ? { path, text: kept, truncated: true } : { path, text: kept });
+    },
+  };
 }
 
 function isInside(root: string, path: string): boolean {
@@ -115,29 +159,21 @@ export async function readConventionFiles(
     for await (const match of glob(pattern, { cwd: root })) paths.add(match.split(sep).join("/"));
   }
 
-  const files: ConventionFile[] = [];
-  const omitted: string[] = [];
-  const copies: string[] = [];
-  let remaining = maxTotalBytes;
+  const sorter = conventionSorter(maxFiles, maxTotalBytes);
   for (const path of [...paths].sort()) {
     const full = join(root, path);
     const stat = await lstat(full);
     if (!stat.isFile()) continue;
     // Catches a symlinked parent folder, which lstat on the file itself doesn't see.
     if (!isInside(root, await realpath(full))) continue;
-    if (files.length >= maxFiles || remaining <= 0) {
-      omitted.push(path);
+    if (!sorter.wantsMore()) {
+      sorter.omit(path);
       continue;
     }
-    const { text, truncated } = await readCapped(full, Math.min(maxBytes, remaining));
-    if (isCopyOfKept(text, files)) {
-      copies.push(path);
-      continue;
-    }
-    remaining -= Buffer.byteLength(text, "utf8");
-    files.push(truncated ? { path, text, truncated } : { path, text });
+    const { text, truncated } = await readCapped(full, maxBytes);
+    sorter.add(path, text, truncated);
   }
-  return { files, omitted, copies };
+  return sorter.result();
 }
 
 /** A regular file in a git tree: a blob with a normal file mode (not a symlink or submodule). */
@@ -176,30 +212,26 @@ export async function readConventionFilesAt(
   // Code-unit order, as readConventionFiles sorts, so it doesn't depend on the locale.
   matches.sort((a, b) => byCodeUnit(a.path, b.path));
 
-  const wanted = matches.slice(0, maxFiles);
-  const blobs = await repo.readBlobs(wanted.map((match) => match.blob));
-  const files: ConventionFile[] = [];
-  const omitted = matches.slice(maxFiles).map((match) => match.path);
-  const copies: string[] = [];
-  let remaining = maxTotalBytes;
-  for (const { path, blob } of wanted) {
-    const content = blobs.get(blob);
-    if (content === undefined) continue;
-    if (remaining <= 0) {
-      omitted.push(path);
-      continue;
+  const sorter = conventionSorter(maxFiles, maxTotalBytes);
+  // Matches are read in batches of `maxFiles`, to tell copies from files past the limits, until
+  // the sorter wants no more: at most one batch past the limits. The rest are omitted unread.
+  const batchSize = Math.max(maxFiles, 1);
+  let start = 0;
+  for (; start < matches.length && sorter.wantsMore(); start += batchSize) {
+    const batch = matches.slice(start, start + batchSize);
+    const blobs = await repo.readBlobs(batch.map((match) => match.blob));
+    for (const { path, blob } of batch) {
+      const content = blobs.get(blob);
+      if (content === undefined) continue;
+      if (!sorter.wantsMore()) {
+        sorter.omit(path);
+        continue;
+      }
+      // Cutting can split a multi-byte character; the decoder replaces the stray bytes.
+      const text = content.subarray(0, maxBytes).toString("utf8");
+      sorter.add(path, text, content.length > maxBytes);
     }
-    const limit = Math.min(maxBytes, remaining);
-    const truncated = content.length > limit;
-    // Cutting can split a multi-byte character; the decoder replaces the stray bytes.
-    const text = content.subarray(0, limit).toString("utf8");
-    if (isCopyOfKept(text, files)) {
-      copies.push(path);
-      continue;
-    }
-    remaining -= Buffer.byteLength(text, "utf8");
-    files.push(truncated ? { path, text, truncated } : { path, text });
   }
-  omitted.sort();
-  return { files, omitted, copies };
+  for (const { path } of matches.slice(start)) sorter.omit(path);
+  return sorter.result();
 }
