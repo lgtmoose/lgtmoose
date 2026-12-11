@@ -195,15 +195,16 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     },
 
     /**
-     * The turn failed: queue it again after a backoff, or mark it failed when out of attempts. Does
-     * nothing when the turn is no longer this worker's.
+     * The turn failed: queue it again after a backoff, or mark it failed when out of attempts.
+     * Returns false, and does nothing, when the turn is no longer this worker's.
      */
-    async fail(turn: TurnStart): Promise<void> {
-      await pool.query(
+    async fail(turn: TurnStart): Promise<boolean> {
+      const result = await pool.query(
         `update coworker_turn_jobs set ${retryOrFail("$2", "$3")}
          where id = $1 and attempts = $4 and state = 'running' and lease_until > now()`,
         [turn.id, options.maxAttempts, options.retryAfterSeconds, turn.attempt],
       );
+      return result.rowCount === 1;
     },
   };
 

@@ -7,7 +7,7 @@ export interface TurnLeases {
   schedule(): Promise<{ readonly started: readonly StartedTurn[] }>;
   heartbeat(turn: TurnStart): Promise<Heartbeat>;
   finish(turn: TurnStart): Promise<boolean>;
-  fail(turn: TurnStart): Promise<void>;
+  fail(turn: TurnStart): Promise<boolean>;
 }
 
 export type RunTurn = (
@@ -16,7 +16,7 @@ export type RunTurn = (
 ) => Promise<TurnResult>;
 
 export interface DriveOptions {
-  /** The time between heartbeats, in milliseconds. Keep it well under `leaseMs`. */
+  /** The time between heartbeats, in milliseconds. Less than a third of `leaseMs`. */
   readonly heartbeatMs: number;
   /** The queue's lease (`leaseSeconds`), in milliseconds. */
   readonly leaseMs: number;
@@ -40,8 +40,10 @@ export type DriveOutcome = "finished" | "retry" | "lost";
  * The lease is counted on this worker's clock from when the last heartbeat that extended it was
  * sent (at first, `leasedAt`: just before `schedule` started the turn). The queue sets the lease
  * from when it gets the request, which is later, so this worker gives up no later than the queue
- * would. It gives up one heartbeat early, whether or not a heartbeat answers: a database that is
- * down or hangs can't keep a run going that another worker may start again.
+ * would. It gives up at least one heartbeat before the lease runs out, whether or not a heartbeat
+ * answers: a database that is down or hangs can't keep a run going that another worker may start
+ * again. Then it still asks the queue to finish the turn, and the queue decides: if the lease held
+ * after all, the turn is done; if not, it isn't touched.
  *
  * A turn that returns is finished whatever its result: a failure already replaced the working
  * message with a notice, so running it again would answer twice. A turn that throws failed before
@@ -57,10 +59,13 @@ export async function driveTurn(
   run: RunTurn,
   options: DriveOptions & { readonly leasedAt: number },
 ): Promise<DriveOutcome> {
+  checkOptions(options);
   const now = options.now ?? Date.now;
   const controller = new AbortController();
   let extendedAt = options.leasedAt;
   let lost = false;
+  /** The queue said the lease is gone, so asking it to finish is pointless. */
+  let lostByQueue = false;
   let done = false;
   let inFlight = false;
 
@@ -82,6 +87,7 @@ export async function driveTurn(
     }
     if (done || lost) return;
     if (answer?.kind === "lost") {
+      lostByQueue = true;
       loseLease();
     } else if (answer?.kind === "interrupted") {
       controller.abort(new Error(`The turn was stopped: ${answer.reason}`));
@@ -92,7 +98,8 @@ export async function driveTurn(
 
   const tick = (): void => {
     if (done || lost) return;
-    if (now() - extendedAt >= options.leaseMs - options.heartbeatMs) {
+    // Give up on the last tick before the next one could be within a heartbeat of the lease's end.
+    if (now() + options.heartbeatMs - extendedAt >= options.leaseMs - options.heartbeatMs) {
       loseLease();
       return;
     }
@@ -110,11 +117,10 @@ export async function driveTurn(
     clearInterval(timer);
   }
 
-  if (lost) return "lost";
+  if (lostByQueue) return "lost";
   try {
     if (threw && !controller.signal.aborted) {
-      await leases.fail(turn);
-      return "retry";
+      return (await leases.fail(turn)) ? "retry" : "lost";
     }
     return (await leases.finish(turn)) ? "finished" : "lost";
   } catch {
@@ -132,7 +138,14 @@ export async function drainTurns(
   run: RunTurn,
   options: DriveOptions,
 ): Promise<DriveOutcome[]> {
+  checkOptions(options);
   const leasedAt = (options.now ?? Date.now)();
   const { started } = await leases.schedule();
   return Promise.all(started.map((turn) => driveTurn(turn, leases, run, { ...options, leasedAt })));
+}
+
+function checkOptions(options: DriveOptions): void {
+  if (!(options.heartbeatMs > 0 && options.heartbeatMs * 3 < options.leaseMs)) {
+    throw new RangeError("heartbeatMs must be more than 0 and less than a third of leaseMs");
+  }
 }

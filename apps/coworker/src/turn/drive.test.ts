@@ -41,6 +41,7 @@ function leases(beats: Array<Heartbeat | Error | "hang"> = []) {
     },
     fail: async ({ id, attempt }) => {
       log.push(`fail ${id}#${attempt}`);
+      return true;
     },
   };
   return { fake, log };
@@ -118,17 +119,28 @@ describe("driveTurn", () => {
     expect(log).toEqual(["beat a", "beat a", "finish a#1"]);
   });
 
-  it("gives up when heartbeats keep failing until the lease may have run out", async () => {
+  it("gives up a heartbeat early when heartbeats keep failing, and lets the queue decide", async () => {
     const { fake, log } = leases(Array.from({ length: 20 }, () => new Error("db down")));
     const { run, seen } = waitingRun();
     const outcome = driveTurn(turn("a"), fake, run, OPTS);
 
-    await vi.advanceTimersByTimeAsync(800);
+    // The lease, from 0, runs out at 1000; the tick at 900 would be too close, so give up at 800.
+    await vi.advanceTimersByTimeAsync(700);
     expect(seen.signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(100);
-    await expect(outcome).resolves.toBe("lost");
     expect(seen.signal?.aborted).toBe(true);
-    expect(log).not.toContain("finish a#1");
+    // The queue still holds the lease in this fake, so the turn is finished, not run again.
+    await expect(outcome).resolves.toBe("finished");
+    expect(log.at(-1)).toBe("finish a#1");
+  });
+
+  it("reports lost when it gave up and the queue agrees the lease is gone", async () => {
+    const { fake } = leases(Array.from({ length: 20 }, () => new Error("db down")));
+    const { run } = waitingRun();
+    const outcome = driveTurn(turn("a"), { ...fake, finish: async () => false }, run, OPTS);
+
+    await vi.advanceTimersByTimeAsync(800);
+    await expect(outcome).resolves.toBe("lost");
   });
 
   it("gives up when a heartbeat hangs", async () => {
@@ -136,12 +148,13 @@ describe("driveTurn", () => {
     const { run, seen } = waitingRun();
     const outcome = driveTurn(turn("a"), fake, run, OPTS);
 
-    // The first beat, sent at 100, extends the lease until 1100; give up one beat early.
-    await vi.advanceTimersByTimeAsync(900);
+    // The first beat, sent at 100, extends the lease until 1100: give up at 900.
+    await vi.advanceTimersByTimeAsync(800);
     expect(seen.signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(100);
-    await expect(outcome).resolves.toBe("lost");
-    expect(log).toEqual(["beat a", "beat a"]);
+    expect(seen.signal?.aborted).toBe(true);
+    await expect(outcome).resolves.toBe("finished");
+    expect(log).toEqual(["beat a", "beat a", "finish a#1"]);
   });
 
   it("counts the lease from before the turn was started", async () => {
@@ -150,9 +163,33 @@ describe("driveTurn", () => {
     vi.setSystemTime(500);
     const outcome = driveTurn(turn("a"), fake, run, { ...OPTS, leasedAt: 0 });
 
-    await vi.advanceTimersByTimeAsync(400);
-    await expect(outcome).resolves.toBe("lost");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(seen.signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
     expect(seen.signal?.aborted).toBe(true);
+    await outcome;
+  });
+
+  it("refuses a heartbeat that isn't well under the lease", async () => {
+    const { fake } = leases();
+    await expect(
+      driveTurn(turn("a"), fake, async () => answered, { ...OPTS, heartbeatMs: 400 }),
+    ).rejects.toThrow(RangeError);
+    await expect(
+      drainTurns(fake, async () => answered, { heartbeatMs: 0, leaseMs: 1000 }),
+    ).rejects.toThrow(RangeError);
+  });
+
+  it("reports lost when the queue no longer lets it fail the turn", async () => {
+    const { fake } = leases();
+    await expect(
+      driveTurn(
+        turn("a"),
+        { ...fake, fail: async () => false },
+        async () => Promise.reject(new Error("post failed")),
+        OPTS,
+      ),
+    ).resolves.toBe("lost");
   });
 
   it("drops a turn that was stopped and then threw, instead of retrying it", async () => {

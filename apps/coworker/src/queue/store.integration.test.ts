@@ -118,7 +118,7 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     // The first start's worker can't end the retry.
     expect(await queue.heartbeat(first!)).toEqual({ kind: "lost" });
     expect(await queue.finish(first!)).toBe(false);
-    await queue.fail(first!);
+    expect(await queue.fail(first!)).toBe(false);
     expect(await queue.heartbeat(retry!)).toEqual({ kind: "continue" });
     await crash(retry?.id ?? "");
     expect((await queue.schedule()).started).toEqual([]);
@@ -126,11 +126,22 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect(rows).toEqual([{ state: "failed" }]);
   });
 
+  it("leaves a turn whose lease ran out to recovery when its worker fails it", async () => {
+    await queue.enqueue(turn("m1", 1), "Ev1");
+    const [first] = (await queue.schedule()).started;
+    await crash(first?.id ?? "");
+    expect(await queue.fail(first!)).toBe(false);
+    const { rows } = await pool.query("select state, attempts from coworker_turn_jobs");
+    expect(rows).toEqual([{ state: "running", attempts: 1 }]);
+    const [retry] = (await queue.schedule()).started;
+    expect(retry).toMatchObject({ id: first?.id, attempt: 2 });
+  });
+
   it("waits out the retry delay before starting a failed turn again", async () => {
     const slow = createTurnQueue(pool, { ...options, retryAfterSeconds: 3600 });
     await slow.enqueue(turn("m1", 1), "Ev1");
     const [first] = (await slow.schedule()).started;
-    await slow.fail(first!);
+    expect(await slow.fail(first!)).toBe(true);
     expect((await slow.schedule()).started).toEqual([]);
   });
 
