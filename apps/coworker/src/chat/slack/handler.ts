@@ -1,5 +1,6 @@
 import type { TurnJob } from "../../contracts/index.js";
 import { readSlackEvent } from "./events.js";
+import { readSlackInteraction } from "./interactions.js";
 import { verifySlackRequest, type SignedRequest } from "./verify.js";
 
 export interface SlackHandlerDeps {
@@ -41,4 +42,24 @@ export async function handleSlackEvents(
     case "ignore":
       return { status: 200, body: "" };
   }
+}
+
+/**
+ * The Slack interactivity endpoint (NIC-1418): verify, then enqueue a stop click, then acknowledge.
+ * A request that fails verification gets 401 and nothing else happens. Slack doesn't retry a click:
+ * if `enqueue` fails, the error is thrown, and Slack shows the person that the click failed.
+ */
+export async function handleSlackInteractions(
+  request: SignedRequest,
+  deps: SlackHandlerDeps,
+): Promise<SlackResponse> {
+  const now = deps.now();
+  if (!verifySlackRequest(request, deps.signingSecret, now).ok) {
+    return { status: 401, body: "" };
+  }
+  const action = readSlackInteraction(request.rawBody, now);
+  if (action.kind === "stop") {
+    await deps.enqueue(action.job, action.eventId);
+  }
+  return { status: 200, body: "" };
 }
