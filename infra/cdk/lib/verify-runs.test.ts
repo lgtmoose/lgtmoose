@@ -20,6 +20,7 @@ import {
 } from "@lgtmoose/config";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
+import { COWORKER_MIGRATIONS_DIR } from "./coworker-stack.js";
 import { MIGRATIONS_DIR, hashDirectory } from "./data-stack.js";
 import { environmentBytes } from "./lambda.js";
 import { RUNNER_POLL, VERIFY_RUNNER_DEADLINE } from "./verify-workflow.js";
@@ -908,7 +909,11 @@ function scan(templates: Templates): Scan {
   // Each asset by hash, as its manifest names it, and the migrations directory's hash, named
   // when the migrations resource holds it.
   const assets = new Map<string, string>();
-  const migrationsHash = hashDirectory(MIGRATIONS_DIR);
+  // The reviewer's and the coworker's: each stack's migrations resource holds its own.
+  const migrationsHashes = new Set([
+    hashDirectory(MIGRATIONS_DIR),
+    hashDirectory(COWORKER_MIGRATIONS_DIR),
+  ]);
   for (const { assets: listedAssets } of Object.values(templates)) {
     for (const [hash, name] of Object.entries(listedAssets ?? {}).sort(([, a], [, b]) =>
       a.localeCompare(b),
@@ -1058,7 +1063,7 @@ function scan(templates: Templates): Scan {
       const unpinned = { ...UNPINNED["*"], ...pick(UNPINNED, resource.Type) };
       const masked = maskAssets(resource.Type, id, props, env, (hash, key) => {
         hashes.set(hash, [...(hashes.get(hash) ?? []), `${holder} ${key}`]);
-        if (key === "migrationsHash" && hash === migrationsHash && !assets.has(hash)) {
+        if (key === "migrationsHash" && migrationsHashes.has(hash) && !assets.has(hash)) {
           assets.set(hash, `${stack}/migrations directory`);
         }
       });

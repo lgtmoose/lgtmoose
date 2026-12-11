@@ -129,4 +129,26 @@ describe("the coworker stack", () => {
     purged.hasResourceProperties("AWS::RDS::DBInstance", { DeletionProtection: false });
     purged.hasResource("AWS::RDS::DBInstance", { DeletionPolicy: "Delete" });
   }, 120_000);
+
+  it("runs its own migrations at deploy, before the worker changes", () => {
+    const template = Template.fromStack(on.coworker!);
+    const migrations = template.findResources("AWS::CloudFormation::CustomResource");
+    expect(Object.keys(migrations)).toHaveLength(1);
+    const [id, resource] = Object.entries(migrations)[0]!;
+    expect(id).toMatch(/^Migrations/);
+    expect(resource.Properties.migrationsHash).toMatch(/^[0-9a-f]{64}$/);
+    // Not the reviewer's migrations.
+    const reviewer = Template.fromStack(on.data);
+    const reviewerHash = Object.values(
+      reviewer.findResources("AWS::CloudFormation::CustomResource"),
+    )[0]?.Properties.migrationsHash;
+    expect(resource.Properties.migrationsHash).not.toBe(reviewerHash);
+    const workers = template.findResources("AWS::Lambda::Function", {
+      Properties: {
+        Environment: { Variables: Match.objectLike({ COWORKER_DATABASE_HOST: Match.anyValue() }) },
+      },
+    });
+    const [worker] = Object.values(workers);
+    expect(worker?.DependsOn).toEqual(expect.arrayContaining([id]));
+  });
 });

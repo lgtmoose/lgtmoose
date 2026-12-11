@@ -141,6 +141,36 @@ Lgtmoose-Coworker/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECF
 Lgtmoose-Coworker/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Coworker/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB {"Action":["logs:DeleteRetentionPolicy","logs:PutRetentionPolicy"],"Effect":"Allow","Resource":"*"}
 Lgtmoose-Coworker/LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRoleDefaultPolicyADDA7DEB Roles ["⟪Ref:LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8aServiceRole9741ECFB⟫"]
+Lgtmoose-Coworker/MigrateFunction86058513 Architectures ["arm64"]
+Lgtmoose-Coworker/MigrateFunction86058513 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/MigrateFunction/Code⟫.zip"}
+Lgtmoose-Coworker/MigrateFunction86058513 Environment {"Variables":{"COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
+Lgtmoose-Coworker/MigrateFunction86058513 Handler "index.handler"
+Lgtmoose-Coworker/MigrateFunction86058513 LoggingConfig {"LogGroup":"⟪Ref:MigrateLogs5B280EF4⟫"}
+Lgtmoose-Coworker/MigrateFunction86058513 Role "⟪GetAtt:MigrateFunctionServiceRole09E2C13E.Arn⟫"
+Lgtmoose-Coworker/MigrateFunction86058513 Runtime "nodejs24.x"
+Lgtmoose-Coworker/MigrateFunction86058513 VpcConfig {"SecurityGroupIds":["⟪GetAtt:WorkerSgD9B79631.GroupId⟫"],"SubnetIds":["⟪Ref:VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:VpcappSubnet2Subnet2449FB56⟫"]}
+Lgtmoose-Coworker/MigrateFunctionServiceRole09E2C13E ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole","arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"]
+Lgtmoose-Coworker/MigrateFunctionServiceRole09E2C13E trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
+Lgtmoose-Coworker/MigrateFunctionServiceRole09E2C13E {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}
+Lgtmoose-Coworker/MigrateFunctionServiceRoleDefaultPolicyDA7D4EFF Roles ["⟪Ref:MigrateFunctionServiceRole09E2C13E⟫"]
+Lgtmoose-Coworker/MigrateLogs5B280EF4 DeletionPolicy "Delete"
+Lgtmoose-Coworker/MigrateLogs5B280EF4 UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/MigrateProvider/framework-onEvent/Code⟫.zip"}
+Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 Environment {"Variables":{"USER_ON_EVENT_FUNCTION_ARN":"⟪GetAtt:MigrateFunction86058513.Arn⟫"}}
+Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 Handler "framework.onEvent"
+Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 LoggingConfig {"ApplicationLogLevel":"FATAL","LogFormat":"JSON"}
+Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 Role "⟪GetAtt:MigrateProviderframeworkonEventServiceRoleF2E658E5.Arn⟫"
+Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 Runtime "nodejs24.x"
+Lgtmoose-Coworker/MigrateProviderframeworkonEventServiceRoleDefaultPolicy42DDFCC7 Roles ["⟪Ref:MigrateProviderframeworkonEventServiceRoleF2E658E5⟫"]
+Lgtmoose-Coworker/MigrateProviderframeworkonEventServiceRoleF2E658E5 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
+Lgtmoose-Coworker/MigrateProviderframeworkonEventServiceRoleF2E658E5 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
+Lgtmoose-Coworker/MigrateProviderframeworkonEventServiceRoleF2E658E5 {"Action":"lambda:GetFunction","Effect":"Allow","Resource":"⟪GetAtt:MigrateFunction86058513.Arn⟫"}
+Lgtmoose-Coworker/MigrateProviderframeworkonEventServiceRoleF2E658E5 {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:MigrateFunction86058513.Arn⟫","⟪GetAtt:MigrateFunction86058513.Arn⟫:*"]}
+Lgtmoose-Coworker/Migrations DeletionPolicy "Delete"
+Lgtmoose-Coworker/Migrations ServiceToken "⟪GetAtt:MigrateProviderframeworkonEvent252E0912.Arn⟫"
+Lgtmoose-Coworker/Migrations UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/Migrations databaseEndpoint "⟪GetAtt:DatabaseB269D8BB.Endpoint.Address⟫"
+Lgtmoose-Coworker/Migrations migrationsHash "⟪Asset:Lgtmoose-Coworker/migrations directory⟫"
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 AlarmDescription "Coworker turns failed every attempt and are in the dead-letter queue."
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 ComparisonOperator "GreaterThanThreshold"
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 Dimensions [{"Name":"QueueName","Value":"⟪GetAtt:TurnDeadLetterQueue58BCF60B.QueueName⟫"}]
@@ -167,7 +197,7 @@ Lgtmoose-Coworker/TurnQueuePolicy45CD896E PolicyDocument {"Action":"sqs:*","Cond
 Lgtmoose-Coworker/TurnQueuePolicy45CD896E Queues ["⟪Ref:TurnQueueF39484FE⟫"]
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Architectures ["arm64"]
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/TurnWorker/Code⟫.zip"}
-Lgtmoose-Coworker/TurnWorkerBFD12EDF Environment {"Variables":{"COWORKER_DATABASE_HOST":"⟪GetAtt:DatabaseB269D8BB.Endpoint.Address⟫","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}}
+Lgtmoose-Coworker/TurnWorkerBFD12EDF Environment {"Variables":{"COWORKER_DATABASE_HOST":"⟪GetAtt:DatabaseB269D8BB.Endpoint.Address⟫","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Handler "index.handler"
 Lgtmoose-Coworker/TurnWorkerBFD12EDF LoggingConfig {"LogGroup":"⟪Ref:TurnWorkerLogs2CA7EAC8⟫"}
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Role "⟪GetAtt:TurnWorkerServiceRole6B0140E2.Arn⟫"
@@ -502,7 +532,7 @@ Lgtmoose-Data/MigrateFunctionServiceRole09E2C13E ManagedPolicyArns ["arn:⟪Part
 Lgtmoose-Data/MigrateFunctionServiceRole09E2C13E trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Data/MigrateFunctionServiceRole09E2C13E {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}
 Lgtmoose-Data/MigrateFunctionServiceRoleDefaultPolicyDA7D4EFF Roles ["⟪Ref:MigrateFunctionServiceRole09E2C13E⟫"]
-Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Data/MigrateProvider/framework-onEvent/Code⟫.zip"}
+Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/MigrateProvider/framework-onEvent/Code⟫.zip"}
 Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Environment {"Variables":{"USER_ON_EVENT_FUNCTION_ARN":"⟪GetAtt:MigrateFunction86058513.Arn⟫"}}
 Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Handler "framework.onEvent"
 Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 LoggingConfig {"ApplicationLogLevel":"FATAL","LogFormat":"JSON"}

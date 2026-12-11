@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
+import { CustomResource, Duration, RemovalPolicy, Stack, type StackProps } from "aws-cdk-lib";
 import { Alarm, ComparisonOperator, TreatMissingData } from "aws-cdk-lib/aws-cloudwatch";
 import {
   AmazonLinuxCpuType,
@@ -30,11 +30,16 @@ import {
 } from "aws-cdk-lib/aws-rds";
 import { Secret } from "aws-cdk-lib/aws-secretsmanager";
 import { Queue, QueueEncryption } from "aws-cdk-lib/aws-sqs";
+import { Provider } from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
+import { hashDirectory } from "./data-stack.js";
 import { lgtmooseFunction } from "./lambda.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const WORKER_HANDLER = join(REPO_ROOT, "apps/coworker/src/worker-lambda.ts");
+const MIGRATE_HANDLER = join(REPO_ROOT, "apps/coworker/src/migrate-lambda.ts");
+/** The coworker's own migrations (the turn queue's tables), apart from the reviewer's. */
+export const COWORKER_MIGRATIONS_DIR = join(REPO_ROOT, "apps/coworker/migrations");
 
 /** How long the worker has for one batch, and so how long a job stays hidden while it runs. */
 const WORKER_TIMEOUT = Duration.seconds(30);
@@ -72,6 +77,8 @@ export class CoworkerStack extends Stack {
   readonly chatSecret: Secret;
   readonly vpc: Vpc;
   readonly database: DatabaseInstance;
+  /** Applies the coworker's migrations on each deploy that changes one (NIC-1419). */
+  readonly migrations: CustomResource;
 
   constructor(scope: Construct, id: string, props: CoworkerStackProps) {
     super(scope, id, props);
@@ -178,6 +185,49 @@ export class CoworkerStack extends Stack {
     const databaseSecret = this.database.secret;
     if (databaseSecret === undefined) throw new Error("the coworker database has no secret");
 
+    const databaseEnvironment = {
+      COWORKER_DATABASE_NAME,
+      COWORKER_DATABASE_SECRET_ARN: databaseSecret.secretArn,
+      // Lets Node check the RDS server certificate.
+      NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
+    };
+
+    // The migrations run as a custom resource, as the reviewer's do (data-stack.ts): on create
+    // and whenever a migration file changes or the database is replaced. The worker depends on
+    // it, so it never changes before the tables it needs exist.
+    const migrate = lgtmooseFunction(this, "MigrateFunction", {
+      entry: MIGRATE_HANDLER,
+      memorySize: 512,
+      timeout: Duration.minutes(5),
+      vpc: this.vpc,
+      vpcSubnets: { subnetGroupName: "app" },
+      securityGroups: [workerSecurityGroup],
+      environment: databaseEnvironment,
+      bundling: {
+        externalModules: ["pg-native"],
+        commandHooks: {
+          beforeBundling: () => [],
+          beforeInstall: () => [],
+          afterBundling: (_inputDir, outputDir) => [
+            `cp -R "${COWORKER_MIGRATIONS_DIR}" "${outputDir}/migrations"`,
+          ],
+        },
+      },
+      logGroup: new LogGroup(this, "MigrateLogs", {
+        retention: props.logRetention,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }),
+    });
+    databaseSecret.grantRead(migrate);
+    this.migrations = new CustomResource(this, "Migrations", {
+      serviceToken: new Provider(this, "MigrateProvider", { onEventHandler: migrate }).serviceToken,
+      properties: {
+        migrationsHash: hashDirectory(COWORKER_MIGRATIONS_DIR),
+        databaseEndpoint: this.database.instanceEndpoint.hostname,
+      },
+    });
+    this.migrations.node.addDependency(this.database);
+
     const worker = lgtmooseFunction(this, "TurnWorker", {
       entry: WORKER_HANDLER,
       memorySize: 256,
@@ -187,8 +237,7 @@ export class CoworkerStack extends Stack {
       securityGroups: [workerSecurityGroup],
       environment: {
         COWORKER_DATABASE_HOST: this.database.instanceEndpoint.hostname,
-        COWORKER_DATABASE_NAME,
-        COWORKER_DATABASE_SECRET_ARN: databaseSecret.secretArn,
+        ...databaseEnvironment,
       },
       logGroup: new LogGroup(this, "TurnWorkerLogs", {
         retention: props.logRetention,
@@ -199,6 +248,7 @@ export class CoworkerStack extends Stack {
       new SqsEventSource(this.turnQueue, { batchSize: 1, reportBatchItemFailures: true }),
     );
     databaseSecret.grantRead(worker);
+    worker.node.addDependency(this.migrations);
   }
 }
 
