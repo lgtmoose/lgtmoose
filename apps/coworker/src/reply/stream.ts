@@ -67,8 +67,10 @@ export class ReplyStream {
 
   /**
    * Stops the stream and waits for a preview in flight, at most `maxWaitMs`. The caller then posts
-   * the finished reply anyway, so the chat adapter must apply updates to one message in order (see
-   * `ChatPoster.update`): a preview still in flight then lands before the reply, not on top of it.
+   * the finished reply anyway, so the chat adapter sends updates to one message in order (see
+   * `ChatPoster.update`): a preview still in flight then lands before the reply. A preview whose
+   * request the adapter gave up on can still land late; it holds only what the thread could read
+   * when the turn started.
    */
   async finish(maxWaitMs: number): Promise<void> {
     this.#stop();

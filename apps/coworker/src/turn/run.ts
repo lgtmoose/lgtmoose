@@ -42,10 +42,13 @@ export interface ChatPoster {
   /** Posts in the thread and resolves with the new message's id. */
   post(thread: ThreadRef, message: SlackReply | WorkingMessage): Promise<string>;
   /**
-   * Replaces a message the coworker posted. Updates to one message must land in the order they
-   * were called: a call waits for the earlier ones to that message to settle, and each gives up
-   * after a time limit of its own. A streamed preview that is slow to post can then never land
-   * on top of the finished reply.
+   * Replaces a message the coworker posted. The adapter sends updates to one message one at a
+   * time, in the order they were called: a call is sent only once every earlier call to that
+   * message has settled. Each call's time limit starts when its own request is sent, not while it
+   * waits. So a slow preview lands before the finished reply, not on top of it.
+   *
+   * Not covered: a request the adapter gave up on that Slack still applies later, after the next
+   * update. That preview holds only what the thread could read when the turn started.
    */
   update(channelId: string, messageId: string, message: SlackReply | WorkingMessage): Promise<void>;
   /** Sends messages to the account by DM, in order. */
