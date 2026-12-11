@@ -21,7 +21,7 @@ export interface SlackWebOptions {
   readonly baseUrl?: string;
 }
 
-/** Calls one Slack Web API method with a JSON body. */
+/** Calls one Slack Web API method with a form body. */
 export type SlackCall = <T extends Record<string, unknown>>(
   method: string,
   body: Readonly<Record<string, unknown>>,
@@ -30,8 +30,9 @@ export type SlackCall = <T extends Record<string, unknown>>(
 /**
  * A minimal Slack Web API client (NIC-1423): one POST per call, with the bot token, a form body
  * and a time limit. The body is form-encoded because Slack's read methods, such as
- * `conversations.replies`, don't read JSON; nested values such as `blocks` are sent as JSON text. It doesn't retry: a 429 throws with Slack's `Retry-After`, and the caller
- * decides. Slack answers most errors with HTTP 200 and `ok: false`, which also throws.
+ * `conversations.replies`, don't read JSON; nested values such as `blocks` are sent as JSON text.
+ * It doesn't retry: a 429 throws with Slack's `Retry-After`, and the caller decides. Slack
+ * answers most errors with HTTP 200 and `ok: false`, which also throws.
  */
 export function createSlackCall(options: SlackWebOptions): SlackCall {
   const doFetch = options.fetch ?? fetch;
@@ -55,6 +56,7 @@ export function createSlackCall(options: SlackWebOptions): SlackCall {
       const timedOut = error instanceof Error && error.name === "TimeoutError";
       throw new SlackApiError(method, timedOut ? "timeout" : "network");
     }
+    if (!response.ok) void response.body?.cancel().catch(() => undefined);
     if (response.status === 429) {
       const header = response.headers.get("retry-after");
       const seconds = header === null || header.trim() === "" ? Number.NaN : Number(header);

@@ -15,8 +15,7 @@ import type { SlackCall } from "./web.js";
  *   that can show.
  * - `dm` opens the DM with `conversations.open` and posts each message in order.
  *
- * Messages go as built: the reply and working messages already carry their blocks and turn
- * previews off.
+ * Messages go as built: each already carries its blocks, and the reply turns link previews off.
  */
 export function createSlackPoster(call: SlackCall): ChatPoster {
   const queues = new Map<string, Promise<unknown>>();
