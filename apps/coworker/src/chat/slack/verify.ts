@@ -1,0 +1,47 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+/** Slack's limit: a request signed more than five minutes from now is refused, so it can't be replayed. */
+export const MAX_SKEW_SECONDS = 300;
+
+export interface SignedRequest {
+  /** The `X-Slack-Request-Timestamp` header: Unix seconds. */
+  readonly timestamp: string | undefined;
+  /** The `X-Slack-Signature` header: `v0=` and a hex HMAC. */
+  readonly signature: string | undefined;
+  /** The body exactly as received. Parsing it first would change the bytes that were signed. */
+  readonly rawBody: string;
+}
+
+export type VerifyResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: "missing-headers" | "stale" | "bad-signature" };
+
+/**
+ * Checks that Slack signed the request with the app's signing secret, as Slack's "verifying
+ * requests" guide describes: `v0=` and the hex HMAC-SHA256 of `v0:<timestamp>:<body>`.
+ */
+export function verifySlackRequest(
+  request: SignedRequest,
+  signingSecret: string,
+  now: Date,
+): VerifyResult {
+  // With an empty secret anyone could sign a request, so a missing secret is a deploy error.
+  if (signingSecret === "") {
+    throw new Error("The Slack signing secret is empty.");
+  }
+  const { timestamp, signature, rawBody } = request;
+  if (!timestamp || !signature || !/^\d+$/.test(timestamp)) {
+    return { ok: false, reason: "missing-headers" };
+  }
+  if (Math.abs(now.getTime() / 1000 - Number(timestamp)) > MAX_SKEW_SECONDS) {
+    return { ok: false, reason: "stale" };
+  }
+  const expected = Buffer.from(
+    `v0=${createHmac("sha256", signingSecret).update(`v0:${timestamp}:${rawBody}`).digest("hex")}`,
+  );
+  const given = Buffer.from(signature);
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+    return { ok: false, reason: "bad-signature" };
+  }
+  return { ok: true };
+}

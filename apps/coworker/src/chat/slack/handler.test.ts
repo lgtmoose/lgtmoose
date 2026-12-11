@@ -1,0 +1,168 @@
+import { createHmac } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { TurnJobSchema, type TurnJob } from "../../contracts/index.js";
+import { handleSlackEvents } from "./handler.js";
+import { readSlackEvent } from "./events.js";
+import { verifySlackRequest } from "./verify.js";
+
+const secret = "test-signing-secret";
+const now = new Date("2027-01-04T09:00:00.000Z");
+const nowSeconds = String(now.getTime() / 1000);
+
+function signed(body: unknown, timestamp = nowSeconds, key = secret) {
+  const rawBody = typeof body === "string" ? body : JSON.stringify(body);
+  const digest = createHmac("sha256", key).update(`v0:${timestamp}:${rawBody}`).digest("hex");
+  return { timestamp, signature: `v0=${digest}`, rawBody };
+}
+
+function callback(event: Record<string, unknown>, eventId = "Ev1") {
+  return { type: "event_callback", team_id: "T1", event_id: eventId, event };
+}
+
+const mention = { type: "app_mention", channel: "C1", user: "U1", ts: "1700000000.000200" };
+
+function deps() {
+  const enqueued: { job: TurnJob; eventId: string }[] = [];
+  return {
+    enqueued,
+    deps: {
+      signingSecret: secret,
+      now: () => now,
+      enqueue: async (job: TurnJob, eventId: string) => {
+        enqueued.push({ job, eventId });
+      },
+    },
+  };
+}
+
+describe("verifySlackRequest", () => {
+  it("accepts a request signed with the secret", () => {
+    expect(verifySlackRequest(signed({ a: 1 }), secret, now)).toEqual({ ok: true });
+  });
+
+  it("refuses another secret, a changed body and a missing header", () => {
+    expect(verifySlackRequest(signed({ a: 1 }, nowSeconds, "other"), secret, now)).toMatchObject({
+      reason: "bad-signature",
+    });
+    const changed = { ...signed({ a: 1 }), rawBody: JSON.stringify({ a: 2 }) };
+    expect(verifySlackRequest(changed, secret, now)).toMatchObject({ reason: "bad-signature" });
+    const noSignature = { ...signed({ a: 1 }), signature: undefined };
+    expect(verifySlackRequest(noSignature, secret, now)).toMatchObject({
+      reason: "missing-headers",
+    });
+  });
+
+  it("throws on an empty secret, which would let anyone sign", () => {
+    expect(() => verifySlackRequest(signed({ a: 1 }, nowSeconds, ""), "", now)).toThrow(/empty/);
+  });
+
+  it("refuses a timestamp more than five minutes away, either way", () => {
+    for (const offset of [-301, 301]) {
+      const request = signed({ a: 1 }, String(Number(nowSeconds) + offset));
+      expect(verifySlackRequest(request, secret, now)).toMatchObject({ reason: "stale" });
+    }
+    expect(
+      verifySlackRequest(signed({ a: 1 }, String(Number(nowSeconds) - 300)), secret, now).ok,
+    ).toBe(true);
+  });
+});
+
+describe("readSlackEvent", () => {
+  it("turns a mention in a thread into a turn job for that thread", () => {
+    const action = readSlackEvent(
+      JSON.stringify(callback({ ...mention, thread_ts: "1700000000.000100" })),
+      now,
+    );
+    expect(action).toEqual({
+      kind: "turn",
+      eventId: "Ev1",
+      job: {
+        version: 1,
+        kind: "turn",
+        messageId: "1700000000.000200",
+        platform: "slack",
+        workspaceId: "T1",
+        channelId: "C1",
+        threadId: "1700000000.000100",
+        userId: "U1",
+        receivedAt: "2027-01-04T09:00:00.000Z",
+      },
+    });
+    if (action.kind === "turn") {
+      expect(TurnJobSchema.parse(action.job)).toEqual(action.job);
+    }
+  });
+
+  it("starts a thread on a message outside one, and takes a person's DM", () => {
+    const action = readSlackEvent(JSON.stringify(callback(mention)), now);
+    expect(action.kind === "turn" && action.job.threadId).toBe(mention.ts);
+    const dm = { type: "message", channel_type: "im", channel: "D1", user: "U1", ts: "1.0" };
+    expect(readSlackEvent(JSON.stringify(callback(dm)), now).kind).toBe("turn");
+  });
+
+  it("ignores bots, edits, channel messages without a mention, other events and bad JSON", () => {
+    const ignored = [
+      callback({ ...mention, bot_id: "B1" }),
+      callback({
+        type: "message",
+        channel_type: "im",
+        subtype: "message_changed",
+        channel: "D1",
+        user: "U1",
+        ts: "1.0",
+      }),
+      callback({
+        type: "message",
+        channel_type: "im",
+        subtype: "file_share",
+        channel: "D1",
+        user: "U1",
+        ts: "1.0",
+      }),
+      callback({ type: "message", channel_type: "channel", channel: "C1", user: "U1", ts: "1.0" }),
+      callback({ type: "reaction_added", channel: "C1", user: "U1", ts: "1.0" }),
+      { type: "app_rate_limited" },
+    ];
+    for (const body of ignored) {
+      expect(readSlackEvent(JSON.stringify(body), now)).toEqual({ kind: "ignore" });
+    }
+    expect(readSlackEvent("{not json", now)).toEqual({ kind: "ignore" });
+  });
+});
+
+describe("handleSlackEvents", () => {
+  it("enqueues a valid mention and acknowledges it", async () => {
+    const { enqueued, deps: d } = deps();
+    expect(await handleSlackEvents(signed(callback(mention)), d)).toEqual({
+      status: 200,
+      body: "",
+    });
+    expect(enqueued.map((e) => e.eventId)).toEqual(["Ev1"]);
+  });
+
+  it("answers Slack's URL check", async () => {
+    const { deps: d } = deps();
+    const response = await handleSlackEvents(
+      signed({ type: "url_verification", challenge: "abc" }),
+      d,
+    );
+    expect(response).toEqual({ status: 200, body: "abc" });
+  });
+
+  it("refuses a bad signature or an old timestamp with 401 and enqueues nothing", async () => {
+    const { enqueued, deps: d } = deps();
+    const forged = { ...signed(callback(mention)), signature: "v0=00" };
+    const old = signed(callback(mention), String(Number(nowSeconds) - 600));
+    expect((await handleSlackEvents(forged, d)).status).toBe(401);
+    expect((await handleSlackEvents(old, d)).status).toBe(401);
+    expect(enqueued).toEqual([]);
+  });
+
+  it("passes a retried event to the queue under the same event id, for it to drop", async () => {
+    const { enqueued, deps: d } = deps();
+    await handleSlackEvents(signed(callback(mention)), d);
+    await handleSlackEvents(signed(callback(mention)), d);
+    expect(enqueued.map((e) => e.eventId)).toEqual(["Ev1", "Ev1"]);
+    expect(enqueued[0]?.job).toEqual(enqueued[1]?.job);
+  });
+});
