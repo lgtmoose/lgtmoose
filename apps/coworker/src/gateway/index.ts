@@ -13,7 +13,10 @@ export {
   createAuditLog,
   createRunStore,
   MAX_AUDIT_NAME,
+  pruneGatewayRecords,
   type PgRunStore,
+  type PruneOptions,
+  type PruneResult,
   type RunOptions,
 } from "./runs.js";
 export {

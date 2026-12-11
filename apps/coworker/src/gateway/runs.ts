@@ -27,7 +27,7 @@ interface RunRow {
  * is the gateway's `RunStore`. A token is only as good as its row: the gateway compares the two
  * and refuses a token that differs or has expired.
  *
- * Not covered: deleting runs once they have expired.
+ * Expired runs are deleted by `pruneGatewayRecords`.
  */
 export function createRunStore(pool: pg.Pool, options: RunOptions) {
   const allowedTools = [...options.allowedTools];
@@ -117,4 +117,66 @@ export function createAuditLog(pool: pg.Pool): AuditLog {
       );
     },
   };
+}
+
+export interface PruneOptions {
+  readonly now: Date;
+  /** Audit rows older than this many days are deleted. */
+  readonly auditRetentionDays: number;
+  /** Rows deleted per statement, so no delete holds its locks long. Default 5000. */
+  readonly batchSize?: number;
+}
+
+/** What `pruneGatewayRecords` deleted. */
+export interface PruneResult {
+  readonly runs: number;
+  readonly auditRows: number;
+}
+
+/**
+ * Deletes runs that have expired and audit rows past the retention period, in batches. A run is
+ * deleted once `expires_at` has passed, when the gateway already refuses its token. Meant for a
+ * scheduled job; safe to run while the gateway serves calls.
+ */
+export async function pruneGatewayRecords(
+  pool: pg.Pool,
+  options: PruneOptions,
+): Promise<PruneResult> {
+  const { now, auditRetentionDays } = options;
+  const batchSize = options.batchSize ?? 5000;
+  if (Number.isNaN(now.getTime())) throw new RangeError("now must be a date");
+  if (!(auditRetentionDays > 0)) throw new RangeError("auditRetentionDays must be above 0");
+  if (!Number.isInteger(batchSize) || batchSize < 1) {
+    throw new RangeError("batchSize must be a whole number above 0");
+  }
+  const auditCutoff = new Date(now.getTime() - auditRetentionDays * 86_400_000);
+  const runs = await deleteInBatches(
+    pool,
+    `delete from coworker_runs where run_id in
+       (select run_id from coworker_runs where expires_at < $1 limit $2)`,
+    now,
+    batchSize,
+  );
+  const auditRows = await deleteInBatches(
+    pool,
+    `delete from coworker_tool_audit where id in
+       (select id from coworker_tool_audit where at < $1 limit $2)`,
+    auditCutoff,
+    batchSize,
+  );
+  return { runs, auditRows };
+}
+
+async function deleteInBatches(
+  pool: pg.Pool,
+  sql: string,
+  before: Date,
+  batchSize: number,
+): Promise<number> {
+  let total = 0;
+  for (;;) {
+    const deleted = (await pool.query(sql, [before, batchSize])).rowCount ?? 0;
+    total += deleted;
+    if (deleted < batchSize) return total;
+  }
 }

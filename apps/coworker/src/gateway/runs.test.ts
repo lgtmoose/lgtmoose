@@ -1,7 +1,13 @@
 import type pg from "pg";
 import { describe, expect, it } from "vitest";
 
-import { auditName, createAuditLog, createRunStore, MAX_AUDIT_NAME } from "./runs.js";
+import {
+  auditName,
+  createAuditLog,
+  createRunStore,
+  MAX_AUDIT_NAME,
+  pruneGatewayRecords,
+} from "./runs.js";
 
 describe("createRunStore", () => {
   const ana = {
@@ -57,5 +63,52 @@ describe("createAuditLog", () => {
       "ok",
       2_147_483_647,
     ]);
+  });
+});
+
+describe("pruneGatewayRecords", () => {
+  const pool = (rowCounts: number[]) => {
+    const queries: { sql: string; params: unknown[] }[] = [];
+    return {
+      queries,
+      pool: {
+        query: async (sql: string, params: unknown[]) => {
+          queries.push({ sql, params });
+          return { rowCount: rowCounts.shift() ?? 0 };
+        },
+      } as unknown as pg.Pool,
+    };
+  };
+  const now = new Date("2026-12-11T12:00:00Z");
+
+  it("deletes in batches until a batch is short, runs by expiry and audit rows by retention", async () => {
+    const { pool: fake, queries } = pool([2, 1, 2, 2, 0]);
+    expect(await pruneGatewayRecords(fake, { now, auditRetentionDays: 30, batchSize: 2 })).toEqual({
+      runs: 3,
+      auditRows: 4,
+    });
+    expect(queries.map(({ sql }) => (sql.includes("coworker_runs") ? "runs" : "audit"))).toEqual([
+      "runs",
+      "runs",
+      "audit",
+      "audit",
+      "audit",
+    ]);
+    expect(queries[0]?.params).toEqual([now, 2]);
+    expect(queries[2]?.params).toEqual([new Date("2026-11-11T12:00:00Z"), 2]);
+  });
+
+  it("refuses options that would delete the wrong rows", async () => {
+    const { pool: fake, queries } = pool([]);
+    for (const options of [
+      { now: new Date("nope"), auditRetentionDays: 30 },
+      { now, auditRetentionDays: 0 },
+      { now, auditRetentionDays: Number.NaN },
+      { now, auditRetentionDays: 30, batchSize: 0 },
+      { now, auditRetentionDays: 30, batchSize: 1.5 },
+    ]) {
+      await expect(pruneGatewayRecords(fake, options)).rejects.toThrow(RangeError);
+    }
+    expect(queries).toEqual([]);
   });
 });

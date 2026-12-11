@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Principal, ToolDescriptor } from "../contracts/index.js";
 import { runMigrations } from "../queue/index.js";
 import { createGateway, type ToolSource } from "./gateway.js";
-import { createAuditLog, createRunStore } from "./runs.js";
+import { createAuditLog, createRunStore, pruneGatewayRecords } from "./runs.js";
 
 /** Runs the gateway's run store and audit log against a real Postgres, as the queue's test does. */
 const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
@@ -147,5 +147,31 @@ describe.skipIf(adminUrl === undefined)("the gateway's runs on Postgres", () => 
       { tool: "linear__get_issue", arg_names: ["\\u0000"] },
       { tool: "linear\\u0000", arg_names: [] },
     ]);
+  });
+
+  it("prunes expired runs and audit rows past retention, keeping the rest", async () => {
+    const runs = createRunStore(pool, { allowedTools: [] });
+    const now = new Date("2026-12-11T12:00:00Z");
+    const expired = await runs.issue(ana, new Date("2026-12-11T11:59:59Z"));
+    const live = await runs.issue(ana, new Date("2026-12-11T12:05:00Z"));
+    const audit = createAuditLog(pool);
+    for (const at of ["2026-11-01T00:00:00Z", "2026-11-11T11:59:59Z", "2026-11-11T12:00:01Z"]) {
+      await audit.record({
+        at,
+        runId: live.runId,
+        personId: "p-ana",
+        tool: "t",
+        argNames: [],
+        outcome: "ok",
+      });
+    }
+    expect(await pruneGatewayRecords(pool, { now, auditRetentionDays: 30, batchSize: 1 })).toEqual({
+      runs: 1,
+      auditRows: 2,
+    });
+    expect(await runs.get(expired.runId)).toBeUndefined();
+    expect(await runs.get(live.runId)).toBeDefined();
+    const left = await pool.query<{ at: Date }>("select at from coworker_tool_audit");
+    expect(left.rows.map((row) => row.at.toISOString())).toEqual(["2026-11-11T12:00:01.000Z"]);
   });
 });
