@@ -51,4 +51,4 @@ The coworker answers in chat with read tools through the tool gateway. It has no
 
 - One ticket, one session, one branch, named after the ticket (`nic-1234-short-name`), in its own worktree so sessions don't collide.
 - Write the ticket's done-when as a test first. Run it against recorded chat events and tool answers once the test rig exists (NIC-1480). The ticket is done when that test passes in CI.
-- Open the pull request with its scope written down, as the repository's AGENTS.md asks. LGTMoose reviews every coworker pull request. For a change to the security core, also ask its code owner for a review.
+- Open the pull request with its scope written down, and have it reviewed in rounds, as the repository's AGENTS.md asks. For a change to the security core, also ask its code owner for a review.
