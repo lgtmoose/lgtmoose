@@ -1,0 +1,117 @@
+import type Anthropic from "@anthropic-ai/sdk";
+
+import type { TurnJob } from "../../contracts/index.js";
+import type { ThreadReader } from "../../turn/index.js";
+import type { SlackCall } from "./web.js";
+
+export interface SlackThreadOptions {
+  /** The coworker's own bot user id: its messages are the assistant's. */
+  readonly botUserId: string;
+  /** At most this many of the thread's latest messages, the asker's included. */
+  readonly maxMessages: number;
+  /** A message longer than this is cut, with a note. */
+  readonly maxMessageChars: number;
+}
+
+interface SlackMessage {
+  readonly ts?: unknown;
+  readonly user?: unknown;
+  readonly bot_id?: unknown;
+  readonly text?: unknown;
+  readonly subtype?: unknown;
+}
+
+/**
+ * The turn runner's `ThreadReader` on Slack (NIC-1423): `conversations.replies` up to and
+ * including the asker's message, as the model's messages.
+ *
+ * - The coworker's own messages are the assistant's; everyone else's are the user's, each line
+ *   starting with who wrote it (`<@U123>:`), so the model can tell people apart. Other apps'
+ *   messages are left out, and so are joins, leaves and other system messages.
+ * - Messages in a row from the same side are joined, so the roles alternate, and the conversation
+ *   starts and ends with a user message. A thread that doesn't end with the asker's message
+ *   throws: the message is gone or was edited away.
+ * - Only the latest `maxMessages` are kept, and each is cut at `maxMessageChars`.
+ *
+ * In a DM or a channel message with no thread, the thread is the message itself.
+ */
+export function createSlackThreadReader(
+  call: SlackCall,
+  options: SlackThreadOptions,
+): ThreadReader {
+  return {
+    async read(job: Extract<TurnJob, { kind: "turn" }>) {
+      const messages: SlackMessage[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await call<{
+          messages?: unknown;
+          response_metadata?: { next_cursor?: unknown };
+        }>("conversations.replies", {
+          channel: job.channelId,
+          ts: job.threadId,
+          latest: job.messageId,
+          inclusive: true,
+          limit: 200,
+          ...(cursor === undefined ? {} : { cursor }),
+        });
+        if (Array.isArray(page.messages)) messages.push(...(page.messages as SlackMessage[]));
+        const next = page.response_metadata?.next_cursor;
+        cursor = typeof next === "string" && next !== "" ? next : undefined;
+      } while (cursor !== undefined);
+
+      const upTo = messages.filter(
+        (message) => typeof message.ts === "string" && compareTs(message.ts, job.messageId) <= 0,
+      );
+      const last = upTo.at(-1);
+      if (last?.ts !== job.messageId || last.user !== job.userId) {
+        throw new Error("The asker's message is not the last in the thread");
+      }
+
+      const turns: Anthropic.MessageParam[] = [];
+      for (const message of upTo.slice(-options.maxMessages)) {
+        const side = sideOf(message, options.botUserId);
+        if (side === undefined) continue;
+        const text = cut(
+          typeof message.text === "string" ? message.text : "",
+          options.maxMessageChars,
+        );
+        const line = side === "user" ? `<@${String(message.user)}>: ${text}` : text;
+        const previous = turns.at(-1);
+        if (previous?.role === side && typeof previous.content === "string") {
+          turns[turns.length - 1] = { role: side, content: `${previous.content}\n\n${line}` };
+        } else {
+          turns.push({ role: side, content: line });
+        }
+      }
+      while (turns[0]?.role === "assistant") turns.shift();
+      if (turns.at(-1)?.role !== "user") {
+        throw new Error("The thread doesn't end with the asker's message");
+      }
+      return turns;
+    },
+  };
+}
+
+function sideOf(message: SlackMessage, botUserId: string): "user" | "assistant" | undefined {
+  if (message.user === botUserId) return "assistant";
+  // Joins, leaves, topic changes and other apps' posts carry a subtype or a bot id.
+  if (message.subtype !== undefined && message.subtype !== "thread_broadcast") return undefined;
+  if (message.bot_id !== undefined) return undefined;
+  return typeof message.user === "string" ? "user" : undefined;
+}
+
+function cut(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}\n[cut: the message was longer]`;
+}
+
+/** Compares two Slack timestamps (`seconds.micros`) as numbers would, without losing digits. */
+function compareTs(a: string, b: string): number {
+  const [as, au = ""] = a.split(".");
+  const [bs, bu = ""] = b.split(".");
+  const seconds = BigInt(as ?? "0") - BigInt(bs ?? "0");
+  if (seconds !== 0n) return seconds < 0n ? -1 : 1;
+  const micros = BigInt(au.padEnd(6, "0") || "0") - BigInt(bu.padEnd(6, "0") || "0");
+  if (micros === 0n) return 0;
+  return micros < 0n ? -1 : 1;
+}

@@ -16,3 +16,6 @@ export {
   type SignedRequest,
   type VerifyResult,
 } from "./verify.js";
+export { createSlackCall, SlackApiError, type SlackCall, type SlackWebOptions } from "./web.js";
+export { createSlackPoster } from "./poster.js";
+export { createSlackThreadReader, type SlackThreadOptions } from "./thread.js";
