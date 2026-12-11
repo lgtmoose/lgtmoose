@@ -27,7 +27,9 @@ export function askerOnly(source: Source) {
  * replay, attachment and user-report tools, and its generic fetcher, which takes a replay's URL or
  * id. A tool that returns cardholder data is added here when a source has one.
  *
- * Not covered: user feedback that Sentry files as issues, which its issue tools return.
+ * Not covered, because the tools that return them are Sentry's core issue and search tools: user
+ * feedback that Sentry files as issues; replays linked from an issue (`get_issue_details`); and
+ * replay ids in event search results.
  */
 export const EXCLUDED_TOOLS: readonly string[] = [
   "sentry__get_replay_details",
