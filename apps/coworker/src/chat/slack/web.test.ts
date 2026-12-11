@@ -22,7 +22,7 @@ describe("createSlackCall", () => {
     });
     expect(calls[0]!.url).toBe("https://slack.com/api/chat.postMessage");
     expect(new Headers(calls[0]!.init.headers).get("authorization")).toBe("Bearer xoxb-1");
-    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ channel: "C1" });
+    expect(JSON.parse(calls[0]!.init.body as string)).toEqual({ channel: "C1" });
   });
 
   it("throws Slack's error code on ok: false", async () => {
