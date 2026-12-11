@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
@@ -133,7 +134,7 @@ describe("connecting over Streamable HTTP", () => {
   /** Stateless by default; with a session id generator, one session at a time. */
   async function serve(
     sessionIds?: () => string,
-    { hangOnDelete = false } = {},
+    { hangOnDelete = false, badOutputSchema = false } = {},
   ): Promise<{ url: URL; seen: { method: string; headers: IncomingHttpHeaders }[] }> {
     const seen: { method: string; headers: IncomingHttpHeaders }[] = [];
     let session: StreamableHTTPServerTransport | undefined;
@@ -154,6 +155,24 @@ describe("connecting over Streamable HTTP", () => {
         },
         async ({ id }) => ({ content: [{ type: "text", text: `issue ${id}` }] }),
       );
+      if (badOutputSchema) {
+        // A second tool whose output schema refers to a definition it doesn't have.
+        mcp.server.removeRequestHandler("tools/list");
+        mcp.server.setRequestHandler(ListToolsRequestSchema, () => ({
+          tools: [
+            {
+              name: "get_issue",
+              inputSchema: { type: "object" },
+              annotations: { readOnlyHint: true },
+            },
+            {
+              name: "broken",
+              inputSchema: { type: "object" },
+              outputSchema: { type: "object", properties: { a: { $ref: "#/definitions/A" } } },
+            },
+          ],
+        }));
+      }
       const transport = new StreamableHTTPServerTransport(
         sessionIds === undefined ? {} : { sessionIdGenerator: sessionIds },
       );
@@ -180,6 +199,19 @@ describe("connecting over Streamable HTTP", () => {
     });
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every(({ headers }) => headers.authorization === "Bearer t")).toBe(true);
+  });
+
+  it("lists the tools when one tool's output schema can't be compiled", async () => {
+    const { url } = await serve(undefined, { badOutputSchema: true });
+    const source = createMcpSource({
+      name: "linear",
+      connect: () => connectHttp({ url, headers: {}, timeoutMs: 5000 }),
+      label: () => [],
+    });
+    expect((await source.listTools(principal)).map((t) => [t.name, t.readOnly])).toEqual([
+      ["get_issue", true],
+      ["broken", false],
+    ]);
   });
 
   it("ends the server's session when it closes", async () => {

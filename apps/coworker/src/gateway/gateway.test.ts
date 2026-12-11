@@ -72,6 +72,30 @@ describe("the tool gateway", () => {
     expect(names).toEqual(["linear__get_issue"]);
   });
 
+  it("still offers other sources' tools when one source fails to list", async () => {
+    const source = (name: string, listTools: ToolSource["listTools"]): ToolSource => ({
+      name,
+      listTools,
+      call: async () => ({}),
+      label: () => [],
+    });
+    const run = { ...token, allowedTools: ["linear__get_issue", "sentry__get_issue"] };
+    const gateway = createGateway({
+      sources: [
+        source("linear", async () => {
+          throw new Error("linear down");
+        }),
+        source("sentry", async () => [tool("get_issue")]),
+      ],
+      runs: { get: async () => run },
+      audit: { record: async () => undefined },
+      excluded: [],
+      now: () => NOW,
+    });
+    const names = (await gateway.listTools(run)).map((offered) => offered.name);
+    expect(names).toEqual(["sentry__get_issue"]);
+  });
+
   it("calls the source as the run's principal and returns its labels", async () => {
     const { gateway, calls, audit } = setup();
     const result = await gateway.call(token, getIssue);
