@@ -1,0 +1,119 @@
+import { randomBytes } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import { runMigrations } from "../queue/index.js";
+import { createSpendBudget } from "./spend.js";
+
+/** Runs the spend budget against a real Postgres, as the queue's integration test does. */
+const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
+if (adminUrl === undefined && process.env.CI === "true") {
+  throw new Error("LGTMOOSE_TEST_DATABASE_URL must be set in CI");
+}
+
+const general = { workspaceId: "T1", channelId: "C-general" };
+const random = { workspaceId: "T1", channelId: "C-random" };
+
+describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
+  const database = `coworker_test_${randomBytes(4).toString("hex")}`;
+  let pool: pg.Pool;
+
+  beforeAll(async () => {
+    const admin = new pg.Client({ connectionString: adminUrl });
+    await admin.connect();
+    await admin.query(`create database ${database}`);
+    await admin.end();
+    const url = new URL(adminUrl ?? "");
+    url.pathname = `/${database}`;
+    await runMigrations({ connectionString: url.toString() });
+    pool = new pg.Pool({ connectionString: url.toString() });
+  });
+
+  beforeEach(async () => {
+    await pool.query("truncate coworker_spend, coworker_spend_alerts");
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    const admin = new pg.Client({ connectionString: adminUrl });
+    await admin.connect();
+    await admin.query(`drop database if exists ${database} with (force)`);
+    await admin.end();
+  });
+
+  it("declines a turn whose reservation would pass the cap, counting open reservations in full", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 1 });
+    const first = await budget.reserve(general, 0.6);
+    expect(first.ok).toBe(true);
+    expect(await budget.reserve(random, 0.5)).toEqual({ ok: false, spentUsd: 0.6, capUsd: 1 });
+    expect((await budget.reserve(random, 0.4)).ok).toBe(true);
+  });
+
+  it("counts a settled turn at what it cost, freeing the rest of its reservation", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 1 });
+    const first = await budget.reserve(general, 0.8);
+    if (!first.ok) throw new Error("expected a reservation");
+    await budget.settle(first.id, 0.1);
+    expect((await budget.reserve(random, 0.8)).ok).toBe(true);
+  });
+
+  it("lets turns reserving at once pass the cap together never", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 1 });
+    const results = await Promise.all(
+      Array.from({ length: 10 }, () => budget.reserve(general, 0.25)),
+    );
+    expect(results.filter((result) => result.ok)).toHaveLength(4);
+  });
+
+  it("alerts at 75% and 90% once a month each, and settling twice changes nothing", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 10 });
+    const ids: number[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const reservation = await budget.reserve(general, 1);
+      if (!reservation.ok) throw new Error("expected a reservation");
+      ids.push(reservation.id);
+    }
+    // Alerts follow settled spend only: four dollars reserved is not four dollars spent.
+    expect(await budget.settle(ids[0]!, 1)).toEqual({ alerts: [] });
+    expect(await budget.settle(ids[1]!, 7)).toEqual({ alerts: [75] });
+    expect(await budget.settle(ids[1]!, 9)).toEqual({ alerts: [] });
+    expect(await budget.settle(ids[2]!, 1.5)).toEqual({ alerts: [90] });
+    expect(await budget.settle(ids[3]!, 0)).toEqual({ alerts: [] });
+  });
+
+  it("doesn't alert on open reservations, so a later real crossing still alerts", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 100 });
+    const ids: number[] = [];
+    for (let i = 0; i < 11; i += 1) {
+      const reservation = await budget.reserve(general, 8);
+      if (!reservation.ok) throw new Error("expected a reservation");
+      ids.push(reservation.id);
+    }
+    expect(await budget.settle(ids[0]!, 0.5)).toEqual({ alerts: [] });
+    expect(await budget.settle(ids[1]!, 80)).toEqual({ alerts: [75] });
+  });
+
+  it("reports the month's spend per channel, most first", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 10 });
+    const a = await budget.reserve(general, 1);
+    const b = await budget.reserve(random, 2);
+    await budget.reserve(random, 0.5);
+    if (!a.ok || !b.ok) throw new Error("expected reservations");
+    await budget.settle(a.id, 0.25);
+    await budget.settle(b.id, 0.5);
+    expect(await budget.byChannel()).toEqual([
+      { ...random, costUsd: 1 },
+      { ...general, costUsd: 0.25 },
+    ]);
+  });
+
+  it("starts each calendar month afresh", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 1 });
+    await pool.query(
+      `insert into coworker_spend (period, workspace_id, channel_id, reserved_usd, cost_usd)
+       values ('2000-01', 'T1', 'C-general', 5, 5)`,
+    );
+    expect((await budget.reserve(general, 1)).ok).toBe(true);
+    expect(await budget.byChannel()).toEqual([{ ...general, costUsd: 1 }]);
+  });
+});
