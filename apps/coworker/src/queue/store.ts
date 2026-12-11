@@ -9,7 +9,11 @@ export interface QueueOptions extends PlanLimits {
   readonly leaseSeconds: number;
   /** Starts per turn, counting the first. A crash or failure past this marks it failed. */
   readonly maxAttempts: number;
-  /** The wait before the first retry; each later retry waits twice as long. */
+  /**
+   * The wait before the first retry of a turn that failed; each later retry waits twice as long. A
+   * turn whose lease ran out (its worker crashed or gave up) is due again at once: the wake-up that
+   * recovers it is the one that can start it.
+   */
   readonly retryAfterSeconds: number;
 }
 
@@ -216,12 +220,12 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
     await client.query(
       `update coworker_turn_jobs set ${retryOrFail("$1", "$2")}
        where state = 'running' and lease_until <= now()`,
-      [options.maxAttempts, options.retryAfterSeconds],
+      [options.maxAttempts, 0],
     );
   }
 }
 
-/** The update for a turn that crashed or failed. Takes the parameters for max attempts and wait. */
+/** The update for a turn that crashed or failed. Takes the parameters for max attempts and the first wait. */
 function retryOrFail(maxAttempts: string, retryAfterSeconds: string): string {
   return `
     state = case when attempts < ${maxAttempts}::integer then 'queued' else 'failed' end,

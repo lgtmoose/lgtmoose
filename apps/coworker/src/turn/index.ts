@@ -17,3 +17,4 @@ export {
   type RunTurn,
   type TurnLeases,
 } from "./drive.js";
+export { wakeWorker, type WakeDeps, type WakeResult } from "./wake.js";
