@@ -60,8 +60,8 @@ export interface GrokBuildHarnessOptions {
 }
 
 /**
- * The longest `agent --version` may take, within the run's own time limit. The pinned CLI answers
- * in about half a second.
+ * The longest `agent --version` may take, or less when the run's time limit ends sooner. The
+ * pinned CLI answers in about half a second.
  */
 const VERSION_CHECK_TIMEOUT_MS = 30_000;
 /** Stop a run whose output passes this size. */
@@ -187,7 +187,8 @@ export class GrokBuildHarness implements Harness {
         command,
         cwd: workspace,
         env,
-        timeoutMs: Math.min(VERSION_CHECK_TIMEOUT_MS, options.timeoutMs),
+        deadline,
+        runTimeoutMs: options.timeoutMs,
         killGraceMs,
         secrets,
         keys,
@@ -359,26 +360,42 @@ async function deliver(workspace: string, taskDir: string, n: number, raw: strin
  * exit 0). The unified `grok` CLI's `agent` doesn't read the run's `cli-config.json`, so it would
  * run without the deny rules. The check runs once per run, before the model does, with the
  * run's environment and working directory: it takes about half a second, and a cache could miss
- * a different `agent` on PATH. Any failure, a different version included, is a `process`
- * HarnessError, which ends the fallback chain's run rather than moving on.
+ * a different `agent` on PATH.
+ *
+ * It has `VERSION_CHECK_TIMEOUT_MS`, or what is left of the run's time limit when that is less.
+ * When the run's time limit is what stops it, the run fails as `timeout`, as a hung attempt
+ * does. Any other failure (a different version, no output, a failed exit, a binary that can't
+ * start, or the check's own limit passing) is a `process` HarnessError, which ends the fallback
+ * chain's run rather than moving on.
  */
 async function checkGrokBuildVersion(options: {
   command: string;
   cwd: string;
   env: Readonly<Record<string, string>>;
-  timeoutMs: number;
+  /** When the run's time limit ends, as `Date.now()` reads it. */
+  deadline: number;
+  /** The run's time limit, for the `timeout` message. */
+  runTimeoutMs: number;
   killGraceMs: number;
   secrets: readonly string[];
   keys: readonly string[];
 }): Promise<void> {
   const { secrets, keys } = options;
+  const runTimeout = (): HarnessError =>
+    new HarnessError("timeout", `Timed out after ${options.runTimeoutMs} ms.`, {
+      transcriptKeys: keys,
+    });
+  const left = options.deadline - Date.now();
+  if (left <= 0) throw runTimeout();
+  const timeoutMs = Math.min(VERSION_CHECK_TIMEOUT_MS, left);
+  const deadlineBound = left <= VERSION_CHECK_TIMEOUT_MS;
   const proc = await runProcess({
     command: options.command,
     args: ["--version"],
     cwd: options.cwd,
     env: options.env,
     input: "",
-    timeoutMs: options.timeoutMs,
+    timeoutMs,
     killGraceMs: options.killGraceMs,
     maxOutputBytes: 64 * 1024,
     secrets,
@@ -399,11 +416,10 @@ async function checkGrokBuildVersion(options: {
   if (proc.spawnError) {
     throw fail(`Could not start agent to check its version: ${proc.spawnError.message}.`);
   }
+  if (proc.stopped === "timeout" && deadlineBound) throw runTimeout();
   if (proc.stopped !== undefined || proc.exitCode !== 0) {
     const how =
-      proc.stopped === "timeout"
-        ? `timed out after ${options.timeoutMs} ms`
-        : `exited (${exitText(proc)})`;
+      proc.stopped === "timeout" ? `timed out after ${timeoutMs} ms` : `exited (${exitText(proc)})`;
     const detail = [found, proc.stderr.trim()].filter(Boolean).join("\n") || "no output";
     throw fail(`agent --version ${how}: ${detail.slice(0, 500)}.`);
   }

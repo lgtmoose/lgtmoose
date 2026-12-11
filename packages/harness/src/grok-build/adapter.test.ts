@@ -841,12 +841,33 @@ describe("GrokBuildHarness version check", () => {
     expect(await fake!.calls()).toEqual([]);
   });
 
-  it("refuses when agent --version hangs, within the run's time limit", async () => {
+  it("fails as timeout when the run's deadline passes during the version check", async () => {
     const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }], {}, { hang: true });
     const error = await failure(run(harness, { timeoutMs: 300 }));
-    expect(error.kind).toBe("process");
-    expect(error.message).toContain("agent --version timed out after 300 ms");
+    expect(error.kind).toBe("timeout");
+    expect(error.message).toBe("Timed out after 300 ms.");
+    expect(vi.mocked(runProcess).mock.calls[0]![0].timeoutMs).toBeLessThanOrEqual(300);
     expect(await fake!.calls()).toEqual([]);
     expect(await readdir(tmpRoot)).toEqual([]);
+  });
+
+  it("refuses as a process error when the version check passes its own limit first", async () => {
+    const harness = await harnessFor([{ stdout: grokBuildResult(ANSWER) }]);
+    // The run has a minute; the check stops at its own 30 seconds.
+    vi.mocked(runProcess).mockImplementationOnce((options) =>
+      Promise.resolve({
+        stdout: "",
+        stderr: "",
+        exitCode: null,
+        signal: "SIGKILL",
+        stopped: "timeout",
+        ...(options.timeoutMs === 30_000 ? {} : { spawnError: new Error("wrong limit") }),
+      }),
+    );
+    const error = await failure(run(harness, { timeoutMs: 60_000 }));
+    expect(error.kind).toBe("process");
+    expect(error.message).toContain("agent --version timed out after 30000 ms");
+    expect(error.message).toContain(GROK_BUILD_VERSION);
+    expect(await fake!.calls()).toEqual([]);
   });
 });

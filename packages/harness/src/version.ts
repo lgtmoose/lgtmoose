@@ -16,8 +16,8 @@ export const CODEX_VERSION = "0.166.0";
  * the Workflow stack passes it to infra/sandbox/Dockerfile as a build arg. This is the CLI that
  * https://cursor.com/install still installs as `agent`, not the unified `grok` 2.x CLI
  * (https://x.ai/cli/unified/install.sh), which takes its permissions from `~/.grok/config.toml`
- * and doesn't read the run's `cli-config.json`. The grok-build adapter runs `agent --version` before
-each run and refuses any `agent` that doesn't print exactly this.
+ * and doesn't read the run's `cli-config.json`. The grok-build adapter runs `agent --version`
+ * before each run and refuses any `agent` that doesn't print exactly this.
  * The grok-build adapter's flags, permissions file and JSON result were checked against this
  * build's `--help` and its bundled code; the newer 2026.12.10-bbb5732 has the same flags and JSON
  * result.
