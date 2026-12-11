@@ -519,6 +519,9 @@ async function settleCompleted(
   }
 }
 
+/** The event time of the job a verify run queues (NIC-1396): before any of the PR's events. */
+export const VERIFY_DECISION_EVENT_AT = new Date(0).toISOString();
+
 /** The gateway's FIFO job queue, where a verify run asks for the PR's decision again. */
 export interface ReviewQueue {
   send(job: ReviewJob): Promise<void>;
@@ -545,8 +548,6 @@ export async function decideAfterVerifyRun(
 ): Promise<void> {
   const queue = deps.reviewQueue;
   if (queue === undefined || row.installationId === undefined) return;
-  // Taken before the PR is read: a push after that read has a later event, which the
-  // dispatcher orders after this job.
   const at = new Date().toISOString();
   try {
     const [owner, repo] = row.repo.split("/") as [string, string];
@@ -577,7 +578,10 @@ export async function decideAfterVerifyRun(
       headSha: row.headSha,
       actor: pr.author,
       receivedAt: at,
-      eventAt: at,
+      // Older than any event of the PR's: the dispatcher takes it as a late command, which runs
+      // only on the PR's newest recorded head when that's this head, and never moves the PR's
+      // event clock on or stops another head's run.
+      eventAt: VERIFY_DECISION_EVENT_AT,
     });
     deps.log("verify decision asked", { verifyRunId: row.id });
   } catch (error) {

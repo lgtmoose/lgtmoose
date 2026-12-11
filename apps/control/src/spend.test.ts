@@ -223,6 +223,14 @@ describe("liftsPrCaps", () => {
       await liftsPrCaps({ requested: "replies", actor: "dana" }, async () => "admin", log),
     ).toBe(false);
     expect(await liftsPrCaps({ requested: "review" }, async () => "admin", log)).toBe(false);
+    // A verify run's decision (NIC-1396), queued as the PR's author: nobody asked.
+    expect(
+      await liftsPrCaps(
+        { requested: "review", actor: "dana", verifySettled: true },
+        async () => "admin",
+        log,
+      ),
+    ).toBe(false);
     expect(
       await liftsPrCaps(
         { requested: "review", actor: "dana" },

@@ -906,11 +906,11 @@ describe("finishVerifyRun: asks for the PR's decision again after a blocking run
         headSha: HEAD,
         actor: "dev",
         receivedAt: expect.any(String),
-        eventAt: expect.any(String),
+        eventAt: "1970-01-01T00:00:00.000Z",
       },
     ]);
-    const job = sent[0] as { eventAt: string };
-    expect(Date.parse(job.eventAt)).toBeGreaterThanOrEqual(before - 1000);
+    const job = sent[0] as { receivedAt: string };
+    expect(Date.parse(job.receivedAt)).toBeGreaterThanOrEqual(before - 1000);
   });
 
   it("asks nothing for a run without verify.blocking", async () => {

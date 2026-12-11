@@ -482,13 +482,20 @@ const LIFTS_PR_CAPS: ReadonlySet<string> = new Set(["admin", "maintain", "write"
  * Whether this run may go past the PR's own caps: a review someone asked for with a command,
  * when GitHub says that person has write access now. The job only names who asked; their access
  * is never taken from it. Each command lifts them for its one run. Monthly caps always apply.
+ * A verify run's decision (`verifySettled`, NIC-1396) never lifts them.
  */
 export async function liftsPrCaps(
-  job: { requested?: string | undefined; actor?: string | undefined },
+  job: {
+    requested?: string | undefined;
+    actor?: string | undefined;
+    verifySettled?: true | undefined;
+  },
   permission: ((login: string) => Promise<string>) | undefined,
   log: (message: string, fields?: Record<string, unknown>) => void,
 ): Promise<boolean> {
   if (job.requested !== "review" && job.requested !== "full_review") return false;
+  // A verify run's decision (NIC-1396) is nobody's command: it never lifts them.
+  if (job.verifySettled === true) return false;
   if (job.actor === undefined || permission === undefined) return false;
   try {
     return LIFTS_PR_CAPS.has(await permission(job.actor));

@@ -374,8 +374,9 @@ export class VerifyWorkflow extends Construct {
     // the token no longer counts. Prepare and finish price the run task's compute with the
     // Pricing API (NIC-1381), which has no resource-level permissions; they read the task's
     // times with the control role's own DescribeTasks. Prepare reads the run's environment secret
-    // (NIC-1398), under the verify environments' prefix only. Finish sends to the job queue
-    // (NIC-1396). A policy of its own, so the control role's own is as before.
+    // (NIC-1398), under the verify environments' prefix only. The control task role may send to
+    // the job queue (NIC-1396); only the finish steps are given its URL. A policy of its own, so
+    // the control role's own is as before.
     new Policy(this, "ControlPolicy", {
       roles: [props.control.taskDefinition.taskRole],
       statements: [
@@ -413,8 +414,9 @@ export class VerifyWorkflow extends Construct {
             }),
           ],
         }),
-        // Finish asks for a pull request's decision again (NIC-1396). The queue is SQS-managed
-        // encryption, so no key grant.
+        // On the control task role, which every control task shares; only the finish steps get
+        // JOB_QUEUE_URL, to ask for a pull request's decision again (NIC-1396). The queue is
+        // SQS-managed encryption, so no key grant.
         new PolicyStatement({
           effect: Effect.ALLOW,
           actions: ["sqs:SendMessage"],
