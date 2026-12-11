@@ -142,6 +142,20 @@ describe("drizzleRunStore", () => {
     await store.noteRequestedRun("acme/shop", 91, followUp.runId);
     expect(await store.requestedReviewHead("acme/shop", 91)).toBeUndefined();
     expect(await store.automaticReviews("acme/shop", 91)).toBe(1);
+    // A claims-only run, such as a verify run's decision (NIC-1396), reviews no code: never
+    // counted, and the run fulfilling the request stays left out.
+    const decision = await start("arn:exec:auto-decision", 91, "f".repeat(40));
+    await store.setPlan(decision.runId, {
+      filesTotal: 0,
+      kind: "incremental",
+      fromSha: "f".repeat(40),
+      reviewsCode: false,
+    });
+    await db
+      .update(reviewRuns)
+      .set({ status: "succeeded" })
+      .where(eq(reviewRuns.id, decision.runId));
+    expect(await store.automaticReviews("acme/shop", 91)).toBe(1);
   });
 
   it("records a running run with its execution ARN, once per execution", async () => {

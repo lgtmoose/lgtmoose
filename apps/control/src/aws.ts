@@ -540,6 +540,8 @@ export function drizzleRunStore(db: Db, now: () => Date = () => new Date()): Run
             eq(pullRequests.number, number),
             eq(reviewRuns.status, "succeeded"),
             inArray(reviewRuns.kind, ["first", "incremental"]),
+            // A run that reviewed no code (a claims-only run, NIC-1206, NIC-1396) isn't a review.
+            sql`coalesce(${reviewRuns.reviewsCode}, true)`,
             isNull(reviewRuns.spendCap),
             ...(dispatch?.resetAt == null ? [] : [gt(reviewRuns.startedAt, dispatch.resetAt)]),
             ...(dispatch?.excludedRunId == null ? [] : [ne(reviewRuns.id, dispatch.excludedRunId)]),

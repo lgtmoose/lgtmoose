@@ -93,6 +93,13 @@ export interface ReviewJob {
    */
   claimsOnly?: true;
   /**
+   * Set with `claimsOnly` by a verify run's finish step (NIC-1396): a verify run with
+   * `verify.blocking` settled for this head, which was reviewed, so its decision is made again
+   * with the PR's open blocking verify findings. Only for this head: on any other, nothing runs.
+   * It carries no command: it isn't anyone asking for a review.
+   */
+  verifySettled?: true;
+  /**
    * Queued by the reconciler for a run the access gate turned away (`credentials_required`)
    * once the author stored a credential. That run had already passed its trigger, so this one
    * isn't gated again by `review.trigger`, `on_push` or `auto_pause_after`. It carries that run's

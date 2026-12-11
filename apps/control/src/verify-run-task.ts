@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { parseVerifyEnvironmentValue, SECRET_NAMES, type VerifyRunSetup } from "@lgtmoose/config";
+import type { ReviewJob } from "@lgtmoose/core";
 import { RUN_PREFIX, assertRunId, headKeys, runKeys } from "@lgtmoose/pipeline";
 import {
   plannedScenariosSchema,
@@ -9,7 +10,7 @@ import {
   type ScenarioDocument,
 } from "@lgtmoose/verify-scenarios";
 import { z } from "zod";
-import type { ControlDeps } from "./ports.js";
+import type { ControlDeps, RunStore } from "./ports.js";
 import { postVerifyRunComment, reasonCode, type VerifyRunEnd } from "./verify-comment.js";
 import { computeCostUsd, taskCostUsd, type VerifyCompute } from "./verify-compute.js";
 import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./verify-findings.js";
@@ -37,7 +38,9 @@ import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./
  *    PR's code runs in that task. Then it records a run that was blocked. A result without the
  *    run's nonce is blocked (`result_unverified`). For a run the runner completed, it records the
  *    findings and settles the run as passed, failed or blocked (NIC-1386). Its result JSON is
- *    kept with its artifacts either way.
+ *    kept with its artifacts either way. A completed run with `verify.blocking` then asks for the
+ *    PR's decision again, when its head is still the PR's and was reviewed
+ *    (`decideAfterVerifyRun`, NIC-1396).
  *
  * A run that ends, at prepare or at finish, posts its own comment on the PR (NIC-1380,
  * `postVerifyRunComment`), once: only the call that settled it posts.
@@ -433,6 +436,8 @@ export async function finishVerifyRun(
     verifyRuns: VerifyRunStore;
     verifyFindings: VerifyFindingStore;
     verifyCompute: VerifyCompute;
+    runs?: Pick<RunStore, "headReview">;
+    reviewQueue?: ReviewQueue;
   },
   verifyRunId: string,
   error?: string,
@@ -487,7 +492,7 @@ async function settleCompleted(
   if (row === undefined) throw new Error("No such verify run.");
   // Settled already (a repeated finish): its findings were recorded then.
   if (row.status !== "queued" && row.status !== "running") return;
-  await recordVerifyFindings(deps, row, result);
+  const pullRequestId = await recordVerifyFindings(deps, row, result);
   const settled = completedStatus(result);
   const failedStep =
     error === undefined ? undefined : `a workflow step failed (${error.slice(0, 100)})`;
@@ -507,5 +512,82 @@ async function settleCompleted(
     result,
     ...(reason === "" ? {} : { reason }),
   };
-  if (changed) await postVerifyRunComment(deps, row, end);
+  if (!changed) return;
+  await postVerifyRunComment(deps, row, end);
+  if (row.blocking && pullRequestId !== undefined) {
+    await decideAfterVerifyRun(deps, row, pullRequestId);
+  }
+}
+
+/** The event time of the job a verify run queues (NIC-1396): before any of the PR's events. */
+export const VERIFY_DECISION_EVENT_AT = new Date(0).toISOString();
+
+/** The gateway's FIFO job queue, where a verify run asks for the PR's decision again. */
+export interface ReviewQueue {
+  send(job: ReviewJob): Promise<void>;
+}
+
+/**
+ * Asks for the PR's decision again after a run with `verify.blocking` recorded its findings
+ * (NIC-1396), so the LGTMoose check run and label follow its open blocking verify findings
+ * without waiting for the next review. It queues a claims-only run, as `@lgtmoose override`
+ * does, marked `verifySettled`: no review batches, and post makes the decision again from the
+ * head's own findings, its named checks and the PR's open blocking verify findings, then updates
+ * the check run, the label and the summary, posting no review (in shadow mode, it records them).
+ * Only while the run's head is still the PR's head and was reviewed: on any other head, the next
+ * review counts them.
+ * Best effort: a failure is logged, and the next review still counts them.
+ */
+export async function decideAfterVerifyRun(
+  deps: Pick<ControlDeps, "log" | "github"> & {
+    runs?: Pick<RunStore, "headReview">;
+    reviewQueue?: ReviewQueue;
+  },
+  row: Pick<VerifyRunRow, "id" | "repo" | "prNumber" | "headSha" | "installationId">,
+  pullRequestId: string,
+): Promise<void> {
+  const queue = deps.reviewQueue;
+  if (queue === undefined || row.installationId === undefined) return;
+  const at = new Date().toISOString();
+  try {
+    const [owner, repo] = row.repo.split("/") as [string, string];
+    const github = await deps.github(row.installationId);
+    const pr = await github.reader.pull({ owner, repo, number: row.prNumber });
+    if (pr.state !== "open" || pr.headSha !== row.headSha) {
+      deps.log("verify decision not asked: the run's head isn't the PR's", {
+        verifyRunId: row.id,
+      });
+      return;
+    }
+    if (
+      deps.runs?.headReview !== undefined &&
+      (await deps.runs.headReview(pullRequestId, row.headSha)) === undefined
+    ) {
+      deps.log("verify decision not asked: the head isn't reviewed yet", { verifyRunId: row.id });
+      return;
+    }
+    await queue.send({
+      kind: "pr_updated",
+      requested: "review",
+      claimsOnly: true,
+      verifySettled: true,
+      deliveryId: `verify-${row.id}`,
+      installationId: row.installationId,
+      repo: row.repo,
+      prNumber: row.prNumber,
+      headSha: row.headSha,
+      actor: pr.author,
+      receivedAt: at,
+      // Older than any event of the PR's: the dispatcher takes it as a late command, which runs
+      // only on the PR's newest recorded head when that's this head, and never moves the PR's
+      // event clock on or stops another head's run.
+      eventAt: VERIFY_DECISION_EVENT_AT,
+    });
+    deps.log("verify decision asked", { verifyRunId: row.id });
+  } catch (error) {
+    deps.log("verify decision not asked", {
+      verifyRunId: row.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }

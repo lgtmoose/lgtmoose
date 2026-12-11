@@ -22,6 +22,8 @@ export const workflowJobSchema = z.object({
   requested: z.enum(REVIEW_REQUESTS).optional(),
   /** Only the claimed findings are rechecked, on a reviewed head (`ReviewJob.claimsOnly`). */
   claimsOnly: z.literal(true).optional(),
+  /** A verify run settled for this reviewed head: decide again (`ReviewJob.verifySettled`). */
+  verifySettled: z.literal(true).optional(),
   /**
    * What the job is (`ReviewJob.kind`), who caused it and, for a label, which one: whether it
    * starts a review is decided against the repo's `review` config (`reviewGate`). Left out by
@@ -118,8 +120,11 @@ export function withoutConversation(carried: Carried): Carried {
 
 /** What a job asks for: its own command or label, and the labels it carries. */
 export function carriedOf(job: WorkflowJob): Carried {
+  // A verify run's decision (NIC-1396) isn't a command: a push that stops it doesn't carry it.
   const command =
-    (job.requested === "review" || job.requested === "full_review") && job.actor !== undefined
+    (job.requested === "review" || job.requested === "full_review") &&
+    job.actor !== undefined &&
+    job.verifySettled !== true
       ? { kind: job.requested, actor: job.actor }
       : undefined;
   const own =

@@ -4,6 +4,7 @@ import type { ISecurityGroup, SubnetSelection } from "aws-cdk-lib/aws-ec2";
 import type { ContainerDefinition, ICluster, TaskDefinition } from "aws-cdk-lib/aws-ecs";
 import { Effect, Policy, PolicyStatement } from "aws-cdk-lib/aws-iam";
 import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
+import type { IQueue } from "aws-cdk-lib/aws-sqs";
 import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
 import {
   Choice,
@@ -61,6 +62,11 @@ export interface VerifyWorkflowProps {
   runnerSecurityGroup: ISecurityGroup;
   /** The review workflow's presign Lambda: its `verify-run` action signs the runner's URLs. */
   presignFunction: NodejsFunction;
+  /**
+   * The gateway's job queue: finish asks for a pull request's decision again on it after a run
+   * with `verify.blocking` (NIC-1396).
+   */
+  jobQueue: IQueue;
 }
 
 /**
@@ -85,7 +91,8 @@ export interface VerifyWorkflowProps {
  *    and a no-op when it ended on its own.
  * 6. Finish (control task): deletes the run's input, settles the run's reserved runner compute
  *    at the task's time as ECS reports it, by the task's ARN (NIC-1381), then records the run
- *    from its result.
+ *    from its result. After a run with `verify.blocking`, it queues the claims-only run that
+ *    decides the pull request again on the job queue (NIC-1396).
  *
  * A step that fails for good runs finish with the error's name, then fails the execution. That
  * finish names no task, so the run's reservation settles at 0. A task ECS started anyway (a start
@@ -152,6 +159,7 @@ export class VerifyWorkflow extends Construct {
         [
           { name: "LGTMOOSE_COMMAND", value: "verify-run-finish" },
           { name: "LGTMOOSE_VERIFY_RUN_ID", value: JsonPath.stringAt("$.verifyRunId") },
+          { name: "JOB_QUEUE_URL", value: props.jobQueue.queueUrl },
           ...more,
         ],
         IntegrationPattern.RUN_JOB,
@@ -375,8 +383,9 @@ export class VerifyWorkflow extends Construct {
     // the token no longer counts. Prepare and finish price the run task's compute with the
     // Pricing API (NIC-1381), which has no resource-level permissions; they read the task's
     // times with the control role's own DescribeTasks. Prepare reads the run's environment secret
-    // (NIC-1398), under the verify environments' prefix only. A policy of its own, so the control
-    // role's own is as before.
+    // (NIC-1398), under the verify environments' prefix only. The control task role may send to
+    // the job queue (NIC-1396); only the finish steps are given its URL. A policy of its own, so
+    // the control role's own is as before.
     new Policy(this, "ControlPolicy", {
       roles: [props.control.taskDefinition.taskRole],
       statements: [
@@ -413,6 +422,14 @@ export class VerifyWorkflow extends Construct {
               arnFormat: ArnFormat.COLON_RESOURCE_NAME,
             }),
           ],
+        }),
+        // On the control task role, which every control task shares; only the finish steps get
+        // JOB_QUEUE_URL, to ask for a pull request's decision again (NIC-1396). The queue is
+        // SQS-managed encryption, so no key grant.
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["sqs:SendMessage"],
+          resources: [props.jobQueue.queueArn],
         }),
       ],
     });

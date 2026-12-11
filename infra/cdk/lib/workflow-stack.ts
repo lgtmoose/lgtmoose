@@ -717,6 +717,7 @@ export class WorkflowStack extends Stack {
             runnerSubnets: props.sandboxSubnets,
             runnerSecurityGroup: props.verifyRunner.securityGroup,
             presignFunction: this.reviewWorkflow.presignFunction,
+            jobQueue: props.jobQueue,
           });
     this.conversationFunction = this.conversation(props, retention);
 

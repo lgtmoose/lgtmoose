@@ -119,7 +119,7 @@ export function verifyRunComment(
   lines.push(
     "",
     run.blocking
-      ? "This run had `verify.blocking: true`: each of its findings that stays open blocks the merge. The review's decision counts them when the pull request is next reviewed, after a push or `@lgtmoose full review`."
+      ? "This run had `verify.blocking: true`: each of its findings that stays open blocks the merge. When this commit is the pull request's head and was reviewed, the decision is made again with them; otherwise the next review counts them."
       : "This run's findings don't change the review's decision (`verify.blocking` was off for it).",
   );
   return `${lines.join("\n")}\n`;

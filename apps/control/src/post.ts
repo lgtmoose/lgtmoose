@@ -2790,18 +2790,20 @@ async function postRun(
   // Nothing to say when the review on GitHub already says it: same event, same label, and for
   // an approval, one that still stands (a push can dismiss it as stale). Decided once: a retry
   // after the review was posted (or skipped) goes by what was done.
+  // A verify run's decision (NIC-1396) posts none: only the check run, the summary and the label.
   const quiet = progress.review
     ? progress.quiet === true
-    : report.kind === "incremental" &&
-      fresh === 0 &&
-      // A shadow run's review and label were never on GitHub (NIC-1141): a live run posts its
-      // own. In shadow mode, nothing is posted either way, so the record is all there is.
-      (deps.shadow === true || run.reviewLive === true) &&
-      decision.label !== undefined &&
-      decision.label === run.statusLabel &&
-      decision.event === run.lastReviewEvent &&
-      (decision.event !== "APPROVE" ||
-        (await approvalStands(github.reader, target, run, pr.headSha)));
+    : manifest.verifySettled === true ||
+      (report.kind === "incremental" &&
+        fresh === 0 &&
+        // A shadow run's review and label were never on GitHub (NIC-1141): a live run posts its
+        // own. In shadow mode, nothing is posted either way, so the record is all there is.
+        (deps.shadow === true || run.reviewLive === true) &&
+        decision.label !== undefined &&
+        decision.label === run.statusLabel &&
+        decision.event === run.lastReviewEvent &&
+        (decision.event !== "APPROVE" ||
+          (await approvalStands(github.reader, target, run, pr.headSha))));
   // Each inline finding's comment on GitHub, to follow its review thread (this attempt's only).
   const commentIds = new Map<Finding, number>();
   const payload = buildReview({

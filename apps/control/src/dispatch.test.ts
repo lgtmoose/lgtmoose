@@ -19,6 +19,7 @@ import {
   type DispatchedExecution,
   type WorkflowInput,
 } from "./dispatch.js";
+import { VERIFY_DECISION_EVENT_AT } from "./verify-run-task.js";
 
 const SM = "arn:aws:states:eu-west-1:123456789012:stateMachine:Review";
 const OLD = "a".repeat(40);
@@ -622,6 +623,77 @@ describe("dispatch: pause and requested reviews", () => {
       claimsOnly: true,
       debounceSeconds: 0,
     });
+  });
+
+  /** The job a verify run's finish queues (`decideAfterVerifyRun`): older than any event. */
+  const decide = (overrides: Partial<DispatchJob> = {}) =>
+    job({
+      requested: "review",
+      actor: "author",
+      claimsOnly: true,
+      verifySettled: true,
+      deliveryId: "verify-1",
+      eventAt: VERIFY_DECISION_EVENT_AT,
+      ...overrides,
+    });
+
+  it("runs a verify run's decision only on its own head, and carries it onto nothing (NIC-1396)", async () => {
+    const f = fakeDeps();
+    f.reviewedHeads.add(NEW);
+    expect(await dispatch(f.deps, job())).toMatchObject({ action: "started" });
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    // For the head, even when the job is older than the PR's newest event.
+    expect(await dispatch(f.deps, decide())).toMatchObject({ action: "retried" });
+    expect(f.executions.get(nameOf(NEW, "verify-1"))?.input).toMatchObject({
+      claimsOnly: true,
+      verifySettled: true,
+    });
+    // For a head the PR moved on from: stale, never the review a command would be.
+    const older = decide({ headSha: OLD, deliveryId: "verify-2" });
+    expect(await dispatch(f.deps, older)).toMatchObject({ action: "stale" });
+    expect(f.executions.has(nameOf(NEW, "verify-2"))).toBe(false);
+
+    // Beside the head's review under way: a duplicate, and nothing carried onto it.
+    const busy = fakeDeps();
+    await dispatch(busy.deps, job());
+    busy.runs.set(arn(nameOf(NEW)), "running");
+    expect(await dispatch(busy.deps, decide())).toMatchObject({
+      action: "duplicate",
+    });
+    expect(busy.calls.filter((call) => call.startsWith("carry"))).toEqual([]);
+  });
+
+  it("never stops or drops a push's review, whichever comes first (NIC-1396)", async () => {
+    // OLD was reviewed; a push to NEW comes in the second the verify run for OLD settles.
+    const reviewed = () => {
+      const f = fakeDeps();
+      f.reviewedHeads.add(OLD);
+      return f;
+    };
+    const push = job({ deliveryId: "d-push", eventAt: T2 });
+
+    // The push first: the verify job is for a head the PR moved on from, and starts nothing.
+    const pushFirst = reviewed();
+    await dispatch(pushFirst.deps, job({ headSha: OLD, deliveryId: "d-old", eventAt: T1 }));
+    must(pushFirst.executions.get(nameOf(OLD))).status = "SUCCEEDED";
+    expect(await dispatch(pushFirst.deps, push)).toMatchObject({ action: "started" });
+    const stops = pushFirst.calls.filter((call) => call.startsWith("stop"));
+    expect(await dispatch(pushFirst.deps, decide({ headSha: OLD }))).toMatchObject({
+      action: "stale",
+    });
+    // The verify job stopped nothing, and NEW's review runs.
+    expect(pushFirst.calls.filter((call) => call.startsWith("stop"))).toEqual(stops);
+    expect(must(pushFirst.executions.get(nameOf(NEW))).status).toBe("RUNNING");
+
+    // The verify job first: it runs on OLD at OLD's event, and the push still starts NEW's review.
+    const verifyFirst = reviewed();
+    await dispatch(verifyFirst.deps, job({ headSha: OLD, deliveryId: "d-old", eventAt: T1 }));
+    must(verifyFirst.executions.get(nameOf(OLD))).status = "SUCCEEDED";
+    expect(await dispatch(verifyFirst.deps, decide({ headSha: OLD }))).toMatchObject({
+      action: "retried",
+    });
+    expect(await dispatch(verifyFirst.deps, push)).toMatchObject({ action: "started" });
+    expect(must(verifyFirst.executions.get(nameOf(NEW))).status).toBe("RUNNING");
   });
 
   it("starts a run for replies at a reviewed head, but not on a paused PR", async () => {

@@ -1114,6 +1114,8 @@ export async function dispatch(
         (job.requested === "review" || job.requested === "full_review") &&
         !latest.closed &&
         headSha !== undefined &&
+        // A verify run's decision (NIC-1396) is for its own head only.
+        (job.verifySettled !== true || headSha === job.headSha) &&
         !(await deps.store.startedFor(job.repo, job.prNumber, job.deliveryId))
       ) {
         deps.log("a command older than the PR's newest event, run on its newest head", {
