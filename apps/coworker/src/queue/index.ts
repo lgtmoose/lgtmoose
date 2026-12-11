@@ -15,5 +15,6 @@ export {
   type QueueOptions,
   type ScheduleResult,
   type StartedTurn,
+  type TurnStart,
   type TurnQueue,
 } from "./store.js";

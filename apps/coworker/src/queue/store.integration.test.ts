@@ -96,12 +96,12 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     await queue.enqueue(turn("m2", 2), "Ev2");
     const second = await queue.schedule();
     expect(second.started.map((started) => started.job.messageId)).toEqual(["m2"]);
-    const firstId = first.started[0]?.id ?? "";
-    expect(await queue.heartbeat(firstId)).toEqual({
+    const firstStart = first.started[0]!;
+    expect(await queue.heartbeat(firstStart)).toEqual({
       kind: "interrupted",
       reason: "newer-message",
     });
-    expect(await queue.finish(firstId)).toBe(true);
+    expect(await queue.finish(firstStart)).toBe(true);
     expect((await queue.schedule()).started).toEqual([]);
   });
 
@@ -110,11 +110,16 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     const [first] = (await queue.schedule()).started;
     expect(first?.attempt).toBe(1);
     await crash(first?.id ?? "");
-    expect(await queue.heartbeat(first?.id ?? "")).toEqual({ kind: "lost" });
-    expect(await queue.finish(first?.id ?? "")).toBe(false);
+    expect(await queue.heartbeat(first!)).toEqual({ kind: "lost" });
+    expect(await queue.finish(first!)).toBe(false);
 
     const [retry] = (await queue.schedule()).started;
     expect(retry).toMatchObject({ id: first?.id, attempt: 2 });
+    // The first start's worker can't end the retry.
+    expect(await queue.heartbeat(first!)).toEqual({ kind: "lost" });
+    expect(await queue.finish(first!)).toBe(false);
+    await queue.fail(first!);
+    expect(await queue.heartbeat(retry!)).toEqual({ kind: "continue" });
     await crash(retry?.id ?? "");
     expect((await queue.schedule()).started).toEqual([]);
     const { rows } = await pool.query("select state from coworker_turn_jobs");
@@ -125,7 +130,7 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     const slow = createTurnQueue(pool, { ...options, retryAfterSeconds: 3600 });
     await slow.enqueue(turn("m1", 1), "Ev1");
     const [first] = (await slow.schedule()).started;
-    await slow.fail(first?.id ?? "");
+    await slow.fail(first!);
     expect((await slow.schedule()).started).toEqual([]);
   });
 
@@ -134,7 +139,7 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     const [running] = (await queue.schedule()).started;
     await queue.enqueue({ ...turn("m1", 2), kind: "stop" }, "click:1");
     await queue.schedule();
-    expect(await queue.heartbeat(running?.id ?? "")).toEqual({
+    expect(await queue.heartbeat(running!)).toEqual({
       kind: "interrupted",
       reason: "stop-pressed",
     });
