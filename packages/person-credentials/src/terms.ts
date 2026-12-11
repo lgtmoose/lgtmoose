@@ -77,9 +77,9 @@ ${removal(cli, "OpenAI (sign out of Codex, or revoke the access token)", target)
 API terms, which allow automated use. Your key reviews only the pull requests you open.
 ${removal(cli, "OpenAI (platform API keys)", target)}`;
     default:
-      return `It's your own Grok Build user API key: it bills to your plan. Its terms were read when it was
-Cursor, whose staff said account sharing is against the terms; they need checking again under
-the new name. Your key reviews only the pull requests you open.
+      return `It's your own Grok Build user API key: it bills to your own plan. SpaceXSI's consumer terms
+and the Master Services Agreement forbid sharing a login (see docs/providers.md). Your key
+reviews only the pull requests you open.
 ${removal(cli, "Grok Build", target)}`;
   }
 }

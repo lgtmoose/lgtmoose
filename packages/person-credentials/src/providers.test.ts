@@ -81,7 +81,8 @@ describe("checking a person's credential per auth method", () => {
     expect(key).not.toContain("subscription plan");
     expect(key).toContain("your own OpenAI API key");
     const grok = personalTokenWarning("lgtmoose", { harness: "grok-build", auth: "api-key" });
-    expect(grok).toContain("need checking again");
+    expect(grok).toContain("forbid sharing a login");
+    expect(grok).not.toContain("need checking again");
   });
 
   it("names the secrets directory in the removal hint under docker compose", () => {
