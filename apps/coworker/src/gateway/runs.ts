@@ -119,9 +119,12 @@ export function createAuditLog(pool: pg.Pool): AuditLog {
   };
 }
 
+/** The longest audit retention `pruneGatewayRecords` takes: 100 years. */
+export const MAX_AUDIT_RETENTION_DAYS = 36_500;
+
 export interface PruneOptions {
   readonly now: Date;
-  /** Audit rows older than this many days are deleted. */
+  /** Audit rows older than this many days are deleted. At most `MAX_AUDIT_RETENTION_DAYS`. */
   readonly auditRetentionDays: number;
   /** Rows deleted per statement, so no delete holds its locks long. Default 5000. */
   readonly batchSize?: number;
@@ -145,7 +148,11 @@ export async function pruneGatewayRecords(
   const { now, auditRetentionDays } = options;
   const batchSize = options.batchSize ?? 5000;
   if (Number.isNaN(now.getTime())) throw new RangeError("now must be a date");
-  if (!(auditRetentionDays > 0)) throw new RangeError("auditRetentionDays must be above 0");
+  if (!(auditRetentionDays > 0 && auditRetentionDays <= MAX_AUDIT_RETENTION_DAYS)) {
+    throw new RangeError(
+      `auditRetentionDays must be above 0 and at most ${MAX_AUDIT_RETENTION_DAYS}`,
+    );
+  }
   if (!Number.isInteger(batchSize) || batchSize < 1) {
     throw new RangeError("batchSize must be a whole number above 0");
   }

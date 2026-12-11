@@ -13,6 +13,7 @@ export {
   createAuditLog,
   createRunStore,
   MAX_AUDIT_NAME,
+  MAX_AUDIT_RETENTION_DAYS,
   pruneGatewayRecords,
   type PgRunStore,
   type PruneOptions,

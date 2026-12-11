@@ -104,6 +104,8 @@ describe("pruneGatewayRecords", () => {
       { now: new Date("nope"), auditRetentionDays: 30 },
       { now, auditRetentionDays: 0 },
       { now, auditRetentionDays: Number.NaN },
+      { now, auditRetentionDays: Number.POSITIVE_INFINITY },
+      { now, auditRetentionDays: 36_501 },
       { now, auditRetentionDays: 30, batchSize: 0 },
       { now, auditRetentionDays: 30, batchSize: 1.5 },
     ]) {
