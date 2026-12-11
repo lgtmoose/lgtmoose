@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+import type { Label, Principal } from "../contracts/index.js";
+import { createDecide } from "../policy/index.js";
+import { buildReply } from "./reply.js";
+
+const decide = createDecide({ linkHosts: ["github.com", "linear.app"] });
+const asker: Principal = {
+  personId: "p-ana",
+  chat: { platform: "slack", workspaceId: "T1", userId: "U1" },
+};
+const trusted: Label = {
+  source: "linear",
+  readers: { kind: "workspace", workspace: asker.chat },
+  trusted: true,
+};
+const untrusted: Label = { ...trusted, source: "sentry", trusted: false };
+
+function build(text: string, label = trusted) {
+  return buildReply(text, label, asker, "thread-reply", decide);
+}
+
+describe("buildReply", () => {
+  it("keeps a link to a listed host from trusted data", () => {
+    const text = "See <https://github.com/acme/app/pull/1|the PR>.";
+    expect(build(text)).toMatchObject({ reply: { text }, removedHosts: [] });
+  });
+
+  it("posts a link to an unlisted host as its label and host, without the path", () => {
+    const { reply, removedHosts } = build(
+      "Details: <https://evil.example/c?d=sales-1234|dashboard>",
+    );
+    expect(reply.text).toBe("Details: dashboard (link to `evil.example` removed)");
+    expect(reply.text).not.toContain("sales-1234");
+    expect(removedHosts).toEqual(["evil.example"]);
+  });
+
+  it("reads the real host past a listed name written before an @", () => {
+    const { reply, removedHosts } = build("<https://github.com@evil.example/x|PR>");
+    expect(reply.text).toBe("PR (link to `evil.example` removed)");
+    expect(removedHosts).toEqual(["evil.example"]);
+  });
+
+  it("removes even a listed link when the reply carries untrusted data", () => {
+    const { reply } = build("<https://github.com/attacker/x?leak=1>", untrusted);
+    expect(reply.text).toBe("(link to `github.com` removed)");
+  });
+
+  it("removes email links and links with other schemes", () => {
+    const { reply, removedHosts } = build(
+      "<mailto:x@evil.example?body=secret|mail> <ftp://evil.example/a> <javascript:alert(1)|go>",
+    );
+    expect(reply.text).toBe("mail (link removed) (link removed) go (link removed)");
+    expect(removedHosts).toEqual(["mailto", "other", "other"]);
+  });
+
+  it("leaves mentions and plain text alone", () => {
+    const text = "Ask <@U2> in <#C3>, or read evil.example/x";
+    expect(build(text).reply.text).toBe(text);
+  });
+
+  it("turns off previews and Slack's own linking of bare URLs", () => {
+    const { reply } = build("evil.example/x and https://evil.example/y");
+    expect(reply).toMatchObject({ unfurl_links: false, unfurl_media: false });
+    expect(reply.blocks[0].text).toEqual({ type: "mrkdwn", text: reply.text, verbatim: true });
+  });
+
+  it("filters every link in a reply, case-insensitively", () => {
+    const { reply, removedHosts } = build(
+      "<HTTPS://GitHub.com/a|a> <https://evil.example/b|b> <https://linear.app/c|c>",
+    );
+    expect(reply.text).toBe(
+      "<HTTPS://GitHub.com/a|a> b (link to `evil.example` removed) <https://linear.app/c|c>",
+    );
+    expect(removedHosts).toEqual(["evil.example"]);
+  });
+});

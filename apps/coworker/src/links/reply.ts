@@ -1,0 +1,92 @@
+import type { Decide, Label, Principal } from "../contracts/index.js";
+
+/** A Slack `chat.postMessage` body for a reply, minus the channel and thread. */
+export interface SlackReply {
+  /** The fallback for notifications: the reply's text, with every link already filtered. */
+  readonly text: string;
+  readonly blocks: readonly [
+    {
+      readonly type: "section";
+      readonly text: { readonly type: "mrkdwn"; readonly text: string; readonly verbatim: true };
+    },
+  ];
+  /** Slack fetches a link to build its preview; that fetch would carry the URL out (NIC-1476). */
+  readonly unfurl_links: false;
+  readonly unfurl_media: false;
+}
+
+export interface LinkFilterResult {
+  readonly reply: SlackReply;
+  /**
+   * The host of each link that went out as plain text, in order: `mailto` for an email link and
+   * `other` for any other scheme or a URL that doesn't parse.
+   */
+  readonly removedHosts: readonly string[];
+}
+
+/**
+ * An explicit Slack link with any scheme: `<url>` or `<url|label>`. Mentions and broadcasts
+ * (`<@U1>`, `<#C1>`, `<!here>`) don't start with a scheme, so they don't match.
+ */
+const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
+
+/**
+ * Builds a reply that leaks nothing through its links (NIC-1476).
+ *
+ * - The text goes in a `verbatim` mrkdwn block, so Slack doesn't turn bare URLs or domains into
+ *   links: only explicit `<url|label>` links are links.
+ * - Each explicit link is kept only if `decide` runs it for the link sink. Otherwise it goes out as
+ *   its label and its host, in code style so Slack can't link it. The path is dropped, because a
+ *   path or query can carry data.
+ * - Previews are off.
+ *
+ * `label` is the label for everything the reply carries. `within` is the sink the reply itself
+ * goes to; the caller decides that sink separately. Slack refuses a section longer than 3,000
+ * characters, so the caller splits a longer reply into several messages first.
+ */
+export function buildReply(
+  text: string,
+  label: Label,
+  principal: Principal,
+  within: "thread-reply" | "dm",
+  decide: Decide,
+): LinkFilterResult {
+  const removedHosts: string[] = [];
+  const filtered = text.replace(SLACK_LINK, (match, url: string, linkLabel: string | undefined) => {
+    const host = hostOf(url);
+    if (
+      host !== undefined &&
+      decide({ kind: "link", host, within }, label, principal).outcome === "run"
+    ) {
+      return match;
+    }
+    const words = linkLabel?.trim() ? `${linkLabel.trim()} ` : "";
+    if (host === undefined) {
+      removedHosts.push(url.toLowerCase().startsWith("mailto:") ? "mailto" : "other");
+      return `${words}(link removed)`;
+    }
+    removedHosts.push(host);
+    return `${words}(link to \`${host}\` removed)`;
+  });
+  return {
+    reply: {
+      text: filtered,
+      blocks: [{ type: "section", text: { type: "mrkdwn", text: filtered, verbatim: true } }],
+      unfurl_links: false,
+      unfurl_media: false,
+    },
+    removedHosts,
+  };
+}
+
+/** The host of an http(s) URL; undefined for any other scheme or a URL that doesn't parse. */
+function hostOf(url: string): string | undefined {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed.hostname
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
