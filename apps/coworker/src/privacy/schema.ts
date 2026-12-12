@@ -3,7 +3,7 @@ import { pgTable, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
 /**
  * Who has been sent the privacy notice (NIC-1697): one row per person, by chat account. A row
  * means the notice was claimed for them and sent, or is being sent now; a DM that fails deletes it.
- * No row means the coworker's next reply to the person sends it.
+ * No row means the coworker's next posted outcome for the person sends it.
  */
 export const privacyNotices = pgTable(
   "coworker_privacy_notices",
