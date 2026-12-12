@@ -80,17 +80,19 @@ interface ChatRuntime {
 }
 
 /**
- * The deployed chat endpoint (NIC-1418): Slack's events, interactivity and slash command requests
- * (`/coworker spend`, NIC-1633), through the stack's HTTP API. It verifies each request (`handleSlackEvents`, `handleSlackInteractions`), puts
- * the job on the turn queue in Postgres and sends a message to the SQS turn queue to wake a worker.
+ * The deployed chat endpoint (NIC-1418): Slack's events, interactivity and slash command requests,
+ * through the stack's HTTP API. It verifies each request (`handleSlackEvents`,
+ * `handleSlackInteractions`, `handleSlackCommands`). A command (`/coworker spend`, NIC-1633) only
+ * reads the month's spend and answers; it queues nothing. An event or a click puts the job on the
+ * turn queue in Postgres and sends a message to the SQS turn queue to wake a worker.
  * It wakes the worker for a duplicate too: a retry whose first try queued the job but failed to
  * wake anyone then still wakes one. An extra wake-up only finds nothing to start. Slack doesn't
  * retry a click, so a stop whose wake-up failed waits for the next wake-up; the person sees the
  * click fail and can click again.
  *
  * On its first request, a container reads the chat secret and the database secret and opens a
- * pool. If that fails, or enqueuing does, it answers 500 so Slack retries an event; the error it
- * logs never quotes a secret. The signing secret is read again once it is
+ * pool. If that fails, or enqueuing or reading the spend does, it answers 500 so Slack retries an
+ * event or tells the person the command failed; the error it logs never quotes a secret. The signing secret is read again once it is
  * `SIGNING_SECRET_MAX_AGE_MS` old; if that read fails, the container keeps the one it has and
  * tries again after the same time.
  */
