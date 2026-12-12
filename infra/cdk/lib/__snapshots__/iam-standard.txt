@@ -412,7 +412,7 @@ Lgtmoose-Coworker/SummarySchedule7B9DE6D9 ScheduleExpression "cron(0 9 ? * MON *
 Lgtmoose-Coworker/SummarySchedule7B9DE6D9 ScheduleExpressionTimezone "Etc/UTC"
 Lgtmoose-Coworker/SummarySchedule7B9DE6D9 State "ENABLED"
 Lgtmoose-Coworker/SummarySchedule7B9DE6D9 Target {"Arn":"⟪GetAtt:SummaryFunctionF741E427.Arn⟫","RetryPolicy":{"MaximumEventAgeInSeconds":86400,"MaximumRetryAttempts":2},"RoleArn":"⟪GetAtt:SchedulerRoleForTarget90107fD54805C5.Arn⟫"}
-Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD AlarmDescription "A coworker wake-up has waited 15 minutes in the turn queue: the worker isn't taking them."
+Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD AlarmDescription "A coworker wake-up has waited 15 minutes in the turn queue: nothing is receiving it, so check the worker's event source."
 Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD ComparisonOperator "GreaterThanThreshold"
 Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD Dimensions [{"Name":"QueueName","Value":"⟪GetAtt:TurnQueueF39484FE.QueueName⟫"}]
 Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD EvaluationPeriods 3

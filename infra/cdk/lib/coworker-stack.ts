@@ -549,11 +549,13 @@ export class CoworkerStack extends Stack {
       evaluationPeriods: 1,
       treatMissingData: TreatMissingData.NOT_BREACHING,
     });
-    // The worker takes a wake-up within seconds, so one still waiting for 15 minutes means it isn't
-    // being run (throttled, or its event source off). Turns themselves wait in Postgres (NIC-1669).
+    // The worker takes a wake-up within seconds, so one in view for 15 minutes means nothing is
+    // receiving the queue: its event source is off or gone. A throttled worker's wake-ups stay in
+    // flight, unseen here, and reach the dead-letter queue and its alarm. Turns themselves wait in
+    // Postgres (NIC-1669).
     new Alarm(this, "TurnBacklogAlarm", {
       alarmDescription:
-        "A coworker wake-up has waited 15 minutes in the turn queue: the worker isn't taking them.",
+        "A coworker wake-up has waited 15 minutes in the turn queue: nothing is receiving it, so check the worker's event source.",
       metric: this.turnQueue.metricApproximateNumberOfMessagesVisible({
         period: Duration.minutes(5),
         statistic: "Minimum",
