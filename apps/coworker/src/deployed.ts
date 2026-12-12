@@ -36,11 +36,19 @@ export const DATABASE_QUERY_TIMEOUT_MS = 5000;
  * own, for a server that stopped answering.
  */
 const CLIENT_QUERY_GRACE_MS = 1000;
+/**
+ * How long a connection may sit idle inside a transaction before the server ends it (NIC-1656).
+ * The coworker's transactions send their statements back to back, so only a client that is gone
+ * (a partition, or a function killed mid-transaction) waits this long, and its locks go with it.
+ */
+export const DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS = 10_000;
 
 /** A function's own database limits, where the defaults don't suit it. */
 export interface DatabaseLimits {
   /** How long one statement may run. */
   readonly queryMs?: number | undefined;
+  /** How long a connection may sit idle inside a transaction. */
+  readonly idleInTransactionMs?: number | undefined;
 }
 
 /**
@@ -52,6 +60,13 @@ export interface DatabaseLimits {
  * (`statement_timeout`), and the client stops waiting a second later in case the server is gone
  * (`query_timeout`). So a database that reboots or fails over fails a query with an error the
  * function handles, well before the function's own time limit ends the run (NIC-1651).
+ *
+ * A connection idle inside a transaction for `idleInTransactionMs`
+ * (`DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS` unless given) is ended by the server, which rolls the
+ * transaction back and frees its advisory locks. So a client that vanishes mid-transaction holds
+ * the spend and schedule locks for at most its running statement's limit plus this, not until the
+ * server notices the connection is dead (NIC-1656). Not covered: a server blocked writing a reply
+ * to a dead connection, which waits for TCP to give up.
  */
 export function openDatabase(
   deps: DeployedDeps,
@@ -78,6 +93,8 @@ export function openDatabase(
     connectionTimeoutMillis: DATABASE_CONNECT_TIMEOUT_MS,
     statement_timeout: queryMs,
     query_timeout: queryMs + CLIENT_QUERY_GRACE_MS,
+    idle_in_transaction_session_timeout:
+      limits.idleInTransactionMs ?? DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS,
   });
   // An idle connection can drop while the container is frozen. Without a listener, the pool's
   // error event would crash the process; the next query reconnects instead.
