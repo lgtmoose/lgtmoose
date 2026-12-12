@@ -36,6 +36,7 @@ import {
 import { METRIC_NAMES, type MetricSink } from "../metrics/index.js";
 import { createChannelPauses, createPauseSwitch } from "../pause/index.js";
 import { createDecide } from "../policy/index.js";
+import { createPrivacyNotice } from "../privacy/index.js";
 import { createTurnQueue, type QueueOptions, type TurnQueue } from "../queue/index.js";
 import {
   runChatTurn,
@@ -75,6 +76,8 @@ export interface WorkerSettings {
   readonly monthlyCapUsd: number;
   /** The Slack channel id spend alerts are posted to. Unset, they are only logged. */
   readonly alertChannel?: string | undefined;
+  /** How long audit rows are kept, in days (`coworker.auditRetentionDays`), for the privacy notice. */
+  readonly auditRetentionDays: number;
   readonly system: string;
   readonly caps: TurnCaps;
   readonly maxToolResultChars: number;
@@ -113,7 +116,8 @@ export interface ComposedWorker {
 /**
  * Builds the worker's turn from its settings (NIC-1419, NIC-1423): Slack for the asker, the thread,
  * the audience and posting; the people list for identity; the tool gateway over the team's sources
- * with the excluded tools left out; the model; the spend cap and its alerts; and the turn queue. Nothing connects
+ * with the excluded tools left out; the model; the spend cap and its alerts; the turn queue; and the
+ * privacy notice a person gets after their first answer (NIC-1697). Nothing connects
  * until a turn runs.
  *
  * Throws a RangeError when a turn's cost cap is more than the monthly cap, which would refuse
@@ -179,6 +183,10 @@ export function composeWorker(
   );
 
   const pause = createPauseSwitch(pool);
+  const poster = createSlackPoster(call);
+  const privacyNotice = createPrivacyNotice(pool, poster, {
+    auditRetentionDays: settings.auditRetentionDays,
+  });
   const turnDeps: TurnDeps = {
     paused: async () => (await pause.state()) !== undefined,
     // Askers are compared with the workspace the coworker is installed in, not the event's, which
@@ -208,7 +216,7 @@ export function composeWorker(
       maxMessages: settings.slack.maxThreadMessages,
       maxMessageChars: settings.slack.maxMessageChars,
     }),
-    poster: createSlackPoster(call),
+    poster,
     runs,
     gateway,
     model,
@@ -261,6 +269,18 @@ export function composeWorker(
           },
           [METRIC_NAMES.turnSeconds]: { value: (at - startedAt) / 1000, unit: "Seconds" },
         });
+      }
+      // A person's first answered question also sends them the privacy notice, after the reply
+      // (NIC-1697). A failure is logged and doesn't change the turn's result.
+      if (result.kind === "answered") {
+        await privacyNotice
+          .sendOnce({ platform: job.platform, workspaceId: job.workspaceId, userId: job.userId })
+          .catch((error: unknown) => {
+            console.error(
+              "coworker: couldn't send the privacy notice",
+              error instanceof Error ? error.message : String(error),
+            );
+          });
       }
       return result;
     },

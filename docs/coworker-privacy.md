@@ -18,6 +18,10 @@ It reuses a profile it read for up to a minute, only in memory while the worker 
 
 The question and its thread go to the model provider for that turn (`coworker.model.provider`: Anthropic's API or Amazon Bedrock), under that provider's terms. A tool the model calls gets the arguments the model gives it. The coworker's own database and logs never hold the text.
 
+## The notice
+
+After the coworker first answers a person, it sends them a short DM. It says what it reads and keeps, and for how long: the audit log's time is the deployment's `coworker.auditRetentionDays`. It tells them to ask a workspace admin for an export or a delete, and links to this page. It goes once per person; if the DM fails, their next answered question sends it again.
+
 ## What it keeps
 
 In its database:
@@ -30,6 +34,7 @@ In its database:
 | Spend rows         | Their Slack user id, the channel, and what each turn cost                           | The user id is blanked after 13 months; the cost and channel stay, so totals still add up |
 | The turn queue     | Slack ids of the asker, the channel, the thread and the message                     | About a week from the question, once the turn has ended                                   |
 | Channel switches   | Who turned the coworker on in a channel, and who paused it everywhere               | While it is on in that channel, and while it is paused                                    |
+| Privacy notices    | That they were sent the privacy notice, and when                                    | While the deployment runs, so the notice goes out once                                    |
 
 A daily job deletes and blanks rows as they age.
 

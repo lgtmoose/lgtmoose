@@ -64,6 +64,13 @@
       "when": 1797095799156,
       "tag": "0008_channel-opt-in",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797102412614,
+      "tag": "0009_privacy-notices",
+      "breakpoints": true
     }
   ]
 }
