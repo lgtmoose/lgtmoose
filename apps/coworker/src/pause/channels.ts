@@ -9,6 +9,13 @@ export type ChannelVisibility = "public" | "private" | "direct";
  */
 export type AllowResult = "lifted" | "cleared" | "none";
 
+/** What `allow` did, and whether the channel is turned on (NIC-1689): `allow` doesn't turn it on. */
+export interface Allowed {
+  readonly result: AllowResult;
+  /** Turned on with `/coworker on` (NIC-1687), as the row stood when `allow` ran. */
+  readonly enabled: boolean;
+}
+
 /** What `observe` found for a channel. */
 export interface ChannelSeen {
   /** Paused because it was made public after the coworker was asked there while private and on. */
@@ -46,11 +53,11 @@ export interface ChannelPauses {
    * was private (NIC-1675): a channel made public before or after this doesn't pause, until a
    * question finds it private again, while it is on, and records that.
    */
-  allow(channelId: string): Promise<AllowResult>;
+  allow(channelId: string): Promise<Allowed>;
 }
 
 /**
- * The per-channel pause (NIC-1673), read by admission on every question. It needs no Slack event:
+ * The per-channel pause (NIC-1673) and opt-in (NIC-1687), read by admission on every question. It needs no Slack event:
  * the first question in a channel made public finds it public where it was private, and pauses it
  * in the same statement, so two workers can't both answer. Times come from the database's clock.
  */
@@ -102,20 +109,25 @@ export function createChannelPauses(pool: pg.Pool): ChannelPauses {
       return rowCount === 1;
     },
     async allow(channelId) {
-      const { rows } = await pool.query<{ paused: boolean }>(
+      // One row always comes back: `paused` is null when nothing changed, and `enabled` is null
+      // for a channel with no row.
+      const { rows } = await pool.query<{ paused: boolean | null; enabled: boolean | null }>(
         `with prev as (
-           select paused_at is not null as paused, was_private
+           select paused_at is not null as paused, was_private, enabled_at is not null as enabled
            from coworker_channel_states where channel_id = $1 for update
+         ), changed as (
+           update coworker_channel_states s
+           set paused_at = null, was_private = false, updated_at = now()
+           from prev where s.channel_id = $1 and (prev.paused or prev.was_private)
+           returning prev.paused
          )
-         update coworker_channel_states s
-         set paused_at = null, was_private = false, updated_at = now()
-         from prev where s.channel_id = $1 and (prev.paused or prev.was_private)
-         returning prev.paused`,
+         select (select paused from changed) as paused, (select enabled from prev) as enabled`,
         [channelId],
       );
       const row = rows[0];
-      if (row === undefined) return "none";
-      return row.paused ? "lifted" : "cleared";
+      const enabled = row?.enabled === true;
+      if (row?.paused == null) return { result: "none", enabled };
+      return { result: row.paused ? "lifted" : "cleared", enabled };
     },
   };
 }

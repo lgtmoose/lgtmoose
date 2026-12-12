@@ -45,7 +45,7 @@ const REPLIES: Record<RefusalReason, string> = {
   "channel-off":
     "I'm not turned on in this channel, so I can't answer here. An admin can turn me on with `/coworker on`, or you can ask me in a DM.",
   "paused-channel":
-    "I'm paused in this channel because it was made public. An admin can turn me back on here with `/coworker allow`.",
+    "I'm paused in this channel because it was made public. An admin can lift the pause here with `/coworker allow`.",
   "unsupported-install":
     "Sorry, I can't answer anyone here: my Slack app is installed across a whole Enterprise Grid org, which I don't support. An admin needs to install me in one workspace.",
 };
