@@ -28,6 +28,7 @@ import {
   type ModelProvider,
   type ModelSettings,
 } from "../model/index.js";
+import { createPauseSwitch } from "../pause/index.js";
 import { createDecide } from "../policy/index.js";
 import { createTurnQueue, type QueueOptions } from "../queue/index.js";
 import {
@@ -150,7 +151,9 @@ export function composeWorker(
     settings.model.settings,
   );
 
+  const pause = createPauseSwitch(pool);
   const turnDeps: TurnDeps = {
+    paused: async () => (await pause.state()) !== undefined,
     identity,
     audience,
     thread: createSlackThreadReader(call, {

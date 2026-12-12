@@ -6,7 +6,12 @@ import {
   handleSlackCommands,
   SPEND_EXPORT_QUEUED_TEXT,
   SPEND_EXPORT_REFUSED_TEXT,
-  SPEND_HELP_TEXT,
+  ALREADY_PAUSED_TEXT,
+  HELP_TEXT,
+  NOT_PAUSED_TEXT,
+  PAUSE_REFUSED_TEXT,
+  PAUSED_TEXT,
+  RESUMED_TEXT,
   spendReportText,
 } from "./commands.js";
 
@@ -37,9 +42,12 @@ const report: SpendReport = {
 function deps(options: { admins?: string[]; fail?: boolean } = {}) {
   let reads = 0;
   const exports: string[] = [];
+  const switches: string[] = [];
+  let paused = false;
   return {
     reads: () => reads,
     exports,
+    switches,
     deps: {
       signingSecret: secret,
       now: () => now,
@@ -57,6 +65,22 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
         if (options.fail) throw new Error("no queue in this test");
         exports.push(userId);
       },
+      pauseSwitch: {
+        pause: async (userId: string) => {
+          if (options.fail) throw new Error("no database in this test");
+          switches.push(`pause ${userId}`);
+          const changed = !paused;
+          paused = true;
+          return changed;
+        },
+        resume: async () => {
+          if (options.fail) throw new Error("no database in this test");
+          switches.push("resume");
+          const changed = paused;
+          paused = false;
+          return changed;
+        },
+      },
     },
   };
 }
@@ -68,6 +92,41 @@ function replyText(response: { body: string }): string {
 }
 
 describe("handleSlackCommands (NIC-1633)", () => {
+  it("lets an admin pause and resume the coworker (NIC-1661)", async () => {
+    const { deps: d, switches, reads } = deps();
+    const say = async (text: string) =>
+      replyText(
+        await handleSlackCommands(signed({ command: "/coworker", text, user_id: "U-admin" }), d),
+      );
+    expect(await say("pause")).toBe(PAUSED_TEXT);
+    expect(await say(" PAUSE ")).toBe(ALREADY_PAUSED_TEXT);
+    expect(await say("resume")).toBe(RESUMED_TEXT);
+    expect(await say("resume")).toBe(NOT_PAUSED_TEXT);
+    expect(switches).toEqual(["pause U-admin", "pause U-admin", "resume", "resume"]);
+    expect(reads()).toBe(0);
+  });
+
+  it("refuses pause and resume to anyone not in coworker.admins, and changes nothing", async () => {
+    const { deps: d, switches } = deps();
+    for (const text of ["pause", "resume"]) {
+      const response = await handleSlackCommands(
+        signed({ command: "/coworker", text, user_id: "U-ben" }),
+        d,
+      );
+      expect(replyText(response)).toBe(PAUSE_REFUSED_TEXT);
+    }
+    expect(switches).toEqual([]);
+  });
+
+  it("throws when the switch can't be changed, so Slack says the command failed", async () => {
+    await expect(
+      handleSlackCommands(
+        signed({ command: "/coworker", text: "pause", user_id: "U-admin" }),
+        deps({ fail: true }).deps,
+      ),
+    ).rejects.toThrow("no database");
+  });
+
   it("refuses a request it can't verify, and reads nothing", async () => {
     const { deps: d, reads } = deps();
     const response = await handleSlackCommands(
@@ -103,13 +162,13 @@ describe("handleSlackCommands (NIC-1633)", () => {
   });
 
   it("answers anything else with the help text, without reading the spend", async () => {
-    for (const text of ["", "help", "spending"]) {
+    for (const text of ["", "help", "spending", "pause now"]) {
       const { deps: d, reads } = deps();
       const response = await handleSlackCommands(
         signed({ command: "/coworker", text, user_id: "U-admin" }),
         d,
       );
-      expect(replyText(response)).toBe(SPEND_HELP_TEXT);
+      expect(replyText(response)).toBe(HELP_TEXT);
       expect(reads()).toBe(0);
     }
   });

@@ -1,4 +1,5 @@
 import type { SpendReport } from "../../model/index.js";
+import type { PauseSwitch } from "../../pause/index.js";
 import type { SlackHandlerDeps, SlackResponse } from "./handler.js";
 import { verifySlackRequest, type SignedRequest } from "./verify.js";
 
@@ -14,10 +15,21 @@ export interface SlackCommandDeps extends SlackHandlerDeps {
    * export, so the reply stays within Slack's three seconds.
    */
   readonly requestSpendExport: (userId: string) => Promise<void>;
+  /** The kill switch (NIC-1661), which `/coworker pause` and `/coworker resume` turn on and off. */
+  readonly pauseSwitch: Pick<PauseSwitch, "pause" | "resume">;
 }
 
-export const SPEND_HELP_TEXT =
-  "Try `/coworker spend` to see this month's spend, or `/coworker spend csv` for a CSV by DM (admins only).";
+export const HELP_TEXT =
+  "Try `/coworker spend` to see this month's spend, or `/coworker spend csv` for a CSV by DM (admins only). " +
+  "Admins can stop me everywhere with `/coworker pause` and turn me back on with `/coworker resume`.";
+
+export const PAUSE_REFUSED_TEXT = "Only the coworker's admins can pause or resume it.";
+export const PAUSED_TEXT =
+  "Paused. I won't start any new turns, here or anywhere, until an admin runs `/coworker resume`. Turns already running finish.";
+export const ALREADY_PAUSED_TEXT =
+  "I was already paused. An admin can turn me back on with `/coworker resume`.";
+export const RESUMED_TEXT = "Resumed. I'm answering again.";
+export const NOT_PAUSED_TEXT = "I wasn't paused, so nothing changed.";
 
 export const SPEND_EXPORT_QUEUED_TEXT =
   "I'll send you this month's spend as a CSV by DM in a moment.";
@@ -29,13 +41,19 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * The Slack slash command endpoint (NIC-1633): verify, then answer `/coworker spend` with an
  * ephemeral reply, which only the person who typed it sees. A request that fails verification gets
- * 401 and nothing else happens. No model runs. Anything other than `spend` or `spend csv` gets the
- * help text.
+ * 401 and nothing else happens. No model runs. Anything other than `spend`, `spend csv`, `pause` or
+ * `resume` gets the help text.
  *
  * An admin (`coworker.admins`) sees the month's breakdown; anyone else sees only the total against
  * the cap. `spend csv` queues the month's CSV for an admin, which the export sends by DM
- * (NIC-1635), and is refused to anyone else. If the report can't be read or the export can't be
- * queued, the error is thrown: the caller answers with a server error, and Slack tells the person
+ * (NIC-1635), and is refused to anyone else.
+ *
+ * `pause` and `resume` turn the kill switch on and off for an admin (NIC-1661), and are refused to
+ * anyone else. A pause stops every turn that hasn't started yet, everywhere; the worker checks the
+ * switch as each turn starts.
+ *
+ * If the report can't be read, the export can't be queued or the switch can't be changed, the
+ * error is thrown: the caller answers with a server error, and Slack tells the person
  * the command failed.
  */
 export async function handleSlackCommands(
@@ -54,7 +72,14 @@ export async function handleSlackCommands(
     await deps.requestSpendExport(userId);
     return ephemeral(SPEND_EXPORT_QUEUED_TEXT);
   }
-  if (text !== "spend") return ephemeral(SPEND_HELP_TEXT);
+  if (text === "pause" || text === "resume") {
+    if (!admin) return ephemeral(PAUSE_REFUSED_TEXT);
+    if (text === "pause") {
+      return ephemeral((await deps.pauseSwitch.pause(userId)) ? PAUSED_TEXT : ALREADY_PAUSED_TEXT);
+    }
+    return ephemeral((await deps.pauseSwitch.resume()) ? RESUMED_TEXT : NOT_PAUSED_TEXT);
+  }
+  if (text !== "spend") return ephemeral(HELP_TEXT);
   const report = await deps.spendReport();
   return ephemeral(spendReportText(report, deps.capUsd, admin));
 }

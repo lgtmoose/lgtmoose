@@ -1,0 +1,50 @@
+import { randomBytes } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { runMigrations } from "../queue/index.js";
+import { dropTestDatabase } from "../testing/database.js";
+import { createPauseSwitch } from "./store.js";
+
+/** Runs the kill switch against a real Postgres, as the queue's integration test does. */
+const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
+if (adminUrl === undefined && process.env.CI === "true") {
+  throw new Error("LGTMOOSE_TEST_DATABASE_URL must be set in CI");
+}
+
+describe.skipIf(adminUrl === undefined)("the kill switch on Postgres (NIC-1661)", () => {
+  const database = `coworker_test_${randomBytes(4).toString("hex")}`;
+  let pool: pg.Pool;
+
+  beforeAll(async () => {
+    const admin = new pg.Client({ connectionString: adminUrl });
+    await admin.connect();
+    await admin.query(`create database ${database}`);
+    await admin.end();
+    const url = new URL(adminUrl ?? "");
+    url.pathname = `/${database}`;
+    await runMigrations({ connectionString: url.toString() });
+    pool = new pg.Pool({ connectionString: url.toString() });
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    await dropTestDatabase(adminUrl ?? "", database);
+  });
+
+  it("pauses and resumes, keeps who paused first, and every switch on the database agrees", async () => {
+    const one = createPauseSwitch(pool);
+    const other = createPauseSwitch(pool);
+    expect(await one.state()).toBeUndefined();
+
+    expect(await one.pause("U-admin")).toBe(true);
+    expect(await other.pause("U-other")).toBe(false);
+    const state = await other.state();
+    expect(state?.pausedBy).toBe("U-admin");
+    expect(state?.pausedAt).toBeInstanceOf(Date);
+
+    expect(await other.resume()).toBe(true);
+    expect(await one.resume()).toBe(false);
+    expect(await one.state()).toBeUndefined();
+  });
+});

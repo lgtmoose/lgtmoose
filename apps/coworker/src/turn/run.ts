@@ -76,6 +76,8 @@ export interface SpendGate {
 }
 
 export interface TurnDeps {
+  /** Whether the kill switch is on (`PauseSwitch.state`, NIC-1661). */
+  readonly paused: () => Promise<boolean>;
   readonly identity: IdentitySource;
   readonly audience: AudienceSource;
   readonly thread: ThreadReader;
@@ -102,6 +104,8 @@ export interface TurnDeps {
 }
 
 export type TurnResult =
+  /** The kill switch is on, so the turn didn't start: the thread says so. */
+  | { readonly kind: "paused" }
   | { readonly kind: "refused-asker"; readonly reason: string }
   /** The month's spend cap would be passed, so the turn didn't start: the thread says so. */
   | { readonly kind: "over-budget" }
@@ -110,18 +114,22 @@ export type TurnResult =
   | { readonly kind: "failed"; readonly stage: Stage };
 
 /**
- * Where a turn failed: checking the spend cap, reading the thread, starting the run, the loop, or
+ * Where a turn failed: checking the kill switch, checking the spend cap, reading the thread, starting the run, the loop, or
  * posting the reply.
  */
-type Stage = "budget" | "thread" | "start" | "run" | "deliver";
+type Stage = "pause" | "budget" | "thread" | "start" | "run" | "deliver";
 
 const FAILED_NOTICE = "_Something went wrong, so I stopped. Try again in a moment._";
+export const PAUSED_NOTICE =
+  "_I'm paused right now, so I can't answer. An admin can turn me back on._";
 export const OVER_BUDGET_NOTICE =
   "_I've reached this month's spending limit, so I can't answer now. An admin can raise the limit._";
 
 /**
  * Runs one chat turn from its job to its reply (NIC-1423):
  *
+ * 0. Checks the kill switch (NIC-1661). While it is on, or when it can't be read, the thread gets a
+ *    notice and nothing else happens: no one is looked up and nothing is read or spent.
  * 1. Finds who asked (`resolvePrincipal`). Anyone it refuses gets its reply in the thread, and
  *    nothing is read.
  * 2. Reserves the turn's cost cap (`caps.maxCostUsd`) from the month's spend cap. When that would
@@ -150,6 +158,18 @@ export async function runChatTurn(
     userId: job.userId,
   };
   const where: ThreadRef = { channelId: job.channelId, threadId: job.threadId };
+
+  let paused: boolean;
+  try {
+    paused = await deps.paused();
+  } catch {
+    await deps.poster.post(where, noticeReply(FAILED_NOTICE));
+    return { kind: "failed", stage: "pause" };
+  }
+  if (paused) {
+    await deps.poster.post(where, noticeReply(PAUSED_NOTICE));
+    return { kind: "paused" };
+  }
 
   const asker = await resolvePrincipal(deps.identity, account);
   if (!asker.ok) {
