@@ -2,6 +2,7 @@ import { budgetsSchema } from "@lgtmoose/config";
 import { memoryLearningStore } from "@lgtmoose/learnings";
 import { describe, expect, it } from "vitest";
 import { CALLBACK_PATH, handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
+import { TOKEN_HEADER } from "./dashboard-findings.js";
 import type { DashboardGitHub } from "./dashboard-github.js";
 import {
   SESSION_COOKIE,
@@ -891,6 +892,8 @@ describe("dashboard API", () => {
           if (org.toLowerCase() === "beta") return "member";
           return "none";
         },
+        membership: async (_token, org) => (org.toLowerCase() === "acme" ? "member" : "none"),
+        repoAccess: async (_token, repo) => (repo === "acme/web" ? "write" : "none"),
         userInstallations: async () => [
           {
             installationId: 101,
@@ -1027,7 +1030,15 @@ describe("dashboard API", () => {
     );
     expect(tampered.status).toBe(401);
 
-    // Authorized switch to Tenant B (member) refreshes TENANT_COOKIE and scopes /api/me, /api/repos, and extension context.
+    // Missing TENANT_COOKIE under active multiTenantAuth fails closed with 401 (no fallback to DEFAULT_TENANT_ID).
+    const strippedTenantCookie = await handler(
+      request("GET", "/api/me", {
+        cookies: { [SESSION_COOKIE]: cookies[SESSION_COOKIE] },
+      }),
+    );
+    expect(strippedTenantCookie.status).toBe(401);
+
+    // Authorized switch to Tenant B (member) refreshes TENANT_COOKIE and scopes /api/me, /api/repos, /api/settings, and extension context.
     const switched = await handler(
       request("POST", "/api/tenant", {
         cookies,
@@ -1059,6 +1070,62 @@ describe("dashboard API", () => {
     expect(scopedStoresCalled).toContain(TENANT_A);
     expect(scopedStoresCalled).toContain(TENANT_B);
 
+    // /api/settings honors active tenant's role via scopedBase.allowedOrgs: owner can write, member gets 403.
+    const settingsDeps: DashboardDeps = {
+      ...multiDeps,
+      settings: {
+        list: async () => [],
+        change: async () => ({ before: undefined }),
+      },
+      rateLimiter: createMemoryTenantRateLimiter({ maxRequests: 20, windowMs: 60_000 }),
+    };
+    const settingsHandler = dashboardHandler(settingsDeps);
+    const ownerSettingsGet = await settingsHandler(request("GET", "/api/settings", { cookies }));
+    expect(ownerSettingsGet.status).toBe(200);
+    const ownerSettingsPut = await settingsHandler(
+      request("PUT", "/api/settings/shadow", {
+        cookies,
+        headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" },
+        body: JSON.stringify({ value: false }),
+      }),
+    );
+    expect(ownerSettingsPut.status).toBe(200);
+    const memberSettingsPut = await settingsHandler(
+      request("PUT", "/api/settings/shadow", {
+        cookies: cookiesB,
+        headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" },
+        body: JSON.stringify({ value: false }),
+      }),
+    );
+    expect(memberSettingsPut.status).toBe(403);
+
+    // Multi-tenant TOKEN_HEADER resolves tenant by ?repo= owner or x-lgtmoose-tenant and enforces mismatch 403.
+    const cliFindingsA = await settingsHandler(
+      request("GET", "/api/findings", {
+        query: { repo: "acme/web", pr: "1" },
+        headers: { [TOKEN_HEADER]: "ghp_cliToken12345678901234567890" },
+      }),
+    );
+    expect(cliFindingsA.status).toBe(200);
+
+    const cliMismatch = await settingsHandler(
+      request("GET", "/api/findings", {
+        query: { repo: "acme/web", pr: "1" },
+        headers: {
+          [TOKEN_HEADER]: "ghp_cliToken12345678901234567890",
+          [TENANT_HEADER]: TENANT_B,
+        },
+      }),
+    );
+    expect(cliMismatch.status).toBe(403);
+
+    const cliMissingHeader = await settingsHandler(
+      request("GET", "/api/settings", {
+        headers: { [TOKEN_HEADER]: "ghp_cliToken12345678901234567890" },
+      }),
+    );
+    expect(cliMissingHeader.status).toBe(400);
+
     // Per-tenant rate limit trips 429 + Retry-After on Tenant A while Tenant B continues unimpeded.
     for (let i = 0; i < 6; i += 1) {
       await handler(request("GET", "/api/me", { cookies }));
@@ -1073,6 +1140,38 @@ describe("dashboard API", () => {
     inactiveTenants = new Set([TENANT_B]);
     const suspendedB = await handler(request("GET", "/api/repos", { cookies: cookiesB }));
     expect(suspendedB.status).toBe(403);
+
+    // Strict githubInstallationId matching ignores a stale tenant row whose installation ID doesn't match GitHub.
+    const mismatchSetup = setup({
+      allowedOrgs: [],
+      multiTenant: true,
+      github: fakeGitHub({
+        orgRole: async () => "admin",
+        userInstallations: async () => [
+          { installationId: 9999, login: "acme", repos: ["acme/web"], writeRepos: ["acme/web"] },
+        ],
+      }),
+    });
+    const mismatchHandler = dashboardHandler({
+      ...mismatchSetup.deps,
+      multiTenantAuth: {
+        listActiveTenants: async () => [
+          { tenantId: TENANT_A, githubInstallationId: 101, login: "acme", status: "active" },
+        ],
+      },
+    });
+    const mStart = await mismatchHandler(request("GET", "/api/auth/login"));
+    const mState = new URL(mStart.headers.location ?? "").searchParams.get("state") ?? "";
+    const mCookie = parseCookies(mStart.cookies)[SIGN_IN_COOKIE] ?? "";
+    const mCb = await mismatchHandler({
+      method: "GET",
+      path: CALLBACK_PATH,
+      query: { code: "oauth-code", state: mState },
+      headers: {},
+      cookies: { [SIGN_IN_COOKIE]: mCookie },
+    });
+    expect(mCb.status).toBe(302);
+    expect(mCb.headers.location).toBe("/#/signed-out?error=not-member");
   });
 });
 

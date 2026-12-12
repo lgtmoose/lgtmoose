@@ -428,7 +428,6 @@ async function resolveMultiTenantLogin(
   const activeTenants = (await deps.multiTenantAuth?.listActiveTenants()) ?? [];
   const installs = await deps.github.userInstallations?.(token, REPO_LIMIT);
   const byInstallId = new Map(installs?.map((entry) => [entry.installationId, entry]) ?? []);
-  const byLogin = new Map(installs?.map((entry) => [entry.login.toLowerCase(), entry]) ?? []);
 
   const tenants: AuthorizedTenantGrant[] = [];
   const seenTenants = new Set<string>();
@@ -440,13 +439,9 @@ async function resolveMultiTenantLogin(
   for (const tenant of activeTenants) {
     if (seenTenants.has(tenant.tenantId)) continue;
     const lowerLogin = tenant.login.toLowerCase();
-    const matchedInstall = byInstallId.get(tenant.githubInstallationId) ?? byLogin.get(lowerLogin);
-    // When userInstallations is supported by GitHub, the installation must also be visible to the user.
-    if (
-      installs !== undefined &&
-      matchedInstall === undefined &&
-      lowerLogin !== user.toLowerCase()
-    ) {
+    const matchedInstall = byInstallId.get(tenant.githubInstallationId);
+    // When userInstallations is supported by GitHub, require an exact githubInstallationId match.
+    if (installs !== undefined && matchedInstall === undefined) {
       continue;
     }
     const ghRole =
@@ -483,6 +478,111 @@ async function resolveMultiTenantLogin(
   };
 }
 
+function checkTenantRateLimit(
+  deps: DashboardDeps,
+  tenantId: string,
+): DashboardResponse | undefined {
+  if (deps.rateLimiter === undefined) return undefined;
+  const limit = deps.rateLimiter.check(tenantId, deps.now().getTime());
+  if (limit.allowed) return undefined;
+  const retryAfterSeconds = limit.retryAfterSeconds ?? 1;
+  return {
+    status: 429,
+    headers: {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8",
+      "retry-after": String(retryAfterSeconds),
+    },
+    cookies: [],
+    body: JSON.stringify({ error: "rate_limited", retryAfterSeconds }),
+  };
+}
+
+async function resolveTokenDeps(
+  given: DashboardDeps,
+  request: DashboardRequest,
+): Promise<{ ok: true; deps: DashboardDeps } | { ok: false; response: DashboardResponse }> {
+  const scopeWithShadow = async (base: DashboardDeps, tenantId?: string): Promise<DashboardDeps> =>
+    base.storeFor === undefined
+      ? base
+      : {
+          ...base,
+          store: base.storeFor({
+            live: !(await effectiveShadow(base)),
+            ...(tenantId === undefined ? {} : { tenantId }),
+          }),
+        };
+
+  if (given.multiTenant !== true || given.multiTenantAuth === undefined) {
+    return { ok: true, deps: await scopeWithShadow(given) };
+  }
+
+  const isTokenRoute =
+    (request.method === "POST" && ANSWER_PATH.test(request.path)) ||
+    (request.method === "GET" &&
+      (request.path === "/api/findings" ||
+        request.path === "/api/runs" ||
+        request.path === "/api/verify-plan")) ||
+    isSettingsRequest(request);
+  if (!isTokenRoute) {
+    return { ok: true, deps: given };
+  }
+
+  const headerTenantId = request.headers[TENANT_HEADER]?.trim();
+  const repoParam = request.query.repo?.trim().toLowerCase();
+  const activeTenants = await given.multiTenantAuth.listActiveTenants();
+
+  let targetTenant: (typeof activeTenants)[number] | undefined;
+  if (headerTenantId !== undefined && headerTenantId !== "") {
+    targetTenant = activeTenants.find((tenant) => tenant.tenantId === headerTenantId);
+    if (targetTenant === undefined) {
+      return { ok: false, response: json(403, { error: "forbidden tenant" }) };
+    }
+    if (repoParam !== undefined && repoParam !== "") {
+      const repoOwner = repoParam.split("/")[0] ?? "";
+      if (repoOwner !== targetTenant.login.toLowerCase()) {
+        return { ok: false, response: json(403, { error: "forbidden tenant" }) };
+      }
+    }
+  } else if (repoParam !== undefined && repoParam !== "") {
+    const repoOwner = repoParam.split("/")[0] ?? "";
+    targetTenant = activeTenants.find((tenant) => tenant.login.toLowerCase() === repoOwner);
+    if (targetTenant === undefined) {
+      return { ok: true, deps: given };
+    }
+  } else {
+    return {
+      ok: false,
+      response: json(400, { error: "give x-lgtmoose-tenant header in multi-tenant mode" }),
+    };
+  }
+
+  if (given.multiTenantAuth.isTenantActive !== undefined) {
+    const active = await given.multiTenantAuth.isTenantActive(targetTenant.tenantId);
+    if (!active) {
+      return { ok: false, response: json(403, { error: "tenant inactive" }) };
+    }
+  }
+
+  const limited = checkTenantRateLimit(given, targetTenant.tenantId);
+  if (limited !== undefined) return { ok: false, response: limited };
+
+  const scopedBase: DashboardDeps =
+    given.tenantDeps === undefined
+      ? {
+          ...given,
+          tenantId: targetTenant.tenantId,
+          allowedOrgs: [targetTenant.login.toLowerCase()],
+        }
+      : {
+          ...given,
+          ...given.tenantDeps(targetTenant.tenantId),
+          tenantId: targetTenant.tenantId,
+          allowedOrgs: [targetTenant.login.toLowerCase()],
+        };
+  return { ok: true, deps: await scopeWithShadow(scopedBase, targetTenant.tenantId) };
+}
+
 async function resolveActiveTenant(
   deps: DashboardDeps,
   sessionHash: string,
@@ -496,6 +596,15 @@ async function resolveActiveTenant(
   const headerTenantId = request.headers[TENANT_HEADER]?.trim();
 
   if (rawTenantCookie === undefined) {
+    if (deps.multiTenant === true && deps.multiTenantAuth !== undefined) {
+      return {
+        ok: false,
+        response: json(401, { error: "signed-out" }, [
+          clearCookie(SESSION_COOKIE),
+          clearCookie(TENANT_COOKIE),
+        ]),
+      };
+    }
     const fallbackTenantId = deps.tenantId ?? DEFAULT_TENANT_ID;
     if (
       headerTenantId !== undefined &&
@@ -1072,11 +1181,9 @@ export async function handleDashboardRequest(
   if (route === `GET ${CALLBACK_PATH}`) return callback(given, request);
   // The CLI's GitHub token (NIC-1140): only the findings list and answers, never the session.
   if (request.headers[TOKEN_HEADER] !== undefined) {
-    const tokenDeps =
-      given.storeFor === undefined
-        ? given
-        : { ...given, store: given.storeFor({ live: !(await effectiveShadow(given)) }) };
-    const viaToken = await handleTokenRequest(tokenDeps, request);
+    const tokenResolved = await resolveTokenDeps(given, request);
+    if (!tokenResolved.ok) return tokenResolved.response;
+    const viaToken = await handleTokenRequest(tokenResolved.deps, request);
     if (viaToken !== undefined) return viaToken;
   }
   if (request.method !== "GET" && !fromDashboard(request, await given.origin())) {
@@ -1100,28 +1207,16 @@ export async function handleDashboardRequest(
   if (!resolved.ok) return resolved.response;
 
   const { session, tenantId, context: tenantContext } = resolved;
-  if (given.rateLimiter !== undefined) {
-    const limit = given.rateLimiter.check(tenantId, given.now().getTime());
-    if (!limit.allowed) {
-      const retryAfterSeconds = limit.retryAfterSeconds ?? 1;
-      return {
-        status: 429,
-        headers: {
-          "cache-control": "no-store",
-          "content-type": "application/json; charset=utf-8",
-          "retry-after": String(retryAfterSeconds),
-        },
-        cookies: [],
-        body: JSON.stringify({ error: "rate_limited", retryAfterSeconds }),
-      };
-    }
-  }
+  const limited = checkTenantRateLimit(given, tenantId);
+  if (limited !== undefined) return limited;
 
   // Per-request tenant RLS scoping (NIC-1556) and shadow mode runtime setting (NIC-1408).
+  const activeOrgs =
+    tenantContext === undefined ? {} : { allowedOrgs: [tenantContext.activeTenant.login] };
   const scopedBase: DashboardDeps =
     given.tenantDeps === undefined
-      ? { ...given, tenantId }
-      : { ...given, ...given.tenantDeps(tenantId), tenantId };
+      ? { ...given, ...activeOrgs, tenantId }
+      : { ...given, ...given.tenantDeps(tenantId), ...activeOrgs, tenantId };
   const deps: DashboardDeps =
     scopedBase.storeFor === undefined
       ? scopedBase
