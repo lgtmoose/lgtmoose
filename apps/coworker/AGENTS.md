@@ -32,6 +32,7 @@ Later tickets add these folders under `src/`. The ones marked * are the security
 - `worker/`: builds the worker's turn from its settings: Slack, the people list, the tool gateway, the model, the spend cap and the turn queue (NIC-1419, NIC-1423).
 - `admin/`: the admin page.
 - `metrics/`: the worker's own CloudWatch metrics, written as embedded-metric log lines (NIC-1669).
+- `privacy/`: the privacy notice a person gets after the coworker's first posted outcome for them, sent once (NIC-1697).
 - `pause/`: the kill switch, which stops every new turn (NIC-1661), the per-channel pause for a channel made public (NIC-1673), and the channel opt-in, `/coworker on` and `/coworker off` (NIC-1687).
 
 `contracts/`* is in the security core too.

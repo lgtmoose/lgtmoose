@@ -21,6 +21,7 @@ const settings: WorkerSettings = {
   allowedTools: [],
   linkHosts: [],
   monthlyCapUsd: 100,
+  auditRetentionDays: 90,
   system: "You are the coworker.",
   caps: { maxToolCalls: 5, maxTokens: 50_000, maxMs: 30_000, maxCostUsd: 1 },
   maxToolResultChars: 10_000,

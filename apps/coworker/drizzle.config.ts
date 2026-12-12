@@ -8,6 +8,7 @@ export default defineConfig({
     "./src/identity/people-schema.ts",
     "./src/gateway/runs-schema.ts",
     "./src/pause/schema.ts",
+    "./src/privacy/schema.ts",
   ],
   out: "./migrations",
   casing: "snake_case",

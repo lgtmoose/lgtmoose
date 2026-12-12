@@ -45,6 +45,7 @@ const settings: WorkerSettings = {
   allowedTools: [],
   linkHosts: [],
   monthlyCapUsd: 100,
+  auditRetentionDays: 90,
   system: "You are the coworker.",
   caps: { maxToolCalls: 5, maxTokens: 50_000, maxMs: 30_000, maxCostUsd: 1 },
   maxToolResultChars: 10_000,
@@ -58,7 +59,8 @@ const settings: WorkerSettings = {
  * Slack as the turn sees it: a DM with the asker and the coworker, and the asker's question. With
  * `guest` the asker is a guest; with `shared` the channel is shared with another workspace; with
  * `external` the asker is from workspace T9; with `private` the channel is private; with
- * `orgInstall` the coworker's bot is installed org-wide in an Enterprise Grid (team E1ORG). Change
+ * `orgInstall` the coworker's bot is installed org-wide in an Enterprise Grid (team E1ORG); with
+ * `dmFails` a DM can't be opened. Change
  * `options` between turns to change Slack.
  */
 function fakeSlack(
@@ -68,6 +70,7 @@ function fakeSlack(
     external?: boolean;
     private?: boolean;
     orgInstall?: boolean;
+    dmFails?: boolean;
   } = {},
 ) {
   const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
@@ -106,6 +109,9 @@ function fakeSlack(
         return { ok: true, messages: [{ ts: args.ts, user: ASKER, text: "Hi there" }] };
       case "conversations.members":
         return { ok: true, members: [ASKER, BOT] };
+      case "conversations.open":
+        if (options.dmFails === true) throw new Error("conversations.open failed");
+        return { ok: true, channel: { id: "D-ana" } };
       case "chat.postMessage":
         return { ok: true, ts: "200.1" };
       default:
@@ -219,8 +225,13 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     });
 
     const posted = slack.calls.filter((c) => c.method === "chat.postMessage");
-    expect(posted).toHaveLength(1);
+    // The working message in the thread, then Ana's first answer brings the privacy notice by DM
+    // (NIC-1697).
+    expect(posted).toHaveLength(2);
     expect(posted[0]?.args).toMatchObject({ channel: "D1", thread_ts: "100.1" });
+    expect(posted[1]?.args).toMatchObject({ channel: "D-ana" });
+    expect(posted[1]?.args).not.toHaveProperty("thread_ts");
+    expect(JSON.stringify(posted[1]?.args)).toContain("How I handle what you ask me");
     const finished = slack.calls.filter((c) => c.method === "chat.update").at(-1);
     expect(finished?.args).toMatchObject({ channel: "D1", ts: "200.1" });
     expect(JSON.stringify(finished?.args)).toContain("Hello Ana");
@@ -347,5 +358,55 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     const before = reads();
     expect(await ask("C-off", "503.1")).toContain("I'm not turned on in this channel");
     expect(reads()).toBe(before);
+  });
+
+  it("sends a person the privacy notice after their first answer only, and a failed one later (NIC-1697)", async () => {
+    await pool.query("delete from coworker_turn_jobs");
+    await pool.query("delete from coworker_privacy_notices");
+    await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
+    const queue = createTurnQueue(pool, settings.queue);
+    const options = { dmFails: true };
+    const slack = fakeSlack(options);
+    const worker = composeWorker(pool, settings, {
+      slackCall: slack.call,
+      modelClient: fakeModel("Hello Ana"),
+    });
+    const ask = async (ts: string) => {
+      const from = slack.calls.length;
+      await queue.enqueue({ ...job, threadId: ts, messageId: ts }, `Ev-${ts}`);
+      await expect(
+        wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 }),
+      ).resolves.toBe("done");
+      const calls = slack.calls.slice(from);
+      return {
+        answered: JSON.stringify(calls.filter((c) => c.method === "chat.update").at(-1)?.args),
+        notices: calls.filter(
+          (c) =>
+            c.method === "chat.postMessage" &&
+            JSON.stringify(c.args).includes("How I handle what you ask me"),
+        ).length,
+      };
+    };
+
+    // The DM fails: the answer still goes out, and nothing records the notice as sent.
+    const failed = await ask("600.1");
+    expect(failed.answered).toContain("Hello Ana");
+    expect(failed.notices).toBe(0);
+    const jobs = await pool.query("select state from coworker_turn_jobs");
+    expect(jobs.rows).toEqual([{ state: "done" }]);
+
+    options.dmFails = false;
+    expect(await ask("601.1")).toEqual({
+      answered: expect.stringContaining("Hello Ana"),
+      notices: 1,
+    });
+    expect(await ask("602.1")).toEqual({
+      answered: expect.stringContaining("Hello Ana"),
+      notices: 0,
+    });
+    const rows = await pool.query(
+      "select platform, workspace_id, user_id from coworker_privacy_notices",
+    );
+    expect(rows.rows).toEqual([{ platform: "slack", workspace_id: "T1", user_id: ASKER }]);
   });
 });
