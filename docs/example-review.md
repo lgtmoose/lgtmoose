@@ -1,8 +1,21 @@
 # Example: a review's summary comment
 
-**This is an example, not a real review.** It's the summary comment as LGTMoose's renderer (`packages/summary`) writes it for the made-up pull request in its own tests, with the ticket section left out: it only appears when a ticket provider is set up (see [Ticket coverage](tickets.md)). The usage line at the end is made up too; a real review's says what its own run used ([Model usage](costs.md#model-usage)). The table of changed files is collapsed under **Files**, so the open findings come first on a large pull request; click it to see each file. A real review also posts inline comments on the lines its findings cite, a check run and a status label.
+**This is an example, not a real review.** It's the summary comment as LGTMoose's renderer (`packages/summary`) writes it for the made-up pull request in its own tests, with the ticket section left out: it only appears when a ticket provider is set up (see [Ticket coverage](tickets.md)). The usage line in **Run details** is made up too; a real review's says what its own run used ([Model usage](costs.md#model-usage)). The first line gives the decision, the open findings by severity and what the run covered. The table of changed files is collapsed under **Files**, so the open findings come first on a large pull request; click it to see each file. Run details (convention files left out, learnings applied, model usage) are collapsed at the end. A real review also posts inline comments on the lines its findings cite, a check run titled with the decision and the counts (here, "Changes requested: 3 open findings (1 blocking, 1 should fix, 1 nit)"), and a status label. Its review body starts with the same first line as the summary.
+
+On a later push, an incremental review reads only the files whose change moved since the last reviewed commit, and says so. Its first line, and the line its Changes section starts with, read for example:
+
+> **Approved** · no open findings · reviewed the changes since `abcdef123456` (2 of 42 files, +41 −3)
+>
+> Only the files whose changes moved since the last review (`abcdef123456`) are listed: 2 of 42 files the PR changes, +41 −3 in them. This run didn't read the PR's other files again.
+
+The full example:
 
 > ## LGTMoose review
+>
+> **Changes requested** · 3 open findings (1 blocking, 1 should fix, 1 nit) · reviewed the whole PR (5 files)
+>
+> - **Label:** Requires Changes
+> - 2 more findings past the per-batch limit, least severe first, weren't posted
 >
 > ### Walkthrough
 >
@@ -30,10 +43,6 @@
 > ### Review status
 >
 > - **Commit:** `0123456789ab`
-> - **Decision:** Changes requested
-> - **Label:** Requires Changes
-> - **Open findings:** 3 (1 blocking, 1 should fix, 1 nit)
->   - 2 more findings past the per-batch limit, least severe first, weren't posted
 > - **Files reviewed:** 3 (1 full review, 1 imports only, 1 moved only)
 > - **Files skipped:** 2 (1 lockfile, 1 vendored)
 > - **New code, not reviewed:** 1 file added to vendored, build or generated paths
@@ -41,11 +50,6 @@
 > - **Dependency changes to check:**
 >   - package\-lock\.json
 >     - 1 package resolves from evil\.example\.com\, not a known registry \(first at line 10\)
-> - **Convention files left out** (over the file count or total size limit): 1 file
->   - docs\/agents\/extra\.md
-> - **Convention files skipped as copies** (same rules as a file the review read): 2 files
->   - AGENTS\.md
->   - CLAUDE\.md
 > - **Rule pack problems** (check `rulepacks` in `.lgtmoose.yaml` and the files in `rules/`): 1 problem
 >   - Unknown rule pack \"typscript\"\. The built\-in packs are\: generic\, security\.
 >
@@ -57,4 +61,15 @@
 > | Should fix | src\/total\.ts:10\-12 | No test for an empty list |
 > | Nit        | src\/app\.ts:2        | Unused import             |
 >
+> <details>
+> <summary>Run details</summary>
+>
+> - **Convention files left out** (over the file count or total size limit): 1 file
+>   - docs\/agents\/extra\.md
+> - **Convention files skipped as copies** (same rules as a file the review read): 2 files
+>   - AGENTS\.md
+>   - CLAUDE\.md
+>
 > _Model usage, costs estimated at the configured tier prices: claude (48.2k in (41.0k cached), 3.1k out, est. \$0.19, billed by the vendor)_
+>
+> </details>

@@ -372,6 +372,12 @@ export interface RunManifest {
    */
   reviewedBefore?: { complete: boolean };
   /**
+   * An incremental review only: the PR's last reviewed head, which it compared with. The summary
+   * and the review body say the run reviewed the changes since it (NIC-1639). Left out by
+   * manifests from before it, whose summary says "since the last review".
+   */
+  fromSha?: string;
+  /**
    * A claims-only run a verify run asked for (`WorkflowJob.verifySettled`, NIC-1396): post makes
    * the decision again and updates the check run, the summary and the label, but posts no review.
    */
@@ -2492,6 +2498,9 @@ export async function prepare(
           }),
       ...(conversationOnly ? { conversationOnly: true as const } : {}),
       ...(reviewedBefore === undefined ? {} : { reviewedBefore }),
+      ...(prepared.kind === "incremental" && lastReviewed !== undefined
+        ? { fromSha: lastReviewed }
+        : {}),
       ...(claimsOnly && job.verifySettled === true ? { verifySettled: true as const } : {}),
       ...(resumedFrom.length === 0 ? {} : { resumedFrom }),
       ...(notices === undefined ? {} : { notices }),

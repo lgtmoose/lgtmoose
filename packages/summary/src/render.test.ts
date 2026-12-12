@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import {
   GITHUB_COMMENT_LIMIT,
   VERIFY_PLAN_SECTION_LIMIT,
+  openFindingsText,
+  renderHeadline,
   renderSummary,
   type SummaryInput,
 } from "./render.js";
@@ -91,6 +93,7 @@ function input(overrides: Partial<SummaryInput> = {}): SummaryInput {
   return {
     headSha: "0123456789abcdef0123456789abcdef01234567",
     files: [total, app, moved, lock, vendored],
+    coverage: { kind: "full" },
     plan: {
       files: [planned(total), planned(app, "mechanical", 1), planned(moved, "move", 2)],
       skipped,
@@ -183,13 +186,152 @@ describe("renderSummary", () => {
         ],
       }),
     );
-    expect(text.trimEnd().split("\n").at(-1)).toBe(
+    // The last thing in the collapsed run details.
+    const lines = text.trimEnd().split("\n");
+    expect(lines.at(-1)).toBe("</details>");
+    expect(lines.at(-3)).toBe(
       "_Model usage, costs estimated at the configured tier prices: " +
         "claude\\-max (0 in, 0 out, est. \\$0.00, person\\'s plan, 1 limit hit, 3 fallbacks) · " +
         "api\\_key\\* (123.5k in (100.0k cached), 7.9k out, est. \\$0.42, billed by the vendor) · " +
         "gone (10 in, 2 out, est. < \\$0.01, payer unknown) · " +
         "author\\'s credential (1.0k in (900 cached), 100 out, est. \\$0.01, 1 limit hit, 1 fallback)_",
     );
+  });
+
+  // NIC-1639: the first line says the decision, the open findings and what the run covered.
+  it("leads with the decision, the open findings and a full review's coverage", () => {
+    const text = renderSummary(input());
+    expect(text.split("\n").slice(0, 3)).toEqual([
+      "## LGTMoose review",
+      "",
+      "**Changes requested** · 3 open findings (1 blocking, 1 should fix, 1 nit) · reviewed the whole PR (5 files)",
+    ]);
+    expect(text.indexOf("- **Label:** Requires Changes")).toBeLessThan(
+      text.indexOf("### Walkthrough"),
+    );
+  });
+
+  it("says an incremental run read only the changes since the last reviewed commit", () => {
+    const changed = file("src/total.ts", { hunks: [hunk(41, 3)] });
+    const changes = {
+      files: [changed],
+      plan: { files: [planned(changed)], skipped: [] },
+      findings: [],
+      decision: { event: "APPROVE" as const, label: "Approved" },
+    };
+    const text = renderSummary(
+      input({
+        ...changes,
+        coverage: {
+          kind: "incremental",
+          since: "abcdef1234567890abcdef1234567890abcdef12",
+          prFiles: 42,
+        },
+      }),
+    );
+    expect(text).toContain(
+      "\n**Approved** · no open findings · reviewed the changes since `abcdef123456` (1 of 42 files, +41 −3)\n",
+    );
+    expect(text).toContain(
+      "Only the files whose changes moved since the last review (`abcdef123456`) are listed: 1 of 42 files the PR changes, +41 −3 in them. This run didn't read the PR's other files again.",
+    );
+    expect(text).not.toContain("1 file changed");
+    // Without the commit or the PR's total, it says what it knows.
+    const vague = renderSummary(input({ ...changes, coverage: { kind: "incremental" } }));
+    expect(vague).toContain("· reviewed the changes since the last review (1 file, +41 −3)");
+    // A commit that isn't a SHA is escaped as text.
+    expect(
+      renderSummary(input({ ...changes, coverage: { kind: "incremental", since: "<b>x" } })),
+    ).toContain("since \\<b\\>x (1 file");
+  });
+
+  it("says a claims-only recheck reviewed no code", () => {
+    const text = renderSummary(input({ coverage: { kind: "recheck" } }));
+    expect(text).toContain("· rechecked fix claims only, no code reviewed\n");
+    expect(text).toContain(
+      "This run reviewed no code: it only rechecked fix claims on a commit reviewed before. 5 files changed",
+    );
+  });
+
+  it("leaves coverage out of the first line when it isn't given", () => {
+    const without = input();
+    delete without.coverage;
+    const text = renderSummary(without);
+    expect(text).toContain(
+      "\n**Changes requested** · 3 open findings (1 blocking, 1 should fix, 1 nit)\n",
+    );
+    expect(text).toContain("5 files changed, +246 −14.");
+  });
+
+  it("counts open findings by severity in plain text", () => {
+    expect(openFindingsText({ blocking: 0, should_fix: 0, nit: 0 })).toBe("no open findings");
+    expect(openFindingsText({ blocking: 2, should_fix: 0, nit: 0 })).toBe("2 blocking findings");
+    expect(openFindingsText({ blocking: 0, should_fix: 1, nit: 0 })).toBe("1 should-fix finding");
+    expect(openFindingsText({ blocking: 0, should_fix: 0, nit: 3 })).toBe("3 nits");
+    expect(openFindingsText({ blocking: 1, should_fix: 0, nit: 1 })).toBe(
+      "2 open findings (1 blocking, 1 nit)",
+    );
+  });
+
+  it("gives the same headline the summary leads with", () => {
+    const text = renderSummary(input());
+    expect(text).toContain(`\n${renderHeadline(input())}\n`);
+  });
+
+  it("collapses run details: convention files, learnings and usage, in that order", () => {
+    const text = renderSummary(
+      input({
+        learningsApplied: ["one"],
+        usage: [
+          {
+            providerId: "claude",
+            runs: 1,
+            inputTokens: 10,
+            cachedInputTokens: 0,
+            outputTokens: 2,
+            costUsd: 0.01,
+            limitHits: 0,
+            fallbacks: 0,
+            payer: "billed by the vendor",
+          },
+        ],
+        commandHandle: "lgtmoose-acme",
+      }),
+    );
+    const open = text.indexOf("<details>\n<summary>Run details</summary>\n\n");
+    const close = text.indexOf("\n\n</details>", open);
+    expect(open).toBeGreaterThan(text.indexOf("### Ticket coverage"));
+    for (const part of [
+      "**Convention files left out**",
+      "skipped as copies",
+      "_Applied 1 learning",
+      "_Model usage",
+    ]) {
+      const at = text.indexOf(part);
+      expect(at).toBeGreaterThan(open);
+      expect(at).toBeLessThan(close);
+    }
+    // The pointer to the commands stays in view.
+    expect(text.indexOf("_Commands:")).toBeGreaterThan(close);
+    // Nothing to put in it: no block.
+    const bare = renderSummary(input({ conventionFilesOmitted: [], conventionFilesCopies: [] }));
+    expect(bare).not.toContain("Run details");
+  });
+
+  it("closes a collapsed block the last-resort cut leaves open", () => {
+    const text = renderSummary(
+      input({
+        walkthrough: "",
+        conventionFilesOmitted: Array.from(
+          { length: 25 },
+          (_, i) => `docs/${"x".repeat(150)}-${i}.md`,
+        ),
+      }),
+      { maxLength: 4_500 },
+    );
+    expect(text.length).toBeLessThanOrEqual(4_500);
+    expect(text).toContain("<summary>Run details</summary>");
+    expect(text).toContain("\n\n</details>\n\n_The rest of this comment was cut");
   });
 
   it("has no usage line for a run with no recorded usage", () => {
@@ -426,7 +568,7 @@ describe("renderSummary", () => {
       }),
     );
     expect(text).toContain(
-      "**Decision:** Commented, no approval\n  - The head moved during the run\\.",
+      "**Commented, no approval** · 3 open findings (1 blocking, 1 should fix, 1 nit) · reviewed the whole PR (5 files)\n\n- The head moved during the run\\.\n- **Label:** Ready for Review",
     );
     expect(text).toContain("no Approved label");
   });
@@ -443,7 +585,14 @@ describe("renderSummary", () => {
     // Every <, ! and [ from the untrusted text is backslash-escaped; the only HTML is the file
     // table's own fixed lines.
     const html = text.split("\n").filter((line) => /(^|[^\\])<[a-z/]/i.test(line));
-    expect(html).toEqual(["<details>", "<summary>Files</summary>", "</details>"]);
+    expect(html).toEqual([
+      "<details>",
+      "<summary>Files</summary>",
+      "</details>",
+      "<details>",
+      "<summary>Run details</summary>",
+      "</details>",
+    ]);
     expect(text).not.toMatch(/(^|[^\\])!\[/m);
     expect(text).toContain("x \\| y \\<\\/details\\>\\<img src\\=x\\> \\@\u2060octocat \\#\u20601");
     expect(text).toContain("src\\/a\\|b\\.ts:9");
@@ -489,6 +638,7 @@ describe("renderSummary", () => {
     // The only <summary> is the fixed one around the whole table; folders get headings.
     expect(text.split("\n").filter((line) => line.includes("<summary>"))).toEqual([
       "<summary>Files</summary>",
+      "<summary>Run details</summary>",
     ]);
   });
 
@@ -518,7 +668,7 @@ describe("renderSummary", () => {
     const text = renderSummary(input({ files, plan: { files: [], skipped: [] } }));
     expect(text).toContain("3000 files changed");
     expect(text).toMatch(/Left out to stay under GitHub's comment size limit: .*the file table/);
-    expect(text).not.toContain("<details>");
+    expect(text).not.toContain("<summary>Files</summary>");
   });
 
   it("keeps the outcome when even the least detailed comment is long", () => {
@@ -544,8 +694,9 @@ describe("renderSummary", () => {
       }),
     );
     expect(text.length).toBeLessThanOrEqual(GITHUB_COMMENT_LIMIT);
-    expect(text).toContain("**Decision:** Commented, no approval");
-    expect(text).toContain("**Open findings:** 3");
+    expect(text).toContain(
+      "## LGTMoose review\n\n**Commented, no approval** · 3 open findings (1 blocking, 1 should fix, 1 nit)",
+    );
     expect(text).toContain("…and 50 more files");
     expect(text.endsWith("…\n")).toBe(false);
   });
@@ -553,7 +704,7 @@ describe("renderSummary", () => {
   it("cuts whole lines from the end as a last resort, and says so", () => {
     const text = renderSummary(input(), { maxLength: 900 });
     expect(text.length).toBeLessThanOrEqual(900);
-    expect(text).toContain("**Decision:** Changes requested");
+    expect(text).toContain("**Changes requested** · 3 open findings");
     expect(text).toContain(
       "The rest of this comment was cut to stay under GitHub's comment size limit.",
     );
@@ -630,7 +781,7 @@ describe("renderSummary", () => {
     );
     expect(text.length).toBeLessThanOrEqual(GITHUB_COMMENT_LIMIT);
     expect(text).toContain("Left out to stay under GitHub's comment size limit:");
-    expect(text).toContain("**Open findings:** 2000 (2000 blocking, 0 should fix, 0 nit)");
+    expect(text).toContain("**Changes requested** · 2000 blocking findings");
   });
 
   it("caps long lists of skipped new code", () => {

@@ -2882,6 +2882,43 @@ describe("later runs", { timeout: 30_000 }, () => {
     expect(promptOf(h, prepared.runId)).not.toContain("src/total.ts");
   });
 
+  // NIC-1639: the summary, the review body and the check run lead with the decision and counts,
+  // and an incremental run says it read only the changes since the last reviewed commit.
+  it("says what each run covered, with the open findings' counts", async () => {
+    const h = harness();
+    await addOther();
+    const { prepared: one } = await review(h, 1, [finding()]);
+    const full = `**Changes requested** · 1 blocking finding · reviewed the whole PR (`;
+    const summaryOf = () => String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+    expect(summaryOf()).toContain(`## LGTMoose review\n\n${full}`);
+    const [firstReview] = shadowRecords(h.objects, "review");
+    expect(String(firstReview?.body)).toMatch(
+      /^\*\*Changes requested\*\* · 1 blocking finding · reviewed the whole PR \(\d+ files\)\n\nLGTMoose found problems that should be fixed before merging\./,
+    );
+    expect(shadowRecords(h.objects, "check-run").at(-1)).toMatchObject({
+      title: "Changes requested: 1 blocking finding",
+    });
+    const first = headSha;
+    headSha = await commit({ "src/other.ts": "export const rate = 4;\n" }, "again");
+
+    const { prepared } = await review(h, 2);
+
+    const manifest = JSON.parse(
+      h.objects.get(runKeys(prepared.runId).prepared) ?? "",
+    ) as RunManifest;
+    expect(manifest.fromSha).toBe(first);
+    expect(JSON.parse(h.objects.get(runKeys(one.runId).prepared) ?? "")).not.toHaveProperty(
+      "fromSha",
+    );
+    expect(summaryOf()).toContain(
+      `**Changes requested** · 1 blocking finding · reviewed the changes since \`${first.slice(0, 12)}\` (1 of 2 files, +`,
+    );
+    expect(summaryOf()).toContain("Only the files whose changes moved since the last review");
+    expect(shadowRecords(h.objects, "check-run").at(-1)).toMatchObject({
+      title: "Changes requested: 1 blocking finding",
+    });
+  });
+
   it("posts no review when nothing new is found, but records the head and keeps the decision", async () => {
     const h = harness();
     await addOther();
