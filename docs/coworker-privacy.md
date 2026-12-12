@@ -20,21 +20,21 @@ The question and its thread go to the model provider for that turn (`coworker.mo
 
 ## The notice
 
-After the coworker first answers a person, it sends them a short DM. It says what it reads and keeps, and for how long: the audit log's time is the deployment's `coworker.auditRetentionDays`. It tells them to ask a workspace admin for an export or a delete, and links to this page. It goes once per person; if the DM fails, their next answered question sends it again.
+The first time a person's question reaches the model, the coworker sends them a short DM, after its reply, whether or not it could answer. It says what it reads and keeps, and for how long: the audit log's time is the deployment's `coworker.auditRetentionDays`. It tells them to ask a workspace admin for an export or a delete, and links to this page. It names the main things it keeps, not all of them; this page has the full list. It goes once per person; if the DM fails, their next question that reaches the model sends it again.
 
 ## What it keeps
 
 In its database:
 
-| What               | About a person                                                                      | How long                                                                                  |
-| ------------------ | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| The people list    | Email and name, added by an admin                                                   | Until an admin removes them                                                               |
-| The tool audit log | When they called which tool, the arguments' names (never their values), the outcome | `coworker.auditRetentionDays`, 90 days by default                                         |
-| Run records        | Their Slack user id and the tools a turn may call                                   | Until the turn's token expires, and at most a day more                                    |
-| Spend rows         | Their Slack user id, the channel, and what each turn cost                           | The user id is blanked after 13 months; the cost and channel stay, so totals still add up |
-| The turn queue     | Slack ids of the asker, the channel, the thread and the message                     | About a week from the question, once the turn has ended                                   |
-| Channel switches   | Who turned the coworker on in a channel, and who paused it everywhere               | While it is on in that channel, and while it is paused                                    |
-| Privacy notices    | That they were sent the privacy notice, and when                                    | While the deployment runs, so the notice goes out once                                    |
+| What               | About a person                                                                                   | How long                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| The people list    | Email and name, added by an admin                                                                | Until an admin removes them                                                               |
+| The tool audit log | When they called which tool, the arguments' names (never their values), the outcome              | `coworker.auditRetentionDays`, 90 days by default                                         |
+| Run records        | Their Slack user id and the tools a turn may call                                                | Until the turn's token expires, and at most a day more                                    |
+| Spend rows         | Their Slack user id, the channel, and what each turn cost                                        | The user id is blanked after 13 months; the cost and channel stay, so totals still add up |
+| The turn queue     | Slack ids of the asker, the channel, the thread and the message                                  | About a week from the question, once the turn has ended                                   |
+| Channel switches   | Who turned the coworker on in a channel, and who paused it everywhere                            | While it is on in that channel, and while it is paused                                    |
+| Privacy notices    | Their Slack user and workspace ids, and when the notice was claimed for them, just before the DM | While the deployment runs, so the notice goes out once                                    |
 
 A daily job deletes and blanks rows as they age.
 

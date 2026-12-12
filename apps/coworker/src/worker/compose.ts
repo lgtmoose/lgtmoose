@@ -117,7 +117,7 @@ export interface ComposedWorker {
  * Builds the worker's turn from its settings (NIC-1419, NIC-1423): Slack for the asker, the thread,
  * the audience and posting; the people list for identity; the tool gateway over the team's sources
  * with the excluded tools left out; the model; the spend cap and its alerts; the turn queue; and the
- * privacy notice a person gets after their first answer (NIC-1697). Nothing connects
+ * privacy notice a person gets after their first question that reaches the model (NIC-1697). Nothing connects
  * until a turn runs.
  *
  * Throws a RangeError when a turn's cost cap is more than the monthly cap, which would refuse
@@ -270,8 +270,10 @@ export function composeWorker(
           [METRIC_NAMES.turnSeconds]: { value: (at - startedAt) / 1000, unit: "Seconds" },
         });
       }
-      // A person's first answered question also sends them the privacy notice, after the reply
-      // (NIC-1697). A failure is logged and doesn't change the turn's result.
+      // A person's first question that reached the model also sends them the privacy notice, after
+      // the reply (NIC-1697): `answered` covers a loop that failed or a reply refused delivery
+      // too, since the question was still processed. A failure is logged and doesn't change the
+      // turn's result. Its Slack calls come out of the worker's `FINISH_MS`.
       if (result.kind === "answered") {
         await privacyNotice
           .sendOnce({ platform: job.platform, workspaceId: job.workspaceId, userId: job.userId })
