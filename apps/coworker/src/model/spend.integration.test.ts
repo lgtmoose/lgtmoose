@@ -180,4 +180,28 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     expect(period).toMatch(/^\d{4}-\d{2}$/);
     expect(turns).toEqual([]);
   });
+
+  it("sums each UTC day of the month, a running turn at its reservation (NIC-1636)", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 10 });
+    const month = `to_char(now() at time zone 'UTC', 'YYYY-MM')`;
+    await pool.query(
+      `insert into coworker_spend
+         (period, workspace_id, channel_id, reserved_usd, cost_usd, created_at)
+       values
+         (${month}, 'T1', 'C1', 1, 0.5, (${month} || '-01T23:59:00Z')::timestamptz),
+         (${month}, 'T1', 'C1', 1, null, (${month} || '-02T00:00:00Z')::timestamptz),
+         (${month}, 'T1', 'C2', 2, 0.25, (${month} || '-02T12:00:00Z')::timestamptz),
+         ('2000-01', 'T1', 'C1', 5, 5, '2000-01-02T12:00:00Z')`,
+    );
+    const days = await budget.daily();
+    const period = (await budget.report()).period;
+    expect(days).toEqual([
+      { day: `${period}-01`, costUsd: 0.5, turns: 1 },
+      { day: `${period}-02`, costUsd: 1.25, turns: 2 },
+    ]);
+  });
+
+  it("has no days for a month without turns", async () => {
+    expect(await createSpendBudget(pool, { capUsd: 10 }).daily()).toEqual([]);
+  });
 });

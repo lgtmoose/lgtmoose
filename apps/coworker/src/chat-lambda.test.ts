@@ -78,14 +78,18 @@ function deps(
     makePool: () =>
       ({
         on: () => undefined,
-        // The spend report's reads (`/coworker spend`, NIC-1633).
+        // The spend report's reads (`/coworker spend`, NIC-1633) and the admin page's days.
         query: async (text: string) => {
           if (pool.down) throw new Error("no database in this test");
-          return {
-            rows: text.includes("count(*)")
-              ? [{ period: "2027-01", as_of: now, settled: 10, open: null, turns: "3" }]
-              : [],
-          };
+          if (text.includes("YYYY-MM-DD")) {
+            return { rows: [{ day: "2027-01-04", cost_usd: 10, turns: "3" }] };
+          }
+          if (text.includes("count(*)")) {
+            return {
+              rows: [{ period: "2027-01", as_of: now, settled: 10, open: null, turns: "3" }],
+            };
+          }
+          return { rows: [] };
         },
         connect: async () => {
           if (pool.down) throw new Error("no database in this test");
@@ -397,8 +401,8 @@ describe("createChatHandler", () => {
       expect(await handle(page(ADMIN_ROUTES.page))).toMatchObject({ statusCode: 404 });
     });
 
-    it("signs a listed admin in with Slack and shows the page", async () => {
-      const { all } = deps(withClient);
+    it("signs a listed admin in with Slack, shows the page and queues the CSV", async () => {
+      const { all, exports } = deps(withClient);
       const claims = (nonce: string) => ({
         iss: "https://slack.com",
         aud: "client-id",
@@ -440,6 +444,16 @@ describe("createChatHandler", () => {
       );
       expect(shown.statusCode).toBe(200);
       expect(shown.body).toContain("U0ADMIN");
+      expect(shown.body).toContain("$10.00</strong> of the $50.00 monthly limit");
+
+      const exported = await handle({
+        ...page(ADMIN_ROUTES.exportCsv, "", [cookie(back.cookies, SESSION_COOKIE)]),
+        requestContext: { http: { method: "POST" }, domainName: "chat.example.com" },
+      } as unknown as APIGatewayProxyEventV2);
+      expect(exported).toMatchObject({ statusCode: 303 });
+      expect(exports).toEqual([
+        { queueUrl: "https://sqs.example/exports", body: JSON.stringify({ userId: "U0ADMIN" }) },
+      ]);
       expect(shown.headers).toMatchObject({ "content-type": "text/html; charset=utf-8" });
     });
 

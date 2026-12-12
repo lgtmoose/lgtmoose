@@ -205,6 +205,7 @@ describe("the coworker stack", () => {
       "GET /admin",
       "GET /admin/callback",
       "GET /admin/sign-in",
+      "POST /admin/export",
       "POST /admin/sign-out",
       "POST /slack/commands",
       "POST /slack/events",

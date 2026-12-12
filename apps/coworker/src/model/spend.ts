@@ -54,6 +54,15 @@ export interface SpendTurn {
   readonly costUsd: number | null;
 }
 
+/** One UTC day's spend this month, for the admin page (NIC-1636). */
+export interface DaySpend {
+  /** The day in UTC, as `YYYY-MM-DD`. */
+  readonly day: string;
+  /** What the day's turns cost, a running turn at its full reservation. */
+  readonly costUsd: number;
+  readonly turns: number;
+}
+
 /** The month so far, for `/coworker spend` (NIC-1633). */
 export interface SpendReport {
   /** The calendar month in UTC, as `YYYY-MM`. */
@@ -249,6 +258,21 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
           costUsd: r.cost_usd,
         })),
       };
+    },
+
+    /**
+     * Each UTC day of this month that had a turn, oldest first, by when the turn started. A running
+     * turn counts at its full reservation, as in `report`. Days without a turn are left out.
+     */
+    async daily(): Promise<DaySpend[]> {
+      const result = await pool.query<{ day: string; cost_usd: number; turns: string }>(
+        `select to_char(created_at at time zone 'UTC', 'YYYY-MM-DD') as day,
+           sum(coalesce(cost_usd, reserved_usd))::double precision as cost_usd,
+           count(*) as turns
+         from coworker_spend where period = ${PERIOD}
+         group by day order by day`,
+      );
+      return result.rows.map((r) => ({ day: r.day, costUsd: r.cost_usd, turns: Number(r.turns) }));
     },
 
     /** This month's turns, oldest first, with the month they are for. */

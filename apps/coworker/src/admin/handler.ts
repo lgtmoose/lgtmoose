@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { errorText } from "../deployed.js";
+import type { DaySpend, SpendReport } from "../model/index.js";
 import {
   clearCookie,
   escapeHtml,
@@ -17,6 +19,7 @@ import {
   type SignedInPerson,
   type SlackClient,
 } from "./slack-sign-in.js";
+import { USAGE_STYLES, usageHtml } from "./usage-page.js";
 
 /** The admin page's paths, as the stack routes them (`coworker-stack.ts`). */
 export const ADMIN_ROUTES = {
@@ -24,6 +27,7 @@ export const ADMIN_ROUTES = {
   signIn: "/admin/sign-in",
   callback: "/admin/callback",
   signOut: "/admin/sign-out",
+  exportCsv: "/admin/export",
 } as const;
 
 /** How long a session lasts before signing in again. */
@@ -57,6 +61,13 @@ export interface AdminDeps {
   now(): Date;
   /** Trades Slack's code for who signed in (`exchangeCode`). */
   readonly exchange: (code: string, redirectUri: string, nonce: string) => Promise<SignedInPerson>;
+  /** `coworker.monthlyCapUsd`. */
+  readonly capUsd: number;
+  /** The month so far and each day's spend (`SpendBudget.report`, `SpendBudget.daily`). */
+  readonly spendReport: (top: number) => Promise<SpendReport>;
+  readonly dailySpend: () => Promise<readonly DaySpend[]>;
+  /** Queues the month's CSV for this admin, sent by DM (NIC-1635). */
+  readonly requestSpendExport: (userId: string) => Promise<void>;
 }
 
 const SessionSchema = z.object({ userId: z.string(), exp: z.number() });
@@ -65,8 +76,13 @@ const SignInSchema = z.object({ state: z.string(), nonce: z.string(), exp: z.num
 /**
  * The admin page (NIC-1636), behind "Sign in with Slack". Only `coworker.admins` get a session,
  * and the page checks the list again on every request: taking someone off it locks them out once
- * the change is deployed. The session is a signed cookie holding the Slack user id and its expiry; signing out
- * clears it in that browser only, and the cookie stops working after `SESSION_HOURS` either way.
+ * the change is deployed. The session is a signed cookie holding the Slack user id and its
+ * expiry; signing out clears it in that browser only, and the cookie stops working after
+ * `SESSION_HOURS` either way.
+ *
+ * The page shows the month's spend (`usageHtml`). Its one form that changes something, the CSV
+ * export, is a POST that only the session cookie authorizes; SameSite=Lax keeps other sites'
+ * forms from sending that cookie.
  */
 export async function handleAdmin(request: AdminRequest, deps: AdminDeps): Promise<AdminResponse> {
   const route = `${request.method} ${request.path}`;
@@ -77,6 +93,8 @@ export async function handleAdmin(request: AdminRequest, deps: AdminDeps): Promi
       return startSignIn(request, deps);
     case `GET ${ADMIN_ROUTES.callback}`:
       return finishSignIn(request, deps);
+    case `POST ${ADMIN_ROUTES.exportCsv}`:
+      return exportCsv(request, deps);
     case `POST ${ADMIN_ROUTES.signOut}`:
       return page(200, "Signed out", "<p>You're signed out.</p>" + signInLink(), [
         clearCookie(SESSION_COOKIE),
@@ -93,15 +111,40 @@ export function sessionUser(request: AdminRequest, deps: AdminDeps): string | un
   return session.data.userId;
 }
 
-function showPage(request: AdminRequest, deps: AdminDeps): AdminResponse {
+async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminResponse> {
   const userId = sessionUser(request, deps);
   if (userId === undefined) return redirect(ADMIN_ROUTES.signIn);
   if (!deps.admins.has(userId)) return refused(userId, [clearCookie(SESSION_COOKIE)]);
+  let report: SpendReport;
+  let days: readonly DaySpend[];
+  try {
+    [report, days] = await Promise.all([deps.spendReport(10), deps.dailySpend()]);
+  } catch (error) {
+    console.error("coworker: the admin page couldn't read the spend", errorText(error));
+    return page(500, "Coworker usage", "<p>The spend couldn't be read. Try again shortly.</p>");
+  }
+  const notice =
+    request.query.get("export") === "queued"
+      ? "<p><strong>This month's CSV is on its way to you in Slack.</strong></p>"
+      : "";
   return page(
     200,
-    "Coworker admin",
-    `<p>Signed in as <code>${escapeHtml(userId)}</code>.</p>${signOutForm()}`,
+    "Coworker usage",
+    `<p>Signed in as <code>${escapeHtml(userId)}</code>.</p>${notice}${usageHtml({ report, days, capUsd: deps.capUsd }, exportForm())}${signOutForm()}`,
   );
+}
+
+async function exportCsv(request: AdminRequest, deps: AdminDeps): Promise<AdminResponse> {
+  const userId = sessionUser(request, deps);
+  if (userId === undefined) return redirect(ADMIN_ROUTES.signIn, [], 303);
+  if (!deps.admins.has(userId)) return refused(userId, [clearCookie(SESSION_COOKIE)]);
+  try {
+    await deps.requestSpendExport(userId);
+  } catch (error) {
+    console.error("coworker: the admin page couldn't queue a spend export", errorText(error));
+    return page(500, "Coworker usage", "<p>The CSV couldn't be requested. Try again shortly.</p>");
+  }
+  return redirect(`${ADMIN_ROUTES.page}?export=queued`, [], 303);
 }
 
 function startSignIn(request: AdminRequest, deps: AdminDeps): AdminResponse {
@@ -168,6 +211,10 @@ function signInLink(): string {
   return `<p><a href="${ADMIN_ROUTES.signIn}">Sign in with Slack</a></p>`;
 }
 
+function exportForm(): string {
+  return `<form method="post" action="${ADMIN_ROUTES.exportCsv}"><button type="submit">Send me this month's CSV</button></form>`;
+}
+
 function signOutForm(): string {
   return `<form method="post" action="${ADMIN_ROUTES.signOut}"><button type="submit">Sign out</button></form>`;
 }
@@ -182,7 +229,7 @@ const PAGE_HEADERS = {
 } as const;
 
 function page(status: number, title: string, body: string, cookies: string[] = []): AdminResponse {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem}</style></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem}${USAGE_STYLES}</style></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`;
   return {
     status,
     headers: { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8" },
@@ -191,6 +238,7 @@ function page(status: number, title: string, body: string, cookies: string[] = [
   };
 }
 
-function redirect(location: string, cookies: string[] = []): AdminResponse {
-  return { status: 302, headers: { ...PAGE_HEADERS, location }, cookies, body: "" };
+/** A redirect: 302, or 303 after a POST so the browser follows it with a GET. */
+function redirect(location: string, cookies: string[] = [], status = 302): AdminResponse {
+  return { status, headers: { ...PAGE_HEADERS, location }, cookies, body: "" };
 }
