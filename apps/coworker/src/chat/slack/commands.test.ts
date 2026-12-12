@@ -200,15 +200,16 @@ describe("handleSlackCommands (NIC-1633)", () => {
           d,
         ),
       );
-    onChannels.delete("C-public");
+    // C-public and C-was-private start off: only C-on is on.
     expect(await say("C-public")).toBe(`${ALLOWED_TEXT} ${STILL_OFF_TEXT}`);
     expect(await say("C-public")).toBe(`${NOT_CHANNEL_PAUSED_TEXT} ${STILL_OFF_TEXT}`);
+    expect(await say("C-was-private")).toBe(`${PAUSE_CLEARED_TEXT} ${STILL_OFF_TEXT}`);
     onChannels.add("C-public");
     expect(await say("C-public")).toBe(NOT_CHANNEL_PAUSED_TEXT);
     // A DM or group DM is never paused and always on: nothing is read or changed.
     expect(await say("D1", "directmessage")).toBe(NOT_CHANNEL_PAUSED_TEXT);
     expect(await say("G1", "mpdm-a--b-1")).toBe(NOT_CHANNEL_PAUSED_TEXT);
-    expect(allowed).toEqual(["C-public", "C-public", "C-public"]);
+    expect(allowed).toEqual(["C-public", "C-public", "C-was-private", "C-public"]);
   });
 
   it("lets an admin pause and resume the coworker (NIC-1661)", async () => {

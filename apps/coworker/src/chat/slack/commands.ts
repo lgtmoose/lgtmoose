@@ -125,18 +125,18 @@ export async function handleSlackCommands(
       ? { result: "none" as const, enabled: true }
       : await deps.channelPauses.allow(channelId);
     if (result !== "none") {
-      console.warn("coworker: an admin lifted the coworker's pause in a channel", {
+      console.warn("coworker: an admin ran /coworker allow in a channel", {
         channel: channelId,
         by: userId,
         result,
       });
     }
-    const text = {
+    const reply = {
       lifted: ALLOWED_TEXT,
       cleared: PAUSE_CLEARED_TEXT,
       none: NOT_CHANNEL_PAUSED_TEXT,
     }[result];
-    return ephemeral(enabled ? text : `${text} ${STILL_OFF_TEXT}`);
+    return ephemeral(enabled ? reply : `${reply} ${STILL_OFF_TEXT}`);
   }
   if (text === "on" || text === "off") {
     if (!admin) return ephemeral(SWITCH_REFUSED_TEXT);
