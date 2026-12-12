@@ -476,7 +476,7 @@ Lgtmoose-Coworker/TurnQueueF39484FE UpdateReplacePolicy "Delete"
 Lgtmoose-Coworker/TurnQueueF39484FE VisibilityTimeout 300
 Lgtmoose-Coworker/TurnQueuePolicy45CD896E PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:TurnQueueF39484FE.Arn⟫"}
 Lgtmoose-Coworker/TurnQueuePolicy45CD896E Queues ["⟪Ref:TurnQueueF39484FE⟫"]
-Lgtmoose-Coworker/TurnQueueWaitAlarmD1E38F90 AlarmDescription "In three 5-minute periods in a row, a turn the coworker could start had waited more than 180 seconds in the queue: the turn limit is too low for the traffic, or the worker is short of capacity."
+Lgtmoose-Coworker/TurnQueueWaitAlarmD1E38F90 AlarmDescription "In three 5-minute periods in a row, a turn the coworker could start had been queued more than 180 seconds, counted from its first try: the turn limit is too low for the traffic, or the worker is short of capacity."
 Lgtmoose-Coworker/TurnQueueWaitAlarmD1E38F90 ComparisonOperator "GreaterThanThreshold"
 Lgtmoose-Coworker/TurnQueueWaitAlarmD1E38F90 Dimensions [{"Name":"Function","Value":"⟪Ref:TurnWorkerBFD12EDF⟫"}]
 Lgtmoose-Coworker/TurnQueueWaitAlarmD1E38F90 EvaluationPeriods 3
