@@ -4,6 +4,7 @@ import {
   DASHBOARD_REPORT_VIEW,
   DASHBOARD_VERIFY_PLAN_VIEW,
   DEFAULT_TENANT_ID,
+  TENANT_SETTING,
   assertTenantId,
   withTenant,
 } from "@lgtmoose/db";
@@ -63,8 +64,47 @@ export async function signingKey(dir: string): Promise<Buffer> {
   return Buffer.from(value, "utf8");
 }
 
-type ReportPool = { query(text: string): Promise<{ rows: { body: Buffer }[] }> };
-type PlanPool = { query(text: string, values: unknown[]): Promise<{ rows: { body: Buffer }[] }> };
+interface PoolClientLike {
+  query(text: string, values?: unknown[]): Promise<{ rows: { body: Buffer }[] }>;
+  release(destroy?: boolean): void;
+}
+type ReportPool = {
+  query(text: string): Promise<{ rows: { body: Buffer }[] }>;
+  connect?: () => Promise<PoolClientLike>;
+};
+type PlanPool = {
+  query(text: string, values: unknown[]): Promise<{ rows: { body: Buffer }[] }>;
+  connect?: () => Promise<PoolClientLike>;
+};
+
+async function queryPoolWithTenant(
+  pool: ReportPool | PlanPool,
+  tenantId: string,
+  text: string,
+  values?: unknown[],
+): Promise<{ body: Buffer }[]> {
+  if (typeof pool.connect !== "function") {
+    return (await pool.query(text, values ?? [])).rows;
+  }
+  const client = await pool.connect();
+  let broken = false;
+  try {
+    await client.query("begin");
+    await client.query("select set_config($1, $2, true)", [TENANT_SETTING, tenantId]);
+    const result = await client.query(text, values);
+    await client.query("commit");
+    return result.rows;
+  } catch (error) {
+    try {
+      await client.query("rollback");
+    } catch {
+      broken = true;
+    }
+    throw error;
+  } finally {
+    client.release(broken);
+  }
+}
 
 /**
  * The feedback report, read through the view of that one artifact the dashboard's login may
@@ -85,7 +125,7 @@ export function viewFeedbackReport(
             )) as unknown as { rows: { body: Buffer }[] };
             return result.rows;
           })
-        : (await source.query(`select body from ${DASHBOARD_REPORT_VIEW}`)).rows;
+        : await queryPoolWithTenant(source, tenantId, `select body from ${DASHBOARD_REPORT_VIEW}`);
     const row = rows[0];
     return row === undefined ? undefined : (JSON.parse(row.body.toString("utf8")) as unknown);
   };
@@ -109,11 +149,12 @@ export function viewVerifyPlan(
             )) as unknown as { rows: { body: Buffer }[] };
             return result.rows;
           })
-        : (
-            await source.query(`select body from ${DASHBOARD_VERIFY_PLAN_VIEW} where key = $1`, [
-              key,
-            ])
-          ).rows;
+        : await queryPoolWithTenant(
+            source,
+            tenantId,
+            `select body from ${DASHBOARD_VERIFY_PLAN_VIEW} where key = $1`,
+            [key],
+          );
     return rows[0]?.body.toString("utf8");
   };
 }

@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { FEEDBACK_REPORT_KEY } from "@lgtmoose/config";
 import {
+  DEFAULT_TENANT_ID,
+  TENANT_SETTING,
   ensureDashboardRole,
   findings,
   postgresArtifactStore,
@@ -9,6 +11,7 @@ import {
   providerUsage,
   pullRequests,
   reviewRuns,
+  withTenant,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER, runMigrations } from "@lgtmoose/db/migrate";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
@@ -91,43 +94,50 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
 
     // What the runner has written, as the owner.
     const db = drizzle({ client: owner });
-    const [pr] = await db
-      .insert(pullRequests)
-      .values({
-        installationId: 1,
-        repo: "acme/shop",
-        number: 7,
-        author: "dev",
-        headSha: "a".repeat(40),
-        baseSha: "b".repeat(40),
-      })
-      .returning({ id: pullRequests.id });
-    if (pr === undefined) throw new Error("no pull request");
-    await db.insert(findings).values({
-      pullRequestId: pr.id,
-      fingerprint: "f1",
-      ruleCategory: "correctness",
-      severity: "blocking",
-      path: "src/a.ts",
-      side: "RIGHT",
-      line: 3,
-      title: "Off by one",
-      body: "The loop skips the last item.",
-      raisedAtSha: "a".repeat(40),
-      status: "open",
-    });
-    const [run] = await db
-      .insert(reviewRuns)
-      .values({ pullRequestId: pr.id, headSha: "a".repeat(40), kind: "first", status: "succeeded" })
-      .returning({ id: reviewRuns.id });
-    if (run === undefined) throw new Error("no run");
-    await db
-      .insert(providerUsage)
-      .values({ runId: run.id, providerId: "claude", role: "reviewer" });
-    await db.insert(providerCooldowns).values({
-      providerId: "codex",
-      until: new Date(Date.now() + 3_600_000),
-      reason: "limit",
+    await withTenant(db, DEFAULT_TENANT_ID, async (tx) => {
+      const [pr] = await tx
+        .insert(pullRequests)
+        .values({
+          installationId: 1,
+          repo: "acme/shop",
+          number: 7,
+          author: "dev",
+          headSha: "a".repeat(40),
+          baseSha: "b".repeat(40),
+        })
+        .returning({ id: pullRequests.id });
+      if (pr === undefined) throw new Error("no pull request");
+      await tx.insert(findings).values({
+        pullRequestId: pr.id,
+        fingerprint: "f1",
+        ruleCategory: "correctness",
+        severity: "blocking",
+        path: "src/a.ts",
+        side: "RIGHT",
+        line: 3,
+        title: "Off by one",
+        body: "The loop skips the last item.",
+        raisedAtSha: "a".repeat(40),
+        status: "open",
+      });
+      const [run] = await tx
+        .insert(reviewRuns)
+        .values({
+          pullRequestId: pr.id,
+          headSha: "a".repeat(40),
+          kind: "first",
+          status: "succeeded",
+        })
+        .returning({ id: reviewRuns.id });
+      if (run === undefined) throw new Error("no run");
+      await tx
+        .insert(providerUsage)
+        .values({ runId: run.id, providerId: "claude", role: "reviewer" });
+      await tx.insert(providerCooldowns).values({
+        providerId: "codex",
+        until: new Date(Date.now() + 3_600_000),
+        reason: "limit",
+      });
     });
     const { learning } = await drizzleLearningStore(db).insert(
       {
@@ -170,7 +180,7 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
       store: drizzleDashboardStore(dashboardDb),
       learnings: drizzleLearningStore(dashboardDb),
       bootstraps: { store: drizzleBootstrapStore(dashboardDb), maxPrs: 200 },
-      feedbackReport: viewFeedbackReport(dashboard),
+      feedbackReport: viewFeedbackReport(dashboardDb),
       github: {} as DashboardDeps["github"],
       oauthClient: async () => undefined,
       signingKey: async () => Buffer.alloc(32, 1),
@@ -335,12 +345,34 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
   }, 30_000);
 
   it("answers findings only through the functions, and only allowed transitions (NIC-1140)", async () => {
-    const pull = await owner.query<{ id: string }>(
+    const queryWithTenant = async <T extends pg.QueryResultRow>(
+      targetPool: pg.Pool,
+      text: string,
+      values: unknown[],
+    ) => {
+      const client = await targetPool.connect();
+      try {
+        await client.query("begin");
+        await client.query("select set_config($1, $2, true)", [TENANT_SETTING, DEFAULT_TENANT_ID]);
+        const result = await client.query<T>(text, values);
+        await client.query("commit");
+        return result;
+      } catch (error) {
+        await client.query("rollback").catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
+    };
+    const pull = await queryWithTenant<{ id: string }>(
+      owner,
       "select id from pull_requests where repo = 'acme/shop' and number = 7",
+      [],
     );
     const pullId = pull.rows[0]?.id ?? "";
     const seed = async (values: Record<string, string>) => {
-      const row = await owner.query<{ id: string }>(
+      const row = await queryWithTenant<{ id: string }>(
+        owner,
         `insert into findings (pull_request_id, fingerprint, rule_category, severity, path, line,
            side, title, body, raised_at_sha, source)
          values ($1, $2, $3, $4, $5, $6, $7, 't', 'b', $8, $9) returning id`,
@@ -359,9 +391,13 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
       return row.rows[0]?.id ?? "";
     };
     const claim = (id: string, login: string) =>
-      dashboard.query<{ at: Date | null }>("select lgtmoose_claim_fix($1, $2) as at", [id, login]);
+      queryWithTenant<{ at: Date | null }>(dashboard, "select lgtmoose_claim_fix($1, $2) as at", [
+        id,
+        login,
+      ]);
     const decline = (id: string, login: string, reason: string, authorAllowed = false) =>
-      dashboard.query<{ done: boolean }>(
+      queryWithTenant<{ done: boolean }>(
+        dashboard,
         "select lgtmoose_decline_finding($1, $2, $3, $4) as done",
         [id, login, reason, authorAllowed],
       );
@@ -373,13 +409,16 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
     expect((await claim(await seed({ side: "LEFT" }), "erin")).rows[0]?.at).toBeInstanceOf(Date);
     expect((await claim(await seed({ source: "human" }), "erin")).rows[0]?.at).toBeNull();
     const wide = await seed({});
-    await owner.query("update findings set path = null, line = null, side = null where id = $1", [
-      wide,
-    ]);
+    await queryWithTenant(
+      owner,
+      "update findings set path = null, line = null, side = null where id = $1",
+      [wide],
+    );
     expect((await claim(wide, "erin")).rows[0]?.at).toBeNull();
     expect((await decline(nit, "erin", "intended")).rows[0]?.done).toBe(true);
     // The three-argument version stays callable for one release (NIC-1203), for old code.
-    const old = await dashboard.query<{ done: boolean }>(
+    const old = await queryWithTenant<{ done: boolean }>(
+      dashboard,
       "select lgtmoose_decline_finding($1, $2, $3) as done",
       [await seed({}), "erin", "intended"],
     );
@@ -387,7 +426,12 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
     // Closed now: no more answers.
     expect((await decline(nit, "erin", "again")).rows[0]?.done).toBe(false);
     expect((await claim(nit, "erin")).rows[0]?.at).toBeNull();
-    const events = await owner.query<{ type: string; actor_login: string; learn_pending: boolean }>(
+    const events = await queryWithTenant<{
+      type: string;
+      actor_login: string;
+      learn_pending: boolean;
+    }>(
+      owner,
       "select type, actor_login, learn_pending from finding_events where finding_id = $1 order by created_at",
       [nit],
     );
@@ -406,7 +450,7 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
   });
 
   it("reads a head's verification plan through its view, and no other artifact (NIC-1284)", async () => {
-    const read = viewVerifyPlan(dashboard);
+    const read = viewVerifyPlan(drizzle({ client: dashboard }));
     expect(await read(PLAN_KEY)).toBe('{"version":1}');
     expect(await read("runs/r1/transcripts/claude.jsonl")).toBeUndefined();
     expect(await read(FEEDBACK_REPORT_KEY)).toBeUndefined();

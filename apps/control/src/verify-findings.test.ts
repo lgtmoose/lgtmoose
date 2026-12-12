@@ -1,6 +1,13 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { findingEvents, findings, pullRequests, verifyRuns } from "@lgtmoose/db";
+import {
+  DEFAULT_TENANT_ID,
+  findingEvents,
+  findings,
+  pullRequests,
+  verifyRuns,
+  withTenant,
+} from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { asc, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
@@ -341,8 +348,10 @@ describe("verify findings in Postgres", () => {
   it("leaves one a person declined as it is, whatever later runs say", async () => {
     await recordVerifyFindings(deps, await verifyRun(HEAD), read([failed("checkout")]));
     const [row] = await rows();
-    const declined = (await db.execute(
-      sql`select lgtmoose_decline_finding(${row?.id ?? ""}::uuid, 'maint', 'flaky page', false) as done`,
+    const declined = (await withTenant(db, DEFAULT_TENANT_ID, (tx) =>
+      tx.execute(
+        sql`select lgtmoose_decline_finding(${row?.id ?? ""}::uuid, 'maint', 'flaky page', false) as done`,
+      ),
     )) as unknown as { rows: { done: unknown }[] };
     expect(declined.rows[0]?.done).toBe(true);
     await recordVerifyFindings(deps, await verifyRun(LATER), read([failed("checkout")]));
@@ -356,9 +365,12 @@ describe("verify findings in Postgres", () => {
     // A declined one too, for the closed list.
     await recordVerifyFindings(deps, await verifyRun(HEAD), read([failed("search")]));
     const search = (await rows()).find((row) => row.scenarioId === "search");
-    await db.execute(
-      sql`select lgtmoose_decline_finding(${search?.id ?? ""}::uuid, 'maint', 'not a bug', false)`,
-    );
+    const declinedSearch = (await withTenant(db, DEFAULT_TENANT_ID, (tx) =>
+      tx.execute(
+        sql`select lgtmoose_decline_finding(${search?.id ?? ""}::uuid, 'maint', 'not a bug', false) as done`,
+      ),
+    )) as unknown as { rows: { done: unknown }[] };
+    expect(declinedSearch.rows[0]?.done).toBe(true);
     // Our own line-based finding beside them, so the reads aren't just empty.
     await db.insert(findings).values({
       pullRequestId: pullId,
