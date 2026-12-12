@@ -393,7 +393,7 @@ export interface OnboardingState {
     shadow: boolean;
     incrementalReviews: true;
     statusLabels: true;
-    commercialPool: true;
+    commercialPool: boolean;
     rulepacks: string[];
   };
   repositories: OnboardingRepositoryItem[];

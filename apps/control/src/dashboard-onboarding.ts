@@ -92,7 +92,7 @@ export interface OnboardingState {
     shadow: boolean;
     incrementalReviews: true;
     statusLabels: true;
-    commercialPool: true;
+    commercialPool: boolean;
     rulepacks: string[];
   };
   repositories: OnboardingRepositoryItem[];
@@ -349,7 +349,7 @@ export function drizzleOnboardingService(deps: DrizzleOnboardingServiceDeps): On
         shadow: context.shadow,
         incrementalReviews: true,
         statusLabels: true,
-        commercialPool: true,
+        commercialPool: deps.multiTenant === true,
         rulepacks: rulePacksInfo.rulepacks,
       },
       repositories,

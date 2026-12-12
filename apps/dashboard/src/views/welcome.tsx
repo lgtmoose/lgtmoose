@@ -243,7 +243,10 @@ export function WelcomePage({ state: initialState }: { state: OnboardingState })
               Approved)
             </li>
             <li>
-              <strong>Model pool:</strong> Commercial LGTMoose Cloud model pool active
+              <strong>Model pool:</strong>{" "}
+              {state.defaults.commercialPool
+                ? "Commercial LGTMoose Cloud model pool active"
+                : "Deployment provider chain active"}
             </li>
           </ul>
         </div>

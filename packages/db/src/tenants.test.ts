@@ -363,5 +363,48 @@ describe("tenant lifecycle and repository sync store (NIC-1548)", () => {
     });
     const open = await listTenantOpenPullRequests(db, tenant.id, ["toggle-org/api"]);
     expect(open.map((p) => `${p.repo}#${p.prNumber}`)).toEqual(["toggle-org/api#11"]);
+
+    // Redelivered installation.created or installation_repositories.added sync must preserve enabled=false.
+    await upsertTenantFromInstallation(db, {
+      githubInstallationId: 7020,
+      login: "toggle-org",
+      accountType: "Organization",
+      repositories: [
+        { id: 201, fullName: "toggle-org/api", private: true },
+        { id: 202, fullName: "toggle-org/web", private: false },
+      ],
+    });
+    await syncInstallationRepositories(db, {
+      githubInstallationId: 7020,
+      added: [{ id: 202, fullName: "toggle-org/web", private: false }],
+    });
+    expect(
+      (await listTenantRepositories(db, tenant.id)).map((r) => ({
+        repo: r.repo,
+        enabled: r.enabled,
+      })),
+    ).toEqual([
+      { repo: "toggle-org/api", enabled: true },
+      { repo: "toggle-org/web", enabled: false },
+    ]);
+
+    // Removing from installation and later re-adding starts fresh with enabled=true.
+    await syncInstallationRepositories(db, {
+      githubInstallationId: 7020,
+      removed: ["toggle-org/web"],
+    });
+    await syncInstallationRepositories(db, {
+      githubInstallationId: 7020,
+      added: [{ id: 202, fullName: "toggle-org/web", private: false }],
+    });
+    expect(
+      (await listTenantRepositories(db, tenant.id)).map((r) => ({
+        repo: r.repo,
+        enabled: r.enabled,
+      })),
+    ).toEqual([
+      { repo: "toggle-org/api", enabled: true },
+      { repo: "toggle-org/web", enabled: true },
+    ]);
   });
 });

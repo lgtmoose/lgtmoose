@@ -139,7 +139,6 @@ async function syncRepositoriesInTx(
           set: {
             githubRepoId: sql`coalesce(excluded.github_repo_id, ${tenantRepositories.githubRepoId})`,
             private: sql`excluded.private`,
-            enabled: true,
             updatedAt: at,
           },
         });
