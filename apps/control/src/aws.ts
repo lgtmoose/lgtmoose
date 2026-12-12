@@ -34,6 +34,7 @@ import {
   readSettingOverrides,
   recordActiveContributors,
   reviewRuns,
+  tenants,
   tenantUsageRollups,
   withTenant,
   type Database,
@@ -499,6 +500,14 @@ export function drizzleRunStore(
           repo,
         })),
       });
+    },
+    async tenantCreatedAt() {
+      const [row] = await db
+        .select({ createdAt: tenants.createdAt })
+        .from(tenants)
+        .where(eq(tenants.id, tenantId))
+        .limit(1);
+      return row?.createdAt;
     },
     personCooldowns: new DbCooldownStore(db as unknown as Database, tenantId),
     async succeedRun(runId, result) {
@@ -1576,6 +1585,8 @@ export interface ControlParts {
   providers?: ControlDeps["providers"];
   /** Tenant ID scoping database operations; defaults to `DEFAULT_TENANT_ID`. */
   tenantId?: string;
+  /** True when running in multi-tenant Cloud mode (`NIC-1569`). */
+  multiTenant?: boolean;
 }
 
 /**
@@ -1609,6 +1620,8 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
 
   return {
     store,
+    tenantId,
+    ...(parts.multiTenant === true || tenantId !== DEFAULT_TENANT_ID ? { multiTenant: true } : {}),
     runs: drizzleRunStore(db, undefined, tenantId),
     findings: drizzleFindingStore(db, undefined, tenantId),
     namedChecks: drizzleNamedCheckStore(db, tenantId),

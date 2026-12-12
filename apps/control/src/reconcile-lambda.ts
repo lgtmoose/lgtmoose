@@ -212,6 +212,7 @@ function reconcileDeps(): Promise<LambdaParts> {
               maxComments: runtime.feedback.maxCommentsPerRun,
               threshold: runtime.feedback.acceptanceThreshold,
               minSamples: runtime.feedback.minSamples,
+              ...(env.multiTenant === true ? { multiTenant: true, tenantId } : {}),
               // A comment newly 👎'd may complete a repeated rejection (NIC-1081).
               onRejected: (comment) =>
                 outcomes.rejected(comment.installationId, comment.repo, [

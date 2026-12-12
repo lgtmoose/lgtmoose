@@ -17,6 +17,8 @@ import type {
   SettledCheck,
   Verdict,
 } from "@lgtmoose/core";
+import { DEFAULT_TENANT_ID } from "@lgtmoose/db";
+import { computeTimeToFirstReviewMs, emitOnboardingFunnelEvent } from "./onboarding-telemetry.js";
 import {
   changedPaths,
   diffCommits,
@@ -3396,6 +3398,27 @@ async function postRun(
           error: error instanceof Error ? error.message : String(error),
         });
       });
+  }
+  if (
+    reviewedCode &&
+    manifest.conversationOnly !== true &&
+    manifest.reviewedBefore === undefined &&
+    manifest.verifySettled !== true &&
+    (deps.multiTenant === true ||
+      (deps.tenantId !== undefined && deps.tenantId !== DEFAULT_TENANT_ID))
+  ) {
+    const tenantId = deps.tenantId ?? DEFAULT_TENANT_ID;
+    const occurredAt = new Date();
+    const installAt = await deps.runs.tenantCreatedAt?.().catch(() => undefined);
+    const timeToFirstReviewMs = computeTimeToFirstReviewMs(installAt, occurredAt);
+    emitOnboardingFunnelEvent((message, fields) => deps.log(message, fields), {
+      tenantId,
+      stage: "first_review",
+      source: "post.review",
+      eventId: `first_review:${tenantId}:${runId}`,
+      occurredAt,
+      ...(timeToFirstReviewMs === undefined ? {} : { timeToFirstReviewMs }),
+    });
   }
   // What the decision settled for the named checks (NIC-1241), only now it's posted (or recorded
   // in shadow mode): a run that failed, went stale or was superseded never gets here. Not

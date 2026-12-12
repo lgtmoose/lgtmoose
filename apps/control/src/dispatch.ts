@@ -25,6 +25,7 @@ import {
   withoutConversation,
 } from "./job.js";
 import { logTenantGateDrop } from "./log.js";
+import { emitOnboardingFunnelEvent } from "./onboarding-telemetry.js";
 import type { ChecksWaitStore } from "./ports.js";
 
 /**
@@ -1160,6 +1161,15 @@ async function installationJob(
         accountType: job.accountType,
         ...(job.repositoriesAdded === undefined ? {} : { repositories: job.repositoriesAdded }),
       });
+      if (deps.multiTenant === true) {
+        emitOnboardingFunnelEvent((message, fields) => deps.log(message, fields), {
+          tenantId: tenant.tenantId,
+          stage: "install",
+          source: "dispatch.installation",
+          eventId: `install:${tenant.tenantId}:${job.installationId}`,
+          ...(job.eventAt === undefined ? {} : { occurredAt: job.eventAt }),
+        });
+      }
       return { action: "provisioned", tenantId: tenant.tenantId, status: tenant.status };
     }
     if (job.action === "deleted" || job.action === "suspend" || job.action === "unsuspend") {
