@@ -15,7 +15,10 @@ const env = {
   COWORKER_CHAT_SECRET_ARN: "arn:chat",
 };
 
-/** A pool that answers the spend report: $30 settled, with one channel and one person. */
+/**
+ * A pool that answers the spend report: this month $30 settled, with one channel and one person;
+ * the month before (its query has `interval '1 day'`) $60 settled and $1.50 open, with one channel.
+ */
 function deps(config: unknown, options: { post?: "fail"; chat?: string; asOf?: Date } = {}) {
   const queries: string[] = [];
   const posts: { token: string; method: string; body: Record<string, unknown> }[] = [];
