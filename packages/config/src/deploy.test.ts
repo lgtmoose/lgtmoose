@@ -478,7 +478,17 @@ describe("parseDeployConfig", () => {
 
   it("requires at least one org and one provider", () => {
     const paths = issuesOf({ allowedOrgs: [], providers: [] }).map((issue) => issue.path);
-    expect(paths.sort()).toEqual(["allowedOrgs", "providers"]);
+    expect(paths).toEqual(["allowedOrgs", "providers"]);
+  });
+
+  it("reports missing allowedOrgs even when providers is missing unless profile is cloud", () => {
+    expect(issuesOf({ region: "us-east-1" }).map((issue) => issue.path)).toEqual([
+      "allowedOrgs",
+      "providers",
+    ]);
+    expect(issuesOf({ region: "us-east-1", profile: "cloud" }).map((issue) => issue.path)).toEqual([
+      "providers",
+    ]);
   });
 
   it("allows empty or omitted allowedOrgs when profile is cloud, while requiring it for lean and standard", () => {
@@ -513,10 +523,7 @@ describe("parseDeployConfig", () => {
 
   it("puts every issue in the error message", () => {
     expect(() => parseDeployConfig({ allowedOrgs: [], providers: [] })).toThrow(
-      /lgtmoose\.config\.ts is invalid:[\s\S]*\n {2}- allowedOrgs: /,
-    );
-    expect(() => parseDeployConfig({ allowedOrgs: [], providers: [] })).toThrow(
-      /lgtmoose\.config\.ts is invalid:[\s\S]*\n {2}- providers: /,
+      /lgtmoose\.config\.ts is invalid:\n {2}- allowedOrgs: .*\n {2}- providers: /,
     );
   });
 });

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { budgetsSchema } from "./budgets.js";
 import { coworkerSchema } from "./coworker.js";
-import { toConfigError } from "./errors.js";
+import { ConfigError, toConfigError } from "./errors.js";
 import { hostname, isGitHubHost } from "./hosts.js";
 import { verifyRunsDeploySchema } from "./verify-runs.js";
 
@@ -1075,7 +1075,29 @@ export function withoutSchemaKey(raw: unknown): unknown {
 /** Validates a deploy config and fills defaults. Throws ConfigError naming each bad key. */
 export function parseDeployConfig(input: unknown, source = "lgtmoose.config.ts"): DeployConfig {
   const result = deployConfigSchema.safeParse(input);
-  if (!result.success) throw toConfigError(source, result.error);
+  if (!result.success) {
+    const error = toConfigError(source, result.error);
+    if (typeof input === "object" && input !== null && !Array.isArray(input)) {
+      const record = input as Record<string, unknown>;
+      const orgs = record.allowedOrgs;
+      const missingOrEmpty = orgs === undefined || (Array.isArray(orgs) && orgs.length === 0);
+      if (record.profile !== "cloud" && missingOrEmpty) {
+        const issues = error.issues.filter((issue) => issue.path !== "allowedOrgs");
+        const orgIssue = {
+          path: "allowedOrgs",
+          message: "list at least one GitHub org or user",
+        };
+        const providersIndex = issues.findIndex((issue) => issue.path === "providers");
+        if (providersIndex === -1) {
+          issues.push(orgIssue);
+        } else {
+          issues.splice(providersIndex, 0, orgIssue);
+        }
+        throw new ConfigError(source, issues);
+      }
+    }
+    throw error;
+  }
   return result.data;
 }
 
