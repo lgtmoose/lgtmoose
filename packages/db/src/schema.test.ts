@@ -95,6 +95,7 @@ describe("migrations", () => {
       "named_check_decisions",
       "named_check_overrides",
       "pending_replies",
+      "priority_review_queue",
       "provider_cooldowns",
       "provider_usage",
       "pull_request_dispatches",
@@ -106,6 +107,8 @@ describe("migrations", () => {
       "tenant_byo_credentials",
       "tenant_deletions",
       "tenant_exports",
+      "tenant_pool_allowances",
+      "tenant_pool_sub_usage",
       "tenant_repositories",
       "tenants",
       "verify_runs",
@@ -158,6 +161,7 @@ describe("schema", () => {
       "named_check_decisions",
       "named_check_overrides",
       "pending_replies",
+      "priority_review_queue",
       "provider_cooldowns",
       "provider_usage",
       "pull_request_dispatches",
@@ -169,6 +173,8 @@ describe("schema", () => {
       "tenant_byo_credentials",
       "tenant_deletions",
       "tenant_exports",
+      "tenant_pool_allowances",
+      "tenant_pool_sub_usage",
       "tenant_repositories",
       "verify_runs",
     ]);
@@ -543,7 +549,7 @@ describe("schema", () => {
     );
   });
 
-  it("enables and forces tenant_isolation RLS across all 32 tenant-owned tables only", async () => {
+  it("enables and forces tenant_isolation RLS across all 35 tenant-owned tables only", async () => {
     const rlsTables = await client.query<{
       relname: string;
       relrowsecurity: boolean;
@@ -578,6 +584,7 @@ describe("schema", () => {
       "named_check_decisions",
       "named_check_overrides",
       "pending_replies",
+      "priority_review_queue",
       "provider_cooldowns",
       "provider_usage",
       "pull_request_dispatches",
@@ -589,6 +596,8 @@ describe("schema", () => {
       "tenant_byo_credentials",
       "tenant_deletions",
       "tenant_exports",
+      "tenant_pool_allowances",
+      "tenant_pool_sub_usage",
       "tenant_repositories",
       "verify_runs",
     ]);
@@ -601,7 +610,7 @@ describe("schema", () => {
     const policies = await client.query<{ tablename: string; policyname: string }>(
       `select tablename, policyname from pg_policies where schemaname = 'public' order by tablename`,
     );
-    expect(policies.rows).toHaveLength(32);
+    expect(policies.rows).toHaveLength(35);
     expect(policies.rows.every((row) => row.policyname === "tenant_isolation")).toBe(true);
 
     const unset = await client.query<{ id: string | null }>(
