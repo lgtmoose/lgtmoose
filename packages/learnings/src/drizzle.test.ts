@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { findings, learnings, pullRequests } from "@lgtmoose/db";
+import { findings, learnings, pullRequests, tenants } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
@@ -8,6 +8,7 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzleLearningStore } from "./drizzle.js";
 import { forgetLearning, proposeLearning, type LearningDeps } from "./policy.js";
+import { retireUnusedLearnings, retrieveLearnings, type Embedder } from "./retrieval.js";
 import type { NewLearning } from "./store.js";
 
 const client = new PGlite({ extensions: { vector } });
@@ -238,5 +239,193 @@ describe("drizzleLearningStore outcomes (NIC-1081)", () => {
     ]);
     const counts = await store.notFollowedSince("acme", new Date(at.getTime() - 60_000));
     expect(counts.get(row.id)).toBe(1);
+  });
+});
+
+describe("drizzleLearningStore multi-tenant isolation (NIC-1567)", () => {
+  const TENANT_A = "11111111-1111-4111-8111-111111111111";
+  const TENANT_B = "22222222-2222-4222-8222-222222222222";
+
+  it("isolates storage, retrieval (keyword and embedding), events, outcomes, and retirement across tenants on identical repos", async () => {
+    await db
+      .insert(tenants)
+      .values([
+        { id: TENANT_A, login: "tenant-a", accountType: "Organization" },
+        { id: TENANT_B, login: "tenant-b", accountType: "Organization" },
+      ])
+      .onConflictDoNothing();
+
+    const storeA = drizzleLearningStore(db, () => new Date("2031-01-01T00:00:00Z"), TENANT_A);
+    const storeB = drizzleLearningStore(db, () => new Date("2031-01-01T00:00:00Z"), TENANT_B);
+
+    // Same org, repo, pathGlob, sourceRepo, sourceCommentId, and patternKey in both tenants.
+    const insA = await storeA.insert(
+      learning({
+        org: "shared-org",
+        repo: "shared-org/app",
+        pathGlob: "src/**",
+        sourceRepo: "shared-org/app",
+        sourceCommentId: 500,
+        patternKey: "style:shared",
+        text: "Tenant A secret cents rule for billing charges.",
+      }),
+      [{ ...proposed, githubCommentId: 500 }],
+    );
+    const insB = await storeB.insert(
+      learning({
+        org: "shared-org",
+        repo: "shared-org/app",
+        pathGlob: "src/**",
+        sourceRepo: "shared-org/app",
+        sourceCommentId: 500,
+        patternKey: "style:shared",
+        text: "Tenant B private decimal rule for billing charges.",
+      }),
+      [{ ...proposed, githubCommentId: 500 }],
+    );
+    const orgWideB = await storeB.insert(
+      learning({
+        org: "shared-org",
+        repo: undefined,
+        sourceRepo: "shared-org/app",
+        sourceCommentId: 501,
+        text: "Tenant B org-wide confidential convention.",
+      }),
+      [],
+    );
+    const pendingB = await storeB.insert(
+      learning({
+        org: "shared-org",
+        repo: "shared-org/app",
+        sourceRepo: "shared-org/app",
+        sourceCommentId: 502,
+        status: "pending",
+        author: "eve",
+        text: "Tenant B pending rule.",
+      }),
+      [],
+    );
+    expect(insA.created).toBe(true);
+    expect(insB.created).toBe(true);
+    expect(insA.learning.id).not.toBe(insB.learning.id);
+
+    // Direct lookups, listings, counts, events, patterned, and cross-tenant transitions fail closed.
+    expect(await storeA.get(insB.learning.id)).toBeUndefined();
+    expect(await storeA.events(insB.learning.id)).toEqual([]);
+    expect(
+      (await storeA.list({ org: "shared-org", repo: "shared-org/app" })).map((r) => r.id),
+    ).toEqual([insA.learning.id]);
+    expect(await storeA.countPending("shared-org", "eve")).toBe(0);
+    expect(await storeB.countPending("shared-org", "eve")).toBe(1);
+    expect((await storeA.patterned("shared-org/app")).map((r) => r.id)).toEqual([insA.learning.id]);
+    expect(
+      await storeA.transition(pendingB.learning.id, ["pending"], "active", {
+        type: "approved",
+        actor: "alice",
+        actorPermission: "admin",
+        githubCommentId: undefined,
+      }),
+    ).toBeUndefined();
+    expect((await storeB.get(pendingB.learning.id))?.status).toBe("pending");
+
+    // Keyword retrieval for identical org/repo/paths/diff never leaks Tenant B's repo or org rules.
+    const kwA = await retrieveLearnings(
+      { store: storeA, now: () => new Date("2031-01-02T00:00:00Z") },
+      {
+        org: "shared-org",
+        repo: "shared-org/app",
+        paths: ["src/billing.ts"],
+        text: "billing charges decimal cents",
+      },
+    );
+    expect(kwA.learnings.map((l) => l.id)).toEqual([insA.learning.id]);
+
+    // Embedding retrieval never compares or reads Tenant B vectors even when Tenant B's ID is passed.
+    const embedder: Embedder = {
+      model: "test:v1",
+      async embed(texts) {
+        return texts.map(() => {
+          const vec = Array.from({ length: 1024 }, () => 0);
+          vec[0] = 1;
+          return vec;
+        });
+      },
+    };
+    const embA = await retrieveLearnings(
+      { store: storeA, embedder, now: () => new Date("2031-01-03T00:00:00Z") },
+      {
+        org: "shared-org",
+        repo: "shared-org/app",
+        paths: ["src/billing.ts"],
+        text: "billing charges",
+      },
+    );
+    expect(embA.ranking).toBe("embedding");
+    expect(embA.learnings.map((l) => l.id)).toEqual([insA.learning.id]);
+    expect(
+      await storeA.nearest(
+        [insA.learning.id, insB.learning.id],
+        "test:v1",
+        Array.from({ length: 1024 }, (_, i) => (i === 0 ? 1 : 0)),
+        10,
+      ),
+    ).toEqual([insA.learning.id]);
+    // Tenant B's ID is invisible to storeA, and storeA.setEmbedding cannot mutate Tenant B's row.
+    expect(await storeA.missingEmbeddings([insB.learning.id], "test:v1")).toEqual([]);
+    await storeA.setEmbedding(
+      insB.learning.id,
+      "test:v1",
+      Array.from({ length: 1024 }, () => 1),
+    );
+    expect(await storeB.missingEmbeddings([insB.learning.id], "test:v1")).toEqual([
+      insB.learning.id,
+    ]);
+
+    // Outcomes and usage counters on Tenant A never mutate Tenant B.
+    const [prB] = await db
+      .insert(pullRequests)
+      .values({
+        tenantId: TENANT_B,
+        installationId: 2,
+        repo: "shared-org/app",
+        number: 101,
+        author: "dana",
+        headSha: "b".repeat(40),
+        baseSha: "0".repeat(40),
+      })
+      .returning({ id: pullRequests.id });
+    const [findingB] = await db
+      .insert(findings)
+      .values({
+        tenantId: TENANT_B,
+        pullRequestId: prB!.id,
+        fingerprint: "fp-tenant-b",
+        ruleCategory: "style",
+        severity: "nit",
+        title: "t",
+        body: "b",
+        raisedAtSha: "b".repeat(40),
+      })
+      .returning({ id: findings.id });
+    const eventTime = new Date("2031-01-04T00:00:00Z");
+    await storeA.recordOutcome(
+      [insB.learning.id],
+      { type: "not_followed", findingId: findingB!.id },
+      eventTime,
+    );
+    await storeA.recordUse([insB.learning.id], eventTime);
+    expect((await storeB.get(insB.learning.id))?.hits).toBe(0);
+    expect(await storeB.notFollowedSince("shared-org", new Date("2031-01-01T00:00:00Z"))).toEqual(
+      new Map(),
+    );
+
+    // Unused retirement scoped to Tenant A never retires Tenant B's stale learnings.
+    const retiredA = await retireUnusedLearnings(storeA, {
+      now: new Date("2032-01-01T00:00:00Z"),
+    });
+    expect(retiredA).toBe(1);
+    expect((await storeA.get(insA.learning.id))?.status).toBe("retired");
+    expect((await storeB.get(insB.learning.id))?.status).toBe("active");
+    expect((await storeB.get(orgWideB.learning.id))?.status).toBe("active");
   });
 });
