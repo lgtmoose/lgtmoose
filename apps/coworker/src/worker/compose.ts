@@ -285,7 +285,7 @@ async function writeQueueDepth(queue: TurnQueue, metrics: MetricSink): Promise<v
   try {
     const depth = await queue.depth();
     metrics({
-      [METRIC_NAMES.startableTurns]: { value: depth.due, unit: "Count" },
+      [METRIC_NAMES.queuedTurns]: { value: depth.due, unit: "Count" },
       [METRIC_NAMES.oldestQueuedSeconds]: { value: depth.oldestSeconds, unit: "Seconds" },
     });
   } catch (error) {

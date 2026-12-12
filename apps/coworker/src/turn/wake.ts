@@ -65,7 +65,7 @@ export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
       // A wake-up that drained nothing never sends another: a worker whose timeout is too short
       // would otherwise wake itself in a loop. Its message comes back instead.
       if (!drained || deps.wakeAgain === undefined) return "again";
-      if ((await queuedOrUnknown(deps)) === 0) return result;
+      if ((await startableOrUnknown(deps)) === 0) return result;
       try {
         await deps.wakeAgain();
       } catch (error) {
@@ -82,7 +82,7 @@ export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
 }
 
 /** The turns a new worker could start or recover, or undefined when they can't be read (logged). */
-async function queuedOrUnknown(deps: WakeDeps): Promise<number | undefined> {
+async function startableOrUnknown(deps: WakeDeps): Promise<number | undefined> {
   if (deps.startableTurns === undefined) return undefined;
   try {
     return await deps.startableTurns();

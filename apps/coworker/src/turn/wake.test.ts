@@ -165,10 +165,10 @@ describe("wakeWorker", () => {
   });
 
   it.each([
-    ["no turn is queued", async () => 0, "done", []],
-    ["turns are queued", async () => 2, "done", ["wake"]],
+    ["no turn is startable", async () => 0, "done", []],
+    ["turns are startable", async () => 2, "done", ["wake"]],
     [
-      "the queue's depth can't be read",
+      "startable turns can't be read",
       async () => {
         throw new Error("database down");
       },
@@ -201,7 +201,7 @@ describe("wakeWorker", () => {
     },
   );
 
-  it("still asks to come back for a retry when no turn is queued", async () => {
+  it("still asks to come back for a retry when no turn is startable", async () => {
     const { leases, run } = queue([["a", "b"], ["c"]], ["b"]);
     const left = [60_000, 500];
     await expect(
@@ -212,7 +212,7 @@ describe("wakeWorker", () => {
         remainingMs: () => left.shift() ?? 0,
         minRemainingMs: 1000,
         wakeAgain: async () => {
-          throw new Error("not sent when nothing is queued");
+          throw new Error("not sent when nothing is startable");
         },
         startableTurns: async () => 0,
       }),

@@ -8,7 +8,7 @@ export const METRIC_NAMES = {
   /** Seconds one turn ran, from the worker starting it to its reply being posted. */
   turnSeconds: "TurnSeconds",
   /** Turns queued and due, read each time the worker looks for turns to start. */
-  startableTurns: "QueuedTurns",
+  queuedTurns: "QueuedTurns",
   /** Seconds the longest-waiting due turn has been queued, read with `QueuedTurns`. */
   oldestQueuedSeconds: "OldestQueuedSeconds",
   /** The highest share of the monthly cap the month's spend first reached, at a spend alert. */
