@@ -295,9 +295,13 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
 
       const listStatements = roleStatements.filter((s) => actionsOf(s).includes("s3:ListBucket"));
       expect(listStatements).toHaveLength(1);
-      expect(JSON.stringify(listStatements[0])).toContain(
-        "tenants/${aws:PrincipalTag/tenant_id}/*",
-      );
+      expect(listStatements[0]).toMatchObject({
+        Condition: {
+          StringLikeIfExists: { "s3:prefix": ["tenants/${aws:PrincipalTag/tenant_id}/*"] },
+          Null: { "aws:PrincipalTag/tenant_id": "false" },
+        },
+      });
+      expect(JSON.stringify(listStatements[0])).not.toContain('"StringLike"');
 
       const kmsStatements = roleStatements.filter((s) =>
         actionsOf(s).some((a) => a.startsWith("kms:")),
@@ -338,5 +342,15 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
         expect(JSON.stringify(s.Condition), stackName).toContain("kms:EncryptionContext:tenant_id");
       }
     }
+
+    const convRole = findRoleId(mtWorkflow, "ConversationFunctionServiceRole");
+    const convList = grantsIn(mtWorkflow, convRole).filter((s) =>
+      actionsOf(s).includes("s3:ListBucket"),
+    );
+    expect(convList).toHaveLength(1);
+    expect(convList[0]).toMatchObject({
+      Condition: { StringLikeIfExists: { "s3:prefix": ["tenants/*/runs/heads/*"] } },
+    });
+    expect(JSON.stringify(convList[0])).not.toContain('"StringLike"');
   });
 });

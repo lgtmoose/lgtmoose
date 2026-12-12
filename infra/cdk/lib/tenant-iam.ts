@@ -64,14 +64,19 @@ export function tenantS3ObjectStatement(options: {
   });
 }
 
-/** S3 `ListBucket` statement scoped to `tenants/${aws:PrincipalTag/tenant_id}/...` prefixes. */
+/**
+ * S3 `ListBucket` statement scoped to `tenants/${aws:PrincipalTag/tenant_id}/...` prefixes.
+ * Uses `StringLikeIfExists` on `s3:prefix` because S3 evaluates `s3:ListBucket` during `GetObject`
+ * existence checks without `s3:prefix`, so missing keys answer `404 NoSuchKey` instead of
+ * `403 AccessDenied`, while any explicit listing prefix must match the tenant namespace.
+ */
 export function tenantS3ListStatement(bucket: IBucket, suffixPrefixes: string[]): PolicyStatement {
   return new PolicyStatement({
     effect: Effect.ALLOW,
     actions: ["s3:ListBucket"],
     resources: [bucket.bucketArn],
     conditions: {
-      StringLike: {
+      StringLikeIfExists: {
         "s3:prefix": suffixPrefixes.map((prefix) => `${TENANT_S3_PREFIX}${prefix}`),
       },
       Null: { [`aws:PrincipalTag/${TENANT_PRINCIPAL_TAG}`]: "false" },

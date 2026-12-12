@@ -1029,7 +1029,11 @@ export class WorkflowStack extends Stack {
         effect: Effect.ALLOW,
         actions: ["s3:ListBucket"],
         resources: [props.artifactBucket.bucketArn],
-        conditions: { StringLike: { "s3:prefix": [tenantPattern("runs/heads/*")] } },
+        conditions: {
+          [multiTenant ? "StringLikeIfExists" : "StringLike"]: {
+            "s3:prefix": [tenantPattern("runs/heads/*")],
+          },
+        },
       }),
     );
     fn.addToRolePolicy(
