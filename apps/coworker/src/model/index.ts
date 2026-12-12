@@ -17,4 +17,7 @@ export {
   type SpendOptions,
   type SpendPlace,
   type SpendReport,
+  type SpendTurn,
+  type SpendTurns,
 } from "./spend.js";
+export { spendCsv, SPEND_CSV_HEADER } from "./spend-csv.js";

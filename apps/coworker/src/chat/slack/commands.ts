@@ -7,22 +7,36 @@ export interface SlackCommandDeps extends SlackHandlerDeps {
   readonly spendReport: () => Promise<SpendReport>;
   /** `coworker.monthlyCapUsd`. */
   readonly capUsd: number;
-  /** `coworker.admins`: the Slack user ids who see the breakdown. */
+  /** `coworker.admins`: the Slack user ids who see the breakdown and may export it. */
   readonly admins: ReadonlySet<string>;
+  /**
+   * Asks for this month's spend CSV to be sent to `userId` by DM (NIC-1635). It only queues the
+   * export, so the reply stays within Slack's three seconds.
+   */
+  readonly requestSpendExport: (userId: string) => Promise<void>;
 }
 
-export const SPEND_HELP_TEXT = "Try `/coworker spend` to see this month's spend.";
+export const SPEND_HELP_TEXT =
+  "Try `/coworker spend` to see this month's spend, or `/coworker spend csv` for a CSV by DM (admins only).";
+
+export const SPEND_EXPORT_QUEUED_TEXT =
+  "I'll send you this month's spend as a CSV by DM in a moment.";
+
+export const SPEND_EXPORT_REFUSED_TEXT = "Only the coworker's admins can export the spend.";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The Slack slash command endpoint (NIC-1633): verify, then answer `/coworker spend` with an
  * ephemeral reply, which only the person who typed it sees. A request that fails verification gets
- * 401 and nothing else happens. No model runs. Anything other than `spend` gets the help text.
+ * 401 and nothing else happens. No model runs. Anything other than `spend` or `spend csv` gets the
+ * help text.
  *
  * An admin (`coworker.admins`) sees the month's breakdown; anyone else sees only the total against
- * the cap. If the report can't be read, the error is thrown: the caller answers with a server
- * error, and Slack tells the person the command failed.
+ * the cap. `spend csv` queues the month's CSV for an admin, which the export sends by DM
+ * (NIC-1635), and is refused to anyone else. If the report can't be read or the export can't be
+ * queued, the error is thrown: the caller answers with a server error, and Slack tells the person
+ * the command failed.
  */
 export async function handleSlackCommands(
   request: SignedRequest,
@@ -32,10 +46,16 @@ export async function handleSlackCommands(
     return { status: 401, body: "" };
   }
   const form = new URLSearchParams(request.rawBody);
-  const text = (form.get("text") ?? "").trim().toLowerCase();
+  const text = (form.get("text") ?? "").trim().toLowerCase().split(/\s+/).join(" ");
+  const userId = form.get("user_id") ?? "";
+  const admin = deps.admins.has(userId);
+  if (text === "spend csv") {
+    if (!admin) return ephemeral(SPEND_EXPORT_REFUSED_TEXT);
+    await deps.requestSpendExport(userId);
+    return ephemeral(SPEND_EXPORT_QUEUED_TEXT);
+  }
   if (text !== "spend") return ephemeral(SPEND_HELP_TEXT);
   const report = await deps.spendReport();
-  const admin = deps.admins.has(form.get("user_id") ?? "");
   return ephemeral(spendReportText(report, deps.capUsd, admin));
 }
 

@@ -35,6 +35,25 @@ export interface PersonSpend {
   readonly costUsd: number;
 }
 
+/** This month's turns, for the CSV export (NIC-1635). */
+export interface SpendTurns {
+  /** The calendar month in UTC, as `YYYY-MM`, by the database's clock. */
+  readonly period: string;
+  readonly turns: readonly SpendTurn[];
+}
+
+/** One turn's row this month, for the CSV export (NIC-1635). */
+export interface SpendTurn {
+  readonly createdAt: Date;
+  readonly workspaceId: string;
+  readonly channelId: string;
+  /** Null on rows from before NIC-1633. */
+  readonly userId: string | null;
+  readonly reservedUsd: number;
+  /** Null while the turn is still running. */
+  readonly costUsd: number | null;
+}
+
 /** The month so far, for `/coworker spend` (NIC-1633). */
 export interface SpendReport {
   /** The calendar month in UTC, as `YYYY-MM`. */
@@ -71,6 +90,7 @@ const PERIOD = `to_char(now() at time zone 'UTC', 'YYYY-MM')`;
  *   toward alerts, since a turn usually costs far less than it reserves.
  * - `byChannel` is the month's spend per channel, for the dashboard.
  * - `report` is the month so far, for `/coworker spend` (NIC-1633).
+ * - `turns` is each of the month's turns, oldest first, for the CSV export (NIC-1635).
  *
  * A reservation whose turn never settles (a worker that crashed) keeps counting at its full
  * amount: the cap errs on the side of spending less. Months and times come from the database's
@@ -229,6 +249,38 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
           costUsd: r.cost_usd,
         })),
       };
+    },
+
+    /** This month's turns, oldest first, with the month they are for. */
+    async turns(): Promise<SpendTurns> {
+      const result = await pool.query<{
+        period: string;
+        created_at: Date;
+        workspace_id: string;
+        channel_id: string;
+        user_id: string | null;
+        reserved_usd: number;
+        cost_usd: number | null;
+      }>(
+        `with month as (select ${PERIOD} as period)
+         select month.period, s.created_at, s.workspace_id, s.channel_id, s.user_id,
+           s.reserved_usd, s.cost_usd
+         from month left join coworker_spend s on s.period = month.period
+         order by s.created_at, s.id`,
+      );
+      const period = result.rows[0]?.period;
+      if (period === undefined) throw new Error("The month's turns weren't read");
+      const turns = result.rows
+        .filter((row) => row.created_at !== null)
+        .map((row) => ({
+          createdAt: row.created_at,
+          workspaceId: row.workspace_id,
+          channelId: row.channel_id,
+          userId: row.user_id,
+          reservedUsd: row.reserved_usd,
+          costUsd: row.cost_usd,
+        }));
+      return { period, turns };
     },
   };
 }

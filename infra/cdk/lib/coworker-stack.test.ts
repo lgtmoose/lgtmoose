@@ -57,7 +57,8 @@ describe("the coworker stack", () => {
 
   it("runs the worker from an encrypted queue with a dead-letter queue and alarm", () => {
     const template = Template.fromStack(on.coworker!);
-    template.resourceCountIs("AWS::SQS::Queue", 2);
+    // The turn queue, its dead-letter queue and the spend export queue (NIC-1635).
+    template.resourceCountIs("AWS::SQS::Queue", 3);
     template.hasResourceProperties("AWS::SQS::Queue", {
       SqsManagedSseEnabled: true,
       RedrivePolicy: Match.objectLike({ maxReceiveCount: 3 }),
@@ -152,9 +153,13 @@ describe("the coworker stack", () => {
     });
     // The chat endpoint and the weekly summary have both too: the worker is the one the turn
     // queue feeds.
-    const mappings = Object.values(template.findResources("AWS::Lambda::EventSourceMapping")) as {
-      Properties: { FunctionName: { Ref: string } };
-    }[];
+    const mappings = Object.values(
+      template.findResources("AWS::Lambda::EventSourceMapping", {
+        Properties: {
+          EventSourceArn: { "Fn::GetAtt": [Match.stringLikeRegexp("^TurnQueue"), "Arn"] },
+        },
+      }),
+    ) as { Properties: { FunctionName: { Ref: string } } }[];
     expect(mappings).toHaveLength(1);
     const worker = workers[mappings[0]!.Properties.FunctionName.Ref] as {
       Properties: { Timeout: number; Environment: { Variables: Record<string, unknown> } };
@@ -253,6 +258,25 @@ describe("the coworker stack", () => {
           COWORKER_CONFIG: Match.anyValue(),
           COWORKER_CHAT_SECRET_ARN: Match.anyValue(),
           COWORKER_DATABASE_SECRET_ARN: Match.anyValue(),
+        }),
+      },
+    });
+  });
+
+  it("sends spend CSV requests from the chat endpoint to the export function (NIC-1635)", () => {
+    const template = Template.fromStack(on.coworker!);
+    template.hasResourceProperties("AWS::SQS::Queue", {
+      MessageRetentionPeriod: 3600,
+      VisibilityTimeout: 120,
+    });
+    template.hasResourceProperties("AWS::Lambda::EventSourceMapping", {
+      BatchSize: 1,
+      EventSourceArn: { "Fn::GetAtt": [Match.stringLikeRegexp("^ExportQueue"), "Arn"] },
+    });
+    template.hasResourceProperties("AWS::Lambda::Function", {
+      Environment: {
+        Variables: Match.objectLike({
+          COWORKER_EXPORT_QUEUE_URL: { Ref: Match.stringLikeRegexp("^ExportQueue") },
         }),
       },
     });

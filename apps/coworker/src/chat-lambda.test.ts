@@ -21,6 +21,7 @@ const env = {
   COWORKER_CHAT_SECRET_ARN: "arn:chat",
   COWORKER_TURN_QUEUE_URL: "https://sqs.example/turns",
   COWORKER_CONFIG: JSON.stringify({ monthlyCapUsd: 50, admins: ["U0ADMIN"] }),
+  COWORKER_EXPORT_QUEUE_URL: "https://sqs.example/exports",
 };
 
 const chatSecret = JSON.stringify({
@@ -61,6 +62,7 @@ function deps(
 ) {
   const reads: string[] = [];
   const wakes: string[] = [];
+  const exports: { queueUrl: string; body: string }[] = [];
   const queries: string[] = [];
   const all: ChatEndpointDeps = {
     env,
@@ -98,9 +100,12 @@ function deps(
     sendWake: async (queueUrl) => {
       wakes.push(queueUrl);
     },
+    sendExport: async (queueUrl, body) => {
+      exports.push({ queueUrl, body });
+    },
     now: () => now,
   };
-  return { all, reads, wakes, queries };
+  return { all, reads, wakes, exports, queries };
 }
 
 describe("createChatHandler", () => {
@@ -242,6 +247,20 @@ describe("createChatHandler", () => {
     expect(wakes).toEqual([]);
   });
 
+  it("queues /coworker spend csv for an admin on the export queue (NIC-1635)", async () => {
+    const { all, wakes, exports } = deps();
+    const response = await createChatHandler(all)(
+      request(new URLSearchParams({ text: "spend csv", user_id: "U0ADMIN" }).toString(), {
+        path: CHAT_ROUTES.slackCommands,
+      }),
+    );
+    expect(response).toMatchObject({ statusCode: 200 });
+    expect(exports).toEqual([
+      { queueUrl: env.COWORKER_EXPORT_QUEUE_URL, body: JSON.stringify({ userId: "U0ADMIN" }) },
+    ]);
+    expect(wakes).toEqual([]);
+  });
+
   it("answers 500 when the spend can't be read, which Slack shows as a failed command", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const { all } = deps({}, { down: true });
@@ -257,7 +276,11 @@ describe("createChatHandler", () => {
   it("answers 500 when its environment is incomplete", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const { all } = deps();
-    for (const missing of ["COWORKER_TURN_QUEUE_URL", "COWORKER_CONFIG"]) {
+    for (const missing of [
+      "COWORKER_TURN_QUEUE_URL",
+      "COWORKER_CONFIG",
+      "COWORKER_EXPORT_QUEUE_URL",
+    ]) {
       const handle = createChatHandler({ ...all, env: { ...env, [missing]: undefined } });
       expect(await handle(request(mention))).toMatchObject({ statusCode: 500 });
     }
