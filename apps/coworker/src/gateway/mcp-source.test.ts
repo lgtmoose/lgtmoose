@@ -201,6 +201,28 @@ describe("connecting over Streamable HTTP", () => {
     expect(seen.every(({ headers }) => headers.authorization === "Bearer t")).toBe(true);
   });
 
+  it("doesn't follow a redirect to another origin, so the credential stays with the server", async () => {
+    const { url: elsewhere, seen } = await serve();
+    const redirecting = createServer((_req, res) => {
+      res.writeHead(307, { location: elsewhere.href }).end();
+    });
+    await new Promise<void>((done) => redirecting.listen(0, "127.0.0.1", done));
+    try {
+      const { port } = redirecting.address() as AddressInfo;
+      // Another port is another origin.
+      const url = new URL(`http://127.0.0.1:${port}/mcp`);
+      await expect(
+        connectHttp({ url, headers: { authorization: "Bearer t" }, timeoutMs: 5000 }),
+      ).rejects.toThrow();
+      expect(seen).toEqual([]);
+    } finally {
+      await new Promise<void>((done) => {
+        redirecting.close(() => done());
+        redirecting.closeAllConnections();
+      });
+    }
+  });
+
   it("lists the tools when one tool's output schema can't be compiled", async () => {
     const { url } = await serve(undefined, { badOutputSchema: true });
     const source = createMcpSource({

@@ -36,8 +36,8 @@ Each control names the tests that check it, or the ticket that adds them. Test p
 
 ### 2. Someone who isn't staff gets an answer
 
-- **Control:** a person is found on the people list only by the confirmed email Slack shows for their account; a deactivated account is refused. Slack accounts are read again after a minute, so a deactivation or a change to guest counts within a minute; the one-minute age has no test of its own yet (NIC-1708). A turn whose asker isn't on the list reads nothing and posts a refusal.
-- **Tests:** `identity/principal.test.ts`, "maps an account to the person with its confirmed email" and "refuses a deactivated account even when its email is mapped". `turn/run.test.ts`, "refuses an asker it can't map, reading nothing". `chat/slack/users.test.ts`, "reuses a user for maxAgeMs, then reads it again".
+- **Control:** a person is found on the people list only by the confirmed email Slack shows for their account; a deactivated account is refused. Slack accounts are read again after a minute, so a deactivation or a change to guest counts within a minute. A turn whose asker isn't on the list reads nothing and posts a refusal.
+- **Tests:** `identity/principal.test.ts`, "maps an account to the person with its confirmed email" and "refuses a deactivated account even when its email is mapped". `turn/run.test.ts`, "refuses an asker it can't map, reading nothing". `chat/slack/users.test.ts`, "reuses a user for maxAgeMs, then reads it again". `worker/settings.test.ts`, "reads Slack accounts again after a minute, so a deactivation or a guest counts within it".
 
 ### 3. A guest, someone from another workspace, or a shared channel reaches the coworker
 
@@ -57,7 +57,7 @@ Each control names the tests that check it, or the ticket that adds them. Test p
 ### 6. Prompt injection in a tool result makes the coworker act
 
 - **Control:** in M1 the coworker is offered only tools that claim to read. The gateway offers a tool only when its server marks it read-only and not destructive, it is listed in `coworker.allowedTools`, and it isn't excluded. Each call needs the turn's run token and a tool on that run's list, and its arguments must match the tool's schema before anything is sent. A turn has caps on tool calls, tokens, cost and time. The system prompt says tool results are data, not instructions.
-- **Tests:** `gateway/gateway.test.ts`, "offers only read-only, listed, not-excluded tools, named by source", the two tables "refuses %s" (a changed or expired token; a tool that isn't read-only, isn't on the run's list or is excluded) and "sends nothing to the source when the arguments don't match, or the schema can't be read". `gateway/mcp-source.test.ts`, "treats a tool as read-only only when the server marks it so and not destructive". `gateway/runs.integration.test.ts`, "lets the gateway call with an issued token and refuse a changed or expired one". `loop/loop.test.ts`, "refuses a round of calls that would pass the tool-call cap, and runs none of it", "stops at the token cap before the next request", "prices each kind of token and stops at the cost cap" and "stops at the time cap, aborting the request in flight". The system prompt line has no test yet: NIC-1708.
+- **Tests:** `gateway/gateway.test.ts`, "offers only read-only, listed, not-excluded tools, named by source", the two tables "refuses %s" (a changed or expired token; a tool that isn't read-only, isn't on the run's list or is excluded) and "sends nothing to the source when the arguments don't match, or the schema can't be read". `gateway/mcp-source.test.ts`, "treats a tool as read-only only when the server marks it so and not destructive". `gateway/runs.integration.test.ts`, "lets the gateway call with an issued token and refuse a changed or expired one". `loop/loop.test.ts`, "refuses a round of calls that would pass the tool-call cap, and runs none of it", "stops at the token cap before the next request", "prices each kind of token and stops at the cost cap" and "stops at the time cap, aborting the request in flight". `worker/settings.test.ts`, "tells the model that tool results are data, not instructions".
 
 ### 7. Prompt injection carries data out through a link or a preview
 
@@ -77,7 +77,7 @@ Each control names the tests that check it, or the ticket that adds them. Test p
 ### 10. Credentials or what people wrote leak into storage or logs
 
 - **Control:** a turn job holds ids, never message text. The audit log records argument names, never their values. A source's failure is reported without its message. A source's token is sent only to that MCP server's origin, with redirects limited to the same origin.
-- **Tests:** `contracts/turn-job.test.ts`, "refuses message text, so the queue holds nothing a person wrote". `gateway/gateway.test.ts`, "never logs argument values" and "reports a source failure without its message, and audits it". `gateway/runs.integration.test.ts`, "audits each call with argument names but not their values". The same-origin redirect has no test yet: NIC-1708.
+- **Tests:** `contracts/turn-job.test.ts`, "refuses message text, so the queue holds nothing a person wrote". `gateway/gateway.test.ts`, "never logs argument values" and "reports a source failure without its message, and audits it". `gateway/runs.integration.test.ts`, "audits each call with argument names but not their values". `gateway/mcp-source.test.ts`, "doesn't follow a redirect to another origin, so the credential stays with the server".
 
 ### 11. A turn answers a message the asker didn't write
 
