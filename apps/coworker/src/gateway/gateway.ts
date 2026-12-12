@@ -351,17 +351,29 @@ function byteLength(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
 }
 
+/** A code that reads as a name, such as `ECONNREFUSED`, not text from an answer. */
+const CODE_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
+
 /**
  * An error's `name` (its class name when the class sets one; the MCP transport's errors don't, so
  * they read "Error"), with its numeric `status` and its `code` when it has them, never its message.
- * The MCP transport puts a failed request's HTTP status in `code`.
+ * The MCP transport puts a failed request's HTTP status in `code`. A string code is kept only when
+ * it reads as a name. Node's fetch puts a network failure's code, such as `ECONNREFUSED`, on its
+ * `cause`, logged as `cause` (NIC-1679).
  */
 function errorKind(error: unknown): Readonly<Record<string, unknown>> {
   if (typeof error !== "object" || error === null) return { error: typeof error };
-  const { status, code } = error as { status?: unknown; code?: unknown };
+  const { status, code, cause } = error as { status?: unknown; code?: unknown; cause?: unknown };
+  const causeCode =
+    typeof cause === "object" && cause !== null ? (cause as { code?: unknown }).code : undefined;
   return {
     error: error instanceof Error ? error.name : "unknown",
     ...(typeof status === "number" ? { status } : {}),
-    ...(typeof code === "number" || typeof code === "string" ? { code } : {}),
+    ...(isCode(code) ? { code } : {}),
+    ...(typeof causeCode === "string" && CODE_NAME.test(causeCode) ? { cause: causeCode } : {}),
   };
+}
+
+function isCode(code: unknown): code is number | string {
+  return typeof code === "number" || (typeof code === "string" && CODE_NAME.test(code));
 }

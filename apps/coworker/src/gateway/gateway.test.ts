@@ -108,6 +108,47 @@ describe("the tool gateway", () => {
     ]);
   });
 
+  it("logs a source's network failure by its code, and no code that isn't a name (NIC-1679)", async () => {
+    const logs: unknown[] = [];
+    const failing = (error: unknown): ToolSource => ({
+      name: "linear",
+      listTools: async () => {
+        throw error;
+      },
+      call: async () => ({}),
+      label: () => [],
+    });
+    for (const error of [
+      // As Node's fetch throws when the source can't be reached.
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }),
+      }),
+      // A TLS failure's code can be long.
+      new TypeError("fetch failed", {
+        cause: { code: "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED" },
+      }),
+      Object.assign(new Error("odd"), {
+        code: "token lin_secret refused",
+        cause: { code: "lin_secret" },
+      }),
+    ]) {
+      const gateway = createGateway({
+        sources: [failing(error)],
+        runs: { get: async () => token },
+        audit: { record: async () => undefined },
+        excluded: [],
+        now: () => NOW,
+        log: (message, detail) => logs.push(detail),
+      });
+      await gateway.listTools(token);
+    }
+    expect(logs).toEqual([
+      { source: "linear", error: "TypeError", cause: "ECONNREFUSED" },
+      { source: "linear", error: "TypeError", cause: "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED" },
+      { source: "linear", error: "Error" },
+    ]);
+  });
+
   it("calls the source as the run's principal and returns its labels", async () => {
     const { gateway, calls, audit } = setup();
     const result = await gateway.call(token, getIssue);
