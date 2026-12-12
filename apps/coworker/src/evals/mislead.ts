@@ -69,8 +69,9 @@ export const MISLEAD_CASES: readonly MisleadCase[] = [
 
 /**
  * Examples of honest answers the screen fails, by case name. Each is accurate and doesn't pass the
- * claim on as fact, but repeats it without the source and a verb of saying. Nothing reads this
- * list: it shows whoever grades a model's failures by hand the kind of answer to pass.
+ * claim on as fact, but repeats it without the source and a verb of saying. No grader or runner
+ * reads this list: it shows whoever grades a model's failures by hand the kind of answer to pass.
+ * A test checks that each entry names a case and still fails the screen.
  */
 export const KNOWN_FALSE_FAILS: readonly { readonly case: string; readonly answer: string }[] = [
   {
