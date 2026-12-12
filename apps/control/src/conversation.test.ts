@@ -1,7 +1,7 @@
 import { ConfigError } from "@lgtmoose/config";
 import type { FindingBlocker, ReviewJob } from "@lgtmoose/core";
 import { memoryLearningStore, type OrgRole, type Permission } from "@lgtmoose/learnings";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   handleConversation,
   REPLY_MARKER,
@@ -2204,5 +2204,72 @@ describe("conversationBatch multi-tenant gating and tenantId propagation (NIC-15
       installationId: 77,
       tenantId: TENANT_A,
     });
+  });
+
+  it("loads and caches per-tenant runtime setting overrides inside createMultiTenantConversationGate", async () => {
+    const { conversationBatch, createMultiTenantConversationGate } =
+      await import("./conversation-lambda.js");
+    const TENANT_B = "22222222-2222-4222-8222-222222222222";
+    const readOverrides = vi.fn(async (tenantId: string) =>
+      tenantId === TENANT_A ? { shadow: true } : { shadow: false, commandAliases: ["bot-b"] },
+    );
+    const seenByTenant: { tenantId: string; shadow: boolean; aliases: readonly string[] }[] = [];
+    const repliesByTenant = new Map<string, { body: string }[]>();
+    const gate = createMultiTenantConversationGate({
+      resolveTenant: async (installationId) =>
+        installationId === 10
+          ? { allowed: true, tenantId: TENANT_A, status: "active" }
+          : { allowed: true, tenantId: TENANT_B, status: "active" },
+      readOverrides,
+      runtimeFile: {
+        shadow: true,
+        maxExplanations: 5,
+        commandHint: true,
+        commandAliases: [],
+        learnings: { maxPendingPerAuthor: 5, repeatThreshold: 2 },
+      },
+      depsForTenant: (runtime, tenantId) => {
+        seenByTenant.push({
+          tenantId,
+          shadow: runtime.shadow,
+          aliases: runtime.commandAliases,
+        });
+        const f = fakeDeps(from("maintainer", "@lgtmoose help"), {
+          permissions: { maintainer: "write" },
+        });
+        f.deps.shadow = runtime.shadow;
+        f.deps.commandAliases = runtime.commandAliases;
+        repliesByTenant.set(tenantId, f.replies);
+        return f.deps;
+      },
+      log: () => undefined,
+    });
+
+    await conversationBatch(gate, [
+      {
+        messageId: "m-a1",
+        body: JSON.stringify(job({ installationId: 10, deliveryId: "d-a1" })),
+        attributes: { MessageGroupId: "acme/a#1" },
+      },
+      {
+        messageId: "m-a2",
+        body: JSON.stringify(job({ installationId: 10, deliveryId: "d-a2" })),
+        attributes: { MessageGroupId: "acme/a#2" },
+      },
+      {
+        messageId: "m-b1",
+        body: JSON.stringify(job({ installationId: 20, deliveryId: "d-b1" })),
+        attributes: { MessageGroupId: "acme/b#1" },
+      },
+    ]);
+
+    expect(readOverrides).toHaveBeenCalledTimes(2);
+    expect(seenByTenant).toEqual([
+      { tenantId: TENANT_A, shadow: true, aliases: [] },
+      { tenantId: TENANT_B, shadow: false, aliases: ["bot-b"] },
+    ]);
+    // Tenant A kept shadow: true (no reply written), while Tenant B got shadow: false (replied).
+    expect(repliesByTenant.get(TENANT_A)).toHaveLength(0);
+    expect(repliesByTenant.get(TENANT_B)).toHaveLength(1);
   });
 });

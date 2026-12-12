@@ -96,21 +96,22 @@ function addCounts(total: LearningsSyncCounts, part: LearningsSyncCounts): void 
   }
 }
 
-export async function handler(): Promise<LearningsSyncCounts> {
-  const parts = await syncDeps();
-  if (!parts.multiTenant) {
-    // Runtime settings (NIC-1408): read as each run starts, so a change applies to the next.
-    const runtime = runtimeWithOverrides(
-      readRuntimeFile(process.env, RUNTIME_READS.learningsSync),
-      await readSettingOverrides(parts.db),
-    );
-    return syncLearnings({
-      ...parts.deps(),
-      shadow: runtime.shadow,
-      commandAliases: runtime.commandAliases,
-    });
-  }
-
+export async function syncLearningsMultiTenant<TInstallation extends { id: number }>(deps: {
+  installations: () => Promise<readonly TInstallation[]>;
+  activeTenants: () => Promise<
+    readonly { tenantId: string; githubInstallationId: number; login: string }[]
+  >;
+  resolveTenant: (
+    installationId: number,
+  ) => Promise<Awaited<ReturnType<typeof resolveTenantForInstallation>>>;
+  enabledRepos: (tenantId: string) => Promise<readonly { repo: string }[]>;
+  runTenant: (
+    tenant: { tenantId: string; githubInstallationId: number; login: string },
+    installation: TInstallation,
+    allowedRepos: ReadonlySet<string> | undefined,
+  ) => Promise<LearningsSyncCounts>;
+  log: (message: string, fields?: Record<string, unknown>) => void;
+}): Promise<LearningsSyncCounts> {
   const total: LearningsSyncCounts = {
     reposChecked: 0,
     disabled: 0,
@@ -124,23 +125,29 @@ export async function handler(): Promise<LearningsSyncCounts> {
     suspended: 0,
     errors: 0,
   };
-  const appInstallations = await parts.github.installations();
+  const appInstallations = await deps.installations();
   const byInstallId = new Map(appInstallations.map((inst) => [inst.id, inst]));
-  const activeTenants = await listActiveInstallationTenants(parts.db);
+  const activeTenants = await deps.activeTenants();
   const activeIds = new Set(activeTenants.map((tenant) => tenant.githubInstallationId));
 
   for (const inst of appInstallations) {
     if (activeIds.has(inst.id)) continue;
-    const decision = await resolveTenantForInstallation(parts.db, {
-      githubInstallationId: inst.id,
-    });
-    if (!decision.allowed) {
-      logTenantGateDrop(log, {
-        component: "learnings-sync",
-        reason: decision.reason,
+    try {
+      const decision = await deps.resolveTenant(inst.id);
+      if (!decision.allowed) {
+        logTenantGateDrop((message, fields) => deps.log(message, fields), {
+          component: "learnings-sync",
+          reason: decision.reason,
+          installationId: inst.id,
+          ...(decision.tenantId === undefined ? {} : { tenantId: decision.tenantId }),
+          ...(decision.status === undefined ? {} : { status: decision.status }),
+        });
+      }
+    } catch (error) {
+      total.errors += 1;
+      deps.log("learnings sync: inactive installation check failed", {
         installationId: inst.id,
-        ...(decision.tenantId === undefined ? {} : { tenantId: decision.tenantId }),
-        ...(decision.status === undefined ? {} : { status: decision.status }),
+        error: error instanceof Error ? error.message : String(error),
       });
     }
   }
@@ -148,35 +155,70 @@ export async function handler(): Promise<LearningsSyncCounts> {
   for (const tenant of activeTenants) {
     const installation = byInstallId.get(tenant.githubInstallationId);
     if (installation === undefined) continue;
-    const syncedRepos = await listTenantRepositories(parts.db, tenant.tenantId);
-    const allowedRepos =
-      syncedRepos.length === 0
-        ? undefined
-        : new Set(syncedRepos.map((row) => row.repo.toLowerCase()));
-    const slugFn = parts.github.slug;
-    const tenantGithub: LearningsSyncGitHub = {
-      ...(slugFn === undefined ? {} : { slug: () => slugFn() }),
-      installations: async () => [installation],
-      forInstallation: async (installationId) => {
-        const ig = await parts.github.forInstallation(installationId);
-        if (allowedRepos === undefined) return ig;
-        return {
-          ...ig,
-          repositories: async () =>
-            (await ig.repositories()).filter((item) => allowedRepos.has(item.repo.toLowerCase())),
-        };
-      },
-    };
-    const runtime = runtimeWithOverrides(
-      readRuntimeFile(process.env, RUNTIME_READS.learningsSync),
-      await readSettingOverrides(parts.db, tenant.tenantId),
-    );
-    const counts = await syncLearnings({
-      ...parts.deps(tenant.tenantId, tenantGithub),
+    try {
+      const syncedRepos = await deps.enabledRepos(tenant.tenantId);
+      const allowedRepos =
+        syncedRepos.length === 0
+          ? undefined
+          : new Set(syncedRepos.map((row) => row.repo.toLowerCase()));
+      const counts = await deps.runTenant(tenant, installation, allowedRepos);
+      addCounts(total, counts);
+    } catch (error) {
+      total.errors += 1;
+      deps.log("learnings sync: tenant pass failed", {
+        tenantId: tenant.tenantId,
+        installationId: tenant.githubInstallationId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return total;
+}
+
+export async function handler(): Promise<LearningsSyncCounts> {
+  const parts = await syncDeps();
+  const runtimeFile = readRuntimeFile(process.env, RUNTIME_READS.learningsSync);
+  if (!parts.multiTenant) {
+    // Runtime settings (NIC-1408): read as each run starts, so a change applies to the next.
+    const runtime = runtimeWithOverrides(runtimeFile, await readSettingOverrides(parts.db));
+    return syncLearnings({
+      ...parts.deps(),
       shadow: runtime.shadow,
       commandAliases: runtime.commandAliases,
     });
-    addCounts(total, counts);
   }
-  return total;
+
+  return syncLearningsMultiTenant({
+    installations: () => parts.github.installations(),
+    activeTenants: () => listActiveInstallationTenants(parts.db),
+    resolveTenant: (installationId) =>
+      resolveTenantForInstallation(parts.db, { githubInstallationId: installationId }),
+    enabledRepos: (tenantId) => listTenantRepositories(parts.db, tenantId),
+    runTenant: async (tenant, installation, allowedRepos) => {
+      const slugFn = parts.github.slug;
+      const tenantGithub: LearningsSyncGitHub = {
+        ...(slugFn === undefined ? {} : { slug: () => slugFn() }),
+        installations: async () => [installation],
+        forInstallation: async (installationId) => {
+          const ig = await parts.github.forInstallation(installationId);
+          if (allowedRepos === undefined) return ig;
+          return {
+            ...ig,
+            repositories: async () =>
+              (await ig.repositories()).filter((item) => allowedRepos.has(item.repo.toLowerCase())),
+          };
+        },
+      };
+      const runtime = runtimeWithOverrides(
+        runtimeFile,
+        await readSettingOverrides(parts.db, tenant.tenantId),
+      );
+      return syncLearnings({
+        ...parts.deps(tenant.tenantId, tenantGithub),
+        shadow: runtime.shadow,
+        commandAliases: runtime.commandAliases,
+      });
+    },
+    log,
+  });
 }

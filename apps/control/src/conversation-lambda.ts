@@ -219,8 +219,42 @@ function conversationDeps(): Promise<ConversationParts> {
 export interface MultiTenantConversationGate {
   multiTenant: true;
   resolveTenant(installationId: number, repo?: string): Promise<TenantGateDecision>;
-  depsForTenant(tenantId: string): ConversationDeps;
+  depsForTenant(tenantId: string): ConversationDeps | Promise<ConversationDeps>;
   log(message: string, fields?: Record<string, unknown>): void;
+}
+
+/**
+ * Builds a `MultiTenantConversationGate` that loads and caches `readSettingOverrides(..., tenantId)`
+ * per tenant within one SQS batch (`NIC-1561`).
+ */
+export function createMultiTenantConversationGate(options: {
+  resolveTenant(installationId: number, repo?: string): Promise<TenantGateDecision>;
+  readOverrides(tenantId: string): Promise<Parameters<typeof runtimeWithOverrides>[1]>;
+  runtimeFile: Record<string, unknown>;
+  depsForTenant(runtime: RuntimeConfig, tenantId: string): ConversationDeps;
+  log(message: string, fields?: Record<string, unknown>): void;
+}): MultiTenantConversationGate {
+  const cached = new Map<string, Promise<ConversationDeps>>();
+  return {
+    multiTenant: true,
+    resolveTenant: (installationId, repo) => options.resolveTenant(installationId, repo),
+    depsForTenant: (tenantId) => {
+      let pending = cached.get(tenantId);
+      if (pending === undefined) {
+        pending = options
+          .readOverrides(tenantId)
+          .then((overrides) =>
+            options.depsForTenant(runtimeWithOverrides(options.runtimeFile, overrides), tenantId),
+          );
+        pending.catch(() => {
+          cached.delete(tenantId);
+        });
+        cached.set(tenantId, pending);
+      }
+      return pending;
+    },
+    log: (message, fields) => options.log(message, fields),
+  };
 }
 
 function isMultiTenantConversationGate(
@@ -280,7 +314,7 @@ export async function conversationBatch(
           continue;
         }
         job = { ...job, tenantId: decision.tenantId };
-        deps = depsOrGate.depsForTenant(decision.tenantId);
+        deps = await depsOrGate.depsForTenant(decision.tenantId);
       } else {
         deps = depsOrGate;
       }
@@ -311,21 +345,20 @@ export async function handler(event: {
   Records: QueueRecord[];
 }): Promise<{ batchItemFailures: { itemIdentifier: string }[] }> {
   const parts = await conversationDeps();
-  // Runtime settings (NIC-1408): read as each invocation starts, so a change applies to the next.
-  const runtime = runtimeWithOverrides(
-    readRuntimeFile(process.env, RUNTIME_READS.conversation),
-    await readSettingOverrides(parts.db),
-  );
+  const runtimeFile = readRuntimeFile(process.env, RUNTIME_READS.conversation);
   if (parts.multiTenant) {
     return conversationBatch(
-      {
-        multiTenant: true,
+      createMultiTenantConversationGate({
         resolveTenant: (installationId, repo) => parts.resolveTenant(installationId, repo),
-        depsForTenant: (tenantId) => parts.deps(runtime, tenantId),
+        readOverrides: (tenantId) => readSettingOverrides(parts.db, tenantId),
+        runtimeFile,
+        depsForTenant: (runtime, tenantId) => parts.deps(runtime, tenantId),
         log,
-      },
+      }),
       event.Records,
     );
   }
+  // Runtime settings (NIC-1408): read as each invocation starts, so a change applies to the next.
+  const runtime = runtimeWithOverrides(runtimeFile, await readSettingOverrides(parts.db));
   return conversationBatch(parts.deps(runtime), event.Records);
 }

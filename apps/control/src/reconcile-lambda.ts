@@ -340,19 +340,21 @@ function addCounts(total: ReconcileCounts, part: ReconcileCounts): void {
   }
 }
 
-export async function handler(): Promise<ReconcileCounts> {
-  const parts = await reconcileDeps();
-  // Runtime settings (NIC-1408): read as each run starts, so a change applies to the next.
-  const runtime = runtimeWithOverrides(
-    readRuntimeFile(process.env, RUNTIME_READS.reconcile),
-    await readSettingOverrides(parts.db),
-  );
-  if (!parts.multiTenant) {
-    const counts = await runReconcilePass(parts.deps(runtime));
-    process.stdout.write(`${metricsLine(counts, new Date())}\n`);
-    return counts;
-  }
-
+export async function reconcileMultiTenant(deps: {
+  installations: () => Promise<readonly { id: number; account: string }[]>;
+  activeTenants: () => Promise<
+    readonly { tenantId: string; githubInstallationId: number; login: string }[]
+  >;
+  resolveTenant: (
+    installationId: number,
+  ) => Promise<Awaited<ReturnType<typeof resolveTenantForInstallation>>>;
+  enabledRepos: (tenantId: string) => Promise<readonly { repo: string }[]>;
+  runTenant: (
+    tenant: { tenantId: string; githubInstallationId: number; login: string },
+    allowedRepos: ReadonlySet<string> | undefined,
+  ) => Promise<ReconcileCounts>;
+  log: (message: string, fields?: Record<string, unknown>) => void;
+}): Promise<ReconcileCounts> {
   const total: ReconcileCounts = {
     openPullRequests: 0,
     missedHeads: 0,
@@ -372,54 +374,94 @@ export async function handler(): Promise<ReconcileCounts> {
     bootstrapsStarted: 0,
     errors: 0,
   };
-  const appInstallations = await parts.github.installations();
-  const activeTenants = await listActiveInstallationTenants(parts.db);
+  const appInstallations = await deps.installations();
+  const activeTenants = await deps.activeTenants();
   const activeByInstall = new Map(
     activeTenants.map((tenant) => [tenant.githubInstallationId, tenant]),
   );
 
   for (const inst of appInstallations) {
     if (activeByInstall.has(inst.id)) continue;
-    const decision = await resolveTenantForInstallation(parts.db, {
-      githubInstallationId: inst.id,
-    });
-    if (!decision.allowed) {
-      logTenantGateDrop(log, {
-        component: "reconcile",
-        reason: decision.reason,
+    try {
+      const decision = await deps.resolveTenant(inst.id);
+      if (!decision.allowed) {
+        logTenantGateDrop((message, fields) => deps.log(message, fields), {
+          component: "reconcile",
+          reason: decision.reason,
+          installationId: inst.id,
+          ...(decision.tenantId === undefined ? {} : { tenantId: decision.tenantId }),
+          ...(decision.status === undefined ? {} : { status: decision.status }),
+        });
+      }
+    } catch (error) {
+      total.errors += 1;
+      deps.log("reconcile: inactive installation check failed", {
         installationId: inst.id,
-        ...(decision.tenantId === undefined ? {} : { tenantId: decision.tenantId }),
-        ...(decision.status === undefined ? {} : { status: decision.status }),
+        error: error instanceof Error ? error.message : String(error),
       });
     }
   }
 
   for (const tenant of activeTenants) {
     if (!appInstallations.some((inst) => inst.id === tenant.githubInstallationId)) continue;
-    const syncedRepos = await listTenantRepositories(parts.db, tenant.tenantId);
-    const allowedRepos =
-      syncedRepos.length === 0
-        ? undefined
-        : new Set(syncedRepos.map((row) => row.repo.toLowerCase()));
-    const tenantGithub: ReconcileGitHub = {
-      installations: async () => [{ id: tenant.githubInstallationId, account: tenant.login }],
-      forInstallation: async (installationId) => {
-        const ig = await parts.github.forInstallation(installationId);
-        if (allowedRepos === undefined) return ig;
-        return {
-          ...ig,
-          repositories: async () =>
-            (await ig.repositories()).filter((repo) => allowedRepos.has(repo.toLowerCase())),
-        };
-      },
-    };
-    const tenantRuntime = runtimeWithOverrides(
-      readRuntimeFile(process.env, RUNTIME_READS.reconcile),
-      await readSettingOverrides(parts.db, tenant.tenantId),
-    );
-    const counts = await runReconcilePass(parts.deps(tenantRuntime, tenant.tenantId, tenantGithub));
-    addCounts(total, counts);
+    try {
+      const syncedRepos = await deps.enabledRepos(tenant.tenantId);
+      const allowedRepos =
+        syncedRepos.length === 0
+          ? undefined
+          : new Set(syncedRepos.map((row) => row.repo.toLowerCase()));
+      const counts = await deps.runTenant(tenant, allowedRepos);
+      addCounts(total, counts);
+    } catch (error) {
+      total.errors += 1;
+      deps.log("reconcile: tenant pass failed", {
+        tenantId: tenant.tenantId,
+        installationId: tenant.githubInstallationId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
+  return total;
+}
+
+export async function handler(): Promise<ReconcileCounts> {
+  const parts = await reconcileDeps();
+  const runtimeFile = readRuntimeFile(process.env, RUNTIME_READS.reconcile);
+  if (!parts.multiTenant) {
+    // Runtime settings (NIC-1408): read as each run starts, so a change applies to the next.
+    const runtime = runtimeWithOverrides(runtimeFile, await readSettingOverrides(parts.db));
+    const counts = await runReconcilePass(parts.deps(runtime));
+    process.stdout.write(`${metricsLine(counts, new Date())}\n`);
+    return counts;
+  }
+
+  const total = await reconcileMultiTenant({
+    installations: () => parts.github.installations(),
+    activeTenants: () => listActiveInstallationTenants(parts.db),
+    resolveTenant: (installationId) =>
+      resolveTenantForInstallation(parts.db, { githubInstallationId: installationId }),
+    enabledRepos: (tenantId) => listTenantRepositories(parts.db, tenantId),
+    runTenant: async (tenant, allowedRepos) => {
+      const tenantGithub: ReconcileGitHub = {
+        installations: async () => [{ id: tenant.githubInstallationId, account: tenant.login }],
+        forInstallation: async (installationId) => {
+          const ig = await parts.github.forInstallation(installationId);
+          if (allowedRepos === undefined) return ig;
+          return {
+            ...ig,
+            repositories: async () =>
+              (await ig.repositories()).filter((repo) => allowedRepos.has(repo.toLowerCase())),
+          };
+        },
+      };
+      const tenantRuntime = runtimeWithOverrides(
+        runtimeFile,
+        await readSettingOverrides(parts.db, tenant.tenantId),
+      );
+      return runReconcilePass(parts.deps(tenantRuntime, tenant.tenantId, tenantGithub));
+    },
+    log,
+  });
   process.stdout.write(`${metricsLine(total, new Date())}\n`);
   return total;
 }
