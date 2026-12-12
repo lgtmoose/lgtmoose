@@ -53,6 +53,55 @@ export function isPlanCredential(provider: { harness: Harness; auth: AuthMethod 
   );
 }
 
+/** Optional environment variable signaling the active deploy profile (`"cloud"` enables Cloud guards). */
+export const CLOUD_PROFILE_ENV = "LGTMOOSE_PROFILE";
+
+/** Whether the runtime environment is running in Cloud / multi-tenant mode. */
+export function isCloudModeEnv(env: Readonly<Record<string, string | undefined>>): boolean {
+  return (
+    env.MULTI_TENANT?.trim() === "true" ||
+    env.CLOUD_INSTALLATIONS?.trim() === "true" ||
+    env[CLOUD_PROFILE_ENV]?.trim() === "cloud"
+  );
+}
+
+/**
+ * Whether a provider uses consumer/subscription plan auth (`oauth-token`, `chatgpt-login`,
+ * `access-token`, or `grok-build` `api-key`) or personal-credentials scope (`credentials:
+ * "personal"`), all of which are disallowed in Cloud mode.
+ */
+export function isCloudDisallowedAuth(provider: {
+  harness: Harness;
+  auth: AuthMethod;
+  credentials?: "shared" | "personal";
+}): boolean {
+  return provider.credentials === "personal" || isPlanCredential(provider);
+}
+
+/**
+ * Explains why a provider's auth or credential scope is disallowed in Cloud mode, or returns
+ * undefined when it is allowed (API key for Claude/Agent SDK/Codex, Bedrock, Vertex, or Grok Build
+ * service account with shared credentials).
+ */
+export function cloudAuthRefusal(provider: {
+  harness: Harness;
+  auth: AuthMethod;
+  credentials?: "shared" | "personal";
+  authMethods?: readonly AuthMethod[];
+}): string | undefined {
+  if (provider.credentials === "personal") {
+    return 'personal credentials ("credentials: \\"personal\\"") are disallowed in Cloud mode';
+  }
+  const methods = provider.authMethods ?? [provider.auth];
+  const disallowed = methods.find((method) =>
+    isPlanCredential({ harness: provider.harness, auth: method }),
+  );
+  if (disallowed !== undefined) {
+    return `"${provider.harness}" with "${disallowed}" is a consumer/subscription auth method and is disallowed in Cloud mode`;
+  }
+  return undefined;
+}
+
 /** What a provider `id` may look like. Also the last part of its secret's name. */
 export const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 
@@ -973,7 +1022,44 @@ export const deployConfigSchema = z
           'personalCredentials is replaced by providers with credentials: "personal": remove it',
       });
     }
-    checkAccessProviders(config.access, personal.length, shared.length, ctx);
+    if (config.profile === "cloud") {
+      config.providers.forEach((provider, index) => {
+        if (provider.credentials === "personal") {
+          ctx.addIssue({
+            code: "custom",
+            path: ["providers", index, "credentials"],
+            message:
+              'personal credentials ("credentials: \\"personal\\"") are disallowed in the "cloud" profile',
+          });
+        }
+        const disallowed = provider.authMethods.find((method) =>
+          isPlanCredential({ harness: provider.harness, auth: method }),
+        );
+        if (disallowed !== undefined) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["providers", index, "auth"],
+            message: `"${provider.harness}" with "${disallowed}" is a consumer/subscription auth method and is disallowed in the "cloud" profile`,
+          });
+        }
+      });
+      if (config.personalCredentials.claude) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["personalCredentials", "claude"],
+          message: 'personalCredentials is disallowed in the "cloud" profile',
+        });
+      }
+      if (config.access !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["access"],
+          message: 'access (personal credentials) is disallowed in the "cloud" profile',
+        });
+      }
+    } else {
+      checkAccessProviders(config.access, personal.length, shared.length, ctx);
+    }
     // The verify runner's image (NIC-1358): a release's needs its digest, only with verify runs.
     if (
       config.verify?.enabled === true &&

@@ -1536,4 +1536,36 @@ describe("a run's personal providers by viewer (NIC-1335)", () => {
     const none = { ...run, personalProviders: [], authorIds: [] };
     expect(runForViewer(none, undefined)).toEqual({ ...sent(none), authorCredential: false });
   });
+
+  it("refuses changeOwnToken with 403 cloud-disallowed when Cloud mode is active (NIC-1551)", async () => {
+    const { changeOwnToken } = await import("./dashboard-contributors.js");
+    const response = await changeOwnToken(
+      {
+        contributors: {
+          store: {
+            contributors: async () => [],
+            personUse: async () => new Map(),
+          },
+          credentials: undefined,
+          enabled: false,
+          cloud: true,
+        },
+        log: () => undefined,
+        now: () => new Date(),
+      },
+      {
+        login: "alice",
+        userId: 42,
+        orgs: ["acme"],
+        repos: ["acme/api"],
+        writeRepos: ["acme/api"],
+        ownerOrgs: ["acme"],
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+      "store",
+      JSON.stringify({ token: "sk-ant-oat01-secret", confirm: true }),
+    );
+    expect(response.status).toBe(403);
+    expect(JSON.parse(response.body)).toMatchObject({ error: "cloud-disallowed" });
+  });
 });

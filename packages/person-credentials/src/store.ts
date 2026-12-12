@@ -28,8 +28,10 @@ import {
 } from "@lgtmoose/config";
 import {
   PersonTokenError,
+  assertPersonCredentialsAllowed,
   normalizePersonCredential,
   personTokenFingerprint,
+  type PersonAuthCheckOptions,
   type PersonCredential,
 } from "./token.js";
 
@@ -520,12 +522,19 @@ export function secretsManagerPersonStore(
     callTimeoutMs?: number;
     /** Logs what went wrong without failing the call (`console.warn` by default). */
     warn?: PersonStoreWarn;
+    /** Whether Cloud mode is active (`isCloudModeEnv`). */
+    cloud?: boolean;
+    env?: Readonly<Record<string, string | undefined>>;
   } = {},
 ): SecretsManagerPersonStore {
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const warn: PersonStoreWarn =
     options.warn ?? ((message, fields) => console.warn(message, JSON.stringify(fields)));
+  const cloudCheck: PersonAuthCheckOptions = {
+    ...(options.cloud === undefined ? {} : { cloud: options.cloud }),
+    ...(options.env === undefined ? {} : { env: options.env }),
+  };
   const sender = boundedSender(client, options.callTimeoutMs);
   const call = options.callTimeoutMs ?? 0;
   // Whether `calls` more calls fit before `deadline`, each at its bound. Without a deadline (the
@@ -534,8 +543,14 @@ export function secretsManagerPersonStore(
     deadline === undefined || deadline - Date.now() >= calls * call;
   return {
     async store(userId, login, credential, token, { deadline } = {}) {
+      assertPersonCredentialsAllowed(cloudCheck);
       const name = personCredentialName(userId, credential.providerId);
-      const value = normalizePersonCredential(credential.harness, credential.auth, token);
+      const value = normalizePersonCredential(
+        credential.harness,
+        credential.auth,
+        token,
+        cloudCheck,
+      );
       const checkedLogin = checkLogin(login);
       // Never the token: 12 hex characters of its hash, to tell whether it's stored again.
       const fingerprint = personTokenFingerprint(value, name);
@@ -914,6 +929,9 @@ export interface SecretsDirOptions {
   /** This process's uid; undefined where the OS has none (Windows). */
   uid?: number | undefined;
   chown?: (path: string, uid: number, gid: number) => Promise<void>;
+  /** Whether Cloud mode is active (`isCloudModeEnv`). */
+  cloud?: boolean;
+  env?: Readonly<Record<string, string | undefined>>;
 }
 
 /**
@@ -950,10 +968,20 @@ export function secretsDirPersonStore(
   dir: string,
   options: SecretsDirOptions = {},
 ): PersonCredentialStore {
+  const cloudCheck: PersonAuthCheckOptions = {
+    ...(options.cloud === undefined ? {} : { cloud: options.cloud }),
+    ...(options.env === undefined ? {} : { env: options.env }),
+  };
   return {
     async store(userId, login, credential, token) {
+      assertPersonCredentialsAllowed(cloudCheck);
       const file = personSecretFile(dir, userId, credential.providerId);
-      const value = normalizePersonCredential(credential.harness, credential.auth, token);
+      const value = normalizePersonCredential(
+        credential.harness,
+        credential.auth,
+        token,
+        cloudCheck,
+      );
       const name = checkLogin(login);
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const existed = await stat(file).then(

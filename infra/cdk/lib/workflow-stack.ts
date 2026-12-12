@@ -43,6 +43,7 @@ import {
   CLI_COMMAND,
   modelFor,
   chainConfigEnv,
+  cloudAuthRefusal,
   effortEnv,
   personalChainForRole,
   personalChainOf,
@@ -342,6 +343,22 @@ export class WorkflowStack extends Stack {
 
   constructor(scope: Construct, id: string, props: WorkflowStackProps) {
     super(scope, id, props);
+    if (props.profile === "cloud") {
+      for (const provider of props.providers) {
+        const refusal = cloudAuthRefusal(provider);
+        if (refusal !== undefined) {
+          throw new Error(`Invalid cloud workflow provider "${provider.id}": ${refusal}`);
+        }
+      }
+      if (
+        props.chain !== undefined &&
+        (personalProviders(props.chain).length > 0 ||
+          props.chain.personalCredentials.claude ||
+          props.chain.access !== undefined)
+      ) {
+        throw new Error("Cloud profile disallows personal providers and personal credentials.");
+      }
+    }
     const lean = props.profile === "lean";
     const retention = lean ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH;
     const embeddings = props.embeddings ?? { provider: "none" };
@@ -705,6 +722,7 @@ export class WorkflowStack extends Stack {
           ? {}
           : {
               credential: {
+                ...(multiTenant ? { harness: provider.harness } : {}),
                 auth: provider.auth,
                 limit: credentialConcurrency(provider),
                 secret,
@@ -1373,6 +1391,7 @@ export class WorkflowStack extends Stack {
     if (stored.length === 0 && modelChecks.length === 0) {
       return { credentialAlarms: alarms, modelAlarms };
     }
+    const multiTenant = props.multiTenant === true || props.profile === "cloud";
     const fn = lgtmooseFunction(this, "CredentialHealthFunction", {
       entry: props.credentialHealthHandler ?? CREDENTIAL_HEALTH_HANDLER,
       description:
@@ -1382,6 +1401,8 @@ export class WorkflowStack extends Stack {
       // no check is started with less than 60 s left, so what was found is still reported.
       timeout: Duration.minutes(5),
       environment: {
+        ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
+        ...(props.profile === "cloud" ? { LGTMOOSE_PROFILE: "cloud" } : {}),
         LGTMOOSE_MODEL_CHECKS: JSON.stringify(modelChecks),
         LGTMOOSE_CREDENTIALS: JSON.stringify(
           Object.fromEntries(
@@ -1389,6 +1410,7 @@ export class WorkflowStack extends Stack {
               provider.id,
               {
                 secretId: secretId(secret),
+                ...(multiTenant ? { harness: provider.harness } : {}),
                 auth: provider.auth,
                 limit: credentialConcurrency(provider),
               },

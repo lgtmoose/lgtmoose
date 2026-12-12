@@ -3219,7 +3219,14 @@ describe("the verify workflow (NIC-1357)", () => {
   });
 
   it("threads tenantId and LGTMOOSE_JOB through Presign, Finish, and FinishFailed in multi-tenant Cloud mode", () => {
-    const cloud = synth(parseDeployConfig({ ...base, profile: "cloud", verify }));
+    const cloud = synth(
+      parseDeployConfig({
+        ...base,
+        providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+        profile: "cloud",
+        verify,
+      }),
+    );
     const [found] = ofType(cloud, "Lgtmoose-Workflow", "AWS::StepFunctions::StateMachine").filter(
       ([id]) => id.startsWith("VerifyWorkflowStateMachine"),
     );

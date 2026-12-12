@@ -36,13 +36,17 @@ export {
   type MigrateSender,
 } from "./migrate.js";
 export {
+  CLOUD_PERSON_AUTH_REFUSAL,
   PERSONAL_AUTH,
+  CloudAuthDisallowedError,
   PersonTokenError,
+  assertPersonCredentialsAllowed,
   checkPersonCredential,
   checkPersonToken,
   normalizePersonCredential,
   normalizePersonToken,
   personTokenFingerprint,
+  type PersonAuthCheckOptions,
   type PersonCredential,
 } from "./token.js";
 // Kept in @lgtmoose/config, beside the other person constants, so the CDK needs only that.

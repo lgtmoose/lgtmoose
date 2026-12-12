@@ -10,6 +10,7 @@ import {
   TIERS,
   checkAccessProviders,
   checkReconcileLookback,
+  cloudAuthRefusal,
   deployConfigSchema,
   personalProviders,
   providerEffortSchema,
@@ -17,6 +18,7 @@ import {
   providerThinkingTokensSchema,
   type AuthMethod,
   type DeployConfig,
+  type Harness,
   type Tier,
 } from "./deploy.js";
 
@@ -237,7 +239,14 @@ function modelsAtDeploy(provider: unknown): boolean {
  * The runtime settings `file` (as `applyRuntimeSettings` takes it) has: `RUNTIME_SETTING_KEYS`,
  * then each of its providers' fields per tier, but `models` for one on Bedrock or Vertex.
  */
-export function runtimeSettingKeys(file: unknown): RuntimeSettingKey[] {
+export function runtimeSettingKeys(
+  file: unknown,
+  options: { cloud?: boolean } = {},
+): RuntimeSettingKey[] {
+  const baseKeys =
+    options.cloud === true
+      ? RUNTIME_SETTING_KEYS.filter((key) => !key.startsWith("access."))
+      : [...RUNTIME_SETTING_KEYS];
   const providers = Object.entries(providersIn(file)).flatMap(([id, provider]) =>
     PROVIDER_SETTING_FIELDS.filter(
       (field) => field !== "models" || !modelsAtDeploy(provider),
@@ -245,7 +254,7 @@ export function runtimeSettingKeys(file: unknown): RuntimeSettingKey[] {
       TIERS.map((tier): ProviderSettingKey => `providers.${id}.${field}.${tier}`),
     ),
   );
-  return [...RUNTIME_SETTING_KEYS, ...providers];
+  return [...baseKeys, ...providers];
 }
 
 /**
@@ -253,8 +262,15 @@ export function runtimeSettingKeys(file: unknown): RuntimeSettingKey[] {
  * provider setting needs the provider in the deploy file, and `models` one not on Bedrock or
  * Vertex.
  */
-export function runtimeSettingRefusal(file: unknown, key: string): string | undefined {
+export function runtimeSettingRefusal(
+  file: unknown,
+  key: string,
+  options: { cloud?: boolean } = {},
+): string | undefined {
   if (!isRuntimeSettingKey(key)) return `no runtime setting ${key}`;
+  if (options.cloud === true && key.startsWith("access.")) {
+    return `Cloud mode disallows personal-credentials runtime setting "${key}".`;
+  }
   const setting = providerSettingOf(key);
   if (setting === undefined) return undefined;
   const providers = providersIn(file);
@@ -285,6 +301,53 @@ function withSetting(config: Json, key: string, value: unknown): Json {
 }
 
 /**
+ * Why a runtime config (file or overrides) is disallowed in Cloud mode, or undefined when allowed.
+ * Checks `access` overrides/sections, `providers.*.auth`/`credentials` overrides, and every
+ * provider's `auth`/`credentials` against `cloudAuthRefusal` (never inspects secrets/PII).
+ */
+export function cloudRuntimeRefusal(
+  file: unknown,
+  overrides: Readonly<Record<string, unknown>> = {},
+): string | undefined {
+  for (const key of Object.keys(overrides)) {
+    if (key === "access" || key.startsWith("access.")) {
+      return `Cloud mode disallows personal-credentials runtime setting "${key}".`;
+    }
+    if (/^providers\.[^.]+\.(auth|credentials)$/.test(key)) {
+      return `Cloud mode disallows overriding provider auth or credentials ("${key}").`;
+    }
+  }
+  const root = asObject(file);
+  if (root?.access !== undefined) {
+    return "Cloud mode disallows personal-credentials access policy.";
+  }
+  for (const [id, rawProvider] of Object.entries(providersIn(file))) {
+    const provider = asObject(rawProvider);
+    if (provider === undefined) continue;
+    const scope = provider.credentials;
+    if (scope === "personal") {
+      return `Cloud mode disallows personal credentials on provider "${id}".`;
+    }
+    const harness = provider.harness;
+    const auth = provider.auth;
+    if (
+      typeof harness === "string" &&
+      typeof auth === "string" &&
+      (HARNESSES as readonly string[]).includes(harness) &&
+      (AUTH_METHODS as readonly string[]).includes(auth)
+    ) {
+      const refusal = cloudAuthRefusal({
+        harness: harness as Harness,
+        auth: auth as AuthMethod,
+        credentials: "shared",
+      });
+      if (refusal !== undefined) return `Provider "${id}": ${refusal}.`;
+    }
+  }
+  return undefined;
+}
+
+/**
  * The effective runtime config: `file` (the deploy file's values, as the control tasks get them)
  * with each override on top, parsed by `runtimeConfigSchema`. An override for a key `file` has
  * no setting for (`runtimeSettingKeys`: one a later release dropped, or a provider the deploy
@@ -293,7 +356,12 @@ function withSetting(config: Json, key: string, value: unknown): Json {
 export function applyRuntimeSettings(
   file: unknown,
   overrides: Readonly<Record<string, unknown>>,
+  options: { cloud?: boolean } = {},
 ): { success: true; config: RuntimeConfig } | { success: false; message: string } {
+  if (options.cloud === true) {
+    const refused = cloudRuntimeRefusal(file, overrides);
+    if (refused !== undefined) return { success: false, message: refused };
+  }
   let merged = asObject(file) ?? {};
   const known = new Set<string>(runtimeSettingKeys(file));
   for (const [key, value] of Object.entries(overrides)) {
@@ -301,6 +369,10 @@ export function applyRuntimeSettings(
   }
   const parsed = runtimeConfigSchema.safeParse(merged);
   if (!parsed.success) return { success: false, message: z.prettifyError(parsed.error) };
+  if (options.cloud === true) {
+    const refused = cloudRuntimeRefusal(parsed.data, overrides);
+    if (refused !== undefined) return { success: false, message: refused };
+  }
   return { success: true, config: parsed.data };
 }
 
@@ -312,11 +384,16 @@ export function applyRuntimeSettings(
 export function applyRuntimeSettingsTo(
   file: Readonly<Record<string, unknown>>,
   overrides: Readonly<Record<string, unknown>>,
+  options: { cloud?: boolean } = {},
 ): ReturnType<typeof applyRuntimeSettings> {
+  if (options.cloud === true) {
+    const refused = cloudRuntimeRefusal(file, overrides);
+    if (refused !== undefined) return { success: false, message: refused };
+  }
   const read = Object.entries(overrides).filter(([key]) =>
     Object.hasOwn(file, key.split(".")[0] ?? ""),
   );
-  return applyRuntimeSettings(file, Object.fromEntries(read));
+  return applyRuntimeSettings(file, Object.fromEntries(read), options);
 }
 
 /**

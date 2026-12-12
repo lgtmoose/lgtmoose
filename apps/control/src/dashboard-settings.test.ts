@@ -647,4 +647,28 @@ describe("price warnings (NIC-1501)", () => {
     const spend = (JSON.parse(usage.body) as { spend: Record<string, unknown> }).spend;
     expect(warningsOf(spend)).toEqual(["claude-api fast sonnet"]);
   });
+
+  it("omits and refuses access overrides in Cloud mode (NIC-1551)", async () => {
+    const cloudDeps: DashboardDeps = { ...deps, multiTenant: true };
+    const getCloud = await handleDashboardRequest(
+      cloudDeps,
+      request("GET", "/api/settings", { headers: { [TOKEN_HEADER]: MEMBER } }),
+    );
+    expect(getCloud.status).toBe(200);
+    const list = JSON.parse(getCloud.body) as { settings: { key: string }[] };
+    expect(list.settings.some((entry) => entry.key.startsWith("access."))).toBe(false);
+
+    const putAccess = await handleDashboardRequest(
+      cloudDeps,
+      request("PUT", "/api/settings/access.whenMissing", {
+        headers: { [TOKEN_HEADER]: OWNER },
+        body: JSON.stringify({ value: "notify" }),
+      }),
+    );
+    expect(putAccess.status).toBe(400);
+    expect(JSON.parse(putAccess.body)).toMatchObject({
+      error: expect.stringContaining("Cloud mode"),
+    });
+    expect(await recorded()).toHaveLength(0);
+  });
 });

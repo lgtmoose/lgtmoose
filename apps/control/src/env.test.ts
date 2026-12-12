@@ -330,4 +330,79 @@ describe("readReconcileEnv", () => {
       }),
     ).toMatchObject({ multiTenant: true });
   });
+
+  it("treats CLOUD_INSTALLATIONS=true and LGTMOOSE_PROFILE=cloud consistently with MULTI_TENANT=true and rejects personal chains (NIC-1551)", async () => {
+    const { chainConfigEnv, parseDeployConfig } = await import("@lgtmoose/config");
+    const {
+      readControlEnv,
+      readConversationEnv,
+      readDispatchEnv,
+      readLearningsSyncEnv,
+      readReconcileEnv,
+      readReviewSettings,
+    } = await import("./env.js");
+
+    for (const cloudSignal of [
+      { CLOUD_INSTALLATIONS: "true" },
+      { LGTMOOSE_PROFILE: "cloud" },
+    ] as const) {
+      expect(
+        readControlEnv({
+          ARTIFACT_BUCKET: "bucket",
+          DATABASE_SECRET_ARN: "arn:db",
+          DATABASE_NAME: "lgtmoose",
+          GITHUB_APP_SECRET_ARN: "arn:app",
+          ...cloudSignal,
+        }),
+      ).toMatchObject({ multiTenant: true });
+      expect(
+        readDispatchEnv({
+          STATE_MACHINE_ARN: "arn:sm",
+          DEAD_LETTER_QUEUE_URL: "https://sqs/dlq",
+          DATABASE_SECRET_ARN: "arn:db",
+          DATABASE_NAME: "lgtmoose",
+          ...cloudSignal,
+        }),
+      ).toMatchObject({ multiTenant: true });
+      expect(
+        readConversationEnv({
+          JOB_QUEUE_URL: "https://sqs/jobs.fifo",
+          DATABASE_SECRET_ARN: "arn:db",
+          DATABASE_NAME: "lgtmoose",
+          GITHUB_APP_SECRET_ARN: "arn:app",
+          ...cloudSignal,
+        }),
+      ).toMatchObject({ multiTenant: true });
+      expect(
+        readReconcileEnv({
+          JOB_QUEUE_URL: "https://sqs/jobs.fifo",
+          DATABASE_SECRET_ARN: "arn:db",
+          DATABASE_NAME: "lgtmoose",
+          GITHUB_APP_SECRET_ARN: "arn:app",
+          ...cloudSignal,
+        }),
+      ).toMatchObject({ allowedOrgs: [], multiTenant: true });
+      expect(
+        readLearningsSyncEnv({
+          DATABASE_SECRET_ARN: "arn:db",
+          DATABASE_NAME: "lgtmoose",
+          GITHUB_APP_SECRET_ARN: "arn:app",
+          ...cloudSignal,
+        }),
+      ).toMatchObject({ allowedOrgs: [], multiTenant: true });
+    }
+
+    const personal = parseDeployConfig({
+      allowedOrgs: ["acme"],
+      providers: [
+        { id: "mine", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+      ],
+    });
+    expect(() =>
+      readReviewSettings({
+        LGTMOOSE_PROFILE: "cloud",
+        LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(personal),
+      }),
+    ).toThrow(/Cloud mode/);
+  });
 });

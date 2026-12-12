@@ -7,6 +7,7 @@ import {
   TIERS,
   accessPolicy,
   chainFor,
+  cloudAuthRefusal,
   personalChainForRole,
   personalProviders,
   type AuthMethod,
@@ -90,7 +91,10 @@ export function chainConfigEnv(config: ChainConfig): string {
 }
 
 /** `PERSONAL_PROVIDERS_ENV`'s value, or undefined when it's unset (no personal provider). */
-export function readChainConfig(value: string | undefined): ChainConfig | undefined {
+export function readChainConfig(
+  value: string | undefined,
+  options: { cloud?: boolean } = {},
+): ChainConfig | undefined {
   if (value === undefined || value.trim() === "") return undefined;
   let json: unknown;
   try {
@@ -101,6 +105,17 @@ export function readChainConfig(value: string | undefined): ChainConfig | undefi
   const parsed = chainConfigSchema.safeParse(json);
   if (!parsed.success) {
     throw new Error(`${PERSONAL_PROVIDERS_ENV} isn't valid: ${parsed.error.issues[0]?.message}`);
+  }
+  if (options.cloud === true) {
+    if (
+      parsed.data.personalCredentials.claude ||
+      parsed.data.access !== undefined ||
+      parsed.data.providers.some((provider) => cloudAuthRefusal(provider) !== undefined)
+    ) {
+      throw new Error(
+        `${PERSONAL_PROVIDERS_ENV} isn't valid in Cloud mode: personal credentials and consumer plan auth are disallowed`,
+      );
+    }
   }
   return parsed.data as ChainConfig;
 }

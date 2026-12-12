@@ -1,4 +1,5 @@
 import { PostgresQueue } from "@lgtmoose/db";
+import { isCloudModeEnv } from "@lgtmoose/config";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { envWebhookSecret, logJobQueue, postgresJobQueue } from "./adapters/local.js";
@@ -42,8 +43,7 @@ function startupValue<T>(read: () => T): T {
   }
 }
 
-const cloudInstallations =
-  process.env.CLOUD_INSTALLATIONS === "true" || process.env.MULTI_TENANT === "true";
+const cloudInstallations = isCloudModeEnv(process.env);
 const port = wholeNumberEnv("PORT", 3000, 1, 65_535);
 const trustProxyHops = wholeNumberEnv("TRUST_PROXY_HOPS", 0, 0, 10);
 startupValue(() => requiredEnv("GITHUB_WEBHOOK_SECRET"));

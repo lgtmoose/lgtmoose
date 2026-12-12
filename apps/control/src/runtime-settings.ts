@@ -4,6 +4,8 @@ import {
   RUNTIME_PROVIDERS_ENV,
   TIERS,
   applyRuntimeSettingsTo,
+  cloudRuntimeRefusal,
+  isCloudModeEnv,
   modelFor,
   readChainConfig,
   runtimeSourceOf,
@@ -26,8 +28,10 @@ type Env = Readonly<Record<string, string | undefined>>;
 export function runtimeWithOverrides(
   file: Readonly<Record<string, unknown>>,
   overrides: Readonly<Record<string, unknown>>,
+  options: { cloud?: boolean; env?: Env } = {},
 ): RuntimeConfig {
-  const applied = applyRuntimeSettingsTo(file, overrides);
+  const cloud = options.cloud ?? isCloudModeEnv(options.env ?? process.env);
+  const applied = applyRuntimeSettingsTo(file, overrides, { cloud });
   if (!applied.success) throw new Error(`The runtime settings are invalid: ${applied.message}`);
   return applied.config;
 }
@@ -76,10 +80,17 @@ export function sectionsOf(
  * only then.
  */
 export function readRuntimeFile(env: Env, sections: readonly string[]): Record<string, unknown> {
+  const cloud = isCloudModeEnv(env);
   const number = (name: string): number | undefined => {
     const value = env[name]?.trim();
     return value ? Number(value) : undefined;
   };
+  const providers = jsonObject(env, RUNTIME_PROVIDERS_ENV);
+  if (cloud) {
+    const refused = cloudRuntimeRefusal({ providers });
+    if (refused !== undefined) throw new Error(refused);
+  }
+  const access = readChainConfig(env[PERSONAL_PROVIDERS_ENV], { cloud })?.access;
   return sectionsOf(
     {
       budgets: readBudgets(env),
@@ -91,7 +102,7 @@ export function readRuntimeFile(env: Env, sections: readonly string[]): Record<s
       commandAliases: readCommandAliases(env),
       batchStaggerSeconds: number("LGTMOOSE_BATCH_STAGGER_SECONDS"),
       // Only with personal providers, as the stack sets their chain config (NIC-1230).
-      access: readChainConfig(env[PERSONAL_PROVIDERS_ENV])?.access,
+      access,
       reviewDebounceSeconds: number("LGTMOOSE_REVIEW_DEBOUNCE_SECONDS"),
       // Not overridable: the deployed schedule, so the lookback rule is checked against it.
       reconcileIntervalMinutes: number("RECONCILE_INTERVAL_MINUTES"),
@@ -106,7 +117,7 @@ export function readRuntimeFile(env: Env, sections: readonly string[]): Record<s
         repeatThreshold: number("LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD"),
       },
       // The providers' per-tier tuning, which prepare puts in each batch input (NIC-1469).
-      providers: jsonObject(env, RUNTIME_PROVIDERS_ENV),
+      providers,
       ...(env.LGTMOOSE_TICKETS?.trim() === "linear"
         ? {
             tickets: {
@@ -162,7 +173,12 @@ export function ticketsWith(
  * object fails the Lambda at start, rather than showing values the file doesn't set.
  */
 export function readRuntimeFileJson(env: Env): Record<string, unknown> {
-  return jsonObject(env, RUNTIME_FILE_ENV);
+  const file = jsonObject(env, RUNTIME_FILE_ENV);
+  if (isCloudModeEnv(env)) {
+    const refused = cloudRuntimeRefusal(file);
+    if (refused !== undefined) throw new Error(refused);
+  }
+  return file;
 }
 
 /** A variable holding a JSON object; unset or empty is `{}`. Anything else throws. */
@@ -200,7 +216,12 @@ function tierModel(provider: RuntimeConfig["providers"][string], tier: Tier): st
  */
 export function batchProviders(
   providers: RuntimeConfig["providers"],
+  options: { cloud?: boolean; env?: Env } = {},
 ): Record<string, ProviderTuning> {
+  if (options.cloud ?? isCloudModeEnv(options.env ?? process.env)) {
+    const refused = cloudRuntimeRefusal({ providers });
+    if (refused !== undefined) throw new Error(refused);
+  }
   return Object.fromEntries(
     Object.entries(providers).map(([id, provider]) => [
       id,

@@ -188,5 +188,60 @@ describe("the deprecated personal Claude provider", () => {
       expect(await store.describe(42, legacy)).toBeUndefined();
       expect(await store.describe(42, "codex")).toBeDefined();
     });
+
+    it("refuses storing or validating personal credentials in Cloud mode (NIC-1551)", async () => {
+      const {
+        CLOUD_PERSON_AUTH_REFUSAL,
+        CloudAuthDisallowedError,
+        assertPersonCredentialsAllowed,
+        checkPersonToken,
+        normalizePersonToken,
+      } = await import("./index.js");
+
+      expect(checkPersonToken("sk-ant-oat01-secret", { cloud: true })).toBe(
+        CLOUD_PERSON_AUTH_REFUSAL,
+      );
+      expect(() => normalizePersonToken("sk-ant-oat01-secret", { cloud: true })).toThrow(
+        CloudAuthDisallowedError,
+      );
+      for (const [harness, auth, val] of [
+        ["claude-code", "oauth-token", "sk-ant-oat01-secret"],
+        ["codex", "chatgpt-login", AUTH_JSON],
+        ["codex", "access-token", "tok-secret"],
+        ["grok-build", "api-key", "xai-secret"],
+      ] as const) {
+        expect(checkPersonCredential(harness, auth, val, { env: { MULTI_TENANT: "true" } })).toBe(
+          CLOUD_PERSON_AUTH_REFUSAL,
+        );
+        expect(() =>
+          normalizePersonCredential(harness, auth, val, { env: { LGTMOOSE_PROFILE: "cloud" } }),
+        ).toThrow(CloudAuthDisallowedError);
+      }
+      expect(() =>
+        assertPersonCredentialsAllowed({ env: { CLOUD_INSTALLATIONS: "true" } }),
+      ).toThrow(CloudAuthDisallowedError);
+
+      const client: PersonSecretsSender = {
+        send: async () => {
+          throw new Error("should not reach AWS");
+        },
+      };
+      await expect(
+        secretsManagerPersonStore(client, { cloud: true }).store(
+          42,
+          "dev",
+          { providerId: "codex", harness: "codex", auth: "api-key" },
+          "sk-secret-value",
+        ),
+      ).rejects.toThrow(CloudAuthDisallowedError);
+      await expect(
+        secretsDirPersonStore(dir, { env: { MULTI_TENANT: "true" } }).store(
+          42,
+          "dev",
+          { providerId: "claude", harness: "claude-code", auth: "oauth-token" },
+          "sk-ant-oat01-secret",
+        ),
+      ).rejects.toThrow(CloudAuthDisallowedError);
+    });
   });
 });

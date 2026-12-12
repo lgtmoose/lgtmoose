@@ -1,7 +1,12 @@
 import { GetObjectCommand, NoSuchKey, S3Client } from "@aws-sdk/client-s3";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
-import { FEEDBACK_REPORT_KEY, PERSONAL_PROVIDERS_ENV, readChainConfig } from "@lgtmoose/config";
+import {
+  FEEDBACK_REPORT_KEY,
+  PERSONAL_PROVIDERS_ENV,
+  isCloudModeEnv,
+  readChainConfig,
+} from "@lgtmoose/config";
 import { DEFAULT_TENANT_ID, postgresSettings } from "@lgtmoose/db";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { secretsManagerPersonStore } from "@lgtmoose/person-credentials";
@@ -61,17 +66,20 @@ export interface DashboardEnv {
 }
 
 /** The personal providers in `LGTMOOSE_PERSONAL_PROVIDERS`, as the Contributors page shows them. */
-function personalProvidersEnv(env: Record<string, string | undefined>): {
+function personalProvidersEnv(
+  env: Record<string, string | undefined>,
+  cloud: boolean,
+): {
   personalProviders?: PersonalProviderView[];
 } {
-  const chain = readChainConfig(env[PERSONAL_PROVIDERS_ENV]);
+  const chain = readChainConfig(env[PERSONAL_PROVIDERS_ENV], { cloud });
   return chain === undefined ? {} : { personalProviders: providerViews(chain) };
 }
 
 export function readDashboardEnv(
   env: Record<string, string | undefined>,
 ): DashboardEnv | { missing: string[] } {
-  const multiTenant = env.MULTI_TENANT?.trim() === "true";
+  const multiTenant = isCloudModeEnv(env);
   const required = multiTenant ? REQUIRED_ALWAYS : [...REQUIRED_ALWAYS, "ALLOWED_ORGS"];
   const missing = required.filter((name) => (env[name] ?? "").trim() === "");
   const allowedOrgs = (env.ALLOWED_ORGS ?? "")
@@ -80,6 +88,10 @@ export function readDashboardEnv(
     .filter((org) => org !== "");
   if (missing.length > 0 || (!multiTenant && allowedOrgs.length === 0)) {
     return { missing: missing.length > 0 ? [...missing] : ["ALLOWED_ORGS"] };
+  }
+  const personalCredentials = env.LGTMOOSE_PERSONAL_CREDENTIALS?.trim() === "true";
+  if (multiTenant && personalCredentials) {
+    throw new Error("Cloud mode disallows LGTMOOSE_PERSONAL_CREDENTIALS on the dashboard API.");
   }
   const value = (name: (typeof REQUIRED_ALWAYS)[number]) => (env[name] ?? "").trim();
   return {
@@ -91,8 +103,8 @@ export function readDashboardEnv(
     allowedOrgs,
     ...(multiTenant ? { multiTenant: true } : {}),
     artifactBucket: value("ARTIFACT_BUCKET"),
-    personalCredentials: env.LGTMOOSE_PERSONAL_CREDENTIALS?.trim() === "true",
-    ...personalProvidersEnv(env),
+    personalCredentials,
+    ...personalProvidersEnv(env, multiTenant),
   };
 }
 
@@ -200,18 +212,22 @@ function dashboardDeps(): Promise<DashboardDeps> {
       // `lgtmoose/person/*`, never read one; whose is decided from the session.
       contributors: {
         store: drizzleContributorStore(db),
+        ...(env.multiTenant === true ? { cloud: true } : {}),
         ...(env.personalProviders === undefined ? {} : { providers: env.personalProviders }),
         // Created once per instance, so its describer (`describerFor`: 8 calls at once, shared
         // calls, a 90 s cache) is shared by every page this instance serves.
         // Its own client, bounded so a whole store (restore, update, checking whether a failed
         // update landed, and putting a restored secret back up for deletion) ends well inside
         // this Lambda's 20 s (`personSecretsClient`).
-        credentials: secretsManagerPersonStore(personSecretsClient(), {
-          callTimeoutMs: PERSON_SECRETS_CALL_MS,
-          // A removal's best-effort steps: names and error names only, never a value.
-          warn: log,
-        }),
-        enabled: env.personalCredentials,
+        credentials:
+          env.multiTenant === true
+            ? undefined
+            : secretsManagerPersonStore(personSecretsClient(), {
+                callTimeoutMs: PERSON_SECRETS_CALL_MS,
+                // A removal's best-effort steps: names and error names only, never a value.
+                warn: log,
+              }),
+        enabled: env.multiTenant === true ? false : env.personalCredentials,
       },
       ...dashboardArtifactReaders(s3, env.artifactBucket),
       github: githubDashboard({ timeoutMs: 8000 }),
@@ -252,6 +268,7 @@ function dashboardDeps(): Promise<DashboardDeps> {
         return value;
       }),
       allowedOrgs: env.allowedOrgs,
+      ...(env.multiTenant === true ? { multiTenant: true } : {}),
       now: () => new Date(),
       log,
     };

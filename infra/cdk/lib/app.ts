@@ -7,6 +7,7 @@ import type { ITopic } from "aws-cdk-lib/aws-sns";
 import {
   CDK_CONTEXT,
   chainConfigEnv,
+  cloudAuthRefusal,
   STACK_NAMES,
   egressAllowlist,
   modelFor,
@@ -96,6 +97,19 @@ export function buildApp(
   app: App = new App(),
   options: BuildAppOptions = {},
 ): LgtmooseStacks {
+  if (config.profile === "cloud") {
+    for (const provider of config.providers) {
+      const refusal = cloudAuthRefusal(provider);
+      if (refusal !== undefined) {
+        throw new Error(`Invalid cloud profile provider "${provider.id}": ${refusal}`);
+      }
+    }
+    if (config.personalCredentials.claude || config.access !== undefined) {
+      throw new Error(
+        "Invalid cloud profile config: personalCredentials and access are disallowed",
+      );
+    }
+  }
   const multiTenant = options.multiTenant === true || config.profile === "cloud";
   const assets = options.assets;
   Tags.of(app).add("project", "lgtmoose");

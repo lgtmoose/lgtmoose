@@ -2,6 +2,7 @@ import {
   GITHUB_LOGIN,
   PERSONAL_PROVIDERS_ENV,
   VERIFY_RUNS_ENV,
+  isCloudModeEnv,
   personalChainOf,
   readChainConfig,
   readVerifyRunsEnv,
@@ -72,7 +73,7 @@ export function readControlEnv(env: Env): ControlEnv | { missing: string[] } {
   const databaseCaFile = env.LGTMOOSE_DATABASE_CA_FILE?.trim();
   const artifactKmsKeyId = env.ARTIFACT_KMS_KEY_ID?.trim();
   const tenantRoleArn = env.LGTMOOSE_TENANT_ROLE_ARN?.trim();
-  const multiTenant = env.MULTI_TENANT?.trim() === "true";
+  const multiTenant = isCloudModeEnv(env);
   return {
     ...read,
     ...(databaseCaFile ? { databaseCaFile } : {}),
@@ -105,7 +106,7 @@ export function readDispatchEnv(env: Env): DispatchEnv | { missing: string[] } {
   });
   if ("missing" in read) return read;
   const conversationQueueUrl = env.CONVERSATION_QUEUE_URL?.trim();
-  const multiTenant = env.MULTI_TENANT?.trim() === "true";
+  const multiTenant = isCloudModeEnv(env);
   return {
     ...read,
     ...(conversationQueueUrl ? { conversationQueueUrl } : {}),
@@ -139,7 +140,7 @@ export function readConversationEnv(env: Env): ConversationEnv | { missing: stri
   });
   if ("missing" in read) return read;
   const artifactBucket = env.ARTIFACT_BUCKET?.trim();
-  const multiTenant = env.MULTI_TENANT?.trim() === "true";
+  const multiTenant = isCloudModeEnv(env);
   return {
     ...read,
     ...(artifactBucket ? { artifactBucket } : {}),
@@ -171,7 +172,7 @@ export interface ReconcileEnv {
 
 /** Reads the reconciler's settings, or says which variables are missing (blank counts). */
 export function readReconcileEnv(env: Env): ReconcileEnv | { missing: string[] } {
-  const multiTenant = env.MULTI_TENANT?.trim() === "true";
+  const multiTenant = isCloudModeEnv(env);
   const read = multiTenant
     ? readVariables(env, {
         jobQueueUrl: "JOB_QUEUE_URL",
@@ -214,7 +215,7 @@ export interface LearningsSyncEnv {
 }
 
 export function readLearningsSyncEnv(env: Env): LearningsSyncEnv | { missing: string[] } {
-  const multiTenant = env.MULTI_TENANT?.trim() === "true";
+  const multiTenant = isCloudModeEnv(env);
   const read = multiTenant
     ? readVariables(env, {
         databaseSecretArn: VARIABLES.databaseSecretArn,
@@ -338,7 +339,7 @@ export function readCommandAliases(env: Env): string[] {
 }
 
 export function readReviewSettings(env: Env): ReviewSettings {
-  const chain = readChainConfig(env[PERSONAL_PROVIDERS_ENV]);
+  const chain = readChainConfig(env[PERSONAL_PROVIDERS_ENV], { cloud: isCloudModeEnv(env) });
   const timeout = env.LGTMOOSE_BATCH_TIMEOUT_MS?.trim();
   const batchTimeoutMs = timeout ? Number(timeout) : DEFAULT_BATCH_TIMEOUT_MS;
   if (!Number.isSafeInteger(batchTimeoutMs) || batchTimeoutMs <= 0) {

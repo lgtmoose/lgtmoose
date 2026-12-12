@@ -3,8 +3,10 @@ import { KMSClient } from "@aws-sdk/client-kms";
 import { S3Client } from "@aws-sdk/client-s3";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient } from "@aws-sdk/client-sfn";
+import { isCloudModeEnv } from "@lgtmoose/config";
 import { runKeys } from "@lgtmoose/pipeline";
 import {
+  CloudBrokerAuthError,
   acquireLease,
   acquirePersonLease,
   brokerEventSchema,
@@ -42,8 +44,15 @@ function deps(tenantId?: string): BrokerDeps {
   if (!Number.isSafeInteger(ttl) || ttl <= 0) {
     throw new Error("LGTMOOSE_LEASE_TTL_SECONDS must be a whole number of seconds.");
   }
+  const cloud = isCloudModeEnv(process.env);
   const personalProviders = personalProvidersFromEnv(process.env);
+  if (cloud && personalProviders !== undefined) {
+    throw new CloudBrokerAuthError(
+      "Cloud mode disallows personal providers in the credential broker.",
+    );
+  }
   return {
+    cloud,
     store: s3ArtifactStore(s3, bucket, {
       ...(tenantId === undefined ? {} : { tenantId }),
       ...(kmsKeyId === undefined ? {} : { kmsKeyId }),
