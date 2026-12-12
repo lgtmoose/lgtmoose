@@ -1,6 +1,6 @@
 import type { TurnJob } from "../contracts/index.js";
 import type { Heartbeat, StartedTurn, TurnStart } from "../queue/index.js";
-import type { TurnResult } from "./run.js";
+import { LeaseGivenUp, type TurnResult } from "./run.js";
 
 /** The parts of the turn queue a worker uses while it runs turns (NIC-1419). */
 export interface TurnLeases {
@@ -51,7 +51,8 @@ export type DriveOutcome = "finished" | "retry" | "lost";
  * posts in place of the turn, or its first post), so it is retried, unless it was stopped meanwhile: then it is finished, which drops it.
  * Every call to the queue names this start (`attempt`), so it can't end a later start of the turn.
  *
- * Aborting is all a worker can do: a run that already posted keeps what it posted.
+ * Aborting is all a worker can do: a run that already posted keeps what it posted. A lease given
+ * up aborts with `LeaseGivenUp`, so the run knows to post no reply of its own (`runChatTurn`).
  */
 export async function driveTurn(
   turn: StartedTurn,
@@ -73,7 +74,7 @@ export async function driveTurn(
 
   const loseLease = (): void => {
     lost = true;
-    controller.abort(new Error("The turn's lease ran out"));
+    controller.abort(new LeaseGivenUp("The turn's lease ran out"));
   };
 
   const beat = async (): Promise<void> => {
