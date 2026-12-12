@@ -43,8 +43,8 @@ describe.skipIf(adminUrl === undefined)("the kill switch on Postgres (NIC-1661)"
     expect(state?.pausedBy).toBe("U-admin");
     expect(state?.pausedAt).toBeInstanceOf(Date);
 
-    expect(await other.resume()).toBe(true);
-    expect(await one.resume()).toBe(false);
+    expect(await other.resume("U-admin")).toBe(true);
+    expect(await one.resume("U-admin")).toBe(false);
     expect(await one.state()).toBeUndefined();
   });
 });

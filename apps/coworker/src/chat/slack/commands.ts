@@ -77,7 +77,7 @@ export async function handleSlackCommands(
     if (text === "pause") {
       return ephemeral((await deps.pauseSwitch.pause(userId)) ? PAUSED_TEXT : ALREADY_PAUSED_TEXT);
     }
-    return ephemeral((await deps.pauseSwitch.resume()) ? RESUMED_TEXT : NOT_PAUSED_TEXT);
+    return ephemeral((await deps.pauseSwitch.resume(userId)) ? RESUMED_TEXT : NOT_PAUSED_TEXT);
   }
   if (text !== "spend") return ephemeral(HELP_TEXT);
   const report = await deps.spendReport();
