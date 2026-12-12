@@ -20,10 +20,9 @@ export interface WakeDeps {
    */
   readonly wakeAgain?: () => Promise<void>;
   /**
-   * How many turns are queued and due (NIC-1680). When it reads 0, no fresh wake-up is sent. When it
-   * can't be read, the wake-up is sent anyway. Not counted: a turn whose worker crashed and whose
-   * lease has run out (still `running` until a look for turns recovers it); it waits for its own
-   * waking message to come back, which its worker never deleted.
+   * How many turns a new worker could start or recover now (NIC-1680): due turns, and turns whose
+   * worker crashed and whose lease has run out. When it reads 0, no fresh wake-up is sent. When it
+   * can't be read, the wake-up is sent anyway.
    */
   readonly queuedTurns?: () => Promise<number>;
 }
