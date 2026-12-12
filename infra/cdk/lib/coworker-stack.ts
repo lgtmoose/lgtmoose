@@ -541,7 +541,8 @@ export class CoworkerStack extends Stack {
    * The coworker's alarms from AWS's own metrics (NIC-1663). Each fires on one bad period, as the
    * dead-letter alarm does, except the backlog, which needs a sustained problem. Reply time and turn
    * length come from the worker's own metrics (NIC-1669), since one worker run can answer several
-   * turns; each needs 15 minutes of slow answered turns.
+   * turns. Each alarms on the 90th percentile of answered turns in three 5-minute periods in a row;
+   * with only a few turns in a period, that is close to the slowest one.
    */
   private addAlarms(parts: {
     functions: Record<string, IFunction>;
@@ -597,7 +598,7 @@ export class CoworkerStack extends Stack {
     // A reply that takes much longer than a turn may run waited in the queue: the workspace's turn
     // limit is too low for its traffic, or the worker is short of capacity.
     new Alarm(this, "ReplyTimeAlarm", {
-      alarmDescription: `For 15 minutes, a tenth of the coworker's answers took more than ${String(parts.maxSeconds + REPLY_TIME_MARGIN_SECONDS)} seconds from the message to the reply: turns are waiting in the queue.`,
+      alarmDescription: `In three 5-minute periods in a row, the slowest tenth of the coworker's answers (with only a few, the slowest one) took more than ${String(parts.maxSeconds + REPLY_TIME_MARGIN_SECONDS)} seconds from the message to the reply: turns may be waiting in the queue.`,
       metric: workerMetric(COWORKER_METRICS.replySeconds),
       threshold: parts.maxSeconds + REPLY_TIME_MARGIN_SECONDS,
       comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
@@ -605,7 +606,7 @@ export class CoworkerStack extends Stack {
       treatMissingData: TreatMissingData.NOT_BREACHING,
     });
     new Alarm(this, "TurnLengthAlarm", {
-      alarmDescription: `For 15 minutes, a tenth of the coworker's turns ran more than ${String(Math.round(parts.maxSeconds * TURN_LENGTH_SHARE))} seconds, close to caps.maxSeconds, where a turn is cut off: the model or a tool is slow.`,
+      alarmDescription: `In three 5-minute periods in a row, the slowest tenth of the coworker's answered turns (with only a few, the slowest one) ran more than ${String(Math.round(parts.maxSeconds * TURN_LENGTH_SHARE))} seconds, close to caps.maxSeconds, where a turn is cut off: the model or a tool is slow.`,
       metric: workerMetric(COWORKER_METRICS.turnSeconds),
       threshold: parts.maxSeconds * TURN_LENGTH_SHARE,
       comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,

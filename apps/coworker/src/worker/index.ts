@@ -1,5 +1,6 @@
 export {
   composeWorker,
+  countsAsReply,
   type ComposedWorker,
   type ComposeOverrides,
   type WorkerSettings,

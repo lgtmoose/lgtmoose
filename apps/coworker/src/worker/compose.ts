@@ -42,6 +42,7 @@ import {
   type RunTurn,
   type TurnDeps,
   type TurnLeases,
+  type TurnResult,
 } from "../turn/index.js";
 import { createSpendAlert } from "./alerts.js";
 
@@ -222,9 +223,8 @@ export function composeWorker(
     run: async (job, interrupt) => {
       const startedAt = now();
       const result = await runChatTurn(job, turnDeps, interrupt);
-      // An answered turn posted its reply just now (NIC-1669). Refusals and notices aren't counted:
-      // they don't wait on the model, so they would pull the reply time down.
-      if (result.kind === "answered") {
+      // The turn has posted its reply and settled its spend (NIC-1669).
+      if (countsAsReply(result)) {
         const at = now();
         overrides.metrics?.({
           [METRIC_NAMES.replySeconds]: {
@@ -239,4 +239,15 @@ export function composeWorker(
     drive,
     turnDeps,
   };
+}
+
+/**
+ * Whether a turn's times count toward the reply time and turn length metrics (NIC-1669): a model
+ * answer, whole or cut off by a cap, delivered to the thread or by DM. Refusals, notices, failed
+ * model calls and interrupted turns end quickly without an answer; counting them would make the
+ * coworker look fastest when it answers least.
+ */
+export function countsAsReply(result: TurnResult): boolean {
+  if (result.kind !== "answered" || result.delivery === "refused") return false;
+  return result.status.kind === "done" || result.status.kind === "capped";
 }
