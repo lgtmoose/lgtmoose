@@ -75,6 +75,11 @@ import {
   requestExport,
   type TenantExportService,
 } from "./tenant-exports.js";
+import {
+  handleDeletionRoute,
+  isDeletionStatusReadRoute,
+  type DsarDeletionService,
+} from "./dsar-deletion.js";
 
 /**
  * The dashboard API (NIC-840), behind the dashboard's CloudFront distribution at `/api/*`, so the
@@ -133,6 +138,7 @@ export type TenantScopedDeps = Partial<
     | "verifyPlan"
     | "settings"
     | "exports"
+    | "deletions"
   >
 >;
 
@@ -186,6 +192,8 @@ export interface DashboardDeps {
   settings?: SettingsStore;
   /** Async tenant JSON data and Business audit-log export service (`NIC-1558`). */
   exports?: TenantExportService;
+  /** DSAR tenant deletion lifecycle & 5-store purge service (`NIC-1559`). */
+  deletions?: DsarDeletionService;
   /** GitHub's web URL, for sign-in; github.com by default. */
   webUrl?: string;
   /**
@@ -648,7 +656,14 @@ async function resolveActiveTenant(
   if (deps.multiTenantAuth?.isTenantActive !== undefined) {
     const active = await deps.multiTenantAuth.isTenantActive(grant.id);
     if (!active) {
-      return { ok: false, response: json(403, { error: "tenant inactive" }) };
+      const canReadPurged =
+        grant.r === "owner" &&
+        isDeletionStatusReadRoute(request.method, request.path) &&
+        (await (deps.tenantDeps?.(grant.id).deletions ?? deps.deletions)?.getDeletion())?.status ===
+          "purged";
+      if (!canReadPurged) {
+        return { ok: false, response: json(403, { error: "tenant inactive" }) };
+      }
     }
   }
 
@@ -1249,6 +1264,14 @@ export async function handleDashboardRequest(
   if (exportItem?.[1] !== undefined) {
     return getExportRoute(deps, session, exportItem[1]);
   }
+  const deletionReply = await handleDeletionRoute(
+    deps,
+    session,
+    request.method,
+    request.path,
+    request.body,
+  );
+  if (deletionReply !== undefined) return deletionReply;
 
   // Runtime settings (NIC-1408): read by members, changed by owners, as GitHub said at sign-in.
   if (isSettingsRequest(request)) {

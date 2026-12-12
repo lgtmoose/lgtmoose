@@ -19,6 +19,7 @@ import { fromHttpApiEvent, json, toHttpApiResult, type HttpApiEvent } from "./da
 import { createMemoryTenantRateLimiter } from "./dashboard-rate-limit.js";
 import { drizzleDashboardStore } from "./dashboard-store.js";
 import { drizzleWaitingStore } from "./dashboard-waiting.js";
+import { drizzleTenantDeletionService } from "./dsar-deletion.js";
 import { s3TenantExports } from "./s3-store.js";
 import { drizzleTenantExportService } from "./tenant-exports.js";
 import {
@@ -230,6 +231,11 @@ function dashboardDeps(): Promise<DashboardDeps> {
           ...(kmsKeyId === undefined ? {} : { kmsKeyId }),
         }),
       });
+    const tenantDeletionsFor = (tenantId: string) =>
+      drizzleTenantDeletionService({
+        db,
+        tenantId,
+      });
     const scopedTenantDeps = (
       tenantId: string,
     ): ReturnType<NonNullable<DashboardDeps["tenantDeps"]>> => ({
@@ -245,6 +251,7 @@ function dashboardDeps(): Promise<DashboardDeps> {
       ...dashboardArtifactReaders(s3, env.artifactBucket, tenantId),
       settings: postgresSettings(db, tenantId),
       exports: tenantExportsFor(tenantId),
+      deletions: tenantDeletionsFor(tenantId),
     });
     return {
       store: drizzleDashboardStore(db),
@@ -282,6 +289,7 @@ function dashboardDeps(): Promise<DashboardDeps> {
       // Runtime settings (NIC-1408): the overrides, read on each request that needs them.
       settings: postgresSettings(db),
       exports: tenantExportsFor(DEFAULT_TENANT_ID),
+      deletions: tenantDeletionsFor(DEFAULT_TENANT_ID),
       async oauthClient() {
         if (oauth !== undefined) return oauth;
         try {

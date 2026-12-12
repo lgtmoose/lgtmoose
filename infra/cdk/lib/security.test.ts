@@ -321,12 +321,15 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
       });
     }
 
-    // No role across Workflow or Dashboard gets an unconditioned KMS grant on ArtifactKey.
+    // No role across Workflow or Dashboard gets an unconditioned KMS key-usage grant on ArtifactKey;
+    // DSAR grant-revocation actions (kms:ListGrants, kms:RevokeGrant) are allowed strictly on ReconcileFunction.
+    const dsarGrantActions = new Set(["kms:ListGrants", "kms:RevokeGrant"]);
     for (const [stackName, resources] of [
       ["workflow", mtWorkflow],
       ["dashboard", mtDashboard],
     ] as const) {
-      const kmsGrants = ofType(resources, "AWS::IAM::Policy")
+      const policies = ofType(resources, "AWS::IAM::Policy");
+      const kmsGrants = policies
         .flatMap(
           (p) =>
             (p.Properties.PolicyDocument as { Statement: (Statement & { Condition?: unknown })[] })
@@ -334,12 +337,28 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
         )
         .filter(
           (s) =>
-            actionsOf(s).some((a) => a.startsWith("kms:")) &&
+            actionsOf(s).some((a) => a.startsWith("kms:") && !dsarGrantActions.has(a)) &&
             JSON.stringify(s.Resource).includes("ArtifactKey"),
         );
       expect(kmsGrants.length, stackName).toBeGreaterThan(0);
       for (const s of kmsGrants) {
         expect(JSON.stringify(s.Condition), stackName).toContain("kms:EncryptionContext:tenant_id");
+      }
+      const grantMgmtPolicies = policies.filter((p) =>
+        (p.Properties.PolicyDocument as { Statement: Statement[] }).Statement.some(
+          (s) =>
+            actionsOf(s).some((a) => dsarGrantActions.has(a)) &&
+            JSON.stringify(s.Resource).includes("ArtifactKey"),
+        ),
+      );
+      if (stackName === "dashboard") {
+        expect(grantMgmtPolicies).toHaveLength(0);
+      } else {
+        expect(
+          grantMgmtPolicies.every((p) =>
+            JSON.stringify(p.Properties.Roles ?? []).includes("ReconcileFunctionServiceRole"),
+          ),
+        ).toBe(true);
       }
     }
 

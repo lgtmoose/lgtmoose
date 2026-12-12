@@ -1270,7 +1270,80 @@ export class WorkflowStack extends Stack {
             conditions: { Null: { [`kms:EncryptionContext:${TENANT_PRINCIPAL_TAG}`]: "false" } },
           }),
         );
+        fn.addToRolePolicy(
+          new PolicyStatement({
+            effect: Effect.ALLOW,
+            actions: ["kms:ListGrants", "kms:RevokeGrant"],
+            resources: [props.artifactEncryptionKey.keyArn],
+          }),
+        );
       }
+      // Scheduled DSAR tenant deletion purge sweep (NIC-1559): S3 tenants/*, tenant secrets, and KMS aliases.
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["s3:ListBucket"],
+          resources: [props.artifactBucket.bucketArn],
+          conditions: { StringLike: { "s3:prefix": [`${TENANT_PREFIX}*`] } },
+        }),
+      );
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["s3:DeleteObject*"],
+          resources: [props.artifactBucket.arnForObjects(`${TENANT_PREFIX}*`)],
+        }),
+      );
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["secretsmanager:ListSecrets"],
+          resources: ["*"],
+        }),
+      );
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["secretsmanager:DeleteSecret"],
+          resources: [
+            this.formatArn({
+              service: "secretsmanager",
+              resource: "secret",
+              arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+              resourceName: "lgtmoose/tenant/*",
+            }),
+          ],
+        }),
+      );
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["secretsmanager:DeleteSecret"],
+          resources: ["*"],
+          conditions: { Null: { "secretsmanager:ResourceTag/tenant_id": "false" } },
+        }),
+      );
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["kms:ListAliases"],
+          resources: ["*"],
+        }),
+      );
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["kms:DeleteAlias"],
+          resources: [
+            this.formatArn({
+              service: "kms",
+              resource: "alias",
+              arnFormat: ArnFormat.SLASH_RESOURCE_NAME,
+              resourceName: "lgtmoose/tenant/*",
+            }),
+          ],
+        }),
+      );
     } else {
       // The feedback report only: nothing else in the bucket.
       props.artifactBucket.grantPut(fn, FEEDBACK_REPORT_KEY);

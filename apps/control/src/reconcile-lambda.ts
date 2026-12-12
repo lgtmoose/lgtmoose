@@ -5,6 +5,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
+import { KMSClient } from "@aws-sdk/client-kms";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { SQSClient } from "@aws-sdk/client-sqs";
@@ -42,6 +43,7 @@ import { assertTenantPrefix, scopeArtifactKey } from "@lgtmoose/pipeline";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { databasePool, parseSecret, readSecret } from "./database.js";
+import { awsDsarPurgePorts, runDueTenantDeletions, type DsarPurgePorts } from "./dsar-deletion.js";
 import { GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
 import { firstSharedFor, readBootstrapMaxCost, readReconcileEnv } from "./env.js";
 import { drizzleAnswerLearningStore, outcomeLearner } from "./outcome-learning-aws.js";
@@ -94,6 +96,7 @@ interface LambdaParts {
   db: ReturnType<typeof drizzle>;
   multiTenant: boolean;
   github: ReconcileGitHub;
+  dsarPorts: DsarPurgePorts;
   deps(runtime: RuntimeConfig, tenantId?: string, githubOverride?: ReconcileGitHub): LambdaDeps;
 }
 
@@ -163,6 +166,15 @@ function reconcileDeps(): Promise<LambdaParts> {
     const bucket = env.artifactBucket;
     const kmsKeyId = env.artifactKmsKeyId;
     const s3 = new S3Client({});
+    const kms = new KMSClient({});
+    const dsarPorts = awsDsarPurgePorts({
+      db,
+      s3,
+      artifactBucket: bucket,
+      secrets,
+      kms,
+      kmsKeyId,
+    });
     const baseGithub = githubReconcile(app, { timeoutMs: GITHUB_TIMEOUT_MS });
     const queue = sqsReconcileQueue(new SQSClient({}), env.jobQueueUrl);
     const stateMachineArn = env.stateMachineArn;
@@ -287,7 +299,13 @@ function reconcileDeps(): Promise<LambdaParts> {
         ...(credentials === undefined ? {} : { credentials }),
       };
     };
-    return { db, multiTenant: env.multiTenant === true, github: baseGithub, deps: forRuntime };
+    return {
+      db,
+      multiTenant: env.multiTenant === true,
+      github: baseGithub,
+      dsarPorts,
+      deps: forRuntime,
+    };
   })().catch((error: unknown) => {
     // Try again on the next invocation rather than keep a failed setup.
     deps = undefined;
@@ -467,6 +485,12 @@ export async function handler(): Promise<ReconcileCounts> {
     },
     log,
   });
+  const dsarCounts = await runDueTenantDeletions({
+    db: parts.db,
+    ports: parts.dsarPorts,
+    log,
+  });
+  total.errors += dsarCounts.errors;
   process.stdout.write(`${metricsLine(total, new Date())}\n`);
   return total;
 }
