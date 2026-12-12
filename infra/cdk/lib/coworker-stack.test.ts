@@ -363,7 +363,7 @@ describe("the coworker stack", () => {
     expect(worker?.DependsOn).toEqual(expect.arrayContaining([id]));
   });
 
-  it("alarms on errors, 5xx answers, a backlog and turns near the time cap (NIC-1663)", () => {
+  it("alarms on errors, 5xx answers and a backlog of wake-ups (NIC-1663)", () => {
     const template = Template.fromStack(on.coworker!);
     const alarms = Object.values(template.findResources("AWS::CloudWatch::Alarm")).map(
       (alarm) => alarm.Properties as Record<string, unknown>,
@@ -380,14 +380,8 @@ describe("the coworker stack", () => {
       Statistic: "Minimum",
       EvaluationPeriods: 3,
     });
-    // 90% of the default 120-second cap.
-    template.hasResourceProperties("AWS::CloudWatch::Alarm", {
-      MetricName: "Duration",
-      ExtendedStatistic: "p95",
-      Threshold: 108_000,
-    });
-    // dead-letter, storage, 5 errors, 5xx, backlog, duration
-    expect(alarms).toHaveLength(10);
+    // dead-letter, storage, 5 errors, 5xx, backlog
+    expect(alarms).toHaveLength(9);
   });
 
   it("with alarms.email, every alarm notifies the coworker's own topic, subscribed to it", () => {

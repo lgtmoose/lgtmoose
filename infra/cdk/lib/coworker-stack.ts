@@ -517,23 +517,17 @@ export class CoworkerStack extends Stack {
         Prune: prune,
         Summary: summary,
       },
-      worker,
       api,
-      maxTurnSeconds: props.config.caps.maxSeconds,
     });
     notifyAlarms(this, alarmTopic(this, props.alarms));
   }
 
   /**
    * The coworker's alarms from AWS's own metrics (NIC-1663). Each fires on one bad period, as the
-   * dead-letter alarm does, except the backlog and the turn length, which need a sustained problem.
+   * dead-letter alarm does, except the backlog, which needs a sustained problem. Turn length and reply time
+   * need the coworker's own metrics (NIC-1669): one worker run can answer several turns.
    */
-  private addAlarms(parts: {
-    functions: Record<string, IFunction>;
-    worker: IFunction;
-    api: HttpApi;
-    maxTurnSeconds: number;
-  }): void {
+  private addAlarms(parts: { functions: Record<string, IFunction>; api: HttpApi }): void {
     for (const [name, fn] of Object.entries(parts.functions)) {
       // A failed turn is reported to SQS, not thrown, so the worker's errors are crashes and
       // timeouts; the other functions throw only when they can't do their job.
@@ -555,10 +549,11 @@ export class CoworkerStack extends Stack {
       evaluationPeriods: 1,
       treatMissingData: TreatMissingData.NOT_BREACHING,
     });
-    // The worker takes a wake-up within seconds, so one still waiting for 15 minutes means turns
-    // aren't being answered.
+    // The worker takes a wake-up within seconds, so one still waiting for 15 minutes means it isn't
+    // being run (throttled, or its event source off). Turns themselves wait in Postgres (NIC-1669).
     new Alarm(this, "TurnBacklogAlarm", {
-      alarmDescription: "Coworker turns have waited in the turn queue for 15 minutes.",
+      alarmDescription:
+        "A coworker wake-up has waited 15 minutes in the turn queue: the worker isn't taking them.",
       metric: this.turnQueue.metricApproximateNumberOfMessagesVisible({
         period: Duration.minutes(5),
         statistic: "Minimum",
@@ -566,17 +561,6 @@ export class CoworkerStack extends Stack {
       threshold: 0,
       comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
       evaluationPeriods: 3,
-      treatMissingData: TreatMissingData.NOT_BREACHING,
-    });
-    new Alarm(this, "TurnDurationAlarm", {
-      alarmDescription: `The coworker's p95 turn has run past 90% of the ${parts.maxTurnSeconds}-second cap (caps.maxSeconds) for 30 minutes.`,
-      metric: parts.worker.metricDuration({
-        period: Duration.minutes(15),
-        statistic: "p95",
-      }),
-      threshold: parts.maxTurnSeconds * 1000 * 0.9,
-      comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
-      evaluationPeriods: 2,
       treatMissingData: TreatMissingData.NOT_BREACHING,
     });
   }

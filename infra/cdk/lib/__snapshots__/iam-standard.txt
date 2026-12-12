@@ -412,7 +412,7 @@ Lgtmoose-Coworker/SummarySchedule7B9DE6D9 ScheduleExpression "cron(0 9 ? * MON *
 Lgtmoose-Coworker/SummarySchedule7B9DE6D9 ScheduleExpressionTimezone "Etc/UTC"
 Lgtmoose-Coworker/SummarySchedule7B9DE6D9 State "ENABLED"
 Lgtmoose-Coworker/SummarySchedule7B9DE6D9 Target {"Arn":"⟪GetAtt:SummaryFunctionF741E427.Arn⟫","RetryPolicy":{"MaximumEventAgeInSeconds":86400,"MaximumRetryAttempts":2},"RoleArn":"⟪GetAtt:SchedulerRoleForTarget90107fD54805C5.Arn⟫"}
-Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD AlarmDescription "Coworker turns have waited in the turn queue for 15 minutes."
+Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD AlarmDescription "A coworker wake-up has waited 15 minutes in the turn queue: the worker isn't taking them."
 Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD ComparisonOperator "GreaterThanThreshold"
 Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD Dimensions [{"Name":"QueueName","Value":"⟪GetAtt:TurnQueueF39484FE.QueueName⟫"}]
 Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD EvaluationPeriods 3
@@ -438,16 +438,6 @@ Lgtmoose-Coworker/TurnDeadLetterQueue58BCF60B SqsManagedSseEnabled true
 Lgtmoose-Coworker/TurnDeadLetterQueue58BCF60B UpdateReplacePolicy "Delete"
 Lgtmoose-Coworker/TurnDeadLetterQueuePolicy56789A47 PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:TurnDeadLetterQueue58BCF60B.Arn⟫"}
 Lgtmoose-Coworker/TurnDeadLetterQueuePolicy56789A47 Queues ["⟪Ref:TurnDeadLetterQueue58BCF60B⟫"]
-Lgtmoose-Coworker/TurnDurationAlarm0DF080BC AlarmDescription "The coworker's p95 turn has run past 90% of the 120-second cap (caps.maxSeconds) for 30 minutes."
-Lgtmoose-Coworker/TurnDurationAlarm0DF080BC ComparisonOperator "GreaterThanThreshold"
-Lgtmoose-Coworker/TurnDurationAlarm0DF080BC Dimensions [{"Name":"FunctionName","Value":"⟪Ref:TurnWorkerBFD12EDF⟫"}]
-Lgtmoose-Coworker/TurnDurationAlarm0DF080BC EvaluationPeriods 2
-Lgtmoose-Coworker/TurnDurationAlarm0DF080BC ExtendedStatistic "p95"
-Lgtmoose-Coworker/TurnDurationAlarm0DF080BC MetricName "Duration"
-Lgtmoose-Coworker/TurnDurationAlarm0DF080BC Namespace "AWS/Lambda"
-Lgtmoose-Coworker/TurnDurationAlarm0DF080BC Period 900
-Lgtmoose-Coworker/TurnDurationAlarm0DF080BC Threshold 108000
-Lgtmoose-Coworker/TurnDurationAlarm0DF080BC TreatMissingData "notBreaching"
 Lgtmoose-Coworker/TurnQueueF39484FE DeletionPolicy "Delete"
 Lgtmoose-Coworker/TurnQueueF39484FE MessageRetentionPeriod 345600
 Lgtmoose-Coworker/TurnQueueF39484FE RedrivePolicy {"deadLetterTargetArn":"⟪GetAtt:TurnDeadLetterQueue58BCF60B.Arn⟫","maxReceiveCount":3}
