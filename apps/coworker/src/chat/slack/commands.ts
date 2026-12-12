@@ -38,7 +38,7 @@ export const ALLOWED_TEXT = "I'm no longer paused in this channel.";
 export const NOT_CHANNEL_PAUSED_TEXT = "I wasn't paused in this channel, so nothing changed.";
 /** `/coworker allow` in a channel that hadn't paused yet but would have once found public. */
 export const PAUSE_CLEARED_TEXT =
-  "I wasn't paused in this channel. If it was just made public, I'll keep answering here.";
+  "I wasn't paused in this channel. I'll keep answering here even if it's made public, until someone asks me here while it's private.";
 
 export const SPEND_EXPORT_QUEUED_TEXT =
   "I'll send you this month's spend as a CSV by DM in a moment.";
@@ -62,8 +62,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * switch as each turn starts.
  *
  * `allow` lifts the per-channel pause (NIC-1673) in the channel it's run in, for an admin, and is
- * refused to anyone else. Run just after the channel is made public, before anyone asks there, it
- * keeps the channel from pausing at all (NIC-1675).
+ * refused to anyone else. It also forgets that the channel was private, so run before anyone asks in
+ * a channel just made public, it keeps the channel from pausing at all (NIC-1675).
  *
  * If the report can't be read, the export can't be queued or the switch can't be changed, the
  * error is thrown: the caller answers with a server error, and Slack tells the person

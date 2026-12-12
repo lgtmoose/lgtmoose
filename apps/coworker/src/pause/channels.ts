@@ -18,9 +18,9 @@ export interface ChannelPauses {
    */
   observe(channelId: string, visibility: ChannelVisibility): Promise<boolean>;
   /**
-   * Turns the coworker back on in the channel, and forgets that it was private, so a channel made
-   * public just before doesn't pause at its next question (NIC-1675). If it is still private, the
-   * next question there records that again.
+   * Turns the coworker back on in the channel, and forgets that it was private (NIC-1675): a
+   * channel made public before or after this doesn't pause, until a question finds it private
+   * again and records that.
    */
   allow(channelId: string): Promise<AllowResult>;
 }
@@ -51,14 +51,14 @@ export function createChannelPauses(pool: pg.Pool): ChannelPauses {
     },
     async allow(channelId) {
       const { rows } = await pool.query<{ paused: boolean }>(
-        `with old as (
+        `with prev as (
            select paused_at is not null as paused, was_private
            from coworker_channel_states where channel_id = $1 for update
          )
          update coworker_channel_states s
          set paused_at = null, was_private = false, updated_at = now()
-         from old where s.channel_id = $1 and (old.paused or old.was_private)
-         returning old.paused`,
+         from prev where s.channel_id = $1 and (prev.paused or prev.was_private)
+         returning prev.paused`,
         [channelId],
       );
       const row = rows[0];
