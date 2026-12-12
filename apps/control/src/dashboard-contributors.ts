@@ -16,6 +16,8 @@ import {
   DEFAULT_TENANT_ID,
   PERSON_USAGE_PROVIDER,
   assertTenantId,
+  countActiveContributors,
+  listActiveContributors,
   providerCooldowns,
   providerUsage,
   pullRequests,
@@ -97,6 +99,21 @@ export interface PersonUse {
   coolingDownReason: string | undefined;
 }
 
+export interface ActiveMonthlyContributor {
+  login: string;
+  userId?: number;
+  lastRepo: string;
+  sourceKind: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+export interface ActiveMonthlySeatsSummary {
+  billingPeriod: string;
+  count: number;
+  contributors: ActiveMonthlyContributor[];
+}
+
 export interface ContributorStore {
   /**
    * People who opened a pull request in `repos` (lowercased owner/name) that a run reviewed,
@@ -123,6 +140,10 @@ export interface ContributorStore {
    * before personal providers (`PERSON_USAGE_PROVIDER`) count for the personal Claude one.
    */
   personProviders?(userId: number): Promise<string[]>;
+  /**
+   * Deduplicated monthly active human contributors for the current billing period (`NIC-1553`).
+   */
+  activeMonthlySeats?(now: Date): Promise<ActiveMonthlySeatsSummary>;
 }
 
 /** One batch attempt on a person's own token, as `personUse` reads it. */
@@ -268,6 +289,24 @@ export function drizzleContributorStore(
           .sort((a, b) => b.lastReviewedAt.getTime() - a.lastReviewedAt.getTime())
           .slice(0, limit);
       });
+    },
+    async activeMonthlySeats(now) {
+      const [{ billingPeriod, count: total }, listed] = await Promise.all([
+        countActiveContributors(db, { at: now, tenantId }),
+        listActiveContributors(db, { at: now, tenantId }),
+      ]);
+      return {
+        billingPeriod,
+        count: total,
+        contributors: listed.contributors.map((row) => ({
+          login: row.githubLogin,
+          ...(row.githubUserId === null ? {} : { userId: row.githubUserId }),
+          lastRepo: row.lastRepo,
+          sourceKind: row.sourceKind,
+          firstSeenAt: row.firstSeenAt.toISOString(),
+          lastSeenAt: row.lastSeenAt.toISOString(),
+        })),
+      };
     },
     async personProviders(userId) {
       return withTenant(db, tenantId, async (tx) => {

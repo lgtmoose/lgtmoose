@@ -102,3 +102,10 @@ export {
   type PlanMarginReport,
   type ReviewCostSample,
 } from "./margin.js";
+export {
+  countActiveContributors,
+  listActiveContributors,
+  recordActiveContributors,
+  type ActiveContributorInput,
+  type ActiveContributorRecord,
+} from "./contributors.js";

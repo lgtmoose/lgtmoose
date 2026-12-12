@@ -46,6 +46,7 @@ const READS = [
   // A bootstrap's proposed learnings and their sources (NIC-1080).
   "learning_bootstrap_items",
   "spend_ledger",
+  "active_contributors",
 ] as const;
 
 export async function ensureDashboardRole(

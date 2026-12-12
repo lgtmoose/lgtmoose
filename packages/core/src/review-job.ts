@@ -1,3 +1,5 @@
+import { isBotUser } from "./contributors.js";
+
 /**
  * Turns a verified GitHub webhook delivery into the small job the dispatcher consumes. Pure: the
  * gateway does the I/O (signature, queue), this decides what the delivery means.
@@ -247,10 +249,10 @@ function labelNames(value: unknown): string[] {
 
 /**
  * Bots include our own App, so this also stops LGTMoose reacting to its own comments and
- * reviews. GitHub sets `type: "Bot"` for Apps; the `[bot]` suffix catches payloads that don't.
+ * reviews. GitHub sets `type: "Bot"` for Apps, `[bot]` suffixes, and known automation logins.
  */
 function isBot(sender: Json): boolean {
-  return sender.type === "Bot" || (str(sender.login)?.endsWith("[bot]") ?? false);
+  return isBotUser({ login: str(sender.login) ?? "", type: str(sender.type) });
 }
 
 /**

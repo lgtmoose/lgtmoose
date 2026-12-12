@@ -3374,6 +3374,29 @@ async function postRun(
   }
 
   await record();
+  const reviewedCode =
+    attempted.some(
+      (batch) =>
+        batch.role === "reviewer" &&
+        batch.attempts.some((attempt) => attempt.outcome === "reviewed"),
+    ) || prepared.jobs.some((job) => job.done === true);
+  if (
+    reviewedCode &&
+    manifest.conversationOnly !== true &&
+    manifest.reviewedBefore === undefined &&
+    manifest.verifySettled !== true &&
+    (manifest.activeContributors?.length ?? 0) > 0 &&
+    deps.runs.recordActiveContributors !== undefined
+  ) {
+    await deps.runs
+      .recordActiveContributors(`${target.owner}/${target.repo}`, manifest.activeContributors ?? [])
+      .catch((error: unknown) => {
+        deps.log("active contributors not recorded", {
+          runId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+  }
   // What the decision settled for the named checks (NIC-1241), only now it's posted (or recorded
   // in shadow mode): a run that failed, went stale or was superseded never gets here. Not
   // recorded (a failed write is only logged: the decision is already posted), the head has no

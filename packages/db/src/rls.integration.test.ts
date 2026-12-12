@@ -13,6 +13,7 @@ import { ensureGatewayRole } from "./gateway-role.js";
 import { PostgresQueue } from "./local.js";
 import { MIGRATIONS_FOLDER, runMigrations } from "./migrate.js";
 import {
+  activeContributors,
   artifacts,
   dashboardSessions,
   dispatchedExecutions,
@@ -65,6 +66,7 @@ function onError(error: Error & { code?: string }): void {
 }
 
 const TENANT_TABLES = [
+  "active_contributors",
   "artifacts",
   "dashboard_sessions",
   "dispatched_executions",
@@ -433,6 +435,16 @@ async function seedTenantData(db: Database, tenantId: string, tag: "a" | "b"): P
     await tx
       .insert(tenantRepositories)
       .values({ tenantId, repo, githubRepoId: num * 1000, private: tag === "b" });
+
+    await tx.insert(activeContributors).values({
+      tenantId,
+      billingPeriod: "2026-12",
+      contributorKey: `id:${num}`,
+      githubLogin: `user-${tag}`,
+      githubUserId: num,
+      lastRepo: repo,
+      sourceKind: "pr_opened",
+    });
 
     const [sEvent] = await tx
       .insert(settingEvents)
@@ -949,6 +961,18 @@ describe.skipIf(adminUrl === undefined)(
             )
             .returning({ repo: tenantRepositories.repo }),
         ).toEqual([]);
+        expect(
+          await tx
+            .update(activeContributors)
+            .set({ githubLogin: "hijacked" })
+            .where(
+              and(
+                eq(activeContributors.tenantId, TENANT_B),
+                eq(activeContributors.billingPeriod, "2026-12"),
+              ),
+            )
+            .returning({ key: activeContributors.contributorKey }),
+        ).toEqual([]);
 
         // 3. DELETE targeting Tenant B rows affects 0 rows across all 28 tables.
         expect(
@@ -1139,6 +1163,17 @@ describe.skipIf(adminUrl === undefined)(
               ),
             )
             .returning({ repo: tenantRepositories.repo }),
+        ).toEqual([]);
+        expect(
+          await tx
+            .delete(activeContributors)
+            .where(
+              and(
+                eq(activeContributors.tenantId, TENANT_B),
+                eq(activeContributors.billingPeriod, "2026-12"),
+              ),
+            )
+            .returning({ key: activeContributors.contributorKey }),
         ).toEqual([]);
 
         // 4. Cross-tenant INSERT (tenantId: TENANT_B inside TENANT_A tx) is rejected across all 28 tables.
@@ -1468,9 +1503,22 @@ describe.skipIf(adminUrl === undefined)(
                 private: true,
               }),
           ],
+          [
+            "active_contributors",
+            () =>
+              tx.insert(activeContributors).values({
+                tenantId: TENANT_B,
+                billingPeriod: "2026-12",
+                contributorKey: "id:999",
+                githubLogin: "evil",
+                githubUserId: 999,
+                lastRepo: "evil/repo",
+                sourceKind: "pr_opened",
+              }),
+          ],
         ];
 
-        expect(crossInserts).toHaveLength(28);
+        expect(crossInserts).toHaveLength(29);
         for (const [table, insertOp] of crossInserts) {
           // Use a savepoint per statement so an expected RLS error doesn't abort the outer transaction.
           await tx.execute(sql`savepoint rls_insert_check`);

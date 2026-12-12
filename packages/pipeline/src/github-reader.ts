@@ -1,3 +1,4 @@
+import { isBotUser } from "@lgtmoose/core";
 import { z } from "zod";
 import {
   ciRunsToRead,
@@ -6,7 +7,7 @@ import {
   type RawCheckRun,
   type RawCommitStatus,
 } from "./ci.js";
-import type { PullComment, PullReader, PullTarget } from "./pull.js";
+import type { PullComment, PullCommitAuthor, PullReader, PullTarget } from "./pull.js";
 
 /**
  * One authenticated GitHub REST GET, resolving to the JSON body: the CLI's request helper with
@@ -152,10 +153,10 @@ const reviewCommentSchema = issueCommentSchema.extend({
   in_reply_to_id: z.number().int().positive().optional(),
 });
 
-/** A bot per GitHub: an App's account (`type: "Bot"`), or a `[bot]` login. */
+/** A bot per GitHub: an App's account (`type: "Bot"`), `[bot]`, or known automation login. */
 function authorTypeOf(user: { login: string; type?: string | undefined } | null): "bot" | "human" {
   if (user === null) return "human";
-  return user.type === "Bot" || user.login.endsWith("[bot]") ? "bot" : "human";
+  return isBotUser(user) ? "bot" : "human";
 }
 
 /**
@@ -413,6 +414,41 @@ export function githubPullReader(get: GitHubGet): PullReader {
         await get(`${base(target)}/pulls/${target.number}/reviews/${reviewId}`),
       );
       return { state: review.state, commitId: review.commit_id };
+    },
+    async commitAuthors(target) {
+      const commitUser = z
+        .object({
+          login: z.string(),
+          id: z.number().int().positive().optional(),
+          type: z.string().optional(),
+        })
+        .nullish();
+      const prCommitsSchema = z.array(
+        z.object({
+          author: commitUser,
+          committer: commitUser,
+        }),
+      );
+      try {
+        const commits = prCommitsSchema.parse(
+          await get(`${base(target)}/pulls/${target.number}/commits?per_page=${PAGE_SIZE}`),
+        );
+        const authors: PullCommitAuthor[] = [];
+        for (const commit of commits) {
+          for (const account of [commit.author, commit.committer]) {
+            if (account == null || account.login.trim() === "") continue;
+            authors.push({
+              login: account.login,
+              ...(account.id === undefined ? {} : { userId: account.id }),
+              ...(account.type === undefined ? {} : { type: account.type }),
+            });
+          }
+        }
+        return authors;
+      } catch (error) {
+        if (hasStatus(error, 404) || hasStatus(error, 422)) return [];
+        throw error;
+      }
     },
   };
 }

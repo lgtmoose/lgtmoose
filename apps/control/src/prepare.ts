@@ -21,7 +21,9 @@ import {
 import {
   FINDING_LIMITS,
   SKIP_LABEL,
+  eligibleActiveContributors,
   findingSchema,
+  type EligibleActiveContributor,
   type FindingBlocker,
   type TurnedAwayReason,
 } from "@lgtmoose/core";
@@ -374,6 +376,11 @@ export interface RunManifest {
    */
   conversationOnly?: true;
   /**
+   * Deduplicated human contributors eligible for monthly seat billing (`NIC-1553`) resolved when
+   * preparing a code-review run. Recorded idempotently by `post` once the review succeeds.
+   */
+  activeContributors?: EligibleActiveContributor[];
+  /**
    * A claims-only recheck (NIC-1206): whether the head's review it rechecks claims after was
    * complete (`RunStore.headReview`). It reviews no code, so post keeps that: an incomplete
    * review stays incomplete. Its tickets are that review's (`ticketsOfRun`).
@@ -631,6 +638,15 @@ const manifestSchema = z.object({
     files: z.array(z.looseObject({ path: z.string() })),
     plan: z.looseObject({ files: z.array(z.unknown()), skipped: z.array(z.unknown()) }),
   }),
+  activeContributors: z
+    .array(
+      z.object({
+        login: z.string(),
+        userId: z.number().int().positive().optional(),
+        sourceKind: z.enum(["pr_opened", "pr_push", "pr_commit"]),
+      }),
+    )
+    .optional(),
 });
 
 /**
@@ -2550,6 +2566,36 @@ export async function prepare(
     if (planBatch !== undefined && keptPlan === undefined) {
       planSkipped = spent.runs(planBatch.index) ? "author_budget" : "spend_cap";
     }
+    const reviewsCodeWork =
+      !conversationOnly &&
+      !claimsOnly &&
+      prepared.jobs.some(
+        (batch) => (batch.prompt !== undefined && spent.runs(batch.index)) || batch.done === true,
+      );
+    let activeContributors: EligibleActiveContributor[] = [];
+    if (reviewsCodeWork) {
+      const commitAuthors =
+        github.reader.commitAuthors === undefined
+          ? []
+          : await github.reader.commitAuthors(target).catch(() => []);
+      activeContributors = eligibleActiveContributors({
+        executedReview: true,
+        prAuthor: {
+          login: pr.author,
+          ...(pr.authorId === undefined ? {} : { userId: pr.authorId }),
+          ...(pr.authorType === undefined
+            ? {}
+            : { type: pr.authorType === "bot" ? "Bot" : "User" }),
+        },
+        job: {
+          ...(job.kind === undefined ? {} : { kind: job.kind }),
+          ...(job.actor === undefined ? {} : { actor: job.actor }),
+          ...(job.botActor === undefined ? {} : { botActor: job.botActor }),
+        },
+        commitAuthors,
+      });
+    }
+
     const manifest: RunManifest = {
       version: MANIFEST_VERSION,
       installationId: job.installationId,
@@ -2586,6 +2632,7 @@ export async function prepare(
             },
           }),
       ...(conversationOnly ? { conversationOnly: true as const } : {}),
+      ...(activeContributors.length === 0 ? {} : { activeContributors }),
       ...(reviewedBefore === undefined ? {} : { reviewedBefore }),
       ...(prepared.kind === "incremental" && lastReviewed !== undefined
         ? { fromSha: lastReviewed }

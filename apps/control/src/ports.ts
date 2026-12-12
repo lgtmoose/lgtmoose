@@ -416,6 +416,19 @@ export interface RunStore {
     }[],
   ): Promise<void>;
   /**
+   * Idempotently records deduplicated human contributors for `(tenantId, billingPeriod)` once
+   * a PR code review executes (`NIC-1553`). Never called for bots, comment-only runs, or skipped runs.
+   */
+  recordActiveContributors?(
+    repo: string,
+    contributors: readonly {
+      login: string;
+      userId?: number | undefined;
+      sourceKind: "pr_opened" | "pr_push" | "pr_commit";
+    }[],
+    at?: Date,
+  ): Promise<void>;
+  /**
    * PR authors' own tokens sitting out after a limit or refusal (NIC-1230), in
    * `provider_cooldowns` under `person:<id>`: prepare doesn't name an author whose token is
    * cooling down, and post puts one there. Left out, there are no cooldowns.
