@@ -145,7 +145,7 @@ async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminRe
       "<p>The spend or the switch couldn't be read. Try again shortly.</p>",
     );
   }
-  const notice = NOTICES[request.query.get("done") ?? ""] ?? "";
+  const notice = noticeHtml(request.query.get("done"), paused !== undefined);
   return page(
     200,
     "Coworker usage",
@@ -153,15 +153,31 @@ async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminRe
   );
 }
 
-/** What the page says after a form, by the `done` it redirects with. */
-const NOTICES: Readonly<Record<string, string>> = {
-  export: "<p><strong>This month's CSV is on its way to you in Slack.</strong></p>",
-  paused:
-    "<p><strong>Paused. The coworker starts no new turn anywhere until an admin resumes it. Turns already running finish.</strong></p>",
-  "already-paused": "<p><strong>The coworker was already paused.</strong></p>",
-  resumed: "<p><strong>Resumed. The coworker is answering again.</strong></p>",
-  "not-paused": "<p><strong>The coworker wasn't paused, so nothing changed.</strong></p>",
-};
+/**
+ * What the page says after a form, by the `done` it redirects with. A switch notice shows only
+ * while the switch is still as it says: a reload after another admin flipped it shows none.
+ */
+const NOTICES: ReadonlyMap<string, { readonly text: string; readonly whilePaused?: boolean }> =
+  new Map([
+    ["export", { text: "This month's CSV is on its way to you in Slack." }],
+    [
+      "paused",
+      {
+        text: "Paused. The coworker starts no new turn anywhere until an admin resumes it. Turns already running finish.",
+        whilePaused: true,
+      },
+    ],
+    ["already-paused", { text: "The coworker was already paused.", whilePaused: true }],
+    ["resumed", { text: "Resumed. The coworker is answering again.", whilePaused: false }],
+    ["not-paused", { text: "The coworker wasn't paused, so nothing changed.", whilePaused: false }],
+  ]);
+
+function noticeHtml(done: string | null, paused: boolean): string {
+  const notice = done === null ? undefined : NOTICES.get(done);
+  if (notice === undefined) return "";
+  if (notice.whilePaused !== undefined && notice.whilePaused !== paused) return "";
+  return `<p><strong>${escapeHtml(notice.text)}</strong></p>`;
+}
 
 /** The kill switch's state and the one button that flips it. */
 function switchHtml(paused: PauseState | undefined): string {

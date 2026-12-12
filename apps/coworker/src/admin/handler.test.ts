@@ -480,6 +480,28 @@ describe("handleAdmin", () => {
       expect(fake.state()).toBeUndefined();
     });
 
+    it("shows a switch notice only while the switch is still as it says", async () => {
+      const fake = switchFake();
+      const d = deps({ pauseSwitch: fake.pauseSwitch });
+      const show = async (done: string) =>
+        (
+          await handleAdmin(
+            request("GET", ADMIN_ROUTES.page, session("U0ADMIN"), `done=${done}`),
+            d,
+          )
+        ).body;
+      // Another admin resumed in Slack after this admin paused: the reload says nothing stale.
+      expect(await show("paused")).not.toContain("starts no new turn anywhere");
+      expect(await show("not-paused")).toContain("so nothing changed");
+      await fake.pauseSwitch.pause("U0OTHER");
+      expect(await show("resumed")).not.toContain("answering again");
+      expect(await show("already-paused")).toContain("already paused");
+      // Not a notice, whatever an object's prototype has.
+      for (const done of ["constructor", "toString", "__proto__"]) {
+        expect(await show(done)).toContain("<code>U0ADMIN</code>.</p><h2>Paused</h2>");
+      }
+    });
+
     it("escapes who paused it", async () => {
       const fake = switchFake({ pausedBy: "U<b>", pausedAt: NOW });
       const response = await handleAdmin(
