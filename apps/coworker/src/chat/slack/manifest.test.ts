@@ -55,8 +55,9 @@ const FAMILIES = [
 ];
 
 /**
- * Every Slack Web API method named in a string in the coworker's code, outside tests and this
- * module: a call's method, and also a name in an error label or a comment.
+ * Every Slack Web API method that is the whole of a double-quoted string in the coworker's code,
+ * outside tests and this module: a call's method, or a `SlackApiError` label. A name in a comment,
+ * inside a sentence or inside a URL doesn't count.
  */
 function namedMethods(): Set<string> {
   const methods = new Set<string>();

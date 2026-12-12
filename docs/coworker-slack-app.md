@@ -16,7 +16,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
    {"slack": {"botToken": "xoxb-…", "botUserId": "U…", "signingSecret": "…", "clientId": "…", "clientSecret": "…"}, "anthropicApiKey": "…", "sources": {"<name>": "…"}}
    ```
 
-   The bot token is on **OAuth & Permissions** after the install, and the signing secret, client id and client secret are on **Basic Information**. [Revoking the coworker's credentials](coworker-revoke.md#what-the-coworker-holds) says where each value comes from, and its steps 2 and 3 show how to find the secret and store the file.
+   The bot token is on **OAuth & Permissions** after the install. The bot user id is the `user_id` that Slack's `auth.test` returns for that token, and starts with `U`; it isn't the app id (`A…`) or the bot id (`B…`). The signing secret, client id and client secret are on **Basic Information**. [Revoking the coworker's credentials](coworker-revoke.md#what-the-coworker-holds) says where each value comes from, and its steps 2 and 3 show how to find the secret and store the file.
 
 6. Slack checks the events request URL when you create the app, and that check fails until the chat secret holds the signing secret. The chat endpoint reads it again within five minutes; then open **Event Subscriptions**, choose **Retry**, then **Save Changes**.
 7. In a channel where people should be able to ask, invite the bot (`/invite @Coworker`), and an admin (`coworker.admins`) runs `/coworker on`. DMs always work.
