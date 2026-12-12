@@ -35,7 +35,7 @@ import {
 import { METRIC_NAMES, type MetricSink } from "../metrics/index.js";
 import { createChannelPauses, createPauseSwitch } from "../pause/index.js";
 import { createDecide } from "../policy/index.js";
-import { createTurnQueue, type QueueOptions } from "../queue/index.js";
+import { createTurnQueue, type QueueOptions, type TurnQueue } from "../queue/index.js";
 import {
   runChatTurn,
   type DriveOptions,
@@ -208,6 +208,7 @@ export function composeWorker(
     spendAlert: createSpendAlert(call, {
       channel: settings.alertChannel,
       capUsd: settings.monthlyCapUsd,
+      metrics: overrides.metrics,
     }),
     system: settings.system,
     caps: settings.caps,
@@ -218,8 +219,20 @@ export function composeWorker(
   };
 
   const now = overrides.now ?? Date.now;
+  const queue = createTurnQueue(pool, settings.queue);
+  const metrics = overrides.metrics;
   return {
-    leases: createTurnQueue(pool, settings.queue),
+    leases: {
+      // Each time the worker looks for turns, it writes how many wait and for how long (NIC-1669).
+      schedule: async () => {
+        const result = await queue.schedule();
+        if (metrics !== undefined) await writeQueueDepth(queue, metrics);
+        return result;
+      },
+      heartbeat: (turn) => queue.heartbeat(turn),
+      finish: (turn) => queue.finish(turn),
+      fail: (turn) => queue.fail(turn),
+    },
     run: async (job, interrupt) => {
       const startedAt = now();
       const result = await runChatTurn(job, turnDeps, interrupt);
@@ -250,4 +263,20 @@ export function composeWorker(
 export function countsAsReply(result: TurnResult): boolean {
   if (result.kind !== "answered" || result.delivery === "refused") return false;
   return result.status.kind === "done" || result.status.kind === "capped";
+}
+
+/** Writes the queue's depth; a failed read is logged, so it never stops the worker. */
+async function writeQueueDepth(queue: TurnQueue, metrics: MetricSink): Promise<void> {
+  try {
+    const depth = await queue.depth();
+    metrics({
+      [METRIC_NAMES.queuedTurns]: { value: depth.due, unit: "Count" },
+      [METRIC_NAMES.oldestQueuedSeconds]: { value: depth.oldestSeconds, unit: "Seconds" },
+    });
+  } catch (error) {
+    console.error(
+      "coworker: couldn't read the turn queue's depth",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
 }

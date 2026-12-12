@@ -43,11 +43,32 @@ describe("createSpendAlert", () => {
     expect(r.logs).toHaveLength(1);
   });
 
+  it("writes the highest percent as a metric, with or without a channel (NIC-1669)", async () => {
+    for (const channel of ["C0ALERTS", undefined]) {
+      const r = recorder();
+      const written: unknown[] = [];
+      await createSpendAlert(r.call, {
+        channel,
+        capUsd: 100,
+        log: r.log,
+        metrics: (metrics) => written.push(metrics),
+      })([75, 90]);
+      expect(written).toEqual([{ SpendAlertPercent: { value: 90, unit: "Percent" } }]);
+    }
+  });
+
   it("does nothing for no percents", async () => {
     const r = recorder();
-    await createSpendAlert(r.call, { channel: "C0ALERTS", capUsd: 100, log: r.log })([]);
+    const written: unknown[] = [];
+    await createSpendAlert(r.call, {
+      channel: "C0ALERTS",
+      capUsd: 100,
+      log: r.log,
+      metrics: (metrics) => written.push(metrics),
+    })([]);
     expect(r.calls).toEqual([]);
     expect(r.logs).toEqual([]);
+    expect(written).toEqual([]);
   });
 
   it("logs a failed post instead of throwing", async () => {
