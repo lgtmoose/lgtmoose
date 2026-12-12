@@ -34,6 +34,7 @@ import {
   pullRequests,
   readSettingOverrides,
   recordActiveContributors,
+  resolvePoolAllowanceConfig,
   reviewRuns,
   settleExecutionPoolReservationInTx,
   settleRunPoolReservationDetailed,
@@ -260,6 +261,9 @@ export function drizzleRunStore(
         reviewShadow: pullRequests.reviewShadow,
         headSha: reviewRuns.headSha,
         executionArn: reviewRuns.executionArn,
+        createdAt: reviewRuns.createdAt,
+        startedAt: reviewRuns.startedAt,
+        eventAt: reviewRuns.eventAt,
       })
       .from(reviewRuns)
       .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
@@ -283,6 +287,9 @@ export function drizzleRunStore(
           ...(row.reviewShadow === false ? { reviewLive: true } : {}),
           headSha: row.headSha,
           executionArn: row.executionArn ?? undefined,
+          createdAt: row.createdAt.toISOString(),
+          ...(row.startedAt === null ? {} : { startedAt: row.startedAt.toISOString() }),
+          ...(row.eventAt === null ? {} : { eventAt: row.eventAt.toISOString() }),
         };
   }
 
@@ -556,6 +563,16 @@ export function drizzleRunStore(
         .where(eq(tenants.id, tenantId))
         .limit(1);
       return row?.createdAt;
+    },
+    async batchConcurrency() {
+      if (tenantId === DEFAULT_TENANT_ID) return undefined;
+      const [row] = await db
+        .select({ plan: tenants.plan, limits: tenants.limits })
+        .from(tenants)
+        .where(eq(tenants.id, tenantId))
+        .limit(1);
+      if (row === undefined || row.plan === "self_hosted") return undefined;
+      return resolvePoolAllowanceConfig(row.plan, row.limits).maxConcurrentBatches;
     },
     personCooldowns: new DbCooldownStore(db as unknown as Database, tenantId),
     async succeedRun(runId, result) {

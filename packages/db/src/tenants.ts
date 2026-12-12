@@ -543,6 +543,7 @@ export interface ActiveInstallationTenant {
   githubInstallationId: number;
   login: string;
   status: TenantStatus;
+  plan: TenantPlan;
 }
 
 /** Lists all active (`trial` or `active`) Cloud tenants with a GitHub App installation ID. */
@@ -557,6 +558,7 @@ export async function listActiveInstallationTenants<
       githubInstallationId: tenants.githubInstallationId,
       login: tenants.login,
       status: tenants.status,
+      plan: tenants.plan,
     })
     .from(tenants)
     .where(
@@ -575,6 +577,7 @@ export async function listActiveInstallationTenants<
             githubInstallationId: row.githubInstallationId,
             login: row.login,
             status: row.status,
+            plan: row.plan,
           },
         ],
   );

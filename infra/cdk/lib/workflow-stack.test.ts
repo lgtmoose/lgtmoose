@@ -1572,18 +1572,49 @@ describe("learnings embeddings", () => {
 
     const cloudAlarms = Object.entries(wfResources)
       .filter(([, r]) => r.Type === "AWS::CloudWatch::Alarm")
-      .map(([id]) => id);
+      .map(([id, r]) => ({ id, props: r.Properties }));
     for (const prefix of [
       "CommercialPoolExhaustedAlarm",
       "CommercialPoolFailoverAlarm",
       "CommercialPoolKeyExhaustedAlarm",
       "CommercialPoolSpendWarningAlarm",
+      "TimeToFirstCommentSloAlarm",
     ]) {
       expect(
-        cloudAlarms.some((id) => id.startsWith(prefix)),
+        cloudAlarms.some(({ id }) => id.startsWith(prefix)),
         prefix,
       ).toBe(true);
     }
+
+    const sloAlarm = cloudAlarms.find(({ id }) => id.startsWith("TimeToFirstCommentSloAlarm"));
+    expect(sloAlarm?.props).toMatchObject({
+      MetricName: "TimeToFirstCommentMs",
+      Namespace: "LGTMoose",
+      Dimensions: [{ Name: "Scope", Value: "fair_scheduler" }],
+      ExtendedStatistic: "p95",
+      Period: 300,
+      Threshold: 300_000,
+      EvaluationPeriods: 2,
+      ComparisonOperator: "GreaterThanThreshold",
+    });
+
+    const cloudMachine = parsedDef as unknown as {
+      States: {
+        Prepare: {
+          Parameters?: {
+            Overrides?: {
+              ContainerOverrides?: { Environment?: { Name: string; Value: string }[] }[];
+            };
+          };
+        };
+        Batches: { MaxConcurrency?: number; MaxConcurrencyPath?: string };
+      };
+    };
+    expect(cloudMachine.States.Batches.MaxConcurrencyPath).toBe("$.prepared.maxConcurrentBatches");
+    expect(cloudMachine.States.Batches.MaxConcurrency).toBeUndefined();
+    expect(
+      cloudMachine.States.Prepare.Parameters?.Overrides?.ContainerOverrides?.[0]?.Environment,
+    ).toContainEqual({ Name: "LGTMOOSE_MAX_CONCURRENCY", Value: expect.stringMatching(/^\d+$/) });
 
     const std = buildApp(
       parseDeployConfig({
@@ -1594,13 +1625,25 @@ describe("learnings embeddings", () => {
     );
     const stdTemplate = Template.fromStack(std.workflow);
     expect(
-      Object.keys(stdTemplate.findResources("AWS::CloudWatch::Alarm")).some((id) =>
-        id.startsWith("CommercialPool"),
+      Object.keys(stdTemplate.findResources("AWS::CloudWatch::Alarm")).some(
+        (id) => id.startsWith("CommercialPool") || id.startsWith("TimeToFirstCommentSloAlarm"),
       ),
     ).toBe(false);
     expect(JSON.stringify(stdTemplate.findResources("AWS::IAM::Policy"))).not.toContain(
       "credentials/commercial-pool/*",
     );
+
+    const stdSm = Object.values(stdTemplate.findResources("AWS::StepFunctions::StateMachine"))[0]!;
+    const stdJoined = (stdSm.Properties.DefinitionString as { "Fn::Join": [string, unknown[]] })[
+      "Fn::Join"
+    ][1]
+      .map((part) => (typeof part === "string" ? part : "REF"))
+      .join("");
+    const stdDef = JSON.parse(stdJoined) as {
+      States: { Batches: { MaxConcurrency?: number; MaxConcurrencyPath?: string } };
+    };
+    expect(stdDef.States.Batches.MaxConcurrency).toBeGreaterThan(0);
+    expect(stdDef.States.Batches.MaxConcurrencyPath).toBeUndefined();
 
     // Cloud mode deploys QueueRefreshFunction, QueueRefreshTriggerQueue, and a 1-minute
     // EventBridge Schedule; self-hosted standard deploys none of them (NIC-1565).

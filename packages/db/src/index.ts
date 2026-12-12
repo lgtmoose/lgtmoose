@@ -188,6 +188,7 @@ export {
 } from "./byo-credentials.js";
 export { summarizePoolUsageRollup } from "./usage.js";
 export {
+  CLOUD_MAX_GLOBAL_CONCURRENT_RUNS,
   DEFAULT_AVERAGE_RUN_SECONDS,
   DEFAULT_POOL_ALLOWANCES,
   PRIORITY_LANES,
@@ -196,9 +197,11 @@ export {
   cancelQueuedReviewsForPr,
   classifyPriorityLane,
   computeQueueEtas,
+  countGlobalActiveRuns,
   drainPriorityQueue,
   enqueuePriorityReview,
   hasPendingPriorityQueueWork,
+  isPriorityTierPlan,
   isWorkingDayUtc,
   listQueuedPriorityEntries,
   nextBillingPeriodStartUtc,

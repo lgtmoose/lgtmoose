@@ -84,6 +84,10 @@ export interface RunRecord {
   headSha: string;
   /** The execution the run belongs to. */
   executionArn: string | undefined;
+  /** ISO timestamps for run duration and time-to-first-comment telemetry (`NIC-1060`). */
+  createdAt?: string | undefined;
+  startedAt?: string | undefined;
+  eventAt?: string | undefined;
 }
 
 /** A file version a run reviewed. */
@@ -439,6 +443,11 @@ export interface RunStore {
    * onboarding funnel telemetry (`NIC-1569`).
    */
   tenantCreatedAt?(): Promise<Date | undefined>;
+  /**
+   * Per-tenant concurrent batch ceiling (`maxConcurrentBatches`) for Cloud `MapState`
+   * batch fan-out control (`NIC-1060`). Left out in self-hosted runs.
+   */
+  batchConcurrency?(): Promise<number | undefined>;
   /**
    * PR authors' own tokens sitting out after a limit or refusal (NIC-1230), in
    * `provider_cooldowns` under `person:<id>`: prepare doesn't name an author whose token is

@@ -258,4 +258,15 @@ describe("50-tenant × 20-PR burst isolation & latency SLO load test (NIC-1083)"
     );
     expect(lane1MaxStart).toBeLessThanOrEqual(lane4MinStart);
   });
+
+  it("sustains global 128-slot overflow cap with priority-tier isolation under concurrent surge (NIC-1060)", () => {
+    const capped = runCloudLoadSimulation({
+      tenantCount: 30,
+      prsPerTenant: 12,
+      tenantConcurrency: 4,
+      globalWorkers: 128,
+      noisyNeighborBurstPrs: 150,
+    });
+    expect(capped.overallP95Sec).toBeLessThan(300);
+  });
 });

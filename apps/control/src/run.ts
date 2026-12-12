@@ -6,7 +6,7 @@ import { fail } from "./fail.js";
 import { parseJob } from "./job.js";
 import type { ControlDeps } from "./ports.js";
 import { countAttempt, post } from "./post.js";
-import { prepare } from "./prepare.js";
+import { prepare, resolveTenantBatchConcurrency } from "./prepare.js";
 import { isDeadToken } from "./sfn.js";
 import { planVerification } from "./verify.js";
 import type { VerifyCompute } from "./verify-compute.js";
@@ -224,11 +224,23 @@ function gaveUp(deps: StepDeps, executionArn: string): void {
  * doesn't kill a post halfway through: it finishes, and the review it posts is for an older
  * head, which the next run's review follows.
  */
+function readDeployMaxConcurrency(
+  explicit?: number,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): number | undefined {
+  if (explicit !== undefined && Number.isSafeInteger(explicit) && explicit > 0) return explicit;
+  const raw = env.LGTMOOSE_MAX_CONCURRENCY?.trim();
+  if (raw === undefined || raw === "") return undefined;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 export async function runCommand(
   deps: StepDeps,
   command: ControlCommand,
   settings: ReviewSettings,
   tenantId?: string,
+  deployMaxConcurrency?: number,
 ): Promise<void> {
   const { executionArn } = command;
   switch (command.command) {
@@ -255,6 +267,20 @@ export async function runCommand(
       }
       // How long the batches after the first wait: read here, as the step starts (NIC-1470).
       const tenantField = tenantId === undefined ? {} : { tenantId };
+      const deployCap = readDeployMaxConcurrency(deployMaxConcurrency);
+      let batchLimitField: { maxConcurrentBatches?: number } = {};
+      if (tenantId !== undefined && output !== undefined && !output.superseded) {
+        const tenantLimit = output.maxConcurrentBatches ?? 4;
+        batchLimitField = {
+          maxConcurrentBatches:
+            deployCap === undefined
+              ? Math.max(1, Math.floor(tenantLimit))
+              : resolveTenantBatchConcurrency({
+                  tenantBatchLimit: tenantLimit,
+                  deployMaxConcurrency: deployCap,
+                }),
+        };
+      }
       const prepared =
         output === undefined
           ? undefined
@@ -262,6 +288,7 @@ export async function runCommand(
               ...output,
               staggerSeconds: settings.batchStaggerSeconds ?? 0,
               ...tenantField,
+              ...batchLimitField,
             };
       await report(
         deps,

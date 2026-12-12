@@ -19,12 +19,14 @@ import {
   tenants,
 } from "./schema.js";
 import { assertTenantId, withTenant } from "./tenant.js";
-import type { TenantPlan } from "./tenants.js";
+import { ACTIVE_TENANT_STATUSES, type TenantPlan } from "./tenants.js";
 import type { Database } from "./usage.js";
 
 const UNIT_SCALE = 10_000;
 const STALE_DISPATCH_MS = 6 * 3600 * 1000;
 export const DEFAULT_AVERAGE_RUN_SECONDS = 90;
+/** Default global concurrency ceiling across all Cloud tenants (`NIC-1060`). */
+export const CLOUD_MAX_GLOBAL_CONCURRENT_RUNS = 128;
 
 export const PRIORITY_LANES = [1, 2, 3, 4] as const;
 export type PriorityLane = (typeof PRIORITY_LANES)[number];
@@ -42,6 +44,7 @@ export interface PoolAllowanceConfig {
   monthlyUnitsLimit: number;
   burstBucketCapacity: number;
   maxConcurrentRuns: number;
+  maxConcurrentBatches: number;
   perRepoDailyLimit?: number | undefined;
   perPersonDailyLimit?: number | undefined;
   overageEnabled: boolean;
@@ -50,7 +53,7 @@ export interface PoolAllowanceConfig {
 }
 
 /**
- * Plan defaults for Cloud pooled org allowances & working-day burst buckets (`NIC-1565`).
+ * Plan defaults for Cloud pooled org allowances & working-day burst buckets (`NIC-1565`, `NIC-1060`).
  * `tenants.limits` can override any field per tenant.
  */
 export const DEFAULT_POOL_ALLOWANCES: Readonly<
@@ -60,6 +63,7 @@ export const DEFAULT_POOL_ALLOWANCES: Readonly<
     monthlyUnitsLimit: 50,
     burstBucketCapacity: 15,
     maxConcurrentRuns: 2,
+    maxConcurrentBatches: 2,
     perRepoDailyLimit: 25,
     perPersonDailyLimit: 15,
   },
@@ -67,6 +71,7 @@ export const DEFAULT_POOL_ALLOWANCES: Readonly<
     monthlyUnitsLimit: 100,
     burstBucketCapacity: 25,
     maxConcurrentRuns: 2,
+    maxConcurrentBatches: 2,
     perRepoDailyLimit: 50,
     perPersonDailyLimit: 25,
   },
@@ -74,6 +79,7 @@ export const DEFAULT_POOL_ALLOWANCES: Readonly<
     monthlyUnitsLimit: 500,
     burstBucketCapacity: 100,
     maxConcurrentRuns: 4,
+    maxConcurrentBatches: 4,
     perRepoDailyLimit: 150,
     perPersonDailyLimit: 75,
   },
@@ -81,6 +87,7 @@ export const DEFAULT_POOL_ALLOWANCES: Readonly<
     monthlyUnitsLimit: 2500,
     burstBucketCapacity: 400,
     maxConcurrentRuns: 8,
+    maxConcurrentBatches: 6,
     perRepoDailyLimit: 500,
     perPersonDailyLimit: 250,
   },
@@ -88,11 +95,13 @@ export const DEFAULT_POOL_ALLOWANCES: Readonly<
     monthlyUnitsLimit: 10_000,
     burstBucketCapacity: 1500,
     maxConcurrentRuns: 16,
+    maxConcurrentBatches: 8,
   },
   self_hosted: {
     monthlyUnitsLimit: 1_000_000,
     burstBucketCapacity: 1_000_000,
     maxConcurrentRuns: 64,
+    maxConcurrentBatches: 16,
   },
 };
 
@@ -101,8 +110,14 @@ export type PoolDeferralReason =
   | "burst_exhausted"
   | "overage_cap_reached"
   | "concurrency_full"
+  | "global_capacity"
   | "repo_daily_limit"
   | "person_daily_limit";
+
+/** True for paid Business & Enterprise plans receiving reserved cross-tenant priority-lane share. */
+export function isPriorityTierPlan(plan: TenantPlan): boolean {
+  return plan === "business" || plan === "enterprise";
+}
 
 export type PriorityQueueRow = typeof priorityReviewQueue.$inferSelect;
 export type TenantPoolAllowanceRow = typeof tenantPoolAllowances.$inferSelect;
@@ -123,7 +138,7 @@ function validPositiveInt(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-/** Resolves effective pooled org allowance, burst capacity, concurrency, sub-limits, and opt-in overage cap. */
+/** Resolves effective pooled org allowance, burst capacity, run/batch concurrency, sub-limits, and opt-in overage cap. */
 export function resolvePoolAllowanceConfig(
   plan: TenantPlan,
   limits: Readonly<Record<string, unknown>> = {},
@@ -133,6 +148,8 @@ export function resolvePoolAllowanceConfig(
   const burstBucketCapacity =
     validPositiveOrZero(limits.burstBucketCapacity) ?? base.burstBucketCapacity;
   const maxConcurrentRuns = validPositiveInt(limits.maxConcurrentRuns) ?? base.maxConcurrentRuns;
+  const maxConcurrentBatches =
+    validPositiveInt(limits.maxConcurrentBatches) ?? base.maxConcurrentBatches;
   const perRepoDailyLimit = validPositiveOrZero(limits.perRepoDailyLimit) ?? base.perRepoDailyLimit;
   const perPersonDailyLimit =
     validPositiveOrZero(limits.perPersonDailyLimit) ?? base.perPersonDailyLimit;
@@ -147,6 +164,7 @@ export function resolvePoolAllowanceConfig(
     monthlyUnitsLimit,
     burstBucketCapacity,
     maxConcurrentRuns,
+    maxConcurrentBatches,
     overageEnabled,
     ...(overageCapUsd === undefined ? {} : { overageCapUsd }),
     ...(overageUnitsCap === undefined ? {} : { overageUnitsCap }),
@@ -295,6 +313,30 @@ async function countActiveTenantRunsInTx(
   return Number(row?.count ?? 0);
 }
 
+/**
+ * Counts currently active/queued executions across all active tenants (`NIC-1060`).
+ * Queries each tenant inside its own RLS-scoped `withTenant` session so PostgreSQL `FORCE ROW LEVEL SECURITY` holds cleanly.
+ */
+export async function countGlobalActiveRuns(
+  db: Database,
+  now: Date = new Date(),
+  tenantIds?: readonly string[],
+): Promise<number> {
+  const ids =
+    tenantIds ??
+    (
+      await db
+        .select({ id: tenants.id })
+        .from(tenants)
+        .where(inArray(tenants.status, [...ACTIVE_TENANT_STATUSES]))
+    ).map((row) => row.id);
+  if (ids.length === 0) return 0;
+  const counts = await Promise.all(
+    ids.map((id) => withTenant(db, id, (tx) => countActiveTenantRunsInTx(tx, id, now))),
+  );
+  return counts.reduce((sum, count) => sum + count, 0);
+}
+
 function toSnapshot(
   row: TenantPoolAllowanceRow,
   effectiveBurst: number,
@@ -355,7 +397,7 @@ function toSnapshot(
  * Uses `SELECT ... FOR UPDATE` on `tenant_pool_allowances` (and `tenant_pool_sub_usage` when
  * configured) so concurrent dispatchers / queue drainers never race or overspend.
  * Active BYO-key tenants (`tenant_byo_credentials.status = 'active'` or `bypassPoolAllowance`)
- * bypass monthly/burst/overage limits while still honoring concurrency caps (`NIC-1083`).
+ * bypass monthly/burst/overage limits while still honoring per-tenant & global concurrency caps (`NIC-1083`, `NIC-1060`).
  */
 export async function acquirePoolDispatchSlotInTx(
   tx: Database,
@@ -367,6 +409,8 @@ export async function acquirePoolDispatchSlotInTx(
     now?: Date;
     activeRunsOverride?: number;
     bypassPoolAllowance?: boolean;
+    globalActiveRuns?: number;
+    maxGlobalConcurrentRuns?: number;
   },
 ): Promise<AcquirePoolSlotResult> {
   const now = input.now ?? new Date();
@@ -461,6 +505,22 @@ export async function acquirePoolDispatchSlotInTx(
       )
       .limit(1);
     byoBypass = activeByo !== undefined;
+  }
+
+  if (
+    input.globalActiveRuns !== undefined &&
+    input.maxGlobalConcurrentRuns !== undefined &&
+    input.globalActiveRuns >= input.maxGlobalConcurrentRuns
+  ) {
+    await persistRefillIfNeeded();
+    return {
+      acquired: false,
+      reason: "global_capacity",
+      snapshot: toSnapshot(locked, burstAvailable, burstDay, activeRuns, {
+        ...(byoBypass ? { byoBypass: true } : {}),
+        overageCapUsd: defaults.overageCapUsd,
+      }),
+    };
   }
 
   if (byoBypass) {
@@ -647,7 +707,7 @@ export async function acquirePoolDispatchSlotInTx(
 
 /**
  * Atomically checks monthly allowance, working-day burst bucket, concurrent run limit, optional
- * per-repo/per-person daily limits, and opt-in overage caps, debiting/reserving `units` when allowed.
+ * per-repo/per-person daily limits, global concurrency ceiling, and opt-in overage caps, reserving `units` when allowed.
  */
 export async function tryAcquirePoolDispatchSlot(
   db: Database,
@@ -659,23 +719,34 @@ export async function tryAcquirePoolDispatchSlot(
     now?: Date;
     activeRunsOverride?: number;
     bypassPoolAllowance?: boolean;
+    globalActiveRuns?: number;
+    maxGlobalConcurrentRuns?: number;
   },
 ): Promise<AcquirePoolSlotResult> {
   const tenantId = input.tenantId ?? DEFAULT_TENANT_ID;
   assertTenantId(tenantId);
+  const now = input.now ?? new Date();
+  let globalActiveRuns = input.globalActiveRuns;
+  if (globalActiveRuns === undefined && input.maxGlobalConcurrentRuns !== undefined) {
+    globalActiveRuns = await countGlobalActiveRuns(db, now);
+  }
   return withTenant(db, tenantId, (tx) =>
     acquirePoolDispatchSlotInTx(tx, {
       tenantId,
       repo: input.repo,
       actor: input.actor,
       units: input.units,
-      ...(input.now === undefined ? {} : { now: input.now }),
+      now,
       ...(input.activeRunsOverride === undefined
         ? {}
         : { activeRunsOverride: input.activeRunsOverride }),
       ...(input.bypassPoolAllowance === undefined
         ? {}
         : { bypassPoolAllowance: input.bypassPoolAllowance }),
+      ...(globalActiveRuns === undefined ? {} : { globalActiveRuns }),
+      ...(input.maxGlobalConcurrentRuns === undefined
+        ? {}
+        : { maxGlobalConcurrentRuns: input.maxGlobalConcurrentRuns }),
     }),
   );
 }
@@ -1367,6 +1438,9 @@ export async function drainPriorityQueue(
     limit?: number;
     now?: Date;
     activeRunsOverride?: number;
+    globalActiveRuns?: number;
+    maxGlobalConcurrentRuns?: number;
+    skipEtaSnapshot?: boolean;
   } = {},
 ): Promise<{
   dispatched: { entry: PriorityQueueRow; reservedUnits: number; overageReservedUnits: number }[];
@@ -1377,6 +1451,10 @@ export async function drainPriorityQueue(
   assertTenantId(tenantId);
   const now = input.now ?? new Date();
   const maxDrain = Math.max(1, input.limit ?? 20);
+  let globalActiveRuns = input.globalActiveRuns;
+  if (globalActiveRuns === undefined && input.maxGlobalConcurrentRuns !== undefined) {
+    globalActiveRuns = await countGlobalActiveRuns(db, now);
+  }
 
   return withTenant(db, tenantId, async (tx) => {
     const candidates = await tx
@@ -1399,6 +1477,8 @@ export async function drainPriorityQueue(
     for (const candidate of candidates) {
       if (dispatched.length >= maxDrain) break;
       const units = roundUnits(Number(candidate.estimatedUnits));
+      const currentGlobalActive =
+        globalActiveRuns === undefined ? undefined : globalActiveRuns + dispatched.length;
       const slot = await acquirePoolDispatchSlotInTx(tx, {
         tenantId,
         repo: candidate.repo,
@@ -1406,6 +1486,10 @@ export async function drainPriorityQueue(
         units,
         now,
         ...(activeCountOverride === undefined ? {} : { activeRunsOverride: activeCountOverride }),
+        ...(currentGlobalActive === undefined ? {} : { globalActiveRuns: currentGlobalActive }),
+        ...(input.maxGlobalConcurrentRuns === undefined
+          ? {}
+          : { maxGlobalConcurrentRuns: input.maxGlobalConcurrentRuns }),
       });
 
       if (!slot.acquired) {
@@ -1435,6 +1519,14 @@ export async function drainPriorityQueue(
       });
     }
 
+    if (input.skipEtaSnapshot === true) {
+      return {
+        dispatched,
+        remaining: [],
+        ...(blockedReason === undefined ? {} : { blockedReason }),
+      };
+    }
+
     const stillQueued = await tx
       .select()
       .from(priorityReviewQueue)
@@ -1462,6 +1554,7 @@ export async function listQueuedPriorityEntries(
   db: Database,
   tenantId: string = DEFAULT_TENANT_ID,
   now: Date = new Date(),
+  reason?: PoolDeferralReason,
 ): Promise<QueuedEntryEta[]> {
   assertTenantId(tenantId);
   return withTenant(db, tenantId, async (tx) => {
@@ -1473,7 +1566,11 @@ export async function listQueuedPriorityEntries(
       )
       .orderBy(asc(priorityReviewQueue.lane), asc(priorityReviewQueue.seq));
     const defaults = await readAllowanceConfigInTx(tx, tenantId);
-    return computeQueueEtas(rows, { now, maxConcurrentRuns: defaults.maxConcurrentRuns });
+    return computeQueueEtas(rows, {
+      now,
+      maxConcurrentRuns: defaults.maxConcurrentRuns,
+      ...(reason === undefined ? {} : { reason }),
+    });
   });
 }
 

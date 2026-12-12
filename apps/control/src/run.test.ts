@@ -41,9 +41,10 @@ describe("causeOf", () => {
 });
 
 describe("runCommand multi-tenant propagation", () => {
+  const TENANT_A = "11111111-1111-4111-8111-111111111111";
+
   it("attaches tenantId to PrepareOutput when provided", async () => {
     const { runCommand } = await import("./run.js");
-    const TENANT_A = "11111111-1111-4111-8111-111111111111";
     const succeeded: unknown[] = [];
     const deps = {
       runs: {

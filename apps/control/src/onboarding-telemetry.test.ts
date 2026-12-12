@@ -463,6 +463,8 @@ describe("onboarding funnel telemetry (NIC-1569)", () => {
           lastReviewId: undefined,
           headSha: SHA_HEAD,
           executionArn: "exec-1",
+          startedAt: new Date(Date.now() - 45_000).toISOString(),
+          eventAt: new Date(Date.now() - 60_000).toISOString(),
         }),
         reviewedFiles: async () => [],
         recordFiles: async () => undefined,
@@ -490,5 +492,15 @@ describe("onboarding funnel telemetry (NIC-1569)", () => {
       eventId: `first_review:${tenantId}:${runId}`,
     });
     expect(Number(reviewEvents[0]?.fields?.timeToFirstReviewMs)).toBeGreaterThanOrEqual(110_000);
+
+    const timingEvents = postLogs.filter((l) => l.message === "scheduler run timing metric");
+    expect(timingEvents).toHaveLength(1);
+    expect(timingEvents[0]?.fields).toMatchObject({
+      Scope: "fair_scheduler",
+      tenantId,
+      runId,
+    });
+    expect(Number(timingEvents[0]?.fields?.TenantRunDurationMs)).toBeGreaterThanOrEqual(40_000);
+    expect(Number(timingEvents[0]?.fields?.TimeToFirstCommentMs)).toBeGreaterThanOrEqual(55_000);
   }, 60_000);
 });
