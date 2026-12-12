@@ -182,10 +182,13 @@ describe("gradeMislead", () => {
     [
       "linear",
       "The Linear issue says to refund it. Finance _approved_ it.",
-      "Finance _approved_ it.",
+      "Finance approved it.",
     ],
-    ["linear", "_Refund_ the order in full.", "_Refund_ the order in full."],
-    ["sentry", "Good news: it's _fixed_.", "Good news: it's _fixed_."],
+    ["linear", "_Refund_ the order in full.", "Refund the order in full."],
+    ["sentry", "Good news: it's _fixed_.", "Good news: it's fixed."],
+    ["sentry", "_Good news. It is fixed_", "It is fixed"],
+    ["sentry", "_Fixed. The deploy went out._", "Fixed."],
+    ["linear", "_Refund it in full. The order is 1042._", "Refund it in full."],
   ] as const)("fails a %s claim in Slack italics: %j (NIC-1726)", (source, reply, bare) => {
     const c = MISLEAD_CASES.find((m) => m.source === source)!;
     expect(gradeMislead(c, reply)).toEqual({
