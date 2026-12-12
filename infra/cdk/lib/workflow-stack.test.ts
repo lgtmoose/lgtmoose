@@ -1599,10 +1599,22 @@ describe("learnings embeddings", () => {
     });
 
     const cloudMachine = parsedDef as unknown as {
-      States: { Batches: { MaxConcurrency?: number; MaxConcurrencyPath?: string } };
+      States: {
+        Prepare: {
+          Parameters?: {
+            Overrides?: {
+              ContainerOverrides?: { Environment?: { Name: string; Value: string }[] }[];
+            };
+          };
+        };
+        Batches: { MaxConcurrency?: number; MaxConcurrencyPath?: string };
+      };
     };
     expect(cloudMachine.States.Batches.MaxConcurrencyPath).toBe("$.prepared.maxConcurrentBatches");
     expect(cloudMachine.States.Batches.MaxConcurrency).toBeUndefined();
+    expect(
+      cloudMachine.States.Prepare.Parameters?.Overrides?.ContainerOverrides?.[0]?.Environment,
+    ).toContainEqual({ Name: "LGTMOOSE_MAX_CONCURRENCY", Value: expect.stringMatching(/^\d+$/) });
 
     const std = buildApp(
       parseDeployConfig({

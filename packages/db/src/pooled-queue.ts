@@ -19,7 +19,7 @@ import {
   tenants,
 } from "./schema.js";
 import { assertTenantId, withTenant } from "./tenant.js";
-import type { TenantPlan } from "./tenants.js";
+import { ACTIVE_TENANT_STATUSES, type TenantPlan } from "./tenants.js";
 import type { Database } from "./usage.js";
 
 const UNIT_SCALE = 10_000;
@@ -328,7 +328,7 @@ export async function countGlobalActiveRuns(
       await db
         .select({ id: tenants.id })
         .from(tenants)
-        .where(inArray(tenants.status, ["active", "trial"]))
+        .where(inArray(tenants.status, [...ACTIVE_TENANT_STATUSES]))
     ).map((row) => row.id);
   if (ids.length === 0) return 0;
   const counts = await Promise.all(

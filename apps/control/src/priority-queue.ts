@@ -122,9 +122,11 @@ export async function runTieredRoundRobinAllocation(input: {
   standardTenants: readonly string[];
   maxSlots: number;
   priorityShare?: number;
-  tryDispatchOne: (
-    tenantId: string,
-  ) => Promise<{ dispatched: boolean; stopAll?: boolean | undefined }>;
+  tryDispatchOne: (tenantId: string) => Promise<{
+    dispatched: boolean;
+    retryNext?: boolean | undefined;
+    stopAll?: boolean | undefined;
+  }>;
 }): Promise<{
   totalDispatched: number;
   priorityDispatched: number;
@@ -150,6 +152,7 @@ export async function runTieredRoundRobinAllocation(input: {
   const schedulablePriority = [...input.priorityTenants];
   const schedulableStandard = [...input.standardTenants];
 
+  const MAX_RETRIES_PER_TENANT = 25;
   const drainTier = async (
     tierQueue: string[],
     tierMaxDispatches: number,
@@ -157,6 +160,7 @@ export async function runTieredRoundRobinAllocation(input: {
   ): Promise<void> => {
     let tierCount = 0;
     let cursor = 0;
+    const retriesByTenant = new Map<string, number>();
     while (
       tierQueue.length > 0 &&
       tierCount < tierMaxDispatches &&
@@ -171,10 +175,19 @@ export async function runTieredRoundRobinAllocation(input: {
         break;
       }
       if (res.dispatched) {
+        retriesByTenant.delete(tenantId);
         tierCount += 1;
         totalDispatched += 1;
         onDispatched();
         cursor = (cursor + 1) % tierQueue.length;
+      } else if (res.retryNext === true) {
+        const nextRetries = (retriesByTenant.get(tenantId) ?? 0) + 1;
+        retriesByTenant.set(tenantId, nextRetries);
+        if (nextRetries >= MAX_RETRIES_PER_TENANT) {
+          tierQueue.splice(cursor, 1);
+        } else {
+          cursor = (cursor + 1) % tierQueue.length;
+        }
       } else {
         tierQueue.splice(cursor, 1);
       }
@@ -847,15 +860,7 @@ export async function refreshAndDrainAllTenants(
   }
 
   total.tenantsChecked = pendingTenants.length;
-  const activeTenantIdsForGlobalCount = activeTenants.map((t) => t.tenantId);
-  if (targetTenantId !== undefined && !planByTenant.has(targetTenantId)) {
-    activeTenantIdsForGlobalCount.push(targetTenantId);
-  }
-  let currentGlobalActive = await countGlobalActiveRuns(
-    deps.db,
-    now,
-    activeTenantIdsForGlobalCount,
-  ).catch(() => 0);
+  let currentGlobalActive = await countGlobalActiveRuns(deps.db, now).catch(() => 0);
 
   for (const { tenantId } of pendingTenants) {
     await closeCanceledCheckRunsForTenant(deps, tenantId, now).catch(() => undefined);
@@ -902,7 +907,7 @@ export async function refreshAndDrainAllTenants(
         const res = await dispatchDrainedEntry(deps, tenantId, item, billingPeriod, now);
         total.errors += res.errors;
         if (!res.dispatched) {
-          return { dispatched: false };
+          return { dispatched: false, retryNext: res.errors === 0 };
         }
         currentGlobalActive += 1;
         total.drained += 1;

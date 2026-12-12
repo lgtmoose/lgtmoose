@@ -2,6 +2,8 @@ import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import {
   DEFAULT_POOL_ALLOWANCES,
+  countGlobalActiveRuns,
+  dispatchedExecutions,
   listQueuedPriorityEntries,
   resolvePoolAllowanceConfig,
   tenantByoCredentials,
@@ -163,6 +165,27 @@ describe("Fair scheduling unit & telemetry checks (NIC-1060)", () => {
       standardDispatched: 2,
       globalStopped: false,
     });
+
+    // Duplicate/already-started head entry (`retryNext: true`) yields turn cleanly and advances to next valid PR in the same tick.
+    const eventsByTenant = new Map<string, ("skip" | "ok")[]>([
+      ["pro-1", ["skip", "ok"]],
+      ["pro-2", ["ok"]],
+    ]);
+    const retryDispatched: string[] = [];
+    const retryRes = await runTieredRoundRobinAllocation({
+      priorityTenants: [],
+      standardTenants: ["pro-1", "pro-2"],
+      maxSlots: 3,
+      async tryDispatchOne(tenantId) {
+        const next = eventsByTenant.get(tenantId)?.shift();
+        if (next === undefined) return { dispatched: false };
+        if (next === "skip") return { dispatched: false, retryNext: true };
+        retryDispatched.push(tenantId);
+        return { dispatched: true };
+      },
+    });
+    expect(retryRes.totalDispatched).toBe(2);
+    expect(retryDispatched).toEqual(["pro-2", "pro-1"]);
   });
 
   it("caps per-tenant batch concurrency by plan and limits override without exceeding deploy cap", () => {
@@ -521,5 +544,123 @@ describe("Cross-tenant round-robin scheduler, global cap overflow, and BYO globa
       }),
     );
     expect(byoAdmitted.action).toBe("started");
+
+    // 1. All ACTIVE_TENANT_STATUSES ("active" + "trial") tenants count toward countGlobalActiveRuns,
+    //    even if a tenant has no githubInstallationId and wouldn't be returned by listActiveInstallationTenants.
+    const TENANT_TRIAL_NO_INSTALL = "55555555-5555-4555-8555-555555555555";
+    await (db as unknown as Database).insert(tenants).values({
+      id: TENANT_TRIAL_NO_INSTALL,
+      login: "acme-trial-no-install",
+      accountType: "Organization",
+      plan: "trial",
+      status: "trial",
+    });
+    const beforeTrial = await countGlobalActiveRuns(db as unknown as Database, now());
+    await withTenant(db as unknown as Database, TENANT_TRIAL_NO_INSTALL, async (tx) => {
+      await tx.insert(dispatchedExecutions).values({
+        tenantId: TENANT_TRIAL_NO_INSTALL,
+        executionArn: "arn:aws:states:us-east-1:123:exec:trial-1",
+        repo: "acme/trial",
+        number: 1,
+        headSha: "f".repeat(40),
+        eventAt: now(),
+      });
+    });
+    expect(await countGlobalActiveRuns(db as unknown as Database, now())).toBe(beforeTrial + 1);
+
+    // 2. When a tenant's head queued entry returns started: false (already running in SFN),
+    //    refreshAndDrainAllTenants skips that duplicate and still dispatches its next queued PR in the same tick.
+    const TENANT_DUP = "66666666-6666-4666-8666-666666666666";
+    await (db as unknown as Database).insert(tenants).values({
+      id: TENANT_DUP,
+      githubInstallationId: 8006,
+      login: "acme-dup",
+      accountType: "Organization",
+      plan: "pro",
+      status: "active",
+    });
+    await upsertTenantPoolAllowance(db as unknown as Database, {
+      tenantId: TENANT_DUP,
+      now: now(),
+      monthlyUnitsLimit: 50,
+      burstBucketCapacity: 10,
+      burstBucketAvailable: 0,
+      maxConcurrentRuns: 5,
+    });
+    const dupPq = drizzlePriorityQueuePort(db, {
+      now,
+      maxGlobalConcurrentRuns: 50,
+    });
+    const dupDeps: DispatchDeps = {
+      multiTenant: true,
+      resolveTenant: async () => ({ allowed: true, tenantId: TENANT_DUP, status: "active" }),
+      executions,
+      store: drizzleDispatchStore(db, now, TENANT_DUP),
+      storeForTenant: (tid) => drizzleDispatchStore(db, now, tid),
+      deadLetter: async () => undefined,
+      log: () => undefined,
+      now,
+      priorityQueue: dupPq,
+    };
+    const dupHeadJob = makeJob({
+      installationId: 8006,
+      tenantId: TENANT_DUP,
+      repo: "acme/dup",
+      prNumber: 201,
+      headSha: "1".repeat(40),
+      deliveryId: "del-dup-201",
+    });
+    const validNextJob = makeJob({
+      installationId: 8006,
+      tenantId: TENANT_DUP,
+      repo: "acme/dup",
+      prNumber: 202,
+      headSha: "2".repeat(40),
+      deliveryId: "del-dup-202",
+    });
+    expect((await dispatch(dupDeps, dupHeadJob)).action).toBe("queued");
+    clockMs += 1000;
+    expect((await dispatch(dupDeps, validNextJob)).action).toBe("queued");
+
+    // Force executions.start to return { started: false } specifically for pr #201 (already running).
+    const dupExecutions = {
+      ...executions,
+      async start(name: string, input: unknown) {
+        if ((input as { prNumber?: number }).prNumber === 201) {
+          return { started: false };
+        }
+        return executions.start(name, input);
+      },
+      async status(arn: string) {
+        if (arn.includes("-201-")) return "RUNNING";
+        return executions.status(arn);
+      },
+    };
+    await upsertTenantPoolAllowance(db as unknown as Database, {
+      tenantId: TENANT_DUP,
+      now: now(),
+      monthlyUnitsLimit: 50,
+      burstBucketCapacity: 10,
+      burstBucketAvailable: 10,
+      maxConcurrentRuns: 5,
+    });
+    const dupDrained = await refreshAndDrainAllTenants(
+      {
+        db,
+        executions: dupExecutions,
+        storeForTenant: (tid) => drizzleDispatchStore(db, now, tid),
+        posterForInstallation: async () => poster,
+        now,
+        maxGlobalConcurrentRuns: 50,
+        log: () => undefined,
+      },
+      TENANT_DUP,
+    );
+    expect(dupDrained).toMatchObject({ drained: 1, errors: 0, queueDepth: 0 });
+    expect(
+      started.some(
+        (s) => s.tenantOrRepo === "acme/dup" && (s.input as { prNumber: number }).prNumber === 202,
+      ),
+    ).toBe(true);
   });
 });

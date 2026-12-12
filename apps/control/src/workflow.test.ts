@@ -5232,6 +5232,34 @@ describe("runCommand", () => {
     ]);
   });
 
+  it("clamps Cloud per-tenant maxConcurrentBatches against LGTMOOSE_MAX_CONCURRENCY in prepare's output (NIC-1060)", async () => {
+    const h = harness();
+    h.deps.runs.batchConcurrency = async () => 8;
+    const prev = process.env.LGTMOOSE_MAX_CONCURRENCY;
+    process.env.LGTMOOSE_MAX_CONCURRENCY = "3";
+    try {
+      await runCommand(
+        h.deps,
+        { command: "prepare", executionArn: EXECUTION, job: JSON.stringify(JOB), taskToken: "t" },
+        { ...SETTINGS, shadow: true },
+        "11111111-1111-4111-8111-111111111111",
+      );
+    } finally {
+      if (prev === undefined) delete process.env.LGTMOOSE_MAX_CONCURRENCY;
+      else process.env.LGTMOOSE_MAX_CONCURRENCY = prev;
+    }
+    expect(h.tokens.succeeded).toEqual([
+      {
+        runId: RUN_ID,
+        superseded: false,
+        batches: [{ index: 0 }],
+        staggerSeconds: 0,
+        tenantId: "11111111-1111-4111-8111-111111111111",
+        maxConcurrentBatches: 3,
+      },
+    ]);
+  });
+
   const dead = () => Object.assign(new Error("Task Timed Out"), { name: "TaskTimedOut" });
   const prepareCommand = {
     command: "prepare" as const,

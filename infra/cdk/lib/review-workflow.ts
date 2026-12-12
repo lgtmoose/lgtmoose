@@ -429,6 +429,11 @@ export class ReviewWorkflow extends Construct {
           : {}),
       });
 
+    const [prepareFirst] = props.providers;
+    const prepareMaxConcurrency = Math.min(
+      props.maxConcurrency,
+      prepareFirst?.credential?.limit ?? Infinity,
+    );
     const prepare = runControl(
       "Prepare",
       [
@@ -438,6 +443,9 @@ export class ReviewWorkflow extends Construct {
           value: JsonPath.jsonToString(JsonPath.objectAt("$$.Execution.Input")),
         },
         { name: "LGTMOOSE_TASK_TOKEN", value: JsonPath.taskToken },
+        ...(multiTenant
+          ? [{ name: "LGTMOOSE_MAX_CONCURRENCY", value: String(prepareMaxConcurrency) }]
+          : []),
       ],
       IntegrationPattern.WAIT_FOR_TASK_TOKEN,
       "$.prepared",
