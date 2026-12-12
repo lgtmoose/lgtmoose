@@ -12,10 +12,14 @@ import {
   checkOutcome,
   outcomeEventSchema,
   presignBatch,
+  verifyRunUrls,
   waitedOnAuthor,
 } from "./presign.js";
+import { verifyRunKeys } from "./verify-run-task.js";
 
 const RUN_ID = "0b6f6d8e-3c1a-4c3e-9a51-6f1f0e0c2a11";
+const TENANT_A = "11111111-1111-4111-8111-111111111111";
+const TENANT_B = "22222222-2222-4222-8222-222222222222";
 
 function deps() {
   const signed: { method: string; key: string; expires: number }[] = [];
@@ -274,5 +278,100 @@ describe("waitedOnAuthor", () => {
         index: 4,
       }),
     ).rejects.toThrow();
+  });
+});
+
+describe("tenant-scoped presign and outcomes (NIC-1549)", () => {
+  it("namespaces batch, handoff, refresh, attempt, waitedOnAuthor, and verifyRun URLs per tenant", async () => {
+    const a = deps();
+    const b = deps();
+    const resA = await presignBatch(
+      a.deps,
+      {
+        tenantId: TENANT_A,
+        runId: RUN_ID,
+        index: 1,
+        credentialRefresh: true,
+        handoff: true,
+        providerId: "codex",
+      },
+      900,
+    );
+    const resB = await presignBatch(
+      b.deps,
+      {
+        tenantId: TENANT_B,
+        runId: RUN_ID,
+        index: 1,
+        credentialRefresh: true,
+        handoff: true,
+        providerId: "codex",
+      },
+      900,
+    );
+
+    const prefixA = `tenants/${TENANT_A}/`;
+    const prefixB = `tenants/${TENANT_B}/`;
+    expect(resA.urls).toContain(runKeys(RUN_ID, TENANT_A).batchUrls(1));
+    expect(resB.urls).toContain(runKeys(RUN_ID, TENANT_B).batchUrls(1));
+    expect(a.signed.every((s) => s.key.startsWith(prefixA))).toBe(true);
+    expect(b.signed.every((s) => s.key.startsWith(prefixB))).toBe(true);
+    expect(a.signed.some((s) => s.key.startsWith(prefixB))).toBe(false);
+    expect([...a.objects.keys()]).toEqual([runKeys(RUN_ID, TENANT_A).batchUrls(1)]);
+
+    const reads: string[] = [];
+    const writes: string[] = [];
+    await checkOutcome(
+      {
+        getText: async (key) => {
+          reads.push(key);
+          return JSON.stringify({
+            version: 1,
+            index: 1,
+            transcriptKeys: [],
+            error: "rate_limit: busy",
+          });
+        },
+        putText: async (key) => {
+          writes.push(key);
+        },
+        log: () => undefined,
+      },
+      {
+        action: "outcome",
+        tenantId: TENANT_A,
+        runId: RUN_ID,
+        index: 1,
+        providerId: "claude",
+        position: 1,
+      },
+    );
+    expect(reads).toEqual([runKeys(RUN_ID, TENANT_A).batchOutput(1)]);
+    expect(writes).toEqual([runKeys(RUN_ID, TENANT_A).batchAttempt(1, 1)]);
+
+    const waitedWrites: string[] = [];
+    await waitedOnAuthor(
+      { putText: async (key) => void waitedWrites.push(key), log: () => undefined },
+      { action: "waited-on-author", tenantId: TENANT_A, runId: RUN_ID, index: 1 },
+    );
+    expect(waitedWrites).toEqual([runKeys(RUN_ID, TENANT_A).batchWaitedOnAuthor(1)]);
+
+    const v = deps();
+    const verifyUrls = await verifyRunUrls(
+      v.deps,
+      { action: "verify-run", tenantId: TENANT_A, verifyRunId: RUN_ID },
+      600,
+    );
+    expect(JSON.parse(verifyUrls.fetch).checkout).toContain(
+      verifyRunKeys(RUN_ID, TENANT_A).checkout,
+    );
+    expect(JSON.parse(verifyUrls.fetch).input).toContain(verifyRunKeys(RUN_ID, TENANT_A).input);
+    expect(JSON.parse(verifyUrls.executor).result).toContain(
+      verifyRunKeys(RUN_ID, TENANT_A).result,
+    );
+
+    await expect(
+      presignBatch(a.deps, { tenantId: "not-a-uuid", runId: RUN_ID, index: 0 }, 900),
+    ).rejects.toThrow(/not a tenant ID/);
   });
 });

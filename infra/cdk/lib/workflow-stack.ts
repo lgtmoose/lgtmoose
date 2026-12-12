@@ -23,8 +23,8 @@ import {
   Secret as EcsSecret,
   type ContainerDefinition,
 } from "aws-cdk-lib/aws-ecs";
-import { Effect, Policy, PolicyStatement, type IGrantable } from "aws-cdk-lib/aws-iam";
-import { Key } from "aws-cdk-lib/aws-kms";
+import { Effect, Policy, PolicyStatement, Role, type IGrantable } from "aws-cdk-lib/aws-iam";
+import { Key, type IKey } from "aws-cdk-lib/aws-kms";
 import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
 import { Schedule, ScheduleExpression } from "aws-cdk-lib/aws-scheduler";
@@ -60,7 +60,7 @@ import {
   type RuntimeProvider,
   type VerifyRunsPolicy,
 } from "@lgtmoose/config";
-import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
+import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX, TENANT_PREFIX } from "@lgtmoose/pipeline";
 import { ORIGIN_PARAMETER_NAME } from "./dashboard-stack.js";
 import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
 import type { Profile } from "./network-stack.js";
@@ -73,6 +73,14 @@ import {
   type PersonalReviewProvider,
   type ReviewProvider,
 } from "./review-workflow.js";
+import {
+  TENANT_PRINCIPAL_TAG,
+  tenantAssumeRoleStatement,
+  tenantAssumedPrincipal,
+  tenantKmsStatement,
+  tenantS3ListStatement,
+  tenantS3ObjectStatement,
+} from "./tenant-iam.js";
 import { VerifyRunTasks } from "./verify-run-tasks.js";
 import { VerifyWorkflow } from "./verify-workflow.js";
 import { partialArnHidesName, secretArnPattern, secretId } from "./secret-ref.js";
@@ -261,6 +269,13 @@ export interface WorkflowStackProps extends StackProps {
    * in its SSM parameter (`ORIGIN_PARAMETER_NAME`), which the control task may read.
    */
   dashboard?: boolean;
+  /**
+   * Multi-tenant Cloud mode: creates a session-tagged ControlTenantRole for S3/KMS isolation and
+   * scopes workflow Lambda S3/KMS grants under `tenants/*`. Default false.
+   */
+  multiTenant?: boolean;
+  /** Customer-managed KMS key encrypting S3 artifacts when `multiTenant` is enabled. */
+  artifactEncryptionKey?: IKey;
 }
 
 /**
@@ -351,17 +366,58 @@ export class WorkflowStack extends Stack {
           : {},
     });
 
+    const multiTenant = props.multiTenant === true;
     this.controlTaskDefinition = this.taskDefinition("Control", {
       cpu: 1024,
       memoryLimitMiB: 2048,
       // Clones of large repositories.
       ephemeralStorageGiB: 50,
     });
+    const controlRole = this.controlTaskDefinition.taskRole;
+    let controlTenantRole: Role | undefined;
+    if (multiTenant) {
+      controlTenantRole = new Role(this, "ControlTenantRole", {
+        assumedBy: tenantAssumedPrincipal(controlRole),
+        maxSessionDuration: Duration.hours(1),
+        description: "Tenant-scoped S3 and KMS role assumed by the control task.",
+      });
+      controlTenantRole.addToPolicy(
+        tenantS3ObjectStatement({
+          bucket: props.artifactBucket,
+          actions: ["s3:GetObject*", "s3:PutObject*", "s3:DeleteObject*", "s3:Abort*"],
+          suffixPatterns: ["*"],
+        }),
+      );
+      controlTenantRole.addToPolicy(
+        tenantS3ObjectStatement({
+          bucket: props.artifactBucket,
+          actions: ["s3:*"],
+          suffixPatterns: [`${HANDOFF_PREFIX}*`, `${PERSON_REFRESH_PREFIX}*`],
+          effect: Effect.DENY,
+        }),
+      );
+      controlTenantRole.addToPolicy(tenantS3ListStatement(props.artifactBucket, ["*"]));
+      if (props.artifactEncryptionKey !== undefined) {
+        controlTenantRole.addToPolicy(
+          tenantKmsStatement({
+            key: props.artifactEncryptionKey,
+            actions: ["kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey"],
+          }),
+        );
+      }
+      controlRole.addToPrincipalPolicy(tenantAssumeRoleStatement(controlTenantRole.roleArn));
+    }
     const controlContainer = this.container(this.controlTaskDefinition, "control", {
       image: controlImage,
       retention,
       environment: {
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
+        ...(props.artifactEncryptionKey === undefined
+          ? {}
+          : { ARTIFACT_KMS_KEY_ID: props.artifactEncryptionKey.keyArn }),
+        ...(controlTenantRole === undefined
+          ? {}
+          : { LGTMOOSE_TENANT_ROLE_ARN: controlTenantRole.roleArn }),
         DATABASE_SECRET_ARN: props.databaseSecret.secretArn,
         DATABASE_NAME: props.databaseName,
         LGTMOOSE_DATABASE_CA_FILE: DATABASE_CA_FILE,
@@ -397,7 +453,6 @@ export class WorkflowStack extends Stack {
           : { [VERIFY_RUNS_ENV]: verifyRunsEnv({ repos: props.verifyRuns.repos, hosts: [] }) }),
       },
     });
-    const controlRole = this.controlTaskDefinition.taskRole;
     this.describePersonSecrets(controlRole, props);
     if (props.dashboard === true) {
       // The credentials notice's link: the dashboard's origin, nothing else in SSM.
@@ -417,20 +472,22 @@ export class WorkflowStack extends Stack {
     }
     props.githubAppSecret.grantRead(controlRole);
     props.databaseSecret.grantRead(controlRole);
-    props.artifactBucket.grantReadWrite(controlRole);
-    // The control task reads and writes the whole bucket, except PR authors' sealed tokens
-    // (NIC-1230): only the broker writes those, and only a task's presigned URLs read them. Nor
-    // their refreshed ChatGPT sign-ins, which a task writes and only the broker reads.
-    controlRole.addToPrincipalPolicy(
-      new PolicyStatement({
-        effect: Effect.DENY,
-        actions: ["s3:*"],
-        resources: [
-          props.artifactBucket.arnForObjects(`${HANDOFF_PREFIX}*`),
-          props.artifactBucket.arnForObjects(`${PERSON_REFRESH_PREFIX}*`),
-        ],
-      }),
-    );
+    if (!multiTenant) {
+      props.artifactBucket.grantReadWrite(controlRole);
+      // The control task reads and writes the whole bucket, except PR authors' sealed tokens
+      // (NIC-1230): only the broker writes those, and only a task's presigned URLs read them. Nor
+      // their refreshed ChatGPT sign-ins, which a task writes and only the broker reads.
+      controlRole.addToPrincipalPolicy(
+        new PolicyStatement({
+          effect: Effect.DENY,
+          actions: ["s3:*"],
+          resources: [
+            props.artifactBucket.arnForObjects(`${HANDOFF_PREFIX}*`),
+            props.artifactBucket.arnForObjects(`${PERSON_REFRESH_PREFIX}*`),
+          ],
+        }),
+      );
+    }
     // Learnings are ranked in the control task, never in the sandbox: only it may embed.
     if (embeddings.provider === "bedrock") {
       controlRole.addToPrincipalPolicy(
@@ -580,7 +637,7 @@ export class WorkflowStack extends Stack {
           actions: ["kms:Decrypt"],
           resources: [handoffKey!.keyArn],
           // Only its own provider's handoffs.
-          conditions: handoffContextCondition(provider.id),
+          conditions: handoffContextCondition(provider.id, multiTenant),
         }),
       );
       personalDefinitions.set(provider.id, definition);
@@ -651,6 +708,10 @@ export class WorkflowStack extends Stack {
       cluster: this.cluster,
       retention,
       artifactBucket: props.artifactBucket,
+      ...(multiTenant ? { multiTenant: true } : {}),
+      ...(props.artifactEncryptionKey === undefined
+        ? {}
+        : { artifactEncryptionKey: props.artifactEncryptionKey }),
       control: { taskDefinition: this.controlTaskDefinition, container: controlContainer },
       controlSubnets: props.controlSubnets,
       controlSecurityGroup: props.controlSecurityGroup,
@@ -957,6 +1018,9 @@ export class WorkflowStack extends Stack {
         ],
       });
     }
+    const multiTenant = props.multiTenant === true;
+    const tenantPattern = (pattern: string) =>
+      multiTenant ? `${TENANT_PREFIX}*/${pattern}` : pattern;
     // `verify-plan` posts a head's stored plan (NIC-1284): GetObject on those keys and nothing
     // else. Listing under `runs/heads/` only makes S3 answer a key not there yet with NoSuchKey
     // (no plan stored) rather than AccessDenied; it reads no object.
@@ -965,17 +1029,30 @@ export class WorkflowStack extends Stack {
         effect: Effect.ALLOW,
         actions: ["s3:ListBucket"],
         resources: [props.artifactBucket.bucketArn],
-        conditions: { StringLike: { "s3:prefix": ["runs/heads/*"] } },
+        conditions: {
+          [multiTenant ? "StringLikeIfExists" : "StringLike"]: {
+            "s3:prefix": [tenantPattern("runs/heads/*")],
+          },
+        },
       }),
     );
     fn.addToRolePolicy(
       new PolicyStatement({
         effect: Effect.ALLOW,
         actions: ["s3:GetObject"],
-        resources: [props.artifactBucket.arnForObjects(VERIFY_PLAN_KEY_PATTERN)],
+        resources: [props.artifactBucket.arnForObjects(tenantPattern(VERIFY_PLAN_KEY_PATTERN))],
       }),
     );
-    if (props.artifactBucket.encryptionKey !== undefined) {
+    if (multiTenant && props.artifactEncryptionKey !== undefined) {
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["kms:Decrypt", "kms:DescribeKey"],
+          resources: [props.artifactEncryptionKey.keyArn],
+          conditions: { Null: { [`kms:EncryptionContext:${TENANT_PRINCIPAL_TAG}`]: "false" } },
+        }),
+      );
+    } else if (props.artifactBucket.encryptionKey !== undefined) {
       props.artifactBucket.encryptionKey.grantDecrypt(fn);
     }
     fn.addEventSource(
@@ -1028,6 +1105,9 @@ export class WorkflowStack extends Stack {
    * at a time: a slow run isn't overtaken by the next.
    */
   private reconciler(props: WorkflowStackProps, retention: RetentionDays): NodejsFunction {
+    const multiTenant = props.multiTenant === true;
+    const tenantPattern = (pattern: string) =>
+      multiTenant ? `${TENANT_PREFIX}*/${pattern}` : pattern;
     const fn = lgtmooseFunction(this, "ReconcileFunction", {
       entry: RECONCILE_HANDLER,
       description: "Queues missed reviews and syncs drifted status labels, on a schedule.",
@@ -1055,6 +1135,9 @@ export class WorkflowStack extends Stack {
           : { LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(props.chain) }),
         // Feedback signals: the acceptance report goes to the artifact bucket.
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
+        ...(props.artifactEncryptionKey === undefined
+          ? {}
+          : { ARTIFACT_KMS_KEY_ID: props.artifactEncryptionKey.keyArn }),
         // Bootstraps from review history (NIC-1080) run on the review workflow.
         STATE_MACHINE_ARN: this.reviewWorkflow.stateMachine.stateMachineArn,
         LGTMOOSE_BOOTSTRAP_MAX_COST_USD: String(props.bootstrapMaxCostUsd ?? 5),
@@ -1083,33 +1166,79 @@ export class WorkflowStack extends Stack {
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);
     this.describePersonSecrets(fn, props);
-    // The feedback report only: nothing else in the bucket.
-    props.artifactBucket.grantPut(fn, FEEDBACK_REPORT_KEY);
     // The CLI's bootstrap requests (NIC-1080): listed, read and removed under their prefix only.
     fn.addToRolePolicy(
       new PolicyStatement({
         effect: Effect.ALLOW,
         actions: ["s3:ListBucket"],
         resources: [props.artifactBucket.bucketArn],
-        conditions: { StringLike: { "s3:prefix": [`${BOOTSTRAP_REQUEST_PREFIX}*`] } },
+        conditions: {
+          StringLike: { "s3:prefix": [tenantPattern(`${BOOTSTRAP_REQUEST_PREFIX}*`)] },
+        },
       }),
     );
     fn.addToRolePolicy(
       new PolicyStatement({
         effect: Effect.ALLOW,
         actions: ["s3:GetObject", "s3:DeleteObject"],
-        resources: [props.artifactBucket.arnForObjects(`${BOOTSTRAP_REQUEST_PREFIX}*`)],
+        resources: [
+          props.artifactBucket.arnForObjects(tenantPattern(`${BOOTSTRAP_REQUEST_PREFIX}*`)),
+        ],
       }),
     );
-    if (props.artifactBucket.encryptionKey !== undefined) {
-      props.artifactBucket.encryptionKey.grantDecrypt(fn);
-    }
     this.reviewWorkflow.stateMachine.grantStartExecution(fn);
-    // Batch outputs only, read-only: their reported usage settles runs post never reached
-    // (NIC-1079). Not inputs, checkouts or transcripts. And each batch's attempt records, so a
-    // batch a PR author's own plan paid for isn't charged to the deployment (NIC-1230).
-    props.artifactBucket.grantRead(fn, `${RUN_PREFIX}*/batches/*/output.json`);
-    props.artifactBucket.grantRead(fn, `${RUN_PREFIX}*/batches/*/attempts/*`);
+    if (multiTenant) {
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: [
+            "s3:Abort*",
+            "s3:PutObject",
+            "s3:PutObjectLegalHold",
+            "s3:PutObjectRetention",
+            "s3:PutObjectTagging",
+            "s3:PutObjectVersionTagging",
+          ],
+          resources: [props.artifactBucket.arnForObjects(tenantPattern(FEEDBACK_REPORT_KEY))],
+        }),
+      );
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["s3:GetBucket*", "s3:GetObject*", "s3:List*"],
+          resources: [
+            props.artifactBucket.bucketArn,
+            props.artifactBucket.arnForObjects(
+              tenantPattern(`${RUN_PREFIX}*/batches/*/output.json`),
+            ),
+            props.artifactBucket.arnForObjects(
+              tenantPattern(`${RUN_PREFIX}*/batches/*/attempts/*`),
+            ),
+          ],
+        }),
+      );
+      if (props.artifactEncryptionKey !== undefined) {
+        fn.addToRolePolicy(
+          new PolicyStatement({
+            effect: Effect.ALLOW,
+            actions: ["kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey"],
+            resources: [props.artifactEncryptionKey.keyArn],
+            conditions: { Null: { [`kms:EncryptionContext:${TENANT_PRINCIPAL_TAG}`]: "false" } },
+          }),
+        );
+      }
+    } else {
+      // The feedback report only: nothing else in the bucket.
+      props.artifactBucket.grantPut(fn, FEEDBACK_REPORT_KEY);
+      if (props.artifactBucket.encryptionKey !== undefined) {
+        props.artifactBucket.encryptionKey.grantDecrypt(fn);
+      }
+      // Batch outputs only, read-only: their reported usage settles runs post never reached
+      // (NIC-1079). Not inputs, checkouts or transcripts. And each batch's attempt records, so a
+      // batch a PR author's own plan paid for isn't charged to the deployment (NIC-1230).
+      props.artifactBucket.grantRead(fn, `${RUN_PREFIX}*/batches/*/output.json`);
+      props.artifactBucket.grantRead(fn, `${RUN_PREFIX}*/batches/*/attempts/*`);
+    }
     new Schedule(this, "ReconcileSchedule", {
       description: "Runs the reconciler.",
       schedule: ScheduleExpression.rate(Duration.minutes(props.reconcileIntervalMinutes)),

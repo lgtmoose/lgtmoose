@@ -22,6 +22,7 @@ import {
 } from "@lgtmoose/harness";
 import { plannedScenariosSchema } from "@lgtmoose/verify-scenarios";
 import { z } from "zod";
+import { tenantKeyPrefix } from "./tenant-keys.js";
 
 /**
  * What the review workflow's tasks hand each other (NIC-811). The control task's prepare step
@@ -60,9 +61,9 @@ function assertIndex(index: number): number {
   return index;
 }
 
-/** The S3 keys of one run's objects. */
-export function runKeys(runId: string) {
-  const root = `${RUN_PREFIX}${assertRunId(runId)}/`;
+/** The S3 keys of one run's objects (namespaced under `tenants/<id>/` for non-default tenants). */
+export function runKeys(runId: string, tenantId?: string) {
+  const root = `${tenantKeyPrefix(tenantId)}${RUN_PREFIX}${assertRunId(runId)}/`;
   const batch = (index: number) => `${root}batches/${assertIndex(index)}/`;
   return {
     prepared: `${root}prepared.json`,
@@ -123,15 +124,21 @@ export function runKeys(runId: string) {
   };
 }
 
+/** Convenience wrapper returning tenant-scoped `runKeys(runId, tenantId)`. */
+export function tenantRunKeys(tenantId: string, runId: string) {
+  return runKeys(runId, tenantId);
+}
+
 /**
- * Keys shared by every run of a PR at one head, under `runs/heads/`. `repo` is owner/name,
- * lowercased here (GitHub's names are case-insensitive).
+ * Keys shared by every run of a PR at one head, under `runs/heads/` (or
+ * `tenants/<id>/runs/heads/`). `repo` is owner/name, lowercased here (GitHub's names are
+ * case-insensitive).
  */
-export function headKeys(repo: string, prNumber: number, headSha: string) {
+export function headKeys(repo: string, prNumber: number, headSha: string, tenantId?: string) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`Not owner/name: ${repo}`);
   if (!Number.isSafeInteger(prNumber) || prNumber <= 0) throw new Error("Not a PR number.");
   if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(headSha)) throw new Error("Not a commit SHA.");
-  const root = `${RUN_PREFIX}heads/${repo.toLowerCase()}/${prNumber}/${headSha}/`;
+  const root = `${tenantKeyPrefix(tenantId)}${RUN_PREFIX}heads/${repo.toLowerCase()}/${prNumber}/${headSha}/`;
   return {
     /** Held while a run checks the head for our review and submits one, so runs take turns. */
     reviewClaim: `${root}review-claim.json`,
@@ -166,6 +173,11 @@ export function headKeys(repo: string, prNumber: number, headSha: string) {
       return `${root}explanations/${findingId}.json`;
     },
   };
+}
+
+/** Convenience wrapper returning tenant-scoped `headKeys(repo, prNumber, headSha, tenantId)`. */
+export function tenantHeadKeys(tenantId: string, repo: string, prNumber: number, headSha: string) {
+  return headKeys(repo, prNumber, headSha, tenantId);
 }
 
 /** The harness run ID for a batch: its transcripts are grouped under it. */
@@ -404,10 +416,14 @@ export async function recordAttempt(
   attempt: Omit<BatchAttempt, "at">,
   now: Date,
   log: (event: string, fields: Record<string, unknown>) => void,
+  tenantId?: string,
 ): Promise<void> {
   try {
     const record = batchAttemptSchema.parse({ ...attempt, at: now.toISOString() });
-    await putText(runKeys(runId).batchAttempt(index, attempt.position), JSON.stringify(record));
+    await putText(
+      runKeys(runId, tenantId).batchAttempt(index, attempt.position),
+      JSON.stringify(record),
+    );
   } catch (error) {
     log("batch attempt not recorded", {
       runId,
@@ -431,9 +447,10 @@ export async function recordWaitedOnAuthor(
   runId: string,
   index: number,
   now: Date,
+  tenantId?: string,
 ): Promise<void> {
   await putText(
-    runKeys(runId).batchWaitedOnAuthor(index),
+    runKeys(runId, tenantId).batchWaitedOnAuthor(index),
     JSON.stringify({ waitedOnAuthor: true, at: now.toISOString() }),
   );
 }
@@ -443,8 +460,9 @@ export async function waitedOnAuthor(
   getText: (key: string) => Promise<string | undefined>,
   runId: string,
   index: number,
+  tenantId?: string,
 ): Promise<boolean> {
-  const text = await getText(runKeys(runId).batchWaitedOnAuthor(index));
+  const text = await getText(runKeys(runId, tenantId).batchWaitedOnAuthor(index));
   if (text === undefined) return false;
   try {
     return (JSON.parse(text) as { waitedOnAuthor?: unknown }).waitedOnAuthor === true;
@@ -476,8 +494,9 @@ export async function readAttempts(
   runId: string,
   index: number,
   firstShared = 1,
+  tenantId?: string,
 ): Promise<BatchAttempt[]> {
-  const keys = runKeys(runId);
+  const keys = runKeys(runId, tenantId);
   const attempts: BatchAttempt[] = [];
   for (let position = 0; position <= MAX_ATTEMPT_POSITION; position += 1) {
     const attempt = parseAttempt(await getText(keys.batchAttempt(index, position)));

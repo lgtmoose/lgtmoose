@@ -9,8 +9,9 @@ import {
   verifyRunsProp,
   type RuntimeConfig,
 } from "@lgtmoose/config";
-import { readSettingOverrides } from "@lgtmoose/db";
+import { DEFAULT_TENANT_ID, readSettingOverrides } from "@lgtmoose/db";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
+import { scopeArtifactKey } from "@lgtmoose/pipeline";
 import { appJwt, GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
@@ -57,13 +58,18 @@ import { log } from "./log.js";
  * A head's stored verification plan, for `verify-plan` (NIC-1284). The function may read those
  * keys and no other in the artifact bucket.
  */
-function storedPlan(bucket: string | undefined): Pick<ConversationDeps, "storedPlan"> {
+function storedPlan(
+  bucket: string | undefined,
+  tenantId: string = DEFAULT_TENANT_ID,
+): Pick<ConversationDeps, "storedPlan"> {
   if (bucket === undefined) return {};
   const s3 = new S3Client({});
   return {
     async storedPlan(key: string) {
       try {
-        const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+        const object = await s3.send(
+          new GetObjectCommand({ Bucket: bucket, Key: scopeArtifactKey(tenantId, key) }),
+        );
         return await object.Body?.transformToString("utf8");
       } catch (error) {
         // None made for the head yet. It may list under `runs/heads/`, so a missing key is

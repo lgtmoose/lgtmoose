@@ -23,7 +23,8 @@ import {
   type ISecurityGroup,
   type Vpc,
 } from "aws-cdk-lib/aws-ec2";
-import { PolicyStatement, StarPrincipal } from "aws-cdk-lib/aws-iam";
+import { Effect, PolicyStatement, StarPrincipal } from "aws-cdk-lib/aws-iam";
+import { Key } from "aws-cdk-lib/aws-kms";
 import { RetentionDays } from "aws-cdk-lib/aws-logs";
 import { Alarm, ComparisonOperator, TreatMissingData } from "aws-cdk-lib/aws-cloudwatch";
 import {
@@ -46,7 +47,12 @@ import {
 } from "@lgtmoose/config";
 import { lgtmooseFunction } from "./lambda.js";
 import { POSTGRES_PORT, type Profile } from "./network-stack.js";
-import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX, PERSON_WAITED_PREFIX } from "@lgtmoose/pipeline";
+import {
+  HANDOFF_PREFIX,
+  PERSON_REFRESH_PREFIX,
+  PERSON_WAITED_PREFIX,
+  TENANT_PREFIX,
+} from "@lgtmoose/pipeline";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 export const MIGRATIONS_DIR = join(REPO_ROOT, "packages/db/migrations");
@@ -101,6 +107,11 @@ export interface DataStackProps extends StackProps {
    * Default false.
    */
   purge?: boolean;
+  /**
+   * Multi-tenant Cloud mode: creates a KMS key for per-tenant S3 encryption context and enforces
+   * SSE-KMS on `tenants/*` writes. Default false (preserves self-hosted S3_MANAGED bucket).
+   */
+  multiTenant?: boolean;
 }
 
 /**
@@ -127,6 +138,8 @@ export class DataStack extends Stack {
   readonly databaseSecret: ISecret;
   readonly databaseSecurityGroup: ISecurityGroup;
   readonly artifactBucket: Bucket;
+  /** Customer-managed KMS key when `multiTenant` is enabled; undefined otherwise. */
+  readonly artifactEncryptionKey: Key | undefined;
   /** S3 for the sandbox and app subnets: the artifact bucket and ECR's image layers only. */
   readonly s3Endpoint: GatewayVpcEndpoint;
   readonly githubAppSecret: ISecret;
@@ -208,9 +221,24 @@ export class DataStack extends Stack {
       Tags.of(databaseResource).add("lgtmoose:credentials-secret", generatedSecret.ref);
     }
 
+    if (props.multiTenant === true) {
+      this.artifactEncryptionKey = new Key(this, "ArtifactKey", {
+        description: "Encrypts tenant-scoped LGTMoose S3 artifacts under per-tenant context.",
+        enableKeyRotation: true,
+        removalPolicy: purge ? RemovalPolicy.DESTROY : RemovalPolicy.RETAIN,
+        pendingWindow: Duration.days(7),
+      });
+    }
+
     this.artifactBucket = new Bucket(this, "Artifacts", {
       blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
-      encryption: BucketEncryption.S3_MANAGED,
+      ...(this.artifactEncryptionKey === undefined
+        ? { encryption: BucketEncryption.S3_MANAGED }
+        : {
+            encryption: BucketEncryption.KMS,
+            encryptionKey: this.artifactEncryptionKey,
+            bucketKeyEnabled: true,
+          }),
       enforceSSL: true,
       objectOwnership: ObjectOwnership.BUCKET_OWNER_ENFORCED,
       lifecycleRules: [
@@ -237,6 +265,20 @@ export class DataStack extends Stack {
       // CloudFormation can't delete a bucket with objects in it.
       autoDeleteObjects: purge,
     });
+    if (props.multiTenant === true) {
+      this.artifactBucket.addToResourcePolicy(
+        new PolicyStatement({
+          sid: "RequireKmsOnTenantObjects",
+          effect: Effect.DENY,
+          principals: [new StarPrincipal()],
+          actions: ["s3:PutObject"],
+          resources: [this.artifactBucket.arnForObjects(`${TENANT_PREFIX}*`)],
+          conditions: {
+            StringNotEquals: { "s3:x-amz-server-side-encryption": "aws:kms" },
+          },
+        }),
+      );
+    }
 
     this.s3Endpoint = this.addS3Endpoint(props.vpc, this.artifactBucket);
 

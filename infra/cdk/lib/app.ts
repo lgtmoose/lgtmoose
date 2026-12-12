@@ -59,7 +59,12 @@ export interface LgtmooseStacks {
 /**
  * Builds the LGTMoose CDK app from a validated config.
  */
-export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseStacks {
+export function buildApp(
+  config: DeployConfig,
+  app: App = new App(),
+  options: { multiTenant?: boolean } = {},
+): LgtmooseStacks {
+  const multiTenant = options.multiTenant === true;
   Tags.of(app).add("project", "lgtmoose");
   const env: Environment = {
     region: config.region,
@@ -92,6 +97,7 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     controlSecurityGroup: network.controlSecurityGroup,
     allowDatabaseDeletion: isTrue(app.node.tryGetContext(ALLOW_DATABASE_DELETION)),
     purge: isTrue(app.node.tryGetContext(PURGE_DATA)),
+    ...(multiTenant ? { multiTenant: true } : {}),
   });
 
   const api = new ApiStack(app, STACK_NAMES.api, {
@@ -142,6 +148,10 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
     sandboxSecurityGroup: network.sandboxSecurityGroup,
     proxyUrl: proxy.proxyUrl,
     artifactBucket: data.artifactBucket,
+    ...(multiTenant ? { multiTenant: true } : {}),
+    ...(data.artifactEncryptionKey === undefined
+      ? {}
+      : { artifactEncryptionKey: data.artifactEncryptionKey }),
     databaseSecret: data.databaseSecret,
     databaseName: DATABASE_NAME,
     githubAppSecret: data.githubAppSecret,
@@ -197,6 +207,10 @@ export function buildApp(config: DeployConfig, app: App = new App()): LgtmooseSt
       databaseSecret: data.databaseSecret,
       databaseName: DATABASE_NAME,
       artifactBucket: data.artifactBucket,
+      ...(multiTenant ? { multiTenant: true } : {}),
+      ...(data.artifactEncryptionKey === undefined
+        ? {}
+        : { artifactEncryptionKey: data.artifactEncryptionKey }),
       allowedOrgs: config.allowedOrgs,
       budgets: config.budgets,
       runtimeFile: runtimeFileOf(config),

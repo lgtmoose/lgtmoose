@@ -34,16 +34,20 @@ const secrets = new SecretsManagerClient({});
 const sfn = new SFNClient({});
 const kms = new KMSClient({});
 
-function deps(): BrokerDeps {
+function deps(tenantId?: string): BrokerDeps {
   const bucket = process.env.ARTIFACT_BUCKET;
   if (!bucket) throw new Error("ARTIFACT_BUCKET is not set.");
+  const kmsKeyId = process.env.ARTIFACT_KMS_KEY_ID?.trim() || undefined;
   const ttl = Number(process.env.LGTMOOSE_LEASE_TTL_SECONDS);
   if (!Number.isSafeInteger(ttl) || ttl <= 0) {
     throw new Error("LGTMOOSE_LEASE_TTL_SECONDS must be a whole number of seconds.");
   }
   const personalProviders = personalProvidersFromEnv(process.env);
   return {
-    store: s3ArtifactStore(s3, bucket),
+    store: s3ArtifactStore(s3, bucket, {
+      ...(tenantId === undefined ? {} : { tenantId }),
+      ...(kmsKeyId === undefined ? {} : { kmsKeyId }),
+    }),
     secrets: secretsManagerCredentials(secrets),
     executionRunning: executionRunning(sfn),
     credentials: credentialsFromEnv(process.env),
@@ -60,7 +64,7 @@ function deps(): BrokerDeps {
             providers: personalProviders,
             problem: reportPersonProblem,
             // KMS, so nothing that opens the handoff travels with the task (NIC-1230).
-            seal: kmsSeal(kms, handoffKmsKeyFromEnv(process.env)),
+            seal: kmsSeal(kms, handoffKmsKeyFromEnv(process.env), tenantId),
           },
         }),
   };
@@ -84,7 +88,7 @@ export async function handler(
   | { wait: boolean }
 > {
   const parsed = brokerEventSchema.parse(event);
-  const broker = deps();
+  const broker = deps(parsed.tenantId);
   switch (parsed.action) {
     case "acquire":
       return acquireLease(broker, parsed);
@@ -100,11 +104,17 @@ export async function handler(
       // list the bucket), and reads as no output, which falls back; any other error is real.
       // Read by the release, so a read that fails is a failed release (its lease handed over).
       const output = async () =>
-        (await broker.store.getTagged(runKeys(parsed.runId).batchOutput(parsed.index)))?.text;
+        (
+          await broker.store.getTagged(
+            runKeys(parsed.runId, parsed.tenantId).batchOutput(parsed.index),
+          )
+        )?.text;
       return releasePersonLease(broker, parsed, output);
     }
     case "release": {
-      const output = await broker.store.getTagged(runKeys(parsed.runId).batchOutput(parsed.index));
+      const output = await broker.store.getTagged(
+        runKeys(parsed.runId, parsed.tenantId).batchOutput(parsed.index),
+      );
       await releaseLease(broker, parsed, output?.text);
       return { released: true };
     }

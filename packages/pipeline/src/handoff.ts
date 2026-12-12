@@ -1,6 +1,12 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { MAX_PERSON_CREDENTIAL_BYTES } from "@lgtmoose/config";
 import { z } from "zod";
+import {
+  DEFAULT_TENANT_ID,
+  TENANT_ID_PATTERN,
+  normalizeTenantId,
+  tenantKeyPrefix,
+} from "./tenant-keys.js";
 import { assertRunId } from "./workflow.js";
 
 /**
@@ -53,12 +59,17 @@ export const PERSON_REFRESH_PREFIX = "credentials/refresh/";
  * The S3 key of one batch's refreshed sign-in for one personal provider. Short, so its local
  * file name under docker compose fits one tar header, even for a 32-character provider ID.
  */
-export function personRefreshKey(runId: string, index: number, providerId: string): string {
+export function personRefreshKey(
+  runId: string,
+  index: number,
+  providerId: string,
+  tenantId?: string,
+): string {
   if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Not a batch index: ${index}`);
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(providerId)) {
     throw new Error(`Not a provider ID: ${providerId}`);
   }
-  return `${PERSON_REFRESH_PREFIX}${assertRunId(runId)}/${index}-${providerId}`;
+  return `${tenantKeyPrefix(tenantId)}${PERSON_REFRESH_PREFIX}${assertRunId(runId)}/${index}-${providerId}`;
 }
 
 /**
@@ -66,12 +77,17 @@ export function personRefreshKey(runId: string, index: number, providerId: strin
  * stale lease taken over on one never deletes a handoff another provider's lease wrote. Short,
  * like `personRefreshKey`, so its local file name under docker compose fits one tar header.
  */
-export function handoffKey(runId: string, index: number, providerId: string): string {
+export function handoffKey(
+  runId: string,
+  index: number,
+  providerId: string,
+  tenantId?: string,
+): string {
   if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Not a batch index: ${index}`);
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(providerId)) {
     throw new Error(`Not a provider ID: ${providerId}`);
   }
-  return `${HANDOFF_PREFIX}${assertRunId(runId)}/${index}-${providerId}`;
+  return `${tenantKeyPrefix(tenantId)}${HANDOFF_PREFIX}${assertRunId(runId)}/${index}-${providerId}`;
 }
 
 /**
@@ -171,6 +187,7 @@ export interface HandoffContext {
   batch: string;
   person: string;
   provider: string;
+  tenant_id?: string | undefined;
 }
 
 /** The encryption context for a batch's handoff, as both the broker and the sandbox build it. */
@@ -179,15 +196,18 @@ export function handoffContext(
   index: number,
   userId: number,
   providerId: string,
+  tenantId?: string,
 ): HandoffContext {
   if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Not a batch index: ${index}`);
   if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error(`Not a user ID: ${userId}`);
   if (!PROVIDER_ID.test(providerId)) throw new Error("Not a provider id.");
+  const normalizedTenant = tenantId === undefined ? DEFAULT_TENANT_ID : normalizeTenantId(tenantId);
   return {
     run: assertRunId(runId),
     batch: String(index),
     person: String(userId),
     provider: providerId,
+    ...(normalizedTenant === DEFAULT_TENANT_ID ? {} : { tenant_id: normalizedTenant }),
   };
 }
 
@@ -200,6 +220,7 @@ const kmsSealedSchema = z
         batch: z.string().regex(/^\d{1,6}$/),
         person: z.string().regex(/^\d{1,16}$/),
         provider: z.string().regex(PROVIDER_ID),
+        tenant_id: z.string().regex(TENANT_ID_PATTERN).optional(),
       })
       .strict(),
     /** The fresh AES key, encrypted with KMS under `context`. */

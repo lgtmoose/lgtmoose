@@ -6,14 +6,20 @@ import {
   type SecretsManagerClient,
 } from "@aws-sdk/client-secrets-manager";
 import { DescribeExecutionCommand, type SFNClient } from "@aws-sdk/client-sfn";
-import { EncryptCommand } from "@aws-sdk/client-kms";
+import { DecryptCommand, EncryptCommand } from "@aws-sdk/client-kms";
 import {
   PERSONAL_PROVIDERS_ENV,
   PERSON_CREDENTIAL_TAGS,
   personTokenFirstStored,
   readChainConfig,
 } from "@lgtmoose/config";
-import { handoffContext, kmsHandoffBody, newHandoffKey, sealHandoff } from "@lgtmoose/pipeline";
+import {
+  handoffContext,
+  kmsHandoffBody,
+  newHandoffKey,
+  sealHandoff,
+  tenantEncryptionContext,
+} from "@lgtmoose/pipeline";
 import {
   brokerCredentialsSchema,
   personalProvidersOf,
@@ -172,34 +178,91 @@ export interface KmsEncrypter {
   send(command: EncryptCommand): Promise<{ CiphertextBlob?: Uint8Array | undefined }>;
 }
 
+/** The part of KMSClient tenant secret decryption uses. */
+export interface KmsDecrypter {
+  send(command: DecryptCommand): Promise<{ Plaintext?: Uint8Array | undefined }>;
+}
+
 /**
  * Seals a person's credential with KMS for one batch's handoff (NIC-1230): the payload under a
  * fresh AES key (`sealHandoff`), and that key with `Encrypt` under the handoff key, with the
- * encryption context `{ run, batch, person, provider }`. Only the personal sandbox task roles may
- * decrypt with that key, and only with those context keys; nothing that could open it travels
- * with the task.
+ * encryption context `{ run, batch, person, provider }` (plus `tenant_id` for non-default
+ * tenants). Only the personal sandbox task roles may decrypt with that key, and only with those
+ * context keys; nothing that could open it travels with the task.
  */
 export function kmsSeal(
   client: KmsEncrypter,
   keyId: string,
+  tenantId?: string,
 ): (
   payload: string,
   batch: { runId: string; index: number; userId: number; providerId: string },
 ) => Promise<{ body: string }> {
   return async (payload, batch) => {
-    const context = handoffContext(batch.runId, batch.index, batch.userId, batch.providerId);
+    const context = handoffContext(
+      batch.runId,
+      batch.index,
+      batch.userId,
+      batch.providerId,
+      tenantId,
+    );
+    const encryptionContext: Record<string, string> = {
+      run: context.run,
+      batch: context.batch,
+      person: context.person,
+      provider: context.provider,
+      ...(context.tenant_id === undefined ? {} : { tenant_id: context.tenant_id }),
+    };
     const key = newHandoffKey();
     const sealed = sealHandoff(payload, key, batch);
     const reply = await client.send(
       new EncryptCommand({
         KeyId: keyId,
         Plaintext: Buffer.from(key, "utf8"),
-        EncryptionContext: { ...context },
+        EncryptionContext: encryptionContext,
       }),
     );
     if (reply.CiphertextBlob === undefined) throw new Error("KMS returned no ciphertext.");
     return { body: kmsHandoffBody(reply.CiphertextBlob, context, sealed) };
   };
+}
+
+/**
+ * Encrypts a tenant-scoped credential/secret payload with KMS, binding `EncryptionContext` to
+ * `{ tenant_id: normalizedTenantId }` so another tenant's role or context cannot decrypt it.
+ */
+export async function kmsTenantEncrypt(
+  client: KmsEncrypter,
+  keyId: string,
+  tenantId: string,
+  plaintext: string | Uint8Array,
+): Promise<Uint8Array> {
+  const bytes = typeof plaintext === "string" ? Buffer.from(plaintext, "utf8") : plaintext;
+  const reply = await client.send(
+    new EncryptCommand({
+      KeyId: keyId,
+      Plaintext: bytes,
+      EncryptionContext: tenantEncryptionContext(tenantId),
+    }),
+  );
+  if (reply.CiphertextBlob === undefined) throw new Error("KMS returned no ciphertext.");
+  return reply.CiphertextBlob;
+}
+
+/** Decrypts a ciphertext encrypted under `{ tenant_id: normalizedTenantId }` KMS context. */
+export async function kmsTenantDecrypt(
+  client: KmsDecrypter,
+  tenantId: string,
+  ciphertext: Uint8Array,
+): Promise<Uint8Array> {
+  const reply = await client.send(
+    new DecryptCommand({
+      CiphertextBlob: ciphertext,
+      EncryptionContext: tenantEncryptionContext(tenantId),
+    }),
+  );
+  if (reply.Plaintext === undefined) throw new Error("KMS returned no plaintext.");
+  return reply.Plaintext;
 }
 
 /** The KMS key people's tokens are sealed with, from `LGTMOOSE_HANDOFF_KMS_KEY`. */

@@ -39,10 +39,17 @@ export function kmsHandoffOpener(client: KmsDecrypter, provider: string | undefi
       if (context.provider !== providerId) {
         throw new Error("The credential handoff is for another provider.");
       }
+      const encryptionContext: Record<string, string> = {
+        run: context.run,
+        batch: context.batch,
+        person: context.person,
+        provider: context.provider,
+        ...(context.tenant_id === undefined ? {} : { tenant_id: context.tenant_id }),
+      };
       let reply;
       try {
         reply = await client.send(
-          new DecryptCommand({ CiphertextBlob: ciphertext, EncryptionContext: { ...context } }),
+          new DecryptCommand({ CiphertextBlob: ciphertext, EncryptionContext: encryptionContext }),
         );
       } catch (error) {
         throw new Error(
