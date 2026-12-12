@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { runMigrations } from "../queue/index.js";
 import { createPersonStore, type PersonStore } from "./people.js";
 import { resolvePrincipal } from "./principal.js";
+import { dropTestDatabase } from "../testing/database.js";
 
 /** Runs the person list against a real Postgres, as the queue's integration test does. */
 const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
@@ -35,10 +36,7 @@ describe.skipIf(adminUrl === undefined)("the person list on Postgres", () => {
 
   afterAll(async () => {
     await pool?.end();
-    const admin = new pg.Client({ connectionString: adminUrl });
-    await admin.connect();
-    await admin.query(`drop database if exists ${database} with (force)`);
-    await admin.end();
+    await dropTestDatabase(adminUrl ?? "", database);
   });
 
   it("finds a person by email in any case and spacing", async () => {
