@@ -18,6 +18,7 @@ import {
   awsByoSecretStore,
   drizzleByoBrokerDeps,
   registerByoCredential,
+  removeByoCredential,
   resolveByoKindForProvider,
   type ByoAdminAlert,
 } from "./byo-credentials.js";
@@ -187,7 +188,7 @@ describe("encrypted BYO keys, Bedrock AssumeRole, and broker precedence (NIC-155
     expect(JSON.stringify(createdKey)).not.toContain("supersecret");
 
     const smRecord = storedSecrets.get(createdKey.secretName);
-    expect(smRecord?.KmsKeyId).toBe("arn:aws:kms:us-east-1:123:key/tenant-kms");
+    expect(smRecord?.KmsKeyId).toBeUndefined();
     expect(smRecord?.Tags).toContainEqual({ Key: "tenant_id", Value: TENANT_BIZ });
     expect(smRecord?.SecretString).toContain("kms-tenant-v1");
     expect(smRecord?.SecretString).not.toContain("supersecret");
@@ -576,6 +577,151 @@ describe("encrypted BYO keys, Bedrock AssumeRole, and broker precedence (NIC-155
     expect(afterRotationFail?.status).toBe("error");
     expect(afterRotationFail?.lastError).toContain("[REDACTED]");
     expect(afterRotationFail?.lastError).not.toContain("rotatedsecret2222");
+
+    await client.close();
+  }, 60_000);
+
+  it("does not mark a replacement BYO credential in error when an old deleted credential's lease fails auth", async () => {
+    const client = new PGlite({ extensions: { vector } });
+    const db = drizzle(client);
+    await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    await db.insert(tenants).values({
+      id: TENANT_PRO,
+      githubInstallationId: 402,
+      login: "acme-pro-replace",
+      accountType: "Organization",
+      plan: "pro",
+      status: "active",
+    });
+
+    const store = memoryStore();
+    const alerts: ByoAdminAlert[] = [];
+    const secretsMap = new Map<string, string>();
+    const mockSecretStore = {
+      async store({
+        secretName,
+        payload,
+      }: {
+        tenantId: string;
+        secretName: string;
+        payload: unknown;
+      }) {
+        secretsMap.set(secretName, JSON.stringify(payload));
+        return { versionId: "v-1" };
+      },
+      async read({ secretName }: { tenantId: string; secretName: string }) {
+        const raw = secretsMap.get(secretName);
+        if (!raw) throw new Error("Missing secret");
+        return { payload: JSON.parse(raw), versionId: "v-1" };
+      },
+      async remove(secretName: string) {
+        secretsMap.delete(secretName);
+      },
+    };
+
+    const oldCred = await registerByoCredential({
+      db: db as unknown as Parameters<typeof registerByoCredential>[0]["db"],
+      secretStore: mockSecretStore,
+      tenantId: TENANT_PRO,
+      kind: "anthropic_api_key",
+      apiKey: "sk-ant-api03-oldkey1111",
+    });
+
+    const brokerDeps: BrokerDeps = {
+      cloud: true,
+      store,
+      secrets: {
+        async describe() {
+          return {
+            exists: true,
+            deleting: false,
+            currentVersion: "p-1",
+            currentSince: new Date(0),
+          };
+        },
+        async read() {
+          return "pool-key";
+        },
+        async write() {
+          return "p-2";
+        },
+      },
+      executionRunning: async () => true,
+      credentials: {
+        claude: {
+          secretId: "arn:aws:secretsmanager:us-east-1:1:secret:lgtmoose/provider/claude",
+          harness: "claude-code",
+          auth: "api-key",
+          limit: 1,
+        },
+      },
+      byo: drizzleByoBrokerDeps({
+        db: db as unknown as Parameters<typeof drizzleByoBrokerDeps>[0]["db"],
+        secretStore: mockSecretStore,
+        alertSink: {
+          notifyAdmin: (alert) => {
+            alerts.push(alert);
+          },
+        },
+      }),
+      leaseTtlMs: 60_000,
+      now: () => 1_000_000,
+      newToken: () => "tok-1234567890abcdef",
+      random: () => 0,
+      audit: () => undefined,
+      problem: () => undefined,
+    };
+
+    const oldLease = await acquireLease(brokerDeps, {
+      action: "acquire",
+      tenantId: TENANT_PRO,
+      providerId: "claude",
+      runId: RUN_ID,
+      index: 0,
+      executionArn: EXEC_ARN,
+    });
+    expect(oldLease.byoCredentialId).toBe(oldCred.id);
+
+    // Tenant deletes the broken credential and registers a brand-new replacement while the old batch is in flight.
+    await removeByoCredential({
+      db: db as unknown as Parameters<typeof removeByoCredential>[0]["db"],
+      secretStore: mockSecretStore,
+      tenantId: TENANT_PRO,
+      credentialId: oldCred.id,
+      secretName: oldCred.secretName,
+    });
+    const newCred = await registerByoCredential({
+      db: db as unknown as Parameters<typeof registerByoCredential>[0]["db"],
+      secretStore: mockSecretStore,
+      tenantId: TENANT_PRO,
+      kind: "anthropic_api_key",
+      apiKey: "sk-ant-api03-newkey2222",
+    });
+    expect(newCred.id).not.toBe(oldCred.id);
+
+    // In-flight batch on the old credential fails auth: must NOT pause/alert the new replacement credential!
+    await releaseLease(
+      brokerDeps,
+      {
+        action: "release",
+        tenantId: TENANT_PRO,
+        providerId: "claude",
+        runId: RUN_ID,
+        index: 0,
+        lease: oldLease,
+      },
+      JSON.stringify({ error: "auth: invalid api key sk-ant-api03-oldkey1111" }),
+    );
+
+    expect(alerts).toEqual([]);
+    const currentCred = await getByoCredentialByKind(
+      db as unknown as Database,
+      TENANT_PRO,
+      "anthropic_api_key",
+    );
+    expect(currentCred?.id).toBe(newCred.id);
+    expect(currentCred?.status).toBe("active");
+    expect(currentCred?.lastError).toBeNull();
 
     await client.close();
   }, 60_000);

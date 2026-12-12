@@ -155,11 +155,12 @@ export function awsByoSecretStore(input: {
         { Key: "lgtmoose:byo", Value: "true" },
       ];
       try {
+        // Payload is already sealed via kmsTenantEncrypt under { tenant_id }; leave Secrets Manager's
+        // envelope key as aws/secretsmanager because ArtifactKey denies calls without tenant_id context.
         const created = await input.secrets.send(
           new CreateSecretCommand({
             Name: secretName,
             SecretString: secretString,
-            ...(input.kmsKeyId === undefined ? {} : { KmsKeyId: input.kmsKeyId }),
             Tags: tags,
           }),
         );

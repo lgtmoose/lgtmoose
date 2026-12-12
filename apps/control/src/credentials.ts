@@ -905,7 +905,7 @@ export async function releaseLease(
     const authReason = authFailureReason(output);
     if (authReason !== undefined && deps.byo !== undefined) {
       const byoRow = await deps.byo.resolveForProvider(tenantId, providerId, credential);
-      if (byoRow !== undefined) {
+      if (byoRow !== undefined && byoRow.id === lease.byoCredentialId) {
         await deps.byo.recordFailure({
           tenantId,
           credential: byoRow,
