@@ -1,4 +1,4 @@
 ---
 ---
 
-The coworker has a threat model: each threat, the control that stops it, and the test that proves it.
+The coworker has a threat model: each threat, the control against it, and the tests that check it.
