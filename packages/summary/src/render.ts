@@ -4,6 +4,7 @@ import {
   severityRank,
   type Finding,
   type FindingBlocker,
+  type FindingCounts,
   type Severity,
   type VerifyPlan,
 } from "@lgtmoose/core";
@@ -85,11 +86,32 @@ export interface SummaryChecks {
   }[];
 }
 
+/**
+ * What the run covered, for the summary's first line and the review body (NIC-1639):
+ * `full`, the whole PR; `incremental`, only the files whose PR change moved since they were last
+ * reviewed; `recheck`, no code at all (a claims-only recheck of a head reviewed before).
+ */
+export interface SummaryCoverage {
+  kind: "full" | "incremental" | "recheck";
+  /** Incremental only: the PR's last reviewed head, which the run compared with. */
+  since?: string;
+  /**
+   * Incremental only: how many files the PR changes in all, of which `files` is the part this
+   * run read. Left out: not known.
+   */
+  prFiles?: number;
+}
+
 export interface SummaryInput {
   /** The commit the review is for. */
   headSha: string;
-  /** Every file the PR changes, as the diff gives them. */
+  /**
+   * The files the run read: every file the PR changes on a full review, only those whose change
+   * moved since their last review on an incremental one (`coverage`).
+   */
   files: readonly FileDiff[];
+  /** What the run covered. Left out: the first line says nothing about coverage. */
+  coverage?: SummaryCoverage;
   /** The planner's result: which files were reviewed, how closely, and which were skipped. */
   plan: Pick<Plan, "files" | "skipped">;
   decision: SummaryDecision;
@@ -388,12 +410,71 @@ function byPath(a: string, b: string): number {
   return 0;
 }
 
-function renderStatus(input: SummaryInput): string {
-  const lines = ["### Review status", ""];
-  lines.push(`- **Commit:** ${shortSha(input.headSha)}`);
-  // The outcome first: if anything below is ever cut, these lines survive.
-  lines.push(`- **Decision:** ${EVENT_TEXT[input.decision.event]}`);
-  lines.push(...bullets(input.decision.reasons ?? [], REASON_LIMIT));
+/**
+ * The open findings as counts, in plain text: "no open findings", "2 blocking findings", or
+ * "3 open findings (1 blocking, 1 should fix, 1 nit)". The check run's title uses it too.
+ */
+export function openFindingsText(counts: FindingCounts): string {
+  const total = counts.blocking + counts.should_fix + counts.nit;
+  if (total === 0) return "no open findings";
+  const present = SEVERITIES.filter((severity) => counts[severity] > 0);
+  const only = present.length === 1 ? present[0] : undefined;
+  if (only === "nit") return count(total, "nit");
+  if (only === "should_fix") return count(total, "should-fix finding");
+  if (only === "blocking") return count(total, "blocking finding");
+  const parts = present.map(
+    (severity) => `${counts[severity]} ${SEVERITY_TEXT[severity].toLowerCase()}`,
+  );
+  return `${count(total, "open finding")} (${parts.join(", ")})`;
+}
+
+function countsOf(findings: readonly Finding[]): FindingCounts {
+  const counts: FindingCounts = { blocking: 0, should_fix: 0, nit: 0 };
+  for (const finding of findings) {
+    if (finding.severity in counts) counts[finding.severity] += 1;
+  }
+  return counts;
+}
+
+/** "2 of 42 files" when the PR's total is known, else "2 files". */
+function filesOf(read: number, total: number | undefined): string {
+  return total === undefined ? count(read, "file") : `${read} of ${count(total, "file")}`;
+}
+
+/** What the run covered, for the first line: the whole PR, the changes since a commit, or none. */
+function coverageText(coverage: SummaryCoverage, files: readonly FileDiff[]): string {
+  if (coverage.kind === "recheck")
+    return "decided again on a commit reviewed before, no code reviewed";
+  if (coverage.kind === "full") return `reviewed the whole PR (${count(files.length, "file")})`;
+  const since = coverage.since === undefined ? "the last review" : shortSha(coverage.since);
+  return `reviewed the changes since ${since} (${filesOf(files.length, coverage.prFiles)})`;
+}
+
+/**
+ * The one line that leads the summary and the review body (NIC-1639): the decision, the open
+ * findings by severity, and what the run covered, such as
+ * "**Approved** · no open findings · reviewed the changes since `abc1234` (2 of 42 files)".
+ */
+export function renderHeadline(
+  input: Pick<SummaryInput, "decision" | "findings" | "files" | "coverage">,
+): string {
+  const parts = [
+    `**${EVENT_TEXT[input.decision.event]}**`,
+    openFindingsText(countsOf(input.findings)),
+  ];
+  if (input.coverage !== undefined) parts.push(coverageText(input.coverage, input.files));
+  return parts.join(" · ");
+}
+
+/**
+ * The summary's first lines: the headline, then why the decision is weaker than the findings
+ * alone would give, the label, and findings past the limit. The outcome first: if anything below
+ * is ever cut, these lines survive.
+ */
+function renderHeader(input: SummaryInput): string {
+  const lines = [renderHeadline(input), ""];
+  // Top-level items: `bullets` indents them for a parent item, and here there's none.
+  lines.push(...bullets(input.decision.reasons ?? [], REASON_LIMIT).map((line) => line.slice(2)));
   const label = input.decision.label;
   lines.push(
     label === undefined
@@ -406,18 +487,18 @@ function renderStatus(input: SummaryInput): string {
       `  - The repository has no ${missing.map((label) => inline(clip(label, ITEM_LENGTH))).join(", ")} ${missing.length === 1 ? "label" : "labels"}. LGTMoose doesn't create labels; add them in the repository's settings.`,
     );
   }
-
-  const severities = SEVERITIES.map((severity) => {
-    const n = input.findings.filter((finding) => finding.severity === severity).length;
-    return `${n} ${SEVERITY_TEXT[severity].toLowerCase()}`;
-  });
-  lines.push(`- **Open findings:** ${input.findings.length} (${severities.join(", ")})`);
   const over = input.findingsOverLimit ?? 0;
   if (over > 0) {
     lines.push(
-      `  - ${count(over, "more finding")} past the per-batch limit, least severe first, weren't posted`,
+      `- ${count(over, "more finding")} past the per-batch limit, least severe first, weren't posted`,
     );
   }
+  return lines.join("\n");
+}
+
+function renderStatus(input: SummaryInput): string {
+  const lines = ["### Review status", ""];
+  lines.push(`- **Commit:** ${shortSha(input.headSha)}`);
 
   const depths = new Map<ReadingDepth, number>();
   for (const planned of input.plan.files) {
@@ -476,22 +557,6 @@ function renderStatus(input: SummaryInput): string {
     if (dropped.length > NO_LONGER_CHANGED_LIMIT) {
       lines.push(`  - …and ${dropped.length - NO_LONGER_CHANGED_LIMIT} more files`);
     }
-  }
-
-  const omitted = input.conventionFilesOmitted ?? [];
-  if (omitted.length > 0) {
-    lines.push(
-      `- **Convention files left out** (over the file count or total size limit): ${count(omitted.length, "file")}`,
-      ...bullets(omitted, LIST_LIMIT, codeSpan),
-    );
-  }
-
-  const copies = input.conventionFilesCopies ?? [];
-  if (copies.length > 0) {
-    lines.push(
-      `- **Convention files skipped as copies** (same rules as a file the review read): ${count(copies.length, "file")}`,
-      ...bullets(copies, LIST_LIMIT, codeSpan),
-    );
   }
 
   const packProblems = input.rulePackProblems ?? [];
@@ -578,14 +643,35 @@ function fileRow(file: FileDiff, ctx: Context): string {
   return `| ${pathText(file)} | ${file.status} | ${lines} | ${ctx.review.get(file.path) ?? "not planned"} |`;
 }
 
+/**
+ * The line over the file table. On an incremental run it says plainly that the table lists only
+ * the files whose change moved since the last review, not the whole PR.
+ */
+function changesLine(
+  input: SummaryInput,
+  files: number,
+  totals: { added: number; removed: number },
+): string {
+  const lines = `+${totals.added} −${totals.removed}`;
+  const coverage = input.coverage;
+  if (coverage?.kind === "incremental") {
+    const since =
+      coverage.since === undefined
+        ? "the last review"
+        : `the last review (${shortSha(coverage.since)})`;
+    return `Only the files whose changes moved since ${since} are listed: ${filesOf(files, coverage.prFiles)} the PR changes. Their whole change in the PR is ${lines}. This run didn't read the PR's other files again.`;
+  }
+  const changed = `${count(files, "file")} changed, ${lines}.`;
+  if (coverage?.kind === "recheck") {
+    return `This run reviewed no code: it decided again on a commit reviewed before. ${changed}`;
+  }
+  return changed;
+}
+
 function renderChanges(input: SummaryInput, ctx: Context, detail: Detail): string {
   const files = [...input.files].sort((a, b) => byPath(a.path, b.path));
   const totals = sumCounts(files, ctx);
-  const lines = [
-    "### Changes",
-    "",
-    `${count(files.length, "file")} changed, +${totals.added} −${totals.removed}.`,
-  ];
+  const lines = ["### Changes", "", changesLine(input, files.length, totals)];
   if (!detail.fileTable || files.length === 0) return lines.join("\n");
   // Collapsed, so the open findings below come first however many files changed. The HTML holds
   // only fixed text; the table follows a blank line, so it's Markdown and its escapes apply.
@@ -791,6 +877,44 @@ function renderUsage(usage: readonly ProviderUsage[]): string | undefined {
   return `_Model usage, costs estimated at the configured tier prices: ${parts.join(" · ")}_`;
 }
 
+/**
+ * Run details (NIC-1639): convention files left out, the learnings applied and model usage, in
+ * one collapsed block near the end. The HTML holds only fixed text; what's inside follows a blank
+ * line, so it's Markdown and its escapes apply. Left out when there's nothing to put in it.
+ */
+function renderRunDetails(input: SummaryInput): string | undefined {
+  const lines: string[] = [];
+  const omitted = input.conventionFilesOmitted ?? [];
+  if (omitted.length > 0) {
+    lines.push(
+      `- **Convention files left out** (over the file count or total size limit): ${count(omitted.length, "file")}`,
+      ...bullets(omitted, LIST_LIMIT, codeSpan),
+    );
+  }
+  const copies = input.conventionFilesCopies ?? [];
+  if (copies.length > 0) {
+    lines.push(
+      `- **Convention files skipped as copies** (same rules as a file the review read): ${count(copies.length, "file")}`,
+      ...bullets(copies, LIST_LIMIT, codeSpan),
+    );
+  }
+
+  const parts = lines.length === 0 ? [] : [lines.join("\n")];
+  const learnings = renderLearningsApplied(input.learningsApplied ?? []);
+  if (learnings !== undefined) parts.push(learnings);
+  const usage = renderUsage(input.usage ?? []);
+  if (usage !== undefined) parts.push(usage);
+  if (parts.length === 0) return undefined;
+  return [
+    "<details>",
+    "<summary>Run details</summary>",
+    "",
+    parts.join("\n\n"),
+    "",
+    "</details>",
+  ].join("\n");
+}
+
 /** How many CI signals the summary names before it says "N more". */
 const CI_SHOWN = 8;
 
@@ -828,7 +952,7 @@ function renderAt(
   detail: Detail,
   cut: readonly string[],
 ): string {
-  const sections = ["## LGTMoose review"];
+  const sections = ["## LGTMoose review", renderHeader(input)];
   const walkthrough = input.walkthrough?.trim() ?? "";
   if (detail.walkthrough && walkthrough !== "") {
     sections.push(
@@ -855,10 +979,8 @@ function renderAt(
   ) {
     sections.push(renderVerifyPlan(input.verifyPlan));
   }
-  const learnings = renderLearningsApplied(input.learningsApplied ?? []);
-  if (learnings !== undefined) sections.push(learnings);
-  const usage = renderUsage(input.usage ?? []);
-  if (usage !== undefined) sections.push(usage);
+  const details = renderRunDetails(input);
+  if (details !== undefined) sections.push(details);
   const handle = renderCommandHandle(input.commandHandle);
   if (handle !== undefined) sections.push(handle);
   if (cut.length > 0) {
@@ -885,16 +1007,24 @@ function cutAt(input: SummaryInput, detail: Detail): string[] {
 const CUT_NOTE =
   "\n_The rest of this comment was cut to stay under GitHub's comment size limit._\n";
 
+/** Closes a collapsed block the cut left open, so the note after it isn't hidden in it. */
+const CLOSE_DETAILS = "\n\n</details>";
+
 /**
  * Last resort when even the least detailed comment is too long (very long ticket lists, say):
- * keeps whole lines from the top, where the outcome is, and says the rest was cut. Cutting at a
- * line keeps every escape and table row intact.
+ * keeps whole lines from the top, where the headline is, and says the rest was cut. Cutting at a
+ * line keeps every escape and table row intact. A `<details>` block the cut opens and doesn't
+ * close is closed. Only the renderer's own fixed lines are a bare `<details>`: untrusted text is
+ * escaped.
  */
 function cutToFit(text: string, max: number): string {
-  const room = max - CUT_NOTE.length - 1;
+  const room = max - CUT_NOTE.length - CLOSE_DETAILS.length - 1;
   if (room <= 0) return text.slice(0, Math.max(0, max));
   const end = text.lastIndexOf("\n", room);
-  return `${text.slice(0, end > 0 ? end : room)}\n${CUT_NOTE}`;
+  const kept = text.slice(0, end > 0 ? end : room);
+  const open =
+    (kept.match(/^<details>$/gm)?.length ?? 0) - (kept.match(/^<\/details>$/gm)?.length ?? 0);
+  return `${kept}${open > 0 ? CLOSE_DETAILS : ""}\n${CUT_NOTE}`;
 }
 
 /**

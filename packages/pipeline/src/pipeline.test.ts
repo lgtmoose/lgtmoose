@@ -547,6 +547,48 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(report.reviewedFiles.map((file) => file.path).toSorted()).toEqual(ALL.toSorted());
   });
 
+  // NIC-1639: the summary and the review body say what the run covered.
+  it("says whether the run reviewed the whole PR, the changes since a commit, or no code", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const index = prepared.jobs[0]?.index ?? 0;
+    const ran = [{ index, findings: [], transcriptKeys: [] }];
+    const files = prepared.files.length;
+
+    const full = await finishReview(repo, prepared, ran, headSha, { since: baseSha });
+    expect(full.headline).toBe(
+      `**Approved** · no open findings · reviewed the whole PR (${files} files)`,
+    );
+    expect(full.summary).toContain(`\n${full.headline}\n`);
+    expect(full.openCounts).toEqual({ blocking: 0, should_fix: 0, nit: 0 });
+
+    const incremental = await finishReview(
+      repo,
+      {
+        ...prepared,
+        kind: "incremental",
+        prFiles: [...(prepared.prFiles ?? []), ...(prepared.prFiles ?? [])],
+      },
+      ran,
+      headSha,
+      { since: baseSha },
+    );
+    expect(incremental.headline).toContain(
+      `· reviewed the changes since \`${baseSha.slice(0, 12)}\` (${files} of ${files * 2} files)`,
+    );
+    expect(incremental.summary).toContain(`\n${incremental.headline}\n`);
+    expect(incremental.summary).toContain(
+      "Only the files whose changes moved since the last review",
+    );
+
+    const recheck = await finishReview(repo, prepared, ran, headSha, {
+      reviewedBefore: { complete: true },
+    });
+    expect(recheck.headline).toContain(
+      "· decided again on a commit reviewed before, no code reviewed",
+    );
+  });
+
   // NIC-1206: a claims-only recheck keeps the head's review's completeness, said once.
   it("keeps an incomplete earlier review incomplete, giving its reason only when none other is", async () => {
     const { repo, prepare } = await setUp();

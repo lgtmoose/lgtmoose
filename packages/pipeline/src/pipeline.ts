@@ -6,6 +6,7 @@ import {
   citedCode,
   codeOccurrence,
   commentTitle,
+  countFindings,
   decide,
   dedupeFindings,
   explanationSchema,
@@ -26,6 +27,7 @@ import {
   type Explanation,
   type Finding,
   type FindingBlocker,
+  type FindingCounts,
   type DroppedFinding,
   type FindingPlace,
   type MergedFinding,
@@ -87,8 +89,11 @@ import { screenPlannedScenarios, type PlannedScenarios } from "@lgtmoose/verify-
 import {
   GITHUB_COMMENT_LIMIT,
   SUMMARY_MARKER_ROOM,
+  renderHeadline,
   renderSummary,
   type ProviderUsage,
+  type SummaryCoverage,
+  type SummaryInput,
   type TicketCoverage,
 } from "@lgtmoose/summary";
 import { ciForSummary, linkExplainsCheck, redactCiSignals, type CiSignal } from "./ci.js";
@@ -193,6 +198,13 @@ export interface ReviewReport {
   plan: { reviewed: number; skipped: number };
   /** The summary comment that would be posted. */
   summary: string;
+  /**
+   * The summary's first line (NIC-1639): the decision, the open findings and what the run
+   * covered, for the top of the review body.
+   */
+  headline: string;
+  /** The open findings `summary` lists, by severity, for the check run's title. */
+  openCounts: FindingCounts;
   /** Whether the run reviewed only what changed since the last review. */
   kind: "full" | "incremental";
   /**
@@ -355,6 +367,29 @@ export interface FinishOptions {
    * review stays incomplete: the run neither approves past it nor calls itself complete.
    */
   reviewedBefore?: { complete: boolean };
+  /**
+   * The PR's last reviewed head, which an incremental review compared with (NIC-1639): the
+   * summary and the review body say the run reviewed the changes since it. Ignored on a full
+   * review.
+   */
+  since?: string;
+}
+
+/**
+ * What a run covered, for the summary and the review body (NIC-1639): no code on a claims-only
+ * recheck, else the prepared kind, with the commit an incremental review compared with.
+ */
+function runCoverage(
+  prepared: Pick<PreparedReview, "kind" | "prFiles">,
+  options: Pick<FinishOptions, "reviewedBefore" | "since">,
+): SummaryCoverage {
+  if (options.reviewedBefore !== undefined) return { kind: "recheck" };
+  if (prepared.kind === "full") return { kind: "full" };
+  return {
+    kind: "incremental",
+    ...(options.since === undefined ? {} : { since: options.since }),
+    ...(prepared.prFiles === undefined ? {} : { prFiles: prepared.prFiles.length }),
+  };
 }
 
 /** What a batch a spend cap kept from running reports as its error. */
@@ -2008,52 +2043,54 @@ export async function finishReview(
         ]
       : []),
   ];
-  const summary = renderSummary(
-    {
-      headSha: pr.headSha,
-      files: prepared.files,
-      plan,
-      decision: {
-        event: decision.event,
-        ...(decision.label === undefined ? {} : { label: decision.label }),
-        reasons,
-      },
-      findings: open,
-      conventionFilesOmitted: prepared.conventionFilesOmitted,
-      conventionFilesCopies: prepared.conventionFilesCopies ?? [],
-      rulePackProblems: prepared.rulePackProblems ?? [],
-      findingsOverLimit: overLimit,
-      noLongerChanged: prepared.noLongerChanged,
-      ...(tickets.table === undefined ? {} : { tickets: tickets.table }),
-      ...(checks.rows.length === 0
-        ? {}
-        : {
-            checks: {
-              rows: checks.rows.map((check) => ({
-                name: check.name,
-                result: check.result,
-                effect: check.effect,
-                overridden: check.overridden,
-                reason: check.reason,
-              })),
-            },
-          }),
-      ...(options.verifyPlan === undefined ? {} : { verifyPlan: options.verifyPlan }),
-      // The team's learnings this run's prompts had (NIC-1081), so people see them at work.
-      learningsApplied: [...new Set(prepared.jobs.flatMap((job) => job.learningIds ?? []))],
-      ...(options.notices === undefined || options.notices.length === 0
-        ? {}
-        : { notices: options.notices }),
-      ...(prepared.ci === undefined || prepared.ci.length === 0
-        ? {}
-        : { ci: ciForSummary(prepared.ci) }),
-      ...(options.commandHandle === undefined ? {} : { commandHandle: options.commandHandle }),
-      ...(options.usage === undefined ? {} : { usage: options.usage }),
-      ...(shadowRetired > 0 ? { shadowRetired } : {}),
-      ...(blockerOf.size === 0 ? {} : { blockers: blockerOf }),
+  const coverage = runCoverage(prepared, options);
+  const summaryInput: SummaryInput = {
+    headSha: pr.headSha,
+    files: prepared.files,
+    coverage,
+    plan,
+    decision: {
+      event: decision.event,
+      ...(decision.label === undefined ? {} : { label: decision.label }),
+      reasons,
     },
-    { maxLength: GITHUB_COMMENT_LIMIT - SUMMARY_MARKER_ROOM },
-  );
+    findings: open,
+    conventionFilesOmitted: prepared.conventionFilesOmitted,
+    conventionFilesCopies: prepared.conventionFilesCopies ?? [],
+    rulePackProblems: prepared.rulePackProblems ?? [],
+    findingsOverLimit: overLimit,
+    noLongerChanged: prepared.noLongerChanged,
+    ...(tickets.table === undefined ? {} : { tickets: tickets.table }),
+    ...(checks.rows.length === 0
+      ? {}
+      : {
+          checks: {
+            rows: checks.rows.map((check) => ({
+              name: check.name,
+              result: check.result,
+              effect: check.effect,
+              overridden: check.overridden,
+              reason: check.reason,
+            })),
+          },
+        }),
+    ...(options.verifyPlan === undefined ? {} : { verifyPlan: options.verifyPlan }),
+    // The team's learnings this run's prompts had (NIC-1081), so people see them at work.
+    learningsApplied: [...new Set(prepared.jobs.flatMap((job) => job.learningIds ?? []))],
+    ...(options.notices === undefined || options.notices.length === 0
+      ? {}
+      : { notices: options.notices }),
+    ...(prepared.ci === undefined || prepared.ci.length === 0
+      ? {}
+      : { ci: ciForSummary(prepared.ci) }),
+    ...(options.commandHandle === undefined ? {} : { commandHandle: options.commandHandle }),
+    ...(options.usage === undefined ? {} : { usage: options.usage }),
+    ...(shadowRetired > 0 ? { shadowRetired } : {}),
+    ...(blockerOf.size === 0 ? {} : { blockers: blockerOf }),
+  };
+  const summary = renderSummary(summaryInput, {
+    maxLength: GITHUB_COMMENT_LIMIT - SUMMARY_MARKER_ROOM,
+  });
 
   return {
     target: prepared.target,
@@ -2081,6 +2118,8 @@ export async function finishReview(
     batches,
     plan: { reviewed: plan.files.length, skipped: plan.skipped.length },
     summary,
+    headline: renderHeadline(summaryInput),
+    openCounts: countFindings(open),
     kind: prepared.kind,
     posted,
     escalated,

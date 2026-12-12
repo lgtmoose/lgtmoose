@@ -19,7 +19,11 @@ export interface ReviewInput {
   files: readonly FileDiff[];
   /** Most nits posted in one review (`gate.nit_cap`). The rest are counted, not posted. */
   nitCap: number;
-  /** A line or two for the top of the review body, such as a link to the summary comment. */
+  /**
+   * A line for the top of the review body, above the sentence that says what the review means:
+   * the summary's headline (`renderHeadline` in @lgtmoose/summary), with the decision, the open
+   * findings and what the run covered.
+   */
   intro?: string;
   /**
    * Text for a hidden HTML comment at the end of the body, so the poster can find this review
@@ -114,9 +118,10 @@ function indent(text: string): string {
 const TAIL_ROOM = 500;
 
 /**
- * The review body: the outcome, findings that can't go inline (most severe first), and nits
- * left out. Findings are added while they fit under GitHub's limit; any that don't are counted
- * in a closing line rather than cut off silently.
+ * The review body: the intro (the summary's headline, NIC-1639), the sentence that says what
+ * the review means, findings that can't go inline (most severe first), and nits left out.
+ * Findings are added while they fit under GitHub's limit; any that don't are counted in a
+ * closing line rather than cut off silently.
  */
 export function reviewBody(
   event: ReviewEvent,
@@ -125,9 +130,12 @@ export function reviewBody(
   intro?: string,
   inlineCount = 0,
 ): string {
-  const head = clip(intro?.trim() || defaultIntro(event, inBody.length + inlineCount), 2_000);
-  const parts = [head];
-  let length = head.length;
+  const lead = intro?.trim() ?? "";
+  const parts = [
+    ...(lead === "" ? [] : [clip(lead, 2_000)]),
+    defaultIntro(event, inBody.length + inlineCount),
+  ];
+  let length = parts.join("\n\n").length;
   if (inBody.length > 0) {
     const sorted = [...inBody].sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
     const items: string[] = [];

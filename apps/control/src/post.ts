@@ -56,7 +56,7 @@ import {
   type MarkedReview,
   type PullRef,
 } from "@lgtmoose/poster";
-import { syncStatusLabel, type ProviderUsage } from "@lgtmoose/summary";
+import { openFindingsText, syncStatusLabel, type ProviderUsage } from "@lgtmoose/summary";
 import { z } from "zod";
 import {
   UNCHECKED_CREDENTIALS_NOTICE,
@@ -360,8 +360,9 @@ export interface PostOutput {
   reviewed: boolean;
 }
 
+/** The check run's title, before the open findings' counts (`checkTitle`). */
 const CHECK_TITLE: Record<ReviewEvent, string> = {
-  APPROVE: "No changes needed",
+  APPROVE: "Approved",
   COMMENT: "Reviewed, not approved",
   REQUEST_CHANGES: "Changes requested",
 };
@@ -2419,6 +2420,7 @@ async function postRun(
         ...(manifest.reviewedBefore === undefined
           ? {}
           : { reviewedBefore: manifest.reviewedBefore }),
+        ...(manifest.fromSha === undefined ? {} : { since: manifest.fromSha }),
         ...(manifest.spendCap === undefined
           ? {}
           : {
@@ -2812,6 +2814,8 @@ async function postRun(
     outsideDiff: report.body,
     files: prepared.files,
     nitCap: config.gate.nit_cap,
+    // The summary's headline leads the body (NIC-1639): the decision, counts and coverage.
+    intro: report.headline,
     marker: reviewMarker(runId, report.complete),
   });
   const counts = { filesDone: report.plan.reviewed, costUsd: costOf(report, attempted) };
@@ -2949,7 +2953,8 @@ async function postRun(
     ) {
       return WAITING_ON_AUTHOR_TITLE;
     }
-    return CHECK_TITLE[decision.event];
+    // With the open findings' counts (NIC-1639), such as "Changes requested: 2 blocking findings".
+    return `${CHECK_TITLE[decision.event]}: ${openFindingsText(report.openCounts)}`;
   };
   const writeCheckRun = async () => {
     if (decision.conclusion === undefined || progress.checkRun) return;

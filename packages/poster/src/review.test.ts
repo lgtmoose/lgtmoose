@@ -156,6 +156,36 @@ describe("buildReview", () => {
     expect(withCommentsInBody(review).body.startsWith("See the summary comment.")).toBe(true);
   });
 
+  // NIC-1639: the summary's headline leads, and the sentence that says what the review means
+  // follows it.
+  it("leads with the intro, then the sentence the event gives", () => {
+    const headline =
+      "**Approved** · no open findings · reviewed the changes since `abc1234` (2 of 42 files)";
+    const review = buildReview({
+      event: "APPROVE",
+      inline: [],
+      outsideDiff: [],
+      files,
+      nitCap: 10,
+      intro: headline,
+      marker: "lgtmoose-run:abc-123",
+    });
+    expect(review.body).toBe(
+      `${headline}\n\nLGTMoose found nothing that needs changing.\n\n<!-- lgtmoose-run:abc-123 -->`,
+    );
+    const blank = buildReview({
+      ...review,
+      inline: [],
+      outsideDiff: [],
+      files,
+      nitCap: 10,
+      intro: " ",
+    });
+    expect(blank.body).toBe(
+      "LGTMoose found nothing that needs changing.\n\n<!-- lgtmoose-run:abc-123 -->",
+    );
+  });
+
   it("ends the body with its marker, and keeps it when the retry rebuilds the body", () => {
     const review = buildReview({
       event: "COMMENT",
