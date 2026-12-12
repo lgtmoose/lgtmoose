@@ -311,22 +311,16 @@ export function planSpend(input: {
       left: caps.prCostPerDayUsd - snapshot.prDayUsd,
     });
   }
-  if (caps.repoMonthlyUsd !== undefined) {
-    headroom.push({
-      cap: { kind: "repo_monthly", limitUsd: caps.repoMonthlyUsd, resetsAt: nextUtcMonth(now) },
-      left: caps.repoMonthlyUsd - snapshot.repoMonthUsd,
-    });
-  }
-  if (caps.monthlyUsd !== undefined) {
-    headroom.push({
-      cap: { kind: "monthly", limitUsd: caps.monthlyUsd, resetsAt: nextUtcMonth(now) },
-      left: caps.monthlyUsd - snapshot.monthUsd,
-    });
-  }
   if (caps.tenantDailyUsd !== undefined) {
     headroom.push({
       cap: { kind: "tenant_daily", limitUsd: caps.tenantDailyUsd, resetsAt: nextUtcDay(now) },
       left: caps.tenantDailyUsd - (snapshot.dayUsd ?? 0),
+    });
+  }
+  if (caps.repoMonthlyUsd !== undefined) {
+    headroom.push({
+      cap: { kind: "repo_monthly", limitUsd: caps.repoMonthlyUsd, resetsAt: nextUtcMonth(now) },
+      left: caps.repoMonthlyUsd - snapshot.repoMonthUsd,
     });
   }
   if (caps.tenantMonthlyUsd !== undefined) {
@@ -337,6 +331,12 @@ export function planSpend(input: {
         resetsAt: nextUtcMonth(now),
       },
       left: caps.tenantMonthlyUsd - snapshot.monthUsd,
+    });
+  }
+  if (caps.monthlyUsd !== undefined) {
+    headroom.push({
+      cap: { kind: "monthly", limitUsd: caps.monthlyUsd, resetsAt: nextUtcMonth(now) },
+      left: caps.monthlyUsd - snapshot.monthUsd,
     });
   }
   // The tightest cap decides; on a tie, the widest scope (it can't be lifted from a PR).

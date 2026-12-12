@@ -474,14 +474,16 @@ export function resolveTenantBudgets(input: {
 }): TenantBudgetCaps {
   const base = DEFAULT_TENANT_PLAN_BUDGETS[input.plan];
   const limits = input.limits ?? {};
-  const dailyUsd = minDefined(
-    validNonNegative(limits.dailyUsd) ?? base.dailyUsd,
-    validNonNegative(input.deployBudgets?.dailyUsd),
-  );
-  const monthlyUsd = minDefined(
-    validNonNegative(limits.monthlyUsd) ?? base.monthlyUsd,
-    validNonNegative(input.deployBudgets?.monthlyUsd),
-  );
+  const tenantDaily = validNonNegative(limits.dailyUsd) ?? base.dailyUsd;
+  const tenantMonthly = validNonNegative(limits.monthlyUsd) ?? base.monthlyUsd;
+  const dailyUsd =
+    tenantDaily === undefined
+      ? undefined
+      : minDefined(tenantDaily, validNonNegative(input.deployBudgets?.dailyUsd));
+  const monthlyUsd =
+    tenantMonthly === undefined
+      ? undefined
+      : minDefined(tenantMonthly, validNonNegative(input.deployBudgets?.monthlyUsd));
   const dailyReviewUnits = validNonNegative(limits.dailyReviewUnits) ?? base.dailyReviewUnits;
   const monthlyReviewUnits = validNonNegative(limits.monthlyReviewUnits) ?? base.monthlyReviewUnits;
   return {

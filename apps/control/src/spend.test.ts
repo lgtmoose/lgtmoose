@@ -594,5 +594,25 @@ describe("tenant daily and monthly review budgets (NIC-1552)", () => {
         NOW,
       ),
     ).toMatchObject({ kind: "tenant_monthly", limitReviewUnits: 100 });
+
+    const tieMonthly = planSpend({
+      caps: { monthlyUsd: 50, tenantMonthlyUsd: 50 },
+      snapshot: { ...nothingSpent, monthUsd: 50 },
+      override: false,
+      wanted: [{ index: 0, kind: "review", tier: "standard" }],
+      prices,
+      now: NOW,
+    });
+    expect(tieMonthly.cap?.kind).toBe("monthly");
+
+    const stricterTenant = planSpend({
+      caps: { monthlyUsd: 50, tenantMonthlyUsd: 25 },
+      snapshot: { ...nothingSpent, monthUsd: 25 },
+      override: false,
+      wanted: [{ index: 0, kind: "review", tier: "standard" }],
+      prices,
+      now: NOW,
+    });
+    expect(stricterTenant.cap?.kind).toBe("tenant_monthly");
   });
 });

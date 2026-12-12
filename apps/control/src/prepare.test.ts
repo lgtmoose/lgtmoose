@@ -1447,6 +1447,63 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
     expect(third).toEqual({ runId: runId(3), superseded: true, batches: [] });
     expect([...h.comments.values()]).toHaveLength(1);
     expect(h.commentWrites).toHaveLength(1);
+
+    // Raising the limit mid-window updates the existing marked PR comment in place rather than staying stale.
+    const bumpedSnap = { ...snap, dayUsd: 35, monthUsd: 35 };
+    h.deps.spend = {
+      ...h.deps.spend,
+      store: {
+        ...h.deps.spend.store,
+        snapshot: async () => bumpedSnap,
+      },
+      tenantBudgets: async () => ({ dailyUsd: 35, monthlyUsd: 150 }),
+    };
+    const fourth = await prepare(
+      h.deps,
+      job({ eventAt: "2026-12-11T10:03:00Z" }),
+      EXECUTION,
+      settings(),
+    );
+    expect(fourth).toEqual({ runId: runId(4), superseded: true, batches: [] });
+    expect([...h.comments.values()]).toHaveLength(1);
+    expect([...h.comments.values()][0]?.body).toContain("daily review budget ($35.00)");
+  });
+
+  it("keeps self-hosted budgets.monthlyUsd on the standard monthly spend-cap path without posting tenant notices", async () => {
+    const { budgetsSchema } = await import("@lgtmoose/config");
+    const h = harness({ stored: ["codex"] });
+    const marked: string[] = [];
+    const snap = {
+      prDayRuns: 0,
+      prDayUsd: 0,
+      dayUsd: 50,
+      repoMonthUsd: 50,
+      monthUsd: 50,
+      averageBatchUsd: undefined,
+    };
+    h.deps.spend = {
+      budgets: budgetsSchema.parse({ monthlyUsd: 50 }),
+      store: {
+        snapshot: async () => snap,
+        extend: async () => ({ settled: false, dispatched: [] }),
+        reserve: async (_runId, _target, _now, decide) => ({
+          snapshot: snap,
+          decision: decide(snap),
+        }),
+        reserveVerify: async () => ({ reserved: false, repoMonthUsd: 0 }),
+        settle: async () => undefined,
+        unsettled: async () => [],
+        markCapped: async (_runId, kind) => void marked.push(kind),
+        lastCapped: async () => undefined,
+        monthTotals: async () => ({ monthUsd: 50, repos: new Map() }),
+      },
+      tenantBudgets: async () => ({}),
+    };
+
+    const output = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(output.superseded).toBe(false);
+    expect(marked).toEqual(["monthly"]);
+    expect([...h.comments.values()]).toEqual([]);
   });
 
   it("enforces tenant monthly review-unit budget before any model call", async () => {

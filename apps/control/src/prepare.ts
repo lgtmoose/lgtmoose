@@ -1748,6 +1748,8 @@ export async function prepare(
     const windowState = JSON.stringify({
       kind: cap.kind,
       resetsAt: cap.resetsAt.toISOString(),
+      limitUsd: cap.limitUsd ?? null,
+      limitReviewUnits: cap.limitReviewUnits ?? null,
     });
     try {
       const existing = await deps.store.getText(noticeKey);

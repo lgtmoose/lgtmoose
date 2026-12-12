@@ -235,10 +235,16 @@ describe("tenant usage rollups, budget configs, and margin report under RLS", ()
       monthlyUsd: 100,
       monthlyReviewUnits: 500,
     });
-    expect(await getTenantBudgetConfig(db, DEFAULT_TENANT_ID)).toEqual({
+    expect(await getTenantBudgetConfig(db, DEFAULT_TENANT_ID, { monthlyUsd: 50 })).toEqual({
       tenantId: DEFAULT_TENANT_ID,
       plan: "self_hosted",
     });
+    expect(
+      resolveTenantBudgets({
+        plan: "self_hosted",
+        deployBudgets: { dailyUsd: 10, monthlyUsd: 50 },
+      }),
+    ).toEqual({});
     expect(resolveTenantBudgets({ plan: "trial" })).toEqual(DEFAULT_TENANT_PLAN_BUDGETS.trial);
 
     // Cost-per-review margin report computes p50/p95/avg strictly for succeeded code reviews under RLS.

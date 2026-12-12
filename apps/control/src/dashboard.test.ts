@@ -520,6 +520,27 @@ describe("dashboard API", () => {
       day: "2026-11-12",
       month: "2026-11",
     });
+
+    const selfHostedStore = memoryStore();
+    selfHostedStore.tenantUsageBudget = async () => ({
+      plan: "self_hosted",
+      day: "2026-11-12",
+      month: "2026-11",
+      daily: {
+        costUsd: 0,
+        reviewUnits: 0,
+        resetsAt: "2026-11-13T00:00:00.000Z",
+        reached: false,
+      },
+      monthly: {
+        costUsd: 12.25,
+        reviewUnits: 5,
+        resetsAt: "2026-12-01T00:00:00.000Z",
+        reached: false,
+      },
+    });
+    const selfHostedUsage = await usage(setup({ store: selfHostedStore, budgets }).deps);
+    expect(selfHostedUsage).not.toHaveProperty("tenantBudget");
   });
 
   it("lists findings and runs only in the repositories the person can see", async () => {
