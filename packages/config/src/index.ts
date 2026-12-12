@@ -158,11 +158,12 @@ export {
   type RepoConfigInput,
   type ReviewTrigger,
 } from "./repo.js";
-export { egressAllowlist, providerEgressHosts } from "./egress.js";
+export { CLOUD_BEDROCK_REGIONS, egressAllowlist, providerEgressHosts } from "./egress.js";
 export {
   BEDROCK_MODEL_ID,
   MODEL_ALIAS_FAMILIES,
   MODEL_MODIFIER,
+  TIER_VARIABLE,
   isModelAlias,
   modelProfilesSchema,
   profileModelFor,

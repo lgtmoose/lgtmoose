@@ -1,3 +1,4 @@
+import { TIER_VARIABLE, type ModelProfiles, type Tier } from "@lgtmoose/config";
 import { GOOGLE_CREDENTIALS_JSON } from "@lgtmoose/harness";
 import type { ByoHandoffPayload } from "@lgtmoose/pipeline";
 
@@ -131,13 +132,16 @@ const ECS_CREDENTIAL_VARS = [
  * - `api-key`: injects `credentialEnv(harness, "api-key", value)` and strips ALL `AWS_*` vars so
  *   the harness cannot access LGTMoose's task role / AWS credentials.
  * - `bedrock-sts`: strips ECS container credential vars so the harness never falls back to
- *   LGTMoose's task role, and injects `CLAUDE_CODE_USE_BEDROCK=1`, STS temporary credentials, and
- *   the tenant's configured `AWS_REGION` / `AWS_DEFAULT_REGION`.
+ *   LGTMoose's task role, injects `CLAUDE_CODE_USE_BEDROCK=1`, STS temporary credentials, and
+ *   the tenant's configured `AWS_REGION` / `AWS_DEFAULT_REGION`, and un-maps LGTMoose's own
+ *   Bedrock application inference profile ARNs back to base model IDs so cross-account calls
+ *   never fail on LGTMoose account-owned profile ARNs.
  */
 export function byoHarnessEnv(
   task: Readonly<Record<string, string | undefined>>,
   harness: string,
   handedOver: ByoHandoffPayload | undefined,
+  profiles?: ModelProfiles,
 ): Record<string, string> {
   if (handedOver === undefined) throw new Error("No BYO credential was handed over.");
   if (handedOver.kind === "api-key") {
@@ -160,6 +164,16 @@ export function byoHarnessEnv(
   });
   for (const name of ECS_CREDENTIAL_VARS) {
     delete env[name];
+  }
+  for (const [tier, variable] of Object.entries(TIER_VARIABLE) as [Tier, string][]) {
+    const value = env[variable];
+    if (value === undefined) continue;
+    const profile = profiles?.[tier];
+    if (profile !== undefined && value === profile.arn) {
+      env[variable] = profile.model;
+    } else if (value.startsWith("arn:")) {
+      delete env[variable];
+    }
   }
   return env;
 }

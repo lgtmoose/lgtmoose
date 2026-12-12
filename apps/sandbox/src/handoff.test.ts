@@ -494,20 +494,43 @@ describe("multi-tenant BYO credential handoff & harness isolation (NIC-1554 Part
       CODEX_API_KEY: "sk-oai",
     });
 
-    // Bedrock STS: strips ECS container credential vars so harness never uses task role, injects STS creds + region.
-    const stsEnv = byoHarnessEnv(task, "claude-code", {
-      kind: "bedrock-sts",
-      auth: "bedrock",
-      accessKeyId: "ASIABYO1",
-      secretAccessKey: "byo-sec",
-      sessionToken: "byo-tok",
-      region: "eu-west-1",
-    });
+    // Bedrock STS: strips ECS container credential vars so harness never uses task role, injects STS creds + region,
+    // and un-maps LGTMoose's own application inference profile ARNs back to base model IDs.
+    const profiles = {
+      fast: {
+        model: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+        arn: "arn:aws:bedrock:us-east-1:111122223333:application-inference-profile/haiku-prof",
+      },
+      standard: {
+        model: "us.anthropic.claude-sonnet-4-6",
+        arn: "arn:aws:bedrock:us-east-1:111122223333:application-inference-profile/sonnet-prof",
+      },
+    };
+    const stsEnv = byoHarnessEnv(
+      {
+        ...task,
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: profiles.fast.arn,
+        ANTHROPIC_DEFAULT_SONNET_MODEL: profiles.standard.arn,
+        ANTHROPIC_DEFAULT_OPUS_MODEL:
+          "arn:aws:bedrock:us-east-1:111122223333:application-inference-profile/unmapped-opus",
+      },
+      "claude-code",
+      {
+        kind: "bedrock-sts",
+        auth: "bedrock",
+        accessKeyId: "ASIABYO1",
+        secretAccessKey: "byo-sec",
+        sessionToken: "byo-tok",
+        region: "eu-west-1",
+      },
+      profiles,
+    );
     expect(stsEnv).not.toHaveProperty("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI");
     expect(stsEnv).not.toHaveProperty("AWS_CONTAINER_CREDENTIALS_FULL_URI");
     expect(stsEnv).not.toHaveProperty("AWS_CONTAINER_AUTHORIZATION_TOKEN");
     expect(stsEnv).not.toHaveProperty("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE");
     expect(stsEnv).not.toHaveProperty("LGTMOOSE_PROVIDER_CREDENTIAL");
+    expect(stsEnv).not.toHaveProperty("ANTHROPIC_DEFAULT_OPUS_MODEL");
     expect(stsEnv).toMatchObject({
       CLAUDE_CODE_USE_BEDROCK: "1",
       AWS_ACCESS_KEY_ID: "ASIABYO1",
@@ -515,6 +538,8 @@ describe("multi-tenant BYO credential handoff & harness isolation (NIC-1554 Part
       AWS_SESSION_TOKEN: "byo-tok",
       AWS_REGION: "eu-west-1",
       AWS_DEFAULT_REGION: "eu-west-1",
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+      ANTHROPIC_DEFAULT_SONNET_MODEL: "us.anthropic.claude-sonnet-4-6",
     });
     expect(() =>
       byoHarnessEnv(task, "codex", {

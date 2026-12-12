@@ -97,7 +97,7 @@ async function main(): Promise<void> {
         if (personal) {
           harnessVars = personalHarnessEnv(process.env, env.harness, handedOver);
         } else if (byoHandedOver !== undefined) {
-          harnessVars = byoHarnessEnv(process.env, env.harness, byoHandedOver);
+          harnessVars = byoHarnessEnv(process.env, env.harness, byoHandedOver, env.profiles);
         } else {
           harnessVars =
             providerVars ??

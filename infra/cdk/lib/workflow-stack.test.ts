@@ -1435,6 +1435,19 @@ describe("learnings embeddings", () => {
     );
     expect(kmsEndpoints).toHaveLength(1);
 
+    const proxyResources = Template.fromStack(cloud.proxy).toJSON().Resources as Resources;
+    const proxyTask = Object.values(proxyResources).find(
+      (r) => r.Type === "AWS::ECS::TaskDefinition",
+    );
+    const proxyEnv = (
+      proxyTask?.Properties.ContainerDefinitions as {
+        Environment?: { Name: string; Value: string }[];
+      }[]
+    )?.[0]?.Environment;
+    const allowedHosts = proxyEnv?.find((e) => e.Name === "ALLOWED_HOSTS")?.Value ?? "";
+    expect(allowedHosts).toContain("bedrock-runtime.us-west-2.amazonaws.com");
+    expect(allowedHosts).toContain("bedrock.eu-west-1.amazonaws.com");
+
     const wfResources = Template.fromStack(cloud.workflow).toJSON().Resources as Resources;
     const brokerEntry = Object.entries(wfResources).find(
       ([id, r]) => r.Type === "AWS::Lambda::Function" && id.startsWith("ReviewBrokerFunction"),
