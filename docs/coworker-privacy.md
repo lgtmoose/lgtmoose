@@ -70,7 +70,10 @@ Not covered:
 - the export queue and the logs, which hold only Slack ids and expire within an hour and within a week or a month (above); these commands add log lines with the person's user id;
 - a turn of theirs that is running during a forget, which can still write its own rows;
 - backups, which keep deleted rows for up to 7 days;
+- the export file, which stays in the admin's DM with the coworker until they delete it;
 - what Slack and the model provider keep.
+
+A forget that runs again, because Slack or the queue delivered it twice, finds nothing left and says so: its summary counts zero.
 
 ## Copies
 
