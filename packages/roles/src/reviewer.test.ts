@@ -124,7 +124,9 @@ describe("buildReviewerPrompt", () => {
       expect(system).toContain(check);
     }
     expect(system).toContain("Report one only when money or auth relies on it");
-    expect(system).toContain("at should_fix at most");
+    expect(system).toContain(
+      "A vendor requirement you can't see in the repository is not a finding.",
+    );
     expect(system).toContain("Code added to fix an earlier finding gets the same questions.");
     expect(`${shared}${prompt}`).not.toContain("# Failure paths");
     expect(system.indexOf("# What to report")).toBeLessThan(system.indexOf("# Failure paths"));
