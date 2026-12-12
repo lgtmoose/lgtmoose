@@ -26,12 +26,14 @@ import {
   DbCooldownStore,
   batchUsageRows,
   dispatchedExecutions,
+  getTenantBudgetConfig,
   replaceBatchUsage,
   postgresSpend,
   pullRequestDispatches,
   pullRequests,
   readSettingOverrides,
   reviewRuns,
+  tenantUsageRollups,
   withTenant,
   type Database,
 } from "@lgtmoose/db";
@@ -1773,6 +1775,23 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
       store: postgresSpend(db as unknown as Parameters<typeof postgresSpend>[0], tenantId),
       budgets: parts.budgets ?? budgetsSchema.parse({}),
       ...(parts.firstShared === undefined ? {} : { firstShared: parts.firstShared }),
+      tenantBudgets: () =>
+        getTenantBudgetConfig(db, tenantId, {
+          monthlyUsd: (parts.budgets ?? budgetsSchema.parse({})).monthlyUsd,
+        }),
+      tenantUsage: async (at) => {
+        const pgDb = db as unknown as Database;
+        const [ledger, rollups] = await Promise.all([
+          postgresSpend(pgDb, tenantId).dayTotals(at),
+          tenantUsageRollups(pgDb, at, tenantId),
+        ]);
+        return {
+          dayUsd: ledger.dayUsd,
+          monthUsd: ledger.monthUsd,
+          dayReviewUnits: rollups.day.reviewUnits,
+          monthReviewUnits: rollups.month.reviewUnits,
+        };
+      },
     },
     checksWaits: drizzleChecksWaits(db, tenantId),
   };

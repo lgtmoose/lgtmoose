@@ -27,7 +27,9 @@ export {
   replaceBatchUsage,
   insertProviderUsage,
   runReviewUnits,
+  runUsageRollup,
   summarizeProviderUsage,
+  tenantUsageRollups,
   type BatchCredentialAttempt,
   type BatchOutputUsage,
   providerUsageRows,
@@ -36,6 +38,9 @@ export {
   type ProviderUsageRow,
   type ProviderUsageSummary,
   type ProviderUsageTotals,
+  type RunUsageRollup,
+  type TenantUsageRollups,
+  type TenantWindowUsageRollup,
 } from "./usage.js";
 export {
   MIN_HISTORY_BATCHES,
@@ -59,10 +64,13 @@ export {
 export { TENANT_SETTING, assertTenantId, isTenantId, withTenant } from "./tenant.js";
 export {
   ACTIVE_TENANT_STATUSES,
+  DEFAULT_TENANT_PLAN_BUDGETS,
   findTenantByInstallationId,
+  getTenantBudgetConfig,
   isTenantActive,
   listActiveInstallationTenants,
   listTenantRepositories,
+  resolveTenantBudgets,
   resolveTenantForInstallation,
   syncInstallationRepositories,
   updateTenantLifecycleStatus,
@@ -71,6 +79,8 @@ export {
   type InstallationRepositoryInput,
   type SyncInstallationRepositoriesInput,
   type SyncInstallationRepositoriesResult,
+  type TenantBudgetCaps,
+  type TenantBudgetConfig,
   type TenantGateDecision,
   type TenantPlan,
   type TenantRepositoryRow,
@@ -79,3 +89,16 @@ export {
   type UpdateTenantLifecycleInput,
   type UpsertTenantInstallationInput,
 } from "./tenants.js";
+export {
+  DEFAULT_MARGIN_TARGET_PCT,
+  DEFAULT_PLAN_INCLUDED_REVIEWS,
+  DEFAULT_PLAN_TIER_PRICES_USD,
+  computePlanMarginStats,
+  costPerReviewMarginReport,
+  percentile,
+  type CostPerReviewMarginOptions,
+  type CostPerReviewMarginReport,
+  type PlanMarginOptions,
+  type PlanMarginReport,
+  type ReviewCostSample,
+} from "./margin.js";

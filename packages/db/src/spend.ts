@@ -48,6 +48,8 @@ export interface SpendSnapshot {
   /** The PR's runs today that dispatched batches, reserved or settled. */
   prDayRuns: number;
   prDayUsd: number;
+  /** Total model cost spent by this tenant during the current UTC day. */
+  dayUsd?: number;
   repoMonthUsd: number;
   monthUsd: number;
   /** The deployment's average settled cost per batch over 30 days, once it has enough. */
@@ -95,6 +97,7 @@ async function snapshotOf(
   const [totals] = await db
     .select({
       monthUsd: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)`,
+      dayUsd: sql<string>`coalesce(sum(${spendLedger.costUsd}) filter (where ${spendLedger.day} = ${day}), 0)`,
       repoMonthUsd: sql<string>`coalesce(sum(${spendLedger.costUsd}) filter (where ${spendLedger.repo} = ${repo}), 0)`,
       prDayUsd: sql<string>`coalesce(sum(${spendLedger.costUsd}) filter (where ${spendLedger.repo} = ${repo} and ${spendLedger.prNumber} = ${target.prNumber} and ${spendLedger.day} = ${day}), 0)`,
       prDayRuns: sql<number>`count(*) filter (where ${spendLedger.repo} = ${repo} and ${spendLedger.prNumber} = ${target.prNumber} and ${spendLedger.day} = ${day})`,
@@ -125,6 +128,7 @@ async function snapshotOf(
   return {
     prDayRuns: Number(totals?.prDayRuns ?? 0),
     prDayUsd: money(totals?.prDayUsd),
+    dayUsd: money(totals?.dayUsd),
     repoMonthUsd: money(totals?.repoMonthUsd),
     monthUsd: money(totals?.monthUsd),
     averageBatchUsd: batches >= MIN_HISTORY_BATCHES ? money(history?.cost) / batches : undefined,
@@ -447,6 +451,42 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
         return {
           monthUsd: money(all?.cost),
           repos: new Map(rows.map((row) => [row.repo, money(row.cost)])),
+        };
+      });
+    },
+    /** UTC day and UTC month model spend totals for this tenant (`NIC-1552`). */
+    async dayTotals(now: Date): Promise<{
+      day: string;
+      month: string;
+      dayUsd: number;
+      monthUsd: number;
+      dayRuns: number;
+      monthRuns: number;
+    }> {
+      return withTenant(db, tenantId, async (tx) => {
+        const { month, day } = spendPeriod(now);
+        const [row] = await tx
+          .select({
+            monthUsd: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)`,
+            dayUsd: sql<string>`coalesce(sum(${spendLedger.costUsd}) filter (where ${spendLedger.day} = ${day}), 0)`,
+            monthRuns: sql<number>`count(*)`,
+            dayRuns: sql<number>`count(*) filter (where ${spendLedger.day} = ${day})`,
+          })
+          .from(spendLedger)
+          .where(
+            and(
+              eq(spendLedger.tenantId, tenantId),
+              eq(spendLedger.month, month),
+              eq(spendLedger.kind, MODEL),
+            ),
+          );
+        return {
+          day,
+          month,
+          dayUsd: money(row?.dayUsd),
+          monthUsd: money(row?.monthUsd),
+          dayRuns: Number(row?.dayRuns ?? 0),
+          monthRuns: Number(row?.monthRuns ?? 0),
         };
       });
     },

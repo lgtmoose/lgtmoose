@@ -4,12 +4,15 @@ import {
   assertTenantId,
   dashboardSessions,
   findings,
+  getTenantBudgetConfig,
   postgresSpend,
   providerCooldowns,
   providerUsage,
   pullRequests,
   reviewRuns,
+  tenantUsageRollups,
   withTenant,
+  type Database,
 } from "@lgtmoose/db";
 import {
   MAX_DECLINE_REASON,
@@ -375,6 +378,31 @@ export interface DashboardStore {
     repos: readonly string[],
     now: Date,
   ): Promise<{ monthUsd: number; repos: { repo: string; usd: number }[] }>;
+  /**
+   * Tenant-scoped UTC daily & monthly usage alongside configured plan/override budget limits
+   * (`NIC-1552`).
+   */
+  tenantUsageBudget?(
+    now: Date,
+    deployBudgets?: { dailyUsd?: number | undefined; monthlyUsd?: number | undefined },
+  ): Promise<TenantUsageBudgetStatus>;
+}
+
+export interface TenantBudgetWindowStatus {
+  costUsd: number;
+  capUsd?: number;
+  reviewUnits: number;
+  capReviewUnits?: number;
+  resetsAt: string;
+  reached: boolean;
+}
+
+export interface TenantUsageBudgetStatus {
+  plan: string;
+  day: string;
+  month: string;
+  daily: TenantBudgetWindowStatus;
+  monthly: TenantBudgetWindowStatus;
 }
 
 /**
@@ -851,6 +879,55 @@ export function drizzleDashboardStore(
         repos: [...totals.repos]
           .map(([repo, usd]) => ({ repo: byLower.get(repo) ?? repo, usd }))
           .sort((a, b) => b.usd - a.usd || a.repo.localeCompare(b.repo)),
+      };
+    },
+    async tenantUsageBudget(now, deployBudgets) {
+      const pgDb = db as unknown as Database;
+      const [ledger, rollups, budget] = await Promise.all([
+        postgresSpend(pgDb, tenantId).dayTotals(now),
+        tenantUsageRollups(pgDb, now, tenantId),
+        getTenantBudgetConfig(db, tenantId, deployBudgets),
+      ]);
+      const dayReset = new Date(
+        Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1),
+      ).toISOString();
+      const monthReset = new Date(
+        Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1),
+      ).toISOString();
+      const dayCostUsd = Math.max(ledger.dayUsd, rollups.day.costUsd);
+      const monthCostUsd = Math.max(ledger.monthUsd, rollups.month.costUsd);
+      const dailyReached =
+        (budget.dailyUsd !== undefined && dayCostUsd >= budget.dailyUsd) ||
+        (budget.dailyReviewUnits !== undefined &&
+          rollups.day.reviewUnits >= budget.dailyReviewUnits);
+      const monthlyReached =
+        (budget.monthlyUsd !== undefined && monthCostUsd >= budget.monthlyUsd) ||
+        (budget.monthlyReviewUnits !== undefined &&
+          rollups.month.reviewUnits >= budget.monthlyReviewUnits);
+      return {
+        plan: budget.plan,
+        day: ledger.day,
+        month: ledger.month,
+        daily: {
+          costUsd: dayCostUsd,
+          ...(budget.dailyUsd === undefined ? {} : { capUsd: budget.dailyUsd }),
+          reviewUnits: rollups.day.reviewUnits,
+          ...(budget.dailyReviewUnits === undefined
+            ? {}
+            : { capReviewUnits: budget.dailyReviewUnits }),
+          resetsAt: dayReset,
+          reached: dailyReached,
+        },
+        monthly: {
+          costUsd: monthCostUsd,
+          ...(budget.monthlyUsd === undefined ? {} : { capUsd: budget.monthlyUsd }),
+          reviewUnits: rollups.month.reviewUnits,
+          ...(budget.monthlyReviewUnits === undefined
+            ? {}
+            : { capReviewUnits: budget.monthlyReviewUnits }),
+          resetsAt: monthReset,
+          reached: monthlyReached,
+        },
       };
     },
     async cooldowns(now) {

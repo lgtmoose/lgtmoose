@@ -539,3 +539,60 @@ describe("settleStaleSpend", () => {
     expect(log).toHaveBeenCalledWith("stale spend not settled", expect.anything());
   });
 });
+
+describe("tenant daily and monthly review budgets (NIC-1552)", () => {
+  it("enforces tenantDailyUsd and tenantMonthlyUsd in planSpend even when PR caps are lifted", async () => {
+    const { checkTenantReviewUnitsCap, tenantBudgetCommentBody } = await import("./spend.js");
+
+    const dailyHit = planSpend({
+      caps: { tenantDailyUsd: 5, tenantMonthlyUsd: 25 },
+      snapshot: { ...nothingSpent, dayUsd: 5.1, monthUsd: 5.1 },
+      override: true,
+      wanted: [{ index: 0, kind: "review", tier: "standard" }],
+      prices,
+      now: NOW,
+    });
+    expect(dailyHit.keep.size).toBe(0);
+    expect(dailyHit.cap).toEqual({
+      kind: "tenant_daily",
+      limitUsd: 5,
+      resetsAt: new Date("2026-11-16T00:00:00Z"),
+    });
+    expect(capReason(dailyHit.cap!, 1)).toContain("daily review budget ($5.00)");
+    expect(tenantBudgetCommentBody(dailyHit.cap!)).toContain("daily review budget ($5.00)");
+    expect(tenantBudgetCommentBody(dailyHit.cap!)).toContain("2026-11-16 00:00 UTC");
+
+    const monthlyHit = planSpend({
+      caps: { tenantDailyUsd: 10, tenantMonthlyUsd: 25 },
+      snapshot: { ...nothingSpent, dayUsd: 0, monthUsd: 25 },
+      override: true,
+      wanted: [{ index: 0, kind: "review", tier: "standard" }],
+      prices,
+      now: NOW,
+    });
+    expect(monthlyHit.keep.size).toBe(0);
+    expect(monthlyHit.cap).toEqual({
+      kind: "tenant_monthly",
+      limitUsd: 25,
+      resetsAt: new Date("2026-12-01T00:00:00Z"),
+    });
+    expect(capReason(monthlyHit.cap!, 1)).toContain("monthly review budget ($25.00)");
+    expect(tenantBudgetCommentBody(monthlyHit.cap!)).toContain("monthly review budget ($25.00)");
+    expect(tenantBudgetCommentBody(monthlyHit.cap!)).toContain("2026-12-01 00:00 UTC");
+
+    expect(
+      checkTenantReviewUnitsCap(
+        { dailyReviewUnits: 10, monthlyReviewUnits: 100 },
+        { dayReviewUnits: 10, monthReviewUnits: 15 },
+        NOW,
+      ),
+    ).toMatchObject({ kind: "tenant_daily", limitReviewUnits: 10 });
+    expect(
+      checkTenantReviewUnitsCap(
+        { dailyReviewUnits: 20, monthlyReviewUnits: 100 },
+        { dayReviewUnits: 5, monthReviewUnits: 100 },
+        NOW,
+      ),
+    ).toMatchObject({ kind: "tenant_monthly", limitReviewUnits: 100 });
+  });
+});

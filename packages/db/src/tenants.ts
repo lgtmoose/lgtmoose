@@ -434,3 +434,107 @@ export async function listActiveInstallationTenants<
         ],
   );
 }
+
+/** Per-tenant daily & monthly review budget caps (`NIC-1552`). Undefined means uncapped. */
+export interface TenantBudgetCaps {
+  dailyUsd?: number | undefined;
+  monthlyUsd?: number | undefined;
+  dailyReviewUnits?: number | undefined;
+  monthlyReviewUnits?: number | undefined;
+}
+
+/** Default per-tenant daily/monthly caps per plan. `self_hosted` & `enterprise` default uncapped. */
+export const DEFAULT_TENANT_PLAN_BUDGETS: Readonly<Record<TenantPlan, TenantBudgetCaps>> = {
+  trial: { dailyUsd: 5, monthlyUsd: 25 },
+  open_source: { dailyUsd: 5, monthlyUsd: 50 },
+  pro: { dailyUsd: 25, monthlyUsd: 150 },
+  business: { dailyUsd: 100, monthlyUsd: 600 },
+  enterprise: {},
+  self_hosted: {},
+};
+
+function validNonNegative(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function minDefined(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return Math.min(a, b);
+}
+
+/**
+ * Resolves effective per-tenant daily & monthly budgets from plan defaults, `tenants.limits`
+ * overrides, and optional deployment-wide budget bounds.
+ */
+export function resolveTenantBudgets(input: {
+  plan: TenantPlan;
+  limits?: Readonly<Record<string, unknown>>;
+  deployBudgets?: { dailyUsd?: number | undefined; monthlyUsd?: number | undefined };
+}): TenantBudgetCaps {
+  const base = DEFAULT_TENANT_PLAN_BUDGETS[input.plan];
+  const limits = input.limits ?? {};
+  const dailyUsd = minDefined(
+    validNonNegative(limits.dailyUsd) ?? base.dailyUsd,
+    validNonNegative(input.deployBudgets?.dailyUsd),
+  );
+  const monthlyUsd = minDefined(
+    validNonNegative(limits.monthlyUsd) ?? base.monthlyUsd,
+    validNonNegative(input.deployBudgets?.monthlyUsd),
+  );
+  const dailyReviewUnits = validNonNegative(limits.dailyReviewUnits) ?? base.dailyReviewUnits;
+  const monthlyReviewUnits = validNonNegative(limits.monthlyReviewUnits) ?? base.monthlyReviewUnits;
+  return {
+    ...(dailyUsd === undefined ? {} : { dailyUsd }),
+    ...(monthlyUsd === undefined ? {} : { monthlyUsd }),
+    ...(dailyReviewUnits === undefined ? {} : { dailyReviewUnits }),
+    ...(monthlyReviewUnits === undefined ? {} : { monthlyReviewUnits }),
+  };
+}
+
+export interface TenantBudgetConfig extends TenantBudgetCaps {
+  tenantId: string;
+  plan: TenantPlan;
+}
+
+/**
+ * Reads a tenant's plan and custom `limits` to compute its effective daily & monthly budgets.
+ * When `tenantId` does not exist (or the caller role lacks `SELECT` on `tenants` in self-hosted
+ * dashboard mode), falls back safely to `self_hosted` + `deployBudgets`.
+ */
+export async function getTenantBudgetConfig<
+  TQueryResult extends PgQueryResultHKT,
+  TSchema extends Record<string, unknown>,
+>(
+  db: PgDatabase<TQueryResult, TSchema>,
+  tenantId: string,
+  deployBudgets?: { dailyUsd?: number | undefined; monthlyUsd?: number | undefined },
+): Promise<TenantBudgetConfig> {
+  const client = db as unknown as AnyPgDb;
+  let plan: TenantPlan = "self_hosted";
+  let limits: Record<string, unknown> = {};
+  try {
+    const [row] = await client
+      .select({ plan: tenants.plan, limits: tenants.limits })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .limit(1);
+    if (row !== undefined) {
+      plan = row.plan;
+      limits = row.limits;
+    }
+  } catch (error) {
+    // Self-hosted `lgtmoose_dashboard` role has no SELECT grant on `tenants` (NIC-1056); Drizzle wraps pg errors in `.cause`.
+    const err = error as { code?: string; cause?: { code?: string } };
+    if ((err.code ?? err.cause?.code) !== "42501") throw error;
+  }
+  return {
+    tenantId,
+    plan,
+    ...resolveTenantBudgets({
+      plan,
+      limits,
+      ...(deployBudgets === undefined ? {} : { deployBudgets }),
+    }),
+  };
+}

@@ -188,6 +188,17 @@ function withPayers(
 async function spendView(deps: DashboardDeps, session: DashboardSession, now: Date) {
   const totals = await deps.store.spendThisMonth(session.repos, now);
   const budgets = await effectiveBudgets(deps);
+  const tenantBudget =
+    deps.store.tenantUsageBudget === undefined
+      ? undefined
+      : await deps.store.tenantUsageBudget(now, { monthlyUsd: budgets.monthlyUsd });
+  const showTenantBudget =
+    tenantBudget !== undefined &&
+    (deps.multiTenant === true ||
+      tenantBudget.daily.capUsd !== undefined ||
+      tenantBudget.monthly.capUsd !== undefined ||
+      tenantBudget.daily.capReviewUnits !== undefined ||
+      tenantBudget.monthly.capReviewUnits !== undefined);
   return {
     month: now.toISOString().slice(0, 7),
     // Tiers whose spend is priced for another model (NIC-1501).
@@ -206,6 +217,7 @@ async function spendView(deps: DashboardDeps, session: DashboardSession, now: Da
     },
     ...(session.ownerOrgs.length === 0 ? {} : { deploymentUsd: totals.monthUsd }),
     repos: totals.repos,
+    ...(showTenantBudget ? { tenantBudget } : {}),
   };
 }
 
@@ -822,6 +834,39 @@ export async function handleDashboardRequest(
         providers: withPayers(await deps.store.providerUse(session.repos, since), deps.runtimeFile),
         cooldowns: await deps.store.cooldowns(now),
         spend: await spendView(deps, session, now),
+      });
+    }
+    case "GET /api/usage/budget": {
+      const now = deps.now();
+      const budgets = await effectiveBudgets(deps);
+      if (deps.store.tenantUsageBudget !== undefined) {
+        return json(
+          200,
+          await deps.store.tenantUsageBudget(now, { monthlyUsd: budgets.monthlyUsd }),
+        );
+      }
+      const totals = await deps.store.spendThisMonth(session.repos, now);
+      return json(200, {
+        plan: deps.multiTenant === true ? "trial" : "self_hosted",
+        day: now.toISOString().slice(0, 10),
+        month: now.toISOString().slice(0, 7),
+        daily: {
+          costUsd: 0,
+          reviewUnits: 0,
+          resetsAt: new Date(
+            Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1),
+          ).toISOString(),
+          reached: false,
+        },
+        monthly: {
+          costUsd: totals.monthUsd,
+          ...(budgets.monthlyUsd === undefined ? {} : { capUsd: budgets.monthlyUsd }),
+          reviewUnits: 0,
+          resetsAt: new Date(
+            Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1),
+          ).toISOString(),
+          reached: budgets.monthlyUsd !== undefined && totals.monthUsd >= budgets.monthlyUsd,
+        },
       });
     }
     case "GET /api/acceptance":

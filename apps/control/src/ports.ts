@@ -628,7 +628,23 @@ export interface ControlDeps {
    * Spend caps (NIC-1079): the ledger and the deploy config's `budgets`. Left out (tests, the
    * CLI), nothing is capped or recorded.
    */
-  spend?: { store: SpendStore; budgets: Budgets; firstShared?: number };
+  spend?: {
+    store: SpendStore;
+    budgets: Budgets;
+    firstShared?: number;
+    tenantBudgets?: () => Promise<{
+      dailyUsd?: number | undefined;
+      monthlyUsd?: number | undefined;
+      dailyReviewUnits?: number | undefined;
+      monthlyReviewUnits?: number | undefined;
+    }>;
+    tenantUsage?: (now: Date) => Promise<{
+      dayUsd: number;
+      monthUsd: number;
+      dayReviewUnits: number;
+      monthReviewUnits: number;
+    }>;
+  };
   /**
    * The position a batch's first shared attempt is recorded at (`firstSharedFor`): the ones
    * below are the author's personal providers. Left out, 1.
