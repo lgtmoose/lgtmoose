@@ -87,6 +87,8 @@ describe("createDeployedHandler", () => {
   function deps(overrides: Partial<DeployedDeps> = {}) {
     const reads: string[] = [];
     const pools: pg.PoolConfig[] = [];
+    const connects: pg.PoolConfig[] = [];
+    const listeners: { event: string; listener: (error: Error) => void }[] = [];
     const all: DeployedDeps = {
       env,
       readSecret: async (arn) => {
@@ -97,14 +99,45 @@ describe("createDeployedHandler", () => {
         pools.push(poolConfig);
         return {
           connect: async () => {
+            connects.push(poolConfig);
             throw new Error("no database in this test");
+          },
+          on: (event: string, listener: (error: Error) => void) => {
+            listeners.push({ event, listener });
           },
         } as unknown as pg.Pool;
       },
       ...overrides,
     };
-    return { all, reads, pools };
+    return { all, reads, pools, connects, listeners };
   }
+
+  it("starts no turn without time for the longest turn and its finish", async () => {
+    const { all, connects } = deps();
+    const run = createDeployedHandler(all);
+    // The default cap is 120 seconds, and the worker keeps 30 more to finish.
+    const short = { getRemainingTimeInMillis: () => 149_000 } as Context;
+    await expect(run({ Records: [record("a")] }, short)).resolves.toEqual({
+      batchItemFailures: [{ itemIdentifier: "a" }],
+    });
+    expect(connects).toEqual([]);
+  });
+
+  it("logs a dropped database connection instead of crashing", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { all, listeners } = deps();
+    void createDeployedHandler(all)({ Records: [] }, context);
+    return vi.waitFor(() => {
+      const onError = listeners.find((l) => l.event === "error");
+      expect(onError).toBeDefined();
+      onError!.listener(new Error("Connection terminated unexpectedly"));
+      expect(error).toHaveBeenCalledWith(
+        "coworker: a database connection dropped",
+        "Connection terminated unexpectedly",
+      );
+      error.mockRestore();
+    });
+  });
 
   it("loads its settings and pool once, then runs each message's wake-up", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});

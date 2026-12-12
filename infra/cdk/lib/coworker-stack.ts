@@ -80,9 +80,8 @@ export interface CoworkerStackProps extends StackProps {
  * The coworker (NIC-1490), only with `coworker.enabled`. It takes nothing from another stack and
  * gives nothing to one, so turning it on leaves the reviewer's templates as they were, and a copy
  * left deployed after it's turned off blocks no other stack's update or delete. Its alarm doesn't
- * notify the deployment's alarm topic, which would import it from Meta. For now it holds a turn
- * queue, its dead-letter queue and alarm, the chat credentials secret and a worker that takes no
- * turns.
+ * notify the deployment's alarm topic, which would import it from Meta. It holds a turn queue, its
+ * dead-letter queue and alarm, the chat credentials secret and the worker that answers turns.
  *
  * Its Postgres (NIC-1419) is its own too, in its own VPC: the database in isolated subnets, which
  * only the worker may reach, and the worker in private subnets that reach the internet (Slack, the

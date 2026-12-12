@@ -121,6 +121,11 @@ async function loadRuntime(deps: DeployedDeps): Promise<WorkerRuntime> {
     ssl: { rejectUnauthorized: true },
     max: 5,
   });
+  // An idle connection can drop while the container is frozen. Without a listener, the pool's
+  // error event would crash the process; the next query reconnects instead.
+  pool.on("error", (error) => {
+    console.error("coworker: a database connection dropped", errorText(error));
+  });
   return { pool, settings };
 }
 

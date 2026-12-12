@@ -2,7 +2,7 @@
   "name": "@lgtmoose/coworker",
   "version": "0.0.0",
   "private": true,
-  "description": "The coworker: answers people in chat. Deployed only with coworker.enabled. A scaffold for now: its worker takes no turns.",
+  "description": "The coworker: answers people in chat. Deployed only with coworker.enabled. Nothing sends it turns until the chat endpoint exists.",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
