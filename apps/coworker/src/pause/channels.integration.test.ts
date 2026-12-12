@@ -13,6 +13,8 @@ if (adminUrl === undefined && process.env.CI === "true") {
 }
 
 describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-1673)", () => {
+  // The pause tests turn their channel on first: a private past is recorded only while a channel
+  // is on (NIC-1688).
   const database = `coworker_test_${randomBytes(4).toString("hex")}`;
   let pool: pg.Pool;
 
@@ -34,6 +36,7 @@ describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-
 
   it("pauses a channel made public after it was asked there, until an admin allows it", async () => {
     const pauses = createChannelPauses(pool);
+    await pauses.turnOn("C1", "U-admin");
     expect((await pauses.observe("C1", "private")).paused).toBe(false);
     expect((await pauses.observe("C1", "private")).paused).toBe(false);
     // Made public: paused from this question, and it stays paused.
@@ -51,6 +54,7 @@ describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-
 
   it("doesn't pause a channel allowed after it was made public, before anyone asked (NIC-1675)", async () => {
     const pauses = createChannelPauses(pool);
+    await pauses.turnOn("C4", "U-admin");
     expect((await pauses.observe("C4", "private")).paused).toBe(false);
     // Made public, and an admin allows it before the next question.
     expect(await pauses.allow("C4")).toBe("cleared");
@@ -58,6 +62,7 @@ describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-
     expect(await pauses.allow("C4")).toBe("none");
 
     // A paused channel made private again, asked there, then public again: one allow is enough.
+    await pauses.turnOn("C5", "U-admin");
     expect((await pauses.observe("C5", "private")).paused).toBe(false);
     expect((await pauses.observe("C5", "public")).paused).toBe(true);
     expect((await pauses.observe("C5", "private")).paused).toBe(true);
@@ -81,6 +86,7 @@ describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-
 
   it("pauses for two workers asking at once, so neither answers", async () => {
     const pauses = createChannelPauses(pool);
+    await pauses.turnOn("C3", "U-admin");
     await pauses.observe("C3", "private");
     const seen = await Promise.all([
       pauses.observe("C3", "public"),
@@ -115,5 +121,31 @@ describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-
     // Turning it on doesn't lift a pause: that is still `/coworker allow`.
     expect(await pauses.turnOn("C7", "U-admin")).toBe(false);
     expect(await pauses.observe("C7", "public")).toEqual({ paused: true, enabled: true });
+  });
+
+  it("doesn't pause a channel seen private only while it was off (NIC-1688)", async () => {
+    const pauses = createChannelPauses(pool);
+    // Asked while off and private, then made public and asked again: no private past, no pause.
+    expect(await pauses.observe("C8", "private")).toEqual({ paused: false, enabled: false });
+    expect(await pauses.observe("C8", "public")).toEqual({ paused: false, enabled: false });
+    expect(await pauses.turnOn("C8", "U-admin")).toBe(true);
+    expect(await pauses.observe("C8", "public")).toEqual({ paused: false, enabled: true });
+    // Turned on while private: from then on a private past is recorded and pauses as before.
+    expect(await pauses.observe("C9", "private")).toEqual({ paused: false, enabled: false });
+    expect(await pauses.turnOn("C9", "U-admin")).toBe(true);
+    expect(await pauses.observe("C9", "private")).toEqual({ paused: false, enabled: true });
+    expect(await pauses.observe("C9", "public")).toEqual({ paused: true, enabled: true });
+  });
+
+  it("keeps a private past from while a channel was on, after it is turned off (NIC-1688)", async () => {
+    const pauses = createChannelPauses(pool);
+    await pauses.turnOn("C10", "U-admin");
+    await pauses.observe("C10", "private");
+    expect(await pauses.turnOff("C10")).toBe(true);
+    expect(await pauses.observe("C10", "private")).toEqual({ paused: false, enabled: false });
+    // Made public while off: paused, so turning it back on still needs `/coworker allow`.
+    expect(await pauses.observe("C10", "public")).toEqual({ paused: true, enabled: false });
+    await pauses.turnOn("C10", "U-admin");
+    expect(await pauses.observe("C10", "public")).toEqual({ paused: true, enabled: true });
   });
 });

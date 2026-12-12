@@ -42,7 +42,7 @@ export const ALLOWED_TEXT = "I'm no longer paused in this channel.";
 export const NOT_CHANNEL_PAUSED_TEXT = "I wasn't paused in this channel, so nothing changed.";
 /** `/coworker allow` in a channel that hadn't paused yet but would have once found public. */
 export const PAUSE_CLEARED_TEXT =
-  "I wasn't paused in this channel. I won't pause here if it's made public, until someone asks me here while it's private.";
+  "I wasn't paused in this channel. I won't pause here if it's made public, until someone asks me here while it's private and I'm on.";
 
 export const SWITCH_REFUSED_TEXT = "Only the coworker's admins can turn me on or off in a channel.";
 export const TURNED_ON_TEXT =

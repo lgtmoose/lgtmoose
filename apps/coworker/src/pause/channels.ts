@@ -11,7 +11,7 @@ export type AllowResult = "lifted" | "cleared" | "none";
 
 /** What `observe` found for a channel. */
 export interface ChannelSeen {
-  /** Paused because it was made public after the coworker was asked there while private. */
+  /** Paused because it was made public after the coworker was asked there while private and on. */
   readonly paused: boolean;
   /** Turned on by an admin with `/coworker on` (NIC-1687). A DM or group DM always is. */
   readonly enabled: boolean;
@@ -23,7 +23,10 @@ export interface ChannelSeen {
 export interface ChannelPauses {
   /**
    * Records how the channel looks now and says whether the coworker is paused there and turned on
-   * there. A channel seen private before and public now is paused from this call. A DM or group DM
+   * there. A channel seen private before and public now is paused from this call. A channel seen
+   * private only while it was off has no private past, so it doesn't pause (NIC-1688): the
+   * coworker answered no one there. A private past recorded while it was on is kept while it is
+   * off, until a question finds it public. A DM or group DM
    * is never recorded or paused, and is always on: it can't be made public, and no admin is in it
    * to turn it on.
    */
@@ -39,9 +42,9 @@ export interface ChannelPauses {
    */
   turnOff(channelId: string): Promise<boolean>;
   /**
-   * Lifts the channel's pause (it doesn't turn the channel on: see `turnOn`), and forgets that it was private (NIC-1675): a
-   * channel made public before or after this doesn't pause, until a question finds it private
-   * again and records that.
+   * Lifts the channel's pause (it doesn't turn the channel on: see `turnOn`), and forgets that it
+   * was private (NIC-1675): a channel made public before or after this doesn't pause, until a
+   * question finds it private again, while it is on, and records that.
    */
   allow(channelId: string): Promise<AllowResult>;
 }
@@ -56,14 +59,20 @@ export function createChannelPauses(pool: pg.Pool): ChannelPauses {
     async observe(channelId, visibility) {
       if (visibility === "direct") return { paused: false, enabled: true };
       const { rows } = await pool.query<{ paused: boolean; enabled: boolean }>(
+        // A new row is off, so it starts with no private past. While the channel is off, a
+        // question seen private records nothing (the coworker writes no answers there), but one
+        // seen public still clears a private past and pauses the channel (NIC-1688).
         `insert into coworker_channel_states as s (channel_id, was_private)
-         values ($1, $2)
+         values ($1, false)
          on conflict (channel_id) do update set
            paused_at = case
-             when s.paused_at is null and s.was_private and not excluded.was_private then now()
+             when s.paused_at is null and s.was_private and not $2 then now()
              else s.paused_at
            end,
-           was_private = excluded.was_private,
+           was_private = case
+             when s.enabled_at is null then s.was_private and $2
+             else $2
+           end,
            updated_at = now()
          returning paused_at is not null as paused, enabled_at is not null as enabled`,
         [channelId, visibility === "private"],
