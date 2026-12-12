@@ -9,14 +9,35 @@ export type ChannelVisibility = "public" | "private" | "direct";
  */
 export type AllowResult = "lifted" | "cleared" | "none";
 
-/** The per-channel pause on Postgres (`coworker_channel_states`, NIC-1673). */
+/** What `observe` found for a channel. */
+export interface ChannelSeen {
+  /** Paused because it was made public after the coworker was asked there while private. */
+  readonly paused: boolean;
+  /** Turned on by an admin with `/coworker on` (NIC-1687). A DM or group DM always is. */
+  readonly enabled: boolean;
+}
+
+/**
+ * The per-channel pause (NIC-1673) and opt-in (NIC-1687) on Postgres (`coworker_channel_states`).
+ */
 export interface ChannelPauses {
   /**
-   * Records how the channel looks now and says whether the coworker is paused there. A channel
-   * seen private before and public now is paused from this call. A DM or group DM is never
-   * recorded or paused: it can't be made public.
+   * Records how the channel looks now and says whether the coworker is paused there and turned on
+   * there. A channel seen private before and public now is paused from this call. A DM or group DM
+   * is never recorded or paused, and is always on: it can't be made public, and no admin is in it
+   * to turn it on.
    */
-  observe(channelId: string, visibility: ChannelVisibility): Promise<boolean>;
+  observe(channelId: string, visibility: ChannelVisibility): Promise<ChannelSeen>;
+  /**
+   * Turns the coworker on in the channel (`/coworker on`), recording which admin did. Resolves
+   * false when it was on already, which changes nothing. It doesn't lift a pause.
+   */
+  turnOn(channelId: string, adminId: string): Promise<boolean>;
+  /**
+   * Turns the coworker off in the channel (`/coworker off`). Resolves false when it was off
+   * already. Turns already started there finish.
+   */
+  turnOff(channelId: string): Promise<boolean>;
   /**
    * Turns the coworker back on in the channel, and forgets that it was private (NIC-1675): a
    * channel made public before or after this doesn't pause, until a question finds it private
@@ -33,8 +54,8 @@ export interface ChannelPauses {
 export function createChannelPauses(pool: pg.Pool): ChannelPauses {
   return {
     async observe(channelId, visibility) {
-      if (visibility === "direct") return false;
-      const { rows } = await pool.query<{ paused: boolean }>(
+      if (visibility === "direct") return { paused: false, enabled: true };
+      const { rows } = await pool.query<{ paused: boolean; enabled: boolean }>(
         `insert into coworker_channel_states as s (channel_id, was_private)
          values ($1, $2)
          on conflict (channel_id) do update set
@@ -44,10 +65,32 @@ export function createChannelPauses(pool: pg.Pool): ChannelPauses {
            end,
            was_private = excluded.was_private,
            updated_at = now()
-         returning paused_at is not null as paused`,
+         returning paused_at is not null as paused, enabled_at is not null as enabled`,
         [channelId, visibility === "private"],
       );
-      return rows[0]?.paused === true;
+      return { paused: rows[0]?.paused === true, enabled: rows[0]?.enabled === true };
+    },
+    async turnOn(channelId, adminId) {
+      // A channel no one has asked in yet gets a row with no private past: the first question
+      // records how it looks.
+      const { rowCount } = await pool.query(
+        `insert into coworker_channel_states as s (channel_id, was_private, enabled_at, enabled_by)
+         values ($1, false, now(), $2)
+         on conflict (channel_id) do update set
+           enabled_at = now(), enabled_by = excluded.enabled_by, updated_at = now()
+         where s.enabled_at is null`,
+        [channelId, adminId],
+      );
+      return rowCount === 1;
+    },
+    async turnOff(channelId) {
+      const { rowCount } = await pool.query(
+        `update coworker_channel_states
+         set enabled_at = null, enabled_by = null, updated_at = now()
+         where channel_id = $1 and enabled_at is not null`,
+        [channelId],
+      );
+      return rowCount === 1;
     },
     async allow(channelId) {
       const { rows } = await pool.query<{ paused: boolean }>(

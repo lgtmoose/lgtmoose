@@ -144,13 +144,14 @@ export function composeWorker(
   const users = createSlackUsers(call, { maxAgeMs: settings.slack.usersMaxAgeMs });
   const readChannel = slackChannel(call);
   const channelPauses = createChannelPauses(pool);
-  // The channel as Slack shows it now, and whether the coworker is paused there: one made public
-  // after it was asked there while private is paused from this question (NIC-1673).
+  // The channel as Slack shows it now, whether the coworker is paused there (one made public after
+  // it was asked there while private is paused from this question, NIC-1673), and whether an admin
+  // turned it on there (NIC-1687).
   const channelState = async (channelId: string) => {
     const channel = await readChannel(channelId);
     return {
       shared: channel.shared,
-      paused: await channelPauses.observe(channelId, channel.visibility),
+      ...(await channelPauses.observe(channelId, channel.visibility)),
     };
   };
   const people = createPersonStore(pool);
