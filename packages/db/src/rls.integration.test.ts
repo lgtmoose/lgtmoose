@@ -42,6 +42,7 @@ import {
   settingEvents,
   settings,
   spendLedger,
+  tenantByoCredentials,
   tenantDeletions,
   tenantExports,
   tenantRepositories,
@@ -95,6 +96,7 @@ const TENANT_TABLES = [
   "setting_events",
   "settings",
   "spend_ledger",
+  "tenant_byo_credentials",
   "tenant_deletions",
   "tenant_exports",
   "tenant_repositories",
@@ -125,6 +127,7 @@ interface SeededIds {
   bootstrapId: string;
   learningSyncId: string;
   settingEventId: string;
+  tenantByoCredentialId: string;
   tenantDeletionId: string;
   tenantExportId: string;
   spendRunId: string;
@@ -474,6 +477,17 @@ async function seedTenantData(db: Database, tenantId: string, tag: "a" | "b"): P
       .returning({ id: tenantDeletions.id });
     if (tDeletion === undefined) throw new Error("missing tenant_deletions row");
 
+    const [tByo] = await tx
+      .insert(tenantByoCredentials)
+      .values({
+        tenantId,
+        kind: "anthropic_api_key",
+        secretName: `lgtmoose/tenant/${tenantId}/byo/00000000-0000-4000-8000-00000000000${num}`,
+        fingerprint: `sk-ant-...000${num}`,
+      })
+      .returning({ id: tenantByoCredentials.id });
+    if (tByo === undefined) throw new Error("missing tenant_byo_credentials row");
+
     const [sEvent] = await tx
       .insert(settingEvents)
       .values({
@@ -506,6 +520,7 @@ async function seedTenantData(db: Database, tenantId: string, tag: "a" | "b"): P
       bootstrapId: bootstrap.id,
       learningSyncId: syncRow.id,
       settingEventId: sEvent.id,
+      tenantByoCredentialId: tByo.id,
       tenantDeletionId: tDeletion.id,
       tenantExportId: tExport.id,
       spendRunId,
@@ -1017,6 +1032,13 @@ describe.skipIf(adminUrl === undefined)(
             .where(eq(tenantDeletions.id, seedB.tenantDeletionId))
             .returning({ id: tenantDeletions.id }),
         ).toEqual([]);
+        expect(
+          await tx
+            .update(tenantByoCredentials)
+            .set({ status: "disabled" })
+            .where(eq(tenantByoCredentials.id, seedB.tenantByoCredentialId))
+            .returning({ id: tenantByoCredentials.id }),
+        ).toEqual([]);
 
         // 3. DELETE targeting Tenant B rows affects 0 rows across all 28 tables.
         expect(
@@ -1230,6 +1252,12 @@ describe.skipIf(adminUrl === undefined)(
             .delete(tenantDeletions)
             .where(eq(tenantDeletions.id, seedB.tenantDeletionId))
             .returning({ id: tenantDeletions.id }),
+        ).toEqual([]);
+        expect(
+          await tx
+            .delete(tenantByoCredentials)
+            .where(eq(tenantByoCredentials.id, seedB.tenantByoCredentialId))
+            .returning({ id: tenantByoCredentials.id }),
         ).toEqual([]);
 
         // 4. Cross-tenant INSERT (tenantId: TENANT_B inside TENANT_A tx) is rejected across all 28 tables.
@@ -1592,9 +1620,19 @@ describe.skipIf(adminUrl === undefined)(
                 confirmationWindowEndsAt: new Date("2026-12-20T00:00:00Z"),
               }),
           ],
+          [
+            "tenant_byo_credentials",
+            () =>
+              tx.insert(tenantByoCredentials).values({
+                tenantId: TENANT_B,
+                kind: "anthropic_api_key",
+                secretName: `lgtmoose/tenant/${TENANT_B}/byo/evil`,
+                fingerprint: "sk-ant-...evil",
+              }),
+          ],
         ];
 
-        expect(crossInserts).toHaveLength(31);
+        expect(crossInserts).toHaveLength(32);
         for (const [table, insertOp] of crossInserts) {
           // Use a savepoint per statement so an expected RLS error doesn't abort the outer transaction.
           await tx.execute(sql`savepoint rls_insert_check`);

@@ -30,6 +30,7 @@ import {
   settingEvents,
   settings,
   spendLedger,
+  tenantByoCredentials,
   tenantDeletions,
   tenantExports,
   tenantRepositories,
@@ -531,6 +532,7 @@ export async function purgeTenantRows<
       await deleteTable(tenantRepositories, tenantRepositories.tenantId),
       await deleteTable(dashboardSessions, dashboardSessions.tenantId),
       await deleteTable(tenantExports, tenantExports.tenantId),
+      await deleteTable(tenantByoCredentials, tenantByoCredentials.tenantId),
     ];
     deletedCount = counts.reduce((sum, n) => sum + n, 0);
 
@@ -654,6 +656,11 @@ export async function purgeTenantRows<
         .select({ _: sql`1` })
         .from(tenantExports)
         .where(eq(tenantExports.tenantId, tenantId))
+        .limit(1),
+      tx
+        .select({ _: sql`1` })
+        .from(tenantByoCredentials)
+        .where(eq(tenantByoCredentials.tenantId, tenantId))
         .limit(1),
     ]);
     return remainingChecks.reduce((sum, rows) => sum + rows.length, 0);

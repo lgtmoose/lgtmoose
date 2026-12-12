@@ -33,6 +33,8 @@ import {
   tenantKeyPrefix,
 } from "@lgtmoose/pipeline";
 import { z } from "zod";
+import { redactByoError, type ByoProviderKind } from "@lgtmoose/db";
+import type { ByoBrokerDeps } from "./byo-credentials.js";
 import type { ArtifactStore } from "./ports.js";
 
 /**
@@ -192,6 +194,11 @@ export interface BrokerDeps {
   /** `CredentialProblem` for a provider: 1 with a reason, or 0 when it's fine. */
   problem(providerId: string, value: 0 | 1, reason?: string): void;
   /**
+   * Optional per-tenant BYO encrypted API key and cross-account Bedrock AssumeRole resolver
+   * (`NIC-1554`). Preferred ahead of shared Cloud pool keys when configured.
+   */
+  byo?: ByoBrokerDeps;
+  /**
    * PR authors' own credentials (NIC-1230), when any provider is personal: the personal
    * providers, and how a problem with one person's credential is flagged (per person and
    * provider: never a shared provider's `CredentialProblem` or its alarm).
@@ -269,6 +276,19 @@ export class CredentialUnavailableError extends Error {
   }
 }
 
+/**
+ * Tenant BYO credential failed authentication/AssumeRole and `fallbackToPool` is disabled:
+ * fails closed without falling back to the paid Cloud pool (`NIC-1554`).
+ */
+export class ByoCredentialPausedError extends Error {
+  constructor(providerId: string, credentialId: string, reason: string) {
+    super(
+      `Tenant BYO credential ${credentialId} for ${providerId} is paused: ${redactByoError(reason)}`,
+    );
+    this.name = "Lgtmoose.ByoCredentialPaused";
+  }
+}
+
 const leaseSchema = z
   .object({
     /** Unique to this lease: the object's body is ours only while it names this. */
@@ -313,6 +333,14 @@ export interface HeldLease {
   holder: string;
   /** The secret's version the batch starts with: a refresh left after a later store isn't lost. */
   versionId?: string;
+  /** True when fulfilled by a tenant BYO credential (exempts shared pool charges/limits). */
+  isByo?: boolean;
+  /** Attribution source for provider_usage and billing exemptions. */
+  billingSource?: "byo" | "pool";
+  /** Database ID of the active BYO credential when `isByo` is true. */
+  byoCredentialId?: string;
+  /** Provider kind of the leased BYO credential. */
+  byoKind?: ByoProviderKind;
 }
 
 const tenantIdField = z.string().refine(isTenantKeyId, "not a tenant ID").optional();
@@ -344,6 +372,10 @@ export const releaseEventSchema = batchRefSchema
         slot: z.number().int().min(0),
         holder: z.string().min(16),
         versionId: z.string().optional(),
+        isByo: z.boolean().optional(),
+        billingSource: z.enum(["byo", "pool"]).optional(),
+        byoCredentialId: z.string().uuid().optional(),
+        byoKind: z.enum(["anthropic_api_key", "openai_api_key", "bedrock_assume_role"]).optional(),
       })
       .strict(),
   })
@@ -503,24 +535,126 @@ function unavailable(
   return undefined;
 }
 
+/** Tenant-isolated lease slot key for BYO credentials (exempt from shared pool slots). */
+export function byoLeaseKey(tenantId: string, credentialId: string, slot: number): string {
+  return `${tenantKeyPrefix(tenantId)}${LEASE_PREFIX}byo/${credentialId}/${slot}.json`;
+}
+
 /**
- * Takes one of the credential's slots for a batch. A slot is free when there's no lease object,
- * or its lease has expired, is unreadable, belongs to an earlier attempt of the same batch, or
- * belongs to an execution that's no longer running (stopped by a newer push, say). A slot is
- * taken with a conditional write, so two batches can't both take it. Taking over a stopped
- * holder's slot first stores that holder's refreshed credential, if it left one.
+ * Takes one of the credential's slots for a batch. When an active tenant BYO credential exists
+ * for the provider, prefers it ahead of shared Cloud pool keys (exempting pool limits and pool
+ * charges while enforcing per-tenant BYO concurrency) and fails closed unless `fallbackToPool`
+ * is enabled.
  */
 export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promise<HeldLease> {
   assertCloudSafeBroker(deps);
-  const { providerId, runId, index, executionArn } = acquireEventSchema.parse(event);
+  const { tenantId, providerId, runId, index, executionArn } = acquireEventSchema.parse(event);
   const credential = credentialOf(deps, providerId);
+  const now = deps.now();
+
+  if (deps.byo !== undefined && tenantId !== undefined) {
+    const byoRow = await deps.byo.resolveForProvider(tenantId, providerId, credential);
+    if (byoRow !== undefined) {
+      if (byoRow.status === "error") {
+        if (!byoRow.fallbackToPool) {
+          deps.audit("byo credential paused", {
+            tenantId,
+            providerId,
+            credentialId: byoRow.id,
+            runId,
+            index,
+          });
+          throw new ByoCredentialPausedError(
+            providerId,
+            byoRow.id,
+            byoRow.lastError ?? "previous authentication failure",
+          );
+        }
+        deps.audit("byo credential in error; falling back to pool", {
+          tenantId,
+          providerId,
+          credentialId: byoRow.id,
+          runId,
+          index,
+        });
+      } else {
+        const byoLimit = deps.byo.defaultConcurrency ?? 8;
+        const byoLease: Lease = {
+          holder: deps.newToken(),
+          runId,
+          index,
+          executionArn,
+          versionId: "byo-pending",
+          takenAt: now,
+          expiresAt: now + deps.leaseTtlMs,
+        };
+        const got = await takeSlot(
+          deps,
+          (slot) => byoLeaseKey(tenantId, byoRow.id, slot),
+          byoLimit,
+          byoLease,
+        );
+        if (got === undefined) throw new CredentialBusyError(providerId, byoLimit);
+        const slotKey = byoLeaseKey(tenantId, byoRow.id, got.slot);
+        try {
+          const materialized = await deps.byo.materialize(tenantId, byoRow);
+          await deps.byo.recordVerified(tenantId, byoRow.id);
+          const versionId = materialized.versionId ?? "byo-v1";
+          await deps.store
+            .replaceText(slotKey, JSON.stringify({ ...byoLease, versionId }), got.etag)
+            .catch(() => undefined);
+          deps.audit("byo credential lease taken", {
+            tenantId,
+            providerId,
+            credentialId: byoRow.id,
+            kind: byoRow.kind,
+            runId,
+            index,
+            slot: got.slot,
+            versionId,
+            billingSource: "byo",
+            isByo: true,
+          });
+          return {
+            slot: got.slot,
+            holder: byoLease.holder,
+            versionId,
+            isByo: true,
+            billingSource: "byo",
+            byoCredentialId: byoRow.id,
+            byoKind: byoRow.kind,
+          };
+        } catch (error) {
+          await deps.store.deleteIfMatch(slotKey, got.etag).catch(() => undefined);
+          const reason = error instanceof Error ? error.message : String(error);
+          const paused = !byoRow.fallbackToPool;
+          await deps.byo.recordFailure({
+            tenantId,
+            credential: byoRow,
+            reason,
+            paused,
+          });
+          if (paused) {
+            throw new ByoCredentialPausedError(providerId, byoRow.id, reason);
+          }
+          deps.audit("byo credential failed; falling back to pool", {
+            tenantId,
+            providerId,
+            credentialId: byoRow.id,
+            runId,
+            index,
+          });
+        }
+      }
+    }
+  }
+
   const state = await deps.secrets.describe(credential.secretId);
   const reason = unavailable(state);
   if (reason !== undefined || state.currentVersion === undefined) {
     deps.problem(providerId, 1, reason);
     throw new CredentialUnavailableError(providerId, reason ?? "unknown");
   }
-  const now = deps.now();
   const lease: Lease = {
     holder: deps.newToken(),
     runId,
@@ -755,8 +889,45 @@ export async function releaseLease(
   /** The batch's output, if it wrote one: to tell an auth failure. */
   output: string | undefined,
 ): Promise<void> {
-  const { providerId, runId, index, lease } = releaseEventSchema.parse(event);
+  const { tenantId, providerId, runId, index, lease } = releaseEventSchema.parse(event);
   const credential = credentialOf(deps, providerId);
+
+  if (lease.isByo === true && lease.byoCredentialId !== undefined && tenantId !== undefined) {
+    const key = byoLeaseKey(tenantId, lease.byoCredentialId, lease.slot);
+    const current = await deps.store.getTagged(key);
+    const held = current === undefined ? undefined : parseLease(current.text);
+    const ours =
+      held !== undefined &&
+      held.holder === lease.holder &&
+      held.runId === runId &&
+      held.index === index;
+    const authReason = authFailureReason(output);
+    if (authReason !== undefined && deps.byo !== undefined) {
+      const byoRow = await deps.byo.resolveForProvider(tenantId, providerId, credential);
+      if (byoRow !== undefined) {
+        await deps.byo.recordFailure({
+          tenantId,
+          credential: byoRow,
+          reason: authReason,
+          paused: !byoRow.fallbackToPool,
+        });
+      }
+    }
+    if (ours && current !== undefined) await deps.store.deleteIfMatch(key, current.etag);
+    deps.audit("byo credential lease given back", {
+      tenantId,
+      providerId,
+      credentialId: lease.byoCredentialId,
+      runId,
+      index,
+      slot: lease.slot,
+      held: ours,
+      billingSource: "byo",
+      isByo: true,
+    });
+    return;
+  }
+
   const key = leaseKey(providerId, lease.slot);
   const current = await deps.store.getTagged(key);
   const held = current === undefined ? undefined : parseLease(current.text);
@@ -805,15 +976,19 @@ export async function releaseLease(
   });
 }
 
-/** A batch output whose error is the harness's `auth` failure (`errorText` in the pipeline). */
-function authFailed(output: string | undefined): boolean {
-  if (output === undefined) return false;
+function authFailureReason(output: string | undefined): string | undefined {
+  if (output === undefined) return undefined;
   try {
     const parsed = z.object({ error: z.string() }).safeParse(JSON.parse(output));
-    return parsed.success && parsed.data.error.startsWith("auth:");
+    return parsed.success && parsed.data.error.startsWith("auth:") ? parsed.data.error : undefined;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+/** A batch output whose error is the harness's `auth` failure (`errorText` in the pipeline). */
+function authFailed(output: string | undefined): boolean {
+  return authFailureReason(output) !== undefined;
 }
 
 /** The largest refreshed `auth.json` accepted; real ones are a few KB. */

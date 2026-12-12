@@ -3,8 +3,12 @@ import { KMSClient } from "@aws-sdk/client-kms";
 import { S3Client } from "@aws-sdk/client-s3";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient } from "@aws-sdk/client-sfn";
+import { STSClient } from "@aws-sdk/client-sts";
 import { isCloudModeEnv } from "@lgtmoose/config";
 import { runKeys } from "@lgtmoose/pipeline";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { awsByoSecretStore, drizzleByoBrokerDeps, type ByoBrokerDeps } from "./byo-credentials.js";
+import { databasePool } from "./database.js";
 import {
   CloudBrokerAuthError,
   acquireLease,
@@ -35,8 +39,32 @@ const s3 = new S3Client({});
 const secrets = new SecretsManagerClient({});
 const sfn = new SFNClient({});
 const kms = new KMSClient({});
+const sts = new STSClient({});
 
-function deps(tenantId?: string): BrokerDeps {
+let cachedDb: Promise<ReturnType<typeof drizzle>> | undefined;
+
+async function optionalByoDeps(kmsKeyId: string | undefined): Promise<ByoBrokerDeps | undefined> {
+  const secretArn = process.env.DATABASE_SECRET_ARN?.trim();
+  const dbName = process.env.DATABASE_NAME?.trim();
+  if (!secretArn || !dbName) return undefined;
+  cachedDb ??= databasePool(secrets, secretArn, dbName, 1).then((pool) =>
+    drizzle({ client: pool }),
+  );
+  const db = await cachedDb;
+  const secretStore = awsByoSecretStore({
+    secrets,
+    kms,
+    ...(kmsKeyId === undefined ? {} : { kmsKeyId }),
+  });
+  return drizzleByoBrokerDeps({
+    db,
+    secretStore,
+    sts,
+    log: (message, fields) => logLine(message, { audit: true, ...fields }),
+  });
+}
+
+async function deps(tenantId?: string): Promise<BrokerDeps> {
   const bucket = process.env.ARTIFACT_BUCKET;
   if (!bucket) throw new Error("ARTIFACT_BUCKET is not set.");
   const kmsKeyId = process.env.ARTIFACT_KMS_KEY_ID?.trim() || undefined;
@@ -51,6 +79,7 @@ function deps(tenantId?: string): BrokerDeps {
       "Cloud mode disallows personal providers in the credential broker.",
     );
   }
+  const byo = cloud ? await optionalByoDeps(kmsKeyId) : undefined;
   return {
     cloud,
     store: s3ArtifactStore(s3, bucket, {
@@ -66,6 +95,7 @@ function deps(tenantId?: string): BrokerDeps {
     random: Math.random,
     audit: (event, fields) => logLine(event, { audit: true, ...fields }),
     problem: reportProblem,
+    ...(byo === undefined ? {} : { byo }),
     ...(personalProviders === undefined
       ? {}
       : {
@@ -97,7 +127,7 @@ export async function handler(
   | { wait: boolean }
 > {
   const parsed = brokerEventSchema.parse(event);
-  const broker = deps(parsed.tenantId);
+  const broker = await deps(parsed.tenantId);
   switch (parsed.action) {
     case "acquire":
       return acquireLease(broker, parsed);

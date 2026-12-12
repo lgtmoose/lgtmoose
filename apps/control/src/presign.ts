@@ -160,6 +160,10 @@ export const outcomeEventSchema = z
     last: z.boolean().optional(),
     /** The attempt failed outright (its retries spent): no output to judge. */
     failed: z.boolean().optional(),
+    /** True when the credential broker leased a tenant BYO credential for this attempt. */
+    isByo: z.boolean().optional(),
+    /** Billing attribution source recorded on provider_usage for Cloud pool-charge exemptions. */
+    billingSource: z.enum(["byo", "pool"]).optional(),
   })
   .strict();
 
@@ -182,7 +186,7 @@ export async function checkOutcome(
   },
   event: OutcomeEvent,
 ): Promise<{ fallback: boolean }> {
-  const { tenantId, runId, index, providerId, position, last, failed } =
+  const { tenantId, runId, index, providerId, position, last, failed, isByo, billingSource } =
     outcomeEventSchema.parse(event);
   const effectiveTenant = tenantId ?? DEFAULT_TENANT_ID;
   const hasNext = last !== true;
@@ -205,16 +209,23 @@ export async function checkOutcome(
     index,
     providerId,
     reason,
+    ...(isByo === true || billingSource === "byo" ? { billingSource: "byo", isByo: true } : {}),
   });
   if (position !== undefined && deps.putText !== undefined) {
     const putText = deps.putText.bind(deps);
+    const credential = {
+      kind: "provider" as const,
+      providerId,
+      ...(isByo === true ? { isByo: true } : {}),
+      ...(billingSource === undefined ? {} : { billingSource }),
+    };
     await recordAttempt(
       putText,
       runId,
       index,
       {
         position,
-        credential: { kind: "provider", providerId },
+        credential,
         outcome,
         reason,
         // What the output reported, kept for when a later attempt replaces it (NIC-1467).

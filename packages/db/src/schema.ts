@@ -1476,3 +1476,36 @@ export const tenantDeletions = pgTable(
       .where(sql`${t.status} <> 'cancelled'`),
   ],
 );
+
+/**
+ * Per-tenant encrypted BYO model credentials and cross-account Bedrock AssumeRole metadata (`NIC-1554`).
+ * Plaintext API keys are never persisted here — Secrets Manager holds the KMS-encrypted payload
+ * under `lgtmoose/tenant/<tenantId>/byo/<id>`.
+ */
+export const tenantByoCredentials = pgTable(
+  "tenant_byo_credentials",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
+    kind: text("kind", {
+      enum: ["anthropic_api_key", "openai_api_key", "bedrock_assume_role"],
+    }).notNull(),
+    secretName: text("secret_name").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    roleArn: text("role_arn"),
+    externalId: text("external_id"),
+    region: text("region"),
+    fallbackToPool: boolean("fallback_to_pool").notNull().default(false),
+    status: text("status", { enum: ["active", "error", "disabled"] })
+      .notNull()
+      .default("active"),
+    lastError: text("last_error"),
+    lastVerifiedAt: timestamp("last_verified_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("tenant_byo_credentials_tenant_kind_key").on(t.tenantId, t.kind),
+    index("tenant_byo_credentials_tenant_status_idx").on(t.tenantId, t.status),
+  ],
+);

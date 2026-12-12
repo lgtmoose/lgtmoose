@@ -1335,5 +1335,8 @@ describe("learnings embeddings", () => {
         ),
       );
     expect(JSON.stringify(brokerPolicies)).toContain('"tenant_id"');
+    expect(JSON.stringify(brokerPolicies)).toContain("lgtmoose/tenant/*");
+    expect(JSON.stringify(brokerPolicies)).toContain("sts:AssumeRole");
+    expect(JSON.stringify(brokerPolicies)).toContain("sts:ExternalId");
   }, 120_000);
 });

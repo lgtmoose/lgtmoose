@@ -386,6 +386,13 @@
       "when": 1797066186891,
       "tag": "0055_tenant-deletions",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797069273457,
+      "tag": "0056_tenant-byo-credentials",
+      "breakpoints": true
     }
   ]
 }

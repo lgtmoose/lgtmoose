@@ -1700,6 +1700,34 @@ export class ReviewWorkflow extends Construct {
         }),
       );
     }
+    if (multiTenant) {
+      // Per-tenant BYO model credentials and cross-account Bedrock AssumeRole leasing (NIC-1554):
+      // only `lgtmoose/tenant/*` secrets and STS AssumeRole with a tenant-bound ExternalId.
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"],
+          resources: [
+            Stack.of(this).formatArn({
+              service: "secretsmanager",
+              resource: "secret",
+              resourceName: "lgtmoose/tenant/*",
+              arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+            }),
+          ],
+        }),
+      );
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["sts:AssumeRole"],
+          resources: ["arn:aws:iam::*:role/*"],
+          conditions: {
+            StringLike: { "sts:ExternalId": "lgtmoose-*" },
+          },
+        }),
+      );
+    }
     // Objects that may be missing (a batch's output, a lease given back) read as NoSuchKey.
     fn.addToRolePolicy(listBucket(bucket));
     // ...except for a ChatGPT sign-in, whose refreshed auth.json it stores after checking it's
