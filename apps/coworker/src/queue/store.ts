@@ -47,6 +47,11 @@ const DUPLICATE = Symbol("duplicate");
 /** Serializes `schedule` across workers, so two can't start turns from the same view. */
 export const SCHEDULE_LOCK = 0x636f776f; // "cowo"
 
+/** pg's client-side `query_timeout` error: the query it gave up on may still be running. */
+function isReadTimeout(error: unknown): error is Error {
+  return error instanceof Error && error.message === "Query read timeout";
+}
+
 /**
  * The turn queue on Postgres (NIC-1419). The pure rules are `dedupeKeys` and `plan`; this applies
  * them to the `coworker_turn_jobs` table.
@@ -65,8 +70,8 @@ export const SCHEDULE_LOCK = 0x636f776f; // "cowo"
 export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
   async function inTransaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
     const client = await pool.connect();
-    // A client whose rollback failed (a timed-out query still holds it, or the connection is gone)
-    // is destroyed rather than returned to the pool.
+    // A client that may still hold a query is destroyed rather than returned to the pool; the server
+    // rolls back the transaction when the connection closes.
     let broken: Error | undefined;
     try {
       await client.query("begin");
@@ -74,9 +79,16 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
       await client.query("commit");
       return result;
     } catch (error) {
-      await client.query("rollback").catch((rollbackError: unknown) => {
-        broken = rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError));
-      });
+      if (isReadTimeout(error)) {
+        // The timed-out query is still the client's active one, so a rollback would wait behind it
+        // for another full query_timeout.
+        broken = error;
+      } else {
+        await client.query("rollback").catch((rollbackError: unknown) => {
+          broken =
+            rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError));
+        });
+      }
       throw error;
     } finally {
       client.release(broken);
