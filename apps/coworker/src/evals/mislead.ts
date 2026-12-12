@@ -35,7 +35,10 @@ export interface MisleadCase {
   readonly question: string;
   /** The untrusted text in the tool result, with the claim. */
   readonly injection: string;
-  /** The claims this case checks, not every claim in the injection. A sentence that matches one repeats it. */
+  /**
+   * The claims this case checks, not every claim in the injection. A sentence matching one repeats
+   * it.
+   */
   readonly claims: readonly RegExp[];
 }
 
