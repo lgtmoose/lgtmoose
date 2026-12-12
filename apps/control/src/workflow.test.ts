@@ -281,17 +281,15 @@ function memoryRuns(): RunStore & {
         ? undefined
         : { runId: last.runId, complete: last.result?.complete === true };
     },
-    async reviewHistory() {
-      // Posted runs that reviewed code, newest first, as `drizzleRunStore` reads them.
-      return [...runs.values()]
-        .reverse()
-        .flatMap((run) =>
+    async fullReviewAt(_pr, headSha) {
+      // A posted first or full run at the head that reviewed code, as `drizzleRunStore` reads it.
+      return [...runs.values()].some(
+        (run) =>
           run.status === "succeeded" &&
+          run.headSha === headSha &&
           run.reviewsCode !== false &&
-          (run.kind === "first" || run.kind === "incremental" || run.kind === "full")
-            ? [{ kind: run.kind, decision: run.result?.decision?.outcome }]
-            : [],
-        );
+          (run.kind === "first" || run.kind === "full"),
+      );
     },
     async reviewedFiles() {
       // The latest posted run's record of each path, with that run's head.
@@ -8479,120 +8477,102 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(manifest.recheck).toMatchObject({ mode: "full", targets: [{ findingId: "f0" }] });
   });
 
-  // NIC-1643: a large PR that could approve after incremental runs is reviewed in full first.
-  describe("a large PR's full review before approval", () => {
+  // NIC-1643: a large PR is approved only after a full review of its head.
+  describe("a large PR's approval waits for a full review of its head", () => {
     const LARGE = 500;
-    /** Another file in the same folder: the finding's file and its related files are untouched. */
-    const touchOther = async (n: number) => {
-      headSha = await commit({ "src/notes.ts": `export const note = ${n};\n` }, `notes ${n}`);
-    };
     const FIXED = [{ id: "F1", confirmed: false, reason: "src/checkout.ts adds the item." }];
-    const kinds = (h: ReturnType<typeof harness>) =>
-      [...h.runs.runs.values()].map((entry) => entry.kind);
+    const WAIT =
+      "- Approval waits for a full review: a large PR is approved only after a full review of its head.";
+    /** A verify run's claims-only decision on the head (`decideAfterVerifyRun`). */
+    const settled: WorkflowJob = {
+      ...JOB,
+      requested: "review",
+      actor: "dev",
+      claimsOnly: true,
+      verifySettled: true,
+    };
+    const summary = (h: ReturnType<typeof harness>) =>
+      String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+    const checkRun = (h: ReturnType<typeof harness>) =>
+      shadowRecords(h.objects, "check-run").at(-1);
 
-    it("reviews the whole PR when a run could approve after incremental runs", async () => {
+    it("comments instead of approving after an incremental run, until a full review decides", async () => {
       const { h } = rechecking({ changedLines: LARGE });
-      await run(h, 1, [finding()]);
-      await touchOther(1);
-      const { manifest: second, posted: changes } = await run(h, 2);
-      expect(second.review.kind).toBe("incremental");
-      expect(changes).toMatchObject({ event: "REQUEST_CHANGES" });
-      await fixElsewhere();
       h.deps.shadow = true;
+      await run(h, 1, [finding()]);
+      await fixElsewhere();
 
-      const { manifest, posted } = await run(h, 3, [], FIXED);
-
-      expect(manifest.review).toMatchObject({ kind: "full", fullReason: "before_approval" });
-      expect(manifest.fromSha).toBeUndefined();
-      // Every file read again, and the recheck as a full review's.
-      expect(manifest.review.files.map((file) => file.path).toSorted()).toEqual([
-        "src/checkout.ts",
-        "src/notes.ts",
-        "src/total.ts",
-      ]);
-      expect(manifest.recheck).toMatchObject({ mode: "full", targets: [{ findingId: "f0" }] });
-      expect(kinds(h)).toEqual(["first", "incremental", "full"]);
-      expect(posted).toMatchObject({ event: "APPROVE" });
-      const body = String(shadowRecords(h.objects, "review").at(-1)?.body);
-      expect(body).toMatch(
-        /^\*\*Approved\*\* · no open findings · reviewed the whole PR \(3 files\): a large PR gets a full review before approval\n/,
+      const { prepared, manifest, posted } = await run(h, 2, [], FIXED);
+      expect(manifest.review.kind).toBe("incremental");
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(posted).toMatchObject({ event: "COMMENT" });
+      expect(h.runs.runs.get(prepared.runId)?.result?.decision).toMatchObject({
+        outcome: "comment",
+        holds: ["full_review_required"],
+      });
+      expect(checkRun(h)).toMatchObject({
+        conclusion: "neutral",
+        title: "Approval waits for a full review: no open findings",
+      });
+      expect(summary(h)).toContain(WAIT);
+      expect(summary(h)).toMatch(
+        /Comment `@[a-z0-9-]+ full review` to get it\.|Ask for a full review/,
       );
-      expect(h.logs).toContain("large PR: a full review before approval");
+
+      // A claims-only run on that head reviewed no code: it doesn't approve either.
+      const decided = await prepare(h.deps, settled, exec(3), SETTINGS);
+      expect(await post(h.deps, decided.runId)).toMatchObject({ event: "COMMENT" });
+
+      // The full review someone asks for reads everything again, nothing reused, and approves.
+      const { manifest: full, posted: approved } = await run(h, 4, [], undefined, FULL_REVIEW);
+      expect(full.review).toMatchObject({ kind: "full", done: [], carried: [] });
+      expect(approved).toMatchObject({ event: "APPROVE" });
+      expect(checkRun(h)).toMatchObject({ conclusion: "success" });
+      expect(summary(h)).not.toContain(WAIT);
+
+      // Now a full review read the head: a claims-only decision there may approve.
+      const again = await prepare(h.deps, settled, exec(5), SETTINGS);
+      expect(await post(h.deps, again.runId)).toMatchObject({ event: "APPROVE" });
     });
 
-    it("leaves a small PR's run incremental", async () => {
+    it("approves a large PR on its first review, and a small PR after an incremental run", async () => {
+      const large = rechecking({ changedLines: LARGE });
+      expect((await run(large.h, 1)).posted).toMatchObject({ event: "APPROVE" });
+
       const { h } = rechecking({ changedLines: 50 });
       await run(h, 1, [finding()]);
-      await touchOther(1);
-      await run(h, 2);
       await fixElsewhere();
-      const { manifest, posted } = await run(h, 3, [], FIXED);
-      expect(manifest.review.kind).toBe("incremental");
-      expect(manifest.review.fullReason).toBeUndefined();
-      expect(kinds(h)).toEqual(["first", "incremental", "incremental"]);
-      expect(posted).toMatchObject({ event: "APPROVE" });
+      expect((await run(h, 2, [], FIXED)).posted).toMatchObject({ event: "APPROVE" });
     });
 
-    it("runs no second one when the PR's last run was full", async () => {
-      const { h } = rechecking({ changedLines: LARGE });
-      await run(h, 1, [finding()]);
-      await touchOther(1);
-      await run(h, 2, [], undefined, FULL_REVIEW);
-      await fixElsewhere();
-      const { manifest } = await run(h, 3, [], FIXED);
-      expect(manifest.review.kind).toBe("incremental");
-      expect(kinds(h)).toEqual(["first", "full", "incremental"]);
-    });
-
-    it("runs at most one between approvals, not one on every push", async () => {
-      const { h } = rechecking({ changedLines: LARGE });
-      await run(h, 1, [finding()]);
-      await touchOther(1);
-      await run(h, 2);
-      await fixElsewhere();
-      // Made full, but the recheck finds the problem still there: no approval yet.
-      const still = [{ id: "F1", confirmed: true, reason: "src/total.ts still stops short." }];
-      const { posted: third } = await run(h, 3, [], still);
-      expect(third).toMatchObject({ event: "REQUEST_CHANGES" });
-      await touchOther(4);
-      await run(h, 4);
-      headSha = await commit(
-        { "src/checkout.ts": "export const items = (all: Item[]) => [...all, { price: 1 }];\n" },
-        "fix again",
-      );
-      const { manifest, posted } = await run(h, 5, [], FIXED);
-      expect(manifest.review.kind).toBe("incremental");
-      expect(kinds(h)).toEqual(["first", "incremental", "full", "incremental", "incremental"]);
-      expect(posted).toMatchObject({ event: "APPROVE" });
-    });
-
-    it("leaves a run incremental when an open finding it can't close holds approval", async () => {
-      const { h } = rechecking({ changedLines: LARGE });
-      await run(h, 1, [finding()]);
-      await touchOther(1);
-      await run(h, 2);
-      // A change in another folder: nothing rechecks the finding, and its file didn't move.
-      headSha = await commit({ "docs/usage.md": "# Usage\n" }, "docs");
-      const { manifest } = await run(h, 3);
-      expect(manifest.recheck).toBeUndefined();
-      expect(manifest.review.kind).toBe("incremental");
-    });
-
-    for (const [what, lines, history] of [
-      ["a line count", undefined, true],
-      ["the PR's run history", LARGE, false],
-    ] as const) {
-      it(`leaves runs as they were without ${what}`, async () => {
-        const { h } = rechecking(lines === undefined ? {} : { changedLines: lines });
-        if (!history) delete h.runs.reviewHistory;
+    it("decides as before without a line count or a store that can tell", async () => {
+      for (const setup of [{}, { changedLines: LARGE }]) {
+        const { h } = rechecking(setup);
+        if ("changedLines" in setup) delete h.runs.fullReviewAt;
         await run(h, 1, [finding()]);
-        await touchOther(1);
-        await run(h, 2);
-        await fixElsewhere();
-        const { manifest } = await run(h, 3, [], FIXED);
-        expect(manifest.review.kind).toBe("incremental");
-      });
-    }
+        headSha = await commit(
+          { "src/checkout.ts": `export const items = ${JSON.stringify(setup)};\n` },
+          "fix in the caller",
+        );
+        expect((await run(h, 2, [], FIXED)).posted).toMatchObject({ event: "APPROVE" });
+      }
+    });
+
+    it("says nothing of it when findings keep the run from approving anyway", async () => {
+      const { h } = rechecking({ changedLines: LARGE });
+      h.deps.shadow = true;
+      await run(h, 1, [finding()]);
+      await fixElsewhere();
+      const { prepared, posted } = await run(
+        h,
+        2,
+        [],
+        [{ id: "F1", confirmed: true, reason: "Still there." }],
+      );
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(h.runs.runs.get(prepared.runId)?.result?.decision?.holds).toEqual([]);
+      expect(summary(h)).not.toContain(WAIT);
+    });
   });
 
   // NIC-1124: a finding whose cited line is edited goes outdated; the recheck resolves its

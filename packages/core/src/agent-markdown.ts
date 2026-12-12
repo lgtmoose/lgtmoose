@@ -71,7 +71,8 @@ export type RunOutcome = "approve" | "request_changes" | "comment";
  * What kept a decision from approving, apart from findings (`decide`'s holds): the run didn't
  * review everything, something in the PR may have tried to steer the review, or approving is off.
  */
-export type RunHold = "incomplete" | "prompt_injection" | "approve_disabled";
+export type RunHold =
+  "incomplete" | "prompt_injection" | "approve_disabled" | "full_review_required";
 
 /**
  * A pull request's latest decision: the newest succeeded run that recorded one, as the findings
@@ -188,6 +189,8 @@ const HOLD_MEANING: Record<Exclude<RunHold, "approve_disabled">, string> = {
     "Approval is held: the review didn't finish (some files weren't reviewed), so it can't approve until a review does.",
   prompt_injection:
     "A person must look: something in this pull request may have tried to steer the review (possible prompt injection), so it won't approve.",
+  full_review_required:
+    "Approval waits for a full review: a large pull request is approved only after a full review of its head. Comment `@lgtmoose full review` to get it.",
 };
 
 /**
@@ -212,6 +215,7 @@ function decisionMeaning(decision: RunDecision): string[] {
   const lines: string[] = [];
   if (holds.includes("incomplete")) lines.push(HOLD_MEANING.incomplete);
   if (holds.includes("prompt_injection")) lines.push(HOLD_MEANING.prompt_injection);
+  if (holds.includes("full_review_required")) lines.push(HOLD_MEANING.full_review_required);
   if (decision.decision === "request_changes") lines.push(requested);
   else if (decision.decision === "comment" && shouldFix > 0) {
     lines.push(

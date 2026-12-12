@@ -120,6 +120,7 @@ import { authorDeclineDetail, resolutionHeld, type Permission } from "./thread-p
 import { runBlockers, type RunBlocker } from "./finding-blockers.js";
 import { GraphQlError } from "./threads.js";
 import { assignReviewUnits } from "./review-units.js";
+import { fullReviewRequired, isLargePr } from "./full-before-approval.js";
 
 /** The App's slug, for the `remember` offer; none when it can't be read (no offer then). */
 async function slugOf(github: { slug?: () => Promise<string> }): Promise<{ slug?: string }> {
@@ -369,6 +370,9 @@ const CHECK_TITLE: Record<ReviewEvent, string> = {
   COMMENT: "Reviewed, not approved",
   REQUEST_CHANGES: "Changes requested",
 };
+
+/** The check run's title for a large PR's run that waits for a full review (NIC-1643). */
+const WAITING_FOR_FULL_REVIEW_TITLE = "Approval waits for a full review";
 
 function withoutUndefined<T extends object>(
   value: T,
@@ -2413,8 +2417,22 @@ async function postRun(
     const verifyBlocking = (await deps.findings.openVerifyBlocking?.(run.pullRequestId)) ?? 0;
     // The handle the summary's footer names (NIC-1119): the slug, else the first alias, else none.
     const handle = await commandHandle(deps, github);
+    // A large PR is approved only after a full review of its head (NIC-1643). A claims-only run
+    // never counts as one. A manifest from before the setting has no limit: no wait, as before.
+    const largeLines = prepared.config.review.full_before_approval_lines ?? 0;
+    const fullRun = manifest.reviewedBefore === undefined && prepared.kind === "full";
+    const waitsForFull = fullReviewRequired({
+      changedLines: prepared.pr.changedLines,
+      largeLines,
+      fullRun,
+      readBefore:
+        fullRun || !isLargePr(prepared.pr.changedLines, largeLines)
+          ? undefined
+          : await deps.runs.fullReviewAt?.(run.pullRequestId, prepared.pr.headSha),
+    });
     const finish = (open: typeof earlier.open) =>
       finishReview(repo, reviewed, outcomes, latest.headSha, {
+        ...(waitsForFull ? { fullReviewRequired: true } : {}),
         ...(tickets === undefined ? {} : { tickets }),
         ...(checks === undefined ? {} : { checks }),
         ...(verifyBlocking === 0 ? {} : { verifyBlocking }),
@@ -2956,7 +2974,10 @@ async function postRun(
       return WAITING_ON_AUTHOR_TITLE;
     }
     // With the open findings' counts (NIC-1639), such as "Changes requested: 2 blocking findings".
-    return `${CHECK_TITLE[decision.event]}: ${openFindingsText(report.openCounts)}`;
+    const title = decision.holds.includes("full_review_required")
+      ? WAITING_FOR_FULL_REVIEW_TITLE
+      : CHECK_TITLE[decision.event];
+    return `${title}: ${openFindingsText(report.openCounts)}`;
   };
   const writeCheckRun = async () => {
     if (decision.conclusion === undefined || progress.checkRun) return;

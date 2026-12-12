@@ -126,6 +126,37 @@ describe("decide", () => {
     });
   });
 
+  // NIC-1643: a large PR's head that no full review has read.
+  describe("a full review required", () => {
+    const waiting = { ...CLEAN, fullReviewRequired: true };
+
+    it("comments instead of approving, with the pending label and a neutral check", () => {
+      expect(decide(open("nit"), waiting, config())).toEqual({
+        outcome: "comment",
+        event: "COMMENT",
+        label: "needs-review",
+        conclusion: "neutral",
+        holds: ["full_review_required"],
+        counts: { blocking: 0, should_fix: 0, nit: 1 },
+      });
+      expect(decide(open(), waiting, config({ approve: false })).holds).toEqual([
+        "approve_disabled",
+        "full_review_required",
+      ]);
+    });
+
+    it("is listed only when it's what keeps the run from approving", () => {
+      expect(decide(open("blocking"), waiting, config()).holds).toEqual([]);
+      expect(decide(open("should_fix"), waiting, config())).toMatchObject({
+        conclusion: "neutral",
+        holds: [],
+      });
+      expect(decide(open(), { ...waiting, complete: false }, config()).holds).toEqual([
+        "incomplete",
+      ]);
+    });
+  });
+
   describe("gate.approve: false", () => {
     const noApprove = config({ approve: false });
 

@@ -1,6 +1,5 @@
 import type { AuthorCredentialLookup } from "./author-credentials.js";
 import type { Carried } from "./job.js";
-import type { ReviewHistoryEntry } from "./full-before-approval.js";
 import type { Budgets, RuntimeProvider } from "@lgtmoose/config";
 import type {
   Finding,
@@ -339,11 +338,11 @@ export interface RunStore {
    */
   takingReplies(runId: string): Promise<void>;
   /**
-   * The PR's succeeded runs that reviewed code (not claims-only, not stopped by a spend cap),
-   * newest first, at most `REVIEW_HISTORY_LIMIT`: their kind and decision, for a large PR's full
-   * review before approval (NIC-1643). Optional: without it, no run is made full for that.
+   * Whether a posted run read the whole PR at `headSha` (NIC-1643): a succeeded `first` or `full`
+   * run there that reviewed code (not a claims-only run) and no spend cap stopped. A large PR is
+   * approved only then. Optional: without it, no decision waits for a full review.
    */
-  reviewHistory?(pullRequestId: string): Promise<ReviewHistoryEntry[]>;
+  fullReviewAt?(pullRequestId: string, headSha: string): Promise<boolean>;
   /** Records what the run reviews: how many files, and whether only since `fromSha`. */
   setPlan(
     runId: string,

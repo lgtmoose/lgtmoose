@@ -344,37 +344,34 @@ describe("drizzleRunStore", () => {
     expect(await store.headReview?.(first.pullRequestId, "f".repeat(40))).toBeUndefined();
   });
 
-  it("reads the PR's posted code runs, newest first, for a full review before approval (NIC-1643)", async () => {
-    const shape = [
-      { kind: "first", decision: "request_changes" },
-      { kind: "incremental", decision: null },
-      // A claims-only run, a capped run and a failed one didn't review code as their kind says.
-      { kind: "incremental", decision: "approve", reviewsCode: false },
-      { kind: "incremental", decision: "approve", spendCap: "pr_cost" },
-      { kind: "full", decision: "approve", status: "failed" },
-      { kind: "full", decision: "comment" },
+  it("says whether a full review read a head, for a large PR's approval (NIC-1643)", async () => {
+    const head = "c".repeat(40);
+    const rows = [
+      // A claims-only run, a capped one, a failed one and an incremental one don't count.
+      { kind: "full", reviewsCode: false },
+      { kind: "full", spendCap: "pr_cost" },
+      { kind: "first", status: "failed" },
+      { kind: "incremental" },
     ] as const;
     let pullRequestId = "";
-    for (const [i, row] of shape.entries()) {
-      const run = await start(`arn:exec:1643-${i}`, 1643);
+    const add = async (i: number, row: (typeof rows)[number] | { kind: "first" | "full" }) => {
+      const run = await start(`arn:exec:1643-${i}`, 1643, head);
       pullRequestId = run.pullRequestId;
       await db
         .update(reviewRuns)
         .set({
           status: "status" in row ? row.status : "succeeded",
           kind: row.kind,
-          decision: row.decision,
           reviewsCode: "reviewsCode" in row ? row.reviewsCode : true,
           spendCap: "spendCap" in row ? row.spendCap : null,
-          createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
         })
         .where(eq(reviewRuns.id, run.runId));
-    }
-    expect(await store.reviewHistory?.(pullRequestId)).toEqual([
-      { kind: "full", decision: "comment" },
-      { kind: "incremental", decision: undefined },
-      { kind: "first", decision: "request_changes" },
-    ]);
+    };
+    for (const [i, row] of rows.entries()) await add(i, row);
+    expect(await store.fullReviewAt?.(pullRequestId, head)).toBe(false);
+    await add(rows.length, { kind: "full" });
+    expect(await store.fullReviewAt?.(pullRequestId, head)).toBe(true);
+    expect(await store.fullReviewAt?.(pullRequestId, "d".repeat(40))).toBe(false);
   });
 
   it("records a run that posted even if it was superseded while posting", async () => {

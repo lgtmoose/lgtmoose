@@ -201,7 +201,7 @@
         },
         "full_before_approval_lines": {
           "default": 400,
-          "description": "A PR that changes at least this many lines (additions plus deletions, as GitHub counts them) is large. When a run on a large PR could approve it after incremental runs since its last full review, it reviews the whole PR instead, at most once between approvals. 0 turns this off.",
+          "description": "A PR that changes at least this many lines (additions plus deletions, as GitHub counts them) is large: it is approved only after a full review (its first review, or full review) of its head. A run that would otherwise approve it comments instead and says to comment @lgtmoose full review. 0 turns this off.",
           "type": "integer",
           "minimum": 0,
           "maximum": 1000000

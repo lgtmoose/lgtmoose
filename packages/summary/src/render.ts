@@ -102,11 +102,6 @@ export interface SummaryCoverage {
    * run read. Left out: not known.
    */
   prFiles?: number;
-  /**
-   * Full only: why a run that could have been incremental read the whole PR (NIC-1643).
-   * `before_approval`: a large PR gets a full review before it can approve.
-   */
-  reason?: "before_approval";
 }
 
 export interface SummaryInput {
@@ -169,6 +164,11 @@ export interface SummaryInput {
    */
   commandHandle?: string;
   /**
+   * A large PR whose head no full review has read (NIC-1643): the run didn't approve, and the
+   * header says a full review decides, naming the command with `commandHandle`.
+   */
+  awaitsFullReview?: boolean;
+  /**
    * How many of the PR's findings were retired from shadow mode since its last full review
    * (NIC-1141): never posted, so they no longer count. The note asks for a full review.
    */
@@ -213,6 +213,15 @@ function renderShadowRetired(
       ? `comment \`@${slug} full review\``
       : "ask for a full review";
   return `_${which}; ${command} to raise any that still apply._`;
+}
+
+/** What a run held for a full review says (NIC-1643), with the App's real handle when known. */
+function fullReviewWaitText(slug: string | undefined): string {
+  const command =
+    slug !== undefined && SLUG.test(slug)
+      ? `Comment \`@${slug} full review\` to get it.`
+      : "Ask for a full review to get it.";
+  return `Approval waits for a full review: a large PR is approved only after a full review of its head. ${command}`;
 }
 
 /** The most learning IDs listed in the summary; the rest are counted. */
@@ -451,12 +460,7 @@ function filesOf(read: number, total: number | undefined): string {
 function coverageText(coverage: SummaryCoverage, files: readonly FileDiff[]): string {
   if (coverage.kind === "recheck")
     return "decided again on a commit reviewed before, no code reviewed";
-  if (coverage.kind === "full") {
-    const whole = `reviewed the whole PR (${count(files.length, "file")})`;
-    return coverage.reason === "before_approval"
-      ? `${whole}: a large PR gets a full review before approval`
-      : whole;
-  }
+  if (coverage.kind === "full") return `reviewed the whole PR (${count(files.length, "file")})`;
   const since = coverage.since === undefined ? "the last review" : shortSha(coverage.since);
   return `reviewed the changes since ${since} (${filesOf(files.length, coverage.prFiles)})`;
 }
@@ -486,6 +490,8 @@ function renderHeader(input: SummaryInput): string {
   const lines = [renderHeadline(input), ""];
   // Top-level items: `bullets` indents them for a parent item, and here there's none.
   lines.push(...bullets(input.decision.reasons ?? [], REASON_LIMIT).map((line) => line.slice(2)));
+  // Fixed text and a checked slug: not escaped, so the command shows as code.
+  if (input.awaitsFullReview === true) lines.push(`- ${fullReviewWaitText(input.commandHandle)}`);
   const label = input.decision.label;
   lines.push(
     label === undefined

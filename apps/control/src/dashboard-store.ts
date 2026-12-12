@@ -281,7 +281,12 @@ function decidedFields(row: {
   };
 }
 
-const HOLDS: readonly RunHold[] = ["incomplete", "prompt_injection", "approve_disabled"];
+const HOLDS: readonly RunHold[] = [
+  "incomplete",
+  "prompt_injection",
+  "approve_disabled",
+  "full_review_required",
+];
 
 /**
  * Stored holds, when every one is a hold we know; undefined when none were kept (a run from

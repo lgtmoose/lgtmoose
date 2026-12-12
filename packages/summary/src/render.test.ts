@@ -211,12 +211,15 @@ describe("renderSummary", () => {
     );
   });
 
-  // NIC-1643: a large PR's full review before approval says why it read everything.
-  it("says why a full review ran before approval on a large PR", () => {
-    const text = renderSummary(input({ coverage: { kind: "full", reason: "before_approval" } }));
-    expect(text).toContain(
-      "· reviewed the whole PR (5 files): a large PR gets a full review before approval\n",
-    );
+  // NIC-1643: a large PR's run that waits for a full review says how to ask for one.
+  it("says approval waits for a full review, naming the command when the handle is known", () => {
+    const wait =
+      "- Approval waits for a full review: a large PR is approved only after a full review of its head.";
+    const named = renderSummary(input({ awaitsFullReview: true, commandHandle: "moose-bot" }));
+    expect(named).toContain(`\n${wait} Comment \`@moose-bot full review\` to get it.\n`);
+    const bare = renderSummary(input({ awaitsFullReview: true, commandHandle: "not a slug!" }));
+    expect(bare).toContain(`\n${wait} Ask for a full review to get it.\n`);
+    expect(renderSummary(input())).not.toContain("Approval waits");
   });
 
   it("says an incremental run read only the changes since the last reviewed commit", () => {
