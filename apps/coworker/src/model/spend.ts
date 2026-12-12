@@ -358,15 +358,16 @@ export async function forgetOldSpendAskers(
   }
   let total = 0;
   for (;;) {
-    // Postgres steps back calendar months and keeps the day within the month: 31 March less a
-    // month is 28 or 29 February.
+    // Steps back calendar months in UTC, whatever the session's time zone, and keeps the day
+    // within the month: 31 March less a month is 28 or 29 February.
     const blanked =
       (
         await pool.query(
           `update coworker_spend set user_id = null where id in
              (select id from coworker_spend
               where user_id is not null
-                and created_at < $1::timestamptz - make_interval(months => ${SPEND_ASKER_MONTHS})
+                and created_at < (($1::timestamptz at time zone 'UTC')
+                  - make_interval(months => ${SPEND_ASKER_MONTHS})) at time zone 'UTC'
               limit $2)`,
           [now, batchSize],
         )

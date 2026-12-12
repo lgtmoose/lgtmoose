@@ -4,11 +4,17 @@ What the LGTMoose coworker reads when someone asks it something, what it keeps a
 
 ## What it reads
 
-The coworker reads only when someone asks it: a mention in a channel where an admin turned it on, or a DM. For each question it reads:
+The coworker reads only when someone asks it: a mention in a channel, or a DM. First it reads:
+
+- the asker's Slack profile: their email, to find them in the people list, and whether they are a guest or from another workspace;
+- the channel's details: whether it is private, and whether it is shared with another workspace.
+
+It reads these before it checks whether an admin turned it on in the channel. So a mention in a channel where it is off is read this far, then refused. When it may answer, it also reads:
 
 - the question and its thread, from Slack, by the message's id;
-- the channel's details: whether it is private, and whether it is shared with another workspace;
-- the asker's Slack profile: their email, to find them in the people list, and whether they are a guest or from another workspace.
+- everyone in the channel, and each member's profile (email, guest or not, workspace), to check that everyone who can see the thread may see the answer.
+
+It keeps profiles in memory for a minute, never in its database.
 
 The question and its thread go to the model provider for that turn (`coworker.model.provider`: Anthropic's API or Amazon Bedrock), under that provider's terms. A tool the model calls gets the arguments the model gives it. The coworker's own database and logs never hold the text.
 
@@ -22,7 +28,8 @@ In its database:
 | The tool audit log | When they called which tool, the arguments' names (never their values), the outcome | `coworker.auditRetentionDays`, 90 days by default                                         |
 | Run records        | Their Slack user id and the tools a turn may call                                   | Until the turn's token expires, and at most a day more                                    |
 | Spend rows         | Their Slack user id, the channel, and what each turn cost                           | The user id is blanked after 13 months; the cost and channel stay, so totals still add up |
-| The turn queue     | Slack ids of the asker, the channel, the thread and the message                     | 7 days from the question, once the turn has ended                                         |
+| The turn queue     | Slack ids of the asker, the channel, the thread and the message                     | About a week from the question, once the turn has ended                                   |
+| The export queue   | The Slack user id of an admin who asked for a spend CSV                             | Until the CSV is sent, and at most an hour                                                |
 | Channel switches   | Who turned the coworker on in a channel, and who paused it everywhere               | While it is on in that channel, and while it is paused                                    |
 
 A daily job deletes and blanks rows as they age.
@@ -33,4 +40,8 @@ Its logs in CloudWatch name Slack user and channel ids in some lines, never mess
 
 - **Backups.** The database is backed up daily, and each backup is kept 7 days. A row deleted or blanked today is gone from every backup within 7 days.
 - **Removing the coworker.** `lgtmoose destroy` keeps a final snapshot of the database until you delete it. `lgtmoose destroy --purge` doesn't keep one.
-- **In Slack.** The coworker's replies, and the spend CSV files it sends admins, stay in Slack under your workspace's retention settings.
+- **In Slack.** These stay in Slack under your workspace's retention settings, after the coworker's own copy is gone:
+  - the coworker's replies;
+  - the spend CSV files it sends admins;
+  - the weekly spend summary in `coworker.alertChannel`, which names the top people by cost;
+  - the notes there that name the admin who paused or resumed it.

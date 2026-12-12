@@ -272,4 +272,29 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     expect(left.rows.every((row) => row.cost_usd === 0.5)).toBe(true);
     expect(await forgetOldSpendAskers(pool, { now })).toBe(0);
   });
+
+  it("counts the 13 months in UTC in a session in another time zone (NIC-1696)", async () => {
+    // New York is on daylight time on 31 March and on standard time on 28 February, an hour apart.
+    const eastern = new pg.Pool({
+      connectionString: databaseUrl,
+      options: "-c timezone=America/New_York",
+    });
+    onTestFinished(() => eastern.end());
+    for (const [createdAt, userId] of [
+      ["2026-02-28T11:59:59.000Z", "U-just-past"],
+      ["2026-02-28T12:00:01.000Z", "U-just-within"],
+    ]) {
+      await pool.query(
+        `insert into coworker_spend (period, workspace_id, channel_id, user_id, reserved_usd, created_at)
+         values ('2026-02', 'T1', 'C-general', $2, 1, $1)`,
+        [createdAt, userId],
+      );
+    }
+    const now = new Date("2027-03-31T12:00:00.000Z");
+    expect(await forgetOldSpendAskers(eastern, { now })).toBe(1);
+    const left = await pool.query<{ user_id: string | null }>(
+      "select user_id from coworker_spend order by created_at",
+    );
+    expect(left.rows.map((row) => row.user_id)).toEqual([null, "U-just-within"]);
+  });
 });

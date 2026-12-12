@@ -428,8 +428,9 @@ export class CoworkerStack extends Stack {
     chatEndpoint.node.addDependency(this.migrations);
 
     // The daily prune (NIC-1425, NIC-1629): the tool gateway's expired runs, audit rows past
-    // `coworker.auditRetentionDays`, and the turn queue's finished jobs and old dedupe keys.
-    // Deletes run in batches, so it can run while turns do.
+    // `coworker.auditRetentionDays`, and the turn queue's finished jobs and old dedupe keys; and it
+    // blanks the asker on spend rows older than 13 months (NIC-1696). It works in batches, so it
+    // can run while turns do.
     const prune = lgtmooseFunction(this, "PruneFunction", {
       entry: PRUNE_HANDLER,
       timeout: Duration.minutes(5),
