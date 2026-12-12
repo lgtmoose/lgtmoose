@@ -192,7 +192,6 @@ function harness(setup: Setup = {}) {
     comments: async () => [],
     ...(setup.repoConfig === undefined ? {} : { fileAt: async () => setup.repoConfig }),
   };
-  const tag = `<!-- ${CREDENTIALS_NOTICE_MARKER} -->`;
   const poster = {
     async completeCheckRun(_pull: unknown, input: CheckRunInput) {
       if (setup.postsFail === true) throw new Error("GitHub 502");
@@ -201,9 +200,12 @@ function harness(setup: Setup = {}) {
     },
     async upsertSummaryComment(_pull: unknown, body: string, id?: number, marker?: string) {
       if (setup.postsFail === true) throw new Error("GitHub 502");
-      const full = marker === undefined ? body : `${body}\n\n<!-- ${marker} -->`;
+      const markerTag = marker === undefined ? undefined : `<!-- ${marker} -->`;
+      const full = markerTag === undefined ? body : `${body}\n\n${markerTag}`;
       const found =
-        id ?? [...comments.values()].find((c) => marker !== undefined && c.body.includes(tag))?.id;
+        id ??
+        [...comments.values()].find((c) => markerTag !== undefined && c.body.includes(markerTag))
+          ?.id;
       if (found !== undefined) {
         comments.set(found, { id: found, body: full });
         commentWrites.push({ id: found, created: false });
@@ -219,10 +221,11 @@ function harness(setup: Setup = {}) {
         setup.removedLabels?.push(name);
       },
     }),
-    async editMarkedComment(_pull: unknown, _marker: string, body: string) {
-      const found = [...comments.values()].find((c) => c.body.includes(tag));
+    async editMarkedComment(_pull: unknown, marker: string, body: string) {
+      const markerTag = `<!-- ${marker} -->`;
+      const found = [...comments.values()].find((c) => c.body.includes(markerTag));
       if (found === undefined) return "none" as const;
-      comments.set(found.id, { id: found.id, body: `${body}\n\n${tag}` });
+      comments.set(found.id, { id: found.id, body: `${body}\n\n${markerTag}` });
       return "edited" as const;
     },
   } as unknown as Poster;
@@ -1373,5 +1376,182 @@ describe("provider tuning in the batch inputs (NIC-1469)", () => {
       h.objects.get(runKeys(runId(1)).batchInput(first?.index ?? -1)) ?? "{}",
     );
     expect(input).not.toHaveProperty("providers");
+  });
+});
+
+describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
+  it("halts before cloning or calling models, posts one polite deduped PR comment, and does not spam redeliveries", async () => {
+    const { budgetsSchema } = await import("@lgtmoose/config");
+    const h = harness({ stored: ["codex"] });
+    let cloned = false;
+    h.deps.clone = async () => {
+      cloned = true;
+      throw new Error("unexpected clone");
+    };
+    const snap = {
+      prDayRuns: 0,
+      prDayUsd: 0,
+      dayUsd: 25,
+      repoMonthUsd: 0,
+      monthUsd: 25,
+      averageBatchUsd: undefined,
+    };
+    h.deps.spend = {
+      budgets: budgetsSchema.parse({}),
+      store: {
+        snapshot: async () => snap,
+        extend: async () => ({ settled: false, dispatched: [] }),
+        reserve: async (_runId, _target, _now, decide) => ({
+          snapshot: snap,
+          decision: decide(snap),
+        }),
+        reserveVerify: async () => ({ reserved: false, repoMonthUsd: 0 }),
+        settle: async () => undefined,
+        unsettled: async () => [],
+        markCapped: async () => undefined,
+        lastCapped: async () => undefined,
+        monthTotals: async () => ({ monthUsd: 25, repos: new Map() }),
+      },
+      tenantBudgets: async () => ({ dailyUsd: 25, monthlyUsd: 150 }),
+    };
+
+    const first = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(first).toEqual({ runId: runId(1), superseded: true, batches: [] });
+    expect(cloned).toBe(false);
+    expect(h.turnedAway).toEqual(["spend_cap"]);
+    expect([...h.comments.values()]).toHaveLength(1);
+    expect([...h.comments.values()][0]?.body).toContain("daily review budget ($25.00)");
+    expect([...h.comments.values()][0]?.body).toContain("No model calls were run");
+    expect([...h.comments.values()][0]?.body).toContain("UTC");
+
+    // Redelivery / subsequent run hits S3 notice cache -> zero new comments or GitHub mutations.
+    const second = await prepare(
+      h.deps,
+      job({ eventAt: "2026-12-11T10:01:00Z" }),
+      EXECUTION,
+      settings(),
+    );
+    expect(second).toEqual({ runId: runId(2), superseded: true, batches: [] });
+    expect(cloned).toBe(false);
+    expect([...h.comments.values()]).toHaveLength(1);
+    expect(h.commentWrites).toHaveLength(1);
+
+    // Even if S3 cache expires, editMarkedComment updates the existing comment rather than creating a second one.
+    h.objects.clear();
+    const third = await prepare(
+      h.deps,
+      job({ eventAt: "2026-12-11T10:02:00Z" }),
+      EXECUTION,
+      settings(),
+    );
+    expect(third).toEqual({ runId: runId(3), superseded: true, batches: [] });
+    expect([...h.comments.values()]).toHaveLength(1);
+    expect(h.commentWrites).toHaveLength(1);
+
+    // Raising the limit mid-window updates the existing marked PR comment in place rather than staying stale.
+    const bumpedSnap = { ...snap, dayUsd: 35, monthUsd: 35 };
+    h.deps.spend = {
+      ...h.deps.spend,
+      store: {
+        ...h.deps.spend.store,
+        snapshot: async () => bumpedSnap,
+      },
+      tenantBudgets: async () => ({ dailyUsd: 35, monthlyUsd: 150 }),
+    };
+    const fourth = await prepare(
+      h.deps,
+      job({ eventAt: "2026-12-11T10:03:00Z" }),
+      EXECUTION,
+      settings(),
+    );
+    expect(fourth).toEqual({ runId: runId(4), superseded: true, batches: [] });
+    expect([...h.comments.values()]).toHaveLength(1);
+    expect([...h.comments.values()][0]?.body).toContain("daily review budget ($35.00)");
+  });
+
+  it("keeps self-hosted budgets.monthlyUsd on the standard monthly spend-cap path without posting tenant notices", async () => {
+    const { budgetsSchema } = await import("@lgtmoose/config");
+    const h = harness({ stored: ["codex"] });
+    const marked: string[] = [];
+    const snap = {
+      prDayRuns: 0,
+      prDayUsd: 0,
+      dayUsd: 50,
+      repoMonthUsd: 50,
+      monthUsd: 50,
+      averageBatchUsd: undefined,
+    };
+    h.deps.spend = {
+      budgets: budgetsSchema.parse({ monthlyUsd: 50 }),
+      store: {
+        snapshot: async () => snap,
+        extend: async () => ({ settled: false, dispatched: [] }),
+        reserve: async (_runId, _target, _now, decide) => ({
+          snapshot: snap,
+          decision: decide(snap),
+        }),
+        reserveVerify: async () => ({ reserved: false, repoMonthUsd: 0 }),
+        settle: async () => undefined,
+        unsettled: async () => [],
+        markCapped: async (_runId, kind) => void marked.push(kind),
+        lastCapped: async () => undefined,
+        monthTotals: async () => ({ monthUsd: 50, repos: new Map() }),
+      },
+      tenantBudgets: async () => ({}),
+    };
+
+    const output = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(output.superseded).toBe(false);
+    expect(marked).toEqual(["monthly"]);
+    expect([...h.comments.values()]).toEqual([]);
+  });
+
+  it("enforces tenant monthly review-unit budget before any model call", async () => {
+    const { budgetsSchema } = await import("@lgtmoose/config");
+    const h = harness({ stored: ["codex"] });
+    let cloned = false;
+    h.deps.clone = async () => {
+      cloned = true;
+      throw new Error("unexpected clone");
+    };
+    const zeroSnap = {
+      prDayRuns: 0,
+      prDayUsd: 0,
+      dayUsd: 0,
+      repoMonthUsd: 0,
+      monthUsd: 0,
+      averageBatchUsd: undefined,
+    };
+    h.deps.spend = {
+      budgets: budgetsSchema.parse({}),
+      store: {
+        snapshot: async () => zeroSnap,
+        extend: async () => ({ settled: false, dispatched: [] }),
+        reserve: async (_runId, _target, _now, decide) => ({
+          snapshot: zeroSnap,
+          decision: decide(zeroSnap),
+        }),
+        reserveVerify: async () => ({ reserved: false, repoMonthUsd: 0 }),
+        settle: async () => undefined,
+        unsettled: async () => [],
+        markCapped: async () => undefined,
+        lastCapped: async () => undefined,
+        monthTotals: async () => ({ monthUsd: 0, repos: new Map() }),
+      },
+      tenantBudgets: async () => ({ monthlyReviewUnits: 100 }),
+      tenantUsage: async () => ({
+        dayUsd: 0,
+        monthUsd: 0,
+        dayReviewUnits: 4,
+        monthReviewUnits: 100,
+      }),
+    };
+
+    const halted = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(halted).toEqual({ runId: runId(1), superseded: true, batches: [] });
+    expect(cloned).toBe(false);
+    expect(h.turnedAway).toEqual(["spend_cap"]);
+    expect([...h.comments.values()]).toHaveLength(1);
+    expect([...h.comments.values()][0]?.body).toContain("monthly review budget (100 review units)");
   });
 });

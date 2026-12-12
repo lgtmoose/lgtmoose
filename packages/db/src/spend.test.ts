@@ -290,4 +290,25 @@ describe("postgresSpend", () => {
     const stale = await spend.unsettled(new Date(Date.now() + 60_000), 1000);
     expect(stale.some((row) => [first, second, third].includes(row.runId))).toBe(false);
   });
+
+  it("tracks UTC dayUsd and monthUsd in snapshot and dayTotals", async () => {
+    const dayTwo = new Date("2026-11-16T10:00:00Z");
+    const target = { repo: "acme/daily-rollup", prNumber: 8 };
+    const dayOneRun = await newRun("acme/daily-rollup", 8);
+    await spend.reserve(dayOneRun.runId, target, NOW, () => ({ costUsd: 1.5, batches: 1 }));
+    const dayTwoRun = await newRun("acme/daily-rollup", 8);
+    await spend.reserve(dayTwoRun.runId, target, dayTwo, () => ({ costUsd: 2.25, batches: 1 }));
+
+    const snapDay2 = await spend.snapshot(target, dayTwo);
+    expect(snapDay2.dayUsd).toBe(2.25);
+    expect(snapDay2.monthUsd).toBeGreaterThanOrEqual(3.75);
+
+    const totalsDay2 = await spend.dayTotals(dayTwo);
+    expect(totalsDay2).toMatchObject({
+      day: "2026-11-16",
+      month: "2026-11",
+      dayUsd: 2.25,
+    });
+    expect(totalsDay2.monthUsd).toBeGreaterThanOrEqual(3.75);
+  });
 });

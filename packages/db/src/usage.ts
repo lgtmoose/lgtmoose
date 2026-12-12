@@ -359,6 +359,168 @@ export async function summarizeProviderUsage(
   });
 }
 
+export interface RunUsageRollup {
+  runId: string;
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  reviewUnits: number;
+  batches: number;
+  byProvider: ProviderUsageTotals[];
+}
+
+/** Per-review usage rollup (`costUsd`, tokens, `reviewUnits`, per-provider breakdown) scoped by tenant. */
+export async function runUsageRollup(
+  db: Database,
+  runId: string,
+  tenantId: string = DEFAULT_TENANT_ID,
+): Promise<RunUsageRollup> {
+  assertTenantId(tenantId);
+  return withTenant(db, tenantId, async (tx) => {
+    const rows = await tx
+      .select({
+        providerId: providerUsage.providerId,
+        batches: sql<number>`count(*) filter (where ${PRODUCED_OUTPUT_SQL})`,
+        inputTokens: sql<number>`coalesce(sum(${providerUsage.inputTokens}), 0)`,
+        outputTokens: sql<number>`coalesce(sum(${providerUsage.outputTokens}), 0)`,
+        cacheReadTokens: sql<number>`coalesce(sum(nullif(${providerUsage.details}->>'cacheReadTokens', '')::integer), 0)`,
+        cacheWriteTokens: sql<number>`coalesce(sum(nullif(${providerUsage.details}->>'cacheWriteTokens', '')::integer), 0)`,
+        costUsd: sql<string>`coalesce(sum(${providerUsage.costUsd}), 0)`,
+        reviewUnits: sql<string>`coalesce(sum(${providerUsage.reviewUnits}), 0)`,
+        limitHits: sql<number>`count(*) filter (where ${providerUsage.limitHit})`,
+        fallbacks: sql<number>`count(*) filter (where ${providerUsage.fellBackTo} is not null)`,
+      })
+      .from(providerUsage)
+      .where(and(eq(providerUsage.tenantId, tenantId), eq(providerUsage.runId, runId)))
+      .groupBy(providerUsage.providerId)
+      .orderBy(providerUsage.providerId);
+
+    const byProvider = rows.map((row) => ({
+      providerId: row.providerId,
+      batches: Number(row.batches),
+      inputTokens: Number(row.inputTokens),
+      outputTokens: Number(row.outputTokens),
+      costUsd: Number(row.costUsd),
+      reviewUnits: normalizeReviewUnits(Number(row.reviewUnits)),
+      limitHits: Number(row.limitHits),
+      fallbacks: Number(row.fallbacks),
+    }));
+
+    return {
+      runId,
+      costUsd: byProvider.reduce((sum, entry) => sum + entry.costUsd, 0),
+      inputTokens: byProvider.reduce((sum, entry) => sum + entry.inputTokens, 0),
+      outputTokens: byProvider.reduce((sum, entry) => sum + entry.outputTokens, 0),
+      cacheReadTokens: rows.reduce((sum, row) => sum + Number(row.cacheReadTokens), 0),
+      cacheWriteTokens: rows.reduce((sum, row) => sum + Number(row.cacheWriteTokens), 0),
+      reviewUnits: normalizeReviewUnits(
+        byProvider.reduce((sum, entry) => sum + entry.reviewUnits, 0),
+      ),
+      batches: byProvider.reduce((sum, entry) => sum + entry.batches, 0),
+      byProvider,
+    };
+  });
+}
+
+export interface TenantWindowUsageRollup {
+  window: string;
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  reviewUnits: number;
+  batches: number;
+  limitHits: number;
+  fallbacks: number;
+  byProvider: ProviderUsageTotals[];
+}
+
+export interface TenantUsageRollups {
+  tenantId: string;
+  day: TenantWindowUsageRollup;
+  month: TenantWindowUsageRollup;
+}
+
+async function usageWindowRollup(
+  tx: Database,
+  tenantId: string,
+  windowLabel: string,
+  start: Date,
+  end: Date,
+): Promise<TenantWindowUsageRollup> {
+  const rows = await tx
+    .select({
+      providerId: providerUsage.providerId,
+      batches: sql<number>`count(*) filter (where ${PRODUCED_OUTPUT_SQL})`,
+      inputTokens: sql<number>`coalesce(sum(${providerUsage.inputTokens}), 0)`,
+      outputTokens: sql<number>`coalesce(sum(${providerUsage.outputTokens}), 0)`,
+      costUsd: sql<string>`coalesce(sum(${providerUsage.costUsd}), 0)`,
+      reviewUnits: sql<string>`coalesce(sum(${providerUsage.reviewUnits}), 0)`,
+      limitHits: sql<number>`count(*) filter (where ${providerUsage.limitHit})`,
+      fallbacks: sql<number>`count(*) filter (where ${providerUsage.fellBackTo} is not null)`,
+    })
+    .from(providerUsage)
+    .where(
+      and(
+        eq(providerUsage.tenantId, tenantId),
+        sql`${providerUsage.createdAt} >= ${start.toISOString()}::timestamptz`,
+        sql`${providerUsage.createdAt} < ${end.toISOString()}::timestamptz`,
+      ),
+    )
+    .groupBy(providerUsage.providerId)
+    .orderBy(providerUsage.providerId);
+
+  const byProvider = rows.map((row) => ({
+    providerId: row.providerId,
+    batches: Number(row.batches),
+    inputTokens: Number(row.inputTokens),
+    outputTokens: Number(row.outputTokens),
+    costUsd: Number(row.costUsd),
+    reviewUnits: normalizeReviewUnits(Number(row.reviewUnits)),
+    limitHits: Number(row.limitHits),
+    fallbacks: Number(row.fallbacks),
+  }));
+
+  return {
+    window: windowLabel,
+    costUsd: byProvider.reduce((sum, entry) => sum + entry.costUsd, 0),
+    inputTokens: byProvider.reduce((sum, entry) => sum + entry.inputTokens, 0),
+    outputTokens: byProvider.reduce((sum, entry) => sum + entry.outputTokens, 0),
+    reviewUnits: normalizeReviewUnits(
+      byProvider.reduce((sum, entry) => sum + entry.reviewUnits, 0),
+    ),
+    batches: byProvider.reduce((sum, entry) => sum + entry.batches, 0),
+    limitHits: byProvider.reduce((sum, entry) => sum + entry.limitHits, 0),
+    fallbacks: byProvider.reduce((sum, entry) => sum + entry.fallbacks, 0),
+    byProvider,
+  };
+}
+
+/**
+ * Computes UTC day (`YYYY-MM-DD`) and UTC month (`YYYY-MM`) rollups from `provider_usage`
+ * strictly scoped to `tenantId`.
+ */
+export async function tenantUsageRollups(
+  db: Database,
+  now: Date,
+  tenantId: string = DEFAULT_TENANT_ID,
+): Promise<TenantUsageRollups> {
+  assertTenantId(tenantId);
+  const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const dayEnd = new Date(dayStart.getTime() + 24 * 3600 * 1000);
+  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const monthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  const dayLabel = dayStart.toISOString().slice(0, 10);
+  const monthLabel = monthStart.toISOString().slice(0, 7);
+
+  return withTenant(db, tenantId, async (tx) => ({
+    tenantId,
+    day: await usageWindowRollup(tx, tenantId, dayLabel, dayStart, dayEnd),
+    month: await usageWindowRollup(tx, tenantId, monthLabel, monthStart, monthEnd),
+  }));
+}
+
 /**
  * Provider cooldowns in Postgres, shared by every run and task. It has the shape of
  * `@lgtmoose/harness`'s `CooldownStore`, so a `FallbackHarness` can use it directly.

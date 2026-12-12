@@ -100,13 +100,21 @@ import { inline } from "@lgtmoose/summary";
 import { JUDGE_REPLY_MARKER, type PendingReply } from "./replies.js";
 import {
   RUN_ALL,
+  TENANT_BUDGET_COMMENT_MARKER,
   capReason,
+  checkTenantReviewUnitsCap,
+  isTenantBudgetCap,
   liftsPrCaps,
   planSpend,
   quietlyCapped,
   reserveSpend,
+  tenantBudgetCapsFrom,
+  tenantBudgetCommentBody,
+  tenantBudgetNoticeKey,
   type CapKind,
   type PlannedBatch,
+  type ReachedCap,
+  type TenantBudgetCaps,
 } from "./spend.js";
 
 /** A batch input's model, and the providers' tuning when there is any (`PrepareSettings`). */
@@ -1730,10 +1738,43 @@ export async function prepare(
     return { runId: run.runId, superseded: true, batches: [] };
   }
 
-  // Spend caps (NIC-1079), for a run the trigger gate let through: a run it skipped reserves
-  // nothing. A person's review command lifts the PR's own caps, when GitHub says they have write
-  // access. Before the clone: a run the caps stop entirely, with nothing new to say, ends here.
   const spendAt = new Date();
+  const tenantBudgets: TenantBudgetCaps | undefined =
+    deps.spend?.tenantBudgets === undefined ? undefined : await deps.spend.tenantBudgets();
+  const tenantCaps = tenantBudgetCapsFrom(tenantBudgets);
+
+  const notifyTenantBudgetOnce = async (cap: ReachedCap) => {
+    const noticeKey = tenantBudgetNoticeKey(job.repo, job.prNumber);
+    const windowState = JSON.stringify({
+      kind: cap.kind,
+      resetsAt: cap.resetsAt.toISOString(),
+      limitUsd: cap.limitUsd ?? null,
+      limitReviewUnits: cap.limitReviewUnits ?? null,
+    });
+    try {
+      const existing = await deps.store.getText(noticeKey);
+      if (existing === windowState) return;
+      const body = tenantBudgetCommentBody(cap);
+      const pullRef = { owner: target.owner, repo: target.repo, pull: target.number };
+      const poster = github.poster(run.runId, pullRef);
+      const edited = await poster.editMarkedComment(pullRef, TENANT_BUDGET_COMMENT_MARKER, body);
+      if (edited === "none") {
+        await poster.upsertSummaryComment(pullRef, body, undefined, TENANT_BUDGET_COMMENT_MARKER);
+      }
+      await deps.store.putText(noticeKey, windowState);
+    } catch (error) {
+      deps.log("tenant budget notice not posted", {
+        runId: run.runId,
+        cap: cap.kind,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  // Spend caps (NIC-1079, NIC-1552), for a run the trigger gate let through: a run it skipped
+  // reserves nothing. A person's review command lifts the PR's own caps, when GitHub says they
+  // have write access. Before the clone: a tenant daily/monthly budget halt or a cap stopping all
+  // work ends here with zero model calls.
   const permission = github.permission;
   const liftPr =
     deps.spend === undefined
@@ -1744,6 +1785,25 @@ export async function prepare(
           (message, fields) => deps.log(message, fields),
         );
   if (deps.spend !== undefined) {
+    if (
+      (tenantBudgets?.dailyReviewUnits !== undefined ||
+        tenantBudgets?.monthlyReviewUnits !== undefined) &&
+      deps.spend.tenantUsage !== undefined
+    ) {
+      const usage = await deps.spend.tenantUsage(spendAt);
+      const unitCap = checkTenantReviewUnitsCap(tenantBudgets, usage, spendAt);
+      if (unitCap !== undefined) {
+        await noPlan(tenantBudgetCommentBody(unitCap));
+        await deps.runs.turnAwayRun(run.runId, "spend_cap");
+        await notifyTenantBudgetOnce(unitCap);
+        deps.log("tenant budget reached before model calls", {
+          runId: run.runId,
+          cap: unitCap.kind,
+          resetsAt: unitCap.resetsAt.toISOString(),
+        });
+        return { runId: run.runId, superseded: true, batches: [] };
+      }
+    }
     const { budgets, store } = deps.spend;
     const snapshot = await store.snapshot({ repo: job.repo, prNumber: job.prNumber }, spendAt);
     // A conversation-only run has judge and explainer batches only: probe with one of those. A
@@ -1756,7 +1816,7 @@ export async function prepare(
     };
     const probe = (answering: boolean) =>
       planSpend({
-        caps: effectiveCaps(budgets),
+        caps: { ...effectiveCaps(budgets), ...tenantCaps },
         snapshot,
         override: liftPr,
         wanted: [probeBatch(answering)],
@@ -1764,6 +1824,17 @@ export async function prepare(
         now: spendAt,
       }).cap;
     const cap = probe(conversationOnly);
+    if (cap !== undefined && isTenantBudgetCap(cap.kind)) {
+      await noPlan(tenantBudgetCommentBody(cap));
+      await deps.runs.turnAwayRun(run.runId, "spend_cap");
+      await notifyTenantBudgetOnce(cap);
+      deps.log("tenant budget reached before model calls", {
+        runId: run.runId,
+        cap: cap.kind,
+        resetsAt: cap.resetsAt.toISOString(),
+      });
+      return { runId: run.runId, superseded: true, batches: [] };
+    }
     // A run for `verify-plan` (NIC-1284) has nothing to post but the plan: any cap stops it, and
     // it says so.
     if (
@@ -2165,7 +2236,10 @@ export async function prepare(
             deps.spend,
             { runId: run.runId, repo: job.repo, prNumber: job.prNumber },
             {
-              caps: effectiveCaps(deps.spend.budgets, prepared.config.budgets),
+              caps: {
+                ...effectiveCaps(deps.spend.budgets, prepared.config.budgets),
+                ...tenantCaps,
+              },
               override: liftPr,
               wanted,
               now: spendAt,
@@ -2190,8 +2264,21 @@ export async function prepare(
     // that reviews nothing a new one.
     const notRunBatches = notRun.filter((batch) => !optional(batch.kind)).length;
     if (cap !== undefined && deps.spend !== undefined) {
+      const allNonOptionalStopped =
+        notRunBatches === wanted.filter((batch) => !optional(batch.kind)).length;
+      if (allNonOptionalStopped && isTenantBudgetCap(cap.kind)) {
+        await noPlan(tenantBudgetCommentBody(cap));
+        await deps.runs.turnAwayRun(run.runId, "spend_cap");
+        await notifyTenantBudgetOnce(cap);
+        deps.log("tenant budget reached before model calls", {
+          runId: run.runId,
+          cap: cap.kind,
+          resetsAt: cap.resetsAt.toISOString(),
+        });
+        return { runId: run.runId, superseded: true, batches: [] };
+      }
       if (
-        notRunBatches === wanted.filter((batch) => !optional(batch.kind)).length &&
+        allNonOptionalStopped &&
         (await quietlyCapped(deps.spend.store, run, job.requested, pr.headSha, cap))
       ) {
         await deps.runs.turnAwayRun(run.runId, "spend_cap");

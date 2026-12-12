@@ -479,6 +479,68 @@ describe("dashboard API", () => {
     });
     expect(await usage(owner.deps)).toMatchObject({ deploymentUsd: 42.5 });
     expect(await usage(setup().deps)).toMatchObject({ caps: {} });
+
+    const budgetStore = memoryStore();
+    budgetStore.tenantUsageBudget = async () => ({
+      plan: "pro",
+      day: "2026-11-12",
+      month: "2026-11",
+      daily: {
+        costUsd: 4.5,
+        capUsd: 25,
+        reviewUnits: 3.2,
+        resetsAt: "2026-11-13T00:00:00.000Z",
+        reached: false,
+      },
+      monthly: {
+        costUsd: 42.5,
+        capUsd: 150,
+        reviewUnits: 28,
+        resetsAt: "2026-12-01T00:00:00.000Z",
+        reached: false,
+      },
+    });
+    const cloudSetup = setup({ store: budgetStore, budgets });
+    cloudSetup.deps.multiTenant = true;
+    expect(await usage(cloudSetup.deps)).toMatchObject({
+      tenantBudget: {
+        plan: "pro",
+        daily: { costUsd: 4.5, capUsd: 25, reviewUnits: 3.2, reached: false },
+        monthly: { costUsd: 42.5, capUsd: 150, reviewUnits: 28, reached: false },
+      },
+    });
+    const { session: cloudSession } = await signIn(cloudSetup.deps);
+    const budgetResp = await handleDashboardRequest(
+      cloudSetup.deps,
+      request("GET", "/api/usage/budget", { cookies: { [SESSION_COOKIE]: cloudSession ?? "" } }),
+    );
+    expect(budgetResp.status).toBe(200);
+    expect(JSON.parse(budgetResp.body)).toMatchObject({
+      plan: "pro",
+      day: "2026-11-12",
+      month: "2026-11",
+    });
+
+    const selfHostedStore = memoryStore();
+    selfHostedStore.tenantUsageBudget = async () => ({
+      plan: "self_hosted",
+      day: "2026-11-12",
+      month: "2026-11",
+      daily: {
+        costUsd: 0,
+        reviewUnits: 0,
+        resetsAt: "2026-11-13T00:00:00.000Z",
+        reached: false,
+      },
+      monthly: {
+        costUsd: 12.25,
+        reviewUnits: 5,
+        resetsAt: "2026-12-01T00:00:00.000Z",
+        reached: false,
+      },
+    });
+    const selfHostedUsage = await usage(setup({ store: selfHostedStore, budgets }).deps);
+    expect(selfHostedUsage).not.toHaveProperty("tenantBudget");
   });
 
   it("lists findings and runs only in the repositories the person can see", async () => {

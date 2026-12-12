@@ -750,4 +750,113 @@ describe("a run's providers, personal ones apart (NIC-1335)", () => {
     );
     expect(use.map((row) => row.providerId)).toEqual(["bedrock"]);
   });
+
+  it("reports tenant-scoped daily & monthly cost, reviewUnits, and budget status (NIC-1552)", async () => {
+    const { tenants } = await import("@lgtmoose/db");
+    const [tenantA] = await db
+      .insert(tenants)
+      .values({
+        githubInstallationId: 9001,
+        login: "tenant-a",
+        accountType: "Organization",
+        plan: "pro",
+        status: "active",
+        limits: { dailyUsd: 2.5, monthlyUsd: 50, dailyReviewUnits: 10 },
+      })
+      .returning();
+    const [tenantB] = await db
+      .insert(tenants)
+      .values({
+        githubInstallationId: 9002,
+        login: "tenant-b",
+        accountType: "Organization",
+        plan: "trial",
+        status: "active",
+      })
+      .returning();
+    if (!tenantA || !tenantB) throw new Error("tenant insert failed");
+
+    const now = new Date("2026-12-11T14:00:00Z");
+    const [prA] = await db
+      .insert(pullRequests)
+      .values({
+        tenantId: tenantA.id,
+        installationId: 9001,
+        repo: "tenant-a/api",
+        number: 1,
+        author: "alice",
+        headSha: "a".repeat(40),
+        baseSha: "b".repeat(40),
+      })
+      .returning();
+    const [runA] = await db
+      .insert(reviewRuns)
+      .values({
+        tenantId: tenantA.id,
+        pullRequestId: prA?.id ?? "",
+        headSha: "a".repeat(40),
+        kind: "first",
+        status: "succeeded",
+        createdAt: now,
+      })
+      .returning();
+    await replaceBatchUsage(
+      db,
+      runA?.id ?? "",
+      batchUsageRows(
+        runA?.id ?? "",
+        [
+          {
+            index: 0,
+            role: "reviewer",
+            attempts: [
+              {
+                position: 0,
+                credential: { kind: "provider", providerId: "claude" },
+                outcome: "reviewed",
+                reason: "reviewed",
+                usage: { inputTokens: 1000, outputTokens: 200, costUsd: 3.1 },
+                reviewUnits: 1.5,
+                at: now.toISOString(),
+              },
+            ],
+          },
+        ],
+        tenantA.id,
+      ).map((row) => ({ ...row, createdAt: now })),
+      tenantA.id,
+    );
+
+    const storeA = drizzleDashboardStore(db, { tenantId: tenantA.id });
+    const storeB = drizzleDashboardStore(db, { tenantId: tenantB.id });
+
+    const statusA = await storeA.tenantUsageBudget?.(now);
+    expect(statusA).toEqual({
+      plan: "pro",
+      day: "2026-12-11",
+      month: "2026-12",
+      daily: {
+        costUsd: 3.1,
+        capUsd: 2.5,
+        reviewUnits: 1.5,
+        capReviewUnits: 10,
+        resetsAt: "2026-12-12T00:00:00.000Z",
+        reached: true,
+      },
+      monthly: {
+        costUsd: 3.1,
+        capUsd: 50,
+        reviewUnits: 1.5,
+        resetsAt: "2027-01-01T00:00:00.000Z",
+        reached: false,
+      },
+    });
+
+    const statusB = await storeB.tenantUsageBudget?.(now);
+    expect(statusB).toMatchObject({
+      plan: "trial",
+      daily: { costUsd: 0, capUsd: 5, reviewUnits: 0, reached: false },
+      monthly: { costUsd: 0, capUsd: 25, reviewUnits: 0, reached: false },
+    });
+  });
 });

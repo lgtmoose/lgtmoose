@@ -33,12 +33,31 @@ import type { ArtifactStore } from "./ports.js";
  * difference between its estimate and what it used.
  */
 
-export type CapKind = "pr_runs" | "pr_cost" | "repo_monthly" | "monthly";
+export type CapKind =
+  "pr_runs" | "pr_cost" | "repo_monthly" | "monthly" | "tenant_daily" | "tenant_monthly";
+
+/** Per-tenant daily & monthly caps (`NIC-1552`). */
+export interface TenantBudgetCaps {
+  dailyUsd?: number | undefined;
+  monthlyUsd?: number | undefined;
+  dailyReviewUnits?: number | undefined;
+  monthlyReviewUnits?: number | undefined;
+}
+
+/** Combined spend caps checked by `planSpend`. */
+export interface SpendPlanCaps extends SpendCaps {
+  tenantDailyUsd?: number | undefined;
+  tenantMonthlyUsd?: number | undefined;
+  tenantDailyReviewUnits?: number | undefined;
+  tenantMonthlyReviewUnits?: number | undefined;
+}
 
 /** What's been spent, as the ledger has it (`SpendSnapshot` in @lgtmoose/db). */
 export interface SpendSnapshot {
   prDayRuns: number;
   prDayUsd: number;
+  /** Total model cost spent by this tenant during the current UTC day. */
+  dayUsd?: number;
   repoMonthUsd: number;
   monthUsd: number;
   averageBatchUsd: number | undefined;
@@ -174,6 +193,8 @@ export interface ReachedCap {
   limitUsd?: number;
   /** Runs, for `pr_runs`. */
   limitRuns?: number;
+  /** Review units, for a tenant unit cap. */
+  limitReviewUnits?: number;
   resetsAt: Date;
 }
 
@@ -202,22 +223,70 @@ export function batchEstimate(
 
 const DAY_MS = 24 * 3600 * 1000;
 
-function nextUtcDay(now: Date): Date {
+export function nextUtcDay(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) + DAY_MS);
 }
 
-function nextUtcMonth(now: Date): Date {
+export function nextUtcMonth(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+}
+
+export function isTenantBudgetCap(kind: CapKind): kind is "tenant_daily" | "tenant_monthly" {
+  return kind === "tenant_daily" || kind === "tenant_monthly";
+}
+
+export function tenantBudgetCapsFrom(
+  tenant: TenantBudgetCaps | undefined,
+): Pick<
+  SpendPlanCaps,
+  "tenantDailyUsd" | "tenantMonthlyUsd" | "tenantDailyReviewUnits" | "tenantMonthlyReviewUnits"
+> {
+  if (tenant === undefined) return {};
+  return {
+    ...(tenant.dailyUsd === undefined ? {} : { tenantDailyUsd: tenant.dailyUsd }),
+    ...(tenant.monthlyUsd === undefined ? {} : { tenantMonthlyUsd: tenant.monthlyUsd }),
+    ...(tenant.dailyReviewUnits === undefined
+      ? {}
+      : { tenantDailyReviewUnits: tenant.dailyReviewUnits }),
+    ...(tenant.monthlyReviewUnits === undefined
+      ? {}
+      : { tenantMonthlyReviewUnits: tenant.monthlyReviewUnits }),
+  };
+}
+
+/** Checks pre-call tenant daily & monthly review-unit caps when configured. */
+export function checkTenantReviewUnitsCap(
+  caps: TenantBudgetCaps | undefined,
+  usage: { dayReviewUnits: number; monthReviewUnits: number },
+  now: Date,
+): ReachedCap | undefined {
+  if (caps === undefined) return undefined;
+  if (caps.dailyReviewUnits !== undefined && usage.dayReviewUnits >= caps.dailyReviewUnits) {
+    return {
+      kind: "tenant_daily",
+      limitReviewUnits: caps.dailyReviewUnits,
+      resetsAt: nextUtcDay(now),
+    };
+  }
+  if (caps.monthlyReviewUnits !== undefined && usage.monthReviewUnits >= caps.monthlyReviewUnits) {
+    return {
+      kind: "tenant_monthly",
+      limitReviewUnits: caps.monthlyReviewUnits,
+      resetsAt: nextUtcMonth(now),
+    };
+  }
+  return undefined;
 }
 
 /**
  * Which of `wanted` fit under the caps, in order, and what they're estimated to cost. With
  * `override` (a person with write access asked for the review), the per-PR caps don't apply;
- * the monthly ones always do. A batch that doesn't fit is dropped, and so is every one after it
- * of the same kind, so the review batches that run are always the plan's first, riskiest ones.
+ * the monthly and tenant-wide ones always do. A batch that doesn't fit is dropped, and so is
+ * every one after it of the same kind, so the review batches that run are always the plan's
+ * first, riskiest ones.
  */
 export function planSpend(input: {
-  caps: SpendCaps;
+  caps: SpendPlanCaps;
   snapshot: SpendSnapshot;
   override: boolean;
   wanted: readonly PlannedBatch[];
@@ -242,10 +311,26 @@ export function planSpend(input: {
       left: caps.prCostPerDayUsd - snapshot.prDayUsd,
     });
   }
+  if (caps.tenantDailyUsd !== undefined) {
+    headroom.push({
+      cap: { kind: "tenant_daily", limitUsd: caps.tenantDailyUsd, resetsAt: nextUtcDay(now) },
+      left: caps.tenantDailyUsd - (snapshot.dayUsd ?? 0),
+    });
+  }
   if (caps.repoMonthlyUsd !== undefined) {
     headroom.push({
       cap: { kind: "repo_monthly", limitUsd: caps.repoMonthlyUsd, resetsAt: nextUtcMonth(now) },
       left: caps.repoMonthlyUsd - snapshot.repoMonthUsd,
+    });
+  }
+  if (caps.tenantMonthlyUsd !== undefined) {
+    headroom.push({
+      cap: {
+        kind: "tenant_monthly",
+        limitUsd: caps.tenantMonthlyUsd,
+        resetsAt: nextUtcMonth(now),
+      },
+      left: caps.tenantMonthlyUsd - snapshot.monthUsd,
     });
   }
   if (caps.monthlyUsd !== undefined) {
@@ -304,7 +389,39 @@ export function capReason(cap: ReachedCap, notRun: number): string {
       return `this repository reached its monthly spend cap of ${dollars(cap.limitUsd ?? 0)}, so ${what}. It resets ${day(cap.resetsAt)} UTC; only the deployment's config can raise it`;
     case "monthly":
       return `the deployment reached its monthly spend cap of ${dollars(cap.limitUsd ?? 0)}, so ${what}. It resets ${day(cap.resetsAt)} UTC; only the deployment's config can raise it`;
+    case "tenant_daily":
+      return `this workspace reached its daily review budget${cap.limitUsd === undefined ? "" : ` (${dollars(cap.limitUsd)})`}, so ${what}. It resets ${day(cap.resetsAt)} 00:00 UTC`;
+    case "tenant_monthly":
+      return `this workspace reached its monthly review budget${cap.limitUsd === undefined ? "" : ` (${dollars(cap.limitUsd)})`}, so ${what}. It resets ${day(cap.resetsAt)} 00:00 UTC`;
   }
+}
+
+/** Hidden comment marker used to post at most one polite tenant budget notice per PR. */
+export const TENANT_BUDGET_COMMENT_MARKER = "lgtmoose:tenant-budget";
+
+/** Artifact key tracking the last tenant budget window announced on a PR. */
+export function tenantBudgetNoticeKey(repo: string, prNumber: number): string {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(prNumber)) {
+    throw new Error(`Not a pull request: ${JSON.stringify(repo)}#${prNumber}`);
+  }
+  return `pulls/${repo.toLowerCase()}/${prNumber}/tenant-budget-notice.json`;
+}
+
+/** Polite PR comment explaining which workspace review budget window was reached and when it resets. */
+export function tenantBudgetCommentBody(cap: ReachedCap): string {
+  const windowName = cap.kind === "tenant_daily" ? "daily review budget" : "monthly review budget";
+  let limitDetail = "";
+  if (cap.limitUsd !== undefined) {
+    limitDetail = ` (${dollars(cap.limitUsd)})`;
+  } else if (cap.limitReviewUnits !== undefined) {
+    limitDetail = ` (${cap.limitReviewUnits} review units)`;
+  }
+  const resetAt = `${cap.resetsAt.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  return [
+    `**LGTMoose paused automated reviews for this pull request.** Your workspace has reached its ${windowName}${limitDetail}.`,
+    "",
+    `No model calls were run for this update. Automated reviews will resume after the budget window resets at **${resetAt}**.`,
+  ].join("\n");
 }
 
 /** The check run's title for a run a cap kept batches from. */
@@ -542,7 +659,7 @@ export const RUN_ALL: SpendDecision = { runs: () => true };
 export async function reserveSpend(
   spend: { store: SpendStore; budgets: Budgets },
   run: { runId: string; repo: string; prNumber: number },
-  input: { caps: SpendCaps; override: boolean; wanted: readonly PlannedBatch[]; now: Date },
+  input: { caps: SpendPlanCaps; override: boolean; wanted: readonly PlannedBatch[]; now: Date },
   log: (message: string, fields?: Record<string, unknown>) => void,
 ): Promise<SpendDecision> {
   if (input.wanted.length === 0) return RUN_ALL;
