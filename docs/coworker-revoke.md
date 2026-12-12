@@ -1,0 +1,91 @@
+# Revoking the coworker's credentials
+
+Follow this runbook when a credential the coworker holds may have leaked, when someone who could read it leaves, or to rotate the credentials on a schedule. It revokes every credential the coworker holds, says where each one lives, and replaces it.
+
+## What the coworker holds
+
+Everything the coworker holds from outside AWS is in one secret: the chat secret. Its description is "LGTMoose coworker: the chat app's credentials". It is JSON:
+
+| Key                   | What it is                                                                  | Where it comes from                                     |
+| --------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `slack.botToken`      | The Slack app's bot token (`xoxb-`)                                         | The Slack app's OAuth & Permissions page                |
+| `slack.botUserId`     | The bot's user id. Not a secret                                             | The app's install                                       |
+| `slack.signingSecret` | Checks that a request comes from Slack                                      | The Slack app's Basic Information page, App Credentials |
+| `slack.clientId`      | The Slack app's OAuth client id, for the admin page. Not a secret           | The Slack app's Basic Information page, App Credentials |
+| `slack.clientSecret`  | The Slack app's OAuth client secret, for the admin page                     | The Slack app's Basic Information page, App Credentials |
+| `anthropicApiKey`     | The team's Anthropic API key, when `coworker.model.provider` is `anthropic` | The Claude Console                                      |
+| `sources.<name>`      | Each tool source's token, one for each `coworker.sources` entry             | The service that runs that MCP server                   |
+
+The coworker uses no Slack app-level token (`xapp-`) and holds no plan credential.
+
+Two credentials are not in the chat secret:
+
+- **Bedrock.** With `coworker.model.provider` set to `bedrock`, the worker calls the model through its IAM role. There is no key to revoke. To cut it off, set the provider to `anthropic` or turn the coworker off.
+- **The database password.** RDS generated it, in its own Secrets Manager secret. It never leaves the VPC, and only the coworker's functions can read it. See [The database password](#the-database-password) to replace it anyway.
+
+The tool gateway's run tokens live in the coworker's database. Each expires with its turn, so there is nothing to revoke.
+
+## 1. Pause the coworker
+
+In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch. No new turn starts until an admin runs `/coworker resume`. Turns already running finish.
+
+The pause is stored in the database, so it holds while the credentials change. Slash commands stop working from the moment the signing secret is regenerated until the chat endpoint reads the new one (step 4).
+
+## 2. Find the secret and the functions
+
+The deploy's AWS profile and region need `secretsmanager:ListSecrets`, `secretsmanager:GetSecretValue`, `secretsmanager:PutSecretValue`, `lambda:ListFunctions` and `lambda:UpdateFunctionConfiguration`.
+
+```bash
+aws secretsmanager list-secrets --filter Key=description,Values="LGTMoose coworker" --query "SecretList[].ARN"
+```
+
+```bash
+aws lambda list-functions --query "Functions[?starts_with(FunctionName, 'Lgtmoose-Coworker-')].FunctionName"
+```
+
+## 3. Revoke and replace each credential
+
+Revoke each credential at its source first, so a leaked copy stops working, then collect the new values. The coworker can't answer between the two; it's paused.
+
+- **Bot token.** In the Slack app's settings, on OAuth & Permissions, choose **Revoke All OAuth Tokens**. Reinstall the app to the workspace and copy the new Bot User OAuth Token. The bot user id stays the same.
+- **Signing secret.** On Basic Information, under App Credentials, choose **Regenerate** next to Signing Secret, and copy the new one.
+- **Client secret.** On the same page, choose **Regenerate** next to Client Secret, and copy the new one. Everyone signed in to the admin page is signed out: its cookies are keyed from the client secret.
+- **Anthropic API key.** In the Claude Console, under API keys, disable or delete the key, then create a new one in the same workspace.
+- **Each tool token.** Revoke it in the service that issued it, and create a new one with the same access.
+
+Write the new values into a file outside any repository, with every key the secret had, then store it and delete the file:
+
+```bash
+aws secretsmanager put-secret-value --secret-id <chat secret ARN> --secret-string file://chat-secret.json
+```
+
+```bash
+rm chat-secret.json
+```
+
+## 4. Make every function read the new secret
+
+The worker reads the chat secret once, when a container starts. The chat endpoint does too, except for the signing secret, which it reads again every 5 minutes. Warm containers keep the old values until AWS replaces them. The export and the weekly summary read it on every run. Change each function's configuration, which replaces its containers on the next request:
+
+```bash
+aws lambda update-function-configuration --function-name <function name> --description "Credentials replaced <date>"
+```
+
+Run it for each function from step 2. The worker and the chat endpoint need it; for the others it does no harm.
+
+## 5. Check and resume
+
+1. In Slack, run `/coworker spend`. An answer means the signing secret works.
+2. Sign in to the admin page. Getting in means the client secret works.
+3. An admin runs `/coworker resume`, then asks the coworker a question that uses a tool. An answer means the bot token, the model key and that tool's token work.
+4. Check that the coworker's alarms are quiet: its functions' error alarms and the dead-letter alarm.
+
+If a check fails, pause again and check the key's name and value in the secret. The worker's logs name the key that is missing or invalid, never its value.
+
+## The database password
+
+To replace it, set a new password on the RDS instance, then write it into the database secret.
+
+1. In the RDS console, modify the coworker's instance (tagged `lgtmoose:credentials-secret`) and set a new master password. Apply it immediately.
+2. In Secrets Manager, open the secret that tag names, and change `password` to the new one. Leave the other keys as they are.
+3. Run step 4 for every function. Until then, a warm container can't open new connections.
