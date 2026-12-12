@@ -6,5 +6,10 @@ export {
   type SwitchChange,
 } from "./announce.js";
 export { channelStates, pauses } from "./schema.js";
-export { createChannelPauses, type ChannelPauses, type ChannelVisibility } from "./channels.js";
+export {
+  createChannelPauses,
+  type AllowResult,
+  type ChannelPauses,
+  type ChannelVisibility,
+} from "./channels.js";
 export { createPauseSwitch, type PauseState, type PauseSwitch } from "./store.js";

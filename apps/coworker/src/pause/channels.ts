@@ -3,6 +3,12 @@ import type pg from "pg";
 /** A channel as the chat platform shows it now: public, private, or a DM or group DM. */
 export type ChannelVisibility = "public" | "private" | "direct";
 
+/**
+ * What `allow` did: lifted a pause; cleared a private past that would have paused the channel once
+ * it's found public (NIC-1675); or nothing, for a channel with neither.
+ */
+export type AllowResult = "lifted" | "cleared" | "none";
+
 /** The per-channel pause on Postgres (`coworker_channel_states`, NIC-1673). */
 export interface ChannelPauses {
   /**
@@ -11,8 +17,12 @@ export interface ChannelPauses {
    * recorded or paused: it can't be made public.
    */
   observe(channelId: string, visibility: ChannelVisibility): Promise<boolean>;
-  /** Turns the coworker back on in the channel. Returns false when it wasn't paused there. */
-  allow(channelId: string): Promise<boolean>;
+  /**
+   * Turns the coworker back on in the channel, and forgets that it was private, so a channel made
+   * public just before doesn't pause at its next question (NIC-1675). If it is still private, the
+   * next question there records that again.
+   */
+  allow(channelId: string): Promise<AllowResult>;
 }
 
 /**
@@ -40,12 +50,20 @@ export function createChannelPauses(pool: pg.Pool): ChannelPauses {
       return rows[0]?.paused === true;
     },
     async allow(channelId) {
-      const { rowCount } = await pool.query(
-        `update coworker_channel_states set paused_at = null, updated_at = now()
-         where channel_id = $1 and paused_at is not null`,
+      const { rows } = await pool.query<{ paused: boolean }>(
+        `with old as (
+           select paused_at is not null as paused, was_private
+           from coworker_channel_states where channel_id = $1 for update
+         )
+         update coworker_channel_states s
+         set paused_at = null, was_private = false, updated_at = now()
+         from old where s.channel_id = $1 and (old.paused or old.was_private)
+         returning old.paused`,
         [channelId],
       );
-      return rowCount === 1;
+      const row = rows[0];
+      if (row === undefined) return "none";
+      return row.paused ? "lifted" : "cleared";
     },
   };
 }

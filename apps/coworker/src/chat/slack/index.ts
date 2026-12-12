@@ -21,6 +21,7 @@ export {
   ALLOW_REFUSED_TEXT,
   ALLOWED_TEXT,
   NOT_CHANNEL_PAUSED_TEXT,
+  PAUSE_CLEARED_TEXT,
   type SlackCommandDeps,
 } from "./commands.js";
 export {

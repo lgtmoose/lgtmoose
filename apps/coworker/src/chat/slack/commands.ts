@@ -36,6 +36,9 @@ export const NOT_PAUSED_TEXT = "I wasn't paused, so nothing changed.";
 export const ALLOW_REFUSED_TEXT = "Only the coworker's admins can turn me back on in a channel.";
 export const ALLOWED_TEXT = "I'm no longer paused in this channel.";
 export const NOT_CHANNEL_PAUSED_TEXT = "I wasn't paused in this channel, so nothing changed.";
+/** `/coworker allow` in a channel that hadn't paused yet but would have once found public. */
+export const PAUSE_CLEARED_TEXT =
+  "I wasn't paused in this channel. If it was just made public, I'll keep answering here.";
 
 export const SPEND_EXPORT_QUEUED_TEXT =
   "I'll send you this month's spend as a CSV by DM in a moment.";
@@ -59,7 +62,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * switch as each turn starts.
  *
  * `allow` lifts the per-channel pause (NIC-1673) in the channel it's run in, for an admin, and is
- * refused to anyone else.
+ * refused to anyone else. Run just after the channel is made public, before anyone asks there, it
+ * keeps the channel from pausing at all (NIC-1675).
  *
  * If the report can't be read, the export can't be queued or the switch can't be changed, the
  * error is thrown: the caller answers with a server error, and Slack tells the person
@@ -91,14 +95,16 @@ export async function handleSlackCommands(
   if (text === "allow") {
     if (!admin) return ephemeral(ALLOW_REFUSED_TEXT);
     const channelId = form.get("channel_id") ?? "";
-    const allowed = channelId !== "" && (await deps.channelPauses.allow(channelId));
-    if (allowed) {
+    const result = channelId === "" ? "none" : await deps.channelPauses.allow(channelId);
+    if (result !== "none") {
       console.warn("coworker: an admin turned the coworker back on in a channel", {
         channel: channelId,
         by: userId,
+        result,
       });
     }
-    return ephemeral(allowed ? ALLOWED_TEXT : NOT_CHANNEL_PAUSED_TEXT);
+    if (result === "lifted") return ephemeral(ALLOWED_TEXT);
+    return ephemeral(result === "cleared" ? PAUSE_CLEARED_TEXT : NOT_CHANNEL_PAUSED_TEXT);
   }
   if (text !== "spend") return ephemeral(HELP_TEXT);
   const report = await deps.spendReport();
