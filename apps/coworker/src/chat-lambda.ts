@@ -55,7 +55,9 @@ interface ChatRuntime {
  * stack's HTTP API. It verifies each request (`handleSlackEvents`, `handleSlackInteractions`), puts
  * the job on the turn queue in Postgres and sends a message to the SQS turn queue to wake a worker.
  * It wakes the worker for a duplicate too: a retry whose first try queued the job but failed to
- * wake anyone then still wakes one. An extra wake-up only finds nothing to start.
+ * wake anyone then still wakes one. An extra wake-up only finds nothing to start. Slack doesn't
+ * retry a click, so a stop whose wake-up failed waits for the next wake-up; the person sees the
+ * click fail and can click again.
  *
  * On its first request, a container reads the chat secret and the database secret and opens a
  * pool. If that fails, or enqueuing does, it answers 500 so Slack retries an event; the error it

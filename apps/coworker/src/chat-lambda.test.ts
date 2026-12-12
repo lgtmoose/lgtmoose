@@ -150,6 +150,25 @@ describe("createChatHandler", () => {
     expect(wakes).toEqual([env.COWORKER_TURN_QUEUE_URL]);
   });
 
+  it("answers 500 when the wake-up fails, and the retry, a duplicate, wakes a worker", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failing = deps();
+    let fail = true;
+    const handle = createChatHandler({
+      ...failing.all,
+      sendWake: async (queueUrl) => {
+        if (fail) throw new Error("SQS is down");
+        failing.wakes.push(queueUrl);
+      },
+    });
+    expect(await handle(request(mention))).toMatchObject({ statusCode: 500 });
+    expect(failing.queries).toContain("insert into coworker_turn_jobs");
+    fail = false;
+    expect(await handle(request(mention))).toMatchObject({ statusCode: 200 });
+    expect(failing.wakes).toEqual([env.COWORKER_TURN_QUEUE_URL]);
+    error.mockRestore();
+  });
+
   it("answers 500 when the queue is down, so Slack retries", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const { all, wakes } = deps({}, { down: true });

@@ -312,8 +312,9 @@ export class CoworkerStack extends Stack {
     }
     worker.node.addDependency(this.migrations);
 
-    // The chat endpoint (NIC-1418): Slack's events and button clicks. It answers within Slack's
-    // three seconds, so it only verifies, queues the job in Postgres and wakes the worker. It runs
+    // The chat endpoint (NIC-1418): Slack's events and button clicks. To answer within Slack's
+    // three seconds once warm, it only verifies, queues the job in Postgres and wakes the worker; a
+    // slower cold start gets Slack's retry, which the queue dedupes. It runs
     // beside the worker, in its subnets and security group, so it reaches the database the same way.
     const chatEndpoint = lgtmooseFunction(this, "ChatEndpoint", {
       entry: CHAT_HANDLER,
