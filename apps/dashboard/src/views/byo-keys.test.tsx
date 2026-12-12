@@ -51,87 +51,95 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const ANTHROPIC_ID = CREDS_STATE.credentials[0]!.id;
+
+/** Stubs the API with `replies`, renders the section for CREDS_STATE, and returns what it sent. */
+function renderCreds(replies: Parameters<typeof stubApi>[0]) {
+  const sent = stubApi(replies);
+  const alertSnapshots: ByoAlert[][] = [];
+  renderPage(
+    <ByoKeysSection
+      initial={CREDS_STATE}
+      onAlertsChanged={(alerts) => alertSnapshots.push(alerts)}
+    />,
+  );
+  const anthropicRow = document.querySelector('[data-byo-kind="anthropic_api_key"]') as HTMLElement;
+  return { sent, alertSnapshots, anthropicRow };
+}
+
 describe("BYO Model Keys settings UI (NIC-1564)", () => {
-  it("shows masked fingerprints, redacted errors, ExternalId trust policy, and handles verify, fallback toggle, save, and remove", async () => {
-    const updatedAfterVerify = {
-      ...CREDS_STATE.credentials[0]!,
-      status: "active",
-      lastError: null,
-      lastVerifiedAt: "2026-12-12T12:00:00Z",
-    };
-    const updatedAfterFallback = {
-      ...updatedAfterVerify,
-      fallbackToPool: true,
-    };
-    const createdBedrock = {
-      id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-      kind: "bedrock_assume_role" as const,
-      fingerprint: "role/MyBedrockRole",
-      roleArn: "arn:aws:iam::999988887777:role/MyBedrockRole",
-      externalId: CREDS_STATE.bedrockExternalId,
-      region: "us-west-2",
-      fallbackToPool: false,
-      status: "active" as const,
-      lastError: null,
-      lastVerifiedAt: "2026-12-12T12:05:00Z",
-      createdAt: "2026-12-12T12:05:00Z",
-      updatedAt: "2026-12-12T12:05:00Z",
-    };
-
-    const sent = stubApi({
-      "POST /api/byo-credentials/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/verify": {
-        body: { ok: true, credential: updatedAfterVerify, message: "Anthropic API key verified." },
-      },
-      "POST /api/byo-credentials/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/fallback": {
-        body: { credential: updatedAfterFallback },
-      },
-      "POST /api/byo-credentials": {
-        status: 201,
-        body: { credential: createdBedrock },
-      },
-      "DELETE /api/byo-credentials/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa": {
-        body: { deleted: true, id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
-      },
-    });
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-
-    const alertSnapshots: ByoAlert[][] = [];
-    renderPage(
-      <ByoKeysSection
-        initial={CREDS_STATE}
-        onAlertsChanged={(alerts) => alertSnapshots.push(alerts)}
-      />,
-    );
-
-    // Displays masked fingerprint and redacted error.
+  it("shows the masked fingerprint, the redacted error and the ExternalId trust policy", () => {
+    renderCreds({});
     expect(screen.getByText("sk-ant-...wxyz")).toBeTruthy();
     expect(screen.getByText("Anthropic rejected the API key (HTTP 401).")).toBeTruthy();
     expect((screen.getByLabelText("Bedrock ExternalId") as HTMLInputElement).value).toBe(
       CREDS_STATE.bedrockExternalId,
     );
     expect(screen.getByText(/arn:aws:iam::123456789012:root/)).toBeTruthy();
+  });
 
-    // Test connection -> updates status to active and clears alert.
-    const anthropicRow = document.querySelector(
-      '[data-byo-kind="anthropic_api_key"]',
-    ) as HTMLElement;
+  it("marks the key active and clears its alert after Test connection", async () => {
+    const { alertSnapshots, anthropicRow } = renderCreds({
+      [`POST /api/byo-credentials/${ANTHROPIC_ID}/verify`]: {
+        body: {
+          ok: true,
+          credential: {
+            ...CREDS_STATE.credentials[0]!,
+            status: "active",
+            lastError: null,
+            lastVerifiedAt: "2026-12-12T12:00:00Z",
+          },
+          message: "Anthropic API key verified.",
+        },
+      },
+    });
     fireEvent.click(within(anthropicRow).getByRole("button", { name: "Test connection" }));
     await waitFor(() =>
       expect(within(anthropicRow).getByText("Anthropic API key verified.")).toBeTruthy(),
     );
     expect(alertSnapshots.at(-1)).toEqual([]);
+  });
 
-    // Toggle pool fallback switch -> calls POST .../fallback (never PATCH).
-    const fallbackSwitch = within(anthropicRow).getByRole("switch", {
-      name: /Fall back to LGTMoose Cloud pool/,
+  it("turns on pool fallback with POST .../fallback, never PATCH", async () => {
+    const { sent, anthropicRow } = renderCreds({
+      [`POST /api/byo-credentials/${ANTHROPIC_ID}/fallback`]: {
+        body: { credential: { ...CREDS_STATE.credentials[0]!, fallbackToPool: true } },
+      },
     });
-    fireEvent.click(fallbackSwitch);
-    await waitFor(() =>
-      expect(sent.some((r) => r.method === "POST" && r.path.endsWith("/fallback"))).toBe(true),
+    fireEvent.click(
+      within(anthropicRow).getByRole("switch", { name: /Fall back to LGTMoose Cloud pool/ }),
     );
+    await waitFor(() =>
+      expect(within(anthropicRow).getByText("Fallback to Cloud pool enabled.")).toBeTruthy(),
+    );
+    expect(sent.find((r) => r.method === "POST" && r.path.endsWith("/fallback"))?.body).toEqual({
+      fallbackToPool: true,
+    });
     expect(sent.every((r) => r.method !== "PATCH")).toBe(true);
+  });
 
-    // Add Bedrock IAM role with displayed ExternalId.
+  it("saves a Bedrock IAM role with the displayed ExternalId", async () => {
+    const { sent } = renderCreds({
+      "POST /api/byo-credentials": {
+        status: 201,
+        body: {
+          credential: {
+            id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            kind: "bedrock_assume_role",
+            fingerprint: "role/MyBedrockRole",
+            roleArn: "arn:aws:iam::999988887777:role/MyBedrockRole",
+            externalId: CREDS_STATE.bedrockExternalId,
+            region: "us-west-2",
+            fallbackToPool: false,
+            status: "active",
+            lastError: null,
+            lastVerifiedAt: "2026-12-12T12:05:00Z",
+            createdAt: "2026-12-12T12:05:00Z",
+            updatedAt: "2026-12-12T12:05:00Z",
+          },
+        },
+      },
+    });
     const bedrockForm = document.querySelector(
       '[data-byo-form="bedrock_assume_role"]',
     ) as HTMLElement;
@@ -140,17 +148,23 @@ describe("BYO Model Keys settings UI (NIC-1564)", () => {
     });
     fireEvent.click(within(bedrockForm).getByRole("button", { name: "Save Bedrock role" }));
     await waitFor(() => expect(screen.getByText("role/MyBedrockRole")).toBeTruthy());
+    // Saving one kind keeps the credentials of other kinds listed.
+    expect(document.querySelector('[data-byo-kind="anthropic_api_key"]')).not.toBeNull();
     expect(sent.find((r) => r.path === "/api/byo-credentials")?.body).toMatchObject({
       kind: "bedrock_assume_role",
       roleArn: "arn:aws:iam::999988887777:role/MyBedrockRole",
       externalId: CREDS_STATE.bedrockExternalId,
     });
+  });
 
-    // Remove Anthropic key cleanly.
-    const refreshedAnthropic = document.querySelector(
-      '[data-byo-kind="anthropic_api_key"]',
-    ) as HTMLElement;
-    fireEvent.click(within(refreshedAnthropic).getByRole("button", { name: "Remove" }));
+  it("removes the Anthropic key", async () => {
+    const { anthropicRow } = renderCreds({
+      [`DELETE /api/byo-credentials/${ANTHROPIC_ID}`]: {
+        body: { deleted: true, id: ANTHROPIC_ID },
+      },
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    fireEvent.click(within(anthropicRow).getByRole("button", { name: "Remove" }));
     await waitFor(() =>
       expect(document.querySelector('[data-byo-kind="anthropic_api_key"]')).toBeNull(),
     );
