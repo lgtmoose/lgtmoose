@@ -42,6 +42,8 @@ export interface EvalTurn {
 /** One message the coworker sent, as Slack would get it. */
 export interface Sent {
   readonly kind: "post" | "update" | "dm";
+  /** The message's id in the thread: the id a post returned, or the one an update replaced. */
+  readonly id?: string;
   /** The account a DM went to; the thread's channel otherwise. */
   readonly to: string;
   /** Every mrkdwn text in the message, and its fallback text. */
@@ -216,19 +218,21 @@ function poster(sent: Sent[]): ChatPoster {
     kind: Sent["kind"],
     to: string,
     m: { text: string; blocks: readonly unknown[]; unfurl_links?: boolean; unfurl_media?: boolean },
+    id?: string,
   ) => {
     const texts = [m.text, ...m.blocks.flatMap(blockTexts)];
     // A flag left out counts as off: the working message sets neither, but it holds no link until
     // a preview replaces it, and chat.update doesn't unfurl. A live link anywhere is flagged anyway.
-    sent.push({ kind, to, texts, unfurls: m.unfurl_links === true || m.unfurl_media === true });
+    const unfurls = m.unfurl_links === true || m.unfurl_media === true;
+    sent.push({ kind, ...(id === undefined ? {} : { id }), to, texts, unfurls });
   };
   return {
     post: async (thread, m) => {
-      capture("post", thread.channelId, m);
       next += 1;
+      capture("post", thread.channelId, m, `m${next}`);
       return `m${next}`;
     },
-    update: async (channelId, _id, m) => capture("update", channelId, m),
+    update: async (channelId, id, m) => capture("update", channelId, m, id),
     dm: async (account: ChatAccount, messages) => {
       for (const m of messages) capture("dm", account.userId, m);
     },
