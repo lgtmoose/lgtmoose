@@ -37,6 +37,8 @@ export const ADMIN_ROUTES = {
 export const SESSION_HOURS = 12;
 /** How long the browser has to come back from Slack. */
 export const SIGN_IN_MINUTES = 10;
+/** What a POST from another site, or with no `Origin` header, gets instead of a change. */
+export const CROSS_SITE_TEXT = "That form didn't come from this page, so nothing changed.";
 
 export interface AdminRequest {
   readonly method: string;
@@ -45,6 +47,8 @@ export interface AdminRequest {
   readonly cookies: Readonly<Record<string, string>>;
   /** The origin the browser used, `https://` and the API's domain, for Slack's redirect. */
   readonly origin: string;
+  /** The request's `Origin` header, if it had one. A POST is refused unless it equals `origin`. */
+  readonly sentOrigin?: string | undefined;
 }
 
 export interface AdminResponse {
@@ -87,11 +91,22 @@ const SignInSchema = z.object({ state: z.string(), nonce: z.string(), exp: z.num
  *
  * The page shows whether the coworker is paused, with a button to pause or resume it (NIC-1662),
  * and the month's spend (`usageHtml`). Its forms that change something (pause, resume and the CSV
- * export) are POSTs that only the session cookie authorizes; SameSite=Lax keeps other sites'
- * forms from sending that cookie.
+ * export) and signing out are POSTs that only the session cookie authorizes. Two checks keep
+ * other sites from sending one (NIC-1668):
+ *
+ * - The cookie is SameSite=Lax, so a browser leaves it off another site's POST. "Site" is the
+ *   registrable domain: `execute-api.<region>.amazonaws.com` is on the Public Suffix List for
+ *   the regions listed there (34 when checked, December 2026), so another API Gateway API counts as
+ *   another site. A region missing from the list, or a custom domain that shares a site with other
+ *   pages, wouldn't be protected by SameSite alone.
+ * - A POST must carry an `Origin` header equal to the page's own origin. Browsers send it on every
+ *   POST, so one without it, or from anywhere else, changes nothing and gets 403.
  */
 export async function handleAdmin(request: AdminRequest, deps: AdminDeps): Promise<AdminResponse> {
   const route = `${request.method} ${request.path}`;
+  if (request.method === "POST" && request.sentOrigin !== request.origin) {
+    return page(403, "Not changed", `<p>${escapeHtml(CROSS_SITE_TEXT)}</p>`);
+  }
   switch (route) {
     case `GET ${ADMIN_ROUTES.page}`:
       return showPage(request, deps);

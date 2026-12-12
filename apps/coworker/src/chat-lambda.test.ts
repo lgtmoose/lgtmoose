@@ -501,10 +501,16 @@ describe("createChatHandler", () => {
       expect(shown.body).toContain("U0ADMIN");
       expect(shown.body).toContain("$10.00</strong> of the $50.00 monthly limit");
 
-      const exported = await handle({
+      const post = {
         ...page(ADMIN_ROUTES.exportCsv, "", [cookie(back.cookies, SESSION_COOKIE)]),
         requestContext: { http: { method: "POST" }, domainName: "chat.example.com" },
-      } as unknown as APIGatewayProxyEventV2);
+      } as unknown as APIGatewayProxyEventV2;
+      // The browser's Origin header reaches the page's check (NIC-1668).
+      expect(await handle({ ...post, headers: { origin: "https://evil.example" } })).toMatchObject({
+        statusCode: 403,
+      });
+      expect(exports).toEqual([]);
+      const exported = await handle({ ...post, headers: { origin: "https://chat.example.com" } });
       expect(exported).toMatchObject({ statusCode: 303 });
       expect(exports).toEqual([
         { queueUrl: "https://sqs.example/exports", body: JSON.stringify({ userId: "U0ADMIN" }) },
