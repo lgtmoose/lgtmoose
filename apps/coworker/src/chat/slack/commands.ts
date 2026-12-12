@@ -34,7 +34,7 @@ export const ALREADY_PAUSED_TEXT =
 export const RESUMED_TEXT = "Resumed. I'm answering again.";
 export const NOT_PAUSED_TEXT = "I wasn't paused, so nothing changed.";
 export const ALLOW_REFUSED_TEXT = "Only the coworker's admins can turn me back on in a channel.";
-export const ALLOWED_TEXT = "I'm answering in this channel again.";
+export const ALLOWED_TEXT = "I'm no longer paused in this channel.";
 export const NOT_CHANNEL_PAUSED_TEXT = "I wasn't paused in this channel, so nothing changed.";
 
 export const SPEND_EXPORT_QUEUED_TEXT =
