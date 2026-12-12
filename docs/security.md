@@ -63,3 +63,30 @@ What a verify run executes is hostile until shown otherwise: the pull request's 
 - A person's token's secret carries a `lgtmoose:first-stored` tag: when that token was first stored, so storing the same token again doesn't restart its expiry, with a fingerprint of the token to tell it's the same one. The fingerprint is the first 12 hex characters (48 bits) of an HMAC-SHA256 of the token, keyed with the secret's name, never the token. Keyed per secret, the same token stored by two people gives unrelated fingerprints. Tags aren't secret: anyone who can describe the secret, or list secrets (`ListSecrets` returns tags, so read-only roles across the account can), sees the fingerprint. Someone who already holds a candidate token can use it to confirm that token is the one stored under that secret. It can't be used to recover a token, or to narrow down a guess: a `claude setup-token` token has far more randomness than 48 bits. If a reader of the tag must not be able to confirm a candidate token, restrict `ListSecrets` and `DescribeSecret` on `lgtmoose/person/*`.
 - The tombstone's value and its description (`PERSON_REMOVED_DESCRIPTION`, which `describe()` reads, since the dashboard can't read values) are set together, only by the store's UpdateSecret. Anything that writes a `lgtmoose/person/*` secret out of band (PutSecretValue, or the console) can make the description disagree with the value: the broker reads the value, so it would still never use a tombstone, but the dashboard could show a token as stored or not wrongly. Change these secrets only through `lgtmoose auth` or the dashboard.
 - The [AWS smoke test](smoke-test.md) deploys to a throwaway account and checks that webhooks are verified and reach the queue.
+
+## Cloud data retention and privacy
+
+LGTMoose Cloud minimizes how long source code and transient review inputs remain at rest while preserving auditability and review history for your team.
+
+### Code-bearing artifacts (24–72 hours by plan)
+
+Transient S3 artifacts that contain repository code, diffs, prompts, transcripts, sealed credential handoffs, or verify snapshots (`tenants/<tenantId>/runs/`, `checkouts/`, `inputs/`, `transcripts/`, `batches/`, `handoffs/`, `credentials/handoffs/`, and `verify/`) are deleted strictly within **24 to 72 hours** of creation:
+
+| Plan tier               | Code-bearing S3 retention | Enforcement                                                                                                       |
+| ----------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Business / Enterprise   | **24 hours**              | Scheduled reconciler sweep (`runTenantRetentionSweep`) + 24h sealed handoff expiry                                |
+| Pro                     | **48 hours**              | Scheduled reconciler sweep (`runTenantRetentionSweep`) + 72h S3 lifecycle backstop                                |
+| Trial / Open Source     | **72 hours**              | Scheduled reconciler sweep (`runTenantRetentionSweep`) + 72h S3 lifecycle ceiling (`TenantCodeArtifactsBackstop`) |
+| Self-hosted (`default`) | `30` days (`720` hours)   | S3 bucket lifecycle expiration (`ARTIFACT_RETENTION_DAYS = 30`)                                                   |
+
+Every sweep pass emits the CloudWatch Embedded Metric Format proof metric `RetentionSweepCompleted` (`LGTMoose`, `Scope: "retention_sweep"`), monitored by `RetentionSweepMissingAlarm` (missing-data `BREACHING` over 24 hours).
+
+### What is retained
+
+- **Findings & run metadata (PostgreSQL):** finding titles, bodies, file paths, cited diff snippets, review run history, team learnings, active contributor counts, and token/spend usage rollups stay in tenant-isolated RLS PostgreSQL tables until deleted via DSAR workspace purge (`DELETE` lifecycle / confirmed deletion workflow).
+- **Non-code S3 objects:** aggregated feedback summaries (`reports/feedback/latest.json`) and unexpired DSAR exports (`exports/<exportId>.json`) are excluded from the 24–72h code-bearing purge and follow their own refresh/export lifecycle.
+
+### Logs and redaction
+
+- Control tasks, dispatchers, and sandboxes redact credentials, OAuth/API tokens, private keys, and repository source code before writing CloudWatch logs; retention sweep logs emit only aggregate object/tenant counts and redacted status.
+- CloudWatch Log Group retention defaults to **7 days** on `lean` and **30 days** on `standard` and `cloud` deployments, and can be set per environment via [`logRetentionDays`](configuration.md) in `lgtmoose.config.ts`.

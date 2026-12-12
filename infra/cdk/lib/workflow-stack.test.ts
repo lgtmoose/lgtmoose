@@ -1579,6 +1579,7 @@ describe("learnings embeddings", () => {
       "CommercialPoolKeyExhaustedAlarm",
       "CommercialPoolSpendWarningAlarm",
       "TimeToFirstCommentSloAlarm",
+      "RetentionSweepMissingAlarm",
     ]) {
       expect(
         cloudAlarms.some(({ id }) => id.startsWith(prefix)),
@@ -1596,6 +1597,21 @@ describe("learnings embeddings", () => {
       Threshold: 300_000,
       EvaluationPeriods: 2,
       ComparisonOperator: "GreaterThanThreshold",
+    });
+
+    const retentionAlarm = cloudAlarms.find(({ id }) =>
+      id.startsWith("RetentionSweepMissingAlarm"),
+    );
+    expect(retentionAlarm?.props).toMatchObject({
+      MetricName: "RetentionSweepCompleted",
+      Namespace: "LGTMoose",
+      Dimensions: [{ Name: "Scope", Value: "retention_sweep" }],
+      Statistic: "Sum",
+      Period: 86_400,
+      Threshold: 1,
+      EvaluationPeriods: 1,
+      ComparisonOperator: "LessThanThreshold",
+      TreatMissingData: "breaching",
     });
 
     const cloudMachine = parsedDef as unknown as {
@@ -1626,7 +1642,10 @@ describe("learnings embeddings", () => {
     const stdTemplate = Template.fromStack(std.workflow);
     expect(
       Object.keys(stdTemplate.findResources("AWS::CloudWatch::Alarm")).some(
-        (id) => id.startsWith("CommercialPool") || id.startsWith("TimeToFirstCommentSloAlarm"),
+        (id) =>
+          id.startsWith("CommercialPool") ||
+          id.startsWith("TimeToFirstCommentSloAlarm") ||
+          id.startsWith("RetentionSweepMissingAlarm"),
       ),
     ).toBe(false);
     expect(JSON.stringify(stdTemplate.findResources("AWS::IAM::Policy"))).not.toContain(

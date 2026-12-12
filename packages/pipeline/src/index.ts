@@ -109,12 +109,16 @@ export {
   TENANT_PREFIX,
   assertRelativeArtifactKey,
   assertTenantPrefix,
+  classifyTenantArtifactKey,
   encodeKmsEncryptionContext,
+  isCodeBearingArtifactKey,
   isTenantKeyId,
   normalizeTenantId,
   scopeArtifactKey,
   tenantEncryptionContext,
   tenantKeyPrefix,
+  type TenantArtifactCategory,
+  type TenantArtifactClassification,
 } from "./tenant-keys.js";
 export {
   HANDOFF_PREFIX,
