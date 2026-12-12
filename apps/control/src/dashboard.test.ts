@@ -1126,6 +1126,40 @@ describe("dashboard API", () => {
     );
     expect(cliMissingHeader.status).toBe(400);
 
+    // Unauthenticated bogus TOKEN_HEADER must fail with 401 BEFORE touching listActiveTenants or rateLimiter.
+    let activeTenantLookups = 0;
+    const tightLimiter = createMemoryTenantRateLimiter({ maxRequests: 1, windowMs: 60_000 });
+    const bogusTokenHandler = dashboardHandler({
+      ...settingsDeps,
+      rateLimiter: tightLimiter,
+      multiTenantAuth: {
+        listActiveTenants: async () => {
+          activeTenantLookups += 1;
+          return activeTenants;
+        },
+      },
+      github: fakeGitHub({
+        login: async () => {
+          const { DashboardGitHubError } = await import("./dashboard-github.js");
+          throw new DashboardGitHubError("reading the signed-in user", 401);
+        },
+      }),
+    });
+    for (let i = 0; i < 3; i += 1) {
+      const bogus = await bogusTokenHandler(
+        request("GET", "/api/findings", {
+          query: { repo: "acme/web", pr: "1" },
+          headers: {
+            [TOKEN_HEADER]: "ghp_invalid000000000000000",
+            [TENANT_HEADER]: TENANT_A,
+          },
+        }),
+      );
+      expect(bogus.status).toBe(401);
+    }
+    expect(activeTenantLookups).toBe(0);
+    expect(tightLimiter.check(TENANT_A, NOW.getTime())).toEqual({ allowed: true, remaining: 0 });
+
     // Per-tenant rate limit trips 429 + Retry-After on Tenant A while Tenant B continues unimpeded.
     for (let i = 0; i < 6; i += 1) {
       await handler(request("GET", "/api/me", { cookies }));

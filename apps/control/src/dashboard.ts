@@ -1180,10 +1180,9 @@ export async function handleDashboardRequest(
   if (route === "GET /api/auth/login") return login(given);
   if (route === `GET ${CALLBACK_PATH}`) return callback(given, request);
   // The CLI's GitHub token (NIC-1140): only the findings list and answers, never the session.
+  // Authenticate the token via GitHub BEFORE tenant lookup and per-tenant rate limiting.
   if (request.headers[TOKEN_HEADER] !== undefined) {
-    const tokenResolved = await resolveTokenDeps(given, request);
-    if (!tokenResolved.ok) return tokenResolved.response;
-    const viaToken = await handleTokenRequest(tokenResolved.deps, request);
+    const viaToken = await handleTokenRequest(given, request, resolveTokenDeps);
     if (viaToken !== undefined) return viaToken;
   }
   if (request.method !== "GET" && !fromDashboard(request, await given.origin())) {
