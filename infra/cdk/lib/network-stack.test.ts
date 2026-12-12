@@ -133,11 +133,13 @@ describe("NetworkStack", () => {
     expect(stack.vpc.selectSubnets(stack.sandboxSubnets).subnets).toHaveLength(1);
   });
 
-  it("standard: a NAT gateway per AZ and no NAT instance", () => {
-    const { template, stack } = synth("standard");
-    template.resourceCountIs("AWS::EC2::NatGateway", 2);
-    template.resourceCountIs("AWS::EC2::Instance", 0);
-    expect(stack.vpc.selectSubnets(stack.sandboxSubnets).subnets).toHaveLength(2);
+  it("standard and cloud: a NAT gateway per AZ and no NAT instance", () => {
+    for (const profile of ["standard", "cloud"] as const) {
+      const { template, stack } = synth(profile);
+      template.resourceCountIs("AWS::EC2::NatGateway", 2);
+      template.resourceCountIs("AWS::EC2::Instance", 0);
+      expect(stack.vpc.selectSubnets(stack.sandboxSubnets).subnets).toHaveLength(2);
+    }
   });
 
   it("looks up the S3 prefix list at deploy time instead of synth time", () => {

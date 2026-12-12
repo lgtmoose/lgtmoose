@@ -445,6 +445,9 @@ export function checkAccessProviders(
   }
 }
 
+export const PROFILES = ["lean", "standard", "cloud"] as const;
+export type Profile = (typeof PROFILES)[number];
+
 export const deployConfigSchema = z
   .object({
     region: z
@@ -453,15 +456,17 @@ export const deployConfigSchema = z
       .default("us-east-1")
       .describe("AWS region for every stack and secret."),
     profile: z
-      .enum(["lean", "standard"])
+      .enum(PROFILES)
       .default("lean")
       .describe(
-        "lean: one NAT instance, RDS PostgreSQL on db.t4g.micro in one AZ, sandbox subnet and VPC endpoints in one AZ, one egress proxy task, short log retention. standard: a NAT gateway per AZ, RDS PostgreSQL on db.t4g.small with a Multi-AZ standby, two proxy tasks, longer retention and extra alarms. Switching is a redeploy that keeps the database; see docs/upgrading.md.",
+        "lean: one NAT instance, RDS PostgreSQL on db.t4g.micro in one AZ, sandbox subnet and VPC endpoints in one AZ, one egress proxy task, short log retention. standard: a NAT gateway per AZ, RDS PostgreSQL on db.t4g.small with a Multi-AZ standby, two proxy tasks, longer retention and extra alarms. cloud: Multi-AZ and HA infrastructure like standard for multi-tenant LGTMoose Cloud deployments, where allowedOrgs may be omitted or empty. Switching between lean and standard or cloud is a redeploy that keeps the database; see docs/upgrading.md.",
       ),
     allowedOrgs: z
       .array(z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, "use a GitHub org or user"))
-      .min(1, "list at least one GitHub org or user")
-      .describe("GitHub orgs or users whose repositories LGTMoose reviews. Others are ignored."),
+      .default([])
+      .describe(
+        "GitHub orgs or users whose repositories LGTMoose reviews. Required for lean and standard; may be omitted or empty when profile is cloud.",
+      ),
     /**
      * Model providers, in fallback order: when a run hits a provider's rate or plan limit, it
      * moves to the next one.
@@ -930,6 +935,13 @@ export const deployConfigSchema = z
   })
   .strict()
   .superRefine((config, ctx) => {
+    if (config.profile !== "cloud" && config.allowedOrgs.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["allowedOrgs"],
+        message: "list at least one GitHub org or user",
+      });
+    }
     checkReconcileLookback(config, ctx);
     const seen = new Set<string>();
     config.providers.forEach((provider, index) => {

@@ -62,8 +62,10 @@ describe("ProxyStack", () => {
     expect(groupId).toBeDefined();
   });
 
-  it("runs two tasks in standard", () => {
-    synth("standard").template.hasResourceProperties("AWS::ECS::Service", { DesiredCount: 2 });
+  it("runs two tasks in standard and cloud", () => {
+    for (const profile of ["standard", "cloud"] as const) {
+      synth(profile).template.hasResourceProperties("AWS::ECS::Service", { DesiredCount: 2 });
+    }
   });
 
   it("registers a private DNS name and outputs the proxy URL", () => {

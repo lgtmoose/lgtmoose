@@ -25,7 +25,7 @@ import {
 } from "aws-cdk-lib/aws-ecs";
 import { Effect, Policy, PolicyStatement, Role, type IGrantable } from "aws-cdk-lib/aws-iam";
 import { Key, type IKey } from "aws-cdk-lib/aws-kms";
-import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
+import type { Function as LambdaFunction } from "aws-cdk-lib/aws-lambda";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
 import { Schedule, ScheduleExpression } from "aws-cdk-lib/aws-scheduler";
 import { LambdaInvoke } from "aws-cdk-lib/aws-scheduler-targets";
@@ -62,7 +62,7 @@ import {
 } from "@lgtmoose/config";
 import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX, TENANT_PREFIX } from "@lgtmoose/pipeline";
 import { ORIGIN_PARAMETER_NAME } from "./dashboard-stack.js";
-import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
+import { checkEnvironmentSize, lgtmooseFunction, type LambdaEntry } from "./lambda.js";
 import type { Profile } from "./network-stack.js";
 import { bedrockProfiles, bedrockStatements, modelCheckStatements } from "./bedrock.js";
 import {
@@ -276,6 +276,22 @@ export interface WorkflowStackProps extends StackProps {
   multiTenant?: boolean;
   /** Customer-managed KMS key encrypting S3 artifacts when `multiTenant` is enabled. */
   artifactEncryptionKey?: IKey;
+  /** Override the repository root directory used when building control/sandbox/verify images from source. */
+  repoRoot?: string;
+  /** Override the dispatcher Lambda handler entry or prebuilt `Code` asset. */
+  dispatchHandler?: LambdaEntry;
+  /** Override the conversation Lambda handler entry or prebuilt `Code` asset. */
+  conversationHandler?: LambdaEntry;
+  /** Override the reconciler Lambda handler entry or prebuilt `Code` asset. */
+  reconcileHandler?: LambdaEntry;
+  /** Override the learnings-sync Lambda handler entry or prebuilt `Code` asset. */
+  learningsSyncHandler?: LambdaEntry;
+  /** Override the credential-health Lambda handler entry or prebuilt `Code` asset. */
+  credentialHealthHandler?: LambdaEntry;
+  /** Override the review workflow's presign Lambda handler entry or prebuilt `Code` asset. */
+  presignHandler?: LambdaEntry;
+  /** Override the review workflow's credential-broker Lambda handler entry or prebuilt `Code` asset. */
+  brokerHandler?: LambdaEntry;
 }
 
 /**
@@ -307,7 +323,7 @@ export class WorkflowStack extends Stack {
   /** Personal provider id → its sandbox task definition (NIC-1230). */
   readonly personalSandboxTaskDefinitions: ReadonlyMap<string, FargateTaskDefinition>;
   readonly reviewWorkflow: ReviewWorkflow;
-  readonly dispatchFunction: NodejsFunction;
+  readonly dispatchFunction: LambdaFunction;
   /** Provider id → the alarm on its credential's `CredentialProblem`. */
   readonly credentialAlarms: ReadonlyMap<string, Alarm>;
   /**
@@ -315,10 +331,10 @@ export class WorkflowStack extends Stack {
    * alarm in the app, it notifies the alarm topic when one is configured (`notifyAlarms`).
    */
   readonly modelAlarms: ReadonlyMap<string, Alarm>;
-  readonly reconcileFunction: NodejsFunction;
+  readonly reconcileFunction: LambdaFunction;
   /** Comment jobs the dispatcher forwards, for the conversation Lambda. */
   readonly conversationQueue: Queue;
-  readonly conversationFunction: NodejsFunction;
+  readonly conversationFunction: LambdaFunction;
   /** The verify run tasks (NIC-1358), one per base image, only with verify runs on. */
   readonly verifyRunTasks: VerifyRunTasks | undefined;
   /** The verify workflow (NIC-1357), which starts the runner: only with verify runs on. */
@@ -349,13 +365,14 @@ export class WorkflowStack extends Stack {
 
     this.cluster = new Cluster(this, "Cluster", { vpc: props.vpc });
 
+    const repoRoot = props.repoRoot ?? REPO_ROOT;
     const images = props.images ?? { source: "build" };
     const controlImage = taskImage(images, "control", {
-      directory: REPO_ROOT,
+      directory: repoRoot,
       file: "apps/control/Dockerfile",
     });
     const sandboxImage = taskImage(images, "sandbox", {
-      directory: REPO_ROOT,
+      directory: repoRoot,
       file: "infra/sandbox/Dockerfile",
       buildArgs:
         images.source === "build"
@@ -712,6 +729,8 @@ export class WorkflowStack extends Stack {
       ...(props.artifactEncryptionKey === undefined
         ? {}
         : { artifactEncryptionKey: props.artifactEncryptionKey }),
+      ...(props.presignHandler === undefined ? {} : { presignHandler: props.presignHandler }),
+      ...(props.brokerHandler === undefined ? {} : { brokerHandler: props.brokerHandler }),
       control: { taskDefinition: this.controlTaskDefinition, container: controlContainer },
       controlSubnets: props.controlSubnets,
       controlSecurityGroup: props.controlSecurityGroup,
@@ -763,7 +782,7 @@ export class WorkflowStack extends Stack {
     const runner =
       props.verifyRunner === undefined
         ? undefined
-        : this.verifyRunner(props.verifyRunner, images, retention);
+        : this.verifyRunner(props.verifyRunner, images, retention, repoRoot);
     this.verifyRunTasks = runner;
     this.verifyWorkflow =
       runner === undefined || props.verifyRunner === undefined || props.verifyRuns === undefined
@@ -840,11 +859,12 @@ export class WorkflowStack extends Stack {
     runner: NonNullable<WorkflowStackProps["verifyRunner"]>,
     images: DeployConfig["images"],
     retention: RetentionDays,
+    repoRoot: string,
   ): VerifyRunTasks {
     return new VerifyRunTasks(this, "VerifyRun", {
       images: runner.images,
       runnerImage: taskImage(images, "verifyRunner", {
-        directory: REPO_ROOT,
+        directory: repoRoot,
         file: "apps/verify-runner/Dockerfile",
       }),
       retention,
@@ -861,10 +881,10 @@ export class WorkflowStack extends Stack {
    * database; it holds no GitHub or model credential. A job that keeps failing goes to the
    * queue's dead-letter queue, whose alarm is in the API stack.
    */
-  private dispatcher(props: WorkflowStackProps, retention: RetentionDays): NodejsFunction {
+  private dispatcher(props: WorkflowStackProps, retention: RetentionDays): LambdaFunction {
     const stateMachine = this.reviewWorkflow.stateMachine;
     const fn = lgtmooseFunction(this, "DispatchFunction", {
-      entry: DISPATCH_HANDLER,
+      entry: props.dispatchHandler ?? DISPATCH_HANDLER,
       description: "Starts and supersedes review workflow executions from the job queue.",
       memorySize: 256,
       timeout: DISPATCH_TIMEOUT,
@@ -946,9 +966,9 @@ export class WorkflowStack extends Stack {
    * the verify workflow, and nothing else (NIC-1357). In the artifact bucket it reads only the
    * heads' verification plans, which `verify-plan` posts.
    */
-  private conversation(props: WorkflowStackProps, retention: RetentionDays): NodejsFunction {
+  private conversation(props: WorkflowStackProps, retention: RetentionDays): LambdaFunction {
     const fn = lgtmooseFunction(this, "ConversationFunction", {
-      entry: CONVERSATION_HANDLER,
+      entry: props.conversationHandler ?? CONVERSATION_HANDLER,
       description: "Handles @lgtmoose commands in pull request comments.",
       memorySize: 256,
       timeout: CONVERSATION_TIMEOUT,
@@ -1104,12 +1124,12 @@ export class WorkflowStack extends Stack {
    * database and GitHub, and holds the GitHub App's credentials but no model credential. One
    * at a time: a slow run isn't overtaken by the next.
    */
-  private reconciler(props: WorkflowStackProps, retention: RetentionDays): NodejsFunction {
+  private reconciler(props: WorkflowStackProps, retention: RetentionDays): LambdaFunction {
     const multiTenant = props.multiTenant === true;
     const tenantPattern = (pattern: string) =>
       multiTenant ? `${TENANT_PREFIX}*/${pattern}` : pattern;
     const fn = lgtmooseFunction(this, "ReconcileFunction", {
-      entry: RECONCILE_HANDLER,
+      entry: props.reconcileHandler ?? RECONCILE_HANDLER,
       description: "Queues missed reviews and syncs drifted status labels, on a schedule.",
       memorySize: 256,
       timeout: RECONCILE_TIMEOUT,
@@ -1258,7 +1278,7 @@ export class WorkflowStack extends Stack {
    */
   private learningsSync(props: WorkflowStackProps, retention: RetentionDays): void {
     const fn = lgtmooseFunction(this, "LearningsSyncFunction", {
-      entry: LEARNINGS_SYNC_HANDLER,
+      entry: props.learningsSyncHandler ?? LEARNINGS_SYNC_HANDLER,
       description: "Opens or updates the learnings sync PR in repositories that opt in, daily.",
       memorySize: 256,
       timeout: Duration.minutes(15),
@@ -1346,7 +1366,7 @@ export class WorkflowStack extends Stack {
       return { credentialAlarms: alarms, modelAlarms };
     }
     const fn = lgtmooseFunction(this, "CredentialHealthFunction", {
-      entry: CREDENTIAL_HEALTH_HANDLER,
+      entry: props.credentialHealthHandler ?? CREDENTIAL_HEALTH_HANDLER,
       description:
         "Checks each model provider's stored credential, without reading it, and its Bedrock models.",
       memorySize: 256,

@@ -1,10 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AssetHashType } from "aws-cdk-lib";
+import { AssetHashType, Stack } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
+import { Certificate } from "aws-cdk-lib/aws-certificatemanager";
+import { Code } from "aws-cdk-lib/aws-lambda";
+import { RetentionDays } from "aws-cdk-lib/aws-logs";
 import {
   FEEDBACK_REPORT_KEY,
   PERSON_SECRET_PREFIX,
@@ -16,7 +19,12 @@ import {
 } from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
-import { DASHBOARD_CSP, ORIGIN_PARAMETER_NAME, SITE_ASSET } from "./dashboard-stack.js";
+import {
+  DASHBOARD_CSP,
+  DashboardStack,
+  ORIGIN_PARAMETER_NAME,
+  SITE_ASSET,
+} from "./dashboard-stack.js";
 import { appWithoutBundling } from "./test-utils.js";
 
 const SITE_BUILD_SCRIPT = fileURLToPath(
@@ -409,4 +417,86 @@ describe("DashboardStack", () => {
       }),
     });
   });
+
+  it("wires custom domainNames, ACM certificate, prebuilt site/handler overrides, and empty allowedOrgs in multiTenant mode", async () => {
+    const siteDir = await mkdtemp(join(tmpdir(), "lgtmoose-prebuilt-site-"));
+    try {
+      await writeFile(join(siteDir, "index.html"), "<!doctype html><html></html>");
+      const certArn =
+        "arn:aws:acm:us-east-1:123456789012:certificate/11111111-1111-1111-1111-111111111111";
+      const customApp = appWithoutBundling();
+      const certificate = Certificate.fromCertificateArn(
+        new Stack(customApp, "CertHolder"),
+        "Cert",
+        certArn,
+      );
+      const customBuilt = buildApp(
+        parseDeployConfig({
+          profile: "cloud",
+          providers: [{ id: "claude", harness: "claude-code", auth: "oauth-token" }],
+        }),
+        customApp,
+        {
+          dashboardDomain: { domainNames: ["app.lgtmoose.dev"], certificate },
+          assets: {
+            dashboardHandler: {
+              code: Code.fromInline("export const handler = async () => ({ statusCode: 200 });"),
+              handler: "index.handler",
+            },
+            dashboardSiteDir: siteDir,
+          },
+        },
+      );
+      const customTemplate = Template.fromStack(customBuilt.dashboard!);
+      customTemplate.hasResourceProperties("AWS::CloudFront::Distribution", {
+        DistributionConfig: Match.objectLike({
+          Aliases: ["app.lgtmoose.dev"],
+          ViewerCertificate: Match.objectLike({ AcmCertificateArn: certArn }),
+        }),
+      });
+      customTemplate.hasResourceProperties("AWS::SSM::Parameter", {
+        Name: ORIGIN_PARAMETER_NAME,
+        Value: "https://app.lgtmoose.dev",
+      });
+      customTemplate.hasOutput(STACK_OUTPUTS.dashboard.dashboardUrl, {
+        Value: "https://app.lgtmoose.dev",
+      });
+      customTemplate.hasOutput(STACK_OUTPUTS.dashboard.oauthCallbackUrl, {
+        Value: "https://app.lgtmoose.dev/api/auth/callback",
+      });
+
+      const base = synth(false);
+      expect(
+        () =>
+          new DashboardStack(appWithoutBundling(), "MissingCert", {
+            vpc: base.network.vpc,
+            apiSubnets: { subnetGroupName: "app" },
+            apiSecurityGroup: base.network.controlSecurityGroup,
+            databaseSecret: base.data.databaseSecret,
+            databaseName: "lgtmoose",
+            artifactBucket: base.data.artifactBucket,
+            allowedOrgs: ["lgtmoose"],
+            logRetention: RetentionDays.ONE_WEEK,
+            domainNames: ["app.lgtmoose.dev"],
+          }),
+      ).toThrow(/ACM certificate/);
+
+      expect(
+        () =>
+          new DashboardStack(appWithoutBundling(), "MissingDomain", {
+            vpc: base.network.vpc,
+            apiSubnets: { subnetGroupName: "app" },
+            apiSecurityGroup: base.network.controlSecurityGroup,
+            databaseSecret: base.data.databaseSecret,
+            databaseName: "lgtmoose",
+            artifactBucket: base.data.artifactBucket,
+            allowedOrgs: ["lgtmoose"],
+            logRetention: RetentionDays.ONE_WEEK,
+            certificate,
+          }),
+      ).toThrow(/at least one domainName/);
+    } finally {
+      await rm(siteDir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

@@ -478,7 +478,32 @@ describe("parseDeployConfig", () => {
 
   it("requires at least one org and one provider", () => {
     const paths = issuesOf({ allowedOrgs: [], providers: [] }).map((issue) => issue.path);
-    expect(paths).toEqual(["allowedOrgs", "providers"]);
+    expect(paths.sort()).toEqual(["allowedOrgs", "providers"]);
+  });
+
+  it("allows empty or omitted allowedOrgs when profile is cloud, while requiring it for lean and standard", () => {
+    const cloudOmitted = parseDeployConfig({
+      profile: "cloud",
+      providers: minimal.providers,
+    });
+    expect(cloudOmitted.profile).toBe("cloud");
+    expect(cloudOmitted.allowedOrgs).toEqual([]);
+
+    const cloudEmpty = parseDeployConfig({
+      profile: "cloud",
+      allowedOrgs: [],
+      providers: minimal.providers,
+    });
+    expect(cloudEmpty.allowedOrgs).toEqual([]);
+
+    for (const profile of ["lean", "standard"] as const) {
+      expect(issuesOf({ profile, providers: minimal.providers })).toEqual([
+        { path: "allowedOrgs", message: "list at least one GitHub org or user" },
+      ]);
+      expect(issuesOf({ profile, allowedOrgs: [], providers: minimal.providers })).toEqual([
+        { path: "allowedOrgs", message: "list at least one GitHub org or user" },
+      ]);
+    }
   });
 
   it("rejects wildcard egress hosts", () => {
@@ -488,7 +513,10 @@ describe("parseDeployConfig", () => {
 
   it("puts every issue in the error message", () => {
     expect(() => parseDeployConfig({ allowedOrgs: [], providers: [] })).toThrow(
-      /lgtmoose\.config\.ts is invalid:\n {2}- allowedOrgs: .*\n {2}- providers: /,
+      /lgtmoose\.config\.ts is invalid:[\s\S]*\n {2}- allowedOrgs: /,
+    );
+    expect(() => parseDeployConfig({ allowedOrgs: [], providers: [] })).toThrow(
+      /lgtmoose\.config\.ts is invalid:[\s\S]*\n {2}- providers: /,
     );
   });
 });

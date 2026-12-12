@@ -299,4 +299,18 @@ describe("DataStack", () => {
     const bundled = readdirSync(join(bundle as string, "migrations"));
     expect(bundled).toEqual(expect.arrayContaining(readdirSync(MIGRATIONS_DIR)));
   }, 60_000);
+
+  it("cloud: Multi-AZ db.t4g.small RDS, 14-day backups, and CPU/storage alarms", () => {
+    const { template } = synth("cloud");
+    template.hasResourceProperties("AWS::RDS::DBInstance", {
+      Engine: "postgres",
+      DBInstanceClass: "db.t4g.small",
+      MultiAZ: true,
+      BackupRetentionPeriod: 14,
+      StorageEncrypted: true,
+    });
+    const alarmNames = Object.keys(template.findResources("AWS::CloudWatch::Alarm"));
+    expect(alarmNames.some((id) => id.startsWith("DatabaseCpuAlarm"))).toBe(true);
+    expect(alarmNames.some((id) => id.startsWith("DatabaseStorageAlarm"))).toBe(true);
+  });
 });

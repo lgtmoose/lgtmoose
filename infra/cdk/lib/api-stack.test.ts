@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
+import { Code } from "aws-cdk-lib/aws-lambda";
 import { SECRET_NAMES } from "@lgtmoose/config";
 import { ROUTES } from "@lgtmoose/gateway/paths";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -78,10 +79,30 @@ describe("ApiStack", () => {
     });
   });
 
-  it("refuses an empty allowed-org list", () => {
+  it("refuses an empty allowed-org list in self-hosted mode, and allows it with multiTenant and gatewayHandler override", () => {
     expect(
       () => new ApiStack(appWithoutBundling(), "Api", { version: "1.2.3", allowedOrgs: [] }),
     ).toThrow(/allowed org/);
+
+    const mt = new ApiStack(new App(), "CloudApi", {
+      version: "1.2.3",
+      allowedOrgs: [],
+      multiTenant: true,
+      gatewayHandler: {
+        code: Code.fromInline("export const handler = async () => ({ statusCode: 200 });"),
+        handler: "index.handler",
+      },
+    });
+    const mtTemplate = Template.fromStack(mt);
+    mtTemplate.hasResourceProperties("AWS::Lambda::Function", {
+      Handler: "index.handler",
+      Environment: {
+        Variables: Match.objectLike({
+          ALLOWED_ORGS: "",
+          MULTI_TENANT: "true",
+        }),
+      },
+    });
   });
 
   it("lets the gateway send jobs and read only the webhook secret", () => {

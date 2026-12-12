@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import { deployConfigSchema } from "@lgtmoose/config";
-import type { z } from "zod";
+import { z } from "zod";
 import type { Profile } from "./config-file.js";
 import { MAX_APP_NAME_LENGTH, defaultAppName, type Owner, type OwnerKind } from "./manifest.js";
 import type { Prompter } from "./prompter.js";
@@ -32,10 +32,10 @@ export const DEFAULT_REGION = "us-east-1";
 export const DEFAULT_PROFILE: Profile = "lean";
 
 // Reuse the deploy config's own rules, so setup accepts exactly what deploy will.
-const { allowedOrgs, region, profile } = deployConfigSchema.shape;
-const ownerSchema = allowedOrgs.element;
+const { allowedOrgs, region } = deployConfigSchema.shape;
+const ownerSchema = allowedOrgs.unwrap().element;
 const regionSchema = region.unwrap();
-const profileSchema = profile.unwrap();
+const profileSchema = z.enum(["lean", "standard"] satisfies readonly Profile[]);
 export const PROFILES = profileSchema.options;
 
 export const SETUP_HELP = `Usage: lgtmoose setup [options]

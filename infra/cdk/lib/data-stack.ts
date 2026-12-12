@@ -45,7 +45,7 @@ import {
   providerNeedsSecret,
   type DeployConfig,
 } from "@lgtmoose/config";
-import { lgtmooseFunction } from "./lambda.js";
+import { lgtmooseFunction, type LambdaEntry } from "./lambda.js";
 import { POSTGRES_PORT, type Profile } from "./network-stack.js";
 import {
   HANDOFF_PREFIX,
@@ -71,6 +71,7 @@ export const ARTIFACT_RETENTION_DAYS = 30;
 export const DATABASE_SIZES = {
   lean: { instanceSize: InstanceSize.MICRO, multiAz: false, backupDays: 7 },
   standard: { instanceSize: InstanceSize.SMALL, multiAz: true, backupDays: 14 },
+  cloud: { instanceSize: InstanceSize.SMALL, multiAz: true, backupDays: 14 },
 } as const satisfies Record<
   Profile,
   { instanceSize: InstanceSize; multiAz: boolean; backupDays: number }
@@ -112,6 +113,10 @@ export interface DataStackProps extends StackProps {
    * SSE-KMS on `tenants/*` writes. Default false (preserves self-hosted S3_MANAGED bucket).
    */
   multiTenant?: boolean;
+  /** Override the SQL migrations directory (defaults to `packages/db/migrations` in the workspace). */
+  migrationsDir?: string;
+  /** Override the database migration Lambda handler entry or prebuilt `Code` asset. */
+  migrateHandler?: LambdaEntry;
 }
 
 /**
@@ -119,8 +124,8 @@ export interface DataStackProps extends StackProps {
  * and references to the secrets that `lgtmoose setup` and `lgtmoose auth` create.
  *
  * - lean: RDS PostgreSQL 18 on db.t4g.micro, single AZ, 7 days of backups
- * - standard: RDS PostgreSQL 18 on db.t4g.small with a Multi-AZ standby, 14 days of backups,
- *   and alarms on CPU and free storage
+ * - standard / cloud: RDS PostgreSQL 18 on db.t4g.small with a Multi-AZ standby, 14 days of
+ *   backups, and alarms on CPU and free storage
  *
  * Both profiles use the same RDS instance, so switching profile is an in-place modification:
  * the database keeps its data. Aurora would mean a different resource type, which CloudFormation
@@ -366,8 +371,11 @@ export class DataStack extends Stack {
     props: DataStackProps,
     appSubnets: { subnetGroupName: string },
   ): CustomResource {
+    const migrationsDir = props.migrationsDir ?? MIGRATIONS_DIR;
+    const migrateHandler = props.migrateHandler ?? MIGRATE_HANDLER;
+    const isPrebuilt = typeof migrateHandler === "object" && "code" in migrateHandler;
     const handler = lgtmooseFunction(this, "MigrateFunction", {
-      entry: MIGRATE_HANDLER,
+      entry: migrateHandler,
       memorySize: 512,
       timeout: Duration.minutes(5),
       vpc: props.vpc,
@@ -380,16 +388,20 @@ export class DataStack extends Stack {
         // Lets Node verify the RDS server certificate.
         NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
       },
-      bundling: {
-        externalModules: ["pg-native"],
-        commandHooks: {
-          beforeBundling: () => [],
-          beforeInstall: () => [],
-          afterBundling: (_inputDir, outputDir) => [
-            `cp -R "${MIGRATIONS_DIR}" "${outputDir}/migrations"`,
-          ],
-        },
-      },
+      ...(isPrebuilt
+        ? {}
+        : {
+            bundling: {
+              externalModules: ["pg-native"],
+              commandHooks: {
+                beforeBundling: () => [],
+                beforeInstall: () => [],
+                afterBundling: (_inputDir, outputDir) => [
+                  `cp -R "${migrationsDir}" "${outputDir}/migrations"`,
+                ],
+              },
+            },
+          }),
     });
     this.databaseSecret.grantRead(handler);
 
@@ -398,7 +410,7 @@ export class DataStack extends Stack {
       serviceToken: provider.serviceToken,
       // Either value changing sends an Update event: new migrations, or a replaced (empty) database.
       properties: {
-        migrationsHash: hashDirectory(MIGRATIONS_DIR),
+        migrationsHash: hashDirectory(migrationsDir),
         databaseEndpoint: this.databaseEndpoint,
       },
     });
