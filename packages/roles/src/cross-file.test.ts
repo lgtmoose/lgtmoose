@@ -46,6 +46,14 @@ describe("buildCrossFilePrompt", () => {
     expect(buildCrossFilePrompt(input)).toMatchSnapshot();
   });
 
+  // NIC-1642
+  it("asks about failure paths across files", () => {
+    const prompt = buildCrossFilePrompt(input);
+    expect(prompt).toContain("4. Failure paths across files.");
+    expect(prompt).toContain("reuses the lock or idempotency key that guards the first write");
+    expect(prompt).toContain("goes to the integration or endpoint the record was made with");
+  });
+
   it("wraps notes and paths as untrusted, escaping planted tags", () => {
     const prompt = buildCrossFilePrompt(input);
     expect(prompt).toContain('<untrusted source="batch_notes" batch="1">');

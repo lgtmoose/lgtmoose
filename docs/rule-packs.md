@@ -27,6 +27,8 @@ An entry that can't be used, such as an unknown id, a bad file or a file that's 
 
 They live in `packages/roles/rulepacks/`.
 
+The reviewer prompt also has failure-path questions of its own, asked whatever packs are on, when a batch touches external calls, payments or money, retries, locks or idempotency keys, or recovery code: an external write whose outcome is unknown, a write after an irreversible step that fails, a lock or idempotency key that covers less than the rule it protects, a later action on a record that goes to the integration configured now rather than the one that made it, a limit that comments, docs or a policy file state but the code doesn't enforce, user- or operator-facing text that recommends an action that is wrong in some state, and a new route that lacks the access, ownership or location checks its sibling routes enforce. Code added to fix an earlier finding gets the same questions. A call to a third-party API is checked only against what the repository shows (its own types, client, docs or fixtures, and other call sites); a vendor requirement the repository doesn't show isn't reported. When a PR retries an external write, recovers from a failure, or acts later on a stored record, the cross-file pass checks that it reuses the lock or idempotency key that guards the first write, goes to the integration or endpoint the record was made with, leaves a safe state when a write after an irreversible step fails, and enforces any limit a doc, policy or scope file states for that path.
+
 ## Severity
 
 A rule's severity is where its findings start. The reviewer prompt defines the three levels:

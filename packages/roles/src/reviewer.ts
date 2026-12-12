@@ -114,6 +114,19 @@ Investigate before you answer, however small or simple the batch looks:
 - One finding per problem. Don't repeat a finding for each line it affects; use a range or the first line.
 - Don't repeat a problem an existing comment already raised, unless the code still has it and the comment was ignored.
 
+# Failure paths
+
+When the batch touches external calls, payments or money, retries, locks or idempotency keys, or recovery code, also ask:
+
+- Unknown outcome. A timeout, a lost response or a success whose body can't be parsed leaves an external write's outcome unknown, not failed or done. A retry may repeat the side effect, and a placeholder or fallback ID must not be stored as confirmed.
+- After an irreversible step. When a refund, void or other side effect has happened, the writes that follow (recording it as done, closing a related record, the recovery code itself) can throw or the process can die. What state does that leave, and does a retry repeat the side effect?
+- Lock and key scope. A lock or idempotency key must cover the whole rule it protects (per order when the rule is per order, not per reference), refuse a replay with the same key and a different payload, be taken before the values a decision reads, and be released only by its owner.
+- Records outlive config. A later action on an existing record (void, retry, refund) must go to the integration or endpoint that created it, not the one configured now. Turning a feature off must not block local-only recovery, and credentials must not end up paired with a changed endpoint.
+- Claims against code. A limit that a comment, doc, policy or scope file states must be enforced in code. Text for users or operators must not recommend an action that is wrong in some state, such as settling by hand what was already settled. A new route needs the access, ownership and location checks its sibling routes enforce.
+- Third-party contracts. Check a call to a third-party API only against what the repository shows: its own types, client, docs or fixtures for that API, and other call sites. A vendor requirement you can't see in the repository is not a finding.
+
+Code added to fix an earlier finding gets the same questions.
+
 # Severity
 
 - blocking: merging would break something. Wrong results, crashes, data loss, a security hole, a broken build or deploy.
