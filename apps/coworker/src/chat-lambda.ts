@@ -21,6 +21,7 @@ import {
   type SlackCommandDeps,
   type SlackHandlerDeps,
   type SlackResponse,
+  slackAppManifest,
 } from "./chat/slack/index.js";
 import type { TurnJob } from "./contracts/index.js";
 import {
@@ -47,6 +48,9 @@ export const CHAT_ROUTES = {
   slackInteractions: "/slack/interactions",
   slackCommands: "/slack/commands",
 } as const;
+
+/** Where the endpoint serves its Slack app manifest (NIC-1691), for a browser, with GET. */
+export const MANIFEST_ROUTE = "/slack/manifest";
 
 const HANDLERS: Record<
   string,
@@ -143,6 +147,9 @@ interface ChatRuntime {
  * `SIGNING_SECRET_MAX_AGE_MS` old; if that read fails, the container keeps the one it has and
  * tries again after the same time.
  *
+ * `GET /slack/manifest` answers the Slack app's manifest with this endpoint's URLs (NIC-1691),
+ * before reading any secret, so it works before the app exists.
+ *
  * It also serves the admin page (`ADMIN_ROUTES`, NIC-1636) when the chat secret has the Slack
  * app's `clientId` and `clientSecret`; without them those paths answer 404. Those two are read
  * once per container, so a new client secret takes effect as containers are replaced.
@@ -150,6 +157,10 @@ interface ChatRuntime {
 export function createChatHandler(deps: ChatEndpointDeps) {
   let runtime: Promise<ChatRuntime> | undefined;
   return async (event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> => {
+    // Before any secret is read: a new stack's chat secret is a placeholder until the app exists.
+    if (event.rawPath === MANIFEST_ROUTE && event.requestContext.http.method === "GET") {
+      return manifestResponse(event);
+    }
     const isAdmin = ADMIN_PATHS.has(event.rawPath);
     const handle =
       event.requestContext.http.method === "POST" ? HANDLERS[event.rawPath] : undefined;
@@ -196,6 +207,19 @@ export function createChatHandler(deps: ChatEndpointDeps) {
 }
 
 const ADMIN_PATHS: ReadonlySet<string> = new Set(Object.values(ADMIN_ROUTES));
+
+/**
+ * The Slack app manifest (NIC-1691) with this endpoint's own URLs, from the host the request came
+ * to. It holds no secret: only scopes, events and URLs.
+ */
+function manifestResponse(event: APIGatewayProxyEventV2): APIGatewayProxyStructuredResultV2 {
+  const manifest = slackAppManifest(`https://${event.requestContext.domainName}`);
+  return {
+    statusCode: 200,
+    headers: { "content-type": "application/json" },
+    body: `${JSON.stringify(manifest, null, 2)}\n`,
+  };
+}
 
 async function adminResponse(
   event: APIGatewayProxyEventV2,
