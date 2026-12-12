@@ -31,6 +31,12 @@ import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
  *   for it, as a push, once per turned-away run. Each author is looked up once, by describing
  *   their secrets, never reading them, and at most `MAX_CREDENTIAL_LOOKUPS` per reconcile,
  *   starting from a random author each time, so none waits behind the same first ones forever.
+ * - Its head's newest run is a succeeded one whose only hold is `full_review_required` (a large PR
+ *   whose head no full review has read, NIC-1643), with no first or full run at that head, of any
+ *   status: a full review of the head is queued (`fullForApproval`, NIC-1659), once per head, at
+ *   most `MAX_FULL_REVIEWS_QUEUED` per reconcile, and only for a PR updated within the lookback
+ *   window. Not on a paused PR. It isn't anyone asking: it lifts no spend cap, waits for CI and
+ *   doesn't start the automatic-review count over.
  * - A human comment newer than the comments the PR's record has been through (`commentsThrough`)
  *   is queued as a comment job. Until comment handling arrives (M5) nothing records that time,
  *   so nothing is queued for comments.
@@ -172,6 +178,14 @@ export interface ReconcileStore {
    */
   skippedHeads?(repo: string, numbers: readonly number[]): Promise<Map<number, string>>;
   /**
+   * Of the repository's PRs `numbers`, those whose approval waits only for a full review of their
+   * head (NIC-1659), by number: that head. A PR is one when its newest run, of any status, is a
+   * succeeded one whose decision's holds are exactly `full_review_required`, no run at that head
+   * is a first or full review (of any status: one that failed or a spend cap stopped counts), and
+   * automatic reviews aren't paused on it. Optional: without it, none is queued.
+   */
+  heldForFullReview?(repo: string, numbers: readonly number[]): Promise<Map<number, string>>;
+  /**
    * Records that a run was queued for the turned-away run `runId` once its author stored a
    * credential: one per turned-away run, whatever becomes of it.
    */
@@ -233,6 +247,12 @@ export const MAX_CLOSED_CHECKS = 20;
 
 /** How many of those reads run at once. */
 const CLOSED_CHECK_CONCURRENCY = 5;
+
+/**
+ * The most full reviews one reconcile queues for PRs the approval gate holds (NIC-1659), across
+ * installations: a full review reads the whole PR. The rest are queued by the next reconciles.
+ */
+export const MAX_FULL_REVIEWS_QUEUED = 10;
 
 /** The most authors whose credentials one reconcile looks up, across installations. */
 export const MAX_CREDENTIAL_LOOKUPS = 25;
@@ -310,6 +330,11 @@ export interface ReconcileCounts {
    * those (no review waited), once the author stored one.
    */
   credentialsRepliesQueued: number;
+  /**
+   * Full reviews queued for PRs whose approval waits only for a full review of their head
+   * (NIC-1659).
+   */
+  fullReviewsQueued: number;
   /** Status labels synced back to the recorded one. */
   labelsResynced: number;
   /** PRs whose record was put back to their head's posted run. */
@@ -340,6 +365,7 @@ function emptyCounts(): ReconcileCounts {
     pendingReplies: 0,
     credentialsAdded: 0,
     credentialsRepliesQueued: 0,
+    fullReviewsQueued: 0,
     labelsResynced: 0,
     statesResynced: 0,
     unreviewed: 0,
@@ -468,6 +494,11 @@ async function reconcileRepo(
           repo,
           pulls.map((pull) => pull.number),
         )) ?? new Map<number, string>());
+  const held =
+    (await deps.store.heldForFullReview?.(
+      repo,
+      pulls.map((pull) => pull.number),
+    )) ?? new Map<number, string>();
   // One config read per base commit: most of a repository's PRs share one.
   const configs = new Map<string, Promise<readonly string[]>>();
   const statusLabels = (baseSha: string) => {
@@ -490,6 +521,7 @@ async function reconcileRepo(
         credentials.get(pull.number),
         skipped.get(pull.number),
       );
+      if (held.get(pull.number) === pull.headSha) await queueFullForApproval(context, pull);
     } catch (error) {
       counts.errors += 1;
       deps.log("reconcile: pull request not checked", {
@@ -820,6 +852,47 @@ async function queueReview(
 }
 
 /**
+ * A PR whose approval waits only for a full review of its head (NIC-1643, NIC-1659): its head's
+ * newest run held approval for that alone (`heldForFullReview`). A full review of the head is
+ * queued (`fullForApproval`), as a push by the PR's author: it isn't anyone asking, so it lifts no
+ * spend cap, waits for CI, doesn't start the automatic-review count over and doesn't run on a
+ * paused PR. Its delivery ID names the head, so the queue drops a copy within its window and the
+ * dispatcher names its execution after it: one full review per head, whatever becomes of it. Once
+ * its run starts, it's the head's newest run, so the head is held no more. Not when the repo's
+ * setting is 0 now (at the PR's base), and only within the lookback window, like a missed head.
+ * At most `MAX_FULL_REVIEWS_QUEUED` per reconcile; the rest wait for the next.
+ */
+async function queueFullForApproval(context: RepoContext, pull: OpenPull): Promise<void> {
+  const { deps, github, repo, counts } = context;
+  if (counts.fullReviewsQueued >= MAX_FULL_REVIEWS_QUEUED) return;
+  const now = (deps.now?.() ?? new Date()).getTime();
+  if (!(now - Date.parse(pull.updatedAt) <= deps.lookbackMs)) return;
+  if (github.reviewSettings !== undefined) {
+    const settings = await github.reviewSettings(repo, pull.baseSha);
+    if ((settings.full_before_approval_lines ?? 0) === 0) return;
+  }
+  const deliveryId = reconcileDeliveryId(
+    `${repo.toLowerCase()}#${pull.number}@${pull.headSha}:full_for_approval`,
+  );
+  await deps.queue.send(
+    {
+      ...jobBase(context, pull),
+      kind: "pr_updated",
+      fullForApproval: true,
+      deliveryId,
+      actor: pull.author,
+    },
+    { groupId: reviewJobGroupId({ repo, prNumber: pull.number }), dedupeId: deliveryId },
+  );
+  counts.fullReviewsQueued += 1;
+  deps.log("reconcile: queued a full review for a PR whose approval waits for one", {
+    repo,
+    prNumber: pull.number,
+    headSha: pull.headSha,
+  });
+}
+
+/**
  * A PR whose head waits for its repo's review label (`review.trigger: label`, from the config at
  * its base) and carries it: the `labeled` webhook was missed, so a label job is queued as the
  * gateway would have. Once per head: the dispatcher dedupes a head reviewed or being reviewed, and
@@ -1121,6 +1194,7 @@ export function metricsLine(counts: ReconcileCounts, at: Date): string {
     pendingReplies: "PendingReplies",
     credentialsAdded: "CredentialsAdded",
     credentialsRepliesQueued: "CredentialsRepliesQueued",
+    fullReviewsQueued: "FullReviewsQueued",
     labelsResynced: "LabelsResynced",
     statesResynced: "StatesResynced",
     unreviewed: "Unreviewed",

@@ -190,7 +190,7 @@ const HOLD_MEANING: Record<Exclude<RunHold, "approve_disabled">, string> = {
   prompt_injection:
     "A person must look: something in this pull request may have tried to steer the review (possible prompt injection), so it won't approve.",
   full_review_required:
-    "Approval waits for a full review: a large pull request is approved only after a full review of its head. Ask for a `full review` to get it.",
+    "Approval waits for a full review: a large pull request is approved only after a full review of its head. One starts shortly unless automatic reviews are paused; a `full review` command starts it now.",
 };
 
 /**

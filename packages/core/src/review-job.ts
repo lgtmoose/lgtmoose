@@ -111,6 +111,16 @@ export interface ReviewJob {
    */
   credentialsAdded?: true;
   /**
+   * Queued by the reconciler for a large PR whose approval waits only for a full review of its
+   * head (NIC-1659, the approval gate of NIC-1643). The run is planned as a full review, as
+   * `requested: "full_review"` is, and started even though the head was reviewed. Nothing else of
+   * a requested review: it carries no `requested`, so it lifts no spend cap, waits for CI like a
+   * push, doesn't start the automatic-review count over (a full review isn't counted), doesn't
+   * run on a paused PR, isn't carried by a later push as a command, and reads no one's access. Its
+   * trigger gate lets it through as it does `credentialsAdded`: the run it follows passed it.
+   */
+  fullForApproval?: true;
+  /**
    * Queued by the reconciler for a run the access gate turned away under `review.trigger: label`
    * whose label has since come off: its trigger gate always turns it away as waiting for the
    * label, whatever the labels are by then, so its check run says so in place of the one asking
