@@ -255,6 +255,30 @@ Lgtmoose-Coworker/PruneScheduleC21FA58A Target {"Arn":"⟪GetAtt:PruneFunctionF1
 Lgtmoose-Coworker/SchedulerRoleForTarget7906dcDefaultPolicy5E2A938D Roles ["⟪Ref:SchedulerRoleForTarget7906dcF014C732⟫"]
 Lgtmoose-Coworker/SchedulerRoleForTarget7906dcF014C732 trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
 Lgtmoose-Coworker/SchedulerRoleForTarget7906dcF014C732 {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:PruneFunctionF1224C8C.Arn⟫","⟪GetAtt:PruneFunctionF1224C8C.Arn⟫:*"]}
+Lgtmoose-Coworker/SchedulerRoleForTarget90107fD54805C5 trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
+Lgtmoose-Coworker/SchedulerRoleForTarget90107fD54805C5 {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:SummaryFunctionF741E427.Arn⟫","⟪GetAtt:SummaryFunctionF741E427.Arn⟫:*"]}
+Lgtmoose-Coworker/SchedulerRoleForTarget90107fDefaultPolicy10E3541C Roles ["⟪Ref:SchedulerRoleForTarget90107fD54805C5⟫"]
+Lgtmoose-Coworker/SummaryFunctionF741E427 Architectures ["arm64"]
+Lgtmoose-Coworker/SummaryFunctionF741E427 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/SummaryFunction/Code⟫.zip"}
+Lgtmoose-Coworker/SummaryFunctionF741E427 Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"admins\":[],\"auditRetentionDays\":365,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
+Lgtmoose-Coworker/SummaryFunctionF741E427 Handler "index.handler"
+Lgtmoose-Coworker/SummaryFunctionF741E427 LoggingConfig {"LogGroup":"⟪Ref:SummaryLogsE98BAF54⟫"}
+Lgtmoose-Coworker/SummaryFunctionF741E427 Role "⟪GetAtt:SummaryFunctionServiceRole3A9D41CB.Arn⟫"
+Lgtmoose-Coworker/SummaryFunctionF741E427 Runtime "nodejs24.x"
+Lgtmoose-Coworker/SummaryFunctionF741E427 VpcConfig {"SecurityGroupIds":["⟪GetAtt:WorkerSgD9B79631.GroupId⟫"],"SubnetIds":["⟪Ref:VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:VpcappSubnet2Subnet2449FB56⟫"]}
+Lgtmoose-Coworker/SummaryFunctionServiceRole3A9D41CB ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole","arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"]
+Lgtmoose-Coworker/SummaryFunctionServiceRole3A9D41CB trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
+Lgtmoose-Coworker/SummaryFunctionServiceRole3A9D41CB {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:ChatSecret7D481CD7⟫"}
+Lgtmoose-Coworker/SummaryFunctionServiceRole3A9D41CB {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}
+Lgtmoose-Coworker/SummaryFunctionServiceRoleDefaultPolicyD8564409 Roles ["⟪Ref:SummaryFunctionServiceRole3A9D41CB⟫"]
+Lgtmoose-Coworker/SummaryLogsE98BAF54 DeletionPolicy "Delete"
+Lgtmoose-Coworker/SummaryLogsE98BAF54 UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/SummarySchedule7B9DE6D9 Description "Posts the coworker's weekly spend summary."
+Lgtmoose-Coworker/SummarySchedule7B9DE6D9 FlexibleTimeWindow {"Mode":"OFF"}
+Lgtmoose-Coworker/SummarySchedule7B9DE6D9 ScheduleExpression "cron(0 9 ? * MON *)"
+Lgtmoose-Coworker/SummarySchedule7B9DE6D9 ScheduleExpressionTimezone "Etc/UTC"
+Lgtmoose-Coworker/SummarySchedule7B9DE6D9 State "ENABLED"
+Lgtmoose-Coworker/SummarySchedule7B9DE6D9 Target {"Arn":"⟪GetAtt:SummaryFunctionF741E427.Arn⟫","RetryPolicy":{"MaximumEventAgeInSeconds":86400,"MaximumRetryAttempts":2},"RoleArn":"⟪GetAtt:SchedulerRoleForTarget90107fD54805C5.Arn⟫"}
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 AlarmDescription "Coworker turns failed every attempt and are in the dead-letter queue."
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 ComparisonOperator "GreaterThanThreshold"
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 Dimensions [{"Name":"QueueName","Value":"⟪GetAtt:TurnDeadLetterQueue58BCF60B.QueueName⟫"}]

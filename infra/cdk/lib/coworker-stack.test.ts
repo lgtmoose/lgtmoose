@@ -150,15 +150,16 @@ describe("the coworker stack", () => {
         },
       },
     });
-    // The chat endpoint has both too (NIC-1633); the worker is the one that doesn't enqueue.
-    const found = Object.values(workers) as {
-      Properties: { Timeout: number; Environment: { Variables: Record<string, unknown> } };
+    // The chat endpoint and the weekly summary have both too: the worker is the one the turn
+    // queue feeds.
+    const mappings = Object.values(template.findResources("AWS::Lambda::EventSourceMapping")) as {
+      Properties: { FunctionName: { Ref: string } };
     }[];
-    const onlyWorkers = found.filter(
-      (fn) => fn.Properties.Environment.Variables.COWORKER_TURN_QUEUE_URL === undefined,
-    );
-    expect(onlyWorkers).toHaveLength(1);
-    const worker = onlyWorkers[0]!;
+    expect(mappings).toHaveLength(1);
+    const worker = workers[mappings[0]!.Properties.FunctionName.Ref] as {
+      Properties: { Timeout: number; Environment: { Variables: Record<string, unknown> } };
+    };
+    expect(worker).toBeDefined();
     const variables = worker.Properties.Environment.Variables;
     expect(JSON.parse(variables.COWORKER_CONFIG as string)).toMatchObject({
       enabled: true,
@@ -236,6 +237,25 @@ describe("the coworker stack", () => {
       }
     ).Properties.Environment.Variables;
     expect(JSON.parse(variables.COWORKER_CONFIG!)).toMatchObject({ auditRetentionDays: 365 });
+  });
+
+  it("posts the weekly spend summary each Monday, with the config and the chat secret (NIC-1634)", () => {
+    const template = Template.fromStack(on.coworker!);
+    template.hasResourceProperties("AWS::Scheduler::Schedule", {
+      ScheduleExpression: "cron(0 9 ? * MON *)",
+      Target: Match.objectLike({ RetryPolicy: Match.objectLike({ MaximumRetryAttempts: 2 }) }),
+    });
+    template.hasResourceProperties("AWS::Lambda::Function", {
+      Timeout: 60,
+      VpcConfig: Match.objectLike({ SubnetIds: Match.anyValue() }),
+      Environment: {
+        Variables: Match.objectLike({
+          COWORKER_CONFIG: Match.anyValue(),
+          COWORKER_CHAT_SECRET_ARN: Match.anyValue(),
+          COWORKER_DATABASE_SECRET_ARN: Match.anyValue(),
+        }),
+      },
+    });
   });
 
   it("lets the worker call Claude in Amazon Bedrock only when the config picks Bedrock", () => {
