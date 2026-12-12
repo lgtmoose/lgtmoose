@@ -8,7 +8,14 @@ import {
   type AdminRequest,
   type AdminResponse,
 } from "./handler.js";
-import { cookieKey, parseCookies, sign, SESSION_COOKIE, SIGN_IN_COOKIE } from "./http.js";
+import {
+  cookieKey,
+  parseCookies,
+  sign,
+  SESSION_COOKIE,
+  SIGN_IN_COOKIE,
+  signInCookieName,
+} from "./http.js";
 import type { DaySpend, SpendReport } from "../model/index.js";
 import { SignInError, type SignedInPerson } from "./slack-sign-in.js";
 
@@ -79,10 +86,13 @@ function session(userId: string, exp = NOW.getTime() + 60_000): Record<string, s
 async function startSignIn(admin: AdminDeps) {
   const started = await handleAdmin(request("GET", ADMIN_ROUTES.signIn), admin);
   const location = new URL(started.headers.location!);
+  const state = location.searchParams.get("state")!;
+  const name = signInCookieName(state);
   return {
     location,
-    cookies: { [SIGN_IN_COOKIE]: cookieValue(started, SIGN_IN_COOKIE) },
-    state: location.searchParams.get("state")!,
+    name,
+    cookies: { [name]: cookieValue(started, name) },
+    state,
     nonce: location.searchParams.get("nonce")!,
   };
 }
@@ -95,7 +105,7 @@ describe("handleAdmin", () => {
   });
 
   it("sends sign-in to Slack with a state and nonce kept in a signed cookie", async () => {
-    const { location, cookies, state, nonce } = await startSignIn(deps());
+    const { location, name, cookies, state, nonce } = await startSignIn(deps());
     expect(`${location.origin}${location.pathname}`).toBe(
       "https://slack.com/openid/connect/authorize",
     );
@@ -104,12 +114,13 @@ describe("handleAdmin", () => {
     expect(location.searchParams.get("redirect_uri")).toBe(`${ORIGIN}${ADMIN_ROUTES.callback}`);
     expect(state).not.toBe("");
     expect(nonce).not.toBe(state);
-    expect(cookies[SIGN_IN_COOKIE]).toContain(".");
+    expect(name.startsWith(`${SIGN_IN_COOKIE}_`)).toBe(true);
+    expect(cookies[name]).toContain(".");
   });
 
   it("signs an admin in and shows them the page", async () => {
     const admin = deps();
-    const { cookies, state, nonce } = await startSignIn(admin);
+    const { name, cookies, state, nonce } = await startSignIn(admin);
     const back = await handleAdmin(
       request("GET", ADMIN_ROUTES.callback, cookies, `code=the-code&state=${state}`),
       admin,
@@ -124,7 +135,7 @@ describe("handleAdmin", () => {
     const set = setCookies(back);
     expect(set[SESSION_COOKIE]).toContain(`Max-Age=${SESSION_HOURS * 3600}`);
     expect(set[SESSION_COOKIE]).toContain("HttpOnly; Secure; SameSite=Lax");
-    expect(set[SIGN_IN_COOKIE]).toContain("Max-Age=0");
+    expect(set[name]).toContain("Max-Age=0");
 
     const shown = await handleAdmin(
       request(
@@ -177,11 +188,37 @@ describe("handleAdmin", () => {
     }
   });
 
+  it("signs in from two tabs started one after the other, each with its own cookie (NIC-1652)", async () => {
+    const admin = deps();
+    const first = await startSignIn(admin);
+    const second = await startSignIn(admin);
+    expect(first.name).not.toBe(second.name);
+    const browser = { ...first.cookies, ...second.cookies };
+    for (const tab of [first, second]) {
+      const back = await handleAdmin(
+        request("GET", ADMIN_ROUTES.callback, browser, `code=the-code&state=${tab.state}`),
+        admin,
+      );
+      expect(back.status).toBe(302);
+      expect(back.headers.location).toBe(ADMIN_ROUTES.page);
+      expect(setCookies(back)[tab.name]).toContain("Max-Age=0");
+    }
+    expect(admin.exchange).toHaveBeenNthCalledWith(1, "the-code", expect.any(String), first.nonce);
+    expect(admin.exchange).toHaveBeenNthCalledWith(2, "the-code", expect.any(String), second.nonce);
+  });
+
   it("refuses a callback whose state doesn't match or whose sign-in expired", async () => {
     const admin = deps();
-    const { cookies, state } = await startSignIn(admin);
+    const { name, cookies, state } = await startSignIn(admin);
+    const other = await startSignIn(admin);
     const cases = [
       request("GET", ADMIN_ROUTES.callback, cookies, "code=c&state=other"),
+      request(
+        "GET",
+        ADMIN_ROUTES.callback,
+        { [name]: other.cookies[other.name]! },
+        `code=c&state=${state}`,
+      ),
       request("GET", ADMIN_ROUTES.callback, {}, `code=c&state=${state}`),
       request("GET", ADMIN_ROUTES.callback, cookies, "code=c"),
     ];

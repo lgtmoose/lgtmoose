@@ -1,4 +1,4 @@
-import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 
 // Copied from the reviewer's dashboard (`apps/control/src/dashboard-http.ts`), so a change there
 // doesn't change the coworker.
@@ -8,8 +8,19 @@ import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto"
  * no Domain, so only the coworker's own origin ever gets it.
  */
 export const SESSION_COOKIE = "__Host-coworker_session";
-/** The sign-in's state and nonce, between leaving for Slack and coming back. */
+/**
+ * The start of a sign-in cookie's name. Each sign-in keeps its state and nonce, between leaving
+ * for Slack and coming back, in its own cookie (`signInCookieName`).
+ */
 export const SIGN_IN_COOKIE = "__Host-coworker_signin";
+
+/**
+ * The cookie for the sign-in with this state: one per sign-in, so a second tab doesn't replace the
+ * first one's (NIC-1652). The name carries a short hash of the state, which Slack sends back.
+ */
+export function signInCookieName(state: string): string {
+  return `${SIGN_IN_COOKIE}_${createHash("sha256").update(state).digest("hex").slice(0, 16)}`;
+}
 
 /**
  * A cookie the page's scripts can't read (HttpOnly) and other sites' requests don't carry
