@@ -17,7 +17,6 @@ const CLAIMS = {
   exp: NOW.getTime() / 1000 + 300,
   nonce: "the-nonce",
   "https://slack.com/user_id": "U0ADMIN",
-  "https://slack.com/team_id": "T0TEAM",
 };
 
 function slack(body: unknown) {
@@ -28,7 +27,7 @@ describe("exchangeCode", () => {
   it("trades the code for who signed in", async () => {
     const doFetch = slack({ ok: true, id_token: jwt(CLAIMS) });
     const person = await exchangeCode(CLIENT, "the-code", REDIRECT, "the-nonce", NOW, doFetch);
-    expect(person).toEqual({ userId: "U0ADMIN", teamId: "T0TEAM" });
+    expect(person).toEqual({ userId: "U0ADMIN" });
     const [url, init] = doFetch.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://slack.com/api/openid.connect.token");
     const form = new URLSearchParams(init.body as string);
@@ -71,6 +70,13 @@ describe("exchangeCode", () => {
         exchangeCode(CLIENT, "c", REDIRECT, "the-nonce", NOW, slack(body)),
       ).rejects.toThrow(SignInError);
     }
+  });
+
+  it("says Slack answered without JSON, apart from not reaching it", async () => {
+    const doFetch = vi.fn(async () => new Response("<html>bad gateway</html>", { status: 502 }));
+    await expect(exchangeCode(CLIENT, "c", REDIRECT, "n", NOW, doFetch)).rejects.toThrow(
+      "Slack's token endpoint answered 502 without JSON",
+    );
   });
 
   it("fails as a sign-in error when Slack can't be reached", async () => {

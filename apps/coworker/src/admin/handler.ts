@@ -59,13 +59,13 @@ export interface AdminDeps {
   readonly exchange: (code: string, redirectUri: string, nonce: string) => Promise<SignedInPerson>;
 }
 
-const SessionSchema = z.object({ userId: z.string(), teamId: z.string(), exp: z.number() });
+const SessionSchema = z.object({ userId: z.string(), exp: z.number() });
 const SignInSchema = z.object({ state: z.string(), nonce: z.string(), exp: z.number() });
 
 /**
  * The admin page (NIC-1636), behind "Sign in with Slack". Only `coworker.admins` get a session,
- * and the page checks the list again on every request, so taking someone off it locks them out at
- * once. The session is a signed cookie holding the Slack user id and its expiry; signing out
+ * and the page checks the list again on every request: taking someone off it locks them out once
+ * the change is deployed. The session is a signed cookie holding the Slack user id and its expiry; signing out
  * clears it in that browser only, and the cookie stops working after `SESSION_HOURS` either way.
  */
 export async function handleAdmin(request: AdminRequest, deps: AdminDeps): Promise<AdminResponse> {
@@ -140,7 +140,7 @@ async function finishSignIn(request: AdminRequest, deps: AdminDeps): Promise<Adm
   }
   if (!deps.admins.has(person.userId)) return refused(person.userId, clear);
   const exp = deps.now().getTime() + SESSION_HOURS * 3_600_000;
-  const session = sign(deps.key, { userId: person.userId, teamId: person.teamId, exp });
+  const session = sign(deps.key, { userId: person.userId, exp });
   return redirect(ADMIN_ROUTES.page, [
     ...clear,
     setCookie(SESSION_COOKIE, session, SESSION_HOURS * 3600),

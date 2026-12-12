@@ -9,7 +9,6 @@ export interface SlackClient {
 /** Who signed in, as Slack's ID token names them. */
 export interface SignedInPerson {
   readonly userId: string;
-  readonly teamId: string;
 }
 
 const SLACK_ISSUER = "https://slack.com";
@@ -45,7 +44,6 @@ const ClaimsSchema = z.object({
   exp: z.number(),
   nonce: z.string(),
   "https://slack.com/user_id": z.string().min(1),
-  "https://slack.com/team_id": z.string().min(1),
 });
 
 /** Why a sign-in failed. The page shows a fixed message for each; the detail is only logged. */
@@ -64,9 +62,9 @@ export async function exchangeCode(
   now: Date,
   doFetch: typeof fetch = fetch,
 ): Promise<SignedInPerson> {
-  let body: unknown;
+  let response: Response;
   try {
-    const response = await doFetch(TOKEN_URL, {
+    response = await doFetch(TOKEN_URL, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -78,9 +76,14 @@ export async function exchangeCode(
       }).toString(),
       signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
     });
-    body = await response.json();
   } catch {
     throw new SignInError("couldn't reach Slack's token endpoint");
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new SignInError(`Slack's token endpoint answered ${response.status} without JSON`);
   }
   const token = TokenResponseSchema.safeParse(body);
   if (!token.success) throw new SignInError("Slack refused the sign-in code");
@@ -93,10 +96,7 @@ export async function exchangeCode(
   }
   if (claims.data.exp * 1000 <= now.getTime()) throw new SignInError("the ID token has expired");
   if (claims.data.nonce !== nonce) throw new SignInError("the ID token's nonce doesn't match");
-  return {
-    userId: claims.data["https://slack.com/user_id"],
-    teamId: claims.data["https://slack.com/team_id"],
-  };
+  return { userId: claims.data["https://slack.com/user_id"] };
 }
 
 /** The JSON payload of a JWT, unchecked, or undefined if it isn't one. */

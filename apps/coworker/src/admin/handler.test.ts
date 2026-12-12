@@ -21,7 +21,7 @@ function deps(overrides: Partial<AdminDeps> = {}): AdminDeps {
     key: KEY,
     admins: new Set(["U0ADMIN"]),
     now: () => NOW,
-    exchange: vi.fn(async (): Promise<SignedInPerson> => ({ userId: "U0ADMIN", teamId: "T0TEAM" })),
+    exchange: vi.fn(async (): Promise<SignedInPerson> => ({ userId: "U0ADMIN" })),
     ...overrides,
   };
 }
@@ -50,7 +50,7 @@ function cookieValue(response: AdminResponse, name: string): string {
 }
 
 function session(userId: string, exp = NOW.getTime() + 60_000): Record<string, string> {
-  return { [SESSION_COOKIE]: sign(KEY, { userId, teamId: "T0TEAM", exp }) };
+  return { [SESSION_COOKIE]: sign(KEY, { userId, exp }) };
 }
 
 /** Starts a sign-in and returns its cookie and the state sent to Slack. */
@@ -118,7 +118,7 @@ describe("handleAdmin", () => {
   });
 
   it("refuses someone who isn't an admin, without a session", async () => {
-    const admin = deps({ exchange: vi.fn(async () => ({ userId: "U0BEN", teamId: "T0TEAM" })) });
+    const admin = deps({ exchange: vi.fn(async () => ({ userId: "U0BEN" })) });
     const { cookies, state } = await startSignIn(admin);
     const back = await handleAdmin(
       request("GET", ADMIN_ROUTES.callback, cookies, `code=the-code&state=${state}`),
@@ -139,7 +139,6 @@ describe("handleAdmin", () => {
     const forged = {
       [SESSION_COOKIE]: sign(cookieKey("another"), {
         userId: "U0ADMIN",
-        teamId: "T",
         exp: NOW.getTime() + 60_000,
       }),
     };
