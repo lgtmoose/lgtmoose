@@ -8,6 +8,7 @@ import {
   createSlackThreadReader,
   createSlackUsers,
   slackAsker,
+  slackHome,
   slackChannelState,
   slackMembers,
   slackProfile,
@@ -158,12 +159,23 @@ export function composeWorker(
   const pause = createPauseSwitch(pool);
   const turnDeps: TurnDeps = {
     paused: async () => (await pause.state()) !== undefined,
+    // Askers are compared with the workspace the coworker is installed in, not the event's, which
+    // can name another workspace in Slack Connect. A failed read is logged, and the turn fails.
     admission: async (job) => {
-      const [asker, channel] = await Promise.all([
-        slackAsker(users, job.userId),
-        channelState(job.channelId),
-      ]);
-      return admit({ platform: job.platform, workspaceId: job.workspaceId }, asker, channel);
+      try {
+        const [home, asker, channel] = await Promise.all([
+          slackHome(users, settings.slack.botUserId),
+          slackAsker(users, job.userId),
+          channelState(job.channelId),
+        ]);
+        return admit(home, asker, channel);
+      } catch (error) {
+        console.error(
+          "coworker: couldn't read who asked or where",
+          error instanceof Error ? error.message : String(error),
+        );
+        throw error;
+      }
     },
     identity,
     audience,

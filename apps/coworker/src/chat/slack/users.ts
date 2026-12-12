@@ -100,6 +100,19 @@ function isHome(user: SlackUser, workspaceId: string): boolean {
 }
 
 /**
+ * The workspace the coworker is installed in (NIC-1477): its own bot user's `team_id`. An event's
+ * `team_id` can name another workspace in Slack Connect, so admission compares askers with this.
+ * Throws when the bot user can't be read or has no workspace.
+ */
+export async function slackHome(users: SlackUsers, botUserId: string): Promise<WorkspaceRef> {
+  const bot = await users.get(botUserId);
+  if (bot?.teamId === undefined) {
+    throw new Error("couldn't read the coworker's own workspace from its bot user");
+  }
+  return { platform: "slack", workspaceId: bot.teamId };
+}
+
+/**
  * The admission check's asker for Slack (NIC-1477): the user's own workspace, as Slack gives it,
  * and whether they are a guest. A user Slack doesn't know, a stranger and one with no `team_id`
  * get no workspace, so admission refuses them as from another workspace.

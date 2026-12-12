@@ -40,6 +40,7 @@ export { createSlackThreadReader, type SlackThreadOptions } from "./thread.js";
 export {
   createSlackUsers,
   slackAsker,
+  slackHome,
   slackMembers,
   slackProfile,
   type SlackMembersOptions,

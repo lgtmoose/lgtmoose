@@ -6,6 +6,7 @@ import {
   createSlackUsers,
   SlackApiError,
   slackAsker,
+  slackHome,
   slackMembers,
   slackProfile,
   type SlackCall,
@@ -266,5 +267,18 @@ describe("slackAsker (NIC-1477)", () => {
     }) as SlackCall;
     const users = createSlackUsers(failing, { maxAgeMs: 1000 });
     await expect(slackAsker(users, "U1")).rejects.toThrow("ratelimited");
+  });
+});
+
+describe("slackHome (NIC-1477)", () => {
+  it("is the workspace of the coworker's own bot user", async () => {
+    const users = createSlackUsers(slack().call, { maxAgeMs: 1000 });
+    expect(await slackHome(users, "B1")).toEqual({ platform: "slack", workspaceId: "T1" });
+  });
+
+  it("throws when the bot user is unknown or has no workspace", async () => {
+    const users = createSlackUsers(slack().call, { maxAgeMs: 1000 });
+    await expect(slackHome(users, "X9")).rejects.toThrow("own workspace");
+    await expect(slackHome(users, "M1")).rejects.toThrow("own workspace");
   });
 });
