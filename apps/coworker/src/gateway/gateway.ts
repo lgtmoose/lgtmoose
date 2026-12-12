@@ -55,6 +55,8 @@ export interface GatewayConfig {
   /** Gateway names (`<source>__<tool>`) never offered or called, whatever the token lists. */
   readonly excluded: readonly string[];
   readonly now?: () => Date;
+  /** Where a source that fails to list its tools is logged (NIC-1678). */
+  readonly log?: (message: string, detail: Readonly<Record<string, unknown>>) => void;
 }
 
 const SEPARATOR = "__";
@@ -87,6 +89,8 @@ export function createGateway(config: GatewayConfig): ToolGateway {
     return Number.isNaN(expires) || now().getTime() >= expires ? undefined : run;
   }
 
+  const log = config.log ?? ((message, detail) => console.warn(message, detail));
+
   async function readTools(source: ToolSource, run: RunToken) {
     const tools = await source.listTools(run.principal);
     return tools
@@ -102,10 +106,20 @@ export function createGateway(config: GatewayConfig): ToolGateway {
       if (run === undefined) {
         return [];
       }
-      // A source that fails to list offers no tools this time; the other sources still do.
+      // A source that fails to list offers no tools this time; the other sources still do. The
+      // failure is logged with the source's name and the error's kind, never its message, which
+      // could quote the source's answer (NIC-1678).
       const lists = await Promise.allSettled(
         config.sources.map((source) => readTools(source, run)),
       );
+      lists.forEach((list, index) => {
+        if (list.status === "rejected") {
+          log("coworker: a tool source failed to list its tools", {
+            source: config.sources[index]?.name,
+            ...errorKind(list.reason),
+          });
+        }
+      });
       return lists
         .flatMap((list) => (list.status === "fulfilled" ? list.value : []))
         .map(({ own: _own, ...tool }) => tool);
@@ -335,4 +349,15 @@ function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
 
 function byteLength(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+}
+
+/** An error's class name, and its HTTP status and code when it has them; never its message. */
+function errorKind(error: unknown): Readonly<Record<string, unknown>> {
+  if (typeof error !== "object" || error === null) return { error: typeof error };
+  const { status, code } = error as { status?: unknown; code?: unknown };
+  return {
+    error: error instanceof Error ? error.name : "unknown",
+    ...(typeof status === "number" ? { status } : {}),
+    ...(typeof code === "number" || typeof code === "string" ? { code } : {}),
+  };
 }

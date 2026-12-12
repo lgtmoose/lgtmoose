@@ -129,6 +129,35 @@ describe("createModel when the provider is busy", () => {
     await expect(send(inStream)).rejects.toBeInstanceOf(ModelBusyError);
   });
 
+  it("logs a failed call's status and type, never its message (NIC-1678)", async () => {
+    const logs: unknown[] = [];
+    const model = createModel(
+      fakeClient([], apiError(401, "authentication_error")).client,
+      { model: "m", maxTokens: 100, effort: "low" },
+      (message, detail) => logs.push({ message, detail }),
+    );
+    await expect(model.send(request, options)).rejects.toThrow();
+    expect(logs).toEqual([
+      {
+        message: "coworker: the model call failed",
+        detail: { error: "AuthenticationError", status: 401, type: "authentication_error" },
+      },
+    ]);
+  });
+
+  it("doesn't log a call stopped by its signal", async () => {
+    const logs: unknown[] = [];
+    const stop = new AbortController();
+    stop.abort();
+    const model = createModel(
+      fakeClient([], new Error("aborted")).client,
+      { model: "m", maxTokens: 100, effort: "low" },
+      (message, detail) => logs.push({ message, detail }),
+    );
+    await expect(model.send(request, { signal: stop.signal, onText: () => {} })).rejects.toThrow();
+    expect(logs).toEqual([]);
+  });
+
   it("throws any other error as it is", async () => {
     const invalid = apiError(400, "invalid_request_error");
     await expect(send(invalid)).rejects.toBe(invalid);

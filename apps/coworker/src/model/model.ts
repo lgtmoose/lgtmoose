@@ -50,11 +50,17 @@ export function createClient(provider: ModelProvider, maxRetries = 2): MessagesC
  *   its last block, so each request in a turn reads the one before from the cache.
  * - Thinking is adaptive, at `effort`. The model's messages go back to the loop unchanged.
  * - Text streams to `onText` as it arrives; the call resolves with the whole message.
+ * - A failed call, other than one stopped by `signal`, is logged with its status and error type.
  * - A request the provider still rate-limits (429) or finds overloaded (529, or an
  *   `overloaded_error` in the stream) after the client's retries throws `ModelBusyError`; other
  *   errors are thrown as they are.
  */
-export function createModel(client: MessagesClient, settings: ModelSettings): ModelPort {
+export function createModel(
+  client: MessagesClient,
+  settings: ModelSettings,
+  log: (message: string, detail: Readonly<Record<string, unknown>>) => void = (message, detail) =>
+    console.warn(message, detail),
+): ModelPort {
   return {
     async send(request, { signal, onText }) {
       const stream = client.messages.stream(
@@ -74,6 +80,9 @@ export function createModel(client: MessagesClient, settings: ModelSettings): Mo
       try {
         return await stream.finalMessage();
       } catch (error) {
+        // Logged with its status and type, never its message, so a revoked key or a refused
+        // request can be told apart in the worker's log (NIC-1678). A stop or time cap isn't.
+        if (!signal.aborted) log("coworker: the model call failed", errorKind(error));
         if (isBusy(error))
           throw new ModelBusyError("The model provider is busy.", { cause: error });
         throw error;
@@ -96,4 +105,15 @@ function isBusy(error: unknown): boolean {
     (typeof status === "number" && BUSY_STATUSES.has(status)) ||
     (typeof type === "string" && BUSY_TYPES.has(type))
   );
+}
+
+/** An error's class name, HTTP status and error type when it has them; never its message. */
+function errorKind(error: unknown): Readonly<Record<string, unknown>> {
+  if (typeof error !== "object" || error === null) return { error: typeof error };
+  const { status, type } = error as { status?: unknown; type?: unknown };
+  return {
+    error: error instanceof Error ? error.name : "unknown",
+    ...(typeof status === "number" ? { status } : {}),
+    ...(typeof type === "string" ? { type } : {}),
+  };
 }
