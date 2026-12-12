@@ -82,15 +82,24 @@ export function createDeployedHandler(deps: WorkerDeployedDeps) {
         batchItemFailures: event.Records.map((record) => ({ itemIdentifier: record.messageId })),
       };
     }
-    const handle = createWorkerHandler((invocation) => ({
-      ...composeWorker(loaded.pool, loaded.settings, {
-        metrics: stdoutMetrics(loaded.functionName),
-      }),
-      remainingMs: () => invocation.getRemainingTimeInMillis(),
-      minRemainingMs: loaded.settings.caps.maxMs + FINISH_MS,
-      wakeAgain: () => deps.sendWake(loaded.queueUrl),
-    }));
+    const handle = createWorkerHandler((invocation) => deployedWakeDeps(loaded, deps, invocation));
     return handle(event, context);
+  };
+}
+
+/** One invocation's wake-up deps for the deployed worker, from what its container loaded. */
+export function deployedWakeDeps(
+  loaded: WorkerRuntime,
+  deps: Pick<WorkerDeployedDeps, "sendWake">,
+  invocation: Pick<Context, "getRemainingTimeInMillis">,
+): WakeDeps {
+  return {
+    ...composeWorker(loaded.pool, loaded.settings, {
+      metrics: stdoutMetrics(loaded.functionName),
+    }),
+    remainingMs: () => invocation.getRemainingTimeInMillis(),
+    minRemainingMs: loaded.settings.caps.maxMs + FINISH_MS,
+    wakeAgain: () => deps.sendWake(loaded.queueUrl),
   };
 }
 

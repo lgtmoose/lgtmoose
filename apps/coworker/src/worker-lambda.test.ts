@@ -2,9 +2,11 @@ import type { Context, SQSRecord } from "aws-lambda";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import type { TurnLeases } from "./turn/index.js";
+import { readWorkerSettings } from "./worker/index.js";
 import {
   createDeployedHandler,
   createWorkerHandler,
+  deployedWakeDeps,
   type WorkerDeployedDeps,
 } from "./worker-lambda.js";
 
@@ -196,6 +198,28 @@ describe("createDeployedHandler", () => {
       batchItemFailures: [{ itemIdentifier: "a" }],
     });
     error.mockRestore();
+  });
+
+  it("sends its fresh wake-up to the turn queue's URL (NIC-1676)", async () => {
+    const wakes: string[] = [];
+    const wake = deployedWakeDeps(
+      {
+        pool: { on: () => {} } as unknown as pg.Pool,
+        settings: readWorkerSettings(JSON.stringify(config), secrets["arn:chat"]!, "eu-west-1"),
+        functionName: "TurnWorker",
+        queueUrl: "https://sqs.test/turns",
+      },
+      {
+        sendWake: async (queueUrl) => {
+          wakes.push(queueUrl);
+        },
+      },
+      context,
+    );
+    expect(wake.minRemainingMs).toBe(150_000);
+    expect(wake.remainingMs()).toBe(900_000);
+    await wake.wakeAgain?.();
+    expect(wakes).toEqual(["https://sqs.test/turns"]);
   });
 
   it("needs the turn queue's URL, where it sends a fresh wake-up", async () => {

@@ -23,16 +23,19 @@ export interface WakeDeps {
 
 /**
  * How a wake-up ended for the message that woke the worker:
- * - `done`: the queue started nothing more, and every turn this wake-up ran is finished.
+ * - `done`: every turn this wake-up ran is finished, and either the queue started nothing more or
+ *   time ran short and a fresh wake-up was sent (`wakeAgain`) for turns maybe still queued.
  * - `again`: a turn failed (the queue retries it, or marks it failed when it is out of attempts),
  *   a turn's lease was lost, or time ran short with turns maybe still queued and no fresh wake-up
- *   was sent (`wakeAgain`). The waking message should come back later (SQS redelivers it), so the
- *   retry or the queue's recovery gets a wake-up of its own. A turn whose lease ran out is due again as soon as the queue recovers it.
+ *   was sent. The waking message should come back later (SQS redelivers it), so the retry or the
+ *   queue's recovery gets a wake-up of its own. A turn whose lease ran out is due again as soon as
+ *   the queue recovers it.
  */
 export type WakeResult = "done" | "again";
 
 /**
- * One worker wake-up (NIC-1419): drains the turn queue until a drain starts nothing. Each finished
+ * One worker wake-up (NIC-1419): drains the turn queue until a drain starts nothing, or until too
+ * little time is left for another drain, when it sends a fresh wake-up (`wakeAgain`). Each finished
  * turn may free its thread or its workspace's cap for a turn that waited, so the worker looks again
  * rather than wait for another message.
  *
