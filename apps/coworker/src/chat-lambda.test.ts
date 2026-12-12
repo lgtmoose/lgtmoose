@@ -3,7 +3,13 @@ import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 
-import { CHAT_ROUTES, createChatHandler, type ChatEndpointDeps } from "./chat-lambda.js";
+import {
+  CHAT_ROUTES,
+  createChatHandler,
+  SIGNING_SECRET_MAX_AGE_MS,
+  SIGNING_SECRET_READ_WAIT_MS,
+  type ChatEndpointDeps,
+} from "./chat-lambda.js";
 
 const signingSecret = "test-signing-secret";
 const now = new Date("2027-01-04T09:00:00.000Z");
@@ -208,5 +214,85 @@ describe("createChatHandler", () => {
     });
     expect(await handle(request(mention))).toMatchObject({ statusCode: 500 });
     error.mockRestore();
+  });
+
+  describe("a corrected signing secret (NIC-1628)", () => {
+    /** A handler whose clock and chat secret the test moves. */
+    function moving() {
+      const state = {
+        at: now.getTime(),
+        chat: JSON.stringify({ slack: { signingSecret: "wrong-secret" } }) as
+          string | Promise<string> | undefined,
+      };
+      const { all, reads } = deps();
+      const handle = createChatHandler({
+        ...all,
+        now: () => new Date(state.at),
+        readSecret: async (arn) =>
+          arn === "arn:chat" ? (reads.push(arn), state.chat) : all.readSecret(arn),
+      });
+      return { state, handle, chatReads: () => reads.filter((arn) => arn === "arn:chat").length };
+    }
+
+    it("takes effect in a warm container once the one it holds is old enough", async () => {
+      const { state, handle, chatReads } = moving();
+      expect(await handle(request(mention))).toMatchObject({ statusCode: 401 });
+      state.chat = chatSecret;
+      state.at += SIGNING_SECRET_MAX_AGE_MS - 1;
+      expect(await handle(request(mention))).toMatchObject({ statusCode: 401 });
+      expect(chatReads()).toBe(1);
+      state.at += 1;
+      expect(await handle(request(mention))).toMatchObject({ statusCode: 200 });
+      expect(chatReads()).toBe(2);
+    });
+
+    it("reads it once for requests that arrive together", async () => {
+      const { state, handle, chatReads } = moving();
+      await handle(request(mention));
+      state.chat = chatSecret;
+      state.at += SIGNING_SECRET_MAX_AGE_MS;
+      const responses = await Promise.all([handle(request(mention)), handle(request(mention))]);
+      expect(responses).toMatchObject([{ statusCode: 200 }, { statusCode: 200 }]);
+      expect(chatReads()).toBe(2);
+    });
+
+    it("answers with the secret it holds when the read is slow, and uses the read once it ends", async () => {
+      const { state, handle, chatReads } = moving();
+      await handle(request(mention, { key: "wrong-secret" }));
+      let finish: (value: string) => void = () => undefined;
+      state.chat = new Promise<string>((resolve) => {
+        finish = resolve;
+      });
+      state.at += SIGNING_SECRET_MAX_AGE_MS;
+      vi.useFakeTimers();
+      try {
+        const answered = handle(request(mention, { key: "wrong-secret" }));
+        await vi.advanceTimersByTimeAsync(SIGNING_SECRET_READ_WAIT_MS);
+        expect(await answered).toMatchObject({ statusCode: 200 });
+      } finally {
+        vi.useRealTimers();
+      }
+      finish(chatSecret);
+      await state.chat;
+      expect(await handle(request(mention))).toMatchObject({ statusCode: 200 });
+      expect(chatReads()).toBe(2);
+    });
+
+    it("keeps the one it has when the read fails, and tries again only after the same time", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { state, handle, chatReads } = moving();
+      await handle(request(mention, { key: "wrong-secret" }));
+      state.chat = JSON.stringify({ slack: { botToken: "xoxb-secret-value" } });
+      state.at += SIGNING_SECRET_MAX_AGE_MS;
+      expect(await handle(request(mention, { key: "wrong-secret" }))).toMatchObject({
+        statusCode: 200,
+      });
+      expect(await handle(request(mention, { key: "wrong-secret" }))).toMatchObject({
+        statusCode: 200,
+      });
+      expect(chatReads()).toBe(2);
+      expect(JSON.stringify(error.mock.calls)).not.toContain("secret-value");
+      error.mockRestore();
+    });
   });
 });
