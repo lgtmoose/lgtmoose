@@ -172,7 +172,7 @@ Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F 
 Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F FunctionName "⟪GetAtt:ChatEndpoint1D8C3852.Arn⟫"
 Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F Principal "apigateway.amazonaws.com"
 Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:ChatApiD29796E1⟫/*/*/slack/interactions"
-Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 AlarmDescription "The coworker's chat endpoint answered Slack or the admin page with a 5xx, so Slack retries or drops the event."
+Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 AlarmDescription "The coworker's chat endpoint answered with a 5xx: a Slack event is retried or dropped, or an admin page request failed."
 Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 ComparisonOperator "GreaterThanThreshold"
 Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 Dimensions [{"Name":"ApiId","Value":"⟪Ref:ChatApiD29796E1⟫"}]
 Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 EvaluationPeriods 1

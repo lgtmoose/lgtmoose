@@ -542,7 +542,7 @@ export class CoworkerStack extends Stack {
     }
     new Alarm(this, "ChatApiServerErrorAlarm", {
       alarmDescription:
-        "The coworker's chat endpoint answered Slack or the admin page with a 5xx, so Slack retries or drops the event.",
+        "The coworker's chat endpoint answered with a 5xx: a Slack event is retried or dropped, or an admin page request failed.",
       metric: parts.api.metricServerError({ period: Duration.minutes(5) }),
       threshold: 0,
       comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
