@@ -548,4 +548,39 @@ describe("a change's message on the contributors page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
     await waitFor(() => expect(screen.queryByText(/Model credential alert/)).toBeNull());
   });
+
+  it("treats activeRole='member' as non-owner in ByoErrorBanner and Settings even when ownerOrgs is non-empty", async () => {
+    const sent = stubApi({
+      "GET /api/me": {
+        body: {
+          ...ME,
+          ownerOrgs: ["org-a"],
+          multiTenant: true,
+          activeTenantId: "22222222-2222-4222-8222-222222222222",
+          activeRole: "member",
+          byoAlerts: [
+            {
+              credentialId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              kind: "anthropic_api_key",
+              reason: "Invalid key.",
+              fallbackToPool: false,
+              paused: true,
+              updatedAt: "2026-12-12T10:00:00Z",
+            },
+          ],
+        },
+      },
+      "GET /api/settings": { body: { settings: [], priceWarnings: [] } },
+    });
+    window.location.hash = "#/settings";
+    start();
+
+    expect(await screen.findByText("Only org owners can change settings.")).toBeTruthy();
+    expect(
+      screen.getByText("Ask an organization owner to update the model key in Settings."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Review model keys in Settings" })).toBeNull();
+    expect(nav.querySelector('a[href="#/settings"]')).toBeNull();
+    expect(sent.map((req) => req.path)).not.toContain("/api/byo-credentials");
+  });
 });

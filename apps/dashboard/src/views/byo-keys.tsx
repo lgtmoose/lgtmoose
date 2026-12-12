@@ -1,5 +1,5 @@
 import { CLOUD_BEDROCK_REGIONS } from "@lgtmoose/config";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { SignedOut, errorText, post, send } from "../api.js";
 import { usePage } from "../page.js";
 import type {
@@ -192,6 +192,7 @@ function ApiKeyForm({
   kind,
   eligible,
   hasExisting,
+  existingFallback,
   placeholder,
   busy,
   onSave,
@@ -199,6 +200,7 @@ function ApiKeyForm({
   kind: "anthropic_api_key" | "openai_api_key";
   eligible: boolean;
   hasExisting: boolean;
+  existingFallback?: boolean | undefined;
   placeholder: string;
   busy: boolean;
   onSave: (
@@ -209,9 +211,13 @@ function ApiKeyForm({
 }): ReactNode {
   const label = byoKindLabel(kind);
   const [apiKey, setApiKey] = useState("");
-  const [fallbackToPool, setFallbackToPool] = useState(false);
+  const [fallbackToPool, setFallbackToPool] = useState(existingFallback ?? false);
   const [problem, setProblem] = useState("");
   const inputId = `byo-${kind}-input`;
+
+  useEffect(() => {
+    setFallbackToPool(existingFallback ?? false);
+  }, [existingFallback]);
 
   const submit = async (): Promise<void> => {
     const trimmed = apiKey.trim();
@@ -302,6 +308,15 @@ export function ByoKeysSection({
   const [roleArn, setRoleArn] = useState(existingBedrock?.roleArn ?? "");
   const [region, setRegion] = useState(existingBedrock?.region ?? "us-east-1");
   const [bedrockFallback, setBedrockFallback] = useState(existingBedrock?.fallbackToPool ?? false);
+
+  useEffect(() => {
+    setBedrockFallback(existingBedrock?.fallbackToPool ?? false);
+  }, [existingBedrock?.fallbackToPool]);
+
+  useEffect(() => {
+    setRoleArn(existingBedrock?.roleArn ?? "");
+    setRegion(existingBedrock?.region ?? "us-east-1");
+  }, [existingBedrock?.roleArn, existingBedrock?.region]);
 
   if (loadError !== undefined && state === undefined) {
     return (
@@ -562,6 +577,9 @@ export function ByoKeysSection({
             kind="anthropic_api_key"
             eligible={state.eligibility.anthropic_api_key}
             hasExisting={state.credentials.some((c) => c.kind === "anthropic_api_key")}
+            existingFallback={
+              state.credentials.find((c) => c.kind === "anthropic_api_key")?.fallbackToPool
+            }
             placeholder="sk-ant-..."
             busy={busyKey !== undefined}
             onSave={saveApiKey}
@@ -571,6 +589,9 @@ export function ByoKeysSection({
             kind="openai_api_key"
             eligible={state.eligibility.openai_api_key}
             hasExisting={state.credentials.some((c) => c.kind === "openai_api_key")}
+            existingFallback={
+              state.credentials.find((c) => c.kind === "openai_api_key")?.fallbackToPool
+            }
             placeholder="sk-..."
             busy={busyKey !== undefined}
             onSave={saveApiKey}

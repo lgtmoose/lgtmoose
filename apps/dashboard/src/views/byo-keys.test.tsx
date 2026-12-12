@@ -214,4 +214,109 @@ describe("BYO Model Keys settings UI (NIC-1564)", () => {
     expect(screen.queryByText("Model keys (BYO)")).toBeNull();
     expect(screen.queryByText("sk-ant-...wxyz")).toBeNull();
   });
+
+  it("preserves fallbackToPool=true when rotating an API key or updating a Bedrock role after toggling fallback on", async () => {
+    const bedrockId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const anthropicId = CREDS_STATE.credentials[0]!.id;
+    const sent = stubApi({
+      [`POST /api/byo-credentials/${anthropicId}/fallback`]: {
+        body: { credential: { ...CREDS_STATE.credentials[0]!, fallbackToPool: true } },
+      },
+      [`POST /api/byo-credentials/${bedrockId}/fallback`]: {
+        body: {
+          credential: {
+            id: bedrockId,
+            kind: "bedrock_assume_role",
+            fingerprint: "role/MyBedrockRole",
+            roleArn: "arn:aws:iam::999988887777:role/MyBedrockRole",
+            externalId: CREDS_STATE.bedrockExternalId,
+            region: "us-east-1",
+            fallbackToPool: true,
+            status: "active",
+            lastError: null,
+            lastVerifiedAt: null,
+            createdAt: "2026-12-12T10:00:00Z",
+            updatedAt: "2026-12-12T12:00:00Z",
+          },
+        },
+      },
+      "POST /api/byo-credentials": {
+        status: 200,
+        body: {
+          credential: {
+            ...CREDS_STATE.credentials[0]!,
+            fingerprint: "sk-ant-...next",
+            fallbackToPool: true,
+            status: "active",
+            lastError: null,
+          },
+        },
+      },
+    });
+
+    renderPage(
+      <ByoKeysSection
+        initial={{
+          ...CREDS_STATE,
+          credentials: [
+            ...CREDS_STATE.credentials,
+            {
+              id: bedrockId,
+              kind: "bedrock_assume_role",
+              fingerprint: "role/MyBedrockRole",
+              roleArn: "arn:aws:iam::999988887777:role/MyBedrockRole",
+              externalId: CREDS_STATE.bedrockExternalId,
+              region: "us-east-1",
+              fallbackToPool: false,
+              status: "active",
+              lastError: null,
+              lastVerifiedAt: null,
+              createdAt: "2026-12-12T10:00:00Z",
+              updatedAt: "2026-12-12T10:00:00Z",
+            },
+          ],
+        }}
+      />,
+    );
+
+    const anthropicRow = document.querySelector(
+      '[data-byo-kind="anthropic_api_key"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(anthropicRow).getByRole("switch", { name: /Fall back to LGTMoose Cloud pool/ }),
+    );
+    await waitFor(() =>
+      expect(within(anthropicRow).getByText("Fallback to Cloud pool enabled.")).toBeTruthy(),
+    );
+
+    // Rotate Anthropic key -> sends fallbackToPool: true.
+    fireEvent.change(screen.getByLabelText("Anthropic API key"), {
+      target: { value: "sk-ant-api03-rotatedsecret1234next" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Rotate Anthropic API key" }));
+    await waitFor(() => expect(screen.getByText("sk-ant-...next")).toBeTruthy());
+    expect(sent.at(-1)?.body).toMatchObject({
+      kind: "anthropic_api_key",
+      fallbackToPool: true,
+    });
+
+    // Toggle Bedrock fallback ON -> update Bedrock role -> sends fallbackToPool: true.
+    const bedrockRow = document.querySelector(
+      '[data-byo-kind="bedrock_assume_role"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(bedrockRow).getByRole("switch", { name: /Fall back to LGTMoose Cloud pool/ }),
+    );
+    await waitFor(() =>
+      expect(within(bedrockRow).getByText("Fallback to Cloud pool enabled.")).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Update Bedrock role" }));
+    await waitFor(() =>
+      expect(sent.filter((r) => r.path === "/api/byo-credentials")).toHaveLength(2),
+    );
+    expect(sent.at(-1)?.body).toMatchObject({
+      kind: "bedrock_assume_role",
+      fallbackToPool: true,
+    });
+  });
 });

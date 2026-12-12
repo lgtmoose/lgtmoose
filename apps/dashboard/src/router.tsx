@@ -42,6 +42,10 @@ export type { DashboardExtension, DashboardExtensionRoute, DashboardNavItem };
  * (`parseRoute`); every call goes to /api on this same origin.
  */
 
+function isActiveOwner(me: Me): boolean {
+  return me.activeRole === undefined ? me.ownerOrgs.length > 0 : me.activeRole === "owner";
+}
+
 /** Loads a signed-in page's data, then the page built from it. */
 async function loadPage(
   route: Exclude<Route, { page: "signed-out" }>,
@@ -49,10 +53,11 @@ async function loadPage(
   extensions: readonly DashboardExtension[],
   onByoAlerts: (alerts: ByoAlert[]) => void,
 ): Promise<ReactNode> {
+  const owner = isActiveOwner(me);
   switch (route.page) {
     // Not awaited: each card shows its own load as it settles.
     case "overview":
-      return <Overview loads={loadOverview()} owner={me.ownerOrgs.length > 0} />;
+      return <Overview loads={loadOverview()} owner={owner} />;
     case "findings":
       return (
         <Findings
@@ -74,8 +79,7 @@ async function loadPage(
       return <BootstrapPage data={await loadBootstrap()} />;
     case "contributors":
       return <ContributorsPage {...await loadContributors()} />;
-    case "settings": {
-      const owner = me.ownerOrgs.length > 0;
+    case "settings":
       return (
         <SettingsPage
           {...await loadSettings({ byo: me.multiTenant === true && owner })}
@@ -84,7 +88,6 @@ async function loadPage(
           onByoAlerts={onByoAlerts}
         />
       );
-    }
     case "extension": {
       const extension = extensions.find(
         (candidate) => candidate.id === route.extensionId && candidate.matchesRoute(route.path),
@@ -140,7 +143,7 @@ function Nav({
           {item.label}
         </A>
       ))}
-      {me.ownerOrgs.length > 0 ? link({ page: "settings" }, "Settings") : undefined}
+      {isActiveOwner(me) ? link({ page: "settings" }, "Settings") : undefined}
     </>
   );
 }
@@ -406,7 +409,7 @@ export function App({
       {me === undefined ||
       shown.route === "signed-out" ||
       (me.byoAlerts?.length ?? 0) === 0 ? undefined : (
-        <ByoErrorBanner alerts={me.byoAlerts ?? []} owner={me.ownerOrgs.length > 0} />
+        <ByoErrorBanner alerts={me.byoAlerts ?? []} owner={isActiveOwner(me)} />
       )}
       {/* A new page for each load: nothing typed or held on the last one, nor its error, carries over. */}
       <PageBoundary key={shown.load}>{shown.page}</PageBoundary>

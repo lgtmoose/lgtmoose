@@ -1,4 +1,4 @@
-import { BedrockClient, ListFoundationModelsCommand } from "@aws-sdk/client-bedrock";
+import { BedrockClient, ListInferenceProfilesCommand } from "@aws-sdk/client-bedrock";
 import { KMSClient } from "@aws-sdk/client-kms";
 import { GetObjectCommand, NoSuchKey, S3Client } from "@aws-sdk/client-s3";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
@@ -16,9 +16,9 @@ import { secretsManagerPersonStore } from "@lgtmoose/person-credentials";
 import { scopeArtifactKey } from "@lgtmoose/pipeline";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
-import { awsByoSecretStore } from "./byo-credentials.js";
+import { awsByoSecretStore, type ByoAssumedAwsCredentials } from "./byo-credentials.js";
 import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
-import { drizzleByoDashboardService } from "./dashboard-byo.js";
+import { deriveByoExternalId, drizzleByoDashboardService } from "./dashboard-byo.js";
 import { githubDashboard } from "./dashboard-github.js";
 import { fromHttpApiEvent, json, toHttpApiResult, type HttpApiEvent } from "./dashboard-http.js";
 import { createMemoryTenantRateLimiter } from "./dashboard-rate-limit.js";
@@ -191,6 +191,30 @@ export function dashboardArtifactReaders(
   };
 }
 
+/**
+ * Verifies cross-account Bedrock access using `bedrock:ListInferenceProfiles` (`SYSTEM_DEFINED`),
+ * matching LGTMoose and Claude Code's runtime IAM permissions rather than `ListFoundationModels`.
+ */
+export async function verifyBedrockAccess(
+  creds: ByoAssumedAwsCredentials,
+  createClient: (creds: ByoAssumedAwsCredentials) => Pick<BedrockClient, "send"> = (c) =>
+    new BedrockClient({
+      region: c.region,
+      credentials: {
+        accessKeyId: c.accessKeyId,
+        secretAccessKey: c.secretAccessKey,
+        sessionToken: c.sessionToken,
+      },
+    }),
+): Promise<void> {
+  await createClient(creds).send(
+    new ListInferenceProfilesCommand({
+      typeEquals: "SYSTEM_DEFINED",
+      maxResults: 1,
+    }),
+  );
+}
+
 let deps: Promise<DashboardDeps> | undefined;
 
 function dashboardDeps(): Promise<DashboardDeps> {
@@ -208,6 +232,15 @@ function dashboardDeps(): Promise<DashboardDeps> {
     pool.on("error", (error) => log("database connection dropped", { error: error.message }));
     let oauth: { clientId: string; clientSecret: string } | undefined;
     const db = drizzle({ client: pool });
+    const readSigningKey = cached(async () => {
+      const { SecretString } = await secrets.send(
+        new GetSecretValueCommand({ SecretId: env.signingKeySecretArn }),
+      );
+      if (!SecretString || SecretString.length < 32) {
+        throw new Error("The dashboard signing key is missing or too short.");
+      }
+      return Buffer.from(SecretString, "utf8");
+    });
     const tenantContributors = (tenantId: string): NonNullable<DashboardDeps["contributors"]> => ({
       store: drizzleContributorStore(db, tenantId),
       ...(env.multiTenant === true ? { cloud: true } : {}),
@@ -272,22 +305,8 @@ function dashboardDeps(): Promise<DashboardDeps> {
               sts,
               fetch,
               awsAccountId,
-              checkBedrock: async (creds) => {
-                const bedrock = new BedrockClient({
-                  region: creds.region,
-                  credentials: {
-                    accessKeyId: creds.accessKeyId,
-                    secretAccessKey: creds.secretAccessKey,
-                    sessionToken: creds.sessionToken,
-                  },
-                });
-                await bedrock.send(
-                  new ListFoundationModelsCommand({
-                    byProvider: "Anthropic",
-                    byOutputModality: "TEXT",
-                  }),
-                );
-              },
+              deriveExternalId: async () => deriveByoExternalId(await readSigningKey(), tenantId),
+              checkBedrock: verifyBedrockAccess,
               log,
             }),
           }),
@@ -342,15 +361,7 @@ function dashboardDeps(): Promise<DashboardDeps> {
           return undefined;
         }
       },
-      signingKey: cached(async () => {
-        const { SecretString } = await secrets.send(
-          new GetSecretValueCommand({ SecretId: env.signingKeySecretArn }),
-        );
-        if (!SecretString || SecretString.length < 32) {
-          throw new Error("The dashboard signing key is missing or too short.");
-        }
-        return Buffer.from(SecretString, "utf8");
-      }),
+      signingKey: readSigningKey,
       origin: cached(async () => {
         const { Parameter } = await ssm.send(
           new GetParameterCommand({ Name: env.originParameterName }),

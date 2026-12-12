@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import type { STSClient } from "@aws-sdk/client-sts";
 import { CLOUD_BEDROCK_REGIONS } from "@lgtmoose/config";
 import {
@@ -19,6 +20,7 @@ import {
   type TenantByoCredentialRow,
   type TenantPlan,
 } from "@lgtmoose/db";
+import { normalizeTenantId } from "@lgtmoose/pipeline";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import {
@@ -39,6 +41,19 @@ export const BYO_CREDENTIAL_ITEM_PATH =
 
 const MAX_BYO_BODY = 16 * 1024;
 const SUPPORTED_BEDROCK_REGIONS: ReadonlySet<string> = new Set(CLOUD_BEDROCK_REGIONS);
+
+/**
+ * Derives a deterministic, tenant-bound STS ExternalId (`lgtmoose-<8hex>-<32hex>`) keyed by a
+ * server secret so pre-registration GETs return the same ExternalId across reloads until saved.
+ */
+export function deriveByoExternalId(secretKey: Buffer, tenantId: string): string {
+  const normalized = normalizeTenantId(tenantId);
+  const mac = createHmac("sha256", secretKey)
+    .update(`lgtmoose-byo-external-id:${normalized}`)
+    .digest("hex")
+    .slice(0, 32);
+  return `lgtmoose-${normalized.slice(0, 8)}-${mac}`;
+}
 
 export interface ByoCredentialPublicItem {
   id: string;
@@ -136,6 +151,7 @@ export function drizzleByoDashboardService(input: {
   sts?: Pick<STSClient, "send"> | undefined;
   fetch?: typeof fetch | undefined;
   checkBedrock?: ((credentials: ByoAssumedAwsCredentials) => Promise<void>) | undefined;
+  deriveExternalId?: (() => Promise<string> | string) | undefined;
   awsAccountId?: string | undefined;
   now?: (() => Date) | undefined;
   log?: ((message: string, fields?: Record<string, unknown>) => void) | undefined;
@@ -150,7 +166,13 @@ export function drizzleByoDashboardService(input: {
         listByoCredentials(input.db, input.tenantId),
       ]);
       const bedrockRow = rows.find((row) => row.kind === "bedrock_assume_role");
-      const bedrockExternalId = bedrockRow?.externalId ?? generateByoExternalId(input.tenantId);
+      let bedrockExternalId = bedrockRow?.externalId ?? null;
+      if (bedrockExternalId === null) {
+        bedrockExternalId =
+          input.deriveExternalId === undefined
+            ? generateByoExternalId(input.tenantId)
+            : await input.deriveExternalId();
+      }
       return {
         plan,
         eligibility: {

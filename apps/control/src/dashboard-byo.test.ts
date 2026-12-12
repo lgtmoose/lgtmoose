@@ -8,7 +8,7 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import { describe, expect, it, vi } from "vitest";
 import type { ByoSecretStore } from "./byo-credentials.js";
 import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
-import { drizzleByoDashboardService } from "./dashboard-byo.js";
+import { deriveByoExternalId, drizzleByoDashboardService } from "./dashboard-byo.js";
 import {
   SESSION_COOKIE,
   TENANT_COOKIE,
@@ -133,6 +133,7 @@ async function setupEnv() {
         checkBedrock: async (creds) => {
           bedrockChecks.push(creds.region);
         },
+        deriveExternalId: () => deriveByoExternalId(KEY, tenantId),
         awsAccountId: "123456789012",
         now: () => NOW,
         log: (message, fields) =>
@@ -361,8 +362,13 @@ describe("dashboard BYO credentials API (NIC-1564)", () => {
       );
       expect(crossTenantVerify.status).toBe(404);
 
-      // Business tenant saves Bedrock AssumeRole using displayed ExternalId, rotates ARN while preserving ExternalId, and verifies STS + Bedrock.
+      // Business tenant saves Bedrock AssumeRole using displayed ExternalId (stable across reloads),
+      // rotates ARN while preserving ExternalId, and verifies STS + Bedrock.
       const bizList = await handleDashboardRequest(
+        env.deps,
+        env.req(ownerBizCookies, "GET", "/api/byo-credentials"),
+      );
+      const bizListReload = await handleDashboardRequest(
         env.deps,
         env.req(ownerBizCookies, "GET", "/api/byo-credentials"),
       );
@@ -370,8 +376,14 @@ describe("dashboard BYO credentials API (NIC-1564)", () => {
         bedrockExternalId: string;
         eligibility: Record<string, boolean>;
       };
+      const proExternalId = (JSON.parse(listPro.body) as { bedrockExternalId: string })
+        .bedrockExternalId;
       expect(eligibility.bedrock_assume_role).toBe(true);
       expect(bedrockExternalId).toMatch(/^lgtmoose-22222222-/);
+      expect(
+        (JSON.parse(bizListReload.body) as { bedrockExternalId: string }).bedrockExternalId,
+      ).toBe(bedrockExternalId);
+      expect(bedrockExternalId).not.toBe(proExternalId);
 
       // Unsupported AWS region is rejected clearly.
       const badRegion = await handleDashboardRequest(
