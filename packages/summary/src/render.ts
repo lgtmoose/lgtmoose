@@ -426,7 +426,6 @@ function filesOf(read: number, total: number | undefined): string {
 function coverageText(
   coverage: SummaryCoverage,
   files: readonly FileDiff[],
-  totals: { added: number; removed: number },
 ): string {
   if (coverage.kind === "recheck")
     return "decided again on a commit reviewed before, no code reviewed";
@@ -447,16 +446,7 @@ export function renderHeadline(
     `**${EVENT_TEXT[input.decision.event]}**`,
     openFindingsText(countsOf(input.findings)),
   ];
-  if (input.coverage !== undefined) {
-    let added = 0;
-    let removed = 0;
-    for (const file of input.files) {
-      const counts = lineCounts(file);
-      added += counts.added;
-      removed += counts.removed;
-    }
-    parts.push(coverageText(input.coverage, input.files, { added, removed }));
-  }
+  if (input.coverage !== undefined) parts.push(coverageText(input.coverage, input.files));
   return parts.join(" · ");
 }
 
