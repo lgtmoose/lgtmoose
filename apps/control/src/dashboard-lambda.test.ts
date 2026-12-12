@@ -245,4 +245,76 @@ describe("dashboardArtifactReaders (NIC-1549)", () => {
       tenantAReaders.verifyPlan(`tenants/${TENANT_B}/runs/heads/acme/shop/1/aaaa/verify-plan.json`),
     ).rejects.toThrow(/another tenant/);
   });
+
+  it("awaits scheduled export only on its own POST /api/exports invocation, never blocking concurrent GETs (NIC-1558)", async () => {
+    let resolveExport!: () => void;
+    const exportDone = new Promise<void>((resolve) => {
+      resolveExport = resolve;
+    });
+    const session: DashboardSession = {
+      login: "alice",
+      userId: 101,
+      orgs: ["acme"],
+      repos: ["acme/api"],
+      writeRepos: ["acme/api"],
+      ownerOrgs: ["acme"],
+      expiresAt: new Date(Date.now() + 3_600_000),
+    };
+    const deps = {
+      store: {
+        session: async (hash: string) => (hash === sha256Hex("tok") ? session : undefined),
+      },
+      exports: {
+        getTenantPlan: async () => "business",
+        create: async () => ({
+          id: "aaaaaaaa-0000-4000-8000-000000000001",
+          tenantId: "00000000-0000-0000-0000-000000000000",
+          kind: "tenant_data",
+          status: "pending",
+          requestedBy: "alice",
+          s3Key: null,
+          rowCounts: null,
+          error: null,
+          createdAt: new Date(),
+          completedAt: null,
+          expiresAt: new Date(Date.now() + 86_400_000),
+        }),
+        get: async () => undefined,
+        list: async () => [],
+        process: async () => undefined,
+        schedule: async (_id: string, onScheduled?: (task: Promise<void>) => void) => {
+          onScheduled?.(exportDone);
+        },
+        presignDownload: async () => ({ url: "https://s3.example/x", expiresInSeconds: 900 }),
+      },
+      origin: async () => ORIGIN,
+      now: () => new Date(),
+      log: () => undefined,
+    } as unknown as DashboardDeps;
+
+    const handler = lambdaHandler(async () => deps);
+    let postSettled = false;
+    const exportPromise = handler({
+      rawPath: "/api/exports",
+      requestContext: { http: { method: "POST" } },
+      headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" },
+      cookies: [`${SESSION_COOKIE}=tok`],
+      body: JSON.stringify({ kind: "tenant_data" }),
+    }).then((res) => {
+      postSettled = true;
+      return res;
+    });
+
+    // Concurrent GET /api/me resolves immediately even while POST /api/exports background job is still running.
+    const meReply = await handler({
+      rawPath: "/api/me",
+      requestContext: { http: { method: "GET" } },
+      cookies: [`${SESSION_COOKIE}=tok`],
+    });
+    expect(meReply.statusCode).toBe(200);
+    expect(postSettled).toBe(false);
+
+    resolveExport();
+    expect((await exportPromise).statusCode).toBe(202);
+  });
 });

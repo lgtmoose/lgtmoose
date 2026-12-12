@@ -42,6 +42,7 @@ import {
   settingEvents,
   settings,
   spendLedger,
+  tenantExports,
   tenantRepositories,
   tenants,
   verifyRuns,
@@ -93,6 +94,7 @@ const TENANT_TABLES = [
   "setting_events",
   "settings",
   "spend_ledger",
+  "tenant_exports",
   "tenant_repositories",
   "verify_runs",
 ] as const;
@@ -121,6 +123,7 @@ interface SeededIds {
   bootstrapId: string;
   learningSyncId: string;
   settingEventId: string;
+  tenantExportId: string;
   spendRunId: string;
   sessionHash: string;
   dispatchArn: string;
@@ -446,6 +449,17 @@ async function seedTenantData(db: Database, tenantId: string, tag: "a" | "b"): P
       sourceKind: "pr_opened",
     });
 
+    const [tExport] = await tx
+      .insert(tenantExports)
+      .values({
+        tenantId,
+        kind: "tenant_data",
+        status: "pending",
+        requestedBy: `user-${tag}`,
+      })
+      .returning({ id: tenantExports.id });
+    if (tExport === undefined) throw new Error("missing tenant_exports row");
+
     const [sEvent] = await tx
       .insert(settingEvents)
       .values({
@@ -478,6 +492,7 @@ async function seedTenantData(db: Database, tenantId: string, tag: "a" | "b"): P
       bootstrapId: bootstrap.id,
       learningSyncId: syncRow.id,
       settingEventId: sEvent.id,
+      tenantExportId: tExport.id,
       spendRunId,
       sessionHash,
       dispatchArn,
@@ -973,6 +988,13 @@ describe.skipIf(adminUrl === undefined)(
             )
             .returning({ key: activeContributors.contributorKey }),
         ).toEqual([]);
+        expect(
+          await tx
+            .update(tenantExports)
+            .set({ status: "failed" })
+            .where(eq(tenantExports.id, seedB.tenantExportId))
+            .returning({ id: tenantExports.id }),
+        ).toEqual([]);
 
         // 3. DELETE targeting Tenant B rows affects 0 rows across all 28 tables.
         expect(
@@ -1174,6 +1196,12 @@ describe.skipIf(adminUrl === undefined)(
               ),
             )
             .returning({ key: activeContributors.contributorKey }),
+        ).toEqual([]);
+        expect(
+          await tx
+            .delete(tenantExports)
+            .where(eq(tenantExports.id, seedB.tenantExportId))
+            .returning({ id: tenantExports.id }),
         ).toEqual([]);
 
         // 4. Cross-tenant INSERT (tenantId: TENANT_B inside TENANT_A tx) is rejected across all 28 tables.
@@ -1516,9 +1544,19 @@ describe.skipIf(adminUrl === undefined)(
                 sourceKind: "pr_opened",
               }),
           ],
+          [
+            "tenant_exports",
+            () =>
+              tx.insert(tenantExports).values({
+                tenantId: TENANT_B,
+                kind: "tenant_data",
+                status: "pending",
+                requestedBy: "evil",
+              }),
+          ],
         ];
 
-        expect(crossInserts).toHaveLength(29);
+        expect(crossInserts).toHaveLength(30);
         for (const [table, insertOp] of crossInserts) {
           // Use a savepoint per statement so an expected RLS error doesn't abort the outer transaction.
           await tx.execute(sql`savepoint rls_insert_check`);

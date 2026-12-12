@@ -67,6 +67,14 @@ import {
 } from "./dashboard-settings.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
+import {
+  EXPORT_ITEM_PATH,
+  EXPORT_PATH,
+  getExportRoute,
+  listExportsRoute,
+  requestExport,
+  type TenantExportService,
+} from "./tenant-exports.js";
 
 /**
  * The dashboard API (NIC-840), behind the dashboard's CloudFront distribution at `/api/*`, so the
@@ -124,6 +132,7 @@ export type TenantScopedDeps = Partial<
     | "feedbackReport"
     | "verifyPlan"
     | "settings"
+    | "exports"
   >
 >;
 
@@ -175,6 +184,8 @@ export interface DashboardDeps {
    * Left out, the file's values apply and the settings routes answer 404.
    */
   settings?: SettingsStore;
+  /** Async tenant JSON data and Business audit-log export service (`NIC-1558`). */
+  exports?: TenantExportService;
   /** GitHub's web URL, for sign-in; github.com by default. */
   webUrl?: string;
   /**
@@ -1168,6 +1179,7 @@ async function acceptance(
 
 export interface DashboardHandlerOptions {
   extensions?: readonly DashboardRouteExtension[];
+  onExportScheduled?: (task: Promise<void>) => void;
 }
 
 /** Handles one request to `/api/*`. */
@@ -1226,6 +1238,16 @@ export async function handleDashboardRequest(
 
   if (route === "POST /api/tenant") {
     return handleTenantSwitch(deps, session, tenantId, tenantContext, request.body);
+  }
+  if (route === `POST ${EXPORT_PATH}`) {
+    return requestExport(deps, session, request.body, options?.onExportScheduled);
+  }
+  if (route === `GET ${EXPORT_PATH}`) {
+    return listExportsRoute(deps, session);
+  }
+  const exportItem = request.method === "GET" ? EXPORT_ITEM_PATH.exec(request.path) : null;
+  if (exportItem?.[1] !== undefined) {
+    return getExportRoute(deps, session, exportItem[1]);
   }
 
   // Runtime settings (NIC-1408): read by members, changed by owners, as GitHub said at sign-in.

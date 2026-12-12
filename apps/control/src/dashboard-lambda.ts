@@ -19,6 +19,8 @@ import { fromHttpApiEvent, json, toHttpApiResult, type HttpApiEvent } from "./da
 import { createMemoryTenantRateLimiter } from "./dashboard-rate-limit.js";
 import { drizzleDashboardStore } from "./dashboard-store.js";
 import { drizzleWaitingStore } from "./dashboard-waiting.js";
+import { s3TenantExports } from "./s3-store.js";
+import { drizzleTenantExportService } from "./tenant-exports.js";
 import {
   drizzleContributorStore,
   providerViews,
@@ -217,6 +219,17 @@ function dashboardDeps(): Promise<DashboardDeps> {
             }),
       enabled: env.multiTenant === true ? false : env.personalCredentials,
     });
+    const kmsKeyId = process.env.ARTIFACT_KMS_KEY_ID?.trim() || undefined;
+    const tenantExportsFor = (tenantId: string) =>
+      drizzleTenantExportService({
+        db,
+        tenantId,
+        log,
+        artifacts: s3TenantExports(s3, env.artifactBucket, {
+          tenantId,
+          ...(kmsKeyId === undefined ? {} : { kmsKeyId }),
+        }),
+      });
     const scopedTenantDeps = (
       tenantId: string,
     ): ReturnType<NonNullable<DashboardDeps["tenantDeps"]>> => ({
@@ -231,6 +244,7 @@ function dashboardDeps(): Promise<DashboardDeps> {
       contributors: tenantContributors(tenantId),
       ...dashboardArtifactReaders(s3, env.artifactBucket, tenantId),
       settings: postgresSettings(db, tenantId),
+      exports: tenantExportsFor(tenantId),
     });
     return {
       store: drizzleDashboardStore(db),
@@ -267,6 +281,7 @@ function dashboardDeps(): Promise<DashboardDeps> {
       runtimeFile: readRuntimeFileJson(process.env),
       // Runtime settings (NIC-1408): the overrides, read on each request that needs them.
       settings: postgresSettings(db),
+      exports: tenantExportsFor(DEFAULT_TENANT_ID),
       async oauthClient() {
         if (oauth !== undefined) return oauth;
         try {
@@ -328,13 +343,19 @@ export function lambdaHandler(
     try {
       const request = fromHttpApiEvent(event);
       const deps = await getDeps();
-      return toHttpApiResult(
-        await handleDashboardRequest(
-          deps,
-          deadline === undefined ? request : { ...request, deadline },
-          options?.extensions === undefined ? undefined : { extensions: options.extensions },
-        ),
+      const scheduledExports: Promise<void>[] = [];
+      const response = await handleDashboardRequest(
+        deps,
+        deadline === undefined ? request : { ...request, deadline },
+        {
+          ...(options?.extensions === undefined ? {} : { extensions: options.extensions }),
+          onExportScheduled: (task) => scheduledExports.push(task),
+        },
       );
+      if (scheduledExports.length > 0) {
+        await Promise.all(scheduledExports);
+      }
+      return toHttpApiResult(response);
     } catch (error) {
       log("dashboard request failed", {
         error: error instanceof Error ? error.message : String(error),

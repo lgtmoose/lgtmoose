@@ -98,6 +98,9 @@ export async function ensureDashboardRole(
   // owners. Changes take an advisory lock, which needs no grant.
   await client.query(`grant select, insert, update, delete on table settings to ${name}`);
   await client.query(`grant insert on table setting_events to ${name}`);
+  await client.query(
+    `grant select, insert, update (status, s3_key, row_counts, error, completed_at, expires_at) on table tenant_exports to ${name}`,
+  );
   // What the learnings page counts (NIC-1081): which learning, what happened, and when. Not who.
   await client.query(
     `grant select (tenant_id, learning_id, type, created_at) on table learning_events to ${name}`,

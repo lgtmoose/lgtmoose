@@ -7,6 +7,7 @@ import {
   type PutObjectCommandInput,
   type S3Client,
 } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AssumeRoleCommand, type STSClient } from "@aws-sdk/client-sts";
 import {
   DEFAULT_TENANT_ID,
@@ -224,6 +225,76 @@ export function s3ArtifactStore(
         if (errorName(error) === "NoSuchKey") return undefined;
         throw error;
       }
+    },
+  };
+}
+
+export const DEFAULT_EXPORT_URL_EXPIRES_SECONDS = 900;
+export const MIN_EXPORT_URL_EXPIRES_SECONDS = 60;
+export const MAX_EXPORT_URL_EXPIRES_SECONDS = 3600;
+
+const EXPORT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,127}$/i;
+
+export interface TenantExportArtifactStore {
+  exportKey(exportId: string): string;
+  putExportJson(exportId: string, body: string): Promise<{ s3Key: string }>;
+  presignDownload(
+    s3Key: string,
+    expiresInSeconds?: number,
+  ): Promise<{ url: string; expiresInSeconds: number }>;
+}
+
+/**
+ * Tenant-scoped S3 writer & expiring presigned-GET signer for async exports (`NIC-1558`).
+ * Stores JSON under `tenants/<tenantId>/exports/<exportId>.json` (or `exports/<exportId>.json`
+ * for `DEFAULT_TENANT_ID`) with SSE-KMS `tenant_id` encryption context (`NIC-1549`).
+ */
+export function s3TenantExports(
+  client: S3Client,
+  bucket: string,
+  options: S3ArtifactStoreOptions & {
+    signUrl?: typeof getSignedUrl;
+  } = {},
+): TenantExportArtifactStore {
+  const tenantId = normalizeTenantId(options.tenantId ?? DEFAULT_TENANT_ID);
+  const kmsFields = kmsPutEncryption(tenantId, options.kmsKeyId);
+
+  const exportKey = (exportId: string): string => {
+    if (!EXPORT_ID_PATTERN.test(exportId)) {
+      throw new Error(`Invalid export ID: ${JSON.stringify(exportId)}`);
+    }
+    return scopeArtifactKey(tenantId, `exports/${exportId}.json`);
+  };
+
+  return {
+    exportKey,
+    async putExportJson(exportId, body) {
+      const s3Key = exportKey(exportId);
+      await client.send(
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: s3Key,
+          Body: body,
+          ContentType: "application/json; charset=utf-8",
+          ...kmsFields,
+        }),
+      );
+      return { s3Key };
+    },
+    async presignDownload(s3Key, requestedExpiry = DEFAULT_EXPORT_URL_EXPIRES_SECONDS) {
+      const scopedKey = scopeArtifactKey(tenantId, s3Key);
+      const safeExpiry = Number.isFinite(requestedExpiry)
+        ? requestedExpiry
+        : DEFAULT_EXPORT_URL_EXPIRES_SECONDS;
+      const bounded = Math.min(
+        MAX_EXPORT_URL_EXPIRES_SECONDS,
+        Math.max(MIN_EXPORT_URL_EXPIRES_SECONDS, Math.floor(safeExpiry)),
+      );
+      const signFn = options.signUrl ?? getSignedUrl;
+      const url = await signFn(client, new GetObjectCommand({ Bucket: bucket, Key: scopedKey }), {
+        expiresIn: bounded,
+      });
+      return { url, expiresInSeconds: bounded };
     },
   };
 }
