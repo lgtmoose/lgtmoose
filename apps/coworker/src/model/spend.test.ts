@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { alertPercentsReached, createSpendBudget } from "./spend.js";
 
@@ -34,5 +34,54 @@ describe("createSpendBudget", () => {
     await expect(budget.reserve(place, Number.NaN)).rejects.toThrow(RangeError);
     await expect(budget.settle(1, -0.5)).rejects.toThrow(RangeError);
     await expect(budget.settle(1, Number.POSITIVE_INFINITY)).rejects.toThrow(RangeError);
+  });
+});
+
+describe("createSpendBudget's transactions (NIC-1651)", () => {
+  function fakePool(
+    rollbackFails: boolean,
+    lockError = "canceling statement due to statement timeout",
+  ) {
+    const release = vi.fn();
+    const query = vi.fn((sql: string) => {
+      if (sql === "rollback") {
+        return rollbackFails
+          ? Promise.reject(new Error("Query read timeout"))
+          : Promise.resolve({});
+      }
+      if (sql.includes("pg_advisory_xact_lock")) {
+        return Promise.reject(new Error(lockError));
+      }
+      return Promise.resolve({ rows: [] });
+    });
+    const pool = { connect: () => Promise.resolve({ query, release }) } as unknown as pg.Pool;
+    return { pool, query, release };
+  }
+  const place = { workspaceId: "T1", channelId: "C1" };
+
+  it("destroys a client whose rollback failed, rather than returning it to the pool", async () => {
+    const { pool, release } = fakePool(true);
+    await expect(createSpendBudget(pool, { capUsd: 10 }).reserve(place, 1)).rejects.toThrow(
+      "statement timeout",
+    );
+    expect(release).toHaveBeenCalledOnce();
+    expect(release.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+  });
+
+  it("destroys the client without waiting on a rollback after a client-side read timeout", async () => {
+    const { pool, query, release } = fakePool(false, "Query read timeout");
+    await expect(createSpendBudget(pool, { capUsd: 10 }).reserve(place, 1)).rejects.toThrow(
+      "Query read timeout",
+    );
+    expect(query).not.toHaveBeenCalledWith("rollback");
+    expect(release.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+  });
+
+  it("returns a client to the pool when its rollback worked", async () => {
+    const { pool, release } = fakePool(false);
+    await expect(createSpendBudget(pool, { capUsd: 10 }).reserve(place, 1)).rejects.toThrow(
+      "statement timeout",
+    );
+    expect(release).toHaveBeenCalledWith(undefined);
   });
 });

@@ -27,15 +27,39 @@ export async function readRequiredSecret(
   return value;
 }
 
+/** How long opening a database connection, or waiting for one from the pool, may take. */
+export const DATABASE_CONNECT_TIMEOUT_MS = 3000;
+/** How long one statement may run, unless a function asks for longer (NIC-1651). */
+export const DATABASE_QUERY_TIMEOUT_MS = 5000;
+/**
+ * How much longer the client waits than the server's statement limit before it gives up on its
+ * own, for a server that stopped answering.
+ */
+const CLIENT_QUERY_GRACE_MS = 1000;
+
+/** A function's own database limits, where the defaults don't suit it. */
+export interface DatabaseLimits {
+  /** How long one statement may run. */
+  readonly queryMs?: number | undefined;
+}
+
 /**
  * Opens a pool on the coworker's database from the database secret's value. The error never quotes
  * the secret.
+ *
+ * A connection that takes `DATABASE_CONNECT_TIMEOUT_MS` to open fails, and so does a statement
+ * that runs `queryMs` (`DATABASE_QUERY_TIMEOUT_MS` unless given): the server cancels it
+ * (`statement_timeout`), and the client stops waiting a second later in case the server is gone
+ * (`query_timeout`). So a database that reboots or fails over fails a query with an error the
+ * function handles, well before the function's own time limit ends the run (NIC-1651).
  */
 export function openDatabase(
   deps: DeployedDeps,
   databaseSecretValue: string,
   database: string,
+  limits: DatabaseLimits = {},
 ): pg.Pool {
+  const queryMs = limits.queryMs ?? DATABASE_QUERY_TIMEOUT_MS;
   let secret: DatabaseSecret;
   try {
     secret = JSON.parse(databaseSecretValue) as DatabaseSecret;
@@ -51,6 +75,9 @@ export function openDatabase(
     // RDS forces TLS; NODE_EXTRA_CA_CERTS lets Node check its certificate.
     ssl: { rejectUnauthorized: true },
     max: 5,
+    connectionTimeoutMillis: DATABASE_CONNECT_TIMEOUT_MS,
+    statement_timeout: queryMs,
+    query_timeout: queryMs + CLIENT_QUERY_GRACE_MS,
   });
   // An idle connection can drop while the container is frozen. Without a listener, the pool's
   // error event would crash the process; the next query reconnects instead.
