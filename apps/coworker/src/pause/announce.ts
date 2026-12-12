@@ -15,7 +15,7 @@ export interface AnnounceOptions {
 /** What the alert channel is told. */
 export function switchChangeText(change: SwitchChange, userId: string): string {
   return change === "paused"
-    ? `<@${userId}> paused the coworker. It starts no new turn anywhere until an admin runs \`/coworker resume\`.`
+    ? `<@${userId}> paused the coworker. It starts no new turn anywhere until an admin resumes it with \`/coworker resume\` or on the admin page.`
     : `<@${userId}> resumed the coworker. It is answering again.`;
 }
 

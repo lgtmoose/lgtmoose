@@ -61,8 +61,9 @@ const EndpointSecretSchema = z.object({
 const BotTokenSchema = z.object({ slack: z.object({ botToken: z.string().min(1) }) });
 
 /**
- * How long telling the alert channel about a pause may take, so the command still answers within
- * Slack's three seconds.
+ * How long telling the alert channel about a pause may take. It keeps a slow post from eating most of
+ * Slack's three seconds; it doesn't promise the command answers in time when the database or a
+ * signing secret refresh is slow too. The switch has changed by then either way.
  */
 export const SWITCH_ANNOUNCE_TIMEOUT_MS = 1500;
 
