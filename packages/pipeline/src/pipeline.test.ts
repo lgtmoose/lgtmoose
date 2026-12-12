@@ -1391,15 +1391,20 @@ describe("prepareReview and finishReview with earlier runs", () => {
     const prepared = await prepare({});
     const report = await finishReview(repo, prepared, [], headSha, {
       walkthrough: {
-        summary: "Fixes the total. WALKTHROUGH-MARKER.",
+        // Code spans that, raw, would end the strip of our <details> early or start a comment.
+        summary: "Fixes `</details>` WALKTHROUGH-MARKER `<details>` and `<!--` too.",
         groups: [
-          { area: "Math", files: ["src/total.ts", "src/invented.ts"], change: "Fixes it." },
+          {
+            area: "Math",
+            files: ["src/total.ts", "src/invented.ts"],
+            change: "Fixes it `</details>` and `<!--`.",
+          },
           { area: "Ghost", files: ["nowhere.ts"], change: "Invented." },
         ],
       },
     });
     expect(report.summary).toContain("<details open>\n<summary>Walkthrough</summary>");
-    expect(report.summary).toContain("| Math | `src/total.ts` | Fixes it. |");
+    expect(report.summary).toContain("| Math | `src/total.ts` | Fixes it \\`\\</details\\>\\`");
     expect(report.summary).not.toContain("invented.ts");
     expect(report.summary).not.toContain("Ghost");
     const none = await finishReview(repo, prepared, [], headSha, {
@@ -1421,8 +1426,10 @@ describe("prepareReview and finishReview with earlier runs", () => {
     );
     const prompt = later.jobs[0]?.prompt ?? "";
     expect(prompt).toContain("LGTMoose review");
+    expect(prompt).toContain("Review status");
     expect(prompt).not.toContain("WALKTHROUGH");
-    expect(prompt).not.toContain("Fixes it.");
+    expect(prompt).not.toContain("Fixes it");
+    expect(prompt).not.toContain("Math");
   });
 
   it("counts open blocking verify findings as blocking, and says why (NIC-1380)", async () => {

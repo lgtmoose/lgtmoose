@@ -22,7 +22,7 @@ The full example:
 > <details open>
 > <summary>Walkthrough</summary>
 >
-> Fixes the total. Moves sum into `src/math` and updates the import.
+> Fixes the total. Moves sum into \`src/math\` and updates the import.
 >
 > | Area | Files                             | What changed        |
 > | ---- | --------------------------------- | ------------------- |

@@ -75,7 +75,6 @@ describe("walkthroughSchema", () => {
   it("refuses an oversize answer", () => {
     const group = valid.groups[0] ?? { area: "", files: [], change: "" };
     const oversize = [
-      { ...valid, summary: "One. Two. Three." },
       { ...valid, summary: `${"a".repeat(WALKTHROUGH_LIMITS.summary)}.` },
       { ...valid, groups: Array.from({ length: WALKTHROUGH_LIMITS.groups + 1 }, () => group) },
       { ...valid, groups: [{ ...group, area: "a".repeat(WALKTHROUGH_LIMITS.area + 1) }] },
@@ -87,9 +86,13 @@ describe("walkthroughSchema", () => {
       },
     ];
     for (const answer of oversize) expect(walkthroughSchema.safeParse(answer).success).toBe(false);
-    expect(walkthroughSchema.safeParse({ ...valid, summary: "Does v1.2 work? Yes." }).success).toBe(
-      true,
-    );
+    // Sentences aren't counted: "e.g." and the like are fine, and the length bounds the size.
+    for (const summary of [
+      "Fixes it, e.g. for U.S. totals vs. cents, etc. Adds tests.",
+      "One. Two. Three.",
+    ]) {
+      expect(walkthroughSchema.safeParse({ ...valid, summary }).success).toBe(true);
+    }
   });
 
   it("takes hostile text as data, for the summary to escape, and drops paths not in the PR", () => {

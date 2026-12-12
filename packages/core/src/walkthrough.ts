@@ -8,7 +8,7 @@ import { z } from "zod";
  */
 export const WALKTHROUGH_LIMITS = {
   summary: 400,
-  /** Sentences in `summary`. */
+  /** Sentences asked for in `summary`: an instruction only, `summary`'s length bounds it. */
   sentences: 2,
   groups: 8,
   area: 60,
@@ -16,14 +16,6 @@ export const WALKTHROUGH_LIMITS = {
   path: 300,
   change: 200,
 } as const;
-
-/** Sentences in plain text: runs ending at `.`, `!` or `?` followed by a space or the end. */
-function sentenceCount(text: string): number {
-  return text
-    .trim()
-    .split(/(?<=[.!?])\s+/)
-    .filter((part) => part.trim() !== "").length;
-}
 
 export const walkthroughGroupSchema = z
   .object({
@@ -51,9 +43,6 @@ export const walkthroughSchema = z
       .string()
       .min(1)
       .max(WALKTHROUGH_LIMITS.summary)
-      .refine((text) => sentenceCount(text) <= WALKTHROUGH_LIMITS.sentences, {
-        message: `At most ${WALKTHROUGH_LIMITS.sentences} sentences.`,
-      })
       .describe(
         `What the pull request does, in at most ${WALKTHROUGH_LIMITS.sentences} plain sentences.`,
       ),

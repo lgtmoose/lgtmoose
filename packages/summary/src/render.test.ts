@@ -615,8 +615,19 @@ describe("renderSummary", () => {
     expect(rows[2]).toContain("`src/gnp.ts`");
     expect(block).not.toMatch(/[\u202A-\u202E\u2066-\u2069]/);
     expect(rows[2]).toContain("`src/ok.ts`");
-    // A list item in the summary stays a list item, escaped.
-    expect(block).toContain("- see https");
+    // The summary is one line: a list item in it is text.
+    expect(block).toContain("org/repo\\#\u20603. - see https");
+    // Code spans in model text are escaped too, so none can hold raw HTML.
+    const spans = renderSummary(
+      input({
+        walkthrough: {
+          summary: "Ends `</details>` early.",
+          groups: [{ area: "`<b>`", files: ["src/ok.ts"], change: "Adds `<!--`." }],
+        },
+      }),
+    );
+    expect(spans).toContain("Ends \\`\\</details\\>\\` early.");
+    expect(spans).toContain("| \\`\\<b\\>\\` | `src/ok.ts` | Adds \\`\\<\\!--\\`. |");
   });
 
   it("caps the walkthrough's rows and files per row, and leaves out an empty one", () => {

@@ -13,7 +13,7 @@ import {
 } from "@lgtmoose/core";
 import type { FileDiff } from "@lgtmoose/git";
 import type { Plan, ReadingDepth, SkipReason, SkippedFile } from "@lgtmoose/planner";
-import { clip, codeSpan, inline, inlineWithCode, link, paragraphs } from "./markdown.js";
+import { clip, codeSpan, inline, inlineWithCode, link } from "./markdown.js";
 
 /** GitHub refuses issue and PR comments longer than this. */
 export const GITHUB_COMMENT_LIMIT = 65_536;
@@ -965,14 +965,15 @@ function hasWalkthrough(input: SummaryInput): boolean {
 }
 
 /**
- * The walkthrough (NIC-1641): its summary as prose, then a table of area, files and what changed.
- * Model text is escaped (`paragraphs`, `inlineWithCode`) and paths are code (`codeSpan`). The
- * block opens expanded; `trimBotCommentBody` in @lgtmoose/pipeline drops it from the comments
- * later reviews read, as it does every `<details>` block of ours.
+ * The walkthrough (NIC-1641): its summary as one line of prose, then a table of area, files and
+ * what changed. Model text is escaped with `inline`, code spans included: a code span would keep
+ * a `</details>` or `<!--` raw, and end `trimBotCommentBody`'s strip early. Paths are code
+ * (`codeSpan`). The block opens expanded; `trimBotCommentBody` in @lgtmoose/pipeline drops it
+ * from the comments later reviews read, as it does every `<details>` block of ours.
  */
 function renderWalkthrough(walkthrough: Walkthrough): string {
   const lines = ["<details open>", "<summary>Walkthrough</summary>", ""];
-  const summary = paragraphs(clip(walkthrough.summary.trim(), WALKTHROUGH_SUMMARY));
+  const summary = inline(clip(walkthrough.summary, WALKTHROUGH_SUMMARY));
   if (summary !== "") lines.push(summary, "");
   const groups = walkthrough.groups.filter((group) => group.files.length > 0);
   if (groups.length > 0) {
@@ -984,7 +985,7 @@ function renderWalkthrough(walkthrough: Walkthrough): string {
       const more = group.files.length - WALKTHROUGH_FILES_SHOWN;
       if (more > 0) files.push(`and ${more} more`);
       lines.push(
-        `| ${inlineWithCode(clip(group.area, WALKTHROUGH_CELL))} | ${files.join(", ")} | ${inlineWithCode(clip(group.change, WALKTHROUGH_CELL))} |`,
+        `| ${inline(clip(group.area, WALKTHROUGH_CELL))} | ${files.join(", ")} | ${inline(clip(group.change, WALKTHROUGH_CELL))} |`,
       );
     }
     if (groups.length > WALKTHROUGH_ROWS) {
@@ -1060,9 +1061,9 @@ const CLOSE_DETAILS = "\n\n</details>";
 /**
  * Last resort when even the least detailed comment is too long (very long ticket lists, say):
  * keeps whole lines from the top, where the headline is, and says the rest was cut. Cutting at a
- * line keeps every escape and table row intact. A `<details>` (or `<details open>`) block the
- * cut opens and doesn't close is closed. Only the renderer's own fixed lines are a bare
- * `<details>` or `<details open>`: untrusted text is escaped.
+ * line keeps every escape and table row intact. A `<details>` block the cut opens and doesn't
+ * close is closed. Only the renderer's own fixed lines are a bare `<details>`: untrusted text is
+ * escaped.
  */
 function cutToFit(text: string, max: number): string {
   const room = max - CUT_NOTE.length - CLOSE_DETAILS.length - 1;
@@ -1070,8 +1071,7 @@ function cutToFit(text: string, max: number): string {
   const end = text.lastIndexOf("\n", room);
   const kept = text.slice(0, end > 0 ? end : room);
   const open =
-    (kept.match(/^<details(?: open)?>$/gm)?.length ?? 0) -
-    (kept.match(/^<\/details>$/gm)?.length ?? 0);
+    (kept.match(/^<details>$/gm)?.length ?? 0) - (kept.match(/^<\/details>$/gm)?.length ?? 0);
   return `${kept}${open > 0 ? CLOSE_DETAILS : ""}\n${CUT_NOTE}`;
 }
 
