@@ -51,6 +51,9 @@ CREATE TABLE "tenant_pool_sub_usage" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+ALTER TABLE "dispatched_executions" ADD COLUMN "pool_reserved_units" numeric(12, 4);--> statement-breakpoint
+ALTER TABLE "dispatched_executions" ADD COLUMN "pool_billing_period" text;--> statement-breakpoint
+ALTER TABLE "dispatched_executions" ADD COLUMN "pool_settled_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "priority_review_queue" ADD CONSTRAINT "priority_review_queue_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "tenant_pool_allowances" ADD CONSTRAINT "tenant_pool_allowances_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "tenant_pool_sub_usage" ADD CONSTRAINT "tenant_pool_sub_usage_tenant_id_tenants_id_fk" FOREIGN KEY ("tenant_id") REFERENCES "public"."tenants"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint

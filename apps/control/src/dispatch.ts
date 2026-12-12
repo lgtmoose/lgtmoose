@@ -271,6 +271,10 @@ export interface DispatchedExecution {
    * but a push that stops it carries them on. Read back by `unstopped`; not recorded.
    */
   merged?: Carried;
+  /** Normalized review units reserved from the tenant pool for this execution (`NIC-1565`). */
+  poolReservedUnits?: number;
+  /** Billing period (`YYYY-MM`) of the tenant pool reservation (`NIC-1565`). */
+  poolBillingPeriod?: string;
 }
 
 /** The dispatcher's records in the database. `repo` is passed as the job has it. */
@@ -501,6 +505,7 @@ async function startExecution(
   };
 
   let reservedUnits: number | undefined;
+  let billingPeriod: string | undefined;
   if (deps.priorityQueue !== undefined && job.tenantId !== undefined) {
     const existingStatus = await deps.executions.status(executionArn);
     if (existingStatus !== undefined) {
@@ -524,35 +529,55 @@ async function startExecution(
       return { started: false, executionArn, queued: admission };
     }
     reservedUnits = admission.reservedUnits;
+    billingPeriod = admission.billingPeriod;
   }
 
+  let recorded = false;
   try {
     await deps.store.record(job.repo, job.prNumber, {
       executionArn,
       headSha: job.headSha,
       eventAt,
+      ...(reservedUnits === undefined ? {} : { poolReservedUnits: reservedUnits }),
+      ...(billingPeriod === undefined ? {} : { poolBillingPeriod: billingPeriod }),
       ...(asksFor(request) ? { request } : {}),
     });
+    recorded = true;
     const { started } = await deps.executions.start(name, payload);
-    if (
-      !started &&
-      reservedUnits !== undefined &&
-      job.tenantId !== undefined &&
-      deps.priorityQueue?.releaseReservation !== undefined
-    ) {
-      await deps.priorityQueue
-        .releaseReservation({ tenantId: job.tenantId, reservedUnits })
-        .catch(() => undefined);
+    if (!started && reservedUnits !== undefined && job.tenantId !== undefined) {
+      const running =
+        (await deps.executions.status(executionArn).catch(() => undefined)) === "RUNNING";
+      if (!running) {
+        await deps.store.markStopped(executionArn).catch(() => undefined);
+      }
+      if (deps.priorityQueue?.releaseReservation !== undefined) {
+        await deps.priorityQueue
+          .releaseReservation({
+            tenantId: job.tenantId,
+            ...(running ? {} : { executionArn }),
+            reservedUnits,
+            ...(billingPeriod === undefined ? {} : { billingPeriod }),
+          })
+          .catch(() => undefined);
+      }
     }
     return { started, executionArn };
   } catch (error) {
+    if (recorded && reservedUnits !== undefined) {
+      await deps.store.markStopped(executionArn).catch(() => undefined);
+    }
     if (
       reservedUnits !== undefined &&
       job.tenantId !== undefined &&
       deps.priorityQueue?.releaseReservation !== undefined
     ) {
       await deps.priorityQueue
-        .releaseReservation({ tenantId: job.tenantId, reservedUnits })
+        .releaseReservation({
+          tenantId: job.tenantId,
+          ...(recorded ? { executionArn } : {}),
+          reservedUnits,
+          ...(billingPeriod === undefined ? {} : { billingPeriod }),
+        })
         .catch(() => undefined);
     }
     throw error;
@@ -722,6 +747,7 @@ async function review(
   let name = executionName(job.repo, job.prNumber, job.headSha);
   let { started, executionArn, queued } = await startExecution(deps, run, name, eventAt, job);
   let action: "started" | "retried" = "started";
+  let startedConversationOnly = false;
   // A job for a head that was reviewed, or is being, is a duplicate.
   if (queued === undefined && !started && (await needsRetry(deps, job, name, unstopped))) {
     name = executionName(job.repo, job.prNumber, job.headSha, job.deliveryId);
@@ -792,6 +818,7 @@ async function review(
         if (started) {
           name = retry;
           action = "retried";
+          startedConversationOnly = true;
         } else if (queued === undefined) {
           // Its run ended already (an earlier delivery's): the duty stays with the runs.
           for (const execution of running) await deps.store.carry(execution.executionArn, asked);
@@ -809,12 +836,13 @@ async function review(
     job.tenantId !== undefined &&
     deps.priorityQueue?.cancelForPr !== undefined
   ) {
+    const keepHead = queued !== undefined || startedConversationOnly ? job.headSha : undefined;
     await deps.priorityQueue.cancelForPr({
       tenantId: job.tenantId,
       repo: job.repo,
       prNumber: job.prNumber,
       reason: `superseded by ${job.headSha}`,
-      keepHeadSha: job.headSha,
+      ...(keepHead === undefined ? {} : { keepHeadSha: keepHead }),
     });
   }
   const stopped = await stopOlder(deps, unstopped, `Superseded by ${job.headSha}.`, eventAt, {
@@ -898,12 +926,14 @@ async function fullReview(
     job.tenantId !== undefined &&
     deps.priorityQueue?.cancelForPr !== undefined
   ) {
+    const keepHead =
+      queued !== undefined || taking.conversationOnly === true ? job.headSha : undefined;
     await deps.priorityQueue.cancelForPr({
       tenantId: job.tenantId,
       repo: job.repo,
       prNumber: job.prNumber,
       reason: `superseded by ${job.headSha}`,
-      keepHeadSha: job.headSha,
+      ...(keepHead === undefined ? {} : { keepHeadSha: keepHead }),
     });
   }
   if (queued !== undefined) return queuedDispatchResult(queued, stopped);

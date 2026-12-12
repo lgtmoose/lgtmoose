@@ -1,7 +1,11 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import {
+  dispatchedExecutions,
+  listQueuedPriorityEntries,
+  priorityReviewQueue,
   pullRequests,
+  tenantPoolAllowances,
   tenants,
   upsertTenantPoolAllowance,
   withTenant,
@@ -9,9 +13,11 @@ import {
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import type { CheckRunInput, Poster, QueuedCheckRunInput } from "@lgtmoose/poster";
+import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { drizzleRunStore } from "./aws.js";
 import { drizzleDispatchStore } from "./dispatch-aws.js";
 import { dispatch, type DispatchDeps, type DispatchJob } from "./dispatch.js";
 import {
@@ -298,5 +304,277 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
     expect(
       queuedCalls.filter((c) => c.input.status === "in_progress").length,
     ).toBeGreaterThanOrEqual(3);
+  });
+
+  it("settles pool reservations on completion/BYO/failure/supersession without double-refunds and cancels stale same-head queue entries", async () => {
+    const TENANT_B = "22222222-2222-4222-8222-222222222222";
+    const TENANT_IDLE = "33333333-3333-4333-8333-333333333333";
+    const now = () => new Date("2026-12-11T18:00:00Z");
+    await (db as unknown as Database)
+      .insert(tenants)
+      .values([
+        {
+          id: TENANT_B,
+          githubInstallationId: 888,
+          login: "beta",
+          accountType: "Organization",
+          plan: "pro",
+        },
+        {
+          id: TENANT_IDLE,
+          githubInstallationId: 999,
+          login: "idle-org",
+          accountType: "Organization",
+          plan: "pro",
+        },
+      ])
+      .onConflictDoNothing();
+
+    await upsertTenantPoolAllowance(db as unknown as Database, {
+      tenantId: TENANT_B,
+      now: now(),
+      monthlyUnitsLimit: 20,
+      burstBucketCapacity: 5,
+      burstBucketAvailable: 5,
+      maxConcurrentRuns: 4,
+    });
+
+    const { executions, started } = makeExecutions();
+    const { poster, completedCalls } = makeFakePoster();
+    const dispatchStore = drizzleDispatchStore(db, now, TENANT_B);
+    const runStore = drizzleRunStore(db, now, TENANT_B);
+    const deps: DispatchDeps = {
+      multiTenant: true,
+      resolveTenant: async () => ({ allowed: true, tenantId: TENANT_B, status: "active" }),
+      executions,
+      store: drizzleDispatchStore(db, now),
+      storeForTenant: (tenantId) => drizzleDispatchStore(db, now, tenantId),
+      priorityQueue: drizzlePriorityQueuePort(db, { now, log: () => undefined }),
+      deadLetter: async () => undefined,
+      now,
+      log: () => undefined,
+    };
+
+    // 1. Start PR #10 (reserves 1.0 unit), record pooled usage = 0.40 units, then also call failRun & markStopped:
+    //    only recordBatchCredentials settles (0.40 used, 0.60 refunded -> 4.60 burst left).
+    const res1 = await dispatch(
+      deps,
+      makeJob({ prNumber: 10, installationId: 888, headSha: "a".repeat(40), deliveryId: "b-1" }),
+    );
+    expect(res1.action).toBe("started");
+    if (res1.action !== "started") throw new Error("expected started");
+
+    const runRec = await runStore.startRun({
+      installationId: 888,
+      repo: "acme/app",
+      number: 10,
+      author: "alice",
+      headSha: "a".repeat(40),
+      baseSha: "0".repeat(40),
+      executionArn: res1.executionArn,
+    });
+    await runStore.recordBatchCredentials!(runRec.runId, [
+      {
+        index: 0,
+        role: "reviewer",
+        attempts: [
+          {
+            position: 0,
+            credential: { kind: "provider", providerId: "bedrock" },
+            outcome: "reviewed",
+            reason: "ok",
+            at: "2026-12-11T18:00:05Z",
+            reviewUnits: 0.4,
+          },
+        ],
+      },
+    ]);
+    await runStore.succeedRun(runRec.runId, {
+      filesDone: 1,
+      costUsd: 0.05,
+      headSha: "a".repeat(40),
+      statusLabel: "lgtmoose:clean",
+      summaryCommentId: undefined,
+    });
+    await runStore.failRun(res1.executionArn, "late fail ignored");
+    await dispatchStore.markStopped(res1.executionArn);
+
+    const readAllowance = async () =>
+      withTenant(db as unknown as Database, TENANT_B, async (tx) => {
+        const [row] = await tx
+          .select()
+          .from(tenantPoolAllowances)
+          .where(
+            and(
+              eq(tenantPoolAllowances.tenantId, TENANT_B),
+              eq(tenantPoolAllowances.billingPeriod, "2026-12"),
+            ),
+          );
+        return row;
+      });
+    const afterSettle = await readAllowance();
+    expect(Number(afterSettle?.monthlyUnitsUsed)).toBeCloseTo(0.4, 4);
+    expect(Number(afterSettle?.monthlyUnitsReserved)).toBeCloseTo(0, 4);
+    expect(Number(afterSettle?.burstBucketAvailable)).toBeCloseTo(4.6, 4);
+
+    // 2. Start PR #11 (reserves 1.0 unit), supersede via newer push (markStopped releases 1.0 back -> 4.6 burst).
+    const res2 = await dispatch(
+      deps,
+      makeJob({
+        prNumber: 11,
+        installationId: 888,
+        headSha: "b".repeat(40),
+        deliveryId: "b-2",
+        eventAt: "2026-12-11T18:00:00Z",
+      }),
+    );
+    expect(res2.action).toBe("started");
+    const res2Push = await dispatch(
+      deps,
+      makeJob({
+        kind: "pr_updated",
+        prNumber: 11,
+        installationId: 888,
+        headSha: "c".repeat(40),
+        deliveryId: "b-3",
+        eventAt: "2026-12-11T18:01:00Z",
+      }),
+    );
+    expect(res2Push.action).toBe("started");
+    // Superseding PR #11's old run released its 1.0 unit while PR #11's new push holds 1.0 unit reserved.
+    const afterSupersede = await readAllowance();
+    expect(Number(afterSupersede?.monthlyUnitsReserved)).toBeCloseTo(1, 4);
+    expect(Number(afterSupersede?.burstBucketAvailable)).toBeCloseTo(3.6, 4);
+
+    // Clean up PR #11's run via failRun (releases its 1.0 unit back -> 4.6 burst).
+    if (res2Push.action === "started") {
+      await runStore.failRun(res2Push.executionArn, "timeout");
+      await dispatchStore.markStopped(res2Push.executionArn);
+    }
+    const afterFail = await readAllowance();
+    expect(Number(afterFail?.monthlyUnitsReserved)).toBeCloseTo(0, 4);
+    expect(Number(afterFail?.burstBucketAvailable)).toBeCloseTo(4.6, 4);
+
+    // 3. Same-head escalation & direct admission cancellation:
+    //    Drain burst to 0 on PR #12 so PR #13 queues in Lane 2 on sha13, then refill burst and
+    //    send a human @lgtmoose review on the SAME sha13 -> directly starts and cancels Lane 2 row!
+    await upsertTenantPoolAllowance(db as unknown as Database, {
+      tenantId: TENANT_B,
+      now: now(),
+      monthlyUnitsLimit: 20,
+      burstBucketCapacity: 5,
+      burstBucketAvailable: 0,
+      maxConcurrentRuns: 4,
+    });
+    const sha13 = "d".repeat(40);
+    const queuedLane2 = await dispatch(
+      deps,
+      makeJob({ prNumber: 13, installationId: 888, headSha: sha13, deliveryId: "b-q13" }),
+    );
+    expect(queuedLane2).toMatchObject({ action: "queued", lane: 2 });
+
+    await upsertTenantPoolAllowance(db as unknown as Database, {
+      tenantId: TENANT_B,
+      now: now(),
+      monthlyUnitsLimit: 20,
+      burstBucketCapacity: 5,
+      burstBucketAvailable: 5,
+      maxConcurrentRuns: 4,
+    });
+    const escalatedAdmitted = await dispatch(
+      deps,
+      makeJob({
+        kind: "pr_updated",
+        requested: "review",
+        prNumber: 13,
+        installationId: 888,
+        headSha: sha13,
+        deliveryId: "b-cmd13",
+        eventAt: "2026-12-11T18:02:00Z",
+      }),
+    );
+    expect(escalatedAdmitted.action).toBe("started");
+    expect(
+      await listQueuedPriorityEntries(db as unknown as Database, TENANT_B, now()),
+    ).toHaveLength(0);
+
+    // 4. Failure inside executions.start during drain cleans up dispatched_executions (stoppedAt != null)
+    //    and releases pool reservation; refreshAndDrainAllTenants skips TENANT_IDLE cleanly.
+    await upsertTenantPoolAllowance(db as unknown as Database, {
+      tenantId: TENANT_B,
+      now: now(),
+      monthlyUnitsLimit: 20,
+      burstBucketCapacity: 5,
+      burstBucketAvailable: 0,
+      maxConcurrentRuns: 4,
+    });
+    const sha14 = "e".repeat(40);
+    const q14 = await dispatch(
+      deps,
+      makeJob({ prNumber: 14, installationId: 888, headSha: sha14, deliveryId: "b-q14" }),
+    );
+    expect(q14).toMatchObject({ action: "queued" });
+
+    // Simulate a canceled row with checkRunId + custom reason, and verify check-closed outside tx.
+    await withTenant(db as unknown as Database, TENANT_B, async (tx) => {
+      await tx.insert(priorityReviewQueue).values({
+        tenantId: TENANT_B,
+        lane: 4,
+        status: "canceled",
+        installationId: 888,
+        repo: "acme/app",
+        prNumber: 99,
+        headSha: "f".repeat(40),
+        actor: "bot[bot]",
+        botActor: true,
+        deliveryId: "b-canceled-99",
+        jobPayload: {},
+        checkRunId: 999,
+        canceledReason: "pr_99_closed_by_author",
+      });
+    });
+
+    await upsertTenantPoolAllowance(db as unknown as Database, {
+      tenantId: TENANT_B,
+      now: now(),
+      monthlyUnitsLimit: 20,
+      burstBucketCapacity: 5,
+      burstBucketAvailable: 5,
+      maxConcurrentRuns: 4,
+    });
+    const throwingExecutions = {
+      ...executions,
+      async start() {
+        throw new Error("SFN unavailable");
+      },
+    };
+    const refreshResult = await refreshAndDrainAllTenants({
+      db,
+      executions: throwingExecutions,
+      storeForTenant: (tenantId) => drizzleDispatchStore(db, now, tenantId),
+      posterForInstallation: async () => poster,
+      now,
+      log: () => undefined,
+    });
+    // TENANT_IDLE had no work so only tenants with pending work were processed;
+    // canceled PR #99 closed with its own canceledReason.
+    expect(
+      completedCalls.some(
+        (c) => c.input.existingId === 999 && c.input.summary.includes("pr_99_closed_by_author"),
+      ),
+    ).toBe(true);
+    expect(refreshResult.errors).toBe(1);
+
+    const exec14Rows = await withTenant(db as unknown as Database, TENANT_B, (tx) =>
+      tx
+        .select()
+        .from(dispatchedExecutions)
+        .where(
+          and(eq(dispatchedExecutions.tenantId, TENANT_B), eq(dispatchedExecutions.number, 14)),
+        ),
+    );
+    expect(exec14Rows[0]?.stoppedAt).not.toBeNull();
+    expect(exec14Rows[0]?.poolSettledAt).not.toBeNull();
+    expect(started.length).toBeGreaterThan(0);
   });
 });

@@ -1,5 +1,5 @@
 {
-  "id": "3a8d0494-f160-4ea6-95c3-4fc90930e206",
+  "id": "4641751c-ac8b-47a2-a683-011b22e53cda",
   "prevId": "f8a36a7f-f837-4eeb-ae4d-c43555e36d24",
   "version": "7",
   "dialect": "postgresql",
@@ -365,6 +365,24 @@
         "merged_request": {
           "name": "merged_request",
           "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pool_reserved_units": {
+          "name": "pool_reserved_units",
+          "type": "numeric(12, 4)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pool_billing_period": {
+          "name": "pool_billing_period",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pool_settled_at": {
+          "name": "pool_settled_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },

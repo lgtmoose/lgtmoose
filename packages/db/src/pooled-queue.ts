@@ -1,5 +1,5 @@
 import { getBillingPeriodKey, isBotLogin, normalizeContributorLogin } from "@lgtmoose/config";
-import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, ne, notLike, or, sql } from "drizzle-orm";
 import {
   DEFAULT_TENANT_ID,
   dispatchedExecutions,
@@ -542,6 +542,54 @@ export async function tryAcquirePoolDispatchSlot(
  * Settles a previously reserved pool run (`reservedUnits` -> `actualUnits`), refunding any unused
  * reservation back into `burst_bucket_available` (capped at `burst_bucket_capacity`).
  */
+export async function settlePoolUnitsInTx(
+  tx: Database,
+  input: {
+    tenantId: string;
+    reservedUnits: number;
+    actualUnits: number;
+    now: Date;
+    billingPeriod?: string | undefined;
+  },
+): Promise<void> {
+  const period = input.billingPeriod ?? getBillingPeriodKey(input.now);
+  const reserved = roundUnits(input.reservedUnits);
+  const actual = roundUnits(input.actualUnits);
+  const [locked] = await tx
+    .select()
+    .from(tenantPoolAllowances)
+    .where(
+      and(
+        eq(tenantPoolAllowances.tenantId, input.tenantId),
+        eq(tenantPoolAllowances.billingPeriod, period),
+      ),
+    )
+    .for("update");
+  if (locked === undefined) return;
+
+  const currentUsed = roundUnits(Number(locked.monthlyUnitsUsed));
+  const currentReserved = roundUnits(Number(locked.monthlyUnitsReserved));
+  const currentBurst = roundUnits(Number(locked.burstBucketAvailable));
+  const burstCap = roundUnits(Number(locked.burstBucketCapacity));
+  const refund = Math.max(0, reserved - actual);
+  const extraOver = Math.max(0, actual - reserved);
+  const nextBurst = Math.min(burstCap, Math.max(0, roundUnits(currentBurst + refund - extraOver)));
+
+  await tx
+    .update(tenantPoolAllowances)
+    .set({
+      monthlyUnitsUsed: roundUnits(currentUsed + actual).toFixed(4),
+      monthlyUnitsReserved: roundUnits(Math.max(0, currentReserved - reserved)).toFixed(4),
+      burstBucketAvailable: nextBurst.toFixed(4),
+      updatedAt: input.now,
+    })
+    .where(eq(tenantPoolAllowances.id, locked.id));
+}
+
+/**
+ * Settles a previously reserved pool run (`reservedUnits` -> `actualUnits`), refunding any unused
+ * reservation back into `burst_bucket_available` (capped at `burst_bucket_capacity`).
+ */
 export async function settlePoolUnits(
   db: Database,
   input: {
@@ -555,44 +603,124 @@ export async function settlePoolUnits(
   const tenantId = input.tenantId ?? DEFAULT_TENANT_ID;
   assertTenantId(tenantId);
   const now = input.now ?? new Date();
-  const period = input.billingPeriod ?? getBillingPeriodKey(now);
-  const reserved = roundUnits(input.reservedUnits);
-  const actual = roundUnits(input.actualUnits);
+  await withTenant(db, tenantId, (tx) =>
+    settlePoolUnitsInTx(tx, {
+      tenantId,
+      reservedUnits: input.reservedUnits,
+      actualUnits: input.actualUnits,
+      now,
+      ...(input.billingPeriod === undefined ? {} : { billingPeriod: input.billingPeriod }),
+    }),
+  );
+}
 
-  await withTenant(db, tenantId, async (tx) => {
-    const [locked] = await tx
-      .select()
-      .from(tenantPoolAllowances)
-      .where(
-        and(
-          eq(tenantPoolAllowances.tenantId, tenantId),
-          eq(tenantPoolAllowances.billingPeriod, period),
-        ),
-      )
-      .for("update");
-    if (locked === undefined) return;
-
-    const currentUsed = roundUnits(Number(locked.monthlyUnitsUsed));
-    const currentReserved = roundUnits(Number(locked.monthlyUnitsReserved));
-    const currentBurst = roundUnits(Number(locked.burstBucketAvailable));
-    const burstCap = roundUnits(Number(locked.burstBucketCapacity));
-    const refund = Math.max(0, reserved - actual);
-    const extraOver = Math.max(0, actual - reserved);
-    const nextBurst = Math.min(
-      burstCap,
-      Math.max(0, roundUnits(currentBurst + refund - extraOver)),
-    );
-
-    await tx
-      .update(tenantPoolAllowances)
-      .set({
-        monthlyUnitsUsed: roundUnits(currentUsed + actual).toFixed(4),
-        monthlyUnitsReserved: roundUnits(Math.max(0, currentReserved - reserved)).toFixed(4),
-        burstBucketAvailable: nextBurst.toFixed(4),
-        updatedAt: now,
-      })
-      .where(eq(tenantPoolAllowances.id, locked.id));
+/**
+ * Atomically claims and settles an execution's pool reservation (`WHERE pool_settled_at IS NULL`)
+ * inside `tx`. Safe across retries and concurrent fail/supersede/post transitions: only the first
+ * caller settles or refunds units. Returns true when this call performed settlement.
+ */
+export async function settleExecutionPoolReservationInTx(
+  tx: Database,
+  input: {
+    tenantId: string;
+    executionArn: string;
+    actualUnits: number;
+    now?: Date;
+  },
+): Promise<boolean> {
+  const now = input.now ?? new Date();
+  const [claimed] = await tx
+    .update(dispatchedExecutions)
+    .set({ poolSettledAt: now })
+    .where(
+      and(
+        eq(dispatchedExecutions.tenantId, input.tenantId),
+        eq(dispatchedExecutions.executionArn, input.executionArn),
+        isNotNull(dispatchedExecutions.poolReservedUnits),
+        isNull(dispatchedExecutions.poolSettledAt),
+      ),
+    )
+    .returning({
+      reservedUnits: dispatchedExecutions.poolReservedUnits,
+      billingPeriod: dispatchedExecutions.poolBillingPeriod,
+    });
+  if (claimed === undefined || claimed.reservedUnits === null) return false;
+  await settlePoolUnitsInTx(tx, {
+    tenantId: input.tenantId,
+    reservedUnits: Number(claimed.reservedUnits),
+    actualUnits: input.actualUnits,
+    now,
+    ...(claimed.billingPeriod === null ? {} : { billingPeriod: claimed.billingPeriod }),
   });
+  return true;
+}
+
+/** Idempotently settles or releases an execution's pool reservation in its own tenant transaction. */
+export async function settleExecutionPoolReservation(
+  db: Database,
+  input: {
+    tenantId?: string;
+    executionArn: string;
+    actualUnits: number;
+    now?: Date;
+  },
+): Promise<boolean> {
+  const tenantId = input.tenantId ?? DEFAULT_TENANT_ID;
+  assertTenantId(tenantId);
+  return withTenant(db, tenantId, (tx) =>
+    settleExecutionPoolReservationInTx(tx, {
+      tenantId,
+      executionArn: input.executionArn,
+      actualUnits: input.actualUnits,
+      ...(input.now === undefined ? {} : { now: input.now }),
+    }),
+  );
+}
+
+/** Idempotently settles or releases a `review_runs` row's pool reservation inside `tx`. */
+export async function settleRunPoolReservationInTx(
+  tx: Database,
+  input: {
+    tenantId: string;
+    runId: string;
+    actualUnits: number;
+    now?: Date;
+  },
+): Promise<boolean> {
+  const [run] = await tx
+    .select({ executionArn: reviewRuns.executionArn })
+    .from(reviewRuns)
+    .where(and(eq(reviewRuns.tenantId, input.tenantId), eq(reviewRuns.id, input.runId)))
+    .limit(1);
+  if (run?.executionArn === null || run?.executionArn === undefined) return false;
+  return settleExecutionPoolReservationInTx(tx, {
+    tenantId: input.tenantId,
+    executionArn: run.executionArn,
+    actualUnits: input.actualUnits,
+    ...(input.now === undefined ? {} : { now: input.now }),
+  });
+}
+
+/** Idempotently settles or releases a `review_runs` row's pool reservation in its own tenant transaction. */
+export async function settleRunPoolReservation(
+  db: Database,
+  input: {
+    tenantId?: string;
+    runId: string;
+    actualUnits: number;
+    now?: Date;
+  },
+): Promise<boolean> {
+  const tenantId = input.tenantId ?? DEFAULT_TENANT_ID;
+  assertTenantId(tenantId);
+  return withTenant(db, tenantId, (tx) =>
+    settleRunPoolReservationInTx(tx, {
+      tenantId,
+      runId: input.runId,
+      actualUnits: input.actualUnits,
+      ...(input.now === undefined ? {} : { now: input.now }),
+    }),
+  );
 }
 
 /** Releases a reserved slot cleanly when a run is canceled or superseded before execution. */
@@ -789,6 +917,7 @@ export async function enqueuePriorityReview(
     botActor?: boolean;
     deliveryId: string;
     lane: PriorityLane;
+    conversationOnly?: boolean;
     estimatedUnits: number;
     jobPayload: Record<string, unknown>;
     reason?: PoolDeferralReason | undefined;
@@ -805,11 +934,21 @@ export async function enqueuePriorityReview(
   const repoLower = input.repo.trim().toLowerCase();
 
   return withTenant(db, tenantId, async (tx) => {
+    const cancelFilter =
+      input.conversationOnly === true
+        ? ne(priorityReviewQueue.headSha, input.headSha)
+        : or(
+            ne(priorityReviewQueue.headSha, input.headSha),
+            and(
+              eq(priorityReviewQueue.headSha, input.headSha),
+              gt(priorityReviewQueue.lane, input.lane),
+            ),
+          );
     const superseded = await tx
       .update(priorityReviewQueue)
       .set({
         status: "canceled",
-        canceledReason: `superseded by ${input.headSha}`,
+        canceledReason: `superseded by lane ${input.lane} (${input.headSha})`,
         updatedAt: now,
       })
       .where(
@@ -818,45 +957,69 @@ export async function enqueuePriorityReview(
           sql`lower(${priorityReviewQueue.repo}) = ${repoLower}`,
           eq(priorityReviewQueue.prNumber, input.prNumber),
           eq(priorityReviewQueue.status, "queued"),
-          ne(priorityReviewQueue.headSha, input.headSha),
+          cancelFilter,
         ),
       )
       .returning();
 
-    const [inserted] = await tx
-      .insert(priorityReviewQueue)
-      .values({
-        tenantId,
-        lane: input.lane,
-        status: "queued",
-        installationId: input.installationId,
-        repo: repoLower,
-        prNumber: input.prNumber,
-        headSha: input.headSha,
-        actor: input.actor,
-        botActor: input.botActor === true,
-        deliveryId: input.deliveryId,
-        estimatedUnits: roundUnits(input.estimatedUnits).toFixed(4),
-        jobPayload: input.jobPayload,
-        enqueuedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: [
-          priorityReviewQueue.tenantId,
-          priorityReviewQueue.repo,
-          priorityReviewQueue.prNumber,
-          priorityReviewQueue.headSha,
-          priorityReviewQueue.lane,
-        ],
-        targetWhere: sql`${priorityReviewQueue.status} = 'queued'`,
-        set: {
-          deliveryId: input.deliveryId,
-          jobPayload: input.jobPayload,
-          estimatedUnits: roundUnits(input.estimatedUnits).toFixed(4),
-          updatedAt: now,
-        },
-      })
-      .returning();
+    let existingHigher: PriorityQueueRow | undefined;
+    if (input.conversationOnly !== true) {
+      const [higher] = await tx
+        .select()
+        .from(priorityReviewQueue)
+        .where(
+          and(
+            eq(priorityReviewQueue.tenantId, tenantId),
+            sql`lower(${priorityReviewQueue.repo}) = ${repoLower}`,
+            eq(priorityReviewQueue.prNumber, input.prNumber),
+            eq(priorityReviewQueue.headSha, input.headSha),
+            eq(priorityReviewQueue.status, "queued"),
+            sql`${priorityReviewQueue.lane} < ${input.lane}`,
+          ),
+        )
+        .orderBy(asc(priorityReviewQueue.lane), asc(priorityReviewQueue.seq))
+        .limit(1);
+      existingHigher = higher;
+    }
+
+    const inserted =
+      existingHigher ??
+      (
+        await tx
+          .insert(priorityReviewQueue)
+          .values({
+            tenantId,
+            lane: input.lane,
+            status: "queued",
+            installationId: input.installationId,
+            repo: repoLower,
+            prNumber: input.prNumber,
+            headSha: input.headSha,
+            actor: input.actor,
+            botActor: input.botActor === true,
+            deliveryId: input.deliveryId,
+            estimatedUnits: roundUnits(input.estimatedUnits).toFixed(4),
+            jobPayload: input.jobPayload,
+            enqueuedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: [
+              priorityReviewQueue.tenantId,
+              priorityReviewQueue.repo,
+              priorityReviewQueue.prNumber,
+              priorityReviewQueue.headSha,
+              priorityReviewQueue.lane,
+            ],
+            targetWhere: sql`${priorityReviewQueue.status} = 'queued'`,
+            set: {
+              deliveryId: input.deliveryId,
+              jobPayload: input.jobPayload,
+              estimatedUnits: roundUnits(input.estimatedUnits).toFixed(4),
+              updatedAt: now,
+            },
+          })
+          .returning()
+      )[0];
     if (inserted === undefined) {
       throw new Error("Failed to enqueue priority review job.");
     }
@@ -1077,4 +1240,39 @@ export async function cancelQueuedReviewsForPr(
       )
       .returning(),
   );
+}
+
+/**
+ * Returns true if `tenantId` currently has any queued items or canceled items whose GitHub check
+ * run still needs closing — allowing the 1-minute refresher to skip idle tenants with one fast
+ * RLS-scoped indexed check.
+ */
+export async function hasPendingPriorityQueueWork(
+  db: Database,
+  tenantId: string = DEFAULT_TENANT_ID,
+): Promise<boolean> {
+  assertTenantId(tenantId);
+  return withTenant(db, tenantId, async (tx) => {
+    const [row] = await tx
+      .select({ id: priorityReviewQueue.id })
+      .from(priorityReviewQueue)
+      .where(
+        and(
+          eq(priorityReviewQueue.tenantId, tenantId),
+          or(
+            eq(priorityReviewQueue.status, "queued"),
+            and(
+              eq(priorityReviewQueue.status, "canceled"),
+              isNotNull(priorityReviewQueue.checkRunId),
+              or(
+                isNull(priorityReviewQueue.canceledReason),
+                notLike(priorityReviewQueue.canceledReason, "%[check-closed]"),
+              ),
+            ),
+          ),
+        ),
+      )
+      .limit(1);
+    return row !== undefined;
+  });
 }

@@ -1,3 +1,4 @@
+import { getBillingPeriodKey } from "@lgtmoose/config";
 import { LIGHTWEIGHT_REVIEW_UNITS } from "@lgtmoose/core";
 import {
   DEFAULT_AVERAGE_RUN_SECONDS,
@@ -6,10 +7,12 @@ import {
   classifyPriorityLane,
   drainPriorityQueue,
   enqueuePriorityReview,
+  hasPendingPriorityQueueWork,
   listActiveInstallationTenants,
   prHasInitialCompletedReview,
   priorityReviewQueue,
   releasePoolUnits,
+  settleExecutionPoolReservation,
   tryAcquirePoolDispatchSlot,
   updateQueuedCheckRunMetadata,
   withTenant,
@@ -18,7 +21,7 @@ import {
   type PriorityQueueRow,
 } from "@lgtmoose/db";
 import type { Poster, PullRef } from "@lgtmoose/poster";
-import { and, eq, isNotNull, notLike } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, notLike, or } from "drizzle-orm";
 import type { DispatchStore, Executions, WorkflowInput } from "./dispatch.js";
 import { carriedOf, asksFor, type Carried } from "./job.js";
 import type { Db } from "./database.js";
@@ -52,6 +55,7 @@ export type PriorityQueueAdmissionResult =
   | {
       admitted: true;
       reservedUnits: number;
+      billingPeriod: string;
       lane: PriorityLane;
     }
   | {
@@ -67,7 +71,12 @@ export type PriorityQueueAdmissionResult =
 
 export interface PriorityQueuePort {
   tryAcquireOrEnqueue(input: PriorityQueueAdmissionInput): Promise<PriorityQueueAdmissionResult>;
-  releaseReservation?(input: { tenantId: string; reservedUnits: number }): Promise<void>;
+  releaseReservation?(input: {
+    tenantId: string;
+    executionArn?: string;
+    reservedUnits: number;
+    billingPeriod?: string;
+  }): Promise<void>;
   cancelForPr?(input: {
     tenantId: string;
     repo: string;
@@ -197,6 +206,7 @@ export function drizzlePriorityQueuePort(
         return {
           admitted: true,
           reservedUnits: attempt.reservedUnits,
+          billingPeriod: attempt.snapshot.billingPeriod,
           lane,
         };
       }
@@ -211,6 +221,7 @@ export function drizzlePriorityQueuePort(
         botActor: job.botActor === true,
         deliveryId: job.deliveryId,
         lane,
+        conversationOnly: job.conversationOnly === true,
         estimatedUnits: units,
         jobPayload: {
           ...job,
@@ -271,10 +282,21 @@ export function drizzlePriorityQueuePort(
     },
 
     async releaseReservation(input) {
+      const now = clock();
+      if (input.executionArn !== undefined) {
+        const settled = await settleExecutionPoolReservation(db, {
+          tenantId: input.tenantId,
+          executionArn: input.executionArn,
+          actualUnits: 0,
+          now,
+        });
+        if (settled) return;
+      }
       await releasePoolUnits(db, {
         tenantId: input.tenantId,
         reservedUnits: input.reservedUnits,
-        now: clock(),
+        now,
+        ...(input.billingPeriod === undefined ? {} : { billingPeriod: input.billingPeriod }),
       });
     },
 
@@ -298,7 +320,7 @@ export function drizzlePriorityQueuePort(
 export interface RefreshQueueDeps {
   db: Db;
   executions: Pick<Executions, "arnOf" | "start" | "status">;
-  storeForTenant(tenantId: string): Pick<DispatchStore, "record">;
+  storeForTenant(tenantId: string): Pick<DispatchStore, "record" | "markStopped">;
   posterForInstallation(
     installationId: number,
   ): Promise<Pick<Poster, "upsertQueuedCheckRun" | "completeCheckRun">>;
@@ -346,8 +368,9 @@ export async function refreshAndDrainTenantQueue(
   const refreshIntervalMs = deps.refreshIntervalMs ?? DEFAULT_ETA_REFRESH_INTERVAL_MS;
   const counts = { drained: 0, checkRunsRefreshed: 0, errors: 0 };
 
-  await withTenant(deps.db, tenantId, async (tx) => {
-    const canceledRows = await tx
+  // 1. Read unclosed canceled rows in a short read-only tx, then call GitHub outside any DB tx.
+  const canceledRows = await withTenant(deps.db, tenantId, (tx) =>
+    tx
       .select()
       .from(priorityReviewQueue)
       .where(
@@ -355,25 +378,38 @@ export async function refreshAndDrainTenantQueue(
           eq(priorityReviewQueue.tenantId, tenantId),
           eq(priorityReviewQueue.status, "canceled"),
           isNotNull(priorityReviewQueue.checkRunId),
-          notLike(priorityReviewQueue.canceledReason, "%[check-closed]"),
+          or(
+            isNull(priorityReviewQueue.canceledReason),
+            notLike(priorityReviewQueue.canceledReason, "%[check-closed]"),
+          ),
         ),
-      );
-    if (canceledRows.length > 0) {
-      await completeCanceledQueuedCheckRuns(
-        canceledRows,
-        canceledRows[0]?.canceledReason ?? "canceled",
+      ),
+  ).catch(() => [] as PriorityQueueRow[]);
+
+  if (canceledRows.length > 0) {
+    const closedRows: PriorityQueueRow[] = [];
+    for (const row of canceledRows) {
+      const ok = await completeCanceledQueuedCheckRuns(
+        [row],
+        row.canceledReason ?? "canceled",
         (installationId) => deps.posterForInstallation(installationId),
       );
-      for (const row of canceledRows) {
-        const reason = row.canceledReason ?? "canceled";
-        await tx
-          .update(priorityReviewQueue)
-          .set({ canceledReason: `${reason} [check-closed]`, updatedAt: now })
-          .where(eq(priorityReviewQueue.id, row.id));
-      }
+      if (ok) closedRows.push(row);
     }
-  }).catch(() => undefined);
+    if (closedRows.length > 0) {
+      await withTenant(deps.db, tenantId, async (tx) => {
+        for (const row of closedRows) {
+          const reason = row.canceledReason ?? "canceled";
+          await tx
+            .update(priorityReviewQueue)
+            .set({ canceledReason: `${reason} [check-closed]`, updatedAt: now })
+            .where(eq(priorityReviewQueue.id, row.id));
+        }
+      }).catch(() => undefined);
+    }
+  }
 
+  // 2. Drain eligible rows atomically from Postgres before calling Step Functions / GitHub.
   const drained = await drainPriorityQueue(deps.db, {
     tenantId,
     limit: deps.maxToDrain ?? 20,
@@ -381,39 +417,66 @@ export async function refreshAndDrainTenantQueue(
   });
 
   const store = deps.storeForTenant(tenantId);
+  const billingPeriod = getBillingPeriodKey(now);
   for (const { entry, reservedUnits } of drained.dispatched) {
+    const { workflowInput, executionName, eventAt } = parseStoredPayload(entry.jobPayload);
+    const executionArn = deps.executions.arnOf(executionName);
+    const request = carriedOf(workflowInput);
     try {
-      const { workflowInput, executionName, eventAt } = parseStoredPayload(entry.jobPayload);
-      const executionArn = deps.executions.arnOf(executionName);
-      const request = carriedOf(workflowInput);
       await store.record(entry.repo, entry.prNumber, {
         executionArn,
         headSha: entry.headSha,
         eventAt,
+        poolReservedUnits: reservedUnits,
+        poolBillingPeriod: billingPeriod,
         ...(asksFor(request) ? { request } : {}),
       });
       const started = await deps.executions.start(executionName, workflowInput);
       if (!started.started) {
-        await releasePoolUnits(deps.db, { tenantId, reservedUnits, now });
+        const running =
+          (await deps.executions.status(executionArn).catch(() => undefined)) === "RUNNING";
+        if (!running) {
+          await store.markStopped(executionArn).catch(() => undefined);
+        }
+        const settled = await settleExecutionPoolReservation(deps.db, {
+          tenantId,
+          executionArn,
+          actualUnits: 0,
+          now,
+        }).catch(() => false);
+        if (!settled) {
+          await releasePoolUnits(deps.db, { tenantId, reservedUnits, billingPeriod, now }).catch(
+            () => undefined,
+          );
+        }
       } else {
         counts.drained += 1;
         const poster = await deps.posterForInstallation(entry.installationId);
-        if (poster.upsertQueuedCheckRun !== undefined) {
-          const pull = splitPull(entry.repo, entry.prNumber);
-          await poster
-            .upsertQueuedCheckRun(pull, {
-              headSha: entry.headSha,
-              ...(entry.checkRunId === null ? {} : { existingId: entry.checkRunId }),
-              status: "in_progress",
-              title: "Review starting — dequeued from priority queue",
-              summary: `Dequeued from Lane ${entry.lane} (${PRIORITY_LANE_LABELS[entry.lane as PriorityLane] ?? "Pool"}); review execution started.`,
-            })
-            .catch(() => undefined);
-        }
+        const pull = splitPull(entry.repo, entry.prNumber);
+        await poster
+          .upsertQueuedCheckRun(pull, {
+            headSha: entry.headSha,
+            ...(entry.checkRunId === null ? {} : { existingId: entry.checkRunId }),
+            status: "in_progress",
+            title: "Review starting — dequeued from priority queue",
+            summary: `Dequeued from Lane ${entry.lane} (${PRIORITY_LANE_LABELS[entry.lane as PriorityLane] ?? "Pool"}); review execution started.`,
+          })
+          .catch(() => undefined);
       }
     } catch (error) {
       counts.errors += 1;
-      await releasePoolUnits(deps.db, { tenantId, reservedUnits, now }).catch(() => undefined);
+      await store.markStopped(executionArn).catch(() => undefined);
+      const settled = await settleExecutionPoolReservation(deps.db, {
+        tenantId,
+        executionArn,
+        actualUnits: 0,
+        now,
+      }).catch(() => false);
+      if (!settled) {
+        await releasePoolUnits(deps.db, { tenantId, reservedUnits, billingPeriod, now }).catch(
+          () => undefined,
+        );
+      }
       deps.log("failed to dispatch dequeued priority item", {
         tenantId,
         entryId: entry.id,
@@ -445,7 +508,6 @@ export async function refreshAndDrainTenantQueue(
 
     try {
       const poster = await deps.posterForInstallation(item.entry.installationId);
-      if (poster.upsertQueuedCheckRun === undefined) continue;
       const pull = splitPull(item.entry.repo, item.entry.prNumber);
       const checkRunId = await poster.upsertQueuedCheckRun(pull, {
         headSha: item.entry.headSha,
@@ -478,32 +540,37 @@ export async function refreshAndDrainTenantQueue(
   return counts;
 }
 
-/** Completes canceled queued check runs (`cancelled`) so closed/superseded commits don't stay queued. */
+/** Completes canceled queued check runs (`skipped`) so closed/superseded commits don't stay queued. */
 export async function completeCanceledQueuedCheckRuns(
   canceled: readonly PriorityQueueRow[],
   reason: string,
   posterForInstallation: (installationId: number) => Promise<Pick<Poster, "completeCheckRun">>,
-): Promise<void> {
+): Promise<boolean> {
+  let allSucceeded = true;
   for (const entry of canceled) {
     if (entry.checkRunId === null) continue;
-    const poster = await posterForInstallation(entry.installationId);
-    const pull = splitPull(entry.repo, entry.prNumber);
-    await poster
-      .completeCheckRun(pull, {
+    try {
+      const poster = await posterForInstallation(entry.installationId);
+      const pull = splitPull(entry.repo, entry.prNumber);
+      await poster.completeCheckRun(pull, {
         headSha: entry.headSha,
         existingId: entry.checkRunId,
         conclusion: "skipped",
         title: "Removed from priority queue",
         summary: `This queued review was canceled (${reason}).`,
         annotations: [],
-      })
-      .catch(() => undefined);
+      });
+    } catch {
+      allSucceeded = false;
+    }
   }
+  return allSucceeded;
 }
 
 /**
- * Multi-tenant scheduled pass across all active Cloud tenants (invoked every minute by
- * `QueueRefreshSchedule` and optionally triggered asynchronously right on enqueue).
+ * Multi-tenant scheduled pass across active Cloud tenants (invoked every minute by
+ * `QueueRefreshSchedule` and via `QueueRefreshTriggerQueue` on enqueue/cancel).
+ * Uses a fast RLS-scoped pending-work check so idle tenants exit without full drain/GitHub calls.
  */
 export async function refreshAndDrainAllTenants(
   deps: RefreshQueueDeps,
@@ -521,8 +588,11 @@ export async function refreshAndDrainAllTenants(
       : (await listActiveInstallationTenants(deps.db)).map((tenant) => tenant.tenantId);
 
   for (const tenantId of tenantIds) {
-    total.tenantsChecked += 1;
     try {
+      if (targetTenantId === undefined && !(await hasPendingPriorityQueueWork(deps.db, tenantId))) {
+        continue;
+      }
+      total.tenantsChecked += 1;
       const part = await refreshAndDrainTenantQueue(deps, tenantId);
       total.drained += part.drained;
       total.checkRunsRefreshed += part.checkRunsRefreshed;

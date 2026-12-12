@@ -3,7 +3,7 @@ import { SFNClient } from "@aws-sdk/client-sfn";
 import { GitHubClient, GitHubPoster, installationTokenProvider } from "@lgtmoose/poster";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
-import { databasePool, parseSecret, readSecret } from "./database.js";
+import { databasePool, parseSecret, readSecret, type Db } from "./database.js";
 import { drizzleDispatchStore, sfnExecutions } from "./dispatch-aws.js";
 import { readQueueRefreshEnv } from "./env.js";
 import { log } from "./log.js";
@@ -26,10 +26,16 @@ const appSecretSchema = z.object({
   privateKey: z.string().min(1),
 });
 
-let cachedDeps: Promise<RefreshQueueDeps> | undefined;
+interface RefreshParts {
+  db: Db;
+  executions: ReturnType<typeof sfnExecutions>;
+  app: z.infer<typeof appSecretSchema>;
+}
 
-function refreshDeps(): Promise<RefreshQueueDeps> {
-  cachedDeps ??= (async () => {
+let cachedParts: Promise<RefreshParts> | undefined;
+
+function refreshParts(): Promise<RefreshParts> {
+  cachedParts ??= (async () => {
     const env = readQueueRefreshEnv(process.env);
     if ("missing" in env) {
       throw new Error(`Missing environment variables: ${env.missing.join(", ")}`);
@@ -42,31 +48,14 @@ function refreshDeps(): Promise<RefreshQueueDeps> {
     );
     const pool = await databasePool(secrets, env.databaseSecretArn, env.databaseName, 1);
     pool.on("error", (error) => log("database connection dropped", { error: error.message }));
-    const db = drizzle({ client: pool });
+    const db = drizzle({ client: pool }) as unknown as Db;
     const executions = sfnExecutions(new SFNClient({}), env.stateMachineArn);
-    const posterForInstallation = async (installationId: number) => {
-      const github = new GitHubClient({
-        token: installationTokenProvider({
-          ...app,
-          installationId,
-          timeoutMs: GITHUB_TIMEOUT_MS,
-        }),
-        timeoutMs: GITHUB_TIMEOUT_MS,
-      });
-      return new GitHubPoster(github, { appId: app.appId });
-    };
-    return {
-      db,
-      executions,
-      storeForTenant: (tenantId: string) => drizzleDispatchStore(db, undefined, tenantId),
-      posterForInstallation,
-      log,
-    };
+    return { db, executions, app };
   })().catch((error: unknown) => {
-    cachedDeps = undefined;
+    cachedParts = undefined;
     throw error;
   });
-  return cachedDeps;
+  return cachedParts;
 }
 
 const sqsRecordsSchema = z.object({
@@ -82,7 +71,37 @@ const directEventSchema = z.object({
 });
 
 export async function handler(event: unknown = {}): Promise<RefreshQueueCounts> {
-  const deps = await refreshDeps();
+  const parts = await refreshParts();
+  // Memoize poster + installationTokenProvider per installationId for this invocation so multiple
+  // queued/canceled check runs on the same installation reuse one client & token.
+  const posters = new Map<number, Promise<GitHubPoster>>();
+  const posterForInstallation = (installationId: number): Promise<GitHubPoster> => {
+    let entry = posters.get(installationId);
+    if (entry === undefined) {
+      entry = Promise.resolve().then(() => {
+        const github = new GitHubClient({
+          token: installationTokenProvider({
+            ...parts.app,
+            installationId,
+            timeoutMs: GITHUB_TIMEOUT_MS,
+          }),
+          timeoutMs: GITHUB_TIMEOUT_MS,
+        });
+        return new GitHubPoster(github, { appId: parts.app.appId });
+      });
+      entry.catch(() => posters.delete(installationId));
+      posters.set(installationId, entry);
+    }
+    return entry;
+  };
+  const deps: RefreshQueueDeps = {
+    db: parts.db,
+    executions: parts.executions,
+    storeForTenant: (tenantId: string) => drizzleDispatchStore(parts.db, undefined, tenantId),
+    posterForInstallation,
+    log,
+  };
+
   const sqsParsed = sqsRecordsSchema.safeParse(event);
   if (sqsParsed.success) {
     const tenantIds = new Set<string>();

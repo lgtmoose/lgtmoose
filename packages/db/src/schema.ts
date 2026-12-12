@@ -892,6 +892,12 @@ export const dispatchedExecutions = pgTable(
      * doesn't do them, but a push that stops it carries them on.
      */
     mergedRequest: jsonb("merged_request"),
+    /** Normalized review units reserved from `tenant_pool_allowances` for this execution (`NIC-1565`). */
+    poolReservedUnits: numeric("pool_reserved_units", { precision: 12, scale: 4 }),
+    /** Billing period (`YYYY-MM`) from which `poolReservedUnits` was debited (`NIC-1565`). */
+    poolBillingPeriod: text("pool_billing_period"),
+    /** Idempotency timestamp ensuring this execution's pool reservation is settled/released once (`NIC-1565`). */
+    poolSettledAt: timestamp("pool_settled_at", { withTimezone: true }),
     /** When the dispatcher stopped it, or found it had already ended. */
     stoppedAt: timestamp("stopped_at", { withTimezone: true }),
     createdAt: createdAt(),

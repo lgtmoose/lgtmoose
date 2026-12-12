@@ -9,14 +9,16 @@ import {
   classifyPriorityLane,
   drainPriorityQueue,
   enqueuePriorityReview,
+  hasPendingPriorityQueueWork,
   isWorkingDayUtc,
   listQueuedPriorityEntries,
   releasePoolUnits,
+  settleExecutionPoolReservation,
   settlePoolUnits,
   tryAcquirePoolDispatchSlot,
   upsertTenantPoolAllowance,
 } from "./pooled-queue.js";
-import { tenantPoolAllowances, tenants } from "./schema.js";
+import { dispatchedExecutions, tenantPoolAllowances, tenants } from "./schema.js";
 import { withTenant } from "./tenant.js";
 import type { Database } from "./usage.js";
 
@@ -416,6 +418,123 @@ describe.skipIf(adminUrl === undefined)(
         now,
       });
       expect(canceled.map((c) => c.deliveryId)).toEqual(["d-bot"]);
+    });
+
+    it("settles execution pool reservations idempotently under concurrency and cancels stale lower-lane same-head queue rows on escalation", async () => {
+      const now = new Date("2026-12-11T17:00:00Z");
+      await upsertTenantPoolAllowance(db, {
+        tenantId: TENANT_1,
+        now,
+        monthlyUnitsLimit: 50,
+        burstBucketCapacity: 10,
+        burstBucketAvailable: 10,
+        maxConcurrentRuns: 4,
+      });
+      // Reset TENANT_1 used/reserved baseline by reading exact before values after acquiring 1 slot.
+      const slot = await tryAcquirePoolDispatchSlot(db, {
+        tenantId: TENANT_1,
+        repo: "acme/settle",
+        actor: "alice",
+        units: 1,
+        now,
+      });
+      expect(slot.acquired).toBe(true);
+      const beforeReserved = slot.acquired ? slot.snapshot.monthlyUnitsReserved : 0;
+      const beforeUsed = slot.acquired ? slot.snapshot.monthlyUnitsUsed : 0;
+      const beforeBurst = slot.acquired ? slot.snapshot.burstBucketAvailable : 0;
+
+      const execArn = "arn:aws:states:us-east-1:123:execution:review:idempotent-1";
+      await withTenant(db, TENANT_1, async (tx) => {
+        await tx.insert(dispatchedExecutions).values({
+          tenantId: TENANT_1,
+          executionArn: execArn,
+          repo: "acme/settle",
+          number: 77,
+          headSha: "7".repeat(40),
+          eventAt: now,
+          poolReservedUnits: "1.0000",
+          poolBillingPeriod: "2026-12",
+        });
+      });
+
+      // Simulate concurrent post retries settling 0.35 actual units: ONLY ONE succeeds, settling 0.35 & refunding 0.65.
+      const settled = await Promise.all([
+        settleExecutionPoolReservation(db, {
+          tenantId: TENANT_1,
+          executionArn: execArn,
+          actualUnits: 0.35,
+          now,
+        }),
+        settleExecutionPoolReservation(db, {
+          tenantId: TENANT_1,
+          executionArn: execArn,
+          actualUnits: 0.35,
+          now,
+        }),
+        settleExecutionPoolReservation(db, {
+          tenantId: TENANT_1,
+          executionArn: execArn,
+          actualUnits: 0.35,
+          now,
+        }),
+      ]);
+      expect(settled.filter(Boolean)).toHaveLength(1);
+      expect(
+        await settleExecutionPoolReservation(db, {
+          tenantId: TENANT_1,
+          executionArn: execArn,
+          actualUnits: 0,
+          now,
+        }),
+      ).toBe(false);
+
+      const [allowanceRow] = await withTenant(db, TENANT_1, (tx) =>
+        tx
+          .select()
+          .from(tenantPoolAllowances)
+          .where(
+            and(
+              eq(tenantPoolAllowances.tenantId, TENANT_1),
+              eq(tenantPoolAllowances.billingPeriod, "2026-12"),
+            ),
+          ),
+      );
+      expect(Number(allowanceRow?.monthlyUnitsReserved)).toBeCloseTo(beforeReserved - 1, 4);
+      expect(Number(allowanceRow?.monthlyUnitsUsed)).toBeCloseTo(beforeUsed + 0.35, 4);
+      expect(Number(allowanceRow?.burstBucketAvailable)).toBeCloseTo(beforeBurst + 0.65, 4);
+
+      // Same-head escalation: Lane 2 queued for S1 -> Lane 1 command arrives for same S1 -> Lane 2 row canceled cleanly.
+      const sameSha = "8".repeat(40);
+      await enqueuePriorityReview(db, {
+        tenantId: TENANT_1,
+        installationId: 1001,
+        repo: "acme/settle",
+        prNumber: 88,
+        headSha: sameSha,
+        actor: "alice",
+        deliveryId: "d-lane2",
+        lane: 2,
+        estimatedUnits: 1,
+        jobPayload: { deliveryId: "d-lane2" },
+        now,
+      });
+      const escalated = await enqueuePriorityReview(db, {
+        tenantId: TENANT_1,
+        installationId: 1001,
+        repo: "acme/settle",
+        prNumber: 88,
+        headSha: sameSha,
+        actor: "alice",
+        deliveryId: "d-lane1",
+        lane: 1,
+        estimatedUnits: 1,
+        jobPayload: { deliveryId: "d-lane1" },
+        now: new Date(now.getTime() + 1000),
+      });
+      expect(escalated.superseded.map((s) => `${s.lane}:${s.deliveryId}`)).toEqual(["2:d-lane2"]);
+      expect(await hasPendingPriorityQueueWork(db, TENANT_1)).toBe(true);
+      const queuedList = await listQueuedPriorityEntries(db, TENANT_1, now);
+      expect(queuedList.map((q) => `${q.entry.lane}:${q.entry.deliveryId}`)).toEqual(["1:d-lane1"]);
     });
   },
 );
