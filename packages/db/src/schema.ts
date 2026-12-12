@@ -1389,3 +1389,28 @@ export const activeContributors = pgTable(
       .where(sql`${t.githubUserId} is not null`),
   ],
 );
+
+/**
+ * Asynchronous tenant data and Business/Enterprise audit-log exports (`NIC-1558`).
+ * Artifacts are stored encrypted under `tenants/<tenantId>/exports/<exportId>.json` in S3;
+ * this table stores only job status, row counts, key metadata, and error text (never secrets or payloads).
+ */
+export const tenantExports = pgTable(
+  "tenant_exports",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
+    kind: text("kind", { enum: ["tenant_data", "audit_log"] }).notNull(),
+    status: text("status", { enum: ["pending", "processing", "completed", "failed"] })
+      .notNull()
+      .default("pending"),
+    requestedBy: text("requested_by").notNull(),
+    s3Key: text("s3_key"),
+    rowCounts: jsonb("row_counts").$type<Record<string, number>>(),
+    error: text("error"),
+    createdAt: createdAt(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+  },
+  (t) => [index("tenant_exports_tenant_created_idx").on(t.tenantId, t.createdAt)],
+);
