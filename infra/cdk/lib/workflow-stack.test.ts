@@ -1601,5 +1601,28 @@ describe("learnings embeddings", () => {
     expect(JSON.stringify(stdTemplate.findResources("AWS::IAM::Policy"))).not.toContain(
       "credentials/commercial-pool/*",
     );
+
+    // Cloud mode deploys QueueRefreshFunction, QueueRefreshTriggerQueue, and a 1-minute
+    // EventBridge Schedule; self-hosted standard deploys none of them (NIC-1565).
+    const cloudQueueRefreshFn = Object.entries(wfResources).find(
+      ([id, r]) => r.Type === "AWS::Lambda::Function" && id.startsWith("QueueRefreshFunction"),
+    );
+    expect(cloudQueueRefreshFn).toBeDefined();
+    const cloudSchedules = Object.entries(wfResources)
+      .filter(([, r]) => r.Type === "AWS::Scheduler::Schedule")
+      .map(([id, r]) => ({ id, expression: r.Properties.ScheduleExpression }));
+    expect(cloudSchedules).toContainEqual(
+      expect.objectContaining({
+        id: expect.stringMatching(/^QueueRefreshSchedule/),
+        expression: "rate(1 minute)",
+      }),
+    );
+
+    const stdResources = stdTemplate.toJSON().Resources as Resources;
+    expect(Object.keys(stdResources).some((id) => id.startsWith("QueueRefresh"))).toBe(false);
+    const stdSchedules = Object.entries(stdResources)
+      .filter(([, r]) => r.Type === "AWS::Scheduler::Schedule")
+      .map(([, r]) => r.Properties.ScheduleExpression);
+    expect(stdSchedules).not.toContain("rate(1 minute)");
   }, 120_000);
 });

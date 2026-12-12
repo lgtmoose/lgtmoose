@@ -22,6 +22,7 @@ import {
   namedCheckDecisions,
   namedCheckOverrides,
   pendingReplies,
+  priorityReviewQueue,
   providerCooldowns,
   providerUsage,
   pullRequestDispatches,
@@ -33,6 +34,8 @@ import {
   tenantByoCredentials,
   tenantDeletions,
   tenantExports,
+  tenantPoolAllowances,
+  tenantPoolSubUsage,
   tenantRepositories,
   tenants,
   verifyRuns,
@@ -533,6 +536,9 @@ export async function purgeTenantRows<
       await deleteTable(dashboardSessions, dashboardSessions.tenantId),
       await deleteTable(tenantExports, tenantExports.tenantId),
       await deleteTable(tenantByoCredentials, tenantByoCredentials.tenantId),
+      await deleteTable(priorityReviewQueue, priorityReviewQueue.tenantId),
+      await deleteTable(tenantPoolSubUsage, tenantPoolSubUsage.tenantId),
+      await deleteTable(tenantPoolAllowances, tenantPoolAllowances.tenantId),
     ];
     deletedCount = counts.reduce((sum, n) => sum + n, 0);
 
@@ -661,6 +667,21 @@ export async function purgeTenantRows<
         .select({ _: sql`1` })
         .from(tenantByoCredentials)
         .where(eq(tenantByoCredentials.tenantId, tenantId))
+        .limit(1),
+      tx
+        .select({ _: sql`1` })
+        .from(priorityReviewQueue)
+        .where(eq(priorityReviewQueue.tenantId, tenantId))
+        .limit(1),
+      tx
+        .select({ _: sql`1` })
+        .from(tenantPoolSubUsage)
+        .where(eq(tenantPoolSubUsage.tenantId, tenantId))
+        .limit(1),
+      tx
+        .select({ _: sql`1` })
+        .from(tenantPoolAllowances)
+        .where(eq(tenantPoolAllowances.tenantId, tenantId))
         .limit(1),
     ]);
     return remainingChecks.reduce((sum, rows) => sum + rows.length, 0);
