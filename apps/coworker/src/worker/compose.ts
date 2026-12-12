@@ -226,8 +226,13 @@ export function composeWorker(
       // Each time the worker looks for turns, it writes how many wait and for how long (NIC-1669).
       schedule: async () => {
         const result = await queue.schedule();
-        // Not awaited, so a slow read never delays the turns just started; it catches its errors.
-        if (metrics !== undefined) void writeQueueDepth(queue, metrics);
+        if (metrics !== undefined) {
+          const written = writeQueueDepth(queue, metrics);
+          // Not awaited when turns started, so a slow read never delays them; it catches its errors.
+          // Awaited when none did, since the worker may then return, and Lambda freeze, before an
+          // unawaited read finishes (NIC-1677).
+          if (result.started.length === 0) await written;
+        }
         return result;
       },
       heartbeat: (turn) => queue.heartbeat(turn),
