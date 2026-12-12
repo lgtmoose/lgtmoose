@@ -38,7 +38,7 @@ describe("createSwitchAnnouncer (NIC-1666)", () => {
       { channel: "C0ALERTS", text: switchChangeText("resumed", "U0OTHER") },
     ]);
     expect(switchChangeText("paused", "U0ADMIN")).toBe(
-      "<@U0ADMIN> paused the coworker. It starts no new turn anywhere until an admin resumes it with `/coworker resume` or on the admin page.",
+      "<@U0ADMIN> paused the coworker. It starts no new turn anywhere until an admin resumes it.",
     );
     expect(switchChangeText("resumed", "U0OTHER")).toBe(
       "<@U0OTHER> resumed the coworker. It is answering again.",
