@@ -65,15 +65,38 @@ export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : "unknown error";
 }
 
+/**
+ * The longest one secret read may take, retries included. Without it, a connection left open when
+ * Lambda froze a container can hang the read for minutes once the container thaws (NIC-1631).
+ */
+export const SECRET_READ_TIMEOUT_MS = 5000;
+
+/** What `secretReader` needs of a Secrets Manager client. */
+export interface SecretsClient {
+  send(
+    command: GetSecretValueCommand,
+    options: { abortSignal: AbortSignal },
+  ): Promise<{ SecretString?: string | undefined }>;
+}
+
+/** Reads a secret's value by its ARN, giving up after `timeoutMs`. */
+export function secretReader(
+  client: SecretsClient,
+  timeoutMs = SECRET_READ_TIMEOUT_MS,
+): DeployedDeps["readSecret"] {
+  return async (arn) => {
+    const { SecretString } = await client.send(new GetSecretValueCommand({ SecretId: arn }), {
+      abortSignal: AbortSignal.timeout(timeoutMs),
+    });
+    return SecretString;
+  };
+}
+
 /** The deps a deployed Lambda uses: Secrets Manager and a real pool. */
 export function awsDeps(): DeployedDeps {
-  const client = new SecretsManagerClient({});
   return {
     env: process.env,
-    readSecret: async (arn) => {
-      const { SecretString } = await client.send(new GetSecretValueCommand({ SecretId: arn }));
-      return SecretString;
-    },
+    readSecret: secretReader(new SecretsManagerClient({})),
     makePool: (config) => new pg.Pool(config),
   };
 }
