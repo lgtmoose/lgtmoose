@@ -6,6 +6,9 @@ export {
 } from "./handler.js";
 export {
   handleSlackCommands,
+  monthName,
+  monthProgress,
+  usd,
   spendReportText,
   SPEND_EXPORT_QUEUED_TEXT,
   SPEND_EXPORT_REFUSED_TEXT,

@@ -9,11 +9,29 @@ import {
   type AdminResponse,
 } from "./handler.js";
 import { cookieKey, parseCookies, sign, SESSION_COOKIE, SIGN_IN_COOKIE } from "./http.js";
+import type { DaySpend, SpendReport } from "../model/index.js";
 import { SignInError, type SignedInPerson } from "./slack-sign-in.js";
 
 const ORIGIN = "https://chat.example.com";
 const NOW = new Date("2026-12-01T12:00:00Z");
 const KEY = cookieKey("client-secret");
+
+const REPORT: SpendReport = {
+  period: "2026-12",
+  asOf: new Date("2026-12-11T00:00:00Z"),
+  settledUsd: 40,
+  openUsd: 2.5,
+  turns: 17,
+  topChannels: [
+    { workspaceId: "T1", channelId: "C0GENERAL", costUsd: 30 },
+    { workspaceId: "T1", channelId: "C<script>", costUsd: 12.5 },
+  ],
+  topPeople: [{ workspaceId: "T1", userId: "U0ANA", costUsd: 42.5 }],
+};
+const DAYS: DaySpend[] = [
+  { day: "2026-12-01", costUsd: 10, turns: 4 },
+  { day: "2026-12-03", costUsd: 32.5, turns: 13 },
+];
 
 function deps(overrides: Partial<AdminDeps> = {}): AdminDeps {
   return {
@@ -22,6 +40,10 @@ function deps(overrides: Partial<AdminDeps> = {}): AdminDeps {
     admins: new Set(["U0ADMIN"]),
     now: () => NOW,
     exchange: vi.fn(async (): Promise<SignedInPerson> => ({ userId: "U0ADMIN" })),
+    capUsd: 100,
+    spendReport: async () => REPORT,
+    dailySpend: async () => DAYS,
+    requestSpendExport: async () => undefined,
     ...overrides,
   };
 }
@@ -226,5 +248,127 @@ describe("handleAdmin", () => {
     );
     expect(response.body).toContain("&lt;b&gt;");
     expect(response.body).not.toContain("<b>");
+  });
+
+  describe("the usage figures", () => {
+    it("shows the month against the cap, each day, and the top channels and people", async () => {
+      const spendReport = vi.fn(async () => REPORT);
+      const response = await handleAdmin(
+        request("GET", ADMIN_ROUTES.page, session("U0ADMIN")),
+        deps({ spendReport }),
+      );
+      expect(response.status).toBe(200);
+      expect(spendReport).toHaveBeenCalledWith(10);
+      const body = response.body;
+      expect(body).toContain("<h2>December 2026</h2>");
+      expect(body).toContain("<strong>$42.50</strong> of the $100.00 monthly limit (43%)");
+      expect(body).toContain("$40.00 from finished turns, $2.50 held by turns still running.");
+      // Ten days in: $4.25 a day, $131.75 over 31 days.
+      expect(body).toContain("17 turns, about $4.25 a day");
+      expect(body).toContain("near $131.75, past the limit.");
+      expect(body).toContain('<td>2026-12-03</td><td class="n">13</td><td class="n">$32.50</td>');
+      expect(body).toContain('<span style="width:100%">');
+      expect(body).toContain('<span style="width:31%">');
+      expect(body).toContain('<code>C0GENERAL</code></td><td class="n">$30.00');
+      expect(body).toContain('<code>U0ANA</code></td><td class="n">$42.50');
+      expect(body).toContain("<code>C&lt;script&gt;</code>");
+      expect(body).not.toContain("<script>");
+      expect(body).toContain(`action="${ADMIN_ROUTES.exportCsv}"`);
+    });
+
+    it("shows an empty month", async () => {
+      const empty = {
+        ...REPORT,
+        settledUsd: 0,
+        openUsd: 0,
+        turns: 0,
+        topChannels: [],
+        topPeople: [],
+      };
+      const response = await handleAdmin(
+        request("GET", ADMIN_ROUTES.page, session("U0ADMIN")),
+        deps({ spendReport: async () => empty, dailySpend: async () => [] }),
+      );
+      expect(response.status).toBe(200);
+      expect(response.body).toContain("$0.00</strong> of the $100.00 monthly limit (0%)");
+      expect(response.body).toContain("No turns yet this month.");
+      expect(response.body).toContain("None yet this month.");
+    });
+
+    it("says the spend couldn't be read when the database fails", async () => {
+      const response = await handleAdmin(
+        request("GET", ADMIN_ROUTES.page, session("U0ADMIN")),
+        deps({
+          dailySpend: async () => {
+            throw new Error("connection refused");
+          },
+        }),
+      );
+      expect(response.status).toBe(500);
+      expect(response.body).toContain("The spend couldn't be read.");
+      expect(response.body).not.toContain("connection refused");
+    });
+
+    it("reads no spend for someone who isn't signed in or isn't an admin", async () => {
+      const spendReport = vi.fn(async () => REPORT);
+      await handleAdmin(request("GET", ADMIN_ROUTES.page), deps({ spendReport }));
+      await handleAdmin(request("GET", ADMIN_ROUTES.page, session("U0BEN")), deps({ spendReport }));
+      expect(spendReport).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("the CSV export", () => {
+    it("queues the CSV for the signed-in admin and says so", async () => {
+      const requestSpendExport = vi.fn(async () => undefined);
+      const response = await handleAdmin(
+        request("POST", ADMIN_ROUTES.exportCsv, session("U0ADMIN")),
+        deps({ requestSpendExport }),
+      );
+      expect(requestSpendExport).toHaveBeenCalledWith("U0ADMIN");
+      expect(response.status).toBe(303);
+      expect(response.headers.location).toBe(`${ADMIN_ROUTES.page}?export=queued`);
+      const shown = await handleAdmin(
+        request("GET", ADMIN_ROUTES.page, session("U0ADMIN"), "export=queued"),
+        deps(),
+      );
+      expect(shown.body).toContain("on its way to you in Slack");
+    });
+
+    it("queues nothing without a session or for someone who isn't an admin", async () => {
+      const requestSpendExport = vi.fn(async () => undefined);
+      const unsigned = await handleAdmin(
+        request("POST", ADMIN_ROUTES.exportCsv),
+        deps({ requestSpendExport }),
+      );
+      expect(unsigned.status).toBe(303);
+      expect(unsigned.headers.location).toBe(ADMIN_ROUTES.signIn);
+      const other = await handleAdmin(
+        request("POST", ADMIN_ROUTES.exportCsv, session("U0BEN")),
+        deps({ requestSpendExport }),
+      );
+      expect(other.status).toBe(403);
+      expect(requestSpendExport).not.toHaveBeenCalled();
+    });
+
+    it("says the CSV couldn't be requested when the queue fails", async () => {
+      const response = await handleAdmin(
+        request("POST", ADMIN_ROUTES.exportCsv, session("U0ADMIN")),
+        deps({
+          requestSpendExport: async () => {
+            throw new Error("sqs down");
+          },
+        }),
+      );
+      expect(response.status).toBe(500);
+      expect(response.body).toContain("couldn't be requested");
+    });
+
+    it("isn't reached with a GET", async () => {
+      const response = await handleAdmin(
+        request("GET", ADMIN_ROUTES.exportCsv, session("U0ADMIN")),
+        deps(),
+      );
+      expect(response.status).toBe(404);
+    });
   });
 });

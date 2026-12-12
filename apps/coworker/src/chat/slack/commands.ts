@@ -107,12 +107,12 @@ export function spendReportText(report: SpendReport, capUsd: number, breakdown: 
   return lines.join("\n");
 }
 
-function usd(amount: number): string {
+export function usd(amount: number): string {
   return `$${amount.toFixed(2)}`;
 }
 
 /** `2026-12` as `December 2026`. */
-function monthName(period: string): string {
+export function monthName(period: string): string {
   const [year, month] = period.split("-").map(Number);
   return new Date(Date.UTC(year ?? 1970, (month ?? 1) - 1, 1)).toLocaleString("en-US", {
     month: "long",
@@ -122,7 +122,10 @@ function monthName(period: string): string {
 }
 
 /** How far into the month (UTC) `asOf` is, in days, and how many days the month has. */
-function monthProgress(period: string, asOf: Date): { elapsedDays: number; daysInMonth: number } {
+export function monthProgress(
+  period: string,
+  asOf: Date,
+): { elapsedDays: number; daysInMonth: number } {
   const [year, month] = period.split("-").map(Number);
   const start = Date.UTC(year ?? 1970, (month ?? 1) - 1, 1);
   const end = Date.UTC(year ?? 1970, month ?? 1, 1);

@@ -236,14 +236,15 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
   const pool = openDatabase(deps, databaseValue, database);
   const queue = createTurnQueue(pool, TURN_QUEUE_OPTIONS);
   const budget = createSpendBudget(pool, { capUsd: config.monthlyCapUsd });
+  const requestSpendExport = async (userId: string) => {
+    const request: SpendExportRequest = { userId };
+    await deps.sendExport(exportQueueUrl, JSON.stringify(request));
+  };
   return {
     chatArn,
     signingSecret,
     spendReport: () => budget.report(),
-    requestSpendExport: async (userId: string) => {
-      const request: SpendExportRequest = { userId };
-      await deps.sendExport(exportQueueUrl, JSON.stringify(request));
-    },
+    requestSpendExport,
     capUsd: config.monthlyCapUsd,
     admins: new Set(config.admins),
     admin:
@@ -255,6 +256,10 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
             admins: new Set(config.admins),
             exchange: (code, redirectUri, nonce) =>
               exchangeCode(client, code, redirectUri, nonce, deps.now(), deps.fetch),
+            capUsd: config.monthlyCapUsd,
+            spendReport: (top) => budget.report(top),
+            dailySpend: () => budget.daily(),
+            requestSpendExport,
           },
     enqueue: async (job: TurnJob, eventId: string) => {
       await queue.enqueue(job, eventId);

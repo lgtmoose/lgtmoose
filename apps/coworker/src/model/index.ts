@@ -13,6 +13,7 @@ export {
   type ChannelSpend,
   type PersonSpend,
   type Reservation,
+  type DaySpend,
   type SpendBudget,
   type SpendOptions,
   type SpendPlace,
