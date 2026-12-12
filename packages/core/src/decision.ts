@@ -123,8 +123,11 @@ function forGate(
  * check is marked skipped.
  *
  * `fullReviewRequired` (NIC-1643): a clean result that would approve posts COMMENT with the
- * pending label and a neutral check instead, holding `full_review_required`. It's listed only
- * then: it changes nothing that findings or another hold already keep from approving.
+ * pending label and a check that asks a person to look (`action_required`) instead, holding
+ * `full_review_required`, so a required check holds the merge until a full review of the head
+ * decides. With `gate.approve: false` too, the hold wins: not the approved label and a passing
+ * check. It's listed only then: it changes nothing that findings or another hold already keep
+ * from approving.
  *
  * `gate.check_run: optional` turns failing and held checks into neutral ones; `off` posts no
  * check run. `gate.nit_cap` limits how many nits are posted; it doesn't affect the decision.
@@ -168,7 +171,7 @@ export function decide(
   }
   if (held) return result("comment", "COMMENT", labels.pending, "action_required", holds);
   if (context.fullReviewRequired === true) {
-    return result("comment", "COMMENT", labels.pending, "neutral", [
+    return result("comment", "COMMENT", labels.pending, "action_required", [
       ...holds,
       "full_review_required",
     ]);

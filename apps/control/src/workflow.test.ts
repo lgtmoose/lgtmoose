@@ -8511,7 +8511,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
         holds: ["full_review_required"],
       });
       expect(checkRun(h)).toMatchObject({
-        conclusion: "neutral",
+        conclusion: "action_required",
         title: "Approval waits for a full review: no open findings",
       });
       expect(summary(h)).toContain(WAIT);

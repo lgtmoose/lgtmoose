@@ -317,7 +317,7 @@ export const repoConfigSchema = z
           .min(1)
           .default("Approved")
           .describe(
-            "Set when no blocking or should-fix finding is open, also with gate.approve: false.",
+            "Set when no blocking or should-fix finding is open, also with gate.approve: false. On a large PR (review.full_before_approval_lines) whose head no full review has read, the pending label is set instead, with gate.approve: false too.",
           ),
       })
       .strict()

@@ -130,19 +130,23 @@ describe("decide", () => {
   describe("a full review required", () => {
     const waiting = { ...CLEAN, fullReviewRequired: true };
 
-    it("comments instead of approving, with the pending label and a neutral check", () => {
+    it("comments instead of approving, with the pending label and a check that holds", () => {
       expect(decide(open("nit"), waiting, config())).toEqual({
         outcome: "comment",
         event: "COMMENT",
         label: "needs-review",
-        conclusion: "neutral",
+        conclusion: "action_required",
         holds: ["full_review_required"],
         counts: { blocking: 0, should_fix: 0, nit: 1 },
       });
-      expect(decide(open(), waiting, config({ approve: false })).holds).toEqual([
-        "approve_disabled",
-        "full_review_required",
-      ]);
+      // With approving turned off, the hold wins over the approved label and a passing check.
+      expect(decide(open(), waiting, config({ approve: false }))).toMatchObject({
+        label: "needs-review",
+        conclusion: "action_required",
+        holds: ["approve_disabled", "full_review_required"],
+      });
+      // An optional check never holds a merge.
+      expect(decide(open(), waiting, config({ check_run: "optional" })).conclusion).toBe("neutral");
     });
 
     it("is listed only when it's what keeps the run from approving", () => {

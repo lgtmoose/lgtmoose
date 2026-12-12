@@ -283,7 +283,7 @@
         },
         "approved": {
           "default": "Approved",
-          "description": "Set when no blocking or should-fix finding is open, also with gate.approve: false.",
+          "description": "Set when no blocking or should-fix finding is open, also with gate.approve: false. On a large PR (review.full_before_approval_lines) whose head no full review has read, the pending label is set instead, with gate.approve: false too.",
           "type": "string",
           "minLength": 1
         }
