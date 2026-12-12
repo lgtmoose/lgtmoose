@@ -31,6 +31,7 @@ export {
   clip,
   codeSpan,
   codeText,
+  htmlText,
   inline,
   inlineWithCode,
   link,

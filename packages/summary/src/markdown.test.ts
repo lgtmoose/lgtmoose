@@ -3,6 +3,7 @@ import {
   clip,
   codeSpan,
   codeText,
+  htmlText,
   inline,
   inlineWithCode,
   link,
@@ -32,6 +33,18 @@ describe("codeText", () => {
     expect(codeText("ab\u{1F600}cd", 3)).toBe("ab\u{1F600}");
     expect(codeText("ab\u{1F600}cd", 2)).toBe("ab");
     expect(codeText("abc", 10)).toBe("abc");
+  });
+});
+
+describe("htmlText (NIC-1640)", () => {
+  it("escapes what could end or add HTML, as entities", () => {
+    expect(htmlText('src/</summary><script>a & "b".ts')).toBe(
+      "src/&lt;/summary&gt;&lt;script&gt;a &amp; &quot;b&quot;.ts",
+    );
+  });
+
+  it("keeps the text on one line, without control or format characters", () => {
+    expect(htmlText("a\n\n</details>\r\nb\u202E\u0007c")).toBe("a &lt;/details&gt; bc");
   });
 });
 

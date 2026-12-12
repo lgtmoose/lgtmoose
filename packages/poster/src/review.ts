@@ -1,9 +1,10 @@
 import { severityRank, type Finding, type ReviewEvent } from "@lgtmoose/core";
 import { commentTarget, type CommentPosition, type FileDiff } from "@lgtmoose/git";
 import { MAX_MARKER_LENGTH } from "@lgtmoose/summary";
-import { clip, paragraphs } from "@lgtmoose/summary";
+import { clip, htmlText, paragraphs } from "@lgtmoose/summary";
 import {
   GITHUB_BODY_LIMIT,
+  agentPromptBlock,
   findingHeader,
   findingLocation,
   findingTitle,
@@ -124,10 +125,36 @@ function indent(text: string): string {
 const TAIL_ROOM = 500;
 
 /**
+ * The line that opens a file's group in the body (NIC-1640): a collapsed section whose summary
+ * is the path, as an HTML `<code>` element, and how many of its findings are listed. Inside an
+ * HTML block Markdown's backslash escapes don't apply, so the path is HTML-escaped
+ * (`htmlText`), and GitHub links no mentions or references inside `<code>`.
+ */
+function groupOpening(path: string, listed: number): string {
+  const count = `${listed} ${listed === 1 ? "finding" : "findings"}`;
+  return `<details>\n<summary><code>${htmlText(path)}</code> (${count})</summary>\n`;
+}
+
+const GROUP_CLOSING = "\n\n</details>";
+
+/** The findings by path: files in the order their first finding comes, each in that order. */
+function byPath(findings: readonly Finding[]): Finding[][] {
+  const groups = new Map<string, Finding[]>();
+  for (const finding of findings) {
+    const group = groups.get(finding.path);
+    if (group === undefined) groups.set(finding.path, [finding]);
+    else group.push(finding);
+  }
+  return [...groups.values()];
+}
+
+/**
  * The review body: the intro (the summary's headline, NIC-1639), the sentence that says what
- * the review means, findings that can't go inline (most severe first), and nits left out.
- * Findings are added while they fit under GitHub's limit; any that don't are counted in a
- * closing line rather than cut off silently.
+ * the review means, findings that can't go inline grouped by file (most severe first, NIC-1640),
+ * nits left out, and one collapsed prompt for AI agents covering every finding listed. Findings
+ * are added while they fit under GitHub's limit; any that don't are counted in a closing line
+ * rather than cut off silently. The prompt is added only when it fits after them: it's left out
+ * before any finding is.
  */
 export function reviewBody(
   event: ReviewEvent,
@@ -141,18 +168,38 @@ export function reviewBody(
     ...(lead === "" ? [] : [clip(lead, 2_000)]),
     defaultIntro(event, inBody.length + inlineCount),
   ];
+  const room = GITHUB_BODY_LIMIT - TAIL_ROOM;
   let length = parts.join("\n\n").length;
+  const listed: Finding[] = [];
   if (inBody.length > 0) {
     const sorted = [...inBody].sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
-    const items: string[] = [];
-    for (const finding of sorted) {
-      const item = bodyItem(finding);
-      if (length + item.length + 2 > GITHUB_BODY_LIMIT - TAIL_ROOM) break;
-      items.push(item);
-      length += item.length + 2;
+    const heading = "**Findings not shown inline**";
+    length += heading.length + 2;
+    const groups: string[] = [];
+    let full = false;
+    for (const members of byPath(sorted)) {
+      const path = members[0]?.path ?? "";
+      // Sized for the whole group: the count listed can only be smaller.
+      const frame = groupOpening(path, members.length).length + GROUP_CLOSING.length + 2;
+      const items: string[] = [];
+      for (const finding of members) {
+        const item = bodyItem(finding);
+        const extra = item.length + 1 + (items.length === 0 ? frame : 0);
+        if (length + extra > room) {
+          full = true;
+          break;
+        }
+        items.push(item);
+        listed.push(finding);
+        length += extra;
+      }
+      if (items.length > 0) {
+        groups.push(`${groupOpening(path, items.length)}\n${items.join("\n")}${GROUP_CLOSING}`);
+      }
+      if (full) break;
     }
-    parts.push(["**Findings not shown inline**", "", ...items].join("\n"));
-    const more = sorted.length - items.length;
+    parts.push([heading, ...groups].join("\n\n"));
+    const more = sorted.length - listed.length;
     if (more > 0) {
       parts.push(
         `…and ${more} more ${more === 1 ? "finding" : "findings"} that didn't fit in this review.`,
@@ -163,6 +210,10 @@ export function reviewBody(
     parts.push(
       `${nitsLeftOut} more ${nitsLeftOut === 1 ? "nit was" : "nits were"} left out (the review posts at most \`gate.nit_cap\` nits).`,
     );
+  }
+  if (listed.length > 0) {
+    const prompt = agentPromptBlock(listed);
+    if (length + prompt.length + 2 <= room) parts.push(prompt);
   }
   return parts.join("\n\n");
 }
