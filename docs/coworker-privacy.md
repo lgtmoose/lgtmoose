@@ -20,7 +20,7 @@ The question and its thread go to the model provider for that turn (`coworker.mo
 
 ## The notice
 
-The first time a person's question reaches the model, the coworker sends them a short DM, after its reply, whether or not it could answer. It says what it reads and keeps, and for how long: the audit log's time is the deployment's `coworker.auditRetentionDays`. It tells them to ask a workspace admin for an export or a delete, and links to this page. It names the main things it keeps, not all of them; this page has the full list. It goes once per person; if the DM fails, their next question that reaches the model sends it again.
+The first time the coworker takes up a person's question, it sends them a short DM after its reply, whether or not it could answer. It takes up a question that passes its checks (allowed asker, channel turned on, not paused, within the spend cap) and starts working on it. It says what it reads and keeps, and for how long: the audit log's time is the deployment's `coworker.auditRetentionDays`. It tells them to ask a workspace admin for an export or a delete, and links to this page. It names the main things it keeps, not all of them; this page has the full list. It goes once per person; if the DM fails, the next question it takes up from them sends it again. A question it took up but whose reply couldn't be posted sends no notice.
 
 ## What it keeps
 
