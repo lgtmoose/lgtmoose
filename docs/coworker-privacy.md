@@ -72,7 +72,7 @@ Not covered:
 - backups, which keep deleted rows for up to 7 days;
 - what Slack and the model provider keep.
 
-A forget that runs again, because the queue delivered it twice or an admin ran it again, finds what the first run deleted already gone: its summary counts 0 tool calls and 0 spend rows, and finds no people-list entry or privacy notice record.
+A forget that runs again, because the queue delivered it twice or an admin ran it again, doesn't find what an earlier run deleted. Its summary counts only what was left or written since, such as by a turn of theirs that was running (above), so it often counts nothing. That doesn't mean the earlier run did nothing.
 
 ## Copies
 
