@@ -121,8 +121,8 @@ export type TurnResult =
   | { readonly kind: "failed"; readonly stage: Stage };
 
 /**
- * Where a turn failed: checking the kill switch, checking the spend cap, reading the thread, starting the run, the loop, or
- * posting the reply.
+ * Where a turn failed: checking the kill switch, checking admission, checking the spend cap,
+ * reading the thread, starting the run, the loop, or posting the reply.
  */
 type Stage = "pause" | "admission" | "budget" | "thread" | "start" | "run" | "deliver";
 
