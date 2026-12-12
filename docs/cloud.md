@@ -28,12 +28,13 @@ Repository behavior is controlled by an optional `.lgtmoose.yaml` at the reposit
 
 ```yaml
 review:
-  trigger: auto # or manual / label
+  trigger: auto # or label / command
 skip:
   - "dist/**"
 rulepacks:
   - typescript
-verify_plan: true
+verify_plan:
+  enabled: true
 ```
 
 - See [Configuration reference](configuration.md) for every `.lgtmoose.yaml` key, `skip` globs, and `decline.blocking_by`.
