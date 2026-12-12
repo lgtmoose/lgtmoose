@@ -82,7 +82,7 @@ Run it for each function from step 2. The worker and the chat endpoint need it; 
 3. An admin runs `/coworker resume`, then asks the coworker one question for each tool source, about something only that source can tell. An answer with that source's data means the bot token, the model key and that source's token work. An answer without it doesn't: the coworker answers anyway when a source fails.
 4. Check that the coworker's alarms are quiet: its functions' error alarms, the chat endpoint's 5xx alarm and the dead-letter alarm.
 
-Before you revoke, wait `coworker.caps.maxSeconds` plus a minute after pausing, so no turn is still running: a turn still running when the bot token is revoked loses its reply without an error. A message sent to the coworker between revoking the bot token and step 4 can fail until the worker reads the new token; after three tries it goes to the dead-letter queue and sets off its alarm once.
+Before you revoke, wait `coworker.caps.maxSeconds` plus a minute after pausing, so no turn is still running: a turn still running when the bot token is revoked loses its reply without an error. A message sent to the coworker between revoking the bot token and step 4 can fail until the worker reads the new token. If it fails every try, it goes to the dead-letter queue and sets off its alarm once.
 
 If a check fails, pause again and compare each value in the secret with its source. Then read the log of the function that served the check: the chat endpoint for checks 1 and 2, the worker for check 3. A key that is missing or empty is named there, never its value. A wrong value isn't always logged.
 
