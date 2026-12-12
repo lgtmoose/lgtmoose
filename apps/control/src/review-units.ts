@@ -53,10 +53,11 @@ export function reviewLinesRead(
  *   `busy` attempts always receive `0`.
  * - Executed `reviewer` batches share a single code-review calculation (`computeReviewUnits` over
  *   total `linesRead` for the run) distributed proportionally by each batch's `linesRead`.
- * - Auxiliary code-review batches (`verifier`, `recheck`, `ticketChecker`, `namedChecks`,
- *   `walkthrough`) add `0` when `reviewer` batches already consumed code-review units in the same
- *   run; when run standalone without `reviewer` batches (e.g., claims-only `recheck`), they share
- *   one lightweight `command` unit budget (`0.1`).
+ * - Auxiliary code-review batches (`verifier`, `recheck`, `ticketChecker`, `namedChecks`) add `0`
+ *   when `reviewer` batches already consumed code-review units in the same run; when run
+ *   standalone without `reviewer` batches (e.g., claims-only `recheck`), they share one
+ *   lightweight `command` unit budget (`0.1`).
+ * - The `walkthrough` (NIC-1641) always records `0`: it's part of a full review.
  * - Lightweight conversation batches (`replyJudge` = `0.05`, `explainer` = `0.1`,
  *   `verifyPlanner` = `0.1`) receive their fixed lightweight unit cost on their `reviewed` attempt.
  */
@@ -83,8 +84,7 @@ export function assignReviewUnits(
       batch.role === "verifier" ||
       batch.role === "recheck" ||
       batch.role === "ticketChecker" ||
-      batch.role === "namedChecks" ||
-      batch.role === "walkthrough"
+      batch.role === "namedChecks"
     ) {
       auxPositions.push(pos);
     }

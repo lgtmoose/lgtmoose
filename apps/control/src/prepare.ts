@@ -313,8 +313,9 @@ export interface RunManifest {
    */
   verifyPlanSkipped?: VerifyPlanSkipped;
   /**
-   * The walkthrough's batch (NIC-1641), on a review of the whole PR: it follows every other
-   * batch. Left out when it isn't run, or a cap or the author's budget kept it back.
+   * The walkthrough's batch (NIC-1641), on a review of the whole PR: listed after the review's
+   * other batches; the verifier's batches follow it. Left out when it isn't run, or a cap or the
+   * author's budget kept it back.
    */
   walkthrough?: { index: number };
   /**

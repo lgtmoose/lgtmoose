@@ -138,7 +138,7 @@ describe("assignReviewUnits and reviewLinesRead (NIC-1555)", () => {
     expect(sumRecordedReviewUnits(assigned)).toBe(1);
   });
 
-  it("adds nothing for the walkthrough beside the review's batches (NIC-1641)", () => {
+  it("records 0 units for the walkthrough, beside the review's batches or alone (NIC-1641)", () => {
     const manifest = makeManifest({
       files: [{ path: "a.ts", changedLines: 500, batchIndex: 0, prompt: "p0" }],
     });
@@ -148,6 +148,12 @@ describe("assignReviewUnits and reviewLinesRead (NIC-1555)", () => {
     ]);
     expect(assigned[1]?.attempts[0]?.reviewUnits).toBe(0);
     expect(sumRecordedReviewUnits(assigned)).toBe(1);
+    // Nor alone, when every reviewer batch failed.
+    const alone = assignReviewUnits(manifest, [
+      { index: 0, role: "reviewer", attempts: [attempt("bedrock", "failed")] },
+      { index: 1, role: "walkthrough", attempts: [attempt("bedrock", "reviewed")] },
+    ]);
+    expect(sumRecordedReviewUnits(alone)).toBe(0);
   });
 
   it("charges small incremental pushes as a fraction of a unit and excludes already-done files", () => {
