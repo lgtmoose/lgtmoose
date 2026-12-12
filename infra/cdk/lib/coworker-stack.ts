@@ -91,7 +91,7 @@ export interface CoworkerStackProps extends StackProps {
  * left deployed after it's turned off blocks no other stack's update or delete. Its alarm doesn't
  * notify the deployment's alarm topic, which would import it from Meta. It holds a turn queue, its
  * dead-letter queue and alarm, the chat credentials secret, the worker that answers turns, the
- * chat endpoint Slack calls, behind its own HTTP API, and a daily prune of the gateway's records.
+ * chat endpoint Slack calls, behind its own HTTP API, and a daily prune of old records.
  *
  * Its Postgres (NIC-1419) is its own too, in its own VPC: the database in isolated subnets, which
  * only the worker may reach, and the worker in private subnets that reach the internet (Slack, the
@@ -341,8 +341,9 @@ export class CoworkerStack extends Stack {
     this.turnQueue.grantSendMessages(chatEndpoint);
     chatEndpoint.node.addDependency(this.migrations);
 
-    // The daily prune (NIC-1425): the tool gateway's expired runs and audit rows past
-    // `coworker.auditRetentionDays`. Deletes run in batches, so it can run while turns do.
+    // The daily prune (NIC-1425, NIC-1629): the tool gateway's expired runs, audit rows past
+    // `coworker.auditRetentionDays`, and the turn queue's finished jobs and old dedupe keys.
+    // Deletes run in batches, so it can run while turns do.
     const prune = lgtmooseFunction(this, "PruneFunction", {
       entry: PRUNE_HANDLER,
       timeout: Duration.minutes(5),
@@ -361,7 +362,7 @@ export class CoworkerStack extends Stack {
     databaseSecret.grantRead(prune);
     prune.node.addDependency(this.migrations);
     new Schedule(this, "PruneSchedule", {
-      description: "Prunes the coworker's tool gateway records.",
+      description: "Prunes the coworker's old records.",
       schedule: ScheduleExpression.rate(Duration.days(1)),
       // These retries cover a failed hand-off to Lambda, such as a throttle. The scheduler
       // invokes it asynchronously, so Lambda retries a run that throws, twice by default.

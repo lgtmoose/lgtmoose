@@ -238,7 +238,7 @@ Lgtmoose-Coworker/PruneFunctionServiceRole05FA2A15 {"Action":["secretsmanager:De
 Lgtmoose-Coworker/PruneFunctionServiceRoleDefaultPolicy2E0EB0F0 Roles ["⟪Ref:PruneFunctionServiceRole05FA2A15⟫"]
 Lgtmoose-Coworker/PruneLogs46B63E14 DeletionPolicy "Delete"
 Lgtmoose-Coworker/PruneLogs46B63E14 UpdateReplacePolicy "Delete"
-Lgtmoose-Coworker/PruneScheduleC21FA58A Description "Prunes the coworker's tool gateway records."
+Lgtmoose-Coworker/PruneScheduleC21FA58A Description "Prunes the coworker's old records."
 Lgtmoose-Coworker/PruneScheduleC21FA58A FlexibleTimeWindow {"Mode":"OFF"}
 Lgtmoose-Coworker/PruneScheduleC21FA58A ScheduleExpression "rate(1 day)"
 Lgtmoose-Coworker/PruneScheduleC21FA58A ScheduleExpressionTimezone "Etc/UTC"

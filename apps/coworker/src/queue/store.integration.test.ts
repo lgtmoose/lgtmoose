@@ -3,7 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { TurnJob } from "../contracts/index.js";
-import { createTurnQueue, runMigrations, type TurnQueue } from "./index.js";
+import { createTurnQueue, pruneTurnQueue, runMigrations, type TurnQueue } from "./index.js";
 import { SCHEDULE_LOCK } from "./store.js";
 
 /**
@@ -197,5 +197,40 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     await expect(
       queue.enqueue({ ...turn("m1", 1), text: "hi" } as unknown as TurnJob, "Ev1"),
     ).rejects.toThrow();
+  });
+
+  it("prunes finished jobs after a week and dedupe keys after two days, and nothing open", async () => {
+    await queue.enqueue(turn("old-done", 1), "Ev-old-done");
+    await queue.enqueue(turn("old-open", 2, { threadId: "200.1" }), "Ev-old-open");
+    await queue.enqueue(turn("new-done", 3, { threadId: "300.1" }), "Ev-new-done");
+    await pool.query(
+      `update coworker_turn_jobs set state = 'done' where message_id in ('old-done', 'new-done')`,
+    );
+    await pool.query(
+      `update coworker_turn_jobs set enqueued_at = now() - interval '8 days'
+       where message_id in ('old-done', 'old-open')`,
+    );
+    await pool.query(
+      `update coworker_turn_job_keys set created_at = now() - interval '3 days'
+       where key like '%old%'`,
+    );
+    const before = await pool.query<{ count: string }>(
+      "select count(*) from coworker_turn_job_keys",
+    );
+    const result = await pruneTurnQueue(pool, { now: new Date(), batchSize: 1 });
+    const jobs = await pool.query<{ message_id: string }>(
+      "select message_id from coworker_turn_jobs order by message_id",
+    );
+    expect(jobs.rows.map((row) => row.message_id)).toEqual(["new-done", "old-open"]);
+    const after = await pool.query<{ count: string }>(
+      "select count(*) from coworker_turn_job_keys",
+    );
+    expect(result.jobs).toBe(1);
+    expect(result.keys).toBe(Number(before.rows[0]?.count) - Number(after.rows[0]?.count));
+    expect(result.keys).toBeGreaterThan(0);
+    // An old event's retry is queued again once its key is gone; a new one's is still dropped.
+    expect(await queue.enqueue(turn("new-done", 3, { threadId: "300.1" }), "Ev-new-done")).toBe(
+      "duplicate",
+    );
   });
 });

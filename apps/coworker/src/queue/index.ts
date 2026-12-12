@@ -18,3 +18,10 @@ export {
   type TurnStart,
   type TurnQueue,
 } from "./store.js";
+export {
+  JOB_RETENTION_DAYS,
+  KEY_RETENTION_DAYS,
+  pruneTurnQueue,
+  type TurnQueuePruneOptions,
+  type TurnQueuePruneResult,
+} from "./prune.js";
