@@ -155,4 +155,22 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
       topPeople: [],
     });
   });
+
+  it("lists the month's turns, oldest first, with who asked and what each cost (NIC-1635)", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 10 });
+    await pool.query(
+      `insert into coworker_spend (period, workspace_id, channel_id, reserved_usd, cost_usd)
+       values ('2000-01', 'T1', 'C-general', 5, 5)`,
+    );
+    const a = await budget.reserve({ ...general, userId: "U-ana" }, 1);
+    await budget.reserve(random, 2);
+    if (!a.ok) throw new Error("expected a reservation");
+    await budget.settle(a.id, 0.25);
+    const turns = await budget.turns();
+    expect(turns.map(({ createdAt: _createdAt, ...rest }) => rest)).toEqual([
+      { ...general, userId: "U-ana", reservedUsd: 1, costUsd: 0.25 },
+      { ...random, userId: null, reservedUsd: 2, costUsd: null },
+    ]);
+    expect(turns[0]?.createdAt).toBeInstanceOf(Date);
+  });
 });

@@ -122,7 +122,7 @@ Lgtmoose-Coworker/ChatApiStage71526182 DefaultRouteSettings {"ThrottlingBurstLim
 Lgtmoose-Coworker/ChatApiStage71526182 StageName "$default"
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Architectures ["arm64"]
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/ChatEndpoint/Code⟫.zip"}
-Lgtmoose-Coworker/ChatEndpoint1D8C3852 Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"admins\":[],\"auditRetentionDays\":365,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","COWORKER_TURN_QUEUE_URL":"⟪Ref:TurnQueueF39484FE⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
+Lgtmoose-Coworker/ChatEndpoint1D8C3852 Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"admins\":[],\"auditRetentionDays\":365,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","COWORKER_EXPORT_QUEUE_URL":"⟪Ref:ExportQueueC5F748C5⟫","COWORKER_TURN_QUEUE_URL":"⟪Ref:TurnQueueF39484FE⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Handler "index.handler"
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 LoggingConfig {"LogGroup":"⟪Ref:ChatEndpointLogs6D257770⟫"}
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Role "⟪GetAtt:ChatEndpointServiceRoleE07315A8.Arn⟫"
@@ -135,6 +135,7 @@ Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 ManagedPolicyArns ["arn:⟪Par
 Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:ChatSecret7D481CD7⟫"}
 Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}
+Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪GetAtt:ExportQueueC5F748C5.Arn⟫"}
 Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪GetAtt:TurnQueueF39484FE.Arn⟫"}
 Lgtmoose-Coworker/ChatSecret7D481CD7 DeletionPolicy "Delete"
 Lgtmoose-Coworker/ChatSecret7D481CD7 Description "LGTMoose coworker: the chat app's credentials"
@@ -190,6 +191,32 @@ Lgtmoose-Coworker/DatabaseStorageAlarm389BBB53 Threshold 2147483648
 Lgtmoose-Coworker/DatabaseStorageAlarm389BBB53 TreatMissingData "notBreaching"
 Lgtmoose-Coworker/DatabaseSubnetGroup7D60F180 DBSubnetGroupDescription "Subnet group for Database database"
 Lgtmoose-Coworker/DatabaseSubnetGroup7D60F180 SubnetIds ["⟪Ref:VpcdataSubnet1SubnetE2B009FB⟫","⟪Ref:VpcdataSubnet2SubnetAD08DFFF⟫"]
+Lgtmoose-Coworker/ExportFunctionD1E50CEC Architectures ["arm64"]
+Lgtmoose-Coworker/ExportFunctionD1E50CEC Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/ExportFunction/Code⟫.zip"}
+Lgtmoose-Coworker/ExportFunctionD1E50CEC Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"admins\":[],\"auditRetentionDays\":365,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
+Lgtmoose-Coworker/ExportFunctionD1E50CEC Handler "index.handler"
+Lgtmoose-Coworker/ExportFunctionD1E50CEC LoggingConfig {"LogGroup":"⟪Ref:ExportLogsD40532E3⟫"}
+Lgtmoose-Coworker/ExportFunctionD1E50CEC Role "⟪GetAtt:ExportFunctionServiceRole0CD064F7.Arn⟫"
+Lgtmoose-Coworker/ExportFunctionD1E50CEC Runtime "nodejs24.x"
+Lgtmoose-Coworker/ExportFunctionD1E50CEC VpcConfig {"SecurityGroupIds":["⟪GetAtt:WorkerSgD9B79631.GroupId⟫"],"SubnetIds":["⟪Ref:VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:VpcappSubnet2Subnet2449FB56⟫"]}
+Lgtmoose-Coworker/ExportFunctionServiceRole0CD064F7 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole","arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"]
+Lgtmoose-Coworker/ExportFunctionServiceRole0CD064F7 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
+Lgtmoose-Coworker/ExportFunctionServiceRole0CD064F7 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:ChatSecret7D481CD7⟫"}
+Lgtmoose-Coworker/ExportFunctionServiceRole0CD064F7 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}
+Lgtmoose-Coworker/ExportFunctionServiceRole0CD064F7 {"Action":["sqs:ChangeMessageVisibility","sqs:DeleteMessage","sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:ReceiveMessage"],"Effect":"Allow","Resource":"⟪GetAtt:ExportQueueC5F748C5.Arn⟫"}
+Lgtmoose-Coworker/ExportFunctionServiceRoleDefaultPolicy3C842E61 Roles ["⟪Ref:ExportFunctionServiceRole0CD064F7⟫"]
+Lgtmoose-Coworker/ExportFunctionSqsEventSourceLgtmooseCoworkerExportQueueE583E6C1F7ABE2FF BatchSize 1
+Lgtmoose-Coworker/ExportFunctionSqsEventSourceLgtmooseCoworkerExportQueueE583E6C1F7ABE2FF EventSourceArn "⟪GetAtt:ExportQueueC5F748C5.Arn⟫"
+Lgtmoose-Coworker/ExportFunctionSqsEventSourceLgtmooseCoworkerExportQueueE583E6C1F7ABE2FF FunctionName "⟪Ref:ExportFunctionD1E50CEC⟫"
+Lgtmoose-Coworker/ExportLogsD40532E3 DeletionPolicy "Delete"
+Lgtmoose-Coworker/ExportLogsD40532E3 UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/ExportQueueC5F748C5 DeletionPolicy "Delete"
+Lgtmoose-Coworker/ExportQueueC5F748C5 MessageRetentionPeriod 3600
+Lgtmoose-Coworker/ExportQueueC5F748C5 SqsManagedSseEnabled true
+Lgtmoose-Coworker/ExportQueueC5F748C5 UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/ExportQueueC5F748C5 VisibilityTimeout 120
+Lgtmoose-Coworker/ExportQueuePolicy9A115DCD PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:ExportQueueC5F748C5.Arn⟫"}
+Lgtmoose-Coworker/ExportQueuePolicy9A115DCD Queues ["⟪Ref:ExportQueueC5F748C5⟫"]
 Lgtmoose-Coworker/LgtmooseCoworkerDatabaseSecret3C486F013fdaad7efa858a3daf9490cf0a702aeb DeletionPolicy "Retain"
 Lgtmoose-Coworker/LgtmooseCoworkerDatabaseSecret3C486F013fdaad7efa858a3daf9490cf0a702aeb Description "Generated by the CDK for stack: ⟪Ref:AWS::StackName⟫"
 Lgtmoose-Coworker/LgtmooseCoworkerDatabaseSecret3C486F013fdaad7efa858a3daf9490cf0a702aeb GenerateSecretString {"ExcludeCharacters":" %+~`#$&*()|[]{}:;<>?!'/@\"\\","GenerateStringKey":"password","PasswordLength":30,"SecretStringTemplate":"{\"username\":\"coworker\"}"}

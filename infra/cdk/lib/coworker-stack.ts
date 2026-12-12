@@ -56,6 +56,7 @@ const MIGRATE_HANDLER = join(REPO_ROOT, "apps/coworker/src/migrate-lambda.ts");
 const CHAT_HANDLER = join(REPO_ROOT, "apps/coworker/src/chat-lambda.ts");
 const PRUNE_HANDLER = join(REPO_ROOT, "apps/coworker/src/prune-lambda.ts");
 const SUMMARY_HANDLER = join(REPO_ROOT, "apps/coworker/src/summary-lambda.ts");
+const EXPORT_HANDLER = join(REPO_ROOT, "apps/coworker/src/export-lambda.ts");
 /** The paths Slack calls (`CHAT_ROUTES` in apps/coworker/src/chat-lambda.ts). */
 const SLACK_ROUTES = {
   events: "/slack/events",
@@ -320,6 +321,37 @@ export class CoworkerStack extends Stack {
     }
     worker.node.addDependency(this.migrations);
 
+    // The spend CSV export (NIC-1635): `/coworker spend csv` queues a request here, and the export
+    // function sends the CSV by DM. It doesn't throw for one request, so a message is sent once;
+    // it throws only on missing settings, and an hour's retention caps those retries.
+    const exportTimeout = Duration.minutes(1);
+    const exportQueue = new Queue(this, "ExportQueue", {
+      encryption: QueueEncryption.SQS_MANAGED,
+      enforceSSL: true,
+      visibilityTimeout: exportTimeout.plus(Duration.minutes(1)),
+      retentionPeriod: Duration.hours(1),
+    });
+    const exporter = lgtmooseFunction(this, "ExportFunction", {
+      entry: EXPORT_HANDLER,
+      timeout: exportTimeout,
+      vpc: this.vpc,
+      vpcSubnets: { subnetGroupName: "app" },
+      securityGroups: [workerSecurityGroup],
+      environment: {
+        ...databaseEnvironment,
+        COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
+        COWORKER_CONFIG: JSON.stringify(props.config),
+      },
+      logGroup: new LogGroup(this, "ExportLogs", {
+        retention: props.logRetention,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }),
+    });
+    exporter.addEventSource(new SqsEventSource(exportQueue, { batchSize: 1 }));
+    databaseSecret.grantRead(exporter);
+    this.chatSecret.grantRead(exporter);
+    exporter.node.addDependency(this.migrations);
+
     // The chat endpoint (NIC-1418): Slack's events and button clicks. To answer within Slack's
     // three seconds once warm, it only verifies, queues the job in Postgres and wakes the worker; a
     // slower cold start gets Slack's retry, which the queue dedupes. It runs
@@ -336,6 +368,7 @@ export class CoworkerStack extends Stack {
         COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
         COWORKER_TURN_QUEUE_URL: this.turnQueue.queueUrl,
         COWORKER_CONFIG: JSON.stringify(props.config),
+        COWORKER_EXPORT_QUEUE_URL: exportQueue.queueUrl,
       },
       logGroup: new LogGroup(this, "ChatEndpointLogs", {
         retention: props.logRetention,
@@ -345,6 +378,7 @@ export class CoworkerStack extends Stack {
     databaseSecret.grantRead(chatEndpoint);
     this.chatSecret.grantRead(chatEndpoint);
     this.turnQueue.grantSendMessages(chatEndpoint);
+    exportQueue.grantSendMessages(chatEndpoint);
     chatEndpoint.node.addDependency(this.migrations);
 
     // The daily prune (NIC-1425, NIC-1629): the tool gateway's expired runs, audit rows past

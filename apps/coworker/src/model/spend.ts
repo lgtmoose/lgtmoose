@@ -35,6 +35,18 @@ export interface PersonSpend {
   readonly costUsd: number;
 }
 
+/** One turn's row this month, for the CSV export (NIC-1635). */
+export interface SpendTurn {
+  readonly createdAt: Date;
+  readonly workspaceId: string;
+  readonly channelId: string;
+  /** Null on rows from before NIC-1633. */
+  readonly userId: string | null;
+  readonly reservedUsd: number;
+  /** Null while the turn is still running. */
+  readonly costUsd: number | null;
+}
+
 /** The month so far, for `/coworker spend` (NIC-1633). */
 export interface SpendReport {
   /** The calendar month in UTC, as `YYYY-MM`. */
@@ -71,6 +83,7 @@ const PERIOD = `to_char(now() at time zone 'UTC', 'YYYY-MM')`;
  *   toward alerts, since a turn usually costs far less than it reserves.
  * - `byChannel` is the month's spend per channel, for the dashboard.
  * - `report` is the month so far, for `/coworker spend` (NIC-1633).
+ * - `turns` is each of the month's turns, oldest first, for the CSV export (NIC-1635).
  *
  * A reservation whose turn never settles (a worker that crashed) keeps counting at its full
  * amount: the cap errs on the side of spending less. Months and times come from the database's
@@ -229,6 +242,29 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
           costUsd: r.cost_usd,
         })),
       };
+    },
+
+    /** This month's turns, oldest first. */
+    async turns(): Promise<SpendTurn[]> {
+      const result = await pool.query<{
+        created_at: Date;
+        workspace_id: string;
+        channel_id: string;
+        user_id: string | null;
+        reserved_usd: number;
+        cost_usd: number | null;
+      }>(
+        `select created_at, workspace_id, channel_id, user_id, reserved_usd, cost_usd
+         from coworker_spend where period = ${PERIOD} order by created_at, id`,
+      );
+      return result.rows.map((row) => ({
+        createdAt: row.created_at,
+        workspaceId: row.workspace_id,
+        channelId: row.channel_id,
+        userId: row.user_id,
+        reservedUsd: row.reserved_usd,
+        costUsd: row.cost_usd,
+      }));
     },
   };
 }

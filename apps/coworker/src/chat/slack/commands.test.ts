@@ -2,7 +2,13 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import type { SpendReport } from "../../model/index.js";
-import { handleSlackCommands, SPEND_HELP_TEXT, spendReportText } from "./commands.js";
+import {
+  handleSlackCommands,
+  SPEND_EXPORT_QUEUED_TEXT,
+  SPEND_EXPORT_REFUSED_TEXT,
+  SPEND_HELP_TEXT,
+  spendReportText,
+} from "./commands.js";
 
 const secret = "test-signing-secret";
 const now = new Date("2026-12-11T00:00:00.000Z");
@@ -30,8 +36,10 @@ const report: SpendReport = {
 
 function deps(options: { admins?: string[]; fail?: boolean } = {}) {
   let reads = 0;
+  const exports: string[] = [];
   return {
     reads: () => reads,
+    exports,
     deps: {
       signingSecret: secret,
       now: () => now,
@@ -45,6 +53,10 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
       },
       capUsd: 100,
       admins: new Set(options.admins ?? ["U-admin"]),
+      requestSpendExport: async (userId: string) => {
+        if (options.fail) throw new Error("no queue in this test");
+        exports.push(userId);
+      },
     },
   };
 }
@@ -100,6 +112,36 @@ describe("handleSlackCommands (NIC-1633)", () => {
       expect(replyText(response)).toBe(SPEND_HELP_TEXT);
       expect(reads()).toBe(0);
     }
+  });
+
+  it("queues the CSV export for an admin, and reads nothing itself (NIC-1635)", async () => {
+    const { deps: d, reads, exports } = deps();
+    const response = await handleSlackCommands(
+      signed({ command: "/coworker", text: "spend   CSV", user_id: "U-admin" }),
+      d,
+    );
+    expect(replyText(response)).toBe(SPEND_EXPORT_QUEUED_TEXT);
+    expect(exports).toEqual(["U-admin"]);
+    expect(reads()).toBe(0);
+  });
+
+  it("refuses the CSV export to anyone not in coworker.admins, and queues nothing", async () => {
+    const { deps: d, exports } = deps();
+    const response = await handleSlackCommands(
+      signed({ command: "/coworker", text: "spend csv", user_id: "U-ben" }),
+      d,
+    );
+    expect(replyText(response)).toBe(SPEND_EXPORT_REFUSED_TEXT);
+    expect(exports).toEqual([]);
+  });
+
+  it("throws when the export can't be queued, so the endpoint answers with an error", async () => {
+    await expect(
+      handleSlackCommands(
+        signed({ command: "/coworker", text: "spend csv", user_id: "U-admin" }),
+        deps({ fail: true }).deps,
+      ),
+    ).rejects.toThrow(/no queue/);
   });
 
   it("throws when the spend can't be read, so the endpoint answers with an error", async () => {

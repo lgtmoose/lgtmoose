@@ -952,7 +952,7 @@
         },
         "admins": {
           "default": [],
-          "description": "Slack user ids of the coworker's admins. `/coworker spend` shows them the month's spend by channel and by person; anyone else sees only the month's total against monthlyCapUsd.",
+          "description": "Slack user ids of the coworker's admins. `/coworker spend` shows them the month's spend by channel and by person; anyone else sees only the month's total against monthlyCapUsd. `/coworker spend csv` sends an admin the month's turns as a CSV by DM, which needs the Slack app's `im:write` and `files:write` scopes.",
           "type": "array",
           "items": {
             "type": "string",

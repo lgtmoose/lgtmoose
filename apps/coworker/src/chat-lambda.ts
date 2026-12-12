@@ -20,6 +20,7 @@ import {
   readRequiredSecret,
   type DeployedDeps,
 } from "./deployed.js";
+import type { SpendExportRequest } from "./export-lambda.js";
 import { createSpendBudget } from "./model/index.js";
 import { createTurnQueue } from "./queue/index.js";
 import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
@@ -48,6 +49,8 @@ const EndpointSecretSchema = z.object({
 export interface ChatEndpointDeps extends DeployedDeps {
   /** Sends one message to the turn queue at `queueUrl`, which wakes a worker. */
   sendWake(queueUrl: string): Promise<void>;
+  /** Sends one spend export request to the export queue at `queueUrl` (NIC-1635). */
+  sendExport(queueUrl: string, body: string): Promise<void>;
   now(): Date;
 }
 
@@ -75,6 +78,7 @@ interface ChatRuntime {
   readonly signingSecret: SigningSecret;
   readonly enqueue: SlackHandlerDeps["enqueue"];
   readonly spendReport: SlackCommandDeps["spendReport"];
+  readonly requestSpendExport: SlackCommandDeps["requestSpendExport"];
   readonly capUsd: number;
   readonly admins: ReadonlySet<string>;
 }
@@ -83,7 +87,8 @@ interface ChatRuntime {
  * The deployed chat endpoint (NIC-1418): Slack's events, interactivity and slash command requests,
  * through the stack's HTTP API. It verifies each request (`handleSlackEvents`,
  * `handleSlackInteractions`, `handleSlackCommands`). A command (`/coworker spend`, NIC-1633) only
- * reads the month's spend and answers; it queues nothing. An event or a click puts the job on the
+ * reads the month's spend and answers, or, for `/coworker spend csv`, puts a request on the export
+ * queue (NIC-1635); it queues no turn. An event or a click puts the job on the
  * turn queue in Postgres and sends a message to the SQS turn queue to wake a worker.
  * It wakes the worker for a duplicate too: a retry whose first try queued the job but failed to
  * wake anyone then still wakes one. An extra wake-up only finds nothing to start. Slack doesn't
@@ -123,6 +128,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         now: () => deps.now(),
         enqueue: loaded.enqueue,
         spendReport: loaded.spendReport,
+        requestSpendExport: loaded.requestSpendExport,
         capUsd: loaded.capUsd,
         admins: loaded.admins,
       });
@@ -151,9 +157,10 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
   const chatArn = env.COWORKER_CHAT_SECRET_ARN;
   const queueUrl = env.COWORKER_TURN_QUEUE_URL;
   const configJson = env.COWORKER_CONFIG;
-  if (!databaseArn || !database || !chatArn || !queueUrl || !configJson) {
+  const exportQueueUrl = env.COWORKER_EXPORT_QUEUE_URL;
+  if (!databaseArn || !database || !chatArn || !queueUrl || !configJson || !exportQueueUrl) {
     throw new Error(
-      "COWORKER_DATABASE_SECRET_ARN, COWORKER_DATABASE_NAME, COWORKER_CHAT_SECRET_ARN, COWORKER_TURN_QUEUE_URL and COWORKER_CONFIG must be set",
+      "COWORKER_DATABASE_SECRET_ARN, COWORKER_DATABASE_NAME, COWORKER_CHAT_SECRET_ARN, COWORKER_TURN_QUEUE_URL, COWORKER_CONFIG and COWORKER_EXPORT_QUEUE_URL must be set",
     );
   }
   const config = coworkerSchema.parse(JSON.parse(configJson));
@@ -173,6 +180,10 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     chatArn,
     signingSecret,
     spendReport: () => budget.report(),
+    requestSpendExport: async (userId: string) => {
+      const request: SpendExportRequest = { userId };
+      await deps.sendExport(exportQueueUrl, JSON.stringify(request));
+    },
     capUsd: config.monthlyCapUsd,
     admins: new Set(config.admins),
     enqueue: async (job: TurnJob, eventId: string) => {
@@ -237,6 +248,9 @@ export const handler = createChatHandler({
   ...awsDeps(),
   sendWake: async (queueUrl) => {
     await sqs.send(new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: "wake" }));
+  },
+  sendExport: async (queueUrl, body) => {
+    await sqs.send(new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: body }));
   },
   now: () => new Date(),
 });
