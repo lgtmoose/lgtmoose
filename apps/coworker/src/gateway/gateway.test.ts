@@ -80,10 +80,14 @@ describe("the tool gateway", () => {
       label: () => [],
     });
     const run = { ...token, allowedTools: ["linear__get_issue", "sentry__get_issue"] };
+    const logs: { message: string; detail: Readonly<Record<string, unknown>> }[] = [];
     const gateway = createGateway({
       sources: [
         source("linear", async () => {
-          throw new Error("linear down");
+          // As the MCP transport throws a refused request: the HTTP status in `code`, its body in the message.
+          throw Object.assign(new Error("Streamable HTTP error: lin_secret is revoked"), {
+            code: 401,
+          });
         }),
         source("sentry", async () => [tool("get_issue")]),
       ],
@@ -91,9 +95,17 @@ describe("the tool gateway", () => {
       audit: { record: async () => undefined },
       excluded: [],
       now: () => NOW,
+      log: (message, detail) => logs.push({ message, detail }),
     });
     const names = (await gateway.listTools(run)).map((offered) => offered.name);
     expect(names).toEqual(["sentry__get_issue"]);
+    // The failure is logged by source and kind, never with its message (NIC-1678).
+    expect(logs).toEqual([
+      {
+        message: "coworker: a tool source failed to list its tools",
+        detail: { source: "linear", error: "Error", code: 401 },
+      },
+    ]);
   });
 
   it("calls the source as the run's principal and returns its labels", async () => {
