@@ -9,7 +9,7 @@ import {
   createSlackUsers,
   slackAsker,
   slackHome,
-  slackChannelState,
+  slackChannel,
   slackMembers,
   slackProfile,
   type SlackCall,
@@ -32,7 +32,7 @@ import {
   type ModelProvider,
   type ModelSettings,
 } from "../model/index.js";
-import { createPauseSwitch } from "../pause/index.js";
+import { createChannelPauses, createPauseSwitch } from "../pause/index.js";
 import { createDecide } from "../policy/index.js";
 import { createTurnQueue, type QueueOptions } from "../queue/index.js";
 import {
@@ -131,7 +131,17 @@ export function composeWorker(
     overrides.slackCall ??
     createSlackCall({ token: settings.slack.botToken, timeoutMs: settings.slack.timeoutMs });
   const users = createSlackUsers(call, { maxAgeMs: settings.slack.usersMaxAgeMs });
-  const channelState = slackChannelState(call);
+  const readChannel = slackChannel(call);
+  const channelPauses = createChannelPauses(pool);
+  // The channel as Slack shows it now, and whether the coworker is paused there: one made public
+  // after it answered there while private is paused from this question (NIC-1673).
+  const channelState = async (channelId: string) => {
+    const channel = await readChannel(channelId);
+    return {
+      shared: channel.shared,
+      paused: await channelPauses.observe(channelId, channel.visibility),
+    };
+  };
   const people = createPersonStore(pool);
 
   const identity: IdentitySource = {

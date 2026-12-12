@@ -55,9 +55,12 @@ const settings: WorkerSettings = {
 /**
  * Slack as the turn sees it: a DM with the asker and the coworker, and the asker's question. With
  * `guest` the asker is a guest; with `shared` the channel is shared with another workspace; with
- * `external` the asker is from workspace T9.
+ * `external` the asker is from workspace T9; with `private` the channel is private. Change
+ * `options` between turns to change Slack.
  */
-function fakeSlack(options: { guest?: boolean; shared?: boolean; external?: boolean } = {}) {
+function fakeSlack(
+  options: { guest?: boolean; shared?: boolean; external?: boolean; private?: boolean } = {},
+) {
   const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
   const call = (async (method: string, args: Record<string, unknown>) => {
     calls.push({ method, args });
@@ -75,9 +78,16 @@ function fakeSlack(options: { guest?: boolean; shared?: boolean; external?: bool
           },
         };
       case "conversations.info":
-        return { ok: true, channel: { id: args.channel, is_ext_shared: options.shared === true } };
+        return {
+          ok: true,
+          channel: {
+            id: args.channel,
+            is_ext_shared: options.shared === true,
+            is_private: options.private === true,
+          },
+        };
       case "conversations.replies":
-        return { ok: true, messages: [{ ts: "100.1", user: ASKER, text: "Hi there" }] };
+        return { ok: true, messages: [{ ts: args.ts, user: ASKER, text: "Hi there" }] };
       case "conversations.members":
         return { ok: true, members: [ASKER, BOT] };
       case "chat.postMessage":
@@ -228,4 +238,32 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       expect(jobs.rows).toEqual([{ state: "done" }]);
     },
   );
+
+  it("stops answering in a private channel once it's made public (NIC-1673)", async () => {
+    await pool.query("delete from coworker_turn_jobs");
+    await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
+    const queue = createTurnQueue(pool, settings.queue);
+    const options = { private: true };
+    const slack = fakeSlack(options);
+    const worker = composeWorker(pool, settings, {
+      slackCall: slack.call,
+      modelClient: fakeModel("Hello Ana"),
+    });
+    const ask = async (ts: string) => {
+      await queue.enqueue({ ...job, channelId: "G1", threadId: ts, messageId: ts }, `Ev-${ts}`);
+      await wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
+      const posted = slack.calls.filter((c) => c.method === "chat.postMessage").at(-1);
+      return JSON.stringify(posted?.args);
+    };
+
+    expect(await ask("400.1")).toContain("G1");
+    expect(JSON.stringify(slack.calls.at(-1)?.args)).toContain("Hello Ana");
+    options.private = false;
+    expect(await ask("401.1")).toContain("I'm paused in this channel because it was made public");
+    const updates = slack.calls.filter((c) => c.method === "chat.update").length;
+    // Private again: still paused until an admin allows it.
+    options.private = true;
+    expect(await ask("402.1")).toContain("made public");
+    expect(slack.calls.filter((c) => c.method === "chat.update")).toHaveLength(updates);
+  });
 });

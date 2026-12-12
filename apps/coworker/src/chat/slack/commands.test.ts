@@ -6,7 +6,10 @@ import {
   handleSlackCommands,
   SPEND_EXPORT_QUEUED_TEXT,
   SPEND_EXPORT_REFUSED_TEXT,
+  ALLOW_REFUSED_TEXT,
+  ALLOWED_TEXT,
   ALREADY_PAUSED_TEXT,
+  NOT_CHANNEL_PAUSED_TEXT,
   HELP_TEXT,
   NOT_PAUSED_TEXT,
   PAUSE_REFUSED_TEXT,
@@ -43,11 +46,14 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
   let reads = 0;
   const exports: string[] = [];
   const switches: string[] = [];
+  const allowed: string[] = [];
+  const pausedChannels = new Set(["C-public"]);
   let paused = false;
   return {
     reads: () => reads,
     exports,
     switches,
+    allowed,
     deps: {
       signingSecret: secret,
       now: () => now,
@@ -64,6 +70,13 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
       requestSpendExport: async (userId: string) => {
         if (options.fail) throw new Error("no queue in this test");
         exports.push(userId);
+      },
+      channelPauses: {
+        allow: async (channelId: string) => {
+          if (options.fail) throw new Error("no database in this test");
+          allowed.push(channelId);
+          return pausedChannels.delete(channelId);
+        },
       },
       pauseSwitch: {
         pause: async (userId: string) => {
@@ -92,6 +105,23 @@ function replyText(response: { body: string }): string {
 }
 
 describe("handleSlackCommands (NIC-1633)", () => {
+  it("lets an admin turn the coworker back on in the channel they run allow in (NIC-1673)", async () => {
+    const { deps: d, allowed } = deps();
+    const say = async (user: string, channel: string) =>
+      replyText(
+        await handleSlackCommands(
+          signed({ command: "/coworker", text: " Allow ", user_id: user, channel_id: channel }),
+          d,
+        ),
+      );
+    expect(await say("U-other", "C-public")).toBe(ALLOW_REFUSED_TEXT);
+    expect(allowed).toEqual([]);
+    expect(await say("U-admin", "C-public")).toBe(ALLOWED_TEXT);
+    expect(await say("U-admin", "C-public")).toBe(NOT_CHANNEL_PAUSED_TEXT);
+    expect(await say("U-admin", "C-other")).toBe(NOT_CHANNEL_PAUSED_TEXT);
+    expect(allowed).toEqual(["C-public", "C-public", "C-other"]);
+  });
+
   it("lets an admin pause and resume the coworker (NIC-1661)", async () => {
     const { deps: d, switches, reads } = deps();
     const say = async (text: string) =>

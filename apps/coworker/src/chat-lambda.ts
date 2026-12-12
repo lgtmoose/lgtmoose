@@ -32,7 +32,12 @@ import {
 } from "./deployed.js";
 import type { SpendExportRequest } from "./export-lambda.js";
 import { createSpendBudget } from "./model/index.js";
-import { announcingSwitch, createPauseSwitch, createSwitchAnnouncer } from "./pause/index.js";
+import {
+  announcingSwitch,
+  createChannelPauses,
+  createPauseSwitch,
+  createSwitchAnnouncer,
+} from "./pause/index.js";
 import { createTurnQueue } from "./queue/index.js";
 import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
@@ -108,6 +113,7 @@ interface ChatRuntime {
   readonly spendReport: SlackCommandDeps["spendReport"];
   readonly requestSpendExport: SlackCommandDeps["requestSpendExport"];
   readonly pauseSwitch: SlackCommandDeps["pauseSwitch"];
+  readonly channelPauses: SlackCommandDeps["channelPauses"];
   readonly capUsd: number;
   readonly admins: ReadonlySet<string>;
   /** The admin page's settings, or undefined when the chat secret has no Slack OAuth client. */
@@ -171,6 +177,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         spendReport: loaded.spendReport,
         requestSpendExport: loaded.requestSpendExport,
         pauseSwitch: loaded.pauseSwitch,
+        channelPauses: loaded.channelPauses,
         capUsd: loaded.capUsd,
         admins: loaded.admins,
       });
@@ -278,6 +285,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     spendReport: () => budget.report(),
     requestSpendExport,
     pauseSwitch,
+    channelPauses: createChannelPauses(pool),
     capUsd: config.monthlyCapUsd,
     admins: new Set(config.admins),
     admin:
