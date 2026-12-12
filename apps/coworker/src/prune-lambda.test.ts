@@ -1,0 +1,90 @@
+import type pg from "pg";
+import { describe, expect, it, vi } from "vitest";
+
+import { createPruneHandler, type PruneDeps } from "./prune-lambda.js";
+
+const now = new Date("2027-01-04T09:00:00.000Z");
+
+function deps(config: unknown, deleted: number[] = [3, 7]) {
+  const statements: { sql: string; before: Date }[] = [];
+  let ended = false;
+  const remaining = [...deleted];
+  const all: PruneDeps = {
+    env: {
+      COWORKER_DATABASE_SECRET_ARN: "arn:db",
+      COWORKER_DATABASE_NAME: "coworker",
+      COWORKER_CONFIG: JSON.stringify(config),
+    },
+    readSecret: async () =>
+      JSON.stringify({ host: "db", port: 5432, username: "u", password: "p" }),
+    makePool: () =>
+      ({
+        on: () => undefined,
+        query: async (sql: string, values: [Date, number]) => {
+          statements.push({
+            sql: sql.trim().split(/\s+/).slice(0, 3).join(" "),
+            before: values[0],
+          });
+          return { rowCount: remaining.shift() ?? 0 };
+        },
+        end: async () => {
+          ended = true;
+        },
+      }) as unknown as pg.Pool,
+    now: () => now,
+  };
+  return { all, statements, ended: () => ended };
+}
+
+describe("createPruneHandler", () => {
+  it("deletes expired runs and audit rows past the configured retention, then closes its pool", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { all, statements, ended } = deps({ auditRetentionDays: 30 });
+    await expect(createPruneHandler(all)()).resolves.toEqual({ runs: 3, auditRows: 7 });
+    expect(statements.map((s) => s.sql)).toEqual([
+      "delete from coworker_runs",
+      "delete from coworker_tool_audit",
+    ]);
+    expect(statements[0]?.before).toEqual(now);
+    expect(statements[1]?.before).toEqual(new Date("2026-12-05T09:00:00.000Z"));
+    expect(ended()).toBe(true);
+    log.mockRestore();
+  });
+
+  it("keeps a year of audit rows by default", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { all, statements } = deps({});
+    await createPruneHandler(all)();
+    expect(statements.find((s) => s.sql.endsWith("coworker_tool_audit"))?.before).toEqual(
+      new Date("2026-01-04T09:00:00.000Z"),
+    );
+    log.mockRestore();
+  });
+
+  it("throws, and closes its pool, when a delete fails", async () => {
+    const { all } = deps({});
+    let ended = false;
+    const failing: PruneDeps = {
+      ...all,
+      makePool: () =>
+        ({
+          on: () => undefined,
+          query: async () => {
+            throw new Error("database down");
+          },
+          end: async () => {
+            ended = true;
+          },
+        }) as unknown as pg.Pool,
+    };
+    await expect(createPruneHandler(failing)()).rejects.toThrow("database down");
+    expect(ended).toBe(true);
+  });
+
+  it("throws when its environment is incomplete", async () => {
+    const { all } = deps({});
+    await expect(
+      createPruneHandler({ ...all, env: { COWORKER_DATABASE_NAME: "coworker" } })(),
+    ).rejects.toThrow(/must be set/);
+  });
+});

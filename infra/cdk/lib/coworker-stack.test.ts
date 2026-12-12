@@ -141,7 +141,14 @@ describe("the coworker stack", () => {
   it("gives the worker its settings, the chat secret and time for the longest turn", () => {
     const template = Template.fromStack(on.coworker!);
     const workers = template.findResources("AWS::Lambda::Function", {
-      Properties: { Environment: { Variables: { COWORKER_CONFIG: Match.anyValue() } } },
+      Properties: {
+        Environment: {
+          Variables: {
+            COWORKER_CONFIG: Match.anyValue(),
+            COWORKER_CHAT_SECRET_ARN: Match.anyValue(),
+          },
+        },
+      },
     });
     expect(Object.keys(workers)).toHaveLength(1);
     const worker = Object.values(workers)[0] as {
@@ -200,6 +207,27 @@ describe("the coworker stack", () => {
     // The endpoint may send to the turn queue; only the worker reads it.
     const policies = JSON.stringify(template.findResources("AWS::IAM::Policy"));
     expect(policies).toContain("sqs:SendMessage");
+  });
+
+  it("prunes the gateway's records once a day, with the configured retention", () => {
+    const template = Template.fromStack(on.coworker!);
+    template.hasResourceProperties("AWS::Scheduler::Schedule", {
+      ScheduleExpression: "rate(1 day)",
+      Target: Match.objectLike({ RetryPolicy: Match.objectLike({ MaximumRetryAttempts: 2 }) }),
+    });
+    const prunes = template.findResources("AWS::Lambda::Function", {
+      Properties: {
+        Timeout: 300,
+        Environment: { Variables: { COWORKER_CONFIG: Match.anyValue() } },
+      },
+    });
+    expect(Object.keys(prunes)).toHaveLength(1);
+    const variables = (
+      Object.values(prunes)[0] as {
+        Properties: { Environment: { Variables: Record<string, string> } };
+      }
+    ).Properties.Environment.Variables;
+    expect(JSON.parse(variables.COWORKER_CONFIG!)).toMatchObject({ auditRetentionDays: 365 });
   });
 
   it("lets the worker call Claude in Amazon Bedrock only when the config picks Bedrock", () => {

@@ -12,9 +12,17 @@ describe("coworkerSchema", () => {
     expect(coworkerSchema.parse({})).toMatchObject({
       enabled: false,
       monthlyCapUsd: 100,
+      auditRetentionDays: 365,
       sources: [],
       allowedTools: [],
     });
+  });
+
+  it("keeps the audit log between a day and 100 years, in whole days", () => {
+    expect(coworkerSchema.safeParse({ auditRetentionDays: 30 }).success).toBe(true);
+    for (const days of [0, 36_501, 1.5]) {
+      expect(coworkerSchema.safeParse({ auditRetentionDays: days }).success).toBe(false);
+    }
   });
 
   it("fills the model's defaults: the team's API key, medium effort", () => {
