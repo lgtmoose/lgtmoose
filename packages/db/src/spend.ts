@@ -52,7 +52,10 @@ export interface SpendSnapshot {
   dayUsd?: number;
   repoMonthUsd: number;
   monthUsd: number;
-  /** The deployment's average settled cost per batch over 30 days, once it has enough. */
+  /**
+   * The deployment's average settled cost per review batch over 30 days, once it has enough. A
+   * row settled without its review batches' cost (`SettledReview`) counts all its batches.
+   */
   averageBatchUsd: number | undefined;
 }
 
@@ -74,6 +77,12 @@ export interface SpendReservation {
   batches: number;
   /** The batches it dispatches, for settling the run where post never did. */
   dispatched?: readonly DispatchedBatchRow[];
+}
+
+/** What a run's review batches cost, apart from its other batches (NIC-1672). */
+export interface SettledReview {
+  costUsd: number;
+  batches: number;
 }
 
 /** An unsettled reservation, for the reconciler to settle. */
@@ -110,10 +119,12 @@ async function snapshotOf(
         eq(spendLedger.kind, MODEL),
       ),
     );
+  // A row settled with its review batches' cost counts only those (NIC-1672), so cheap fast-tier
+  // batches don't pull a review batch's estimate down; one settled without them counts whole.
   const [history] = await db
     .select({
-      cost: sql<string>`coalesce(sum(${spendLedger.costUsd}), 0)`,
-      batches: sql<number>`coalesce(sum(${spendLedger.batches}), 0)`,
+      cost: sql<string>`coalesce(sum(coalesce(${spendLedger.reviewCostUsd}, ${spendLedger.costUsd})), 0)`,
+      batches: sql<number>`coalesce(sum(coalesce(${spendLedger.reviewBatches}, ${spendLedger.batches})), 0)`,
     })
     .from(spendLedger)
     .where(
@@ -313,10 +324,13 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
     /**
      * Settles a run at what its batches reported, or a verify run at its runner task's time.
      * Repeating it (a retried post) writes the same cost again. Returns the run's reserved estimate and its row, or undefined without one.
+     * `review` is what its review batches cost, for the average (NIC-1672); `costUsd` stays the
+     * total the caps count. Without it the row keeps none, and averages over all its batches.
      */
     async settle(
       runId: string,
       costUsd: number,
+      review?: SettledReview,
     ): Promise<
       { repo: string; month: string; reservedUsd: number; wasSettled: boolean } | undefined
     > {
@@ -334,7 +348,13 @@ export function postgresSpend(db: Database, tenantId: string = DEFAULT_TENANT_ID
         if (before === undefined) return undefined;
         await tx
           .update(spendLedger)
-          .set({ costUsd: costUsd.toFixed(4), settled: true, updatedAt: sql`now()` })
+          .set({
+            costUsd: costUsd.toFixed(4),
+            reviewCostUsd: review === undefined ? null : review.costUsd.toFixed(4),
+            reviewBatches: review === undefined ? null : review.batches,
+            settled: true,
+            updatedAt: sql`now()`,
+          })
           .where(and(eq(spendLedger.tenantId, tenantId), eq(spendLedger.runId, runId)));
         return {
           repo: before.repo,

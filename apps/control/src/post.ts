@@ -1503,11 +1503,24 @@ async function settleAttempted(
     }
     if (dispatched.length === 0) {
       // Nothing the deployment paid for: settle at nothing, so the reservation doesn't count.
-      if (personal.size > 0) await spend.store.settle(runId, 0);
+      // No review batch of its own either, so it adds nothing to the average (NIC-1672).
+      if (personal.size > 0) await spend.store.settle(runId, 0, { costUsd: 0, batches: 0 });
       return;
     }
-    const costUsd = await runCost(deps.store, runId, dispatched, spend.budgets);
-    const settled = await spend.store.settle(runId, costUsd);
+    // The review batches' share apart (NIC-1672): a review batch's estimate is averaged from it,
+    // so the cheap fast-tier batches don't pull it down. The caps count the whole.
+    const reviewIndices = new Set(manifest.review.jobs.map((job) => job.index));
+    const reviewed = dispatched.filter((batch) => reviewIndices.has(batch.index));
+    const others = dispatched.filter((batch) => !reviewIndices.has(batch.index));
+    const [reviewUsd, othersUsd] = await Promise.all([
+      runCost(deps.store, runId, reviewed, spend.budgets),
+      runCost(deps.store, runId, others, spend.budgets),
+    ]);
+    const costUsd = reviewUsd + othersUsd;
+    const settled = await spend.store.settle(runId, costUsd, {
+      costUsd: reviewUsd,
+      batches: reviewed.length,
+    });
     if (settled === undefined) return;
     deps.log("spend settled", {
       runId,
