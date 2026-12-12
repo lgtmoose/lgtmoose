@@ -223,8 +223,8 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
 
     /**
      * The month so far: settled and open spend, the turn count, and the `top` channels and people
-     * that spent the most. Reads without the lock, so a turn that starts or ends meanwhile may be
-     * in one figure and not another.
+     * that spent the most. Reads without the lock, in one statement, so all the figures come from
+     * one snapshot and agree with each other.
      */
     async report(top = 5): Promise<SpendReport> {
       // One query, so a cold pool opens one connection (NIC-1644): Slack gives a slash command 3 s.
