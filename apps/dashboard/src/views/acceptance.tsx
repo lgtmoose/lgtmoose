@@ -11,7 +11,13 @@ export function loadAcceptance(): Promise<{ report: FeedbackReport | null }> {
 }
 
 /** Acceptance by rule category, from the reconciler's daily feedback report. */
-export function Acceptance({ report }: { report: FeedbackReport | null }): ReactNode {
+export function Acceptance({
+  report,
+  multiTenant,
+}: {
+  report: FeedbackReport | null;
+  multiTenant?: boolean | undefined;
+}): ReactNode {
   if (report === null) {
     return (
       <>
@@ -20,11 +26,15 @@ export function Acceptance({ report }: { report: FeedbackReport | null }): React
       </>
     );
   }
+  const scopeLead =
+    multiTenant === true
+      ? "Across your organization's repositories"
+      : "Across every repository LGTMoose reviews";
   return (
     <>
       <PageHeader
         title="Acceptance by rule category"
-        description={`Across every repository LGTMoose reviews, findings raised in the ${report.windowDays} days to ${when(report.generatedAt)}. Flagged: below ${percent(report.threshold)} with at least ${report.minSamples} answers.`}
+        description={`${scopeLead}, findings raised in the ${report.windowDays} days to ${when(report.generatedAt)}. Flagged: below ${percent(report.threshold)} with at least ${report.minSamples} answers.`}
       />
       {report.categories.length === 0 ? (
         <EmptyState title="No findings in the window" />

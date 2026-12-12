@@ -465,10 +465,12 @@ describe("DashboardStack", () => {
       expect(customPolicies).toContain("kms:Encrypt");
       expect(customPolicies).toContain("kms:GenerateDataKey*");
       expect(customPolicies).toContain("lgtmoose/tenant/*");
+      expect(customPolicies).toContain("lgtmoose/cloud/tenants/*/tickets/*");
       expect(customPolicies).toContain("sts:AssumeRole");
       expect(customPolicies).toContain("sts:ExternalId");
       expect(customPolicies).toContain("sqs:SendMessage");
       expect(apiRolePolicies()).not.toContain("lgtmoose/tenant/*");
+      expect(apiRolePolicies()).not.toContain("lgtmoose/cloud/tenants/*/tickets/*");
       expect(apiRolePolicies()).not.toContain("sts:AssumeRole");
       expect(apiRolePolicies()).not.toContain("kms:Encrypt");
       customTemplate.hasResourceProperties("AWS::CloudFront::Function", {

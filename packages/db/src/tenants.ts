@@ -580,10 +580,12 @@ export async function listActiveInstallationTenants<
   );
 }
 
-/** Per-tenant daily & monthly review budget caps (`NIC-1552`). Undefined means uncapped. */
+/** Per-tenant daily, monthly, per-repo, and overage budget caps (`NIC-1552`, `NIC-1566`). */
 export interface TenantBudgetCaps {
   dailyUsd?: number | undefined;
   monthlyUsd?: number | undefined;
+  perRepoMonthlyUsd?: number | undefined;
+  overageCapUsd?: number | undefined;
   dailyReviewUnits?: number | undefined;
   monthlyReviewUnits?: number | undefined;
 }
@@ -629,11 +631,15 @@ export function resolveTenantBudgets(input: {
     tenantMonthly === undefined
       ? undefined
       : minDefined(tenantMonthly, validNonNegative(input.deployBudgets?.monthlyUsd));
+  const perRepoMonthlyUsd = validNonNegative(limits.perRepoMonthlyUsd) ?? base.perRepoMonthlyUsd;
+  const overageCapUsd = validNonNegative(limits.overageCapUsd) ?? base.overageCapUsd;
   const dailyReviewUnits = validNonNegative(limits.dailyReviewUnits) ?? base.dailyReviewUnits;
   const monthlyReviewUnits = validNonNegative(limits.monthlyReviewUnits) ?? base.monthlyReviewUnits;
   return {
     ...(dailyUsd === undefined ? {} : { dailyUsd }),
     ...(monthlyUsd === undefined ? {} : { monthlyUsd }),
+    ...(perRepoMonthlyUsd === undefined ? {} : { perRepoMonthlyUsd }),
+    ...(overageCapUsd === undefined ? {} : { overageCapUsd }),
     ...(dailyReviewUnits === undefined ? {} : { dailyReviewUnits }),
     ...(monthlyReviewUnits === undefined ? {} : { monthlyReviewUnits }),
   };

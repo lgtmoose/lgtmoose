@@ -103,8 +103,10 @@ export async function effectiveBudgets(deps: DashboardDeps): Promise<Budgets> {
 
 /** The tiers priced for another model (`tierPriceWarnings`) in the effective settings, read now. */
 export async function effectivePriceWarnings(deps: DashboardDeps): Promise<TierPriceWarning[]> {
-  const overrides = deps.settings === undefined ? [] : await deps.settings.list();
-  return priceWarningsWith(fileConfig(deps), asMap(overrides), isCloudSettings(deps));
+  const rows = deps.settings === undefined ? [] : await deps.settings.list();
+  const file = await fileConfigForTenant(deps);
+  const overrides = filterTicketOverridesWhenInactive(deps, file, asMap(rows));
+  return priceWarningsWith(file, overrides, isCloudSettings(deps));
 }
 
 /** `tierPriceWarnings` for the file with these overrides; none when they're invalid. */
@@ -121,6 +123,21 @@ function asMap(rows: readonly { key: string; value: unknown }[]): Record<string,
   return Object.fromEntries(rows.map((row) => [row.key, row.value]));
 }
 
+/**
+ * In Cloud mode (`activeTickets` defined), removing Linear leaves `file.tickets` unset; strip any
+ * leftover `tickets.*` overrides before schema validation so `/api/settings` stays 200 OK.
+ */
+function filterTicketOverridesWhenInactive(
+  deps: DashboardDeps,
+  file: Record<string, unknown>,
+  overrides: Record<string, unknown>,
+): Record<string, unknown> {
+  if (deps.activeTickets === undefined || file.tickets !== undefined) return overrides;
+  return Object.fromEntries(
+    Object.entries(overrides).filter(([key]) => !key.startsWith("tickets.")),
+  );
+}
+
 /** The person's highest role in the allowed orgs. */
 async function roleOf(deps: DashboardDeps, asker: Asker): Promise<"admin" | "member" | "none"> {
   let best: "admin" | "member" | "none" = "none";
@@ -132,11 +149,20 @@ async function roleOf(deps: DashboardDeps, asker: Asker): Promise<"admin" | "mem
   return best;
 }
 
+async function fileConfigForTenant(deps: DashboardDeps) {
+  const base = fileConfig(deps);
+  if (deps.activeTickets === undefined) return base;
+  const active = await deps.activeTickets();
+  if (active === undefined) return base;
+  return { ...base, tickets: { provider: "linear", teamKeys: active.teamKeys } };
+}
+
 async function listSettings(deps: DashboardDeps, store: SettingsStore): Promise<DashboardResponse> {
   const cloud = isCloudSettings(deps);
   const rows = await store.list();
-  const overrides = asMap(rows);
-  const applied = applyRuntimeSettings(fileConfig(deps), overrides, { cloud });
+  const file = await fileConfigForTenant(deps);
+  const overrides = filterTicketOverridesWhenInactive(deps, file, asMap(rows));
+  const applied = applyRuntimeSettings(file, overrides, { cloud });
   if (!applied.success) {
     // An override a later release's schema refuses: zod's message names it, so an owner can
     // remove it, which is never refused. `stored` lists the overrides of current settings, for
@@ -147,7 +173,6 @@ async function listSettings(deps: DashboardDeps, store: SettingsStore): Promise<
       stored: keys.filter(isRuntimeSettingKey),
     });
   }
-  const file = fileConfig(deps);
   return json(200, {
     priceWarnings: tierPriceWarnings(applied.config),
     settings: runtimeSettingKeys(file, { cloud }).map((key) => {
@@ -199,7 +224,7 @@ async function changeSetting(
     }
     if (value === undefined) return json(400, { error: 'give the new value as {"value": …}' });
   }
-  const file = fileConfig(deps);
+  const file = await fileConfigForTenant(deps);
   const refused = body === undefined ? undefined : runtimeSettingRefusal(file, key, { cloud });
   if (refused !== undefined) return json(400, { error: refused });
   const fromFile = applyRuntimeSettings(file, {}, { cloud });
@@ -209,11 +234,12 @@ async function changeSetting(
   let afterOverrides: Record<string, unknown> = {};
   const who = { login: asker.login, source };
   const changed = await store.change(key, value, who, (overrides) => {
-    afterOverrides = overrides;
+    const activeOverrides = filterTicketOverridesWhenInactive(deps, file, overrides);
+    afterOverrides = activeOverrides;
     // A removal is never refused: it only brings back the file's value, and checking the other
     // overrides would keep one a later release made invalid from ever being removed.
     if (value === undefined) return undefined;
-    const applied = applyRuntimeSettings(file, overrides, { cloud });
+    const applied = applyRuntimeSettings(file, activeOverrides, { cloud });
     if (!applied.success) return applied.message;
     after = settingAt(applied.config, key);
     return undefined;

@@ -1623,3 +1623,56 @@ export const priorityReviewQueue = pgTable(
       .where(sql`${t.status} = 'queued'`),
   ],
 );
+
+/**
+ * Per-tenant Linear ticket integration metadata (`NIC-1566`). Plaintext API keys are stored
+ * KMS-sealed in AWS Secrets Manager under `lgtmoose/cloud/tenants/<tenantId>/tickets/linear`.
+ */
+export const tenantTicketCredentials = pgTable(
+  "tenant_ticket_credentials",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
+    provider: text("provider", { enum: ["linear"] })
+      .notNull()
+      .default("linear"),
+    secretArn: text("secret_arn").notNull(),
+    keyLast4: text("key_last4").notNull(),
+    teamKeys: jsonb("team_keys").$type<string[]>().notNull().default([]),
+    status: text("status", { enum: ["active", "paused", "removed"] })
+      .notNull()
+      .default("active"),
+    updatedBy: text("updated_by"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("tenant_ticket_credentials_tenant_provider_key").on(t.tenantId, t.provider),
+    index("tenant_ticket_credentials_tenant_status_idx").on(t.tenantId, t.status),
+  ],
+);
+
+/**
+ * Organization member directory and Cloud dashboard role assignments (`NIC-1566`). Synced at
+ * GitHub OAuth sign-in after verifying active GitHub org membership; role edits cannot demote
+ * the sole remaining organization owner.
+ */
+export const tenantMembers = pgTable(
+  "tenant_members",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
+    githubUserId: bigint("github_user_id", { mode: "number" }).notNull(),
+    login: text("login").notNull(),
+    githubRole: text("github_role", { enum: ["owner", "member"] }).notNull(),
+    dashboardRole: text("dashboard_role", { enum: ["owner", "member"] }).notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedBy: text("updated_by"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("tenant_members_tenant_user_key").on(t.tenantId, t.githubUserId),
+    index("tenant_members_tenant_login_idx").on(t.tenantId, t.login),
+  ],
+);

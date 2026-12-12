@@ -46,9 +46,11 @@ import {
   tenantByoCredentials,
   tenantDeletions,
   tenantExports,
+  tenantMembers,
   tenantPoolAllowances,
   tenantPoolSubUsage,
   tenantRepositories,
+  tenantTicketCredentials,
   tenants,
   verifyRuns,
 } from "./schema.js";
@@ -103,9 +105,11 @@ const TENANT_TABLES = [
   "tenant_byo_credentials",
   "tenant_deletions",
   "tenant_exports",
+  "tenant_members",
   "tenant_pool_allowances",
   "tenant_pool_sub_usage",
   "tenant_repositories",
+  "tenant_ticket_credentials",
   "verify_runs",
 ] as const;
 
@@ -496,6 +500,24 @@ async function seedTenantData(db: Database, tenantId: string, tag: "a" | "b"): P
       })
       .returning({ id: tenantByoCredentials.id });
     if (tByo === undefined) throw new Error("missing tenant_byo_credentials row");
+
+    await tx.insert(tenantTicketCredentials).values({
+      tenantId,
+      provider: "linear",
+      secretArn: `arn:aws:secretsmanager:us-east-1:123:secret:lgtmoose/cloud/tenants/${tenantId}/tickets/linear`,
+      keyLast4: `000${num}`,
+      teamKeys: ["ENG"],
+      status: "active",
+      updatedBy: `user-${tag}`,
+    });
+
+    await tx.insert(tenantMembers).values({
+      tenantId,
+      githubUserId: num,
+      login: `user-${tag}`,
+      githubRole: "owner",
+      dashboardRole: "owner",
+    });
 
     const [tPoolAllowance] = await tx
       .insert(tenantPoolAllowances)
@@ -1760,9 +1782,30 @@ describe.skipIf(adminUrl === undefined)(
                 jobPayload: {},
               }),
           ],
+          [
+            "tenant_ticket_credentials",
+            () =>
+              tx.insert(tenantTicketCredentials).values({
+                tenantId: TENANT_B,
+                provider: "linear",
+                secretArn: `arn:aws:secretsmanager:us-east-1:123:secret:lgtmoose/cloud/tenants/${TENANT_B}/tickets/linear`,
+                keyLast4: "evil",
+              }),
+          ],
+          [
+            "tenant_members",
+            () =>
+              tx.insert(tenantMembers).values({
+                tenantId: TENANT_B,
+                githubUserId: 99999,
+                login: "evil",
+                githubRole: "member",
+                dashboardRole: "member",
+              }),
+          ],
         ];
 
-        expect(crossInserts).toHaveLength(35);
+        expect(crossInserts).toHaveLength(37);
         for (const [table, insertOp] of crossInserts) {
           // Use a savepoint per statement so an expected RLS error doesn't abort the outer transaction.
           await tx.execute(sql`savepoint rls_insert_check`);

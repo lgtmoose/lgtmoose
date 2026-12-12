@@ -101,9 +101,11 @@ describe.skipIf(adminUrl === undefined)("runMigrations on Postgres", () => {
       "tenant_byo_credentials",
       "tenant_deletions",
       "tenant_exports",
+      "tenant_members",
       "tenant_pool_allowances",
       "tenant_pool_sub_usage",
       "tenant_repositories",
+      "tenant_ticket_credentials",
       "tenants",
       "verify_runs",
     ]);

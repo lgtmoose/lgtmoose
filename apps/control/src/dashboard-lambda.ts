@@ -11,7 +11,14 @@ import {
   isCloudModeEnv,
   readChainConfig,
 } from "@lgtmoose/config";
-import { DEFAULT_TENANT_ID, listActiveInstallationTenants, postgresSettings } from "@lgtmoose/db";
+import {
+  DEFAULT_TENANT_ID,
+  getActiveTenantTicketCredential,
+  getTenantMemberDashboardRole,
+  listActiveInstallationTenants,
+  postgresSettings,
+  upsertTenantMemberOnLogin,
+} from "@lgtmoose/db";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { secretsManagerPersonStore } from "@lgtmoose/person-credentials";
 import { scopeArtifactKey } from "@lgtmoose/pipeline";
@@ -23,12 +30,14 @@ import { deriveByoExternalId, drizzleByoDashboardService } from "./dashboard-byo
 import { githubDashboard } from "./dashboard-github.js";
 import { fromHttpApiEvent, json, toHttpApiResult, type HttpApiEvent } from "./dashboard-http.js";
 import { drizzleOnboardingService, sqsOnboardingReviewQueue } from "./dashboard-onboarding.js";
+import { drizzleOrgSettingsService } from "./dashboard-org-settings.js";
 import { createMemoryTenantRateLimiter } from "./dashboard-rate-limit.js";
 import { drizzleDashboardStore } from "./dashboard-store.js";
 import { drizzleWaitingStore } from "./dashboard-waiting.js";
 import { drizzleTenantDeletionService } from "./dsar-deletion.js";
 import { s3TenantExports } from "./s3-store.js";
 import { drizzleTenantExportService } from "./tenant-exports.js";
+import { awsTicketSecretStore } from "./ticket-credentials.js";
 import {
   drizzleContributorStore,
   providerViews,
@@ -271,6 +280,9 @@ function dashboardDeps(): Promise<DashboardDeps> {
         : sqsOnboardingReviewQueue(new SQSClient({}), jobQueueUrl);
     const byoSecretStore =
       env.multiTenant === true ? awsByoSecretStore({ secrets, kms, kmsKeyId }) : undefined;
+    const ticketSecrets =
+      env.multiTenant === true ? awsTicketSecretStore({ secrets, kms, kmsKeyId }) : undefined;
+    const billingUrl = process.env.CLOUD_BILLING_URL?.trim() || undefined;
     const tenantExportsFor = (tenantId: string) =>
       drizzleTenantExportService({
         db,
@@ -300,6 +312,20 @@ function dashboardDeps(): Promise<DashboardDeps> {
         ...(enqueueSampleReview === undefined ? {} : { enqueueSampleReview }),
         log,
       });
+    const orgSettingsFor = (tenantId: string) =>
+      drizzleOrgSettingsService({
+        db,
+        tenantId,
+        ...(env.multiTenant === true ? { multiTenant: true } : {}),
+        settings: postgresSettings(db, tenantId),
+        ...(ticketSecrets === undefined ? {} : { ticketSecrets }),
+        ...(billingUrl === undefined ? {} : { billingUrl }),
+        log,
+      });
+    const activeTicketsFor = (tenantId: string) => async () => {
+      const active = await getActiveTenantTicketCredential(db, tenantId, "linear");
+      return active === undefined ? undefined : { teamKeys: active.teamKeys };
+    };
     const scopedTenantDeps = (
       tenantId: string,
     ): ReturnType<NonNullable<DashboardDeps["tenantDeps"]>> => ({
@@ -317,6 +343,8 @@ function dashboardDeps(): Promise<DashboardDeps> {
       exports: tenantExportsFor(tenantId),
       deletions: tenantDeletionsFor(tenantId),
       onboarding: onboardingFor(tenantId),
+      orgSettings: orgSettingsFor(tenantId),
+      activeTickets: activeTicketsFor(tenantId),
       ...(byoSecretStore === undefined
         ? {}
         : {
@@ -348,6 +376,18 @@ function dashboardDeps(): Promise<DashboardDeps> {
                 const active = await listActiveInstallationTenants(db);
                 return active.some((tenant) => tenant.tenantId === tenantId);
               },
+              syncMemberLogin: async (member: {
+                tenantId: string;
+                githubUserId: number;
+                login: string;
+                githubRole: "owner" | "member";
+                now: Date;
+              }) => {
+                const row = await upsertTenantMemberOnLogin(db, member.tenantId, member);
+                return row.dashboardRole;
+              },
+              effectiveMemberRole: (tenantId: string, githubUserId: number) =>
+                getTenantMemberDashboardRole(db, tenantId, githubUserId),
             },
             rateLimiter: createMemoryTenantRateLimiter(),
           }
@@ -371,6 +411,8 @@ function dashboardDeps(): Promise<DashboardDeps> {
       exports: tenantExportsFor(DEFAULT_TENANT_ID),
       deletions: tenantDeletionsFor(DEFAULT_TENANT_ID),
       onboarding: onboardingFor(DEFAULT_TENANT_ID),
+      orgSettings: orgSettingsFor(DEFAULT_TENANT_ID),
+      activeTickets: activeTicketsFor(DEFAULT_TENANT_ID),
       async oauthClient() {
         if (oauth !== undefined) return oauth;
         try {

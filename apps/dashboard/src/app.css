@@ -2523,3 +2523,24 @@ td .badge {
 .welcome-sample-link {
   margin: 0;
 }
+
+/* Cloud organization settings sections (NIC-1566). */
+.org-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.org-caps-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-3);
+}
+
+.org-plan-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}

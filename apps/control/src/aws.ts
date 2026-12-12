@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
+import { KMSClient } from "@aws-sdk/client-kms";
 import { S3Client } from "@aws-sdk/client-s3";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
@@ -42,7 +43,7 @@ import {
   withTenant,
   type Database,
 } from "@lgtmoose/db";
-import { budgetsSchema, type Budgets, type RuntimeConfig } from "@lgtmoose/config";
+import { budgetsSchema, isCloudModeEnv, type Budgets, type RuntimeConfig } from "@lgtmoose/config";
 import { cloneAtSha, githubCloneUrl } from "@lgtmoose/git";
 import { githubPullReader } from "@lgtmoose/pipeline";
 import { graphQlThreadReader, resolveReviewThread } from "./threads.js";
@@ -84,6 +85,7 @@ import { databaseTls } from "./database.js";
 import { retiredSinceFullReview, unpostedShadow } from "./shadow-findings.js";
 import type { ControlEnv, EmbeddingsSettings, TicketSettings } from "./env.js";
 import { ticketSourceFor } from "./tickets.js";
+import { readTenantTicketSecret, resolveRunTicketSettings } from "./ticket-credentials.js";
 import { embedderFor, learningsRetriever } from "./learnings.js";
 import type { ControlDeps, FindingStore, RunRecord, RunStore, TaskTokens } from "./ports.js";
 import { collaboratorPermission, orgRole } from "./github-access.js";
@@ -92,7 +94,6 @@ import { assumeTenantRole, s3ArtifactStore } from "./s3-store.js";
 import { drizzleChecksWaits } from "./dispatch-aws.js";
 import { drizzleNamedCheckStore } from "./named-checks-aws.js";
 import { drizzleVerifyFindingStore, drizzleVerifyRunStore } from "./verify-runs-aws.js";
-import { runtimeWithOverrides, ticketsWith } from "./runtime-settings.js";
 
 export { s3ArtifactStore };
 
@@ -1529,7 +1530,16 @@ export async function awsControlDeps(
   const db = drizzle({ client: pool });
   // Runtime settings (NIC-1408): read once, as the task starts, so a change applies to the next.
   const overrides = await readSettingOverrides(db as unknown as Database, tenantId);
-  const runtime = runtimeWithOverrides(options.runtimeFile, overrides);
+  const cloud = isCloudModeEnv(process.env) || tenantId !== DEFAULT_TENANT_ID;
+  const resolvedTickets = await resolveRunTicketSettings({
+    db: db as unknown as Parameters<typeof resolveRunTicketSettings>[0]["db"],
+    tenantId,
+    cloud,
+    deployTickets: options.tickets,
+    runtimeFile: options.runtimeFile,
+    overrides,
+  });
+  const runtime = resolvedTickets.runtime;
   const rawRulepacks = overrides["onboarding.rulepacks"];
   const defaultRulepacks = Array.isArray(rawRulepacks)
     ? rawRulepacks.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
@@ -1554,8 +1564,12 @@ export async function awsControlDeps(
       return SecretString;
     },
   });
+  const kms = resolvedTickets.tenantSecretUsed ? new KMSClient({}) : undefined;
   // Ticket coverage: the provider's key is read here, in the control task, on first use only.
-  const tickets = ticketSourceFor(ticketsWith(options.tickets, runtime), async (arn) => {
+  const tickets = ticketSourceFor(resolvedTickets.ticketSettings, async (arn) => {
+    if (resolvedTickets.tenantSecretUsed) {
+      return readTenantTicketSecret({ secrets, kms, tenantId, secretArn: arn });
+    }
     const { SecretString } = await secrets.send(new GetSecretValueCommand({ SecretId: arn }));
     if (!SecretString) throw new Error(`Secret ${arn} has no string value.`);
     return SecretString;

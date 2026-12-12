@@ -315,4 +315,84 @@ describe("the simpler pages", () => {
     expect(screen.getByText("No feedback report yet")).toBeTruthy();
     expect(screen.getByText("The reconciler writes one each day.")).toBeTruthy();
   });
+
+  it("renders Cloud allowance, burst headroom, live review queue, and organization copy in Cloud mode (NIC-1566, NIC-1067)", () => {
+    renderPage(
+      <Usage
+        days={30}
+        providers={[]}
+        cooldowns={[]}
+        multiTenant={true}
+        spend={{
+          month: "2026-12",
+          caps: { monthlyUsd: 300, overageCapUsd: 100 },
+          deploymentUsd: 45,
+          repos: [{ repo: "acme/api", usd: 45 }],
+        }}
+        cloud={{
+          plan: "pro",
+          allowance: {
+            billingPeriod: "2026-12",
+            monthlyUnitsLimit: 500,
+            monthlyUnitsUsed: 120,
+            monthlyUnitsReserved: 10,
+            monthlyUnitsRemaining: 370,
+            resetsAt: "2027-01-01T00:00:00Z",
+          },
+          burst: {
+            capacity: 100,
+            usedToday: 25,
+            reserved: 10,
+            remaining: 75,
+            isWorkingDay: true,
+            resetsAt: "2026-12-15T00:00:00Z",
+          },
+          concurrency: { active: 2, limit: 4 },
+          queue: [
+            {
+              id: "q1",
+              repo: "acme/api",
+              prNumber: 77,
+              headSha: "a".repeat(40),
+              lane: 1,
+              laneLabel: "Human command",
+              position: 1,
+              estimatedWaitSeconds: 45,
+              estimatedStartAt: "2026-12-14T15:00:45Z",
+              status: "queued",
+              actor: "alice",
+              enqueuedAt: "2026-12-14T15:00:00Z",
+            },
+          ],
+          activeContributors: { billingPeriod: "2026-12", count: 8 },
+        }}
+      />,
+    );
+    expect(screen.getByText("Your organization")).toBeTruthy();
+    expect(screen.queryByText("The whole deployment")).toBeNull();
+    expect(screen.getByText("370 left")).toBeTruthy();
+    expect(screen.getByText("75 left")).toBeTruthy();
+    expect(screen.getByText("2 / 4")).toBeTruthy();
+    expect(screen.getByText("8")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "acme/api#77" })).toBeTruthy();
+    expect(screen.getByText("Human command")).toBeTruthy();
+    expect(screen.getByText("#1")).toBeTruthy();
+    expect(screen.getByText(/overage cap \$100\.00/)).toBeTruthy();
+
+    cleanup();
+    renderPage(
+      <Acceptance
+        multiTenant={true}
+        report={{
+          generatedAt: "2026-12-14T00:00:00Z",
+          windowDays: 30,
+          threshold: 0.5,
+          minSamples: 5,
+          categories: [],
+          declined: [],
+        }}
+      />,
+    );
+    expect(screen.getByText(/Across your organization's repositories/)).toBeTruthy();
+  });
 });

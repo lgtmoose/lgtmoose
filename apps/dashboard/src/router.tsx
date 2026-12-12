@@ -75,9 +75,9 @@ async function loadPage(
     case "learnings":
       return <Learnings status={route.status} {...await loadLearnings(route.status)} />;
     case "usage":
-      return <Usage {...await loadUsage()} />;
+      return <Usage {...await loadUsage()} multiTenant={me.multiTenant === true} />;
     case "acceptance":
-      return <Acceptance {...await loadAcceptance()} />;
+      return <Acceptance {...await loadAcceptance()} multiTenant={me.multiTenant === true} />;
     case "bootstrap":
       return <BootstrapPage data={await loadBootstrap()} />;
     case "contributors":
@@ -85,7 +85,10 @@ async function loadPage(
     case "settings":
       return (
         <SettingsPage
-          {...await loadSettings({ byo: me.multiTenant === true && owner })}
+          {...await loadSettings({
+            byo: me.multiTenant === true && owner,
+            org: me.multiTenant === true && owner,
+          })}
           owner={owner}
           login={me.login}
           onByoAlerts={onByoAlerts}
