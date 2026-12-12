@@ -151,9 +151,11 @@ describe("createExportHandler (NIC-1635)", () => {
 
 /**
  * The person jobs against a pool that records its statements: Ana has a confirmed email unless
- * `unconfirmed`. `fail` makes the database fail.
+ * `unconfirmed`. `fail` makes the database fail; `failSummary` makes the forget's summary DM fail.
  */
-function personDeps(options: { unconfirmed?: boolean; fail?: boolean } = {}) {
+function personDeps(
+  options: { unconfirmed?: boolean; fail?: boolean; failSummary?: boolean } = {},
+) {
   const calls: { method: string; body: Record<string, unknown> }[] = [];
   const uploads: string[] = [];
   const statements: { text: string; values: unknown[] }[] = [];
@@ -172,6 +174,13 @@ function personDeps(options: { unconfirmed?: boolean; fail?: boolean } = {}) {
   };
   const call = (async (method: string, body: Readonly<Record<string, unknown>>) => {
     calls.push({ method, body: { ...body } });
+    if (
+      options.failSummary === true &&
+      method === "chat.postMessage" &&
+      String(body.text).startsWith("I've forgotten")
+    ) {
+      throw new Error("slack is busy");
+    }
     if (method === "users.info") {
       return {
         ok: true,
@@ -270,6 +279,15 @@ describe("a person's export and forget (NIC-1698)", () => {
         }),
       },
     });
+  });
+
+  it("doesn't say nothing changed when only the summary after a forget fails", async () => {
+    const { all, calls, statements } = personDeps({ failSummary: true });
+    await expect(
+      createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0ANA"))),
+    ).resolves.toEqual(["failed"]);
+    expect(statements.map((s) => s.text.trim())).toContain("commit");
+    expect(calls.map((c) => c.body.text)).not.toContain(PERSON_FORGET_FAILED_TEXT);
   });
 
   it("tells the admin when a forget fails, rolls it back, and refuses someone not an admin", async () => {

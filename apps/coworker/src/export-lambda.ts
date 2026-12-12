@@ -162,7 +162,7 @@ export function createExportHandler(deps: ExportDeps) {
 /**
  * Runs `/coworker export` or `/coworker forget` for one person (NIC-1698). Never throws: a failure
  * is logged, and the admin is told when it can. A forget runs in one transaction, so a failure
- * changes nothing.
+ * before it commits changes nothing; a failed summary after it is only logged.
  */
 async function personJob(
   call: SlackCall,
@@ -182,10 +182,19 @@ async function personJob(
         subject: request.subject,
         ...result,
       });
-      await call("chat.postMessage", {
-        channel: request.userId,
-        text: forgetText(request.subject, result),
-      });
+      // The forget has committed: a failed summary must not reach the "nothing was changed" notice.
+      try {
+        await call("chat.postMessage", {
+          channel: request.userId,
+          text: forgetText(request.subject, result),
+        });
+      } catch (error) {
+        console.error(
+          "coworker: forgot a person but couldn't send the admin the summary",
+          errorText(error),
+        );
+        return "failed";
+      }
     } else {
       const record = await people.collect(request.subject, email);
       await sendFileByDm(call, upload, {

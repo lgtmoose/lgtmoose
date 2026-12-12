@@ -67,6 +67,7 @@ Each command is logged with the admin's and the person's user ids and the counts
 Not covered:
 
 - run records and turn jobs, which hold only Slack ids and expire within a day and a week;
+- the export queue and the logs, which hold only Slack ids and expire within an hour and within a week or a month (above); these commands add log lines with the person's user id;
 - a turn of theirs that is running during a forget, which can still write its own rows;
 - backups, which keep deleted rows for up to 7 days;
 - what Slack and the model provider keep.
