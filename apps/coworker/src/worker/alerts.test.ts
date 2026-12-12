@@ -25,14 +25,14 @@ describe("spendAlertText", () => {
 });
 
 describe("createSpendAlert", () => {
-  it("posts the highest percent reached to the channel, once", async () => {
+  it("logs every threshold reached, and posts one message naming the highest", async () => {
     const r = recorder();
     await createSpendAlert(r.call, { channel: "C0ALERTS", capUsd: 100, log: r.log })([75, 90]);
     expect(r.calls).toEqual([
       { method: "chat.postMessage", body: { channel: "C0ALERTS", text: spendAlertText(90, 100) } },
     ]);
     expect(r.logs).toEqual([
-      { message: "coworker: monthly spend alert", detail: { percent: 90, capUsd: 100 } },
+      { message: "coworker: monthly spend alert", detail: { percents: [75, 90], capUsd: 100 } },
     ]);
   });
 

@@ -17,9 +17,9 @@ export function spendAlertText(percent: number, capUsd: number): string {
 }
 
 /**
- * Sends the month's spend alerts (NIC-1491): logs each turn's alert and, when a channel is set,
- * posts it there. A turn's cost can pass both thresholds at once; one message then names the
- * higher. A failed post is logged, not thrown.
+ * Sends the month's spend alerts (NIC-1491). It logs every threshold a turn reached and, when a
+ * channel is set, posts one message there naming the highest: a turn's cost can pass both at
+ * once. A failed post is logged, not thrown.
  */
 export function createSpendAlert(
   call: SlackCall,
@@ -28,7 +28,7 @@ export function createSpendAlert(
   return async (percents) => {
     if (percents.length === 0) return;
     const percent = Math.max(...percents);
-    log("coworker: monthly spend alert", { percent, capUsd });
+    log("coworker: monthly spend alert", { percents: [...percents], capUsd });
     if (channel === undefined) return;
     try {
       await call("chat.postMessage", { channel, text: spendAlertText(percent, capUsd) });
