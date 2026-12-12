@@ -80,7 +80,7 @@ export const coworkerSchema = z
       .boolean()
       .default(false)
       .describe(
-        "Deploy the coworker stack (Lgtmoose-Coworker). It answers in Slack once its chat secret holds the Slack app's bot token, bot user id and signing secret, and the app sends its events and interactivity to the stack's SlackEventsUrl and SlackInteractionsUrl outputs. For `/coworker spend`, add a `/coworker` slash command whose request URL is the SlackCommandsUrl output.",
+        "Deploy the coworker stack (Lgtmoose-Coworker). Create its Slack app from the manifest the stack serves at its SlackAppManifestUrl output, which points the app's events, interactivity and `/coworker` command at the stack. It answers in Slack once its chat secret holds the Slack app's bot token, bot user id and signing secret.",
       ),
     model: coworkerModelSchema
       .optional()
