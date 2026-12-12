@@ -57,6 +57,7 @@ describe("providerUsageRows", () => {
         inputTokens: null,
         outputTokens: null,
         costUsd: null,
+        reviewUnits: 0,
         limitHit: true,
         fellBackTo: "api",
         details: {
@@ -73,6 +74,7 @@ describe("providerUsageRows", () => {
         inputTokens: 1200,
         outputTokens: 300,
         costUsd: "0.0421",
+        reviewUnits: 0,
         limitHit: false,
         fellBackTo: null,
         details: { outcome: "ok", tier: "standard", model: "sonnet", cacheReadTokens: 900 },
@@ -82,7 +84,7 @@ describe("providerUsageRows", () => {
 
   it("records no fallback when the last provider was limited too", () => {
     const [row] = providerUsageRows("run-1", "reviewer", attempts.slice(0, 1));
-    expect(row).toMatchObject({ limitHit: true, fellBackTo: null });
+    expect(row).toMatchObject({ limitHit: true, fellBackTo: null, reviewUnits: 0 });
   });
 });
 
@@ -110,9 +112,11 @@ describe("insertProviderUsage", () => {
       .select()
       .from(schema.providerUsage)
       .where(eq(schema.providerUsage.runId, runId));
-    expect(rows.map((r) => [r.providerId, r.limitHit, r.fellBackTo, r.costUsd])).toEqual([
-      ["plan", true, "api", null],
-      ["api", false, null, "0.0421"],
+    expect(
+      rows.map((r) => [r.providerId, r.limitHit, r.fellBackTo, r.costUsd, r.reviewUnits]),
+    ).toEqual([
+      ["plan", true, "api", null, 0],
+      ["api", false, null, "0.0421", 0],
     ]);
   });
 });
@@ -284,6 +288,113 @@ describe("batch attempts in provider_usage (NIC-1230)", () => {
       .where(eq(schema.providerUsage.runId, runId));
     expect(rows.filter((r) => r.personId === 583231)).toHaveLength(2);
     expect(rows).toHaveLength(4);
+  });
+
+  it("stores and aggregates reviewUnits alongside cost and tokens without double-counting (NIC-1555)", async () => {
+    const { runReviewUnits, summarizeProviderUsage } = await import("./usage.js");
+    const [pr] = await db
+      .insert(schema.pullRequests)
+      .values({
+        installationId: 2,
+        repo: "lgtmoose/units",
+        number: 7,
+        author: "alice",
+        headSha: "111",
+        baseSha: "000",
+      })
+      .returning();
+    const [run1] = await db
+      .insert(schema.reviewRuns)
+      .values({ pullRequestId: pr?.id ?? "", headSha: "111", kind: "first" })
+      .returning();
+    const [run2] = await db
+      .insert(schema.reviewRuns)
+      .values({ pullRequestId: pr?.id ?? "", headSha: "222", kind: "incremental" })
+      .returning();
+    const [skippedRun] = await db
+      .insert(schema.reviewRuns)
+      .values({
+        pullRequestId: pr?.id ?? "",
+        headSha: "333",
+        kind: "incremental",
+        status: "turned_away",
+      })
+      .returning();
+
+    await replaceBatchUsage(
+      db,
+      run1?.id ?? "",
+      batchUsageRows(run1?.id ?? "", [
+        {
+          index: 0,
+          role: "reviewer",
+          attempts: [
+            {
+              position: 0,
+              credential: { kind: "provider", providerId: "claude" },
+              outcome: "fell_back",
+              reason: "rate_limit",
+              reviewUnits: 0,
+              at,
+            },
+            {
+              position: 1,
+              credential: { kind: "provider", providerId: "bedrock" },
+              outcome: "reviewed",
+              reason: "reviewed",
+              usage: { inputTokens: 1000, outputTokens: 200, costUsd: 0.02 },
+              reviewUnits: 0.6,
+              at,
+            },
+          ],
+        },
+        {
+          index: 1,
+          role: "reviewer",
+          attempts: [
+            {
+              position: 0,
+              credential: { kind: "provider", providerId: "bedrock" },
+              outcome: "reviewed",
+              reason: "reviewed",
+              usage: { inputTokens: 800, outputTokens: 150, costUsd: 0.015 },
+              reviewUnits: 0.4,
+              at,
+            },
+          ],
+        },
+      ]),
+    );
+    await replaceBatchUsage(
+      db,
+      run2?.id ?? "",
+      batchUsageRows(run2?.id ?? "", [
+        {
+          index: 0,
+          role: "explainer",
+          attempts: [
+            {
+              position: 0,
+              credential: { kind: "provider", providerId: "claude" },
+              outcome: "reviewed",
+              reason: "reviewed",
+              usage: { inputTokens: 200, outputTokens: 50, costUsd: 0.002 },
+              reviewUnits: 0.1,
+              at,
+            },
+          ],
+        },
+      ]),
+    );
+
+    expect(await runReviewUnits(db, run1?.id ?? "")).toBe(1);
+    expect(await runReviewUnits(db, run2?.id ?? "")).toBe(0.1);
+    expect(await runReviewUnits(db, skippedRun?.id ?? "")).toBe(0);
+
+    const summary = await summarizeProviderUsage(db, new Date(0));
+    expect(summary.reviewUnits).toBeGreaterThanOrEqual(1.1);
+    expect(summary.byProvider.find((p) => p.providerId === "bedrock")?.reviewUnits).toBe(1);
+    expect(summary.byProvider.find((p) => p.providerId === "claude")?.reviewUnits).toBe(0.1);
   });
 });
 

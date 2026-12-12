@@ -26,12 +26,16 @@ export {
   batchUsageRows,
   replaceBatchUsage,
   insertProviderUsage,
+  runReviewUnits,
+  summarizeProviderUsage,
   type BatchCredentialAttempt,
   type BatchOutputUsage,
   providerUsageRows,
   type Database,
   type ProviderUsageAttempt,
   type ProviderUsageRow,
+  type ProviderUsageSummary,
+  type ProviderUsageTotals,
 } from "./usage.js";
 export {
   MIN_HISTORY_BATCHES,
