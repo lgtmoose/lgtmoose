@@ -69,6 +69,31 @@ function CloudHeadroomSection({ cloud }: { cloud: CloudUsageHeadroom }): ReactNo
             {`Distinct PR & commit authors in ${cloud.activeContributors.billingPeriod}.`}
           </p>
         </Card>
+        {cloud.overage === undefined ? undefined : (
+          <Card>
+            <p className="stat__label">Pay-as-you-go overage</p>
+            <p className="stat__value">
+              {cloud.overage.enabled ? money(cloud.overage.usdUsed) : "Off"}
+            </p>
+            {cloud.overage.enabled &&
+            cloud.overage.capUsd !== undefined &&
+            cloud.overage.capUsd > 0 ? (
+              <>
+                <Meter
+                  share={cloud.overage.usdUsed / cloud.overage.capUsd}
+                  label={`${percent(cloud.overage.usdUsed / cloud.overage.capUsd)} of overage cap`}
+                />
+                <p className="stat__caption">
+                  {`${count(Math.round(cloud.overage.unitsUsed * 10) / 10)} of ${count(cloud.overage.unitsCap ?? 0)} units (${money(cloud.overage.capUsd)} cap at ${money(cloud.overage.unitPriceUsd)}/unit)`}
+                </p>
+              </>
+            ) : (
+              <p className="stat__caption">
+                Hard stop at included monthly/burst allowance (opt-in disabled).
+              </p>
+            )}
+          </Card>
+        )}
       </div>
     </Section>
   );

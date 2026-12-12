@@ -427,15 +427,63 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
     expect(afterRemove.ticketSettings).toEqual({ provider: "none" });
 
     // Spend & overage caps save and propagate cleanly into GET /api/usage spend.caps.
+    // Enabling pay-as-you-go overage without a positive overageCapUsd is refused (400).
+    expect(
+      (
+        await call(ownerCookies, "POST", "/api/org/settings/spend", {
+          overageEnabled: true,
+        })
+      ).status,
+    ).toBe(400);
+
     const spendSave = await call(ownerCookies, "POST", "/api/org/settings/spend", {
       monthlyUsd: 300,
       perRepoMonthlyUsd: 75,
       overageCapUsd: 120,
+      overageEnabled: true,
     });
     expect(spendSave.status).toBe(200);
     expect(JSON.parse(spendSave.body)).toMatchObject({
-      spend: { monthlyUsd: 300, perRepoMonthlyUsd: 75, overageCapUsd: 120 },
+      spend: {
+        monthlyUsd: 300,
+        perRepoMonthlyUsd: 75,
+        overageCapUsd: 120,
+        overageEnabled: true,
+        overageUnitPriceUsd: 0.25,
+      },
     });
+    // Partial clear/zero while overage remains enabled is rejected (400).
+    expect(
+      (
+        await call(ownerCookies, "POST", "/api/org/settings/spend", {
+          overageCapUsd: null,
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await call(ownerCookies, "POST", "/api/org/settings/spend", {
+          overageCapUsd: 0,
+        })
+      ).status,
+    ).toBe(400);
+    // Turning overage off while clearing the cap succeeds, and re-enabling restores state for usage check.
+    expect(
+      (
+        await call(ownerCookies, "POST", "/api/org/settings/spend", {
+          overageEnabled: false,
+          overageCapUsd: null,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await call(ownerCookies, "POST", "/api/org/settings/spend", {
+          overageEnabled: true,
+          overageCapUsd: 120,
+        })
+      ).status,
+    ).toBe(200);
 
     // Member role updates block demoting the sole owner (409), and live role changes apply immediately to active cookies.
     expect(
@@ -487,7 +535,7 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
       ).status,
     ).toBe(409);
 
-    // Enqueue a priority review and verify GET /api/usage returns live Cloud allowance, burst, queue, and updated spend caps.
+    // Enqueue a priority review and verify GET /api/usage returns live Cloud allowance, burst, overage, queue, and updated spend caps.
     await enqueuePriorityReview(db as unknown as Parameters<typeof enqueuePriorityReview>[0], {
       tenantId: TENANT_A,
       lane: 1,
@@ -515,6 +563,14 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
         plan: "pro",
         allowance: { monthlyUnitsLimit: 500 },
         burst: { capacity: 100, isWorkingDay: true },
+        overage: {
+          enabled: true,
+          unitPriceUsd: 0.25,
+          capUsd: 120,
+          unitsCap: 480,
+          unitsUsed: 0,
+          usdUsed: 0,
+        },
         concurrency: { active: 0, limit: 4 },
         queue: [
           {

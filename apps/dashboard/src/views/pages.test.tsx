@@ -347,6 +347,16 @@ describe("the simpler pages", () => {
             isWorkingDay: true,
             resetsAt: "2026-12-15T00:00:00Z",
           },
+          overage: {
+            enabled: true,
+            unitPriceUsd: 0.25,
+            capUsd: 100,
+            unitsCap: 400,
+            unitsUsed: 50,
+            unitsReserved: 0,
+            unitsRemaining: 350,
+            usdUsed: 12.5,
+          },
           concurrency: { active: 2, limit: 4 },
           queue: [
             {
@@ -374,6 +384,8 @@ describe("the simpler pages", () => {
     expect(screen.getByText("75 left")).toBeTruthy();
     expect(screen.getByText("2 / 4")).toBeTruthy();
     expect(screen.getByText("8")).toBeTruthy();
+    expect(screen.getByText("$12.50")).toBeTruthy();
+    expect(screen.getByText(/50 of 400 units/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "acme/api#77" })).toBeTruthy();
     expect(screen.getByText("Human command")).toBeTruthy();
     expect(screen.getByText("#1")).toBeTruthy();

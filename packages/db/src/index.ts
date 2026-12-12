@@ -208,9 +208,12 @@ export {
   resolvePoolAllowanceConfig,
   roundUnits,
   settleExecutionPoolReservation,
+  settleExecutionPoolReservationDetailedInTx,
   settleExecutionPoolReservationInTx,
   settlePoolUnits,
   settleRunPoolReservation,
+  settleRunPoolReservationDetailed,
+  settleRunPoolReservationDetailedInTx,
   settleRunPoolReservationInTx,
   tryAcquirePoolDispatchSlot,
   updateQueuedCheckRunMetadata,
@@ -224,6 +227,8 @@ export {
   type PriorityLaneLabel,
   type PriorityQueueRow,
   type QueuedEntryEta,
+  type SettleExecutionPoolResult,
+  type SettlePoolUnitsResult,
   type TenantPoolAllowanceRow,
 } from "./pooled-queue.js";
 export {

@@ -1,9 +1,12 @@
 export {
   DEFAULT_BATCH_TOKENS,
+  DEFAULT_OVERAGE_UNIT_PRICE_USD,
   DEFAULT_TIER_PRICES,
   budgetsSchema,
   effectiveCaps,
   estimateCost,
+  overageUnitsFromCapUsd,
+  overageUsdFromUnits,
   repoBudgetsSchema,
   tierPrices,
   type Budgets,

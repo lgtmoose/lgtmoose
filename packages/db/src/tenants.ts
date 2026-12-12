@@ -585,6 +585,7 @@ export interface TenantBudgetCaps {
   dailyUsd?: number | undefined;
   monthlyUsd?: number | undefined;
   perRepoMonthlyUsd?: number | undefined;
+  overageEnabled?: boolean | undefined;
   overageCapUsd?: number | undefined;
   dailyReviewUnits?: number | undefined;
   monthlyReviewUnits?: number | undefined;
@@ -632,6 +633,8 @@ export function resolveTenantBudgets(input: {
       ? undefined
       : minDefined(tenantMonthly, validNonNegative(input.deployBudgets?.monthlyUsd));
   const perRepoMonthlyUsd = validNonNegative(limits.perRepoMonthlyUsd) ?? base.perRepoMonthlyUsd;
+  const overageEnabled =
+    typeof limits.overageEnabled === "boolean" ? limits.overageEnabled : undefined;
   const overageCapUsd = validNonNegative(limits.overageCapUsd) ?? base.overageCapUsd;
   const dailyReviewUnits = validNonNegative(limits.dailyReviewUnits) ?? base.dailyReviewUnits;
   const monthlyReviewUnits = validNonNegative(limits.monthlyReviewUnits) ?? base.monthlyReviewUnits;
@@ -639,6 +642,7 @@ export function resolveTenantBudgets(input: {
     ...(dailyUsd === undefined ? {} : { dailyUsd }),
     ...(monthlyUsd === undefined ? {} : { monthlyUsd }),
     ...(perRepoMonthlyUsd === undefined ? {} : { perRepoMonthlyUsd }),
+    ...(overageEnabled === undefined ? {} : { overageEnabled }),
     ...(overageCapUsd === undefined ? {} : { overageCapUsd }),
     ...(dailyReviewUnits === undefined ? {} : { dailyReviewUnits }),
     ...(monthlyReviewUnits === undefined ? {} : { monthlyReviewUnits }),

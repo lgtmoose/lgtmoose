@@ -447,6 +447,16 @@ export interface CloudUsageHeadroom {
     isWorkingDay: boolean;
     resetsAt: string;
   };
+  overage: {
+    enabled: boolean;
+    unitPriceUsd: number;
+    capUsd?: number;
+    unitsCap?: number;
+    unitsUsed: number;
+    unitsReserved: number;
+    unitsRemaining?: number;
+    usdUsed: number;
+  };
   concurrency: {
     active: number;
     limit: number;
@@ -488,6 +498,8 @@ export interface OrgSettingsSpendView {
   monthlyUsd?: number;
   perRepoMonthlyUsd?: number;
   overageCapUsd?: number;
+  overageEnabled: boolean;
+  overageUnitPriceUsd: number;
   dailyUsd?: number;
 }
 
