@@ -76,7 +76,7 @@ A forget that runs again, because the queue delivered it twice or an admin ran i
 
 ## Copies
 
-- **Backups.** The database is backed up daily, and can be restored to any time in the last 7 days. A row deleted or blanked today can't be restored after 7 days. To restore the start of that window, AWS keeps the daily backup taken just before it, so the row's bytes can stay in a backup for up to about a day more.
+- **Backups.** The database is backed up daily, and can be restored to any time in about the last 7 days. To restore the start of that window, AWS also keeps the daily backup taken just before the window starts. So a row deleted or blanked today can stay in a backup for up to about 8 days.
 - **Removing the coworker.** `lgtmoose destroy` keeps a final snapshot of the database until you delete it. `lgtmoose destroy --purge` doesn't keep one.
 - **In Slack.** These stay in Slack under your workspace's retention settings, after the coworker's own copy is gone:
   - the coworker's replies;
