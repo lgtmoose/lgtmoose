@@ -1,3 +1,6 @@
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { eq, sql } from "drizzle-orm";
@@ -12,6 +15,9 @@ const client = new PGlite({ extensions: { vector } });
 const db = drizzle(client);
 const spend = postgresSpend(db);
 const NOW = new Date("2026-11-15T13:00:00Z");
+/** Ledger rows need no run (bootstraps have none), so these stand alone. */
+const REVIEW_RUN = "7d1f0c3e-1a2b-4c5d-8e9f-0a1b2c3d4e5f";
+const OLD_RUN = "7d1f0c3e-1a2b-4c5d-8e9f-0a1b2c3d4e60";
 
 beforeAll(async () => {
   await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
@@ -190,6 +196,58 @@ describe("postgresSpend", () => {
     await own.reserve(second, target, new Date(), () => ({ costUsd: 1, batches: 1 }));
     await own.settle(second, 0.5);
     expect((await own.snapshot(target, new Date())).averageBatchUsd).toBeCloseTo(5 / 10);
+  }, 60_000);
+
+  // Its own database too, for the same reason.
+  it("averages review batches only, while the caps count the whole run (NIC-1672)", async () => {
+    const fresh = drizzle(new PGlite({ extensions: { vector } }));
+    await migrate(fresh, { migrationsFolder: MIGRATIONS_FOLDER });
+    const own = postgresSpend(fresh);
+    const target = { repo: "acme/review-avg", prNumber: 1 };
+    // Ten review batches at $0.55 and two fast ones (a judge, a walkthrough) at $0.25.
+    await own.reserve(REVIEW_RUN, target, NOW, () => ({ costUsd: 1, batches: 12 }));
+    await own.settle(REVIEW_RUN, 6, { costUsd: 5.5, batches: 10 });
+    const snapshot = await own.snapshot(target, NOW);
+    expect(snapshot.averageBatchUsd).toBeCloseTo(0.55);
+    expect(snapshot.monthUsd).toBeCloseTo(6);
+    expect(snapshot.repoMonthUsd).toBeCloseTo(6);
+    expect(snapshot.prDayUsd).toBeCloseTo(6);
+    expect((await own.monthTotals([target.repo], NOW)).monthUsd).toBeCloseTo(6);
+    // A row settled without the review share counts all its batches, as before.
+    await own.reserve(OLD_RUN, target, NOW, () => ({ costUsd: 1, batches: 4 }));
+    await own.settle(OLD_RUN, 1);
+    expect((await own.snapshot(target, NOW)).averageBatchUsd).toBeCloseTo(6.5 / 14);
+    expect((await own.snapshot(target, NOW)).monthUsd).toBeCloseTo(7);
+  }, 60_000);
+
+  it("adds the review columns empty, so rows from before average as they did (NIC-1672)", async () => {
+    // Migrate to 0057, settle a row the old way, then apply the rest.
+    const before = mkdtempSync(join(tmpdir(), "lgtmoose-pre0058-"));
+    try {
+      cpSync(MIGRATIONS_FOLDER, before, { recursive: true });
+      const journalPath = join(before, "meta", "_journal.json");
+      const journal = JSON.parse(readFileSync(journalPath, "utf8")) as {
+        entries: { tag: string }[];
+      };
+      journal.entries = journal.entries.filter((entry) => Number(entry.tag.slice(0, 4)) <= 57);
+      writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+      const fresh = drizzle(new PGlite({ extensions: { vector } }));
+      await migrate(fresh, { migrationsFolder: before });
+      await fresh.execute(sql`
+        insert into spend_ledger (run_id, repo, pr_number, month, day, cost_usd, batches, settled)
+        values (${OLD_RUN}, 'acme/old', 1, '2026-11', '2026-11-15', 6, 12, true)`);
+      await migrate(fresh, { migrationsFolder: MIGRATIONS_FOLDER });
+      const [row] = await fresh
+        .select({ review: spendLedger.reviewCostUsd, batches: spendLedger.reviewBatches })
+        .from(spendLedger)
+        .where(eq(spendLedger.runId, OLD_RUN));
+      expect(row).toEqual({ review: null, batches: null });
+      const snapshot = await postgresSpend(fresh).snapshot({ repo: "acme/old", prNumber: 1 }, NOW);
+      expect(snapshot.averageBatchUsd).toBeCloseTo(6 / 12);
+      expect(snapshot.monthUsd).toBeCloseTo(6);
+    } finally {
+      rmSync(before, { recursive: true, force: true });
+    }
   }, 60_000);
 
   it("marks a capped run and finds it as the head's latest posted run", async () => {

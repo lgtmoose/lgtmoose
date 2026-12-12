@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Heartbeat, StartedTurn } from "../queue/index.js";
-import { drainTurns, driveTurn, type TurnLeases } from "./index.js";
+import { drainTurns, driveTurn, LeaseGivenUp, type TurnLeases } from "./index.js";
 import type { TurnResult } from "./run.js";
 
 const turn = (id: string): StartedTurn => ({
@@ -47,7 +47,10 @@ function leases(beats: Array<Heartbeat | Error | "hang"> = []) {
   return { fake, log };
 }
 
-/** A run that waits until it is aborted, or until `release` is called. */
+/**
+ * A run that waits until it is aborted, or until `release` is called. Like `runChatTurn`, it
+ * returns `gave-up` when aborted because the lease was given up, and `interrupted` otherwise.
+ */
 function waitingRun() {
   let release!: () => void;
   const seen: { signal?: AbortSignal } = {};
@@ -56,7 +59,11 @@ function waitingRun() {
       seen.signal = signal;
       release = () => resolve(answered);
       signal.addEventListener("abort", () =>
-        resolve({ kind: "answered", status: { kind: "interrupted" }, delivery: "thread" }),
+        resolve(
+          signal.reason instanceof LeaseGivenUp
+            ? { kind: "gave-up" }
+            : { kind: "answered", status: { kind: "interrupted" }, delivery: "thread" },
+        ),
       );
     });
   return { run, seen, release: () => release() };
@@ -93,6 +100,7 @@ describe("driveTurn", () => {
     await vi.advanceTimersByTimeAsync(200);
     await expect(outcome).resolves.toBe("finished");
     expect(seen.signal?.aborted).toBe(true);
+    expect(seen.signal?.reason).not.toBeInstanceOf(LeaseGivenUp);
     expect(log).toEqual(["beat a", "beat a", "finish a#1"]);
   });
 
@@ -103,7 +111,7 @@ describe("driveTurn", () => {
 
     await vi.advanceTimersByTimeAsync(100);
     await expect(outcome).resolves.toBe("lost");
-    expect(seen.signal?.aborted).toBe(true);
+    expect(seen.signal?.reason).toBeInstanceOf(LeaseGivenUp);
     expect(log).toEqual(["beat a"]);
   });
 
@@ -128,16 +136,18 @@ describe("driveTurn", () => {
     await vi.advanceTimersByTimeAsync(700);
     expect(seen.signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(100);
-    expect(seen.signal?.aborted).toBe(true);
-    // The queue still holds the lease in this fake, so the turn is finished, not run again.
-    await expect(outcome).resolves.toBe("finished");
-    expect(log.at(-1)).toBe("finish a#1");
+    // The run is told the lease was given up, so it posts no reply of its own.
+    expect(seen.signal?.reason).toBeInstanceOf(LeaseGivenUp);
+    // The queue still holds the lease in this fake, so the run that gave up is retried: it posted
+    // no answer, so finishing it would leave the asker with only the notice (NIC-1686).
+    await expect(outcome).resolves.toBe("retry");
+    expect(log.at(-1)).toBe("fail a#1");
   });
 
   it("reports lost when it gave up and the queue agrees the lease is gone", async () => {
     const { fake } = leases(Array.from({ length: 20 }, () => new Error("db down")));
     const { run } = waitingRun();
-    const outcome = driveTurn(turn("a"), { ...fake, finish: async () => false }, run, OPTS);
+    const outcome = driveTurn(turn("a"), { ...fake, fail: async () => false }, run, OPTS);
 
     await vi.advanceTimersByTimeAsync(800);
     await expect(outcome).resolves.toBe("lost");
@@ -153,8 +163,22 @@ describe("driveTurn", () => {
     expect(seen.signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(100);
     expect(seen.signal?.aborted).toBe(true);
+    await expect(outcome).resolves.toBe("retry");
+    expect(log).toEqual(["beat a", "beat a", "fail a#1"]);
+  });
+
+  it("finishes a run that returned an answer after the lease was given up", async () => {
+    const { fake, log } = leases(Array.from({ length: 20 }, () => new Error("db down")));
+    // A run that has already posted its answer returns it, even when the lease was given up.
+    const run = async (_job: unknown, signal: AbortSignal) => {
+      await new Promise((resolve) => signal.addEventListener("abort", resolve));
+      return answered;
+    };
+    const outcome = driveTurn(turn("a"), fake, run, OPTS);
+
+    await vi.advanceTimersByTimeAsync(800);
     await expect(outcome).resolves.toBe("finished");
-    expect(log).toEqual(["beat a", "beat a", "finish a#1"]);
+    expect(log.at(-1)).toBe("finish a#1");
   });
 
   it("counts the lease from before the turn was started", async () => {

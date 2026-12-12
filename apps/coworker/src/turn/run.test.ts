@@ -9,6 +9,8 @@ import type { ModelPort } from "../loop/index.js";
 import { createDecide } from "../policy/index.js";
 import { DM_NOTICE, type WorkingMessage } from "../reply/index.js";
 import {
+  GAVE_UP_NOTICE,
+  LeaseGivenUp,
   OVER_BUDGET_NOTICE,
   PAUSED_NOTICE,
   runChatTurn,
@@ -425,6 +427,61 @@ describe("runChatTurn", () => {
       text: "Looking.\n\n_Stopped._",
       stop: false,
     });
+  });
+
+  it.each([
+    ["the thread", workspaceLabel],
+    ["a DM", anaOnly],
+  ])(
+    "posts no reply after the worker gave up the lease, where it would have gone to %s",
+    async (_where, label) => {
+      const { p, log } = poster();
+      const controller = new AbortController();
+      const result = await runChatTurn(
+        job,
+        deps({
+          poster: p,
+          model: model([callTool("partake__sales"), say("All done.")]),
+          gateway: {
+            ...gateway(label),
+            call: async () => {
+              controller.abort(new LeaseGivenUp("The turn's lease ran out"));
+              return { ok: true, fields: [] };
+            },
+          },
+        }),
+        controller.signal,
+      );
+
+      expect(result).toEqual({ kind: "gave-up" });
+      expect(log.filter((entry) => entry.kind !== "update")).toEqual([
+        { kind: "post", text: expect.any(String), stop: true },
+      ]);
+      expect(log.at(-1)).toEqual({ kind: "update", id: "m1", text: GAVE_UP_NOTICE, stop: false });
+    },
+  );
+
+  it("says it gave up, not that it failed, when the loop throws after the lease was given up", async () => {
+    const { p, log } = poster();
+    const controller = new AbortController();
+    const result = await runChatTurn(
+      job,
+      deps({
+        poster: p,
+        model: {
+          // An answer the loop can't read makes `runTurn` itself throw; a send that throws would
+          // be caught by the loop, which then returns interrupted.
+          send: async () => {
+            controller.abort(new LeaseGivenUp("The turn's lease ran out"));
+            return {} as Anthropic.Message;
+          },
+        },
+      }),
+      controller.signal,
+    );
+
+    expect(result).toEqual({ kind: "gave-up" });
+    expect(log.at(-1)).toEqual({ kind: "update", id: "m1", text: GAVE_UP_NOTICE, stop: false });
   });
 
   it("replaces the working message with a failure notice when the thread can't be read", async () => {

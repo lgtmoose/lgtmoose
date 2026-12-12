@@ -116,9 +116,14 @@ export interface SpendStore {
     capUsd: number,
     now: Date,
   ): Promise<{ reserved: boolean; repoMonthUsd: number }>;
+  /**
+   * Settles the run at `costUsd`, what the caps count. `review` is its review batches' share,
+   * which the average a review batch is estimated at is taken from (NIC-1672).
+   */
   settle(
     runId: string,
     costUsd: number,
+    review?: { costUsd: number; batches: number },
   ): Promise<{ repo: string; month: string; reservedUsd: number; wasSettled: boolean } | undefined>;
   /** Reservations made before `before` that no post settled, oldest first. */
   unsettled(
@@ -209,17 +214,19 @@ export interface SpendPlan {
   cap?: ReachedCap;
 }
 
-/** A batch's estimated cost before it runs: the deployment's average, or the tier's default. */
+/**
+ * A batch's estimated cost before it runs: a review batch at the deployment's average review
+ * batch, once it has one; any other batch at its tier's default. The average is over review
+ * batches only (NIC-1672), so it says nothing about the small fast-tier ones (judge, explain,
+ * ticket, plan, walkthrough) or the verifier.
+ */
 export function batchEstimate(
   batch: Pick<PlannedBatch, "kind" | "tier">,
   prices: Readonly<Record<Tier, TierPrice>>,
   averageBatchUsd: number | undefined,
 ): number {
-  const fallback = estimateCost(undefined, prices[batch.tier]);
-  // The average is over every kind of batch, mostly reviewer ones; the small fast-tier ones
-  // (judge, explain, ticket) cost less, so they're never estimated above their own default.
-  if (averageBatchUsd === undefined || batch.kind === "verify") return fallback;
-  return batch.kind === "review" ? averageBatchUsd : Math.min(averageBatchUsd, fallback);
+  if (batch.kind === "review" && averageBatchUsd !== undefined) return averageBatchUsd;
+  return estimateCost(undefined, prices[batch.tier]);
 }
 
 const DAY_MS = 24 * 3600 * 1000;

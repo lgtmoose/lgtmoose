@@ -1,6 +1,8 @@
 export {
   runChatTurn,
   type ChatPoster,
+  GAVE_UP_NOTICE,
+  LeaseGivenUp,
   OVER_BUDGET_NOTICE,
   PAUSED_NOTICE,
   type RunIssuer,
