@@ -15,10 +15,11 @@ export interface RelatedSource {
   /** 1-based head lines the push changed. */
   changed: readonly number[];
   /**
-   * 1-based head lines next to lines the push deleted. The function holding one changed, but
-   * the line's own words aren't calls.
+   * Where the push deleted lines: the 1-based head lines just before and just after each run of
+   * them, either missing at the file's start or end. The function holding both changed (with one
+   * side, the function whose body holds it, not its first or last line). Their words aren't calls.
    */
-  deleted?: readonly number[];
+  deleted?: readonly { before?: number; after?: number }[];
 }
 
 /** A function to re-read: `called` by changed code, or a `caller` of a changed function. */
@@ -38,7 +39,7 @@ type Definition = Omit<RelatedFunction, "reason">;
 
 /** Words that open a block with `(…)` but aren't function names. */
 const BLOCK_KEYWORDS = new Set(
-  "if elif for foreach while switch catch except with using lock synchronized when match unless until".split(
+  "if elif for foreach while switch try catch except with using lock synchronized when match unless until".split(
     " ",
   ),
 );
@@ -179,8 +180,20 @@ export function relatedFunctions(
   for (const source of sources) {
     const defs = functionsIn(source.lines).map((def) => ({ ...def, path: source.path }));
     definitions.push(...defs);
-    for (const line of [...source.changed, ...(source.deleted ?? [])]) {
-      const holders = defs.filter((def) => def.start <= line && line <= def.end);
+    const spots = [
+      ...source.changed.map((line) => ({ lines: [line], body: false })),
+      ...(source.deleted ?? []).map(({ before, after }) => {
+        const lines = [before, after].filter((line) => line !== undefined);
+        // One side only (the file's start or end): inside the body, not on its first or last line.
+        return { lines, body: lines.length === 1 };
+      }),
+    ].filter((spot) => spot.lines.length > 0);
+    for (const spot of spots) {
+      const holders = defs.filter((def) =>
+        spot.lines.every((line) =>
+          spot.body ? def.start < line && line < def.end : def.start <= line && line <= def.end,
+        ),
+      );
       for (const def of holders) holdsChange.add(def);
       // The innermost function holding the line is the one it changed.
       const innermost = holders.at(-1);

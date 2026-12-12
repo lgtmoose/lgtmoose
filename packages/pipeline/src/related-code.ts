@@ -12,28 +12,33 @@ const addedLines = (file: FileDiff) =>
   );
 
 /**
- * The head line where each deleted line was (the next line on the head side, or the last one
- * at a hunk's end): only the lines `deletedSinceLastReview` lists, or every deleted line when
- * the file has no such list (it's read whole).
+ * Where the push deleted lines: the head lines just before and just after each run of them in a
+ * hunk (none on a side at the file's start or end). Only runs with a line `deletedSinceLastReview`
+ * lists count, or every run when the file has no such list (it's read whole).
  */
-function deletedAt(file: FileDiff): number[] {
+function deletedAt(file: FileDiff): { before?: number; after?: number }[] {
   const wanted = file.deletedSinceLastReview;
-  const at: number[] = [];
+  const gaps: { before?: number; after?: number }[] = [];
   for (const hunk of file.hunks) {
+    let before: number | undefined;
     let pending = false;
-    let last = hunk.newStart;
     for (const line of hunk.lines) {
       if (line.kind === "del") {
         pending ||= wanted === undefined || wanted.includes(line.oldLine ?? 0);
         continue;
       }
-      last = line.newLine ?? last;
-      if (pending) at.push(last);
+      if (pending) {
+        gaps.push({
+          ...(before === undefined ? {} : { before }),
+          ...(line.newLine === undefined ? {} : { after: line.newLine }),
+        });
+      }
       pending = false;
+      before = line.newLine;
     }
-    if (pending) at.push(last);
+    if (pending) gaps.push(before === undefined ? {} : { before });
   }
-  return at;
+  return gaps;
 }
 
 /**

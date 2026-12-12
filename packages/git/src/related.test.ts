@@ -154,10 +154,60 @@ describe("relatedFunctions", () => {
     expect(fewLines.map((fn) => fn.name)).toEqual(["helper0", "helper1", "helper2"]);
   });
 
-  it("counts a function a push only deleted lines from as changed", () => {
-    // A line deleted just before line 8 of `price`: its callers are re-read, nothing it calls.
-    expect(relatedFunctions([{ path: "cart.ts", lines: ts, changed: [], deleted: [8] }])).toEqual([
-      { path: "cart.ts", name: "total", start: 3, end: 5, reason: "caller" },
+  it("counts a deletion only inside one function's body", () => {
+    const lines = [
+      "function alpha() {", // 1
+      "  return gamma();", // 2
+      "}", // 3
+      "", // 4
+      "function gamma() {", // 5
+      "  return 1;", // 6
+      "  // done", // 7
+      "}", // 8
+      "", // 9
+      "function main() {", // 10
+      "  return alpha() + gamma();", // 11
+      "}", // 12
+    ];
+    const deleting = (...deleted: { before?: number; after?: number }[]) =>
+      relatedFunctions([{ path: "a.ts", lines, changed: [], deleted }]);
+    // A whole function `beta` taken out between `alpha` and `gamma`, with or without its blank line.
+    expect(deleting({ before: 4, after: 5 })).toEqual([]);
+    expect(deleting({ before: 3, after: 5 })).toEqual([]);
+    // The first function of the file taken out: only the line after it is left.
+    expect(deleting({ after: 1 })).toEqual([]);
+    // The blank line after `alpha`'s closing brace.
+    expect(deleting({ before: 3, after: 4 })).toEqual([]);
+    // A line in the middle of `gamma`'s body: its callers are re-read, nothing it calls.
+    expect(deleting({ before: 6, after: 7 })).toEqual([
+      { path: "a.ts", name: "alpha", start: 1, end: 3, reason: "caller" },
+      { path: "a.ts", name: "main", start: 10, end: 12, reason: "caller" },
+    ]);
+    // At the file's end, the one line left must be inside the body.
+    expect(deleting({ before: 7 }).map((fn) => fn.name)).toEqual(["alpha", "main"]);
+    expect(deleting({ before: 8 })).toEqual([]);
+  });
+
+  it("reads `try (…) {` as a block, not a function", () => {
+    const java = [
+      "void load(Path p) {", // 1
+      "  try (var in = Files.open(p)) {", // 2
+      "    read(in);", // 3
+      "  }", // 4
+      "}", // 5
+      "void other() {", // 6
+      "  try (var x = open()) {", // 7
+      "    x.close();", // 8
+      "  }", // 9
+      "}", // 10
+      "void run(Path p) {", // 11
+      "  load(p);", // 12
+      "}", // 13
+    ];
+    expect(functionsIn(java).map((fn) => fn.name)).toEqual(["load", "other", "run"]);
+    // Line 3 changes `load`, so `run` is re-read; `other` holds a `try` but doesn't call it.
+    expect(relatedFunctions([{ path: "A.java", lines: java, changed: [3] }])).toEqual([
+      { path: "A.java", name: "run", start: 11, end: 13, reason: "caller" },
     ]);
   });
 
