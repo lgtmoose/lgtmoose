@@ -131,12 +131,11 @@ export async function handleSlackCommands(
         result,
       });
     }
-    const text =
-      result === "lifted"
-        ? ALLOWED_TEXT
-        : result === "cleared"
-          ? PAUSE_CLEARED_TEXT
-          : NOT_CHANNEL_PAUSED_TEXT;
+    const text = {
+      lifted: ALLOWED_TEXT,
+      cleared: PAUSE_CLEARED_TEXT,
+      none: NOT_CHANNEL_PAUSED_TEXT,
+    }[result];
     return ephemeral(enabled ? text : `${text} ${STILL_OFF_TEXT}`);
   }
   if (text === "on" || text === "off") {
