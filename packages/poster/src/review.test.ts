@@ -4,10 +4,10 @@ import { buildReview, reviewMarkerComment, withCommentsInBody } from "./review.j
 import { fileDiff, finding } from "./testing/fixtures.js";
 
 describe("formatComment", () => {
-  it("shows severity, title, body and a suggestion", () => {
+  it("shows the severity, category, title, body and a suggestion", () => {
     const text = formatComment(finding({ suggestion: "  for (const item of items) {" }));
     expect(text).toBe(
-      "**Blocking:** Off by one\n\nThe loop skips the last item.\n\n```suggestion\n  for (const item of items) {\n```",
+      "🔴 **Blocking** · `correctness`\n\n**Off by one**\n\nThe loop skips the last item.\n\n```suggestion\n  for (const item of items) {\n```",
     );
   });
 
@@ -20,6 +20,14 @@ describe("formatComment", () => {
     expect(text).toContain("\\@\u2060admin");
   });
 
+  it("leads with each severity's icon and the category, and keeps the bold title closed", () => {
+    expect(formatComment(finding({ severity: "should_fix", rule_category: "tests" }))).toMatch(
+      /^🟠 \*\*Should fix\*\* · `tests`\n\n\*\*Off by one\*\*\n\n/,
+    );
+    const nit = formatComment(finding({ severity: "nit", title: "a ** b *c*" }));
+    expect(nit).toMatch(/^🔵 \*\*Nit\*\* · `correctness`\n\n\*\*a \\\*\\\* b \\\*c\\\*\*\*\n\n/);
+  });
+
   it("keeps inline code spans in the title and body as code", () => {
     const text = formatComment(
       finding({
@@ -28,7 +36,7 @@ describe("formatComment", () => {
       }),
     );
     expect(text).toBe(
-      "**Blocking:** `total()` skips the last item\n\nThe loop in `sum(items)` stops at `items.length - 1`.\\\nAn unclosed \\` then \\@\u2060admin.",
+      "🔴 **Blocking** · `correctness`\n\n**`total()` skips the last item**\n\nThe loop in `sum(items)` stops at `items.length - 1`.\\\nAn unclosed \\` then \\@\u2060admin.",
     );
   });
 
@@ -40,7 +48,7 @@ describe("formatComment", () => {
       }),
     );
     expect(text).toBe(
-      "**Blocking:** `a || b` treats 0 as missing\n\nTwo places:\n\n- `src/a.ts` uses `x || 1`, see \\@\u2060admin\n- the cache.\n\nUse `??`.",
+      "🔴 **Blocking** · `correctness`\n\n**`a || b` treats 0 as missing**\n\nTwo places:\n\n- `src/a.ts` uses `x || 1`, see \\@\u2060admin\n- the cache.\n\nUse `??`.",
     );
   });
 
@@ -99,7 +107,7 @@ describe("buildReview", () => {
       nitCap: 10,
     });
     expect(review.body).toContain(
-      "- `src/total.ts`:2: **Should fix:** Elsewhere\n\n  Two:\n\n  - one\n  - two",
+      "- `src/total.ts`:2: 🟠 **Should fix** · `correctness`\n\n  **Elsewhere**\n\n  Two:\n\n  - one\n  - two",
     );
   });
 

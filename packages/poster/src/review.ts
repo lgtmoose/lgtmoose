@@ -2,7 +2,13 @@ import { severityRank, type Finding, type ReviewEvent } from "@lgtmoose/core";
 import { commentTarget, type CommentPosition, type FileDiff } from "@lgtmoose/git";
 import { MAX_MARKER_LENGTH } from "@lgtmoose/summary";
 import { clip, paragraphs } from "@lgtmoose/summary";
-import { GITHUB_BODY_LIMIT, findingHeading, findingLocation, formatComment } from "./format.js";
+import {
+  GITHUB_BODY_LIMIT,
+  findingHeader,
+  findingLocation,
+  findingTitle,
+  formatComment,
+} from "./format.js";
 
 /** One inline comment in a review, as GitHub's "create a review" API takes it. */
 export interface ReviewComment extends CommentPosition {
@@ -102,9 +108,9 @@ function capNits(
   return { inline: keptInline, outside: keptOutside, left };
 }
 
-/** One finding as a body list item: where, what, and the body. */
+/** One finding as a body list item: where and the header line, then the title and the body. */
 function bodyItem(finding: Finding): string {
-  return `- ${findingLocation(finding)}: ${findingHeading(finding)}\n\n${indent(paragraphs(finding.body))}`;
+  return `- ${findingLocation(finding)}: ${findingHeader(finding)}\n\n${indent(`${findingTitle(finding)}\n\n${paragraphs(finding.body)}`)}`;
 }
 
 function indent(text: string): string {

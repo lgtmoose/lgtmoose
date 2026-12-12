@@ -55,11 +55,11 @@ The full example:
 >
 > ### Open findings
 >
-> | Severity   | Where                | Finding                   |
-> | ---------- | -------------------- | ------------------------- |
-> | Blocking   | `src/total.ts`:9     | Loop skips the last item  |
-> | Should fix | `src/total.ts`:10-12 | No test for an empty list |
-> | Nit        | `src/app.ts`:2       | Unused import             |
+> | Severity      | Where                | Finding                                   |
+> | ------------- | -------------------- | ----------------------------------------- |
+> | 🔴 Blocking   | `src/total.ts`:9     | `correctness` · Loop skips the last item  |
+> | 🟠 Should fix | `src/total.ts`:10-12 | `correctness` · No test for an empty list |
+> | 🔵 Nit        | `src/app.ts`:2       | `correctness` · Unused import             |
 >
 > <details>
 > <summary>Run details</summary>
@@ -73,3 +73,19 @@ The full example:
 > _Model usage, costs estimated at the configured tier prices: claude (48.2k in (41.0k cached), 3.1k out, est. \$0.19, billed by the vendor)_
 >
 > </details>
+
+## An inline comment
+
+Each inline comment on a finding leads with a header line: the severity's icon and label (🔴 Blocking, 🟠 Should fix or 🔵 Nit) and the finding's category. The title follows in bold on its own line, then the body, and a suggestion when the finding has one on an added or unchanged line. For the blocking finding above, with a body and a suggestion made up for this page, it reads:
+
+> 🔴 **Blocking** · `correctness`
+>
+> **Loop skips the last item**
+>
+> The loop stops at `items.length - 1`, so the last item's price is never added.
+>
+> ```suggestion
+>   for (let i = 0; i < items.length; i++) {
+> ```
+
+A finding that can't go on a line of the diff is listed in the review body the same way, after its `path:line`, but without a suggestion.

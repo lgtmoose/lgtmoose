@@ -1,5 +1,7 @@
 import {
   SEVERITIES,
+  SEVERITY_ICON,
+  SEVERITY_TEXT,
   blockerText,
   severityRank,
   type Finding,
@@ -275,11 +277,10 @@ const EVENT_TEXT: Record<ReviewEvent, string> = {
   REQUEST_CHANGES: "Changes requested",
 };
 
-const SEVERITY_TEXT: Record<Severity, string> = {
-  blocking: "Blocking",
-  should_fix: "Should fix",
-  nit: "Nit",
-};
+/** A severity's icon and text, such as "🔴 Blocking". */
+function severityLabel(severity: Severity): string {
+  return `${SEVERITY_ICON[severity]} ${SEVERITY_TEXT[severity]}`;
+}
 
 const DEPTH_TEXT: Record<ReadingDepth, string> = {
   full: "full review",
@@ -613,7 +614,7 @@ function renderFindings(
         : `${finding.start_line}-${finding.line}`;
     const where = `${pathCell(finding.path)}:${range}`;
     lines.push(
-      `| ${SEVERITY_TEXT[finding.severity]} | ${where} | ${inlineWithCode(clip(finding.title, 200))} |${why ? ` ${cells[i]} |` : ""}`,
+      `| ${severityLabel(finding.severity)} | ${where} | ${codeSpan(finding.rule_category, { table: true })} · ${inlineWithCode(clip(finding.title, 200))} |${why ? ` ${cells[i]} |` : ""}`,
     );
   }
   if (sorted.length > rows) lines.push("", `…and ${count(sorted.length - rows, "more finding")}.`);

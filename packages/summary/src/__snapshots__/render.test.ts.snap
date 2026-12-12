@@ -48,9 +48,9 @@ Moves sum into src/math and updates the import.
 
 | Severity | Where | Finding |
 | --- | --- | --- |
-| Blocking | \`src/total.ts\`:9 | Loop skips the last item |
-| Should fix | \`src/total.ts\`:10-12 | No test for an empty list |
-| Nit | \`src/app.ts\`:2 | Unused import |
+| 🔴 Blocking | \`src/total.ts\`:9 | \`correctness\` · Loop skips the last item |
+| 🟠 Should fix | \`src/total.ts\`:10-12 | \`correctness\` · No test for an empty list |
+| 🔵 Nit | \`src/app.ts\`:2 | \`correctness\` · Unused import |
 
 ### Ticket coverage (Linear)
 
