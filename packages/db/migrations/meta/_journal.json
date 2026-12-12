@@ -393,6 +393,13 @@
       "when": 1797069273457,
       "tag": "0056_tenant-byo-credentials",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797093108181,
+      "tag": "0057_spend-review-batches",
+      "breakpoints": true
     }
   ]
 }

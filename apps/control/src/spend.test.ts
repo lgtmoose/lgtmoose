@@ -1,7 +1,10 @@
 import { budgetsSchema, tierPrices } from "@lgtmoose/config";
 import { runKeys } from "@lgtmoose/pipeline";
 import { describe, expect, it, vi } from "vitest";
+import { settleSpend } from "./post.js";
+import type { ControlDeps } from "./ports.js";
 import {
+  batchEstimate,
   budgetsWithOverrides,
   capReason,
   crossed,
@@ -179,6 +182,17 @@ describe("planSpend", () => {
     });
     expect([...plan.keep].sort((a, b) => a - b)).toEqual([0, 1, 3]);
     expect(plan.dropped.map((batch) => batch.index)).toEqual([2]);
+  });
+
+  it("estimates only review batches at the average, others at their tier's default (NIC-1672)", () => {
+    // An average under a judge's default no longer prices the judge: it's a review batch's.
+    const fastDefault = (60_000 * 1 + 6_000 * 5) / 1e6;
+    expect(batchEstimate(review(0), prices, 0.05)).toBe(0.05);
+    expect(batchEstimate(judge(1), prices, 0.05)).toBeCloseTo(fastDefault);
+    expect(batchEstimate(judge(1), prices, 5)).toBeCloseTo(fastDefault);
+    for (const kind of ["walkthrough", "plan", "checks"] as const) {
+      expect(batchEstimate({ kind, tier: "fast" }, prices, 0.05)).toBeCloseTo(fastDefault);
+    }
   });
 
   it("estimates from the tier's default tokens without history", () => {
@@ -631,5 +645,49 @@ describe("tenant daily and monthly review budgets (NIC-1552)", () => {
       now: NOW,
     });
     expect(stricterTenant.cap?.kind).toBe("tenant_monthly");
+  });
+});
+
+describe("settleSpend (NIC-1672)", () => {
+  const RUN = "11111111-2222-4333-8444-555555555555";
+
+  it("settles the run's total and its review batches' share apart", async () => {
+    const outputs = new Map(
+      [
+        [0, 2],
+        [1, 3],
+        [4, 0.25],
+        [5, 0.125],
+      ].map(([index, costUsd]) => [
+        runKeys(RUN).batchOutput(index!),
+        JSON.stringify({ version: 1, index, findings: [], transcriptKeys: [], usage: { costUsd } }),
+      ]),
+    );
+    const settle = vi.fn(async () => ({
+      repo: "acme/shop",
+      month: "2026-11",
+      reservedUsd: 1,
+      wasSettled: true,
+    }));
+    const deps = {
+      store: { getText: async (key: string) => outputs.get(key) },
+      runs: { recordBatchCredentials: async () => undefined },
+      spend: { budgets: budgetsSchema.parse({}), store: { settle } },
+      log: () => undefined,
+    } as unknown as ControlDeps;
+    const manifest = {
+      review: {
+        jobs: [
+          { index: 0, prompt: "p" },
+          { index: 1, prompt: "p" },
+        ],
+        config: {},
+      },
+      judgements: [{ index: 4 }],
+      walkthrough: { index: 5 },
+    };
+    await settleSpend(deps, RUN, manifest as never, "acme/shop");
+    // The caps count the whole run; the average takes the two review batches only.
+    expect(settle).toHaveBeenCalledWith(RUN, 5.375, { costUsd: 5, batches: 2 });
   });
 });
