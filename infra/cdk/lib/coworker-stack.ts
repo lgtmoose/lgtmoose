@@ -55,6 +55,7 @@ const WORKER_HANDLER = join(REPO_ROOT, "apps/coworker/src/worker-lambda.ts");
 const MIGRATE_HANDLER = join(REPO_ROOT, "apps/coworker/src/migrate-lambda.ts");
 const CHAT_HANDLER = join(REPO_ROOT, "apps/coworker/src/chat-lambda.ts");
 const PRUNE_HANDLER = join(REPO_ROOT, "apps/coworker/src/prune-lambda.ts");
+const SUMMARY_HANDLER = join(REPO_ROOT, "apps/coworker/src/summary-lambda.ts");
 /** The paths Slack calls (`CHAT_ROUTES` in apps/coworker/src/chat-lambda.ts). */
 const SLACK_ROUTES = {
   events: "/slack/events",
@@ -373,6 +374,34 @@ export class CoworkerStack extends Stack {
       // invokes it asynchronously, so Lambda retries a run that throws, twice by default.
       // Tomorrow's run deletes what a failed one left.
       target: new LambdaInvoke(prune, { retryAttempts: 2 }),
+    });
+
+    // The weekly spend summary (NIC-1634): the month's spend report, with the top channels and
+    // people, posted to `coworker.alertChannel` each Monday morning (UTC). It runs beside the
+    // worker, which reaches Slack through the NAT. A run that throws is retried by Lambda.
+    const summary = lgtmooseFunction(this, "SummaryFunction", {
+      entry: SUMMARY_HANDLER,
+      timeout: Duration.minutes(1),
+      vpc: this.vpc,
+      vpcSubnets: { subnetGroupName: "app" },
+      securityGroups: [workerSecurityGroup],
+      environment: {
+        ...databaseEnvironment,
+        COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
+        COWORKER_CONFIG: JSON.stringify(props.config),
+      },
+      logGroup: new LogGroup(this, "SummaryLogs", {
+        retention: props.logRetention,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }),
+    });
+    databaseSecret.grantRead(summary);
+    this.chatSecret.grantRead(summary);
+    summary.node.addDependency(this.migrations);
+    new Schedule(this, "SummarySchedule", {
+      description: "Posts the coworker's weekly spend summary.",
+      schedule: ScheduleExpression.cron({ minute: "0", hour: "9", weekDay: "MON" }),
+      target: new LambdaInvoke(summary, { retryAttempts: 2 }),
     });
 
     // Slack signs each request, and the endpoint refuses any it can't verify; the throttle caps
