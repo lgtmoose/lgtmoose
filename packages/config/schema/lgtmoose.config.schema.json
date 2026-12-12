@@ -278,7 +278,7 @@
       "type": "object",
       "properties": {
         "email": {
-          "description": "An address subscribed to a new SNS topic for LGTMoose's alarms. AWS emails it a confirmation link first.",
+          "description": "An address subscribed to a new SNS topic for LGTMoose's alarms. AWS emails it a confirmation link first, and a second one for the coworker's alarms when it's on.",
           "type": "string",
           "format": "email",
           "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
@@ -858,7 +858,7 @@
         "allowedTools": [],
         "linkHosts": []
       },
-      "description": "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its dead-letter alarm notifies no one yet. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
+      "description": "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its alarms notify `alarms.topicArn`, or, for `alarms.email`, a topic of its own, whose confirmation link AWS emails separately. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
       "type": "object",
       "properties": {
         "enabled": {
@@ -946,13 +946,13 @@
           "exclusiveMinimum": 0
         },
         "alertChannel": {
-          "description": "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd, and its weekly spend summary, each Monday at 09:00 UTC. The summary names the top channels and people, so pick a channel only admins are in. Invite the coworker's bot to the channel. Unset, the alerts and the summary are only logged.",
+          "description": "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd, its weekly spend summary, each Monday at 09:00 UTC, and each time an admin pauses or resumes it. The summary names the top channels and people, so pick a channel only admins are in. Invite the coworker's bot to the channel. Unset, the alerts, the summary and the pauses are only logged.",
           "type": "string",
           "pattern": "^[CG][A-Z0-9]{2,}$"
         },
         "admins": {
           "default": [],
-          "description": "Slack user ids of the coworker's admins. `/coworker spend` shows them the month's spend by channel and by person; anyone else sees only the month's total against monthlyCapUsd. `/coworker spend csv` sends an admin the month's turns as a CSV by DM, which needs the Slack app's `im:write` and `files:write` scopes. `/coworker pause` stops the coworker starting any new turn, everywhere, until an admin runs `/coworker resume`; only admins may use either. Only admins may sign in to the admin page at the stack's AdminPageUrl output, with Slack; it needs the Slack app's `slack.clientId` and `slack.clientSecret` in the chat secret, and AdminRedirectUrl added to the app's OAuth redirect URLs.",
+          "description": "Slack user ids of the coworker's admins. `/coworker spend` shows them the month's spend by channel and by person; anyone else sees only the month's total against monthlyCapUsd. `/coworker spend csv` sends an admin the month's turns as a CSV by DM, which needs the Slack app's `im:write` and `files:write` scopes. `/coworker pause` stops the coworker starting any new turn, everywhere, until an admin runs `/coworker resume`; only admins may use either. Only admins may sign in to the admin page at the stack's AdminPageUrl output, with Slack, which shows the month's spend and has the same pause switch; it needs the Slack app's `slack.clientId` and `slack.clientSecret` in the chat secret, and AdminRedirectUrl added to the app's OAuth redirect URLs.",
           "type": "array",
           "items": {
             "type": "string",

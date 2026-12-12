@@ -68,6 +68,7 @@ import type { Profile } from "./network-stack.js";
 import { bedrockProfiles, bedrockStatements, modelCheckStatements } from "./bedrock.js";
 import {
   BATCH_TIMEOUT,
+  byoHandoffContextCondition,
   handoffContextCondition,
   RUN_PREFIX,
   ReviewWorkflow,
@@ -558,6 +559,15 @@ export class WorkflowStack extends Stack {
 
     const sandboxes = new Map<string, FargateTaskDefinition>();
     const sandboxContainers = new Map<string, ContainerDefinition>();
+    let byoHandoffKey: Key | undefined;
+    if (multiTenant) {
+      byoHandoffKey = new Key(this, "ByoHandoffKey", {
+        description: "Seals tenant BYO model credentials for the one sandbox task that runs each.",
+        enableKeyRotation: true,
+        removalPolicy: RemovalPolicy.DESTROY,
+        pendingWindow: Duration.days(7),
+      });
+    }
     for (const provider of props.providers) {
       const definition = this.taskDefinition(`Sandbox-${provider.id}`, {
         cpu: 2048,
@@ -575,8 +585,11 @@ export class WorkflowStack extends Stack {
           LGTMOOSE_HARNESS: provider.harness,
           LGTMOOSE_AUTH: provider.auth,
           HTTPS_PROXY: props.proxyUrl,
-          NO_PROXY: noProxy(this.region),
+          NO_PROXY: multiTenant
+            ? `${noProxy(this.region)},kms.${this.region}.amazonaws.com`
+            : noProxy(this.region),
           AWS_REGION: this.region,
+          ...(multiTenant ? { LGTMOOSE_BYO_HANDOFF: "1" } : {}),
           // The model this provider reviews with, so a batch that falls back to it runs its
           // own model (`default`: the harness's).
           LGTMOOSE_MODEL: modelFor(provider, "standard") ?? "default",
@@ -610,6 +623,16 @@ export class WorkflowStack extends Stack {
         )) {
           definition.taskRole.addToPrincipalPolicy(statement);
         }
+      }
+      if (multiTenant && byoHandoffKey !== undefined) {
+        definition.taskRole.addToPrincipalPolicy(
+          new PolicyStatement({
+            effect: Effect.ALLOW,
+            actions: ["kms:Decrypt"],
+            resources: [byoHandoffKey.keyArn],
+            conditions: byoHandoffContextCondition(provider.id),
+          }),
+        );
       }
       sandboxes.set(provider.id, definition);
       sandboxContainers.set(provider.id, sandboxContainer);
@@ -718,6 +741,7 @@ export class WorkflowStack extends Stack {
         providerId: provider.id,
         sandbox: { taskDefinition, container },
         ...(model === undefined ? {} : { model }),
+        ...(multiTenant ? { auth: provider.auth, harness: provider.harness } : {}),
         ...(secret === undefined
           ? {}
           : {
@@ -750,6 +774,7 @@ export class WorkflowStack extends Stack {
             vpc: props.vpc,
             databaseSecret: props.databaseSecret,
             databaseName: props.databaseName,
+            ...(byoHandoffKey === undefined ? {} : { byoHandoffKey }),
           }
         : {}),
       ...(props.artifactEncryptionKey === undefined

@@ -132,7 +132,7 @@ export function buildApp(
   const network = new NetworkStack(app, STACK_NAMES.network, {
     env,
     profile: config.profile,
-    kmsEndpoint: personal,
+    kmsEndpoint: personal || multiTenant,
     ...(verifyRuns === undefined ? {} : { verifyRuns: { egress: verifyEgress } }),
   });
   const data = new DataStack(app, STACK_NAMES.data, {
@@ -311,12 +311,13 @@ export function buildApp(
 
   // The coworker (NIC-1490), built after the alarms are wired. With `alarms.email` the topic is
   // Meta's, and an action on it would import Meta's export: a coworker stack left deployed after
-  // it's turned off would then stop `lgtmoose destroy`. So it takes nothing from another stack, and
-  // its alarm only changes state in CloudWatch, with `alarms.topicArn` too for now.
+  // it's turned off would then stop `lgtmoose destroy`. So it takes nothing from another stack: its
+  // alarms notify `alarms.topicArn` by its ARN, or its own topic for `alarms.email` (NIC-1663).
   const coworker = config.coworker.enabled
     ? new CoworkerStack(app, STACK_NAMES.coworker, {
         env,
         config: config.coworker,
+        alarms: config.alarms,
         logRetention: config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
         allowDatabaseDeletion: isTrue(app.node.tryGetContext(ALLOW_DATABASE_DELETION)),
         purge: isTrue(app.node.tryGetContext(PURGE_DATA)),

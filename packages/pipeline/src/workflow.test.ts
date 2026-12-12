@@ -73,6 +73,19 @@ describe("batchOutputSchema", () => {
     ).toBe(false);
   });
 
+  it("takes a walkthrough batch's walkthrough, and only a valid one, alone (NIC-1641)", () => {
+    const base = { version: 1, index: 6, transcriptKeys: [] };
+    const walkthrough = {
+      summary: "Fixes the total.",
+      groups: [{ area: "Math", files: ["src/total.ts"], change: "Fixes the total." }],
+    };
+    expect(batchOutputSchema.safeParse({ ...base, walkthrough }).success).toBe(true);
+    expect(batchOutputSchema.safeParse({ ...base, walkthrough, findings: [] }).success).toBe(false);
+    expect(
+      batchOutputSchema.safeParse({ ...base, walkthrough: { ...walkthrough, groups: [] } }).success,
+    ).toBe(false);
+  });
+
   it("takes a named-check batch's results, and only valid ones (NIC-1241)", () => {
     const base = { version: 1, index: 5, transcriptKeys: [] };
     const checks = {
@@ -199,5 +212,10 @@ describe("batchInputSchema", () => {
     ]);
     expect(batchInputSchema.parse(input).mustRead).toBeUndefined();
     expect(() => batchInputSchema.parse({ ...input, mustRead: [""] })).toThrow();
+  });
+
+  it("names the walkthrough's role (NIC-1641)", () => {
+    const input = { version: 1, runId: RUN, index: 4, prompt: "Walk", model: "", timeoutMs: 1 };
+    expect(batchInputSchema.parse({ ...input, role: "walkthrough" }).role).toBe("walkthrough");
   });
 });

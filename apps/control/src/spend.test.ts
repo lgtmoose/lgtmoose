@@ -101,6 +101,23 @@ describe("planSpend", () => {
     expect([...kept.keep]).toEqual([0, 9]);
   });
 
+  it("drops the walkthrough when a review batch is cut, and runs it when it fits (NIC-1641)", () => {
+    const walkthrough: PlannedBatch = { index: 9, kind: "walkthrough", tier: "fast" };
+    const wanted = [review(0), review(1), walkthrough];
+    const plan = (prCostPerDayUsd: number) =>
+      planSpend({
+        caps: { prCostPerDayUsd },
+        snapshot: nothingSpent,
+        override: false,
+        wanted,
+        prices,
+        now: NOW,
+      });
+    expect(plan(1.5).dropped.map((batch) => batch.index)).toEqual([1, 9]);
+    expect(plan(1.5).reserveUsd).toBe(1);
+    expect([...plan(3).keep]).toEqual([0, 1, 9]);
+  });
+
   it("stops a PR at its runs per day", () => {
     const plan = planSpend({
       caps: { runsPerPrPerDay: 3 },

@@ -1,4 +1,4 @@
-import type { Judgement } from "@lgtmoose/core";
+import type { Judgement, Walkthrough } from "@lgtmoose/core";
 import { batchOutputSchema, runKeys, type BatchOutcome } from "@lgtmoose/pipeline";
 import type { ArtifactStore } from "./ports.js";
 
@@ -25,6 +25,26 @@ export async function readJudgement(
   try {
     const parsed = batchOutputSchema.safeParse(JSON.parse(text));
     return parsed.success && parsed.data.index === index ? parsed.data.judgement : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The walkthrough batch's walkthrough (NIC-1641) from its output object: undefined when there's
+ * no output, it failed, it doesn't validate, or it can't be read. Advice for the summary, so
+ * nothing about it fails a post.
+ */
+export async function readWalkthrough(
+  store: ArtifactStore,
+  runId: string,
+  index: number,
+): Promise<Walkthrough | undefined> {
+  try {
+    const text = await store.getText(runKeys(runId).batchOutput(index));
+    if (text === undefined) return undefined;
+    const parsed = batchOutputSchema.safeParse(JSON.parse(text));
+    return parsed.success && parsed.data.index === index ? parsed.data.walkthrough : undefined;
   } catch {
     return undefined;
   }

@@ -3,12 +3,17 @@ import { describe, expect, it } from "vitest";
 import {
   HANDOFF_PREFIX,
   PERSON_REFRESH_PREFIX,
+  byoHandoffContext,
+  byoHandoffPayload,
+  byoKmsHandoffBody,
   handoffContext,
   handoffKey,
   handoffPayload,
   kmsHandoffBody,
   newHandoffKey,
   openHandoff,
+  parseByoHandoffPayload,
+  parseByoKmsHandoff,
   parseHandoffPayload,
   parseKmsHandoff,
   personRefreshKey,
@@ -124,5 +129,92 @@ describe("credential handoff (NIC-1230)", () => {
     expect(() => handoffKey("../x", 0, "codex")).toThrow();
     expect(() => handoffKey(RUN, -1, "codex")).toThrow();
     expect(() => handoffKey(RUN, 0, "../x")).toThrow("Not a provider ID");
+  });
+});
+
+describe("BYO credential handoff (NIC-1554 Part B)", () => {
+  const TENANT = "11111111-1111-4111-8111-111111111111";
+
+  it("seals and parses api-key and bedrock-sts payloads under { run, batch, tenant, provider }", () => {
+    const key = newHandoffKey();
+    const batch = { runId: RUN, index: 2, providerId: "claude" };
+    const apiBody = byoHandoffPayload({
+      kind: "api-key",
+      auth: "api-key",
+      value: "sk-ant-byo-123",
+    });
+    const sealedApi = sealHandoff(apiBody, key, batch);
+    expect(sealedApi).not.toContain("sk-ant-byo-123");
+    expect(parseByoHandoffPayload(openHandoff(sealedApi, key, batch))).toEqual({
+      kind: "api-key",
+      auth: "api-key",
+      value: "sk-ant-byo-123",
+    });
+
+    const stsPayload = {
+      kind: "bedrock-sts" as const,
+      auth: "bedrock" as const,
+      accessKeyId: "ASIATEST1234567890",
+      secretAccessKey: "secret-key-xyz",
+      sessionToken: "session-token-abc",
+      region: "us-west-2",
+    };
+    const stsBatch = { runId: RUN, index: 3, providerId: "bedrock" };
+    const sealedSts = sealHandoff(byoHandoffPayload(stsPayload), key, stsBatch);
+    expect(sealedSts).not.toContain("secret-key-xyz");
+    expect(sealedSts).not.toContain("session-token-abc");
+    expect(parseByoHandoffPayload(openHandoff(sealedSts, key, stsBatch))).toEqual(stsPayload);
+
+    const ctx = byoHandoffContext(RUN, 3, TENANT.toUpperCase(), "bedrock");
+    expect(ctx).toEqual({ run: RUN, batch: "3", tenant: TENANT, provider: "bedrock" });
+    const kmsBody = byoKmsHandoffBody(new Uint8Array([1, 2, 3]), ctx, sealedSts);
+    const parsed = parseByoKmsHandoff(kmsBody, { runId: RUN, index: 3 });
+    expect(parsed.context).toEqual(ctx);
+    expect(parsed.sealed).toBe(sealedSts);
+  });
+
+  it("keeps personal and BYO KMS handoff formats strictly separated", () => {
+    const key = newHandoffKey();
+    const sealed = sealHandoff(handoffPayload({ auth: "api-key", value: "sk-personal" }), key, {
+      runId: RUN,
+      index: 1,
+      providerId: "claude",
+    });
+    const personalBody = kmsHandoffBody(
+      new Uint8Array([1, 2, 3]),
+      handoffContext(RUN, 1, 7, "claude"),
+      sealed,
+    );
+    expect(() => parseByoKmsHandoff(personalBody, { runId: RUN, index: 1 })).toThrow(
+      "isn't a KMS-sealed handoff",
+    );
+
+    const byoSealed = sealHandoff(
+      byoHandoffPayload({ kind: "api-key", auth: "api-key", value: "sk-byo" }),
+      key,
+      { runId: RUN, index: 1, providerId: "claude" },
+    );
+    const byoBody = byoKmsHandoffBody(
+      new Uint8Array([1, 2, 3]),
+      byoHandoffContext(RUN, 1, TENANT, "claude"),
+      byoSealed,
+    );
+    expect(() => parseKmsHandoff(byoBody, { runId: RUN, index: 1 })).toThrow(
+      "isn't a KMS-sealed handoff",
+    );
+    expect(() => parseByoKmsHandoff(byoBody, { runId: RUN, index: 2 })).toThrow("another batch");
+    expect(() => parseByoHandoffPayload(handoffPayload({ auth: "api-key", value: "x" }))).toThrow(
+      "aren't a BYO credential",
+    );
+    expect(() =>
+      byoHandoffPayload({
+        kind: "bedrock-sts",
+        auth: "bedrock",
+        accessKeyId: "AKIA123",
+        secretAccessKey: "sec",
+        sessionToken: "tok",
+        region: "not-a-region!",
+      }),
+    ).toThrow();
   });
 });

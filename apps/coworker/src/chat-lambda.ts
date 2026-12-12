@@ -13,6 +13,7 @@ import {
   type SlackClient,
 } from "./admin/index.js";
 import {
+  createSlackCall,
   handleSlackCommands,
   handleSlackEvents,
   handleSlackInteractions,
@@ -31,7 +32,7 @@ import {
 } from "./deployed.js";
 import type { SpendExportRequest } from "./export-lambda.js";
 import { createSpendBudget } from "./model/index.js";
-import { createPauseSwitch } from "./pause/index.js";
+import { announcingSwitch, createPauseSwitch, createSwitchAnnouncer } from "./pause/index.js";
 import { createTurnQueue } from "./queue/index.js";
 import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
@@ -55,6 +56,16 @@ const HANDLERS: Record<
 const EndpointSecretSchema = z.object({
   slack: z.object({ signingSecret: z.string().min(1) }),
 });
+
+/** The bot token, to tell the alert channel about the kill switch. Optional: without it, logs only. */
+const BotTokenSchema = z.object({ slack: z.object({ botToken: z.string().min(1) }) });
+
+/**
+ * How long telling the alert channel about a pause may take. It keeps a slow post from eating most of
+ * Slack's three seconds; it doesn't promise the command answers in time when the database or a
+ * signing secret refresh is slow too. The switch has changed by then either way.
+ */
+export const SWITCH_ANNOUNCE_TIMEOUT_MS = 1500;
 
 /** The Slack app's OAuth client, for the admin page's sign-in. Optional: without it, no page. */
 const AdminSecretSchema = z.object({
@@ -109,7 +120,9 @@ interface ChatRuntime {
  * `handleSlackInteractions`, `handleSlackCommands`). A command (`/coworker spend`, NIC-1633) only
  * reads the month's spend and answers, or, for `/coworker spend csv`, puts a request on the export
  * queue (NIC-1635), or, for `/coworker pause` and `/coworker resume`, turns the kill switch on or
- * off (NIC-1661); it queues no turn. An event or a click puts the job on the
+ * off (NIC-1661); it queues no turn. A change to the switch, from a command or the admin page, is
+ * logged and posted to `coworker.alertChannel` with the chat secret's bot token, waiting at most
+ * `SWITCH_ANNOUNCE_TIMEOUT_MS` (NIC-1666). An event or a click puts the job on the
  * turn queue in Postgres and sends a message to the SQS turn queue to wake a worker.
  * It wakes the worker for a duplicate too: a retry whose first try queued the job but failed to
  * wake anyone then still wakes one. An extra wake-up only finds nothing to start. Slack doesn't
@@ -240,6 +253,21 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
   const pool = openDatabase(deps, databaseValue, database);
   const queue = createTurnQueue(pool, TURN_QUEUE_OPTIONS);
   const budget = createSpendBudget(pool, { capUsd: config.monthlyCapUsd });
+  const botToken = readBotToken(chatValue);
+  const pauseSwitch = announcingSwitch(
+    createPauseSwitch(pool),
+    createSwitchAnnouncer({
+      channel: config.alertChannel,
+      call:
+        botToken === undefined
+          ? undefined
+          : createSlackCall({
+              token: botToken,
+              timeoutMs: SWITCH_ANNOUNCE_TIMEOUT_MS,
+              ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+            }),
+    }),
+  );
   const requestSpendExport = async (userId: string) => {
     const request: SpendExportRequest = { userId };
     await deps.sendExport(exportQueueUrl, JSON.stringify(request));
@@ -249,7 +277,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     signingSecret,
     spendReport: () => budget.report(),
     requestSpendExport,
-    pauseSwitch: createPauseSwitch(pool),
+    pauseSwitch,
     capUsd: config.monthlyCapUsd,
     admins: new Set(config.admins),
     admin:
@@ -265,6 +293,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
             spendReport: (top) => budget.report(top),
             dailySpend: () => budget.daily(),
             requestSpendExport,
+            pauseSwitch,
           },
     enqueue: async (job: TurnJob, eventId: string) => {
       await queue.enqueue(job, eventId);
@@ -306,6 +335,18 @@ async function readAgain(deps: ChatEndpointDeps, arn: string, secret: SigningSec
     );
   }
   secret.readAt = deps.now().getTime();
+}
+
+/** The bot token from the chat secret, or undefined when it has none. */
+function readBotToken(chatValue: string): string | undefined {
+  let json: unknown;
+  try {
+    json = JSON.parse(chatValue);
+  } catch {
+    return undefined;
+  }
+  const parsed = BotTokenSchema.safeParse(json);
+  return parsed.success ? parsed.data.slack.botToken : undefined;
 }
 
 /** The Slack app's OAuth client from the chat secret, or undefined when it has none. */

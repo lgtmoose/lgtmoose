@@ -102,6 +102,9 @@ const TOTAL = [
 const LOOP = "for (let i = 0; i < items.length - 1; i++) {";
 const HEAD_TOTAL = TOTAL.replace("i < items.length; i++", "i < items.length - 1; i++");
 
+/** The base's `.lgtmoose.yaml` in these tests: no walkthrough (NIC-1641). */
+const WALKTHROUGH_OFF = "walkthrough:\n  enabled: false\n";
+
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "lgtmoose-control-"));
   work = join(root, "work");
@@ -119,7 +122,11 @@ beforeEach(async () => {
     await git(work, "config", key, value);
   }
   await git(work, "remote", "add", "origin", remote);
-  baseSha = await commit({ "src/total.ts": TOTAL }, "base");
+  baseSha = await commit(
+    // No walkthrough (NIC-1641): each test plans only the batches it's about.
+    { ".lgtmoose.yaml": WALKTHROUGH_OFF, "src/total.ts": TOTAL },
+    "base",
+  );
   await git(work, "checkout", "--quiet", "-b", "feature");
   headSha = await commit(
     { "src/total.ts": TOTAL.replace("i < items.length; i++", "i < items.length - 1; i++") },
@@ -2621,6 +2628,102 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(manifestOf(again.runId).verifyPlan).toEqual({ plan });
       expect(again.batches.map((batch) => batch.index)).not.toContain(index);
     }
+  });
+
+  describe("the walkthrough (NIC-1641)", () => {
+    async function turnOn() {
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit(
+        { ".lgtmoose.yaml": "walkthrough:\n  enabled: true\n" },
+        "walkthrough",
+      );
+      await git(work, "checkout", "--quiet", "feature");
+      await git(work, "rebase", "--quiet", "main");
+      await git(work, "push", "--quiet", "--force", "--all", "origin");
+      headSha = await git(work, "rev-parse", "HEAD");
+    }
+    const walkthrough = {
+      summary: "Fixes the loop bound.",
+      groups: [{ area: "Math", files: ["src/total.ts", "src/gone.ts"], change: "The bound." }],
+    };
+
+    /** Prepares run `n`, writes `answer` as the walkthrough's output (none: no output), posts. */
+    async function walked(h: ReturnType<typeof harness>, n: number, answer?: unknown) {
+      const prepared = await prepare(h.deps, JOB, exec(n), SETTINGS);
+      const manifest = readManifest(h.objects.get(runKeys(prepared.runId).prepared) ?? "");
+      for (const batch of prepared.batches) {
+        if (batch.index === manifest.walkthrough?.index && answer === undefined) continue;
+        h.objects.set(
+          runKeys(prepared.runId).batchOutput(batch.index),
+          JSON.stringify(
+            batch.index === manifest.walkthrough?.index
+              ? { version: 1, index: batch.index, walkthrough: answer, transcriptKeys: [] }
+              : output({ index: batch.index, findings: [] }),
+          ),
+        );
+      }
+      const posted = await post(h.deps, prepared.runId);
+      const summary = String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+      return { prepared, manifest, posted, summary };
+    }
+
+    it("runs on a full review, after every other batch, and not on an incremental one", async () => {
+      await turnOn();
+      const h = harness();
+
+      const first = await walked(h, 1, walkthrough);
+      const index = first.manifest.walkthrough?.index;
+      expect(index).toBe(Math.max(...first.manifest.review.jobs.map((job) => job.index)) + 1);
+      expect(first.prepared.batches.map((batch) => batch.index)).toContain(index);
+      const input = JSON.parse(
+        h.objects.get(runKeys(first.prepared.runId).batchInput(index ?? -1)) ?? "{}",
+      );
+      expect(input).toMatchObject({ role: "walkthrough", tier: "fast" });
+      expect(input.prompt).toContain('modified +1 -1 "src/total.ts"');
+      // Advice only, with only the PR's files.
+      expect(first.posted).toMatchObject({ event: "APPROVE", complete: true });
+      expect(first.summary).toContain("<summary>Walkthrough</summary>");
+      expect(first.summary).toContain("Fixes the loop bound.");
+      expect(first.summary).not.toContain("src/gone.ts");
+
+      await addOther();
+      const second = await walked(h, 2, walkthrough);
+      expect(second.manifest.review.kind).toBe("incremental");
+      expect(second.manifest.walkthrough).toBeUndefined();
+      expect(second.summary).not.toContain("Walkthrough");
+    });
+
+    it("posts the review without one that failed or doesn't validate", async () => {
+      await turnOn();
+      const h = harness();
+      const failed = await walked(h, 1);
+      expect(failed.manifest.walkthrough).toBeDefined();
+      expect(failed.posted).toMatchObject({ event: "APPROVE", complete: true });
+      expect(failed.summary).not.toContain("Walkthrough");
+
+      const invalid = await walked(harness(), 2, { summary: "", groups: [] });
+      expect(invalid.manifest.walkthrough).toBeDefined();
+      expect(invalid.posted).toMatchObject({ event: "APPROVE", complete: true });
+      expect(invalid.summary).not.toContain("Walkthrough");
+    });
+
+    it("is dropped quietly when a spend cap fits only the review", async () => {
+      await turnOn();
+      const h = harness();
+      const spend = memorySpend({ averageBatchUsd: 1 });
+      h.deps.spend = {
+        store: spend.store,
+        budgets: budgetsSchema.parse({ perPullRequest: { costPerDayUsd: 1 } }),
+      };
+      const capped = await walked(h, 1, walkthrough);
+      expect(capped.prepared.batches).toEqual([{ index: capped.manifest.review.jobs[0]?.index }]);
+      expect(capped.manifest.walkthrough).toBeUndefined();
+      // Only the walkthrough was left out: the review isn't a capped one, and says nothing.
+      expect(capped.manifest.spendCap).toBeUndefined();
+      expect(spend.capped.size).toBe(0);
+      expect(capped.posted).toMatchObject({ event: "APPROVE", complete: true });
+      expect(capped.summary).not.toContain("Walkthrough");
+    });
   });
 
   describe("verify-plan (NIC-1284)", () => {

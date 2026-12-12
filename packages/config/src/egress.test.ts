@@ -118,4 +118,39 @@ describe("egressAllowlist", () => {
     expect(isGitHubHost("notgithub.com")).toBe(false);
     expect(isGitHubHost("github.example.com")).toBe(false);
   });
+
+  it("allows commercial Bedrock regions in cloud profile only when a bedrock provider is enabled", () => {
+    const cloudBedrock = parseDeployConfig({
+      profile: "cloud",
+      region: "us-east-1",
+      providers: [
+        { id: "claude", harness: "claude-code", auth: "api-key" },
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+      ],
+    });
+    const allow = egressAllowlist(cloudBedrock);
+    expect(allow).toContain("api.anthropic.com");
+    expect(allow).toContain("bedrock-runtime.us-east-1.amazonaws.com");
+    expect(allow).toContain("bedrock-runtime.us-west-2.amazonaws.com");
+    expect(allow).toContain("bedrock.eu-west-1.amazonaws.com");
+    expect(allow.some((h) => h.includes("github"))).toBe(false);
+
+    // Cloud profile without Bedrock adds no Bedrock hosts.
+    const cloudNoBedrock = parseDeployConfig({
+      profile: "cloud",
+      region: "us-east-1",
+      providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+    });
+    expect(egressAllowlist(cloudNoBedrock)).toEqual(["api.anthropic.com"]);
+
+    // Self-hosted stays strictly scoped to config.region.
+    const selfHosted = parseDeployConfig({
+      ...base,
+      providers: [{ id: "bedrock", harness: "claude-code", auth: "bedrock" }],
+    });
+    expect(egressAllowlist(selfHosted)).toEqual([
+      "bedrock-runtime.eu-west-2.amazonaws.com",
+      "bedrock.eu-west-2.amazonaws.com",
+    ]);
+  });
 });

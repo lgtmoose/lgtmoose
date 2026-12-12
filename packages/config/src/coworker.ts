@@ -98,13 +98,13 @@ export const coworkerSchema = z
       .regex(/^[CG][A-Z0-9]{2,}$/, "use a Slack channel id, such as C0123456789")
       .optional()
       .describe(
-        "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd, and its weekly spend summary, each Monday at 09:00 UTC. The summary names the top channels and people, so pick a channel only admins are in. Invite the coworker's bot to the channel. Unset, the alerts and the summary are only logged.",
+        "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd, its weekly spend summary, each Monday at 09:00 UTC, and each time an admin pauses or resumes it. The summary names the top channels and people, so pick a channel only admins are in. Invite the coworker's bot to the channel. Unset, the alerts, the summary and the pauses are only logged.",
       ),
     admins: z
       .array(z.string().regex(/^[UW][A-Z0-9]{2,}$/, "use a Slack user id, such as U0123456789"))
       .default([])
       .describe(
-        "Slack user ids of the coworker's admins. `/coworker spend` shows them the month's spend by channel and by person; anyone else sees only the month's total against monthlyCapUsd. `/coworker spend csv` sends an admin the month's turns as a CSV by DM, which needs the Slack app's `im:write` and `files:write` scopes. `/coworker pause` stops the coworker starting any new turn, everywhere, until an admin runs `/coworker resume`; only admins may use either. Only admins may sign in to the admin page at the stack's AdminPageUrl output, with Slack; it needs the Slack app's `slack.clientId` and `slack.clientSecret` in the chat secret, and AdminRedirectUrl added to the app's OAuth redirect URLs.",
+        "Slack user ids of the coworker's admins. `/coworker spend` shows them the month's spend by channel and by person; anyone else sees only the month's total against monthlyCapUsd. `/coworker spend csv` sends an admin the month's turns as a CSV by DM, which needs the Slack app's `im:write` and `files:write` scopes. `/coworker pause` stops the coworker starting any new turn, everywhere, until an admin runs `/coworker resume`; only admins may use either. Only admins may sign in to the admin page at the stack's AdminPageUrl output, with Slack, which shows the month's spend and has the same pause switch; it needs the Slack app's `slack.clientId` and `slack.clientSecret` in the chat secret, and AdminRedirectUrl added to the app's OAuth redirect URLs.",
       ),
     auditRetentionDays: z
       .int()

@@ -53,14 +53,14 @@ const presignEventFields = z
     /** A ChatGPT sign-in: also a PUT for the refreshed `auth.json` (`BatchUrls.credential`). */
     credentialRefresh: z.boolean().optional(),
     /**
-     * A PR author's own token (NIC-1230): also a GET and a DELETE for the batch's sealed
-     * credential handoff (`BatchUrls.handoff`), which the broker wrote when it took the lease.
+     * Sealed one-time credential handoff (`BatchUrls.handoff`), written by the broker when leasing
+     * a PR author's personal token (NIC-1230) or a tenant BYO credential (NIC-1554): signs GET
+     * and DELETE URLs for the batch's handoff object.
      */
     handoff: z.boolean().optional(),
     /**
-     * With a handoff, required: the person's provider. Its handoff has its own key
-     * (`handoffKey`), and so does a refreshed `auth.json` (`personRefreshKey`), never the shared
-     * providers' one.
+     * Provider ID for the batch's attempt. Required when `handoff` is true (`handoffKey`), and
+     * used for `personRefreshKey` when a personal ChatGPT sign-in refreshes.
      */
     providerId: z
       .string()
@@ -160,9 +160,9 @@ export const outcomeEventSchema = z
     last: z.boolean().optional(),
     /** The attempt failed outright (its retries spent): no output to judge. */
     failed: z.boolean().optional(),
-    /** True when the credential broker leased a tenant BYO credential for this attempt (threaded from ReviewWorkflow in Part B). */
+    /** True when the credential broker leased a tenant BYO credential for this attempt. */
     isByo: z.boolean().optional(),
-    /** Billing attribution source recorded on provider_usage for Cloud pool-charge exemptions (threaded from ReviewWorkflow in Part B). */
+    /** Billing attribution source recorded on provider_usage for Cloud pool-charge exemptions. */
     billingSource: z.enum(["byo", "pool"]).optional(),
   })
   .strict();

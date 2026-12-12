@@ -57,6 +57,7 @@ export function reviewLinesRead(
  *   when `reviewer` batches already consumed code-review units in the same run; when run
  *   standalone without `reviewer` batches (e.g., claims-only `recheck`), they share one
  *   lightweight `command` unit budget (`0.1`).
+ * - The `walkthrough` (NIC-1641) always records `0`: it's part of a full review.
  * - Lightweight conversation batches (`replyJudge` = `0.05`, `explainer` = `0.1`,
  *   `verifyPlanner` = `0.1`) receive their fixed lightweight unit cost on their `reviewed` attempt.
  */

@@ -151,6 +151,7 @@ export async function runReviewCommand(
       model: flags.model,
       batchTimeoutMs: flags.timeoutMs,
       runId: randomUUID(),
+      walkthrough: true,
     });
     return {
       exitCode: report.complete ? 0 : 2,
