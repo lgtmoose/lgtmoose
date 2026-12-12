@@ -2,6 +2,7 @@ import { budgetsSchema } from "@lgtmoose/config";
 import { memoryLearningStore } from "@lgtmoose/learnings";
 import { describe, expect, it } from "vitest";
 import { CALLBACK_PATH, handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
+import { TOKEN_HEADER } from "./dashboard-findings.js";
 import type { DashboardGitHub } from "./dashboard-github.js";
 import {
   SESSION_COOKIE,
@@ -863,6 +864,348 @@ describe("dashboard API", () => {
     // Unmatched extension routes still return 404.
     const missing = await handler(request("GET", "/api/ext/unknown", { cookies }));
     expect(missing.status).toBe(404);
+  });
+
+  it("supports multi-tenant GitHub OAuth sign-in, role gating, POST /api/tenant switching, 403 isolation, and 429 rate limits (NIC-1556)", async () => {
+    const { TENANT_COOKIE, TENANT_HEADER } = await import("./dashboard-http.js");
+    const { createMemoryTenantRateLimiter } = await import("./dashboard-rate-limit.js");
+    const { dashboardHandler } = await import("./dashboard.js");
+
+    const TENANT_A = "11111111-1111-4111-8111-111111111111";
+    const TENANT_B = "22222222-2222-4222-8222-222222222222";
+    const TENANT_C = "33333333-3333-4333-8333-333333333333";
+
+    const scopedStoresCalled: string[] = [];
+    let inactiveTenants = new Set<string>();
+    const activeTenants = [
+      { tenantId: TENANT_A, githubInstallationId: 101, login: "acme", status: "active" },
+      { tenantId: TENANT_B, githubInstallationId: 102, login: "beta", status: "trial" },
+      { tenantId: TENANT_C, githubInstallationId: 103, login: "gamma", status: "active" },
+    ];
+
+    const base = setup({
+      allowedOrgs: [],
+      multiTenant: true,
+      github: fakeGitHub({
+        orgRole: async (_token, org) => {
+          if (org.toLowerCase() === "acme") return "admin";
+          if (org.toLowerCase() === "beta") return "member";
+          return "none";
+        },
+        membership: async (_token, org) => (org.toLowerCase() === "acme" ? "member" : "none"),
+        repoAccess: async (_token, repo) => (repo === "acme/web" ? "write" : "none"),
+        userInstallations: async () => [
+          {
+            installationId: 101,
+            login: "acme",
+            repos: ["acme/web"],
+            writeRepos: ["acme/web"],
+          },
+          {
+            installationId: 102,
+            login: "beta",
+            repos: ["beta/docs"],
+            writeRepos: [],
+          },
+          {
+            installationId: 103,
+            login: "gamma",
+            repos: ["gamma/secret"],
+            writeRepos: [],
+          },
+        ],
+      }),
+    });
+
+    const multiDeps: DashboardDeps = {
+      ...base.deps,
+      rateLimiter: createMemoryTenantRateLimiter({ maxRequests: 6, windowMs: 60_000 }),
+      multiTenantAuth: {
+        listActiveTenants: async () => activeTenants,
+        isTenantActive: async (tenantId) => !inactiveTenants.has(tenantId),
+      },
+      tenantDeps: (tenantId) => {
+        scopedStoresCalled.push(tenantId);
+        return {
+          store: {
+            ...base.deps.store,
+            repoSummaries: async (repos) =>
+              repos.map((repo) => ({
+                repo: `${repo}@${tenantId.slice(0, 8)}`,
+                openFindings: 1,
+                blocking: 0,
+                lastRunAt: undefined,
+              })),
+          },
+        };
+      },
+    };
+
+    const handler = dashboardHandler(multiDeps, {
+      extensions: [
+        {
+          routes: [{ method: "GET", path: "/api/ext/context", ownerOnly: false }],
+          handle: async ({ tenantId, activeRole, request: req }) =>
+            req.path === "/api/ext/context"
+              ? {
+                  status: 200,
+                  headers: {},
+                  cookies: [],
+                  body: JSON.stringify({ tenantId, activeRole }),
+                }
+              : undefined,
+        },
+      ],
+    });
+
+    // OAuth login & callback produces both session cookie and signed tenant grant cookie.
+    const started = await handler(request("GET", "/api/auth/login"));
+    const location = started.headers.location ?? "";
+    const state = new URL(location).searchParams.get("state") ?? "";
+    const signInCookie = parseCookies(started.cookies)[SIGN_IN_COOKIE] ?? "";
+    const cb = await handler({
+      method: "GET",
+      path: CALLBACK_PATH,
+      query: { code: "oauth-code", state },
+      headers: {},
+      cookies: { [SIGN_IN_COOKIE]: signInCookie },
+    });
+    expect(cb.status).toBe(302);
+    const cbCookies = parseCookies(cb.cookies);
+    expect(cbCookies[SESSION_COOKIE]).toBeTruthy();
+    expect(cbCookies[TENANT_COOKIE]).toBeTruthy();
+    const cookies = {
+      [SESSION_COOKIE]: cbCookies[SESSION_COOKIE] ?? "",
+      [TENANT_COOKIE]: cbCookies[TENANT_COOKIE] ?? "",
+    };
+
+    // GET /api/me returns only authorized active tenants (acme=owner, beta=member; never gamma) scoped to TENANT_A.
+    const meA = await handler(request("GET", "/api/me", { cookies }));
+    expect(meA.status).toBe(200);
+    expect(JSON.parse(meA.body)).toMatchObject({
+      login: "Alice",
+      orgs: ["acme"],
+      ownerOrgs: ["acme"],
+      multiTenant: true,
+      activeTenantId: TENANT_A,
+      activeRole: "owner",
+      tenants: [
+        { tenantId: TENANT_A, login: "acme", role: "owner" },
+        { tenantId: TENANT_B, login: "beta", role: "member" },
+      ],
+    });
+
+    // Cross-origin POST /api/tenant is rejected by CSRF.
+    const csrfSwitch = await handler(
+      request("POST", "/api/tenant", {
+        cookies,
+        body: JSON.stringify({ tenantId: TENANT_B }),
+      }),
+    );
+    expect(csrfSwitch.status).toBe(403);
+
+    // Switching to unauthorized tenant C returns 403 (both via POST /api/tenant and via header).
+    const forbiddenSwitch = await handler(
+      request("POST", "/api/tenant", {
+        cookies,
+        headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" },
+        body: JSON.stringify({ tenantId: TENANT_C }),
+      }),
+    );
+    expect(forbiddenSwitch.status).toBe(403);
+
+    const forbiddenHeader = await handler(
+      request("GET", "/api/repos", {
+        cookies,
+        headers: { [TENANT_HEADER]: TENANT_C },
+      }),
+    );
+    expect(forbiddenHeader.status).toBe(403);
+
+    // Tampered tenant cookie returns 401 and clears cookies.
+    const tampered = await handler(
+      request("GET", "/api/me", {
+        cookies: { ...cookies, [TENANT_COOKIE]: `${cookies[TENANT_COOKIE] ?? ""}x` },
+      }),
+    );
+    expect(tampered.status).toBe(401);
+
+    // Missing TENANT_COOKIE under active multiTenantAuth fails closed with 401 (no fallback to DEFAULT_TENANT_ID).
+    const strippedTenantCookie = await handler(
+      request("GET", "/api/me", {
+        cookies: { [SESSION_COOKIE]: cookies[SESSION_COOKIE] },
+      }),
+    );
+    expect(strippedTenantCookie.status).toBe(401);
+
+    // Authorized switch to Tenant B (member) refreshes TENANT_COOKIE and scopes /api/me, /api/repos, /api/settings, and extension context.
+    const switched = await handler(
+      request("POST", "/api/tenant", {
+        cookies,
+        headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" },
+        body: JSON.stringify({ tenantId: TENANT_B }),
+      }),
+    );
+    expect(switched.status).toBe(200);
+    const updatedTenantCookie = parseCookies(switched.cookies)[TENANT_COOKIE] ?? "";
+    const cookiesB = { ...cookies, [TENANT_COOKIE]: updatedTenantCookie };
+
+    const meB = await handler(request("GET", "/api/me", { cookies: cookiesB }));
+    expect(meB.status).toBe(200);
+    expect(JSON.parse(meB.body)).toMatchObject({
+      orgs: ["beta"],
+      ownerOrgs: [],
+      activeTenantId: TENANT_B,
+      activeRole: "member",
+    });
+
+    const reposB = await handler(request("GET", "/api/repos", { cookies: cookiesB }));
+    expect(JSON.parse(reposB.body)).toEqual({
+      repos: [{ repo: "beta/docs@22222222", openFindings: 1, blocking: 0, lastRunAt: undefined }],
+    });
+
+    const extB = await handler(request("GET", "/api/ext/context", { cookies: cookiesB }));
+    expect(extB.status).toBe(200);
+    expect(JSON.parse(extB.body)).toEqual({ tenantId: TENANT_B, activeRole: "member" });
+    expect(scopedStoresCalled).toContain(TENANT_A);
+    expect(scopedStoresCalled).toContain(TENANT_B);
+
+    // /api/settings honors active tenant's role via scopedBase.allowedOrgs: owner can write, member gets 403.
+    const settingsDeps: DashboardDeps = {
+      ...multiDeps,
+      settings: {
+        list: async () => [],
+        change: async () => ({ before: undefined }),
+      },
+      rateLimiter: createMemoryTenantRateLimiter({ maxRequests: 20, windowMs: 60_000 }),
+    };
+    const settingsHandler = dashboardHandler(settingsDeps);
+    const ownerSettingsGet = await settingsHandler(request("GET", "/api/settings", { cookies }));
+    expect(ownerSettingsGet.status).toBe(200);
+    const ownerSettingsPut = await settingsHandler(
+      request("PUT", "/api/settings/shadow", {
+        cookies,
+        headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" },
+        body: JSON.stringify({ value: false }),
+      }),
+    );
+    expect(ownerSettingsPut.status).toBe(200);
+    const memberSettingsPut = await settingsHandler(
+      request("PUT", "/api/settings/shadow", {
+        cookies: cookiesB,
+        headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" },
+        body: JSON.stringify({ value: false }),
+      }),
+    );
+    expect(memberSettingsPut.status).toBe(403);
+
+    // Multi-tenant TOKEN_HEADER resolves tenant by ?repo= owner or x-lgtmoose-tenant and enforces mismatch 403.
+    const cliFindingsA = await settingsHandler(
+      request("GET", "/api/findings", {
+        query: { repo: "acme/web", pr: "1" },
+        headers: { [TOKEN_HEADER]: "ghp_cliToken12345678901234567890" },
+      }),
+    );
+    expect(cliFindingsA.status).toBe(200);
+
+    const cliMismatch = await settingsHandler(
+      request("GET", "/api/findings", {
+        query: { repo: "acme/web", pr: "1" },
+        headers: {
+          [TOKEN_HEADER]: "ghp_cliToken12345678901234567890",
+          [TENANT_HEADER]: TENANT_B,
+        },
+      }),
+    );
+    expect(cliMismatch.status).toBe(403);
+
+    const cliMissingHeader = await settingsHandler(
+      request("GET", "/api/settings", {
+        headers: { [TOKEN_HEADER]: "ghp_cliToken12345678901234567890" },
+      }),
+    );
+    expect(cliMissingHeader.status).toBe(400);
+
+    // Unauthenticated bogus TOKEN_HEADER must fail with 401 BEFORE touching listActiveTenants or rateLimiter.
+    let activeTenantLookups = 0;
+    const tightLimiter = createMemoryTenantRateLimiter({ maxRequests: 1, windowMs: 60_000 });
+    const bogusTokenHandler = dashboardHandler({
+      ...settingsDeps,
+      rateLimiter: tightLimiter,
+      multiTenantAuth: {
+        listActiveTenants: async () => {
+          activeTenantLookups += 1;
+          return activeTenants;
+        },
+      },
+      github: fakeGitHub({
+        login: async () => {
+          const { DashboardGitHubError } = await import("./dashboard-github.js");
+          throw new DashboardGitHubError("reading the signed-in user", 401);
+        },
+      }),
+    });
+    for (let i = 0; i < 3; i += 1) {
+      const bogus = await bogusTokenHandler(
+        request("GET", "/api/findings", {
+          query: { repo: "acme/web", pr: "1" },
+          headers: {
+            [TOKEN_HEADER]: "ghp_invalid000000000000000",
+            [TENANT_HEADER]: TENANT_A,
+          },
+        }),
+      );
+      expect(bogus.status).toBe(401);
+    }
+    expect(activeTenantLookups).toBe(0);
+    expect(tightLimiter.check(TENANT_A, NOW.getTime())).toEqual({ allowed: true, remaining: 0 });
+
+    // Per-tenant rate limit trips 429 + Retry-After on Tenant A while Tenant B continues unimpeded.
+    for (let i = 0; i < 6; i += 1) {
+      await handler(request("GET", "/api/me", { cookies }));
+    }
+    const limitedA = await handler(request("GET", "/api/me", { cookies }));
+    expect(limitedA.status).toBe(429);
+    expect(Number(limitedA.headers["retry-after"])).toBeGreaterThanOrEqual(1);
+    const stillOkB = await handler(request("GET", "/api/repos", { cookies: cookiesB }));
+    expect(stillOkB.status).toBe(200);
+
+    // Suspended/deactivated tenant mid-session is refused with 403.
+    inactiveTenants = new Set([TENANT_B]);
+    const suspendedB = await handler(request("GET", "/api/repos", { cookies: cookiesB }));
+    expect(suspendedB.status).toBe(403);
+
+    // Strict githubInstallationId matching ignores a stale tenant row whose installation ID doesn't match GitHub.
+    const mismatchSetup = setup({
+      allowedOrgs: [],
+      multiTenant: true,
+      github: fakeGitHub({
+        orgRole: async () => "admin",
+        userInstallations: async () => [
+          { installationId: 9999, login: "acme", repos: ["acme/web"], writeRepos: ["acme/web"] },
+        ],
+      }),
+    });
+    const mismatchHandler = dashboardHandler({
+      ...mismatchSetup.deps,
+      multiTenantAuth: {
+        listActiveTenants: async () => [
+          { tenantId: TENANT_A, githubInstallationId: 101, login: "acme", status: "active" },
+        ],
+      },
+    });
+    const mStart = await mismatchHandler(request("GET", "/api/auth/login"));
+    const mState = new URL(mStart.headers.location ?? "").searchParams.get("state") ?? "";
+    const mCookie = parseCookies(mStart.cookies)[SIGN_IN_COOKIE] ?? "";
+    const mCb = await mismatchHandler({
+      method: "GET",
+      path: CALLBACK_PATH,
+      query: { code: "oauth-code", state: mState },
+      headers: {},
+      cookies: { [SIGN_IN_COOKIE]: mCookie },
+    });
+    expect(mCb.status).toBe(302);
+    expect(mCb.headers.location).toBe("/#/signed-out?error=not-member");
   });
 });
 

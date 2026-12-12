@@ -3,6 +3,12 @@ import type { Payer } from "@lgtmoose/config";
 import type { AgentFinding, RunOutcome } from "@lgtmoose/core/agent-markdown";
 import type { LearningStatus } from "./format.js";
 
+export interface DashboardTenant {
+  tenantId: string;
+  login: string;
+  role: "owner" | "member";
+}
+
 export interface Me {
   login: string;
   orgs: string[];
@@ -10,6 +16,10 @@ export interface Me {
   writeRepos: number;
   ownerOrgs: string[];
   expiresAt: string;
+  multiTenant?: boolean;
+  activeTenantId?: string;
+  activeRole?: "owner" | "member";
+  tenants?: DashboardTenant[];
 }
 
 export interface Learning {

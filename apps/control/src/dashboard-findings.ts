@@ -627,6 +627,10 @@ export async function answerFinding(
 export async function handleTokenRequest(
   deps: DashboardDeps,
   request: DashboardRequest,
+  scopeDeps?: (
+    deps: DashboardDeps,
+    request: DashboardRequest,
+  ) => Promise<{ ok: true; deps: DashboardDeps } | { ok: false; response: DashboardResponse }>,
 ): Promise<DashboardResponse | undefined> {
   const token = request.headers[TOKEN_HEADER];
   if (token === undefined) return undefined;
@@ -641,11 +645,22 @@ export async function handleTokenRequest(
   try {
     const asker = await tokenAsker(deps, token.trim());
     if ("status" in asker) return asker;
-    if (settings) return await handleSettingsRequest(deps, asker, "token", request);
-    if (answer?.[1] !== undefined) return await answerFinding(deps, asker, answer[1], request.body);
-    if (runs) return await runsForToken(deps, asker, request.query);
-    if (plan) return await planForToken(deps, asker, request.query);
-    return await listForToken(deps, asker, request.query);
+    let scoped = deps;
+    let scopedAsker = asker;
+    if (scopeDeps !== undefined) {
+      const resolved = await scopeDeps(deps, request);
+      if (!resolved.ok) return resolved.response;
+      scoped = resolved.deps;
+      const rebound = await tokenAsker(scoped, token.trim());
+      if ("status" in rebound) return rebound;
+      scopedAsker = rebound;
+    }
+    if (settings) return await handleSettingsRequest(scoped, scopedAsker, "token", request);
+    if (answer?.[1] !== undefined)
+      return await answerFinding(scoped, scopedAsker, answer[1], request.body);
+    if (runs) return await runsForToken(scoped, scopedAsker, request.query);
+    if (plan) return await planForToken(scoped, scopedAsker, request.query);
+    return await listForToken(scoped, scopedAsker, request.query);
   } catch (error) {
     const failure = githubFailure(error);
     if (failure === undefined) throw error;

@@ -11,6 +11,7 @@ import {
   providerUsage,
   pullRequests,
   reviewRuns,
+  tenants,
   withTenant,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER, runMigrations } from "@lgtmoose/db/migrate";
@@ -19,7 +20,13 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { handleDashboardRequest, type DashboardDeps } from "../dashboard.js";
-import { SESSION_COOKIE, sha256Hex, type DashboardRequest } from "../dashboard-http.js";
+import {
+  SESSION_COOKIE,
+  TENANT_COOKIE,
+  sha256Hex,
+  sign,
+  type DashboardRequest,
+} from "../dashboard-http.js";
 import { drizzleBootstrapStore } from "../bootstrap-store.js";
 import { drizzleDashboardStore } from "../dashboard-store.js";
 import { viewFeedbackReport, viewVerifyPlan } from "./dashboard-setup.js";
@@ -514,4 +521,153 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
       );
     }
   }, 30_000);
+
+  it("enforces per-request Postgres RLS cross-tenant isolation across tenant switching (NIC-1556)", async () => {
+    const ownerDb = drizzle({ client: owner });
+    const dashboardDb = drizzle({ client: dashboard });
+    const TENANT_A = "aaaa1111-1111-4111-8111-111111111111";
+    const TENANT_B = "bbbb2222-2222-4222-8222-222222222222";
+    const TENANT_C = "cccc3333-3333-4333-8333-333333333333";
+
+    await ownerDb.insert(tenants).values([
+      {
+        id: TENANT_A,
+        githubInstallationId: 8101,
+        login: "acme-a",
+        accountType: "Organization",
+        plan: "pro",
+        status: "active",
+      },
+      {
+        id: TENANT_B,
+        githubInstallationId: 8102,
+        login: "beta-b",
+        accountType: "Organization",
+        plan: "trial",
+        status: "trial",
+      },
+    ]);
+
+    for (const entry of [
+      { tenantId: TENANT_A, install: 8101, repo: "acme-a/app", title: "Tenant A finding" },
+      { tenantId: TENANT_B, install: 8102, repo: "beta-b/api", title: "Tenant B finding" },
+    ]) {
+      await withTenant(ownerDb, entry.tenantId, async (tx) => {
+        const [pr] = await tx
+          .insert(pullRequests)
+          .values({
+            tenantId: entry.tenantId,
+            installationId: entry.install,
+            repo: entry.repo,
+            number: 1,
+            author: "dev",
+            headSha: "c".repeat(40),
+            baseSha: "d".repeat(40),
+          })
+          .returning({ id: pullRequests.id });
+        if (pr === undefined) throw new Error("missing PR");
+        await tx.insert(findings).values({
+          tenantId: entry.tenantId,
+          pullRequestId: pr.id,
+          fingerprint: `fp-${entry.tenantId}`,
+          ruleCategory: "correctness",
+          severity: "should_fix",
+          path: "src/index.ts",
+          side: "RIGHT",
+          line: 1,
+          title: entry.title,
+          body: "Scoped by RLS.",
+          raisedAtSha: "c".repeat(40),
+        });
+      });
+    }
+
+    const multiToken = "mt-session-token-1234567890";
+    const sessionHash = sha256Hex(multiToken);
+    const signingKey = Buffer.alloc(32, 1);
+    const multiDeps: DashboardDeps = {
+      ...deps,
+      multiTenant: true,
+      allowedOrgs: [],
+      storeFor: ({ live, tenantId }) =>
+        drizzleDashboardStore(dashboardDb, {
+          live,
+          ...(tenantId === undefined ? {} : { tenantId }),
+        }),
+      tenantDeps: (tenantId) => ({
+        store: drizzleDashboardStore(dashboardDb, { tenantId }),
+        learnings: drizzleLearningStore(dashboardDb, undefined, tenantId),
+        bootstraps: { store: drizzleBootstrapStore(dashboardDb, undefined, tenantId), maxPrs: 200 },
+        settings: postgresSettings(dashboardDb, tenantId),
+      }),
+    };
+
+    await multiDeps.store.createSession(sessionHash, {
+      login: "dev",
+      orgs: ["acme-a", "beta-b"],
+      repos: ["acme-a/app", "beta-b/api"],
+      writeRepos: ["acme-a/app"],
+      ownerOrgs: ["acme-a"],
+      expiresAt: new Date(Date.now() + 3_600_000),
+    });
+
+    const tenantCookie = sign(signingKey, {
+      s: sessionHash.slice(0, 16),
+      a: TENANT_A,
+      t: [
+        { id: TENANT_A, l: "acme-a", r: "owner" },
+        { id: TENANT_B, l: "beta-b", r: "member" },
+      ],
+    });
+
+    // Request on TENANT_A sees strictly Tenant A findings via RLS.
+    const resA = await handleDashboardRequest(multiDeps, {
+      method: "GET",
+      path: "/api/findings",
+      query: {},
+      headers: {},
+      cookies: { [SESSION_COOKIE]: multiToken, [TENANT_COOKIE]: tenantCookie },
+    });
+    expect(resA.status).toBe(200);
+    expect(
+      (JSON.parse(resA.body) as { findings: { title: string }[] }).findings.map((f) => f.title),
+    ).toEqual(["Tenant A finding"]);
+
+    // Unauthorized switch to TENANT_C returns 403.
+    const forbidden = await handleDashboardRequest(multiDeps, {
+      method: "POST",
+      path: "/api/tenant",
+      query: {},
+      headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" },
+      cookies: { [SESSION_COOKIE]: multiToken, [TENANT_COOKIE]: tenantCookie },
+      body: JSON.stringify({ tenantId: TENANT_C }),
+    });
+    expect(forbidden.status).toBe(403);
+
+    // Switch to TENANT_B and query findings: sees strictly Tenant B findings via RLS.
+    const switched = await handleDashboardRequest(multiDeps, {
+      method: "POST",
+      path: "/api/tenant",
+      query: {},
+      headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" },
+      cookies: { [SESSION_COOKIE]: multiToken, [TENANT_COOKIE]: tenantCookie },
+      body: JSON.stringify({ tenantId: TENANT_B }),
+    });
+    expect(switched.status).toBe(200);
+    const nextCookieHeader = switched.cookies.find((c) => c.startsWith(`${TENANT_COOKIE}=`));
+    const nextTenantCookie =
+      nextCookieHeader?.slice(`${TENANT_COOKIE}=`.length).split(";")[0] ?? "";
+
+    const resB = await handleDashboardRequest(multiDeps, {
+      method: "GET",
+      path: "/api/findings",
+      query: {},
+      headers: {},
+      cookies: { [SESSION_COOKIE]: multiToken, [TENANT_COOKIE]: nextTenantCookie },
+    });
+    expect(resB.status).toBe(200);
+    expect(
+      (JSON.parse(resB.body) as { findings: { title: string }[] }).findings.map((f) => f.title),
+    ).toEqual(["Tenant B finding"]);
+  });
 });

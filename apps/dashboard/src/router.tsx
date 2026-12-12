@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { SignedOut, api, errorText } from "./api.js";
+import { SignedOut, api, errorText, post } from "./api.js";
 import { A, RouteLink } from "./components.js";
 import {
   normalizeExtensionPathname,
@@ -136,9 +136,42 @@ function Nav({
   );
 }
 
-function Account({ me }: { me: Me }): ReactNode {
+function Account({
+  me,
+  switching,
+  onSwitchTenant,
+}: {
+  me: Me;
+  switching: boolean;
+  onSwitchTenant: (tenantId: string) => void;
+}): ReactNode {
+  const tenants = me.tenants ?? [];
+  const activeTenantId = me.activeTenantId ?? tenants[0]?.tenantId ?? "";
   return (
     <>
+      {tenants.length > 1 ? (
+        <div className="account__org-wrap">
+          <label className="account__org-label" htmlFor="tenant-switcher">
+            Organization
+          </label>
+          <select
+            id="tenant-switcher"
+            className="account__org-select"
+            value={activeTenantId}
+            disabled={switching}
+            onChange={(event) => onSwitchTenant(event.target.value)}
+          >
+            {tenants.map((tenant) => (
+              <option key={tenant.tenantId} value={tenant.tenantId}>
+                {tenant.login}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
+      {tenants.length === 1 && tenants[0] !== undefined ? (
+        <span className="account__org">{tenants[0].login}</span>
+      ) : null}
       <span className="account__login" data-initial={me.login.charAt(0).toUpperCase()}>
         {`${me.login} `}
       </span>
@@ -212,6 +245,7 @@ export function App({
   extensions?: readonly DashboardExtension[];
 }): ReactNode {
   const [me, setMe] = useState<Me>();
+  const [switchingTenant, setSwitchingTenant] = useState(false);
   const [shown, setShown] = useState<Shown>({
     load: 0,
     page: <p className="muted">Loading…</p>,
@@ -255,6 +289,34 @@ export function App({
     }
   }, []);
 
+  const switchTenant = useCallback(
+    async (tenantId: string): Promise<void> => {
+      setSwitchingTenant(true);
+      try {
+        const res = await post("/api/tenant", { tenantId });
+        if (res.status >= 400) {
+          const message =
+            typeof res.body.error === "string"
+              ? res.body.error
+              : `Could not switch organization (${res.status}).`;
+          setShown((now) => ({ ...now, notice: message }));
+          return;
+        }
+        await render();
+      } catch (error) {
+        if (error instanceof SignedOut) {
+          setMe(undefined);
+          setShown((now) => ({ ...now, page: <SignIn error={undefined} /> }));
+          return;
+        }
+        setShown((now) => ({ ...now, notice: errorText(error) }));
+      } finally {
+        setSwitchingTenant(false);
+      }
+    },
+    [render],
+  );
+
   useEffect(() => {
     const onHashChange = () => void render();
     window.addEventListener("hashchange", onHashChange);
@@ -280,7 +342,18 @@ export function App({
         ),
         nav,
       )}
-      {createPortal(me === undefined ? undefined : <Account me={me} />, account)}
+      {createPortal(
+        me === undefined ? undefined : (
+          <Account
+            me={me}
+            switching={switchingTenant}
+            onSwitchTenant={(tenantId) => {
+              void switchTenant(tenantId);
+            }}
+          />
+        ),
+        account,
+      )}
       {shown.notice === undefined ? undefined : <p role="status">{shown.notice}</p>}
       {/* A new page for each load: nothing typed or held on the last one, nor its error, carries over. */}
       <PageBoundary key={shown.load}>{shown.page}</PageBoundary>
