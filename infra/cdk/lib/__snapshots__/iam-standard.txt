@@ -202,12 +202,12 @@ Lgtmoose-Coworker/TurnQueueF39484FE MessageRetentionPeriod 345600
 Lgtmoose-Coworker/TurnQueueF39484FE RedrivePolicy {"deadLetterTargetArn":"⟪GetAtt:TurnDeadLetterQueue58BCF60B.Arn⟫","maxReceiveCount":3}
 Lgtmoose-Coworker/TurnQueueF39484FE SqsManagedSseEnabled true
 Lgtmoose-Coworker/TurnQueueF39484FE UpdateReplacePolicy "Delete"
-Lgtmoose-Coworker/TurnQueueF39484FE VisibilityTimeout 180
+Lgtmoose-Coworker/TurnQueueF39484FE VisibilityTimeout 300
 Lgtmoose-Coworker/TurnQueuePolicy45CD896E PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:TurnQueueF39484FE.Arn⟫"}
 Lgtmoose-Coworker/TurnQueuePolicy45CD896E Queues ["⟪Ref:TurnQueueF39484FE⟫"]
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Architectures ["arm64"]
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/TurnWorker/Code⟫.zip"}
-Lgtmoose-Coworker/TurnWorkerBFD12EDF Environment {"Variables":{"COWORKER_DATABASE_HOST":"⟪GetAtt:DatabaseB269D8BB.Endpoint.Address⟫","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
+Lgtmoose-Coworker/TurnWorkerBFD12EDF Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_HOST":"⟪GetAtt:DatabaseB269D8BB.Endpoint.Address⟫","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Handler "index.handler"
 Lgtmoose-Coworker/TurnWorkerBFD12EDF LoggingConfig {"LogGroup":"⟪Ref:TurnWorkerLogs2CA7EAC8⟫"}
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Role "⟪GetAtt:TurnWorkerServiceRole6B0140E2.Arn⟫"
@@ -217,6 +217,7 @@ Lgtmoose-Coworker/TurnWorkerLogs2CA7EAC8 DeletionPolicy "Delete"
 Lgtmoose-Coworker/TurnWorkerLogs2CA7EAC8 UpdateReplacePolicy "Delete"
 Lgtmoose-Coworker/TurnWorkerServiceRole6B0140E2 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole","arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"]
 Lgtmoose-Coworker/TurnWorkerServiceRole6B0140E2 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
+Lgtmoose-Coworker/TurnWorkerServiceRole6B0140E2 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:ChatSecret7D481CD7⟫"}
 Lgtmoose-Coworker/TurnWorkerServiceRole6B0140E2 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}
 Lgtmoose-Coworker/TurnWorkerServiceRole6B0140E2 {"Action":["sqs:ChangeMessageVisibility","sqs:DeleteMessage","sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:ReceiveMessage"],"Effect":"Allow","Resource":"⟪GetAtt:TurnQueueF39484FE.Arn⟫"}
 Lgtmoose-Coworker/TurnWorkerServiceRoleDefaultPolicy48E82D64 Roles ["⟪Ref:TurnWorkerServiceRole6B0140E2⟫"]

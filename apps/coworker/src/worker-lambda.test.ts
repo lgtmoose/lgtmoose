@@ -1,27 +1,12 @@
-import type { Context, SQSEvent, SQSRecord } from "aws-lambda";
+import type { Context, SQSRecord } from "aws-lambda";
+import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import type { TurnLeases } from "./turn/index.js";
-import { createWorkerHandler, handler } from "./worker-lambda.js";
+import { createDeployedHandler, createWorkerHandler, type DeployedDeps } from "./worker-lambda.js";
 
 function record(messageId: string): SQSRecord {
   return { messageId, body: "{}" } as SQSRecord;
 }
-
-describe("coworker worker", () => {
-  it("fails every job, so none is lost before turns exist", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const event = { Records: [record("a"), record("b")] } as SQSEvent;
-    await expect(handler(event)).resolves.toEqual({
-      batchItemFailures: [{ itemIdentifier: "a" }, { itemIdentifier: "b" }],
-    });
-    expect(warn).toHaveBeenCalledOnce();
-    warn.mockRestore();
-  });
-
-  it("does nothing for an empty batch", async () => {
-    await expect(handler({ Records: [] })).resolves.toEqual({ batchItemFailures: [] });
-  });
-});
 
 describe("createWorkerHandler", () => {
   const context = { getRemainingTimeInMillis: () => 60_000 } as Context;
@@ -71,5 +56,134 @@ describe("createWorkerHandler", () => {
     await expect(run({ Records: [record("a")] }, short)).resolves.toEqual({
       batchItemFailures: [{ itemIdentifier: "a" }],
     });
+  });
+});
+
+describe("createDeployedHandler", () => {
+  const context = { getRemainingTimeInMillis: () => 900_000 } as Context;
+  const config = {
+    enabled: true,
+    model: {
+      id: "test-model",
+      pricing: { inputPerMTok: 4, outputPerMTok: 20, cacheWritePerMTok: 5, cacheReadPerMTok: 0.2 },
+    },
+  };
+  const env = {
+    COWORKER_DATABASE_SECRET_ARN: "arn:db",
+    COWORKER_DATABASE_NAME: "coworker",
+    COWORKER_CHAT_SECRET_ARN: "arn:chat",
+    COWORKER_CONFIG: JSON.stringify(config),
+    AWS_REGION: "eu-west-1",
+  };
+  const secrets: Record<string, string> = {
+    "arn:db": JSON.stringify({ host: "db", port: 5432, username: "u", password: "p" }),
+    "arn:chat": JSON.stringify({
+      slack: { botToken: "xoxb-secret-value", botUserId: "UBOT" },
+      anthropicApiKey: "sk-secret-value",
+    }),
+  };
+
+  /** A pool whose queries fail, so a wake-up that reaches the queue throws. */
+  function deps(overrides: Partial<DeployedDeps> = {}) {
+    const reads: string[] = [];
+    const pools: pg.PoolConfig[] = [];
+    const connects: pg.PoolConfig[] = [];
+    const listeners: { event: string; listener: (error: Error) => void }[] = [];
+    const all: DeployedDeps = {
+      env,
+      readSecret: async (arn) => {
+        reads.push(arn);
+        return secrets[arn];
+      },
+      makePool: (poolConfig) => {
+        pools.push(poolConfig);
+        return {
+          connect: async () => {
+            connects.push(poolConfig);
+            throw new Error("no database in this test");
+          },
+          on: (event: string, listener: (error: Error) => void) => {
+            listeners.push({ event, listener });
+          },
+        } as unknown as pg.Pool;
+      },
+      ...overrides,
+    };
+    return { all, reads, pools, connects, listeners };
+  }
+
+  it("starts no turn without time for the longest turn and its finish", async () => {
+    const { all, connects } = deps();
+    const run = createDeployedHandler(all);
+    // The default cap is 120 seconds, and the worker keeps 30 more to finish.
+    const short = { getRemainingTimeInMillis: () => 149_000 } as Context;
+    await expect(run({ Records: [record("a")] }, short)).resolves.toEqual({
+      batchItemFailures: [{ itemIdentifier: "a" }],
+    });
+    expect(connects).toEqual([]);
+  });
+
+  it("logs a dropped database connection instead of crashing", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { all, listeners } = deps();
+    void createDeployedHandler(all)({ Records: [] }, context);
+    return vi.waitFor(() => {
+      const onError = listeners.find((l) => l.event === "error");
+      expect(onError).toBeDefined();
+      onError!.listener(new Error("Connection terminated unexpectedly"));
+      expect(error).toHaveBeenCalledWith(
+        "coworker: a database connection dropped",
+        "Connection terminated unexpectedly",
+      );
+      error.mockRestore();
+    });
+  });
+
+  it("loads its settings and pool once, then runs each message's wake-up", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { all, reads, pools } = deps();
+    const run = createDeployedHandler(all);
+    // The wake-up reaches the queue, which fails here, so the message comes back.
+    await expect(run({ Records: [record("a")] }, context)).resolves.toEqual({
+      batchItemFailures: [{ itemIdentifier: "a" }],
+    });
+    await run({ Records: [record("b")] }, context);
+    expect(reads.sort()).toEqual(["arn:chat", "arn:db"]);
+    expect(pools).toEqual([
+      expect.objectContaining({
+        host: "db",
+        database: "coworker",
+        ssl: { rejectUnauthorized: true },
+      }),
+    ]);
+    expect(error).toHaveBeenCalledWith("coworker: a wake-up failed", expect.any(Error));
+    error.mockRestore();
+  });
+
+  it("fails every message when it can't load, never quoting a secret, and tries again next time", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const bad: Record<string, string> = {
+      ...secrets,
+      "arn:chat": JSON.stringify({ slack: { botToken: "xoxb-secret-value" } }),
+    };
+    const { all, reads } = deps({ readSecret: async (arn) => (reads.push(arn), bad[arn]) });
+    const run = createDeployedHandler(all);
+    await expect(run({ Records: [record("a"), record("b")] }, context)).resolves.toEqual({
+      batchItemFailures: [{ itemIdentifier: "a" }, { itemIdentifier: "b" }],
+    });
+    expect(JSON.stringify(error.mock.calls)).toContain("slack.botUserId");
+    expect(JSON.stringify(error.mock.calls)).not.toContain("secret-value");
+    await run({ Records: [record("c")] }, context);
+    expect(reads).toHaveLength(4);
+    error.mockRestore();
+  });
+
+  it("fails every message when its environment is missing", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { all } = deps({ env: {} });
+    await expect(createDeployedHandler(all)({ Records: [record("a")] }, context)).resolves.toEqual({
+      batchItemFailures: [{ itemIdentifier: "a" }],
+    });
+    error.mockRestore();
   });
 });

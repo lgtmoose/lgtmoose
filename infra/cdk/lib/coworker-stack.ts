@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { CoworkerConfig } from "@lgtmoose/config";
 import {
   CfnResource,
   CustomResource,
@@ -26,6 +27,7 @@ import {
   UserData,
   Vpc,
 } from "aws-cdk-lib/aws-ec2";
+import { PolicyStatement } from "aws-cdk-lib/aws-iam";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
 import { LogGroup, RetentionDays } from "aws-cdk-lib/aws-logs";
 import {
@@ -49,8 +51,13 @@ const MIGRATE_HANDLER = join(REPO_ROOT, "apps/coworker/src/migrate-lambda.ts");
 /** The coworker's own migrations (the turn queue's tables), apart from the reviewer's. */
 export const COWORKER_MIGRATIONS_DIR = join(REPO_ROOT, "apps/coworker/migrations");
 
-/** How long the worker has for one batch, and so how long a job stays hidden while it runs. */
-const WORKER_TIMEOUT = Duration.seconds(30);
+/**
+ * Time the worker keeps after a turn's time cap, to post its reply and tell the queue how it ended.
+ * The worker starts no turn with less left than the cap plus 30 seconds (`FINISH_MS`).
+ */
+const WORKER_TIMEOUT_MARGIN_SECONDS = 60;
+/** The turn queue's lease, in seconds (`leaseSeconds` in apps/coworker/src/worker/settings.ts). */
+const TURN_LEASE_SECONDS = 60;
 /** Attempts before a job moves to the dead-letter queue. */
 const MAX_TURN_ATTEMPTS = 3;
 const POSTGRES_PORT = 5432;
@@ -60,6 +67,8 @@ export const COWORKER_DATABASE_NAME = "coworker";
 export const COWORKER_VPC_CIDR = "10.1.0.0/16";
 
 export interface CoworkerStackProps extends StackProps {
+  /** The deploy config's `coworker` section, passed to the worker as `COWORKER_CONFIG`. */
+  config: CoworkerConfig;
   logRetention: RetentionDays;
   /** Allow deleting the database with the stack (`lgtmoose destroy`); it leaves a snapshot. */
   allowDatabaseDeletion?: boolean;
@@ -71,9 +80,8 @@ export interface CoworkerStackProps extends StackProps {
  * The coworker (NIC-1490), only with `coworker.enabled`. It takes nothing from another stack and
  * gives nothing to one, so turning it on leaves the reviewer's templates as they were, and a copy
  * left deployed after it's turned off blocks no other stack's update or delete. Its alarm doesn't
- * notify the deployment's alarm topic, which would import it from Meta. For now it holds a turn
- * queue, its dead-letter queue and alarm, the chat credentials secret and a worker that takes no
- * turns.
+ * notify the deployment's alarm topic, which would import it from Meta. It holds a turn queue, its
+ * dead-letter queue and alarm, the chat credentials secret and the worker that answers turns.
  *
  * Its Postgres (NIC-1419) is its own too, in its own VPC: the database in isolated subnets, which
  * only the worker may reach, and the worker in private subnets that reach the internet (Slack, the
@@ -91,6 +99,12 @@ export class CoworkerStack extends Stack {
   constructor(scope: Construct, id: string, props: CoworkerStackProps) {
     super(scope, id, props);
 
+    // The worker's batch outlasts the longest turn, and a message comes back only once the batch
+    // and a lost turn's lease are over (the limits on `wakeWorker`).
+    const workerTimeout = Duration.seconds(
+      props.config.caps.maxSeconds + WORKER_TIMEOUT_MARGIN_SECONDS,
+    );
+
     this.deadLetterQueue = new Queue(this, "TurnDeadLetterQueue", {
       encryption: QueueEncryption.SQS_MANAGED,
       enforceSSL: true,
@@ -99,8 +113,9 @@ export class CoworkerStack extends Stack {
     this.turnQueue = new Queue(this, "TurnQueue", {
       encryption: QueueEncryption.SQS_MANAGED,
       enforceSSL: true,
-      // AWS's advice for a Lambda event source: six times the function's timeout.
-      visibilityTimeout: WORKER_TIMEOUT.plus(Duration.seconds(WORKER_TIMEOUT.toSeconds() * 5)),
+      // Past the worker's timeout and a lease, so a lost turn is recoverable when its message
+      // comes back, and short enough that it comes back within minutes.
+      visibilityTimeout: workerTimeout.plus(Duration.seconds(TURN_LEASE_SECONDS * 2)),
       retentionPeriod: Duration.days(4),
       deadLetterQueue: { queue: this.deadLetterQueue, maxReceiveCount: MAX_TURN_ATTEMPTS },
     });
@@ -116,7 +131,8 @@ export class CoworkerStack extends Stack {
     });
 
     // Created with a random value; the chat app's credentials replace it when one is connected.
-    // Nothing reads it yet.
+    // The worker reads it (`ChatSecretSchema` in apps/coworker/src/worker/settings.ts), and
+    // fails every message until it holds them.
     this.chatSecret = new Secret(this, "ChatSecret", {
       description: "LGTMoose coworker: the chat app's credentials",
     });
@@ -261,13 +277,15 @@ export class CoworkerStack extends Stack {
     const worker = lgtmooseFunction(this, "TurnWorker", {
       entry: WORKER_HANDLER,
       memorySize: 256,
-      timeout: WORKER_TIMEOUT,
+      timeout: workerTimeout,
       vpc: this.vpc,
       vpcSubnets: { subnetGroupName: "app" },
       securityGroups: [workerSecurityGroup],
       environment: {
         COWORKER_DATABASE_HOST: this.database.instanceEndpoint.hostname,
         ...databaseEnvironment,
+        COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
+        COWORKER_CONFIG: JSON.stringify(props.config),
       },
       logGroup: new LogGroup(this, "TurnWorkerLogs", {
         retention: props.logRetention,
@@ -278,6 +296,13 @@ export class CoworkerStack extends Stack {
       new SqsEventSource(this.turnQueue, { batchSize: 1, reportBatchItemFailures: true }),
     );
     databaseSecret.grantRead(worker);
+    this.chatSecret.grantRead(worker);
+    if (props.config.model?.provider === "bedrock") {
+      // Claude in Amazon Bedrock (the `bedrock-mantle` endpoint the worker's client calls).
+      worker.addToRolePolicy(
+        new PolicyStatement({ actions: ["bedrock-mantle:CreateInference"], resources: ["*"] }),
+      );
+    }
     worker.node.addDependency(this.migrations);
   }
 }
