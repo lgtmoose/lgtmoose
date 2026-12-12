@@ -10,6 +10,7 @@ import {
   ALLOWED_TEXT,
   ALREADY_PAUSED_TEXT,
   NOT_CHANNEL_PAUSED_TEXT,
+  PAUSE_CLEARED_TEXT,
   HELP_TEXT,
   NOT_PAUSED_TEXT,
   PAUSE_REFUSED_TEXT,
@@ -48,6 +49,7 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
   const switches: string[] = [];
   const allowed: string[] = [];
   const pausedChannels = new Set(["C-public"]);
+  const wasPrivate = new Set(["C-was-private"]);
   let paused = false;
   return {
     reads: () => reads,
@@ -75,7 +77,8 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
         allow: async (channelId: string) => {
           if (options.fail) throw new Error("no database in this test");
           allowed.push(channelId);
-          return pausedChannels.delete(channelId);
+          if (pausedChannels.delete(channelId)) return "lifted";
+          return wasPrivate.delete(channelId) ? "cleared" : "none";
         },
       },
       pauseSwitch: {
@@ -119,7 +122,10 @@ describe("handleSlackCommands (NIC-1633)", () => {
     expect(await say("U-admin", "C-public")).toBe(ALLOWED_TEXT);
     expect(await say("U-admin", "C-public")).toBe(NOT_CHANNEL_PAUSED_TEXT);
     expect(await say("U-admin", "C-other")).toBe(NOT_CHANNEL_PAUSED_TEXT);
-    expect(allowed).toEqual(["C-public", "C-public", "C-other"]);
+    // Made public but not yet paused (NIC-1675).
+    expect(await say("U-admin", "C-was-private")).toBe(PAUSE_CLEARED_TEXT);
+    expect(await say("U-admin", "C-was-private")).toBe(NOT_CHANNEL_PAUSED_TEXT);
+    expect(allowed).toEqual(["C-public", "C-public", "C-other", "C-was-private", "C-was-private"]);
   });
 
   it("lets an admin pause and resume the coworker (NIC-1661)", async () => {
