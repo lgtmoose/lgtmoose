@@ -11,6 +11,7 @@ import {
   CommercialPoolExhaustedError,
   awsCommercialPoolMaterializer,
   commercialPoolFromEnv,
+  compatiblePoolVendor,
   orderCommercialPoolKeys,
   type CommercialPoolKey,
   type CommercialPoolMetricName,
@@ -121,7 +122,7 @@ function makeBroker(overrides: Partial<BrokerDeps> = {}) {
   ]);
 
   const fakeSts = {
-    send: vi.fn(async (cmd: { input: { RoleArn?: string } }) => ({
+    send: vi.fn(async (cmd: { input: { RoleArn?: string; ExternalId?: string } }) => ({
       Credentials: {
         AccessKeyId: `ASIA_${cmd.input.RoleArn?.split("/").pop()}`,
         SecretAccessKey: "sts-pool-secret-never-logged",
@@ -147,7 +148,9 @@ function makeBroker(overrides: Partial<BrokerDeps> = {}) {
     },
     executionRunning: async () => true,
     credentials: {
-      claude: { harness: "claude-code", auth: "bedrock", limit: 8 },
+      claude: { harness: "claude-code", auth: "api-key", limit: 8 },
+      bedrock: { harness: "claude-code", auth: "bedrock", limit: 8 },
+      codex: { harness: "codex", auth: "api-key", limit: 8 },
     },
     leaseTtlMs: 600_000,
     now: () => nowMs,
@@ -182,6 +185,7 @@ function makeBroker(overrides: Partial<BrokerDeps> = {}) {
     metrics,
     sealedHandoffs,
     secretValues,
+    fakeSts,
     advanceMs: (ms: number) => {
       nowMs += ms;
     },
@@ -189,7 +193,7 @@ function makeBroker(overrides: Partial<BrokerDeps> = {}) {
 }
 
 describe("Cloud commercial model-key pool (NIC-1563)", () => {
-  it("parses LGTMOOSE_COMMERCIAL_POOL and orders vendors Anthropic API -> Bedrock -> OpenAI API", () => {
+  it("parses LGTMOOSE_COMMERCIAL_POOL, orders vendors Anthropic API -> Bedrock -> OpenAI API, and requires lgtmoose-* externalId with roleArn", async () => {
     expect(commercialPoolFromEnv({})).toBeUndefined();
     const parsed = commercialPoolFromEnv({
       [COMMERCIAL_POOL_ENV]: JSON.stringify(POOL_KEYS),
@@ -202,6 +206,28 @@ describe("Cloud commercial model-key pool (NIC-1563)", () => {
       "bedrock-west",
       "openai-1",
     ]);
+    expect(orderCommercialPoolKeys(parsed!, "claude", "anthropic").map((k) => k.id)).toEqual([
+      "anth-1",
+      "anth-2",
+    ]);
+    expect(orderCommercialPoolKeys(parsed!, "bedrock", "bedrock").map((k) => k.id)).toEqual([
+      "bedrock-east",
+      "bedrock-west",
+    ]);
+    expect(orderCommercialPoolKeys(parsed!, "codex", "openai").map((k) => k.id)).toEqual([
+      "openai-1",
+    ]);
+
+    expect(compatiblePoolVendor({ harness: "claude-code", auth: "api-key" }, "claude")).toBe(
+      "anthropic",
+    );
+    expect(compatiblePoolVendor({ harness: "claude-code", auth: "bedrock" }, "bedrock")).toBe(
+      "bedrock",
+    );
+    expect(compatiblePoolVendor({ harness: "codex", auth: "api-key" }, "codex")).toBe("openai");
+    expect(
+      compatiblePoolVendor({ harness: "grok-build", auth: "service-account" }, "grok"),
+    ).toBeUndefined();
 
     expect(() =>
       commercialPoolFromEnv({
@@ -225,11 +251,58 @@ describe("Cloud commercial model-key pool (NIC-1563)", () => {
         ]),
       }),
     ).toThrow(/unsupported Bedrock region/);
+
+    // Bedrock pool roleArn without a lgtmoose-* externalId is rejected at config validation AND materialization.
+    expect(() =>
+      commercialPoolFromEnv({
+        [COMMERCIAL_POOL_ENV]: JSON.stringify([
+          {
+            id: "bedrock-no-ext",
+            vendor: "bedrock",
+            region: "us-east-1",
+            roleArn: "arn:aws:iam::111122223333:role/BedrockPool",
+          },
+        ]),
+      }),
+    ).toThrow(/lgtmoose-/);
+
+    expect(() =>
+      commercialPoolFromEnv({
+        [COMMERCIAL_POOL_ENV]: JSON.stringify([
+          {
+            id: "bedrock-bad-ext",
+            vendor: "bedrock",
+            region: "us-east-1",
+            roleArn: "arn:aws:iam::111122223333:role/BedrockPool",
+            externalId: "other-prefix-123",
+          },
+        ]),
+      }),
+    ).toThrow();
+
+    const mat = awsCommercialPoolMaterializer({
+      readSecret: async () => ({
+        value: JSON.stringify({
+          roleArn: "arn:aws:iam::111122223333:role/BedrockFromSecret",
+          region: "us-east-1",
+        }),
+      }),
+      sts: { send: vi.fn() } as unknown as Pick<STSClient, "send">,
+    });
+    await expect(
+      mat({
+        id: "bedrock-secret-missing-ext",
+        vendor: "bedrock",
+        secretId: "lgtmoose/provider/bedrock-pool",
+        concurrencyLimit: 1,
+      }),
+    ).rejects.toThrow(/lgtmoose-/);
   });
 
-  it("rotates across keys, Bedrock regions, and fallback vendors on concurrency saturation without pausing", async () => {
+  it("rotates across same-vendor keys and Bedrock regions on concurrency saturation without leaking cross-vendor keys", async () => {
     const env = makeBroker();
-    const l1 = await acquireLease(env.deps, {
+    // claude only rotates across Anthropic keys (anth-1 -> anth-2), never poisoning claude with OpenAI/Bedrock.
+    const a1 = await acquireLease(env.deps, {
       action: "acquire",
       tenantId: TENANT_A,
       providerId: "claude",
@@ -237,7 +310,7 @@ describe("Cloud commercial model-key pool (NIC-1563)", () => {
       index: 0,
       executionArn: "arn:aws:states:us-east-1:111:execution:a:1",
     });
-    const l2 = await acquireLease(env.deps, {
+    const a2 = await acquireLease(env.deps, {
       action: "acquire",
       tenantId: TENANT_B,
       providerId: "claude",
@@ -245,57 +318,56 @@ describe("Cloud commercial model-key pool (NIC-1563)", () => {
       index: 1,
       executionArn: "arn:aws:states:us-east-1:111:execution:a:2",
     });
-    const l3 = await acquireLease(env.deps, {
+    expect([a1.poolKeyId, a2.poolKeyId]).toEqual(["anth-1", "anth-2"]);
+    expect([a1.poolVendor, a2.poolVendor]).toEqual(["anthropic", "anthropic"]);
+
+    const claudeBusy = await acquireLease(env.deps, {
       action: "acquire",
       tenantId: TENANT_A,
       providerId: "claude",
       runId: RUN_ID,
       index: 2,
       executionArn: "arn:aws:states:us-east-1:111:execution:a:3",
-    });
-    const l4 = await acquireLease(env.deps, {
+    }).catch((err: unknown) => err);
+    expect(claudeBusy).toBeInstanceOf(CommercialPoolBusyError);
+    expect((claudeBusy as Error).name).toBe("Lgtmoose.CredentialBusy");
+
+    // bedrock independently rotates across us-east-1 -> us-west-2, passing ExternalId to STS AssumeRole.
+    const b1 = await acquireLease(env.deps, {
       action: "acquire",
-      tenantId: TENANT_B,
-      providerId: "claude",
+      tenantId: TENANT_A,
+      providerId: "bedrock",
       runId: RUN_ID,
       index: 3,
-      executionArn: "arn:aws:states:us-east-1:111:execution:a:4",
+      executionArn: "arn:aws:states:us-east-1:111:execution:b:1",
     });
-    const l5 = await acquireLease(env.deps, {
+    const b2 = await acquireLease(env.deps, {
       action: "acquire",
-      tenantId: TENANT_A,
-      providerId: "claude",
+      tenantId: TENANT_B,
+      providerId: "bedrock",
       runId: RUN_ID,
       index: 4,
-      executionArn: "arn:aws:states:us-east-1:111:execution:a:5",
+      executionArn: "arn:aws:states:us-east-1:111:execution:b:2",
     });
+    expect([b1.poolKeyId, b2.poolKeyId]).toEqual(["bedrock-east", "bedrock-west"]);
+    expect([b1.poolRegion, b2.poolRegion]).toEqual(["us-east-1", "us-west-2"]);
+    expect(env.fakeSts.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({ ExternalId: "lgtmoose-pool-east" }),
+      }),
+    );
 
-    expect([l1.poolKeyId, l2.poolKeyId, l3.poolKeyId, l4.poolKeyId, l5.poolKeyId]).toEqual([
-      "anth-1",
-      "anth-2",
-      "bedrock-east",
-      "bedrock-west",
-      "openai-1",
-    ]);
-    expect([l1.poolVendor, l3.poolVendor, l5.poolVendor]).toEqual([
-      "anthropic",
-      "bedrock",
-      "openai",
-    ]);
-    expect(l3.poolRegion).toBe("us-east-1");
-    expect(l4.poolRegion).toBe("us-west-2");
-
-    // All 5 keys' concurrency slots are simultaneously busy -> throws CommercialPoolBusyError (Lgtmoose.CredentialBusy) cleanly.
-    const busyErr = await acquireLease(env.deps, {
+    // codex leases only OpenAI keys.
+    const c1 = await acquireLease(env.deps, {
       action: "acquire",
       tenantId: TENANT_A,
-      providerId: "claude",
+      providerId: "codex",
       runId: RUN_ID,
       index: 5,
-      executionArn: "arn:aws:states:us-east-1:111:execution:a:6",
-    }).catch((err: unknown) => err);
-    expect(busyErr).toBeInstanceOf(CommercialPoolBusyError);
-    expect((busyErr as Error).name).toBe("Lgtmoose.CredentialBusy");
+      executionArn: "arn:aws:states:us-east-1:111:execution:c:1",
+    });
+    expect(c1.poolKeyId).toBe("openai-1");
+    expect(c1.poolVendor).toBe("openai");
 
     // Releasing anth-1 makes anth-1 immediately eligible again.
     await releaseLease(
@@ -306,23 +378,24 @@ describe("Cloud commercial model-key pool (NIC-1563)", () => {
         providerId: "claude",
         runId: RUN_ID,
         index: 0,
-        lease: l1,
+        lease: a1,
       },
       JSON.stringify({ version: 1, index: 0, transcriptKeys: [] }),
     );
-    const l6 = await acquireLease(env.deps, {
+    const aReused = await acquireLease(env.deps, {
       action: "acquire",
       tenantId: TENANT_B,
       providerId: "claude",
       runId: RUN_ID,
       index: 6,
-      executionArn: "arn:aws:states:us-east-1:111:execution:a:7",
+      executionArn: "arn:aws:states:us-east-1:111:execution:a:4",
     });
-    expect(l6.poolKeyId).toBe("anth-1");
+    expect(aReused.poolKeyId).toBe("anth-1");
   });
 
-  it("enforces per-key spend caps, warns at 80%, and rotates past over-budget keys without pausing", async () => {
+  it("enforces per-key spend caps via explicit costUsd and Codex token-only usage estimates", async () => {
     const env = makeBroker();
+    // 1. Explicit costUsd on Anthropic ($8.50 -> 85% warning; +$2.00 -> >= $10 cap).
     const l1 = await acquireLease(env.deps, {
       action: "acquire",
       tenantId: TENANT_A,
@@ -331,7 +404,6 @@ describe("Cloud commercial model-key pool (NIC-1563)", () => {
       index: 0,
       executionArn: "arn:aws:states:us-east-1:111:execution:a:1",
     });
-    // Report $8.50 on $10 cap -> 85% triggers CommercialPoolSpendWarning.
     await releaseLease(
       env.deps,
       {
@@ -344,9 +416,12 @@ describe("Cloud commercial model-key pool (NIC-1563)", () => {
       },
       JSON.stringify({ version: 1, index: 0, transcriptKeys: [], usage: { costUsd: 8.5 } }),
     );
-    expect(env.metrics.some((m) => m.name === COMMERCIAL_POOL_SPEND_WARNING_METRIC)).toBe(true);
+    expect(
+      env.metrics.some(
+        (m) => m.name === COMMERCIAL_POOL_SPEND_WARNING_METRIC && m.fields.keyId === "anth-1",
+      ),
+    ).toBe(true);
 
-    // Another $2.00 pushes anth-1 to $10.50 (>= $10 cap) -> emits CommercialPoolKeyExhausted.
     const l2 = await acquireLease(env.deps, {
       action: "acquire",
       tenantId: TENANT_A,
@@ -373,7 +448,7 @@ describe("Cloud commercial model-key pool (NIC-1563)", () => {
       ),
     ).toBe(true);
 
-    // Next acquire across ANY tenant skips over-budget anth-1 immediately and leases anth-2.
+    // Next acquire across any tenant skips over-budget anth-1 and leases anth-2.
     const l3 = await acquireLease(env.deps, {
       action: "acquire",
       tenantId: TENANT_B,
@@ -383,12 +458,88 @@ describe("Cloud commercial model-key pool (NIC-1563)", () => {
       executionArn: "arn:aws:states:us-east-1:111:execution:b:1",
     });
     expect(l3.poolKeyId).toBe("anth-2");
+
+    // 2. Codex reports only token counts (no costUsd): estimateCost computes $18 (90% of $20 cap -> warning)
+    // and another $3.00 pushes openai-1 past $20 -> CommercialPoolKeyExhausted + CommercialPoolExhaustedError.
+    const o1 = await acquireLease(env.deps, {
+      action: "acquire",
+      tenantId: TENANT_A,
+      providerId: "codex",
+      runId: RUN_ID,
+      index: 3,
+      executionArn: "arn:aws:states:us-east-1:111:execution:c:1",
+    });
+    await releaseLease(
+      env.deps,
+      {
+        action: "release",
+        tenantId: TENANT_A,
+        providerId: "codex",
+        runId: RUN_ID,
+        index: 3,
+        lease: o1,
+      },
+      JSON.stringify({
+        version: 1,
+        index: 3,
+        transcriptKeys: [],
+        // standard prices: input=$3/M, output=$15/M => 1M*3 + 1M*15 = $18.00 (90% of $20 cap)
+        usage: { inputTokens: 1_000_000, outputTokens: 1_000_000 },
+      }),
+    );
+    expect(
+      env.metrics.some(
+        (m) => m.name === COMMERCIAL_POOL_SPEND_WARNING_METRIC && m.fields.keyId === "openai-1",
+      ),
+    ).toBe(true);
+
+    const o2 = await acquireLease(env.deps, {
+      action: "acquire",
+      tenantId: TENANT_B,
+      providerId: "codex",
+      runId: RUN_ID,
+      index: 4,
+      executionArn: "arn:aws:states:us-east-1:111:execution:c:2",
+    });
+    await releaseLease(
+      env.deps,
+      {
+        action: "release",
+        tenantId: TENANT_B,
+        providerId: "codex",
+        runId: RUN_ID,
+        index: 4,
+        lease: o2,
+      },
+      JSON.stringify({
+        version: 1,
+        index: 4,
+        transcriptKeys: [],
+        usage: { inputTokens: 1_000_000 }, // +$3.00 => $21.00 >= $20 cap
+      }),
+    );
+    expect(
+      env.metrics.some(
+        (m) => m.name === COMMERCIAL_POOL_KEY_EXHAUSTED_METRIC && m.fields.keyId === "openai-1",
+      ),
+    ).toBe(true);
+    await expect(
+      acquireLease(env.deps, {
+        action: "acquire",
+        tenantId: TENANT_A,
+        providerId: "codex",
+        runId: RUN_ID,
+        index: 5,
+        executionArn: "arn:aws:states:us-east-1:111:execution:c:3",
+      }),
+    ).rejects.toBeInstanceOf(CommercialPoolExhaustedError);
   });
 
-  it("instantly fails over across 429, secret errors, 5xx, and auth errors, and emits CommercialPoolExhausted when none remain", async () => {
+  it("instantly fails over on 429, missing secret, 5xx, and auth errors across provider chain claude -> bedrock -> codex", async () => {
     const env = makeBroker();
-    // 1. anth-1 returns HTTP 429 rate limit -> cooldown recorded globally, Tenant B immediately rotates to anth-2.
-    const l1 = await acquireLease(env.deps, {
+
+    // claude: anth-1 hits 429 -> rotates to anth-2; anth-2 secret missing -> exhausts claude without pausing or leaking openai/bedrock into claude.
+    const a1 = await acquireLease(env.deps, {
       action: "acquire",
       tenantId: TENANT_A,
       providerId: "claude",
@@ -396,6 +547,7 @@ describe("Cloud commercial model-key pool (NIC-1563)", () => {
       index: 0,
       executionArn: "arn:aws:states:us-east-1:111:execution:a:1",
     });
+    expect(a1.poolKeyId).toBe("anth-1");
     await releaseLease(
       env.deps,
       {
@@ -404,7 +556,7 @@ describe("Cloud commercial model-key pool (NIC-1563)", () => {
         providerId: "claude",
         runId: RUN_ID,
         index: 0,
-        lease: l1,
+        lease: a1,
       },
       JSON.stringify({
         version: 1,
@@ -419,89 +571,111 @@ describe("Cloud commercial model-key pool (NIC-1563)", () => {
       ),
     ).toBe(true);
 
-    // 2. Delete anth-2 secret so materialization fails -> rotates seamlessly to bedrock-east without failing acquire!
+    // anth-2 succeeds until its secret vanishes -> fails over cleanly out of claude to bedrock.
     env.secretValues.delete("lgtmoose/provider/commercial-anth-2");
-    const l2 = await acquireLease(env.deps, {
+    await expect(
+      acquireLease(env.deps, {
+        action: "acquire",
+        tenantId: TENANT_B,
+        providerId: "claude",
+        runId: RUN_ID,
+        index: 1,
+        executionArn: "arn:aws:states:us-east-1:111:execution:a:2",
+      }),
+    ).rejects.toBeInstanceOf(CommercialPoolExhaustedError);
+    expect(
+      env.metrics.some(
+        (m) => m.name === COMMERCIAL_POOL_EXHAUSTED_METRIC && m.fields.providerId === "claude",
+      ),
+    ).toBe(true);
+
+    // Workflow moves to bedrock: bedrock-east -> 503 -> rotates to bedrock-west -> quota -> exhausts bedrock cleanly.
+    const b1 = await acquireLease(env.deps, {
       action: "acquire",
       tenantId: TENANT_B,
-      providerId: "claude",
+      providerId: "bedrock",
       runId: RUN_ID,
-      index: 1,
+      index: 2,
       executionArn: "arn:aws:states:us-east-1:111:execution:b:1",
     });
-    expect(l2.poolKeyId).toBe("bedrock-east");
-    expect(l2.poolVendor).toBe("bedrock");
-
-    // 3. bedrock-east hits 503 -> rotates to bedrock-west; bedrock-west hits quota -> rotates to openai-1!
+    expect(b1.poolKeyId).toBe("bedrock-east");
     await releaseLease(
       env.deps,
       {
         action: "release",
         tenantId: TENANT_B,
-        providerId: "claude",
+        providerId: "bedrock",
         runId: RUN_ID,
-        index: 1,
-        lease: l2,
+        index: 2,
+        lease: b1,
       },
       JSON.stringify({
         version: 1,
-        index: 1,
+        index: 2,
         transcriptKeys: [],
         error: "503 Service Unavailable",
       }),
     );
-    const l3 = await acquireLease(env.deps, {
+    const b2 = await acquireLease(env.deps, {
       action: "acquire",
       tenantId: TENANT_A,
-      providerId: "claude",
+      providerId: "bedrock",
       runId: RUN_ID,
-      index: 2,
-      executionArn: "arn:aws:states:us-east-1:111:execution:a:2",
+      index: 3,
+      executionArn: "arn:aws:states:us-east-1:111:execution:b:2",
     });
-    expect(l3.poolKeyId).toBe("bedrock-west");
-
+    expect(b2.poolKeyId).toBe("bedrock-west");
     await releaseLease(
       env.deps,
       {
         action: "release",
         tenantId: TENANT_A,
-        providerId: "claude",
+        providerId: "bedrock",
         runId: RUN_ID,
-        index: 2,
-        lease: l3,
+        index: 3,
+        lease: b2,
       },
       JSON.stringify({
         version: 1,
-        index: 2,
+        index: 3,
         transcriptKeys: [],
         error: "plan_limit: insufficient_quota",
       }),
     );
-    const l4 = await acquireLease(env.deps, {
+    await expect(
+      acquireLease(env.deps, {
+        action: "acquire",
+        tenantId: TENANT_A,
+        providerId: "bedrock",
+        runId: RUN_ID,
+        index: 4,
+        executionArn: "arn:aws:states:us-east-1:111:execution:b:3",
+      }),
+    ).rejects.toBeInstanceOf(CommercialPoolExhaustedError);
+
+    // Workflow moves to codex: openai-1 -> 401 auth error -> disabled permanently until cleared.
+    const c1 = await acquireLease(env.deps, {
       action: "acquire",
       tenantId: TENANT_A,
-      providerId: "claude",
+      providerId: "codex",
       runId: RUN_ID,
-      index: 3,
-      executionArn: "arn:aws:states:us-east-1:111:execution:a:3",
+      index: 5,
+      executionArn: "arn:aws:states:us-east-1:111:execution:c:1",
     });
-    expect(l4.poolKeyId).toBe("openai-1");
-    expect(l4.poolVendor).toBe("openai");
-
-    // 4. openai-1 returns 401 auth error -> disabled; all keys now exhausted -> throws CommercialPoolExhaustedError!
+    expect(c1.poolKeyId).toBe("openai-1");
     await releaseLease(
       env.deps,
       {
         action: "release",
         tenantId: TENANT_A,
-        providerId: "claude",
+        providerId: "codex",
         runId: RUN_ID,
-        index: 3,
-        lease: l4,
+        index: 5,
+        lease: c1,
       },
       JSON.stringify({
         version: 1,
-        index: 3,
+        index: 5,
         transcriptKeys: [],
         error: "auth: 401 invalid_api_key sk-openai-pool-1-secret",
       }),
@@ -510,25 +684,34 @@ describe("Cloud commercial model-key pool (NIC-1563)", () => {
       acquireLease(env.deps, {
         action: "acquire",
         tenantId: TENANT_A,
-        providerId: "claude",
+        providerId: "codex",
         runId: RUN_ID,
-        index: 4,
-        executionArn: "arn:aws:states:us-east-1:111:execution:a:4",
+        index: 6,
+        executionArn: "arn:aws:states:us-east-1:111:execution:c:2",
       }),
     ).rejects.toBeInstanceOf(CommercialPoolExhaustedError);
-    expect(env.metrics.some((m) => m.name === COMMERCIAL_POOL_EXHAUSTED_METRIC)).toBe(true);
 
-    // 5. After 429 cooldown expires (61s), anth-1 recovers automatically while auth-disabled openai-1 stays disabled.
+    // After 429 cooldown expires (61s), anth-1 recovers automatically while auth-disabled openai-1 stays disabled.
     env.advanceMs(61_000);
     const recovered = await acquireLease(env.deps, {
       action: "acquire",
       tenantId: TENANT_A,
       providerId: "claude",
       runId: RUN_ID,
-      index: 5,
-      executionArn: "arn:aws:states:us-east-1:111:execution:a:5",
+      index: 7,
+      executionArn: "arn:aws:states:us-east-1:111:execution:a:3",
     });
     expect(recovered.poolKeyId).toBe("anth-1");
+    await expect(
+      acquireLease(env.deps, {
+        action: "acquire",
+        tenantId: TENANT_A,
+        providerId: "codex",
+        runId: RUN_ID,
+        index: 8,
+        executionArn: "arn:aws:states:us-east-1:111:execution:c:3",
+      }),
+    ).rejects.toBeInstanceOf(CommercialPoolExhaustedError);
 
     // No plaintext credentials ever appear in audits, metrics, or S3 pool state.
     const dump = JSON.stringify({
@@ -570,7 +753,6 @@ describe("Cloud commercial model-key pool (NIC-1563)", () => {
       recordFailure: async () => undefined,
     };
 
-    // Pass an exhausted/empty-allowance pool key to confirm BYO never touches pool spend/concurrency.
     const env = makeBroker({
       byo,
       commercialPool: {

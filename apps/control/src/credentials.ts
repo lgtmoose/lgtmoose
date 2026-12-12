@@ -43,6 +43,7 @@ import {
   CommercialPoolExhaustedError,
   acquireCommercialPoolLease,
   commercialPoolFromEnv,
+  compatiblePoolVendor,
   orderCommercialPoolKeys,
   releaseCommercialPoolLease,
   type CommercialPoolBrokerDeps,
@@ -55,6 +56,7 @@ export {
   CommercialPoolBusyError,
   CommercialPoolExhaustedError,
   commercialPoolFromEnv,
+  compatiblePoolVendor,
   orderCommercialPoolKeys,
   type CommercialPoolBrokerDeps,
   type CommercialPoolKey,
@@ -737,9 +739,14 @@ export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promi
     }
   }
 
+  const expectedVendor =
+    configuredCredential === undefined
+      ? undefined
+      : compatiblePoolVendor(configuredCredential, providerId);
   if (
     deps.commercialPool !== undefined &&
-    orderCommercialPoolKeys(deps.commercialPool.keys, providerId).length > 0
+    (configuredCredential === undefined || expectedVendor !== undefined) &&
+    orderCommercialPoolKeys(deps.commercialPool.keys, providerId, expectedVendor).length > 0
   ) {
     return acquireCommercialPoolLease({
       poolStore: deps.poolStore ?? deps.store,
@@ -753,6 +760,7 @@ export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promi
       audit: (eventName, fields) => deps.audit(eventName, fields),
       tenantId,
       providerId,
+      expectedVendor,
       runId,
       index,
       executionArn,

@@ -3,8 +3,11 @@ import {
   CLOUD_BEDROCK_REGIONS,
   COMMERCIAL_POOL_VENDORS,
   DEFAULT_COOLDOWN_MS,
+  DEFAULT_TIER_PRICES,
   commercialVendorAttestation,
+  estimateCost,
   type CommercialPoolVendor,
+  type Harness,
 } from "@lgtmoose/config";
 import { DEFAULT_BYO_AWS_REGION, redactByoError, validateByoRoleArn } from "@lgtmoose/db";
 import { byoHandoffPayload, handoffKey } from "@lgtmoose/pipeline";
@@ -34,6 +37,7 @@ export type CommercialPoolMetricName =
   | typeof COMMERCIAL_POOL_SPEND_WARNING_METRIC;
 
 const COMMERCIAL_POOL_STS_DURATION_SECONDS = 900;
+const COMMERCIAL_POOL_EXTERNAL_ID_PATTERN = /^lgtmoose-[A-Za-z0-9._-]{2,}$/;
 const SPEND_WARNING_RATIO = 0.8;
 const TRANSIENT_PROVIDER_ERROR_COOLDOWN_MS = 30_000;
 const WRITE_RETRIES = 5;
@@ -46,6 +50,10 @@ const VENDOR_PRECEDENCE: Readonly<Record<CommercialPoolVendor, number>> = {
 
 const COMMERCIAL_BEDROCK_REGIONS: ReadonlySet<string> = new Set(CLOUD_BEDROCK_REGIONS);
 
+function isValidPoolExternalId(externalId: string | undefined): externalId is string {
+  return externalId !== undefined && COMMERCIAL_POOL_EXTERNAL_ID_PATTERN.test(externalId);
+}
+
 export const commercialPoolEntrySchema = z
   .object({
     id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
@@ -57,7 +65,7 @@ export const commercialPoolEntrySchema = z
     priority: z.number().int().min(0).max(1000).optional(),
     secretId: z.string().min(1).optional(),
     roleArn: z.string().min(20).optional(),
-    externalId: z.string().min(8).max(128).optional(),
+    externalId: z.string().regex(COMMERCIAL_POOL_EXTERNAL_ID_PATTERN).max(128).optional(),
     region: z
       .string()
       .refine((r) => COMMERCIAL_BEDROCK_REGIONS.has(r), "unsupported Bedrock region")
@@ -93,6 +101,13 @@ export const commercialPoolEntrySchema = z
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: error instanceof Error ? error.message : "Invalid Bedrock pool roleArn.",
+        });
+      }
+      if (!isValidPoolExternalId(entry.externalId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            'Bedrock commercial pool entries with roleArn require an externalId starting with "lgtmoose-".',
         });
       }
     }
@@ -207,6 +222,8 @@ export interface CommercialPoolAcquireInput {
   audit(event: string, fields: Record<string, unknown>): void;
   tenantId?: string | undefined;
   providerId: string;
+  /** Restricts leased pool keys to the vendor compatible with this provider's sandbox harness/auth. */
+  expectedVendor?: CommercialPoolVendor | undefined;
   runId: string;
   index: number;
   executionArn: string;
@@ -280,16 +297,47 @@ export function emitCommercialPoolMetric(
   });
 }
 
-/** Returns keys eligible for `providerId`, ordered strictly: Anthropic API -> Bedrock -> OpenAI API. */
+/**
+ * Maps a provider's `{ harness, auth }` (and providerId fallback when `harness` is omitted)
+ * to the single commercial pool vendor compatible with its sandbox task definition.
+ */
+export function compatiblePoolVendor(
+  credential: { harness?: Harness | undefined; auth: string },
+  providerId: string,
+): CommercialPoolVendor | undefined {
+  if (credential.auth === "bedrock") return "bedrock";
+  if (credential.auth !== "api-key") return undefined;
+  if (
+    credential.harness === "codex" ||
+    (credential.harness === undefined && providerId.startsWith("codex"))
+  ) {
+    return "openai";
+  }
+  if (
+    credential.harness === "claude-code" ||
+    credential.harness === "agent-sdk" ||
+    (credential.harness === undefined && providerId.startsWith("claude"))
+  ) {
+    return "anthropic";
+  }
+  return undefined;
+}
+
+/**
+ * Returns keys eligible for `providerId` (and optional `expectedVendor`), ordered strictly:
+ * Anthropic API -> Bedrock -> OpenAI API.
+ */
 export function orderCommercialPoolKeys(
   keys: readonly CommercialPoolKey[],
   providerId: string,
+  expectedVendor?: CommercialPoolVendor,
 ): CommercialPoolKey[] {
   return keys
     .map((entry, idx) => ({ entry, idx }))
-    .filter(
-      ({ entry }) => entry.providerIds === undefined || entry.providerIds.includes(providerId),
-    )
+    .filter(({ entry }) => {
+      if (expectedVendor !== undefined && entry.vendor !== expectedVendor) return false;
+      return entry.providerIds === undefined || entry.providerIds.includes(providerId);
+    })
     .sort((a, b) => {
       const vendorDiff = VENDOR_PRECEDENCE[a.entry.vendor] - VENDOR_PRECEDENCE[b.entry.vendor];
       if (vendorDiff !== 0) return vendorDiff;
@@ -390,6 +438,10 @@ const batchResultEnvelopeSchema = z.object({
   usage: z
     .object({
       costUsd: z.number().min(0).optional(),
+      inputTokens: z.number().int().min(0).optional(),
+      outputTokens: z.number().int().min(0).optional(),
+      cacheReadTokens: z.number().int().min(0).optional(),
+      cacheWriteTokens: z.number().int().min(0).optional(),
     })
     .optional(),
 });
@@ -460,8 +512,20 @@ function reportedCostUsd(outputText: string | undefined): number {
   if (outputText === undefined) return 0;
   try {
     const parsed = batchResultEnvelopeSchema.safeParse(JSON.parse(outputText));
-    const cost = parsed.success ? parsed.data.usage?.costUsd : undefined;
-    return cost !== undefined && Number.isFinite(cost) && cost > 0 ? cost : 0;
+    const usage = parsed.success ? parsed.data.usage : undefined;
+    if (usage === undefined) return 0;
+    if (usage.costUsd !== undefined && Number.isFinite(usage.costUsd) && usage.costUsd > 0) {
+      return usage.costUsd;
+    }
+    const tokens =
+      (usage.inputTokens ?? 0) +
+      (usage.outputTokens ?? 0) +
+      (usage.cacheReadTokens ?? 0) +
+      (usage.cacheWriteTokens ?? 0);
+    if (tokens > 0) {
+      return estimateCost(usage, DEFAULT_TIER_PRICES.standard);
+    }
+    return 0;
   } catch {
     return 0;
   }
@@ -562,7 +626,7 @@ export function awsCommercialPoolMaterializer(deps: {
         const parsed = z
           .object({
             roleArn: z.string().min(20),
-            externalId: z.string().min(8).optional(),
+            externalId: z.string().regex(COMMERCIAL_POOL_EXTERNAL_ID_PATTERN).max(128).optional(),
             region: z.string().min(4).optional(),
           })
           .parse(JSON.parse(secret.value));
@@ -576,12 +640,17 @@ export function awsCommercialPoolMaterializer(deps: {
         if (deps.sts === undefined) {
           throw new Error("STS client is not configured for commercial Bedrock role.");
         }
+        if (!isValidPoolExternalId(externalId)) {
+          throw new Error(
+            `Commercial Bedrock pool key ${entry.id} with roleArn requires an externalId starting with "lgtmoose-".`,
+          );
+        }
         const reply = await deps.sts.send(
           new AssumeRoleCommand({
             RoleArn: validateByoRoleArn(roleArn),
             RoleSessionName: `lgtmoose-pool-${entry.id}`.slice(0, 64),
             DurationSeconds: COMMERCIAL_POOL_STS_DURATION_SECONDS,
-            ...(externalId === undefined ? {} : { ExternalId: externalId }),
+            ExternalId: externalId,
           }),
         );
         const creds = reply.Credentials;
@@ -641,7 +710,11 @@ function emit(
 export async function acquireCommercialPoolLease(
   input: CommercialPoolAcquireInput,
 ): Promise<CommercialPoolHeldLease> {
-  const candidates = orderCommercialPoolKeys(input.pool.keys, input.providerId);
+  const candidates = orderCommercialPoolKeys(
+    input.pool.keys,
+    input.providerId,
+    input.expectedVendor,
+  );
   if (candidates.length === 0) {
     throw new CommercialPoolExhaustedError(input.providerId, "no commercial pool keys configured");
   }
