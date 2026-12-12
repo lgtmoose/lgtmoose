@@ -211,10 +211,25 @@ describe("credentialsFromEnv", () => {
   it("reads the stack's credentials and refuses a bad one", () => {
     const value = JSON.stringify({ codex: { secretId: "arn", auth: "chatgpt-login", limit: 1 } });
     expect(credentialsFromEnv({ LGTMOOSE_CREDENTIALS: value }).codex?.limit).toBe(1);
+    const bedrock = JSON.stringify({
+      bedrock: { harness: "claude-code", auth: "bedrock", limit: 4 },
+    });
+    expect(
+      credentialsFromEnv({ LGTMOOSE_CREDENTIALS: bedrock, MULTI_TENANT: "true" }).bedrock,
+    ).toEqual({
+      harness: "claude-code",
+      auth: "bedrock",
+      limit: 4,
+    });
     expect(() => credentialsFromEnv({})).toThrow("LGTMOOSE_CREDENTIALS");
     expect(() =>
       credentialsFromEnv({ LGTMOOSE_CREDENTIALS: JSON.stringify({ codex: { limit: 0 } }) }),
     ).toThrow();
+    expect(() =>
+      credentialsFromEnv({
+        LGTMOOSE_CREDENTIALS: JSON.stringify({ claude: { auth: "api-key", limit: 2 } }),
+      }),
+    ).toThrow(/secretId/);
   });
 });
 
@@ -293,6 +308,61 @@ describe("tenant KMS encryption context (NIC-1549)", () => {
     expect(decryptSend.mock.calls[0]?.[0].input.EncryptionContext).toEqual({
       tenant_id: TENANT_A,
     });
+  });
+
+  it("seals BYO handoff payload with { run, batch, tenant, provider } context and reads env key", async () => {
+    const { byoHandoffKeyFromEnv, kmsByoSeal } = await import("./credentials-aws.js");
+    const { openHandoff, parseByoHandoffPayload, parseByoKmsHandoff } =
+      await import("@lgtmoose/pipeline");
+    expect(() => byoHandoffKeyFromEnv({})).toThrow("LGTMOOSE_BYO_HANDOFF_KMS_KEY");
+    expect(byoHandoffKeyFromEnv({ LGTMOOSE_BYO_HANDOFF_KMS_KEY: " arn:aws:kms:key " })).toBe(
+      "arn:aws:kms:key",
+    );
+
+    const captured: {
+      keyId?: string | undefined;
+      context?: Record<string, string> | undefined;
+      aesKey?: string | undefined;
+    } = {};
+    const kms = {
+      send: vi.fn(
+        async (command: {
+          input: { KeyId?: string; Plaintext?: Buffer; EncryptionContext?: Record<string, string> };
+        }) => {
+          captured.keyId = command.input.KeyId;
+          captured.context = command.input.EncryptionContext;
+          captured.aesKey = command.input.Plaintext?.toString("utf8");
+          return { CiphertextBlob: new Uint8Array([4, 5, 6]) };
+        },
+      ),
+    } as unknown as KmsEncrypter;
+
+    const payload = JSON.stringify({ kind: "api-key", auth: "api-key", value: "sk-ant-byo-999" });
+    const { body } = await kmsByoSeal(kms, "arn:aws:kms:us-east-1:123:key/byo")(payload, {
+      runId: RUN_ID,
+      index: 2,
+      tenantId: TENANT_A.toUpperCase(),
+      providerId: "claude",
+    });
+    expect(captured.keyId).toBe("arn:aws:kms:us-east-1:123:key/byo");
+    expect(captured.context).toEqual({
+      run: RUN_ID,
+      batch: "2",
+      tenant: TENANT_A,
+      provider: "claude",
+    });
+    expect(body).not.toContain("sk-ant-byo-999");
+
+    const parsed = parseByoKmsHandoff(body, { runId: RUN_ID, index: 2 });
+    expect(parsed.context).toEqual(captured.context);
+    const opened = parseByoHandoffPayload(
+      openHandoff(parsed.sealed, captured.aesKey!, {
+        runId: RUN_ID,
+        index: 2,
+        providerId: "claude",
+      }),
+    );
+    expect(opened).toEqual({ kind: "api-key", auth: "api-key", value: "sk-ant-byo-999" });
   });
 });
 

@@ -302,3 +302,131 @@ export function parseHandoffPayload(text: string): HandoffPayload {
     throw new Error("The credential handoff's contents aren't a credential.");
   }
 }
+
+/**
+ * The KMS encryption context of one batch's BYO credential handoff (`NIC-1554`): names the
+ * run, the batch, the tenant UUID, and the provider.
+ */
+export interface ByoHandoffContext {
+  run: string;
+  batch: string;
+  tenant: string;
+  provider: string;
+}
+
+/** Builds the canonical BYO KMS encryption context `{ run, batch, tenant, provider }`. */
+export function byoHandoffContext(
+  runId: string,
+  index: number,
+  tenantId: string,
+  providerId: string,
+): ByoHandoffContext {
+  if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Not a batch index: ${index}`);
+  if (!PROVIDER_ID.test(providerId)) throw new Error("Not a provider id.");
+  return {
+    run: assertRunId(runId),
+    batch: String(index),
+    tenant: normalizeTenantId(tenantId),
+    provider: providerId,
+  };
+}
+
+const byoKmsSealedSchema = z
+  .object({
+    version: z.literal(4),
+    context: z
+      .object({
+        run: z.string(),
+        batch: z.string().regex(/^\d{1,6}$/),
+        tenant: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
+        provider: z.string().regex(PROVIDER_ID),
+      })
+      .strict(),
+    /** The fresh AES key, encrypted with KMS under `context`. */
+    ciphertext: z.string().regex(/^[A-Za-z0-9+/]{1,8192}={0,2}$/),
+    /** The payload, sealed under that key (`sealHandoff`). */
+    sealed: z.string().max(MAX_SEALED_CHARS),
+  })
+  .strict();
+
+/** A KMS-sealed BYO handoff's body (version 4): distinct from personal handoffs (version 3). */
+export function byoKmsHandoffBody(
+  encryptedKey: Uint8Array,
+  context: ByoHandoffContext,
+  sealed: string,
+): string {
+  return JSON.stringify({
+    version: 4,
+    context,
+    ciphertext: Buffer.from(encryptedKey).toString("base64"),
+    sealed,
+  });
+}
+
+/** A KMS-sealed BYO handoff, read: the encrypted key, its context and the sealed payload. */
+export interface ByoKmsHandoff {
+  ciphertext: Uint8Array;
+  context: ByoHandoffContext;
+  sealed: string;
+}
+
+/** Reads a KMS-sealed BYO handoff for one batch without quoting the body in errors. */
+export function parseByoKmsHandoff(
+  body: string,
+  batch: { runId: string; index: number },
+): ByoKmsHandoff {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    throw new Error("The BYO credential handoff isn't a KMS-sealed handoff.");
+  }
+  const current = byoKmsSealedSchema.safeParse(parsed);
+  if (!current.success) throw new Error("The BYO credential handoff isn't a KMS-sealed handoff.");
+  const { context } = current.data;
+  if (context.run !== batch.runId || context.batch !== String(batch.index)) {
+    throw new Error("The BYO credential handoff is for another batch.");
+  }
+  return {
+    ciphertext: Buffer.from(current.data.ciphertext, "base64"),
+    context,
+    sealed: current.data.sealed,
+  };
+}
+
+/** Strictly typed BYO credential handoff payload (`api-key` or `bedrock-sts`). */
+export const byoHandoffPayloadSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("api-key"),
+      auth: z.literal("api-key"),
+      value: z.string().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("bedrock-sts"),
+      auth: z.literal("bedrock"),
+      accessKeyId: z.string().min(1),
+      secretAccessKey: z.string().min(1),
+      sessionToken: z.string().min(1),
+      region: z.string().regex(/^[a-z]{2}(?:-[a-z]+)+-\d+$/),
+    })
+    .strict(),
+]);
+
+export type ByoHandoffPayload = z.infer<typeof byoHandoffPayloadSchema>;
+
+/** Serializes a validated BYO handoff payload for AES-GCM sealing. */
+export function byoHandoffPayload(payload: ByoHandoffPayload): string {
+  return JSON.stringify(byoHandoffPayloadSchema.parse(payload));
+}
+
+/** Parses an opened BYO handoff payload without quoting secrets in errors. */
+export function parseByoHandoffPayload(text: string): ByoHandoffPayload {
+  try {
+    return byoHandoffPayloadSchema.parse(JSON.parse(text));
+  } catch {
+    throw new Error("The BYO credential handoff's contents aren't a BYO credential.");
+  }
+}

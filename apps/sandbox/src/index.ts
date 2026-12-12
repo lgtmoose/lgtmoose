@@ -7,9 +7,9 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import type { Harness } from "@lgtmoose/harness";
 import { KMSClient } from "@aws-sdk/client-kms";
 import { runSandboxBatch } from "./batch.js";
-import { keyHandoffOpener, kmsHandoffOpener } from "./handoff.js";
+import { keyHandoffOpener, kmsByoHandoffOpener, kmsHandoffOpener } from "./handoff.js";
 import { dropSymlinks } from "./checkout.js";
-import { credentialEnv, harnessEnv, personalHarnessEnv } from "./credential.js";
+import { byoHarnessEnv, credentialEnv, harnessEnv, personalHarnessEnv } from "./credential.js";
 import { readSandboxEnv } from "./env.js";
 import { buildHarness, withTuning } from "./harness.js";
 import { localBatchFetch } from "./local-io.js";
@@ -51,6 +51,10 @@ async function main(): Promise<void> {
   const handoffKey = process.env.LGTMOOSE_HANDOFF_KEY?.trim();
   delete process.env.LGTMOOSE_HANDOFF_KEY;
   const personal = env.credentialSource === "handoff";
+  const byo = env.byoHandoff === true;
+  if (personal && byo) {
+    throw new Error("A sandbox task cannot use both personal and BYO handoffs.");
+  }
   // Which auth method a person's credential uses comes with it, in the handoff: the task only
   // names the harness and the personal provider (`LGTMOOSE_PROVIDER`).
   // Either opener refuses to start without `LGTMOOSE_PROVIDER`.
@@ -62,12 +66,19 @@ async function main(): Promise<void> {
         ? kmsHandoffOpener(new KMSClient({}), providerId)
         : keyHandoffOpener(handoffKey, providerId);
   }
-  const providerVars = personal
-    ? undefined
-    : harnessEnv(
-        process.env,
-        credentialEnv(env.harness, env.auth, process.env.LGTMOOSE_PROVIDER_CREDENTIAL),
-      );
+  let byoHandoff: ReturnType<typeof kmsByoHandoffOpener> | undefined;
+  if (byo) {
+    byoHandoff = kmsByoHandoffOpener(new KMSClient({}), env.providerId);
+  }
+  // When `byo` is enabled, `urls.handoff` is optional: BYO runs carry a sealed handoff while
+  // shared Cloud pool runs use the task's configured pool credential.
+  const providerVars =
+    personal || byo
+      ? undefined
+      : harnessEnv(
+          process.env,
+          credentialEnv(env.harness, env.auth, process.env.LGTMOOSE_PROVIDER_CREDENTIAL),
+        );
   // docker compose: the batch's objects are files in the container, not presigned URLs.
   const localDir = process.env.LGTMOOSE_BATCH_DIR?.trim();
   await runSandboxBatch(
@@ -78,11 +89,23 @@ async function main(): Promise<void> {
       extract,
       dropSymlinks,
       ...(handoff === undefined ? {} : { handoff }),
-      harness: (transcripts, onAuthRefreshed, handedOver, tuning): Harness => {
-        // Only the CLI's own environment ever holds the person's credential, and it gets no AWS
-        // credentials: the task role may decrypt handoffs.
-        const harnessVars =
-          providerVars ?? personalHarnessEnv(process.env, env.harness, handedOver);
+      ...(byoHandoff === undefined ? {} : { byoHandoff }),
+      harness: (transcripts, onAuthRefreshed, handedOver, tuning, byoHandedOver): Harness => {
+        // Only the CLI's own environment ever holds the handed-over credential, stripped of task
+        // role AWS vars so the CLI cannot decrypt other batches or touch LGTMoose AWS resources.
+        let harnessVars: Record<string, string>;
+        if (personal) {
+          harnessVars = personalHarnessEnv(process.env, env.harness, handedOver);
+        } else if (byoHandedOver !== undefined) {
+          harnessVars = byoHarnessEnv(process.env, env.harness, byoHandedOver);
+        } else {
+          harnessVars =
+            providerVars ??
+            harnessEnv(
+              process.env,
+              credentialEnv(env.harness, env.auth, process.env.LGTMOOSE_PROVIDER_CREDENTIAL),
+            );
+        }
         return buildHarness(
           withTuning(env, tuning),
           harnessVars,

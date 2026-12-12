@@ -98,4 +98,19 @@ describe("readSandboxEnv", () => {
       missing: ["HTTPS_PROXY", "LGTMOOSE_HARNESS", "LGTMOOSE_AUTH", "LGTMOOSE_BATCH_URLS"],
     });
   });
+
+  it("reads LGTMOOSE_BYO_HANDOFF=1 only when enabled", () => {
+    const base = {
+      LGTMOOSE_PROVIDER: "claude",
+      HTTPS_PROXY: "http://proxy:3128",
+      LGTMOOSE_HARNESS: "claude-code",
+      LGTMOOSE_AUTH: "api-key",
+      LGTMOOSE_BATCH_URLS: "https://bucket/urls.json",
+    };
+    expect(readSandboxEnv(base)).not.toHaveProperty("byoHandoff");
+    expect(readSandboxEnv({ ...base, LGTMOOSE_BYO_HANDOFF: "0" })).not.toHaveProperty("byoHandoff");
+    expect(readSandboxEnv({ ...base, LGTMOOSE_BYO_HANDOFF: "1" })).toMatchObject({
+      byoHandoff: true,
+    });
+  });
 });

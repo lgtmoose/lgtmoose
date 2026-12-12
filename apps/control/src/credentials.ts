@@ -19,6 +19,7 @@ import {
   MAX_ATTEMPT_POSITION,
   assertRunId,
   attemptOutcome,
+  byoHandoffPayload,
   claudePlanLimitCooldownMs,
   recordAttempt,
   handoffKey,
@@ -34,7 +35,7 @@ import {
 } from "@lgtmoose/pipeline";
 import { z } from "zod";
 import { redactByoError, type ByoProviderKind } from "@lgtmoose/db";
-import type { ByoBrokerDeps } from "./byo-credentials.js";
+import type { ByoBrokerDeps, ByoMaterializedCredential } from "./byo-credentials.js";
 import type { ArtifactStore } from "./ports.js";
 
 /**
@@ -72,8 +73,8 @@ export interface BlindWrites {
 
 /** One provider's credential, as the broker Lambdas are configured with it. */
 export interface BrokerCredential {
-  /** The provider's secret: its name or ARN. */
-  secretId: string;
+  /** The provider's secret: its name or ARN. Undefined for Bedrock providers (task role / BYO AssumeRole). */
+  secretId?: string | undefined;
   /** The provider's harness (set in Cloud mode so `grok-build` `api-key` is distinguishable). */
   harness?: Harness | undefined;
   /** The provider's `auth`, such as `chatgpt-login`. */
@@ -86,12 +87,15 @@ export const brokerCredentialsSchema = z.record(
   z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
   z
     .object({
-      secretId: z.string().min(1),
+      secretId: z.string().min(1).optional(),
       harness: z.enum(HARNESSES).optional(),
       auth: z.string().min(1),
       limit: z.number().int().min(1).max(64),
     })
-    .strict(),
+    .strict()
+    .refine((c) => c.auth === "bedrock" || c.secretId !== undefined, {
+      message: "Non-Bedrock credentials require a secretId.",
+    }),
 );
 
 /** Disallowed consumer/subscription or personal credential encountered by the broker in Cloud mode. */
@@ -333,6 +337,8 @@ export interface HeldLease {
   holder: string;
   /** The secret's version the batch starts with: a refresh left after a later store isn't lost. */
   versionId?: string;
+  /** True when the credential was sealed into the batch's one-time BYO handoff (`handoffKey`). */
+  handoff?: boolean;
   /** True when fulfilled by a tenant BYO credential (exempts shared pool charges/limits). */
   isByo?: boolean;
   /** Attribution source for provider_usage and billing exemptions. */
@@ -372,6 +378,7 @@ export const releaseEventSchema = batchRefSchema
         slot: z.number().int().min(0),
         holder: z.string().min(16),
         versionId: z.string().optional(),
+        handoff: z.boolean().optional(),
         isByo: z.boolean().optional(),
         billingSource: z.enum(["byo", "pool"]).optional(),
         byoCredentialId: z.string().uuid().optional(),
@@ -542,10 +549,9 @@ export function byoLeaseKey(tenantId: string, credentialId: string, slot: number
 
 /**
  * Takes one of the credential's slots for a batch. When an active tenant BYO credential exists
- * for the provider, leases and verifies it ahead of shared Cloud pool keys (exempting pool limits
- * and pool charges while enforcing per-tenant BYO concurrency) and fails closed unless
- * `fallbackToPool` is enabled. Runtime sandbox delivery of materialized BYO secrets is wired
- * separately in Part B.
+ * for the provider, leases, verifies, and seals it with KMS into the batch's one-time BYO
+ * handoff (`handoffKey`) ahead of shared Cloud pool keys (exempting pool limits and pool charges
+ * while enforcing per-tenant BYO concurrency) and fails closed unless `fallbackToPool` is enabled.
  */
 export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promise<HeldLease> {
   assertCloudSafeBroker(deps);
@@ -597,34 +603,17 @@ export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promi
         );
         if (got === undefined) throw new CredentialBusyError(providerId, byoLimit);
         const slotKey = byoLeaseKey(tenantId, byoRow.id, got.slot);
-        try {
-          const materialized = await deps.byo.materialize(tenantId, byoRow);
-          await deps.byo.recordVerified(tenantId, byoRow.id);
-          const versionId = materialized.versionId ?? "byo-v1";
+        if (
+          got.previous !== undefined &&
+          (got.previous.runId !== runId || got.previous.index !== index)
+        ) {
           await deps.store
-            .replaceText(slotKey, JSON.stringify({ ...byoLease, versionId }), got.etag)
+            .delete?.(handoffKey(got.previous.runId, got.previous.index, providerId, tenantId))
             .catch(() => undefined);
-          deps.audit("byo credential lease taken", {
-            tenantId,
-            providerId,
-            credentialId: byoRow.id,
-            kind: byoRow.kind,
-            runId,
-            index,
-            slot: got.slot,
-            versionId,
-            billingSource: "byo",
-            isByo: true,
-          });
-          return {
-            slot: got.slot,
-            holder: byoLease.holder,
-            versionId,
-            isByo: true,
-            billingSource: "byo",
-            byoCredentialId: byoRow.id,
-            byoKind: byoRow.kind,
-          };
+        }
+        let materialized: ByoMaterializedCredential | undefined;
+        try {
+          materialized = await deps.byo.materialize(tenantId, byoRow);
         } catch (error) {
           await deps.store.deleteIfMatch(slotKey, got.etag).catch(() => undefined);
           const reason = error instanceof Error ? error.message : String(error);
@@ -646,11 +635,91 @@ export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promi
             index,
           });
         }
+        if (materialized !== undefined) {
+          const handoffObject = handoffKey(runId, index, providerId, tenantId);
+          try {
+            if (deps.byo.seal === undefined || deps.store.putText === undefined) {
+              throw new Error("BYO handoff sealer or store writer is not configured.");
+            }
+            const payload =
+              materialized.kind === "api_key"
+                ? byoHandoffPayload({
+                    kind: "api-key",
+                    auth: "api-key",
+                    value: materialized.apiKey,
+                  })
+                : byoHandoffPayload({
+                    kind: "bedrock-sts",
+                    auth: "bedrock",
+                    accessKeyId: materialized.credentials.accessKeyId,
+                    secretAccessKey: materialized.credentials.secretAccessKey,
+                    sessionToken: materialized.credentials.sessionToken,
+                    region: materialized.credentials.region,
+                  });
+            const sealed = await deps.byo.seal(payload, { runId, index, tenantId, providerId });
+            await deps.store.putText(handoffObject, sealed.body);
+          } catch (error) {
+            await deps.store.deleteIfMatch(slotKey, got.etag).catch(() => undefined);
+            await deps.store.delete?.(handoffObject).catch(() => undefined);
+            throw error;
+          }
+          await deps.byo.recordVerified(tenantId, byoRow.id);
+          const versionId = materialized.versionId ?? "byo-v1";
+          await deps.store
+            .replaceText(slotKey, JSON.stringify({ ...byoLease, versionId }), got.etag)
+            .catch(() => undefined);
+          deps.audit("byo credential lease taken", {
+            tenantId,
+            providerId,
+            credentialId: byoRow.id,
+            kind: byoRow.kind,
+            runId,
+            index,
+            slot: got.slot,
+            versionId,
+            handoff: true,
+            billingSource: "byo",
+            isByo: true,
+          });
+          return {
+            slot: got.slot,
+            holder: byoLease.holder,
+            versionId,
+            handoff: true,
+            isByo: true,
+            billingSource: "byo",
+            byoCredentialId: byoRow.id,
+            byoKind: byoRow.kind,
+          };
+        }
       }
     }
   }
 
-  const state = await deps.secrets.describe(credential.secretId);
+  const poolFlags =
+    deps.cloud === true || tenantId !== undefined
+      ? { handoff: false, isByo: false, billingSource: "pool" as const }
+      : {};
+  const secretId = credential.secretId;
+  if (secretId === undefined) {
+    if (credential.auth !== "bedrock") {
+      throw new Error(`No secretId is configured for ${providerId}.`);
+    }
+    deps.audit("credential lease taken", {
+      providerId,
+      runId,
+      index,
+      bedrockPool: true,
+      ...poolFlags,
+    });
+    return {
+      slot: 0,
+      holder: deps.newToken(),
+      ...poolFlags,
+    };
+  }
+
+  const state = await deps.secrets.describe(secretId);
   const reason = unavailable(state);
   if (reason !== undefined || state.currentVersion === undefined) {
     deps.problem(providerId, 1, reason);
@@ -677,11 +746,12 @@ export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promi
       slot,
       versionId: lease.versionId,
       executionArn,
+      ...poolFlags,
       ...(previous === undefined
         ? {}
         : { previousRunId: previous.runId, previousIndex: previous.index }),
     });
-    return { slot, holder: lease.holder, versionId: lease.versionId };
+    return { slot, holder: lease.holder, versionId: lease.versionId, ...poolFlags };
   };
 
   const got = await takeSlot(
@@ -698,7 +768,7 @@ export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promi
         etag,
         lease,
         { providerId },
-        () => storeRefresh(deps, providerId, credential, held),
+        () => storeRefresh(deps, providerId, { secretId }, held),
         (reason) => dropRefresh(deps, held.runId, held.index, providerId, reason),
         (reason) => deps.problem(providerId, 1, reason),
       );
@@ -902,6 +972,13 @@ export async function releaseLease(
       held.holder === lease.holder &&
       held.runId === runId &&
       held.index === index;
+    const sameBatchRetried =
+      !ours && held !== undefined && held.runId === runId && held.index === index;
+    if (!sameBatchRetried) {
+      await deps.store
+        .delete?.(handoffKey(runId, index, providerId, tenantId))
+        .catch(() => undefined);
+    }
     const authReason = authFailureReason(output);
     if (authReason !== undefined && deps.byo !== undefined) {
       const byoRow = await deps.byo.resolveForProvider(tenantId, providerId, credential);
@@ -929,6 +1006,22 @@ export async function releaseLease(
     return;
   }
 
+  const poolSecretId = credential.secretId;
+  if (poolSecretId === undefined) {
+    if (credential.auth === "bedrock") {
+      deps.audit("credential lease given back", {
+        providerId,
+        runId,
+        index,
+        bedrockPool: true,
+        billingSource: "pool",
+        isByo: false,
+      });
+      return;
+    }
+    throw new Error(`No secretId is configured for ${providerId}.`);
+  }
+
   const key = leaseKey(providerId, lease.slot);
   const current = await deps.store.getTagged(key);
   const held = current === undefined ? undefined : parseLease(current.text);
@@ -940,7 +1033,7 @@ export async function releaseLease(
   let stored: string | undefined;
   if (credential.auth === "chatgpt-login") {
     if (ours && held !== undefined) {
-      stored = await storeRefresh(deps, providerId, credential, held);
+      stored = await storeRefresh(deps, providerId, { secretId: poolSecretId }, held);
     } else {
       const dropped = await dropRefresh(
         deps,
@@ -950,7 +1043,7 @@ export async function releaseLease(
         "the batch no longer holds its lease",
       );
       // Flagged as on a take-over that gives up, unless it was stored or superseded since.
-      const secretId = async () => credential.secretId;
+      const secretId = async () => poolSecretId;
       if (
         dropped !== undefined &&
         !(await refreshSuperseded(deps, secretId, dropped, lease.versionId))
@@ -1029,7 +1122,7 @@ function signInOf(text: string): { account: string | undefined } | undefined {
 async function storeRefresh(
   deps: BrokerDeps,
   providerId: string,
-  credential: Pick<BrokerCredential, "secretId">,
+  credential: { secretId: string },
   lease: Lease,
   /** Flags a problem: the provider's `CredentialProblem`, or the person's. */
   flag: (reason: string) => void = (reason) => deps.problem(providerId, 1, reason),
@@ -1175,6 +1268,7 @@ export async function checkCredentials(
   assertCloudSafeBroker(deps);
   const results: Record<string, string | undefined> = {};
   for (const [providerId, credential] of Object.entries(deps.credentials)) {
+    if (credential.secretId === undefined) continue;
     let reason: string | undefined;
     try {
       const state = await deps.secrets.describe(credential.secretId);

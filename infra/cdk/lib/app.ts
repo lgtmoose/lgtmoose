@@ -132,7 +132,7 @@ export function buildApp(
   const network = new NetworkStack(app, STACK_NAMES.network, {
     env,
     profile: config.profile,
-    kmsEndpoint: personal,
+    kmsEndpoint: personal || multiTenant,
     ...(verifyRuns === undefined ? {} : { verifyRuns: { egress: verifyEgress } }),
   });
   const data = new DataStack(app, STACK_NAMES.data, {

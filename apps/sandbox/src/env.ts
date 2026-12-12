@@ -48,6 +48,12 @@ export interface SandboxEnv {
    * and the deploy config's model it copies (NIC-1500). Undefined when unset.
    */
   profiles?: ModelProfiles;
+  /**
+   * `LGTMOOSE_BYO_HANDOFF`: `1` on multi-tenant Cloud sandbox tasks (NIC-1554), enabling sealed
+   * per-batch BYO credential handoff decryption when `urls.handoff` is present while still
+   * falling back to shared Cloud pool credentials when `urls.handoff` is absent.
+   */
+  byoHandoff?: true;
 }
 
 /** `LGTMOOSE_MODEL_PROFILES`, or undefined when unset. Anything else it holds throws. */
@@ -84,6 +90,7 @@ const VARIABLES = {
     | "effort"
     | "credentialSource"
     | "profiles"
+    | "byoHandoff"
   >,
   string
 >;
@@ -129,5 +136,6 @@ export function readSandboxEnv(
       ? { credentialSource: "handoff" as const }
       : {}),
     ...(profiles === undefined ? {} : { profiles }),
+    ...(env.LGTMOOSE_BYO_HANDOFF?.trim() === "1" ? { byoHandoff: true as const } : {}),
   };
 }

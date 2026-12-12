@@ -15,6 +15,8 @@ import {
   readChainConfig,
 } from "@lgtmoose/config";
 import {
+  byoHandoffContext,
+  byoKmsHandoffBody,
   handoffContext,
   kmsHandoffBody,
   newHandoffKey,
@@ -230,6 +232,44 @@ export function kmsSeal(
 }
 
 /**
+ * Seals a tenant BYO credential (`byoHandoffPayload`) with KMS for one batch's handoff
+ * (`NIC-1554`): the payload under a fresh AES key (`sealHandoff`), and that key with `Encrypt`
+ * under the BYO handoff key, with the encryption context `{ run, batch, tenant, provider }`.
+ */
+export function kmsByoSeal(
+  client: KmsEncrypter,
+  keyId: string,
+): (
+  payload: string,
+  batch: { runId: string; index: number; tenantId: string; providerId: string },
+) => Promise<{ body: string }> {
+  return async (payload, batch) => {
+    const context = byoHandoffContext(batch.runId, batch.index, batch.tenantId, batch.providerId);
+    const encryptionContext: Record<string, string> = {
+      run: context.run,
+      batch: context.batch,
+      tenant: context.tenant,
+      provider: context.provider,
+    };
+    const key = newHandoffKey();
+    const sealed = sealHandoff(payload, key, {
+      runId: batch.runId,
+      index: batch.index,
+      providerId: batch.providerId,
+    });
+    const reply = await client.send(
+      new EncryptCommand({
+        KeyId: keyId,
+        Plaintext: Buffer.from(key, "utf8"),
+        EncryptionContext: encryptionContext,
+      }),
+    );
+    if (reply.CiphertextBlob === undefined) throw new Error("KMS returned no ciphertext.");
+    return { body: byoKmsHandoffBody(reply.CiphertextBlob, context, sealed) };
+  };
+}
+
+/**
  * Encrypts a tenant-scoped credential/secret payload with KMS, binding `EncryptionContext` to
  * `{ tenant_id: normalizedTenantId }` so another tenant's role or context cannot decrypt it.
  */
@@ -271,6 +311,15 @@ export async function kmsTenantDecrypt(
 export function handoffKmsKeyFromEnv(env: Readonly<Record<string, string | undefined>>): string {
   const key = env.LGTMOOSE_HANDOFF_KMS_KEY?.trim();
   if (key === undefined || key === "") throw new Error("LGTMOOSE_HANDOFF_KMS_KEY is not set.");
+  return key;
+}
+
+/** The KMS key tenant BYO credentials are sealed with, from `LGTMOOSE_BYO_HANDOFF_KMS_KEY`. */
+export function byoHandoffKeyFromEnv(env: Readonly<Record<string, string | undefined>>): string {
+  const key = env.LGTMOOSE_BYO_HANDOFF_KMS_KEY?.trim();
+  if (key === undefined || key === "") {
+    throw new Error("LGTMOOSE_BYO_HANDOFF_KMS_KEY is not set.");
+  }
   return key;
 }
 

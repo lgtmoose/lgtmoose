@@ -26,6 +26,7 @@ import {
   credentialsFromEnv,
   executionRunning,
   handoffKmsKeyFromEnv,
+  kmsByoSeal,
   kmsSeal,
   logLine,
   personalProvidersFromEnv,
@@ -59,6 +60,7 @@ async function optionalByoDeps(kmsKeyId: string | undefined): Promise<ByoBrokerD
       throw error;
     });
   const db = await cachedDb;
+  const byoHandoffKeyId = process.env.LGTMOOSE_BYO_HANDOFF_KMS_KEY?.trim() || undefined;
   const secretStore = awsByoSecretStore({
     secrets,
     kms,
@@ -68,6 +70,7 @@ async function optionalByoDeps(kmsKeyId: string | undefined): Promise<ByoBrokerD
     db,
     secretStore,
     sts,
+    ...(byoHandoffKeyId === undefined ? {} : { seal: kmsByoSeal(kms, byoHandoffKeyId) }),
     log: (message, fields) => logLine(message, { audit: true, ...fields }),
   });
 }

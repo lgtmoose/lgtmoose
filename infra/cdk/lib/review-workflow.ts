@@ -100,6 +100,31 @@ export function handoffContextCondition(
 }
 
 /**
+ * The encryption context every multi-tenant BYO handoff is sealed under (`byoHandoffContext`
+ * in @lgtmoose/pipeline): KMS Encrypt/GenerateDataKey and Decrypt on `ByoHandoffKey` are allowed
+ * only with exactly these keys.
+ */
+export const BYO_HANDOFF_CONTEXT_KEYS = ["run", "batch", "tenant", "provider"] as const;
+
+/**
+ * The IAM condition limiting `ByoHandoffKey` use to the BYO handoff context `{ run, batch,
+ * tenant, provider }`. With `provider`, restricts decryption to that provider's sandbox task role.
+ */
+export function byoHandoffContextCondition(
+  provider?: string,
+): Record<string, Record<string, unknown>> {
+  return {
+    "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": [...BYO_HANDOFF_CONTEXT_KEYS] },
+    Null: Object.fromEntries(
+      BYO_HANDOFF_CONTEXT_KEYS.map((key) => [`kms:EncryptionContext:${key}`, "false"]),
+    ),
+    ...(provider === undefined
+      ? {}
+      : { StringEquals: { "kms:EncryptionContext:provider": provider } }),
+  };
+}
+
+/**
  * Listing the artifact bucket, with no condition: with it, S3 answers a read of a missing object
  * (a batch that wrote no output, a lease already given back) with NoSuchKey, which reads as
  * missing, instead of AccessDenied, which is a real error. It has to be unconditioned: a GetObject
@@ -140,6 +165,8 @@ export { PERSON_LIMITED_ROUNDS };
 export const CREDENTIAL_BUSY = "Lgtmoose.CredentialBusy";
 /** A personal release that kept failing after judging a limit (`PersonReleaseLimitedError`). */
 export const PERSON_RELEASE_LIMITED = "Lgtmoose.PersonReleaseLimited";
+/** Tenant BYO credential failed with fallbackToPool disabled (`ByoCredentialPausedError`). */
+export const BYO_CREDENTIAL_PAUSED = "Lgtmoose.ByoCredentialPaused";
 const CREDENTIAL_UNAVAILABLE = "Lgtmoose.CredentialUnavailable";
 /** A sandbox attempt that failed after taking its lease, once the lease is given back. */
 const SANDBOX_FAILED = "Lgtmoose.SandboxFailed";
@@ -240,6 +267,8 @@ export interface ReviewWorkflowProps {
   databaseName?: string;
   /** KMS key encrypting S3 artifacts in multi-tenant mode. */
   artifactEncryptionKey?: IKey;
+  /** KMS key sealing tenant BYO credentials into one-time sandbox handoffs in multi-tenant mode. */
+  byoHandoffKey?: IKey;
   /** Override the presigner Lambda handler entry or prebuilt `Code` asset. */
   presignHandler?: LambdaEntry;
   /** Override the credential-broker Lambda handler entry or prebuilt `Code` asset. */
@@ -282,6 +311,10 @@ export interface PersonalReviewProvider {
 export interface ReviewProvider {
   providerId: string;
   sandbox: { taskDefinition: TaskDefinition; container: ContainerDefinition };
+  /** Provider auth method (set in multi-tenant mode so Bedrock providers also lease via the broker). */
+  auth?: string;
+  /** Provider harness (set in multi-tenant mode for BYO resolution). */
+  harness?: Harness;
   /**
    * The provider's stored credential, which each attempt on it leases around its sandbox task.
    * None for a Bedrock provider: it signs with the task role and has nothing to lease.
@@ -455,7 +488,7 @@ export class ReviewWorkflow extends Construct {
         }),
       );
       presigner.addToPolicy(tenantS3ListStatement(props.artifactBucket, ["*"]));
-      if (props.personal !== undefined) {
+      if (multiTenant) {
         presigner.addToPolicy(
           tenantS3ObjectStatement({
             bucket: props.artifactBucket,
@@ -463,6 +496,8 @@ export class ReviewWorkflow extends Construct {
             suffixPatterns: [`${HANDOFF_PREFIX}*`],
           }),
         );
+      }
+      if (props.personal !== undefined) {
         presigner.addToPolicy(
           tenantS3ObjectStatement({
             bucket: props.artifactBucket,
@@ -533,6 +568,12 @@ export class ReviewWorkflow extends Construct {
       const failed = new Pass(this, label === "" ? "BatchFailed" : `BatchFailed${label}`, {
         comment: "No output: the post step counts the batch as failed.",
       });
+      const byoPaused = multiTenant
+        ? new Fail(this, `ByoCredentialPaused${label}`, {
+            error: BYO_CREDENTIAL_PAUSED,
+            cause: "Tenant BYO credential failed and fallbackToPool is disabled.",
+          })
+        : undefined;
       let onward: IChainable = failed;
       const last = providers.length - 1;
       for (let i = last; i >= 0; i -= 1) {
@@ -540,6 +581,8 @@ export class ReviewWorkflow extends Construct {
         let suffix = `-${provider.providerId}`;
         if (i === 0) suffix = label;
         else if (label !== "") suffix = `${label}-${provider.providerId}`;
+        const providerLeased =
+          provider.credential !== undefined || (multiTenant && provider.auth === "bedrock");
         const attempt = this.attempt(props, presignFunction, provider, suffix);
         const outcome = (extra: Record<string, unknown>) =>
           new LambdaInvoke(
@@ -552,6 +595,12 @@ export class ReviewWorkflow extends Construct {
                 runId: JsonPath.stringAt("$.runId"),
                 index: JsonPath.numberAt("$.index"),
                 ...(multiTenant ? { tenantId: JsonPath.stringAt("$.tenantId") } : {}),
+                ...(multiTenant && providerLeased && extra.failed !== true
+                  ? {
+                      isByo: JsonPath.stringAt("$.lease.isByo"),
+                      billingSource: JsonPath.stringAt("$.lease.billingSource"),
+                    }
+                  : {}),
                 providerId: provider.providerId,
                 // Its place in the batch's attempts: after the PR author's personal providers.
                 position: firstShared + i,
@@ -569,6 +618,13 @@ export class ReviewWorkflow extends Construct {
         const recordFailed = outcome({ failed: true });
         recordFailed.addCatch(onward, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
         recordFailed.next(onward);
+        // Paused BYO credentials must fail closed before Errors.ALL can advance to the paid Cloud pool.
+        if (byoPaused !== undefined) {
+          attempt.addCatch(byoPaused, {
+            errors: [BYO_CREDENTIAL_PAUSED],
+            resultPath: "$.error",
+          });
+        }
         attempt.addCatch(recordFailed, { errors: [Errors.ALL], resultPath: "$.error" });
         const check = outcome({});
         check.addRetry({
@@ -854,12 +910,25 @@ export class ReviewWorkflow extends Construct {
     provider: ReviewProvider,
     suffix: string,
   ): Parallel {
+    const multiTenant = props.multiTenant === true;
+    const leasedProvider =
+      provider.credential !== undefined || (multiTenant && provider.auth === "bedrock");
     const presign = new LambdaInvoke(this, `Presign${suffix}`, {
       lambdaFunction: presignFunction,
       payload: TaskInput.fromObject({
         runId: JsonPath.stringAt("$.runId"),
         index: JsonPath.numberAt("$.index"),
-        ...(props.multiTenant === true ? { tenantId: JsonPath.stringAt("$.tenantId") } : {}),
+        ...(multiTenant
+          ? {
+              tenantId: JsonPath.stringAt("$.tenantId"),
+              ...(leasedProvider
+                ? {
+                    providerId: provider.providerId,
+                    handoff: JsonPath.stringAt("$.lease.handoff"),
+                  }
+                : {}),
+            }
+          : {}),
         // A ChatGPT sign-in's task also gets a URL to hand its refreshed auth.json back.
         ...(provider.credential?.auth === "chatgpt-login" ? { credentialRefresh: true } : {}),
       }),
@@ -899,22 +968,41 @@ export class ReviewWorkflow extends Construct {
       taskTimeout: Timeout.duration(SANDBOX_TASK_TIMEOUT),
     });
 
-    const attempt = new Parallel(this, `Attempt${suffix}`, { resultPath: JsonPath.DISCARD });
+    const attempt = new Parallel(
+      this,
+      `Attempt${suffix}`,
+      multiTenant && leasedProvider
+        ? {
+            resultSelector: {
+              "isByo.$": "$[0].lease.isByo",
+              "billingSource.$": "$[0].lease.billingSource",
+            },
+            resultPath: "$.lease",
+          }
+        : { resultPath: JsonPath.DISCARD },
+    );
     attempt.branch(
-      provider.credential === undefined
-        ? presign.next(sandbox)
-        : this.leased(
+      leasedProvider
+        ? this.leased(
             this.broker(props),
             provider.providerId,
             suffix,
             presign,
             sandbox,
-            props.multiTenant === true,
-          ),
+            multiTenant,
+          )
+        : presign.next(sandbox),
     );
-    // Waiting for a credential slot has its own retries; a credential that can't be used won't
-    // be fixed by another attempt.
-    attempt.addRetry({ errors: [CREDENTIAL_BUSY, CREDENTIAL_UNAVAILABLE], maxAttempts: 0 });
+    // Waiting for a credential slot has its own retries; a credential that can't be used or a
+    // paused tenant BYO credential won't be fixed by retrying the attempt.
+    attempt.addRetry({
+      errors: [
+        CREDENTIAL_BUSY,
+        CREDENTIAL_UNAVAILABLE,
+        ...(multiTenant ? [BYO_CREDENTIAL_PAUSED] : []),
+      ],
+      maxAttempts: 0,
+    });
     attempt.addRetry({
       errors: [Errors.ALL],
       maxAttempts: SANDBOX_ATTEMPTS - 1,
@@ -1553,10 +1641,11 @@ export class ReviewWorkflow extends Construct {
       multiTenant &&
       (props.vpc === undefined ||
         props.databaseSecret === undefined ||
-        props.databaseName === undefined)
+        props.databaseName === undefined ||
+        props.byoHandoffKey === undefined)
     ) {
       throw new Error(
-        "multiTenant ReviewWorkflow requires vpc, databaseSecret, and databaseName for BrokerFunction.",
+        "multiTenant ReviewWorkflow requires vpc, databaseSecret, databaseName, and byoHandoffKey for BrokerFunction.",
       );
     }
     const byoDb =
@@ -1577,6 +1666,18 @@ export class ReviewWorkflow extends Construct {
         ? []
         : [{ ...provider.credential, id: provider.providerId }],
     );
+    const bedrockLimit = Math.min(Math.max(props.maxConcurrency, 1), 64);
+    const bedrockProviders = multiTenant
+      ? [
+          ...new Map(
+            [...props.providers, ...(props.verifierProviders ?? [])]
+              .filter(
+                (provider) => provider.credential === undefined && provider.auth === "bedrock",
+              )
+              .map((provider) => [provider.providerId, provider]),
+          ).values(),
+        ]
+      : [];
     const fn = lgtmooseFunction(this, "BrokerFunction", {
       entry: props.brokerHandler ?? BROKER_HANDLER,
       description: "Leases the reviewers' model credentials around each sandbox task.",
@@ -1604,6 +1705,9 @@ export class ReviewWorkflow extends Construct {
         ...(props.artifactEncryptionKey === undefined
           ? {}
           : { ARTIFACT_KMS_KEY_ID: props.artifactEncryptionKey.keyArn }),
+        ...(props.byoHandoffKey === undefined
+          ? {}
+          : { LGTMOOSE_BYO_HANDOFF_KMS_KEY: props.byoHandoffKey.keyArn }),
         LGTMOOSE_LEASE_TTL_SECONDS: String(LEASE_TTL.toSeconds()),
         ...(props.personal === undefined
           ? {}
@@ -1612,8 +1716,8 @@ export class ReviewWorkflow extends Construct {
               LGTMOOSE_HANDOFF_KMS_KEY: props.personal.handoffKey.keyArn,
             }),
         LGTMOOSE_CREDENTIALS: JSON.stringify(
-          Object.fromEntries(
-            stored.map((credential) => [
+          Object.fromEntries([
+            ...stored.map((credential) => [
               credential.id,
               {
                 secretId: secretId(credential.secret),
@@ -1624,7 +1728,15 @@ export class ReviewWorkflow extends Construct {
                 limit: credential.limit,
               },
             ]),
-          ),
+            ...bedrockProviders.map((provider) => [
+              provider.providerId,
+              {
+                ...(provider.harness === undefined ? {} : { harness: provider.harness }),
+                auth: "bedrock",
+                limit: bedrockLimit,
+              },
+            ]),
+          ]),
         ),
       },
       // The audit log: which run and batch used which credential version.
@@ -1748,7 +1860,27 @@ export class ReviewWorkflow extends Construct {
     }
     if (multiTenant) {
       // Per-tenant BYO model credentials and cross-account Bedrock AssumeRole leasing (NIC-1554):
-      // only `lgtmoose/tenant/*` secrets and STS AssumeRole with a tenant-bound ExternalId.
+      // only `lgtmoose/tenant/*` secrets, STS AssumeRole with a tenant-bound ExternalId,
+      // tenant-scoped handoff S3 writes/deletes, and ByoHandoffKey encryption under { run, batch, tenant, provider }.
+      if (props.personal === undefined) {
+        fn.addToRolePolicy(
+          new PolicyStatement({
+            effect: Effect.ALLOW,
+            actions: ["s3:PutObject", "s3:DeleteObject"],
+            resources: [bucket.arnForObjects(keyPattern(`${HANDOFF_PREFIX}*`))],
+          }),
+        );
+      }
+      if (props.byoHandoffKey !== undefined) {
+        fn.addToRolePolicy(
+          new PolicyStatement({
+            effect: Effect.ALLOW,
+            actions: ["kms:Encrypt", "kms:GenerateDataKey*"],
+            resources: [props.byoHandoffKey.keyArn],
+            conditions: byoHandoffContextCondition(),
+          }),
+        );
+      }
       fn.addToRolePolicy(
         new PolicyStatement({
           effect: Effect.ALLOW,
