@@ -31,7 +31,6 @@ const ExportSecretSchema = z.object({ slack: z.object({ botToken: z.string().min
 export interface ExportDeps extends DeployedDeps {
   slackCall(token: string): SlackCall;
   upload: SlackUpload;
-  now(): Date;
 }
 
 export const SPEND_EXPORT_FAILED_TEXT =
@@ -45,7 +44,9 @@ export type ExportOutcome = "sent" | "refused" | "invalid" | "failed";
  * (`SpendBudget.turns`) and sends them as a CSV by DM (`sendFileByDm`).
  *
  * It never throws for one request, so the queue never sends it again: a failure is logged and,
- * when it can, the person gets a DM saying so and can ask again. A request that isn't valid JSON
+ * when it can, the person gets a DM saying so and can ask again. A run that passes the function's
+ * time limit (a database or Slack call that hangs) sends no notice; the queue sends the request
+ * again once it is visible, until the queue's retention ends. A request that isn't valid JSON
  * with a Slack user id is logged and dropped. Settings that are missing or invalid do throw, and
  * the queue retries the message until it expires.
  */
@@ -89,8 +90,7 @@ export function createExportHandler(deps: ExportDeps) {
           continue;
         }
         try {
-          const turns = await budget.turns();
-          const month = deps.now().toISOString().slice(0, 7);
+          const { period: month, turns } = await budget.turns();
           await sendFileByDm(call, deps.upload, {
             userId: request.userId,
             filename: `coworker-spend-${month}.csv`,
@@ -151,5 +151,4 @@ export const handler = createExportHandler({
   ...awsDeps(),
   slackCall: (token) => createSlackCall({ token, timeoutMs: 10_000 }),
   upload: createSlackUpload(20_000),
-  now: () => new Date(),
 });

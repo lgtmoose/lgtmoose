@@ -50,6 +50,7 @@ function deps(options: { fail?: "db" | "slack" | "upload" | "notice" } = {}) {
           return {
             rows: [
               {
+                period: "2026-12",
                 created_at: now,
                 workspace_id: "T1",
                 channel_id: "C1",
@@ -69,7 +70,6 @@ function deps(options: { fail?: "db" | "slack" | "upload" | "notice" } = {}) {
       if (options.fail === "upload" || options.fail === "notice") throw new Error("upload refused");
       uploads.push(content);
     },
-    now: () => now,
   };
   return { all, calls, uploads, ended: () => ended };
 }

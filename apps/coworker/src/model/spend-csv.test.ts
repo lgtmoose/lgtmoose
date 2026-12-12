@@ -45,11 +45,11 @@ describe("spendCsv (NIC-1635)", () => {
         createdAt: at,
         workspaceId: 'T"1',
         channelId: "C,1",
-        userId: "=HYPERLINK(1)",
+        userId: "-1+1",
         reservedUsd: 1,
         costUsd: 0,
       },
     ]).split("\r\n")[1];
-    expect(row).toBe(`2026-12-11T09:30:00.000Z,"T""1","C,1",'=HYPERLINK(1),1,0,settled`);
+    expect(row).toBe(`2026-12-11T09:30:00.000Z,"T""1","C,1",'-1+1,1,0,settled`);
   });
 });

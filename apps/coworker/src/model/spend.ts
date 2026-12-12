@@ -35,6 +35,13 @@ export interface PersonSpend {
   readonly costUsd: number;
 }
 
+/** This month's turns, for the CSV export (NIC-1635). */
+export interface SpendTurns {
+  /** The calendar month in UTC, as `YYYY-MM`, by the database's clock. */
+  readonly period: string;
+  readonly turns: readonly SpendTurn[];
+}
+
 /** One turn's row this month, for the CSV export (NIC-1635). */
 export interface SpendTurn {
   readonly createdAt: Date;
@@ -244,9 +251,10 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
       };
     },
 
-    /** This month's turns, oldest first. */
-    async turns(): Promise<SpendTurn[]> {
+    /** This month's turns, oldest first, with the month they are for. */
+    async turns(): Promise<SpendTurns> {
       const result = await pool.query<{
+        period: string;
         created_at: Date;
         workspace_id: string;
         channel_id: string;
@@ -254,17 +262,25 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
         reserved_usd: number;
         cost_usd: number | null;
       }>(
-        `select created_at, workspace_id, channel_id, user_id, reserved_usd, cost_usd
-         from coworker_spend where period = ${PERIOD} order by created_at, id`,
+        `with month as (select ${PERIOD} as period)
+         select month.period, s.created_at, s.workspace_id, s.channel_id, s.user_id,
+           s.reserved_usd, s.cost_usd
+         from month left join coworker_spend s on s.period = month.period
+         order by s.created_at, s.id`,
       );
-      return result.rows.map((row) => ({
-        createdAt: row.created_at,
-        workspaceId: row.workspace_id,
-        channelId: row.channel_id,
-        userId: row.user_id,
-        reservedUsd: row.reserved_usd,
-        costUsd: row.cost_usd,
-      }));
+      const period = result.rows[0]?.period;
+      if (period === undefined) throw new Error("The month's turns weren't read");
+      const turns = result.rows
+        .filter((row) => row.created_at !== null)
+        .map((row) => ({
+          createdAt: row.created_at,
+          workspaceId: row.workspace_id,
+          channelId: row.channel_id,
+          userId: row.user_id,
+          reservedUsd: row.reserved_usd,
+          costUsd: row.cost_usd,
+        }));
+      return { period, turns };
     },
   };
 }

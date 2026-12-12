@@ -166,11 +166,18 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     await budget.reserve(random, 2);
     if (!a.ok) throw new Error("expected a reservation");
     await budget.settle(a.id, 0.25);
-    const turns = await budget.turns();
+    const { period, turns } = await budget.turns();
+    expect(period).toMatch(/^\d{4}-\d{2}$/);
     expect(turns.map(({ createdAt: _createdAt, ...rest }) => rest)).toEqual([
       { ...general, userId: "U-ana", reservedUsd: 1, costUsd: 0.25 },
       { ...random, userId: null, reservedUsd: 2, costUsd: null },
     ]);
     expect(turns[0]?.createdAt).toBeInstanceOf(Date);
+  });
+
+  it("lists no turns for a month that has none, and still names the month", async () => {
+    const { period, turns } = await createSpendBudget(pool, { capUsd: 10 }).turns();
+    expect(period).toMatch(/^\d{4}-\d{2}$/);
+    expect(turns).toEqual([]);
   });
 });
