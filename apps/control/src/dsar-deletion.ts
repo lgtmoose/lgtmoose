@@ -70,7 +70,6 @@ export interface DsarDeletionService {
   cancelDeletion(): Promise<
     { row: TenantDeletionRow } | { conflict: "already_purged" } | undefined
   >;
-  executeIfEligible(): Promise<DsarExecutionOutcome>;
 }
 
 export type DsarExecutionOutcome =
@@ -502,7 +501,6 @@ export async function runDueTenantDeletions(input: {
 export function drizzleTenantDeletionService(input: {
   db: AnyPgDb;
   tenantId: string;
-  ports: DsarPurgePorts;
   now?: () => Date;
 }): DsarDeletionService {
   assertTenantId(input.tenantId);
@@ -521,8 +519,6 @@ export function drizzleTenantDeletionService(input: {
     confirmDeletion: (confirmedBy) =>
       confirmTenantDeletionRow(input.db, input.tenantId, { confirmedBy, now: now() }),
     cancelDeletion: () => cancelTenantDeletionRow(input.db, input.tenantId, now()),
-    executeIfEligible: () =>
-      executeTenantDeletion({ db: input.db, tenantId: input.tenantId, ports: input.ports, now }),
   };
 }
 
@@ -558,11 +554,20 @@ export function isDeletionRoute(path: string): boolean {
     path === "/api/tenant/deletion" ||
     path === "/api/tenant/deletion/confirm" ||
     path === "/api/tenant/deletion/receipt" ||
-    path === "/api/tenant/deletion/execute" ||
     path === "/api/deletion" ||
     path === "/api/deletion/confirm" ||
-    path === "/api/deletion/receipt" ||
-    path === "/api/deletion/execute"
+    path === "/api/deletion/receipt"
+  );
+}
+
+/** True for read-only DSAR status and receipt routes readable post-purge by an owner. */
+export function isDeletionStatusReadRoute(method: string, path: string): boolean {
+  return (
+    method === "GET" &&
+    (path === "/api/tenant/deletion" ||
+      path === "/api/tenant/deletion/receipt" ||
+      path === "/api/deletion" ||
+      path === "/api/deletion/receipt")
   );
 }
 
@@ -640,25 +645,6 @@ export async function handleDeletionRoute(
     return json(200, {
       receipt: row.receipt,
       verified: verifyDeletionCompletionReceipt(row.receipt),
-    });
-  }
-
-  if (method === "POST" && normalizedPath === "/api/deletion/execute") {
-    const result = await deps.deletions.executeIfEligible();
-    if (result.executed) {
-      return json(200, {
-        outcome: result.outcome,
-        deletion: publicDeletionView(result.row),
-        receipt: result.receipt,
-      });
-    }
-    if (result.outcome === "not_found") return json(404, { error: "no deletion request" });
-    if (result.outcome === "failed") {
-      return json(500, { error: result.error ?? "deletion failed" });
-    }
-    return json(409, {
-      outcome: result.outcome,
-      ...(result.row === undefined ? {} : { deletion: publicDeletionView(result.row) }),
     });
   }
 

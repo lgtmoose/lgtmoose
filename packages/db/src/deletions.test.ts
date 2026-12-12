@@ -205,6 +205,8 @@ describe("tenant DSAR deletions (NIC-1559)", () => {
     const rowsRes = await purgeTenantRows(db, TENANT_A, tPurge);
     expect(rowsRes).toMatchObject({ target: "rows", remainingCount: 0, verified: true });
     expect(rowsRes.deletedCount).toBeGreaterThanOrEqual(5);
+    // Interrupted-receipt recovery: tenant remains non-deleted and discoverable until markTenantDeletionPurged commits.
+    expect(await listActiveDeletionCandidateTenants(db)).toEqual([TENANT_A, TENANT_B]);
 
     const receipt = buildDeletionCompletionReceipt({
       tenantId: TENANT_A,

@@ -1318,6 +1318,14 @@ export class WorkflowStack extends Stack {
       fn.addToRolePolicy(
         new PolicyStatement({
           effect: Effect.ALLOW,
+          actions: ["secretsmanager:DeleteSecret"],
+          resources: ["*"],
+          conditions: { Null: { "secretsmanager:ResourceTag/tenant_id": "false" } },
+        }),
+      );
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
           actions: ["kms:ListAliases"],
           resources: ["*"],
         }),

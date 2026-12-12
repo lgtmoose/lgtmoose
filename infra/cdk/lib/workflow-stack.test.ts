@@ -1255,6 +1255,7 @@ describe("learnings embeddings", () => {
     );
     expect(wfPolicies).toContain("s3:DeleteObject*");
     expect(wfPolicies).toContain("secretsmanager:DeleteSecret");
+    expect(wfPolicies).toContain("secretsmanager:ResourceTag/tenant_id");
     expect(wfPolicies).toContain("kms:DeleteAlias");
     expect(wfPolicies).toContain("kms:RevokeGrant");
 

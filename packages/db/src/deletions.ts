@@ -659,22 +659,6 @@ export async function purgeTenantRows<
     return remainingChecks.reduce((sum, rows) => sum + rows.length, 0);
   });
 
-  // Anonymize the non-RLS `tenants` row as a tombstone so no org PII or installation ID remains.
-  if (remainingCount === 0) {
-    const client = db as unknown as AnyPgDb;
-    await client
-      .update(tenants)
-      .set({
-        status: "deleted",
-        login: `deleted-${tenantId.slice(0, 8)}`,
-        githubInstallationId: null,
-        githubAccountId: null,
-        limits: {},
-        updatedAt: now,
-      })
-      .where(eq(tenants.id, tenantId));
-  }
-
   return {
     target: "rows",
     scope: "postgres_tenant_rows",
@@ -685,7 +669,10 @@ export async function purgeTenantRows<
   };
 }
 
-/** Records a PII-free completion receipt and marks `tenant_deletions` purged + redacted. */
+/**
+ * Records a PII-free completion receipt, marks `tenant_deletions` purged + redacted, and
+ * atomically anonymizes the `tenants` row tombstone (`status = "deleted"`) in one transaction.
+ */
 export async function markTenantDeletionPurged<
   TQueryResult extends PgQueryResultHKT,
   TSchema extends Record<string, unknown>,
@@ -716,6 +703,17 @@ export async function markTenantDeletionPurged<
       })
       .where(and(eq(tenantDeletions.tenantId, tenantId), eq(tenantDeletions.id, deletionId)))
       .returning();
+    await tx
+      .update(tenants)
+      .set({
+        status: "deleted",
+        login: `deleted-${tenantId.slice(0, 8)}`,
+        githubInstallationId: null,
+        githubAccountId: null,
+        limits: {},
+        updatedAt: purgedAt,
+      })
+      .where(eq(tenants.id, tenantId));
     return updated;
   });
 }

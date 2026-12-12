@@ -293,6 +293,7 @@ describe("5-store DSAR purge, API routes, scheduled runner, and receipt (NIC-155
       t: [{ id: TENANT_A, l: "acme-del", r: "member" }],
     });
 
+    let inactiveTenants = new Set<string>();
     const deps: DashboardDeps = {
       store: {
         session: async (h: string) => (h === hash ? session : undefined),
@@ -305,11 +306,14 @@ describe("5-store DSAR purge, API routes, scheduled runner, and receipt (NIC-155
       origin: async () => ORIGIN,
       allowedOrgs: [],
       multiTenant: true,
+      multiTenantAuth: {
+        listActiveTenants: async () => [],
+        isTenantActive: async (tid) => !inactiveTenants.has(tid),
+      },
       tenantDeps: (tid) => ({
         deletions: drizzleTenantDeletionService({
           db: dbTyped,
           tenantId: tid,
-          ports,
           now: () => clock,
         }),
       }),
@@ -362,6 +366,21 @@ describe("5-store DSAR purge, API routes, scheduled runner, and receipt (NIC-155
     });
     expect(confRes.status).toBe(200);
 
+    // Suspended (non-purged) inactive tenant STILL receives 403 even on GET /api/tenant/deletion.
+    inactiveTenants = new Set([TENANT_A]);
+    expect(
+      (
+        await handleDashboardRequest(deps, {
+          method: "GET",
+          path: "/api/tenant/deletion",
+          query: {},
+          headers: {},
+          cookies: { [SESSION_COOKIE]: token, [TENANT_COOKIE]: ownerCookie },
+        })
+      ).status,
+    ).toBe(403);
+    inactiveTenants = new Set();
+
     // Scheduled sweep inside 7-day confirmation window defers cleanly.
     const earlySweep = await runDueTenantDeletions({ db: dbTyped, ports, now: () => clock });
     expect(earlySweep).toMatchObject({ purged: 0, deferred: 1, errors: 0 });
@@ -392,10 +411,50 @@ describe("5-store DSAR purge, API routes, scheduled runner, and receipt (NIC-155
       );
     });
 
-    // Retry once S3 recovers: purges all 5 stores, keeps Tenant B intact, writes verified receipt.
+    // Simulate interruption right after rows purge (before receipt commits): tenant stays discoverable and retry completes receipt.
     failArtifacts = false;
+    const interruptedPorts = {
+      ...ports,
+      purgeRows: async (tid: string, now: Date) => {
+        await ports.purgeRows(tid, now);
+        throw new Error("Simulated crash after rows purge");
+      },
+    };
+    const crashedSweep = await runDueTenantDeletions({
+      db: dbTyped,
+      ports: interruptedPorts,
+      now: () => clock,
+    });
+    expect(crashedSweep).toMatchObject({ purged: 0, errors: 1 });
+
+    // Retry with healthy ports finishes finalizing the receipt and marks tenant deleted atomically.
     const okSweep = await runDueTenantDeletions({ db: dbTyped, ports, now: () => clock });
     expect(okSweep).toMatchObject({ purged: 1, errors: 0 });
+
+    // Even once isTenantActive returns false for the purged tenant, owner can still read status + receipt (other routes return 403).
+    inactiveTenants = new Set([TENANT_A]);
+    expect(
+      (
+        await handleDashboardRequest(deps, {
+          method: "GET",
+          path: "/api/me",
+          query: {},
+          headers: {},
+          cookies: { [SESSION_COOKIE]: token, [TENANT_COOKIE]: ownerCookie },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await handleDashboardRequest(deps, {
+          method: "GET",
+          path: "/api/tenant/deletion",
+          query: {},
+          headers: {},
+          cookies: { [SESSION_COOKIE]: token, [TENANT_COOKIE]: ownerCookie },
+        })
+      ).status,
+    ).toBe(200);
 
     const receiptRes = await handleDashboardRequest(deps, {
       method: "GET",
@@ -411,8 +470,17 @@ describe("5-store DSAR purge, API routes, scheduled runner, and receipt (NIC-155
     };
     expect(receiptBody.verified).toBe(true);
     expect(verifyDeletionCompletionReceipt(receiptBody.receipt)).toBe(true);
-    expect(receiptBody.receipt.targets.artifacts.deletedCount).toBe(1);
-    expect(receiptBody.receipt.targets.learnings.deletedCount).toBe(1);
+    // crashedSweep already deleted the S3 object and learning before simulating crash; okSweep re-verified 0 remaining.
+    expect(receiptBody.receipt.targets.artifacts).toMatchObject({
+      deletedCount: 0,
+      remainingCount: 0,
+      verified: true,
+    });
+    expect(receiptBody.receipt.targets.learnings).toMatchObject({
+      deletedCount: 0,
+      remainingCount: 0,
+      verified: true,
+    });
     expect(JSON.stringify(receiptBody.receipt)).not.toContain("Alice");
     expect(JSON.stringify(receiptBody.receipt)).not.toContain("acme-del");
 

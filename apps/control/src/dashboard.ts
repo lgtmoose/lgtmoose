@@ -75,7 +75,11 @@ import {
   requestExport,
   type TenantExportService,
 } from "./tenant-exports.js";
-import { handleDeletionRoute, type DsarDeletionService } from "./dsar-deletion.js";
+import {
+  handleDeletionRoute,
+  isDeletionStatusReadRoute,
+  type DsarDeletionService,
+} from "./dsar-deletion.js";
 
 /**
  * The dashboard API (NIC-840), behind the dashboard's CloudFront distribution at `/api/*`, so the
@@ -652,7 +656,14 @@ async function resolveActiveTenant(
   if (deps.multiTenantAuth?.isTenantActive !== undefined) {
     const active = await deps.multiTenantAuth.isTenantActive(grant.id);
     if (!active) {
-      return { ok: false, response: json(403, { error: "tenant inactive" }) };
+      const canReadPurged =
+        grant.r === "owner" &&
+        isDeletionStatusReadRoute(request.method, request.path) &&
+        (await (deps.tenantDeps?.(grant.id).deletions ?? deps.deletions)?.getDeletion())?.status ===
+          "purged";
+      if (!canReadPurged) {
+        return { ok: false, response: json(403, { error: "tenant inactive" }) };
+      }
     }
   }
 
