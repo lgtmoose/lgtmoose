@@ -106,6 +106,31 @@ describe("buildReviewerPrompt", () => {
     expect(system.indexOf("# How to review")).toBeLessThan(system.indexOf("# What to report"));
   });
 
+  // NIC-1642: failure paths around external writes, locks and config, in the trusted part.
+  it("asks about failure paths, including in code that fixes an earlier finding", () => {
+    const { system, shared, prompt } = buildReviewerParts({ ...input, rulePacks: [] });
+    expect(system).toContain("# Failure paths");
+    expect(system).toContain(
+      "When the batch touches external calls, payments or money, retries, locks or idempotency keys, or recovery code",
+    );
+    for (const check of [
+      "- Unknown outcome.",
+      "- After an irreversible step.",
+      "- Lock and key scope.",
+      "- Records outlive config.",
+      "- Claims against code.",
+      "- Third-party contracts.",
+    ]) {
+      expect(system).toContain(check);
+    }
+    expect(system).toContain("Report one only when money or auth relies on it");
+    expect(system).toContain("at should_fix at most");
+    expect(system).toContain("Code added to fix an earlier finding gets the same questions.");
+    expect(`${shared}${prompt}`).not.toContain("# Failure paths");
+    expect(system.indexOf("# What to report")).toBeLessThan(system.indexOf("# Failure paths"));
+    expect(system.indexOf("# Failure paths")).toBeLessThan(system.indexOf("# Severity"));
+  });
+
   it("is deterministic", () => {
     expect(buildReviewerPrompt(input)).toBe(buildReviewerPrompt(structuredClone(input)));
   });

@@ -119,6 +119,7 @@ Don't repeat line-by-line review of single files; the batch reviewers did that. 
 1. Wiring. Every new export has a caller (or is a public API meant for outside use). Every environment variable, secret or config key the PR reads is defined, passed or documented where it has to be: env files and examples, deploy and CI config, infrastructure code, the config schema. Every new required parameter, prop or field is passed at every call site, including tests and other packages.
 2. Siblings. When the PR changes one of several similar apps, packages, services or handlers, check whether the others need the same change and didn't get it, or got a different one by mistake.
 3. Flows. Trace the flows the PR claims to add or change end to end, including CI and deploy jobs: the working directory each step runs in, the tools it needs and where they are installed, the credentials and permissions it uses, and the order steps run in. A step that reads a file an earlier step doesn't produce, or runs before what it depends on, is a finding.
+4. Failure paths across files. When the PR retries an external write, recovers from a failure, or acts later on a stored record (void, retry, refund), check that it reuses the lock or idempotency key that guards the first write, goes to the integration or endpoint the record was made with, and leaves a safe state when a write after an irreversible step fails. A limit a doc, policy or scope file states must be enforced somewhere in the code.
 
 # What to report
 
