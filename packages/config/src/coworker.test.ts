@@ -25,6 +25,12 @@ describe("coworkerSchema", () => {
     });
   });
 
+  it("needs a model when enabled", () => {
+    const result = coworkerSchema.safeParse({ enabled: true });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.path).toEqual(["model"]);
+  });
+
   it("refuses a turn cost cap above the monthly cap", () => {
     const result = coworkerSchema.safeParse({ monthlyCapUsd: 5, caps: { maxCostUsd: 6 } });
     expect(result.error?.issues[0]?.path).toEqual(["caps", "maxCostUsd"]);

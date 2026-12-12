@@ -20,7 +20,7 @@ const coworkerModelSchema = z
       .string()
       .regex(/^[\w.:@/-]{1,128}$/, "use a model id, without spaces or quotes")
       .describe(
-        "The model id, as the provider names it. On Bedrock, use an inference profile id, which starts with a region prefix such as `us.`, `eu.` or `global.`.",
+        "The model id, as the provider names it. On Bedrock, the coworker calls Claude in Amazon Bedrock (the `bedrock-mantle` endpoint), whose ids carry an `anthropic.` prefix.",
       ),
     effort: z
       .enum(["low", "medium", "high", "xhigh", "max"])
@@ -80,11 +80,11 @@ export const coworkerSchema = z
       .boolean()
       .default(false)
       .describe(
-        "Deploy the coworker stack (Lgtmoose-Coworker). An early scaffold: it takes no turns yet.",
+        "Deploy the coworker stack (Lgtmoose-Coworker). Its worker answers turns once the chat secret holds the chat app's tokens; nothing sends it turns until the chat endpoint exists.",
       ),
     model: coworkerModelSchema
       .optional()
-      .describe("The coworker's model. The worker takes no turns without one."),
+      .describe("The coworker's model. Needed when the coworker is enabled."),
     monthlyCapUsd: z
       .number()
       .finite()
@@ -118,6 +118,13 @@ export const coworkerSchema = z
   })
   .strict()
   .superRefine((coworker, ctx) => {
+    if (coworker.enabled && coworker.model === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["model"],
+        message: "set the coworker's model when the coworker is enabled",
+      });
+    }
     if (coworker.caps.maxCostUsd > coworker.monthlyCapUsd) {
       ctx.addIssue({
         code: "custom",

@@ -102,7 +102,18 @@ const CONFIGS = {
     ...base,
     profile: "standard",
     verify,
-    coworker: { enabled: true },
+    coworker: {
+      enabled: true,
+      model: {
+        id: "test-model",
+        pricing: {
+          inputPerMTok: 3,
+          outputPerMTok: 15,
+          cacheWritePerMTok: 3.75,
+          cacheReadPerMTok: 0.3,
+        },
+      },
+    },
   }),
   personal: parseDeployConfig({
     ...base,

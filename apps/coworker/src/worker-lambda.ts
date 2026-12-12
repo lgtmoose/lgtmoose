@@ -1,6 +1,9 @@
+import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import type { Context, SQSBatchResponse, SQSEvent } from "aws-lambda";
+import pg from "pg";
 
 import { wakeWorker, type WakeDeps } from "./turn/index.js";
+import { composeWorker, readWorkerSettings, type WorkerSettings } from "./worker/index.js";
 
 /** Builds a wake-up's deps for this invocation; `context` gives its remaining time. */
 export type WakeDepsFor = (context: Pick<Context, "getRemainingTimeInMillis">) => WakeDeps;
@@ -28,19 +31,111 @@ export function createWorkerHandler(depsFor: WakeDepsFor) {
   };
 }
 
+/** Time kept back after a turn's time cap, to post its reply and tell the queue how it ended. */
+export const FINISH_MS = 30_000;
+
+/** What the deployed worker loads once per Lambda container. */
+export interface WorkerRuntime {
+  readonly pool: pg.Pool;
+  readonly settings: WorkerSettings;
+}
+
+export interface DeployedDeps {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readSecret(arn: string): Promise<string | undefined>;
+  makePool(config: pg.PoolConfig): pg.Pool;
+}
+
+/** The fields of CDK's generated RDS secret the worker uses. */
+interface DatabaseSecret {
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+}
+
 /**
- * The deployed handler. It takes no turns yet: nothing sends it a job, and if something does,
- * every message is reported as failed, so SQS retries it and then moves it to the dead-letter
- * queue instead of deleting it. Its alarm there only changes state in CloudWatch.
- * `createWorkerHandler` replaces it once the worker loads its chat, model and tool settings.
+ * The deployed worker (NIC-1419, NIC-1423). On its first message, a container reads the database
+ * secret and the chat secret, opens a pool and reads its settings (`readWorkerSettings`, from the
+ * deploy config in `COWORKER_CONFIG`). Each wake-up then builds its turn afresh (`composeWorker`),
+ * so the Slack users cache lasts one wake-up (NIC-1627). If loading fails, every message in the
+ * batch is reported failed and the next message tries again; the error never quotes a secret.
+ *
+ * A changed chat secret is read by new containers only.
  */
-export async function handler(event: SQSEvent): Promise<SQSBatchResponse> {
-  if (event.Records.length > 0) {
-    console.warn(
-      `coworker: ${event.Records.length} job(s) received, but this version runs no turns`,
-    );
-  }
-  return {
-    batchItemFailures: event.Records.map((record) => ({ itemIdentifier: record.messageId })),
+export function createDeployedHandler(deps: DeployedDeps) {
+  let runtime: Promise<WorkerRuntime> | undefined;
+  return async (event: SQSEvent, context: Context): Promise<SQSBatchResponse> => {
+    runtime ??= loadRuntime(deps);
+    let loaded: WorkerRuntime;
+    try {
+      loaded = await runtime;
+    } catch (error) {
+      runtime = undefined;
+      console.error("coworker: the worker couldn't load its settings", errorText(error));
+      return {
+        batchItemFailures: event.Records.map((record) => ({ itemIdentifier: record.messageId })),
+      };
+    }
+    const handle = createWorkerHandler((invocation) => ({
+      ...composeWorker(loaded.pool, loaded.settings),
+      remainingMs: () => invocation.getRemainingTimeInMillis(),
+      minRemainingMs: loaded.settings.caps.maxMs + FINISH_MS,
+    }));
+    return handle(event, context);
   };
 }
+
+async function loadRuntime(deps: DeployedDeps): Promise<WorkerRuntime> {
+  const env = deps.env;
+  const databaseArn = env.COWORKER_DATABASE_SECRET_ARN;
+  const database = env.COWORKER_DATABASE_NAME;
+  const chatArn = env.COWORKER_CHAT_SECRET_ARN;
+  const config = env.COWORKER_CONFIG;
+  const region = env.AWS_REGION;
+  if (!databaseArn || !database || !chatArn || !config || !region) {
+    throw new Error(
+      "COWORKER_DATABASE_SECRET_ARN, COWORKER_DATABASE_NAME, COWORKER_CHAT_SECRET_ARN, COWORKER_CONFIG and AWS_REGION must be set",
+    );
+  }
+  const [databaseValue, chatValue] = await Promise.all([
+    deps.readSecret(databaseArn),
+    deps.readSecret(chatArn),
+  ]);
+  if (!databaseValue) throw new Error("the coworker database secret has no value");
+  if (!chatValue) throw new Error("the coworker's chat secret has no value");
+  const settings = readWorkerSettings(config, chatValue, region);
+  let secret: DatabaseSecret;
+  try {
+    secret = JSON.parse(databaseValue) as DatabaseSecret;
+  } catch {
+    throw new Error("the coworker database secret is not JSON");
+  }
+  const pool = deps.makePool({
+    host: secret.host,
+    port: secret.port,
+    user: secret.username,
+    password: secret.password,
+    database,
+    // RDS forces TLS; NODE_EXTRA_CA_CERTS lets Node check its certificate.
+    ssl: { rejectUnauthorized: true },
+    max: 5,
+  });
+  return { pool, settings };
+}
+
+/** An error's message, without its cause or stack. */
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : "unknown error";
+}
+
+/** The Lambda entry point. */
+export const handler = createDeployedHandler({
+  env: process.env,
+  readSecret: async (arn) => {
+    const client = new SecretsManagerClient({});
+    const { SecretString } = await client.send(new GetSecretValueCommand({ SecretId: arn }));
+    return SecretString;
+  },
+  makePool: (config) => new pg.Pool(config),
+});

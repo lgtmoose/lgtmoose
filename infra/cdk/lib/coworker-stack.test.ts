@@ -5,7 +5,13 @@ import { buildApp, type LgtmooseStacks } from "./app.js";
 import { EXAMPLE_CONFIG } from "./load-config.js";
 import { appWithoutBundling } from "./test-utils.js";
 
-function build(coworker: { enabled: boolean } | undefined): LgtmooseStacks {
+/** A coworker section with the model an enabled coworker needs. */
+const MODEL = {
+  id: "test-model",
+  pricing: { inputPerMTok: 3, outputPerMTok: 15, cacheWritePerMTok: 3.75, cacheReadPerMTok: 0.3 },
+};
+
+function build(coworker: Record<string, unknown> | undefined): LgtmooseStacks {
   const config = parseDeployConfig({
     ...EXAMPLE_CONFIG,
     alarms: { email: "alarms@example.com" },
@@ -28,7 +34,7 @@ describe("the coworker stack", () => {
   // Two full synths, shared by every test.
   beforeAll(() => {
     off = templates(build(undefined));
-    on = build({ enabled: true });
+    on = build({ enabled: true, model: MODEL });
     onTemplates = templates(on);
   }, 120_000);
 
@@ -132,8 +138,59 @@ describe("the coworker stack", () => {
     });
   });
 
+  it("gives the worker its settings, the chat secret and time for the longest turn", () => {
+    const template = Template.fromStack(on.coworker!);
+    const workers = template.findResources("AWS::Lambda::Function", {
+      Properties: { Environment: { Variables: { COWORKER_CONFIG: Match.anyValue() } } },
+    });
+    expect(Object.keys(workers)).toHaveLength(1);
+    const worker = Object.values(workers)[0] as {
+      Properties: { Timeout: number; Environment: { Variables: Record<string, unknown> } };
+    };
+    const variables = worker.Properties.Environment.Variables;
+    expect(JSON.parse(variables.COWORKER_CONFIG as string)).toMatchObject({
+      enabled: true,
+      model: { id: "test-model", provider: "anthropic" },
+      caps: { maxSeconds: 120 },
+    });
+    expect(variables.COWORKER_CHAT_SECRET_ARN).toEqual({
+      Ref: expect.stringMatching(/^ChatSecret/),
+    });
+    // The longest turn plus a minute to post the reply and finish.
+    expect(worker.Properties.Timeout).toBe(180);
+    // A message comes back only after the worker's timeout and a turn's 60-second lease.
+    const queues = template.findResources("AWS::SQS::Queue", {
+      Properties: { RedrivePolicy: Match.anyValue() },
+    });
+    const visibility = Object.values(queues).map(
+      (q) => (q as { Properties: { VisibilityTimeout: number } }).Properties.VisibilityTimeout,
+    );
+    expect(visibility).toEqual([300]);
+    // The worker reads the chat secret, and calls no Bedrock model on the API key.
+    expect(JSON.stringify(template.findResources("AWS::IAM::Policy"))).toContain("ChatSecret");
+    expect(JSON.stringify(template.toJSON())).not.toContain("bedrock-mantle");
+  });
+
+  it("lets the worker call Claude in Amazon Bedrock only when the config picks Bedrock", () => {
+    const config = parseDeployConfig({
+      ...EXAMPLE_CONFIG,
+      coworker: { enabled: true, model: { ...MODEL, provider: "bedrock" } },
+    });
+    const template = Template.fromStack(buildApp(config, appWithoutBundling()).coworker!);
+    template.hasResourceProperties("AWS::IAM::Policy", {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({ Action: "bedrock-mantle:CreateInference", Resource: "*" }),
+        ]),
+      },
+    });
+  });
+
   it("lets destroy remove the database, with a snapshot, and purge remove it without one", () => {
-    const config = parseDeployConfig({ ...EXAMPLE_CONFIG, coworker: { enabled: true } });
+    const config = parseDeployConfig({
+      ...EXAMPLE_CONFIG,
+      coworker: { enabled: true, model: MODEL },
+    });
     const destroy = appWithoutBundling();
     destroy.node.setContext("lgtmoose:allowDatabaseDeletion", "true");
     const destroyed = Template.fromStack(buildApp(config, destroy).coworker!);
