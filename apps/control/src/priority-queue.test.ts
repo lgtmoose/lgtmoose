@@ -306,6 +306,69 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
     ).toBeGreaterThanOrEqual(3);
   });
 
+  // NIC-1659: the full review the approval gate waits for is of a reviewed head on purpose.
+  it("starts the reconciler's full review of a reviewed head, which a plain push there doesn't", async () => {
+    const TENANT_C = "44444444-4444-4444-8444-444444444444";
+    const now = () => new Date("2026-12-11T18:00:00Z");
+    await (db as unknown as Database).insert(tenants).values({
+      id: TENANT_C,
+      githubInstallationId: 444,
+      login: "gamma",
+      accountType: "Organization",
+      plan: "pro",
+    });
+    await upsertTenantPoolAllowance(db as unknown as Database, {
+      tenantId: TENANT_C,
+      now: now(),
+      monthlyUnitsLimit: 20,
+      burstBucketCapacity: 5,
+      burstBucketAvailable: 5,
+      maxConcurrentRuns: 4,
+    });
+    const { executions, started } = makeExecutions();
+    const deps: DispatchDeps = {
+      multiTenant: true,
+      resolveTenant: async () => ({ allowed: true, tenantId: TENANT_C, status: "active" }),
+      executions,
+      store: drizzleDispatchStore(db, now),
+      storeForTenant: (tenantId) => drizzleDispatchStore(db, now, tenantId),
+      priorityQueue: drizzlePriorityQueuePort(db, { now, log: () => undefined }),
+      deadLetter: async () => undefined,
+      now,
+      log: () => undefined,
+    };
+    const head = "c".repeat(40);
+    const pushed = makeJob({ prNumber: 30, installationId: 444, headSha: head, deliveryId: "p-1" });
+    const first = await dispatch(deps, pushed);
+    if (first.action !== "started") throw new Error("expected started");
+    const runs = drizzleRunStore(db, now, TENANT_C);
+    const run = await runs.startRun({
+      installationId: 444,
+      repo: "acme/app",
+      number: 30,
+      author: "alice",
+      headSha: head,
+      baseSha: "0".repeat(40),
+      executionArn: first.executionArn,
+    });
+    await runs.succeedRun(run.runId, {
+      filesDone: 1,
+      costUsd: undefined,
+      headSha: head,
+      statusLabel: undefined,
+      summaryCommentId: undefined,
+    });
+    await executions.stop(first.executionArn);
+
+    const later = { kind: "pr_updated", eventAt: "2026-12-11T15:00:01Z" } as const;
+    expect(await dispatch(deps, { ...pushed, ...later, deliveryId: "p-2" })).toMatchObject({
+      action: "duplicate",
+    });
+    const gated = { ...pushed, ...later, deliveryId: "gate-1", fullForApproval: true as const };
+    expect(await dispatch(deps, gated)).toMatchObject({ action: "retried" });
+    expect(started.at(-1)?.input).toMatchObject({ fullForApproval: true, headSha: head });
+  });
+
   it("settles pool reservations on completion/BYO/failure/supersession without double-refunds and cancels stale same-head queue entries", async () => {
     const TENANT_B = "22222222-2222-4222-8222-222222222222";
     const TENANT_IDLE = "33333333-3333-4333-8333-333333333333";

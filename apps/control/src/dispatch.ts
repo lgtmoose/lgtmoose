@@ -514,9 +514,11 @@ async function startExecution(
     if (existingStatus !== undefined) {
       return { started: false, executionArn };
     }
+    // The full review the approval gate waits for (NIC-1659) is of a reviewed head on purpose.
     if (
       !asksFor(request) &&
       job.requested === undefined &&
+      job.fullForApproval !== true &&
       (await deps.store.reviewed(job.repo, job.prNumber, job.headSha))
     ) {
       return { started: false, executionArn };
