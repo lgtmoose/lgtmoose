@@ -256,6 +256,14 @@ describe("renderSummary", () => {
     // Without the commit or the PR's total, it says what it knows.
     const vague = renderSummary(input({ ...changes, coverage: { kind: "incremental" } }));
     expect(vague).toContain("· reviewed the changes since the last review (1 file)");
+    // Related code it re-read (NIC-1657) is counted after the files.
+    const related = (relatedFunctions: number) =>
+      renderSummary(input({ ...changes, coverage: { kind: "incremental", relatedFunctions } }));
+    expect(related(3)).toContain(
+      "· reviewed the changes since the last review (1 file) and re-read 3 related functions\n",
+    );
+    expect(related(1)).toContain("(1 file) and re-read 1 related function\n");
+    expect(related(0)).not.toContain("re-read");
     // A commit that isn't a SHA is escaped as text.
     expect(
       renderSummary(input({ ...changes, coverage: { kind: "incremental", since: "<b>x" } })),

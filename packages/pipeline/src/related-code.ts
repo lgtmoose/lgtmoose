@@ -1,0 +1,66 @@
+import type { RepoConfig } from "@lgtmoose/config";
+import { hasTextAtHead, relatedFunctions, type FileDiff, type Repo } from "@lgtmoose/git";
+import type { Plan } from "@lgtmoose/planner";
+import type { RelatedCode } from "@lgtmoose/roles";
+
+/** The head lines a file's diff adds. */
+const addedLines = (file: FileDiff) =>
+  file.hunks.flatMap((hunk) =>
+    hunk.lines.flatMap((line) =>
+      line.kind === "add" && line.newLine !== undefined ? [line.newLine] : [],
+    ),
+  );
+
+/**
+ * Related code (NIC-1657) for each batch, by batch index: on an incremental review
+ * with `review.related_code` on, the functions in the reviewed files that the lines changed since
+ * the last review call, or that call the functions they changed (`relatedFunctions`), each in
+ * the batch that has its file. A file reviewed whole on an incremental run (never reviewed, or
+ * its earlier commit is gone) counts all its added lines as changed. Only files read in full
+ * take part. Empty on a full review or with the setting off.
+ */
+export async function relatedCodeByBatch(
+  repo: Repo,
+  review: {
+    kind: "full" | "incremental";
+    config: Pick<RepoConfig, "review">;
+    plan: Pick<Plan, "batches">;
+    /** Files an earlier run reviewed: they're in no prompt. */
+    done: ReadonlySet<string>;
+  },
+): Promise<Map<number, RelatedCode[]>> {
+  const byBatch = new Map<number, RelatedCode[]>();
+  if (review.kind !== "incremental" || !review.config.review.related_code) return byBatch;
+  const batchOf = new Map<string, number>();
+  const files: FileDiff[] = [];
+  for (const batch of review.plan.batches) {
+    for (const { file, depth } of batch.files) {
+      if (depth !== "full" || !hasTextAtHead(file) || file.newBlob === undefined) continue;
+      if (review.done.has(file.path)) continue;
+      batchOf.set(file.path, batch.index);
+      files.push(file);
+    }
+  }
+  if (files.length === 0) return byBatch;
+  const blobs = await repo.readBlobs(files.flatMap((file) => file.newBlob ?? []));
+  const textOf = new Map(
+    files.map((file) => [
+      file.path,
+      (blobs.get(file.newBlob ?? "")?.toString("utf8") ?? "").split("\n"),
+    ]),
+  );
+  const related = relatedFunctions(
+    files.map((file) => ({
+      path: file.path,
+      lines: textOf.get(file.path) ?? [],
+      changed: file.changedSinceLastReview ?? addedLines(file),
+    })),
+  );
+  for (const fn of related) {
+    const index = batchOf.get(fn.path);
+    if (index === undefined) continue;
+    const text = (textOf.get(fn.path) ?? []).slice(fn.start - 1, fn.end);
+    byBatch.set(index, [...(byBatch.get(index) ?? []), { ...fn, text }]);
+  }
+  return byBatch;
+}

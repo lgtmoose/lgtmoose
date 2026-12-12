@@ -1,0 +1,204 @@
+/**
+ * Related code for incremental reviews (NIC-1657): functions in the PR's files that the lines a
+ * push changed call, or that call the functions it changed. A fixed text heuristic over the
+ * files' head text, the same for every language: a function is a line that names one (after
+ * `function`, `def`, `func`, `fn` or `fun`, as `name = (…) =>`, or as a signature `name(…)`)
+ * and opens an indented block; it ends where the indentation returns. Names are matched as
+ * whole words. It is not a parser or a call graph: it finds only what those patterns show.
+ */
+
+/** One file's head text and the head lines the push changed in it. */
+export interface RelatedSource {
+  path: string;
+  /** The file at head, one entry per line. */
+  lines: readonly string[];
+  /** 1-based head lines the push changed. */
+  changed: readonly number[];
+}
+
+/** A function to re-read: `called` by changed code, or a `caller` of a changed function. */
+export interface RelatedFunction {
+  path: string;
+  name: string;
+  /** 1-based head lines, inclusive. */
+  start: number;
+  end: number;
+  reason: "called" | "caller";
+}
+
+/** Most related code one run adds: functions, and their lines in all. */
+export const RELATED_CODE_LIMITS = { functions: 20, lines: 400 } as const;
+
+type Definition = Omit<RelatedFunction, "reason">;
+
+/** Words that open a block but aren't functions, or come before a call. */
+const KEYWORDS = new Set(
+  "if else elif for foreach while do switch case catch except try finally with using lock return await yield new throw typeof sizeof delete when match synchronized unless until select defer go".split(
+    " ",
+  ),
+);
+const NAME = "[A-Za-z_$][\\w$]*";
+const KEYWORD_FORM = new RegExp(
+  `\\b(?:function\\*?|def|func|fn|fun)\\s+(?:\\([^)]*\\)\\s*)?(${NAME})`,
+);
+const ASSIGNED_FORM = new RegExp(
+  `^\\s*(?:export\\s+)?(?:(?:const|let|var|static|readonly|private|public|protected)\\s+)*(${NAME})\\s*(?::[^=]*)?=\\s*(?:async\\s+)?(?:function\\b|\\(|${NAME}\\s*=>)`,
+);
+// Modifiers and a return type may come first. A string first argument is a call, not a signature.
+const SIGNATURE_FORM = new RegExp(
+  `^\\s*((?:[\\w$<>\\[\\],.?*&]+\\s+)*)(${NAME})\\s*(?:<[^>]*>)?\\s*\\((?!\\s*["'\`])`,
+);
+/** Shorter names match too much by accident. */
+const MIN_NAME = 3;
+
+const indentOf = (line: string) => /^\s*/.exec(line)?.[0].length ?? 0;
+const blank = (line: string | undefined) => line === undefined || line.trim() === "";
+
+/** The next non-blank line from `index` (0-based), or the end. */
+function nextLine(lines: readonly string[], index: number): number {
+  let next = index;
+  while (next < lines.length && blank(lines[next])) next++;
+  return next;
+}
+
+/** A signature `name(…)` names a function only when a brace block follows its `)`. */
+function signatureName(lines: readonly string[], index: number): string | undefined {
+  const line = lines[index] ?? "";
+  const match = SIGNATURE_FORM.exec(line);
+  if (match === null) return undefined;
+  const modifiers = (match[1] ?? "").trim().split(/\s+/);
+  if (modifiers.some((word) => KEYWORDS.has(word))) return undefined;
+  const text = line.trim();
+  const opens =
+    /\).*\{$/.test(text) ||
+    (text.endsWith(")") && (lines[nextLine(lines, index + 1)] ?? "").trim() === "{") ||
+    (text.endsWith("(") && signatureCloses(lines, index + 1));
+  return opens ? match[2] : undefined;
+}
+
+/** Most lines a multi-line signature's parameters take. */
+const SIGNATURE_LINES = 10;
+
+/**
+ * Whether a multi-line `name(` is a signature: a line such as `): Type {` ends it before any
+ * line ends with `;`. A line with `=>` is a callback argument, so the `(` was a call.
+ */
+function signatureCloses(lines: readonly string[], from: number): boolean {
+  for (const line of lines.slice(from, from + SIGNATURE_LINES)) {
+    const text = line.trim();
+    if (text.endsWith(";") || text.includes("=>")) return false;
+    if (/\).*\{$/.test(text)) return true;
+  }
+  return false;
+}
+
+function nameAt(lines: readonly string[], index: number): string | undefined {
+  const line = lines[index] ?? "";
+  const assigned = ASSIGNED_FORM.exec(line)?.[1];
+  // A callback such as `describe("…", () => {` opens a block but defines nothing.
+  if (assigned === undefined && line.includes("=>")) return undefined;
+  const name = KEYWORD_FORM.exec(line)?.[1] ?? assigned ?? signatureName(lines, index);
+  if (name === undefined || name.length < MIN_NAME || KEYWORDS.has(name)) return undefined;
+  return name;
+}
+
+/**
+ * The last line of a block opened at `index` (0-based): the line before the next one indented
+ * no deeper, or that line when it closes the block (`}`, `)`, `end`). A closing line that opens
+ * again (`): Type {`, `):`) continues a multi-line signature, and a `{` alone on the next line
+ * opens the block.
+ */
+function blockEnd(lines: readonly string[], index: number): number | undefined {
+  const indent = indentOf(lines[index] ?? "");
+  let first = nextLine(lines, index + 1);
+  const brace = lines[first] ?? "";
+  if (brace.trim() === "{" && indentOf(brace) === indent) first = nextLine(lines, first + 1);
+  if (first >= lines.length || indentOf(lines[first] ?? "") <= indent) return undefined;
+  for (let i = first + 1; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    if (blank(line) || indentOf(line) > indent) continue;
+    const text = line.trim();
+    if (/^[)\]}]/.test(text) && /[{([:]$/.test(text)) continue;
+    return /^([)\]}]|end\b)/.test(text) ? i : lastText(lines, i - 1);
+  }
+  return lastText(lines, lines.length - 1);
+}
+
+/** The last non-blank line at or before `index`. */
+function lastText(lines: readonly string[], index: number): number {
+  let last = index;
+  while (last > 0 && blank(lines[last])) last--;
+  return last;
+}
+
+/** The functions the heuristic finds in one file. */
+export function functionsIn(
+  lines: readonly string[],
+): { name: string; start: number; end: number }[] {
+  const found: { name: string; start: number; end: number }[] = [];
+  lines.forEach((line, index) => {
+    const name = nameAt(lines, index);
+    if (name === undefined) return;
+    const end = blockEnd(lines, index);
+    if (end !== undefined) found.push({ name, start: index + 1, end: end + 1 });
+  });
+  return found;
+}
+
+const words = (text: string) => new Set(text.match(/[A-Za-z_$][\w$]*/g) ?? []);
+
+/**
+ * Functions in `sources` that the changed lines call (their names are words on a changed line),
+ * then functions whose bodies name a changed function, in that order and then source order.
+ * A function that holds a changed line is the change itself, so it's never related. Within the
+ * limits: a function that would go past the line limit is passed over for smaller ones, and one
+ * inside a function already taken adds nothing.
+ */
+export function relatedFunctions(
+  sources: readonly RelatedSource[],
+  limits: { functions: number; lines: number } = RELATED_CODE_LIMITS,
+): RelatedFunction[] {
+  const definitions: Definition[] = [];
+  const changedNames = new Set<string>();
+  const changedWords = new Set<string>();
+  const holdsChange = new Set<Definition>();
+  for (const source of sources) {
+    const defs = functionsIn(source.lines).map((def) => ({ ...def, path: source.path }));
+    definitions.push(...defs);
+    for (const line of source.changed) {
+      for (const word of words(source.lines[line - 1] ?? "")) changedWords.add(word);
+      const holders = defs.filter((def) => def.start <= line && line <= def.end);
+      for (const def of holders) holdsChange.add(def);
+      // The innermost function holding the line is the one it changed.
+      const innermost = holders.at(-1);
+      if (innermost !== undefined) changedNames.add(innermost.name);
+    }
+  }
+  const linesOf = new Map(sources.map((source) => [source.path, source.lines]));
+  const candidates = definitions.filter((def) => !holdsChange.has(def));
+  const namesChanged = (def: Definition) =>
+    (linesOf.get(def.path) ?? [])
+      .slice(def.start, def.end)
+      .some((line) => [...words(line)].some((word) => changedNames.has(word)));
+  const called = candidates.filter((def) => changedWords.has(def.name));
+  const callers = candidates.filter((def) => !called.includes(def) && namesChanged(def));
+  const taken: RelatedFunction[] = [];
+  let budget = limits.lines;
+  for (const [reason, defs] of [
+    ["called", called],
+    ["caller", callers],
+  ] as const) {
+    for (const def of defs) {
+      if (taken.length >= limits.functions) return taken;
+      const size = def.end - def.start + 1;
+      if (size > budget) continue;
+      const overlaps = taken.some(
+        (other) => other.path === def.path && other.start <= def.end && def.start <= other.end,
+      );
+      if (overlaps) continue;
+      taken.push({ path: def.path, name: def.name, start: def.start, end: def.end, reason });
+      budget -= size;
+    }
+  }
+  return taken;
+}

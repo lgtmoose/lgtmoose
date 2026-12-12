@@ -260,6 +260,13 @@ export const repoConfigSchema = z
           .describe(
             "A PR that changes at least this many lines (additions plus deletions, as GitHub counts them) is large: it is approved only after a full review (its first review, or full review) of its head. A run that would otherwise approve it comments instead and says to comment @lgtmoose full review. 0 turns this off.",
           ),
+        // NIC-1657: see packages/pipeline/src/related-code.ts.
+        related_code: z
+          .boolean()
+          .default(true)
+          .describe(
+            "On an incremental review, also re-read the functions in the reviewed files that the changed lines call or that call the changed functions, found by name. At most 20 functions and 400 lines a run. false: only the changed lines, as before.",
+          ),
       })
       .strict()
       .prefault({})
