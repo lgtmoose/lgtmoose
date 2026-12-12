@@ -1,5 +1,7 @@
 import pg from "pg";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+
+import type { SlackCall } from "../chat/slack/index.js";
 
 import { composeWorker, countsAsReply, type WorkerSettings } from "./index.js";
 
@@ -38,6 +40,33 @@ describe("composeWorker", () => {
 
   it("counts the worker's lease from the queue's", () => {
     expect(composeWorker(pool, settings).drive).toEqual({ heartbeatMs: 5000, leaseMs: 60_000 });
+  });
+
+  it("gives the turn the settings' system prompt (NIC-1717)", () => {
+    expect(composeWorker(pool, settings).turnDeps.system).toBe(settings.system);
+  });
+
+  describe("the Slack users cache (NIC-1717)", () => {
+    afterEach(() => vi.useRealTimers());
+
+    it("keeps a person for the settings' usersMaxAgeMs, then reads them again", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      let reads = 0;
+      const slackCall = (async () => {
+        reads++;
+        return { ok: true, user: { id: "U1", team_id: "T1", profile: {} } };
+      }) as SlackCall;
+      const { identity } = composeWorker(pool, settings, { slackCall }).turnDeps;
+      const account = { platform: "slack", workspaceId: "T1", userId: "U1" } as const;
+
+      await identity.profile(account);
+      vi.advanceTimersByTime(settings.slack.usersMaxAgeMs - 1);
+      await identity.profile(account);
+      expect(reads).toBe(1);
+      vi.advanceTimersByTime(1);
+      await identity.profile(account);
+      expect(reads).toBe(2);
+    });
   });
 
   it("refuses a turn cost cap above the monthly cap, which would refuse every turn", () => {
