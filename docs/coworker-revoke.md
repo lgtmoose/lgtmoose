@@ -23,7 +23,7 @@ The coworker uses no Slack app-level token (`xapp-`) and holds no plan credentia
 Two credentials are not in the chat secret:
 
 - **Bedrock.** With `coworker.model.provider` set to `bedrock`, the worker calls the model through its IAM role. There is no key to revoke. To cut it off, set the provider to `anthropic` or turn the coworker off.
-- **The database password.** RDS generated it, in its own Secrets Manager secret. It never leaves the VPC, and only the coworker's functions can read it. See [The database password](#the-database-password) to replace it anyway.
+- **The database password.** RDS generated it, in its own Secrets Manager secret. The coworker's functions read it, and so can anyone in the account allowed `secretsmanager:GetSecretValue` on it. The database has no public address. Replace it when such a person leaves: see [The database password](#the-database-password).
 
 The tool gateway's run tokens live in the coworker's database. Each expires with its turn, so there is nothing to revoke.
 
@@ -80,13 +80,17 @@ Run it for each function from step 2. The worker and the chat endpoint need it; 
 1. In Slack, run `/coworker spend`. An answer means the signing secret works.
 2. Sign in to the admin page. Getting in means the client secret works.
 3. An admin runs `/coworker resume`, then asks the coworker a question that uses a tool. An answer means the bot token, the model key and that tool's token work.
-4. Check that the coworker's alarms are quiet: its functions' error alarms and the dead-letter alarm.
+4. Check that the coworker's alarms are quiet: its functions' error alarms and the dead-letter alarm. A turn that was still running when you revoked the bot token can't post its reply and fails, which can set them off once. To avoid that, wait `coworker.caps.maxSeconds` after pausing before you revoke.
 
-If a check fails, pause again and check the key's name and value in the secret. The worker's logs name the key that is missing or invalid, never its value.
+If a check fails, pause again and compare each value in the secret with its source:
+
+- `/coworker spend` gets no answer: the signing secret is wrong. Nothing is logged for a wrong one; a missing one is logged by the chat endpoint.
+- The admin page answers 404: `slack.clientId` or `slack.clientSecret` is missing. Sign-in fails: the client secret is wrong.
+- The question gets no answer: the worker's logs name a key only when it is missing or empty. A wrong value shows up as an authentication error from Slack, the model or the tool.
 
 ## The database password
 
-To replace it, set a new password on the RDS instance, then write it into the database secret.
+To replace it, set a new password on the RDS instance, then write it into the database secret. This also needs `rds:DescribeDBInstances`, `rds:ModifyDBInstance` and `secretsmanager:DescribeSecret`.
 
 1. In the RDS console, modify the coworker's instance (tagged `lgtmoose:credentials-secret`) and set a new master password. Apply it immediately.
 2. In Secrets Manager, open the secret that tag names, and change `password` to the new one. Leave the other keys as they are.
