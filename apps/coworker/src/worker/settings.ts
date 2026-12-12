@@ -28,6 +28,14 @@ export const SYSTEM_PROMPT = [
   "Keep answers short, and use Slack's formatting.",
 ].join("\n");
 
+/** The turn queue's options, the same for the worker and the chat endpoint that enqueues. */
+export const TURN_QUEUE_OPTIONS = {
+  leaseSeconds: 60,
+  maxAttempts: 3,
+  retryAfterSeconds: 5,
+  maxRunningPerWorkspace: 4,
+} as const;
+
 /**
  * Settings that aren't in the deploy config. The Slack users cache is kept for a minute, so a
  * change to a person (deactivated, made a guest) counts within a minute (NIC-1627).
@@ -37,7 +45,7 @@ const FIXED = {
   maxToolResultChars: 20_000,
   previewIntervalMs: 1000,
   previewSettleMs: 2000,
-  queue: { leaseSeconds: 60, maxAttempts: 3, retryAfterSeconds: 5, maxRunningPerWorkspace: 4 },
+  queue: TURN_QUEUE_OPTIONS,
   heartbeatMs: 15_000,
 } as const;
 

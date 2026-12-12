@@ -171,6 +171,37 @@ describe("the coworker stack", () => {
     expect(JSON.stringify(template.toJSON())).not.toContain("bedrock-mantle");
   });
 
+  it("puts Slack's endpoint behind a throttled HTTP API that queues and wakes the worker", () => {
+    const template = Template.fromStack(on.coworker!);
+    template.resourceCountIs("AWS::ApiGatewayV2::Api", 1);
+    template.hasResourceProperties("AWS::ApiGatewayV2::Stage", {
+      StageName: "$default",
+      DefaultRouteSettings: { ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
+    });
+    const routes = template.findResources("AWS::ApiGatewayV2::Route");
+    expect(
+      Object.values(routes)
+        .map((route) => (route as { Properties: { RouteKey: string } }).Properties.RouteKey)
+        .sort(),
+    ).toEqual(["POST /slack/events", "POST /slack/interactions"]);
+    template.hasOutput("SlackEventsUrl", Match.anyValue());
+    template.hasOutput("SlackInteractionsUrl", Match.anyValue());
+    template.hasResourceProperties("AWS::Lambda::Function", {
+      Timeout: 10,
+      VpcConfig: Match.objectLike({ SubnetIds: Match.anyValue() }),
+      Environment: {
+        Variables: Match.objectLike({
+          COWORKER_CHAT_SECRET_ARN: Match.anyValue(),
+          COWORKER_TURN_QUEUE_URL: { Ref: Match.stringLikeRegexp("^TurnQueue") },
+          COWORKER_DATABASE_SECRET_ARN: Match.anyValue(),
+        }),
+      },
+    });
+    // The endpoint may send to the turn queue; only the worker reads it.
+    const policies = JSON.stringify(template.findResources("AWS::IAM::Policy"));
+    expect(policies).toContain("sqs:SendMessage");
+  });
+
   it("lets the worker call Claude in Amazon Bedrock only when the config picks Bedrock", () => {
     const config = parseDeployConfig({
       ...EXAMPLE_CONFIG,

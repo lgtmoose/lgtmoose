@@ -80,7 +80,7 @@ export const coworkerSchema = z
       .boolean()
       .default(false)
       .describe(
-        "Deploy the coworker stack (Lgtmoose-Coworker). Its worker answers turns once the chat secret holds the chat app's tokens; nothing sends it turns until the chat endpoint exists.",
+        "Deploy the coworker stack (Lgtmoose-Coworker). It answers in Slack once its chat secret holds the Slack app's bot token, bot user id and signing secret, and the app sends its events and interactivity to the stack's SlackEventsUrl and SlackInteractionsUrl outputs.",
       ),
     model: coworkerModelSchema
       .optional()
