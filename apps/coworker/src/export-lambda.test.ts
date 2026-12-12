@@ -2,12 +2,13 @@ import type { SQSEvent } from "aws-lambda";
 import type pg from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { SlackCall } from "./chat/slack/index.js";
+import { SlackApiError, type SlackCall } from "./chat/slack/index.js";
 import {
   createExportHandler,
   forgetText,
   PERSON_FORGET_FAILED_TEXT,
   SPEND_EXPORT_FAILED_TEXT,
+  unknownPersonText,
   type ExportDeps,
 } from "./export-lambda.js";
 
@@ -154,7 +155,7 @@ describe("createExportHandler (NIC-1635)", () => {
  * `unconfirmed`. `fail` makes the database fail; `failSummary` makes the forget's summary DM fail.
  */
 function personDeps(
-  options: { unconfirmed?: boolean; fail?: boolean; failSummary?: boolean } = {},
+  options: { unconfirmed?: boolean; fail?: boolean; failSummary?: boolean; unknown?: boolean } = {},
 ) {
   const calls: { method: string; body: Record<string, unknown> }[] = [];
   const uploads: string[] = [];
@@ -180,6 +181,9 @@ function personDeps(
       String(body.text).startsWith("I've forgotten")
     ) {
       throw new Error("slack is busy");
+    }
+    if (method === "users.info" && options.unknown === true) {
+      throw new SlackApiError("users.info", "user_not_found");
     }
     if (method === "users.info") {
       return {
@@ -280,6 +284,23 @@ describe("a person's export and forget (NIC-1698)", () => {
         }),
       },
     });
+  });
+
+  it("reads and changes nothing for a user id Slack doesn't know, and says so", async () => {
+    const { all, calls, statements } = personDeps({ unknown: true });
+    await expect(
+      createExportHandler(all)(
+        event(
+          person("person-forget", "U0ADMIN", "U0TYPO"),
+          person("person-export", "U0ADMIN", "U0TYPO"),
+        ),
+      ),
+    ).resolves.toEqual(["failed", "failed"]);
+    expect(statements).toEqual([]);
+    expect(calls.filter((c) => c.method === "chat.postMessage").map((c) => c.body)).toEqual([
+      { channel: "U0ADMIN", text: unknownPersonText("U0TYPO") },
+      { channel: "U0ADMIN", text: unknownPersonText("U0TYPO") },
+    ]);
   });
 
   it("doesn't say nothing changed when only the summary after a forget fails", async () => {

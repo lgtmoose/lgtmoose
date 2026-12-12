@@ -56,6 +56,11 @@ export interface ExportDeps extends DeployedDeps {
 export const SPEND_EXPORT_FAILED_TEXT =
   "I couldn't make this month's spend CSV. Try `/coworker spend csv` again in a minute.";
 
+/** Sent when Slack doesn't know the user id an admin gave (NIC-1698): nothing is read or changed. */
+export function unknownPersonText(subject: string): string {
+  return `Slack doesn't know the user id ${subject}, so I didn't export or forget anything. Check the id and try again.`;
+}
+
 export const PERSON_EXPORT_FAILED_TEXT =
   "I couldn't export what I keep about that person. Try `/coworker export` again in a minute.";
 export const PERSON_FORGET_FAILED_TEXT =
@@ -109,12 +114,12 @@ export function createExportHandler(deps: ExportDeps) {
       for (const record of event.Records) {
         const request = readRequest(record.body);
         if (request === undefined) {
-          console.error("coworker: dropped a spend export request that isn't valid");
+          console.error("coworker: dropped an export request that isn't valid");
           outcomes.push("invalid");
           continue;
         }
         if (!admins.has(request.userId)) {
-          console.warn("coworker: refused a spend export for someone not in coworker.admins", {
+          console.warn("coworker: refused an export request for someone not in coworker.admins", {
             userId: request.userId,
           });
           outcomes.push("refused");
@@ -173,8 +178,20 @@ async function personJob(
   const forget = request.kind === "person-forget";
   try {
     const user = await createSlackUsers(call, { maxAgeMs: 0 }).get(request.subject);
+    if (user === undefined) {
+      // A mistyped id: don't report a forget or send an empty export for someone who isn't there.
+      console.warn("coworker: an admin named a user id Slack doesn't know", {
+        by: request.userId,
+        subject: request.subject,
+      });
+      await call("chat.postMessage", {
+        channel: request.userId,
+        text: unknownPersonText(request.subject),
+      });
+      return "failed";
+    }
     // As the identity check reads it: an unconfirmed email could name someone else's entry.
-    const email = user !== undefined && !user.isBot && user.emailConfirmed ? user.email : undefined;
+    const email = !user.isBot && user.emailConfirmed ? user.email : undefined;
     if (forget) {
       const result = await people.forget(request.subject, email);
       console.warn("coworker: an admin forgot a person", {
