@@ -561,6 +561,26 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
     );
     expect(controlTicketStmt).toBeDefined();
     expect(actionsOf(controlTicketStmt!)).toEqual(["secretsmanager:GetSecretValue"]);
+
+    const reconcileRole = findRoleId(mtWorkflow, "ReconcileFunctionServiceRole");
+    const reconcileStmts = grantsIn(mtWorkflow, reconcileRole);
+    const tenantList = reconcileStmts.find(
+      (s) =>
+        actionsOf(s).includes("s3:ListBucket") &&
+        JSON.stringify((s as { Condition?: unknown }).Condition ?? {}).includes("tenants/*"),
+    );
+    const tenantDelete = reconcileStmts.find(
+      (s) =>
+        actionsOf(s).includes("s3:DeleteObject*") &&
+        JSON.stringify(s.Resource).includes("tenants/*"),
+    );
+    expect(tenantList).toBeDefined();
+    expect(tenantDelete).toBeDefined();
+    expect(reconcileStmts.some((s) => actionsOf(s).includes("s3:*"))).toBe(false);
+
+    const stdReconcileRole = findRoleId(workflow, "ReconcileFunctionServiceRole");
+    const stdReconcileStmts = grantsIn(workflow, stdReconcileRole);
+    expect(JSON.stringify(stdReconcileStmts)).not.toContain("tenants/*");
   });
 });
 

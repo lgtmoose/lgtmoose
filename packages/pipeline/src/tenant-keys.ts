@@ -127,3 +127,113 @@ export function tenantEncryptionContext(tenantId: string): { tenant_id: string }
 export function encodeKmsEncryptionContext(context: Readonly<Record<string, string>>): string {
   return Buffer.from(JSON.stringify(context), "utf8").toString("base64");
 }
+
+export type TenantArtifactCategory =
+  | "non_tenant"
+  | "code_bearing"
+  | "preserved_feedback"
+  | "preserved_export"
+  | "preserved_credential_refresh"
+  | "preserved_credential_lease"
+  | "preserved_bootstrap_request"
+  | "other_preserved";
+
+export interface TenantArtifactClassification {
+  scoped: boolean;
+  tenantId?: string;
+  relativeKey: string;
+  codeBearing: boolean;
+  category: TenantArtifactCategory;
+}
+
+const CODE_BEARING_PREFIXES = [
+  "runs/",
+  "checkouts/",
+  "inputs/",
+  "transcripts/",
+  "batches/",
+  "handoffs/",
+  "credentials/handoffs/",
+  "verify/",
+] as const;
+
+/**
+ * Classifies an S3 object key under `tenants/<uuid>/...` into code-bearing vs preserved (`NIC-1070`).
+ *
+ * - Code-bearing (`24–72h` plan retention): `runs/` (inputs, outputs, transcripts, attempts, URLs,
+ *   checkouts, heads), `checkouts/`, `inputs/`, `transcripts/`, `batches/`, `handoffs/`,
+ *   `credentials/handoffs/`, and `verify/`.
+ * - Preserved: `feedback/` & `reports/` (feedback report), `exports/` (DSAR exports),
+ *   `credentials/refresh/`, `credentials/person-leases/`, `bootstrap-requests/`, and non-tenant keys.
+ */
+export function classifyTenantArtifactKey(key: string): TenantArtifactClassification {
+  if (typeof key !== "string" || !key.startsWith(TENANT_PREFIX)) {
+    return { scoped: false, relativeKey: key, codeBearing: false, category: "non_tenant" };
+  }
+  const rest = key.slice(TENANT_PREFIX.length);
+  const slash = rest.indexOf("/");
+  if (slash <= 0) {
+    return { scoped: false, relativeKey: key, codeBearing: false, category: "non_tenant" };
+  }
+  const rawTenant = rest.slice(0, slash);
+  const relativeKey = rest.slice(slash + 1);
+  if (!isTenantKeyId(rawTenant) || rawTenant.toLowerCase() === DEFAULT_TENANT_ID) {
+    return { scoped: false, relativeKey: key, codeBearing: false, category: "non_tenant" };
+  }
+  const tenantId = rawTenant.toLowerCase();
+
+  if (relativeKey.startsWith("feedback/") || relativeKey.startsWith("reports/")) {
+    return {
+      scoped: true,
+      tenantId,
+      relativeKey,
+      codeBearing: false,
+      category: "preserved_feedback",
+    };
+  }
+  if (relativeKey.startsWith("exports/")) {
+    return {
+      scoped: true,
+      tenantId,
+      relativeKey,
+      codeBearing: false,
+      category: "preserved_export",
+    };
+  }
+  if (relativeKey.startsWith("credentials/refresh/")) {
+    return {
+      scoped: true,
+      tenantId,
+      relativeKey,
+      codeBearing: false,
+      category: "preserved_credential_refresh",
+    };
+  }
+  if (relativeKey.startsWith("credentials/person-leases/")) {
+    return {
+      scoped: true,
+      tenantId,
+      relativeKey,
+      codeBearing: false,
+      category: "preserved_credential_lease",
+    };
+  }
+  if (relativeKey.startsWith("bootstrap-requests/") || relativeKey.startsWith("requests/")) {
+    return {
+      scoped: true,
+      tenantId,
+      relativeKey,
+      codeBearing: false,
+      category: "preserved_bootstrap_request",
+    };
+  }
+  if (CODE_BEARING_PREFIXES.some((prefix) => relativeKey.startsWith(prefix))) {
+    return { scoped: true, tenantId, relativeKey, codeBearing: true, category: "code_bearing" };
+  }
+  return { scoped: true, tenantId, relativeKey, codeBearing: false, category: "other_preserved" };
+}
+
+/** True only when `key` is a tenant-scoped (`tenants/<uuid>/`) code-bearing S3 artifact (`NIC-1070`). */
+export function isCodeBearingArtifactKey(key: string): boolean {
+  return classifyTenantArtifactKey(key).codeBearing;
+}

@@ -3,6 +3,7 @@ import { budgetsSchema } from "./budgets.js";
 import { coworkerSchema } from "./coworker.js";
 import { ConfigError, toConfigError } from "./errors.js";
 import { hostname, isGitHubHost } from "./hosts.js";
+import { SUPPORTED_LOG_RETENTION_DAYS } from "./retention.js";
 import { verifyRunsDeploySchema } from "./verify-runs.js";
 
 export { isGitHubHost };
@@ -981,6 +982,19 @@ export const deployConfigSchema = z
       })
       .describe(
         "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its alarms notify `alarms.topicArn`, or, for `alarms.email`, a topic of its own, whose confirmation link AWS emails separately. It refuses guests, people from other workspaces, and channels shared with another workspace (Slack Connect); to tell, it reads each question's channel, which needs the Slack app's `channels:read`, `groups:read`, `im:read` and `mpim:read` scopes. Install the Slack app in one workspace: an Enterprise Grid org-wide install isn't supported, and each question there gets a reply that says an admin must install it in one workspace, while the worker logs why. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
+      ),
+    logRetentionDays: z
+      .number()
+      .int()
+      .min(1)
+      .max(3653)
+      .refine(
+        (days) => (SUPPORTED_LOG_RETENTION_DAYS as readonly number[]).includes(days),
+        "Must be a supported CloudWatch Logs retention period (for example 7, 14, 30, 90, or 365 days).",
+      )
+      .optional()
+      .describe(
+        "CloudWatch Logs retention in days for stacks in this environment (7 on lean and 30 on standard/cloud by default). Must match a CloudWatch Logs RetentionDays value.",
       ),
   })
   .strict()

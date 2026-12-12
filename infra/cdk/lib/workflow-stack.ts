@@ -63,6 +63,7 @@ import {
 } from "@lgtmoose/config";
 import { HANDOFF_PREFIX, PERSON_REFRESH_PREFIX, TENANT_PREFIX } from "@lgtmoose/pipeline";
 import { ORIGIN_PARAMETER_NAME } from "./dashboard-stack.js";
+import { resolveLogRetention } from "./data-stack.js";
 import { checkEnvironmentSize, lgtmooseFunction, type LambdaEntry } from "./lambda.js";
 import type { Profile } from "./network-stack.js";
 import { bedrockProfiles, bedrockStatements, modelCheckStatements } from "./bedrock.js";
@@ -279,6 +280,8 @@ export interface WorkflowStackProps extends StackProps {
   multiTenant?: boolean;
   /** Customer-managed KMS key encrypting S3 artifacts when `multiTenant` is enabled. */
   artifactEncryptionKey?: IKey;
+  /** Per-environment CloudWatch Logs retention in days (`7` lean / `30` standard & cloud by default). */
+  logRetentionDays?: number;
   /** Override the repository root directory used when building control/sandbox/verify images from source. */
   repoRoot?: string;
   /** Override the dispatcher Lambda handler entry or prebuilt `Code` asset. */
@@ -343,6 +346,8 @@ export class WorkflowStack extends Stack {
   readonly commercialPoolAlarms: readonly Alarm[];
   /** Multi-tenant Cloud fair-scheduler p95 time-to-first-comment SLO alarm (`NIC-1060`). */
   readonly fairSchedulerAlarms: readonly Alarm[];
+  /** Multi-tenant Cloud retention sweep missing-execution proof alarm (`NIC-1070`). */
+  readonly retentionAlarms: readonly Alarm[];
   readonly reconcileFunction: LambdaFunction;
   /** Comment jobs the dispatcher forwards, for the conversation Lambda. */
   readonly conversationQueue: Queue;
@@ -371,7 +376,10 @@ export class WorkflowStack extends Stack {
       }
     }
     const lean = props.profile === "lean";
-    const retention = lean ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH;
+    const retention = resolveLogRetention(
+      props.logRetentionDays,
+      lean ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
+    );
     const embeddings = props.embeddings ?? { provider: "none" };
     // The personal providers, in the order a batch tries them (`personalChainOf`).
     const chainConfig = props.chain;
@@ -844,6 +852,7 @@ export class WorkflowStack extends Stack {
     this.modelAlarms = health.modelAlarms;
     this.commercialPoolAlarms = multiTenant ? this.commercialPoolHealthAlarms() : [];
     this.fairSchedulerAlarms = multiTenant ? this.fairSchedulerHealthAlarms() : [];
+    this.retentionAlarms = multiTenant ? this.retentionHealthAlarms() : [];
     if (!lean) {
       // Standard only. A stopped (superseded) execution is ABORTED, not FAILED, so this counts
       // reviews that broke, not ones a newer push replaced.
@@ -1786,6 +1795,30 @@ export class WorkflowStack extends Stack {
         comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
         evaluationPeriods: 2,
         treatMissingData: TreatMissingData.NOT_BREACHING,
+      }),
+    ];
+  }
+
+  /**
+   * Multi-tenant Cloud alarm proving the automated 24–72h S3 retention sweep executed cleanly
+   * within every 24-hour window (`NIC-1070`). Self-hosted stacks never create it.
+   */
+  private retentionHealthAlarms(): Alarm[] {
+    return [
+      new Alarm(this, "RetentionSweepMissingAlarm", {
+        alarmDescription:
+          "Multi-tenant Cloud automated S3 artifact retention sweep did not complete cleanly in the last 24 hours.",
+        metric: new Metric({
+          namespace: "LGTMoose",
+          metricName: "RetentionSweepCompleted",
+          dimensionsMap: { Scope: "retention_sweep" },
+          statistic: "Sum",
+          period: Duration.hours(24),
+        }),
+        threshold: 1,
+        comparisonOperator: ComparisonOperator.LESS_THAN_THRESHOLD,
+        evaluationPeriods: 1,
+        treatMissingData: TreatMissingData.BREACHING,
       }),
     ];
   }

@@ -60,6 +60,7 @@ import {
 } from "./reconcile.js";
 import { drizzleReconcileStore, githubReconcile, sqsReconcileQueue } from "./reconcile-aws.js";
 import { kmsPutEncryption, s3ArtifactStore } from "./s3-store.js";
+import { runTenantRetentionSweep } from "./retention-sweep.js";
 import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
 import { settleStaleSpend, type SpendStore } from "./spend.js";
 
@@ -94,6 +95,8 @@ type LambdaDeps = ReconcileDeps & {
 /** The database, and the deps for a run's runtime settings (NIC-1408). */
 interface LambdaParts {
   db: ReturnType<typeof drizzle>;
+  s3: S3Client;
+  artifactBucket: string | undefined;
   multiTenant: boolean;
   github: ReconcileGitHub;
   dsarPorts: DsarPurgePorts;
@@ -301,6 +304,8 @@ function reconcileDeps(): Promise<LambdaParts> {
     };
     return {
       db,
+      s3,
+      artifactBucket: bucket,
       multiTenant: env.multiTenant === true,
       github: baseGithub,
       dsarPorts,
@@ -492,6 +497,13 @@ export async function handler(): Promise<ReconcileCounts> {
     log,
   });
   total.errors += dsarCounts.errors;
+  const retentionCounts = await runTenantRetentionSweep({
+    db: parts.db,
+    s3: parts.s3,
+    bucket: parts.artifactBucket,
+    log,
+  });
+  total.errors += retentionCounts.errors;
   process.stdout.write(`${metricsLine(total, new Date())}\n`);
   return total;
 }

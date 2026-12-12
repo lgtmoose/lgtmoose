@@ -25,7 +25,7 @@ import {
 import { ApiStack } from "./api-stack.js";
 import { CoworkerStack } from "./coworker-stack.js";
 import { DashboardStack } from "./dashboard-stack.js";
-import { DATABASE_NAME, DataStack } from "./data-stack.js";
+import { DATABASE_NAME, DataStack, resolveLogRetention } from "./data-stack.js";
 import type { LambdaEntry } from "./lambda.js";
 import { MetaStack } from "./meta-stack.js";
 import { NetworkStack } from "./network-stack.js";
@@ -145,6 +145,7 @@ export function buildApp(
     allowDatabaseDeletion: isTrue(app.node.tryGetContext(ALLOW_DATABASE_DELETION)),
     purge: isTrue(app.node.tryGetContext(PURGE_DATA)),
     ...(multiTenant ? { multiTenant: true } : {}),
+    ...(config.logRetentionDays === undefined ? {} : { logRetentionDays: config.logRetentionDays }),
     ...(assets?.migrationsDir === undefined ? {} : { migrationsDir: assets.migrationsDir }),
     ...(assets?.migrateHandler === undefined ? {} : { migrateHandler: assets.migrateHandler }),
   });
@@ -154,6 +155,9 @@ export function buildApp(
     version: LGTMOOSE_VERSION,
     allowedOrgs: config.allowedOrgs,
     ...(multiTenant ? { multiTenant: true } : {}),
+    ...(config.logRetentionDays === undefined
+      ? {}
+      : { logRetention: resolveLogRetention(config.logRetentionDays, RetentionDays.ONE_MONTH) }),
     ...(assets?.gatewayHandler === undefined ? {} : { gatewayHandler: assets.gatewayHandler }),
   });
   // Code that may read the database deploys after the Data stack, so migrations finish first.
@@ -166,6 +170,9 @@ export function buildApp(
     proxySecurityGroup: network.proxySecurityGroup,
     allowedHosts: egressAllowlist(config),
     images: config.images,
+    ...(config.logRetentionDays === undefined
+      ? {}
+      : { logRetention: resolveLogRetention(config.logRetentionDays, RetentionDays.ONE_MONTH) }),
     ...(assets?.proxyDir === undefined ? {} : { proxyDir: assets.proxyDir }),
     ...(verifyEgress && network.verifyProxySecurityGroup !== undefined
       ? {
@@ -201,6 +208,7 @@ export function buildApp(
     proxyUrl: proxy.proxyUrl,
     artifactBucket: data.artifactBucket,
     ...(multiTenant ? { multiTenant: true } : {}),
+    ...(config.logRetentionDays === undefined ? {} : { logRetentionDays: config.logRetentionDays }),
     ...(data.artifactEncryptionKey === undefined
       ? {}
       : { artifactEncryptionKey: data.artifactEncryptionKey }),
@@ -283,7 +291,10 @@ export function buildApp(
       budgets: config.budgets,
       runtimeFile: runtimeFileOf(config),
       ...(personal ? { personalProvidersEnv: chainConfigEnv(config) } : {}),
-      logRetention: config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
+      logRetention: resolveLogRetention(
+        config.logRetentionDays,
+        config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
+      ),
       ...(options.dashboardDomain === undefined
         ? {}
         : {

@@ -89,6 +89,44 @@ export function ecrLayerBucketObjects(stack: Stack): string {
 /** Free storage below which the standard profile alarms (storage autoscales up to 100 GiB). */
 export const FREE_STORAGE_ALARM_BYTES = 2 * 1024 ** 3;
 
+const LOG_RETENTION_BY_DAYS: Readonly<Record<number, RetentionDays>> = {
+  1: RetentionDays.ONE_DAY,
+  3: RetentionDays.THREE_DAYS,
+  5: RetentionDays.FIVE_DAYS,
+  7: RetentionDays.ONE_WEEK,
+  14: RetentionDays.TWO_WEEKS,
+  30: RetentionDays.ONE_MONTH,
+  60: RetentionDays.TWO_MONTHS,
+  90: RetentionDays.THREE_MONTHS,
+  120: RetentionDays.FOUR_MONTHS,
+  150: RetentionDays.FIVE_MONTHS,
+  180: RetentionDays.SIX_MONTHS,
+  365: RetentionDays.ONE_YEAR,
+  400: RetentionDays.THIRTEEN_MONTHS,
+  545: RetentionDays.EIGHTEEN_MONTHS,
+  731: RetentionDays.TWO_YEARS,
+  1096: RetentionDays.THREE_YEARS,
+  1827: RetentionDays.FIVE_YEARS,
+  2192: RetentionDays.SIX_YEARS,
+  2557: RetentionDays.SEVEN_YEARS,
+  2922: RetentionDays.EIGHT_YEARS,
+  3288: RetentionDays.NINE_YEARS,
+  3653: RetentionDays.TEN_YEARS,
+};
+
+/** Maps a positive day count (`DeployConfig.logRetentionDays`) to CloudWatch `RetentionDays`. */
+export function resolveLogRetention(
+  days: number | undefined,
+  fallback: RetentionDays,
+): RetentionDays {
+  if (days === undefined) return fallback;
+  const mapped = LOG_RETENTION_BY_DAYS[days];
+  if (mapped === undefined) {
+    throw new Error(`Unsupported logRetentionDays: ${days}`);
+  }
+  return mapped;
+}
+
 export interface DataStackProps extends StackProps {
   profile: Profile;
   providers: DeployConfig["providers"];
@@ -109,10 +147,13 @@ export interface DataStackProps extends StackProps {
    */
   purge?: boolean;
   /**
-   * Multi-tenant Cloud mode: creates a KMS key for per-tenant S3 encryption context and enforces
-   * SSE-KMS on `tenants/*` writes. Default false (preserves self-hosted S3_MANAGED bucket).
+   * Multi-tenant Cloud mode: creates a KMS key for per-tenant S3 encryption context, enforces
+   * SSE-KMS on `tenants/*` writes, and applies a 72h lifecycle expiration backstop on `tenants/`.
+   * Default false (preserves self-hosted S3_MANAGED bucket).
    */
   multiTenant?: boolean;
+  /** Per-environment CloudWatch Logs retention in days (`7` lean / `30` standard & cloud by default). */
+  logRetentionDays?: number;
   /** Override the SQL migrations directory (defaults to `packages/db/migrations` in the workspace). */
   migrationsDir?: string;
   /** Override the database migration Lambda handler entry or prebuilt `Code` asset. */
@@ -157,6 +198,10 @@ export class DataStack extends Stack {
     const lean = props.profile === "lean";
     const purge = props.purge ?? false;
     const appSubnets = { subnetGroupName: "app" };
+    const logRetention = resolveLogRetention(
+      props.logRetentionDays,
+      lean ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
+    );
 
     this.databaseSecurityGroup = new SecurityGroup(this, "DatabaseSg", {
       vpc: props.vpc,
@@ -181,7 +226,7 @@ export class DataStack extends Stack {
       deletionProtection: !(props.allowDatabaseDeletion || purge),
       removalPolicy: purge ? RemovalPolicy.DESTROY : RemovalPolicy.SNAPSHOT,
       cloudwatchLogsExports: ["postgresql"],
-      cloudwatchLogsRetention: lean ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
+      cloudwatchLogsRetention: logRetention,
     };
 
     // One resource for both profiles, so switching profile modifies the database in place
@@ -265,6 +310,18 @@ export class DataStack extends Stack {
         // A run's "waited out" markers on a person's credentials: read only while the run lasts
         // (a day at most). Their own prefix, so no lease or cooldown expires with them.
         { id: "PersonWaitMarkers", prefix: PERSON_WAITED_PREFIX, expiration: Duration.days(2) },
+        // Cloud 72h maximum hard backstop across tenant-namespaced objects (`NIC-1070`).
+        // The reconciler retention sweep enforces stricter per-plan cutoffs (24h/48h/72h) on
+        // code-bearing artifacts while refreshing durable reports/exports separately.
+        ...(props.multiTenant === true
+          ? [
+              {
+                id: "TenantCodeArtifactsBackstop",
+                prefix: TENANT_PREFIX,
+                expiration: Duration.days(3),
+              },
+            ]
+          : []),
       ],
       removalPolicy: purge ? RemovalPolicy.DESTROY : RemovalPolicy.RETAIN,
       // CloudFormation can't delete a bucket with objects in it.

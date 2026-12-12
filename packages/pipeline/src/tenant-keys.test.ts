@@ -165,4 +165,50 @@ describe("tenant S3 key helpers (NIC-1549)", () => {
     });
     expect(parsed.context).toEqual(tenantCtx);
   });
+
+  it("classifies code-bearing tenant S3 keys vs preserved feedback, export, and non-tenant keys (NIC-1070)", async () => {
+    const { classifyTenantArtifactKey, isCodeBearingArtifactKey } =
+      await import("./tenant-keys.js");
+    const codeBearing = [
+      `tenants/${TENANT_A}/runs/${RUN_ID}/prepared.json`,
+      `tenants/${TENANT_A}/runs/${RUN_ID}/checkout.tar.gz`,
+      `tenants/${TENANT_A}/runs/${RUN_ID}/batches/0/input.json`,
+      `tenants/${TENANT_A}/runs/${RUN_ID}/batches/0/output.json`,
+      `tenants/${TENANT_A}/runs/${RUN_ID}/batches/0/urls.json`,
+      `tenants/${TENANT_A}/runs/${RUN_ID}/batches/0/attempts/0.json`,
+      `tenants/${TENANT_A}/runs/${RUN_ID}/batches/0/transcripts/codex/1.jsonl`,
+      `tenants/${TENANT_A}/checkouts/sha.tar.gz`,
+      `tenants/${TENANT_A}/inputs/batch-0.json`,
+      `tenants/${TENANT_A}/transcripts/t.jsonl`,
+      `tenants/${TENANT_A}/batches/0/output.json`,
+      `tenants/${TENANT_A}/handoffs/run-1/0-codex`,
+      `tenants/${TENANT_A}/credentials/handoffs/${RUN_ID}/0-codex`,
+      `tenants/${TENANT_A}/verify/run-1/snapshot.tar.gz`,
+    ];
+    for (const key of codeBearing) {
+      expect(isCodeBearingArtifactKey(key), key).toBe(true);
+      expect(classifyTenantArtifactKey(key), key).toMatchObject({
+        scoped: true,
+        tenantId: TENANT_A,
+        codeBearing: true,
+        category: "code_bearing",
+      });
+    }
+
+    const preserved = [
+      `tenants/${TENANT_A}/feedback/report.json`,
+      `tenants/${TENANT_A}/reports/feedback/latest.json`,
+      `tenants/${TENANT_A}/exports/exp-1.json`,
+      `tenants/${TENANT_A}/credentials/refresh/${RUN_ID}/0-codex`,
+      `tenants/${TENANT_A}/credentials/person-leases/waited/r1`,
+      `tenants/${TENANT_A}/requests/learnings-bootstrap/req.json`,
+      `tenants/${TENANT_A}/bootstrap-requests/req.json`,
+      `runs/${RUN_ID}/prepared.json`,
+      `tenants/${DEFAULT_TENANT_ID}/runs/${RUN_ID}/prepared.json`,
+      "tenants/not-a-uuid/runs/a/input.json",
+    ];
+    for (const key of preserved) {
+      expect(isCodeBearingArtifactKey(key), key).toBe(false);
+    }
+  });
 });

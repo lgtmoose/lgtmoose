@@ -133,6 +133,7 @@ One per install, in your checkout. `lgtmoose setup` writes it; `lgtmoose deploy`
 | `coworker.sources[].url` (required) | string |  | The source's MCP endpoint. |
 | `coworker.allowedTools` | list of string matching `^[a-z]+__[\w.-]{1,128}$` | `[]` | The tools a turn may call, as `<source>__<tool>`, such as `github__get_issue`. Only read-only tools run, whatever is listed. |
 | `coworker.linkHosts` | list of string matching `^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$` | `[]` | Hosts a reply may link to, such as `github.com`. Other links go out as text. |
+| `logRetentionDays` | integer, 1 to 3653 |  | CloudWatch Logs retention in days for stacks in this environment (7 on lean and 30 on standard/cloud by default). Must match a CloudWatch Logs RetentionDays value. |
 
 Each harness accepts only some `auth` methods: `claude-code` takes `oauth-token`, `api-key`, `bedrock` and `vertex`; `codex` takes `chatgpt-login`, `access-token` and `api-key`; `grok-build` takes `api-key` and `service-account`; `agent-sdk` takes `api-key`, `bedrock` and `vertex`. See [Providers and auth](credentials.md).
 

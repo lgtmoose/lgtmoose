@@ -1050,6 +1050,12 @@
         }
       },
       "additionalProperties": false
+    },
+    "logRetentionDays": {
+      "description": "CloudWatch Logs retention in days for stacks in this environment (7 on lean and 30 on standard/cloud by default). Must match a CloudWatch Logs RetentionDays value.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3653
     }
   },
   "required": [

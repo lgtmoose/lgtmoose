@@ -304,7 +304,7 @@ describe("DataStack", () => {
     expect(bundled).toEqual(expect.arrayContaining(readdirSync(MIGRATIONS_DIR)));
   }, 60_000);
 
-  it("cloud: Multi-AZ db.t4g.small RDS, 14-day backups, and CPU/storage alarms", () => {
+  it("cloud: Multi-AZ db.t4g.small RDS, 14-day backups, CPU/storage alarms, and 72h tenants/ S3 backstop", () => {
     const { template } = synth("cloud");
     template.hasResourceProperties("AWS::RDS::DBInstance", {
       Engine: "postgres",
@@ -316,5 +316,35 @@ describe("DataStack", () => {
     const alarmNames = Object.keys(template.findResources("AWS::CloudWatch::Alarm"));
     expect(alarmNames.some((id) => id.startsWith("DatabaseCpuAlarm"))).toBe(true);
     expect(alarmNames.some((id) => id.startsWith("DatabaseStorageAlarm"))).toBe(true);
+
+    template.hasResourceProperties("AWS::S3::Bucket", {
+      LifecycleConfiguration: {
+        Rules: Match.arrayWith([
+          Match.objectLike({
+            Id: "TenantCodeArtifactsBackstop",
+            Prefix: "tenants/",
+            ExpirationInDays: 3,
+            Status: "Enabled",
+          }),
+        ]),
+      },
+    });
   });
+
+  it("supports configurable per-environment logRetentionDays without changing default lean/standard retention", () => {
+    const customConfig = parseDeployConfig({
+      profile: "cloud",
+      logRetentionDays: 90,
+      providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+    });
+    const custom = buildApp(customConfig, appWithoutBundling());
+    const customWf = Template.fromStack(custom.workflow);
+    customWf.hasResourceProperties("AWS::Logs::LogGroup", { RetentionInDays: 90 });
+    const customDash = Template.fromStack(custom.dashboard!);
+    customDash.hasResourceProperties("AWS::Logs::LogGroup", { RetentionInDays: 90 });
+    const customApi = Template.fromStack(custom.api);
+    customApi.hasResourceProperties("AWS::Logs::LogGroup", { RetentionInDays: 90 });
+    const customProxy = Template.fromStack(custom.proxy);
+    customProxy.hasResourceProperties("AWS::Logs::LogGroup", { RetentionInDays: 90 });
+  }, 60_000);
 });
