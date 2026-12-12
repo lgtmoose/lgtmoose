@@ -1,11 +1,5 @@
-import type { Finding, Severity } from "@lgtmoose/core";
+import { SEVERITY_ICON, SEVERITY_TEXT, type Finding } from "@lgtmoose/core";
 import { clip, codeSpan, paragraphs, proseWithCode } from "@lgtmoose/summary";
-
-const SEVERITY_TEXT: Record<Severity, string> = {
-  blocking: "Blocking",
-  should_fix: "Should fix",
-  nit: "Nit",
-};
 
 /** GitHub refuses comment and review bodies longer than this. */
 export const GITHUB_BODY_LIMIT = 65_536;
@@ -27,17 +21,28 @@ export function suggestionBlock(code: string): string {
   return `${fence}suggestion\n${text}\n${fence}`;
 }
 
-/** The heading line of a finding: severity, then the title. */
+/** A finding's header line: severity icon and label, then its category as code. */
+export function findingHeader(finding: Finding): string {
+  const { severity } = finding;
+  return `${SEVERITY_ICON[severity]} **${SEVERITY_TEXT[severity]}** · ${codeSpan(finding.rule_category)}`;
+}
+
+/** A finding's title, in bold, on a line of its own. */
+export function findingTitle(finding: Finding): string {
+  return `**${proseWithCode(clip(finding.title, 200))}**`;
+}
+
+/** The heading of a finding: the header line, then the title as its own paragraph. */
 export function findingHeading(finding: Finding): string {
-  return `**${SEVERITY_TEXT[finding.severity]}:** ${proseWithCode(clip(finding.title, 200))}`;
+  return `${findingHeader(finding)}\n\n${findingTitle(finding)}`;
 }
 
 /**
- * An inline review comment for a finding: severity and title, the body as plain paragraphs, and
- * a suggestion block when the finding has one. The title and body are model output about PR
- * text, so they are escaped: they can't add links, mentions, images or HTML. Their inline code
- * spans stay code (`proseWithCode`), which GitHub doesn't read Markdown in, and the body keeps
- * its lists (`paragraphs`).
+ * An inline review comment for a finding: the header line (severity and category), the title,
+ * the body as plain paragraphs, and a suggestion block when the finding has one. The title and
+ * body are model output about PR text, so they are escaped: they can't add links, mentions,
+ * images or HTML. Their inline code spans stay code (`proseWithCode`), which GitHub doesn't
+ * read Markdown in, and the body keeps its lists (`paragraphs`).
  */
 export function formatComment(finding: Finding, options: { suggestion?: boolean } = {}): string {
   const parts = [findingHeading(finding), paragraphs(finding.body)];

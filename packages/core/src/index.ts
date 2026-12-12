@@ -5,7 +5,14 @@
  * about the same issue (NIC-1220) are here.
  */
 
-export { SEVERITIES, isSeverity, severityRank, type Severity } from "./severity.js";
+export {
+  SEVERITIES,
+  SEVERITY_ICON,
+  SEVERITY_TEXT,
+  isSeverity,
+  severityRank,
+  type Severity,
+} from "./severity.js";
 export {
   DEFAULT_DECISION_CONFIG,
   countFindings,

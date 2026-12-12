@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { PROTECTED_CATEGORIES, isProtectedCategory } from "./categories.js";
+import { SEVERITIES, SEVERITY_ICON, SEVERITY_TEXT } from "./severity.js";
 
 /**
  * Finding fingerprints: a stable identity for "this problem at this code", so a finding that's
@@ -278,9 +279,23 @@ export function codeOccurrence(
   return count;
 }
 
-/** A comment from another source as a fingerprint title: its first sentence, without markdown. */
+/**
+ * The header line LGTMoose's own finding comments start with (`findingHeader` in
+ * @lgtmoose/poster): a severity's icon and label in bold, then ` · ` and the category. The title
+ * is on the line after it.
+ */
+const OWN_FINDING_HEADER = new RegExp(
+  `^\\s*(?:${SEVERITIES.map((severity) => `${SEVERITY_ICON[severity]} \\*\\*${SEVERITY_TEXT[severity]}\\*\\*`).join("|")}) · [^\\n]*\\n`,
+  "u",
+);
+
+/**
+ * A comment from another source as a fingerprint title: its first sentence, without markdown.
+ * On one of LGTMoose's own finding comments, the header line before the title is skipped.
+ */
 export function commentTitle(body: string): string {
   const text = body
+    .replace(OWN_FINDING_HEADER, "")
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/<!--[\s\S]*?-->/g, " ")
     // Markdown emphasis, quotes, headings and strike-through; an underscore inside a word

@@ -191,6 +191,16 @@ describe("commentTitle", () => {
     expect(commentTitle("_Note:_ user_id is never checked")).toBe("Note: user_id is never checked");
   });
 
+  it("skips the header line of LGTMoose's own finding comments (NIC-1638)", () => {
+    expect(
+      commentTitle("🟠 **Should fix** · `tests`\n\n**No test for an empty list**\n\nAdd one."),
+    ).toBe("No test for an empty list");
+    expect(commentTitle("**Nit:** Loop skips the last item\n\nMore.")).toBe(
+      "Nit: Loop skips the last item",
+    );
+    expect(commentTitle("🔴 **Critical** · `x`\n\nTitle")).toBe("🔴 Critical · `x`");
+  });
+
   it("caps the length", () => {
     expect(commentTitle("x".repeat(500))).toHaveLength(200);
   });

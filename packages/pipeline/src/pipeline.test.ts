@@ -1584,7 +1584,7 @@ describe("prepareReview and finishReview with earlier runs", () => {
       {
         id: 4242,
         author: "lgtmoose[bot]",
-        body: "**Nit:** Loop skips the last item\n\nThe bound drops the last item from the total.",
+        body: "🔵 **Nit** · `correctness`\n\n**Loop skips the last item**\n\nThe bound drops the last item from the total.",
         path: "src/total.ts",
         line: 3,
         side: "RIGHT",
