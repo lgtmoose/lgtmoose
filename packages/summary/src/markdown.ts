@@ -142,6 +142,29 @@ export function codeSpan(text: string, options: { table?: boolean } = {}): strin
   return `\`${code}\``;
 }
 
+const HTML_ESCAPES: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+};
+
+/**
+ * Untrusted text, such as a file path, for one line of raw HTML, such as a `<summary>`
+ * (NIC-1640). Backslash escapes don't apply inside an HTML block, so `&`, `<`, `>` and `"` are
+ * HTML entities instead. Line breaks become spaces, so the text can't end the HTML block with a
+ * blank line, and control characters, invisible format characters and lone surrogates are
+ * removed. It doesn't stop mentions or references: put it in a `<code>` element, where GitHub
+ * links neither.
+ */
+export function htmlText(text: string): string {
+  return text
+    .replace(/[\r\n\t\u2028\u2029]+/g, " ")
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, "")
+    .trim()
+    .replace(/[&<>"]/g, (char) => HTML_ESCAPES[char] ?? char);
+}
+
 /** A line the model wrote as a list item: `- ` or `1. ` (any number), then its text. */
 const LIST_ITEM = /^(-|\d{1,9}\.)\s+(\S.*)$/;
 
