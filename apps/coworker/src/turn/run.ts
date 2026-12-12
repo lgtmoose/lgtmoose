@@ -118,8 +118,9 @@ export type TurnResult =
   | { readonly kind: "over-budget" }
   | { readonly kind: "answered"; readonly status: TurnStatus; readonly delivery: ReplyPlan["kind"] }
   /**
-   * The worker gave up the turn's lease while the loop ran, so the turn may be running again
-   * elsewhere: the working message says it stopped, and nothing else is posted.
+   * The worker gave up the turn's lease by the time the loop had ended (the loop may have stopped
+   * before asking the model anything), so the turn may be running again elsewhere: the working
+   * message says it stopped, and nothing else is posted.
    */
   | { readonly kind: "gave-up" }
   /** Something failed outside the model loop: the working message says so. */
