@@ -68,13 +68,25 @@ describe("egressAllowlist", () => {
     ]);
   });
 
-  it("allows Grok Build's API and agent hosts for a grok-build provider", () => {
-    const config = parseDeployConfig({
-      ...base,
-      providers: [{ id: "c", harness: "grok-build", auth: "service-account" }],
-    });
-    expect(egressAllowlist(config)).toEqual(["api2.cursor.sh", "api5.cursor.sh"]);
-  });
+  it.each(["service-account", "api-key"])(
+    "allows Grok Build's API host and every documented agent host for a grok-build provider (%s)",
+    (auth) => {
+      const config = parseDeployConfig({
+        ...base,
+        providers: [{ id: "c", harness: "grok-build", auth }],
+      });
+      expect(egressAllowlist(config)).toEqual([
+        "agent.api5.cursor.sh",
+        "agent.global.api5.cursor.sh",
+        "agent.us.api5.cursor.sh",
+        "agentn.api5.cursor.sh",
+        "agentn.global.api5.cursor.sh",
+        "agentn.us.api5.cursor.sh",
+        "api2.cursor.sh",
+        "api5.cursor.sh",
+      ]);
+    },
+  );
 
   it("never includes GitHub", () => {
     const config = parseDeployConfig({

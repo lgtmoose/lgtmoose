@@ -1,6 +1,18 @@
 import { personalProviders, type DeployConfig, type ProviderConfig } from "./deploy.js";
 import { vertexHost } from "./models.js";
 
+/** Grok Build's API host and the agent hosts its server may assign, for either auth method. */
+const GROK_BUILD_HOSTS = [
+  "api2.cursor.sh",
+  "api5.cursor.sh",
+  "agent.api5.cursor.sh",
+  "agentn.api5.cursor.sh",
+  "agent.us.api5.cursor.sh",
+  "agentn.us.api5.cursor.sh",
+  "agent.global.api5.cursor.sh",
+  "agentn.global.api5.cursor.sh",
+] as const;
+
 /**
  * The hosts a provider's CLI talks to, by harness and auth method. Sandbox tasks reach the
  * internet only through the egress proxy, which allows exactly these hosts (plus the config's
@@ -36,14 +48,16 @@ const PROVIDER_HOSTS: Record<
   },
   // The hosts the CLI used before it became Grok Build. Its default endpoint is still api2.cursor.sh
   // (`agent --help`, 2026.12.10-bbb5732).
-  // Its network configuration docs (https://cursor.com/docs/enterprise/network-configuration)
-  // name api2.cursor.sh for most API traffic and api5.cursor.sh for agent requests. Its Tab
-  // (api3, api4, gcpp) and codebase-search (repo42) hosts aren't used by a headless review.
-  // Not yet seen in real grok-build traffic: the AWS smoke test makes no model calls, so it
-  // doesn't confirm them.
+  // Its network configuration docs
+  // (https://docs.grok.com/build/agents-window/enterprise/network-configuration) name
+  // api2.cursor.sh for most API traffic and api5.cursor.sh for agent requests. The CLI fetches its
+  // server config from api2.cursor.sh, and Cursor's server assigns the agent host
+  // (`agentUrlConfig`) from the list the docs give for firewalls without wildcards, so all of
+  // them are allowed. Its Tab (api3, api4, gcpp) and codebase-search (repo42) hosts aren't used
+  // by a headless review.
   "grok-build": {
-    "api-key": ["api2.cursor.sh", "api5.cursor.sh"],
-    "service-account": ["api2.cursor.sh", "api5.cursor.sh"],
+    "api-key": GROK_BUILD_HOSTS,
+    "service-account": GROK_BUILD_HOSTS,
   },
 };
 
