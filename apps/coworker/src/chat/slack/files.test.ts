@@ -17,10 +17,10 @@ function fakeSlack(answers: Record<string, Record<string, unknown>> = {}) {
     calls.push({ method, body: { ...body } });
     return {
       ok: true,
-      ...({
+      ...{
         "conversations.open": { channel: { id: "D1" } },
         "files.getUploadURLExternal": { upload_url: "https://files.example/up", file_id: "F1" },
-      }[method]),
+      }[method],
       ...answers[method],
     };
   }) as SlackCall;
