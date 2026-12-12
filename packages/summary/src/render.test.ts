@@ -230,15 +230,15 @@ describe("renderSummary", () => {
       }),
     );
     expect(text).toContain(
-      "\n**Approved** · no open findings · reviewed the changes since `abcdef123456` (1 of 42 files, +41 −3)\n",
+      "\n**Approved** · no open findings · reviewed the changes since `abcdef123456` (1 of 42 files)\n",
     );
     expect(text).toContain(
-      "Only the files whose changes moved since the last review (`abcdef123456`) are listed: 1 of 42 files the PR changes, +41 −3 in them. This run didn't read the PR's other files again.",
+      "Only the files whose changes moved since the last review (`abcdef123456`) are listed: 1 of 42 files the PR changes. Their whole change in the PR is +41 −3. This run didn't read the PR's other files again.",
     );
     expect(text).not.toContain("1 file changed");
     // Without the commit or the PR's total, it says what it knows.
     const vague = renderSummary(input({ ...changes, coverage: { kind: "incremental" } }));
-    expect(vague).toContain("· reviewed the changes since the last review (1 file, +41 −3)");
+    expect(vague).toContain("· reviewed the changes since the last review (1 file)");
     // A commit that isn't a SHA is escaped as text.
     expect(
       renderSummary(input({ ...changes, coverage: { kind: "incremental", since: "<b>x" } })),
@@ -247,9 +247,9 @@ describe("renderSummary", () => {
 
   it("says a claims-only recheck reviewed no code", () => {
     const text = renderSummary(input({ coverage: { kind: "recheck" } }));
-    expect(text).toContain("· rechecked fix claims only, no code reviewed\n");
+    expect(text).toContain("· decided again on a commit reviewed before, no code reviewed\n");
     expect(text).toContain(
-      "This run reviewed no code: it only rechecked fix claims on a commit reviewed before. 5 files changed",
+      "This run reviewed no code: it decided again on a commit reviewed before. 5 files changed",
     );
   });
 

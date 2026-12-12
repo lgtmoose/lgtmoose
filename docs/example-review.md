@@ -4,9 +4,9 @@
 
 On a later push, an incremental review reads only the files whose change moved since the last reviewed commit, and says so. Its first line, and the line its Changes section starts with, read for example:
 
-> **Approved** · no open findings · reviewed the changes since `abcdef123456` (2 of 42 files, +41 −3)
+> **Approved** · no open findings · reviewed the changes since `abcdef123456` (2 of 42 files)
 >
-> Only the files whose changes moved since the last review (`abcdef123456`) are listed: 2 of 42 files the PR changes, +41 −3 in them. This run didn't read the PR's other files again.
+> Only the files whose changes moved since the last review (`abcdef123456`) are listed: 2 of 42 files the PR changes. Their whole change in the PR is +41 −3. This run didn't read the PR's other files again.
 
 The full example:
 

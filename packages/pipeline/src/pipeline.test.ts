@@ -574,7 +574,7 @@ describe("prepareReview and finishReview with earlier runs", () => {
       { since: baseSha },
     );
     expect(incremental.headline).toContain(
-      `· reviewed the changes since \`${baseSha.slice(0, 12)}\` (${files} of ${files * 2} files, +`,
+      `· reviewed the changes since \`${baseSha.slice(0, 12)}\` (${files} of ${files * 2} files)`,
     );
     expect(incremental.summary).toContain(`\n${incremental.headline}\n`);
     expect(incremental.summary).toContain(
@@ -584,7 +584,9 @@ describe("prepareReview and finishReview with earlier runs", () => {
     const recheck = await finishReview(repo, prepared, ran, headSha, {
       reviewedBefore: { complete: true },
     });
-    expect(recheck.headline).toContain("· rechecked fix claims only, no code reviewed");
+    expect(recheck.headline).toContain(
+      "· decided again on a commit reviewed before, no code reviewed",
+    );
   });
 
   // NIC-1206: a claims-only recheck keeps the head's review's completeness, said once.

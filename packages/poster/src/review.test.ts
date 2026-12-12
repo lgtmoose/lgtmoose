@@ -128,7 +128,7 @@ describe("buildReview", () => {
   // follows it.
   it("leads with the intro, then the sentence the event gives", () => {
     const headline =
-      "**Approved** · no open findings · reviewed the changes since `abc1234` (2 of 42 files, +41 −3)";
+      "**Approved** · no open findings · reviewed the changes since `abc1234` (2 of 42 files)";
     const review = buildReview({
       event: "APPROVE",
       inline: [],

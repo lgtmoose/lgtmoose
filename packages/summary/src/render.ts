@@ -428,16 +428,17 @@ function coverageText(
   files: readonly FileDiff[],
   totals: { added: number; removed: number },
 ): string {
-  if (coverage.kind === "recheck") return "rechecked fix claims only, no code reviewed";
+  if (coverage.kind === "recheck")
+    return "decided again on a commit reviewed before, no code reviewed";
   if (coverage.kind === "full") return `reviewed the whole PR (${count(files.length, "file")})`;
   const since = coverage.since === undefined ? "the last review" : shortSha(coverage.since);
-  return `reviewed the changes since ${since} (${filesOf(files.length, coverage.prFiles)}, +${totals.added} −${totals.removed})`;
+  return `reviewed the changes since ${since} (${filesOf(files.length, coverage.prFiles)})`;
 }
 
 /**
  * The one line that leads the summary and the review body (NIC-1639): the decision, the open
  * findings by severity, and what the run covered, such as
- * "**Approved** · no open findings · reviewed the changes since `abc1234` (2 of 42 files, +41 −3)".
+ * "**Approved** · no open findings · reviewed the changes since `abc1234` (2 of 42 files)".
  */
 export function renderHeadline(
   input: Pick<SummaryInput, "decision" | "findings" | "files" | "coverage">,
@@ -648,11 +649,11 @@ function changesLine(
       coverage.since === undefined
         ? "the last review"
         : `the last review (${shortSha(coverage.since)})`;
-    return `Only the files whose changes moved since ${since} are listed: ${filesOf(files, coverage.prFiles)} the PR changes, ${lines} in them. This run didn't read the PR's other files again.`;
+    return `Only the files whose changes moved since ${since} are listed: ${filesOf(files, coverage.prFiles)} the PR changes. Their whole change in the PR is ${lines}. This run didn't read the PR's other files again.`;
   }
   const changed = `${count(files, "file")} changed, ${lines}.`;
   if (coverage?.kind === "recheck") {
-    return `This run reviewed no code: it only rechecked fix claims on a commit reviewed before. ${changed}`;
+    return `This run reviewed no code: it decided again on a commit reviewed before. ${changed}`;
   }
   return changed;
 }

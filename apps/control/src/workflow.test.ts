@@ -2911,7 +2911,7 @@ describe("later runs", { timeout: 30_000 }, () => {
       "fromSha",
     );
     expect(summaryOf()).toContain(
-      `**Changes requested** · 1 blocking finding · reviewed the changes since \`${first.slice(0, 12)}\` (1 of 2 files, +`,
+      `**Changes requested** · 1 blocking finding · reviewed the changes since \`${first.slice(0, 12)}\` (1 of 2 files)`,
     );
     expect(summaryOf()).toContain("Only the files whose changes moved since the last review");
     expect(shadowRecords(h.objects, "check-run").at(-1)).toMatchObject({
