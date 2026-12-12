@@ -67,8 +67,8 @@ describe("decideReply", () => {
     );
     expect(action.status).toBeUndefined();
     expect(action.reply).toContain("line 12");
-    // Escaped like all model text: Markdown punctuation is backslashed.
-    expect(action.reply).toContain("The check is still missing\\.");
+    // Escaped like all model text, which leaves a full stop alone.
+    expect(action.reply).toContain("The check is still missing.");
     expect(action.replyEvent).toBe("replied");
   });
 

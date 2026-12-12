@@ -207,6 +207,7 @@ export class DashboardStack extends Stack {
         SIGNING_KEY_SECRET_ARN: signingKey.secretArn,
         ORIGIN_PARAMETER_NAME,
         ALLOWED_ORGS: props.allowedOrgs.join(","),
+        ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
         // The spend caps, for the Usage page (NIC-1079).
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),

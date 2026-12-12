@@ -16,6 +16,8 @@ export interface SlackHandlerDeps {
 export interface SlackResponse {
   readonly status: number;
   readonly body: string;
+  /** The body's content type; `text/plain` when unset. */
+  readonly contentType?: string | undefined;
 }
 
 /**

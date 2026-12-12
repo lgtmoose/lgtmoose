@@ -36,6 +36,8 @@ export type BootstrapRequestFile = z.infer<typeof bootstrapRequestFileSchema>;
 
 export interface BootstrapStarter {
   store: Pick<BootstrapStore, "request" | "requested" | "start" | "fail" | "failStale">;
+  /** Tenant ID scoping bootstrap workflow executions in multi-tenant mode. */
+  tenantId?: string;
   /** Starts the review workflow with a bootstrap job; the execution's ARN. */
   startExecution(name: string, input: BootstrapJob & { debounceSeconds: 0 }): Promise<string>;
   /** The CLI's requests, taken out of the artifact bucket (AWS only). */
@@ -98,6 +100,7 @@ export async function startBootstraps(
     const executionArn = await deps.startExecution(`bootstrap-${bootstrap.id}`, {
       bootstrapId: bootstrap.id,
       installationId,
+      ...(deps.tenantId === undefined ? {} : { tenantId: deps.tenantId }),
       repo: bootstrap.repo,
       debounceSeconds: 0,
     });

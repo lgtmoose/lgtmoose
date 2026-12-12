@@ -3217,4 +3217,21 @@ describe("the verify workflow (NIC-1357)", () => {
     );
     expect(starts).toEqual(["Lgtmoose-Workflow/VerifyStartPolicy"]);
   });
+
+  it("threads tenantId and LGTMOOSE_JOB through Presign, Finish, and FinishFailed in multi-tenant Cloud mode", () => {
+    const cloud = synth(parseDeployConfig({ ...base, profile: "cloud", verify }));
+    const [found] = ofType(cloud, "Lgtmoose-Workflow", "AWS::StepFunctions::StateMachine").filter(
+      ([id]) => id.startsWith("VerifyWorkflowStateMachine"),
+    );
+    const states = definitionOf(found?.[1]).States;
+    expect(states.Presign?.Parameters).toMatchObject({
+      action: "verify-run",
+      "tenantId.$": "$$.Execution.Input.tenantId",
+    });
+    for (const step of ["Finish", "FinishFailed"]) {
+      expect(JSON.stringify(states[step]?.Parameters)).toContain(
+        '{"Name":"LGTMOOSE_JOB","Value.$":"States.JsonToString($$.Execution.Input)"}',
+      );
+    }
+  });
 });

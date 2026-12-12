@@ -923,6 +923,7 @@ export const deployConfigSchema = z
       .default({
         enabled: false,
         monthlyCapUsd: 100,
+        admins: [],
         auditRetentionDays: 365,
         caps: { maxToolCalls: 20, maxTokens: 400_000, maxSeconds: 120, maxCostUsd: 1 },
         sources: [],

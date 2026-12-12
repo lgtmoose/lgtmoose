@@ -54,14 +54,20 @@ export {
 } from "./settings.js";
 export { TENANT_SETTING, assertTenantId, isTenantId, withTenant } from "./tenant.js";
 export {
+  ACTIVE_TENANT_STATUSES,
   findTenantByInstallationId,
+  isTenantActive,
+  listActiveInstallationTenants,
   listTenantRepositories,
+  resolveTenantForInstallation,
   syncInstallationRepositories,
   updateTenantLifecycleStatus,
   upsertTenantFromInstallation,
+  type ActiveInstallationTenant,
   type InstallationRepositoryInput,
   type SyncInstallationRepositoriesInput,
   type SyncInstallationRepositoriesResult,
+  type TenantGateDecision,
   type TenantPlan,
   type TenantRepositoryRow,
   type TenantRow,

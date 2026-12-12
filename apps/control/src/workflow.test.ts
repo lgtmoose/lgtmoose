@@ -988,7 +988,7 @@ describe("prepare", () => {
         conclusion: "action_required",
         title: "Waiting for a trigger",
       });
-      expect(String(check?.summary)).toContain("lgtmoose\\:review label");
+      expect(String(check?.summary)).toContain("lgtmoose:review label");
       expect(h.checkRunsOnGitHub.has(RUN_ID)).toBe(true);
       // Nothing else: no batches, no manifest, no summary.
       expect(h.objects.has(runKeys(RUN_ID).prepared)).toBe(false);
@@ -4585,7 +4585,7 @@ describe("later runs", { timeout: 30_000 }, () => {
     expect(prompt).not.toContain("src/other.ts");
     const summaries = JSON.stringify(shadowRecords(h.objects, "summary-comment"));
     expect(summaries).toContain("No longer changed by the PR");
-    expect(summaries).toMatch(/other\\+\.ts/);
+    expect(summaries).toContain("`src/other.ts`");
   });
 
   it("follows an old-side finding on a renamed file across base edits", async () => {
@@ -5691,7 +5691,7 @@ describe("spend caps (NIC-1079)", () => {
       // What the author stored, and on which provider, isn't said: the summary may be public.
       expect(usageLine(h)).toBe(
         "_Model usage, costs estimated at the configured tier prices: " +
-          "author\\'s credential (100.0k in, 10.0k out, est. \\$0.45, 1 fallback) · " +
+          "author's credential (100.0k in, 10.0k out, est. \\$0.45, 1 fallback) · " +
           "gone (200.0k in, 20.0k out, est. \\$0.90, payer unknown)_",
       );
     });
@@ -5837,7 +5837,7 @@ describe("spend caps (NIC-1079)", () => {
     expect(check).toMatchObject({ title: "Spend cap reached", conclusion: "action_required" });
     const [summary] = shadowRecords(h.objects, "summary-comment");
     // Escaped, as every reason in the summary is.
-    expect(String(summary?.body)).toContain("monthly spend cap of \\$100\\.00");
+    expect(String(summary?.body)).toContain("monthly spend cap of \\$100.00");
     expect(String(summary?.body)).not.toContain("failed");
     const [review] = shadowRecords(h.objects, "review");
     expect(review).toMatchObject({ event: "COMMENT" });
@@ -6223,7 +6223,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(writes).toHaveLength(2);
     expect(writes[0]).toMatch(/^reply 1000: This looks fixed at [0-9a-f]{7}/);
     // The verdict's reason, escaped: it's model output.
-    expect(writes[0]).toContain("src\\/checkout\\.ts line 1 adds the item");
+    expect(writes[0]).toContain("src/checkout.ts line 1 adds the item");
     expect(writes[0]).toContain("<!-- lgtmoose:reply -->");
     expect(writes[1]).toBe("resolve PRRT_1");
   });

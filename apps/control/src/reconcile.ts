@@ -253,8 +253,12 @@ export interface ReconcileDeps {
   github: ReconcileGitHub;
   store: ReconcileStore;
   queue: ReconcileQueue;
-  /** GitHub orgs or users whose repositories may be reviewed. */
+  /** GitHub orgs or users whose repositories may be reviewed (empty when `multiTenant`). */
   allowedOrgs: readonly string[];
+  /** Multi-tenant Cloud mode (`MULTI_TENANT=true`): skips `allowedOrgs` allowlist filtering. */
+  multiTenant?: boolean;
+  /** Tenant ID attached to queued review/check/comment jobs in multi-tenant mode. */
+  tenantId?: string;
   /** Labels are left alone in shadow mode: runs don't write them either. */
   shadow: boolean;
   /** Reviews are queued only for PRs updated this recently (milliseconds). */
@@ -376,7 +380,8 @@ export function labelDrifted(
 /** Checks every installation the App has. Errors are counted and logged, never thrown. */
 export async function reconcile(deps: ReconcileDeps): Promise<ReconcileCounts> {
   const counts = emptyCounts();
-  const allowed = (owner: string) => deps.allowedOrgs.some((org) => sameLabel(org, owner));
+  const allowed = (owner: string) =>
+    deps.multiTenant === true || deps.allowedOrgs.some((org) => sameLabel(org, owner));
   const installations = await deps.github.installations();
   // Each checked repository's installation, for the bootstraps (NIC-1080).
   const installed = new Map<string, number>();
@@ -778,6 +783,7 @@ async function reconcilePull(
 function jobBase(context: RepoContext, pull: OpenPull) {
   return {
     installationId: context.installationId,
+    ...(context.deps.tenantId === undefined ? {} : { tenantId: context.deps.tenantId }),
     repo: context.repo,
     prNumber: pull.number,
     headSha: pull.headSha,

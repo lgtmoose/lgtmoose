@@ -1441,7 +1441,10 @@ export async function awsControlDeps(
   });
   const db = drizzle({ client: pool });
   // Runtime settings (NIC-1408): read once, as the task starts, so a change applies to the next.
-  const runtime = runtimeWithOverrides(options.runtimeFile, await readSettingOverrides(db));
+  const runtime = runtimeWithOverrides(
+    options.runtimeFile,
+    await readSettingOverrides(db as unknown as Database, tenantId),
+  );
   const bedrock = new BedrockRuntimeClient({});
   const embedder = await embedderFor(options.embeddings ?? { provider: "none" }, {
     bedrock: () => async (modelId, body) => {

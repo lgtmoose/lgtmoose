@@ -1,5 +1,5 @@
 import { isProtectedCategory, type Judgement } from "@lgtmoose/core";
-import { inline, paragraphs } from "@lgtmoose/summary";
+import { codeSpan, paragraphs } from "@lgtmoose/summary";
 import { declineRefusal, type AuthorDecline } from "./author-decline.js";
 import {
   authorNeverClears,
@@ -218,7 +218,7 @@ export interface ReplyAction {
 }
 
 const where = (path: string, line: number | undefined) =>
-  line === undefined ? inline(path) : `${inline(path)} line ${line}`;
+  line === undefined ? codeSpan(path) : `${codeSpan(path)} line ${line}`;
 
 const said = (text: string | undefined) =>
   text === undefined || text.trim() === "" ? "" : `\n\n${paragraphs(text)}`;
@@ -244,7 +244,7 @@ export async function decideReply(
         // claim in the reply isn't enough.
         return {
           resolveThread: false,
-          reply: `${inline(finding.path)} hasn't changed since this was raised, so it still counts. Push the fix and it's checked again.`,
+          reply: `${codeSpan(finding.path)} hasn't changed since this was raised, so it still counts. Push the fix and it's checked again.`,
           replyEvent: "replied",
           reason: "claimed fixed, file unchanged",
         };

@@ -3,7 +3,14 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { parseVerifyEnvironmentValue, SECRET_NAMES, type VerifyRunSetup } from "@lgtmoose/config";
 import type { ReviewJob } from "@lgtmoose/core";
-import { RUN_PREFIX, assertRunId, headKeys, runKeys, tenantKeyPrefix } from "@lgtmoose/pipeline";
+import {
+  RUN_PREFIX,
+  assertRunId,
+  headKeys,
+  isTenantKeyId,
+  runKeys,
+  tenantKeyPrefix,
+} from "@lgtmoose/pipeline";
 import {
   plannedScenariosSchema,
   ScenarioSchema,
@@ -166,6 +173,7 @@ export interface VerifyRunStore {
 export const verifyRunJobSchema = z.strictObject({
   verifyRunId: z.uuid(),
   installationId: z.number().int().positive(),
+  tenantId: z.string().refine(isTenantKeyId, "not a tenant ID").optional(),
 });
 
 export type VerifyRunJob = z.infer<typeof verifyRunJobSchema>;
@@ -442,6 +450,7 @@ export async function finishVerifyRun(
   verifyRunId: string,
   error?: string,
   taskArn?: string,
+  tenantId?: string,
 ): Promise<void> {
   const keys = verifyRunKeys(verifyRunId);
   try {
@@ -472,7 +481,7 @@ export async function finishVerifyRun(
         parsed.blocked === undefined ? "no reason given" : reasonCode(parsed.blocked.reason);
       reason = `the runner blocked the run (${code ?? "a reason that isn't a reason code"})`;
     } else {
-      return settleCompleted(deps, verifyRunId, parsed, error);
+      return settleCompleted(deps, verifyRunId, parsed, error, tenantId);
     }
   }
   const settled = await deps.verifyRuns.settle(verifyRunId, "blocked", reason);
@@ -487,6 +496,7 @@ async function settleCompleted(
   verifyRunId: string,
   result: VerifyRunResult,
   error: string | undefined,
+  tenantId?: string,
 ): Promise<void> {
   const row = await deps.verifyRuns.get(verifyRunId);
   if (row === undefined) throw new Error("No such verify run.");
@@ -515,7 +525,7 @@ async function settleCompleted(
   if (!changed) return;
   await postVerifyRunComment(deps, row, end);
   if (row.blocking && pullRequestId !== undefined) {
-    await decideAfterVerifyRun(deps, row, pullRequestId);
+    await decideAfterVerifyRun(deps, row, pullRequestId, tenantId);
   }
 }
 
@@ -545,6 +555,7 @@ export async function decideAfterVerifyRun(
   },
   row: Pick<VerifyRunRow, "id" | "repo" | "prNumber" | "headSha" | "installationId">,
   pullRequestId: string,
+  tenantId?: string,
 ): Promise<void> {
   const queue = deps.reviewQueue;
   if (queue === undefined || row.installationId === undefined) return;
@@ -573,6 +584,7 @@ export async function decideAfterVerifyRun(
       verifySettled: true,
       deliveryId: `verify-${row.id}`,
       installationId: row.installationId,
+      ...(tenantId === undefined ? {} : { tenantId }),
       repo: row.repo,
       prNumber: row.prNumber,
       headSha: row.headSha,

@@ -19,9 +19,9 @@ The full example:
 >
 > ### Walkthrough
 >
-> Fixes the total\.
+> Fixes the total.
 >
-> Moves sum into src\/math and updates the import\.
+> Moves sum into src/math and updates the import.
 >
 > ### Changes
 >
@@ -30,13 +30,13 @@ The full example:
 > <details>
 > <summary>Files</summary>
 >
-> | File                              | Status   | Lines   | Review                       |
-> | --------------------------------- | -------- | ------- | ---------------------------- |
-> | package\-lock\.json               | modified | +40 −12 | skipped (lockfile)           |
-> | src\/app\.ts                      | modified | +3 −1   | imports only                 |
-> | src\/sum\.ts → src\/math\/sum\.ts | renamed  | +0 −0   | moved only                   |
-> | src\/total\.ts                    | modified | +3 −1   | full review                  |
-> | vendor\/lib\/a\.js                | added    | +200 −0 | skipped (vendored, new code) |
+> | File                             | Status   | Lines   | Review                       |
+> | -------------------------------- | -------- | ------- | ---------------------------- |
+> | `package-lock.json`              | modified | +40 −12 | skipped (lockfile)           |
+> | `src/app.ts`                     | modified | +3 −1   | imports only                 |
+> | `src/sum.ts` → `src/math/sum.ts` | renamed  | +0 −0   | moved only                   |
+> | `src/total.ts`                   | modified | +3 −1   | full review                  |
+> | `vendor/lib/a.js`                | added    | +200 −0 | skipped (vendored, new code) |
 >
 > </details>
 >
@@ -46,29 +46,29 @@ The full example:
 > - **Files reviewed:** 3 (1 full review, 1 imports only, 1 moved only)
 > - **Files skipped:** 2 (1 lockfile, 1 vendored)
 > - **New code, not reviewed:** 1 file added to vendored, build or generated paths
->   - vendor\/lib\/a\.js
+>   - `vendor/lib/a.js`
 > - **Dependency changes to check:**
->   - package\-lock\.json
->     - 1 package resolves from evil\.example\.com\, not a known registry \(first at line 10\)
+>   - `package-lock.json`
+>     - 1 package resolves from evil.example.com, not a known registry (first at line 10)
 > - **Rule pack problems** (check `rulepacks` in `.lgtmoose.yaml` and the files in `rules/`): 1 problem
->   - Unknown rule pack \"typscript\"\. The built\-in packs are\: generic\, security\.
+>   - Unknown rule pack "typscript". The built-in packs are: generic, security.
 >
 > ### Open findings
 >
-> | Severity   | Where                 | Finding                   |
-> | ---------- | --------------------- | ------------------------- |
-> | Blocking   | src\/total\.ts:9      | Loop skips the last item  |
-> | Should fix | src\/total\.ts:10\-12 | No test for an empty list |
-> | Nit        | src\/app\.ts:2        | Unused import             |
+> | Severity   | Where                | Finding                   |
+> | ---------- | -------------------- | ------------------------- |
+> | Blocking   | `src/total.ts`:9     | Loop skips the last item  |
+> | Should fix | `src/total.ts`:10-12 | No test for an empty list |
+> | Nit        | `src/app.ts`:2       | Unused import             |
 >
 > <details>
 > <summary>Run details</summary>
 >
 > - **Convention files left out** (over the file count or total size limit): 1 file
->   - docs\/agents\/extra\.md
+>   - `docs/agents/extra.md`
 > - **Convention files skipped as copies** (same rules as a file the review read): 2 files
->   - AGENTS\.md
->   - CLAUDE\.md
+>   - `AGENTS.md`
+>   - `CLAUDE.md`
 >
 > _Model usage, costs estimated at the configured tier prices: claude (48.2k in (41.0k cached), 3.1k out, est. \$0.19, billed by the vendor)_
 >

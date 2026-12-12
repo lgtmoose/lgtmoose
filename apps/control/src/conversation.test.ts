@@ -1,7 +1,7 @@
 import { ConfigError } from "@lgtmoose/config";
 import type { FindingBlocker, ReviewJob } from "@lgtmoose/core";
 import { memoryLearningStore, type OrgRole, type Permission } from "@lgtmoose/learnings";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   handleConversation,
   REPLY_MARKER,
@@ -2138,5 +2138,138 @@ describe("override (NIC-1241)", () => {
       await handleConversation(thread.deps, job({ kind: "review_comment", commentId: 9 })),
     ).toMatchObject({ ok: false });
     expect(thread.replies[0]?.body).toContain("not in a thread");
+  });
+});
+
+describe("conversationBatch multi-tenant gating and tenantId propagation (NIC-1561)", () => {
+  const TENANT_A = "11111111-1111-4111-8111-111111111111";
+
+  it("drops inactive or unknown installations cleanly and forwards tenantId for active tenants", async () => {
+    const { conversationBatch } = await import("./conversation-lambda.js");
+    const logged: { message: string; fields?: Record<string, unknown> }[] = [];
+    const f = fakeDeps(from("maintainer", "@lgtmoose review"), {
+      permissions: { maintainer: "write" },
+    });
+    const startedVerify: unknown[] = [];
+    f.deps.startVerifyRun = async (run) => {
+      startedVerify.push(run);
+    };
+
+    const result = await conversationBatch(
+      {
+        multiTenant: true,
+        resolveTenant: async (installationId) =>
+          installationId === 77
+            ? { allowed: true, tenantId: TENANT_A, status: "active" }
+            : {
+                allowed: false,
+                reason: "inactive_tenant",
+                tenantId: TENANT_A,
+                status: "suspended",
+              },
+        depsForTenant: () => f.deps,
+        log: (message, fields) => {
+          logged.push({ message, ...(fields === undefined ? {} : { fields }) });
+        },
+      },
+      [
+        {
+          messageId: "m-suspended",
+          body: JSON.stringify(job({ installationId: 88, deliveryId: "d-susp" })),
+          attributes: { MessageGroupId: "acme/shop#12" },
+        },
+        {
+          messageId: "m-active",
+          body: JSON.stringify(job({ installationId: 77, deliveryId: "d-act" })),
+          attributes: { MessageGroupId: "acme/shop#12" },
+        },
+      ],
+    );
+
+    expect(result).toEqual({ batchItemFailures: [] });
+    expect(logged).toContainEqual(
+      expect.objectContaining({
+        message: "tenant gate dropped delivery",
+        fields: expect.objectContaining({
+          Component: "conversation",
+          Reason: "inactive_tenant",
+          installationId: 88,
+          tenantStatus: "suspended",
+        }),
+      }),
+    );
+    expect(f.queued).toHaveLength(1);
+    expect(f.queued[0]).toMatchObject({
+      requested: "review",
+      installationId: 77,
+      tenantId: TENANT_A,
+    });
+  });
+
+  it("loads and caches per-tenant runtime setting overrides inside createMultiTenantConversationGate", async () => {
+    const { conversationBatch, createMultiTenantConversationGate } =
+      await import("./conversation-lambda.js");
+    const TENANT_B = "22222222-2222-4222-8222-222222222222";
+    const readOverrides = vi.fn(async (tenantId: string) =>
+      tenantId === TENANT_A ? { shadow: true } : { shadow: false, commandAliases: ["bot-b"] },
+    );
+    const seenByTenant: { tenantId: string; shadow: boolean; aliases: readonly string[] }[] = [];
+    const repliesByTenant = new Map<string, { body: string }[]>();
+    const gate = createMultiTenantConversationGate({
+      resolveTenant: async (installationId) =>
+        installationId === 10
+          ? { allowed: true, tenantId: TENANT_A, status: "active" }
+          : { allowed: true, tenantId: TENANT_B, status: "active" },
+      readOverrides,
+      runtimeFile: {
+        shadow: true,
+        maxExplanations: 5,
+        commandHint: true,
+        commandAliases: [],
+        learnings: { maxPendingPerAuthor: 5, repeatThreshold: 2 },
+      },
+      depsForTenant: (runtime, tenantId) => {
+        seenByTenant.push({
+          tenantId,
+          shadow: runtime.shadow,
+          aliases: runtime.commandAliases,
+        });
+        const f = fakeDeps(from("maintainer", "@lgtmoose help"), {
+          permissions: { maintainer: "write" },
+        });
+        f.deps.shadow = runtime.shadow;
+        f.deps.commandAliases = runtime.commandAliases;
+        repliesByTenant.set(tenantId, f.replies);
+        return f.deps;
+      },
+      log: () => undefined,
+    });
+
+    await conversationBatch(gate, [
+      {
+        messageId: "m-a1",
+        body: JSON.stringify(job({ installationId: 10, deliveryId: "d-a1" })),
+        attributes: { MessageGroupId: "acme/a#1" },
+      },
+      {
+        messageId: "m-a2",
+        body: JSON.stringify(job({ installationId: 10, deliveryId: "d-a2" })),
+        attributes: { MessageGroupId: "acme/a#2" },
+      },
+      {
+        messageId: "m-b1",
+        body: JSON.stringify(job({ installationId: 20, deliveryId: "d-b1" })),
+        attributes: { MessageGroupId: "acme/b#1" },
+      },
+    ]);
+
+    expect(readOverrides).toHaveBeenCalledTimes(2);
+    expect(seenByTenant).toEqual([
+      { tenantId: TENANT_A, shadow: true, aliases: [] },
+      { tenantId: TENANT_B, shadow: false, aliases: ["bot-b"] },
+    ]);
+    // Tenant A kept shadow: true (no reply written), while Tenant B got shadow: false (replied).
+    expect(repliesByTenant.get(TENANT_A)).toHaveLength(0);
+    expect(repliesByTenant.get(TENANT_B)).toHaveLength(1);
   });
 });

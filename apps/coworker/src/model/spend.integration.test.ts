@@ -116,4 +116,43 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     expect((await budget.reserve(general, 1)).ok).toBe(true);
     expect(await budget.byChannel()).toEqual([{ ...general, costUsd: 1 }]);
   });
+
+  it("reports the month so far: settled, open, turns, and top channels and people (NIC-1633)", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 10 });
+    await pool.query(
+      `insert into coworker_spend (period, workspace_id, channel_id, reserved_usd, cost_usd)
+       values ('2000-01', 'T1', 'C-general', 5, 5),
+              (to_char(now() at time zone 'UTC', 'YYYY-MM'), 'T1', 'C-general', 1, 0.1)`,
+    );
+    const a = await budget.reserve({ ...general, userId: "U-ana" }, 1);
+    const b = await budget.reserve({ ...random, userId: "U-ben" }, 2);
+    await budget.reserve({ ...random, userId: "U-ana" }, 0.5);
+    if (!a.ok || !b.ok) throw new Error("expected reservations");
+    await budget.settle(a.id, 0.25);
+    await budget.settle(b.id, 0.5);
+
+    const report = await budget.report(1);
+    expect(report.period).toMatch(/^\d{4}-\d{2}$/);
+    expect(report.asOf).toBeInstanceOf(Date);
+    expect(report.settledUsd).toBeCloseTo(0.85);
+    expect(report.openUsd).toBe(0.5);
+    expect(report.turns).toBe(4);
+    expect(report.topChannels).toEqual([{ ...random, costUsd: 1 }]);
+    expect(report.topPeople).toEqual([{ workspaceId: "T1", userId: "U-ana", costUsd: 0.75 }]);
+    expect((await budget.report()).topPeople).toEqual([
+      { workspaceId: "T1", userId: "U-ana", costUsd: 0.75 },
+      { workspaceId: "T1", userId: "U-ben", costUsd: 0.5 },
+    ]);
+  });
+
+  it("reports an empty month as nothing spent", async () => {
+    const report = await createSpendBudget(pool, { capUsd: 10 }).report();
+    expect(report).toMatchObject({
+      settledUsd: 0,
+      openUsd: 0,
+      turns: 0,
+      topChannels: [],
+      topPeople: [],
+    });
+  });
 });

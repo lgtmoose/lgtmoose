@@ -32,13 +32,12 @@ import { log } from "./log.js";
  * the feedback report: never the App's private key, the webhook secret or a model credential.
  */
 
-const REQUIRED = [
+const REQUIRED_ALWAYS = [
   "DATABASE_SECRET_ARN",
   "DATABASE_NAME",
   "OAUTH_SECRET_ID",
   "SIGNING_KEY_SECRET_ARN",
   "ORIGIN_PARAMETER_NAME",
-  "ALLOWED_ORGS",
   "ARTIFACT_BUCKET",
 ] as const;
 
@@ -49,6 +48,7 @@ export interface DashboardEnv {
   signingKeySecretArn: string;
   originParameterName: string;
   allowedOrgs: string[];
+  multiTenant?: boolean;
   /** Where the feedback report is (`FEEDBACK_REPORT_KEY`); the Lambda may read that key only. */
   artifactBucket: string;
   /** `LGTMOOSE_PERSONAL_CREDENTIALS`: reviews use people's own tokens. Only "true" is on. */
@@ -71,15 +71,17 @@ function personalProvidersEnv(env: Record<string, string | undefined>): {
 export function readDashboardEnv(
   env: Record<string, string | undefined>,
 ): DashboardEnv | { missing: string[] } {
-  const missing = REQUIRED.filter((name) => (env[name] ?? "").trim() === "");
+  const multiTenant = env.MULTI_TENANT?.trim() === "true";
+  const required = multiTenant ? REQUIRED_ALWAYS : [...REQUIRED_ALWAYS, "ALLOWED_ORGS"];
+  const missing = required.filter((name) => (env[name] ?? "").trim() === "");
   const allowedOrgs = (env.ALLOWED_ORGS ?? "")
     .split(",")
     .map((org) => org.trim())
     .filter((org) => org !== "");
-  if (missing.length > 0 || allowedOrgs.length === 0) {
+  if (missing.length > 0 || (!multiTenant && allowedOrgs.length === 0)) {
     return { missing: missing.length > 0 ? [...missing] : ["ALLOWED_ORGS"] };
   }
-  const value = (name: (typeof REQUIRED)[number]) => (env[name] ?? "").trim();
+  const value = (name: (typeof REQUIRED_ALWAYS)[number]) => (env[name] ?? "").trim();
   return {
     databaseSecretArn: value("DATABASE_SECRET_ARN"),
     databaseName: value("DATABASE_NAME"),
@@ -87,6 +89,7 @@ export function readDashboardEnv(
     signingKeySecretArn: value("SIGNING_KEY_SECRET_ARN"),
     originParameterName: value("ORIGIN_PARAMETER_NAME"),
     allowedOrgs,
+    ...(multiTenant ? { multiTenant: true } : {}),
     artifactBucket: value("ARTIFACT_BUCKET"),
     personalCredentials: env.LGTMOOSE_PERSONAL_CREDENTIALS?.trim() === "true",
     ...personalProvidersEnv(env),

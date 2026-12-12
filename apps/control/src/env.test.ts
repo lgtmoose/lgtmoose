@@ -268,4 +268,66 @@ describe("readReconcileEnv", () => {
       missing: ["ALLOWED_ORGS"],
     });
   });
+
+  it("allows empty or omitted ALLOWED_ORGS when MULTI_TENANT is true", async () => {
+    const { readConversationEnv, readLearningsSyncEnv } = await import("./env.js");
+    expect(
+      readReconcileEnv({
+        JOB_QUEUE_URL: "https://sqs/jobs.fifo",
+        DATABASE_SECRET_ARN: "arn:db",
+        DATABASE_NAME: "lgtmoose",
+        GITHUB_APP_SECRET_ARN: "arn:app",
+        ALLOWED_ORGS: "",
+        MULTI_TENANT: "true",
+      }),
+    ).toEqual({
+      jobQueueUrl: "https://sqs/jobs.fifo",
+      databaseSecretArn: "arn:db",
+      databaseName: "lgtmoose",
+      githubAppSecretArn: "arn:app",
+      allowedOrgs: [],
+      multiTenant: true,
+    });
+    expect(
+      readLearningsSyncEnv({
+        DATABASE_SECRET_ARN: "arn:db",
+        DATABASE_NAME: "lgtmoose",
+        GITHUB_APP_SECRET_ARN: "arn:app",
+        MULTI_TENANT: "true",
+      }),
+    ).toEqual({
+      databaseSecretArn: "arn:db",
+      databaseName: "lgtmoose",
+      githubAppSecretArn: "arn:app",
+      allowedOrgs: [],
+      multiTenant: true,
+    });
+    expect(
+      readControlEnv({
+        ARTIFACT_BUCKET: "bucket",
+        DATABASE_SECRET_ARN: "arn:db",
+        DATABASE_NAME: "lgtmoose",
+        GITHUB_APP_SECRET_ARN: "arn:app",
+        MULTI_TENANT: "true",
+      }),
+    ).toMatchObject({ multiTenant: true });
+    expect(
+      readDispatchEnv({
+        STATE_MACHINE_ARN: "arn:sm",
+        DEAD_LETTER_QUEUE_URL: "https://sqs/dlq",
+        DATABASE_SECRET_ARN: "arn:db",
+        DATABASE_NAME: "lgtmoose",
+        MULTI_TENANT: "true",
+      }),
+    ).toMatchObject({ multiTenant: true });
+    expect(
+      readConversationEnv({
+        JOB_QUEUE_URL: "https://sqs/jobs.fifo",
+        DATABASE_SECRET_ARN: "arn:db",
+        DATABASE_NAME: "lgtmoose",
+        GITHUB_APP_SECRET_ARN: "arn:app",
+        MULTI_TENANT: "true",
+      }),
+    ).toMatchObject({ multiTenant: true });
+  });
 });

@@ -85,9 +85,17 @@ Lgtmoose-Api/JobQueuePolicy1B11027A Queues ["⟪Ref:JobQueueEE3AD499⟫"]
 Lgtmoose-Coworker Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
 Lgtmoose-Coworker Parameters/SsmParameterValueawsserviceamiamazonlinuxlatestal2023amikernel61arm64C96584B6F00A464EAD1953AFF4B05118Parameter {"Default":"/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.1-arm64","Type":"AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>"}
 Lgtmoose-Coworker Rules/CheckBootstrapVersion {"Assertions":[{"Assert":{"Fn::Not":[{"Fn::Contains":[["1","2","3","4","5"],"⟪Ref:BootstrapVersion⟫"]}]},"AssertDescription":"CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."}]}
-Lgtmoose-Coworker/ChatApiD29796E1 Description "LGTMoose coworker: Slack events and interactivity"
+Lgtmoose-Coworker/ChatApiD29796E1 Description "LGTMoose coworker: Slack events, interactivity and commands"
 Lgtmoose-Coworker/ChatApiD29796E1 Name "ChatApi"
 Lgtmoose-Coworker/ChatApiD29796E1 ProtocolType "HTTP"
+Lgtmoose-Coworker/ChatApiPOSTslackcommandsChatIntegrationPermissionB3AE285E Action "lambda:InvokeFunction"
+Lgtmoose-Coworker/ChatApiPOSTslackcommandsChatIntegrationPermissionB3AE285E FunctionName "⟪GetAtt:ChatEndpoint1D8C3852.Arn⟫"
+Lgtmoose-Coworker/ChatApiPOSTslackcommandsChatIntegrationPermissionB3AE285E Principal "apigateway.amazonaws.com"
+Lgtmoose-Coworker/ChatApiPOSTslackcommandsChatIntegrationPermissionB3AE285E SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:ChatApiD29796E1⟫/*/*/slack/commands"
+Lgtmoose-Coworker/ChatApiPOSTslackcommandsF6E8795B ApiId "⟪Ref:ChatApiD29796E1⟫"
+Lgtmoose-Coworker/ChatApiPOSTslackcommandsF6E8795B AuthorizationType "NONE"
+Lgtmoose-Coworker/ChatApiPOSTslackcommandsF6E8795B RouteKey "POST /slack/commands"
+Lgtmoose-Coworker/ChatApiPOSTslackcommandsF6E8795B Target "integrations/⟪Ref:ChatApiPOSTslackeventsChatIntegrationF16B611E⟫"
 Lgtmoose-Coworker/ChatApiPOSTslackevents38D2811E ApiId "⟪Ref:ChatApiD29796E1⟫"
 Lgtmoose-Coworker/ChatApiPOSTslackevents38D2811E AuthorizationType "NONE"
 Lgtmoose-Coworker/ChatApiPOSTslackevents38D2811E RouteKey "POST /slack/events"
@@ -114,7 +122,7 @@ Lgtmoose-Coworker/ChatApiStage71526182 DefaultRouteSettings {"ThrottlingBurstLim
 Lgtmoose-Coworker/ChatApiStage71526182 StageName "$default"
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Architectures ["arm64"]
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/ChatEndpoint/Code⟫.zip"}
-Lgtmoose-Coworker/ChatEndpoint1D8C3852 Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","COWORKER_TURN_QUEUE_URL":"⟪Ref:TurnQueueF39484FE⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
+Lgtmoose-Coworker/ChatEndpoint1D8C3852 Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"admins\":[],\"auditRetentionDays\":365,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","COWORKER_TURN_QUEUE_URL":"⟪Ref:TurnQueueF39484FE⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Handler "index.handler"
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 LoggingConfig {"LogGroup":"⟪Ref:ChatEndpointLogs6D257770⟫"}
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Role "⟪GetAtt:ChatEndpointServiceRoleE07315A8.Arn⟫"
@@ -226,7 +234,7 @@ Lgtmoose-Coworker/Migrations databaseEndpoint "⟪GetAtt:DatabaseB269D8BB.Endpoi
 Lgtmoose-Coworker/Migrations migrationsHash "⟪Asset:Lgtmoose-Coworker/migrations directory⟫"
 Lgtmoose-Coworker/PruneFunctionF1224C8C Architectures ["arm64"]
 Lgtmoose-Coworker/PruneFunctionF1224C8C Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/PruneFunction/Code⟫.zip"}
-Lgtmoose-Coworker/PruneFunctionF1224C8C Environment {"Variables":{"COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"auditRetentionDays\":365,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
+Lgtmoose-Coworker/PruneFunctionF1224C8C Environment {"Variables":{"COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"admins\":[],\"auditRetentionDays\":365,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
 Lgtmoose-Coworker/PruneFunctionF1224C8C Handler "index.handler"
 Lgtmoose-Coworker/PruneFunctionF1224C8C LoggingConfig {"LogGroup":"⟪Ref:PruneLogs46B63E14⟫"}
 Lgtmoose-Coworker/PruneFunctionF1224C8C Role "⟪GetAtt:PruneFunctionServiceRole05FA2A15.Arn⟫"
@@ -247,6 +255,30 @@ Lgtmoose-Coworker/PruneScheduleC21FA58A Target {"Arn":"⟪GetAtt:PruneFunctionF1
 Lgtmoose-Coworker/SchedulerRoleForTarget7906dcDefaultPolicy5E2A938D Roles ["⟪Ref:SchedulerRoleForTarget7906dcF014C732⟫"]
 Lgtmoose-Coworker/SchedulerRoleForTarget7906dcF014C732 trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
 Lgtmoose-Coworker/SchedulerRoleForTarget7906dcF014C732 {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:PruneFunctionF1224C8C.Arn⟫","⟪GetAtt:PruneFunctionF1224C8C.Arn⟫:*"]}
+Lgtmoose-Coworker/SchedulerRoleForTarget90107fD54805C5 trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
+Lgtmoose-Coworker/SchedulerRoleForTarget90107fD54805C5 {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:SummaryFunctionF741E427.Arn⟫","⟪GetAtt:SummaryFunctionF741E427.Arn⟫:*"]}
+Lgtmoose-Coworker/SchedulerRoleForTarget90107fDefaultPolicy10E3541C Roles ["⟪Ref:SchedulerRoleForTarget90107fD54805C5⟫"]
+Lgtmoose-Coworker/SummaryFunctionF741E427 Architectures ["arm64"]
+Lgtmoose-Coworker/SummaryFunctionF741E427 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/SummaryFunction/Code⟫.zip"}
+Lgtmoose-Coworker/SummaryFunctionF741E427 Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"admins\":[],\"auditRetentionDays\":365,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
+Lgtmoose-Coworker/SummaryFunctionF741E427 Handler "index.handler"
+Lgtmoose-Coworker/SummaryFunctionF741E427 LoggingConfig {"LogGroup":"⟪Ref:SummaryLogsE98BAF54⟫"}
+Lgtmoose-Coworker/SummaryFunctionF741E427 Role "⟪GetAtt:SummaryFunctionServiceRole3A9D41CB.Arn⟫"
+Lgtmoose-Coworker/SummaryFunctionF741E427 Runtime "nodejs24.x"
+Lgtmoose-Coworker/SummaryFunctionF741E427 VpcConfig {"SecurityGroupIds":["⟪GetAtt:WorkerSgD9B79631.GroupId⟫"],"SubnetIds":["⟪Ref:VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:VpcappSubnet2Subnet2449FB56⟫"]}
+Lgtmoose-Coworker/SummaryFunctionServiceRole3A9D41CB ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole","arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"]
+Lgtmoose-Coworker/SummaryFunctionServiceRole3A9D41CB trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
+Lgtmoose-Coworker/SummaryFunctionServiceRole3A9D41CB {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:ChatSecret7D481CD7⟫"}
+Lgtmoose-Coworker/SummaryFunctionServiceRole3A9D41CB {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}
+Lgtmoose-Coworker/SummaryFunctionServiceRoleDefaultPolicyD8564409 Roles ["⟪Ref:SummaryFunctionServiceRole3A9D41CB⟫"]
+Lgtmoose-Coworker/SummaryLogsE98BAF54 DeletionPolicy "Delete"
+Lgtmoose-Coworker/SummaryLogsE98BAF54 UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/SummarySchedule7B9DE6D9 Description "Posts the coworker's weekly spend summary."
+Lgtmoose-Coworker/SummarySchedule7B9DE6D9 FlexibleTimeWindow {"Mode":"OFF"}
+Lgtmoose-Coworker/SummarySchedule7B9DE6D9 ScheduleExpression "cron(0 9 ? * MON *)"
+Lgtmoose-Coworker/SummarySchedule7B9DE6D9 ScheduleExpressionTimezone "Etc/UTC"
+Lgtmoose-Coworker/SummarySchedule7B9DE6D9 State "ENABLED"
+Lgtmoose-Coworker/SummarySchedule7B9DE6D9 Target {"Arn":"⟪GetAtt:SummaryFunctionF741E427.Arn⟫","RetryPolicy":{"MaximumEventAgeInSeconds":86400,"MaximumRetryAttempts":2},"RoleArn":"⟪GetAtt:SchedulerRoleForTarget90107fD54805C5.Arn⟫"}
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 AlarmDescription "Coworker turns failed every attempt and are in the dead-letter queue."
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 ComparisonOperator "GreaterThanThreshold"
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 Dimensions [{"Name":"QueueName","Value":"⟪GetAtt:TurnDeadLetterQueue58BCF60B.QueueName⟫"}]
@@ -273,7 +305,7 @@ Lgtmoose-Coworker/TurnQueuePolicy45CD896E PolicyDocument {"Action":"sqs:*","Cond
 Lgtmoose-Coworker/TurnQueuePolicy45CD896E Queues ["⟪Ref:TurnQueueF39484FE⟫"]
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Architectures ["arm64"]
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/TurnWorker/Code⟫.zip"}
-Lgtmoose-Coworker/TurnWorkerBFD12EDF Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"auditRetentionDays\":365,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_HOST":"⟪GetAtt:DatabaseB269D8BB.Endpoint.Address⟫","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
+Lgtmoose-Coworker/TurnWorkerBFD12EDF Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"admins\":[],\"auditRetentionDays\":365,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_HOST":"⟪GetAtt:DatabaseB269D8BB.Endpoint.Address⟫","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Handler "index.handler"
 Lgtmoose-Coworker/TurnWorkerBFD12EDF LoggingConfig {"LogGroup":"⟪Ref:TurnWorkerLogs2CA7EAC8⟫"}
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Role "⟪GetAtt:TurnWorkerServiceRole6B0140E2.Arn⟫"

@@ -1,0 +1,122 @@
+import type pg from "pg";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  createSummaryHandler,
+  WEEKLY_SUMMARY_HEADING,
+  type SummaryDeps,
+} from "./summary-lambda.js";
+
+const now = new Date("2026-12-11T00:00:00.000Z");
+
+const env = {
+  COWORKER_DATABASE_SECRET_ARN: "arn:db",
+  COWORKER_DATABASE_NAME: "coworker",
+  COWORKER_CHAT_SECRET_ARN: "arn:chat",
+};
+
+/** A pool that answers the spend report: $30 settled, with one channel and one person. */
+function deps(config: unknown, options: { post?: "fail"; chat?: string } = {}) {
+  const posts: { token: string; method: string; body: Record<string, unknown> }[] = [];
+  const reads: string[] = [];
+  let ended = false;
+  const all: SummaryDeps = {
+    env: { ...env, COWORKER_CONFIG: JSON.stringify(config) },
+    readSecret: async (arn) => {
+      reads.push(arn);
+      return arn === "arn:db"
+        ? JSON.stringify({ host: "db", port: 5432, username: "u", password: "p" })
+        : (options.chat ??
+            JSON.stringify({ slack: { botToken: "xoxb-secret-value", botUserId: "UBOT" } }));
+    },
+    makePool: () =>
+      ({
+        on: () => undefined,
+        query: async (text: string) => {
+          if (text.includes("count(*)")) {
+            return {
+              rows: [{ period: "2026-12", as_of: now, settled: 30, open: null, turns: "12" }],
+            };
+          }
+          if (text.includes("group by workspace_id, channel_id")) {
+            return { rows: [{ workspace_id: "T1", channel_id: "C-general", cost_usd: 30 }] };
+          }
+          return { rows: [{ workspace_id: "T1", user_id: "U-ana", cost_usd: 30 }] };
+        },
+        end: async () => {
+          ended = true;
+        },
+      }) as unknown as pg.Pool,
+    slackCall:
+      (token) =>
+      async <T extends Record<string, unknown>>(
+        method: string,
+        body: Readonly<Record<string, unknown>>,
+      ) => {
+        if (options.post === "fail") throw new Error("channel_not_found");
+        posts.push({ token, method, body: { ...body } });
+        return { ok: true } as unknown as T;
+      },
+  };
+  return { all, posts, reads, ended: () => ended };
+}
+
+describe("createSummaryHandler (NIC-1634)", () => {
+  it("posts the month's report, with the top channels and people, to the alert channel", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { all, posts, ended } = deps({ monthlyCapUsd: 100, alertChannel: "C0ALERTS" });
+    await expect(createSummaryHandler(all)()).resolves.toEqual({ posted: true });
+    expect(posts).toHaveLength(1);
+    const post = posts[0]!;
+    expect(post.token).toBe("xoxb-secret-value");
+    expect(post.method).toBe("chat.postMessage");
+    expect(post.body.channel).toBe("C0ALERTS");
+    const text = post.body.text as string;
+    expect(
+      text.startsWith(`${WEEKLY_SUMMARY_HEADING}\n*The coworker's spend for December 2026*`),
+    ).toBe(true);
+    expect(text).toContain("Used $30.00 of the $100.00 monthly limit (30%).");
+    expect(text).toContain("12 turns, about $3.00 a day.");
+    expect(text).toContain("<#C-general> $30.00");
+    expect(text).toContain("<@U-ana> $30.00");
+    expect(ended()).toBe(true);
+    log.mockRestore();
+  });
+
+  it("only logs the report when no alert channel is set, and never reads the chat secret", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { all, posts, reads } = deps({ monthlyCapUsd: 100 });
+    await expect(createSummaryHandler(all)()).resolves.toEqual({ posted: false });
+    expect(posts).toEqual([]);
+    expect(reads).toEqual(["arn:db"]);
+    expect(log).toHaveBeenCalledWith(
+      "coworker: weekly spend summary (no alertChannel set)",
+      expect.objectContaining({ text: expect.stringContaining("Used $30.00") }),
+    );
+    log.mockRestore();
+  });
+
+  it("throws when the post fails, so Lambda retries the run", async () => {
+    const { all, ended } = deps({ monthlyCapUsd: 100, alertChannel: "C0ALERTS" }, { post: "fail" });
+    await expect(createSummaryHandler(all)()).rejects.toThrow(/channel_not_found/);
+    expect(ended()).toBe(true);
+  });
+
+  it("throws without a bot token, never quoting the secret", async () => {
+    const { all } = deps(
+      { monthlyCapUsd: 100, alertChannel: "C0ALERTS" },
+      { chat: JSON.stringify({ slack: { signingSecret: "s3cret-value" } }) },
+    );
+    const error = await createSummaryHandler(all)().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/no slack.botToken/);
+    expect((error as Error).message).not.toContain("s3cret-value");
+  });
+
+  it("throws when its environment is incomplete", async () => {
+    const { all } = deps({ monthlyCapUsd: 100 });
+    await expect(
+      createSummaryHandler({ ...all, env: { ...all.env, COWORKER_CHAT_SECRET_ARN: undefined } })(),
+    ).rejects.toThrow(/must be set/);
+  });
+});

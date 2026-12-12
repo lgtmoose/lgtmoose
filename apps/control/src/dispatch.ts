@@ -11,6 +11,7 @@ import {
   type InstallationRepositoryRef,
   type ReviewJob,
 } from "@lgtmoose/core";
+import type { TenantGateDecision } from "@lgtmoose/db";
 import { z } from "zod";
 import {
   asksFor,
@@ -23,6 +24,7 @@ import {
   type WorkflowJob,
   withoutConversation,
 } from "./job.js";
+import { logTenantGateDrop } from "./log.js";
 import type { ChecksWaitStore } from "./ports.js";
 
 /**
@@ -114,6 +116,7 @@ const commitStatusSchema = z.object({
   kind: z.literal("commit_status"),
   deliveryId: z.string().min(1),
   installationId: z.number().int().positive(),
+  tenantId: workflowJobSchema.shape.tenantId,
   repo: workflowJobSchema.shape.repo,
   sha: z.string().regex(COMMIT_SHA),
   receivedAt: z.iso.datetime(),
@@ -389,6 +392,16 @@ export interface DispatchDeps {
    * `installation` or `installation_repositories` lifecycle jobs.
    */
   installations?: InstallationProvisioningStore;
+  /** Multi-tenant Cloud mode (`MULTI_TENANT=true`): gates by active tenant and scopes DB stores. */
+  multiTenant?: boolean;
+  /** Resolves and gates a GitHub App installation (+ optional repo) to an active tenant. */
+  resolveTenant?(installationId: number, repo?: string): Promise<TenantGateDecision>;
+  /** Returns a `DispatchStore` scoped to `tenantId`. */
+  storeForTenant?(tenantId: string): DispatchStore;
+  /** Returns a `ChecksWaitStore` scoped to `tenantId`. */
+  checksWaitsForTenant?(tenantId: string): NonNullable<DispatchDeps["checksWaits"]>;
+  /** Injectable clock for metrics/tests. */
+  now?: () => Date;
   log(message: string, fields?: Record<string, unknown>): void;
 }
 
@@ -1051,6 +1064,7 @@ async function statusJob(deps: DispatchDeps, job: CommitStatusJob): Promise<Disp
           kind: "pr_checks",
           deliveryId: job.deliveryId,
           installationId: job.installationId,
+          ...(job.tenantId === undefined ? {} : { tenantId: job.tenantId }),
           repo: job.repo,
           prNumber,
           headSha: job.sha,
@@ -1181,8 +1195,36 @@ export async function dispatch(
   deps: DispatchDeps,
   job: DispatchJob | CommitStatusJob | InstallationLifecycleJob,
 ): Promise<DispatchResult> {
-  if (job.kind === "commit_status") return statusJob(deps, job);
   if (isInstallationLifecycleJob(job)) return installationJob(deps, job);
+  if (deps.multiTenant === true) {
+    if (deps.resolveTenant === undefined) {
+      throw new Error("Multi-tenant dispatch requires resolveTenant.");
+    }
+    const decision = await deps.resolveTenant(job.installationId, job.repo);
+    if (!decision.allowed) {
+      logTenantGateDrop((message, fields) => deps.log(message, fields), {
+        component: "dispatcher",
+        reason: decision.reason,
+        installationId: job.installationId,
+        repo: job.repo,
+        deliveryId: job.deliveryId,
+        ...(decision.tenantId === undefined ? {} : { tenantId: decision.tenantId }),
+        ...(decision.status === undefined ? {} : { status: decision.status }),
+        ...(deps.now === undefined ? {} : { timestamp: deps.now().getTime() }),
+      });
+      return { action: "ignored", reason: decision.reason };
+    }
+    const tenantId = decision.tenantId;
+    deps = {
+      ...deps,
+      store: deps.storeForTenant === undefined ? deps.store : deps.storeForTenant(tenantId),
+      ...(deps.checksWaitsForTenant === undefined
+        ? {}
+        : { checksWaits: deps.checksWaitsForTenant(tenantId) }),
+    };
+    job = { ...job, tenantId };
+  }
+  if (job.kind === "commit_status") return statusJob(deps, job);
   switch (job.kind) {
     case "comment":
     case "review":
@@ -1333,10 +1375,11 @@ function dispatchedLogFields(
       lifecycleAction: job.action,
     };
   }
+  const tenant = job.tenantId === undefined ? {} : { tenantId: job.tenantId };
   if (job.kind === "commit_status") {
-    return { repo: job.repo, sha: job.sha };
+    return { ...tenant, repo: job.repo, sha: job.sha };
   }
-  return { repo: job.repo, prNumber: job.prNumber };
+  return { ...tenant, repo: job.repo, prNumber: job.prNumber };
 }
 
 /**

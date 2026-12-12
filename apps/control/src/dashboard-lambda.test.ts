@@ -61,6 +61,22 @@ describe("the dashboard's environment", () => {
       ],
     });
   });
+
+  it("allows empty or omitted ALLOWED_ORGS when MULTI_TENANT is true, and requires it otherwise", () => {
+    const withoutAllowed = { ...env, ALLOWED_ORGS: undefined };
+    expect(readDashboardEnv(withoutAllowed)).toEqual({ missing: ["ALLOWED_ORGS"] });
+    expect(readDashboardEnv({ ...env, ALLOWED_ORGS: " , " })).toEqual({
+      missing: ["ALLOWED_ORGS"],
+    });
+    expect(readDashboardEnv({ ...withoutAllowed, MULTI_TENANT: "true" })).toMatchObject({
+      allowedOrgs: [],
+      multiTenant: true,
+    });
+    expect(readDashboardEnv({ ...env, ALLOWED_ORGS: "", MULTI_TENANT: "true" })).toMatchObject({
+      allowedOrgs: [],
+      multiTenant: true,
+    });
+  });
 });
 
 describe("the person-token client", () => {

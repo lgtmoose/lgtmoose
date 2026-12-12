@@ -5,6 +5,12 @@ export {
   type SlackResponse,
 } from "./handler.js";
 export {
+  handleSlackCommands,
+  spendReportText,
+  SPEND_HELP_TEXT,
+  type SlackCommandDeps,
+} from "./commands.js";
+export {
   readSlackInteraction,
   STOP_ACTION_ID,
   type SlackInteractionAction,

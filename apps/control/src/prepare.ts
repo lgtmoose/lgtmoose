@@ -443,6 +443,8 @@ export interface PrepareOutput {
    * to every prepare step's output (`runCommand`).
    */
   staggerSeconds?: number;
+  /** Tenant ID scoping downstream Step Functions steps in multi-tenant mode. */
+  tenantId?: string;
 }
 
 /** What a batch does, for whether it may run on the PR author's own token. */

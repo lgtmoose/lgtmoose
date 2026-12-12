@@ -55,8 +55,13 @@ const WORKER_HANDLER = join(REPO_ROOT, "apps/coworker/src/worker-lambda.ts");
 const MIGRATE_HANDLER = join(REPO_ROOT, "apps/coworker/src/migrate-lambda.ts");
 const CHAT_HANDLER = join(REPO_ROOT, "apps/coworker/src/chat-lambda.ts");
 const PRUNE_HANDLER = join(REPO_ROOT, "apps/coworker/src/prune-lambda.ts");
+const SUMMARY_HANDLER = join(REPO_ROOT, "apps/coworker/src/summary-lambda.ts");
 /** The paths Slack calls (`CHAT_ROUTES` in apps/coworker/src/chat-lambda.ts). */
-const SLACK_ROUTES = { events: "/slack/events", interactions: "/slack/interactions" } as const;
+const SLACK_ROUTES = {
+  events: "/slack/events",
+  interactions: "/slack/interactions",
+  commands: "/slack/commands",
+} as const;
 /** The coworker's own migrations (the turn queue's tables), apart from the reviewer's. */
 export const COWORKER_MIGRATIONS_DIR = join(REPO_ROOT, "apps/coworker/migrations");
 
@@ -330,6 +335,7 @@ export class CoworkerStack extends Stack {
         ...databaseEnvironment,
         COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
         COWORKER_TURN_QUEUE_URL: this.turnQueue.queueUrl,
+        COWORKER_CONFIG: JSON.stringify(props.config),
       },
       logGroup: new LogGroup(this, "ChatEndpointLogs", {
         retention: props.logRetention,
@@ -370,10 +376,38 @@ export class CoworkerStack extends Stack {
       target: new LambdaInvoke(prune, { retryAttempts: 2 }),
     });
 
+    // The weekly spend summary (NIC-1634): the month's spend report, with the top channels and
+    // people, posted to `coworker.alertChannel` each Monday morning (UTC). It runs beside the
+    // worker, which reaches Slack through the NAT. A run that throws is retried by Lambda.
+    const summary = lgtmooseFunction(this, "SummaryFunction", {
+      entry: SUMMARY_HANDLER,
+      timeout: Duration.minutes(1),
+      vpc: this.vpc,
+      vpcSubnets: { subnetGroupName: "app" },
+      securityGroups: [workerSecurityGroup],
+      environment: {
+        ...databaseEnvironment,
+        COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
+        COWORKER_CONFIG: JSON.stringify(props.config),
+      },
+      logGroup: new LogGroup(this, "SummaryLogs", {
+        retention: props.logRetention,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }),
+    });
+    databaseSecret.grantRead(summary);
+    this.chatSecret.grantRead(summary);
+    summary.node.addDependency(this.migrations);
+    new Schedule(this, "SummarySchedule", {
+      description: "Posts the coworker's weekly spend summary.",
+      schedule: ScheduleExpression.cron({ minute: "0", hour: "9", weekDay: "MON" }),
+      target: new LambdaInvoke(summary, { retryAttempts: 2 }),
+    });
+
     // Slack signs each request, and the endpoint refuses any it can't verify; the throttle caps
     // what unsigned traffic can cost.
     const api = new HttpApi(this, "ChatApi", {
-      description: "LGTMoose coworker: Slack events and interactivity",
+      description: "LGTMoose coworker: Slack events, interactivity and commands",
       createDefaultStage: false,
     });
     new HttpStage(this, "ChatApiStage", {
@@ -393,6 +427,10 @@ export class CoworkerStack extends Stack {
     new CfnOutput(this, "SlackInteractionsUrl", {
       value: `${api.apiEndpoint}${SLACK_ROUTES.interactions}`,
       description: "The Slack app's Interactivity request URL.",
+    });
+    new CfnOutput(this, "SlackCommandsUrl", {
+      value: `${api.apiEndpoint}${SLACK_ROUTES.commands}`,
+      description: "The request URL of the Slack app's /coworker slash command.",
     });
   }
 }

@@ -2600,3 +2600,146 @@ describe("installation lifecycle jobs (NIC-1548)", () => {
     expect(failed).toEqual({ batchItemFailures: [{ itemIdentifier: "m-1" }] });
   });
 });
+
+describe("dispatch multi-tenant gating and scoping (NIC-1561)", () => {
+  const TENANT_A = "11111111-1111-4111-8111-111111111111";
+
+  it("drops unknown, inactive, and disabled-repo deliveries cleanly with TenantGateDropped EMF metric", async () => {
+    const f = fakeDeps();
+    f.deps.multiTenant = true;
+    f.deps.now = () => new Date("2026-12-11T12:00:00Z");
+    f.deps.resolveTenant = async (installationId, repo) => {
+      if (installationId === 1001) return { allowed: false, reason: "unknown_installation" };
+      if (installationId === 1002) {
+        return {
+          allowed: false,
+          reason: "inactive_tenant",
+          tenantId: TENANT_A,
+          status: "suspended",
+        };
+      }
+      if (repo === "acme/disabled") {
+        return {
+          allowed: false,
+          reason: "repository_disabled",
+          tenantId: TENANT_A,
+          status: "trial",
+        };
+      }
+      return { allowed: true, tenantId: TENANT_A, status: "active" };
+    };
+
+    const batch = await dispatchBatch(f.deps, [
+      {
+        messageId: "m-unknown",
+        body: JSON.stringify(job({ installationId: 1001, deliveryId: "d-unk" })),
+        attributes: { MessageGroupId: "acme/shop#1" },
+      },
+      {
+        messageId: "m-suspended",
+        body: JSON.stringify(job({ installationId: 1002, deliveryId: "d-susp" })),
+        attributes: { MessageGroupId: "acme/shop#2" },
+      },
+      {
+        messageId: "m-disabled",
+        body: JSON.stringify(
+          job({ installationId: 1003, repo: "acme/disabled", deliveryId: "d-dis" }),
+        ),
+        attributes: { MessageGroupId: "acme/disabled#1" },
+      },
+    ]);
+
+    expect(batch).toEqual({ batchItemFailures: [] });
+    expect(f.deadLettered).toEqual([]);
+    expect(f.executions.size).toBe(0);
+    expect(f.forwarded).toEqual([]);
+    expect(f.logs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message: "tenant gate dropped delivery",
+          fields: expect.objectContaining({
+            Component: "dispatcher",
+            Reason: "unknown_installation",
+            installationId: 1001,
+          }),
+        }),
+        expect.objectContaining({
+          message: "tenant gate dropped delivery",
+          fields: expect.objectContaining({
+            Component: "dispatcher",
+            Reason: "inactive_tenant",
+            installationId: 1002,
+            tenantId: TENANT_A,
+            tenantStatus: "suspended",
+          }),
+        }),
+        expect.objectContaining({
+          message: "tenant gate dropped delivery",
+          fields: expect.objectContaining({
+            Component: "dispatcher",
+            Reason: "repository_disabled",
+            installationId: 1003,
+            repo: "acme/disabled",
+            tenantId: TENANT_A,
+          }),
+        }),
+      ]),
+    );
+  });
+
+  it("scopes stores per tenant and threads tenantId into WorkflowInput, statusJob, and conversation", async () => {
+    const f = fakeDeps();
+    const scopedCalls: string[] = [];
+    const tenantWaitsCalls: string[] = [];
+    f.deps.multiTenant = true;
+    f.deps.resolveTenant = async () => ({
+      allowed: true,
+      tenantId: TENANT_A,
+      status: "trial",
+    });
+    f.deps.storeForTenant = (tenantId) => {
+      scopedCalls.push(tenantId);
+      return f.deps.store;
+    };
+    f.deps.checksWaitsForTenant = (tenantId) => {
+      tenantWaitsCalls.push(tenantId);
+      return {
+        get: async (_repo, number) =>
+          number === 12 ? { headSha: NEW, since: new Date(T1), state: "pending" } : undefined,
+        byHead: async () => [12],
+      };
+    };
+
+    await dispatch(f.deps, job({ installationId: 2001 }));
+    expect(scopedCalls).toEqual([TENANT_A]);
+    expect([...f.executions.values()][0]?.input).toMatchObject({ tenantId: TENANT_A });
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+
+    const forwardedJobs: unknown[] = [];
+    f.deps.conversation = {
+      send: async (forwardedJob) => {
+        forwardedJobs.push(forwardedJob);
+      },
+    };
+    await dispatch(f.deps, job({ kind: "comment", commentId: 9, installationId: 2001 }));
+    expect(forwardedJobs[0]).toMatchObject({
+      kind: "comment",
+      tenantId: TENANT_A,
+    });
+
+    await dispatch(f.deps, {
+      kind: "commit_status",
+      deliveryId: "d-status",
+      installationId: 2001,
+      repo: "acme/shop",
+      sha: NEW,
+      receivedAt: T3,
+    });
+    expect(tenantWaitsCalls).toEqual([TENANT_A, TENANT_A, TENANT_A]);
+    expect([...f.executions.values()][1]?.input).toMatchObject({
+      kind: "pr_checks",
+      prNumber: 12,
+      tenantId: TENANT_A,
+    });
+  });
+});

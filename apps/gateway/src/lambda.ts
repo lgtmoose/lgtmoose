@@ -30,6 +30,9 @@ const app = createApp(
     queue: sqsJobQueue({ client: new SQSClient({}), queueUrl: requiredEnv("JOB_QUEUE_URL") }),
     allowedOrgs: parseAllowedOrgs(process.env.ALLOWED_ORGS, { allowEmpty: cloudInstallations }),
     ...(cloudInstallations ? { cloudInstallations: true } : {}),
+    log: (message, fields) => {
+      process.stdout.write(`${JSON.stringify({ message, ...fields })}\n`);
+    },
   },
 );
 

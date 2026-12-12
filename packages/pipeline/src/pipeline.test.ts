@@ -224,7 +224,7 @@ describe("runReview", () => {
     expect(report.inline).toEqual([finding()]);
     expect(report.decision).toMatchObject({ event: "REQUEST_CHANGES", label: "needs-work" });
     expect(report.summary).toContain("Changes requested");
-    expect(report.summary).toContain("needs\\-work");
+    expect(report.summary).toContain("needs-work");
   });
 
   it("links a finding to the failing check it explains, and redacts the check's text (NIC-1240)", async () => {
@@ -343,7 +343,7 @@ describe("runReview", () => {
     expect(report.complete).toBe(false);
     expect(report.decision).toMatchObject({ event: "COMMENT", holds: ["incomplete"] });
     expect(report.summary).toContain("dependency changes in lockfiles need a person");
-    expect(report.summary).toContain("evil\\.example\\.com");
+    expect(report.summary).toContain("evil.example.com");
   });
 
   it("skips the decision when the head moved during the run", async () => {
@@ -351,7 +351,7 @@ describe("runReview", () => {
     const report = await runReview(d, OPTIONS);
     expect(report.decision).toMatchObject({ outcome: "skipped", label: undefined });
     expect(report.summary).toContain("unchanged (the review is for an older commit)");
-    expect(report.summary).toContain("the PR\\'s head moved during the run");
+    expect(report.summary).toContain("the PR's head moved during the run");
   });
 
   it("sends the part every batch shares as the system prompt, to be cached", async () => {
@@ -849,7 +849,7 @@ describe("prepareReview and finishReview with earlier runs", () => {
     });
     expect(report.ticketGaps).toBe(2);
     expect(report.decision.counts.should_fix).toBe(2);
-    expect(report.summary).toContain("ENG\\-1");
+    expect(report.summary).toContain("ENG-1");
     expect(report.summary).toContain("Partly covered");
     expect(report.summary).toContain("2 core requirements look missing");
     expect(report.summary).toContain("This repository is public");
@@ -912,7 +912,7 @@ describe("prepareReview and finishReview with earlier runs", () => {
     });
     expect(report.decision.event).toBe("COMMENT");
     expect(report.decision.holds).toContain("prompt_injection");
-    expect(report.summary).toContain("in ticket ENG\\-1");
+    expect(report.summary).toContain("in ticket ENG-1");
     expect(report.summary).toContain("in a linked ticket");
     expect(report.summary).toContain("Covered");
   });
@@ -949,7 +949,7 @@ describe("prepareReview and finishReview with earlier runs", () => {
     const report = await finishReview(repo, prepared, [], headSha);
     expect(report.summary).toContain("No longer changed by the PR");
     // Escaped as Markdown text: it's PR content.
-    expect(report.summary).toContain("i \\< items\\.length \\- 1");
+    expect(report.summary).toContain("i \\< items.length - 1");
   });
 
   it("carries an unposted run's findings for files whose blob didn't change", async () => {

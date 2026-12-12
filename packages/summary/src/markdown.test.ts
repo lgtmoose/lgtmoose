@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { clip, codeText, inline, inlineWithCode, link, paragraphs } from "./markdown.js";
+import {
+  clip,
+  codeSpan,
+  codeText,
+  inline,
+  inlineWithCode,
+  link,
+  paragraphs,
+  proseWithCode,
+} from "./markdown.js";
 
 const J = "\u2060";
 
@@ -29,7 +38,7 @@ describe("codeText", () => {
 describe("inline", () => {
   it("makes table-breaking, HTML and formatting characters literal", () => {
     expect(inline("a | b <details> **x** [l](u) `c`")).toBe(
-      "a \\| b \\<details\\> \\*\\*x\\*\\* \\[l\\]\\(u\\) \\`c\\`",
+      "a \\| b \\<details\\> \\*\\*x\\*\\* \\[l\\](u) \\`c\\`",
     );
   });
 
@@ -39,12 +48,12 @@ describe("inline", () => {
 
   it("stops bare URLs and www. addresses from becoming links", () => {
     expect(inline("see https://evil.example/x or www.evil.example")).toBe(
-      `see https\\:${J}\\/\\/evil\\.example\\/x or www\\.${J}evil\\.example`,
+      `see https\\:${J}\\/\\/evil.example/x or www\\.${J}evil.example`,
     );
   });
 
   it("removes bidi controls", () => {
-    expect(inline("src/a\u202Esj.ts")).toBe("src\\/asj\\.ts");
+    expect(inline("src/a\u202Esj.ts")).toBe("src/asj.ts");
   });
 
   it("puts everything on one line", () => {
@@ -55,7 +64,7 @@ describe("inline", () => {
 describe("inlineWithCode", () => {
   it("keeps code spans as code and escapes the rest like inline", () => {
     expect(inlineWithCode("Call `getUser(id)` before `save()`.")).toBe(
-      "Call `getUser(id)` before `save()`\\.",
+      "Call `getUser(id)` before `save()`.",
     );
     expect(inlineWithCode("no code, a.b(c)")).toBe(inline("no code, a.b(c)"));
   });
@@ -98,23 +107,221 @@ describe("inlineWithCode", () => {
 
   it("escapes text right next to a span, links and mentions included", () => {
     expect(inlineWithCode("`x`@octocat https://evil.example `y`www.evil.example")).toBe(
-      `\`x\`\\@${J}octocat https\\:${J}\\/\\/evil\\.example \`y\`www\\.${J}evil\\.example`,
+      `\`x\`\\@${J}octocat https\\:${J}\\/\\/evil.example \`y\`www\\.${J}evil.example`,
     );
     // A backslash before a span stays a literal backslash; the span still opens.
     expect(inlineWithCode("a\\`b`")).toBe("a\\\\`b`");
   });
 });
 
+describe("proseWithCode", () => {
+  it("keeps a span with a | in it as code, outside a table", () => {
+    expect(proseWithCode("`a|b` c")).toBe("`a|b` c");
+    // The backticks after it still pair up right (a real review had them inside out).
+    expect(proseWithCode("Use `a || b`, not `a ?? b`, when `x` is 0.")).toBe(
+      "Use `a || b`, not `a ?? b`, when `x` is 0.",
+    );
+  });
+
+  it("escapes the rest like inline", () => {
+    expect(proseWithCode("`a|b` then a | b @x")).toBe(`\`a|b\` then a \\| b \\@${J}x`);
+    expect(proseWithCode("no code, a.b(c)")).toBe(inline("no code, a.b(c)"));
+  });
+});
+
 describe("paragraphs", () => {
   it("keeps paragraphs and line breaks but escapes each line", () => {
-    expect(paragraphs("# Title\n- item\n\n\n> quote")).toBe(
-      "\\#\u2060 Title\\\n\\- item\n\n\\> quote",
-    );
+    expect(paragraphs("# Title\nmore\n\n\n> quote")).toBe("\\#\u2060 Title\\\nmore\n\n\\> quote");
   });
 
   it("keeps code spans on each line as code", () => {
     expect(paragraphs("Use `a.b`.\n\nNot `@c` or @d.")).toBe(
-      `Use \`a.b\`\\.\n\nNot \`@c\` or \\@${J}d\\.`,
+      `Use \`a.b\`.\n\nNot \`@c\` or \\@${J}d.`,
+    );
+  });
+});
+
+describe("paragraphs lists", () => {
+  it("keeps a model-written list as a list, each item escaped as prose", () => {
+    expect(
+      paragraphs(
+        "Two problems:\n- `a || b` is never 0\n- the cache, see @x\n1. first <b>\n2. second\nThen more.",
+      ),
+    ).toBe(
+      "Two problems:\n\n- `a || b` is never 0\n- the cache, see " +
+        `\\@${J}x\n1. first \\<b\\>\n2. second\n\nThen more.`,
+    );
+  });
+
+  it("escapes a marker at the start of an item, so it can't nest a block", () => {
+    expect(paragraphs("- - nested")).toBe("- \\- nested");
+    expect(paragraphs("- # heading")).toBe(`- \\#${J} heading`);
+    expect(paragraphs("1. > quote")).toBe("1. \\> quote");
+    expect(paragraphs("- 2. inner")).toBe("- 2\\. inner");
+    expect(paragraphs("- [ ] task")).toBe("- \\[ \\] task");
+  });
+
+  it("escapes other line-start markers", () => {
+    expect(paragraphs("+ plus\n* star\n1) paren\n-dash\n---\n===")).toBe(
+      "\\+ plus\\\n\\* star\\\n1\\) paren\\\n\\-dash\\\n\\---\\\n\\===",
+    );
+  });
+});
+
+describe("codeSpan", () => {
+  it("shows a path as code, as written", () => {
+    expect(codeSpan("src/a_b.ts")).toBe("`src/a_b.ts`");
+    expect(codeSpan("docs/@team/#1.md")).toBe("`docs/@team/#1.md`");
+    expect(codeSpan("src/a" + RLO + "sj.ts")).toBe("`src/asj.ts`");
+  });
+
+  it("escapes text a span can't show: a backtick, blank, or a | in a table cell", () => {
+    expect(codeSpan("a`b <i>")).toBe("a\\`b \\<i\\>");
+    expect(codeSpan("  ")).toBe("");
+    expect(codeSpan("src/a|b.ts")).toBe("`src/a|b.ts`");
+    expect(codeSpan("src/a|b.ts", { table: true })).toBe("src/a\\|b.ts");
+  });
+});
+
+const RLO = String.fromCodePoint(0x202e);
+const BIDI = [
+  0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069, 0x200e, 0x200f, 0x61c,
+].map((code) => String.fromCodePoint(code));
+
+/** Text with the code spans an escaper kept taken out: GitHub reads nothing inside them. */
+function outsideCode(md: string): string {
+  let out = "";
+  for (let i = 0; i < md.length; i++) {
+    const char = md[i] ?? "";
+    if (char === "\\") {
+      out += md.slice(i, i + 2);
+      i += 1;
+    } else if (char === "`") {
+      const end = md.indexOf("`", i + 1);
+      // An unclosed backtick is a bug in itself: leave it in so the check below finds it.
+      if (end === -1) return out + md.slice(i);
+      i = end;
+    } else out += char;
+  }
+  return out;
+}
+
+/** The first character that can start Markdown and isn't backslash-escaped, if any. */
+function bareSyntax(md: string): string | undefined {
+  for (let i = 0; i < md.length; i++) {
+    const char = md[i] ?? "";
+    if (char === "\\") i += 1;
+    else if ("\\`*_[]<>|~&!$@#".includes(char)) return char;
+  }
+  return undefined;
+}
+
+/** A `|` that isn't backslash-escaped, inside code or not: it would split a table cell. */
+function barePipe(md: string): boolean {
+  for (let i = 0; i < md.length; i++) {
+    if (md[i] === "\\") i += 1;
+    else if (md[i] === "|") return true;
+  }
+  return false;
+}
+
+/** Untrusted text that tries each way into the comment's Markdown. */
+const HOSTILE = [
+  "@octocat please look, cc @org/team",
+  "fixes #123 and owner/repo#1, mail a@b.example",
+  "see https://evil.example/x and http://evil.example",
+  "www.evil.example WWW.EVIL.EXAMPLE _www.evil.example_ (www.evil.example)",
+  "<https://evil.example> <a@b.example>",
+  "[x](https://evil.example) [x][ref] [^1]",
+  "[ref]: https://evil.example",
+  "![img](https://evil.example/p.png)",
+  "<details><summary>x</summary>",
+  "</code><img src=x onerror=alert(1)> <!-- hidden -->",
+  "&lt;b&gt; &#64;octocat &#x202E; &amp;",
+  "a | b | c",
+  "| --- | --- |",
+  "```js\nevil()\n```",
+  "~~~\nx\n~~~",
+  "    indented code",
+  "# Heading\n## Two",
+  "Title\n===",
+  "Title\n---",
+  "> quote\n> [!WARNING]",
+  "***\n___\n- - -",
+  "+ item\n1) item\n- [ ] task\n- - nested\n1. > quoted\n- # h",
+  "*em* _em_ **strong** ~~strike~~",
+  "$x^2$ and\n$$\nmath\n$$",
+  "trailing backslash \\",
+  "\\`not code\\` \\@octocat",
+  "`ok` then `a || b` then @x and `x`@octocat",
+  "`` `nested` `` and `unclosed",
+  `src/a${RLO}sj.ts ${BIDI.join("")}`,
+];
+
+const ESCAPERS: [string, (text: string) => string][] = [
+  ["inline", inline],
+  ["inlineWithCode", inlineWithCode],
+  ["proseWithCode", proseWithCode],
+  ["paragraphs", paragraphs],
+  ["codeSpan", (text) => codeSpan(text)],
+  ["codeSpan in a table", (text) => codeSpan(text, { table: true })],
+];
+
+describe("untrusted text", () => {
+  it.each(ESCAPERS)(
+    "can't add mentions, references, links, images, HTML, entities or formatting (%s)",
+    (_, escape) => {
+      for (const text of HOSTILE) {
+        const out = outsideCode(escape(text));
+        expect({ text, bare: bareSyntax(out) }).toEqual({ text, bare: undefined });
+        // Each @ and # is escaped and followed by a word joiner, so GitHub doesn't link it.
+        expect(out).not.toMatch(new RegExp(`[@#](?!${J})`));
+        // Bare URLs and www. addresses are broken up the same way.
+        expect(out).not.toContain("://");
+        expect(out).not.toMatch(/www\./i);
+      }
+    },
+  );
+
+  it.each(ESCAPERS)(
+    "can't start a heading, quote, list, rule or code block (%s)",
+    (name, escape) => {
+      for (const text of HOSTILE) {
+        for (const line of escape(text).split("\n")) {
+          // paragraphs keeps the model's own list items; what follows the marker is still checked.
+          const rest = name === "paragraphs" ? line.replace(/^(?:- |\d{1,9}\. )/, "") : line;
+          expect({ text, line: rest }).not.toEqual({
+            text,
+            line: expect.stringMatching(/^(?:\s|[-+=*>#_~]|``|\d{1,9}[.)])/),
+          });
+        }
+      }
+    },
+  );
+
+  it.each(ESCAPERS)("has no bidi controls (%s)", (_, escape) => {
+    for (const text of HOSTILE) {
+      for (const char of BIDI) expect(escape(text)).not.toContain(char);
+    }
+  });
+
+  it.each(
+    ESCAPERS.filter(
+      ([name]) => name !== "paragraphs" && name !== "proseWithCode" && name !== "codeSpan",
+    ),
+  )("can't split a table cell, even inside code (%s)", (_, escape) => {
+    for (const text of HOSTILE) expect(barePipe(escape(text))).toBe(false);
+  });
+
+  it("keeps the joiners where they were", () => {
+    expect(inline("@a #1 x://y www.z")).toBe(`\\@${J}a \\#${J}1 x\\:${J}\\/\\/y www\\.${J}z`);
+    // Also a www. right after a word character, which GitHub can still link.
+    expect(inline("_www.evil.example")).toBe(`\\_www\\.${J}evil.example`);
+  });
+
+  it("leaves punctuation that starts nothing alone", () => {
+    expect(inline("Don't call f(x) on src/a.b-c.ts: it's \"slow\", 1-2 s.")).toBe(
+      "Don't call f(x) on src/a.b-c.ts: it's \"slow\", 1-2 s.",
     );
   });
 });
@@ -129,7 +336,7 @@ describe("clip", () => {
 describe("link", () => {
   it("links http(s) URLs only", () => {
     expect(link("NIC-1", "https://linear.app/x/issue/NIC-1")).toBe(
-      "[NIC\\-1](https://linear.app/x/issue/NIC-1)",
+      "[NIC-1](https://linear.app/x/issue/NIC-1)",
     );
     expect(link("x", "javascript:alert(1)")).toBe("x");
     expect(link("x", "not a url")).toBe("x");

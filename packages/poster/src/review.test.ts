@@ -7,7 +7,7 @@ describe("formatComment", () => {
   it("shows severity, title, body and a suggestion", () => {
     const text = formatComment(finding({ suggestion: "  for (const item of items) {" }));
     expect(text).toBe(
-      "**Blocking:** Off by one\n\nThe loop skips the last item\\.\n\n```suggestion\n  for (const item of items) {\n```",
+      "**Blocking:** Off by one\n\nThe loop skips the last item.\n\n```suggestion\n  for (const item of items) {\n```",
     );
   });
 
@@ -28,7 +28,19 @@ describe("formatComment", () => {
       }),
     );
     expect(text).toBe(
-      "**Blocking:** `total()` skips the last item\n\nThe loop in `sum(items)` stops at `items.length - 1`\\.\\\nAn unclosed \\` then \\@\u2060admin\\.",
+      "**Blocking:** `total()` skips the last item\n\nThe loop in `sum(items)` stops at `items.length - 1`.\\\nAn unclosed \\` then \\@\u2060admin.",
+    );
+  });
+
+  it("keeps a code span with a | in it as code, and the body's list as a list (NIC-1637)", () => {
+    const text = formatComment(
+      finding({
+        title: "`a || b` treats 0 as missing",
+        body: "Two places:\n- `src/a.ts` uses `x || 1`, see @admin\n- the cache.\nUse `??`.",
+      }),
+    );
+    expect(text).toBe(
+      "**Blocking:** `a || b` treats 0 as missing\n\nTwo places:\n\n- `src/a.ts` uses `x || 1`, see \\@\u2060admin\n- the cache.\n\nUse `??`.",
     );
   });
 
@@ -67,8 +79,28 @@ describe("buildReview", () => {
       expect.objectContaining({ path: "src/total.ts", line: 9, side: "RIGHT" }),
     ]);
     expect(review.inBody.map((f) => f.title)).toEqual(["Elsewhere", "Far away"]);
-    expect(review.body).toContain("src\\/total\\.ts:120");
-    expect(review.body).toContain("src\\/total\\.ts:2");
+    expect(review.body).toContain("`src/total.ts`:120");
+    expect(review.body).toContain("`src/total.ts`:2");
+  });
+
+  it("keeps a body finding's list inside its list item (NIC-1637)", () => {
+    const review = buildReview({
+      event: "COMMENT",
+      inline: [],
+      outsideDiff: [
+        finding({
+          severity: "should_fix",
+          line: 2,
+          title: "Elsewhere",
+          body: "Two:\n- one\n- two",
+        }),
+      ],
+      files,
+      nitCap: 10,
+    });
+    expect(review.body).toContain(
+      "- `src/total.ts`:2: **Should fix:** Elsewhere\n\n  Two:\n\n  - one\n  - two",
+    );
   });
 
   it("puts a finding on a file outside the PR into the body", () => {
@@ -202,6 +234,6 @@ describe("buildReview", () => {
     const retry = withCommentsInBody(review);
     expect(retry.comments).toEqual([]);
     expect(retry.inBody).toHaveLength(1);
-    expect(retry.body).toContain("src\\/total\\.ts:9");
+    expect(retry.body).toContain("`src/total.ts`:9");
   });
 });

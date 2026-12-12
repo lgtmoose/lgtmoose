@@ -2,6 +2,7 @@ import { ECSClient } from "@aws-sdk/client-ecs";
 import { PricingClient } from "@aws-sdk/client-pricing";
 import { SFNClient } from "@aws-sdk/client-sfn";
 import { SQSClient } from "@aws-sdk/client-sqs";
+import { normalizeTenantId } from "@lgtmoose/pipeline";
 import { awsControlDeps } from "./aws.js";
 import { sqsJobQueue } from "./conversation-aws.js";
 import { currentTaskArn, taskStatus, taskTimes } from "./ecs.js";
@@ -19,6 +20,21 @@ import { runCommand } from "./run.js";
 import { RUNTIME_READS, batchProviders, chainWith, readRuntimeFile } from "./runtime-settings.js";
 import { cachedHourlyUsd, fargatePrices } from "./verify-compute.js";
 
+function readJobTenantId(raw: string | undefined): string | undefined {
+  if (!raw?.trim()) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || !("tenantId" in parsed)) return undefined;
+  const value = (parsed as { tenantId?: unknown }).tenantId;
+  return typeof value === "string" && value.trim() !== ""
+    ? normalizeTenantId(value.trim())
+    : undefined;
+}
+
 /**
  * Entry point of the control task. The review state machine starts it once per step, with
  * `LGTMOOSE_COMMAND` (prepare, post or fail) and the step's inputs as container overrides.
@@ -30,6 +46,14 @@ async function main(): Promise<void> {
     throw new Error(`Missing environment variables: ${env.missing.join(", ")}`);
   }
   const command = readCommand(process.env);
+  const envTenant = process.env.LGTMOOSE_TENANT_ID?.trim();
+  const tenantId =
+    (envTenant ? normalizeTenantId(envTenant) : undefined) ??
+    ("job" in command ? readJobTenantId(command.job) : undefined) ??
+    readJobTenantId(process.env.LGTMOOSE_JOB);
+  if (env.multiTenant === true && tenantId === undefined) {
+    throw new Error("Multi-tenant control task requires tenantId.");
+  }
   const settings = readReviewSettings(process.env);
   const sfn = new SFNClient({});
   // The heartbeat clock started when the step scheduled the task: beat before the slow setup
@@ -59,6 +83,7 @@ async function main(): Promise<void> {
       ? { dashboardOriginParameter: process.env.LGTMOOSE_DASHBOARD_ORIGIN_PARAMETER.trim() }
       : {}),
     firstShared: firstSharedFor(settings.chain),
+    ...(tenantId === undefined ? {} : { tenantId }),
   });
   const ecs = new ECSClient({});
   // The Pricing API's endpoint is in us-east-1, whatever the deployment's region.
@@ -100,6 +125,7 @@ async function main(): Promise<void> {
         batchStaggerSeconds: deps.runtime.batchStaggerSeconds,
         ...(settings.chain === undefined ? {} : { chain: chainWith(settings.chain, deps.runtime) }),
       },
+      tenantId,
     );
   } finally {
     await deps.close();

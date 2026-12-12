@@ -13,6 +13,7 @@ import {
 import {
   batchInputSchema,
   batchOutputSchema,
+  isTenantKeyId,
   runKeys,
   scanText,
   type BatchInput,
@@ -112,6 +113,7 @@ export const MAX_PROPOSED = 50;
 export const bootstrapJobSchema = z.object({
   bootstrapId: z.uuid(),
   installationId: z.number().int().positive(),
+  tenantId: z.string().refine(isTenantKeyId, "not a tenant ID").optional(),
   repo: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "use owner/name"),
 });
 

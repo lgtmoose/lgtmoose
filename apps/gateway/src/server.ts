@@ -71,6 +71,9 @@ const app = createApp(
     queue,
     allowedOrgs,
     ...(cloudInstallations ? { cloudInstallations: true } : {}),
+    log: (message, fields) => {
+      process.stdout.write(`${JSON.stringify({ message, ...fields })}\n`);
+    },
   },
 );
 // Express 5 calls this on failure too, with the error, so it reports success only when listening.

@@ -10,7 +10,12 @@ import {
   type RuntimeConfig,
 } from "@lgtmoose/config";
 import { isInstallationLifecycleJob } from "@lgtmoose/core";
-import { DEFAULT_TENANT_ID, readSettingOverrides } from "@lgtmoose/db";
+import {
+  DEFAULT_TENANT_ID,
+  readSettingOverrides,
+  resolveTenantForInstallation,
+  type TenantGateDecision,
+} from "@lgtmoose/db";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { scopeArtifactKey } from "@lgtmoose/pipeline";
 import { appJwt, GitHubClient, installationTokenProvider } from "@lgtmoose/poster";
@@ -23,6 +28,7 @@ import { drizzleReplyStore } from "./replies-aws.js";
 import { databasePool, parseSecret, readSecret } from "./database.js";
 import { parseQueuedJob, type DispatchJob, type QueueRecord } from "./dispatch.js";
 import { readConversationEnv } from "./env.js";
+import { log, logTenantGateDrop } from "./log.js";
 import { outcomeLearner } from "./outcome-learning-aws.js";
 import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
 
@@ -52,8 +58,6 @@ function startVerifyRun(): Pick<ConversationDeps, "startVerifyRun"> {
     },
   };
 }
-
-import { log } from "./log.js";
 
 /**
  * A head's stored verification plan, for `verify-plan` (NIC-1284). The function may read those
@@ -100,7 +104,9 @@ const appSecretSchema = z.object({
 /** The database, and the deps for an invocation's runtime settings. */
 interface ConversationParts {
   db: ReturnType<typeof drizzle>;
-  deps(runtime: RuntimeConfig): ConversationDeps;
+  multiTenant: boolean;
+  deps(runtime: RuntimeConfig, tenantId?: string): ConversationDeps;
+  resolveTenant(installationId: number, repo?: string): Promise<TenantGateDecision>;
 }
 
 let deps: Promise<ConversationParts> | undefined;
@@ -139,60 +145,68 @@ function conversationDeps(): Promise<ConversationParts> {
       });
       return slugOnce;
     };
-    const base = {
-      async github(installationId: number) {
-        const token = installationTokenProvider({
-          appId: app.appId,
-          privateKey: app.privateKey,
-          installationId,
-          timeoutMs: GITHUB_TIMEOUT_MS,
-        });
-        const client = new GitHubClient({ token, timeoutMs: GITHUB_TIMEOUT_MS });
-        return githubConversation(client, slug, log);
-      },
-      store: drizzleConversationStore(db),
-      learnings: drizzleLearningStore(db),
-      replies: drizzleReplyStore(db),
-      ...storedPlan(env.artifactBucket),
-      queue: sqsJobQueue(new SQSClient({}), env.jobQueueUrl),
-      // The policy the Workflow stack sets only when verify runs are on (NIC-1319); unset, off.
-      // With the base images' names (NIC-1358), which a run's `verify.image` must be one of.
-      ...verifyRunsProp(
-        readVerifyRunsEnv(process.env[VERIFY_RUNS_ENV], process.env[VERIFY_IMAGES_ENV]),
-      ),
-      ...startVerifyRun(),
-      // Named-check overrides (NIC-1241), in the database.
-      namedChecks: drizzleNamedCheckStore(db),
-      log,
+    const queue = sqsJobQueue(new SQSClient({}), env.jobQueueUrl);
+    const verifyRunStarter = startVerifyRun();
+    const verifyPolicy = verifyRunsProp(
+      readVerifyRunsEnv(process.env[VERIFY_RUNS_ENV], process.env[VERIFY_IMAGES_ENV]),
+    );
+    const github = async (installationId: number) => {
+      const token = installationTokenProvider({
+        appId: app.appId,
+        privateKey: app.privateKey,
+        installationId,
+        timeoutMs: GITHUB_TIMEOUT_MS,
+      });
+      const client = new GitHubClient({ token, timeoutMs: GITHUB_TIMEOUT_MS });
+      return githubConversation(client, slug, log);
     };
     return {
       db,
-      deps: (runtime: RuntimeConfig) => ({
-        ...base,
-        maxPendingLearnings: runtime.learnings.maxPendingPerAuthor,
-        // An `ignore` may complete a repeated rejection (NIC-1081).
-        outcomes: outcomeLearner({
-          db,
-          learnings: drizzleLearningStore(db),
-          client: (installationId) =>
-            new GitHubClient({
-              token: installationTokenProvider({
-                appId: app.appId,
-                privateKey: app.privateKey,
-                installationId,
+      multiTenant: env.multiTenant === true,
+      resolveTenant: (installationId: number, repo?: string) =>
+        resolveTenantForInstallation(db, {
+          githubInstallationId: installationId,
+          ...(repo === undefined ? {} : { repo }),
+        }),
+      deps: (runtime: RuntimeConfig, tenantId: string = DEFAULT_TENANT_ID) => {
+        const learningStore = drizzleLearningStore(db, undefined, tenantId);
+        return {
+          github,
+          store: drizzleConversationStore(db, undefined, tenantId),
+          learnings: learningStore,
+          replies: drizzleReplyStore(db, undefined, tenantId),
+          ...storedPlan(env.artifactBucket, tenantId),
+          queue,
+          ...verifyPolicy,
+          ...verifyRunStarter,
+          namedChecks: drizzleNamedCheckStore(db, tenantId),
+          log,
+          maxPendingLearnings: runtime.learnings.maxPendingPerAuthor,
+          // An `ignore` may complete a repeated rejection (NIC-1081).
+          outcomes: outcomeLearner({
+            db,
+            learnings: learningStore,
+            client: (installationId) =>
+              new GitHubClient({
+                token: installationTokenProvider({
+                  appId: app.appId,
+                  privateKey: app.privateKey,
+                  installationId,
+                  timeoutMs: GITHUB_TIMEOUT_MS,
+                }),
                 timeoutMs: GITHUB_TIMEOUT_MS,
               }),
-              timeoutMs: GITHUB_TIMEOUT_MS,
-            }),
-          maxPendingPerAuthor: runtime.learnings.maxPendingPerAuthor,
-          repeatThreshold: runtime.learnings.repeatThreshold,
-          log,
-        }),
-        maxExplanations: runtime.maxExplanations,
-        commandHint: runtime.commandHint,
-        commandAliases: runtime.commandAliases,
-        shadow: runtime.shadow,
-      }),
+            maxPendingPerAuthor: runtime.learnings.maxPendingPerAuthor,
+            repeatThreshold: runtime.learnings.repeatThreshold,
+            tenantId,
+            log,
+          }),
+          maxExplanations: runtime.maxExplanations,
+          commandHint: runtime.commandHint,
+          commandAliases: runtime.commandAliases,
+          shadow: runtime.shadow,
+        };
+      },
     };
   })().catch((error: unknown) => {
     // Try again on the next invocation rather than keep a failed setup.
@@ -202,6 +216,53 @@ function conversationDeps(): Promise<ConversationParts> {
   return deps;
 }
 
+export interface MultiTenantConversationGate {
+  multiTenant: true;
+  resolveTenant(installationId: number, repo?: string): Promise<TenantGateDecision>;
+  depsForTenant(tenantId: string): ConversationDeps | Promise<ConversationDeps>;
+  log(message: string, fields?: Record<string, unknown>): void;
+}
+
+/**
+ * Builds a `MultiTenantConversationGate` that loads and caches `readSettingOverrides(..., tenantId)`
+ * per tenant within one SQS batch (`NIC-1561`).
+ */
+export function createMultiTenantConversationGate(options: {
+  resolveTenant(installationId: number, repo?: string): Promise<TenantGateDecision>;
+  readOverrides(tenantId: string): Promise<Parameters<typeof runtimeWithOverrides>[1]>;
+  runtimeFile: Record<string, unknown>;
+  depsForTenant(runtime: RuntimeConfig, tenantId: string): ConversationDeps;
+  log(message: string, fields?: Record<string, unknown>): void;
+}): MultiTenantConversationGate {
+  const cached = new Map<string, Promise<ConversationDeps>>();
+  return {
+    multiTenant: true,
+    resolveTenant: (installationId, repo) => options.resolveTenant(installationId, repo),
+    depsForTenant: (tenantId) => {
+      let pending = cached.get(tenantId);
+      if (pending === undefined) {
+        pending = options
+          .readOverrides(tenantId)
+          .then((overrides) =>
+            options.depsForTenant(runtimeWithOverrides(options.runtimeFile, overrides), tenantId),
+          );
+        pending.catch(() => {
+          cached.delete(tenantId);
+        });
+        cached.set(tenantId, pending);
+      }
+      return pending;
+    },
+    log: (message, fields) => options.log(message, fields),
+  };
+}
+
+function isMultiTenantConversationGate(
+  value: ConversationDeps | MultiTenantConversationGate,
+): value is MultiTenantConversationGate {
+  return "multiTenant" in value && value.multiTenant === true;
+}
+
 /**
  * Handles a batch in order. A failed message is returned for redelivery with every later
  * message of its PR, which must not overtake it; other PRs go on. A message that isn't a job
@@ -209,7 +270,7 @@ function conversationDeps(): Promise<ConversationParts> {
  * forwarding, so this doesn't happen in practice).
  */
 export async function conversationBatch(
-  deps: ConversationDeps,
+  depsOrGate: ConversationDeps | MultiTenantConversationGate,
   records: readonly QueueRecord[],
 ): Promise<{ batchItemFailures: { itemIdentifier: string }[] }> {
   const failedGroups = new Set<string>();
@@ -230,24 +291,45 @@ export async function conversationBatch(
       }
       job = parsed;
     } catch (error) {
-      deps.log("invalid conversation job dropped", {
+      depsOrGate.log("invalid conversation job dropped", {
         messageId: record.messageId,
         reason: error instanceof Error ? error.message : String(error),
       });
       continue;
     }
     try {
+      let deps: ConversationDeps;
+      if (isMultiTenantConversationGate(depsOrGate)) {
+        const decision = await depsOrGate.resolveTenant(job.installationId, job.repo);
+        if (!decision.allowed) {
+          logTenantGateDrop((message, fields) => depsOrGate.log(message, fields), {
+            component: "conversation",
+            reason: decision.reason,
+            installationId: job.installationId,
+            repo: job.repo,
+            deliveryId: job.deliveryId,
+            ...(decision.tenantId === undefined ? {} : { tenantId: decision.tenantId }),
+            ...(decision.status === undefined ? {} : { status: decision.status }),
+          });
+          continue;
+        }
+        job = { ...job, tenantId: decision.tenantId };
+        deps = await depsOrGate.depsForTenant(decision.tenantId);
+      } else {
+        deps = depsOrGate;
+      }
       const result = await handleConversation(deps, job);
       deps.log("conversation", {
         messageId: record.messageId,
         deliveryId: job.deliveryId,
+        ...(job.tenantId === undefined ? {} : { tenantId: job.tenantId }),
         repo: job.repo,
         prNumber: job.prNumber,
         kind: job.kind,
         ...result,
       });
     } catch (error) {
-      deps.log("conversation failed", {
+      depsOrGate.log("conversation failed", {
         messageId: record.messageId,
         deliveryId: job.deliveryId,
         error: error instanceof Error ? error.message : String(error),
@@ -263,10 +345,20 @@ export async function handler(event: {
   Records: QueueRecord[];
 }): Promise<{ batchItemFailures: { itemIdentifier: string }[] }> {
   const parts = await conversationDeps();
+  const runtimeFile = readRuntimeFile(process.env, RUNTIME_READS.conversation);
+  if (parts.multiTenant) {
+    return conversationBatch(
+      createMultiTenantConversationGate({
+        resolveTenant: (installationId, repo) => parts.resolveTenant(installationId, repo),
+        readOverrides: (tenantId) => readSettingOverrides(parts.db, tenantId),
+        runtimeFile,
+        depsForTenant: (runtime, tenantId) => parts.deps(runtime, tenantId),
+        log,
+      }),
+      event.Records,
+    );
+  }
   // Runtime settings (NIC-1408): read as each invocation starts, so a change applies to the next.
-  const runtime = runtimeWithOverrides(
-    readRuntimeFile(process.env, RUNTIME_READS.conversation),
-    await readSettingOverrides(parts.db),
-  );
+  const runtime = runtimeWithOverrides(runtimeFile, await readSettingOverrides(parts.db));
   return conversationBatch(parts.deps(runtime), event.Records);
 }

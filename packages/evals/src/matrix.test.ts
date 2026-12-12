@@ -217,10 +217,10 @@ describe("running the matrix", () => {
 
     const table = renderMatrixMarkdown(results);
     expect(table).toContain("| Configuration | Models | Recall | False-positive rate | Cost |");
-    expect(table).toContain("| reviewer\\=good | reviewer big | 100% (1/1) | 0% | $0.50 |");
-    expect(table).toMatch(/reviewer\\=limited .*\| 2 \| 2 \|/);
+    expect(table).toContain("| reviewer=good | reviewer big | 100% (1/1) | 0% | $0.50 |");
+    expect(table).toMatch(/reviewer=limited .*\| 2 \| 2 \|/);
     // The reason is a harness's message, so it's escaped.
-    expect(table).toContain("| skipped: absent\\: No credential found\\. | | | | | |");
+    expect(table).toContain("| skipped: absent: No credential found. | | | | | |");
     expect(table).toContain("lower bound");
   }, 60_000);
 

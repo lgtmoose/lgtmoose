@@ -1,5 +1,5 @@
 import type { Judgement } from "@lgtmoose/core";
-import { inline } from "@lgtmoose/summary";
+import { codeSpan } from "@lgtmoose/summary";
 import { z } from "zod";
 import {
   JUDGE_REPLY_MARKER,
@@ -263,7 +263,7 @@ export async function confirmFixes(
     if (reraised.has(fix.fingerprint)) {
       writes.writes.push({
         ...base,
-        reply: `The review of this commit found this again in ${inline(fix.path)}, so it still counts.`,
+        reply: `The review of this commit found this again in ${codeSpan(fix.path)}, so it still counts.`,
         replyEvent: "replied",
         citesReview: true,
       });
@@ -272,7 +272,7 @@ export async function confirmFixes(
     if (!reviewed.has(fix.path)) {
       writes.writes.push({
         ...base,
-        reply: `${inline(fix.path)} wasn't reviewed again in this run, so this still counts. It's checked when the file next changes, or someone with write access can resolve this thread.`,
+        reply: `${codeSpan(fix.path)} wasn't reviewed again in this run, so this still counts. It's checked when the file next changes, or someone with write access can resolve this thread.`,
         replyEvent: "replied",
         citesReview: true,
       });

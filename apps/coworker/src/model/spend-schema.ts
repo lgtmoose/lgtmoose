@@ -20,6 +20,8 @@ export const spend = pgTable("coworker_spend", {
   period: text().notNull(),
   workspaceId: text().notNull(),
   channelId: text().notNull(),
+  /** The Slack user whose message started the turn. Null on rows from before NIC-1633. */
+  userId: text(),
   reservedUsd: doublePrecision().notNull(),
   costUsd: doublePrecision(),
   createdAt: timestamp(tz).defaultNow().notNull(),
