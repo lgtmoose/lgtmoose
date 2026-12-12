@@ -87,6 +87,11 @@ export function alertPercentsReached(spentUsd: number, capUsd: number): number[]
 }
 
 const PERIOD = `to_char(now() at time zone 'UTC', 'YYYY-MM')`;
+/** The month before this one (UTC): the last day of the month before this month's first. */
+const PREVIOUS_PERIOD = `to_char(date_trunc('month', now() at time zone 'UTC') - interval '1 day', 'YYYY-MM')`;
+
+/** Which month a report reads: this one so far, or the one before (NIC-1645). */
+export type ReportMonth = "current" | "previous";
 
 /** pg's client-side `query_timeout` error: the query it gave up on may still be running. */
 function isReadTimeout(error: unknown): error is Error {
@@ -222,11 +227,12 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
     },
 
     /**
-     * The month so far: settled and open spend, the turn count, and the `top` channels and people
-     * that spent the most. Reads without the lock, in one statement, so all the figures come from
-     * one snapshot and agree with each other.
+     * The month so far, or with `month` "previous" the month before: settled and open spend, the
+     * turn count, and the `top` channels and people that spent the most. Reads without the lock, in
+     * one statement, so all the figures come from one snapshot and agree with each other.
      */
-    async report(top = 5): Promise<SpendReport> {
+    async report(top = 5, month: ReportMonth = "current"): Promise<SpendReport> {
+      const period = month === "previous" ? PREVIOUS_PERIOD : PERIOD;
       // One query, so a cold pool opens one connection (NIC-1644): Slack gives a slash command 3 s.
       const result = await pool.query<{
         period: string;
@@ -237,7 +243,7 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
         channels: { workspace_id: string; channel_id: string; cost_usd: number }[];
         people: { workspace_id: string; user_id: string; cost_usd: number }[];
       }>(
-        `with month as (select * from coworker_spend where period = ${PERIOD}),
+        `with month as (select * from coworker_spend where period = ${period}),
            channels as (
              select workspace_id, channel_id,
                sum(coalesce(cost_usd, reserved_usd))::double precision as cost_usd
@@ -248,7 +254,7 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
                sum(coalesce(cost_usd, reserved_usd))::double precision as cost_usd
              from month where user_id is not null group by workspace_id, user_id
              order by cost_usd desc, user_id limit $1)
-         select ${PERIOD} as period, now() as as_of,
+         select ${period} as period, now() as as_of,
            (select sum(cost_usd)::double precision from month) as settled,
            (select sum(case when cost_usd is null then reserved_usd end)::double precision
               from month) as open,

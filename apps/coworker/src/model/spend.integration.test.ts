@@ -145,6 +145,35 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     ]);
   });
 
+  it("reports the month before, and only it, when asked (NIC-1645)", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 10 });
+    const today = new Date();
+    const previous = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1));
+    const period = previous.toISOString().slice(0, 7);
+    const before = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 2, 1));
+    await pool.query(
+      `insert into coworker_spend (period, workspace_id, channel_id, user_id, reserved_usd, cost_usd)
+       values ($1, 'T1', 'C-general', 'U-ana', 2, 1.5),
+              ($1, 'T1', 'C-random', null, 0.5, null),
+              ($2, 'T1', 'C-general', 'U-ana', 9, 9),
+              (to_char(now() at time zone 'UTC', 'YYYY-MM'), 'T1', 'C-general', 'U-ana', 4, 4)`,
+      [period, before.toISOString().slice(0, 7)],
+    );
+    const report = await budget.report(5, "previous");
+    expect(report).toMatchObject({
+      period,
+      settledUsd: 1.5,
+      openUsd: 0.5,
+      turns: 2,
+      topChannels: [
+        { ...general, costUsd: 1.5 },
+        { ...random, costUsd: 0.5 },
+      ],
+      topPeople: [{ workspaceId: "T1", userId: "U-ana", costUsd: 1.5 }],
+    });
+    expect((await budget.report()).settledUsd).toBe(4);
+  });
+
   it("reports an empty month as nothing spent", async () => {
     const report = await createSpendBudget(pool, { capUsd: 10 }).report();
     expect(report).toMatchObject({

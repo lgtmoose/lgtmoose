@@ -1,7 +1,12 @@
 import { coworkerSchema } from "@lgtmoose/config";
 import { z } from "zod";
 
-import { createSlackCall, spendReportText, type SlackCall } from "./chat/slack/index.js";
+import {
+  createSlackCall,
+  monthProgress,
+  spendReportText,
+  type SlackCall,
+} from "./chat/slack/index.js";
 import { awsDeps, openDatabase, readRequiredSecret, type DeployedDeps } from "./deployed.js";
 import { createSpendBudget } from "./model/index.js";
 
@@ -17,12 +22,19 @@ export interface SummaryDeps extends DeployedDeps {
 export const WEEKLY_SUMMARY_HEADING =
   "_The coworker's weekly spend summary. Type `/coworker spend` for the latest at any time._";
 
+/** Days into a month under which the summary also gives the month before's final figures. */
+export const PREVIOUS_MONTH_DAYS = 7;
+
 export type SummaryResult = { readonly posted: true } | { readonly posted: false };
 
 /**
  * The weekly spend summary (NIC-1634). It reads the month so far (`SpendBudget.report`) and
  * posts the report that admins see from `/coworker spend`, with the top channels and people, to
  * `coworker.alertChannel`. With no channel set, it only logs the report.
+ *
+ * In a month's first week (under `PREVIOUS_MONTH_DAYS` days in, UTC) it also gives the month
+ * before's final figures first (NIC-1645), so the days after the last weekly run are summarised.
+ * The summary runs every Monday, so that is the month's first Monday.
  *
  * It runs on a schedule. A failure throws, so Lambda retries the run and its error metric counts
  * it; a failed post is retried too. Each run opens and closes its own pool. It reads the chat
@@ -48,8 +60,15 @@ export function createSummaryHandler(deps: SummaryDeps) {
     );
     let text: string;
     try {
-      const report = await createSpendBudget(pool, { capUsd: config.monthlyCapUsd }).report();
-      text = `${WEEKLY_SUMMARY_HEADING}\n${spendReportText(report, config.monthlyCapUsd, true)}`;
+      const budget = createSpendBudget(pool, { capUsd: config.monthlyCapUsd });
+      const report = await budget.report();
+      const reports: string[] = [];
+      if (monthProgress(report.period, report.asOf).elapsedDays < PREVIOUS_MONTH_DAYS) {
+        const previous = await budget.report(5, "previous");
+        reports.push(spendReportText(previous, config.monthlyCapUsd, true, true));
+      }
+      reports.push(spendReportText(report, config.monthlyCapUsd, true));
+      text = `${WEEKLY_SUMMARY_HEADING}\n${reports.join("\n\n")}`;
     } finally {
       await pool.end();
     }
