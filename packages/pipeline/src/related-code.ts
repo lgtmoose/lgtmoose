@@ -48,17 +48,33 @@ function deletedAt(file: FileDiff): { before?: number; after?: number }[] {
  * (`relatedFunctions`), each in
  * the batch that has its file. A file reviewed whole on an incremental run (never reviewed, or
  * its earlier commit is gone) counts all its added lines as changed. Only files read in full
- * take part. Empty on a full review or with the setting off.
+ * take part. Empty on a full review or with the setting off, and when finding it throws: `log`
+ * gets one line, and the review goes on as without the setting.
  */
 export async function relatedCodeByBatch(
   repo: Repo,
-  review: {
-    kind: "full" | "incremental";
-    config: Pick<RepoConfig, "review">;
-    plan: Pick<Plan, "batches">;
-    /** Files an earlier run reviewed: they're in no prompt. */
-    done: ReadonlySet<string>;
-  },
+  review: RelatedReview,
+  log: (line: string) => void,
+): Promise<Map<number, RelatedCode[]>> {
+  try {
+    return await findRelatedCode(repo, review);
+  } catch (error) {
+    log(`Related code skipped: ${error instanceof Error ? error.message : String(error)}`);
+    return new Map();
+  }
+}
+
+interface RelatedReview {
+  kind: "full" | "incremental";
+  config: Pick<RepoConfig, "review">;
+  plan: Pick<Plan, "batches">;
+  /** Files an earlier run reviewed: they're in no prompt. */
+  done: ReadonlySet<string>;
+}
+
+async function findRelatedCode(
+  repo: Repo,
+  review: RelatedReview,
 ): Promise<Map<number, RelatedCode[]>> {
   const byBatch = new Map<number, RelatedCode[]>();
   if (review.kind !== "incremental" || !review.config.review.related_code) return byBatch;

@@ -210,6 +210,28 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect(waiting.oldestSeconds).toBeGreaterThanOrEqual(90);
   });
 
+  it("counts the turns a look for turns could act on: due, or crashed with an expired lease (NIC-1680)", async () => {
+    expect(await queue.startable()).toBe(0);
+    for (const [index, thread] of ["1", "2", "3"].entries()) {
+      await queue.enqueue(turn(`m${thread}`, index, { threadId: thread }), `Ev${thread}`);
+    }
+    await queue.enqueue({ ...turn("m1", 9), kind: "stop" }, "click:1");
+    // Not due: waiting out a retry's backoff.
+    await pool.query(
+      `update coworker_turn_jobs set run_after = now() + interval '1 hour' where message_id = 'm3'`,
+    );
+    expect(await queue.startable()).toBe(2);
+    // Both start; with live leases nothing is left to act on.
+    expect((await queue.schedule()).started).toHaveLength(2);
+    expect(await queue.startable()).toBe(0);
+    // One's worker crashed: its lease runs out, so the next look would recover it.
+    await pool.query(
+      `update coworker_turn_jobs set lease_until = now() - interval '1 second'
+       where message_id = 'm1' and kind = 'turn'`,
+    );
+    expect(await queue.startable()).toBe(1);
+  });
+
   it("serializes schedulers: one waits while another holds the schedule lock", async () => {
     const holder = await pool.connect();
     try {

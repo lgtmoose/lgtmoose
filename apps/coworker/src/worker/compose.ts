@@ -1,7 +1,7 @@
 import type pg from "pg";
 
 import type { AudienceSource } from "../audience/index.js";
-import { admit } from "../chat/index.js";
+import { admit, refuseUnsupportedInstall } from "../chat/index.js";
 import {
   createSlackCall,
   createSlackPoster,
@@ -9,6 +9,7 @@ import {
   createSlackUsers,
   slackAsker,
   slackHome,
+  UnsupportedInstallError,
   slackChannel,
   slackMembers,
   slackProfile,
@@ -102,6 +103,11 @@ export interface ComposedWorker {
   readonly run: RunTurn;
   readonly drive: DriveOptions;
   readonly turnDeps: TurnDeps;
+  /**
+   * How many turns a look for turns could act on now, for whether a fresh wake-up is worth sending
+   * (NIC-1680): due turns, and crashed turns whose lease has run out (`startable`).
+   */
+  readonly startableTurns: () => Promise<number>;
 }
 
 /**
@@ -175,7 +181,8 @@ export function composeWorker(
   const turnDeps: TurnDeps = {
     paused: async () => (await pause.state()) !== undefined,
     // Askers are compared with the workspace the coworker is installed in, not the event's, which
-    // can name another workspace in Slack Connect. A failed read is logged, and the turn fails.
+    // can name another workspace in Slack Connect. A failed check is logged, and the turn fails;
+    // an install the coworker doesn't support is refused with a reply that says so (NIC-1681).
     admission: async (job) => {
       try {
         const [home, asker, channel] = await Promise.all([
@@ -186,9 +193,10 @@ export function composeWorker(
         return admit(home, asker, channel);
       } catch (error) {
         console.error(
-          "coworker: couldn't read who asked or where",
+          "coworker: the admission check failed",
           error instanceof Error ? error.message : String(error),
         );
+        if (error instanceof UnsupportedInstallError) return refuseUnsupportedInstall();
         throw error;
       }
     },
@@ -257,6 +265,7 @@ export function composeWorker(
     },
     drive,
     turnDeps,
+    startableTurns: () => queue.startable(),
   };
 }
 

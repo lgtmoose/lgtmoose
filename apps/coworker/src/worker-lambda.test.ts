@@ -220,6 +220,8 @@ describe("createDeployedHandler", () => {
     expect(wake.remainingMs()).toBe(900_000);
     await wake.wakeAgain?.();
     expect(wakes).toEqual(["https://sqs.test/turns"]);
+    // It counts the startable turns before it sends one (NIC-1680).
+    expect(wake.startableTurns).toBeTypeOf("function");
   });
 
   it("needs the turn queue's URL, where it sends a fresh wake-up", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { functionsIn, relatedFunctions, type RelatedSource } from "./related.js";
+import { functionsIn, RELATED_MAX_LINE, relatedFunctions, type RelatedSource } from "./related.js";
 
 const ts = [
   "import { x } from './x';", // 1
@@ -213,5 +213,18 @@ describe("relatedFunctions", () => {
 
   it("finds nothing when no line changed", () => {
     expect(relatedFunctions([source("cart.ts", ts, [])])).toEqual([]);
+  });
+
+  it("skips lines over the length limit quickly, without throwing (NIC-1682)", () => {
+    const fnParens = "fn (".repeat(64 * 1024);
+    const tokens = "a ".repeat(2 * 1024 * 1024);
+    const started = performance.now();
+    expect(functionsIn([fnParens, "  body", "}"])).toEqual([]);
+    expect(relatedFunctions([source("long.ts", [...ts, tokens], [21])])).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(200);
+    // A long line in a body is still part of it, and isn't a source of names.
+    const body = ["function outer() {", `  x = "${"y".repeat(RELATED_MAX_LINE)}" + total();`, "}"];
+    expect(functionsIn(body)).toEqual([{ name: "outer", start: 1, end: 3 }]);
+    expect(relatedFunctions([source("cart.ts", [...ts, ...body], [22])])).toEqual([]);
   });
 });

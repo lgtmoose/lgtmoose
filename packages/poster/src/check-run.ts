@@ -49,6 +49,24 @@ export function annotationsFor(findings: readonly Finding[]): Annotation[] {
     }));
 }
 
+export const QUEUED_CHECK_EXTERNAL_ID_PREFIX = "lgtmoose-queue-";
+
+/** Deterministic `external_id` for a queued check run on `headSha` so refreshes update in place. */
+export function queuedCheckExternalId(headSha: string): string {
+  return `${QUEUED_CHECK_EXTERNAL_ID_PREFIX}${headSha}`;
+}
+
+export interface QueuedCheckRunInput {
+  headSha: string;
+  /** Defaults to `"queued"`; set `"in_progress"` when dequeued for immediate review. */
+  status?: "queued" | "in_progress";
+  title: string;
+  summary: string;
+  text?: string;
+  existingId?: number;
+  externalId?: string;
+}
+
 export interface CheckRunInput {
   headSha: string;
   conclusion: CheckConclusion;

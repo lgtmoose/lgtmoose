@@ -99,6 +99,7 @@ export const DATABASE_CA_FILE = "/etc/ssl/rds-global-bundle.pem";
 const DISPATCH_HANDLER = join(REPO_ROOT, "apps/control/src/dispatch-lambda.ts");
 const CREDENTIAL_HEALTH_HANDLER = join(REPO_ROOT, "apps/control/src/credential-health-lambda.ts");
 const RECONCILE_HANDLER = join(REPO_ROOT, "apps/control/src/reconcile-lambda.ts");
+const QUEUE_REFRESH_HANDLER = join(REPO_ROOT, "apps/control/src/queue-refresh-lambda.ts");
 const LEARNINGS_SYNC_HANDLER = join(REPO_ROOT, "apps/control/src/learnings-sync-lambda.ts");
 const CONVERSATION_HANDLER = join(REPO_ROOT, "apps/control/src/conversation-lambda.ts");
 
@@ -286,6 +287,8 @@ export interface WorkflowStackProps extends StackProps {
   conversationHandler?: LambdaEntry;
   /** Override the reconciler Lambda handler entry or prebuilt `Code` asset. */
   reconcileHandler?: LambdaEntry;
+  /** Override the multi-tenant queue-refresh Lambda handler entry or prebuilt `Code` asset. */
+  queueRefreshHandler?: LambdaEntry;
   /** Override the learnings-sync Lambda handler entry or prebuilt `Code` asset. */
   learningsSyncHandler?: LambdaEntry;
   /** Override the credential-health Lambda handler entry or prebuilt `Code` asset. */
@@ -326,6 +329,9 @@ export class WorkflowStack extends Stack {
   readonly personalSandboxTaskDefinitions: ReadonlyMap<string, FargateTaskDefinition>;
   readonly reviewWorkflow: ReviewWorkflow;
   readonly dispatchFunction: LambdaFunction;
+  /** Multi-tenant Cloud 4-lane priority-queue trigger SQS + 1-minute refresher Lambda (`NIC-1565`). */
+  readonly queueRefreshTriggerQueue: Queue | undefined;
+  readonly queueRefreshFunction: LambdaFunction | undefined;
   /** Provider id → the alarm on its credential's `CredentialProblem`. */
   readonly credentialAlarms: ReadonlyMap<string, Alarm>;
   /**
@@ -829,7 +835,12 @@ export class WorkflowStack extends Stack {
     this.budgetAlarms(props.budgets);
 
     this.conversationQueue = this.conversationQueueOf();
+    this.queueRefreshTriggerQueue = multiTenant ? this.queueRefreshTriggerQueueOf() : undefined;
     this.dispatchFunction = this.dispatcher(props, retention);
+    this.queueRefreshFunction =
+      this.queueRefreshTriggerQueue === undefined
+        ? undefined
+        : this.queueRefresher(props, this.queueRefreshTriggerQueue, retention);
     this.reconcileFunction = this.reconciler(props, retention);
     this.learningsSync(props, retention);
     // The runner, and the workflow that starts it for an accepted `@lgtmoose verify` (NIC-1357).
@@ -953,6 +964,9 @@ export class WorkflowStack extends Stack {
         DATABASE_SECRET_ARN: props.databaseSecret.secretArn,
         DATABASE_NAME: props.databaseName,
         CONVERSATION_QUEUE_URL: this.conversationQueue.queueUrl,
+        ...(this.queueRefreshTriggerQueue === undefined
+          ? {}
+          : { QUEUE_REFRESH_QUEUE_URL: this.queueRefreshTriggerQueue.queueUrl }),
         ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
         LGTMOOSE_REVIEW_DEBOUNCE_SECONDS: String(props.reviewDebounceSeconds ?? 60),
         // Lets Node verify the RDS server certificate.
@@ -967,6 +981,9 @@ export class WorkflowStack extends Stack {
     props.databaseSecret.grantRead(fn);
     props.deadLetterQueue.grantSendMessages(fn);
     this.conversationQueue.grantSendMessages(fn);
+    if (this.queueRefreshTriggerQueue !== undefined) {
+      this.queueRefreshTriggerQueue.grantSendMessages(fn);
+    }
     stateMachine.grantStartExecution(fn);
     stateMachine.grantExecution(fn, "states:StopExecution", "states:DescribeExecution");
     fn.addEventSource(
@@ -978,6 +995,71 @@ export class WorkflowStack extends Stack {
         maxConcurrency: DISPATCH_CONCURRENCY,
       }),
     );
+    return fn;
+  }
+
+  /**
+   * Multi-tenant Cloud 4-lane priority-queue wake-up SQS queue (`NIC-1565`).
+   */
+  private queueRefreshTriggerQueueOf(): Queue {
+    return new Queue(this, "QueueRefreshTriggerQueue", {
+      encryption: QueueEncryption.SQS_MANAGED,
+      enforceSSL: true,
+      retentionPeriod: Duration.days(1),
+      visibilityTimeout: Duration.seconds(120),
+    });
+  }
+
+  /**
+   * Multi-tenant Cloud 4-lane priority-queue drainer and 1-minute GitHub check-run ETA refresher
+   * (`NIC-1565`). Never deployed in self-hosted (`lean` / `standard` / `personal`) templates.
+   */
+  private queueRefresher(
+    props: WorkflowStackProps,
+    triggerQueue: Queue,
+    retention: RetentionDays,
+  ): LambdaFunction {
+    const stateMachine = this.reviewWorkflow.stateMachine;
+    const fn = lgtmooseFunction(this, "QueueRefreshFunction", {
+      entry: props.queueRefreshHandler ?? QUEUE_REFRESH_HANDLER,
+      description:
+        "Drains the Cloud 4-lane priority queue and updates queued GitHub check-run ETAs every minute.",
+      memorySize: 256,
+      timeout: Duration.seconds(45),
+      reservedConcurrentExecutions: 1,
+      vpc: props.vpc,
+      vpcSubnets: props.controlSubnets,
+      securityGroups: [props.controlSecurityGroup],
+      environment: {
+        STATE_MACHINE_ARN: stateMachine.stateMachineArn,
+        DATABASE_SECRET_ARN: props.databaseSecret.secretArn,
+        DATABASE_NAME: props.databaseName,
+        GITHUB_APP_SECRET_ARN: secretId(props.githubAppSecret),
+        MULTI_TENANT: "true",
+        // Lets Node verify the RDS server certificate.
+        NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
+      },
+      bundling: { externalModules: ["pg-native"] },
+      logGroup: new LogGroup(this, "QueueRefreshLogs", {
+        retention,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }),
+    });
+    props.databaseSecret.grantRead(fn);
+    props.githubAppSecret.grantRead(fn);
+    stateMachine.grantStartExecution(fn);
+    stateMachine.grantExecution(fn, "states:DescribeExecution");
+    fn.addEventSource(
+      new SqsEventSource(triggerQueue, {
+        batchSize: 10,
+      }),
+    );
+    new Schedule(this, "QueueRefreshSchedule", {
+      description:
+        "Drains queued Cloud priority-queue reviews and updates live check-run ETAs every minute.",
+      schedule: ScheduleExpression.rate(Duration.minutes(1)),
+      target: new LambdaInvoke(fn, { retryAttempts: 0 }),
+    });
     return fn;
   }
 

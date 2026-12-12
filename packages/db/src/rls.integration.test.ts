@@ -34,6 +34,7 @@ import {
   namedCheckDecisions,
   namedCheckOverrides,
   pendingReplies,
+  priorityReviewQueue,
   providerCooldowns,
   providerUsage,
   pullRequestDispatches,
@@ -45,6 +46,8 @@ import {
   tenantByoCredentials,
   tenantDeletions,
   tenantExports,
+  tenantPoolAllowances,
+  tenantPoolSubUsage,
   tenantRepositories,
   tenants,
   verifyRuns,
@@ -88,6 +91,7 @@ const TENANT_TABLES = [
   "named_check_decisions",
   "named_check_overrides",
   "pending_replies",
+  "priority_review_queue",
   "provider_cooldowns",
   "provider_usage",
   "pull_request_dispatches",
@@ -99,6 +103,8 @@ const TENANT_TABLES = [
   "tenant_byo_credentials",
   "tenant_deletions",
   "tenant_exports",
+  "tenant_pool_allowances",
+  "tenant_pool_sub_usage",
   "tenant_repositories",
   "verify_runs",
 ] as const;
@@ -128,6 +134,9 @@ interface SeededIds {
   learningSyncId: string;
   settingEventId: string;
   tenantByoCredentialId: string;
+  tenantPoolAllowanceId: string;
+  tenantPoolSubUsageId: string;
+  priorityReviewQueueId: string;
   tenantDeletionId: string;
   tenantExportId: string;
   spendRunId: string;
@@ -488,6 +497,47 @@ async function seedTenantData(db: Database, tenantId: string, tag: "a" | "b"): P
       .returning({ id: tenantByoCredentials.id });
     if (tByo === undefined) throw new Error("missing tenant_byo_credentials row");
 
+    const [tPoolAllowance] = await tx
+      .insert(tenantPoolAllowances)
+      .values({
+        tenantId,
+        billingPeriod: "2026-12",
+        monthlyUnitsLimit: "500.0000",
+        burstBucketCapacity: "100.0000",
+        burstBucketAvailable: "100.0000",
+        burstDay: "2026-12-11",
+      })
+      .returning({ id: tenantPoolAllowances.id });
+    if (tPoolAllowance === undefined) throw new Error("missing tenant_pool_allowances row");
+
+    const [tPoolSubUsage] = await tx
+      .insert(tenantPoolSubUsage)
+      .values({
+        tenantId,
+        usageDay: "2026-12-11",
+        scopeKind: "repo",
+        scopeKey: repo,
+        unitsUsed: "1.0000",
+      })
+      .returning({ id: tenantPoolSubUsage.id });
+    if (tPoolSubUsage === undefined) throw new Error("missing tenant_pool_sub_usage row");
+
+    const [tQueue] = await tx
+      .insert(priorityReviewQueue)
+      .values({
+        tenantId,
+        lane: 2,
+        installationId: num,
+        repo,
+        prNumber: 42,
+        headSha: sha,
+        actor: `user-${tag}`,
+        deliveryId: `del-${tag}`,
+        jobPayload: { tenant: tag },
+      })
+      .returning({ id: priorityReviewQueue.id });
+    if (tQueue === undefined) throw new Error("missing priority_review_queue row");
+
     const [sEvent] = await tx
       .insert(settingEvents)
       .values({
@@ -521,6 +571,9 @@ async function seedTenantData(db: Database, tenantId: string, tag: "a" | "b"): P
       learningSyncId: syncRow.id,
       settingEventId: sEvent.id,
       tenantByoCredentialId: tByo.id,
+      tenantPoolAllowanceId: tPoolAllowance.id,
+      tenantPoolSubUsageId: tPoolSubUsage.id,
+      priorityReviewQueueId: tQueue.id,
       tenantDeletionId: tDeletion.id,
       tenantExportId: tExport.id,
       spendRunId,
@@ -1039,6 +1092,27 @@ describe.skipIf(adminUrl === undefined)(
             .where(eq(tenantByoCredentials.id, seedB.tenantByoCredentialId))
             .returning({ id: tenantByoCredentials.id }),
         ).toEqual([]);
+        expect(
+          await tx
+            .update(tenantPoolAllowances)
+            .set({ maxConcurrentRuns: 99 })
+            .where(eq(tenantPoolAllowances.id, seedB.tenantPoolAllowanceId))
+            .returning({ id: tenantPoolAllowances.id }),
+        ).toEqual([]);
+        expect(
+          await tx
+            .update(tenantPoolSubUsage)
+            .set({ unitsUsed: "99.0000" })
+            .where(eq(tenantPoolSubUsage.id, seedB.tenantPoolSubUsageId))
+            .returning({ id: tenantPoolSubUsage.id }),
+        ).toEqual([]);
+        expect(
+          await tx
+            .update(priorityReviewQueue)
+            .set({ status: "canceled" })
+            .where(eq(priorityReviewQueue.id, seedB.priorityReviewQueueId))
+            .returning({ id: priorityReviewQueue.id }),
+        ).toEqual([]);
 
         // 3. DELETE targeting Tenant B rows affects 0 rows across all 28 tables.
         expect(
@@ -1258,6 +1332,24 @@ describe.skipIf(adminUrl === undefined)(
             .delete(tenantByoCredentials)
             .where(eq(tenantByoCredentials.id, seedB.tenantByoCredentialId))
             .returning({ id: tenantByoCredentials.id }),
+        ).toEqual([]);
+        expect(
+          await tx
+            .delete(tenantPoolAllowances)
+            .where(eq(tenantPoolAllowances.id, seedB.tenantPoolAllowanceId))
+            .returning({ id: tenantPoolAllowances.id }),
+        ).toEqual([]);
+        expect(
+          await tx
+            .delete(tenantPoolSubUsage)
+            .where(eq(tenantPoolSubUsage.id, seedB.tenantPoolSubUsageId))
+            .returning({ id: tenantPoolSubUsage.id }),
+        ).toEqual([]);
+        expect(
+          await tx
+            .delete(priorityReviewQueue)
+            .where(eq(priorityReviewQueue.id, seedB.priorityReviewQueueId))
+            .returning({ id: priorityReviewQueue.id }),
         ).toEqual([]);
 
         // 4. Cross-tenant INSERT (tenantId: TENANT_B inside TENANT_A tx) is rejected across all 28 tables.
@@ -1630,9 +1722,47 @@ describe.skipIf(adminUrl === undefined)(
                 fingerprint: "sk-ant-...evil",
               }),
           ],
+          [
+            "tenant_pool_allowances",
+            () =>
+              tx.insert(tenantPoolAllowances).values({
+                tenantId: TENANT_B,
+                billingPeriod: "2026-12",
+                monthlyUnitsLimit: "500.0000",
+                burstBucketCapacity: "100.0000",
+                burstBucketAvailable: "100.0000",
+                burstDay: "2026-12-11",
+              }),
+          ],
+          [
+            "tenant_pool_sub_usage",
+            () =>
+              tx.insert(tenantPoolSubUsage).values({
+                tenantId: TENANT_B,
+                usageDay: "2026-12-11",
+                scopeKind: "repo",
+                scopeKey: "evil/repo",
+                unitsUsed: "1.0000",
+              }),
+          ],
+          [
+            "priority_review_queue",
+            () =>
+              tx.insert(priorityReviewQueue).values({
+                tenantId: TENANT_B,
+                lane: 2,
+                installationId: 99,
+                repo: "evil/repo",
+                prNumber: 99,
+                headSha: "h",
+                actor: "evil",
+                deliveryId: "del-evil",
+                jobPayload: {},
+              }),
+          ],
         ];
 
-        expect(crossInserts).toHaveLength(32);
+        expect(crossInserts).toHaveLength(35);
         for (const [table, insertOp] of crossInserts) {
           // Use a savepoint per statement so an expected RLS error doesn't abort the outer transaction.
           await tx.execute(sql`savepoint rls_insert_check`);

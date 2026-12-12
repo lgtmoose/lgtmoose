@@ -1,6 +1,6 @@
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient } from "@aws-sdk/client-sfn";
-import { SQSClient } from "@aws-sdk/client-sqs";
+import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { readSettingOverrides, resolveTenantForInstallation } from "@lgtmoose/db";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { databasePool } from "./database.js";
@@ -15,6 +15,7 @@ import {
 import { dispatchBatch, type DispatchDeps, type QueueRecord } from "./dispatch.js";
 import { readDispatchEnv } from "./env.js";
 import { log } from "./log.js";
+import { drizzlePriorityQueuePort } from "./priority-queue.js";
 import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
 
 /**
@@ -43,6 +44,17 @@ function dispatchDeps(): Promise<{ db: ReturnType<typeof drizzle>; deps: Dispatc
     pool.on("error", (error) => log("database connection dropped", { error: error.message }));
     const sqs = new SQSClient({});
     const db = drizzle({ client: pool });
+    const nudgeRefresh =
+      env.queueRefreshQueueUrl === undefined
+        ? undefined
+        : async (tenantId: string) => {
+            await sqs.send(
+              new SendMessageCommand({
+                QueueUrl: env.queueRefreshQueueUrl,
+                MessageBody: JSON.stringify({ tenantId }),
+              }),
+            );
+          };
     return {
       db,
       deps: {
@@ -60,6 +72,18 @@ function dispatchDeps(): Promise<{ db: ReturnType<typeof drizzle>; deps: Dispatc
                 }),
               storeForTenant: (tenantId: string) => drizzleDispatchStore(db, undefined, tenantId),
               checksWaitsForTenant: (tenantId: string) => drizzleChecksWaits(db, tenantId),
+              priorityQueue: drizzlePriorityQueuePort(db, {
+                log,
+                ...(nudgeRefresh === undefined
+                  ? {}
+                  : {
+                      onQueued: async (event) => nudgeRefresh(event.tenantId),
+                      onCanceled: async (canceled) => {
+                        const first = canceled[0];
+                        if (first !== undefined) await nudgeRefresh(first.tenantId);
+                      },
+                    }),
+              }),
             }
           : {}),
         deadLetter: sqsDeadLetter(sqs, env.deadLetterQueueUrl),

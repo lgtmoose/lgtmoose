@@ -23,7 +23,8 @@ export type Admission =
   /** Don't start a turn; post `reply` to the asker instead. */
   | { readonly admit: false; readonly reason: RefusalReason; readonly reply: string };
 
-export type RefusalReason = "other-workspace" | "guest" | "shared-channel" | "paused-channel";
+export type RefusalReason =
+  "other-workspace" | "guest" | "shared-channel" | "paused-channel" | "unsupported-install";
 
 const REPLIES: Record<RefusalReason, string> = {
   "other-workspace":
@@ -33,7 +34,18 @@ const REPLIES: Record<RefusalReason, string> = {
     "Sorry, I don't answer in channels shared with other workspaces. Ask me in a DM instead.",
   "paused-channel":
     "I'm paused in this channel because it was made public. An admin can turn me back on here with `/coworker allow`.",
+  "unsupported-install":
+    "Sorry, I can't answer anyone here: my Slack app is installed across a whole Enterprise Grid org, which I don't support. An admin needs to install me in one workspace.",
 };
+
+/**
+ * The refusal for an install the coworker doesn't support (NIC-1681), such as an Enterprise Grid
+ * org-wide install. Asking again won't help, so its reply says an admin must fix the install.
+ */
+export function refuseUnsupportedInstall(): Admission {
+  const reason = "unsupported-install";
+  return { admit: false, reason, reply: REPLIES[reason] };
+}
 
 /**
  * Whether the coworker takes a question at all (NIC-1477). It refuses, politely, for anyone from

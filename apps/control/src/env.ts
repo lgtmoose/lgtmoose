@@ -92,6 +92,8 @@ export interface DispatchEnv {
   databaseName: string;
   /** `CONVERSATION_QUEUE_URL`: where comment jobs go. Unset, they're dropped as before. */
   conversationQueueUrl?: string;
+  /** Optional SQS queue URL nudged when a job enters or leaves the priority queue. */
+  queueRefreshQueueUrl?: string;
   /** Multi-tenant Cloud mode (`MULTI_TENANT=true`). */
   multiTenant?: boolean;
 }
@@ -106,12 +108,32 @@ export function readDispatchEnv(env: Env): DispatchEnv | { missing: string[] } {
   });
   if ("missing" in read) return read;
   const conversationQueueUrl = env.CONVERSATION_QUEUE_URL?.trim();
+  const queueRefreshQueueUrl = env.QUEUE_REFRESH_QUEUE_URL?.trim();
   const multiTenant = isCloudModeEnv(env);
   return {
     ...read,
     ...(conversationQueueUrl ? { conversationQueueUrl } : {}),
+    ...(queueRefreshQueueUrl ? { queueRefreshQueueUrl } : {}),
     ...(multiTenant ? { multiTenant: true } : {}),
   };
+}
+
+/** What the multi-tenant Cloud priority-queue drainer and ETA refresher Lambda reads. */
+export interface QueueRefreshEnv {
+  stateMachineArn: string;
+  databaseSecretArn: string;
+  databaseName: string;
+  githubAppSecretArn: string;
+}
+
+/** Reads `QueueRefreshFunction`'s required environment variables. */
+export function readQueueRefreshEnv(env: Env): QueueRefreshEnv | { missing: string[] } {
+  return readVariables(env, {
+    stateMachineArn: "STATE_MACHINE_ARN",
+    databaseSecretArn: VARIABLES.databaseSecretArn,
+    databaseName: VARIABLES.databaseName,
+    githubAppSecretArn: VARIABLES.githubAppSecretArn,
+  });
 }
 
 /** What the conversation Lambda reads from its environment, set by the Workflow stack. */

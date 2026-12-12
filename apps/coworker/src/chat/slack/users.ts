@@ -105,9 +105,10 @@ function isHome(user: SlackUser, workspaceId: string): boolean {
  * Throws when the bot user can't be read or has no workspace.
  *
  * The coworker supports a Slack app installed in one workspace. An Enterprise Grid org-wide install
- * isn't supported (NIC-1674): when the bot's `team_id` is the org's (`E…`), this throws, so every
- * turn says in its thread that something went wrong and the worker logs why, instead of politely
- * refusing everyone as from another workspace. Not covered: an org-wide install whose bot user
+ * isn't supported (NIC-1674): when the bot's `team_id` is the org's (`E…`), this throws
+ * `UnsupportedInstallError`. The worker then refuses every question with a reply that says an admin
+ * must install it in one workspace, and logs why (NIC-1681), instead of politely refusing everyone
+ * as from another workspace. Not covered: an org-wide install whose bot user
  * reports one workspace's `team_id`; people in that workspace are answered, others refused.
  */
 export async function slackHome(users: SlackUsers, botUserId: string): Promise<WorkspaceRef> {
@@ -116,11 +117,16 @@ export async function slackHome(users: SlackUsers, botUserId: string): Promise<W
     throw new Error("couldn't read the coworker's own workspace from its bot user");
   }
   if (bot.teamId.startsWith("E")) {
-    throw new Error(
+    throw new UnsupportedInstallError(
       "the coworker's Slack app is installed org-wide in an Enterprise Grid, which isn't supported: install it in one workspace",
     );
   }
   return { platform: "slack", workspaceId: bot.teamId };
+}
+
+/** The coworker's chat app is installed in a way it doesn't support (NIC-1674, NIC-1681). */
+export class UnsupportedInstallError extends Error {
+  override readonly name = "UnsupportedInstallError";
 }
 
 /**

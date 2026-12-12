@@ -32,12 +32,15 @@ export {
 export {
   ANNOTATIONS_PER_REQUEST,
   CHECK_NAME,
+  QUEUED_CHECK_EXTERNAL_ID_PREFIX,
   annotationPages,
   annotationsFor,
   checkOutput,
+  queuedCheckExternalId,
   type Annotation,
   type AnnotationLevel,
   type CheckRunInput,
+  type QueuedCheckRunInput,
 } from "./check-run.js";
 export {
   GitHubLabelClient,

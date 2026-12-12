@@ -1,5 +1,5 @@
 import type { LabelClient } from "@lgtmoose/summary";
-import type { CheckRunInput } from "./check-run.js";
+import type { CheckRunInput, QueuedCheckRunInput } from "./check-run.js";
 import type { PullRef } from "./github.js";
 import type {
   MarkedReview,
@@ -69,6 +69,16 @@ export class ShadowPoster implements Poster {
 
   async startCheckRun(pull: PullRef, headSha: string): Promise<undefined> {
     await this.record(pull, "check-run-start", { head_sha: headSha });
+    return undefined;
+  }
+
+  async upsertQueuedCheckRun(pull: PullRef, input: QueuedCheckRunInput): Promise<undefined> {
+    await this.record(pull, "check-run-queued", {
+      head_sha: input.headSha,
+      status: input.status ?? "queued",
+      title: input.title,
+      summary: input.summary,
+    });
     return undefined;
   }
 

@@ -1,6 +1,6 @@
 import { syncStatusLabel } from "@lgtmoose/summary";
 import { describe, expect, it } from "vitest";
-import { annotationsFor } from "./check-run.js";
+import { annotationsFor, queuedCheckExternalId } from "./check-run.js";
 import { MAX_MARKER_LENGTH, SUMMARY_MARKER_ROOM } from "@lgtmoose/summary";
 import { GitHubClient, GitHubError } from "./github.js";
 import { GitHubPoster } from "./poster.js";
@@ -351,6 +351,64 @@ describe("GitHubPoster", () => {
       ["PATCH", "m50", 50],
       ["PATCH", "m100", 20],
     ]);
+  });
+
+  it("creates, refreshes in place, and adopts a queued check run when completing (NIC-1565)", async () => {
+    const sha = "abc123";
+    const created = poster([
+      { status: 200, body: { check_runs: [] } },
+      { status: 201, body: { id: 77 } },
+    ]);
+    const id = await created.poster.upsertQueuedCheckRun(PULL, {
+      headSha: sha,
+      title: "Queued — Lane 2 (First PR review), #2 of 4, est. start ~2m",
+      summary: "Waiting for burst refill.",
+    });
+    expect(id).toBe(77);
+    expect(created.calls[1]).toMatchObject({
+      method: "POST",
+      body: {
+        name: "LGTMoose",
+        head_sha: sha,
+        status: "queued",
+        external_id: queuedCheckExternalId(sha),
+      },
+    });
+
+    const refreshed = poster([{ status: 200, body: { id: 77 } }]);
+    expect(
+      await refreshed.poster.upsertQueuedCheckRun(PULL, {
+        headSha: sha,
+        existingId: 77,
+        title: "Queued — Lane 2 (First PR review), #1 of 4, est. start ~1m",
+        summary: "Next up.",
+      }),
+    ).toBe(77);
+    expect(refreshed.calls[0]).toMatchObject({
+      method: "PATCH",
+      url: "https://api.github.com/repos/acme/app/check-runs/77",
+      body: { status: "queued" },
+    });
+
+    const completed = poster([
+      { status: 200, body: { check_runs: [{ id: 77, external_id: queuedCheckExternalId(sha) }] } },
+      { status: 200, body: { id: 77 } },
+    ]);
+    expect(
+      await completed.poster.completeCheckRun(PULL, {
+        headSha: sha,
+        conclusion: "success",
+        title: "No changes needed",
+        summary: "ok",
+        annotations: [],
+        externalId: "run-99",
+      }),
+    ).toBe(77);
+    expect(completed.calls[1]).toMatchObject({
+      method: "PATCH",
+      url: "https://api.github.com/repos/acme/app/check-runs/77",
+      body: { status: "completed", conclusion: "success", external_id: "run-99" },
+    });
   });
 
   it("finds the summary comment by its marker when there's no stored ID", async () => {

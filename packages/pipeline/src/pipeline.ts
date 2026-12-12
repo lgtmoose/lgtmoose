@@ -1132,12 +1132,11 @@ export async function prepareReview(
     rulePacks,
     ...(ci.length === 0 ? {} : { ci }),
   };
-  const related = await relatedCodeByBatch(repo, {
-    kind: diff.kind,
-    config,
-    plan,
-    done: new Set(done.keys()),
-  });
+  const related = await relatedCodeByBatch(
+    repo,
+    { kind: diff.kind, config, plan, done: new Set(done.keys()) },
+    (line) => deps.progress(line),
+  );
   if (related.size > 0) {
     const fns = [...related.values()].reduce((sum, list) => sum + list.length, 0);
     deps.progress(`Related code to re-read: ${count(fns, "function")}.`);

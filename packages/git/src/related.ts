@@ -62,6 +62,12 @@ const SIGNATURE_FORM = new RegExp(
 );
 /** Shorter names match too much by accident. */
 const MIN_NAME = 3;
+/**
+ * Longer lines (minified or generated code) are never a function's start or a source of names:
+ * the patterns above can take quadratic time, or overflow the stack, on a very long line.
+ */
+export const RELATED_MAX_LINE = 2000;
+const tooLong = (line: string) => line.length > RELATED_MAX_LINE;
 
 const indentOf = (line: string) => /^\s*/.exec(line)?.[0].length ?? 0;
 const blank = (line: string | undefined) => line === undefined || line.trim() === "";
@@ -100,7 +106,7 @@ const SIGNATURE_LINES = 10;
 function signatureCloses(lines: readonly string[], from: number): boolean {
   for (const line of lines.slice(from, from + SIGNATURE_LINES)) {
     const text = line.trim();
-    if (text.endsWith(";") || text.includes("=>")) return false;
+    if (tooLong(text) || text.endsWith(";") || text.includes("=>")) return false;
     if (/\).*\{$/.test(text)) return true;
   }
   return false;
@@ -108,6 +114,7 @@ function signatureCloses(lines: readonly string[], from: number): boolean {
 
 function nameAt(lines: readonly string[], index: number): string | undefined {
   const line = lines[index] ?? "";
+  if (tooLong(line)) return undefined;
   const assigned = ASSIGNED_FORM.exec(line)?.[1];
   // A callback such as `describe("…", () => {` opens a block but defines nothing.
   if (assigned === undefined && line.includes("=>")) return undefined;
@@ -160,7 +167,8 @@ export function functionsIn(
   return found;
 }
 
-const words = (text: string) => new Set(text.match(/[A-Za-z_$][\w$]*/g) ?? []);
+const words = (text: string) =>
+  new Set(tooLong(text) ? [] : (text.match(/[A-Za-z_$][\w$]*/g) ?? []));
 
 /**
  * Functions in `sources` that the changed lines call (their names are words on a changed line),

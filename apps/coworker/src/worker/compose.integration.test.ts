@@ -56,13 +56,25 @@ const settings: WorkerSettings = {
 /**
  * Slack as the turn sees it: a DM with the asker and the coworker, and the asker's question. With
  * `guest` the asker is a guest; with `shared` the channel is shared with another workspace; with
- * `external` the asker is from workspace T9; with `private` the channel is private. Change
+ * `external` the asker is from workspace T9; with `private` the channel is private; with
+ * `orgInstall` the coworker's bot is installed org-wide in an Enterprise Grid (team E1ORG). Change
  * `options` between turns to change Slack.
  */
 function fakeSlack(
-  options: { guest?: boolean; shared?: boolean; external?: boolean; private?: boolean } = {},
+  options: {
+    guest?: boolean;
+    shared?: boolean;
+    external?: boolean;
+    private?: boolean;
+    orgInstall?: boolean;
+  } = {},
 ) {
   const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+  const teamOf = (user: unknown): string => {
+    if (options.orgInstall === true && user === BOT) return "E1ORG";
+    if (options.external === true && user === ASKER) return "T9";
+    return "T1";
+  };
   const call = (async (method: string, args: Record<string, unknown>) => {
     calls.push({ method, args });
     switch (method) {
@@ -71,7 +83,7 @@ function fakeSlack(
           ok: true,
           user: {
             id: args.user,
-            team_id: options.external === true && args.user === ASKER ? "T9" : "T1",
+            team_id: teamOf(args.user),
             is_bot: args.user === BOT,
             is_restricted: options.guest === true && args.user === ASKER,
             is_email_confirmed: true,
@@ -178,10 +190,13 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       modelClient: fakeModel("Hello Ana"),
       metrics: (written) => metrics.push({ ...written }),
     });
+    // Whether a fresh wake-up is worth sending counts the startable turns (NIC-1680).
+    await expect(worker.startableTurns()).resolves.toBe(1);
 
     await expect(
       wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 }),
     ).resolves.toBe("done");
+    await expect(worker.startableTurns()).resolves.toBe(0);
 
     // Its reply time and length (NIC-1669): the job arrived before the turn started.
     const replies = metrics.filter((m) => "ReplySeconds" in m);
@@ -223,6 +238,13 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       { external: true },
       "T9",
       "Sorry, I only answer people in this workspace",
+    ],
+    // An install it doesn't support: asking again won't help, so it says so (NIC-1681).
+    [
+      "everyone in an Enterprise Grid org-wide install",
+      { orgInstall: true },
+      "T1",
+      "An admin needs to install me in one workspace.",
     ],
   ])(
     "refuses %s before reading the thread or calling the model (NIC-1477)",

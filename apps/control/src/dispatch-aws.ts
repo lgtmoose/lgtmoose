@@ -10,10 +10,12 @@ import {
   pullRequestDispatches,
   pullRequests,
   reviewRuns,
+  settleExecutionPoolReservationInTx,
   syncInstallationRepositories,
   updateTenantLifecycleStatus,
   upsertTenantFromInstallation,
   withTenant,
+  type Database,
 } from "@lgtmoose/db";
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { added, asksFor, carriedSchema, type Carried } from "./job.js";
@@ -178,10 +180,20 @@ export function drizzleDispatchStore(
       });
     },
     async record(repo, number, execution) {
+      const { poolReservedUnits, poolBillingPeriod, ...rest } = execution;
       await withTenant(db, tenantId, async (tx) => {
         await tx
           .insert(dispatchedExecutions)
-          .values({ tenantId, repo: lower(repo), number, ...execution })
+          .values({
+            tenantId,
+            repo: lower(repo),
+            number,
+            ...rest,
+            ...(poolReservedUnits === undefined
+              ? {}
+              : { poolReservedUnits: poolReservedUnits.toFixed(4) }),
+            ...(poolBillingPeriod === undefined ? {} : { poolBillingPeriod }),
+          })
           // Recorded again (a job whose start is a duplicate of it): left as it is.
           .onConflictDoNothing();
       });
@@ -337,15 +349,22 @@ export function drizzleDispatchStore(
     },
     async markStopped(executionArn) {
       await withTenant(db, tenantId, async (tx) => {
+        const stoppedAt = now();
         await tx
           .update(dispatchedExecutions)
-          .set({ stoppedAt: now() })
+          .set({ stoppedAt })
           .where(
             and(
               eq(dispatchedExecutions.tenantId, tenantId),
               eq(dispatchedExecutions.executionArn, executionArn),
             ),
           );
+        await settleExecutionPoolReservationInTx(tx as unknown as Database, {
+          tenantId,
+          executionArn,
+          actualUnits: 0,
+          now: stoppedAt,
+        });
       });
     },
     async paused(repo, number) {

@@ -47,6 +47,9 @@ const READS = [
   "learning_bootstrap_items",
   "spend_ledger",
   "active_contributors",
+  "tenant_pool_allowances",
+  "tenant_pool_sub_usage",
+  "priority_review_queue",
 ] as const;
 
 export async function ensureDashboardRole(

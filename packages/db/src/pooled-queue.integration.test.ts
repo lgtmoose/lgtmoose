@@ -1,0 +1,540 @@
+import { randomBytes } from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { MIGRATIONS_FOLDER, runMigrations } from "./migrate.js";
+import {
+  cancelQueuedReviewsForPr,
+  classifyPriorityLane,
+  drainPriorityQueue,
+  enqueuePriorityReview,
+  hasPendingPriorityQueueWork,
+  isWorkingDayUtc,
+  listQueuedPriorityEntries,
+  releasePoolUnits,
+  settleExecutionPoolReservation,
+  settlePoolUnits,
+  tryAcquirePoolDispatchSlot,
+  upsertTenantPoolAllowance,
+} from "./pooled-queue.js";
+import { dispatchedExecutions, tenantPoolAllowances, tenants } from "./schema.js";
+import { withTenant } from "./tenant.js";
+import type { Database } from "./usage.js";
+
+const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
+if (adminUrl === undefined && process.env.CI === "true") {
+  throw new Error("LGTMOOSE_TEST_DATABASE_URL must be set in CI");
+}
+
+function onError(error: Error & { code?: string }): void {
+  if (error.code === "57P01") return;
+  throw error;
+}
+
+describe.skipIf(adminUrl === undefined)(
+  "Pooled allowance, working-day burst bucket, and 4-lane priority queue (NIC-1565)",
+  () => {
+    const suffix = randomBytes(4).toString("hex");
+    const database = `lgtmoose_pool_${suffix}`;
+    let adminPool: pg.Pool;
+    let pool: pg.Pool;
+    let db: Database;
+
+    const TENANT_1 = "11111111-1111-4111-8111-111111111111";
+    const TENANT_2 = "22222222-2222-4222-8222-222222222222";
+    const TENANT_3 = "33333333-3333-4333-8333-333333333333";
+
+    beforeAll(async () => {
+      const admin = new pg.Client({ connectionString: adminUrl });
+      admin.on("error", onError);
+      await admin.connect();
+      try {
+        await admin.query(`create database ${database}`);
+      } finally {
+        await admin.end();
+      }
+      const parsed = new URL(adminUrl ?? "");
+      parsed.pathname = `/${database}`;
+      const dbUrl = parsed.toString();
+
+      adminPool = new pg.Pool({ connectionString: dbUrl, max: 4 });
+      adminPool.on("error", onError);
+      await adminPool.query("create extension if not exists vector");
+      await runMigrations({ connectionString: dbUrl, migrationsFolder: MIGRATIONS_FOLDER });
+
+      pool = new pg.Pool({ connectionString: dbUrl, max: 16 });
+      pool.on("error", onError);
+      db = drizzle({ client: pool }) as unknown as Database;
+
+      await db.insert(tenants).values([
+        {
+          id: TENANT_1,
+          githubInstallationId: 1001,
+          login: "acme-race",
+          accountType: "Organization",
+          plan: "pro",
+        },
+        {
+          id: TENANT_2,
+          githubInstallationId: 1002,
+          login: "acme-burst",
+          accountType: "Organization",
+          plan: "pro",
+        },
+        {
+          id: TENANT_3,
+          githubInstallationId: 1003,
+          login: "acme-queue",
+          accountType: "Organization",
+          plan: "pro",
+        },
+      ]);
+    }, 60_000);
+
+    afterAll(async () => {
+      await Promise.all([pool?.end(), adminPool?.end()]);
+      const admin = new pg.Client({ connectionString: adminUrl });
+      admin.on("error", onError);
+      await admin.connect();
+      try {
+        await admin.query(`drop database if exists ${database} with (force)`);
+      } finally {
+        await admin.end();
+      }
+    });
+
+    it("never overspends or races when 12 concurrent dispatchers contend for a burst cap of 4", async () => {
+      // Friday 2026-12-11T14:00:00Z (working day)
+      const now = new Date("2026-12-11T14:00:00Z");
+      await upsertTenantPoolAllowance(db, {
+        tenantId: TENANT_1,
+        now,
+        monthlyUnitsLimit: 50,
+        burstBucketCapacity: 4,
+        burstBucketAvailable: 4,
+        maxConcurrentRuns: 12,
+      });
+
+      const results = await Promise.all(
+        Array.from({ length: 12 }, (_, idx) =>
+          tryAcquirePoolDispatchSlot(db, {
+            tenantId: TENANT_1,
+            repo: "acme/app",
+            actor: `dev-${idx}`,
+            units: 1,
+            now,
+          }),
+        ),
+      );
+
+      const granted = results.filter((r) => r.acquired);
+      const deferred = results.filter((r) => !r.acquired);
+      expect(granted).toHaveLength(4);
+      expect(deferred).toHaveLength(8);
+      for (const d of deferred) {
+        expect(d.acquired).toBe(false);
+        if (!d.acquired) expect(d.reason).toBe("burst_exhausted");
+      }
+
+      const [row] = await withTenant(db, TENANT_1, (tx) =>
+        tx
+          .select()
+          .from(tenantPoolAllowances)
+          .where(
+            and(
+              eq(tenantPoolAllowances.tenantId, TENANT_1),
+              eq(tenantPoolAllowances.billingPeriod, "2026-12"),
+            ),
+          ),
+      );
+      expect(Number(row?.monthlyUnitsReserved)).toBe(4);
+      expect(Number(row?.burstBucketAvailable)).toBe(0);
+
+      // Settling 1 run with actualUnits = 0.25 refunds 0.75 burst units cleanly, and releasing 1 refunds 1.0.
+      await settlePoolUnits(db, { tenantId: TENANT_1, reservedUnits: 1, actualUnits: 0.25, now });
+      await releasePoolUnits(db, { tenantId: TENANT_1, reservedUnits: 1, now });
+
+      const retry = await tryAcquirePoolDispatchSlot(db, {
+        tenantId: TENANT_1,
+        repo: "acme/app",
+        actor: "dev-retry",
+        units: 1.5,
+        now,
+      });
+      expect(retry.acquired).toBe(true);
+    });
+
+    it("refills burst capacity only on working days (Mon-Fri UTC) and enforces fair per-repo/per-person daily sub-limits", async () => {
+      const friday = new Date("2026-12-11T16:00:00Z"); // Friday
+      const saturday = new Date("2026-12-12T16:00:00Z"); // Saturday
+      const monday = new Date("2026-12-14T09:00:00Z"); // Monday
+      expect(isWorkingDayUtc(friday)).toBe(true);
+      expect(isWorkingDayUtc(saturday)).toBe(false);
+      expect(isWorkingDayUtc(monday)).toBe(true);
+
+      await upsertTenantPoolAllowance(db, {
+        tenantId: TENANT_2,
+        now: friday,
+        monthlyUnitsLimit: 20,
+        burstBucketCapacity: 5,
+        burstBucketAvailable: 3,
+        maxConcurrentRuns: 4,
+        perRepoDailyLimit: 2,
+        perPersonDailyLimit: 1.5,
+      });
+
+      // Alice uses 1.5 on acme/repo-a -> reaches Alice's 1.5 daily limit; next from Alice hits person_daily_limit.
+      const r1 = await tryAcquirePoolDispatchSlot(db, {
+        tenantId: TENANT_2,
+        repo: "acme/repo-a",
+        actor: "alice",
+        units: 1.5,
+        now: friday,
+      });
+      expect(r1.acquired).toBe(true);
+
+      const rAliceCap = await tryAcquirePoolDispatchSlot(db, {
+        tenantId: TENANT_2,
+        repo: "acme/repo-b",
+        actor: "alice",
+        units: 1,
+        now: friday,
+      });
+      expect(rAliceCap).toMatchObject({ acquired: false, reason: "person_daily_limit" });
+
+      // Bob on acme/repo-a takes 0.5 (repo-a now 2.0/2.0), then Carol on acme/repo-a hits repo_daily_limit.
+      const rBob = await tryAcquirePoolDispatchSlot(db, {
+        tenantId: TENANT_2,
+        repo: "acme/repo-a",
+        actor: "bob",
+        units: 0.5,
+        now: friday,
+      });
+      expect(rBob.acquired).toBe(true);
+
+      const rRepoCap = await tryAcquirePoolDispatchSlot(db, {
+        tenantId: TENANT_2,
+        repo: "acme/repo-a",
+        actor: "carol",
+        units: 1,
+        now: friday,
+      });
+      expect(rRepoCap).toMatchObject({ acquired: false, reason: "repo_daily_limit" });
+
+      // Carol takes the remaining 1.0 burst unit on acme/repo-b -> burst is now 0.
+      const rCarol = await tryAcquirePoolDispatchSlot(db, {
+        tenantId: TENANT_2,
+        repo: "acme/repo-b",
+        actor: "carol",
+        units: 1,
+        now: friday,
+      });
+      expect(rCarol.acquired).toBe(true);
+
+      // Saturday: burst bucket stays 0 (no weekend refill!).
+      const satBlocked = await tryAcquirePoolDispatchSlot(db, {
+        tenantId: TENANT_2,
+        repo: "acme/repo-c",
+        actor: "dave",
+        units: 1,
+        now: saturday,
+      });
+      expect(satBlocked).toMatchObject({ acquired: false, reason: "burst_exhausted" });
+
+      // Monday: working-day refill restores burstBucketAvailable up to burstBucketCapacity (5).
+      const monRefilled = await tryAcquirePoolDispatchSlot(db, {
+        tenantId: TENANT_2,
+        repo: "acme/repo-c",
+        actor: "dave",
+        units: 1,
+        now: monday,
+      });
+      expect(monRefilled.acquired).toBe(true);
+      if (monRefilled.acquired) {
+        expect(monRefilled.snapshot.burstBucketAvailable).toBe(4);
+      }
+    });
+
+    it("enqueues across 4 strict lanes, computes positions/ETAs, drains lane-FIFO fairly, and cancels superseded heads", async () => {
+      const now = new Date("2026-12-11T15:00:00Z");
+      await upsertTenantPoolAllowance(db, {
+        tenantId: TENANT_3,
+        now,
+        monthlyUnitsLimit: 50,
+        burstBucketCapacity: 0, // force into queue first
+        burstBucketAvailable: 0,
+        maxConcurrentRuns: 2,
+        perRepoDailyLimit: 5,
+      });
+
+      expect(
+        classifyPriorityLane({
+          kind: "pr_updated",
+          requested: "review",
+          actor: "human",
+          hasInitialReview: true,
+        }),
+      ).toBe(1);
+      expect(
+        classifyPriorityLane({ kind: "pr_opened", actor: "human", hasInitialReview: false }),
+      ).toBe(2);
+      expect(
+        classifyPriorityLane({ kind: "pr_updated", actor: "human", hasInitialReview: true }),
+      ).toBe(3);
+      expect(
+        classifyPriorityLane({
+          kind: "pr_opened",
+          requested: "review",
+          actor: "dependabot[bot]",
+          botActor: true,
+          hasInitialReview: false,
+        }),
+      ).toBe(4);
+
+      // Enqueue out of priority order: Lane 4 bot -> Lane 3 re-review -> Lane 2 first #1 -> Lane 2 first #2 -> Lane 1 command.
+      await enqueuePriorityReview(db, {
+        tenantId: TENANT_3,
+        installationId: 1003,
+        repo: "acme/app",
+        prNumber: 10,
+        headSha: "1".repeat(40),
+        actor: "dependabot[bot]",
+        botActor: true,
+        deliveryId: "d-bot",
+        lane: 4,
+        estimatedUnits: 1,
+        jobPayload: { deliveryId: "d-bot" },
+        reason: "burst_exhausted",
+        now,
+      });
+      await enqueuePriorityReview(db, {
+        tenantId: TENANT_3,
+        installationId: 1003,
+        repo: "acme/app",
+        prNumber: 11,
+        headSha: "2".repeat(40),
+        actor: "alice",
+        deliveryId: "d-rereview",
+        lane: 3,
+        estimatedUnits: 1,
+        jobPayload: { deliveryId: "d-rereview" },
+        reason: "burst_exhausted",
+        now: new Date(now.getTime() + 1000),
+      });
+      await enqueuePriorityReview(db, {
+        tenantId: TENANT_3,
+        installationId: 1003,
+        repo: "acme/app",
+        prNumber: 12,
+        headSha: "3".repeat(40),
+        actor: "bob",
+        deliveryId: "d-first-1",
+        lane: 2,
+        estimatedUnits: 1,
+        jobPayload: { deliveryId: "d-first-1" },
+        reason: "burst_exhausted",
+        now: new Date(now.getTime() + 2000),
+      });
+      await enqueuePriorityReview(db, {
+        tenantId: TENANT_3,
+        installationId: 1003,
+        repo: "acme/app",
+        prNumber: 13,
+        headSha: "4".repeat(40),
+        actor: "carol",
+        deliveryId: "d-first-2",
+        lane: 2,
+        estimatedUnits: 1,
+        jobPayload: { deliveryId: "d-first-2" },
+        reason: "burst_exhausted",
+        now: new Date(now.getTime() + 3000),
+      });
+      const cmdQueued = await enqueuePriorityReview(db, {
+        tenantId: TENANT_3,
+        installationId: 1003,
+        repo: "acme/app",
+        prNumber: 14,
+        headSha: "5".repeat(40),
+        actor: "lead",
+        deliveryId: "d-cmd",
+        lane: 1,
+        estimatedUnits: 0.1,
+        jobPayload: { deliveryId: "d-cmd" },
+        reason: "burst_exhausted",
+        now: new Date(now.getTime() + 4000),
+      });
+      expect(cmdQueued.queued.position).toBe(1);
+      expect(cmdQueued.queued.queueLength).toBe(5);
+
+      // Newer push on PR #11 supersedes older headSha in queue.
+      const pushed = await enqueuePriorityReview(db, {
+        tenantId: TENANT_3,
+        installationId: 1003,
+        repo: "acme/app",
+        prNumber: 11,
+        headSha: "6".repeat(40),
+        actor: "alice",
+        deliveryId: "d-rereview-2",
+        lane: 3,
+        estimatedUnits: 1,
+        jobPayload: { deliveryId: "d-rereview-2" },
+        now: new Date(now.getTime() + 5000),
+      });
+      expect(pushed.superseded.map((s) => s.deliveryId)).toEqual(["d-rereview"]);
+
+      const listed = await listQueuedPriorityEntries(db, TENANT_3, now);
+      expect(listed.map((i) => `${i.position}:${i.entry.lane}:${i.entry.deliveryId}`)).toEqual([
+        "1:1:d-cmd",
+        "2:2:d-first-1",
+        "3:2:d-first-2",
+        "4:3:d-rereview-2",
+        "5:4:d-bot",
+      ]);
+
+      // Refill burst and drain 3 items -> strict order Lane 1 -> Lane 2 #1 -> Lane 2 #2.
+      await upsertTenantPoolAllowance(db, {
+        tenantId: TENANT_3,
+        now,
+        monthlyUnitsLimit: 50,
+        burstBucketCapacity: 10,
+        burstBucketAvailable: 10,
+        maxConcurrentRuns: 4,
+      });
+      const drained = await drainPriorityQueue(db, { tenantId: TENANT_3, limit: 3, now });
+      expect(drained.dispatched.map((d) => d.entry.deliveryId)).toEqual([
+        "d-cmd",
+        "d-first-1",
+        "d-first-2",
+      ]);
+      expect(drained.remaining.map((r) => r.entry.deliveryId)).toEqual(["d-rereview-2", "d-bot"]);
+
+      // Closing PR #10 cancels its queued bot entry cleanly.
+      const canceled = await cancelQueuedReviewsForPr(db, {
+        tenantId: TENANT_3,
+        repo: "acme/app",
+        prNumber: 10,
+        reason: "pull_request_closed",
+        now,
+      });
+      expect(canceled.map((c) => c.deliveryId)).toEqual(["d-bot"]);
+    });
+
+    it("settles execution pool reservations idempotently under concurrency and cancels stale lower-lane same-head queue rows on escalation", async () => {
+      const now = new Date("2026-12-11T17:00:00Z");
+      await upsertTenantPoolAllowance(db, {
+        tenantId: TENANT_1,
+        now,
+        monthlyUnitsLimit: 50,
+        burstBucketCapacity: 10,
+        burstBucketAvailable: 10,
+        maxConcurrentRuns: 4,
+      });
+      // Reset TENANT_1 used/reserved baseline by reading exact before values after acquiring 1 slot.
+      const slot = await tryAcquirePoolDispatchSlot(db, {
+        tenantId: TENANT_1,
+        repo: "acme/settle",
+        actor: "alice",
+        units: 1,
+        now,
+      });
+      expect(slot.acquired).toBe(true);
+      const beforeReserved = slot.acquired ? slot.snapshot.monthlyUnitsReserved : 0;
+      const beforeUsed = slot.acquired ? slot.snapshot.monthlyUnitsUsed : 0;
+      const beforeBurst = slot.acquired ? slot.snapshot.burstBucketAvailable : 0;
+
+      const execArn = "arn:aws:states:us-east-1:123:execution:review:idempotent-1";
+      await withTenant(db, TENANT_1, async (tx) => {
+        await tx.insert(dispatchedExecutions).values({
+          tenantId: TENANT_1,
+          executionArn: execArn,
+          repo: "acme/settle",
+          number: 77,
+          headSha: "7".repeat(40),
+          eventAt: now,
+          poolReservedUnits: "1.0000",
+          poolBillingPeriod: "2026-12",
+        });
+      });
+
+      // Simulate concurrent post retries settling 0.35 actual units: ONLY ONE succeeds, settling 0.35 & refunding 0.65.
+      const settled = await Promise.all([
+        settleExecutionPoolReservation(db, {
+          tenantId: TENANT_1,
+          executionArn: execArn,
+          actualUnits: 0.35,
+          now,
+        }),
+        settleExecutionPoolReservation(db, {
+          tenantId: TENANT_1,
+          executionArn: execArn,
+          actualUnits: 0.35,
+          now,
+        }),
+        settleExecutionPoolReservation(db, {
+          tenantId: TENANT_1,
+          executionArn: execArn,
+          actualUnits: 0.35,
+          now,
+        }),
+      ]);
+      expect(settled.filter(Boolean)).toHaveLength(1);
+      expect(
+        await settleExecutionPoolReservation(db, {
+          tenantId: TENANT_1,
+          executionArn: execArn,
+          actualUnits: 0,
+          now,
+        }),
+      ).toBe(false);
+
+      const [allowanceRow] = await withTenant(db, TENANT_1, (tx) =>
+        tx
+          .select()
+          .from(tenantPoolAllowances)
+          .where(
+            and(
+              eq(tenantPoolAllowances.tenantId, TENANT_1),
+              eq(tenantPoolAllowances.billingPeriod, "2026-12"),
+            ),
+          ),
+      );
+      expect(Number(allowanceRow?.monthlyUnitsReserved)).toBeCloseTo(beforeReserved - 1, 4);
+      expect(Number(allowanceRow?.monthlyUnitsUsed)).toBeCloseTo(beforeUsed + 0.35, 4);
+      expect(Number(allowanceRow?.burstBucketAvailable)).toBeCloseTo(beforeBurst + 0.65, 4);
+
+      // Same-head escalation: Lane 2 queued for S1 -> Lane 1 command arrives for same S1 -> Lane 2 row canceled cleanly.
+      const sameSha = "8".repeat(40);
+      await enqueuePriorityReview(db, {
+        tenantId: TENANT_1,
+        installationId: 1001,
+        repo: "acme/settle",
+        prNumber: 88,
+        headSha: sameSha,
+        actor: "alice",
+        deliveryId: "d-lane2",
+        lane: 2,
+        estimatedUnits: 1,
+        jobPayload: { deliveryId: "d-lane2" },
+        now,
+      });
+      const escalated = await enqueuePriorityReview(db, {
+        tenantId: TENANT_1,
+        installationId: 1001,
+        repo: "acme/settle",
+        prNumber: 88,
+        headSha: sameSha,
+        actor: "alice",
+        deliveryId: "d-lane1",
+        lane: 1,
+        estimatedUnits: 1,
+        jobPayload: { deliveryId: "d-lane1" },
+        now: new Date(now.getTime() + 1000),
+      });
+      expect(escalated.superseded.map((s) => `${s.lane}:${s.deliveryId}`)).toEqual(["2:d-lane2"]);
+      expect(await hasPendingPriorityQueueWork(db, TENANT_1)).toBe(true);
+      const queuedList = await listQueuedPriorityEntries(db, TENANT_1, now);
+      expect(queuedList.map((q) => `${q.entry.lane}:${q.entry.deliveryId}`)).toEqual(["1:d-lane1"]);
+    });
+  },
+);
