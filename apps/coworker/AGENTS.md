@@ -29,6 +29,7 @@ Later tickets add these folders under `src/`. The ones marked * are the security
 - `loop/`: the chat loop (NIC-1423).
 - `turn/`: one turn from its job to its posted reply: the asker check, the working message, the loop, streaming and delivery (NIC-1423).
 - `model/`: the model client behind the loop, on the team key or Bedrock (NIC-1491).
+- `worker/`: builds the worker's turn from its settings: Slack, the people list, the tool gateway, the model, the spend cap and the turn queue (NIC-1419, NIC-1423).
 - `admin/`: the admin page.
 
 `contracts/`* is in the security core too.

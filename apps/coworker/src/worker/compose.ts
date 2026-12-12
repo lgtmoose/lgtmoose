@@ -1,0 +1,178 @@
+import type pg from "pg";
+
+import type { AudienceSource } from "../audience/index.js";
+import {
+  createSlackCall,
+  createSlackPoster,
+  createSlackThreadReader,
+  createSlackUsers,
+  slackMembers,
+  slackProfile,
+  type SlackCall,
+} from "../chat/slack/index.js";
+import {
+  createAuditLog,
+  createGateway,
+  createRunStore,
+  EXCLUDED_TOOLS,
+  teamSources,
+  type TeamSourceConfig,
+} from "../gateway/index.js";
+import { createPersonStore, personFor, type IdentitySource } from "../identity/index.js";
+import type { Pricing, TurnCaps } from "../loop/index.js";
+import {
+  createClient,
+  createModel,
+  createSpendBudget,
+  type MessagesClient,
+  type ModelProvider,
+  type ModelSettings,
+} from "../model/index.js";
+import { createDecide } from "../policy/index.js";
+import { createTurnQueue, type QueueOptions } from "../queue/index.js";
+import {
+  runChatTurn,
+  type DriveOptions,
+  type RunTurn,
+  type TurnDeps,
+  type TurnLeases,
+} from "../turn/index.js";
+
+/** Everything the worker needs to run turns, apart from the database pool. */
+export interface WorkerSettings {
+  readonly slack: {
+    readonly botToken: string;
+    /** The coworker's own bot user id. */
+    readonly botUserId: string;
+    /** The time limit for one Slack request, in milliseconds. */
+    readonly timeoutMs: number;
+    /** How long a `users.info` answer is kept, in milliseconds. */
+    readonly usersMaxAgeMs: number;
+    readonly maxThreadMessages: number;
+    readonly maxMessageChars: number;
+  };
+  readonly model: {
+    readonly provider: ModelProvider;
+    readonly settings: ModelSettings;
+    readonly pricing: Pricing;
+  };
+  /** The team's tool sources, each on the team's token. */
+  readonly sources: readonly TeamSourceConfig[];
+  /** The gateway names (`<source>__<tool>`) every run may call: the curated list. */
+  readonly allowedTools: readonly string[];
+  /** Hosts a reply may link to (`createDecide`). */
+  readonly linkHosts: readonly string[];
+  /** The organisation's spend cap for a calendar month (UTC), in US dollars. */
+  readonly monthlyCapUsd: number;
+  readonly system: string;
+  readonly caps: TurnCaps;
+  readonly maxToolResultChars: number;
+  readonly previewIntervalMs: number;
+  readonly previewSettleMs: number;
+  readonly queue: QueueOptions;
+  /**
+   * The time between a running turn's heartbeats, in milliseconds: less than a third of the
+   * queue's lease. The worker counts the lease from `queue.leaseSeconds`, so the two can't differ.
+   */
+  readonly heartbeatMs: number;
+}
+
+/** Test seams: the parts that would reach Slack or the model provider. */
+export interface ComposeOverrides {
+  readonly slackCall?: SlackCall;
+  readonly modelClient?: MessagesClient;
+}
+
+/** What a worker wake-up uses: the queue and how to run one turn. */
+export interface ComposedWorker {
+  readonly leases: TurnLeases;
+  readonly run: RunTurn;
+  readonly drive: DriveOptions;
+  readonly turnDeps: TurnDeps;
+}
+
+/**
+ * Builds the worker's turn from its settings (NIC-1419, NIC-1423): Slack for the asker, the thread,
+ * the audience and posting; the people list for identity; the tool gateway over the team's sources
+ * with the excluded tools left out; the model; the spend cap; and the turn queue. Nothing connects
+ * until a turn runs.
+ *
+ * Throws a RangeError when a turn's cost cap is more than the monthly cap, which would refuse
+ * every turn, or when `heartbeatMs` isn't under a third of the queue's lease.
+ *
+ * The audience's `readable` reads nothing for now: every tool result is labelled for the asker
+ * alone (`askerOnly`), so no label names a resource, and a resource no one is known to read goes
+ * by DM.
+ */
+export function composeWorker(
+  pool: pg.Pool,
+  settings: WorkerSettings,
+  overrides: ComposeOverrides = {},
+): ComposedWorker {
+  if (!(settings.caps.maxCostUsd <= settings.monthlyCapUsd)) {
+    throw new RangeError("caps.maxCostUsd must be no more than monthlyCapUsd");
+  }
+  const drive: DriveOptions = {
+    heartbeatMs: settings.heartbeatMs,
+    leaseMs: settings.queue.leaseSeconds * 1000,
+  };
+  if (!(drive.heartbeatMs > 0 && drive.heartbeatMs * 3 < drive.leaseMs)) {
+    throw new RangeError("heartbeatMs must be more than 0 and less than a third of the lease");
+  }
+  const call =
+    overrides.slackCall ??
+    createSlackCall({ token: settings.slack.botToken, timeoutMs: settings.slack.timeoutMs });
+  const users = createSlackUsers(call, { maxAgeMs: settings.slack.usersMaxAgeMs });
+  const people = createPersonStore(pool);
+
+  const identity: IdentitySource = {
+    profile: slackProfile(users),
+    personByEmail: (email) => people.personByEmail(email),
+  };
+  const audience: AudienceSource = {
+    members: slackMembers(call, users, { botUserId: settings.slack.botUserId }),
+    personFor: (account) => personFor(identity, account),
+    readable: async () => [],
+  };
+
+  const runs = createRunStore(pool, { allowedTools: settings.allowedTools });
+  const gateway = createGateway({
+    sources: teamSources(settings.sources),
+    runs,
+    audit: createAuditLog(pool),
+    excluded: EXCLUDED_TOOLS,
+  });
+  const model = createModel(
+    overrides.modelClient ?? createClient(settings.model.provider),
+    settings.model.settings,
+  );
+
+  const turnDeps: TurnDeps = {
+    identity,
+    audience,
+    thread: createSlackThreadReader(call, {
+      botUserId: settings.slack.botUserId,
+      maxMessages: settings.slack.maxThreadMessages,
+      maxMessageChars: settings.slack.maxMessageChars,
+    }),
+    poster: createSlackPoster(call),
+    runs,
+    gateway,
+    model,
+    decide: createDecide({ linkHosts: settings.linkHosts }),
+    spend: createSpendBudget(pool, { capUsd: settings.monthlyCapUsd }),
+    system: settings.system,
+    caps: settings.caps,
+    pricing: settings.model.pricing,
+    maxToolResultChars: settings.maxToolResultChars,
+    previewIntervalMs: settings.previewIntervalMs,
+    previewSettleMs: settings.previewSettleMs,
+  };
+
+  return {
+    leases: createTurnQueue(pool, settings.queue),
+    run: (job, interrupt) => runChatTurn(job, turnDeps, interrupt),
+    drive,
+    turnDeps,
+  };
+}
