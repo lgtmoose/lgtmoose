@@ -56,7 +56,7 @@ export interface AdminDeps {
   readonly admins: ReadonlySet<string>;
   now(): Date;
   /** Trades Slack's code for who signed in (`exchangeCode`). */
-  exchange(code: string, redirectUri: string, nonce: string): Promise<SignedInPerson>;
+  readonly exchange: (code: string, redirectUri: string, nonce: string) => Promise<SignedInPerson>;
 }
 
 const SessionSchema = z.object({ userId: z.string(), teamId: z.string(), exp: z.number() });
