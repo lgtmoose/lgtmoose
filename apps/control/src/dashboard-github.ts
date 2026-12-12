@@ -9,6 +9,13 @@ import { z } from "zod";
  * callback and then dropped: it's never stored or sent to the browser.
  */
 
+export interface UserInstallation {
+  installationId: number;
+  login: string;
+  repos: string[];
+  writeRepos: string[];
+}
+
 export interface DashboardGitHub {
   /** Exchanges the callback's code for the person's token; undefined when GitHub refuses it. */
   exchangeCode(input: {
@@ -40,6 +47,10 @@ export interface DashboardGitHub {
     owners: ReadonlySet<string>,
     limit: number,
   ): Promise<{ repos: string[]; writeRepos: string[] }>;
+  /**
+   * GitHub App installations accessible to this user token with scoped repositories (`NIC-1556`).
+   */
+  userInstallations?(token: string, limit?: number): Promise<UserInstallation[]>;
   /**
    * What the token may do on `repo` (owner/name) (NIC-1140): the person's own permission as
    * GitHub reports it, limited by what the token itself can do.
@@ -453,16 +464,37 @@ export function githubDashboard(
       return granted.has("admin:org") || granted.has("write:org");
     },
     async visibleRepos(token, owners, limit) {
-      const repos = new Set<string>();
-      const writeRepos = new Set<string>();
+      const installs = await this.userInstallations?.(token, limit);
+      if (installs !== undefined) {
+        const repos = new Set<string>();
+        const writeRepos = new Set<string>();
+        for (const installation of installs) {
+          if (!owners.has(installation.login.toLowerCase())) continue;
+          for (const repo of installation.repos) {
+            if (repos.size >= limit) break;
+            repos.add(repo);
+          }
+          for (const repo of installation.writeRepos) {
+            if (writeRepos.size >= limit) break;
+            writeRepos.add(repo);
+          }
+        }
+        return { repos: [...repos].sort(), writeRepos: [...writeRepos].sort() };
+      }
+      return { repos: [], writeRepos: [] };
+    },
+    async userInstallations(token, limit = 2000) {
       const installations = installationsReply.parse(
         await (
           await get(token, `/user/installations?per_page=${PAGE}`, "listing installations")
         ).json(),
       ).installations;
+      const out: UserInstallation[] = [];
       for (const installation of installations) {
         const owner = installation.account?.login.toLowerCase();
-        if (owner === undefined || !owners.has(owner)) continue;
+        if (owner === undefined) continue;
+        const repos = new Set<string>();
+        const writeRepos = new Set<string>();
         for (let page = 1; repos.size < limit; page += 1) {
           const response = await get(
             token,
@@ -473,8 +505,7 @@ export function githubDashboard(
           const reply = repositoriesReply.parse(await response.json());
           for (const repo of reply.repositories) {
             const name = repo.full_name.toLowerCase();
-            // Only repositories of an allowed owner, whatever the installation lists.
-            if (!owners.has(name.split("/")[0] ?? "")) continue;
+            if ((name.split("/")[0] ?? "") !== owner) continue;
             repos.add(name);
             const can = repo.permissions;
             if (can?.push === true || can?.maintain === true || can?.admin === true) {
@@ -484,8 +515,14 @@ export function githubDashboard(
           }
           if (reply.repositories.length < PAGE) break;
         }
+        out.push({
+          installationId: installation.id,
+          login: owner,
+          repos: [...repos].sort(),
+          writeRepos: [...writeRepos].sort(),
+        });
       }
-      return { repos: [...repos].sort(), writeRepos: [...writeRepos].sort() };
+      return out;
     },
   };
 }

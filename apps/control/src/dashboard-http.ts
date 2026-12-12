@@ -121,6 +121,10 @@ export function empty(status: number, cookies: string[] = []): DashboardResponse
 export const SESSION_COOKIE = "__Host-lgtmoose_session";
 /** The sign-in's state and PKCE verifier, between leaving for GitHub and coming back. */
 export const SIGN_IN_COOKIE = "__Host-lgtmoose_signin";
+/** HMAC-signed active tenant + authorized tenant grants for multi-tenant sessions (`NIC-1556`). */
+export const TENANT_COOKIE = "__Host-lgtmoose_tenant";
+/** Optional explicit tenant selection header validated against the authenticated user's grants. */
+export const TENANT_HEADER = "x-lgtmoose-tenant";
 
 /**
  * A cookie only the dashboard's own scripts can't read (HttpOnly) and other sites' requests don't

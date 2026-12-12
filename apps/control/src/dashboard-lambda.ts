@@ -7,7 +7,7 @@ import {
   isCloudModeEnv,
   readChainConfig,
 } from "@lgtmoose/config";
-import { DEFAULT_TENANT_ID, postgresSettings } from "@lgtmoose/db";
+import { DEFAULT_TENANT_ID, listActiveInstallationTenants, postgresSettings } from "@lgtmoose/db";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { secretsManagerPersonStore } from "@lgtmoose/person-credentials";
 import { scopeArtifactKey } from "@lgtmoose/pipeline";
@@ -16,6 +16,7 @@ import { z } from "zod";
 import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
 import { githubDashboard } from "./dashboard-github.js";
 import { fromHttpApiEvent, json, toHttpApiResult, type HttpApiEvent } from "./dashboard-http.js";
+import { createMemoryTenantRateLimiter } from "./dashboard-rate-limit.js";
 import { drizzleDashboardStore } from "./dashboard-store.js";
 import { drizzleWaitingStore } from "./dashboard-waiting.js";
 import {
@@ -197,10 +198,59 @@ function dashboardDeps(): Promise<DashboardDeps> {
     pool.on("error", (error) => log("database connection dropped", { error: error.message }));
     let oauth: { clientId: string; clientSecret: string } | undefined;
     const db = drizzle({ client: pool });
+    const tenantContributors = (tenantId: string): NonNullable<DashboardDeps["contributors"]> => ({
+      store: drizzleContributorStore(db, tenantId),
+      ...(env.multiTenant === true ? { cloud: true } : {}),
+      ...(env.personalProviders === undefined ? {} : { providers: env.personalProviders }),
+      // Created once per instance, so its describer (`describerFor`: 8 calls at once, shared
+      // calls, a 90 s cache) is shared by every page this instance serves.
+      // Its own client, bounded so a whole store (restore, update, checking whether a failed
+      // update landed, and putting a restored secret back up for deletion) ends well inside
+      // this Lambda's 20 s (`personSecretsClient`).
+      credentials:
+        env.multiTenant === true
+          ? undefined
+          : secretsManagerPersonStore(personSecretsClient(), {
+              callTimeoutMs: PERSON_SECRETS_CALL_MS,
+              // A removal's best-effort steps: names and error names only, never a value.
+              warn: log,
+            }),
+      enabled: env.multiTenant === true ? false : env.personalCredentials,
+    });
+    const scopedTenantDeps = (
+      tenantId: string,
+    ): ReturnType<NonNullable<DashboardDeps["tenantDeps"]>> => ({
+      store: drizzleDashboardStore(db, { tenantId }),
+      learnings: drizzleLearningStore(db, undefined, tenantId),
+      bootstraps: {
+        store: drizzleBootstrapStore(db, undefined, tenantId),
+        maxPrs: BOOTSTRAP_DEFAULTS.maxPrs,
+        ...bootstrapRefusalOf(process.env),
+      },
+      waiting: drizzleWaitingStore(db, tenantId),
+      contributors: tenantContributors(tenantId),
+      ...dashboardArtifactReaders(s3, env.artifactBucket, tenantId),
+      settings: postgresSettings(db, tenantId),
+    });
     return {
       store: drizzleDashboardStore(db),
-      // Shadow mode (NIC-1141) as each request reads it, with its runtime override (NIC-1408).
-      storeFor: (options: { live: boolean }) => drizzleDashboardStore(db, options),
+      // Shadow mode (NIC-1141) as each request reads it, with its runtime override (NIC-1408)
+      // and active tenant scoping (NIC-1556).
+      storeFor: (options: { live: boolean; tenantId?: string }) =>
+        drizzleDashboardStore(db, options),
+      ...(env.multiTenant === true
+        ? {
+            tenantDeps: scopedTenantDeps,
+            multiTenantAuth: {
+              listActiveTenants: () => listActiveInstallationTenants(db),
+              isTenantActive: async (tenantId: string) => {
+                const active = await listActiveInstallationTenants(db);
+                return active.some((tenant) => tenant.tenantId === tenantId);
+              },
+            },
+            rateLimiter: createMemoryTenantRateLimiter(),
+          }
+        : {}),
       learnings: drizzleLearningStore(db),
       bootstraps: {
         store: drizzleBootstrapStore(db),
@@ -210,25 +260,7 @@ function dashboardDeps(): Promise<DashboardDeps> {
       waiting: drizzleWaitingStore(db),
       // People's own Claude tokens (NIC-1231): this role may write and describe
       // `lgtmoose/person/*`, never read one; whose is decided from the session.
-      contributors: {
-        store: drizzleContributorStore(db),
-        ...(env.multiTenant === true ? { cloud: true } : {}),
-        ...(env.personalProviders === undefined ? {} : { providers: env.personalProviders }),
-        // Created once per instance, so its describer (`describerFor`: 8 calls at once, shared
-        // calls, a 90 s cache) is shared by every page this instance serves.
-        // Its own client, bounded so a whole store (restore, update, checking whether a failed
-        // update landed, and putting a restored secret back up for deletion) ends well inside
-        // this Lambda's 20 s (`personSecretsClient`).
-        credentials:
-          env.multiTenant === true
-            ? undefined
-            : secretsManagerPersonStore(personSecretsClient(), {
-                callTimeoutMs: PERSON_SECRETS_CALL_MS,
-                // A removal's best-effort steps: names and error names only, never a value.
-                warn: log,
-              }),
-        enabled: env.multiTenant === true ? false : env.personalCredentials,
-      },
+      contributors: tenantContributors(DEFAULT_TENANT_ID),
       ...dashboardArtifactReaders(s3, env.artifactBucket),
       github: githubDashboard({ timeoutMs: 8000 }),
       budgets: readBudgets(process.env),

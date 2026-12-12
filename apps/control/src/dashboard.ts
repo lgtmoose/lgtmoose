@@ -15,6 +15,7 @@ import { authorizeUrl, type DashboardGitHub } from "./dashboard-github.js";
 import { emitOnboardingFunnelEvent } from "./onboarding-telemetry.js";
 import {
   ANSWER_PATH,
+  TOKEN_HEADER,
   answerFinding,
   handleTokenRequest,
   PR_FINDINGS_LIMIT,
@@ -25,6 +26,8 @@ import {
 import {
   SESSION_COOKIE,
   SIGN_IN_COOKIE,
+  TENANT_COOKIE,
+  TENANT_HEADER,
   clearCookie,
   empty,
   json,
@@ -39,6 +42,7 @@ import {
   type DashboardRequest,
   type DashboardResponse,
 } from "./dashboard-http.js";
+import type { DashboardRateLimiter } from "./dashboard-rate-limit.js";
 import {
   decisionReply,
   isOurs,
@@ -69,13 +73,14 @@ import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
  * browser only ever talks to one origin: no CORS, and cookies that are first-party.
  *
  * - **Sign-in:** the App's OAuth with `state` and PKCE, the code exchanged here with the client
- *   secret. Only members of an allowed org get a session. The person's GitHub token is used to
- *   read who they are and what they can see, then dropped.
+ *   secret. Only members of an allowed org (or an authorized active Cloud tenant when
+ *   `multiTenant` is enabled) get a session. The person's GitHub token is used to read who they
+ *   are and what they can see, then dropped.
  * - **Session:** a random token in a `__Host-`, HttpOnly, Secure, SameSite=Lax cookie; the
  *   database keeps only its SHA-256. It ends after `SESSION_HOURS` (or when GitHub's token would
  *   have), and signing in again re-checks membership.
  * - **Scope:** every read is limited to the repositories the person could see through the App at
- *   sign-in, within the allowed orgs.
+ *   sign-in, within the allowed orgs (or active tenant).
  * - **Writes:** a request that changes anything must come from the dashboard's own origin
  *   (`Origin`, and `Sec-Fetch-Site` when the browser sends it), on top of SameSite.
  * - **Findings (NIC-1140):** listed by pull request and answered (fixed or declined), with the
@@ -87,6 +92,40 @@ import type { Bootstrap, BootstrapStore } from "./bootstrap-store.js";
  *   person at sign-in (write access per repository, owner per org), never the App's key, so a
  *   grant GitHub has since taken away lasts until the session ends, at most `SESSION_HOURS`.
  */
+
+export type TenantRole = "owner" | "member";
+
+export interface AuthorizedTenantGrant {
+  tenantId: string;
+  login: string;
+  role: TenantRole;
+}
+
+export interface MultiTenantAuth {
+  listActiveTenants(): Promise<
+    readonly {
+      tenantId: string;
+      githubInstallationId: number;
+      login: string;
+      status: string;
+    }[]
+  >;
+  isTenantActive?(tenantId: string): Promise<boolean>;
+}
+
+export type TenantScopedDeps = Partial<
+  Pick<
+    DashboardDeps,
+    | "store"
+    | "learnings"
+    | "bootstraps"
+    | "waiting"
+    | "contributors"
+    | "feedbackReport"
+    | "verifyPlan"
+    | "settings"
+  >
+>;
 
 export interface DashboardDeps {
   store: DashboardStore;
@@ -119,10 +158,18 @@ export interface DashboardDeps {
    */
   runtimeFile?: Record<string, unknown>;
   /**
-   * The store for shadow mode as it is now (`live`: out of it), when shadow mode can be
-   * overridden: each request uses it in place of `store`. Left out, `store` is used as is.
+   * The store for shadow mode as it is now (`live`: out of it), and optionally scoped to
+   * `tenantId`, when shadow mode or tenant context can vary per request.
    */
-  storeFor?(options: { live: boolean }): DashboardStore;
+  storeFor?(options: { live: boolean; tenantId?: string }): DashboardStore;
+  /**
+   * Returns per-request RLS-scoped stores for `activeTenantId` in multi-tenant Cloud mode (`NIC-1556`).
+   */
+  tenantDeps?(tenantId: string): TenantScopedDeps;
+  /** Multi-tenant Cloud OAuth tenant resolution and active-status verification (`NIC-1556`). */
+  multiTenantAuth?: MultiTenantAuth;
+  /** Optional per-tenant dashboard API rate limiter returning `429` + `Retry-After` (`NIC-1556`). */
+  rateLimiter?: DashboardRateLimiter;
   /**
    * Runtime setting overrides (NIC-1408), put over the file's values when a request reads them.
    * Left out, the file's values apply and the settings routes answer 404.
@@ -178,6 +225,8 @@ export interface DashboardRouteExtension {
     deps: DashboardDeps;
     session: DashboardSession;
     request: DashboardRequest;
+    tenantId?: string;
+    activeRole?: TenantRole;
   }): Promise<DashboardResponse | undefined>;
 }
 
@@ -324,6 +373,248 @@ async function login(deps: DashboardDeps): Promise<DashboardResponse> {
   );
 }
 
+const tenantCookieSchema = z.object({
+  s: z.string().min(16),
+  a: z.string().min(1),
+  t: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        l: z.string().min(1),
+        r: z.enum(["owner", "member"]),
+      }),
+    )
+    .min(1),
+});
+
+type TenantCookiePayload = z.infer<typeof tenantCookieSchema>;
+
+interface ActiveTenantContext {
+  activeTenant: AuthorizedTenantGrant;
+  tenants: AuthorizedTenantGrant[];
+  cookie: TenantCookiePayload;
+}
+
+const tenantSwitchSchema = z.object({
+  tenantId: z.string().trim().min(1).max(128),
+});
+
+function scopeSessionToTenant(
+  session: DashboardSession,
+  grant: { login: string; role: TenantRole },
+): DashboardSession {
+  const org = grant.login.toLowerCase();
+  const prefix = `${org}/`;
+  return {
+    ...session,
+    orgs: [org],
+    ownerOrgs: grant.role === "owner" ? [org] : [],
+    repos: session.repos.filter((repo) => repo.toLowerCase().startsWith(prefix)),
+    writeRepos: session.writeRepos.filter((repo) => repo.toLowerCase().startsWith(prefix)),
+  };
+}
+
+async function resolveMultiTenantLogin(
+  deps: DashboardDeps,
+  token: string,
+  user: string,
+): Promise<{
+  tenants: AuthorizedTenantGrant[];
+  orgs: string[];
+  ownerOrgs: string[];
+  repos: string[];
+  writeRepos: string[];
+}> {
+  const activeTenants = (await deps.multiTenantAuth?.listActiveTenants()) ?? [];
+  const installs = await deps.github.userInstallations?.(token, REPO_LIMIT);
+  const byInstallId = new Map(installs?.map((entry) => [entry.installationId, entry]) ?? []);
+  const byLogin = new Map(installs?.map((entry) => [entry.login.toLowerCase(), entry]) ?? []);
+
+  const tenants: AuthorizedTenantGrant[] = [];
+  const seenTenants = new Set<string>();
+  const orgs: string[] = [];
+  const ownerOrgs: string[] = [];
+  const reposSet = new Set<string>();
+  const writeReposSet = new Set<string>();
+
+  for (const tenant of activeTenants) {
+    if (seenTenants.has(tenant.tenantId)) continue;
+    const lowerLogin = tenant.login.toLowerCase();
+    const matchedInstall = byInstallId.get(tenant.githubInstallationId) ?? byLogin.get(lowerLogin);
+    // When userInstallations is supported by GitHub, the installation must also be visible to the user.
+    if (
+      installs !== undefined &&
+      matchedInstall === undefined &&
+      lowerLogin !== user.toLowerCase()
+    ) {
+      continue;
+    }
+    const ghRole =
+      lowerLogin === user.toLowerCase() ? "admin" : await deps.github.orgRole(token, tenant.login);
+    if (ghRole === "none") continue;
+    const role: TenantRole = ghRole === "admin" ? "owner" : "member";
+    seenTenants.add(tenant.tenantId);
+    tenants.push({ tenantId: tenant.tenantId, login: lowerLogin, role });
+    if (!orgs.includes(lowerLogin)) orgs.push(lowerLogin);
+    if (role === "owner" && !ownerOrgs.includes(lowerLogin)) ownerOrgs.push(lowerLogin);
+    if (matchedInstall !== undefined) {
+      for (const repo of matchedInstall.repos) reposSet.add(repo);
+      for (const repo of matchedInstall.writeRepos) writeReposSet.add(repo);
+    }
+  }
+
+  if (installs === undefined && orgs.length > 0) {
+    const visible = await deps.github.visibleRepos(token, new Set(orgs), REPO_LIMIT);
+    return {
+      tenants,
+      orgs,
+      ownerOrgs,
+      repos: visible.repos,
+      writeRepos: visible.writeRepos,
+    };
+  }
+
+  return {
+    tenants,
+    orgs,
+    ownerOrgs,
+    repos: [...reposSet].sort().slice(0, REPO_LIMIT),
+    writeRepos: [...writeReposSet].sort().slice(0, REPO_LIMIT),
+  };
+}
+
+async function resolveActiveTenant(
+  deps: DashboardDeps,
+  sessionHash: string,
+  session: DashboardSession,
+  request: DashboardRequest,
+): Promise<
+  | { ok: true; session: DashboardSession; tenantId: string; context?: ActiveTenantContext }
+  | { ok: false; response: DashboardResponse }
+> {
+  const rawTenantCookie = request.cookies[TENANT_COOKIE];
+  const headerTenantId = request.headers[TENANT_HEADER]?.trim();
+
+  if (rawTenantCookie === undefined) {
+    const fallbackTenantId = deps.tenantId ?? DEFAULT_TENANT_ID;
+    if (
+      headerTenantId !== undefined &&
+      headerTenantId !== "" &&
+      headerTenantId !== fallbackTenantId
+    ) {
+      return { ok: false, response: json(403, { error: "forbidden tenant" }) };
+    }
+    return { ok: true, session, tenantId: fallbackTenantId };
+  }
+
+  const parsed = tenantCookieSchema.safeParse(verify(await deps.signingKey(), rawTenantCookie));
+  if (!parsed.success || !safeEqual(parsed.data.s, sessionHash.slice(0, 16))) {
+    return {
+      ok: false,
+      response: json(401, { error: "signed-out" }, [
+        clearCookie(SESSION_COOKIE),
+        clearCookie(TENANT_COOKIE),
+      ]),
+    };
+  }
+
+  const requestedTenantId =
+    headerTenantId !== undefined && headerTenantId !== "" ? headerTenantId : parsed.data.a;
+  const grant = parsed.data.t.find((entry) => entry.id === requestedTenantId);
+  if (grant === undefined) {
+    return { ok: false, response: json(403, { error: "forbidden tenant" }) };
+  }
+
+  if (deps.multiTenantAuth?.isTenantActive !== undefined) {
+    const active = await deps.multiTenantAuth.isTenantActive(grant.id);
+    if (!active) {
+      return { ok: false, response: json(403, { error: "tenant inactive" }) };
+    }
+  }
+
+  const activeTenant: AuthorizedTenantGrant = {
+    tenantId: grant.id,
+    login: grant.l,
+    role: grant.r,
+  };
+  const tenants = parsed.data.t.map((entry) => ({
+    tenantId: entry.id,
+    login: entry.l,
+    role: entry.r,
+  }));
+  return {
+    ok: true,
+    session: scopeSessionToTenant(session, activeTenant),
+    tenantId: grant.id,
+    context: { activeTenant, tenants, cookie: parsed.data },
+  };
+}
+
+async function handleTenantSwitch(
+  deps: DashboardDeps,
+  session: DashboardSession,
+  activeTenantId: string,
+  tenantContext: ActiveTenantContext | undefined,
+  body: string | undefined,
+): Promise<DashboardResponse> {
+  if (body === undefined || body.length > 4096) return json(400, { error: "bad body" });
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(body);
+  } catch {
+    return json(400, { error: "bad body" });
+  }
+  const parsed = tenantSwitchSchema.safeParse(parsedJson);
+  if (!parsed.success) return json(400, { error: "bad body" });
+
+  if (tenantContext === undefined) {
+    if (parsed.data.tenantId === activeTenantId) {
+      return json(200, {
+        activeTenantId,
+        activeRole: session.ownerOrgs.length > 0 ? "owner" : "member",
+      });
+    }
+    return json(403, { error: "forbidden tenant" });
+  }
+
+  const nextGrant = tenantContext.cookie.t.find((entry) => entry.id === parsed.data.tenantId);
+  if (nextGrant === undefined) {
+    return json(403, { error: "forbidden tenant" });
+  }
+
+  if (deps.multiTenantAuth?.isTenantActive !== undefined) {
+    const active = await deps.multiTenantAuth.isTenantActive(nextGrant.id);
+    if (!active) {
+      return json(403, { error: "tenant inactive" });
+    }
+  }
+
+  const nextCookiePayload: TenantCookiePayload = {
+    ...tenantContext.cookie,
+    a: nextGrant.id,
+  };
+  const signedCookie = sign(await deps.signingKey(), nextCookiePayload);
+  const maxAge = Math.max(
+    1,
+    Math.floor((session.expiresAt.getTime() - deps.now().getTime()) / 1000),
+  );
+  const tenant: AuthorizedTenantGrant = {
+    tenantId: nextGrant.id,
+    login: nextGrant.l,
+    role: nextGrant.r,
+  };
+  return json(
+    200,
+    {
+      activeTenantId: nextGrant.id,
+      activeRole: nextGrant.r,
+      tenant,
+      tenants: tenantContext.tenants,
+    },
+    [setCookie(TENANT_COOKIE, signedCookie, maxAge)],
+  );
+}
+
 async function callback(
   deps: DashboardDeps,
   request: DashboardRequest,
@@ -360,26 +651,47 @@ async function callback(
     const { token } = exchanged;
     // The numeric ID too (NIC-1231): the person's own Claude token is stored under it.
     const { login: user, id: userId } = await deps.github.identity(token);
-    const orgs: string[] = [];
-    const ownerOrgs: string[] = [];
-    for (const org of deps.allowedOrgs) {
-      const name = org.toLowerCase();
-      // A user account in allowedOrgs has one member, who owns it: its own login.
-      const role = name === user.toLowerCase() ? "admin" : await deps.github.orgRole(token, org);
-      if (role === "none") continue;
-      orgs.push(name);
-      if (role === "admin") ownerOrgs.push(name);
+    let orgs: string[] = [];
+    let ownerOrgs: string[] = [];
+    let repos: string[] = [];
+    let writeRepos: string[] = [];
+    let authorizedTenants: AuthorizedTenantGrant[] = [];
+
+    if (deps.multiTenant === true && deps.multiTenantAuth !== undefined) {
+      const resolved = await resolveMultiTenantLogin(deps, token, user);
+      orgs = resolved.orgs;
+      ownerOrgs = resolved.ownerOrgs;
+      repos = resolved.repos;
+      writeRepos = resolved.writeRepos;
+      authorizedTenants = resolved.tenants;
+      if (authorizedTenants.length === 0) {
+        deps.log("dashboard sign-in refused: no authorized active Cloud tenant", { login: user });
+        return signedOut("not-member", clear);
+      }
+    } else {
+      for (const org of deps.allowedOrgs) {
+        const name = org.toLowerCase();
+        // A user account in allowedOrgs has one member, who owns it: its own login.
+        const role = name === user.toLowerCase() ? "admin" : await deps.github.orgRole(token, org);
+        if (role === "none") continue;
+        orgs.push(name);
+        if (role === "admin") ownerOrgs.push(name);
+      }
+      if (orgs.length === 0) {
+        deps.log("dashboard sign-in refused: not a member of an allowed org", { login: user });
+        return signedOut("not-member", clear);
+      }
+      const visible = await deps.github.visibleRepos(token, new Set(orgs), REPO_LIMIT);
+      repos = visible.repos;
+      writeRepos = visible.writeRepos;
     }
-    if (orgs.length === 0) {
-      deps.log("dashboard sign-in refused: not a member of an allowed org", { login: user });
-      return signedOut("not-member", clear);
-    }
-    const { repos, writeRepos } = await deps.github.visibleRepos(token, new Set(orgs), REPO_LIMIT);
+
     const now = deps.now();
     const hours = SESSION_HOURS * 3600;
     const seconds = Math.min(hours, exchanged.expiresInSeconds ?? hours);
     const session = randomToken();
-    await deps.store.createSession(sha256Hex(session), {
+    const sessionHash = sha256Hex(session);
+    await deps.store.createSession(sessionHash, {
       login: user,
       userId,
       orgs,
@@ -390,17 +702,35 @@ async function callback(
     });
     await deps.store.deleteExpired(now);
     deps.log("dashboard sign-in", { login: user, orgs, repos: repos.length });
+
+    const responseCookies = [...clear, setCookie(SESSION_COOKIE, session, seconds)];
+    const initialTenant = authorizedTenants[0];
+    if (initialTenant !== undefined) {
+      const tenantPayload: TenantCookiePayload = {
+        s: sessionHash.slice(0, 16),
+        a: initialTenant.tenantId,
+        t: authorizedTenants.map((entry) => ({
+          id: entry.tenantId,
+          l: entry.login,
+          r: entry.role,
+        })),
+      };
+      responseCookies.push(
+        setCookie(TENANT_COOKIE, sign(await deps.signingKey(), tenantPayload), seconds),
+      );
+    }
+
     if (deps.multiTenant === true) {
-      const tenantId = deps.tenantId ?? DEFAULT_TENANT_ID;
+      const tenantId = initialTenant?.tenantId ?? deps.tenantId ?? DEFAULT_TENANT_ID;
       emitOnboardingFunnelEvent((message, fields) => deps.log(message, fields), {
         tenantId,
         stage: "dashboard_sign_in",
         source: "dashboard.oauth_callback",
-        eventId: `dashboard_sign_in:${tenantId}:${sha256Hex(session).slice(0, 16)}`,
+        eventId: `dashboard_sign_in:${tenantId}:${sessionHash.slice(0, 16)}`,
         occurredAt: now,
       });
     }
-    return redirect("/", [...clear, setCookie(SESSION_COOKIE, session, seconds)]);
+    return redirect("/", responseCookies);
   } catch (error) {
     deps.log("dashboard sign-in failed", {
       error: error instanceof Error ? error.message : String(error),
@@ -737,31 +1067,73 @@ export async function handleDashboardRequest(
   request: DashboardRequest,
   options?: DashboardHandlerOptions,
 ): Promise<DashboardResponse> {
-  // Shadow mode is a runtime setting (NIC-1408): read as each request starts.
-  const deps =
-    given.storeFor === undefined
-      ? given
-      : { ...given, store: given.storeFor({ live: !(await effectiveShadow(given)) }) };
   const route = `${request.method} ${request.path}`;
-  if (route === "GET /api/auth/login") return login(deps);
-  if (route === `GET ${CALLBACK_PATH}`) return callback(deps, request);
+  if (route === "GET /api/auth/login") return login(given);
+  if (route === `GET ${CALLBACK_PATH}`) return callback(given, request);
   // The CLI's GitHub token (NIC-1140): only the findings list and answers, never the session.
-  const viaToken = await handleTokenRequest(deps, request);
-  if (viaToken !== undefined) return viaToken;
-  if (request.method !== "GET" && !fromDashboard(request, await deps.origin())) {
+  if (request.headers[TOKEN_HEADER] !== undefined) {
+    const tokenDeps =
+      given.storeFor === undefined
+        ? given
+        : { ...given, store: given.storeFor({ live: !(await effectiveShadow(given)) }) };
+    const viaToken = await handleTokenRequest(tokenDeps, request);
+    if (viaToken !== undefined) return viaToken;
+  }
+  if (request.method !== "GET" && !fromDashboard(request, await given.origin())) {
     return json(403, { error: "cross-origin" });
   }
-  const current = await currentSession(deps, request);
+  const current = await currentSession(given, request);
   if (route === "POST /api/auth/logout") {
-    if (current !== undefined) await deps.store.deleteSession(current.hash);
-    return empty(204, [clearCookie(SESSION_COOKIE)]);
+    if (current !== undefined) await given.store.deleteSession(current.hash);
+    const cleared = [clearCookie(SESSION_COOKIE)];
+    if (request.cookies[TENANT_COOKIE] !== undefined) cleared.push(clearCookie(TENANT_COOKIE));
+    return empty(204, cleared);
   }
   if (current === undefined) {
-    const cookies =
-      request.cookies[SESSION_COOKIE] === undefined ? [] : [clearCookie(SESSION_COOKIE)];
+    const cookies: string[] = [];
+    if (request.cookies[SESSION_COOKIE] !== undefined) cookies.push(clearCookie(SESSION_COOKIE));
+    if (request.cookies[TENANT_COOKIE] !== undefined) cookies.push(clearCookie(TENANT_COOKIE));
     return json(401, { error: "signed-out" }, cookies);
   }
-  const { session } = current;
+
+  const resolved = await resolveActiveTenant(given, current.hash, current.session, request);
+  if (!resolved.ok) return resolved.response;
+
+  const { session, tenantId, context: tenantContext } = resolved;
+  if (given.rateLimiter !== undefined) {
+    const limit = given.rateLimiter.check(tenantId, given.now().getTime());
+    if (!limit.allowed) {
+      const retryAfterSeconds = limit.retryAfterSeconds ?? 1;
+      return {
+        status: 429,
+        headers: {
+          "cache-control": "no-store",
+          "content-type": "application/json; charset=utf-8",
+          "retry-after": String(retryAfterSeconds),
+        },
+        cookies: [],
+        body: JSON.stringify({ error: "rate_limited", retryAfterSeconds }),
+      };
+    }
+  }
+
+  // Per-request tenant RLS scoping (NIC-1556) and shadow mode runtime setting (NIC-1408).
+  const scopedBase: DashboardDeps =
+    given.tenantDeps === undefined
+      ? { ...given, tenantId }
+      : { ...given, ...given.tenantDeps(tenantId), tenantId };
+  const deps: DashboardDeps =
+    scopedBase.storeFor === undefined
+      ? scopedBase
+      : {
+          ...scopedBase,
+          store: scopedBase.storeFor({ live: !(await effectiveShadow(scopedBase)), tenantId }),
+        };
+
+  if (route === "POST /api/tenant") {
+    return handleTenantSwitch(deps, session, tenantId, tenantContext, request.body);
+  }
+
   // Runtime settings (NIC-1408): read by members, changed by owners, as GitHub said at sign-in.
   if (isSettingsRequest(request)) {
     return handleSettingsRequest(deps, sessionAsker(session), "session", request);
@@ -840,6 +1212,14 @@ export async function handleDashboardRequest(
         writeRepos: session.writeRepos.length,
         ownerOrgs: session.ownerOrgs,
         expiresAt: session.expiresAt.toISOString(),
+        ...(tenantContext === undefined
+          ? {}
+          : {
+              multiTenant: true,
+              activeTenantId: tenantContext.activeTenant.tenantId,
+              activeRole: tenantContext.activeTenant.role,
+              tenants: tenantContext.tenants,
+            }),
       });
     case "GET /api/repos":
       return json(200, { repos: await deps.store.repoSummaries(session.repos) });
@@ -959,7 +1339,14 @@ export async function handleDashboardRequest(
         if (declared !== undefined && declared.ownerOnly && session.ownerOrgs.length === 0) {
           return json(403, { error: "forbidden" });
         }
-        const response = await extension.handle({ deps, session, request });
+        const response = await extension.handle({
+          deps,
+          session,
+          request,
+          ...(tenantContext === undefined
+            ? {}
+            : { tenantId, activeRole: tenantContext.activeTenant.role }),
+        });
         if (response !== undefined) return response;
       }
       return json(404, { error: "not found" });

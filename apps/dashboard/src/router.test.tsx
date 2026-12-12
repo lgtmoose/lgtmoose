@@ -292,6 +292,71 @@ describe("the router", () => {
     expect(nav.querySelector('a[href="#/insights"]')?.textContent).toBe("Summary");
     expect(nav.querySelector('a[href="#/insights/admin"]')?.textContent).toBe("Org Admin");
   });
+
+  it("renders Organization switcher for multi-tenant users and reloads active tenant role and data on switch (NIC-1556)", async () => {
+    let activeTenantId = "tenant-a";
+    const tenants = [
+      { tenantId: "tenant-a", login: "acme", role: "owner" as const },
+      { tenantId: "tenant-b", login: "beta", role: "member" as const },
+    ];
+    const seenSwitches: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (input === "/api/me") {
+          const active = tenants.find((t) => t.tenantId === activeTenantId)!;
+          return Response.json({
+            login: "ada",
+            orgs: [active.login],
+            repos: 1,
+            writeRepos: active.role === "owner" ? 1 : 0,
+            ownerOrgs: active.role === "owner" ? [active.login] : [],
+            expiresAt: "",
+            multiTenant: true,
+            activeTenantId: active.tenantId,
+            activeRole: active.role,
+            tenants,
+          });
+        }
+        if (input === "/api/tenant" && init?.method === "POST") {
+          const raw = typeof init.body === "string" ? init.body : "{}";
+          const body = JSON.parse(raw) as { tenantId: string };
+          seenSwitches.push(body.tenantId);
+          activeTenantId = body.tenantId;
+          return Response.json({ activeTenantId });
+        }
+        if (input === "/api/repos") {
+          const repo = activeTenantId === "tenant-a" ? "acme/api" : "beta/docs";
+          return Response.json({
+            repos: [{ repo, openFindings: 1, blocking: 0, lastRunAt: undefined }],
+          });
+        }
+        return new Response("not found", { status: 404 });
+      }),
+    );
+
+    window.location.hash = "#/repos";
+    nav = document.createElement("nav");
+    account = document.createElement("div");
+    const main = document.createElement("main");
+    document.body.append(nav, account, main);
+    render(<App nav={nav} account={account} />, { container: main });
+
+    expect(await screen.findByText("acme/api")).toBeTruthy();
+    // Tenant A is owner -> Settings link visible; Organization switcher present.
+    expect(nav.querySelector('a[href="#/settings"]')).toBeTruthy();
+    const switcher = account.querySelector("#tenant-switcher") as HTMLSelectElement;
+    expect(switcher).toBeTruthy();
+    expect(switcher.value).toBe("tenant-a");
+
+    // Switch to Tenant B (member) -> calls POST /api/tenant, reloads data, and hides Settings link.
+    fireEvent.change(switcher, { target: { value: "tenant-b" } });
+    expect(await screen.findByText("beta/docs")).toBeTruthy();
+    expect(seenSwitches).toEqual(["tenant-b"]);
+    expect(switcher.value).toBe("tenant-b");
+    expect(nav.querySelector('a[href="#/settings"]')).toBeNull();
+  });
 });
 
 describe("a change's message on the contributors page", () => {
