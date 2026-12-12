@@ -558,6 +558,10 @@ describe("handleAdmin", () => {
       }
       expect(fake.changes).toEqual([]);
       expect(requestSpendExport).not.toHaveBeenCalled();
+      // The page must let the browser send its real origin on its own forms: under no-referrer it
+      // sends `Origin: null`, and every button on the page would be refused.
+      const shown = await handleAdmin(request("GET", ADMIN_ROUTES.page, session("U0ADMIN")), d);
+      expect(shown.headers["referrer-policy"]).toBe("same-origin");
       const own = await handleAdmin(request("POST", ADMIN_ROUTES.pause, session("U0ADMIN")), d);
       expect(own.status).toBe(303);
     });

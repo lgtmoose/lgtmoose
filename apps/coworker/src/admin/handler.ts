@@ -99,8 +99,9 @@ const SignInSchema = z.object({ state: z.string(), nonce: z.string(), exp: z.num
  *   the regions listed there (34 when checked, December 2026), so another API Gateway API counts as
  *   another site. A region missing from the list, or a custom domain that shares a site with other
  *   pages, wouldn't be protected by SameSite alone.
- * - A POST must carry an `Origin` header equal to the page's own origin. Browsers send it on every
- *   POST, so one without it, or from anywhere else, changes nothing and gets 403.
+ * - A POST must carry an `Origin` header equal to the page's own origin, or it changes nothing and
+ *   gets 403. Browsers send the real origin on the page's own form POSTs only because the page's
+ *   Referrer-Policy is `same-origin` (`PAGE_HEADERS`); under `no-referrer` they send `null`.
  */
 export async function handleAdmin(request: AdminRequest, deps: AdminDeps): Promise<AdminResponse> {
   const route = `${request.method} ${request.path}`;
@@ -319,7 +320,9 @@ const PAGE_HEADERS = {
   "cache-control": "no-store",
   "content-security-policy":
     "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-  "referrer-policy": "no-referrer",
+  // Not no-referrer: under it a browser sends `Origin: null` on the page's own form POSTs, which
+  // the Origin check refuses (NIC-1668). same-origin still sends no referrer to other sites.
+  "referrer-policy": "same-origin",
   "x-content-type-options": "nosniff",
 } as const;
 
