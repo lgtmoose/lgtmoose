@@ -1,0 +1,202 @@
+import { PGlite } from "@electric-sql/pglite";
+import { vector } from "@electric-sql/pglite-pgvector";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { MIGRATIONS_FOLDER } from "./migrate.js";
+import { tenants } from "./schema.js";
+import {
+  findTenantByInstallationId,
+  listTenantRepositories,
+  syncInstallationRepositories,
+  updateTenantLifecycleStatus,
+  upsertTenantFromInstallation,
+} from "./tenants.js";
+
+const client = new PGlite({ extensions: { vector } });
+const db = drizzle(client);
+
+beforeAll(async () => {
+  await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+}, 60_000);
+
+afterAll(async () => {
+  await client.close();
+});
+
+describe("tenant lifecycle and repository sync store (NIC-1548)", () => {
+  it("provisions a tenant from installation.created idempotently and syncs repositories", async () => {
+    const createdAt = new Date("2026-12-11T10:00:00Z");
+    const tenant = await upsertTenantFromInstallation(
+      db,
+      {
+        githubInstallationId: 7001,
+        githubAccountId: 8001,
+        login: "Acme-Org",
+        accountType: "Organization",
+        repositories: [
+          { id: 11, fullName: "Acme-Org/API", private: true },
+          { id: 12, fullName: "acme-org/web", private: false },
+          // Case-insensitive duplicate in same payload should not fail ON CONFLICT DO UPDATE.
+          { id: 11, fullName: "acme-org/api", private: true },
+        ],
+      },
+      () => createdAt,
+    );
+    expect(tenant.githubInstallationId).toBe(7001);
+    expect(tenant.githubAccountId).toBe(8001);
+    expect(tenant.login).toBe("Acme-Org");
+    expect(tenant.status).toBe("trial");
+    expect(tenant.plan).toBe("trial");
+
+    expect(
+      (await listTenantRepositories(db, tenant.id)).map((row) => ({
+        repo: row.repo,
+        githubRepoId: row.githubRepoId,
+        private: row.private,
+      })),
+    ).toEqual([
+      { repo: "acme-org/api", githubRepoId: 11, private: true },
+      { repo: "acme-org/web", githubRepoId: 12, private: false },
+    ]);
+
+    // Simulate tenant upgrading to paid active plan; a redelivered installation.created must not downgrade it.
+    await db
+      .update(tenants)
+      .set({ plan: "pro", status: "active" })
+      .where(eq(tenants.id, tenant.id));
+
+    const redelivered = await upsertTenantFromInstallation(
+      db,
+      {
+        githubInstallationId: 7001,
+        githubAccountId: 8001,
+        login: "Acme-Renamed",
+        accountType: "Organization",
+        initialStatus: "pending",
+        repositories: [{ id: 13, fullName: "Acme-Org/CLI", private: false }],
+      },
+      () => new Date("2026-12-11T10:05:00Z"),
+    );
+    expect(redelivered.id).toBe(tenant.id);
+    expect(redelivered.login).toBe("Acme-Renamed");
+    expect(redelivered.plan).toBe("pro");
+    expect(redelivered.status).toBe("active");
+    expect((await listTenantRepositories(db, tenant.id)).map((r) => r.repo)).toEqual([
+      "acme-org/api",
+      "acme-org/cli",
+      "acme-org/web",
+    ]);
+  });
+
+  it("supports initialStatus pending and syncs added/removed repositories case-insensitively", async () => {
+    const tenant = await upsertTenantFromInstallation(db, {
+      githubInstallationId: 7002,
+      githubAccountId: 8002,
+      login: "Beta-User",
+      accountType: "User",
+      initialStatus: "pending",
+    });
+    expect(tenant.status).toBe("pending");
+    expect(await listTenantRepositories(db, tenant.id)).toEqual([]);
+
+    const synced1 = await syncInstallationRepositories(db, {
+      githubInstallationId: 7002,
+      added: [
+        { id: 21, fullName: "Beta-User/One", private: false },
+        { id: 22, fullName: "Beta-User/Two", private: true },
+      ],
+    });
+    expect(synced1?.added).toBe(2);
+    expect(synced1?.removed).toBe(0);
+
+    const synced2 = await syncInstallationRepositories(db, {
+      githubInstallationId: 7002,
+      added: [{ id: 21, fullName: "beta-user/one", private: true }],
+      removed: [{ id: 22, fullName: "BETA-USER/TWO" }],
+    });
+    expect(synced2?.added).toBe(1);
+    expect(synced2?.removed).toBe(1);
+    expect(
+      (await listTenantRepositories(db, tenant.id)).map((r) => ({
+        repo: r.repo,
+        private: r.private,
+      })),
+    ).toEqual([{ repo: "beta-user/one", private: true }]);
+
+    expect(
+      await syncInstallationRepositories(db, {
+        githubInstallationId: 999_999,
+        added: [{ fullName: "unknown/repo" }],
+      }),
+    ).toBeUndefined();
+  });
+
+  it("handles suspend, unsuspend for trial and active plans, and never resurrects deleted tenants", async () => {
+    const trialTenant = await upsertTenantFromInstallation(db, {
+      githubInstallationId: 7003,
+      login: "trial-org",
+      accountType: "Organization",
+      repositories: [{ id: 31, fullName: "trial-org/repo", private: true }],
+    });
+
+    const suspendedTrial = await updateTenantLifecycleStatus(db, {
+      githubInstallationId: 7003,
+      action: "suspend",
+    });
+    expect(suspendedTrial?.status).toBe("suspended");
+
+    const unsuspendedTrial = await updateTenantLifecycleStatus(db, {
+      githubInstallationId: 7003,
+      action: "unsuspend",
+    });
+    expect(unsuspendedTrial?.status).toBe("trial");
+
+    await db
+      .update(tenants)
+      .set({ plan: "pro", status: "active" })
+      .where(eq(tenants.id, trialTenant.id));
+
+    await updateTenantLifecycleStatus(db, { githubInstallationId: 7003, action: "suspend" });
+    const unsuspendedPro = await updateTenantLifecycleStatus(db, {
+      githubInstallationId: 7003,
+      action: "unsuspend",
+    });
+    expect(unsuspendedPro?.status).toBe("active");
+
+    const deleted = await updateTenantLifecycleStatus(db, {
+      githubInstallationId: 7003,
+      action: "deleted",
+    });
+    expect(deleted?.status).toBe("deleted");
+
+    // Neither suspend, unsuspend, redelivered created, nor repository sync resurrects a deleted tenant.
+    expect(
+      (await updateTenantLifecycleStatus(db, { githubInstallationId: 7003, action: "unsuspend" }))
+        ?.status,
+    ).toBe("deleted");
+    expect(
+      (await updateTenantLifecycleStatus(db, { githubInstallationId: 7003, action: "suspend" }))
+        ?.status,
+    ).toBe("deleted");
+    expect(
+      (
+        await upsertTenantFromInstallation(db, {
+          githubInstallationId: 7003,
+          login: "trial-org",
+          accountType: "Organization",
+        })
+      ).status,
+    ).toBe("deleted");
+    const afterDeletedSync = await syncInstallationRepositories(db, {
+      githubInstallationId: 7003,
+      added: [{ id: 32, fullName: "trial-org/new" }],
+    });
+    expect(afterDeletedSync).toMatchObject({ added: 0, removed: 0 });
+    expect((await findTenantByInstallationId(db, 7003))?.status).toBe("deleted");
+    expect(
+      await updateTenantLifecycleStatus(db, { githubInstallationId: 999_999, action: "deleted" }),
+    ).toBeUndefined();
+  });
+});

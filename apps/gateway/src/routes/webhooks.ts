@@ -1,5 +1,12 @@
 import express, { Router, type RequestHandler } from "express";
-import { commitStatusGroupId, reviewJobGroupId, toCommitStatus, toReviewJob } from "@lgtmoose/core";
+import {
+  commitStatusGroupId,
+  installationGroupId,
+  reviewJobGroupId,
+  toCommitStatus,
+  toInstallationJob,
+  toReviewJob,
+} from "@lgtmoose/core";
 import { MAX_WEBHOOK_BYTES } from "../paths.js";
 import type { JobQueue, WebhookSecretSource } from "../ports.js";
 import { parseSignature, signatureMatches } from "../signature.js";
@@ -9,6 +16,11 @@ export interface WebhookDeps {
   queue: JobQueue;
   /** GitHub orgs or users whose repositories may be reviewed. */
   allowedOrgs: readonly string[];
+  /**
+   * Multi-tenant Cloud mode: allows `installation` and `installation_repositories` webhooks for
+   * any GitHub account to queue tenant provisioning jobs instead of filtering by `allowedOrgs`.
+   */
+  cloudInstallations?: boolean;
   /** Injectable clock for tests. */
   now?: () => Date;
 }
@@ -87,6 +99,27 @@ export function githubWebhookHandler(deps: WebhookDeps): RequestHandler {
 
     if (event === "ping") {
       res.status(200).json({ ok: true });
+      return;
+    }
+
+    if (event === "installation" || event === "installation_repositories") {
+      const installation = toInstallationJob(event, parsed.payload, {
+        deliveryId,
+        allowedOrgs: deps.allowedOrgs,
+        ...(deps.cloudInstallations === undefined
+          ? {}
+          : { cloudInstallations: deps.cloudInstallations }),
+        receivedAt: now(),
+      });
+      if ("ignored" in installation) {
+        res.status(200).json({ ignored: installation.ignored });
+        return;
+      }
+      await deps.queue.send(installation, {
+        groupId: installationGroupId(installation.installationId),
+        dedupeId: deliveryId,
+      });
+      res.status(202).json({ queued: true });
       return;
     }
 

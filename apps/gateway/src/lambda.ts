@@ -26,6 +26,9 @@ const app = createApp(
     }),
     queue: sqsJobQueue({ client: new SQSClient({}), queueUrl: requiredEnv("JOB_QUEUE_URL") }),
     allowedOrgs: parseAllowedOrgs(process.env.ALLOWED_ORGS),
+    ...(process.env.CLOUD_INSTALLATIONS === "true" || process.env.MULTI_TENANT === "true"
+      ? { cloudInstallations: true }
+      : {}),
   },
 );
 

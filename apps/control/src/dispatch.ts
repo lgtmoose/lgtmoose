@@ -1,5 +1,16 @@
 import { createHash } from "node:crypto";
-import { PULL_REQUEST_JOB_KINDS, type CommitStatusJob, type ReviewJob } from "@lgtmoose/core";
+import {
+  ALL_INSTALLATION_ACTIONS,
+  INSTALLATION_ACTIONS,
+  INSTALLATION_LIFECYCLE_KINDS,
+  INSTALLATION_REPOSITORY_ACTIONS,
+  PULL_REQUEST_JOB_KINDS,
+  isInstallationLifecycleJob,
+  type CommitStatusJob,
+  type InstallationLifecycleJob,
+  type InstallationRepositoryRef,
+  type ReviewJob,
+} from "@lgtmoose/core";
 import { z } from "zod";
 import {
   asksFor,
@@ -107,6 +118,40 @@ const commitStatusSchema = z.object({
   sha: z.string().regex(COMMIT_SHA),
   receivedAt: z.iso.datetime(),
 });
+
+const installationRepoSchema = z.object({
+  id: z.number().int().positive().optional(),
+  fullName: workflowJobSchema.shape.repo,
+  private: z.boolean().optional(),
+});
+
+/** An `installation` or `installation_repositories` lifecycle webhook job (NIC-1548). */
+const installationJobSchema = z
+  .object({
+    kind: z.enum(INSTALLATION_LIFECYCLE_KINDS),
+    action: z.enum(ALL_INSTALLATION_ACTIONS),
+    deliveryId: z.string().min(1),
+    installationId: z.number().int().positive(),
+    accountId: z.number().int().positive().optional(),
+    login: z.string().min(1).max(200),
+    accountType: z.string().min(1).max(64),
+    repositorySelection: z.enum(["all", "selected"]).optional(),
+    repositoriesAdded: z.array(installationRepoSchema).optional(),
+    repositoriesRemoved: z.array(installationRepoSchema).optional(),
+    receivedAt: z.iso.datetime(),
+    eventAt: z.iso.datetime().optional(),
+  })
+  .superRefine((job, ctx) => {
+    const valid: readonly string[] =
+      job.kind === "installation" ? INSTALLATION_ACTIONS : INSTALLATION_REPOSITORY_ACTIONS;
+    if (!valid.includes(job.action)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["action"],
+        message: `Invalid action ${job.action} for ${job.kind}`,
+      });
+    }
+  });
 
 /** Where an execution's run is, as a requested review sees it (`DispatchStore.runState`). */
 export type RunState = "preparing" | "taken" | "waiting" | "reviewing" | "conversation";
@@ -303,6 +348,25 @@ export interface DispatchStore {
   ): Promise<{ changed: number; held: number }>;
 }
 
+export interface InstallationProvisioningStore {
+  upsertFromInstallation(input: {
+    githubInstallationId: number;
+    githubAccountId?: number;
+    login: string;
+    accountType: string;
+    repositories?: readonly InstallationRepositoryRef[];
+  }): Promise<{ tenantId: string; status: string }>;
+  updateLifecycleStatus(input: {
+    githubInstallationId: number;
+    action: "deleted" | "suspend" | "unsuspend";
+  }): Promise<{ tenantId: string; status: string } | undefined>;
+  syncRepositories(input: {
+    githubInstallationId: number;
+    added?: readonly InstallationRepositoryRef[];
+    removed?: readonly InstallationRepositoryRef[];
+  }): Promise<{ tenantId: string; added: number; removed: number } | undefined>;
+}
+
 export interface DispatchDeps {
   executions: Executions;
   store: DispatchStore;
@@ -320,6 +384,11 @@ export interface DispatchDeps {
    * nothing.
    */
   checksWaits?: Pick<ChecksWaitStore, "get"> & Partial<Pick<ChecksWaitStore, "byHead" | "clear">>;
+  /**
+   * Tenant provisioning and repository sync store (NIC-1548). Required when dispatching
+   * `installation` or `installation_repositories` lifecycle jobs.
+   */
+  installations?: InstallationProvisioningStore;
   log(message: string, fields?: Record<string, unknown>): void;
 }
 
@@ -335,6 +404,9 @@ export type DispatchResult =
   | { action: "paused" }
   | { action: "resolved" | "unresolved"; changed: number; held: number }
   | { action: "fanned"; count: number }
+  | { action: "provisioned"; tenantId: string; status: string }
+  | { action: "lifecycle"; tenantId: string; status: string }
+  | { action: "repositories_synced"; tenantId: string; added: number; removed: number }
   | { action: "ignored"; reason: string };
 
 /**
@@ -1057,12 +1129,60 @@ async function threadJob(deps: DispatchDeps, job: ReviewJob): Promise<DispatchRe
   return { action: resolved ? "resolved" : "unresolved", changed, held };
 }
 
+async function installationJob(
+  deps: DispatchDeps,
+  job: InstallationLifecycleJob,
+): Promise<DispatchResult> {
+  const store = deps.installations;
+  if (store === undefined) {
+    throw new Error("An installation job needs an installation provisioning store.");
+  }
+  if (job.kind === "installation") {
+    if (job.action === "created") {
+      const tenant = await store.upsertFromInstallation({
+        githubInstallationId: job.installationId,
+        ...(job.accountId === undefined ? {} : { githubAccountId: job.accountId }),
+        login: job.login,
+        accountType: job.accountType,
+        ...(job.repositoriesAdded === undefined ? {} : { repositories: job.repositoriesAdded }),
+      });
+      return { action: "provisioned", tenantId: tenant.tenantId, status: tenant.status };
+    }
+    if (job.action === "deleted" || job.action === "suspend" || job.action === "unsuspend") {
+      const updated = await store.updateLifecycleStatus({
+        githubInstallationId: job.installationId,
+        action: job.action,
+      });
+      if (updated === undefined) {
+        return { action: "ignored", reason: `unknown installation: ${job.installationId}` };
+      }
+      return { action: "lifecycle", tenantId: updated.tenantId, status: updated.status };
+    }
+    return { action: "ignored", reason: `unsupported action: installation.${job.action}` };
+  }
+  const synced = await store.syncRepositories({
+    githubInstallationId: job.installationId,
+    ...(job.repositoriesAdded === undefined ? {} : { added: job.repositoriesAdded }),
+    ...(job.repositoriesRemoved === undefined ? {} : { removed: job.repositoriesRemoved }),
+  });
+  if (synced === undefined) {
+    return { action: "ignored", reason: `unknown installation: ${job.installationId}` };
+  }
+  return {
+    action: "repositories_synced",
+    tenantId: synced.tenantId,
+    added: synced.added,
+    removed: synced.removed,
+  };
+}
+
 /** Handles one job. Throws when it should be retried (and, in the end, dead-lettered). */
 export async function dispatch(
   deps: DispatchDeps,
-  job: DispatchJob | CommitStatusJob,
+  job: DispatchJob | CommitStatusJob | InstallationLifecycleJob,
 ): Promise<DispatchResult> {
   if (job.kind === "commit_status") return statusJob(deps, job);
+  if (isInstallationLifecycleJob(job)) return installationJob(deps, job);
   switch (job.kind) {
     case "comment":
     case "review":
@@ -1168,7 +1288,9 @@ async function settled(
 }
 
 /** A queue message's job. Errors name the bad fields, never their values. */
-export function parseQueuedJob(body: string): DispatchJob | CommitStatusJob {
+export function parseQueuedJob(
+  body: string,
+): DispatchJob | CommitStatusJob | InstallationLifecycleJob {
   let value: unknown;
   try {
     value = JSON.parse(body);
@@ -1177,17 +1299,21 @@ export function parseQueuedJob(body: string): DispatchJob | CommitStatusJob {
   }
   const kind =
     typeof value === "object" && value !== null && "kind" in value ? value.kind : undefined;
-  const parsed =
-    kind === "commit_status"
-      ? commitStatusSchema.safeParse(value)
-      : reviewJobSchema.safeParse(value);
+  let parsed;
+  if (kind === "commit_status") {
+    parsed = commitStatusSchema.safeParse(value);
+  } else if (kind === "installation" || kind === "installation_repositories") {
+    parsed = installationJobSchema.safeParse(value);
+  } else {
+    parsed = reviewJobSchema.safeParse(value);
+  }
   if (!parsed.success) {
     const fields = parsed.error.issues.map((issue) => issue.path.join(".") || "(root)");
     throw new Error(`The message isn't a review job: ${fields.join(", ")}.`);
   }
   // JSON has no undefined, so an optional field is absent rather than set to undefined, as
   // ReviewJob's exact optional properties want.
-  return parsed.data as DispatchJob | CommitStatusJob;
+  return parsed.data as DispatchJob | CommitStatusJob | InstallationLifecycleJob;
 }
 
 /** One SQS record, as Lambda delivers it. */
@@ -1195,6 +1321,22 @@ export interface QueueRecord {
   messageId: string;
   body: string;
   attributes?: { MessageGroupId?: string };
+}
+
+function dispatchedLogFields(
+  job: DispatchJob | CommitStatusJob | InstallationLifecycleJob,
+): Record<string, unknown> {
+  if (isInstallationLifecycleJob(job)) {
+    return {
+      installationId: job.installationId,
+      login: job.login,
+      lifecycleAction: job.action,
+    };
+  }
+  if (job.kind === "commit_status") {
+    return { repo: job.repo, sha: job.sha };
+  }
+  return { repo: job.repo, prNumber: job.prNumber };
 }
 
 /**
@@ -1220,7 +1362,7 @@ export async function dispatchBatch(
       failures.push({ itemIdentifier: record.messageId });
       continue;
     }
-    let job: DispatchJob | CommitStatusJob | undefined;
+    let job: DispatchJob | CommitStatusJob | InstallationLifecycleJob | undefined;
     try {
       try {
         job = parseQueuedJob(record.body);
@@ -1234,8 +1376,7 @@ export async function dispatchBatch(
       deps.log("dispatched", {
         messageId: record.messageId,
         deliveryId: job.deliveryId,
-        repo: job.repo,
-        ...(job.kind === "commit_status" ? { sha: job.sha } : { prNumber: job.prNumber }),
+        ...dispatchedLogFields(job),
         kind: job.kind,
         ...result,
       });

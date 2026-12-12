@@ -2,7 +2,7 @@ import pg from "pg";
 
 /**
  * The non-superuser, `NOBYPASSRLS` database login used by application workloads so PostgreSQL
- * enforces row-level security policies across all 27 tenant-owned tables (NIC-1560).
+ * enforces row-level security policies across all 28 tenant-owned tables (NIC-1560, NIC-1548).
  */
 export const APP_ROLE = "lgtmoose_app";
 

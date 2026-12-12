@@ -62,6 +62,8 @@ export interface RunnerDeps {
   dispatchStore: DispatchStore;
   /** Which head each PR waits for CI on (`DispatchDeps.checksWaits`, NIC-1078). */
   checksWaits?: DispatchDeps["checksWaits"];
+  /** Tenant provisioning store for installation lifecycle jobs (`DispatchDeps.installations`, NIC-1548). */
+  installations?: DispatchDeps["installations"];
   /** The workflow's dependencies, without what the runner supplies. */
   workflow: Omit<LocalWorkflowDeps, "executions" | "owner">;
   /** This process: unique per start, so a restart can tell its own executions from orphans. */
@@ -99,6 +101,7 @@ export function createRunner(deps: RunnerDeps) {
     executions: deps.executions,
     store: deps.dispatchStore,
     ...(deps.checksWaits === undefined ? {} : { checksWaits: deps.checksWaits }),
+    ...(deps.installations === undefined ? {} : { installations: deps.installations }),
     async deadLetter(record, reason) {
       await deps.dead.send({
         groupId: record.attributes?.MessageGroupId ?? "",

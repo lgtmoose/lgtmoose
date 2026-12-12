@@ -40,7 +40,11 @@ import { conversationBatch } from "../conversation-lambda.js";
 import { checkCredentials, personalProvidersOf, sealWithFreshKey } from "../credentials.js";
 import { reportModel, reportProblem } from "../credentials-aws.js";
 import { healthCheck } from "../model-health.js";
-import { drizzleChecksWaits, drizzleDispatchStore } from "../dispatch-aws.js";
+import {
+  drizzleChecksWaits,
+  drizzleDispatchStore,
+  drizzleInstallationStore,
+} from "../dispatch-aws.js";
 import { collectFeedback } from "../feedback.js";
 import { drizzleFeedbackStore, githubFeedback } from "../feedback-aws.js";
 import { learnFromAnswers } from "../finding-answers.js";
@@ -287,6 +291,7 @@ async function main(): Promise<void> {
     executions,
     dispatchStore: drizzleDispatchStore(db),
     checksWaits: drizzleChecksWaits(db),
+    installations: drizzleInstallationStore(db),
     conversation: queueSender(conversations),
     pushDebounceSeconds: async () => (await runtime(RUNTIME_READS.dispatch)).reviewDebounceSeconds,
     workflow: {

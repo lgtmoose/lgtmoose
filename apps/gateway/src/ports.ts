@@ -1,4 +1,4 @@
-import type { CommitStatusJob, ReviewJob } from "@lgtmoose/core";
+import type { CommitStatusJob, InstallationLifecycleJob, ReviewJob } from "@lgtmoose/core";
 
 /**
  * What the gateway needs from its host, kept free of any cloud SDK so the same webhook code runs
@@ -18,7 +18,7 @@ export interface WebhookSecretSource {
 }
 
 export interface SendOptions {
-  /** Jobs with the same group are delivered in order: one group per PR. */
+  /** Jobs with the same group are delivered in order: one group per PR (or installation). */
   groupId: string;
   /** A repeat with the same ID is dropped. The gateway uses GitHub's delivery ID. */
   dedupeId: string;
@@ -26,5 +26,8 @@ export interface SendOptions {
 
 /** Where verified, normalised jobs go for the dispatcher. */
 export interface JobQueue {
-  send(job: ReviewJob | CommitStatusJob, options: SendOptions): Promise<void>;
+  send(
+    job: ReviewJob | CommitStatusJob | InstallationLifecycleJob,
+    options: SendOptions,
+  ): Promise<void>;
 }

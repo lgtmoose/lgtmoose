@@ -1,0 +1,317 @@
+import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
+import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
+import { tenantRepositories, tenants } from "./schema.js";
+import { withTenant } from "./tenant.js";
+import type { Database } from "./usage.js";
+
+/** Any Drizzle Postgres database (`node-postgres` or `PGlite`), with or without schema types. */
+type AnyPgDb = PgDatabase<PgQueryResultHKT, Record<string, unknown>>;
+
+export interface InstallationRepositoryInput {
+  id?: number;
+  fullName: string;
+  private?: boolean;
+}
+
+export type TenantRow = typeof tenants.$inferSelect;
+export type TenantPlan = TenantRow["plan"];
+export type TenantStatus = TenantRow["status"];
+export type TenantRepositoryRow = typeof tenantRepositories.$inferSelect;
+
+export interface UpsertTenantInstallationInput {
+  githubInstallationId: number;
+  githubAccountId?: number;
+  login: string;
+  accountType: string;
+  initialStatus?: "trial" | "pending";
+  plan?: TenantPlan;
+  repositories?: readonly InstallationRepositoryInput[];
+}
+
+export interface UpdateTenantLifecycleInput {
+  githubInstallationId: number;
+  action: "deleted" | "suspend" | "unsuspend";
+  restoreStatus?: "active" | "trial";
+}
+
+export interface SyncInstallationRepositoriesInput {
+  githubInstallationId: number;
+  added?: readonly InstallationRepositoryInput[];
+  removed?: readonly (string | InstallationRepositoryInput)[];
+}
+
+export interface SyncInstallationRepositoriesResult {
+  tenant: TenantRow;
+  added: number;
+  removed: number;
+}
+
+function assertPositiveInstallationId(id: number): void {
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    throw new Error(`Invalid githubInstallationId: ${id}`);
+  }
+}
+
+function normalizeRepo(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+function dedupeAddedRepos(
+  repos: readonly InstallationRepositoryInput[],
+): { repo: string; githubRepoId: number | null; private: boolean }[] {
+  const byRepo = new Map<string, { repo: string; githubRepoId: number | null; private: boolean }>();
+  for (const entry of repos) {
+    const repo = normalizeRepo(entry.fullName);
+    if (repo === "") continue;
+    byRepo.set(repo, {
+      repo,
+      githubRepoId: entry.id ?? null,
+      private: entry.private === true,
+    });
+  }
+  return [...byRepo.values()];
+}
+
+async function syncRepositoriesInTx(
+  tx: Database,
+  tenantId: string,
+  added: readonly InstallationRepositoryInput[],
+  removed: readonly (string | InstallationRepositoryInput)[],
+  at: Date,
+): Promise<{ added: number; removed: number }> {
+  const toAdd = dedupeAddedRepos(added);
+  const removedNames = new Set<string>();
+  const removedIds = new Set<number>();
+  for (const entry of removed) {
+    if (typeof entry === "string") {
+      const repo = normalizeRepo(entry);
+      if (repo !== "") removedNames.add(repo);
+    } else {
+      const repo = normalizeRepo(entry.fullName);
+      if (repo !== "") removedNames.add(repo);
+      if (entry.id !== undefined && Number.isSafeInteger(entry.id) && entry.id > 0) {
+        removedIds.add(entry.id);
+      }
+    }
+  }
+  if (toAdd.length === 0 && removedNames.size === 0 && removedIds.size === 0) {
+    return { added: 0, removed: 0 };
+  }
+
+  return withTenant(tx, tenantId, async (tenantTx) => {
+    let removedCount = 0;
+    const names = [...removedNames];
+    const ids = [...removedIds];
+    let match: SQL | undefined;
+    if (names.length > 0 && ids.length > 0) {
+      match = or(
+        inArray(tenantRepositories.repo, names),
+        inArray(tenantRepositories.githubRepoId, ids),
+      );
+    } else if (names.length > 0) {
+      match = inArray(tenantRepositories.repo, names);
+    } else if (ids.length > 0) {
+      match = inArray(tenantRepositories.githubRepoId, ids);
+    }
+    if (match !== undefined) {
+      const deleted = await tenantTx
+        .delete(tenantRepositories)
+        .where(and(eq(tenantRepositories.tenantId, tenantId), match))
+        .returning({ repo: tenantRepositories.repo });
+      removedCount = deleted.length;
+    }
+
+    if (toAdd.length > 0) {
+      await tenantTx
+        .insert(tenantRepositories)
+        .values(
+          toAdd.map((row) => ({
+            tenantId,
+            repo: row.repo,
+            githubRepoId: row.githubRepoId,
+            private: row.private,
+            updatedAt: at,
+          })),
+        )
+        .onConflictDoUpdate({
+          target: [tenantRepositories.tenantId, tenantRepositories.repo],
+          set: {
+            githubRepoId: sql`coalesce(excluded.github_repo_id, ${tenantRepositories.githubRepoId})`,
+            private: sql`excluded.private`,
+            updatedAt: at,
+          },
+        });
+    }
+
+    return { added: toAdd.length, removed: removedCount };
+  });
+}
+
+function nextLifecycleStatus(
+  existing: Pick<TenantRow, "status" | "plan">,
+  action: UpdateTenantLifecycleInput["action"],
+  restoreStatus?: "active" | "trial",
+): TenantStatus {
+  if (existing.status === "deleted") return "deleted";
+  if (action === "deleted") return "deleted";
+  if (action === "suspend") return "suspended";
+  if (existing.status !== "suspended") return existing.status;
+  if (restoreStatus !== undefined) return restoreStatus;
+  return existing.plan === "trial" ? "trial" : "active";
+}
+
+/**
+ * Provisions or refreshes a tenant from an `installation.created` webhook (NIC-1548).
+ * Idempotent on `githubInstallationId`: existing status and plan are preserved on redelivery so a
+ * retried `created` webhook never downgrades an active/paid tenant or resurrects a deleted one.
+ */
+export async function upsertTenantFromInstallation<
+  TQueryResult extends PgQueryResultHKT,
+  TSchema extends Record<string, unknown>,
+>(
+  db: PgDatabase<TQueryResult, TSchema>,
+  input: UpsertTenantInstallationInput,
+  now: () => Date = () => new Date(),
+): Promise<TenantRow> {
+  assertPositiveInstallationId(input.githubInstallationId);
+  const client = db as unknown as AnyPgDb;
+  const at = now();
+  return client.transaction(async (tx) => {
+    const [tenant] = await tx
+      .insert(tenants)
+      .values({
+        githubInstallationId: input.githubInstallationId,
+        githubAccountId: input.githubAccountId ?? null,
+        login: input.login,
+        accountType: input.accountType,
+        plan: input.plan ?? "trial",
+        status: input.initialStatus ?? "trial",
+      })
+      .onConflictDoUpdate({
+        target: tenants.githubInstallationId,
+        targetWhere: sql`${tenants.githubInstallationId} is not null`,
+        set: {
+          githubAccountId: input.githubAccountId ?? null,
+          login: input.login,
+          accountType: input.accountType,
+          updatedAt: at,
+        },
+      })
+      .returning();
+    if (tenant === undefined) {
+      throw new Error("Failed to upsert tenant from installation.");
+    }
+    if (tenant.status !== "deleted" && (input.repositories?.length ?? 0) > 0) {
+      await syncRepositoriesInTx(
+        tx as unknown as Database,
+        tenant.id,
+        input.repositories ?? [],
+        [],
+        at,
+      );
+    }
+    return tenant;
+  });
+}
+
+/**
+ * Applies `installation` lifecycle transitions (`deleted`, `suspend`, `unsuspend`).
+ * Never resurrects a `deleted` tenant; returns `undefined` if no tenant matches the installation ID.
+ */
+export async function updateTenantLifecycleStatus<
+  TQueryResult extends PgQueryResultHKT,
+  TSchema extends Record<string, unknown>,
+>(
+  db: PgDatabase<TQueryResult, TSchema>,
+  input: UpdateTenantLifecycleInput,
+  now: () => Date = () => new Date(),
+): Promise<TenantRow | undefined> {
+  assertPositiveInstallationId(input.githubInstallationId);
+  const client = db as unknown as AnyPgDb;
+  return client.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(tenants)
+      .where(eq(tenants.githubInstallationId, input.githubInstallationId))
+      .for("update");
+    if (existing === undefined) return undefined;
+    const nextStatus = nextLifecycleStatus(existing, input.action, input.restoreStatus);
+    if (nextStatus === existing.status) return existing;
+    const [updated] = await tx
+      .update(tenants)
+      .set({ status: nextStatus, updatedAt: now() })
+      .where(eq(tenants.id, existing.id))
+      .returning();
+    return updated ?? existing;
+  });
+}
+
+/**
+ * Syncs `tenant_repositories` from `installation_repositories` (`added` / `removed`) inside
+ * `withTenant(db, tenant.id, ...)` with case-insensitive `owner/name` normalization.
+ * Returns `undefined` when no tenant matches the installation ID, and skips mutations for `deleted`
+ * tenants.
+ */
+export async function syncInstallationRepositories<
+  TQueryResult extends PgQueryResultHKT,
+  TSchema extends Record<string, unknown>,
+>(
+  db: PgDatabase<TQueryResult, TSchema>,
+  input: SyncInstallationRepositoriesInput,
+  now: () => Date = () => new Date(),
+): Promise<SyncInstallationRepositoriesResult | undefined> {
+  assertPositiveInstallationId(input.githubInstallationId);
+  const client = db as unknown as AnyPgDb;
+  const at = now();
+  return client.transaction(async (tx) => {
+    const [tenant] = await tx
+      .select()
+      .from(tenants)
+      .where(eq(tenants.githubInstallationId, input.githubInstallationId))
+      .for("update");
+    if (tenant === undefined) return undefined;
+    if (tenant.status === "deleted") {
+      return { tenant, added: 0, removed: 0 };
+    }
+    const counts = await syncRepositoriesInTx(
+      tx as unknown as Database,
+      tenant.id,
+      input.added ?? [],
+      input.removed ?? [],
+      at,
+    );
+    return { tenant, ...counts };
+  });
+}
+
+/** Looks up a tenant row by GitHub App installation ID. */
+export async function findTenantByInstallationId<
+  TQueryResult extends PgQueryResultHKT,
+  TSchema extends Record<string, unknown>,
+>(
+  db: PgDatabase<TQueryResult, TSchema>,
+  githubInstallationId: number,
+): Promise<TenantRow | undefined> {
+  assertPositiveInstallationId(githubInstallationId);
+  const client = db as unknown as AnyPgDb;
+  const [row] = await client
+    .select()
+    .from(tenants)
+    .where(eq(tenants.githubInstallationId, githubInstallationId))
+    .limit(1);
+  return row;
+}
+
+/** Lists a tenant's repositories inside `withTenant(db, tenantId, ...)`, sorted by `repo`. */
+export async function listTenantRepositories<
+  TQueryResult extends PgQueryResultHKT,
+  TSchema extends Record<string, unknown>,
+>(db: PgDatabase<TQueryResult, TSchema>, tenantId: string): Promise<TenantRepositoryRow[]> {
+  return withTenant(db as unknown as Database, tenantId, (tx) =>
+    tx
+      .select()
+      .from(tenantRepositories)
+      .where(eq(tenantRepositories.tenantId, tenantId))
+      .orderBy(tenantRepositories.repo),
+  );
+}

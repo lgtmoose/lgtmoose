@@ -4,6 +4,7 @@ import {
   type StopExecutionCommand,
 } from "@aws-sdk/client-sfn";
 import type { SendMessageCommand } from "@aws-sdk/client-sqs";
+import type { InstallationLifecycleJob } from "@lgtmoose/core";
 import { describe, expect, it, vi } from "vitest";
 import { executionArnOf, sfnExecutions, sqsDeadLetter } from "./dispatch-aws.js";
 import { added, asksFor, type Carried } from "./job.js";
@@ -12,6 +13,7 @@ import {
   dispatch,
   dispatchBatch,
   executionName,
+  parseQueuedJob,
   planExecutionName,
   executionPrefix,
   type DispatchDeps,
@@ -2446,5 +2448,155 @@ describe("dispatch: commit statuses (NIC-1088)", () => {
     f.deps.checksWaits = { get: async () => undefined };
     await expect(dispatch(f.deps, status)).rejects.toThrow("find a head SHA");
     expect(f.executions.size).toBe(0);
+  });
+});
+
+describe("installation lifecycle jobs (NIC-1548)", () => {
+  const createdJob: InstallationLifecycleJob = {
+    kind: "installation",
+    action: "created",
+    deliveryId: "d-install-1",
+    installationId: 5566,
+    accountId: 9911,
+    login: "New-Tenant",
+    accountType: "Organization",
+    repositorySelection: "selected",
+    repositoriesAdded: [{ id: 101, fullName: "New-Tenant/api", private: true }],
+    receivedAt: "2026-11-14T00:01:00.000Z",
+    eventAt: T2,
+  };
+
+  const repoSyncJob: InstallationLifecycleJob = {
+    kind: "installation_repositories",
+    action: "added",
+    deliveryId: "d-install-2",
+    installationId: 5566,
+    accountId: 9911,
+    login: "New-Tenant",
+    accountType: "Organization",
+    repositorySelection: "selected",
+    repositoriesAdded: [{ id: 102, fullName: "New-Tenant/web", private: false }],
+    repositoriesRemoved: [{ id: 101, fullName: "New-Tenant/api", private: true }],
+    receivedAt: "2026-11-14T00:02:00.000Z",
+  };
+
+  it("parses valid installation jobs and rejects invalid actions or missing fields", () => {
+    expect(parseQueuedJob(JSON.stringify(createdJob))).toEqual(createdJob);
+    expect(parseQueuedJob(JSON.stringify(repoSyncJob))).toEqual(repoSyncJob);
+    expect(() => parseQueuedJob(JSON.stringify({ ...createdJob, action: "added" }))).toThrow(
+      /action/,
+    );
+    expect(() => parseQueuedJob(JSON.stringify({ ...repoSyncJob, action: "created" }))).toThrow(
+      /action/,
+    );
+    expect(() => parseQueuedJob(JSON.stringify({ ...createdJob, installationId: 0 }))).toThrow(
+      /installationId/,
+    );
+  });
+
+  it("dispatches installation lifecycle and repository sync batches and dead-letters malformed jobs", async () => {
+    const f = fakeDeps();
+    const provisioned: unknown[] = [];
+    const lifecycle: unknown[] = [];
+    const synced: unknown[] = [];
+    let known = false;
+    f.deps.installations = {
+      async upsertFromInstallation(input) {
+        provisioned.push(input);
+        known = true;
+        return { tenantId: "11111111-1111-4111-8111-111111111111", status: "trial" };
+      },
+      async updateLifecycleStatus(input) {
+        lifecycle.push(input);
+        if (!known || input.githubInstallationId !== 5566) return undefined;
+        return {
+          tenantId: "11111111-1111-4111-8111-111111111111",
+          status: input.action === "suspend" ? "suspended" : "deleted",
+        };
+      },
+      async syncRepositories(input) {
+        synced.push(input);
+        if (!known || input.githubInstallationId !== 5566) return undefined;
+        return {
+          tenantId: "11111111-1111-4111-8111-111111111111",
+          added: input.added?.length ?? 0,
+          removed: input.removed?.length ?? 0,
+        };
+      },
+    };
+
+    const unknownSync = await dispatch(f.deps, { ...repoSyncJob, installationId: 9999 });
+    expect(unknownSync).toEqual({ action: "ignored", reason: "unknown installation: 9999" });
+
+    const batch = await dispatchBatch(f.deps, [
+      {
+        messageId: "m-bad",
+        body: JSON.stringify({ ...createdJob, action: "added" }),
+        attributes: { MessageGroupId: "installation#5566" },
+      },
+      {
+        messageId: "m-created",
+        body: JSON.stringify(createdJob),
+        attributes: { MessageGroupId: "installation#5566" },
+      },
+      {
+        messageId: "m-repos",
+        body: JSON.stringify(repoSyncJob),
+        attributes: { MessageGroupId: "installation#5566" },
+      },
+      {
+        messageId: "m-suspend",
+        body: JSON.stringify({
+          ...createdJob,
+          action: "suspend",
+          deliveryId: "d-install-3",
+        }),
+        attributes: { MessageGroupId: "installation#5566" },
+      },
+    ]);
+    expect(batch).toEqual({ batchItemFailures: [] });
+    expect(f.deadLettered).toHaveLength(1);
+    expect(provisioned).toEqual([
+      {
+        githubInstallationId: 5566,
+        githubAccountId: 9911,
+        login: "New-Tenant",
+        accountType: "Organization",
+        repositories: [{ id: 101, fullName: "New-Tenant/api", private: true }],
+      },
+    ]);
+    expect(synced).toContainEqual({
+      githubInstallationId: 5566,
+      added: [{ id: 102, fullName: "New-Tenant/web", private: false }],
+      removed: [{ id: 101, fullName: "New-Tenant/api", private: true }],
+    });
+    expect(lifecycle).toContainEqual({ githubInstallationId: 5566, action: "suspend" });
+    expect(f.logs).toContainEqual(
+      expect.objectContaining({
+        message: "dispatched",
+        fields: expect.objectContaining({
+          kind: "installation",
+          action: "provisioned",
+          lifecycleAction: "created",
+          installationId: 5566,
+          login: "New-Tenant",
+        }),
+      }),
+    );
+  });
+
+  it("throws / returns batchItemFailure when installations store is missing or throws", async () => {
+    const f = fakeDeps();
+    await expect(dispatch(f.deps, createdJob)).rejects.toThrow(
+      "An installation job needs an installation provisioning store.",
+    );
+    const failed = await dispatchBatch(f.deps, [
+      {
+        messageId: "m-1",
+        body: JSON.stringify(createdJob),
+        attributes: { MessageGroupId: "installation#5566" },
+      },
+    ]);
+    expect(failed).toEqual({ batchItemFailures: [{ itemIdentifier: "m-1" }] });
   });
 });

@@ -9,6 +9,7 @@ import {
   verifyRunsProp,
   type RuntimeConfig,
 } from "@lgtmoose/config";
+import { isInstallationLifecycleJob } from "@lgtmoose/core";
 import { DEFAULT_TENANT_ID, readSettingOverrides } from "@lgtmoose/db";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { scopeArtifactKey } from "@lgtmoose/pipeline";
@@ -224,7 +225,7 @@ export async function conversationBatch(
     let job: DispatchJob;
     try {
       const parsed = parseQueuedJob(record.body);
-      if (parsed.kind === "commit_status") {
+      if (parsed.kind === "commit_status" || isInstallationLifecycleJob(parsed)) {
         throw new Error("The message isn't a conversation job.");
       }
       job = parsed;

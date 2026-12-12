@@ -455,3 +455,171 @@ export function toCommitStatus(
     receivedAt: options.receivedAt.toISOString(),
   };
 }
+
+export const INSTALLATION_LIFECYCLE_KINDS = ["installation", "installation_repositories"] as const;
+
+export type InstallationLifecycleKind = (typeof INSTALLATION_LIFECYCLE_KINDS)[number];
+
+export const INSTALLATION_ACTIONS = ["created", "deleted", "suspend", "unsuspend"] as const;
+export const INSTALLATION_REPOSITORY_ACTIONS = ["added", "removed"] as const;
+export const ALL_INSTALLATION_ACTIONS = [
+  ...INSTALLATION_ACTIONS,
+  ...INSTALLATION_REPOSITORY_ACTIONS,
+] as const;
+
+export type InstallationAction = (typeof ALL_INSTALLATION_ACTIONS)[number];
+
+export interface InstallationRepositoryRef {
+  id?: number;
+  fullName: string;
+  private?: boolean;
+}
+
+/**
+ * A GitHub App installation or repository-selection lifecycle delivery (`installation` or
+ * `installation_repositories`), queued for tenant provisioning and repository sync (NIC-1548).
+ */
+export interface InstallationLifecycleJob {
+  kind: InstallationLifecycleKind;
+  action: InstallationAction;
+  deliveryId: string;
+  installationId: number;
+  accountId?: number;
+  login: string;
+  accountType: string;
+  repositorySelection?: "all" | "selected";
+  repositoriesAdded?: InstallationRepositoryRef[];
+  repositoriesRemoved?: InstallationRepositoryRef[];
+  receivedAt: string;
+  eventAt?: string;
+}
+
+export interface ToInstallationJobOptions {
+  deliveryId: string;
+  receivedAt: Date;
+  /**
+   * GitHub orgs or users allowed to provision tenants. When `cloudInstallations` is true (or
+   * `allowedOrgs` is omitted/empty), installations for any GitHub account are accepted so new
+   * Cloud tenants can onboard.
+   */
+  allowedOrgs?: readonly string[];
+  cloudInstallations?: boolean;
+}
+
+/** FIFO message group for installation lifecycle jobs: serializes events per installation. */
+export function installationGroupId(installationId: number): string {
+  return `installation#${installationId}`;
+}
+
+export function isInstallationLifecycleJob(job: { kind: string }): job is InstallationLifecycleJob {
+  return job.kind === "installation" || job.kind === "installation_repositories";
+}
+
+const REPO_FULL_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+function parseInstallationRepos(value: unknown): InstallationRepositoryRef[] {
+  if (!Array.isArray(value)) return [];
+  const out: InstallationRepositoryRef[] = [];
+  for (const entry of value) {
+    const item = record(entry);
+    const fullName = str(item?.full_name);
+    if (fullName === undefined || !REPO_FULL_NAME.test(fullName)) continue;
+    const id = positiveInt(item?.id);
+    const isPrivate = typeof item?.private === "boolean" ? item.private : undefined;
+    out.push({
+      ...(id === undefined ? {} : { id }),
+      fullName,
+      ...(isPrivate === undefined ? {} : { private: isPrivate }),
+    });
+  }
+  return out;
+}
+
+function installationActionOf(
+  event: string,
+  action: string | undefined,
+): InstallationAction | undefined {
+  if (action === undefined) return undefined;
+  if (event === "installation" && (INSTALLATION_ACTIONS as readonly string[]).includes(action)) {
+    return action as InstallationAction;
+  }
+  if (
+    event === "installation_repositories" &&
+    (INSTALLATION_REPOSITORY_ACTIONS as readonly string[]).includes(action)
+  ) {
+    return action as InstallationAction;
+  }
+  return undefined;
+}
+
+/**
+ * Maps a verified GitHub `installation` or `installation_repositories` webhook delivery into a
+ * normalized `InstallationLifecycleJob`, or returns `{ ignored }` when unsupported or missing
+ * required account/installation metadata.
+ */
+export function toInstallationJob(
+  event: string,
+  payload: unknown,
+  options: ToInstallationJobOptions,
+): InstallationLifecycleJob | Ignored {
+  const body = record(payload);
+  if (body === undefined) return { ignored: "payload is not an object" };
+  if (event !== "installation" && event !== "installation_repositories") {
+    return { ignored: `unsupported event: ${event}` };
+  }
+  const rawAction = str(body.action);
+  const action = installationActionOf(event, rawAction);
+  if (action === undefined) {
+    return { ignored: `unsupported action: ${event}.${rawAction ?? "none"}` };
+  }
+
+  const installation = record(body.installation);
+  const installationId = positiveInt(installation?.id);
+  const account = record(installation?.account);
+  const login = str(account?.login);
+  const accountType = str(account?.type);
+  if (installationId === undefined || login === undefined || accountType === undefined) {
+    return { ignored: "payload is missing the installation or account" };
+  }
+
+  const enforceAllowedOrgs =
+    options.cloudInstallations !== true &&
+    options.allowedOrgs !== undefined &&
+    options.allowedOrgs.length > 0;
+  if (
+    enforceAllowedOrgs &&
+    !(options.allowedOrgs ?? []).some((org) => org.toLowerCase() === login.toLowerCase())
+  ) {
+    return { ignored: `owner not allowed: ${login}` };
+  }
+
+  const accountId = positiveInt(account?.id);
+  const rawSelection = str(body.repository_selection) ?? str(installation?.repository_selection);
+  const repositorySelection =
+    rawSelection === "all" || rawSelection === "selected" ? rawSelection : undefined;
+
+  let added: InstallationRepositoryRef[] = [];
+  let removed: InstallationRepositoryRef[] = [];
+  if (event === "installation" && action === "created") {
+    added = parseInstallationRepos(body.repositories);
+  } else if (event === "installation_repositories") {
+    added = parseInstallationRepos(body.repositories_added);
+    removed = parseInstallationRepos(body.repositories_removed);
+  }
+
+  const eventAt = isoTime(installation?.updated_at) ?? isoTime(installation?.created_at);
+  return {
+    kind: event,
+    action,
+    deliveryId: options.deliveryId,
+    installationId,
+    ...(accountId === undefined ? {} : { accountId }),
+    login,
+    accountType,
+    ...(repositorySelection === undefined ? {} : { repositorySelection }),
+    ...(added.length === 0 ? {} : { repositoriesAdded: added }),
+    ...(removed.length === 0 ? {} : { repositoriesRemoved: removed }),
+    receivedAt: options.receivedAt.toISOString(),
+    ...(eventAt === undefined ? {} : { eventAt }),
+  };
+}

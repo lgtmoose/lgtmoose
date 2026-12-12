@@ -10,6 +10,9 @@ import {
   pullRequestDispatches,
   pullRequests,
   reviewRuns,
+  syncInstallationRepositories,
+  updateTenantLifecycleStatus,
+  upsertTenantFromInstallation,
   withTenant,
 } from "@lgtmoose/db";
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
@@ -17,7 +20,12 @@ import { added, asksFor, carriedSchema, type Carried } from "./job.js";
 import type { Db } from "./database.js";
 import { log } from "./log.js";
 import { describeDelivery, describeStatus, errorName } from "./sfn.js";
-import type { DispatchDeps, DispatchStore, Executions } from "./dispatch.js";
+import type {
+  DispatchDeps,
+  DispatchStore,
+  Executions,
+  InstallationProvisioningStore,
+} from "./dispatch.js";
 import type { ChecksWait, ChecksWaitStore } from "./ports.js";
 import { needsTrustedResolver } from "./thread-policy.js";
 
@@ -565,6 +573,29 @@ export function drizzleChecksWaits(db: Db, tenantId: string = DEFAULT_TENANT_ID)
           .orderBy(pullRequestDispatches.number);
         return rows.map((row) => row.number);
       });
+    },
+  };
+}
+
+/** Tenant provisioning and repository sync store backed by Postgres (`@lgtmoose/db`, NIC-1548). */
+export function drizzleInstallationStore(
+  db: Db,
+  now: () => Date = () => new Date(),
+): InstallationProvisioningStore {
+  return {
+    async upsertFromInstallation(input) {
+      const tenant = await upsertTenantFromInstallation(db, input, now);
+      return { tenantId: tenant.id, status: tenant.status };
+    },
+    async updateLifecycleStatus(input) {
+      const tenant = await updateTenantLifecycleStatus(db, input, now);
+      return tenant === undefined ? undefined : { tenantId: tenant.id, status: tenant.status };
+    },
+    async syncRepositories(input) {
+      const synced = await syncInstallationRepositories(db, input, now);
+      return synced === undefined
+        ? undefined
+        : { tenantId: synced.tenant.id, added: synced.added, removed: synced.removed };
     },
   };
 }

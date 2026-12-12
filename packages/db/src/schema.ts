@@ -1327,3 +1327,24 @@ export const settingEvents = pgTable(
   },
   (t) => [index("setting_events_key_idx").on(t.tenantId, t.key, t.createdAt)],
 );
+
+/**
+ * Repositories accessible to each tenant via GitHub App `installation` and
+ * `installation_repositories` lifecycle webhooks (NIC-1548).
+ */
+export const tenantRepositories = pgTable(
+  "tenant_repositories",
+  {
+    tenantId: tenantId(),
+    /** owner/name, lower case. */
+    repo: text("repo").notNull(),
+    githubRepoId: bigint("github_repo_id", { mode: "number" }),
+    private: boolean("private").notNull().default(false),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.repo] }),
+    index("tenant_repositories_github_repo_idx").on(t.tenantId, t.githubRepoId),
+  ],
+);
