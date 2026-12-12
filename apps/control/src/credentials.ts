@@ -1,4 +1,5 @@
 import {
+  COMMERCIAL_POOL_VENDORS,
   DEFAULT_COOLDOWN_MS,
   HARNESSES,
   LEGACY_PERSONAL_PROVIDER_ID,
@@ -12,6 +13,7 @@ import {
   personalProviders,
   type AuthMethod,
   type ChainConfig,
+  type CommercialPoolVendor,
   type Harness,
 } from "@lgtmoose/config";
 import { checkPersonCredential } from "@lgtmoose/person-credentials";
@@ -36,7 +38,27 @@ import {
 import { z } from "zod";
 import { redactByoError, type ByoProviderKind } from "@lgtmoose/db";
 import type { ByoBrokerDeps, ByoMaterializedCredential } from "./byo-credentials.js";
+import {
+  CommercialPoolBusyError,
+  CommercialPoolExhaustedError,
+  acquireCommercialPoolLease,
+  commercialPoolFromEnv,
+  orderCommercialPoolKeys,
+  releaseCommercialPoolLease,
+  type CommercialPoolBrokerDeps,
+  type CommercialPoolKey,
+  type CommercialPoolStore,
+} from "./commercial-pool.js";
 import type { ArtifactStore } from "./ports.js";
+
+export {
+  CommercialPoolBusyError,
+  CommercialPoolExhaustedError,
+  commercialPoolFromEnv,
+  orderCommercialPoolKeys,
+  type CommercialPoolBrokerDeps,
+  type CommercialPoolKey,
+};
 
 /**
  * The credential broker (NIC-825). Each sandbox task already gets only its own provider's
@@ -182,6 +204,11 @@ export interface BrokerDeps {
   cloud?: boolean;
   store: Pick<ArtifactStore, "createText" | "replaceText" | "getTagged" | "deleteIfMatch"> &
     Partial<BlindWrites>;
+  /**
+   * Unscoped global store for shared commercial pool leases/cooldowns/spend counters (`NIC-1563`).
+   * Falls back to `store` when omitted in single-tenant/in-memory tests.
+   */
+  poolStore?: CommercialPoolStore;
   secrets: CredentialSecrets;
   /** Whether a Step Functions execution is still running (a lease's holder). */
   executionRunning(executionArn: string): Promise<boolean>;
@@ -202,6 +229,11 @@ export interface BrokerDeps {
    * (`NIC-1554`). Preferred ahead of shared Cloud pool keys when configured.
    */
   byo?: ByoBrokerDeps;
+  /**
+   * Optional Cloud commercial multi-key/multi-region/multi-vendor pool (`NIC-1563`) with
+   * per-key concurrency/spend limits and instant 429/error failover.
+   */
+  commercialPool?: CommercialPoolBrokerDeps;
   /**
    * PR authors' own credentials (NIC-1230), when any provider is personal: the personal
    * providers, and how a problem with one person's credential is flagged (per person and
@@ -347,6 +379,12 @@ export interface HeldLease {
   byoCredentialId?: string;
   /** Provider kind of the leased BYO credential. */
   byoKind?: ByoProviderKind;
+  /** Commercial pool key ID leased for this batch when `billingSource` is `"pool"` (`NIC-1563`). */
+  poolKeyId?: string;
+  /** Commercial pool vendor (`"anthropic" | "bedrock" | "openai"`). */
+  poolVendor?: CommercialPoolVendor;
+  /** AWS region when leased from a commercial Bedrock pool profile. */
+  poolRegion?: string;
 }
 
 const tenantIdField = z.string().refine(isTenantKeyId, "not a tenant ID").optional();
@@ -383,6 +421,9 @@ export const releaseEventSchema = batchRefSchema
         billingSource: z.enum(["byo", "pool"]).optional(),
         byoCredentialId: z.string().uuid().optional(),
         byoKind: z.enum(["anthropic_api_key", "openai_api_key", "bedrock_assume_role"]).optional(),
+        poolKeyId: z.string().min(1).optional(),
+        poolVendor: z.enum(COMMERCIAL_POOL_VENDORS).optional(),
+        poolRegion: z.string().min(4).optional(),
       })
       .strict(),
   })
@@ -556,11 +597,11 @@ export function byoLeaseKey(tenantId: string, credentialId: string, slot: number
 export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promise<HeldLease> {
   assertCloudSafeBroker(deps);
   const { tenantId, providerId, runId, index, executionArn } = acquireEventSchema.parse(event);
-  const credential = credentialOf(deps, providerId);
+  const configuredCredential = deps.credentials[providerId];
   const now = deps.now();
 
-  if (deps.byo !== undefined && tenantId !== undefined) {
-    const byoRow = await deps.byo.resolveForProvider(tenantId, providerId, credential);
+  if (configuredCredential !== undefined && deps.byo !== undefined && tenantId !== undefined) {
+    const byoRow = await deps.byo.resolveForProvider(tenantId, providerId, configuredCredential);
     if (byoRow !== undefined) {
       if (byoRow.status === "error") {
         if (!byoRow.fallbackToPool) {
@@ -696,6 +737,29 @@ export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promi
     }
   }
 
+  if (
+    deps.commercialPool !== undefined &&
+    orderCommercialPoolKeys(deps.commercialPool.keys, providerId).length > 0
+  ) {
+    return acquireCommercialPoolLease({
+      poolStore: deps.poolStore ?? deps.store,
+      handoffStore: deps.store,
+      pool: deps.commercialPool,
+      executionRunning: (arn) => deps.executionRunning(arn),
+      leaseTtlMs: deps.leaseTtlMs,
+      now: () => deps.now(),
+      newToken: () => deps.newToken(),
+      random: () => deps.random(),
+      audit: (eventName, fields) => deps.audit(eventName, fields),
+      tenantId,
+      providerId,
+      runId,
+      index,
+      executionArn,
+    });
+  }
+
+  const credential = credentialOf(deps, providerId);
   const poolFlags =
     deps.cloud === true || tenantId !== undefined
       ? { handoff: false, isByo: false, billingSource: "pool" as const }
@@ -961,9 +1025,9 @@ export async function releaseLease(
   output: string | undefined,
 ): Promise<void> {
   const { tenantId, providerId, runId, index, lease } = releaseEventSchema.parse(event);
-  const credential = credentialOf(deps, providerId);
 
   if (lease.isByo === true && lease.byoCredentialId !== undefined && tenantId !== undefined) {
+    const credential = credentialOf(deps, providerId);
     const key = byoLeaseKey(tenantId, lease.byoCredentialId, lease.slot);
     const current = await deps.store.getTagged(key);
     const held = current === undefined ? undefined : parseLease(current.text);
@@ -1006,6 +1070,29 @@ export async function releaseLease(
     return;
   }
 
+  if (lease.poolKeyId !== undefined && deps.commercialPool !== undefined) {
+    await releaseCommercialPoolLease({
+      poolStore: deps.poolStore ?? deps.store,
+      handoffStore: deps.store,
+      pool: deps.commercialPool,
+      now: () => deps.now(),
+      audit: (eventName, fields) => deps.audit(eventName, fields),
+      tenantId,
+      providerId,
+      runId,
+      index,
+      lease: {
+        slot: lease.slot,
+        holder: lease.holder,
+        poolKeyId: lease.poolKeyId,
+        poolVendor: lease.poolVendor,
+      },
+      output,
+    });
+    return;
+  }
+
+  const credential = credentialOf(deps, providerId);
   const poolSecretId = credential.secretId;
   if (poolSecretId === undefined) {
     if (credential.auth === "bedrock") {

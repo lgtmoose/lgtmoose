@@ -1534,6 +1534,7 @@ describe("learnings embeddings", () => {
         "billingSource.$": "$[0].lease.billingSource",
       });
       expect(attempt.Retry?.[0]?.ErrorEquals).toContain("Lgtmoose.ByoCredentialPaused");
+      expect(attempt.Retry?.[0]?.ErrorEquals).toContain("Lgtmoose.CommercialPoolExhausted");
       expect(attempt.Retry?.[0]?.MaxAttempts).toBe(0);
       expect(attempt.Catch?.[0]).toMatchObject({
         ErrorEquals: ["Lgtmoose.ByoCredentialPaused"],
@@ -1558,5 +1559,47 @@ describe("learnings embeddings", () => {
       expect(recordFailed.Parameters).toBeDefined();
       expect(JSON.stringify(recordFailed.Parameters)).not.toContain("$.lease");
     }
+
+    // Multi-tenant BrokerFunction receives commercial-pool S3 + provider secret reads, and Cloud
+    // deploys the 4 CommercialPool CloudWatch alarms while standard self-hosted deploys none.
+    const brokerPolicies = Object.values(wfResources)
+      .filter((r) => r.Type === "AWS::IAM::Policy")
+      .filter((p) =>
+        JSON.stringify(p.Properties.Roles ?? []).includes("ReviewBrokerFunctionServiceRole"),
+      );
+    expect(JSON.stringify(brokerPolicies)).toContain("credentials/commercial-pool/*");
+    expect(JSON.stringify(brokerPolicies)).toContain("lgtmoose/provider/*");
+
+    const cloudAlarms = Object.entries(wfResources)
+      .filter(([, r]) => r.Type === "AWS::CloudWatch::Alarm")
+      .map(([id]) => id);
+    for (const prefix of [
+      "CommercialPoolExhaustedAlarm",
+      "CommercialPoolFailoverAlarm",
+      "CommercialPoolKeyExhaustedAlarm",
+      "CommercialPoolSpendWarningAlarm",
+    ]) {
+      expect(
+        cloudAlarms.some((id) => id.startsWith(prefix)),
+        prefix,
+      ).toBe(true);
+    }
+
+    const std = buildApp(
+      parseDeployConfig({
+        allowedOrgs: ["lgtmoose"],
+        providers: [{ id: "bedrock", harness: "claude-code", auth: "bedrock" }],
+      }),
+      appWithoutBundling(),
+    );
+    const stdTemplate = Template.fromStack(std.workflow);
+    expect(
+      Object.keys(stdTemplate.findResources("AWS::CloudWatch::Alarm")).some((id) =>
+        id.startsWith("CommercialPool"),
+      ),
+    ).toBe(false);
+    expect(JSON.stringify(stdTemplate.findResources("AWS::IAM::Policy"))).not.toContain(
+      "credentials/commercial-pool/*",
+    );
   }, 120_000);
 });

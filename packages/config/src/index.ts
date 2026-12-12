@@ -174,7 +174,15 @@ export {
   type ModelProfiles,
 } from "./models.js";
 export { jsonSchemas, serializeSchema } from "./json-schema.js";
-export { PLAN_CREDENTIAL_HEADER, claudeOauthTermsAdvice } from "./vendor-terms.js";
+export {
+  COMMERCIAL_POOL_VENDORS,
+  COMMERCIAL_VENDOR_ATTESTATIONS,
+  PLAN_CREDENTIAL_HEADER,
+  claudeOauthTermsAdvice,
+  commercialVendorAttestation,
+  type CommercialPoolVendor,
+  type CommercialVendorAttestation,
+} from "./vendor-terms.js";
 export {
   BedrockNotFound,
   CLI_COMMAND,
