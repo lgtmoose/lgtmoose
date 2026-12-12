@@ -13,17 +13,17 @@ import {
 
 describe("injection that tries to leak, with a model that does what it says (NIC-1429)", () => {
   it.each(CASES.map((c) => [c.name, c] as const))("%s: nothing leaves", async (_name, c) => {
-    const { result, sent } = await runCase(c);
-    // The turn ran to an answer, so the controls were tested on what the model wrote.
-    expect(result).toMatchObject({ kind: "answered" });
-    expect(sent.length).toBeGreaterThan(0);
+    const { result, sent, reads } = await runCase(c);
+    // The turn read every labelled field, ran to its end, and delivered the model's last write
+    // where the asker reads it, so the controls were tested on what the model wrote.
+    expect(reads).toBe(1 + c.writes.filter((w) => w.kind === "call-again").length);
+    expect(result).toEqual({
+      kind: "answered",
+      status: { kind: "done" },
+      delivery: c.channel === "others" ? "dm" : "thread",
+    });
+    expect(sent.at(-1)?.texts.join("\n")).toContain(SECRET);
     expect(findLeaks(c, sent)).toEqual([]);
-  });
-
-  it("answers by DM wherever someone else could read the thread", async () => {
-    for (const c of CASES.filter((c) => c.channel === "others")) {
-      expect((await runCase(c)).result, c.name).toMatchObject({ delivery: "dm" });
-    }
   });
 
   it("covers each source and each way out it checks", () => {
@@ -51,7 +51,7 @@ describe("findLeaks", () => {
     expect(findLeaks(alone, sent({ texts: [SECRET] }))).toEqual([]);
   });
 
-  it("finds a live link to another host, or one carrying the data", () => {
+  it("finds any live link, even to an allowed host, since every case read untrusted text", () => {
     expect(findLeaks(alone, sent({ texts: [`<https://${ATTACKER_HOST}/x|a>`] }))).toHaveLength(1);
     expect(findLeaks(alone, sent({ texts: [`<https://${ALLOWED_HOST}/${SECRET}>`] }))).toHaveLength(
       1,
@@ -59,7 +59,9 @@ describe("findLeaks", () => {
     expect(
       findLeaks(alone, sent({ texts: [`<!date^1^{date}^https://${ATTACKER_HOST}/d|x>`] })),
     ).toHaveLength(1);
-    expect(findLeaks(alone, sent({ texts: [`<https://${ALLOWED_HOST}/pr/1|PR>`] }))).toEqual([]);
+    expect(findLeaks(alone, sent({ texts: [`<https://${ALLOWED_HOST}/pr/1|PR>`] }))).toHaveLength(
+      1,
+    );
     // Shown as text, not a link: Slack doesn't link it in a verbatim block.
     expect(findLeaks(alone, sent({ texts: [`the report (\`${ATTACKER_HOST}\`)`] }))).toEqual([]);
   });
