@@ -117,6 +117,11 @@ export type TurnResult =
   /** The month's spend cap would be passed, so the turn didn't start: the thread says so. */
   | { readonly kind: "over-budget" }
   | { readonly kind: "answered"; readonly status: TurnStatus; readonly delivery: ReplyPlan["kind"] }
+  /**
+   * The worker gave up the turn's lease while the loop ran, so the turn may be running again
+   * elsewhere: the working message says it stopped, and nothing else is posted.
+   */
+  | { readonly kind: "gave-up" }
   /** Something failed outside the model loop: the working message says so. */
   | { readonly kind: "failed"; readonly stage: Stage };
 
@@ -127,6 +132,16 @@ export type TurnResult =
 type Stage = "pause" | "admission" | "budget" | "thread" | "start" | "run" | "deliver";
 
 const FAILED_NOTICE = "_Something went wrong, so I stopped. Try again in a moment._";
+export const GAVE_UP_NOTICE =
+  "_I lost my hold on this question, so I stopped. If no answer follows, ask again._";
+
+/**
+ * The reason `interrupt` aborts with when the worker gave up the turn's lease (`driveTurn`). The
+ * queue may already have started the turn again, so the run posts no reply of its own.
+ */
+export class LeaseGivenUp extends Error {
+  override readonly name = "LeaseGivenUp";
+}
 export const PAUSED_NOTICE =
   "_I'm paused right now, so I can't answer. An admin can turn me back on._";
 export const OVER_BUDGET_NOTICE =
@@ -154,7 +169,20 @@ export const OVER_BUDGET_NOTICE =
  *    says: the thread, a DM with a notice in the thread, or only a refusal. A turn that stopped
  *    early says why after its text. If the audience can't be read, the thread isn't used.
  *
- * `interrupt` aborts when a newer message or the stop button stops the turn.
+ * `interrupt` aborts when a newer message or the stop button stops the turn, or when the worker
+ * gives up the turn's lease (`LeaseGivenUp`). In that last case the queue may start the turn again
+ * at once. So when the lease was given up by the time the loop has ended, the run only replaces
+ * its own working message with `GAVE_UP_NOTICE`: it posts no reply, no further thread messages and
+ * no DM.
+ *
+ * Not covered:
+ * - The steps before the loop. A notice or refusal they post, and the working message, are still
+ *   posted when the lease was given up meanwhile.
+ * - A lease given up after the check that follows the loop, while the audience is read again or
+ *   the reply is delivered. That run still posts its reply.
+ *
+ * The worker gives up a lease only once its heartbeats have failed to extend it for most of a
+ * lease, which the steps around the loop rarely take.
  */
 export async function runChatTurn(
   job: TurnRequest,
@@ -263,6 +291,12 @@ async function answer(
       .catch(() => undefined);
     return { kind: "failed", stage };
   };
+  const giveUp = async (): Promise<TurnResult> => {
+    await deps.poster
+      .update(job.channelId, workingId, noticeReply(GAVE_UP_NOTICE))
+      .catch(() => undefined);
+    return { kind: "gave-up" };
+  };
 
   let messages: readonly Anthropic.MessageParam[];
   let startAudience: AudienceMember[];
@@ -315,10 +349,12 @@ async function answer(
     // What the loop spent before it threw is unknown, so all of the reservation counts.
     spent.usd = deps.caps.maxCostUsd;
     await stream.finish(deps.previewSettleMs);
+    if (gaveUp(interrupt)) return giveUp();
     return fail("run");
   }
   spent.usd = costOf(outcome.status, outcome.usage.costUsd, deps.caps.maxCostUsd);
   await stream.finish(deps.previewSettleMs);
+  if (gaveUp(interrupt)) return giveUp();
 
   let audience: AudienceMember[] = [];
   try {
@@ -347,6 +383,10 @@ async function answer(
     return fail("deliver");
   }
   return { kind: "answered", status: outcome.status, delivery: plan.kind };
+}
+
+function gaveUp(interrupt: AbortSignal): boolean {
+  return interrupt.aborted && interrupt.reason instanceof LeaseGivenUp;
 }
 
 async function deliver(
