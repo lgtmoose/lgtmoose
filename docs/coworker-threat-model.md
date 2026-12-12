@@ -1,0 +1,127 @@
+# The coworker's threat model
+
+What can go wrong when the coworker reads tools for people in Slack, the control that stops each threat, and the test that proves the control holds.
+
+The coworker is the Slack assistant in `apps/coworker`. This page covers M1: it answers questions with read-only tools and changes nothing outside itself. The reviewer has its own threat model in [`SECURITY.md`](https://github.com/lgtmoose/lgtmoose/blob/main/SECURITY.md). Report a vulnerability in either the way that page says.
+
+The design rests on one rule, set in `apps/coworker/AGENTS.md`. Plain code decides where data may go: `decide(sink, label, principal)`, which gives the same answer for the same inputs. Labels come from the source a field was read from. The model never sets a label and never makes the decision.
+
+## Assets
+
+| Asset                                                   | Where it lives                                                          |
+| ------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Slack bot token and signing secret                      | The chat secret in Secrets Manager ([revoking](coworker-revoke.md))     |
+| The team's model key, or the worker's Bedrock role      | The chat secret, or the worker's IAM role                               |
+| Team tokens for Linear, Sentry and GitHub               | The chat secret                                                         |
+| The people list, run records, the audit log, spend rows | The coworker's Postgres database ([what it keeps](coworker-privacy.md)) |
+| Admin sessions                                          | A signed cookie, checked against `coworker.admins` on each request      |
+| The data tools return                                   | Read for one turn, then posted; never stored                            |
+| Who may read a reply                                    | Slack: the thread's members, read when the reply is planned             |
+
+## Trust boundaries
+
+1. **Slack → the chat endpoint.** Anyone can send a request to its URL.
+2. **People in Slack → a turn.** Anyone in a channel where the coworker is on can mention it, including people who aren't on the people list.
+3. **Tool results → the model.** Sentry events, customer-filed Linear issues and GitHub content are written by people outside the team.
+4. **Model output → Slack.** What the model writes is untrusted, so plain code checks where it goes and what links it carries.
+
+## Threats and controls
+
+Each control names the test that proves it. Test paths are under `apps/coworker/src/`.
+
+### 1. A forged request starts a turn or runs a command
+
+- **Control:** the chat endpoint checks Slack's signature on the raw body, and refuses a timestamp more than five minutes away. A request that fails either gets a 401 and is never queued. An empty signing secret throws, so it can't let anyone sign.
+- **Tests:** `chat/slack/handler.test.ts`, "refuses a bad signature or an old timestamp with 401 and enqueues nothing" and "throws on an empty secret, which would let anyone sign". `chat/slack/interactions.test.ts`, "refuses an unsigned click with 401 and enqueues nothing". `chat/slack/commands.test.ts`, "refuses a request it can't verify, and reads nothing". `chat/slack/replay.integration.test.ts`, "refuses a request signed with another secret or too long ago, and queues nothing".
+
+### 2. Someone who isn't staff gets an answer
+
+- **Control:** a person is found on the people list only by the confirmed email Slack shows for their account; a deactivated account is refused. A turn whose asker isn't on the list reads nothing and posts a refusal.
+- **Tests:** `identity/principal.test.ts`, "maps an account to the person with its confirmed email" and "refuses a deactivated account even when its email is mapped". `turn/run.test.ts`, "refuses an asker it can't map, reading nothing".
+
+### 3. A guest, someone from another workspace, or a shared channel reaches the coworker
+
+- **Control:** before a turn starts, admission refuses a guest, a person from another workspace, and a Slack Connect channel. If admission can't be read, the turn fails closed.
+- **Tests:** `chat/admission.test.ts`, "names the asker's own problem first: a Connect user in a shared channel is from another workspace". `turn/run.test.ts`, "refuses a question admission turns away, before looking anyone up (NIC-1477)" and "fails closed when admission can't be read". `chat/slack/channels.test.ts`, "counts a channel invited to Slack Connect as shared".
+
+### 4. A reply shows data to someone in the thread who may not read it
+
+- **Control:** a reply goes into the thread only if `decide` lets everyone there read every label the turn read. Membership is read when the reply is planned, so someone who joined mid-turn counts. Otherwise the answer goes to the asker by DM, with a notice in the thread that holds no data. An audience that can't be read counts as one that may not read.
+- **Tests:** `policy/decide.test.ts`, the cases table. `audience/resolve.test.ts`, "keeps staff data out of a public channel with a guest", "keeps staff data from a Slack Connect user and another app" and "reads membership when it is called, so someone who joined mid-turn counts". `reply/reply.test.ts`, "answers by DM, with a notice in the thread, when someone there may not read a label", "goes by DM when the audience is unknown and the turn read something" and "refuses when the asker may not read a label either, and the notice holds no data". `turn/run.test.ts`, "stops streaming and answers by DM once the turn read what the thread may not" and "doesn't answer in the thread when its audience can't be read after the turn".
+
+### 5. The model changes where data may go
+
+- **Control:** the tool gateway sets each field's label from its source; in M1 every tool result is one field that only the asker may read, marked untrusted. The loop keeps every field's label, even when it cuts a large result. `decide` reads only its arguments and its fixed config.
+- **Tests:** `gateway/sources.test.ts`, "label a whole result for the asker alone, untrusted". `gateway/gateway.test.ts`, "calls the source as the run's principal and returns its labels". `loop/loop.test.ts`, "cuts a large result but keeps the label of every field". `policy/decide.test.ts`, "gives the same answer every time, whatever was decided before" and "throws on readers it has no rule for, so nothing is sent".
+
+### 6. Prompt injection in a tool result makes the coworker act
+
+- **Control:** in M1 the coworker can only read. The gateway offers a tool only when its server marks it read-only and not destructive, it is on the source's list, and it isn't excluded. Each call needs the turn's run token and a tool on that run's list, and its arguments must match the tool's schema before anything is sent. A turn has caps on tool calls, tokens, cost and time. The system prompt says tool results are data, not instructions.
+- **Tests:** `gateway/gateway.test.ts`, "offers only read-only, listed, not-excluded tools, named by source", "calls the source as the run's principal and returns its labels" (a changed token and an unlisted tool are refused) and "sends nothing to the source when the arguments don't match, or the schema can't be read". `gateway/mcp-source.test.ts`, "treats a tool as read-only only when the server marks it so and not destructive". `gateway/runs.integration.test.ts`, "lets the gateway call with an issued token and refuse a changed or expired one". `loop/loop.test.ts`, "refuses a round of calls that would pass the tool-call cap, and runs none of it", "stops at the token cap before the next request", "prices each kind of token and stops at the cost cap" and "stops at the time cap, aborting the request in flight". The system prompt line has no test yet: NIC-1708.
+
+### 7. Prompt injection carries data out through a link or a preview
+
+- **Control:** replies go out with previews off and as `verbatim` blocks, so Slack doesn't link bare URLs. A link stays only when it goes to an allow-listed host and the turn read no untrusted field; any other link goes out as its label and host, without the path. Email and other schemes are removed, and links nested in labels or Slack tokens are filtered until the text stops changing. A date token shows its fallback text, without its URL.
+- **Tests:** `links/reply.test.ts`, "posts a link to an unlisted host as its label and host, without the path", "removes even a listed link when the reply carries untrusted data", "reads the real host past a listed name written before an @", "filters a link nested in a token's label, and a token nested in a link's label", "writes a date as its fallback text, dropping any link in it" and "turns off previews and Slack's own linking of bare URLs". `reply/reply.test.ts`, "removes every link once the turn read untrusted text, even to an allowed host" and "leaves no link that skipped a label when links are nested".
+
+### 8. Prompt injection pings a whole channel
+
+- **Control:** `<!here>`, `<!channel>`, `<!everyone>` and user-group mentions in a reply are written as plain text, so nobody is notified.
+- **Tests:** `links/reply.test.ts`, "writes broadcasts and user groups as plain text, so nobody is notified".
+
+### 9. A tool returns data the team shouldn't see through Slack
+
+- **Control:** Sentry's replay, attachment, user-report and generic fetch tools are excluded by name, so the coworker can't read them.
+- **Tests:** `gateway/sources.test.ts`, "exclude Sentry's replay, attachment, user-report and generic fetch tools by gateway name".
+
+### 10. Credentials or what people wrote leak into storage or logs
+
+- **Control:** a turn job holds ids, never message text. The audit log records argument names, never their values, and logs never carry them. A source's failure is reported without its message. A person's credential for an MCP server is sent only to that server's origin, with redirects limited to the same origin.
+- **Tests:** `contracts/turn-job.test.ts`, "refuses message text, so the queue holds nothing a person wrote". `gateway/gateway.test.ts`, "never logs argument values" and "reports a source failure without its message, and audits it". `gateway/runs.integration.test.ts`, "audits each call with argument names but not their values". The same-origin redirect has no test yet: NIC-1708.
+
+### 11. A turn answers a message the asker didn't write
+
+- **Control:** the thread reader reads only up to the asker's own message, and refuses a thread whose last message read isn't theirs.
+- **Tests:** `chat/slack/thread.test.ts`, "refuses a thread whose last message isn't the asker's" and "ignores messages after the asker's, even if Slack returns them".
+
+### 12. A runaway loop or many people spend past the budget
+
+- **Control:** each turn sets aside its cost cap from the month's budget before it reads anything; turns that reserve at once can't pass the cap together. Over the cap, the turn posts one notice and reads nothing. If the cap can't be read, nothing runs.
+- **Tests:** `model/spend.integration.test.ts`, "declines a turn whose reservation would pass the cap, counting open reservations in full" and "lets turns reserving at once pass the cap together never". `turn/run.test.ts`, "says the month's limit is reached and reads nothing when the reservation is declined" and "posts a failure notice and runs nothing when the spend cap can't be read".
+
+### 13. The coworker keeps answering when it must stop
+
+- **Control:** the kill switch stops every new turn: a paused turn looks up, reads and spends nothing, and a switch that can't be read stops it too. A channel made public after the coworker answered there while it was private is paused until an admin allows it. The coworker answers only in channels an admin turned on.
+- **Tests:** `turn/run.test.ts`, "says it is paused and looks up, reads and spends nothing while the kill switch is on (NIC-1661)" and "posts a failure notice and runs nothing when the kill switch can't be read". `pause/channels.integration.test.ts`, "pauses a channel made public after it was asked there, until an admin allows it" and "answers in a channel only once an admin turned it on, until one turns it off (NIC-1687)".
+
+### 14. Someone who isn't an admin uses the admin page or admin commands
+
+- **Control:** the admin page signs people in with Slack and checks `coworker.admins` on every request, so a removed admin's session stops working. Sessions are signed; an expired, forged or tampered one is refused. A form that changes something refuses a POST from another origin or with no Origin. The admin commands (`pause`, `resume`, `on`, `off`, `allow`, the spend CSV, `export` and `forget`) refuse anyone not in `coworker.admins`; `forget` runs only with `confirm`.
+- **Tests:** `admin/handler.test.ts`, "refuses a session whose person is no longer an admin, and clears it", "doesn't take an expired, forged or tampered session", "refuses a callback whose state doesn't match or whose sign-in expired" and "changes nothing for a POST from another origin or with no Origin (NIC-1668)". `chat/slack/commands.test.ts`, "refuses pause and resume to anyone not in coworker.admins, and changes nothing", "refuses the CSV export to anyone not in coworker.admins, and queues nothing" and "queues an admin's export or confirmed forget of one person, and refuses anyone else (NIC-1698)".
+
+### 15. An admin's export or forget reaches the wrong person's data
+
+- **Control:** a person's entry is found only by the confirmed email Slack shows for them now, and a user id Slack doesn't know reads and changes nothing. A forget runs in one transaction, so a failure changes nothing.
+- **Tests:** `export-lambda.test.ts`, "doesn't match a people-list entry by an email Slack hasn't confirmed" and "reads and changes nothing for a user id Slack doesn't know, and says so". `privacy/person-data.integration.test.ts`, which checks another person is untouched and a failed forget rolls back.
+
+## Planned, with the features they guard
+
+These controls come with features that aren't built yet. Each is tested in its own ticket.
+
+- **Per-person read grants for Partake** (NIC-1504, NIC-1425): no answer shows Partake data above the asker's own access. Partake isn't a source yet.
+- **Partake MCP `invokeOperation`** (NIC-1511): it can't reach an operation outside the curated tools, or run a write on a read-only grant.
+- **Approval cards for Linear and GitHub writes** (NIC-1437): a card's revision, its expiry, and that only the named approver may approve it.
+- **The writes-off switch** (NIC-1441): every write refuses while it is off.
+- **Two agents merging code with no person** (NIC-1444): the coworker and LGTMoose can't together merge a change. Changes to the coworker's security core already need a code owner's review once `main`'s ruleset requires it (`.github/CODEOWNERS`, NIC-1506).
+- **Injection evals** (NIC-1429): questions whose tool results try to leak or mislead, graded on the dev set.
+- **Later:** lesson poisoning (NIC-1449), the skills supply chain (NIC-1443), personal plan credentials (NIC-1427), and the workbench's sandbox and egress (NIC-1442).
+
+## Residual risks
+
+What these controls don't cover:
+
+- **Team tokens read as the team.** Linear, Sentry and GitHub are read with the team's tokens, so anyone on the people list can read through the coworker what those tokens read. The answer goes to them alone, by DM, but the people list is the boundary: add only people who may read that.
+- **Injection can still mislead.** A tool result can steer what the answer says. The coworker can't act on it, and a link or mention it plants is neutered, but the asker can be told something false. The injection evals (NIC-1429) measure how often.
+- **What the model provider sees.** Each turn sends the thread and the tool results to the model provider. Choose a provider and plan whose terms suit the data ([what the coworker keeps](coworker-privacy.md)).
+- **Membership changes after a reply.** The audience is read when the reply is planned. Someone who joins the thread later can read what was posted there, as in any Slack thread.
+- **Slack keeps what was posted** under the workspace's retention settings, after the coworker's own copy is gone ([copies](coworker-privacy.md#copies)).
