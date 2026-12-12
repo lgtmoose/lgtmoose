@@ -79,14 +79,20 @@ Run it for each function from step 2. The worker and the chat endpoint need it; 
 
 1. In Slack, run `/coworker spend`. An answer means the signing secret works.
 2. Sign in to the admin page. Getting in means the client secret works.
-3. An admin runs `/coworker resume`, then asks the coworker a question that uses a tool. An answer means the bot token, the model key and that tool's token work.
-4. Check that the coworker's alarms are quiet: its functions' error alarms and the dead-letter alarm. A turn that was still running when you revoked the bot token can't post its reply and fails, which can set them off once. To avoid that, wait `coworker.caps.maxSeconds` after pausing before you revoke.
+3. An admin runs `/coworker resume`, then asks the coworker one question for each tool source, about something only that source can tell. An answer with that source's data means the bot token, the model key and that source's token work. An answer without it doesn't: the coworker answers anyway when a source fails.
+4. Check that the coworker's alarms are quiet: its functions' error alarms, the chat endpoint's 5xx alarm and the dead-letter alarm.
+
+A message sent to the coworker between revoking the bot token and step 4 fails every try, and can set off the dead-letter alarm once. A turn still running when you revoke the bot token loses its reply without an error; to avoid that, wait `coworker.caps.maxSeconds` after pausing before you revoke.
 
 If a check fails, pause again and compare each value in the secret with its source:
 
-- `/coworker spend` gets no answer: the signing secret is wrong. Nothing is logged for a wrong one; a missing one is logged by the chat endpoint.
-- The admin page answers 404: `slack.clientId` or `slack.clientSecret` is missing. Sign-in fails: the client secret is wrong.
-- The question gets no answer: the worker's logs name a key only when it is missing or empty. A wrong value shows up as an authentication error from Slack, the model or the tool.
+- **`/coworker spend` shows an error from Slack.** The signing secret is wrong, which logs nothing, or missing, which the chat endpoint's log says.
+- **The admin page answers 404.** `slack.clientId` or `slack.clientSecret` is missing. If it answers 500, read the chat endpoint's log first. If sign-in fails, the client secret is wrong.
+- **The question gets no reply at all.** The bot token is wrong. The worker's log says it couldn't read who asked or where, with Slack's error.
+- **The reply is "Something went wrong, so I stopped."** The model key is wrong. Nothing is logged.
+- **The answer has none of a source's data.** That source's token is wrong. Nothing is logged.
+
+The worker's log names a key in the secret only when it is missing or empty, and never logs a value.
 
 ## The database password
 
