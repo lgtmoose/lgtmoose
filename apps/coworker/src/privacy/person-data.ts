@@ -67,7 +67,8 @@ type Query = Pick<pg.Pool | pg.PoolClient, "query">;
  * A person's data on Postgres (NIC-1698), by their Slack user id: a deployment serves one Slack
  * workspace, whose user ids don't repeat. Their tool calls are found by every id they had as a
  * person: their people-list entry's, and any in their run records (a run keeps the person id it
- * was issued for, so this finds calls from before an entry was removed and added again).
+ * was issued for, so while those run records last, a day, this finds calls from before an entry
+ * was removed and added again; older calls under an earlier entry id are not found).
  *
  * Not covered: run records and turn jobs, which hold their Slack user id with no content and
  * expire within a day and a week (the daily prune); the export lists neither and forget leaves

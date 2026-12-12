@@ -186,7 +186,7 @@ async function personJob(
       try {
         await call("chat.postMessage", {
           channel: request.userId,
-          text: forgetText(request.subject, result),
+          text: forgetText(request.subject, result, email !== undefined),
         });
       } catch (error) {
         console.error(
@@ -228,14 +228,24 @@ async function personJob(
   }
 }
 
-/** What the admin is told after `/coworker forget` (NIC-1698). */
-export function forgetText(subject: string, result: ForgetResult): string {
+/**
+ * What the admin is told after `/coworker forget` (NIC-1698). `emailKnown` is false when Slack
+ * showed no confirmed email for the person, so the people list wasn't checked.
+ */
+export function forgetText(subject: string, result: ForgetResult, emailKnown = true): string {
   const plural = (n: number, one: string) => `${String(n)} ${n === 1 ? one : `${one}s`}`;
+  let peopleLine =
+    "• Slack shows no confirmed email for them, so I couldn't check the people list: if they have an entry, remove it on the admin page;";
+  if (result.personRemoved) {
+    peopleLine =
+      "• removed them from the people list, so I won't answer them until an admin adds them again;";
+  } else if (emailKnown) {
+    peopleLine =
+      "• there's no people-list entry under the email Slack shows for them now: if they have one under another email, remove it on the admin page;";
+  }
   return [
     `I've forgotten <@${subject}>:`,
-    result.personRemoved
-      ? "• removed them from the people list, so I won't answer them until an admin adds them again;"
-      : "• they weren't on the people list;",
+    peopleLine,
     `• deleted ${plural(result.toolCallsDeleted, "tool call")} from the audit log;`,
     `• blanked their user id on ${plural(result.spendRowsBlanked, "spend row")} (the cost stays in the totals);`,
     result.privacyNoticeDeleted

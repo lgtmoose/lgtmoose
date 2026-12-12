@@ -253,9 +253,10 @@ describe("a person's export and forget (NIC-1698)", () => {
   });
 
   it("doesn't match a people-list entry by an email Slack hasn't confirmed", async () => {
-    const { all, statements } = personDeps({ unconfirmed: true });
+    const { all, calls, statements } = personDeps({ unconfirmed: true });
     await createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0ANA")));
     expect(statements.map((s) => s.text).join("\n")).not.toContain("select id, email");
+    expect(String(calls.at(-1)?.body.text)).toContain("I couldn't check the people list");
   });
 
   it("forgets a person in one transaction and tells the admin what changed", async () => {
@@ -315,7 +316,19 @@ describe("a person's export and forget (NIC-1698)", () => {
       spendRowsBlanked: 2,
       privacyNoticeDeleted: true,
     });
-    expect(text).toContain("they weren't on the people list");
+    expect(text).toContain("there's no people-list entry under the email Slack shows");
+    expect(
+      forgetText(
+        "U0ANA",
+        {
+          personRemoved: false,
+          toolCallsDeleted: 0,
+          spendRowsBlanked: 0,
+          privacyNoticeDeleted: false,
+        },
+        false,
+      ),
+    ).toContain("Slack shows no confirmed email for them, so I couldn't check the people list");
     expect(text).toContain("deleted 1 tool call from");
     expect(text).toContain("on 2 spend rows");
     expect(text).toContain("Backups keep the old rows for up to 7 days.");
