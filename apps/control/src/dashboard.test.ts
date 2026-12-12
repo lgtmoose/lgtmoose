@@ -775,6 +775,95 @@ describe("dashboard API", () => {
     const response = await handleDashboardRequest(deps, request("GET", "/api/nope", { cookies }));
     expect(response.status).toBe(404);
   });
+
+  it("forwards authenticated extension routes and enforces ownerOnly and CSRF gates (NIC-1568)", async () => {
+    const { deps, cookies } = await signedIn();
+    const { dashboardHandler } = await import("./dashboard.js");
+    const handledCalls: string[] = [];
+    const handler = dashboardHandler(deps, {
+      extensions: [
+        {
+          routes: [
+            { method: "GET", path: "/api/ext/summary", ownerOnly: false },
+            { method: "POST", path: "/api/ext/admin", ownerOnly: true },
+          ],
+          handle: async ({ session, request: req }) => {
+            handledCalls.push(`${req.method} ${req.path} ${session.login}`);
+            if (req.path === "/api/ext/summary") {
+              return {
+                status: 200,
+                headers: {},
+                cookies: [],
+                body: JSON.stringify({ viewer: session.login }),
+              };
+            }
+            if (req.path === "/api/ext/admin") {
+              return {
+                status: 200,
+                headers: {},
+                cookies: [],
+                body: JSON.stringify({ updatedBy: session.login }),
+              };
+            }
+            return undefined;
+          },
+        },
+      ],
+    });
+
+    // Unauthenticated caller is stopped before any extension runs.
+    const unauth = await handler(request("GET", "/api/ext/summary"));
+    expect(unauth.status).toBe(401);
+
+    // Cross-origin POST is stopped by CSRF before any extension runs.
+    const csrf = await handler(request("POST", "/api/ext/admin", { cookies }));
+    expect(csrf.status).toBe(403);
+
+    // Member can access ownerOnly: false route, and is refused ownerOnly: true before extension handle runs.
+    const memberRead = await handler(request("GET", "/api/ext/summary", { cookies }));
+    expect(memberRead.status).toBe(200);
+    expect(JSON.parse(memberRead.body)).toEqual({ viewer: "Alice" });
+
+    const memberWrite = await handler(
+      request("POST", "/api/ext/admin", {
+        cookies,
+        headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" },
+      }),
+    );
+    expect(memberWrite.status).toBe(403);
+    expect(handledCalls).toEqual(["GET /api/ext/summary Alice"]);
+
+    // Org owner can access ownerOnly: true route.
+    const ownerSetup = setup({
+      github: fakeGitHub({ orgRole: async (_token, org) => (org === "acme" ? "admin" : "none") }),
+    });
+    const { session: ownerSession } = await signIn(ownerSetup.deps);
+    const ownerHandler = dashboardHandler(ownerSetup.deps, {
+      extensions: [
+        {
+          routes: [{ method: "POST", path: "/api/ext/admin", ownerOnly: true }],
+          handle: async ({ session }) => ({
+            status: 200,
+            headers: {},
+            cookies: [],
+            body: JSON.stringify({ updatedBy: session.login }),
+          }),
+        },
+      ],
+    });
+    const ownerWrite = await ownerHandler(
+      request("POST", "/api/ext/admin", {
+        cookies: { [SESSION_COOKIE]: ownerSession ?? "" },
+        headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" },
+      }),
+    );
+    expect(ownerWrite.status).toBe(200);
+    expect(JSON.parse(ownerWrite.body)).toEqual({ updatedBy: "Alice" });
+
+    // Unmatched extension routes still return 404.
+    const missing = await handler(request("GET", "/api/ext/unknown", { cookies }));
+    expect(missing.status).toBe(404);
+  });
 });
 
 describe("dashboard HTTP plumbing", () => {

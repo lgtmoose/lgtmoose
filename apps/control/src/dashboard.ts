@@ -154,8 +154,27 @@ export interface DashboardDeps {
   waiting?: WaitingStore;
   /** Multi-tenant Cloud mode (`MULTI_TENANT=true`). */
   multiTenant?: boolean;
+  /** Optional downstream extension route handlers mounted after auth and built-in routes. */
+  extensions?: readonly DashboardRouteExtension[];
   now(): Date;
   log(message: string, fields?: Record<string, unknown>): void;
+}
+
+/** Route descriptor matching an extension's API endpoints (`NIC-1568`). */
+export interface DashboardExtensionRoute {
+  method: string;
+  path: string;
+  ownerOnly: boolean;
+}
+
+/** Authenticated HTTP route extension hook for downstream dashboard servers (`NIC-1568`). */
+export interface DashboardRouteExtension {
+  routes?: readonly DashboardExtensionRoute[];
+  handle(context: {
+    deps: DashboardDeps;
+    session: DashboardSession;
+    request: DashboardRequest;
+  }): Promise<DashboardResponse | undefined>;
 }
 
 /**
@@ -694,10 +713,15 @@ async function acceptance(
   });
 }
 
+export interface DashboardHandlerOptions {
+  extensions?: readonly DashboardRouteExtension[];
+}
+
 /** Handles one request to `/api/*`. */
 export async function handleDashboardRequest(
   given: DashboardDeps,
   request: DashboardRequest,
+  options?: DashboardHandlerOptions,
 ): Promise<DashboardResponse> {
   // Shadow mode is a runtime setting (NIC-1408): read as each request starts.
   const deps =
@@ -911,7 +935,30 @@ export async function handleDashboardRequest(
     }
     case "GET /api/acceptance":
       return acceptance(deps, session);
-    default:
+    default: {
+      const extensions = [...(deps.extensions ?? []), ...(options?.extensions ?? [])];
+      for (const extension of extensions) {
+        const declared = extension.routes?.find(
+          (candidate) =>
+            candidate.method.toUpperCase() === request.method && candidate.path === request.path,
+        );
+        if (declared !== undefined && declared.ownerOnly && session.ownerOrgs.length === 0) {
+          return json(403, { error: "forbidden" });
+        }
+        const response = await extension.handle({ deps, session, request });
+        if (response !== undefined) return response;
+      }
       return json(404, { error: "not found" });
+    }
   }
+}
+
+/**
+ * Creates a request handler bound to `deps` and optional downstream extension routes (`NIC-1568`).
+ */
+export function dashboardHandler(
+  deps: DashboardDeps,
+  options?: DashboardHandlerOptions,
+): (request: DashboardRequest) => Promise<DashboardResponse> {
+  return (request) => handleDashboardRequest(deps, request, options);
 }

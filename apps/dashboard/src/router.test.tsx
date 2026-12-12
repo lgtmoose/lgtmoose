@@ -225,6 +225,73 @@ describe("the router", () => {
     expect(sent.at(-1)).toMatchObject({ method: "POST", path: "/api/auth/logout" });
     expect(window.location.hash).toBe("#/signed-out");
   });
+
+  it("renders extension nav items with requiresOwner gating and isolates extension page errors in PageBoundary", async () => {
+    const extension = {
+      id: "workspace-insights",
+      navItems: [
+        { id: "summary", label: "Summary", href: "#/insights", requiresOwner: false },
+        { id: "admin", label: "Org Admin", href: "#/insights/admin", requiresOwner: true },
+      ],
+      matchesRoute: (pathname: string) =>
+        pathname === "/insights" || pathname.startsWith("/insights/"),
+      loadPage: async (pathname: string) => {
+        if (pathname === "/insights/crash") {
+          const Crash = () => {
+            throw new Error("extension boom");
+          };
+          return <Crash />;
+        }
+        return (
+          <section>
+            <h1>Extension View</h1>
+            <p>{pathname}</p>
+          </section>
+        );
+      },
+    };
+
+    // Non-owner sees only requiresOwner: false nav item, and visiting its hash renders the extension page.
+    stubApi({ "GET /api/me": { body: ME }, "GET /api/repos": { body: REPOS } });
+    window.location.hash = "#/insights";
+    nav = document.createElement("nav");
+    account = document.createElement("div");
+    const main = document.createElement("main");
+    document.body.append(nav, account, main);
+    render(<App nav={nav} account={account} extensions={[extension]} />, { container: main });
+
+    expect(await screen.findByRole("heading", { name: "Extension View" })).toBeTruthy();
+    expect(nav.querySelector('a[href="#/insights"]')?.getAttribute("aria-current")).toBe("page");
+    expect(nav.querySelector('a[href="#/insights/admin"]')).toBeNull();
+
+    // Render error in an extension page stays contained inside PageBoundary without removing nav.
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    go("#/insights/crash");
+    expect((await screen.findByRole("alert")).textContent).toBe("extension boom");
+    expect(nav.querySelector('a[href="#/insights"]')).toBeTruthy();
+
+    // Recovers cleanly when navigating back to a built-in route.
+    go("#/repos");
+    expect(await screen.findByRole("heading", { name: "Repositories" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // Org owner sees both requiresOwner: false and requiresOwner: true extension nav items.
+    cleanup();
+    document.body.replaceChildren();
+    stubApi({
+      "GET /api/me": { body: { ...ME, ownerOrgs: ["acme"] } },
+      "GET /api/repos": { body: REPOS },
+    });
+    window.location.hash = "#/repos";
+    nav = document.createElement("nav");
+    account = document.createElement("div");
+    const ownerMain = document.createElement("main");
+    document.body.append(nav, account, ownerMain);
+    render(<App nav={nav} account={account} extensions={[extension]} />, { container: ownerMain });
+    await screen.findByRole("heading", { name: "Repositories" });
+    expect(nav.querySelector('a[href="#/insights"]')?.textContent).toBe("Summary");
+    expect(nav.querySelector('a[href="#/insights/admin"]')?.textContent).toBe("Org Admin");
+  });
 });
 
 describe("a change's message on the contributors page", () => {
