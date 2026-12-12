@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PROTECTED_CATEGORIES } from "@lgtmoose/core";
 import { renderRulePacks } from "./reviewer.js";
 import {
+  BUILTIN_RULE_PACK_CATALOG,
   MANDATORY_RULE_PACKS,
   REPO_RULE_PACK_LIMITS,
   RULE_PACK_DIR,
@@ -15,6 +16,7 @@ import {
   availableRulePacks,
   loadRulePack,
   loadRulePacks,
+  normalizeSelectedRulePacks,
   parseRulePack,
   selectRulePacks,
 } from "./rule-packs.js";
@@ -122,6 +124,22 @@ describe("built-in rule packs", () => {
   it("loads each id once, in order", async () => {
     const packs = await loadRulePacks(["typescript", "generic", "typescript"]);
     expect(packs.map((loaded) => loaded.id)).toEqual(["typescript", "generic"]);
+  });
+
+  it("keeps BUILTIN_RULE_PACK_CATALOG synced with every built-in rule pack file", async () => {
+    const names = (await readdir(RULE_PACK_DIR))
+      .filter((name) => name.endsWith(".md"))
+      .map((name) => name.replace(/\.md$/, ""))
+      .sort();
+    expect(BUILTIN_RULE_PACK_CATALOG.map((pack) => pack.id).sort()).toEqual(names);
+    expect(normalizeSelectedRulePacks(["typescript", "react"])).toEqual({
+      ok: true,
+      rulepacks: ["generic", "security", "typescript", "react"],
+    });
+    expect(normalizeSelectedRulePacks(["unknown-pack"])).toEqual({
+      ok: false,
+      unknown: ["unknown-pack"],
+    });
   });
 });
 

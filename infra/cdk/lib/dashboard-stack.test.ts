@@ -455,6 +455,7 @@ describe("DashboardStack", () => {
             MULTI_TENANT: "true",
             LGTMOOSE_AWS_ACCOUNT_ID: Match.anyValue(),
             ARTIFACT_KMS_KEY_ID: Match.anyValue(),
+            JOB_QUEUE_URL: Match.anyValue(),
           }),
         },
       });
@@ -466,9 +467,14 @@ describe("DashboardStack", () => {
       expect(customPolicies).toContain("lgtmoose/tenant/*");
       expect(customPolicies).toContain("sts:AssumeRole");
       expect(customPolicies).toContain("sts:ExternalId");
+      expect(customPolicies).toContain("sqs:SendMessage");
       expect(apiRolePolicies()).not.toContain("lgtmoose/tenant/*");
       expect(apiRolePolicies()).not.toContain("sts:AssumeRole");
       expect(apiRolePolicies()).not.toContain("kms:Encrypt");
+      customTemplate.hasResourceProperties("AWS::CloudFront::Function", {
+        FunctionConfig: { Runtime: "cloudfront-js-2.0" },
+        FunctionCode: Match.stringLikeRegexp("/welcome"),
+      });
       customTemplate.hasResourceProperties("AWS::CloudFront::Distribution", {
         DistributionConfig: Match.objectLike({
           Aliases: ["app.lgtmoose.dev"],

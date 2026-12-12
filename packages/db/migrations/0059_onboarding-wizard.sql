@@ -1,0 +1,1 @@
+ALTER TABLE "tenant_repositories" ADD COLUMN "enabled" boolean DEFAULT true NOT NULL;

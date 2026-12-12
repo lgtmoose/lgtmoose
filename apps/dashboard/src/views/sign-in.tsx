@@ -66,7 +66,13 @@ const POINTS = [
 ];
 
 /** The sign-in page, with what went wrong on the last try, if anything. */
-export function SignIn({ error }: { error: string | undefined }): ReactNode {
+export function SignIn({
+  error,
+  nextHref,
+}: {
+  error: string | undefined;
+  nextHref?: string | undefined;
+}): ReactNode {
   const message = signInMessage(error);
   return (
     <div className="sign-in">
@@ -108,7 +114,7 @@ export function SignIn({ error }: { error: string | undefined }): ReactNode {
             </p>
           )}
           {/* A fixed, same-origin link: the API's login route sends the browser on to GitHub. */}
-          <a className="btn btn--primary sign-in__button" href="/api/auth/login">
+          <a className="btn btn--primary sign-in__button" href={nextHref ?? "/api/auth/login"}>
             <GitHubMark />
             Sign in with GitHub
           </a>

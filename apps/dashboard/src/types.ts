@@ -338,3 +338,77 @@ export interface Setting {
   updatedBy?: string;
   updatedAt?: string;
 }
+
+export interface OnboardingRepositoryItem {
+  repo: string;
+  private: boolean;
+  enabled: boolean;
+}
+
+export interface OnboardingRulePack {
+  id: string;
+  title: string;
+  description: string;
+  mandatory: boolean;
+}
+
+export interface OnboardingCandidatePull {
+  repo: string;
+  prNumber: number;
+  headSha: string;
+  author: string;
+  updatedAt: string;
+  prUrl: string;
+}
+
+export interface OnboardingBootstrapView {
+  id: string;
+  repo: string;
+  status: string;
+  requestedBy: string;
+  prsRead: number;
+  commentsRead: number;
+  proposed: number;
+  createdAt: string;
+  finishedAt?: string;
+}
+
+export interface OnboardingSampleReviewRecord {
+  repo: string;
+  prNumber: number;
+  headSha: string;
+  prUrl: string;
+  triggeredAt: string;
+}
+
+export interface OnboardingState {
+  organization: {
+    tenantId: string;
+    login: string;
+    status: string;
+    installationId?: number;
+    activeRole: "owner" | "member";
+  };
+  defaults: {
+    shadow: boolean;
+    incrementalReviews: true;
+    statusLabels: true;
+    commercialPool: boolean;
+    rulepacks: string[];
+  };
+  repositories: OnboardingRepositoryItem[];
+  availableRulePacks: OnboardingRulePack[];
+  selectedRulePacks: string[];
+  bootstrapAvailable: boolean;
+  bootstrapRefusal?: string;
+  bootstraps: OnboardingBootstrapView[];
+  candidateOpenPulls: OnboardingCandidatePull[];
+  lastSampleReview?: OnboardingSampleReviewRecord;
+  checklist: {
+    orgConfirmed: boolean;
+    reposConfigured: boolean;
+    rulePacksConfigured: boolean;
+    bootstrapTriggered: boolean;
+    sampleReviewTriggered: boolean;
+  };
+}

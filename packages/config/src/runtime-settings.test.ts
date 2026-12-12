@@ -400,7 +400,20 @@ describe("access, command aliases and the batch stagger (NIC-1470)", () => {
         claude: { harness: "claude-code", auth: "api-key", credentials: "shared" },
       },
     };
-    expect(applyRuntimeSettings(safeFile, {}, { cloud: true }).success).toBe(true);
+    expect(
+      (() => {
+        const res = applyRuntimeSettings({ providers: safeFile.providers }, {}, { cloud: true });
+        return res.success && res.config.shadow;
+      })(),
+    ).toBe(false);
+    expect(
+      (() => {
+        const res = applyRuntimeSettings({}, {}, { cloud: false });
+        return res.success && res.config.shadow;
+      })(),
+    ).toBe(true);
+    expect(runtimeSettingInfo("shadow", safeFile, { cloud: true }).default).toBe(false);
+    expect(runtimeSettingInfo("shadow", safeFile, { cloud: false }).default).toBe(true);
     expect(
       applyRuntimeSettingsTo(safeFile, { "access.whenMissing": "notify" }, { cloud: true }),
     ).toEqual({

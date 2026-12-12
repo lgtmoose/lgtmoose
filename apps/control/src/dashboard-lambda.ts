@@ -3,6 +3,7 @@ import { KMSClient } from "@aws-sdk/client-kms";
 import { GetObjectCommand, NoSuchKey, S3Client } from "@aws-sdk/client-s3";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
+import { SQSClient } from "@aws-sdk/client-sqs";
 import { STSClient } from "@aws-sdk/client-sts";
 import {
   FEEDBACK_REPORT_KEY,
@@ -21,6 +22,7 @@ import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
 import { deriveByoExternalId, drizzleByoDashboardService } from "./dashboard-byo.js";
 import { githubDashboard } from "./dashboard-github.js";
 import { fromHttpApiEvent, json, toHttpApiResult, type HttpApiEvent } from "./dashboard-http.js";
+import { drizzleOnboardingService, sqsOnboardingReviewQueue } from "./dashboard-onboarding.js";
 import { createMemoryTenantRateLimiter } from "./dashboard-rate-limit.js";
 import { drizzleDashboardStore } from "./dashboard-store.js";
 import { drizzleWaitingStore } from "./dashboard-waiting.js";
@@ -262,6 +264,11 @@ function dashboardDeps(): Promise<DashboardDeps> {
     });
     const kmsKeyId = process.env.ARTIFACT_KMS_KEY_ID?.trim() || undefined;
     const awsAccountId = process.env.LGTMOOSE_AWS_ACCOUNT_ID?.trim() || undefined;
+    const jobQueueUrl = process.env.JOB_QUEUE_URL?.trim() || undefined;
+    const enqueueSampleReview =
+      jobQueueUrl === undefined
+        ? undefined
+        : sqsOnboardingReviewQueue(new SQSClient({}), jobQueueUrl);
     const byoSecretStore =
       env.multiTenant === true ? awsByoSecretStore({ secrets, kms, kmsKeyId }) : undefined;
     const tenantExportsFor = (tenantId: string) =>
@@ -279,6 +286,20 @@ function dashboardDeps(): Promise<DashboardDeps> {
         db,
         tenantId,
       });
+    const onboardingFor = (tenantId: string) =>
+      drizzleOnboardingService({
+        db,
+        tenantId,
+        ...(env.multiTenant === true ? { multiTenant: true } : {}),
+        settings: postgresSettings(db, tenantId),
+        bootstraps: {
+          store: drizzleBootstrapStore(db, undefined, tenantId),
+          maxPrs: BOOTSTRAP_DEFAULTS.maxPrs,
+          ...bootstrapRefusalOf(process.env),
+        },
+        ...(enqueueSampleReview === undefined ? {} : { enqueueSampleReview }),
+        log,
+      });
     const scopedTenantDeps = (
       tenantId: string,
     ): ReturnType<NonNullable<DashboardDeps["tenantDeps"]>> => ({
@@ -295,6 +316,7 @@ function dashboardDeps(): Promise<DashboardDeps> {
       settings: postgresSettings(db, tenantId),
       exports: tenantExportsFor(tenantId),
       deletions: tenantDeletionsFor(tenantId),
+      onboarding: onboardingFor(tenantId),
       ...(byoSecretStore === undefined
         ? {}
         : {
@@ -348,6 +370,7 @@ function dashboardDeps(): Promise<DashboardDeps> {
       settings: postgresSettings(db),
       exports: tenantExportsFor(DEFAULT_TENANT_ID),
       deletions: tenantDeletionsFor(DEFAULT_TENANT_ID),
+      onboarding: onboardingFor(DEFAULT_TENANT_ID),
       async oauthClient() {
         if (oauth !== undefined) return oauth;
         try {

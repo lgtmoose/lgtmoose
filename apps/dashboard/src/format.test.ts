@@ -33,6 +33,7 @@ import {
   tokenSubmission,
   learningRefusal,
   money,
+  normalizeOnboardingPath,
   percent,
   parseRoute,
   pullRequestUrl,
@@ -43,6 +44,7 @@ import {
   settingSource,
   settingValue,
   severityLabel,
+  signInHref,
   signInMessage,
 } from "./format.js";
 
@@ -50,6 +52,7 @@ describe("routes", () => {
   it("reads the page and repository from the hash", () => {
     expect(parseRoute("#/findings?repo=acme/api")).toEqual({ page: "findings", repo: "acme/api" });
     expect(parseRoute("#/runs")).toEqual({ page: "runs", repo: undefined });
+    expect(parseRoute("#/welcome")).toEqual({ page: "welcome" });
     expect(parseRoute("#/signed-out?error=not-member")).toEqual({
       page: "signed-out",
       error: "not-member",
@@ -59,6 +62,12 @@ describe("routes", () => {
     expect(parseRoute("#/")).toEqual({ page: "overview" });
     expect(parseRoute("#/repos")).toEqual({ page: "repos" });
     expect(parseRoute("#/whatever")).toEqual({ page: "repos" });
+    expect(normalizeOnboardingPath("/welcome", "")).toBe("#/welcome");
+    expect(normalizeOnboardingPath("/welcome/", "#/")).toBe("#/welcome");
+    expect(normalizeOnboardingPath("/", "")).toBeUndefined();
+    expect(signInHref("#/welcome", "/")).toBe("/api/auth/login?next=%23%2Fwelcome");
+    expect(signInHref("", "/welcome")).toBe("/api/auth/login?next=%23%2Fwelcome");
+    expect(signInHref("#/", "/")).toBe("/api/auth/login");
   });
 
   it("reads the bootstrap page, and links to a source comment it builds itself", () => {
@@ -99,6 +108,7 @@ describe("routes", () => {
   it("writes routes back as hashes", () => {
     expect(routeHash({ page: "findings", repo: "acme/api" })).toBe("#/findings?repo=acme%2Fapi");
     expect(routeHash({ page: "overview" })).toBe("#/");
+    expect(routeHash({ page: "welcome" })).toBe("#/welcome");
     expect(routeHash({ page: "repos" })).toBe("#/repos");
   });
 

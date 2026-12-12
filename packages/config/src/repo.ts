@@ -439,9 +439,26 @@ function readYaml(text: string | undefined, source: string): unknown {
 /** Parses the text of a .lgtmoose.yaml file. A missing or empty file gives the defaults. */
 export function parseRepoConfigYaml(
   text: string | undefined,
-  source = ".lgtmoose.yaml",
+  sourceOrOptions:
+    string | { source?: string; defaultRulepacks?: readonly string[] } = ".lgtmoose.yaml",
 ): RepoConfig {
-  return parseRepoConfig(readYaml(text, source), source);
+  const source =
+    typeof sourceOrOptions === "string"
+      ? sourceOrOptions
+      : (sourceOrOptions.source ?? ".lgtmoose.yaml");
+  const defaultRulepacks =
+    typeof sourceOrOptions === "string" ? undefined : sourceOrOptions.defaultRulepacks;
+  const raw = readYaml(text, source);
+  const parsed = parseRepoConfig(raw, source);
+  const hasExplicit =
+    typeof raw === "object" &&
+    raw !== null &&
+    !Array.isArray(raw) &&
+    Object.hasOwn(raw, "rulepacks");
+  if (!hasExplicit && defaultRulepacks !== undefined && defaultRulepacks.length > 0) {
+    return { ...parsed, rulepacks: [...defaultRulepacks] };
+  }
+  return parsed;
 }
 
 /**

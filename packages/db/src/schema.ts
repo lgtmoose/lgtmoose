@@ -1363,6 +1363,7 @@ export const tenantRepositories = pgTable(
     repo: text("repo").notNull(),
     githubRepoId: bigint("github_repo_id", { mode: "number" }),
     private: boolean("private").notNull().default(false),
+    enabled: boolean("enabled").notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

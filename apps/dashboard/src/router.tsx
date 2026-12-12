@@ -17,7 +17,7 @@ import {
   type DashboardExtensionRoute,
   type DashboardNavItem,
 } from "./extensions.js";
-import { parseRoute, type Route } from "./format.js";
+import { normalizeOnboardingPath, parseRoute, signInHref, type Route } from "./format.js";
 import { PageProvider, type PageControls } from "./page.js";
 import type { ByoAlert, Me } from "./types.js";
 import { Button } from "./ui/kit.js";
@@ -33,6 +33,7 @@ import { loadRuns, Runs } from "./views/runs.js";
 import { loadSettings, SettingsPage } from "./views/settings.js";
 import { SignIn } from "./views/sign-in.js";
 import { loadUsage, Usage } from "./views/usage.js";
+import { loadWelcome, WelcomePage } from "./views/welcome.js";
 
 export type { DashboardExtension, DashboardExtensionRoute, DashboardNavItem };
 
@@ -58,6 +59,8 @@ async function loadPage(
     // Not awaited: each card shows its own load as it settles.
     case "overview":
       return <Overview loads={loadOverview()} owner={owner} />;
+    case "welcome":
+      return <WelcomePage state={await loadWelcome()} />;
     case "findings":
       return (
         <Findings
@@ -126,6 +129,7 @@ function Nav({
   return (
     <>
       {link({ page: "overview" }, "Overview")}
+      {me.multiTenant === true ? link({ page: "welcome" }, "Welcome") : undefined}
       {link({ page: "repos" }, "Repositories")}
       {link({ page: "findings", repo: undefined }, "Open findings")}
       {link({ page: "runs", repo: undefined }, "Review runs")}
@@ -310,14 +314,23 @@ export function App({
     renders.current += 1;
     const load = renders.current;
     const current = () => renders.current === load;
-    const route = parseRoute(window.location.hash, activeExtensions);
+    const normalizedOnboarding = normalizeOnboardingPath(
+      window.location.pathname,
+      window.location.hash,
+    );
+    if (normalizedOnboarding !== undefined) {
+      window.history.replaceState(null, "", `/${normalizedOnboarding}`);
+    }
+    const activeHash = normalizedOnboarding ?? window.location.hash;
+    const route = parseRoute(activeHash, activeExtensions);
+    const loginHref = signInHref(activeHash, window.location.pathname);
     if (route.page === "signed-out") {
       setMe(undefined);
-      setShown({ load, page: <SignIn error={route.error} /> });
+      setShown({ load, page: <SignIn error={route.error} nextHref={loginHref} /> });
       return;
     }
     const routePath =
-      route.page === "extension" ? route.path : normalizeExtensionPathname(window.location.hash);
+      route.page === "extension" ? route.path : normalizeExtensionPathname(activeHash);
     try {
       const signedIn = await api<Me>("/api/me");
       if (!current()) return;
@@ -328,7 +341,7 @@ export function App({
       if (!current()) return;
       if (error instanceof SignedOut) {
         setMe(undefined);
-        setShown({ load, page: <SignIn error={undefined} /> });
+        setShown({ load, page: <SignIn error={undefined} nextHref={loginHref} /> });
         return;
       }
       setShown({
@@ -357,7 +370,11 @@ export function App({
       } catch (error) {
         if (error instanceof SignedOut) {
           setMe(undefined);
-          setShown((now) => ({ ...now, page: <SignIn error={undefined} /> }));
+          const loginHref = signInHref(window.location.hash, window.location.pathname);
+          setShown((now) => ({
+            ...now,
+            page: <SignIn error={undefined} nextHref={loginHref} />,
+          }));
           return;
         }
         setShown((now) => ({ ...now, notice: errorText(error) }));

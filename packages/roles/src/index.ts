@@ -106,6 +106,7 @@ export {
   type SkippedPath,
 } from "./cross-file.js";
 export {
+  BUILTIN_RULE_PACK_CATALOG,
   MANDATORY_RULE_PACKS,
   PRIVATE_RULE_PACK_DIR,
   REPO_RULE_PACK_LIMITS,
@@ -114,8 +115,10 @@ export {
   availableRulePacks,
   loadRulePack,
   loadRulePacks,
+  normalizeSelectedRulePacks,
   parseRulePack,
   selectRulePacks,
+  type BuiltinRulePackSummary,
   type PackRule,
   type RulePack,
   type RulePackDirs,
