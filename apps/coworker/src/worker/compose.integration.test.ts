@@ -191,9 +191,10 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     expect(turn?.unit).toBe("Seconds");
     expect(turn!.value).toBeGreaterThanOrEqual(0);
     expect(reply!.value).toBeGreaterThanOrEqual(turn!.value);
-    // Depth is read after each look for turns: the only turn was started, so none wait.
+    // Depth is read after each look for turns: the only turn was started, so none wait. The last
+    // look started nothing, so the worker waited for its reading before returning (NIC-1677).
     const depths = metrics.filter((m) => "QueuedTurns" in m);
-    expect(depths.length).toBeGreaterThanOrEqual(1);
+    expect(depths.length).toBeGreaterThanOrEqual(2);
     expect(depths[0]).toEqual({
       QueuedTurns: { value: 0, unit: "Count" },
       OldestQueuedSeconds: { value: 0, unit: "Seconds" },
