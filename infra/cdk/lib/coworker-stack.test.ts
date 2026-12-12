@@ -281,7 +281,7 @@ describe("the coworker stack", () => {
         Properties: { Environment: { Variables: Record<string, string> } };
       }
     ).Properties.Environment.Variables;
-    expect(JSON.parse(variables.COWORKER_CONFIG!)).toMatchObject({ auditRetentionDays: 365 });
+    expect(JSON.parse(variables.COWORKER_CONFIG!)).toMatchObject({ auditRetentionDays: 90 });
   });
 
   it("posts the weekly spend summary each Monday, with the config and the chat secret (NIC-1634)", () => {

@@ -6,7 +6,7 @@ import { createPruneHandler, PRUNE_QUERY_TIMEOUT_MS, type PruneDeps } from "./pr
 
 const now = new Date("2027-01-04T09:00:00.000Z");
 
-function deps(config: unknown, deleted: number[] = [3, 7, 4, 9]) {
+function deps(config: unknown, deleted: number[] = [3, 7, 4, 9, 2]) {
   const statements: { sql: string; before: Date }[] = [];
   let ended = false;
   let poolConfig: pg.PoolConfig | undefined;
@@ -48,16 +48,20 @@ describe("createPruneHandler", () => {
       runs: 3,
       auditRows: 7,
       turnQueue: { jobs: 4, keys: 9 },
+      spendAskers: 2,
     });
     expect(statements.map((s) => s.sql)).toEqual([
       "delete from coworker_runs",
       "delete from coworker_tool_audit",
       "delete from coworker_turn_jobs",
       "delete from coworker_turn_job_keys",
+      "update coworker_spend set",
     ]);
     expect(statements[2]?.before).toEqual(new Date("2026-12-28T09:00:00.000Z"));
     expect(statements[3]?.before).toEqual(new Date("2027-01-02T09:00:00.000Z"));
     expect(statements[0]?.before).toEqual(now);
+    // The spend statement steps back 13 months from now itself.
+    expect(statements[4]?.before).toEqual(now);
     expect(statements[1]?.before).toEqual(new Date("2026-12-05T09:00:00.000Z"));
     expect(ended()).toBe(true);
     log.mockRestore();
@@ -99,12 +103,12 @@ describe("createPruneHandler", () => {
     log.mockRestore();
   });
 
-  it("keeps a year of audit rows by default", async () => {
+  it("keeps 90 days of audit rows by default (NIC-1696)", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const { all, statements } = deps({});
     await createPruneHandler(all)();
     expect(statements.find((s) => s.sql.endsWith("coworker_tool_audit"))?.before).toEqual(
-      new Date("2026-01-04T09:00:00.000Z"),
+      new Date("2026-10-06T09:00:00.000Z"),
     );
     log.mockRestore();
   });

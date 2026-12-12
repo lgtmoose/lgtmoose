@@ -2,6 +2,7 @@ import { coworkerSchema } from "@lgtmoose/config";
 
 import { awsDeps, openDatabase, readRequiredSecret, type DeployedDeps } from "./deployed.js";
 import { pruneGatewayRecords, type PruneResult } from "./gateway/index.js";
+import { forgetOldSpendAskers } from "./model/index.js";
 import { pruneTurnQueue, type TurnQueuePruneResult } from "./queue/index.js";
 
 /** How long one of the prune's statements may run: a batch of up to 5,000 deletes. */
@@ -14,12 +15,15 @@ export interface PruneDeps extends DeployedDeps {
 /**
  * The daily prune (NIC-1425, NIC-1629): deletes the tool gateway's expired runs and audit rows
  * older than `coworker.auditRetentionDays` (`pruneGatewayRecords`), then the turn queue's finished
- * jobs and old dedupe keys (`pruneTurnQueue`). It runs on a schedule; a failure throws,
+ * jobs and old dedupe keys (`pruneTurnQueue`), then blanks the asker on spend rows older than
+ * `SPEND_ASKER_MONTHS` months (`forgetOldSpendAskers`, NIC-1696). It runs on a schedule; a failure throws,
  * so Lambda retries the run and its error metric counts it, and tomorrow's run deletes what this
  * one left. Each run opens and closes its own pool.
  */
 export function createPruneHandler(deps: PruneDeps) {
-  return async (): Promise<PruneResult & { turnQueue: TurnQueuePruneResult }> => {
+  return async (): Promise<
+    PruneResult & { turnQueue: TurnQueuePruneResult; spendAskers: number }
+  > => {
     const env = deps.env;
     const databaseArn = env.COWORKER_DATABASE_SECRET_ARN;
     const database = env.COWORKER_DATABASE_NAME;
@@ -40,7 +44,9 @@ export function createPruneHandler(deps: PruneDeps) {
     try {
       const now = deps.now();
       const gateway = await pruneGatewayRecords(pool, { now, auditRetentionDays });
-      const result = { ...gateway, turnQueue: await pruneTurnQueue(pool, { now }) };
+      const turnQueue = await pruneTurnQueue(pool, { now });
+      const spendAskers = await forgetOldSpendAskers(pool, { now });
+      const result = { ...gateway, turnQueue, spendAskers };
       console.log("coworker: pruned old records", result);
       return result;
     } finally {

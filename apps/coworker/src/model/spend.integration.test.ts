@@ -3,7 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
 import { runMigrations } from "../queue/index.js";
-import { createSpendBudget } from "./spend.js";
+import { createSpendBudget, forgetOldSpendAskers } from "./spend.js";
 import { dropTestDatabase } from "../testing/database.js";
 
 /** Runs the spend budget against a real Postgres, as the queue's integration test does. */
@@ -238,5 +238,63 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
 
   it("has no days for a month without turns", async () => {
     expect(await createSpendBudget(pool, { capUsd: 10 }).daily()).toEqual([]);
+  });
+
+  it("blanks the asker on rows older than 13 calendar months, in batches, and keeps the rest (NIC-1696)", async () => {
+    // 31 March less 13 months is 28 February: Postgres keeps the day within the month.
+    const now = new Date("2027-03-31T12:00:00.000Z");
+    const rows: [string, string | null][] = [
+      ["2026-01-15T00:00:00.000Z", "U-old"],
+      ["2026-02-28T11:59:59.000Z", "U-just-past"],
+      ["2026-02-28T12:00:01.000Z", "U-just-within"],
+      ["2026-12-01T00:00:00.000Z", "U-recent"],
+      ["2025-06-01T00:00:00.000Z", null],
+    ];
+    for (const [createdAt, userId] of rows) {
+      await pool.query(
+        `insert into coworker_spend
+           (period, workspace_id, channel_id, user_id, reserved_usd, cost_usd, created_at, settled_at)
+         values (to_char($1::timestamptz at time zone 'UTC', 'YYYY-MM'), 'T1', 'C-general', $2, 1, 0.5, $1, $1)`,
+        [createdAt, userId],
+      );
+    }
+    expect(await forgetOldSpendAskers(pool, { now, batchSize: 1 })).toBe(2);
+    const left = await pool.query<{ created_at: Date; user_id: string | null; cost_usd: number }>(
+      "select created_at, user_id, cost_usd from coworker_spend order by created_at",
+    );
+    expect(left.rows.map((row) => row.user_id)).toEqual([
+      null,
+      null,
+      null,
+      "U-just-within",
+      "U-recent",
+    ]);
+    expect(left.rows.every((row) => row.cost_usd === 0.5)).toBe(true);
+    expect(await forgetOldSpendAskers(pool, { now })).toBe(0);
+  });
+
+  it("counts the 13 months in UTC in a session in another time zone (NIC-1696)", async () => {
+    // New York is on daylight time on 31 March and on standard time on 28 February, an hour apart.
+    const eastern = new pg.Pool({
+      connectionString: databaseUrl,
+      options: "-c timezone=America/New_York",
+    });
+    onTestFinished(() => eastern.end());
+    for (const [createdAt, userId] of [
+      ["2026-02-28T11:59:59.000Z", "U-just-past"],
+      ["2026-02-28T12:00:01.000Z", "U-just-within"],
+    ]) {
+      await pool.query(
+        `insert into coworker_spend (period, workspace_id, channel_id, user_id, reserved_usd, created_at)
+         values ('2026-02', 'T1', 'C-general', $2, 1, $1)`,
+        [createdAt, userId],
+      );
+    }
+    const now = new Date("2027-03-31T12:00:00.000Z");
+    expect(await forgetOldSpendAskers(eastern, { now })).toBe(1);
+    const left = await pool.query<{ user_id: string | null }>(
+      "select user_id from coworker_spend order by created_at",
+    );
+    expect(left.rows.map((row) => row.user_id)).toEqual([null, "U-just-within"]);
   });
 });

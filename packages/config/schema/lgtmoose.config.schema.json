@@ -847,7 +847,7 @@
         "enabled": false,
         "monthlyCapUsd": 100,
         "admins": [],
-        "auditRetentionDays": 365,
+        "auditRetentionDays": 90,
         "caps": {
           "maxToolCalls": 20,
           "maxTokens": 400000,
@@ -960,8 +960,8 @@
           }
         },
         "auditRetentionDays": {
-          "default": 365,
-          "description": "How long the tool gateway's audit log keeps each tool call, in days. A daily job deletes older rows, and runs whose token has expired.",
+          "default": 90,
+          "description": "How long the tool gateway's audit log keeps each tool call, in days: who called which tool and when, never the values. A daily job deletes older rows, and runs whose token has expired. See docs/coworker-privacy.md for everything the coworker keeps.",
           "type": "integer",
           "minimum": 1,
           "maximum": 36500

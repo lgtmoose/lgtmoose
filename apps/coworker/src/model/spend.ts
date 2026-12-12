@@ -337,3 +337,42 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
 }
 
 export type SpendBudget = ReturnType<typeof createSpendBudget>;
+
+/** How long a spend row keeps the asker's Slack user id (NIC-1696), in calendar months. */
+export const SPEND_ASKER_MONTHS = 13;
+
+/**
+ * Blanks the asker's user id on spend rows created more than `SPEND_ASKER_MONTHS` months before
+ * `now` (NIC-1696), in batches. The cost and the channel stay, so totals still add up. Returns the
+ * number of rows it blanked.
+ */
+export async function forgetOldSpendAskers(
+  pool: pg.Pool,
+  options: { now: Date; batchSize?: number },
+): Promise<number> {
+  const { now } = options;
+  const batchSize = options.batchSize ?? 5000;
+  if (Number.isNaN(now.getTime())) throw new RangeError("now must be a date");
+  if (!Number.isInteger(batchSize) || batchSize < 1) {
+    throw new RangeError("batchSize must be a whole number above 0");
+  }
+  let total = 0;
+  for (;;) {
+    // Steps back calendar months in UTC, whatever the session's time zone, and keeps the day
+    // within the month: 31 March less a month is 28 or 29 February.
+    const blanked =
+      (
+        await pool.query(
+          `update coworker_spend set user_id = null where id in
+             (select id from coworker_spend
+              where user_id is not null
+                and created_at < (($1::timestamptz at time zone 'UTC')
+                  - make_interval(months => ${SPEND_ASKER_MONTHS})) at time zone 'UTC'
+              limit $2)`,
+          [now, batchSize],
+        )
+      ).rowCount ?? 0;
+    total += blanked;
+    if (blanked < batchSize) return total;
+  }
+}

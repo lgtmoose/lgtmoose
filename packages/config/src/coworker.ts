@@ -110,9 +110,9 @@ export const coworkerSchema = z
       .int()
       .min(1)
       .max(36_500)
-      .default(365)
+      .default(90)
       .describe(
-        "How long the tool gateway's audit log keeps each tool call, in days. A daily job deletes older rows, and runs whose token has expired.",
+        "How long the tool gateway's audit log keeps each tool call, in days: who called which tool and when, never the values. A daily job deletes older rows, and runs whose token has expired. See docs/coworker-privacy.md for everything the coworker keeps.",
       ),
     caps: coworkerCapsSchema.default({
       maxToolCalls: 20,
