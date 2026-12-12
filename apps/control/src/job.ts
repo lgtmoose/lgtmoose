@@ -1,4 +1,5 @@
 import { PULL_REQUEST_JOB_KINDS, REVIEW_REQUESTS } from "@lgtmoose/core";
+import { isTenantKeyId } from "@lgtmoose/pipeline";
 import { z } from "zod";
 
 /**
@@ -8,6 +9,7 @@ import { z } from "zod";
  */
 export const workflowJobSchema = z.object({
   installationId: z.number().int().positive(),
+  tenantId: z.string().refine(isTenantKeyId, "not a tenant ID").optional(),
   /** "owner/name". */
   repo: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "use owner/name"),
   prNumber: z.number().int().positive(),

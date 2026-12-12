@@ -228,6 +228,7 @@ export async function runCommand(
   deps: StepDeps,
   command: ControlCommand,
   settings: ReviewSettings,
+  tenantId?: string,
 ): Promise<void> {
   const { executionArn } = command;
   switch (command.command) {
@@ -253,10 +254,15 @@ export async function runCommand(
         deps.log("prepare failed", { executionArn, error: causeOf(error) });
       }
       // How long the batches after the first wait: read here, as the step starts (NIC-1470).
+      const tenantField = tenantId === undefined ? {} : { tenantId };
       const prepared =
         output === undefined
           ? undefined
-          : { ...output, staggerSeconds: settings.batchStaggerSeconds ?? 0 };
+          : {
+              ...output,
+              staggerSeconds: settings.batchStaggerSeconds ?? 0,
+              ...tenantField,
+            };
       await report(
         deps,
         executionArn,
@@ -389,6 +395,7 @@ export async function runCommand(
         command.verifyRunId,
         command.error,
         command.taskArn,
+        tenantId,
       );
       return;
     }

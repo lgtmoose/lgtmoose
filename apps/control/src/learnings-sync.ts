@@ -239,8 +239,10 @@ export interface LearningsSyncDeps {
   github: LearningsSyncGitHub;
   store: LearningSyncStore;
   learnings: LearningStore;
-  /** GitHub orgs or users whose repositories may be reviewed. */
+  /** GitHub orgs or users whose repositories may be reviewed (empty when `multiTenant`). */
   allowedOrgs: readonly string[];
+  /** Multi-tenant Cloud mode (`MULTI_TENANT=true`): skips `allowedOrgs` allowlist filtering. */
+  multiTenant?: boolean;
   /** `commandAliases`: the PR body names the first when the App's slug can't be read. */
   commandAliases?: readonly string[];
   /** Shadow mode: nothing is written to GitHub, so the sync doesn't run. */
@@ -320,7 +322,8 @@ export async function syncLearnings(deps: LearningsSyncDeps): Promise<LearningsS
     return counts;
   }
   const now = deps.now ?? (() => new Date());
-  const allowed = (owner: string) => deps.allowedOrgs.some((org) => same(org, owner));
+  const allowed = (owner: string) =>
+    deps.multiTenant === true || deps.allowedOrgs.some((org) => same(org, owner));
   // The budget counts from the start: listing and settling are bounded by it too.
   const stopAt = now().getTime() + (deps.budgetMs ?? DEFAULT_SYNC_BUDGET_MS);
   const outOfTime = () => now().getTime() >= stopAt;

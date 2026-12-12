@@ -1,7 +1,7 @@
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SFNClient } from "@aws-sdk/client-sfn";
 import { SQSClient } from "@aws-sdk/client-sqs";
-import { readSettingOverrides } from "@lgtmoose/db";
+import { readSettingOverrides, resolveTenantForInstallation } from "@lgtmoose/db";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { databasePool } from "./database.js";
 import {
@@ -50,6 +50,18 @@ function dispatchDeps(): Promise<{ db: ReturnType<typeof drizzle>; deps: Dispatc
         store: drizzleDispatchStore(db),
         checksWaits: drizzleChecksWaits(db),
         installations: drizzleInstallationStore(db),
+        ...(env.multiTenant === true
+          ? {
+              multiTenant: true,
+              resolveTenant: (installationId: number, repo?: string) =>
+                resolveTenantForInstallation(db, {
+                  githubInstallationId: installationId,
+                  ...(repo === undefined ? {} : { repo }),
+                }),
+              storeForTenant: (tenantId: string) => drizzleDispatchStore(db, undefined, tenantId),
+              checksWaitsForTenant: (tenantId: string) => drizzleChecksWaits(db, tenantId),
+            }
+          : {}),
         deadLetter: sqsDeadLetter(sqs, env.deadLetterQueueUrl),
         ...(env.conversationQueueUrl === undefined
           ? {}

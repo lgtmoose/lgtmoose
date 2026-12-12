@@ -39,3 +39,84 @@ describe("causeOf", () => {
     expect(text).toContain("[redacted private key]");
   });
 });
+
+describe("runCommand multi-tenant propagation", () => {
+  it("attaches tenantId to PrepareOutput when provided", async () => {
+    const { runCommand } = await import("./run.js");
+    const TENANT_A = "11111111-1111-4111-8111-111111111111";
+    const succeeded: unknown[] = [];
+    const deps = {
+      runs: {
+        startRun: async () => ({ runId: "run-1", pullRequestId: "pr-1", headSha: "a".repeat(40) }),
+        supersedeRun: async () => undefined,
+        failRun: async () => undefined,
+      },
+      github: async () => ({
+        reader: {
+          pull: async () => ({
+            number: 1,
+            title: "t",
+            body: "",
+            author: "alice",
+            authorType: "human",
+            baseRef: "main",
+            headRef: "feat",
+            baseSha: "b".repeat(40),
+            headSha: "c".repeat(40),
+            state: "open",
+            draft: false,
+            labels: [],
+          }),
+        },
+      }),
+      tokens: {
+        succeed: async (_token: string, output: unknown) => {
+          succeeded.push(output);
+        },
+        fail: async () => undefined,
+      },
+      executionStatus: async () => "RUNNING" as const,
+      heartbeat: async () => undefined,
+      taskArn: async () => undefined,
+      taskStatus: async () => undefined,
+      log: () => undefined,
+    } as unknown as Parameters<typeof runCommand>[0];
+
+    await runCommand(
+      deps,
+      {
+        command: "prepare",
+        executionArn: "arn:exec",
+        taskToken: "tok",
+        job: JSON.stringify({
+          kind: "pr_opened",
+          deliveryId: "d-1",
+          installationId: 7,
+          tenantId: TENANT_A,
+          repo: "acme/shop",
+          prNumber: 1,
+          headSha: "a".repeat(40),
+          actor: "alice",
+          receivedAt: "2026-12-11T10:00:00Z",
+        }),
+      },
+      {
+        model: "",
+        batchTimeoutMs: 60_000,
+        shadow: true,
+        batchStaggerSeconds: 15,
+      },
+      TENANT_A,
+    );
+
+    expect(succeeded).toEqual([
+      {
+        runId: "run-1",
+        superseded: true,
+        batches: [],
+        staggerSeconds: 15,
+        tenantId: TENANT_A,
+      },
+    ]);
+  });
+});

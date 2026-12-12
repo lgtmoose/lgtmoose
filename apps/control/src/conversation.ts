@@ -334,7 +334,11 @@ export interface ConversationDeps {
    * Starts an accepted verify run's workflow (NIC-1357). Left out (docker compose), an accepted
    * run is recorded `blocked`: "runner not deployed".
    */
-  startVerifyRun?(run: { verifyRunId: string; installationId: number }): Promise<void>;
+  startVerifyRun?(run: {
+    verifyRunId: string;
+    installationId: number;
+    tenantId?: string;
+  }): Promise<void>;
   /** The job queue, for reviews a command asks for. */
   queue: { send(job: ReviewJob): Promise<void> };
   /** In shadow mode nothing is written to GitHub: reactions and replies are logged. */
@@ -633,6 +637,7 @@ async function queueRequestedReview(
     // A redelivery dedupes on the queue and in the dispatcher.
     deliveryId: `command-${sourceKey}-${options.full ? "full" : "review"}`,
     installationId: job.installationId,
+    ...(job.tenantId === undefined ? {} : { tenantId: job.tenantId }),
     repo: job.repo,
     prNumber: job.prNumber,
     headSha,
@@ -691,6 +696,7 @@ async function askExplainer(
     // One comment asks once: a redelivery dedupes on the queue and in the dispatcher.
     deliveryId: `explain-${commentId}`,
     installationId: job.installationId,
+    ...(job.tenantId === undefined ? {} : { tenantId: job.tenantId }),
     repo: job.repo,
     prNumber: job.prNumber,
     headSha: pull.headSha,
@@ -803,6 +809,7 @@ async function verifyPlanCommand(context: Context): Promise<Outcome> {
     // One comment asks once: a redelivery dedupes on the queue and in the dispatcher.
     deliveryId: `verify-plan-${context.sourceKey}`,
     installationId: job.installationId,
+    ...(job.tenantId === undefined ? {} : { tenantId: job.tenantId }),
     repo: job.repo,
     prNumber: job.prNumber,
     headSha: pull.headSha,
@@ -1137,7 +1144,11 @@ function verifyRun(context: Context): Promise<Outcome> {
       ? {}
       : {
           start: (verifyRunId: string) =>
-            startRun({ verifyRunId, installationId: job.installationId }),
+            startRun({
+              verifyRunId,
+              installationId: job.installationId,
+              ...(job.tenantId === undefined ? {} : { tenantId: job.tenantId }),
+            }),
         }),
     log: (message, fields) => deps.log(message, fields),
   });
@@ -1613,6 +1624,7 @@ async function recordReply(
     // One reply asks once: a redelivery dedupes on the queue and in the dispatcher.
     deliveryId: `replies-${job.commentId}`,
     installationId: job.installationId,
+    ...(job.tenantId === undefined ? {} : { tenantId: job.tenantId }),
     repo: job.repo,
     prNumber: job.prNumber,
     headSha: pull.headSha,

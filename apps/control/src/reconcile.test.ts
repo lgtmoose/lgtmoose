@@ -1155,3 +1155,23 @@ describe("metricsLine", () => {
     });
   });
 });
+
+describe("reconcile multi-tenant mode (NIC-1561)", () => {
+  it("skips allowedOrgs and propagates tenantId into queued jobs when multiTenant is true", async () => {
+    const TENANT_A = "11111111-1111-4111-8111-111111111111";
+    const context = setup({ pulls: [pull()] });
+    context.deps.allowedOrgs = [];
+    context.deps.multiTenant = true;
+    context.deps.tenantId = TENANT_A;
+
+    const counts = await reconcile(context.deps);
+    expect(counts).toMatchObject({ openPullRequests: 1, missedHeads: 1, errors: 0 });
+    expect(context.sent).toHaveLength(1);
+    expect(context.sent[0]?.job).toMatchObject({
+      kind: "pr_opened",
+      repo: "acme/shop",
+      prNumber: 7,
+      tenantId: TENANT_A,
+    });
+  });
+});

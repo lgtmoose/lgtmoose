@@ -708,4 +708,44 @@ describe("toInstallationJob", () => {
       ),
     ).toEqual({ ignored: "payload is missing the installation or account" });
   });
+
+  it("allows any org in Cloud mode for PR, comment, and commit_status webhooks when installationId is present", () => {
+    const pr = toReviewJob(
+      "pull_request",
+      prEvent(
+        "opened",
+        {},
+        { repository: { full_name: "Other-Org/app", owner: { login: "Other-Org" } } },
+      ),
+      { ...options, allowedOrgs: [], cloudInstallations: true },
+    );
+    expect(pr).toMatchObject({
+      kind: "pr_opened",
+      installationId: 4242,
+      repo: "Other-Org/app",
+    });
+
+    const status = toCommitStatus(
+      {
+        sha: head,
+        repository: { full_name: "Other-Org/app", owner: { login: "Other-Org" } },
+        installation: { id: 4242 },
+      },
+      { ...options, allowedOrgs: [], cloudInstallations: true },
+    );
+    expect(status).toMatchObject({
+      kind: "commit_status",
+      installationId: 4242,
+      repo: "Other-Org/app",
+      sha: head,
+    });
+
+    expect(
+      toReviewJob(
+        "pull_request",
+        { ...prEvent("opened"), installation: undefined },
+        { ...options, allowedOrgs: [], cloudInstallations: true },
+      ),
+    ).toEqual({ ignored: "payload is missing the repository, installation, PR or sender" });
+  });
 });

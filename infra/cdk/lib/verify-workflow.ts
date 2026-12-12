@@ -67,6 +67,8 @@ export interface VerifyWorkflowProps {
    * with `verify.blocking` (NIC-1396).
    */
   jobQueue: IQueue;
+  /** Multi-tenant Cloud mode: propagates `tenantId` from execution input into Presign and Finish steps. */
+  multiTenant?: boolean;
 }
 
 /**
@@ -103,6 +105,7 @@ export class VerifyWorkflow extends Construct {
 
   constructor(scope: Construct, id: string, props: VerifyWorkflowProps) {
     super(scope, id);
+    const multiTenant = props.multiTenant === true;
     const control = (
       name: string,
       environment: TaskEnvironmentVariable[],
@@ -160,6 +163,14 @@ export class VerifyWorkflow extends Construct {
           { name: "LGTMOOSE_COMMAND", value: "verify-run-finish" },
           { name: "LGTMOOSE_VERIFY_RUN_ID", value: JsonPath.stringAt("$.verifyRunId") },
           { name: "JOB_QUEUE_URL", value: props.jobQueue.queueUrl },
+          ...(multiTenant
+            ? [
+                {
+                  name: "LGTMOOSE_JOB",
+                  value: JsonPath.jsonToString(JsonPath.objectAt("$$.Execution.Input")),
+                },
+              ]
+            : []),
           ...more,
         ],
         IntegrationPattern.RUN_JOB,
@@ -189,6 +200,7 @@ export class VerifyWorkflow extends Construct {
       payload: TaskInput.fromObject({
         action: "verify-run",
         verifyRunId: JsonPath.stringAt("$.verifyRunId"),
+        ...(multiTenant ? { tenantId: JsonPath.stringAt("$$.Execution.Input.tenantId") } : {}),
       }),
       payloadResponseOnly: true,
       resultPath: "$.presigned",
