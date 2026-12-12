@@ -1,4 +1,5 @@
 import { GetObjectCommand, NoSuchKey, S3Client } from "@aws-sdk/client-s3";
+import { KMSClient } from "@aws-sdk/client-kms";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 import {
@@ -19,6 +20,7 @@ import { fromHttpApiEvent, json, toHttpApiResult, type HttpApiEvent } from "./da
 import { createMemoryTenantRateLimiter } from "./dashboard-rate-limit.js";
 import { drizzleDashboardStore } from "./dashboard-store.js";
 import { drizzleWaitingStore } from "./dashboard-waiting.js";
+import { awsDsarPurgePorts, drizzleTenantDeletionService } from "./dsar-deletion.js";
 import { s3TenantExports } from "./s3-store.js";
 import { drizzleTenantExportService } from "./tenant-exports.js";
 import {
@@ -196,6 +198,7 @@ function dashboardDeps(): Promise<DashboardDeps> {
     const secrets = new SecretsManagerClient({});
     const ssm = new SSMClient({});
     const s3 = new S3Client({});
+    const kms = new KMSClient({});
     const pool = await databasePool(secrets, env.databaseSecretArn, env.databaseName, 2);
     pool.on("error", (error) => log("database connection dropped", { error: error.message }));
     let oauth: { clientId: string; clientSecret: string } | undefined;
@@ -220,6 +223,14 @@ function dashboardDeps(): Promise<DashboardDeps> {
       enabled: env.multiTenant === true ? false : env.personalCredentials,
     });
     const kmsKeyId = process.env.ARTIFACT_KMS_KEY_ID?.trim() || undefined;
+    const dsarPorts = awsDsarPurgePorts({
+      db,
+      s3,
+      artifactBucket: env.artifactBucket,
+      secrets,
+      kms,
+      kmsKeyId,
+    });
     const tenantExportsFor = (tenantId: string) =>
       drizzleTenantExportService({
         db,
@@ -229,6 +240,12 @@ function dashboardDeps(): Promise<DashboardDeps> {
           tenantId,
           ...(kmsKeyId === undefined ? {} : { kmsKeyId }),
         }),
+      });
+    const tenantDeletionsFor = (tenantId: string) =>
+      drizzleTenantDeletionService({
+        db,
+        tenantId,
+        ports: dsarPorts,
       });
     const scopedTenantDeps = (
       tenantId: string,
@@ -245,6 +262,7 @@ function dashboardDeps(): Promise<DashboardDeps> {
       ...dashboardArtifactReaders(s3, env.artifactBucket, tenantId),
       settings: postgresSettings(db, tenantId),
       exports: tenantExportsFor(tenantId),
+      deletions: tenantDeletionsFor(tenantId),
     });
     return {
       store: drizzleDashboardStore(db),
@@ -282,6 +300,7 @@ function dashboardDeps(): Promise<DashboardDeps> {
       // Runtime settings (NIC-1408): the overrides, read on each request that needs them.
       settings: postgresSettings(db),
       exports: tenantExportsFor(DEFAULT_TENANT_ID),
+      deletions: tenantDeletionsFor(DEFAULT_TENANT_ID),
       async oauthClient() {
         if (oauth !== undefined) return oauth;
         try {

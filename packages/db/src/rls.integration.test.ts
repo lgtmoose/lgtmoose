@@ -42,6 +42,7 @@ import {
   settingEvents,
   settings,
   spendLedger,
+  tenantDeletions,
   tenantExports,
   tenantRepositories,
   tenants,
@@ -94,6 +95,7 @@ const TENANT_TABLES = [
   "setting_events",
   "settings",
   "spend_ledger",
+  "tenant_deletions",
   "tenant_exports",
   "tenant_repositories",
   "verify_runs",
@@ -123,6 +125,7 @@ interface SeededIds {
   bootstrapId: string;
   learningSyncId: string;
   settingEventId: string;
+  tenantDeletionId: string;
   tenantExportId: string;
   spendRunId: string;
   sessionHash: string;
@@ -460,6 +463,17 @@ async function seedTenantData(db: Database, tenantId: string, tag: "a" | "b"): P
       .returning({ id: tenantExports.id });
     if (tExport === undefined) throw new Error("missing tenant_exports row");
 
+    const [tDeletion] = await tx
+      .insert(tenantDeletions)
+      .values({
+        tenantId,
+        status: "pending_confirmation",
+        requestedBy: `user-${tag}`,
+        confirmationWindowEndsAt: new Date("2026-12-20T00:00:00Z"),
+      })
+      .returning({ id: tenantDeletions.id });
+    if (tDeletion === undefined) throw new Error("missing tenant_deletions row");
+
     const [sEvent] = await tx
       .insert(settingEvents)
       .values({
@@ -492,6 +506,7 @@ async function seedTenantData(db: Database, tenantId: string, tag: "a" | "b"): P
       bootstrapId: bootstrap.id,
       learningSyncId: syncRow.id,
       settingEventId: sEvent.id,
+      tenantDeletionId: tDeletion.id,
       tenantExportId: tExport.id,
       spendRunId,
       sessionHash,
@@ -995,6 +1010,13 @@ describe.skipIf(adminUrl === undefined)(
             .where(eq(tenantExports.id, seedB.tenantExportId))
             .returning({ id: tenantExports.id }),
         ).toEqual([]);
+        expect(
+          await tx
+            .update(tenantDeletions)
+            .set({ status: "cancelled" })
+            .where(eq(tenantDeletions.id, seedB.tenantDeletionId))
+            .returning({ id: tenantDeletions.id }),
+        ).toEqual([]);
 
         // 3. DELETE targeting Tenant B rows affects 0 rows across all 28 tables.
         expect(
@@ -1202,6 +1224,12 @@ describe.skipIf(adminUrl === undefined)(
             .delete(tenantExports)
             .where(eq(tenantExports.id, seedB.tenantExportId))
             .returning({ id: tenantExports.id }),
+        ).toEqual([]);
+        expect(
+          await tx
+            .delete(tenantDeletions)
+            .where(eq(tenantDeletions.id, seedB.tenantDeletionId))
+            .returning({ id: tenantDeletions.id }),
         ).toEqual([]);
 
         // 4. Cross-tenant INSERT (tenantId: TENANT_B inside TENANT_A tx) is rejected across all 28 tables.
@@ -1554,9 +1582,19 @@ describe.skipIf(adminUrl === undefined)(
                 requestedBy: "evil",
               }),
           ],
+          [
+            "tenant_deletions",
+            () =>
+              tx.insert(tenantDeletions).values({
+                tenantId: TENANT_B,
+                status: "pending_confirmation",
+                requestedBy: "evil",
+                confirmationWindowEndsAt: new Date("2026-12-20T00:00:00Z"),
+              }),
+          ],
         ];
 
-        expect(crossInserts).toHaveLength(30);
+        expect(crossInserts).toHaveLength(31);
         for (const [table, insertOp] of crossInserts) {
           // Use a savepoint per statement so an expected RLS error doesn't abort the outer transaction.
           await tx.execute(sql`savepoint rls_insert_check`);

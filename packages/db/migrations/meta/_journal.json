@@ -379,6 +379,13 @@
       "when": 1797063968793,
       "tag": "0054_tenant-exports",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797066186891,
+      "tag": "0055_tenant-deletions",
+      "breakpoints": true
     }
   ]
 }

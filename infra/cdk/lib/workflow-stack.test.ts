@@ -1250,6 +1250,13 @@ describe("learnings embeddings", () => {
         ?.Variables;
       expect(vars?.MULTI_TENANT, `${label} missing MULTI_TENANT`).toBe("true");
     }
+    const wfPolicies = JSON.stringify(
+      Object.values(wf).filter((r) => r.Type === "AWS::IAM::Policy"),
+    );
+    expect(wfPolicies).toContain("s3:DeleteObject*");
+    expect(wfPolicies).toContain("secretsmanager:DeleteSecret");
+    expect(wfPolicies).toContain("kms:DeleteAlias");
+    expect(wfPolicies).toContain("kms:RevokeGrant");
 
     // State machine threads tenantId through map selectors, presign/outcome, broker, and control overrides.
     const mtMachine = Object.values(wf).find((r) => r.Type === "AWS::StepFunctions::StateMachine");

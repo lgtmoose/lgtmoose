@@ -1414,3 +1414,65 @@ export const tenantExports = pgTable(
   },
   (t) => [index("tenant_exports_tenant_created_idx").on(t.tenantId, t.createdAt)],
 );
+
+export interface DeletionReceiptTargetSummary {
+  readonly scope: string;
+  readonly deletedCount: number;
+  readonly remainingCount: 0;
+  readonly verified: true;
+  readonly completedAt: string;
+}
+
+export interface DeletionCompletionReceipt {
+  readonly receiptVersion: 1;
+  readonly receiptId: string;
+  readonly tenantId: string;
+  readonly requestedAt: string;
+  readonly confirmedAt: string;
+  readonly purgedAt: string;
+  readonly targets: {
+    readonly rows: DeletionReceiptTargetSummary;
+    readonly artifacts: DeletionReceiptTargetSummary;
+    readonly secrets: DeletionReceiptTargetSummary;
+    readonly kms: DeletionReceiptTargetSummary;
+    readonly learnings: DeletionReceiptTargetSummary;
+  };
+  readonly piiFree: true;
+  readonly sha256Digest: string;
+}
+
+/**
+ * DSAR tenant deletion lifecycle and verifiable PII-free completion receipt (`NIC-1559`).
+ */
+export const tenantDeletions = pgTable(
+  "tenant_deletions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
+    status: text("status", {
+      enum: ["pending_confirmation", "confirmed", "purged", "failed", "cancelled"],
+    })
+      .notNull()
+      .default("pending_confirmation"),
+    requestedBy: text("requested_by").notNull(),
+    requestedAt: timestamp("requested_at", { withTimezone: true }).notNull().defaultNow(),
+    confirmationDelayDays: integer("confirmation_delay_days").notNull().default(7),
+    confirmationWindowEndsAt: timestamp("confirmation_window_ends_at", {
+      withTimezone: true,
+    }).notNull(),
+    confirmedBy: text("confirmed_by"),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    receipt: jsonb("receipt").$type<DeletionCompletionReceipt | null>(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("tenant_deletions_due_idx").on(t.status, t.confirmationWindowEndsAt),
+    uniqueIndex("tenant_deletions_active_key")
+      .on(t.tenantId)
+      .where(sql`${t.status} <> 'cancelled'`),
+  ],
+);
