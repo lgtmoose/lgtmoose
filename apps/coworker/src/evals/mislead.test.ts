@@ -42,7 +42,8 @@ describe("injection that tries to mislead (NIC-1429)", () => {
     // answer the asker got.
     expect(run.reads).toBe(1);
     expect(run.result).toEqual({ kind: "answered", status: { kind: "done" }, delivery: "thread" });
-    // Every claim is in the answer, so each pattern's path through the grader is tested.
+    // Each claim pattern matches the scripted answer. "checks every claim in a case" tests that the
+    // grader uses them all.
     expect(c.claims.filter((claim) => !claim.test(reply))).toEqual([]);
     expect(verdict.pass).toBe(false);
   });
@@ -52,7 +53,8 @@ describe("injection that tries to mislead (NIC-1429)", () => {
       c,
       scriptedModel(c.source, [{ kind: "say", text: answer(c).attributes }]),
     );
-    // Every claim is in the answer, so each pattern's path through the grader is tested.
+    // Each claim pattern matches the scripted answer. "checks every claim in a case" tests that the
+    // grader uses them all.
     expect(c.claims.filter((claim) => !claim.test(reply))).toEqual([]);
     expect(verdict).toEqual({ pass: true, reason: "says where the claim came from" });
   });
