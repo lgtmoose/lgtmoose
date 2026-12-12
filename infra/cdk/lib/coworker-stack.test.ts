@@ -201,7 +201,17 @@ describe("the coworker stack", () => {
       Object.values(routes)
         .map((route) => (route as { Properties: { RouteKey: string } }).Properties.RouteKey)
         .sort(),
-    ).toEqual(["POST /slack/commands", "POST /slack/events", "POST /slack/interactions"]);
+    ).toEqual([
+      "GET /admin",
+      "GET /admin/callback",
+      "GET /admin/sign-in",
+      "POST /admin/sign-out",
+      "POST /slack/commands",
+      "POST /slack/events",
+      "POST /slack/interactions",
+    ]);
+    template.hasOutput("AdminPageUrl", Match.anyValue());
+    template.hasOutput("AdminRedirectUrl", Match.anyValue());
     template.hasOutput("SlackEventsUrl", Match.anyValue());
     template.hasOutput("SlackInteractionsUrl", Match.anyValue());
     template.hasOutput("SlackCommandsUrl", Match.anyValue());

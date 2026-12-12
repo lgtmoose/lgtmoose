@@ -63,6 +63,13 @@ const SLACK_ROUTES = {
   interactions: "/slack/interactions",
   commands: "/slack/commands",
 } as const;
+/** The admin page's paths (`ADMIN_ROUTES` in apps/coworker/src/admin/handler.ts). */
+const ADMIN_ROUTES = {
+  page: "/admin",
+  signIn: "/admin/sign-in",
+  callback: "/admin/callback",
+  signOut: "/admin/sign-out",
+} as const;
 /** The coworker's own migrations (the turn queue's tables), apart from the reviewer's. */
 export const COWORKER_MIGRATIONS_DIR = join(REPO_ROOT, "apps/coworker/migrations");
 
@@ -354,8 +361,9 @@ export class CoworkerStack extends Stack {
 
     // The chat endpoint (NIC-1418): Slack's events and button clicks. To answer within Slack's
     // three seconds once warm, it only verifies, queues the job in Postgres and wakes the worker; a
-    // slower cold start gets Slack's retry, which the queue dedupes. It runs
-    // beside the worker, in its subnets and security group, so it reaches the database the same way.
+    // slower cold start gets Slack's retry, which the queue dedupes. It also serves the admin page
+    // (NIC-1636), whose sign-in calls Slack's token endpoint. It runs beside the worker, in its
+    // subnets and security group, so it reaches the database and Slack the same way.
     const chatEndpoint = lgtmooseFunction(this, "ChatEndpoint", {
       entry: CHAT_HANDLER,
       memorySize: 512,
@@ -438,10 +446,11 @@ export class CoworkerStack extends Stack {
       target: new LambdaInvoke(summary, { retryAttempts: 2 }),
     });
 
-    // Slack signs each request, and the endpoint refuses any it can't verify; the throttle caps
-    // what unsigned traffic can cost.
+    // Slack signs each request, and the endpoint refuses any it can't verify; the admin page needs
+    // a session from signing in with Slack. The throttle caps what other traffic can cost.
     const api = new HttpApi(this, "ChatApi", {
-      description: "LGTMoose coworker: Slack events, interactivity and commands",
+      description:
+        "LGTMoose coworker: Slack events, interactivity and commands, and the admin page",
       createDefaultStage: false,
     });
     new HttpStage(this, "ChatApiStage", {
@@ -454,6 +463,11 @@ export class CoworkerStack extends Stack {
     for (const path of Object.values(SLACK_ROUTES)) {
       api.addRoutes({ path, methods: [HttpMethod.POST], integration });
     }
+    // The admin page (NIC-1636): sign-in with Slack, then only `coworker.admins` get a session.
+    for (const path of [ADMIN_ROUTES.page, ADMIN_ROUTES.signIn, ADMIN_ROUTES.callback]) {
+      api.addRoutes({ path, methods: [HttpMethod.GET], integration });
+    }
+    api.addRoutes({ path: ADMIN_ROUTES.signOut, methods: [HttpMethod.POST], integration });
     new CfnOutput(this, "SlackEventsUrl", {
       value: `${api.apiEndpoint}${SLACK_ROUTES.events}`,
       description: "The Slack app's Event Subscriptions request URL.",
@@ -465,6 +479,14 @@ export class CoworkerStack extends Stack {
     new CfnOutput(this, "SlackCommandsUrl", {
       value: `${api.apiEndpoint}${SLACK_ROUTES.commands}`,
       description: "The request URL of the Slack app's /coworker slash command.",
+    });
+    new CfnOutput(this, "AdminPageUrl", {
+      value: `${api.apiEndpoint}${ADMIN_ROUTES.page}`,
+      description: "The coworker's admin page, for the people in coworker.admins.",
+    });
+    new CfnOutput(this, "AdminRedirectUrl", {
+      value: `${api.apiEndpoint}${ADMIN_ROUTES.callback}`,
+      description: "Add to the Slack app's OAuth redirect URLs, for the admin page's sign-in.",
     });
   }
 }
