@@ -76,6 +76,7 @@ Each command takes `--help`. To try a review on one PR without deploying, run `p
 - For `auth claude --mine` and `auth remove --mine` (people's own Claude tokens): the same `CreateSecret`, `UpdateSecret`, `TagResource`, `RestoreSecret`, `DeleteSecret` and `DescribeSecret`, on `lgtmoose/person/*`, plus `UntagResource` there (a store that changes the auth method of a secret without one takes the new tag off again if the value doesn't land), plus `UpdateSecretVersionStage` there for the `AWSPREVIOUS` stage only (a condition `secretsmanager:VersionStage` = `AWSPREVIOUS`; a removal takes that stage off the token's version)
 - For `auth bedrock`: `bedrock:ListFoundationModels`, `bedrock:GetFoundationModelAvailability` and `bedrock:ListInferenceProfiles`. Model aliases such as `sonnet` are only hinted at: Claude Code picks the model at runtime, so pin model ids in `models` to have them checked
 - For deploy's [model checks](credentials.md#model-checks) on a Bedrock provider: `bedrock:GetInferenceProfile`, `bedrock:GetFoundationModel` and `bedrock:GetFoundationModelAvailability`. Without them, deploy warns that the models couldn't be checked and goes ahead
+- For deploy's [coworker quota check](credentials.md#the-coworkers-bedrock-quotas), when the coworker runs on Bedrock: `servicequotas:ListServiceQuotas` and `servicequotas:ListAWSDefaultServiceQuotas`. Without them, deploy warns that the quotas couldn't be checked and goes ahead
 
 `auth` stores each provider's credential as `lgtmoose/provider/<id>`.
 

@@ -30,6 +30,7 @@ import type { SetupFiles } from "../setup/setup.js";
 import { isUpdatable, type StackLookup } from "./aws-cloudformation.js";
 import type { DatabaseControl } from "./aws-rds.js";
 import type { Cdk } from "./cdk.js";
+import { coworkerQuotaNotes, type QuotaLister } from "./coworker-quotas.js";
 import { appJwt, appSettingsUrl, type GitHubAppApi } from "./github-app.js";
 import { errorMessage } from "../errors.js";
 
@@ -57,6 +58,11 @@ export interface DeployDeps {
    * status-only GET for the API-key providers. Left out, no model is checked.
    */
   models?: (region: string) => { bedrock: BedrockModelApi; get: StatusGet };
+  /**
+   * Lists a service's quotas in the region, for the coworker's Bedrock quota check (NIC-1491).
+   * Left out, no quota is checked.
+   */
+  quotas?: (region: string) => QuotaLister;
   now?: () => Date;
 }
 
@@ -244,6 +250,22 @@ async function deploy(flags: { yes: boolean }, deps: DeployDeps): Promise<string
       if (warning !== undefined) deps.out(warning);
     } catch (error) {
       deps.out(`Warning: couldn't check the models (${errorMessage(error)}). Deploying anyway.\n`);
+    }
+  }
+
+  if (
+    deps.quotas !== undefined &&
+    config.coworker.enabled &&
+    config.coworker.model?.provider === "bedrock"
+  ) {
+    deps.out("Checking the coworker's Bedrock quotas…\n");
+    try {
+      const note = await coworkerQuotaNotes(config, deps.quotas(config.region));
+      if (note !== undefined) deps.out(note);
+    } catch (error) {
+      deps.out(
+        `Warning: couldn't check the coworker's Bedrock quotas (${errorMessage(error)}). Deploying anyway.\n`,
+      );
     }
   }
 

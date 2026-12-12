@@ -10,6 +10,7 @@ import { createAwsSecretStore } from "../setup/aws-secret-store.js";
 import { createInquirerPrompter } from "../setup/prompter.js";
 import { createStackLookup } from "./aws-cloudformation.js";
 import { createDatabaseControl } from "./aws-rds.js";
+import { createQuotaLister } from "./aws-service-quotas.js";
 import { currentAccount } from "./aws-sts.js";
 import { createCdk } from "./cdk.js";
 import type { DeployDeps } from "./deploy.js";
@@ -43,6 +44,7 @@ export async function defaultDeployDeps(): Promise<DeployDeps> {
       }),
       get: fetchStatus,
     }),
+    quotas: createQuotaLister,
     ...(process.env[NO_RELEASE_CHECK_ENV] === "1"
       ? {}
       : {

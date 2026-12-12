@@ -341,6 +341,51 @@ describe("lgtmoose deploy", () => {
     expect(h.calls).toEqual(["bootstrap:123456789012", "deploy", "webhook", "protect"]);
   });
 
+  it("checks the coworker's Bedrock quotas before deploying, and deploys when that fails", async () => {
+    const coworker = {
+      enabled: true,
+      model: {
+        provider: "bedrock",
+        id: "anthropic.claude-sonnet-4-5",
+        maxTokens: 16_000,
+        pricing: {
+          inputPerMTok: 3,
+          outputPerMTok: 15,
+          cacheWritePerMTok: 3.75,
+          cacheReadPerMTok: 0.3,
+        },
+      },
+    };
+    const h = harness({ config: { ...bedrockConfig, coworker } });
+    const regions: string[] = [];
+    h.deps.quotas = (region) => {
+      regions.push(region);
+      return () =>
+        Promise.resolve([
+          { name: "Bedrock Mantle input tokens per minute for Claude Sonnet 4.5", value: 1000 },
+        ]);
+    };
+    const result = await run(runDeploy, [], h);
+    expect(result.exitCode).toBe(0);
+    expect(regions).toEqual(["eu-west-2"]);
+    expect(result.all.indexOf("Warning: the coworker's Bedrock Mantle quotas")).toBeLessThan(
+      result.all.indexOf("Bootstrapping"),
+    );
+
+    const failing = harness({ config: { ...bedrockConfig, coworker } });
+    failing.deps.quotas = () => () => Promise.reject(new Error("AccessDenied"));
+    const failed = await run(runDeploy, [], failing);
+    expect(failed.exitCode).toBe(0);
+    expect(failed.all).toContain(
+      "Warning: couldn't check the coworker's Bedrock quotas (AccessDenied). Deploying anyway.",
+    );
+
+    const off = harness();
+    off.deps.quotas = () => () => Promise.reject(new Error("never asked"));
+    const quiet = await run(runDeploy, [], off);
+    expect(quiet.all).not.toContain("Bedrock quotas");
+  });
+
   it("lists models that can't be called apart from ones that couldn't be checked", async () => {
     const h = harness({
       config: {
