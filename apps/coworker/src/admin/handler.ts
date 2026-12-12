@@ -202,7 +202,7 @@ async function setPaused(
     if (pause) {
       done = (await deps.pauseSwitch.pause(userId)) ? "paused" : "already-paused";
     } else {
-      done = (await deps.pauseSwitch.resume()) ? "resumed" : "not-paused";
+      done = (await deps.pauseSwitch.resume(userId)) ? "resumed" : "not-paused";
     }
   } catch (error) {
     console.error("coworker: the admin page couldn't change the kill switch", errorText(error));

@@ -17,8 +17,8 @@ export interface PauseSwitch {
    * Pauses the coworker. Returns false when it was already paused, and keeps who paused it first.
    */
   pause(userId: string): Promise<boolean>;
-  /** Turns the coworker back on. Returns false when it wasn't paused. */
-  resume(): Promise<boolean>;
+  /** Turns the coworker back on, for `userId`. Returns false when it wasn't paused. */
+  resume(userId: string): Promise<boolean>;
 }
 
 /**
@@ -42,7 +42,7 @@ export function createPauseSwitch(pool: pg.Pool): PauseSwitch {
       );
       return rowCount === 1;
     },
-    async resume() {
+    async resume(_userId) {
       const { rowCount } = await pool.query("delete from coworker_pauses where scope = $1", [ALL]);
       return rowCount === 1;
     },

@@ -81,6 +81,8 @@ function deps(
         // The spend report's reads (`/coworker spend`, NIC-1633) and the admin page's days.
         query: async (text: string) => {
           if (pool.down) throw new Error("no database in this test");
+          // The kill switch: a pause inserts the row, a resume finds it gone.
+          if (text.includes("insert into coworker_pauses")) return { rows: [], rowCount: 1 };
           if (text.includes("YYYY-MM-DD")) {
             return { rows: [{ day: "2027-01-04", cost_usd: 10, turns: "3" }] };
           }
@@ -274,6 +276,49 @@ describe("createChatHandler", () => {
       { queueUrl: env.COWORKER_EXPORT_QUEUE_URL, body: JSON.stringify({ userId: "U0ADMIN" }) },
     ]);
     expect(wakes).toEqual([]);
+  });
+
+  it("tells the alert channel when an admin pauses, within its time limit (NIC-1666)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const posts: { url: string; body: string; auth: string | null }[] = [];
+    const { all } = deps();
+    const handle = createChatHandler({
+      ...all,
+      env: {
+        ...env,
+        COWORKER_CONFIG: JSON.stringify({
+          monthlyCapUsd: 50,
+          admins: ["U0ADMIN"],
+          alertChannel: "C0ALERTS",
+        }),
+      },
+      fetch: (async (url: string, init: RequestInit) => {
+        posts.push({
+          url,
+          body: init.body as string,
+          auth: new Headers(init.headers).get("authorization"),
+        });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch,
+    });
+    const response = await handle(
+      request(new URLSearchParams({ text: "pause", user_id: "U0ADMIN" }).toString(), {
+        path: CHAT_ROUTES.slackCommands,
+      }),
+    );
+    expect(response).toMatchObject({ statusCode: 200 });
+    expect(JSON.parse(response.body!)).toMatchObject({ text: expect.stringContaining("Paused.") });
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.url).toBe("https://slack.com/api/chat.postMessage");
+    expect(posts[0]!.auth).toBe("Bearer xoxb-secret-value");
+    const sent = new URLSearchParams(posts[0]!.body);
+    expect(sent.get("channel")).toBe("C0ALERTS");
+    expect(sent.get("text")).toContain("<@U0ADMIN> paused the coworker.");
+    expect(warn).toHaveBeenCalledWith("coworker: kill switch changed", {
+      change: "paused",
+      by: "U0ADMIN",
+    });
+    warn.mockRestore();
   });
 
   it("answers 500 when the spend can't be read, which Slack shows as a failed command", async () => {
