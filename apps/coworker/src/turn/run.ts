@@ -171,12 +171,18 @@ export const OVER_BUDGET_NOTICE =
  *
  * `interrupt` aborts when a newer message or the stop button stops the turn, or when the worker
  * gives up the turn's lease (`LeaseGivenUp`). In that last case the queue may start the turn again
- * at once, so once the loop has ended the run only replaces its own working message with
- * `GAVE_UP_NOTICE`: it posts no reply, no further thread messages and no DM.
+ * at once. So when the lease was given up by the time the loop has ended, the run only replaces
+ * its own working message with `GAVE_UP_NOTICE`: it posts no reply, no further thread messages and
+ * no DM.
  *
- * Not covered: a lease given up before the loop starts. That run still posts what it would have
- * (a notice, a refusal or its reply). The worker gives up a lease only once its heartbeats have
- * failed to extend it for most of a lease, which the checks before the loop rarely take.
+ * Not covered:
+ * - The steps before the loop. A notice or refusal they post, and the working message, are still
+ *   posted when the lease was given up meanwhile.
+ * - A lease given up after the check that follows the loop, while the audience is read again or
+ *   the reply is delivered. That run still posts its reply.
+ *
+ * The worker gives up a lease only once its heartbeats have failed to extend it for most of a
+ * lease, which the steps around the loop rarely take.
  */
 export async function runChatTurn(
   job: TurnRequest,

@@ -469,9 +469,11 @@ describe("runChatTurn", () => {
       deps({
         poster: p,
         model: {
+          // An answer the loop can't read makes `runTurn` itself throw; a send that throws would
+          // be caught by the loop, which then returns interrupted.
           send: async () => {
             controller.abort(new LeaseGivenUp("The turn's lease ran out"));
-            throw new Error("aborted");
+            return {} as Anthropic.Message;
           },
         },
       }),
