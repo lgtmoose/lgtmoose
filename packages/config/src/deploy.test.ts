@@ -204,7 +204,14 @@ describe("parseDeployConfig", () => {
       // PR authors' own tokens are off unless asked for (NIC-1230).
       personalCredentials: { claude: false, concurrency: 2 },
       dashboard: true,
-      coworker: { enabled: false },
+      coworker: {
+        enabled: false,
+        monthlyCapUsd: 100,
+        caps: { maxToolCalls: 20, maxTokens: 400_000, maxSeconds: 120, maxCostUsd: 1 },
+        sources: [],
+        allowedTools: [],
+        linkHosts: [],
+      },
     });
   });
 

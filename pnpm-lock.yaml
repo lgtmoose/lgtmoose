@@ -226,6 +226,9 @@ importers:
       '@cfworker/json-schema':
         specifier: 4.1.8
         version: 4.1.8
+      '@lgtmoose/config':
+        specifier: workspace:*
+        version: link:../../packages/config
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(@cfworker/json-schema@4.1.8)(zod@4.6.7)

@@ -843,7 +843,17 @@
     },
     "coworker": {
       "default": {
-        "enabled": false
+        "enabled": false,
+        "monthlyCapUsd": 100,
+        "caps": {
+          "maxToolCalls": 20,
+          "maxTokens": 400000,
+          "maxSeconds": 120,
+          "maxCostUsd": 1
+        },
+        "sources": [],
+        "allowedTools": [],
+        "linkHosts": []
       },
       "description": "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its dead-letter alarm notifies no one yet. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
       "type": "object",
@@ -852,6 +862,167 @@
           "default": false,
           "description": "Deploy the coworker stack (Lgtmoose-Coworker). An early scaffold: it takes no turns yet.",
           "type": "boolean"
+        },
+        "model": {
+          "description": "The coworker's model. The worker takes no turns without one.",
+          "type": "object",
+          "properties": {
+            "provider": {
+              "default": "anthropic",
+              "description": "anthropic: the team's Anthropic API key, from the coworker's chat secret (`anthropicApiKey`). bedrock: Amazon Bedrock in this account and region, through the worker's role; no key.",
+              "type": "string",
+              "enum": [
+                "anthropic",
+                "bedrock"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[\\w.:@/-]{1,128}$",
+              "description": "The model id, as the provider names it. On Bedrock, use an inference profile id, which starts with a region prefix such as `us.`, `eu.` or `global.`."
+            },
+            "effort": {
+              "default": "medium",
+              "description": "How hard the model thinks on each request.",
+              "type": "string",
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "maxTokens": {
+              "default": 16000,
+              "description": "The longest reply one model request may write, thinking included.",
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 128000
+            },
+            "pricing": {
+              "type": "object",
+              "properties": {
+                "inputPerMTok": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "outputPerMTok": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "cacheWritePerMTok": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "cacheReadPerMTok": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "inputPerMTok",
+                "outputPerMTok",
+                "cacheWritePerMTok",
+                "cacheReadPerMTok"
+              ],
+              "additionalProperties": false,
+              "description": "What the model costs, in US dollars per million tokens, from the provider's price list. The spend cap counts turns at these prices."
+            }
+          },
+          "required": [
+            "id",
+            "pricing"
+          ],
+          "additionalProperties": false
+        },
+        "monthlyCapUsd": {
+          "default": 100,
+          "description": "The most the coworker's model calls may cost in a calendar month (UTC), in US dollars. Past it, new turns are refused with a notice.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "caps": {
+          "default": {
+            "maxToolCalls": 20,
+            "maxTokens": 400000,
+            "maxSeconds": 120,
+            "maxCostUsd": 1
+          },
+          "type": "object",
+          "properties": {
+            "maxToolCalls": {
+              "default": 20,
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 200
+            },
+            "maxTokens": {
+              "default": 400000,
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 10000000
+            },
+            "maxSeconds": {
+              "default": 120,
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 840
+            },
+            "maxCostUsd": {
+              "default": 1,
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "description": "Limits on one turn: tool calls, tokens across its model requests, seconds from its start, and its cost in US dollars. A turn that reaches one stops and says so."
+        },
+        "sources": {
+          "default": [],
+          "description": "The team's tool sources, each an MCP server. Each source's token goes in the coworker's chat secret, under `sources.<name>`.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "enum": [
+                  "github",
+                  "linear",
+                  "sentry"
+                ]
+              },
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "description": "The source's MCP endpoint."
+              }
+            },
+            "required": [
+              "name",
+              "url"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "allowedTools": {
+          "default": [],
+          "description": "The tools a turn may call, as `<source>__<tool>`, such as `github__get_issue`. Only read-only tools run, whatever is listed.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z]+__[\\w.-]{1,128}$"
+          }
+        },
+        "linkHosts": {
+          "default": [],
+          "description": "Hosts a reply may link to, such as `github.com`. Other links go out as text.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}$"
+          }
         }
       },
       "additionalProperties": false

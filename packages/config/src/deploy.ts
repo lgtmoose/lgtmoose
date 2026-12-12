@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { budgetsSchema } from "./budgets.js";
+import { coworkerSchema } from "./coworker.js";
 import { toConfigError } from "./errors.js";
 import { hostname, isGitHubHost } from "./hosts.js";
 import { verifyRunsDeploySchema } from "./verify-runs.js";
@@ -913,21 +914,15 @@ export const deployConfigSchema = z
       .describe(
         "Deploy the dashboard (Lgtmoose-Dashboard): a CloudFront site where members of allowedOrgs sign in with GitHub and see open findings and review runs for the repositories they can see. false: no dashboard stack.",
       ),
-    /**
-     * The coworker (NIC-1490): its own stack, separate from the reviewer's. Off by default; turning
-     * it on adds Lgtmoose-Coworker and changes no other stack.
-     */
-    coworker: z
-      .object({
-        enabled: z
-          .boolean()
-          .default(false)
-          .describe(
-            "Deploy the coworker stack (Lgtmoose-Coworker). An early scaffold: it takes no turns yet.",
-          ),
+    coworker: coworkerSchema
+      .default({
+        enabled: false,
+        monthlyCapUsd: 100,
+        caps: { maxToolCalls: 20, maxTokens: 400_000, maxSeconds: 120, maxCostUsd: 1 },
+        sources: [],
+        allowedTools: [],
+        linkHosts: [],
       })
-      .strict()
-      .default({ enabled: false })
       .describe(
         "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its dead-letter alarm notifies no one yet. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
       ),
