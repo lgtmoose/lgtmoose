@@ -37,6 +37,7 @@ import {
   type TurnDeps,
   type TurnLeases,
 } from "../turn/index.js";
+import { createSpendAlert } from "./alerts.js";
 
 /** Everything the worker needs to run turns, apart from the database pool. */
 export interface WorkerSettings {
@@ -64,6 +65,8 @@ export interface WorkerSettings {
   readonly linkHosts: readonly string[];
   /** The organisation's spend cap for a calendar month (UTC), in US dollars. */
   readonly monthlyCapUsd: number;
+  /** The Slack channel id spend alerts are posted to. Unset, they are only logged. */
+  readonly alertChannel?: string | undefined;
   readonly system: string;
   readonly caps: TurnCaps;
   readonly maxToolResultChars: number;
@@ -94,7 +97,7 @@ export interface ComposedWorker {
 /**
  * Builds the worker's turn from its settings (NIC-1419, NIC-1423): Slack for the asker, the thread,
  * the audience and posting; the people list for identity; the tool gateway over the team's sources
- * with the excluded tools left out; the model; the spend cap; and the turn queue. Nothing connects
+ * with the excluded tools left out; the model; the spend cap and its alerts; and the turn queue. Nothing connects
  * until a turn runs.
  *
  * Throws a RangeError when a turn's cost cap is more than the monthly cap, which would refuse
@@ -161,6 +164,10 @@ export function composeWorker(
     model,
     decide: createDecide({ linkHosts: settings.linkHosts }),
     spend: createSpendBudget(pool, { capUsd: settings.monthlyCapUsd }),
+    spendAlert: createSpendAlert(call, {
+      channel: settings.alertChannel,
+      capUsd: settings.monthlyCapUsd,
+    }),
     system: settings.system,
     caps: settings.caps,
     pricing: settings.model.pricing,

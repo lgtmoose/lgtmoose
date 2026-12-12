@@ -104,6 +104,7 @@ export function readWorkerSettings(
     allowedTools: config.allowedTools,
     linkHosts: config.linkHosts,
     monthlyCapUsd: config.monthlyCapUsd,
+    alertChannel: config.alertChannel,
     system: SYSTEM_PROMPT,
     caps: {
       maxToolCalls: config.caps.maxToolCalls,

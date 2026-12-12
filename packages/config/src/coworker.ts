@@ -93,6 +93,13 @@ export const coworkerSchema = z
       .describe(
         "The most the coworker's model calls may cost in a calendar month (UTC), in US dollars. Past it, new turns are refused with a notice.",
       ),
+    alertChannel: z
+      .string()
+      .regex(/^[CG][A-Z0-9]{2,}$/, "use a Slack channel id, such as C0123456789")
+      .optional()
+      .describe(
+        "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd. Invite the coworker's bot to the channel. Unset, the alerts are only logged.",
+      ),
     auditRetentionDays: z
       .int()
       .min(1)

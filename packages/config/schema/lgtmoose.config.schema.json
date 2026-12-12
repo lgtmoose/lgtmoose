@@ -943,6 +943,11 @@
           "type": "number",
           "exclusiveMinimum": 0
         },
+        "alertChannel": {
+          "description": "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd. Invite the coworker's bot to the channel. Unset, the alerts are only logged.",
+          "type": "string",
+          "pattern": "^[CG][A-Z0-9]{2,}$"
+        },
         "auditRetentionDays": {
           "default": 365,
           "description": "How long the tool gateway's audit log keeps each tool call, in days. A daily job deletes older rows, and runs whose token has expired.",
