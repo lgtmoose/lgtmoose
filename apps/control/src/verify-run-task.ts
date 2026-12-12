@@ -3,7 +3,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { parseVerifyEnvironmentValue, SECRET_NAMES, type VerifyRunSetup } from "@lgtmoose/config";
 import type { ReviewJob } from "@lgtmoose/core";
-import { RUN_PREFIX, assertRunId, headKeys, runKeys } from "@lgtmoose/pipeline";
+import { RUN_PREFIX, assertRunId, headKeys, runKeys, tenantKeyPrefix } from "@lgtmoose/pipeline";
 import {
   plannedScenariosSchema,
   ScenarioSchema,
@@ -47,10 +47,10 @@ import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./
  */
 
 /** The run's objects, beside a review run's under `runs/<id>/` (the presigner may sign these). */
-export function verifyRunKeys(verifyRunId: string) {
-  const root = `${RUN_PREFIX}${assertRunId(verifyRunId)}/`;
+export function verifyRunKeys(verifyRunId: string, tenantId?: string) {
+  const root = `${tenantKeyPrefix(tenantId)}${RUN_PREFIX}${assertRunId(verifyRunId)}/`;
   return {
-    checkout: runKeys(verifyRunId).checkout,
+    checkout: runKeys(verifyRunId, tenantId).checkout,
     input: `${root}verify-input.json`,
     result: `${root}verify-result.json`,
   };

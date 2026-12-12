@@ -2,9 +2,10 @@ import { GetObjectCommand, NoSuchKey, S3Client } from "@aws-sdk/client-s3";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { FEEDBACK_REPORT_KEY, PERSONAL_PROVIDERS_ENV, readChainConfig } from "@lgtmoose/config";
-import { postgresSettings } from "@lgtmoose/db";
+import { DEFAULT_TENANT_ID, postgresSettings } from "@lgtmoose/db";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { secretsManagerPersonStore } from "@lgtmoose/person-credentials";
+import { scopeArtifactKey } from "@lgtmoose/pipeline";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
@@ -127,6 +128,45 @@ function cached<T>(read: () => Promise<T>): () => Promise<T> {
   };
 }
 
+/** Tenant-scoped S3 readers for the dashboard's feedback report and head verification plans. */
+export function dashboardArtifactReaders(
+  s3: Pick<S3Client, "send">,
+  bucket: string,
+  tenantId: string = DEFAULT_TENANT_ID,
+): Required<Pick<DashboardDeps, "feedbackReport" | "verifyPlan">> {
+  return {
+    async feedbackReport() {
+      try {
+        const object = await s3.send(
+          new GetObjectCommand({
+            Bucket: bucket,
+            Key: scopeArtifactKey(tenantId, FEEDBACK_REPORT_KEY),
+          }),
+        );
+        const text = await object.Body?.transformToString("utf8");
+        return text === undefined ? undefined : (JSON.parse(text) as unknown);
+      } catch (error) {
+        // No report until the reconciler has written one.
+        if (error instanceof NoSuchKey) return undefined;
+        throw error;
+      }
+    },
+    // A head's verification plan (NIC-1284): this role may read those keys and no other.
+    async verifyPlan(key: string) {
+      try {
+        const object = await s3.send(
+          new GetObjectCommand({ Bucket: bucket, Key: scopeArtifactKey(tenantId, key) }),
+        );
+        return await object.Body?.transformToString("utf8");
+      } catch (error) {
+        // None made for the head yet.
+        if (error instanceof NoSuchKey) return undefined;
+        throw error;
+      }
+    },
+  };
+}
+
 let deps: Promise<DashboardDeps> | undefined;
 
 function dashboardDeps(): Promise<DashboardDeps> {
@@ -170,32 +210,7 @@ function dashboardDeps(): Promise<DashboardDeps> {
         }),
         enabled: env.personalCredentials,
       },
-      async feedbackReport() {
-        try {
-          const object = await s3.send(
-            new GetObjectCommand({ Bucket: env.artifactBucket, Key: FEEDBACK_REPORT_KEY }),
-          );
-          const text = await object.Body?.transformToString("utf8");
-          return text === undefined ? undefined : (JSON.parse(text) as unknown);
-        } catch (error) {
-          // No report until the reconciler has written one.
-          if (error instanceof NoSuchKey) return undefined;
-          throw error;
-        }
-      },
-      // A head's verification plan (NIC-1284): this role may read those keys and no other.
-      async verifyPlan(key: string) {
-        try {
-          const object = await s3.send(
-            new GetObjectCommand({ Bucket: env.artifactBucket, Key: key }),
-          );
-          return await object.Body?.transformToString("utf8");
-        } catch (error) {
-          // None made for the head yet.
-          if (error instanceof NoSuchKey) return undefined;
-          throw error;
-        }
-      },
+      ...dashboardArtifactReaders(s3, env.artifactBucket),
       github: githubDashboard({ timeoutMs: 8000 }),
       budgets: readBudgets(process.env),
       runtimeFile: readRuntimeFileJson(process.env),

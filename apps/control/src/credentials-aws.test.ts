@@ -5,10 +5,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   credentialsFromEnv,
   executionRunning,
+  kmsSeal,
+  kmsTenantDecrypt,
+  kmsTenantEncrypt,
   personalProvidersFromEnv,
   reportPersonProblem,
   reportProblem,
   secretsManagerCredentials,
+  type KmsDecrypter,
+  type KmsEncrypter,
 } from "./credentials-aws.js";
 
 function named(name: string): Error {
@@ -210,5 +215,83 @@ describe("credentialsFromEnv", () => {
     expect(() =>
       credentialsFromEnv({ LGTMOOSE_CREDENTIALS: JSON.stringify({ codex: { limit: 0 } }) }),
     ).toThrow();
+  });
+});
+
+describe("tenant KMS encryption context (NIC-1549)", () => {
+  const TENANT_A = "11111111-1111-4111-8111-111111111111";
+  const RUN_ID = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
+
+  it("binds tenant_id in kmsSeal for non-default tenants and omits it for default", async () => {
+    const send = vi.fn(
+      async (_command: { input: { EncryptionContext: Record<string, string> } }) => ({
+        CiphertextBlob: new Uint8Array([1, 2, 3]),
+      }),
+    );
+    const kms = { send } as unknown as KmsEncrypter;
+
+    await kmsSeal(kms, "kms-key")('{"auth":"api-key","value":"tok"}', {
+      runId: RUN_ID,
+      index: 0,
+      userId: 7,
+      providerId: "codex",
+    });
+    expect(send.mock.calls[0]?.[0].input.EncryptionContext).toEqual({
+      run: RUN_ID,
+      batch: "0",
+      person: "7",
+      provider: "codex",
+    });
+
+    await kmsSeal(
+      kms,
+      "kms-key",
+      TENANT_A.toUpperCase(),
+    )('{"auth":"api-key","value":"tok"}', {
+      runId: RUN_ID,
+      index: 0,
+      userId: 7,
+      providerId: "codex",
+    });
+    expect(send.mock.calls[1]?.[0].input.EncryptionContext).toEqual({
+      run: RUN_ID,
+      batch: "0",
+      person: "7",
+      provider: "codex",
+      tenant_id: TENANT_A,
+    });
+  });
+
+  it("binds { tenant_id } on kmsTenantEncrypt and kmsTenantDecrypt", async () => {
+    const encryptSend = vi.fn(
+      async (_command: { input: { EncryptionContext: Record<string, string> } }) => ({
+        CiphertextBlob: new Uint8Array([9, 8, 7]),
+      }),
+    );
+    const decryptSend = vi.fn(
+      async (_command: { input: { EncryptionContext: Record<string, string> } }) => ({
+        Plaintext: Buffer.from("secret-val", "utf8"),
+      }),
+    );
+    const ciphertext = await kmsTenantEncrypt(
+      { send: encryptSend } as unknown as KmsEncrypter,
+      "kms-key",
+      TENANT_A.toUpperCase(),
+      "secret-val",
+    );
+    expect(ciphertext).toEqual(new Uint8Array([9, 8, 7]));
+    expect(encryptSend.mock.calls[0]?.[0].input.EncryptionContext).toEqual({
+      tenant_id: TENANT_A,
+    });
+
+    const plaintext = await kmsTenantDecrypt(
+      { send: decryptSend } as unknown as KmsDecrypter,
+      TENANT_A,
+      ciphertext,
+    );
+    expect(Buffer.from(plaintext).toString("utf8")).toBe("secret-val");
+    expect(decryptSend.mock.calls[0]?.[0].input.EncryptionContext).toEqual({
+      tenant_id: TENANT_A,
+    });
   });
 });

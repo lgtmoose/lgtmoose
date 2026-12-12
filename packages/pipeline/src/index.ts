@@ -89,6 +89,8 @@ export {
   headKeys,
   providerTuningSchema,
   runKeys,
+  tenantHeadKeys,
+  tenantRunKeys,
   wantsFallback,
   type BatchInput,
   type ProviderTuning,
@@ -96,6 +98,19 @@ export {
   type BatchUrls,
   type ReportedUsage,
 } from "./workflow.js";
+export {
+  DEFAULT_TENANT_ID,
+  TENANT_ID_PATTERN,
+  TENANT_PREFIX,
+  assertRelativeArtifactKey,
+  assertTenantPrefix,
+  encodeKmsEncryptionContext,
+  isTenantKeyId,
+  normalizeTenantId,
+  scopeArtifactKey,
+  tenantEncryptionContext,
+  tenantKeyPrefix,
+} from "./tenant-keys.js";
 export {
   HANDOFF_PREFIX,
   PERSON_REFRESH_PREFIX,

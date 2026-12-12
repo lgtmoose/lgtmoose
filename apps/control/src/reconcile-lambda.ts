@@ -28,8 +28,14 @@ import {
   retireUnusedLearnings,
   type LearningStore,
 } from "@lgtmoose/learnings";
-import { STALE_RESERVATION_MS, postgresSpend, readSettingOverrides } from "@lgtmoose/db";
+import {
+  DEFAULT_TENANT_ID,
+  STALE_RESERVATION_MS,
+  postgresSpend,
+  readSettingOverrides,
+} from "@lgtmoose/db";
 import type { RuntimeConfig } from "@lgtmoose/config";
+import { assertTenantPrefix, scopeArtifactKey } from "@lgtmoose/pipeline";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { databasePool, parseSecret, readSecret } from "./database.js";
@@ -42,7 +48,7 @@ import { drizzleFeedbackStore, githubFeedback } from "./feedback-aws.js";
 import { log } from "./log.js";
 import { metricsLine, reconcile, type ReconcileCounts, type ReconcileDeps } from "./reconcile.js";
 import { drizzleReconcileStore, githubReconcile, sqsReconcileQueue } from "./reconcile-aws.js";
-import { s3ArtifactStore } from "./s3-store.js";
+import { kmsPutEncryption, s3ArtifactStore } from "./s3-store.js";
 import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
 import { settleStaleSpend, type SpendStore } from "./spend.js";
 
@@ -93,27 +99,31 @@ export async function takeBootstrapRequests(
   s3: Pick<S3Client, "send">,
   bucket: string,
   log: (message: string, fields?: Record<string, unknown>) => void,
+  tenantId: string = DEFAULT_TENANT_ID,
 ): Promise<BootstrapRequestFile[]> {
+  const prefix = assertTenantPrefix(tenantId, BOOTSTRAP_REQUEST_PREFIX);
   const listed = await s3.send(
     new ListObjectsV2Command({
       Bucket: bucket,
-      Prefix: BOOTSTRAP_REQUEST_PREFIX,
+      Prefix: prefix,
       MaxKeys: REQUESTS_PER_RUN,
     }),
   );
   const requests: BootstrapRequestFile[] = [];
   for (const object of listed.Contents ?? []) {
     if (object.Key === undefined) continue;
+    const key = scopeArtifactKey(tenantId, object.Key);
+    if (!key.startsWith(prefix)) continue;
     try {
-      const reply = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: object.Key }));
+      const reply = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
       const text = (await reply.Body?.transformToString("utf8")) ?? "";
       const parsed = bootstrapRequestFileSchema.safeParse(JSON.parse(text));
       if (parsed.success) requests.push(parsed.data);
-      else log("bootstrap request ignored: not valid", { key: object.Key });
+      else log("bootstrap request ignored: not valid", { key });
     } catch {
-      log("bootstrap request ignored: unreadable", { key: object.Key });
+      log("bootstrap request ignored: unreadable", { key });
     }
-    await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: object.Key }));
+    await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
   }
   return requests;
 }
@@ -140,6 +150,9 @@ function reconcileDeps(): Promise<LambdaParts> {
       awsAuthorCredentials((command) => secrets.send(command)),
     );
     const bucket = env.artifactBucket;
+    const kmsKeyId = env.artifactKmsKeyId;
+    const tenantId = DEFAULT_TENANT_ID;
+    const kmsFields = kmsPutEncryption(tenantId, kmsKeyId);
     const s3 = new S3Client({});
     const outcomesFor = (runtime: RuntimeConfig) =>
       outcomeLearner({
@@ -171,9 +184,10 @@ function reconcileDeps(): Promise<LambdaParts> {
               await s3.send(
                 new PutObjectCommand({
                   Bucket: bucket,
-                  Key: key,
+                  Key: scopeArtifactKey(tenantId, key),
                   Body: body,
                   ContentType: "application/json",
+                  ...kmsFields,
                 }),
               );
             },
@@ -207,7 +221,7 @@ function reconcileDeps(): Promise<LambdaParts> {
             },
             ...(bucket === undefined
               ? {}
-              : { incoming: () => takeBootstrapRequests(s3, bucket, log) }),
+              : { incoming: () => takeBootstrapRequests(s3, bucket, log, tenantId) }),
             maxCostUsd: readBootstrapMaxCost(process.env) ?? BOOTSTRAP_DEFAULTS.maxCostUsd,
             ...bootstrapRefusalOf(process.env),
           };
@@ -229,7 +243,12 @@ function reconcileDeps(): Promise<LambdaParts> {
           firstShared: firstSharedFor(readChainConfig(process.env[PERSONAL_PROVIDERS_ENV])),
         },
         runOutputs:
-          bucket === undefined ? { getText: async () => undefined } : s3ArtifactStore(s3, bucket),
+          bucket === undefined
+            ? { getText: async () => undefined }
+            : s3ArtifactStore(s3, bucket, {
+                tenantId,
+                ...(kmsKeyId === undefined ? {} : { kmsKeyId }),
+              }),
         github: githubReconcile(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
         store: drizzleReconcileStore(db),
         learnings: drizzleLearningStore(db),

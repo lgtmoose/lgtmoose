@@ -20,11 +20,13 @@ import {
   handoffKey,
   personRefreshKey,
   handoffPayload,
+  isTenantKeyId,
   newHandoffKey,
   PERSON_LEASE_PREFIX,
   PERSON_WAITED_PREFIX,
   runKeys,
   sealHandoff,
+  tenantKeyPrefix,
 } from "@lgtmoose/pipeline";
 import { z } from "zod";
 import type { ArtifactStore } from "./ports.js";
@@ -257,8 +259,11 @@ export interface HeldLease {
   versionId?: string;
 }
 
+const tenantIdField = z.string().refine(isTenantKeyId, "not a tenant ID").optional();
+
 const batchRefSchema = z
   .object({
+    tenantId: tenantIdField,
     providerId: z.string(),
     runId: z.string().refine((id) => {
       try {
@@ -293,6 +298,7 @@ export const releaseEventSchema = batchRefSchema
  */
 const personRefSchema = z
   .object({
+    tenantId: tenantIdField,
     userId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     providerId: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
     /** The batch's first attempt when left out (a test or a one-off call). */
@@ -382,6 +388,7 @@ export const skipPersonEventSchema = personRefSchema
 export const waitCheckEventSchema = z
   .object({
     action: z.literal("wait-check"),
+    tenantId: tenantIdField,
     userId: personRefSchema.shape.userId,
     providers: z
       .array(z.string().regex(/^[a-z][a-z0-9-]{0,31}$/))
@@ -410,8 +417,8 @@ export type AcquirePersonEvent = z.input<typeof acquirePersonEventSchema>;
 export type ReleasePersonEvent = z.input<typeof releasePersonEventSchema>;
 export type SkipPersonEvent = z.input<typeof skipPersonEventSchema>;
 
-export function leaseKey(providerId: string, slot: number): string {
-  return `${LEASE_PREFIX}${providerId}/${slot}.json`;
+export function leaseKey(providerId: string, slot: number, tenantId?: string): string {
+  return `${tenantKeyPrefix(tenantId)}${LEASE_PREFIX}${providerId}/${slot}.json`;
 }
 
 function credentialOf(deps: BrokerDeps, providerId: string): BrokerCredential {

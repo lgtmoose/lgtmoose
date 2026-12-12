@@ -28,6 +28,10 @@ export interface ControlEnv {
    * Unset on Lambda, which uses the runtime bundle.
    */
   databaseCaFile?: string;
+  /** Optional KMS key ID/ARN for tenant-scoped S3 artifact encryption context (`ARTIFACT_KMS_KEY_ID`). */
+  artifactKmsKeyId?: string;
+  /** Optional STS role ARN assumed with `tenant_id` session tag (`LGTMOOSE_TENANT_ROLE_ARN`). */
+  tenantRoleArn?: string;
 }
 
 const VARIABLES = {
@@ -35,7 +39,10 @@ const VARIABLES = {
   databaseSecretArn: "DATABASE_SECRET_ARN",
   databaseName: "DATABASE_NAME",
   githubAppSecretArn: "GITHUB_APP_SECRET_ARN",
-} as const satisfies Record<Exclude<keyof ControlEnv, "databaseCaFile">, string>;
+} as const satisfies Record<
+  Exclude<keyof ControlEnv, "databaseCaFile" | "artifactKmsKeyId" | "tenantRoleArn">,
+  string
+>;
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -58,7 +65,14 @@ export function readControlEnv(env: Env): ControlEnv | { missing: string[] } {
   const read = readVariables(env, VARIABLES);
   if ("missing" in read) return read;
   const databaseCaFile = env.LGTMOOSE_DATABASE_CA_FILE?.trim();
-  return { ...read, ...(databaseCaFile ? { databaseCaFile } : {}) };
+  const artifactKmsKeyId = env.ARTIFACT_KMS_KEY_ID?.trim();
+  const tenantRoleArn = env.LGTMOOSE_TENANT_ROLE_ARN?.trim();
+  return {
+    ...read,
+    ...(databaseCaFile ? { databaseCaFile } : {}),
+    ...(artifactKmsKeyId ? { artifactKmsKeyId } : {}),
+    ...(tenantRoleArn ? { tenantRoleArn } : {}),
+  };
 }
 
 /** What the dispatcher Lambda reads from its environment, set by the Workflow stack. */
@@ -123,6 +137,8 @@ export interface ReconcileEnv {
   allowedOrgs: string[];
   /** `ARTIFACT_BUCKET`: where the feedback report goes. Without it, none is written. */
   artifactBucket?: string;
+  /** Optional KMS key ID/ARN for tenant-scoped artifact encryption context (`ARTIFACT_KMS_KEY_ID`). */
+  artifactKmsKeyId?: string;
   /**
    * `STATE_MACHINE_ARN`: the review workflow, which bootstraps from review history run on
    * (NIC-1080). Without it, none are started.
@@ -146,10 +162,12 @@ export function readReconcileEnv(env: Env): ReconcileEnv | { missing: string[] }
     .filter((org) => org.length > 0);
   if (allowedOrgs.length === 0) return { missing: ["ALLOWED_ORGS"] };
   const artifactBucket = env.ARTIFACT_BUCKET?.trim();
+  const artifactKmsKeyId = env.ARTIFACT_KMS_KEY_ID?.trim();
   return {
     ...read,
     allowedOrgs,
     ...(artifactBucket ? { artifactBucket } : {}),
+    ...(artifactKmsKeyId ? { artifactKmsKeyId } : {}),
     ...(env.STATE_MACHINE_ARN?.trim() ? { stateMachineArn: env.STATE_MACHINE_ARN.trim() } : {}),
   };
 }
