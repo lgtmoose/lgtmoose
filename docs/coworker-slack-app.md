@@ -1,0 +1,104 @@
+# The coworker's Slack app
+
+Create the coworker's Slack app in your workspace from this manifest. It holds every scope, event and request URL the coworker uses, and nothing else.
+
+Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack prints the URLs the app needs.
+
+## Create the app
+
+1. Find your stack's API URL. It is the start of the stack's `SlackEventsUrl` output, before `/slack/events`, for example `https://abc123.execute-api.us-east-1.amazonaws.com`.
+2. Copy the manifest below and replace `https://API_ID.execute-api.REGION.amazonaws.com` with your API URL everywhere it appears.
+3. Open [your Slack apps](https://api.slack.com/apps), choose **Create New App**, then **From a manifest**, and pick the workspace. Paste the manifest and create the app.
+4. Install the app in that one workspace. An Enterprise Grid org-wide install isn't supported.
+5. Put the app's credentials in the chat secret, the secret described "LGTMoose coworker: the chat app's credentials". The stack creates it with a placeholder; replace the whole value with JSON in this shape, with `anthropicApiKey` only when `coworker.model.provider` is `anthropic`, and one `sources` entry for each `coworker.sources` source:
+
+   ```text
+   {"slack": {"botToken": "xoxb-…", "botUserId": "U…", "signingSecret": "…", "clientId": "…", "clientSecret": "…"}, "anthropicApiKey": "…", "sources": {"<name>": "…"}}
+   ```
+
+   The bot token is on **OAuth & Permissions** after the install. The bot user id is the `user_id` that Slack's `auth.test` returns for that token, and starts with `U`; it isn't the app id (`A…`) or the bot id (`B…`). The signing secret, client id and client secret are on **Basic Information**. [Revoking the coworker's credentials](coworker-revoke.md#what-the-coworker-holds) says where each value comes from, and its steps 2 and 3 show how to find the secret and store the file.
+
+6. Slack checks the events request URL when you create the app, and that check fails until the chat secret holds the signing secret. The chat endpoint reads it again within five minutes; then open **Event Subscriptions**, choose **Retry**, then **Save Changes**.
+7. In a channel where people should be able to ask, invite the bot (`/invite @Coworker`), and an admin (`coworker.admins`) runs `/coworker on`. DMs always work. If you set `coworker.alertChannel`, invite the bot there too.
+
+## The manifest
+
+```json
+{
+  "display_information": {
+    "name": "Coworker",
+    "description": "Answers questions in Slack with the tools your team allows."
+  },
+  "features": {
+    "app_home": {
+      "home_tab_enabled": false,
+      "messages_tab_enabled": true,
+      "messages_tab_read_only_enabled": false
+    },
+    "bot_user": {
+      "display_name": "Coworker",
+      "always_online": true
+    },
+    "slash_commands": [
+      {
+        "command": "/coworker",
+        "url": "https://API_ID.execute-api.REGION.amazonaws.com/slack/commands",
+        "description": "Spend, pause and resume, and turning the coworker on in a channel",
+        "usage_hint": "spend | spend csv | pause | resume | on | off | allow",
+        "should_escape": false
+      }
+    ]
+  },
+  "oauth_config": {
+    "redirect_urls": ["https://API_ID.execute-api.REGION.amazonaws.com/admin/callback"],
+    "scopes": {
+      "bot": [
+        "app_mentions:read",
+        "channels:history",
+        "channels:read",
+        "chat:write",
+        "commands",
+        "files:write",
+        "groups:history",
+        "groups:read",
+        "im:history",
+        "im:read",
+        "im:write",
+        "mpim:history",
+        "mpim:read",
+        "users:read",
+        "users:read.email"
+      ],
+      "user": ["openid"]
+    }
+  },
+  "settings": {
+    "event_subscriptions": {
+      "request_url": "https://API_ID.execute-api.REGION.amazonaws.com/slack/events",
+      "bot_events": ["app_mention", "message.im"]
+    },
+    "interactivity": {
+      "is_enabled": true,
+      "request_url": "https://API_ID.execute-api.REGION.amazonaws.com/slack/interactions"
+    },
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": false
+  }
+}
+```
+
+## What each part is for
+
+- **`chat:write`**: posting and updating the working message and the reply.
+- **`channels:history`, `groups:history`, `im:history`, `mpim:history`**: reading the thread a question is in.
+- **`channels:read`, `groups:read`, `im:read`, `mpim:read`**: telling whether a channel is public, private, a DM or shared with another workspace, and who is in it.
+- **`users:read`, `users:read.email`**: who is asking, whether they're a guest, and their email, which matches them to a person.
+- **`im:write`, `files:write`**: sending a private reply or a spend CSV by DM.
+- **`app_mentions:read` and the `app_mention` event**: a mention in a channel.
+- **The `message.im` event and the Messages tab**: a DM.
+- **`commands` and `/coworker`**: spend, pause and resume, and turning the coworker on in a channel.
+- **Interactivity**: the stop button on the working message.
+- **The `openid` user scope and the redirect URL**: signing in to the admin page with Slack.
+
+A test checks that this manifest grants the scopes of every Slack method the coworker's code names as a whole string, such as `"chat.postMessage"` (not one named in a URL or a template literal), and that this page shows the same manifest as the code (`apps/coworker/src/chat/slack/manifest.ts`).
