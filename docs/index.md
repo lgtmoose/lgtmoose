@@ -24,6 +24,7 @@ You deploy it to your own AWS account as a GitHub App, and it reviews every pull
 - [Evals](evals.md): measuring reviews on fixtures, and comparing providers
 - [Costs](costs.md): what you pay AWS and your model vendors for
 - [Security](security.md): the threat model and how to report a vulnerability
+- [Revoking the coworker's credentials](coworker-revoke.md): the runbook for revoking and replacing every credential the coworker holds
 - [Troubleshooting](troubleshooting.md)
 - [Upgrading](upgrading.md), and removing it
 - [Releasing](releasing.md): changesets, how a release is published, and deploying a release's images
