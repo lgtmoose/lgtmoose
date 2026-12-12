@@ -69,6 +69,9 @@ async function commit(files: Record<string, string>, message: string): Promise<s
   return git(work, "rev-parse", "HEAD");
 }
 
+/** The base's `.lgtmoose.yaml` in these tests: no walkthrough (NIC-1641). */
+const WALKTHROUGH_OFF = "walkthrough:\n  enabled: false\n";
+
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "lgtmoose-prepare-"));
   work = join(root, "work");
@@ -86,7 +89,11 @@ beforeEach(async () => {
     await git(work, "config", key, value);
   }
   await git(work, "remote", "add", "origin", remote);
-  baseSha = await commit({ "src/total.ts": "export const total = 1;\n" }, "base");
+  baseSha = await commit(
+    // No walkthrough (NIC-1641): each test plans only the batches it's about.
+    { ".lgtmoose.yaml": WALKTHROUGH_OFF, "src/total.ts": "export const total = 1;\n" },
+    "base",
+  );
   await git(work, "checkout", "--quiet", "-b", "feature");
   headSha = await commit({ "src/total.ts": "export const total = 2;\n" }, "head");
 }, HOOK_TIMEOUT);
@@ -909,6 +916,49 @@ describe("the access gate in the prepare step", () => {
     );
     expect(waits.logs.map((log) => log.message)).toContain(
       "verification plan left out: no room on the author's credentials",
+    );
+  });
+
+  it("runs the walkthrough last on the author's credentials, once, or not at all (NIC-1641)", async () => {
+    const manifestOf = (h: ReturnType<typeof harness>) =>
+      JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
+    // Off at the base, as in the other tests here: none.
+    const off = harness({ stored: ["claude"] });
+    await prepare(off.deps, job(), EXECUTION, settings());
+    expect(manifestOf(off).walkthrough).toBeUndefined();
+    // The base turns it on.
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit({ ".lgtmoose.yaml": "walkthrough:\n  enabled: true\n" }, "turn on");
+    await git(work, "checkout", "--quiet", "feature");
+    await git(work, "rebase", "--quiet", "main");
+    await git(work, "push", "--quiet", "--force", "--all", "origin");
+    headSha = await git(work, "rev-parse", "HEAD");
+
+    // As the plan: the author's credential once, never waiting, and the shared providers after.
+    const shared = accessConfig({
+      providers: [claude, codex, bedrock],
+      access: { whenLimited: "shared" },
+    });
+    const free = harness({ stored: ["claude"] });
+    const fits = await prepare(free.deps, job(), EXECUTION, settings(shared));
+    const index = manifestOf(free).walkthrough?.index;
+    expect(index).toBe(Math.max(...fits.batches.map((batch) => batch.index)));
+    expect(fits.batches.find((batch) => batch.index === index)?.person).toEqual({
+      userId: AUTHOR_ID,
+      providers: ["claude"],
+      waitWhenLimited: false,
+      moveOnWhenLimited: true,
+      onePass: true,
+    });
+    expect(manifestOf(free).authorOnly?.batches ?? []).not.toContain(index);
+
+    // Waiting on the author with no room left: dropped, never moved to the shared providers.
+    const waits = harness({ stored: ["codex"] });
+    const dropped = await prepare(waits.deps, job(), EXECUTION, settings());
+    expect(manifestOf(waits).walkthrough).toBeUndefined();
+    expect(dropped.batches.every((batch) => batch.person?.onePass !== true)).toBe(true);
+    expect(waits.logs.map((log) => log.message)).toContain(
+      "walkthrough left out: no room on the author's credentials",
     );
   });
 

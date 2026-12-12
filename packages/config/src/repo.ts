@@ -340,6 +340,22 @@ export const repoConfigSchema = z
       .prefault({})
       .describe("A suggested verification plan in the summary."),
     /**
+     * The walkthrough in the summary (NIC-1641): what the PR does and its changes by area. On
+     * unless the repository turns it off. Read at the PR's base, like the rest of this file.
+     */
+    walkthrough: z
+      .object({
+        enabled: z
+          .boolean()
+          .default(true)
+          .describe(
+            "true: a full review's summary has a walkthrough: two sentences on what the pull request does and a table of its changes by area, written on the fast tier from the title, the description and the file list. Incremental reviews have none. Advice only: it never changes the decision.",
+          ),
+      })
+      .strict()
+      .prefault({})
+      .describe("A walkthrough of the pull request in a full review's summary."),
+    /**
      * Verify runs (NIC-1319): how to start this repository's app for `@lgtmoose verify`. Only
      * the block on the PR's base branch counts, and only where the deployment lists the
      * repository. Not `verify_plan`, which runs nothing. Validated on its own when a run is asked

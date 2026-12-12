@@ -32,6 +32,9 @@ import {
   batchInputSchema,
   prepareReview,
   runKeys,
+  WALKTHROUGH_TIMEOUT_MS,
+  walkthroughPrompt,
+  wantsWalkthrough,
   type BatchInput,
   type PreparedReview,
   type PrFile,
@@ -46,6 +49,7 @@ import {
   NAMED_CHECKS_TIER,
   TICKET_CHECKER_TIER,
   VERIFY_PLANNER_TIER,
+  WALKTHROUGH_TIER,
   buildReplyJudgePrompt,
 } from "@lgtmoose/roles";
 import {
@@ -309,6 +313,11 @@ export interface RunManifest {
    */
   verifyPlanSkipped?: VerifyPlanSkipped;
   /**
+   * The walkthrough's batch (NIC-1641), on a review of the whole PR: it follows every other
+   * batch. Left out when it isn't run, or a cap or the author's budget kept it back.
+   */
+  walkthrough?: { index: number };
+  /**
    * Our open findings the new commits may have fixed, checked again in one batch after the
    * explains' (NIC-1120). The post step closes the ones it shows are fixed.
    */
@@ -464,7 +473,7 @@ export interface PrepareOutput {
 
 /** What a batch does, for whether it may run on the PR author's own token. */
 export type PersonalBatchKind =
-  "review" | "recheck" | "ticket" | "checks" | "judge" | "explain" | "plan";
+  "review" | "recheck" | "ticket" | "checks" | "judge" | "explain" | "plan" | "walkthrough";
 
 /**
  * Whether a batch runs on the PR author's own credentials (NIC-1230): the review, the recheck,
@@ -2183,31 +2192,39 @@ export async function prepare(
     // summary to show it in, unless it's for `verify-plan` (NIC-1284): that one posts the head's
     // plan as a comment, and makes one when there's none. A claims-only recheck (NIC-1206), like
     // a run for replies, reviews no code, so it shows the head's plan and never makes one.
+    const planIndex =
+      Math.max(
+        -1,
+        ...prepared.jobs.map((batch) => batch.index),
+        ...judges.map((j) => j.index),
+        ...tickets.batches.map((ticket) => ticket.index),
+        ...(checksPrepared.batch === undefined ? [] : [checksPrepared.batch.index]),
+        ...explains.flatMap((explain) => (explain.index === undefined ? [] : [explain.index])),
+        ...(recheck === undefined ? [] : [recheck.index]),
+      ) + 1;
     const verifyPlan =
       conversationOnly && !planAsked
         ? {}
         : await prepareVerifyPlan(deps, repo, prepared, {
-            index:
-              Math.max(
-                -1,
-                ...prepared.jobs.map((batch) => batch.index),
-                ...judges.map((j) => j.index),
-                ...tickets.batches.map((ticket) => ticket.index),
-                ...(checksPrepared.batch === undefined ? [] : [checksPrepared.batch.index]),
-                ...explains.flatMap((explain) =>
-                  explain.index === undefined ? [] : [explain.index],
-                ),
-                ...(recheck === undefined ? [] : [recheck.index]),
-              ) + 1,
+            index: planIndex,
             answersOnly: !planAsked && (answersOnly || claimsOnly),
             ...verifyRunsProp(settings.verifyRuns),
             ...(planTickets === undefined ? {} : { tickets: planTickets }),
           });
     const planBatch = verifyPlan.batch;
+    // The walkthrough (NIC-1641), after the plan: on a review of the whole PR only (a first or a
+    // full one), never on an incremental one, a claims-only recheck or a run that only answers.
+    const walkthroughBatch =
+      !conversationOnly && !answersOnly && !claimsOnly && wantsWalkthrough(prepared)
+        ? {
+            index: planBatch === undefined ? planIndex : planIndex + 1,
+            prompt: walkthroughPrompt(prepared),
+          }
+        : undefined;
     // What the caps let run, reserved before anything is dispatched: people's replies and
     // explains first, then tickets, then named checks, then the review's batches in plan order
-    // (riskiest first), then the recheck (NIC-1120) and the verification plan last: near a cap,
-    // they're what's dropped, never a review batch.
+    // (riskiest first), then the recheck (NIC-1120), the verification plan and the walkthrough
+    // (NIC-1641) last: near a cap, they're what's dropped, never a review batch.
     const wanted: PlannedBatch[] = [
       ...judges.map((judge) => ({
         index: judge.index,
@@ -2244,6 +2261,15 @@ export async function prepare(
       ...(planBatch === undefined
         ? []
         : [{ index: planBatch.index, kind: "plan" as const, tier: VERIFY_PLANNER_TIER as Tier }]),
+      ...(walkthroughBatch === undefined
+        ? []
+        : [
+            {
+              index: walkthroughBatch.index,
+              kind: "walkthrough" as const,
+              tier: WALKTHROUGH_TIER as Tier,
+            },
+          ]),
     ];
     const spent =
       deps.spend === undefined
@@ -2263,10 +2289,11 @@ export async function prepare(
             (message, fields) => deps.log(message, fields),
           );
     const notRun = wanted.filter((batch) => !spent.runs(batch.index));
-    // A cap that left out only the recheck (NIC-1120) or the plan doesn't make the review a
-    // capped one: its carried findings stay open, as before the recheck, and the review says
-    // nothing about it.
-    const optional = (kind: PlannedBatch["kind"]) => kind === "recheck" || kind === "plan";
+    // A cap that left out only the recheck (NIC-1120), the plan or the walkthrough (NIC-1641)
+    // doesn't make the review a capped one: its carried findings stay open, as before the
+    // recheck, and the review says nothing about it.
+    const optional = (kind: PlannedBatch["kind"]) =>
+      kind === "recheck" || kind === "plan" || kind === "walkthrough";
     const optionalOnly = notRun.length > 0 && notRun.every((batch) => optional(batch.kind));
     if (optionalOnly) {
       deps.log("left out by a spend cap", {
@@ -2276,8 +2303,8 @@ export async function prepare(
       });
     }
     const cap = optionalOnly ? undefined : spent.cap;
-    // Counted without the recheck and the plan: a cheap one that still fit doesn't make a run
-    // that reviews nothing a new one.
+    // Counted without the recheck, the plan and the walkthrough: a cheap one that still fit
+    // doesn't make a run that reviews nothing a new one.
     const notRunBatches = notRun.filter((batch) => !optional(batch.kind)).length;
     if (cap !== undefined && deps.spend !== undefined) {
       const allNonOptionalStopped =
@@ -2515,20 +2542,19 @@ export async function prepare(
     // what every other batch, the verifier on them included, leaves of the budget
     // (`planPersonalBatch`). It never waits on a limit.
     let eventsLeft = Math.max(0, PERSON_EVENT_BUDGET - capped.spent);
+    // The verifier spends the author's budget only where it waits on them (`authorOnly`).
+    const verifierBatches = (who: PersonBatch) =>
+      who.waitWhenLimited
+        ? prepared.jobs.filter((job) => job.prompt !== undefined && spent.runs(job.index)).length *
+            FINDING_LIMITS.findingsPerRun +
+          prepared.carried.reduce((sum, batch) => sum + batch.findings.length, 0)
+        : 0;
     let keptPlan = planBatch !== undefined && spent.runs(planBatch.index) ? planBatch : undefined;
     let planPerson: PersonBatch | undefined;
     if (keptPlan !== undefined) {
       const who = personForBatch(person, pr.author, "plan", undefined, !access.legacy);
       if (who !== undefined) {
-        // The verifier spends the author's budget only where it waits on them (`authorOnly`).
-        const reviewing = prepared.jobs.filter(
-          (job) => job.prompt !== undefined && spent.runs(job.index),
-        ).length;
-        const carried = prepared.carried.reduce((sum, batch) => sum + batch.findings.length, 0);
-        const verifierBatches = who.waitWhenLimited
-          ? reviewing * FINDING_LIMITS.findingsPerRun + carried
-          : 0;
-        const fits = planPersonalBatch(who, eventsLeft, verifierBatches);
+        const fits = planPersonalBatch(who, eventsLeft, verifierBatches(who));
         if (fits === undefined) {
           deps.log("verification plan left out: no room on the author's credentials", {
             runId: run.runId,
@@ -2559,6 +2585,38 @@ export async function prepare(
           ? { index: keptPlan.index }
           : { index: keptPlan.index, person: planPerson },
       );
+    }
+    // The walkthrough (NIC-1641), after the plan and as it: on the author's credentials only with
+    // what's left, once, never waiting; left out when there's no room and it may not move on.
+    let keptWalkthrough =
+      walkthroughBatch !== undefined && spent.runs(walkthroughBatch.index)
+        ? walkthroughBatch
+        : undefined;
+    const walker = personForBatch(person, pr.author, "walkthrough", undefined, !access.legacy);
+    const walks =
+      walker === undefined
+        ? undefined
+        : planPersonalBatch(walker, eventsLeft, verifierBatches(walker));
+    if (keptWalkthrough !== undefined && walker !== undefined && walks === undefined) {
+      deps.log("walkthrough left out: no room on the author's credentials", { runId: run.runId });
+      keptWalkthrough = undefined;
+    }
+    if (keptWalkthrough !== undefined) {
+      const input: BatchInput = batchInputSchema.parse({
+        version: 1,
+        runId: run.runId,
+        index: keptWalkthrough.index,
+        prompt: keptWalkthrough.prompt,
+        role: "walkthrough",
+        tier: WALKTHROUGH_TIER,
+        ...batchModel(settings),
+        timeoutMs: Math.min(settings.batchTimeoutMs, WALKTHROUGH_TIMEOUT_MS),
+      });
+      await deps.store.putText(keys.batchInput(keptWalkthrough.index), JSON.stringify(input));
+      eventsLeft -= walks?.events ?? 0;
+      const who = walks?.person;
+      if (who?.waitWhenLimited === true) authorOnly.push(keptWalkthrough.index);
+      batches.push({ index: keptWalkthrough.index, ...(who === undefined ? {} : { person: who }) });
     }
     // A plan batch a cap or the author's budget kept back: no plan this run, and why.
     const planJob = planBatch !== undefined && keptPlan === undefined ? undefined : verifyPlan.job;
@@ -2616,6 +2674,7 @@ export async function prepare(
         : { recheck: (({ prompt: _, ...rest }) => rest)(keptRecheck) }),
       ...(planJob === undefined ? {} : { verifyPlan: planJob }),
       ...(planSkipped === undefined ? {} : { verifyPlanSkipped: planSkipped }),
+      ...(keptWalkthrough === undefined ? {} : { walkthrough: { index: keptWalkthrough.index } }),
       ...(waiting.size === 0
         ? {}
         : {

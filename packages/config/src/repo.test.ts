@@ -32,6 +32,7 @@ describe("parseRepoConfigYaml", () => {
       checks: [],
       labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "Approved" },
       verify_plan: { enabled: false },
+      walkthrough: { enabled: true },
       learnings: { sync: { enabled: false } },
       budgets: { per_pull_request: {} },
     };
@@ -44,6 +45,13 @@ describe("parseRepoConfigYaml", () => {
       enabled: true,
     });
     expect(() => parseRepoConfigYaml("verify_plan:\n  enabled: yes please\n")).toThrow(ConfigError);
+  });
+
+  it("turns the walkthrough off (NIC-1641)", () => {
+    expect(parseRepoConfigYaml("walkthrough:\n  enabled: false\n").walkthrough).toEqual({
+      enabled: false,
+    });
+    expect(() => parseRepoConfigYaml("walkthrough:\n  enabled: maybe\n")).toThrow(ConfigError);
   });
 
   it("opts in to the learnings sync PR (NIC-838)", () => {

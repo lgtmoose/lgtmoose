@@ -207,7 +207,7 @@ pnpm lgtmoose auth claude --mine
 - A PR's batches use its author's token (`pull_request.user.id`) when one is stored and `personalCredentials.claude` is on.
 - Bots, PRs from forks (including a deleted fork), and authors without a token use the provider chain as before. So does an author whose token is cooling down after a limit (below). With personal providers, the `access` policy decides instead: by default bots and forks are skipped, an author without a credential isn't reviewed, and one whose credentials are cooling down waits for them ([Access](access.md)).
 - A person's token runs on the `claude-code` harness with `oauth-token` auth, whatever the providers use. The `agent-sdk` harness refuses OAuth tokens, so it never runs one.
-- The review, the recheck and the ticket checks run on the author's token. A reply judgement or an `@lgtmoose explain` does only when the PR's author asked for it: when someone else replies or asks, it runs on the provider chain, so their request never spends the author's plan. With personal providers they run on the author's credentials whoever asked ([Access](access.md#replies-and-explain)).
+- The review, the recheck and the ticket checks run on the author's token. So does a full review's walkthrough, once and without waiting, with what the run's other batches leave; without room it uses the shared providers, or, where the run waits on its author, it's left out. A reply judgement or an `@lgtmoose explain` does only when the PR's author asked for it: when someone else replies or asks, it runs on the provider chain, so their request never spends the author's plan. With personal providers they run on the author's credentials whoever asked ([Access](access.md#replies-and-explain)).
 
 ### Fallback
 

@@ -24,6 +24,7 @@ import {
   namedChecksOutputSchema,
   ticketCoverageSchema,
   keepPrFiles,
+  walkthroughSchema,
   type BootstrapCandidate,
   type Explanation,
   type Finding,
@@ -71,7 +72,9 @@ import {
   TICKET_CHECKER_TIER,
   VERIFIER_TIER,
   VERIFY_PLANNER_TIER,
+  WALKTHROUGH_TIER,
   buildReviewerParts,
+  buildWalkthroughPrompt,
   buildVerifierPrompt,
   clipBatchNotes,
   codeExcerpt,
@@ -143,6 +146,12 @@ export interface ReviewOptions {
    * report is built. Unset, findings are posted as the reviewer wrote them.
    */
   verifier?: { harness: Harness; model: string; thinkingTokens?: number; timeoutMs?: number };
+  /**
+   * Set, a full review also writes the walkthrough (NIC-1641, `wantsWalkthrough`), as the
+   * workflow does. The dry run sets it; the evals don't, so their findings and cost are the
+   * review's alone.
+   */
+  walkthrough?: true;
 }
 
 export interface BatchReport {
@@ -1674,6 +1683,79 @@ export async function runVerifyPlan(
   }
 }
 
+/** How long the walkthrough's run may take (NIC-1641), at most: it reads no files. */
+export const WALKTHROUGH_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * Whether a run writes the walkthrough (NIC-1641): a review of the whole PR (a first or full
+ * one, not an incremental one) on a repository that didn't turn it off at its base.
+ */
+export function wantsWalkthrough(prepared: Pick<PreparedReview, "kind" | "config">): boolean {
+  return prepared.kind === "full" && prepared.config.walkthrough.enabled;
+}
+
+/**
+ * The walkthrough's prompt for a full review: the PR's title and body, and its files with their
+ * added and removed lines. A full review's `files` are every file the PR changes.
+ */
+export function walkthroughPrompt(prepared: Pick<PreparedReview, "pr" | "files">): string {
+  return buildWalkthroughPrompt({
+    prTitle: prepared.pr.title,
+    prBody: prepared.pr.body,
+    files: prepared.files.map((file) => {
+      let added = 0;
+      let removed = 0;
+      for (const line of file.hunks.flatMap((hunk) => hunk.lines)) {
+        if (line.kind === "add") added += 1;
+        else if (line.kind === "del") removed += 1;
+      }
+      return { path: file.path, status: file.status, added, removed };
+    }),
+  });
+}
+
+/** What the walkthrough's run came to: the walkthrough, or why it failed. */
+export interface WalkthroughOutcome {
+  index: number;
+  walkthrough?: Walkthrough;
+  error?: string;
+  transcriptKeys: string[];
+  usage?: HarnessUsage;
+}
+
+/**
+ * Runs the walkthrough (NIC-1641) on the pull request (its prompt from `walkthroughPrompt`), on
+ * the fast tier. A failed run, or output that doesn't match `walkthroughSchema`, is an outcome
+ * with `error`, never a throw: the summary then has no walkthrough.
+ */
+export async function runWalkthrough(
+  harness: Harness,
+  job: { index: number; prompt: string },
+  options: Omit<RunBatchOptions, "system">,
+): Promise<WalkthroughOutcome> {
+  try {
+    const result = await harness.run({
+      prompt: job.prompt,
+      cwd: options.cwd,
+      schema: walkthroughSchema,
+      model: options.model,
+      timeoutMs: options.timeoutMs,
+      runId: options.runId,
+      ...(options.thinkingTokens === undefined ? {} : { thinkingTokens: options.thinkingTokens }),
+      tier: WALKTHROUGH_TIER,
+    });
+    return {
+      index: job.index,
+      walkthrough: result.output,
+      transcriptKeys: result.transcriptKeys ?? [result.transcriptKey],
+      ...(result.usage === undefined ? {} : { usage: result.usage }),
+    };
+  } catch (error) {
+    const keys = error instanceof HarnessError ? [...error.transcriptKeys] : [];
+    return { index: job.index, error: errorText(error), transcriptKeys: keys };
+  }
+}
+
 /** What the explainer's run on one finding came to: an answer, or why it failed. */
 export interface ExplainOutcome {
   index: number;
@@ -2413,6 +2495,20 @@ export async function runReview(deps: ReviewDeps, options: ReviewOptions): Promi
       token: deps.token,
     });
     const prepared = await prepareReview(deps, target, repo, pr);
+    // The walkthrough (NIC-1641) runs beside the review's batches; a failed one is left out.
+    const walkthrough =
+      options.walkthrough === true && wantsWalkthrough(prepared)
+        ? runWalkthrough(
+            deps.harness,
+            { index: prepared.jobs.length, prompt: walkthroughPrompt(prepared) },
+            {
+              cwd: work.dir,
+              model: options.model,
+              timeoutMs: Math.min(options.batchTimeoutMs, WALKTHROUGH_TIMEOUT_MS),
+              runId: `${options.runId}-walkthrough`,
+            },
+          )
+        : undefined;
     const outcomes: BatchOutcome[] = [];
     for (const job of prepared.jobs) {
       if (job.prompt === undefined) continue;
@@ -2443,13 +2539,20 @@ export async function runReview(deps: ReviewDeps, options: ReviewOptions): Promi
             work.dir,
             options.runId,
           );
+    const walked = await walkthrough;
+    if (walked?.error !== undefined) deps.progress("The walkthrough failed; the summary has none.");
+    const host = outcomes.find((outcome) => outcome.usage !== undefined) ?? outcomes[0];
+    if (host !== undefined) addUsage(host, walked?.usage);
     const latest = await deps.github.pull(target);
     return await finishReview(
       repo,
       verified === undefined ? prepared : { ...prepared, carried: verified.carried },
       outcomes,
       latest.headSha,
-      verified?.notice === undefined ? {} : { notices: [verified.notice] },
+      {
+        ...(verified?.notice === undefined ? {} : { notices: [verified.notice] }),
+        ...(walked?.walkthrough === undefined ? {} : { walkthrough: walked.walkthrough }),
+      },
     );
   } finally {
     await work.remove();

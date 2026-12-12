@@ -52,9 +52,9 @@ The interface endpoints are the largest line in `lean`. They are what keeps sand
 Each review is one Step Functions execution:
 
 - **Control tasks** (Fargate, ARM64, 1 vCPU, 2 GiB, 50 GiB disk): one to prepare the run and one to post it.
-- **Sandbox tasks** (Fargate, ARM64, 2 vCPU, 4 GiB, 30 GiB disk): one per batch, plus one per judged reply. `maxConcurrency` (4 by default) caps how many run at once for one PR.
+- **Sandbox tasks** (Fargate, ARM64, 2 vCPU, 4 GiB, 30 GiB disk): one per batch, plus one per judged reply, and on a full review one for the walkthrough. `maxConcurrency` (4 by default) caps how many run at once for one PR.
 - **Lambdas**: the gateway, the dispatcher, the presigner and the credential broker, each a short call per step.
-- **Model usage**: the reviewer's tokens for each batch, and a fast-tier call for each judged reply. This is usually the largest part of a review's cost.
+- **Model usage**: the reviewer's tokens for each batch, a fast-tier call for each judged reply, and on a full review a fast-tier call for the walkthrough. This is usually the largest part of a review's cost.
 
 At the list prices above, a control task costs about $0.04 an hour and a sandbox task about $0.08 an hour. For example, a review of four batches that each take 8 minutes, with 5 minutes of control tasks, is about $0.05 of AWS compute. That's an illustration, not a measurement: batch times depend on the PR and the model. The model usage is billed separately (below).
 
@@ -141,11 +141,11 @@ budgets:
 
 Each batch's cost is the tokens its harness reported (input, output, cache reads and cache writes) times its model tier's price, in USD per million tokens. A batch that fell back after a `shallow` answer on a shared provider also counts that answer's tokens, at the same price. The defaults are the list prices of the Claude models the tiers map to by default:
 
-| Tier       | Input | Output | Cache read | Cache write | Used by                                              |
-| ---------- | ----- | ------ | ---------- | ----------- | ---------------------------------------------------- |
-| `fast`     | 1     | 5      | 0.10       | 1.25        | reply judge, ticket checker, explainer, bootstrapper |
-| `standard` | 3     | 15     | 0.30       | 3.75        | reviewer                                             |
-| `deep`     | 5     | 25     | 0.50       | 6.25        | (not used yet)                                       |
+| Tier       | Input | Output | Cache read | Cache write | Used by                                                           |
+| ---------- | ----- | ------ | ---------- | ----------- | ----------------------------------------------------------------- |
+| `fast`     | 1     | 5      | 0.10       | 1.25        | reply judge, ticket checker, explainer, bootstrapper, walkthrough |
+| `standard` | 3     | 15     | 0.30       | 3.75        | reviewer                                                          |
+| `deep`     | 5     | 25     | 0.50       | 6.25        | (not used yet)                                                    |
 
 Set `budgets.prices` for other models or a negotiated price, per tier and per field; unset fields keep the defaults. The same price applies to an API key, Bedrock and a plan sign-in, so a cap means the same whichever provider ran. For a plan, the estimate is what the same tokens would cost at API prices. A batch whose harness reported no tokens counts at its reported cost, or else at 60,000 input and 6,000 output tokens.
 
@@ -157,7 +157,7 @@ The prepare step checks the caps before any batch is dispatched:
 
 1. It reads what's been spent from the spend ledger (`spend_ledger`): each run's reservation until the run settles, then its reported cost. A reservation counts until it's settled, however long that takes: it's made only just before batches are dispatched, so it stands for spend that happened. The post step settles a run. The reconciler settles one that post never reached (a newer push stopped it, or it failed after its batches ran) once it's 6 hours old, from its batches' outputs; a batch that left no output keeps its estimate.
 2. It estimates each batch: the deployment's average settled cost per batch over 30 days, once it has 10 batches of history, and the tier's default before that.
-3. It keeps the batches that fit under every cap, in this order: replies to judge, `explain`s, linked tickets, then the review's batches in plan order (riskiest files first). It reserves their estimate.
+3. It keeps the batches that fit under every cap, in this order: replies to judge, `explain`s, linked tickets, then the review's batches in plan order (riskiest files first), then the recheck, the verification plan and the walkthrough. It reserves their estimate. The last three are dropped quietly: with only those left out, the review isn't a capped one, and with any review batch left out, they don't run.
 
 Checking and reserving happen under one database lock, so two runs prepared at once can't both use the same headroom. A run can still end a little past a cap, by the difference between its estimate and what its batches used. A batch that's already running always finishes.
 
@@ -210,6 +210,7 @@ A one-hour prompt cache (`ENABLE_PROMPT_CACHING_1H_BEDROCK` on Claude Code 2.1.3
 - **`learnings.embeddings`**: `none` (the default) ranks learnings by keywords with no calls; `bedrock` or `openai` add an embeddings call per batch, and when a learning is first ranked.
 - **`tickets`**: off unless set. With Linear, each linked ticket (up to `maxPerPullRequest`, 3 by default) costs one fast-tier run per commit reviewed, plus a Linear API call. See [Ticket coverage](tickets.md).
 - **`verify_plan`** (in `.lgtmoose.yaml`): off unless a repository opts in. One fast-tier run per head commit reviewed; later runs at that head reuse its plan.
+- **`walkthrough`** (in `.lgtmoose.yaml`): on unless a repository turns it off. One fast-tier run per full review, none on an incremental one. Its prompt is about 750 tokens of instructions plus the PR's title, body (at most 4,000 characters) and file list (at most 300 files): about 1,500 tokens for a 20-file PR with a 2,000-character body, and about 7,000 at most. Claude Code adds its own instructions and tools, an estimated 15,000 to 20,000 tokens written to the cache, which is most of the cost: about $0.02 to $0.03 a full review at the default `fast` prices. That's an estimate, not a measurement.
 - **`budgets`**: hard caps on model spend per PR, per repository and per month (above). `budgets.verifyPerRepoMonthlyUsd` caps verify runs' runner compute per repository per month, 20 USD by default; see [Runner compute](verify.md#runner-compute).
 - **`.lgtmoose.yaml`**: `skip` globs keep files out of the review, so they cost nothing; `budgets` lowers the repository's caps.
 - **`review.trigger` and `review.on_push`** in `.lgtmoose.yaml`: review only when a PR is ready (a label, a command or a trusted agent), and only once unless asked again. A PR with ten work-in-progress pushes then costs one or two reviews instead of ten. A run that waits costs one short control task and no model time. See [When reviews run](commands.md#when-reviews-run).
