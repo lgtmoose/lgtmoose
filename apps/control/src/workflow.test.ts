@@ -1399,6 +1399,16 @@ describe("waiting for CI (NIC-1078)", () => {
     expect(author.clones.count).toBe(0);
   });
 
+  it("waits for CI on the full review the approval gate waits for, whoever's job it is (NIC-1659)", async () => {
+    const { h } = waiting({ checks: () => running });
+    const gated = { ...push, actor: "lead", fullForApproval: true as const };
+    expect(await prepare(h.deps, gated, EXECUTION, SETTINGS)).toMatchObject({ superseded: true });
+    expect(h.runs.runs.get(RUN_ID)).toMatchObject({ status: "turned_away", turnedAway: "checks" });
+    expect(h.clones.count).toBe(0);
+    expect(h.runs.pause.arms).toEqual([]);
+    expect(h.runs.pause.head).toBeUndefined();
+  });
+
   it("doesn't wait for CI on a claims-only recheck of a reviewed head (NIC-1206)", async () => {
     const { h, waits } = waiting({ checks: () => running });
     h.runs.pr.lastReviewedSha = headSha;
@@ -8619,7 +8629,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       });
       expect(summary(h)).toContain(WAIT);
       expect(summary(h)).toMatch(
-        /Comment `@[a-z0-9-]+ full review` to get it\.|Ask for a full review/,
+        /One starts shortly unless automatic reviews are paused; you can also (comment `@[a-z0-9-]+ full review`|ask for a full review)\./,
       );
 
       // A claims-only run on that head reviewed no code: it doesn't approve either.
@@ -8636,6 +8646,28 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       // Now a full review read the head: a claims-only decision there may approve.
       const again = await prepare(h.deps, settled, exec(5), SETTINGS);
       expect(await post(h.deps, again.runId)).toMatchObject({ event: "APPROVE" });
+    });
+
+    // NIC-1659: the reconciler queues that full review itself.
+    it("approves after the full review the reconciler queues, which restarts no count", async () => {
+      const { h } = rechecking({ changedLines: LARGE });
+      h.deps.shadow = true;
+      await run(h, 1, [finding()]);
+      await fixElsewhere();
+      expect((await run(h, 2, [], FIXED)).posted).toMatchObject({ event: "COMMENT" });
+      // A maintainer's name on it changes nothing: its access isn't read.
+      const gated: WorkflowJob = {
+        ...JOB,
+        kind: "pr_updated",
+        actor: "lead",
+        fullForApproval: true,
+      };
+      const { manifest, posted } = await run(h, 3, [], undefined, gated);
+      expect(manifest.review).toMatchObject({ kind: "full", done: [], carried: [] });
+      expect(posted).toMatchObject({ event: "APPROVE" });
+      expect(checkRun(h)).toMatchObject({ conclusion: "success" });
+      expect(h.runs.pause.arms).toEqual([]);
+      expect(h.runs.pause.noted).toEqual([]);
     });
 
     it("approves a large PR on its first review, and a small PR after an incremental run", async () => {

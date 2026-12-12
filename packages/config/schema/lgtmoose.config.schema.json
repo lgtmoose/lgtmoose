@@ -227,7 +227,7 @@
     },
     "reconcileIntervalMinutes": {
       "default": 30,
-      "description": "Minutes between reconciler runs, which catch missed webhooks and drifted status labels.",
+      "description": "Minutes between reconciler runs, which catch missed webhooks and drifted status labels, and queue the full review a large PR's approval waits for (so approval can come up to this long after the run that held it).",
       "type": "integer",
       "minimum": 5,
       "maximum": 1440

@@ -1,6 +1,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
-import { pullRequests, reviewRuns } from "@lgtmoose/db";
+import { pullRequestDispatches, pullRequests, reviewRuns, tenants } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { GitHubClient } from "@lgtmoose/poster";
 import { eq } from "drizzle-orm";
@@ -305,6 +305,122 @@ describe("drizzleReconcileStore.waitingOnCredentials", () => {
     expect((await store.pullRequests("acme/drafts")).get(1)).toMatchObject({ outOfReview: true });
     expect(await store.markClosedOutOfReview?.("acme/drafts", { numbers: [1] })).toBe(0);
     expect(await store.closedCandidates?.("acme/drafts", [], 5)).toEqual([]);
+  });
+});
+
+// NIC-1659: the PRs whose approval waits only for a full review of their head.
+describe("drizzleReconcileStore.heldForFullReview", () => {
+  const REPO = "Acme/Held";
+  const HOLD = ["full_review_required"] as const;
+  type Holds = readonly ("full_review_required" | "prompt_injection" | "incomplete")[];
+
+  function runsOf(store: ReturnType<typeof drizzleRunStore>) {
+    let at = Date.parse("2026-11-14T10:00:00Z");
+    const start = (number: number, head: string) => {
+      at += 60_000;
+      return store.startRun({
+        installationId: 5,
+        repo: REPO,
+        number,
+        author: "dev",
+        headSha: head,
+        baseSha: "b".repeat(40),
+        executionArn: `arn:held-${number}-${at}`,
+        eventAt: new Date(at),
+      });
+    };
+    const succeed = async (
+      number: number,
+      head: string,
+      holds: Holds,
+      kind: "first" | "incremental" | "full" = "incremental",
+    ) => {
+      const run = await start(number, head);
+      await store.setPlan(run.runId, { filesTotal: 1, kind, fromSha: undefined });
+      await store.succeedRun(run.runId, {
+        filesDone: 1,
+        costUsd: undefined,
+        headSha: head,
+        statusLabel: undefined,
+        summaryCommentId: 10,
+        review: { event: "COMMENT", id: 1 },
+        decision: { outcome: "comment", counts: { blocking: 0, should_fix: 0, nit: 0 }, holds },
+      });
+      return run;
+    };
+    return { start, succeed };
+  }
+
+  it("lists a PR whose newest run is held only for a full review of its head", async () => {
+    const { start, succeed } = runsOf(runs);
+    // PR 1: first reviewed at Y, then held at X.
+    await succeed(1, Y, [], "first");
+    await succeed(1, X, HOLD);
+    // PR 2: a full review of X failed before the run that's held.
+    const failed = await start(2, X);
+    await runs.setPlan(failed.runId, { filesTotal: 1, kind: "full", fromSha: undefined });
+    await runs.failRun(failed.executionArn ?? "", "boom");
+    await succeed(2, X, HOLD);
+    // PR 3: a full review of X a spend cap stopped, then the held run.
+    const capped = await succeed(3, X, ["incomplete"], "full");
+    await db.update(reviewRuns).set({ spendCap: "pr_cost" }).where(eq(reviewRuns.id, capped.runId));
+    await succeed(3, X, HOLD);
+    // PR 4: held, then a run on X still running (the full review, say).
+    await succeed(4, X, HOLD);
+    await start(4, X);
+    // PR 5: held for something else too.
+    await succeed(5, X, ["full_review_required", "prompt_injection"]);
+    // PR 6: held, on a paused PR.
+    await succeed(6, X, HOLD);
+    await db.insert(pullRequestDispatches).values([
+      { repo: REPO.toLowerCase(), number: 6, lastEventAt: new Date(), pausedAt: new Date() },
+      // Paused once and resumed: not paused now.
+      { repo: REPO.toLowerCase(), number: 1, lastEventAt: new Date(), pausedAt: null },
+    ]);
+    // PR 7: held at X, then reviewed at a newer head Y.
+    await succeed(7, X, HOLD);
+    await succeed(7, Y, []);
+    // PR 8: held, but not among the PRs asked for.
+    await succeed(8, X, HOLD);
+    // PR 9: held at Y after X had a full review: only X was read in full.
+    await succeed(9, X, [], "full");
+    await succeed(9, Y, HOLD);
+
+    const store = drizzleReconcileStore(db);
+    // Looked up without regard to case.
+    expect(await store.heldForFullReview?.("acme/held", [1, 2, 3, 4, 5, 6, 7, 9])).toEqual(
+      new Map([
+        [1, X],
+        [9, Y],
+      ]),
+    );
+    expect(await store.heldForFullReview?.("acme/held", [])).toEqual(new Map());
+  });
+
+  it("reads only its own tenant's PRs", async () => {
+    const [other] = await db
+      .insert(tenants)
+      .values({
+        githubInstallationId: 7001,
+        login: "held-other",
+        accountType: "Organization",
+        plan: "pro",
+        status: "active",
+      })
+      .returning();
+    if (other === undefined) throw new Error("no tenant");
+    const { succeed } = runsOf(drizzleRunStore(db, undefined, other.id));
+    await succeed(20, X, HOLD);
+
+    expect(await drizzleReconcileStore(db).heldForFullReview?.("acme/held", [20])).toEqual(
+      new Map(),
+    );
+    expect(
+      await drizzleReconcileStore(db, undefined, other.id).heldForFullReview?.(
+        "acme/held",
+        [1, 20],
+      ),
+    ).toEqual(new Map([[20, X]]));
   });
 });
 

@@ -36,6 +36,8 @@ export const workflowJobSchema = z.object({
   actor: z.string().min(1).max(100).optional(),
   label: z.string().min(1).max(100).optional(),
   botActor: z.literal(true).optional(),
+  /** A full review the approval gate waits for, queued by the reconciler (`ReviewJob.fullForApproval`). */
+  fullForApproval: z.literal(true).optional(),
   /** Re-queued once the author stored a credential (`ReviewJob.credentialsAdded`). */
   credentialsAdded: z.literal(true).optional(),
   /** A credentials wait whose review label came off (`ReviewJob.labelGone`). */

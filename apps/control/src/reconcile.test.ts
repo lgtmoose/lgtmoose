@@ -1,10 +1,14 @@
 import { parseRepoConfig, type RepoConfig } from "@lgtmoose/config";
 import type { ReviewJob } from "@lgtmoose/core";
-import { runsWhenPaused } from "./dispatch.js";
+import { parseQueuedJob, runsWhenPaused } from "./dispatch.js";
 import { describe, expect, it } from "vitest";
+import { carriedOf } from "./job.js";
+import { liftsPrCaps } from "./spend.js";
+import { reviewGate } from "./trigger.js";
 import {
   MAX_CLOSED_CHECKS,
   MAX_CREDENTIAL_LOOKUPS,
+  MAX_FULL_REVIEWS_QUEUED,
   labelDrifted,
   metricsLine,
   reconcile,
@@ -1109,6 +1113,119 @@ describe("PRs out of review", () => {
   });
 });
 
+// NIC-1659: a PR the approval gate holds (NIC-1643) gets its full review without a command.
+describe("reconcile: full reviews the approval gate waits for", () => {
+  const DELIVERY = reconcileDeliveryId(`acme/shop#7@${HEAD}:full_for_approval`);
+
+  function held(heads: Map<number, string>, options: Setup = {}) {
+    const context = setup({
+      records: new Map([[7, recorded()]]),
+      review: parseRepoConfig({}).review,
+      ...options,
+    });
+    const asked: { repo: string; numbers: readonly number[] }[] = [];
+    context.deps.store.heldForFullReview = async (repo, numbers) => {
+      asked.push({ repo, numbers });
+      return heads;
+    };
+    return { ...context, asked };
+  }
+
+  it("queues a full review of the held head, as a push that carries no request", async () => {
+    const { deps, sent, asked, logs } = held(new Map([[7, HEAD]]));
+    expect(await reconcile(deps)).toMatchObject({ fullReviewsQueued: 1, errors: 0 });
+    // Only the open PRs it would review are looked up.
+    expect(asked).toEqual([{ repo: "acme/shop", numbers: [7] }]);
+    expect(sent).toEqual([
+      {
+        job: {
+          kind: "pr_updated",
+          fullForApproval: true,
+          deliveryId: DELIVERY,
+          installationId: 11,
+          repo: "acme/shop",
+          prNumber: 7,
+          headSha: HEAD,
+          actor: "dev",
+          receivedAt: "2026-11-14T12:00:00.000Z",
+          eventAt: "2026-11-14T10:00:00.000Z",
+        },
+        groupId: "acme/shop#7",
+        dedupeId: DELIVERY,
+      },
+    ]);
+    expect(sent[0]?.job.requested).toBeUndefined();
+    expect(logs).toContain("reconcile: queued a full review for a PR whose approval waits for one");
+  });
+
+  it("sends the same delivery ID on every sweep, so the head gets one full review", async () => {
+    const { deps, sent } = held(new Map([[7, HEAD]]));
+    await reconcile(deps);
+    await reconcile(deps);
+    expect(sent.map((entry) => entry.dedupeId)).toEqual([DELIVERY, DELIVERY]);
+    expect(sent.map((entry) => entry.job.deliveryId)).toEqual([DELIVERY, DELIVERY]);
+  });
+
+  it("queues nothing once the head moved, or for a PR not held", async () => {
+    const moved = held(new Map([[7, OLD]]));
+    expect(await reconcile(moved.deps)).toMatchObject({ fullReviewsQueued: 0 });
+    expect(moved.sent.filter((entry) => entry.job.fullForApproval === true)).toEqual([]);
+
+    const none = held(new Map());
+    expect(await reconcile(none.deps)).toMatchObject({ fullReviewsQueued: 0 });
+    expect(none.sent).toEqual([]);
+  });
+
+  it("queues nothing where the repo's setting is 0 now, or past the lookback window", async () => {
+    const off = held(new Map([[7, HEAD]]), {
+      review: parseRepoConfig({ review: { full_before_approval_lines: 0 } }).review,
+    });
+    expect(await reconcile(off.deps)).toMatchObject({ fullReviewsQueued: 0 });
+    expect(off.sent).toEqual([]);
+
+    const stale = held(new Map([[7, HEAD]]), {
+      pulls: [pull({ updatedAt: "2026-11-12T10:00:00Z" })],
+    });
+    expect(await reconcile(stale.deps)).toMatchObject({ fullReviewsQueued: 0 });
+    expect(stale.sent).toEqual([]);
+  });
+
+  it("queues at most MAX_FULL_REVIEWS_QUEUED a reconcile", async () => {
+    const numbers = Array.from({ length: MAX_FULL_REVIEWS_QUEUED + 2 }, (_, i) => i + 1);
+    const { deps, sent } = held(new Map(numbers.map((number) => [number, HEAD])), {
+      pulls: numbers.map((number) => pull({ number })),
+      records: new Map(numbers.map((number) => [number, recorded({ id: `pr-${number}` })])),
+    });
+    expect(await reconcile(deps)).toMatchObject({ fullReviewsQueued: MAX_FULL_REVIEWS_QUEUED });
+    expect(sent).toHaveLength(MAX_FULL_REVIEWS_QUEUED);
+  });
+
+  it("queues a job that lifts no cap, waits for CI and paused PRs, and restarts no count", async () => {
+    const { deps, sent } = held(new Map([[7, HEAD]]));
+    await reconcile(deps);
+    const job = parseQueuedJob(JSON.stringify(sent[0]?.job));
+    if (!("prNumber" in job)) throw new Error("not a review job");
+    expect(job).toMatchObject({ fullForApproval: true, kind: "pr_updated" });
+    // A spend cap stays, even with an admin's name on it.
+    expect(
+      await liftsPrCaps(
+        { ...job, actor: "lead" },
+        async () => "admin",
+        () => {},
+      ),
+    ).toBe(false);
+    // Not run on a paused PR, and no command a later push would carry on.
+    expect(runsWhenPaused(job)).toBe(false);
+    expect(carriedOf(job).command).toBeUndefined();
+    // Its trigger gate lets it through, as the run held for it was: past `auto_pause_after` too,
+    // since a full review isn't counted. Under a label trigger, only while the label is on.
+    const pausing = parseRepoConfig({ review: { auto_pause_after: 1 } }).review;
+    expect(reviewGate(pausing, job, { labels: [] }, true, 5)).toEqual({ review: true });
+    const label = parseRepoConfig({ review: { trigger: "label" } }).review;
+    expect(reviewGate(label, job, { labels: [] }, true)).toMatchObject({ review: false });
+  });
+});
+
 describe("metricsLine", () => {
   it("is one embedded-metric-format line with every count", () => {
     const line = JSON.parse(
@@ -1122,6 +1239,7 @@ describe("metricsLine", () => {
           pendingReplies: 0,
           credentialsAdded: 2,
           credentialsRepliesQueued: 1,
+          fullReviewsQueued: 3,
           labelsResynced: 2,
           statesResynced: 0,
           unreviewed: 1,
@@ -1139,11 +1257,12 @@ describe("metricsLine", () => {
     };
     expect(line._aws.Timestamp).toBe(1000);
     expect(line._aws.CloudWatchMetrics[0]?.Namespace).toBe("LGTMoose");
-    expect(line._aws.CloudWatchMetrics[0]?.Metrics).toHaveLength(17);
+    expect(line._aws.CloudWatchMetrics[0]?.Metrics).toHaveLength(18);
     expect(line).toMatchObject({
       BootstrapsStarted: 1,
       CredentialsAdded: 2,
       CredentialsRepliesQueued: 1,
+      FullReviewsQueued: 3,
       MissedLabels: 6,
       LearningsRetired: 5,
       FeedbackCommentsRead: 7,
