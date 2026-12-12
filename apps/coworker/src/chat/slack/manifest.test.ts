@@ -17,11 +17,50 @@ const DOC = fileURLToPath(new URL("../../../../../docs/coworker-slack-app.md", i
 /** The API URL the docs page shows, for the reader to replace with their stack's. */
 const DOC_API_URL = "https://API_ID.execute-api.REGION.amazonaws.com";
 
-/** Every Slack Web API method named in the coworker's code, outside tests and this module. */
-function calledMethods(): Set<string> {
+/** Slack's Web API method families (https://api.slack.com/methods). */
+const FAMILIES = [
+  "admin",
+  "api",
+  "apps",
+  "assistant",
+  "auth",
+  "bookmarks",
+  "bots",
+  "calls",
+  "canvases",
+  "chat",
+  "conversations",
+  "dialog",
+  "dnd",
+  "emoji",
+  "entity",
+  "files",
+  "functions",
+  "lists",
+  "migration",
+  "oauth",
+  "openid",
+  "pins",
+  "reactions",
+  "reminders",
+  "rtm",
+  "search",
+  "stars",
+  "team",
+  "tooling",
+  "usergroups",
+  "users",
+  "views",
+  "workflows",
+];
+
+/**
+ * Every Slack Web API method named in a string in the coworker's code, outside tests and this
+ * module: a call's method, and also a name in an error label or a comment.
+ */
+function namedMethods(): Set<string> {
   const methods = new Set<string>();
-  const pattern =
-    /"((?:chat|conversations|users|files|views|reactions|pins|bookmarks|usergroups|team|emoji|search|reminders|dnd|bots|apps)\.[A-Za-z.]+)"/g;
+  const pattern = new RegExp(`"((?:${FAMILIES.join("|")})\\.[A-Za-z.]+)"`, "g");
   for (const entry of readdirSync(SRC, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith(".ts")) continue;
     if (entry.name.endsWith(".test.ts") || entry.name === "manifest.ts") continue;
@@ -37,11 +76,11 @@ function botScopes(manifest: Record<string, unknown>): string[] {
 }
 
 describe("the Slack app manifest (NIC-1690)", () => {
-  it("grants the scopes of every Slack method the code calls, and lists no method it doesn't", () => {
-    const called = calledMethods();
-    // A method the code calls that the table doesn't list: add it with its scopes.
+  it("grants the scopes of every Slack method the code names, and lists no method it doesn't", () => {
+    const called = namedMethods();
+    // A method the code names that the table doesn't list: add it with its scopes.
     expect([...called].filter((method) => !(method in SLACK_METHOD_SCOPES))).toEqual([]);
-    // A method in the table the code no longer calls: remove it, and any scope only it needs.
+    // A method in the table the code no longer names: remove it, and any scope only it needs.
     expect(Object.keys(SLACK_METHOD_SCOPES).filter((method) => !called.has(method))).toEqual([]);
     const granted = new Set(botScopes(slackAppManifest(DOC_API_URL)));
     for (const scopes of Object.values(SLACK_METHOD_SCOPES)) {

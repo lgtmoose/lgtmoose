@@ -1,7 +1,7 @@
 /**
  * The Slack app the coworker needs (NIC-1690), as a manifest for "Create an app from a manifest".
  * Everything it lists is used: a scope, event or URL the code doesn't use doesn't belong here, and
- * `manifest.test.ts` fails when the code calls a Slack method whose scopes this doesn't grant.
+ * `manifest.test.ts` fails when the code names a Slack method whose scopes this doesn't grant.
  */
 
 /**

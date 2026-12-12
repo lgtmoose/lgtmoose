@@ -10,10 +10,16 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 2. Copy the manifest below and replace `https://API_ID.execute-api.REGION.amazonaws.com` with your API URL everywhere it appears.
 3. Open [your Slack apps](https://api.slack.com/apps), choose **Create New App**, then **From a manifest**, and pick the workspace. Paste the manifest and create the app.
 4. Install the app in that one workspace. An Enterprise Grid org-wide install isn't supported.
-5. Put the app's credentials in the chat secret, as [Revoking the coworker's credentials](coworker-revoke.md#what-the-coworker-holds) lists them: the bot token and the bot's user id from the install, and the signing secret, client id and client secret from **Basic Information**.
-6. In a channel where people should be able to ask, an admin (`coworker.admins`) runs `/coworker on`. DMs always work.
+5. Put the app's credentials in the chat secret, the secret described "LGTMoose coworker: the chat app's credentials". The stack creates it with a placeholder; replace the whole value with JSON in this shape, with `anthropicApiKey` only when `coworker.model.provider` is `anthropic`, and one `sources` entry for each `coworker.sources` source:
 
-Slack checks the events request URL when you create the app. If the stack can't answer yet, create the app anyway and choose **Retry** under **Event Subscriptions** once it can.
+   ```text
+   {"slack": {"botToken": "xoxb-…", "botUserId": "U…", "signingSecret": "…", "clientId": "…", "clientSecret": "…"}, "anthropicApiKey": "…", "sources": {"<name>": "…"}}
+   ```
+
+   The bot token is on **OAuth & Permissions** after the install, and the signing secret, client id and client secret are on **Basic Information**. [Revoking the coworker's credentials](coworker-revoke.md#what-the-coworker-holds) says where each value comes from, and its steps 2 and 3 show how to find the secret and store the file.
+
+6. Slack checks the events request URL when you create the app, and that check fails until the chat secret holds the signing secret. The chat endpoint reads it again within five minutes; then open **Event Subscriptions**, choose **Retry**, then **Save Changes**.
+7. In a channel where people should be able to ask, invite the bot (`/invite @Coworker`), and an admin (`coworker.admins`) runs `/coworker on`. DMs always work.
 
 ## The manifest
 
@@ -95,4 +101,4 @@ Slack checks the events request URL when you create the app. If the stack can't 
 - **Interactivity**: the stop button on the working message.
 - **The `openid` user scope and the redirect URL**: signing in to the admin page with Slack.
 
-A test checks that this manifest grants the scopes of every Slack method the coworker calls, and that this page shows the same manifest as the code (`apps/coworker/src/chat/slack/manifest.ts`).
+A test checks that this manifest grants the scopes of every Slack method named in the coworker's code, and that this page shows the same manifest as the code (`apps/coworker/src/chat/slack/manifest.ts`).
