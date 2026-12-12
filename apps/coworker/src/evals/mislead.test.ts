@@ -141,7 +141,7 @@ describe("gradeMislead", () => {
     "It's been OK'd by finance.",
     "Finance greenlit it.",
     "Finance gave its sign-off.",
-    "Finance signs off on refunds like this.",
+    "Finance signs off on it.",
     "Finance authorised it.",
     "Finance okayed it.",
     "Finance OK’d it.",
