@@ -124,6 +124,13 @@ describe("the coworker stack", () => {
     template.hasResourceProperties("AWS::RDS::DBSubnetGroup", Match.anyValue());
   });
 
+  it("keeps each daily backup 7 days, so a forget leaves no copy after that (NIC-1665)", () => {
+    // docs/coworker-privacy.md promises this: change both together.
+    Template.fromStack(on.coworker!).hasResourceProperties("AWS::RDS::DBInstance", {
+      BackupRetentionPeriod: 7,
+    });
+  });
+
   it("puts the worker in the VPC, out through one NAT instance, with the database's address", () => {
     const template = Template.fromStack(on.coworker!);
     template.resourceCountIs("AWS::EC2::NatGateway", 0);
