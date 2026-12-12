@@ -9,6 +9,7 @@ export { channelStates, pauses } from "./schema.js";
 export {
   createChannelPauses,
   type AllowResult,
+  type Allowed,
   type ChannelPauses,
   type ChannelSeen,
   type ChannelVisibility,

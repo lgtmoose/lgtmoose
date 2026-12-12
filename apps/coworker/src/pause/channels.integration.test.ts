@@ -45,8 +45,8 @@ describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-
     // Made private again while paused: still paused.
     expect((await pauses.observe("C1", "private")).paused).toBe(true);
 
-    expect(await pauses.allow("C1")).toBe("lifted");
-    expect(await pauses.allow("C1")).toBe("none");
+    expect((await pauses.allow("C1")).result).toBe("lifted");
+    expect((await pauses.allow("C1")).result).toBe("none");
     // Asked while private after the allow, so making it public again pauses it again.
     expect((await pauses.observe("C1", "private")).paused).toBe(false);
     expect((await pauses.observe("C1", "public")).paused).toBe(true);
@@ -57,16 +57,16 @@ describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-
     await pauses.turnOn("C4", "U-admin");
     expect((await pauses.observe("C4", "private")).paused).toBe(false);
     // Made public, and an admin allows it before the next question.
-    expect(await pauses.allow("C4")).toBe("cleared");
+    expect((await pauses.allow("C4")).result).toBe("cleared");
     expect((await pauses.observe("C4", "public")).paused).toBe(false);
-    expect(await pauses.allow("C4")).toBe("none");
+    expect((await pauses.allow("C4")).result).toBe("none");
 
     // A paused channel made private again, asked there, then public again: one allow is enough.
     await pauses.turnOn("C5", "U-admin");
     expect((await pauses.observe("C5", "private")).paused).toBe(false);
     expect((await pauses.observe("C5", "public")).paused).toBe(true);
     expect((await pauses.observe("C5", "private")).paused).toBe(true);
-    expect(await pauses.allow("C5")).toBe("lifted");
+    expect((await pauses.allow("C5")).result).toBe("lifted");
     expect((await pauses.observe("C5", "public")).paused).toBe(false);
   });
 
@@ -74,8 +74,8 @@ describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-
     const pauses = createChannelPauses(pool);
     expect((await pauses.observe("C2", "public")).paused).toBe(false);
     expect((await pauses.observe("C2", "public")).paused).toBe(false);
-    expect(await pauses.allow("C2")).toBe("none");
-    expect(await pauses.allow("C-never")).toBe("none");
+    expect((await pauses.allow("C2")).result).toBe("none");
+    expect((await pauses.allow("C-never")).result).toBe("none");
     // A DM is never paused and always on, and isn't recorded.
     expect(await pauses.observe("D1", "direct")).toEqual({ paused: false, enabled: true });
     const { rows } = await pool.query(
@@ -147,5 +147,18 @@ describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-
     expect(await pauses.observe("C10", "public")).toEqual({ paused: true, enabled: false });
     await pauses.turnOn("C10", "U-admin");
     expect(await pauses.observe("C10", "public")).toEqual({ paused: true, enabled: true });
+  });
+
+  it("says whether the channel is on when an admin lifts its pause (NIC-1689)", async () => {
+    const pauses = createChannelPauses(pool);
+    await pauses.turnOn("C11", "U-admin");
+    await pauses.observe("C11", "private");
+    await pauses.observe("C11", "public");
+    expect(await pauses.turnOff("C11")).toBe(true);
+    expect(await pauses.allow("C11")).toEqual({ result: "lifted", enabled: false });
+    expect(await pauses.allow("C11")).toEqual({ result: "none", enabled: false });
+    await pauses.turnOn("C11", "U-admin");
+    expect(await pauses.allow("C11")).toEqual({ result: "none", enabled: true });
+    expect(await pauses.allow("C-no-row")).toEqual({ result: "none", enabled: false });
   });
 });

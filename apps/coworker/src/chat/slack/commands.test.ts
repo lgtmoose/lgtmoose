@@ -17,6 +17,7 @@ import {
   ALREADY_PAUSED_TEXT,
   NOT_CHANNEL_PAUSED_TEXT,
   PAUSE_CLEARED_TEXT,
+  STILL_OFF_TEXT,
   HELP_TEXT,
   NOT_PAUSED_TEXT,
   PAUSE_REFUSED_TEXT,
@@ -85,8 +86,10 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
         allow: async (channelId: string) => {
           if (options.fail) throw new Error("no database in this test");
           allowed.push(channelId);
-          if (pausedChannels.delete(channelId)) return "lifted";
-          return wasPrivate.delete(channelId) ? "cleared" : "none";
+          const enabled = onChannels.has(channelId);
+          if (pausedChannels.delete(channelId)) return { result: "lifted" as const, enabled };
+          const result = wasPrivate.delete(channelId) ? ("cleared" as const) : ("none" as const);
+          return { result, enabled };
         },
         turnOn: async (channelId: string, adminId: string) => {
           if (options.fail) throw new Error("no database in this test");
@@ -160,8 +163,10 @@ describe("handleSlackCommands (NIC-1633)", () => {
     expect(switches).toHaveLength(4);
   });
 
-  it("lets an admin turn the coworker back on in the channel they run allow in (NIC-1673)", async () => {
-    const { deps: d, allowed } = deps();
+  it("lets an admin lift the pause in the channel they run allow in (NIC-1673)", async () => {
+    const { deps: d, allowed, onChannels } = deps();
+    // Turned on, so the replies carry no note that the channel is off (NIC-1689).
+    for (const channel of ["C-public", "C-other", "C-was-private"]) onChannels.add(channel);
     const say = async (user: string, channel: string) =>
       replyText(
         await handleSlackCommands(
@@ -178,6 +183,32 @@ describe("handleSlackCommands (NIC-1633)", () => {
     expect(await say("U-admin", "C-was-private")).toBe(PAUSE_CLEARED_TEXT);
     expect(await say("U-admin", "C-was-private")).toBe(NOT_CHANNEL_PAUSED_TEXT);
     expect(allowed).toEqual(["C-public", "C-public", "C-other", "C-was-private", "C-was-private"]);
+  });
+
+  it("says a channel is still off when an admin lifts its pause there (NIC-1689)", async () => {
+    const { deps: d, allowed, onChannels } = deps();
+    const say = async (channel: string, name = "general") =>
+      replyText(
+        await handleSlackCommands(
+          signed({
+            command: "/coworker",
+            text: "allow",
+            user_id: "U-admin",
+            channel_id: channel,
+            channel_name: name,
+          }),
+          d,
+        ),
+      );
+    onChannels.delete("C-public");
+    expect(await say("C-public")).toBe(`${ALLOWED_TEXT} ${STILL_OFF_TEXT}`);
+    expect(await say("C-public")).toBe(`${NOT_CHANNEL_PAUSED_TEXT} ${STILL_OFF_TEXT}`);
+    onChannels.add("C-public");
+    expect(await say("C-public")).toBe(NOT_CHANNEL_PAUSED_TEXT);
+    // A DM or group DM is never paused and always on: nothing is read or changed.
+    expect(await say("D1", "directmessage")).toBe(NOT_CHANNEL_PAUSED_TEXT);
+    expect(await say("G1", "mpdm-a--b-1")).toBe(NOT_CHANNEL_PAUSED_TEXT);
+    expect(allowed).toEqual(["C-public", "C-public", "C-public"]);
   });
 
   it("lets an admin pause and resume the coworker (NIC-1661)", async () => {
