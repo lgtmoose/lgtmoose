@@ -275,6 +275,12 @@ export async function assumeByoBedrockRole(input: {
   };
 }
 
+export function isValidByoExternalIdForTenant(tenantId: string, externalId: string): boolean {
+  const normalized = normalizeTenantId(tenantId);
+  const trimmed = externalId.trim().toLowerCase();
+  return new RegExp(`^lgtmoose-${normalized.slice(0, 8)}-[0-9a-f]{32}$`).test(trimmed);
+}
+
 /** Registers or rotates a tenant's encrypted BYO API key or Bedrock AssumeRole config. */
 export async function registerByoCredential(input: {
   db: AnyPgDb;
@@ -283,6 +289,7 @@ export async function registerByoCredential(input: {
   kind: ByoProviderKind;
   apiKey?: string;
   roleArn?: string;
+  externalId?: string;
   region?: string;
   fallbackToPool?: boolean;
   now?: Date;
@@ -303,10 +310,23 @@ export async function registerByoCredential(input: {
   }
 
   const existing = await getByoCredentialByKind(input.db, input.tenantId, input.kind);
+  let resolvedExternalId: string | undefined;
+  if (input.kind === "bedrock_assume_role") {
+    if (existing?.externalId !== undefined && existing.externalId !== null) {
+      resolvedExternalId = existing.externalId;
+    } else if (input.externalId !== undefined) {
+      const candidate = input.externalId.trim().toLowerCase();
+      if (!isValidByoExternalIdForTenant(input.tenantId, candidate)) {
+        throw new Error("Invalid Bedrock ExternalId for active tenant.");
+      }
+      resolvedExternalId = candidate;
+    }
+  }
   const row = await upsertByoCredential(input.db, input.tenantId, {
     kind: input.kind,
     fingerprint,
     roleArn: validatedRoleArn,
+    ...(resolvedExternalId === undefined ? {} : { externalId: resolvedExternalId }),
     region: validatedRegion,
     ...(input.fallbackToPool === undefined ? {} : { fallbackToPool: input.fallbackToPool }),
     now,
@@ -344,6 +364,132 @@ export async function registerByoCredential(input: {
   }
 
   return toPublicByoCredential(row);
+}
+
+export interface ByoVerifierDeps {
+  secretStore: ByoSecretStore;
+  sts?: Pick<STSClient, "send"> | undefined;
+  fetch?: typeof fetch | undefined;
+  checkBedrock?: ((credentials: ByoAssumedAwsCredentials) => Promise<void>) | undefined;
+}
+
+/**
+ * Verifies a stored tenant BYO credential end to end:
+ * - API keys: validates provider key format and (when `fetch` is supplied) checks `/v1/models`.
+ * - Bedrock AssumeRole: executes STS `AssumeRole` with the tenant's `ExternalId` and optional
+ *   `checkBedrock` availability check.
+ * Updates `status` / `lastVerifiedAt` / redacted `lastError` in DB and never leaks key bytes.
+ */
+export async function verifyByoConnection(input: {
+  db: AnyPgDb;
+  verifier: ByoVerifierDeps;
+  tenantId: string;
+  credential: TenantByoCredentialRow;
+  now?: Date;
+}): Promise<{ ok: boolean; credential: PublicByoCredentialView; message: string }> {
+  const now = input.now ?? new Date();
+  try {
+    const { payload } = await input.verifier.secretStore.read({
+      tenantId: input.tenantId,
+      secretName: input.credential.secretName,
+    });
+    let message: string;
+    if (input.credential.kind === "anthropic_api_key") {
+      const apiKey = payload.apiKey?.trim() ?? "";
+      if (!apiKey.startsWith("sk-ant-") || apiKey.length < 12) {
+        throw new Error("Invalid Anthropic API key format (expected sk-ant-...).");
+      }
+      if (input.verifier.fetch !== undefined) {
+        const res = await input.verifier.fetch("https://api.anthropic.com/v1/models", {
+          method: "GET",
+          headers: {
+            "x-api-key": apiKey,
+            "anthropic-version": "2023-06-01",
+          },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!res.ok) {
+          throw new Error(
+            res.status === 401 || res.status === 403
+              ? `Anthropic rejected the API key (HTTP ${res.status}).`
+              : `Anthropic verification failed (HTTP ${res.status}).`,
+          );
+        }
+      }
+      message = "Anthropic API key verified.";
+    } else if (input.credential.kind === "openai_api_key") {
+      const apiKey = payload.apiKey?.trim() ?? "";
+      if (!apiKey.startsWith("sk-") || apiKey.startsWith("sk-ant-") || apiKey.length < 12) {
+        throw new Error("Invalid OpenAI API key format (expected sk-...).");
+      }
+      if (input.verifier.fetch !== undefined) {
+        const res = await input.verifier.fetch("https://api.openai.com/v1/models", {
+          method: "GET",
+          headers: { authorization: `Bearer ${apiKey}` },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!res.ok) {
+          throw new Error(
+            res.status === 401 || res.status === 403
+              ? `OpenAI rejected the API key (HTTP ${res.status}).`
+              : `OpenAI verification failed (HTTP ${res.status}).`,
+          );
+        }
+      }
+      message = "OpenAI API key verified.";
+    } else {
+      if (input.verifier.sts === undefined) {
+        throw new Error("STS client is not configured for Bedrock role verification.");
+      }
+      const roleArn = payload.roleArn ?? input.credential.roleArn;
+      const externalId = payload.externalId ?? input.credential.externalId;
+      if (!roleArn || !externalId) {
+        throw new Error("Bedrock role ARN or ExternalId is missing.");
+      }
+      const creds = await assumeByoBedrockRole({
+        sts: input.verifier.sts,
+        tenantId: input.tenantId,
+        roleArn,
+        externalId,
+        region: payload.region ?? input.credential.region,
+      });
+      if (input.verifier.checkBedrock !== undefined) {
+        await input.verifier.checkBedrock(creds);
+      }
+      message = `Amazon Bedrock role verified in ${creds.region}.`;
+    }
+    const updated = await markByoCredentialVerified(
+      input.db,
+      input.tenantId,
+      input.credential.id,
+      now,
+    );
+    return {
+      ok: true,
+      credential: toPublicByoCredential(updated ?? input.credential),
+      message,
+    };
+  } catch (error) {
+    const reason = redactByoError(error instanceof Error ? error.message : String(error));
+    const updated = await markByoCredentialError(
+      input.db,
+      input.tenantId,
+      input.credential.id,
+      reason,
+      now,
+    );
+    const fallbackRow: TenantByoCredentialRow = {
+      ...input.credential,
+      status: "error",
+      lastError: reason,
+      updatedAt: now,
+    };
+    return {
+      ok: false,
+      credential: toPublicByoCredential(updated ?? fallbackRow),
+      message: reason,
+    };
+  }
 }
 
 /** Removes BYO credential metadata and its encrypted secret from Secrets Manager. */

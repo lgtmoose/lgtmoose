@@ -453,6 +453,7 @@ describe("DashboardStack", () => {
           Variables: Match.objectLike({
             ALLOWED_ORGS: "",
             MULTI_TENANT: "true",
+            LGTMOOSE_AWS_ACCOUNT_ID: Match.anyValue(),
             ARTIFACT_KMS_KEY_ID: Match.anyValue(),
           }),
         },
@@ -460,7 +461,14 @@ describe("DashboardStack", () => {
       const customPolicies = JSON.stringify(customTemplate.findResources("AWS::IAM::Policy"));
       expect(customPolicies).toContain("tenants/*/exports/*");
       expect(customPolicies).toContain("s3:PutObject*");
+      expect(customPolicies).toContain("kms:Encrypt");
       expect(customPolicies).toContain("kms:GenerateDataKey*");
+      expect(customPolicies).toContain("lgtmoose/tenant/*");
+      expect(customPolicies).toContain("sts:AssumeRole");
+      expect(customPolicies).toContain("sts:ExternalId");
+      expect(apiRolePolicies()).not.toContain("lgtmoose/tenant/*");
+      expect(apiRolePolicies()).not.toContain("sts:AssumeRole");
+      expect(apiRolePolicies()).not.toContain("kms:Encrypt");
       customTemplate.hasResourceProperties("AWS::CloudFront::Distribution", {
         DistributionConfig: Match.objectLike({
           Aliases: ["app.lgtmoose.dev"],

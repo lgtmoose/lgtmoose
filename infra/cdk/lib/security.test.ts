@@ -506,6 +506,40 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
       });
     }
   });
+
+  it("scopes DashboardApiFunction BYO Secrets Manager, KMS Encrypt, and STS AssumeRole least-privilege in multiTenant mode (NIC-1564)", () => {
+    const dashRole = findRoleId(mtDashboard, "DashboardApiFunctionServiceRole");
+    const stmts = grantsIn(mtDashboard, dashRole);
+
+    const byoSecretStmt = stmts.find((s) =>
+      JSON.stringify(s.Resource).includes("lgtmoose/tenant/*"),
+    );
+    expect(byoSecretStmt).toBeDefined();
+    expect(actionsOf(byoSecretStmt!).sort()).toEqual([
+      "secretsmanager:CreateSecret",
+      "secretsmanager:DeleteSecret",
+      "secretsmanager:DescribeSecret",
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:PutSecretValue",
+      "secretsmanager:TagResource",
+      "secretsmanager:UpdateSecret",
+    ]);
+    expect(JSON.stringify(stmts)).not.toContain("lgtmoose/provider/*");
+
+    const kmsStmt = stmts.find((s) => JSON.stringify(s.Resource).includes("ArtifactKey"));
+    expect(kmsStmt).toBeDefined();
+    expect(actionsOf(kmsStmt!)).toContain("kms:Encrypt");
+    expect(kmsStmt).toMatchObject({
+      Condition: { Null: { "kms:EncryptionContext:tenant_id": "false" } },
+    });
+
+    const stsStmt = stmts.find((s) => actionsOf(s).includes("sts:AssumeRole"));
+    expect(stsStmt).toBeDefined();
+    expect(actionsOf(stsStmt!)).toEqual(["sts:AssumeRole"]);
+    expect(stsStmt).toMatchObject({
+      Condition: { StringLike: { "sts:ExternalId": "lgtmoose-*" } },
+    });
+  });
 });
 
 describe("sandbox non-reuse & batch isolation (NIC-1567)", () => {

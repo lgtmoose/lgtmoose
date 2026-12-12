@@ -712,6 +712,11 @@ body[data-scroll-locked] {
   border-color: currentColor;
 }
 
+.badge--danger {
+  color: var(--blocking);
+  border-color: currentColor;
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -2306,4 +2311,112 @@ td .badge {
   margin-bottom: var(--space-2);
   font: 600 12px/16px var(--font-sans);
   color: var(--ink-muted);
+}
+
+/* BYO Model Keys & alerts (NIC-1564) */
+
+.byo-banner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  color: var(--ink);
+}
+
+.byo-banner__list {
+  margin: 0;
+  padding-left: var(--space-5);
+}
+
+.byo-keys,
+.byo-list,
+.byo-forms {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.byo-item,
+.byo-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+
+.byo-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.byo-item__header,
+.byo-item__title-row,
+.byo-item__actions,
+.byo-form__footer,
+.byo-copy-row,
+.byo-fallback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.byo-item__header {
+  justify-content: space-between;
+}
+
+.byo-fingerprint {
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  font: 500 12.5px/18px var(--font-mono);
+}
+
+.byo-fallback__text {
+  font-size: 13px;
+  color: var(--ink-muted);
+  max-width: 64ch;
+}
+
+.byo-item__error {
+  margin: 0;
+  color: var(--blocking);
+}
+
+.byo-form__row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: 38rem;
+}
+
+.byo-form__label {
+  font: 600 13px/18px var(--font-sans);
+  color: var(--ink);
+}
+
+.byo-trust {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.byo-trust__json {
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  font: 500 12px/18px var(--font-mono);
+  overflow-x: auto;
+}
+
+.byo-feedback {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.byo-feedback--error {
+  color: var(--blocking);
 }

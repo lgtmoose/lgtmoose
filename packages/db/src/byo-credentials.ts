@@ -385,6 +385,29 @@ export async function disableByoCredential<
   });
 }
 
+export async function updateByoCredentialFallback<
+  TQueryResult extends PgQueryResultHKT,
+  TSchema extends Record<string, unknown>,
+>(
+  db: PgDatabase<TQueryResult, TSchema>,
+  tenantId: string,
+  credentialId: string,
+  fallbackToPool: boolean,
+  now: Date = new Date(),
+): Promise<TenantByoCredentialRow | undefined> {
+  assertTenantId(tenantId);
+  return withTenant(db as unknown as Database, tenantId, async (tx) => {
+    const [updated] = await tx
+      .update(tenantByoCredentials)
+      .set({ fallbackToPool, updatedAt: now })
+      .where(
+        and(eq(tenantByoCredentials.tenantId, tenantId), eq(tenantByoCredentials.id, credentialId)),
+      )
+      .returning();
+    return updated;
+  });
+}
+
 export async function deleteByoCredential<
   TQueryResult extends PgQueryResultHKT,
   TSchema extends Record<string, unknown>,

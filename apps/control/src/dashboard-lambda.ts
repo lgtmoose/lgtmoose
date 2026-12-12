@@ -1,6 +1,9 @@
+import { BedrockClient, ListFoundationModelsCommand } from "@aws-sdk/client-bedrock";
+import { KMSClient } from "@aws-sdk/client-kms";
 import { GetObjectCommand, NoSuchKey, S3Client } from "@aws-sdk/client-s3";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
+import { STSClient } from "@aws-sdk/client-sts";
 import {
   FEEDBACK_REPORT_KEY,
   PERSONAL_PROVIDERS_ENV,
@@ -13,7 +16,9 @@ import { secretsManagerPersonStore } from "@lgtmoose/person-credentials";
 import { scopeArtifactKey } from "@lgtmoose/pipeline";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
+import { awsByoSecretStore } from "./byo-credentials.js";
 import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
+import { drizzleByoDashboardService } from "./dashboard-byo.js";
 import { githubDashboard } from "./dashboard-github.js";
 import { fromHttpApiEvent, json, toHttpApiResult, type HttpApiEvent } from "./dashboard-http.js";
 import { createMemoryTenantRateLimiter } from "./dashboard-rate-limit.js";
@@ -197,6 +202,8 @@ function dashboardDeps(): Promise<DashboardDeps> {
     const secrets = new SecretsManagerClient({});
     const ssm = new SSMClient({});
     const s3 = new S3Client({});
+    const kms = env.multiTenant === true ? new KMSClient({}) : undefined;
+    const sts = env.multiTenant === true ? new STSClient({}) : undefined;
     const pool = await databasePool(secrets, env.databaseSecretArn, env.databaseName, 2);
     pool.on("error", (error) => log("database connection dropped", { error: error.message }));
     let oauth: { clientId: string; clientSecret: string } | undefined;
@@ -221,6 +228,9 @@ function dashboardDeps(): Promise<DashboardDeps> {
       enabled: env.multiTenant === true ? false : env.personalCredentials,
     });
     const kmsKeyId = process.env.ARTIFACT_KMS_KEY_ID?.trim() || undefined;
+    const awsAccountId = process.env.LGTMOOSE_AWS_ACCOUNT_ID?.trim() || undefined;
+    const byoSecretStore =
+      env.multiTenant === true ? awsByoSecretStore({ secrets, kms, kmsKeyId }) : undefined;
     const tenantExportsFor = (tenantId: string) =>
       drizzleTenantExportService({
         db,
@@ -252,6 +262,35 @@ function dashboardDeps(): Promise<DashboardDeps> {
       settings: postgresSettings(db, tenantId),
       exports: tenantExportsFor(tenantId),
       deletions: tenantDeletionsFor(tenantId),
+      ...(byoSecretStore === undefined
+        ? {}
+        : {
+            byoCredentials: drizzleByoDashboardService({
+              db,
+              tenantId,
+              secretStore: byoSecretStore,
+              sts,
+              fetch,
+              awsAccountId,
+              checkBedrock: async (creds) => {
+                const bedrock = new BedrockClient({
+                  region: creds.region,
+                  credentials: {
+                    accessKeyId: creds.accessKeyId,
+                    secretAccessKey: creds.secretAccessKey,
+                    sessionToken: creds.sessionToken,
+                  },
+                });
+                await bedrock.send(
+                  new ListFoundationModelsCommand({
+                    byProvider: "Anthropic",
+                    byOutputModality: "TEXT",
+                  }),
+                );
+              },
+              log,
+            }),
+          }),
     });
     return {
       store: drizzleDashboardStore(db),

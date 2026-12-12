@@ -1,0 +1,217 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { renderPage, stubApi, stubRadixDom } from "../testing.js";
+import type { ByoAlert, ByoCredentialsState } from "../types.js";
+import { ByoKeysSection } from "./byo-keys.js";
+import { SettingsPage } from "./settings.js";
+
+const CREDS_STATE: ByoCredentialsState = {
+  plan: "business",
+  eligibility: {
+    anthropic_api_key: true,
+    openai_api_key: true,
+    bedrock_assume_role: true,
+  },
+  bedrockExternalId: "lgtmoose-11111111-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  awsAccountId: "123456789012",
+  credentials: [
+    {
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      kind: "anthropic_api_key",
+      fingerprint: "sk-ant-...wxyz",
+      roleArn: null,
+      externalId: null,
+      region: null,
+      fallbackToPool: false,
+      status: "error",
+      lastError: "Anthropic rejected the API key (HTTP 401).",
+      lastVerifiedAt: "2026-12-12T10:00:00Z",
+      createdAt: "2026-12-12T09:00:00Z",
+      updatedAt: "2026-12-12T10:05:00Z",
+    },
+  ],
+  alerts: [
+    {
+      credentialId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      kind: "anthropic_api_key",
+      reason: "Anthropic rejected the API key (HTTP 401).",
+      fallbackToPool: false,
+      paused: true,
+      updatedAt: "2026-12-12T10:05:00Z",
+    },
+  ],
+};
+
+beforeAll(stubRadixDom);
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("BYO Model Keys settings UI (NIC-1564)", () => {
+  it("shows masked fingerprints, redacted errors, ExternalId trust policy, and handles verify, fallback toggle, save, and remove", async () => {
+    const updatedAfterVerify = {
+      ...CREDS_STATE.credentials[0]!,
+      status: "active",
+      lastError: null,
+      lastVerifiedAt: "2026-12-12T12:00:00Z",
+    };
+    const updatedAfterFallback = {
+      ...updatedAfterVerify,
+      fallbackToPool: true,
+    };
+    const createdBedrock = {
+      id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      kind: "bedrock_assume_role" as const,
+      fingerprint: "role/MyBedrockRole",
+      roleArn: "arn:aws:iam::999988887777:role/MyBedrockRole",
+      externalId: CREDS_STATE.bedrockExternalId,
+      region: "us-west-2",
+      fallbackToPool: false,
+      status: "active" as const,
+      lastError: null,
+      lastVerifiedAt: "2026-12-12T12:05:00Z",
+      createdAt: "2026-12-12T12:05:00Z",
+      updatedAt: "2026-12-12T12:05:00Z",
+    };
+
+    const sent = stubApi({
+      "POST /api/byo-credentials/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/verify": {
+        body: { ok: true, credential: updatedAfterVerify, message: "Anthropic API key verified." },
+      },
+      "POST /api/byo-credentials/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/fallback": {
+        body: { credential: updatedAfterFallback },
+      },
+      "POST /api/byo-credentials": {
+        status: 201,
+        body: { credential: createdBedrock },
+      },
+      "DELETE /api/byo-credentials/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa": {
+        body: { deleted: true, id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+      },
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    const alertSnapshots: ByoAlert[][] = [];
+    renderPage(
+      <ByoKeysSection
+        initial={CREDS_STATE}
+        onAlertsChanged={(alerts) => alertSnapshots.push(alerts)}
+      />,
+    );
+
+    // Displays masked fingerprint and redacted error.
+    expect(screen.getByText("sk-ant-...wxyz")).toBeTruthy();
+    expect(screen.getByText("Anthropic rejected the API key (HTTP 401).")).toBeTruthy();
+    expect((screen.getByLabelText("Bedrock ExternalId") as HTMLInputElement).value).toBe(
+      CREDS_STATE.bedrockExternalId,
+    );
+    expect(screen.getByText(/arn:aws:iam::123456789012:root/)).toBeTruthy();
+
+    // Test connection -> updates status to active and clears alert.
+    const anthropicRow = document.querySelector(
+      '[data-byo-kind="anthropic_api_key"]',
+    ) as HTMLElement;
+    fireEvent.click(within(anthropicRow).getByRole("button", { name: "Test connection" }));
+    await waitFor(() =>
+      expect(within(anthropicRow).getByText("Anthropic API key verified.")).toBeTruthy(),
+    );
+    expect(alertSnapshots.at(-1)).toEqual([]);
+
+    // Toggle pool fallback switch -> calls POST .../fallback (never PATCH).
+    const fallbackSwitch = within(anthropicRow).getByRole("switch", {
+      name: /Fall back to LGTMoose Cloud pool/,
+    });
+    fireEvent.click(fallbackSwitch);
+    await waitFor(() =>
+      expect(sent.some((r) => r.method === "POST" && r.path.endsWith("/fallback"))).toBe(true),
+    );
+    expect(sent.every((r) => r.method !== "PATCH")).toBe(true);
+
+    // Add Bedrock IAM role with displayed ExternalId.
+    const bedrockForm = document.querySelector(
+      '[data-byo-form="bedrock_assume_role"]',
+    ) as HTMLElement;
+    fireEvent.change(within(bedrockForm).getByLabelText("Bedrock IAM Role ARN"), {
+      target: { value: "arn:aws:iam::999988887777:role/MyBedrockRole" },
+    });
+    fireEvent.click(within(bedrockForm).getByRole("button", { name: "Save Bedrock role" }));
+    await waitFor(() => expect(screen.getByText("role/MyBedrockRole")).toBeTruthy());
+    expect(sent.find((r) => r.path === "/api/byo-credentials")?.body).toMatchObject({
+      kind: "bedrock_assume_role",
+      roleArn: "arn:aws:iam::999988887777:role/MyBedrockRole",
+      externalId: CREDS_STATE.bedrockExternalId,
+    });
+
+    // Remove Anthropic key cleanly.
+    const refreshedAnthropic = document.querySelector(
+      '[data-byo-kind="anthropic_api_key"]',
+    ) as HTMLElement;
+    fireEvent.click(within(refreshedAnthropic).getByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(document.querySelector('[data-byo-kind="anthropic_api_key"]')).toBeNull(),
+    );
+  });
+
+  it("clears entered API key immediately on save and disables Bedrock on Pro plan", async () => {
+    const secret = "sk-ant-api03-plaintextneverretained9999";
+    stubApi({
+      "POST /api/byo-credentials": {
+        status: 201,
+        body: {
+          credential: {
+            id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            kind: "anthropic_api_key",
+            fingerprint: "sk-ant-...9999",
+            roleArn: null,
+            externalId: null,
+            region: null,
+            fallbackToPool: false,
+            status: "active",
+            lastError: null,
+            lastVerifiedAt: "2026-12-12T12:00:00Z",
+            createdAt: "2026-12-12T12:00:00Z",
+            updatedAt: "2026-12-12T12:00:00Z",
+          },
+        },
+      },
+    });
+    renderPage(
+      <ByoKeysSection
+        initial={{
+          plan: "pro",
+          eligibility: {
+            anthropic_api_key: true,
+            openai_api_key: true,
+            bedrock_assume_role: false,
+          },
+          bedrockExternalId: "lgtmoose-11111111-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          credentials: [],
+          alerts: [],
+        }}
+      />,
+    );
+
+    const input = screen.getByLabelText("Anthropic API key") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: secret } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Anthropic API key" }));
+    await waitFor(() => expect(screen.getByText("sk-ant-...9999")).toBeTruthy());
+    expect(input.value).toBe("");
+    expect(document.body.textContent).not.toContain(secret);
+
+    // Bedrock save button disabled with Business+ plan guidance.
+    expect(screen.getByText(/requires a Business or Enterprise plan/)).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Save Bedrock role" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it("hides BYO Model Keys section from non-owners in SettingsPage", () => {
+    renderPage(<SettingsPage settings={[]} byo={CREDS_STATE} owner={false} login="member" />);
+    expect(screen.queryByText("Model keys (BYO)")).toBeNull();
+    expect(screen.queryByText("sk-ant-...wxyz")).toBeNull();
+  });
+});

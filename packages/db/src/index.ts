@@ -173,6 +173,7 @@ export {
   maskRoleArn,
   redactByoError,
   toPublicByoCredential,
+  updateByoCredentialFallback,
   upsertByoCredential,
   validateByoRegion,
   validateByoRoleArn,

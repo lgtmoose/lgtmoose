@@ -14,7 +14,7 @@ import {
   subgroupOf,
   type Control,
 } from "../setting-options.js";
-import type { PriceWarning, Setting } from "../types.js";
+import type { ByoAlert, ByoCredentialsState, PriceWarning, Setting } from "../types.js";
 import {
   Badge,
   Button,
@@ -28,6 +28,7 @@ import {
   TextField,
 } from "../ui/kit.js";
 import { ToastProvider, useToast } from "../ui/toast.js";
+import { ByoKeysSection } from "./byo-keys.js";
 
 /**
  * Runtime settings (NIC-1408): the deploy file's values with owners' overrides on top. Everyone
@@ -49,20 +50,38 @@ export interface SettingsData {
    * invalid (its 409's `stored`; NIC-1452).
    */
   failed?: { error: string; stored: string[] };
+  /** Owner-only Cloud BYO model credentials state (`NIC-1564`), loaded in Cloud mode. */
+  byo?: ByoCredentialsState;
+  byoError?: string;
 }
 
-export async function loadSettings(): Promise<SettingsData> {
+export async function loadSettings(options?: { byo?: boolean }): Promise<SettingsData> {
+  const fetchByo = async (): Promise<{ byo?: ByoCredentialsState; byoError?: string }> => {
+    if (options?.byo !== true) return {};
+    try {
+      return { byo: await api<ByoCredentialsState>("/api/byo-credentials") };
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+        return {};
+      }
+      if (error instanceof SignedOut) throw error;
+      return { byoError: errorText(error) };
+    }
+  };
   try {
-    return await api<SettingsData>("/api/settings");
+    const [data, byoState] = await Promise.all([api<SettingsData>("/api/settings"), fetchByo()]);
+    return { ...data, ...byoState };
   } catch (error) {
     if (!(error instanceof ApiError) || typeof error.body.error !== "string") throw error;
     const stored = Array.isArray(error.body.stored) ? error.body.stored : [];
+    const byoState = await fetchByo().catch(() => ({}));
     return {
       settings: [],
       failed: {
         error: error.body.error,
         stored: stored.filter((key): key is string => typeof key === "string"),
       },
+      ...byoState,
     };
   }
 }
@@ -777,15 +796,23 @@ export function SettingsPage({
   settings: initial,
   priceWarnings: initialWarnings,
   failed,
+  byo,
+  byoError,
   owner,
   login,
-}: SettingsData & { owner: boolean; login: string }): ReactNode {
+  onByoAlerts,
+}: SettingsData & {
+  owner: boolean;
+  login: string;
+  onByoAlerts?: ((alerts: ByoAlert[]) => void) | undefined;
+}): ReactNode {
   const [settings, setSettings] = useState(initial);
   const [priceWarnings, setPriceWarnings] = useState(initialWarnings ?? []);
   const changed: Changed = (updated, warnings) => {
     setSettings((now) => now.map((each) => (each.key === updated.key ? updated : each)));
     if (warnings !== undefined) setPriceWarnings(warnings);
   };
+  const showByo = owner && (byo !== undefined || byoError !== undefined);
   if (failed !== undefined) {
     return (
       <>
@@ -810,6 +837,9 @@ export function SettingsPage({
             />
           </Card>
         )}
+        {showByo ? (
+          <ByoKeysSection initial={byo} loadError={byoError} onAlertsChanged={onByoAlerts} />
+        ) : undefined}
       </>
     );
   }
@@ -824,7 +854,7 @@ export function SettingsPage({
         description="Runtime settings: the deploy file's values, with any overrides on top. A change applies to work that starts after it. Reset to file removes the override, so the deploy file's value applies again."
       />
       {owner ? undefined : OWNERS_ONLY}
-      {sections.length === 0 ? (
+      {sections.length === 0 && !showByo ? (
         <EmptyState title="No runtime settings">This deployment has none to show.</EmptyState>
       ) : (
         <div className="settings-layout">
@@ -843,6 +873,19 @@ export function SettingsPage({
                 {section.title}
               </button>
             ))}
+            {showByo ? (
+              <button
+                type="button"
+                className="settings-toc__link"
+                onClick={() =>
+                  document
+                    .getElementById("settings-byo")
+                    ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                }
+              >
+                Model keys (BYO)
+              </button>
+            ) : undefined}
           </nav>
           <div className="settings-sections">
             {sections.map((section) => (
@@ -861,6 +904,9 @@ export function SettingsPage({
                 />
               </Card>
             ))}
+            {showByo ? (
+              <ByoKeysSection initial={byo} loadError={byoError} onAlertsChanged={onByoAlerts} />
+            ) : undefined}
           </div>
         </div>
       )}
