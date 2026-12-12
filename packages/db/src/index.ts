@@ -232,6 +232,7 @@ export {
   TICKET_PROVIDERS,
   buildLinearTicketSecretName,
   getActiveTenantTicketCredential,
+  getTenantMemberDashboardRole,
   getTenantTicketCredential,
   getTenantUsageHeadroomSnapshot,
   listTenantMembers,

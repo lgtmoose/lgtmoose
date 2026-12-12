@@ -208,5 +208,63 @@ describe("org settings, members, ticket creds, and usage headroom snapshot (NIC-
       status: "queued",
       actor: "alice",
     });
+
+    // When monthly remaining < burst bucket capacity, burst.remaining clamps to monthlyRemaining;
+    // when monthlyRemaining == 0, ETAs move to next billing period start; when burst == 0, next working day.
+    const { eq } = await import("drizzle-orm");
+    const { nextBillingPeriodStartUtc, nextWorkingDayStartUtc, upsertTenantPoolAllowance } =
+      await import("./pooled-queue.js");
+    const { tenantPoolAllowances } = await import("./schema.js");
+    await upsertTenantPoolAllowance(db, {
+      tenantId: TENANT_A,
+      billingPeriod: "2026-12",
+      monthlyUnitsLimit: 500,
+      burstBucketCapacity: 100,
+      burstBucketAvailable: 100,
+      now,
+    });
+    const setAllowance = (fields: {
+      monthlyUnitsUsed: string;
+      burstBucketAvailable: string;
+      burstDay: string;
+    }) =>
+      withTenant(db, TENANT_A, (tx) =>
+        tx
+          .update(tenantPoolAllowances)
+          .set(fields)
+          .where(eq(tenantPoolAllowances.tenantId, TENANT_A)),
+      );
+
+    await setAllowance({
+      monthlyUnitsUsed: "495.0000",
+      burstBucketAvailable: "0.0000",
+      burstDay: "2026-12-11",
+    });
+    const clampedSnap = await getTenantUsageHeadroomSnapshot(db, TENANT_A, now);
+    expect(clampedSnap.allowance.monthlyUnitsRemaining).toBe(5);
+    expect(clampedSnap.burst.remaining).toBe(5);
+
+    await setAllowance({
+      monthlyUnitsUsed: "480.0000",
+      burstBucketAvailable: "0.0000",
+      burstDay: "2026-12-14",
+    });
+    const burstExhaustedSnap = await getTenantUsageHeadroomSnapshot(db, TENANT_A, now);
+    expect(burstExhaustedSnap.burst.remaining).toBe(0);
+    expect(
+      new Date(burstExhaustedSnap.queue[0]!.estimatedStartAt).getTime(),
+    ).toBeGreaterThanOrEqual(nextWorkingDayStartUtc(now).getTime());
+
+    await setAllowance({
+      monthlyUnitsUsed: "500.0000",
+      burstBucketAvailable: "100.0000",
+      burstDay: "2026-12-14",
+    });
+    const monthExhaustedSnap = await getTenantUsageHeadroomSnapshot(db, TENANT_A, now);
+    expect(monthExhaustedSnap.allowance.monthlyUnitsRemaining).toBe(0);
+    expect(monthExhaustedSnap.burst.remaining).toBe(0);
+    expect(
+      new Date(monthExhaustedSnap.queue[0]!.estimatedStartAt).getTime(),
+    ).toBeGreaterThanOrEqual(nextBillingPeriodStartUtc(now).getTime());
   });
 });

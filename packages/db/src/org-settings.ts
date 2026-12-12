@@ -12,6 +12,7 @@ import {
   resolvePoolAllowanceConfig,
   roundUnits,
   utcDateString,
+  type PoolDeferralReason,
   type PriorityLane,
 } from "./pooled-queue.js";
 import {
@@ -224,6 +225,34 @@ export async function listTenantMembers<
     );
   } catch (error) {
     if (isPermissionDenied(error)) return [];
+    throw error;
+  }
+}
+
+/** Reads a verified org member's live `dashboardRole` for `(tenantId, githubUserId)`. */
+export async function getTenantMemberDashboardRole<
+  TQueryResult extends PgQueryResultHKT,
+  TSchema extends Record<string, unknown>,
+>(
+  db: PgDatabase<TQueryResult, TSchema>,
+  tenantId: string,
+  githubUserId: number,
+): Promise<TenantMemberRole | undefined> {
+  assertTenantId(tenantId);
+  if (!Number.isSafeInteger(githubUserId) || githubUserId <= 0) return undefined;
+  try {
+    return await withTenant(db as unknown as Database, tenantId, async (tx) => {
+      const [row] = await tx
+        .select({ dashboardRole: tenantMembers.dashboardRole })
+        .from(tenantMembers)
+        .where(
+          and(eq(tenantMembers.tenantId, tenantId), eq(tenantMembers.githubUserId, githubUserId)),
+        )
+        .limit(1);
+      return row?.dashboardRole;
+    });
+  } catch (error) {
+    if (isPermissionDenied(error)) return undefined;
     throw error;
   }
 }
@@ -527,7 +556,7 @@ export async function getTenantUsageHeadroomSnapshot<
           ),
         );
       const usedToday = roundUnits(Number(subRows?.total ?? 0));
-      const burstRemaining = roundUnits(Math.max(0, burstAvailable));
+      const burstRemaining = roundUnits(Math.min(Math.max(0, burstAvailable), monthlyRemaining));
 
       let activeRuns = 0;
       try {
@@ -563,9 +592,21 @@ export async function getTenantUsageHeadroomSnapshot<
         )
         .orderBy(asc(priorityReviewQueue.lane), asc(priorityReviewQueue.seq));
 
+      const effectiveConcurrency =
+        config.maxConcurrentRuns ?? DEFAULT_POOL_ALLOWANCES[plan].maxConcurrentRuns;
+      let queueBlockReason: PoolDeferralReason | undefined;
+      if (monthlyRemaining <= 0) {
+        queueBlockReason = "monthly_exhausted";
+      } else if (burstRemaining <= 0) {
+        queueBlockReason = "burst_exhausted";
+      } else if (activeRuns >= effectiveConcurrency) {
+        queueBlockReason = "concurrency_full";
+      }
+
       const etas = computeQueueEtas(queuedRows, {
         now,
-        maxConcurrentRuns: config.maxConcurrentRuns,
+        maxConcurrentRuns: effectiveConcurrency,
+        ...(queueBlockReason === undefined ? {} : { reason: queueBlockReason }),
       });
 
       const queue: CloudQueueEntryView[] = etas.map((item) => {

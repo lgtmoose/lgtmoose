@@ -14,6 +14,7 @@ import {
 import {
   DEFAULT_TENANT_ID,
   getActiveTenantTicketCredential,
+  getTenantMemberDashboardRole,
   listActiveInstallationTenants,
   postgresSettings,
   upsertTenantMemberOnLogin,
@@ -385,6 +386,8 @@ function dashboardDeps(): Promise<DashboardDeps> {
                 const row = await upsertTenantMemberOnLogin(db, member.tenantId, member);
                 return row.dashboardRole;
               },
+              effectiveMemberRole: (tenantId: string, githubUserId: number) =>
+                getTenantMemberDashboardRole(db, tenantId, githubUserId),
             },
             rateLimiter: createMemoryTenantRateLimiter(),
           }

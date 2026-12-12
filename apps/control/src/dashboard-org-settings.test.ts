@@ -160,6 +160,15 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
           now,
           log: () => undefined,
         }),
+        activeTickets: async () => {
+          const { getActiveTenantTicketCredential } = await import("@lgtmoose/db");
+          const active = await getActiveTenantTicketCredential(
+            db as unknown as Parameters<typeof getActiveTenantTicketCredential>[0],
+            tenantId,
+            "linear",
+          );
+          return active === undefined ? undefined : { teamKeys: active.teamKeys };
+        },
       }),
       multiTenantAuth: {
         listActiveTenants: async () => [
@@ -174,6 +183,14 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
             member,
           );
           return row.dashboardRole;
+        },
+        effectiveMemberRole: async (tenantId, userId) => {
+          const { getTenantMemberDashboardRole } = await import("@lgtmoose/db");
+          return getTenantMemberDashboardRole(
+            db as unknown as Parameters<typeof getTenantMemberDashboardRole>[0],
+            tenantId,
+            userId,
+          );
         },
       },
       now,
@@ -256,7 +273,7 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
 
     const call = (
       cookies: Record<string, string>,
-      method: "GET" | "POST",
+      method: "GET" | "POST" | "PUT",
       path: string,
       body?: unknown,
       headers: Record<string, string> = {},
@@ -348,6 +365,21 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
       linearSecret,
     );
 
+    // Owner configures tickets.maxPerPullRequest while Linear is active, and GET /api/settings exposes it.
+    const setTicketsMax = await call(
+      ownerCookies,
+      "PUT",
+      "/api/settings/tickets.maxPerPullRequest",
+      { value: 5 },
+    );
+    expect(setTicketsMax.status).toBe(200);
+    const settingsWhileActive = await call(ownerCookies, "GET", "/api/settings");
+    expect(settingsWhileActive.status).toBe(200);
+    expect(
+      (JSON.parse(settingsWhileActive.body) as { settings: { key: string; value: unknown }[] })
+        .settings,
+    ).toContainEqual(expect.objectContaining({ key: "tickets.maxPerPullRequest", value: 5 }));
+
     // Control task ticket resolution finds Tenant A's Linear config and isolates Tenant B (none).
     const resolvedA = await resolveRunTicketSettings({
       db: db as unknown as Parameters<typeof resolveRunTicketSettings>[0]["db"],
@@ -371,7 +403,7 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
     expect(resolvedB.tenantSecretUsed).toBe(false);
     expect(resolvedB.ticketSettings).toEqual({ provider: "none" });
 
-    // Remove Linear credential cleanly and ensure stale tickets.* overrides never break Cloud run config.
+    // Remove Linear credential cleanly: clears tickets.* overrides and keeps GET /api/settings 200 OK (no 409 Conflict).
     const linearRemoved = await call(
       ownerCookies,
       "POST",
@@ -383,6 +415,8 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
       tickets: { linear: { configured: false, status: "removed" } },
     });
     expect(ticketSecrets.map.has(`lgtmoose/cloud/tenants/${TENANT_A}/tickets/linear`)).toBe(false);
+    const settingsAfterRemove = await call(ownerCookies, "GET", "/api/settings");
+    expect(settingsAfterRemove.status).toBe(200);
     const afterRemove = await resolveRunTicketSettings({
       db: db as unknown as Parameters<typeof resolveRunTicketSettings>[0]["db"],
       tenantId: TENANT_A,
@@ -403,7 +437,7 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
       spend: { monthlyUsd: 300, perRepoMonthlyUsd: 75, overageCapUsd: 120 },
     });
 
-    // Member role updates block demoting the sole owner (409), allow promoting second member and then demoting first.
+    // Member role updates block demoting the sole owner (409), and live role changes apply immediately to active cookies.
     expect(
       (
         await call(ownerCookies, "POST", "/api/org/settings/members", {
@@ -417,14 +451,36 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
       role: "owner",
     });
     expect(promoteBob.status).toBe(200);
-    const demoteAlice = await call(ownerCookies, "POST", "/api/org/settings/members", {
+    // Bob's already-issued member cookie immediately acts as owner.
+    expect((await call(memberCookies, "GET", "/api/org/settings")).status).toBe(200);
+    expect(JSON.parse((await call(memberCookies, "GET", "/api/me")).body)).toMatchObject({
+      activeRole: "owner",
+      ownerOrgs: ["acme"],
+    });
+
+    const demoteAlice = await call(memberCookies, "POST", "/api/org/settings/members", {
       githubUserId: 501,
       role: "member",
     });
     expect(demoteAlice.status).toBe(200);
+    // Alice's already-issued owner cookie is immediately revoked from owner routes and GET /api/me.
+    expect((await call(ownerCookies, "GET", "/api/org/settings")).status).toBe(403);
     expect(
       (
         await call(ownerCookies, "POST", "/api/org/settings/members", {
+          githubUserId: 501,
+          role: "owner",
+        })
+      ).status,
+    ).toBe(403);
+    expect(JSON.parse((await call(ownerCookies, "GET", "/api/me")).body)).toMatchObject({
+      activeRole: "member",
+      ownerOrgs: [],
+    });
+
+    expect(
+      (
+        await call(memberCookies, "POST", "/api/org/settings/members", {
           githubUserId: 502,
           role: "member",
         })
@@ -445,7 +501,7 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
       jobPayload: { kind: "comment" },
       now: new Date("2026-12-14T15:00:00Z"),
     });
-    const usageRes = await call(ownerCookies, "GET", "/api/usage");
+    const usageRes = await call(memberCookies, "GET", "/api/usage");
     expect(usageRes.status).toBe(200);
     expect(JSON.parse(usageRes.body)).toMatchObject({
       spend: {

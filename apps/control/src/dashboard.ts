@@ -135,6 +135,8 @@ export interface MultiTenantAuth {
     githubRole: TenantRole;
     now: Date;
   }): Promise<TenantRole>;
+  /** Looks up current live `dashboardRole` for `(tenantId, githubUserId)` so promotions/demotions apply immediately to active sessions. */
+  effectiveMemberRole?(tenantId: string, githubUserId: number): Promise<TenantRole | undefined>;
 }
 
 export type TenantScopedDeps = Partial<
@@ -708,11 +710,17 @@ async function resolveActiveTenant(
     return { ok: false, response: json(403, { error: "forbidden tenant" }) };
   }
 
+  let resolvedRole: TenantRole = grant.r;
+  if (session.userId !== undefined && deps.multiTenantAuth?.effectiveMemberRole !== undefined) {
+    const liveRole = await deps.multiTenantAuth.effectiveMemberRole(grant.id, session.userId);
+    if (liveRole !== undefined) resolvedRole = liveRole;
+  }
+
   if (deps.multiTenantAuth?.isTenantActive !== undefined) {
     const active = await deps.multiTenantAuth.isTenantActive(grant.id);
     if (!active) {
       const canReadPurged =
-        grant.r === "owner" &&
+        resolvedRole === "owner" &&
         isDeletionStatusReadRoute(request.method, request.path) &&
         (await (deps.tenantDeps?.(grant.id).deletions ?? deps.deletions)?.getDeletion())?.status ===
           "purged";
@@ -725,12 +733,12 @@ async function resolveActiveTenant(
   const activeTenant: AuthorizedTenantGrant = {
     tenantId: grant.id,
     login: grant.l,
-    role: grant.r,
+    role: resolvedRole,
   };
   const tenants = parsed.data.t.map((entry) => ({
     tenantId: entry.id,
     login: entry.l,
-    role: entry.r,
+    role: entry.id === grant.id ? resolvedRole : entry.r,
   }));
   return {
     ok: true,
@@ -779,9 +787,18 @@ async function handleTenantSwitch(
     }
   }
 
+  let resolvedRole: TenantRole = nextGrant.r;
+  if (session.userId !== undefined && deps.multiTenantAuth?.effectiveMemberRole !== undefined) {
+    const liveRole = await deps.multiTenantAuth.effectiveMemberRole(nextGrant.id, session.userId);
+    if (liveRole !== undefined) resolvedRole = liveRole;
+  }
+
   const nextCookiePayload: TenantCookiePayload = {
     ...tenantContext.cookie,
     a: nextGrant.id,
+    t: tenantContext.cookie.t.map((entry) =>
+      entry.id === nextGrant.id ? { ...entry, r: resolvedRole } : entry,
+    ),
   };
   const signedCookie = sign(await deps.signingKey(), nextCookiePayload);
   const maxAge = Math.max(
@@ -791,15 +808,18 @@ async function handleTenantSwitch(
   const tenant: AuthorizedTenantGrant = {
     tenantId: nextGrant.id,
     login: nextGrant.l,
-    role: nextGrant.r,
+    role: resolvedRole,
   };
+  const nextTenants = tenantContext.tenants.map((entry) =>
+    entry.tenantId === nextGrant.id ? { ...entry, role: resolvedRole } : entry,
+  );
   return json(
     200,
     {
       activeTenantId: nextGrant.id,
-      activeRole: nextGrant.r,
+      activeRole: resolvedRole,
       tenant,
-      tenants: tenantContext.tenants,
+      tenants: nextTenants,
     },
     [setCookie(TENANT_COOKIE, signedCookie, maxAge)],
   );

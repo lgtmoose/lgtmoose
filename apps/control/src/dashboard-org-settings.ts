@@ -453,6 +453,7 @@ export function drizzleOrgSettingsService(deps: DrizzleOrgSettingsServiceDeps): 
     async removeLinearTicket(context) {
       const denied = requireOwner(context);
       if (denied !== undefined) return denied;
+      const now = clock();
       const existing = await getTenantTicketCredential(deps.db, tenantId, "linear");
       if (deps.ticketSecrets !== undefined) {
         await deps.ticketSecrets.remove(
@@ -461,8 +462,21 @@ export function drizzleOrgSettingsService(deps: DrizzleOrgSettingsServiceDeps): 
       }
       await removeTenantTicketCredential(deps.db, tenantId, {
         updatedBy: context.session.login,
-        now: clock(),
+        now,
       });
+      if (deps.settings !== undefined) {
+        const stored = await deps.settings.list();
+        for (const row of stored) {
+          if (row.key.startsWith("tickets.")) {
+            await deps.settings.change(
+              row.key,
+              undefined,
+              { login: context.session.login, source: "session" },
+              () => undefined,
+            );
+          }
+        }
+      }
       deps.log("org settings linear credential removed", { tenantId });
       return json(200, await buildState(context));
     },
