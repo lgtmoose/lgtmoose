@@ -46,12 +46,14 @@ export type DriveOutcome = "finished" | "retry" | "lost";
  * again. Then it still tells the queue how the turn ended, and the queue decides: if the lease
  * held after all, the queue acts on it as below; if not, the turn isn't touched.
  *
- * A turn that returns is finished whatever its result, except `gave-up`: a failure already
- * replaced the working message with a notice, so running it again would answer twice. A turn that
- * throws failed before its working message was posted (`runChatTurn` throws only from the asker
- * check, a notice it posts in place of the turn, or its first post), so it is retried. A turn that
- * returns `gave-up` is retried too: it posted no answer, only a notice that it stopped. Either is
- * finished instead when it was stopped meanwhile, which drops it.
+ * A turn that returns is finished whatever its result (a failure already replaced the working
+ * message with a notice, so running it again would answer twice), except `gave-up`, below. A turn
+ * that throws failed before its working message was posted (`runChatTurn` throws only from the
+ * asker check, a notice it posts in place of the turn, or its first post), so it is retried. A
+ * turn that returns `gave-up` is retried too: it posted no answer, only a notice that it stopped.
+ * Either is finished instead when a heartbeat said it was stopped, which drops it. A stop this
+ * worker didn't hear of (its heartbeats were failing) makes the retry fail, so the outcome is
+ * `lost`, and the queue drops the stopped turn once its lease runs out.
  * Every call to the queue names this start (`attempt`), so it can't end a later start of the turn.
  *
  * Aborting is all a worker can do: a run that already posted keeps what it posted. A lease given
