@@ -892,6 +892,12 @@ export const dispatchedExecutions = pgTable(
      * doesn't do them, but a push that stops it carries them on.
      */
     mergedRequest: jsonb("merged_request"),
+    /** Normalized review units reserved from `tenant_pool_allowances` for this execution (`NIC-1565`). */
+    poolReservedUnits: numeric("pool_reserved_units", { precision: 12, scale: 4 }),
+    /** Billing period (`YYYY-MM`) from which `poolReservedUnits` was debited (`NIC-1565`). */
+    poolBillingPeriod: text("pool_billing_period"),
+    /** Idempotency timestamp ensuring this execution's pool reservation is settled/released once (`NIC-1565`). */
+    poolSettledAt: timestamp("pool_settled_at", { withTimezone: true }),
     /** When the dispatcher stopped it, or found it had already ended. */
     stoppedAt: timestamp("stopped_at", { withTimezone: true }),
     createdAt: createdAt(),
@@ -1516,5 +1522,103 @@ export const tenantByoCredentials = pgTable(
   (t) => [
     uniqueIndex("tenant_byo_credentials_tenant_kind_key").on(t.tenantId, t.kind),
     index("tenant_byo_credentials_tenant_status_idx").on(t.tenantId, t.status),
+  ],
+);
+
+/**
+ * Per-tenant monthly review-unit allowance, working-day burst bucket, and concurrency/fairness
+ * limits for the Cloud pooled priority queue (`NIC-1565`).
+ */
+export const tenantPoolAllowances = pgTable(
+  "tenant_pool_allowances",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
+    /** UTC calendar billing month (`YYYY-MM`). */
+    billingPeriod: text("billing_period").notNull(),
+    monthlyUnitsLimit: numeric("monthly_units_limit", { precision: 12, scale: 4 }).notNull(),
+    monthlyUnitsUsed: numeric("monthly_units_used", { precision: 12, scale: 4 })
+      .notNull()
+      .default("0"),
+    monthlyUnitsReserved: numeric("monthly_units_reserved", { precision: 12, scale: 4 })
+      .notNull()
+      .default("0"),
+    burstBucketCapacity: numeric("burst_bucket_capacity", { precision: 12, scale: 4 }).notNull(),
+    burstBucketAvailable: numeric("burst_bucket_available", { precision: 12, scale: 4 }).notNull(),
+    /** UTC date (`YYYY-MM-DD`) of the most recent working-day burst bucket refill. */
+    burstDay: date("burst_day", { mode: "string" }).notNull(),
+    maxConcurrentRuns: integer("max_concurrent_runs").notNull().default(4),
+    perRepoDailyLimit: numeric("per_repo_daily_limit", { precision: 12, scale: 4 }),
+    perPersonDailyLimit: numeric("per_person_daily_limit", { precision: 12, scale: 4 }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [uniqueIndex("tenant_pool_allowances_tenant_period_key").on(t.tenantId, t.billingPeriod)],
+);
+
+/**
+ * Daily per-repository and per-person fair-share review-unit usage counters (`NIC-1565`).
+ */
+export const tenantPoolSubUsage = pgTable(
+  "tenant_pool_sub_usage",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
+    usageDay: date("usage_day", { mode: "string" }).notNull(),
+    scopeKind: text("scope_kind", { enum: ["repo", "person"] }).notNull(),
+    scopeKey: text("scope_key").notNull(),
+    unitsUsed: numeric("units_used", { precision: 12, scale: 4 }).notNull().default("0"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("tenant_pool_sub_usage_key").on(t.tenantId, t.usageDay, t.scopeKind, t.scopeKey),
+  ],
+);
+
+/**
+ * 4-lane FIFO priority queue for Cloud review jobs deferred by allowance, burst bucket, or
+ * concurrency caps (`NIC-1565`):
+ * - Lane 1: human `@lgtmoose` commands
+ * - Lane 2: first PR reviews
+ * - Lane 3: re-reviews / incremental pushes
+ * - Lane 4: bot PRs
+ */
+export const priorityReviewQueue = pgTable(
+  "priority_review_queue",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
+    lane: integer("lane").notNull(),
+    seq: bigserial("seq", { mode: "number" }).notNull(),
+    status: text("status", { enum: ["queued", "dispatched", "canceled"] })
+      .notNull()
+      .default("queued"),
+    installationId: integer("installation_id").notNull(),
+    repo: text("repo").notNull(),
+    prNumber: integer("pr_number").notNull(),
+    headSha: text("head_sha").notNull(),
+    actor: text("actor").notNull(),
+    botActor: boolean("bot_actor").notNull().default(false),
+    deliveryId: text("delivery_id").notNull(),
+    estimatedUnits: numeric("estimated_units", { precision: 12, scale: 4 })
+      .notNull()
+      .default("1.0000"),
+    jobPayload: jsonb("job_payload").$type<Record<string, unknown>>().notNull(),
+    checkRunId: bigint("check_run_id", { mode: "number" }),
+    checkRunTitle: text("check_run_title"),
+    estimatedStartAt: timestamp("estimated_start_at", { withTimezone: true }),
+    lastEtaUpdatedAt: timestamp("last_eta_updated_at", { withTimezone: true }),
+    dispatchedAt: timestamp("dispatched_at", { withTimezone: true }),
+    canceledReason: text("canceled_reason"),
+    enqueuedAt: timestamp("enqueued_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("priority_review_queue_drain_idx").on(t.tenantId, t.status, t.lane, t.seq),
+    index("priority_review_queue_pr_idx").on(t.tenantId, t.repo, t.prNumber, t.status),
+    uniqueIndex("priority_review_queue_active_dedupe_key")
+      .on(t.tenantId, t.repo, t.prNumber, t.headSha, t.lane)
+      .where(sql`${t.status} = 'queued'`),
   ],
 );

@@ -34,6 +34,9 @@ import {
   readSettingOverrides,
   recordActiveContributors,
   reviewRuns,
+  settleExecutionPoolReservationInTx,
+  settleRunPoolReservation,
+  settleRunPoolReservationInTx,
   tenants,
   tenantUsageRollups,
   withTenant,
@@ -505,12 +508,22 @@ export function drizzleRunStore(
       });
     },
     async recordBatchCredentials(runId, batches) {
-      await replaceBatchUsage(
-        db as unknown as Database,
-        runId,
-        batchUsageRows(runId, batches, tenantId),
+      const rows = batchUsageRows(runId, batches, tenantId);
+      await replaceBatchUsage(db as unknown as Database, runId, rows, tenantId);
+      const poolUnits = rows.reduce((sum, row) => {
+        const details = row.details as
+          { billingSource?: string; isByo?: boolean } | null | undefined;
+        if (row.personId != null || details?.billingSource === "byo" || details?.isByo === true) {
+          return sum;
+        }
+        return sum + Number(row.reviewUnits ?? 0);
+      }, 0);
+      await settleRunPoolReservation(db as unknown as Database, {
         tenantId,
-      );
+        runId,
+        actualUnits: poolUnits,
+        now: now(),
+      });
     },
     async recordActiveContributors(repo, contributors, at) {
       await recordActiveContributors(db, {
@@ -568,6 +581,13 @@ export function drizzleRunStore(
         // The PR's record is the newest posted run's: an older run that finished posting later
         // (stopped mid-post, say) leaves it to the newer one.
         await recordOnPr(tx, run, result, now, tenantId);
+        // Settles with 0 only when no batches ran (e.g. quiet/skipped); no-op if already settled above.
+        await settleRunPoolReservationInTx(tx as unknown as Database, {
+          tenantId,
+          runId,
+          actualUnits: 0,
+          now: now(),
+        });
       });
     },
     async coverRun(runId, result) {
@@ -587,6 +607,12 @@ export function drizzleRunStore(
           .returning({ runId: reviewRuns.id, pullRequestId: reviewRuns.pullRequestId });
         if (run === undefined) throw new Error(`No review run ${runId}.`);
         if (result.pr !== undefined) await recordOnPr(tx, run, result.pr, now, tenantId);
+        await settleRunPoolReservationInTx(tx as unknown as Database, {
+          tenantId,
+          runId,
+          actualUnits: 0,
+          now: now(),
+        });
       });
     },
     async newerRunPosted(run) {
@@ -605,6 +631,12 @@ export function drizzleRunStore(
               inArray(reviewRuns.status, ["queued", "running"]),
             ),
           );
+        await settleExecutionPoolReservationInTx(tx as unknown as Database, {
+          tenantId,
+          executionArn,
+          actualUnits: 0,
+          now: now(),
+        });
       });
     },
     async recordShadow(runId, shadow) {
@@ -628,6 +660,12 @@ export function drizzleRunStore(
               inArray(reviewRuns.status, ["queued", "running"]),
             ),
           );
+        await settleRunPoolReservationInTx(tx as unknown as Database, {
+          tenantId,
+          runId,
+          actualUnits: 0,
+          now: now(),
+        });
       });
     },
     async turnAwayRun(runId, reason, job) {
@@ -650,6 +688,12 @@ export function drizzleRunStore(
               inArray(reviewRuns.status, ["queued", "running"]),
             ),
           );
+        await settleRunPoolReservationInTx(tx as unknown as Database, {
+          tenantId,
+          runId,
+          actualUnits: 0,
+          now: now(),
+        });
       });
     },
     async automaticReviews(repo, number) {

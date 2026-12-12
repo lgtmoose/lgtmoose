@@ -221,15 +221,15 @@ describe("postgresSpend", () => {
   }, 60_000);
 
   it("adds the review columns empty, so rows from before average as they did (NIC-1672)", async () => {
-    // Migrate to 0056, settle a row the old way, then apply the rest.
-    const before = mkdtempSync(join(tmpdir(), "lgtmoose-pre0057-"));
+    // Migrate to 0057, settle a row the old way, then apply the rest.
+    const before = mkdtempSync(join(tmpdir(), "lgtmoose-pre0058-"));
     try {
       cpSync(MIGRATIONS_FOLDER, before, { recursive: true });
       const journalPath = join(before, "meta", "_journal.json");
       const journal = JSON.parse(readFileSync(journalPath, "utf8")) as {
         entries: { tag: string }[];
       };
-      journal.entries = journal.entries.filter((entry) => Number(entry.tag.slice(0, 4)) <= 56);
+      journal.entries = journal.entries.filter((entry) => Number(entry.tag.slice(0, 4)) <= 57);
       writeFileSync(journalPath, JSON.stringify(journal, null, 2));
       const fresh = drizzle(new PGlite({ extensions: { vector } }));
       await migrate(fresh, { migrationsFolder: before });

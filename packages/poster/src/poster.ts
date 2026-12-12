@@ -4,7 +4,9 @@ import {
   CHECK_NAME,
   annotationPages,
   checkOutput,
+  queuedCheckExternalId,
   type CheckRunInput,
+  type QueuedCheckRunInput,
 } from "./check-run.js";
 import { GitHubError, repoPath, type GitHubClient, type PullRef } from "./github.js";
 import { GITHUB_BODY_LIMIT } from "./format.js";
@@ -40,6 +42,8 @@ export interface Poster {
   submitReview(pull: PullRef, commitId: string, payload: ReviewPayload): Promise<PostedReview>;
   /** Starts the check run (in progress) and returns its ID, to complete with `completeCheckRun`. */
   startCheckRun(pull: PullRef, headSha: string): Promise<number | undefined>;
+  /** Creates or updates a queued/in-progress check run in place with live lane/position/ETA. */
+  upsertQueuedCheckRun(pull: PullRef, input: QueuedCheckRunInput): Promise<number | undefined>;
   /** Completes (or creates, without `existingId`) the check run with its conclusion and annotations. */
   completeCheckRun(pull: PullRef, input: CheckRunInput): Promise<number | undefined>;
   /**
@@ -289,23 +293,74 @@ export class GitHubPoster implements Poster {
     return run.id;
   }
 
+  async upsertQueuedCheckRun(pull: PullRef, input: QueuedCheckRunInput): Promise<number> {
+    const externalId = input.externalId ?? queuedCheckExternalId(input.headSha);
+    const fields = {
+      status: input.status ?? "queued",
+      external_id: externalId,
+      output: checkOutput(input, []),
+    };
+    let runId = input.existingId;
+    if (runId !== undefined) {
+      try {
+        const updated = await this.github.request<{ id: number }>(
+          "PATCH",
+          `${repoPath(pull)}/check-runs/${runId}`,
+          fields,
+        );
+        return updated.id;
+      } catch (error) {
+        if (!isStatus(error, 404)) throw error;
+        runId = undefined;
+      }
+    }
+    const existing = await this.findCheckRun(pull, input.headSha, externalId);
+    if (existing !== undefined) {
+      const updated = await this.github.request<{ id: number }>(
+        "PATCH",
+        `${repoPath(pull)}/check-runs/${existing.id}`,
+        fields,
+      );
+      return updated.id;
+    }
+    const created = await this.github.request<{ id: number }>(
+      "POST",
+      `${repoPath(pull)}/check-runs`,
+      {
+        name: CHECK_NAME,
+        head_sha: input.headSha,
+        ...fields,
+      },
+    );
+    return created.id;
+  }
+
   async completeCheckRun(pull: PullRef, input: CheckRunInput): Promise<number> {
     const pages = annotationPages(input.annotations);
     let runId = input.existingId;
     let sent = 0;
+    let adoptedQueued = false;
     if (runId === undefined && input.externalId !== undefined) {
       // Created by an earlier attempt: carry on from the annotations it got in. GitHub
       // counts them, and every page but the last is full, so the count says how many pages.
-      const existing = await this.findCheckRun(pull, input.headSha, input.externalId);
+      const runs = await this.checkRuns(pull, input.headSha);
+      const existing = runs.find((run) => run.external_id === input.externalId);
       if (existing !== undefined) {
         runId = existing.id;
         sent = Math.ceil((existing.output?.annotations_count ?? 0) / ANNOTATIONS_PER_REQUEST);
         if (sent >= pages.length) return existing.id;
+      } else {
+        const queued = runs.find((run) => run.external_id === queuedCheckExternalId(input.headSha));
+        if (queued !== undefined) {
+          runId = queued.id;
+          adoptedQueued = true;
+        }
       }
     }
     const fields = {
       status: "completed",
       conclusion: input.conclusion,
+      ...(adoptedQueued && input.externalId !== undefined ? { external_id: input.externalId } : {}),
       ...(input.detailsUrl === undefined ? {} : { details_url: input.detailsUrl }),
       output: checkOutput(input, pages[sent] ?? []),
     };
