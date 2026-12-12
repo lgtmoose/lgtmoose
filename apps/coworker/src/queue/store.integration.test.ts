@@ -3,7 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { TurnJob } from "../contracts/index.js";
-import { createTurnQueue, runMigrations, type TurnQueue } from "./index.js";
+import { createTurnQueue, pruneTurnQueue, runMigrations, type TurnQueue } from "./index.js";
 import { SCHEDULE_LOCK } from "./store.js";
 
 /**
@@ -197,5 +197,45 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     await expect(
       queue.enqueue({ ...turn("m1", 1), text: "hi" } as unknown as TurnJob, "Ev1"),
     ).rejects.toThrow();
+  });
+
+  it("prunes finished jobs after a week and dedupe keys after two days, and nothing open", async () => {
+    // One job in each state, in its own thread; all but `new-done` were queued 8 days ago.
+    const states = ["done", "dropped", "failed", "queued", "running", "interrupted"];
+    for (const [index, state] of states.entries()) {
+      await queue.enqueue(
+        turn(`old-${state}`, index, { threadId: `${index}00.1` }),
+        `Ev-old-${state}`,
+      );
+    }
+    await queue.enqueue(turn("new-done", 9, { threadId: "900.1" }), "Ev-new-done");
+    await pool.query(
+      `update coworker_turn_jobs set state = substring(message_id from 5),
+         enqueued_at = now() - interval '8 days'
+       where message_id like 'old-%'`,
+    );
+    await pool.query(`update coworker_turn_jobs set state = 'done' where message_id = 'new-done'`);
+    await pool.query(
+      `update coworker_turn_job_keys set created_at = now() - interval '3 days'
+       where key like '%old-%'`,
+    );
+    const result = await pruneTurnQueue(pool, { now: new Date(), batchSize: 1 });
+    const jobs = await pool.query<{ message_id: string }>(
+      "select message_id from coworker_turn_jobs order by message_id",
+    );
+    expect(jobs.rows.map((row) => row.message_id)).toEqual([
+      "new-done",
+      "old-interrupted",
+      "old-queued",
+      "old-running",
+    ]);
+    expect(result).toEqual({ jobs: 3, keys: 12 });
+    // An old event's retry is queued again once its key is gone; a new one's is still dropped.
+    expect(await queue.enqueue(turn("old-done", 0, { threadId: "000.1" }), "Ev-old-done")).toBe(
+      "queued",
+    );
+    expect(await queue.enqueue(turn("new-done", 9, { threadId: "900.1" }), "Ev-new-done")).toBe(
+      "duplicate",
+    );
   });
 });

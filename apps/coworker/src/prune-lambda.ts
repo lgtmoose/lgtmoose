@@ -2,19 +2,21 @@ import { coworkerSchema } from "@lgtmoose/config";
 
 import { awsDeps, openDatabase, readRequiredSecret, type DeployedDeps } from "./deployed.js";
 import { pruneGatewayRecords, type PruneResult } from "./gateway/index.js";
+import { pruneTurnQueue, type TurnQueuePruneResult } from "./queue/index.js";
 
 export interface PruneDeps extends DeployedDeps {
   now(): Date;
 }
 
 /**
- * The daily prune (NIC-1425): deletes the tool gateway's expired runs and audit rows older than
- * `coworker.auditRetentionDays` (`pruneGatewayRecords`). It runs on a schedule; a failure throws,
+ * The daily prune (NIC-1425, NIC-1629): deletes the tool gateway's expired runs and audit rows
+ * older than `coworker.auditRetentionDays` (`pruneGatewayRecords`), then the turn queue's finished
+ * jobs and old dedupe keys (`pruneTurnQueue`). It runs on a schedule; a failure throws,
  * so Lambda retries the run and its error metric counts it, and tomorrow's run deletes what this
  * one left. Each run opens and closes its own pool.
  */
 export function createPruneHandler(deps: PruneDeps) {
-  return async (): Promise<PruneResult> => {
+  return async (): Promise<PruneResult & { turnQueue: TurnQueuePruneResult }> => {
     const env = deps.env;
     const databaseArn = env.COWORKER_DATABASE_SECRET_ARN;
     const database = env.COWORKER_DATABASE_NAME;
@@ -31,8 +33,10 @@ export function createPruneHandler(deps: PruneDeps) {
       database,
     );
     try {
-      const result = await pruneGatewayRecords(pool, { now: deps.now(), auditRetentionDays });
-      console.log("coworker: pruned the tool gateway's records", result);
+      const now = deps.now();
+      const gateway = await pruneGatewayRecords(pool, { now, auditRetentionDays });
+      const result = { ...gateway, turnQueue: await pruneTurnQueue(pool, { now }) };
+      console.log("coworker: pruned old records", result);
       return result;
     } finally {
       await pool.end();

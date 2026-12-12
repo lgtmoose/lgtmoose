@@ -6,7 +6,7 @@ import { createPruneHandler, type PruneDeps } from "./prune-lambda.js";
 
 const now = new Date("2027-01-04T09:00:00.000Z");
 
-function deps(config: unknown, deleted: number[] = [3, 7]) {
+function deps(config: unknown, deleted: number[] = [3, 7, 4, 9]) {
   const statements: { sql: string; before: Date }[] = [];
   let ended = false;
   const remaining = [...deleted];
@@ -38,14 +38,22 @@ function deps(config: unknown, deleted: number[] = [3, 7]) {
 }
 
 describe("createPruneHandler", () => {
-  it("deletes expired runs and audit rows past the configured retention, then closes its pool", async () => {
+  it("deletes expired runs, audit rows past the configured retention and old queue rows, then closes its pool", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const { all, statements, ended } = deps({ auditRetentionDays: 30 });
-    await expect(createPruneHandler(all)()).resolves.toEqual({ runs: 3, auditRows: 7 });
+    await expect(createPruneHandler(all)()).resolves.toEqual({
+      runs: 3,
+      auditRows: 7,
+      turnQueue: { jobs: 4, keys: 9 },
+    });
     expect(statements.map((s) => s.sql)).toEqual([
       "delete from coworker_runs",
       "delete from coworker_tool_audit",
+      "delete from coworker_turn_jobs",
+      "delete from coworker_turn_job_keys",
     ]);
+    expect(statements[2]?.before).toEqual(new Date("2026-12-28T09:00:00.000Z"));
+    expect(statements[3]?.before).toEqual(new Date("2027-01-02T09:00:00.000Z"));
     expect(statements[0]?.before).toEqual(now);
     expect(statements[1]?.before).toEqual(new Date("2026-12-05T09:00:00.000Z"));
     expect(ended()).toBe(true);
