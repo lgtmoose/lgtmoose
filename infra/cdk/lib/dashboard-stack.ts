@@ -469,21 +469,23 @@ export class DashboardStack extends Stack {
       },
     });
 
-    const welcomePathFn = new CloudFrontFunction(this, "WelcomePathRewrite", {
-      comment: "Rewrites /welcome to /index.html for self-serve Cloud onboarding SPA entry.",
-      runtime: FunctionRuntime.JS_2_0,
-      code: FunctionCode.fromInline(
-        [
-          "function handler(event) {",
-          "  var req = event.request;",
-          '  if (req.uri === "/welcome" || req.uri === "/welcome/") {',
-          '    req.uri = "/index.html";',
-          "  }",
-          "  return req;",
-          "}",
-        ].join("\n"),
-      ),
-    });
+    const welcomePathFn = multiTenant
+      ? new CloudFrontFunction(this, "WelcomePathRewrite", {
+          comment: "Rewrites /welcome to /index.html for self-serve Cloud onboarding SPA entry.",
+          runtime: FunctionRuntime.JS_2_0,
+          code: FunctionCode.fromInline(
+            [
+              "function handler(event) {",
+              "  var req = event.request;",
+              '  if (req.uri === "/welcome" || req.uri === "/welcome/") {',
+              '    req.uri = "/index.html";',
+              "  }",
+              "  return req;",
+              "}",
+            ].join("\n"),
+          ),
+        })
+      : undefined;
 
     this.distribution = new Distribution(this, "Distribution", {
       comment: "LGTMoose dashboard",
@@ -498,12 +500,16 @@ export class DashboardStack extends Stack {
         allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
         cachePolicy: CachePolicy.CACHING_OPTIMIZED,
         responseHeadersPolicy: headers,
-        functionAssociations: [
-          {
-            eventType: FunctionEventType.VIEWER_REQUEST,
-            function: welcomePathFn,
-          },
-        ],
+        ...(welcomePathFn === undefined
+          ? {}
+          : {
+              functionAssociations: [
+                {
+                  eventType: FunctionEventType.VIEWER_REQUEST,
+                  function: welcomePathFn,
+                },
+              ],
+            }),
       },
       additionalBehaviors: {
         "/api/*": {
