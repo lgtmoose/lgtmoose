@@ -3,7 +3,7 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HARNESS_SETUP_TIMEOUT_MS } from "@lgtmoose/config";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { z } from "zod";
 import { HarnessError } from "../harness.js";
 import type * as Process from "../process.js";
@@ -118,15 +118,19 @@ describe("ClaudeCodeHarness", () => {
     ]);
     const setup = vi.mocked(prepareClaudeSession);
     const real = setup.getMockImplementation()!;
-    // Setting up the run's home is slow.
+    // The clock stands still except while setup runs, which takes half the time limit, so the
+    // test doesn't depend on how fast the machine is.
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    onTestFinished(() => clock.mockRestore());
     setup.mockImplementationOnce(async (...args) => {
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      now += 5_000;
       return real(...args);
     });
     const result = await run(harness);
     expect(result.output).toEqual({ findings: [] });
-    // Without the setup's half second taken off.
-    expect(vi.mocked(runProcess).mock.lastCall![0].timeoutMs).toBeGreaterThan(9_600);
+    // The whole limit, with none of setup's time taken off.
+    expect(vi.mocked(runProcess).mock.lastCall![0].timeoutMs).toBe(10_000);
   });
 
   it("fails as timeout when setup passes its own limit", async () => {
