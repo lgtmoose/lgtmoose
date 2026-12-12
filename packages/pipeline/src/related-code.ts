@@ -12,9 +12,35 @@ const addedLines = (file: FileDiff) =>
   );
 
 /**
+ * The head line where each deleted line was (the next line on the head side, or the last one
+ * at a hunk's end): only the lines `deletedSinceLastReview` lists, or every deleted line when
+ * the file has no such list (it's read whole).
+ */
+function deletedAt(file: FileDiff): number[] {
+  const wanted = file.deletedSinceLastReview;
+  const at: number[] = [];
+  for (const hunk of file.hunks) {
+    let pending = false;
+    let last = hunk.newStart;
+    for (const line of hunk.lines) {
+      if (line.kind === "del") {
+        pending ||= wanted === undefined || wanted.includes(line.oldLine ?? 0);
+        continue;
+      }
+      last = line.newLine ?? last;
+      if (pending) at.push(last);
+      pending = false;
+    }
+    if (pending) at.push(last);
+  }
+  return at;
+}
+
+/**
  * Related code (NIC-1657) for each batch, by batch index: on an incremental review
  * with `review.related_code` on, the functions in the reviewed files that the lines changed since
- * the last review call, or that call the functions they changed (`relatedFunctions`), each in
+ * the last review call, or that call the functions they changed or deleted lines from
+ * (`relatedFunctions`), each in
  * the batch that has its file. A file reviewed whole on an incremental run (never reviewed, or
  * its earlier commit is gone) counts all its added lines as changed. Only files read in full
  * take part. Empty on a full review or with the setting off.
@@ -54,6 +80,7 @@ export async function relatedCodeByBatch(
       path: file.path,
       lines: textOf.get(file.path) ?? [],
       changed: file.changedSinceLastReview ?? addedLines(file),
+      deleted: deletedAt(file),
     })),
   );
   for (const fn of related) {

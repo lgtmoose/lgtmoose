@@ -14,6 +14,11 @@ export interface RelatedSource {
   lines: readonly string[];
   /** 1-based head lines the push changed. */
   changed: readonly number[];
+  /**
+   * 1-based head lines next to lines the push deleted. The function holding one changed, but
+   * the line's own words aren't calls.
+   */
+  deleted?: readonly number[];
 }
 
 /** A function to re-read: `called` by changed code, or a `caller` of a changed function. */
@@ -31,6 +36,12 @@ export const RELATED_CODE_LIMITS = { functions: 20, lines: 400 } as const;
 
 type Definition = Omit<RelatedFunction, "reason">;
 
+/** Words that open a block with `(…)` but aren't function names. */
+const BLOCK_KEYWORDS = new Set(
+  "if elif for foreach while switch catch except with using lock synchronized when match unless until".split(
+    " ",
+  ),
+);
 /** Words that open a block but aren't functions, or come before a call. */
 const KEYWORDS = new Set(
   "if else elif for foreach while do switch case catch except try finally with using lock return await yield new throw typeof sizeof delete when match synchronized unless until select defer go".split(
@@ -67,7 +78,9 @@ function signatureName(lines: readonly string[], index: number): string | undefi
   const match = SIGNATURE_FORM.exec(line);
   if (match === null) return undefined;
   const modifiers = (match[1] ?? "").trim().split(/\s+/);
-  if (modifiers.some((word) => KEYWORDS.has(word))) return undefined;
+  if (modifiers.some((word) => KEYWORDS.has(word)) || BLOCK_KEYWORDS.has(match[2] ?? "")) {
+    return undefined;
+  }
   const text = line.trim();
   const opens =
     /\).*\{$/.test(text) ||
@@ -98,7 +111,8 @@ function nameAt(lines: readonly string[], index: number): string | undefined {
   // A callback such as `describe("…", () => {` opens a block but defines nothing.
   if (assigned === undefined && line.includes("=>")) return undefined;
   const name = KEYWORD_FORM.exec(line)?.[1] ?? assigned ?? signatureName(lines, index);
-  if (name === undefined || name.length < MIN_NAME || KEYWORDS.has(name)) return undefined;
+  // Only a bare signature is checked against keywords (above): `fn new` is a function.
+  if (name === undefined || name.length < MIN_NAME) return undefined;
   return name;
 }
 
@@ -165,13 +179,15 @@ export function relatedFunctions(
   for (const source of sources) {
     const defs = functionsIn(source.lines).map((def) => ({ ...def, path: source.path }));
     definitions.push(...defs);
-    for (const line of source.changed) {
-      for (const word of words(source.lines[line - 1] ?? "")) changedWords.add(word);
+    for (const line of [...source.changed, ...(source.deleted ?? [])]) {
       const holders = defs.filter((def) => def.start <= line && line <= def.end);
       for (const def of holders) holdsChange.add(def);
       // The innermost function holding the line is the one it changed.
       const innermost = holders.at(-1);
       if (innermost !== undefined) changedNames.add(innermost.name);
+    }
+    for (const line of source.changed) {
+      for (const word of words(source.lines[line - 1] ?? "")) changedWords.add(word);
     }
   }
   const linesOf = new Map(sources.map((source) => [source.path, source.lines]));

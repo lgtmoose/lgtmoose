@@ -69,6 +69,36 @@ describe("functionsIn", () => {
       { name: "save", start: 5, end: 6 },
     ]);
   });
+
+  it("finds functions named like keywords, but not control statements", () => {
+    const lines = [
+      "fn new() -> Self {", // 1
+      "    Self {}", // 2
+      "}", // 3
+      "pub fn delete(id: u64) {", // 4
+      "    drop(id);", // 5
+      "}", // 6
+      "class Store {", // 7
+      "  async delete(id) {", // 8
+      "    if (id) {", // 9
+      "      for (const x of xs) {", // 10
+      "        while (x) {", // 11
+      "          x--;", // 12
+      "        }", // 13
+      "      }", // 14
+      "    }", // 15
+      "  }", // 16
+      "}", // 17
+      "def select(rows):", // 18
+      "    return rows", // 19
+    ];
+    expect(functionsIn(lines)).toEqual([
+      { name: "new", start: 1, end: 3 },
+      { name: "delete", start: 4, end: 6 },
+      { name: "delete", start: 8, end: 16 },
+      { name: "select", start: 18, end: 19 },
+    ]);
+  });
 });
 
 describe("relatedFunctions", () => {
@@ -122,6 +152,13 @@ describe("relatedFunctions", () => {
       lines: 10,
     });
     expect(fewLines.map((fn) => fn.name)).toEqual(["helper0", "helper1", "helper2"]);
+  });
+
+  it("counts a function a push only deleted lines from as changed", () => {
+    // A line deleted just before line 8 of `price`: its callers are re-read, nothing it calls.
+    expect(relatedFunctions([{ path: "cart.ts", lines: ts, changed: [], deleted: [8] }])).toEqual([
+      { path: "cart.ts", name: "total", start: 3, end: 5, reason: "caller" },
+    ]);
   });
 
   it("finds nothing when no line changed", () => {

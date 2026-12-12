@@ -1864,14 +1864,30 @@ describe("related code on incremental reviews (NIC-1657)", () => {
     "export function receipt(items: Item[]): string {", // 11
     "  return `Total: ${total(items)}`;", // 12
     "}", // 13
+    "", // 14
+    "export function authorize(user: User): boolean {", // 15
+    "  if (user.banned) return false;", // 16
+    "  return user.active;", // 17
+    "}", // 18
+    "", // 19
+    "export function checkout(user: User, items: Item[]): number {", // 20
+    '  if (!authorize(user)) throw new Error("denied");', // 21
+    "  return total(items);", // 22
+    "}", // 23
     "",
   ].join("\n");
 
   let dirs = 0;
   const checkoutDir = () => join(root, `related-${dirs++}`);
 
-  /** The PR edits `receipt`, is reviewed, then a push changes `price`, which `total` calls. */
-  async function pushedAfterReview(relatedCode = true) {
+  /**
+   * The PR edits `receipt` and is reviewed, then `push` edits it again: by default, it changes
+   * `price`, which `total` calls.
+   */
+  async function pushedAfterReview(
+    relatedCode = true,
+    push = (pr: string) => pr.replace("item.cents;", "item.cents * item.quantity;"),
+  ) {
     await git(work, "checkout", "--quiet", "main");
     baseSha = await commit(
       {
@@ -1903,10 +1919,7 @@ describe("related code on incremental reviews (NIC-1657)", () => {
       depth: "full" as const,
       reviewedAt: lastReviewed,
     }));
-    headSha = await commit(
-      { "src/cart.ts": pr.replace("item.cents;", "item.cents * item.quantity;") },
-      "price",
-    );
+    headSha = await commit({ "src/cart.ts": push(pr) }, "push");
     const repo = await clone([baseSha, lastReviewed]);
     const prepared = await prepareReview(
       { github, progress: () => {} },
@@ -1963,6 +1976,15 @@ describe("related code on incremental reviews (NIC-1657)", () => {
     expect(report.inline).toEqual([inDiff]);
     expect(report.body).toEqual([outside]);
     expect(report.headline).toContain("and re-read 1 related function");
+  });
+
+  it("re-reads the callers of a function a push only deleted a line from", async () => {
+    const { prepared } = await pushedAfterReview(true, (pr) =>
+      pr.replace("  if (user.banned) return false;\n", ""),
+    );
+    const prompt = promptFor(prepared);
+    expect(prompt).toContain('function="checkout" lines="19-22" why="calls changed code"');
+    expect(prompt).not.toContain('function="authorize"');
   });
 
   it("adds nothing when the base's .lgtmoose.yaml turns it off", async () => {
