@@ -36,6 +36,8 @@ const USERS: Record<string, Record<string, unknown>> = {
     is_email_confirmed: true,
     profile: { email: "ann@example.com" },
   },
+  // The coworker's bot in an Enterprise Grid org-wide install: its team is the org's.
+  G1: { id: "G1", is_bot: true, team_id: "E1ORG", profile: {} },
   // Slack sent no team.
   M1: { id: "M1", team_id: null, is_email_confirmed: true, profile: { email: "ann@example.com" } },
 };
@@ -280,5 +282,10 @@ describe("slackHome (NIC-1477)", () => {
     const users = createSlackUsers(slack().call, { maxAgeMs: 1000 });
     await expect(slackHome(users, "X9")).rejects.toThrow("own workspace");
     await expect(slackHome(users, "M1")).rejects.toThrow("own workspace");
+  });
+
+  it("refuses an Enterprise Grid org-wide install loudly (NIC-1674)", async () => {
+    const users = createSlackUsers(slack().call, { maxAgeMs: 1000 });
+    await expect(slackHome(users, "G1")).rejects.toThrow("org-wide in an Enterprise Grid");
   });
 });

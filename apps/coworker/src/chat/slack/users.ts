@@ -103,11 +103,22 @@ function isHome(user: SlackUser, workspaceId: string): boolean {
  * The workspace the coworker is installed in (NIC-1477): its own bot user's `team_id`. An event's
  * `team_id` can name another workspace in Slack Connect, so admission compares askers with this.
  * Throws when the bot user can't be read or has no workspace.
+ *
+ * The coworker supports a Slack app installed in one workspace. An Enterprise Grid org-wide install
+ * isn't supported (NIC-1674): when the bot's `team_id` is the org's (`E…`), this throws, so every
+ * turn says in its thread that something went wrong and the worker logs why, instead of politely
+ * refusing everyone as from another workspace. Not covered: an org-wide install whose bot user
+ * reports one workspace's `team_id`; people in that workspace are answered, others refused.
  */
 export async function slackHome(users: SlackUsers, botUserId: string): Promise<WorkspaceRef> {
   const bot = await users.get(botUserId);
   if (bot?.teamId === undefined) {
     throw new Error("couldn't read the coworker's own workspace from its bot user");
+  }
+  if (bot.teamId.startsWith("E")) {
+    throw new Error(
+      "the coworker's Slack app is installed org-wide in an Enterprise Grid, which isn't supported: install it in one workspace",
+    );
   }
   return { platform: "slack", workspaceId: bot.teamId };
 }
