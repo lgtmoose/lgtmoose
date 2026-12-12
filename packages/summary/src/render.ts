@@ -103,6 +103,11 @@ export interface SummaryCoverage {
    * run read. Left out: not known.
    */
   prFiles?: number;
+  /**
+   * Incremental only: how many related functions the run re-read (NIC-1657), functions that the
+   * changed lines call or that call them. Left out: none.
+   */
+  relatedFunctions?: number;
 }
 
 export interface SummaryInput {
@@ -473,7 +478,11 @@ function coverageText(coverage: SummaryCoverage, files: readonly FileDiff[]): st
     return "decided again on a commit reviewed before, no code reviewed";
   if (coverage.kind === "full") return `reviewed the whole PR (${count(files.length, "file")})`;
   const since = coverage.since === undefined ? "the last review" : shortSha(coverage.since);
-  return `reviewed the changes since ${since} (${filesOf(files.length, coverage.prFiles)})`;
+  const related =
+    (coverage.relatedFunctions ?? 0) > 0
+      ? ` and re-read ${count(coverage.relatedFunctions ?? 0, "related function")}`
+      : "";
+  return `reviewed the changes since ${since} (${filesOf(files.length, coverage.prFiles)})${related}`;
 }
 
 /**

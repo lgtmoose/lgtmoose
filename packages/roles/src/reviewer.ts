@@ -1,7 +1,7 @@
 import { reviewerOutputSchema } from "@lgtmoose/core";
 import { z } from "zod";
 import type { ConventionFile } from "./conventions.js";
-import { renderBatch, type ReviewBatch } from "./diff.js";
+import { renderBatch, renderRelated, type ReviewBatch } from "./diff.js";
 import type { RulePack } from "./rule-packs.js";
 import { UNTRUSTED_TAG, wrapUntrusted } from "./untrusted.js";
 
@@ -312,7 +312,10 @@ export function renderLearnings(learnings: readonly PromptLearning[]): string | 
 
 function renderDiff(batch: ReviewBatch): string {
   const intro = `This batch has ${batch.files.length} file${batch.files.length === 1 ? "" : "s"}. Report findings only on these files.`;
-  return ["# Diff", intro, renderBatch(batch)].join("\n\n");
+  const related = renderRelated(batch.related ?? []);
+  return ["# Diff", intro, renderBatch(batch), ...(related === undefined ? [] : [related])].join(
+    "\n\n",
+  );
 }
 
 /** A batch's reviewer prompt, split so the parts every batch shares can be cached. */

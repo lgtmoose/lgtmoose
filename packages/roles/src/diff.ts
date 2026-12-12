@@ -1,5 +1,11 @@
-import { REMOVED_LINES_SHOWN, type DiffLine, type FileDiff, type Hunk } from "@lgtmoose/git";
-import { wrapUntrusted } from "./untrusted.js";
+import {
+  REMOVED_LINES_SHOWN,
+  type DiffLine,
+  type FileDiff,
+  type Hunk,
+  type RelatedFunction,
+} from "@lgtmoose/git";
+import { UNTRUSTED_TAG, wrapUntrusted } from "./untrusted.js";
 
 /**
  * How closely to review a file. Structurally the same as the planner's batch entries (NIC-806):
@@ -16,6 +22,17 @@ export interface BatchFile {
 
 export interface ReviewBatch {
   files: BatchFile[];
+  /**
+   * Incremental reviews only (NIC-1657): functions in this batch's files that the push's changed
+   * lines call or that call them, with their text at head, to re-read for effects of the push.
+   */
+  related?: RelatedCode[];
+}
+
+/** A related function (`relatedFunctions` in @lgtmoose/git) and its lines at head. */
+export interface RelatedCode extends RelatedFunction {
+  /** Its text, `start` to `end`. */
+  text: readonly string[];
 }
 
 /**
@@ -110,6 +127,38 @@ export function renderBatchFile(entry: BatchFile): string {
     if (removed.length > shown.length) parts.push(`…and ${removed.length - shown.length} more.`);
   }
   return parts.join("\n");
+}
+
+const RELATED_INTRO =
+  "This push changed code that the functions below call, or that call it. They are in this batch's files and were last read before this push. They are context, not new changes: re-read each for effects of the push, such as a caller the change now breaks or a callee whose behaviour the change now relies on. Report a problem in one on its own line: cite the R label shown, on side RIGHT, and quote that line as evidence. A line outside the file's diff can't take an inline comment, so its finding is listed in the review body.";
+
+/**
+ * How many related functions a prompt shows (`renderRelated`). Text inside an untrusted block
+ * can't open one, so only the blocks we wrote count.
+ */
+export function relatedCodeIn(prompt: string): number {
+  return prompt.split("\n").filter((line) => line.startsWith(RELATED_OPENER)).length;
+}
+
+const RELATED_OPENER = `<${UNTRUSTED_TAG} source="related_code" `;
+
+/** The batch's related code (NIC-1657) as one section; undefined when it has none. */
+export function renderRelated(related: readonly RelatedCode[]): string | undefined {
+  if (related.length === 0) return undefined;
+  const blocks = related.map((fn) => {
+    const lines = fn.text.map((text, i): DiffLine => ({
+      kind: "context",
+      newLine: fn.start + i,
+      text,
+    }));
+    return wrapUntrusted("related_code", renderLines(lines).join("\n"), {
+      path: fn.path,
+      function: fn.name,
+      lines: `${fn.start}-${fn.end}`,
+      why: fn.reason === "called" ? "called by changed code" : "calls changed code",
+    });
+  });
+  return ["# Related code to re-read", RELATED_INTRO, ...blocks].join("\n\n");
 }
 
 /** Renders every file in the batch, in the batch's order. */

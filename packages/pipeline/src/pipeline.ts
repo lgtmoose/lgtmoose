@@ -85,6 +85,7 @@ import {
   verdictsForRun,
   verificationNotice,
   placeFindings,
+  relatedCodeIn,
   readConventionFilesAt,
   verifyPlanAnswerSchema,
   type PromptLearning,
@@ -110,6 +111,7 @@ import {
 } from "./injection.js";
 import type { PullComment, PullReader, PullRequest, PullTarget } from "./pull.js";
 import { reviewerMisses, type OtherReviewerFinding, type ReviewerMiss } from "./other-reviewers.js";
+import { relatedCodeByBatch } from "./related-code.js";
 
 /** Everything a dry run touches outside its own process. Tests pass fakes. */
 export interface ReviewDeps {
@@ -415,15 +417,21 @@ function prWalkthrough(
  * recheck, else the prepared kind, with the commit an incremental review compared with.
  */
 function runCoverage(
-  prepared: Pick<PreparedReview, "kind" | "prFiles">,
+  prepared: Pick<PreparedReview, "kind" | "prFiles" | "jobs">,
   options: Pick<FinishOptions, "reviewedBefore" | "since">,
 ): SummaryCoverage {
   if (options.reviewedBefore !== undefined) return { kind: "recheck" };
   if (prepared.kind === "full") return { kind: "full" };
+  // The related code its prompts had (NIC-1657).
+  const relatedFunctions = prepared.jobs.reduce(
+    (sum, job) => sum + relatedCodeIn(job.prompt ?? ""),
+    0,
+  );
   return {
     kind: "incremental",
     ...(options.since === undefined ? {} : { since: options.since }),
     ...(prepared.prFiles === undefined ? {} : { prFiles: prepared.prFiles.length }),
+    ...(relatedFunctions === 0 ? {} : { relatedFunctions }),
   };
 }
 
@@ -1124,6 +1132,16 @@ export async function prepareReview(
     rulePacks,
     ...(ci.length === 0 ? {} : { ci }),
   };
+  const related = await relatedCodeByBatch(repo, {
+    kind: diff.kind,
+    config,
+    plan,
+    done: new Set(done.keys()),
+  });
+  if (related.size > 0) {
+    const fns = [...related.values()].reduce((sum, list) => sum + list.length, 0);
+    deps.progress(`Related code to re-read: ${count(fns, "function")}.`);
+  }
   // The same for every batch: it doesn't depend on the batch's files.
   let reviewerSystem: string | undefined;
   let reviewerShared: string | undefined;
@@ -1140,7 +1158,12 @@ export async function prepareReview(
       jobs.push({ index: batch.index, files: paths, done: true });
       continue;
     }
-    const reviewBatch = { ...batch, files: todo };
+    const batchRelated = related.get(batch.index);
+    const reviewBatch = {
+      ...batch,
+      files: todo,
+      ...(batchRelated === undefined ? {} : { related: batchRelated }),
+    };
     const learnings = await batchLearnings(deps, reviewBatch);
     const { system, shared, prompt } = buildReviewerParts({
       ...context,

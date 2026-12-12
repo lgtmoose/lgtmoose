@@ -15,7 +15,10 @@ export {
   formatRanges,
   renderBatch,
   renderBatchFile,
+  relatedCodeIn,
+  renderRelated,
   type BatchFile,
+  type RelatedCode,
   type ReviewBatch,
   type ReviewDepth,
 } from "./diff.js";

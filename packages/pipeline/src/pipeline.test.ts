@@ -1894,6 +1894,153 @@ describe("prepareReview and finishReview with earlier runs", () => {
   });
 });
 
+describe("related code on incremental reviews (NIC-1657)", () => {
+  const CART = [
+    "export function price(item: Item): number {", // 1
+    "  return item.cents;", // 2
+    "}", // 3
+    "", // 4
+    "export function total(items: Item[]): number {", // 5
+    "  let sum = 0;", // 6
+    "  for (const item of items) sum += price(item);", // 7
+    "  return sum;", // 8
+    "}", // 9
+    "", // 10
+    "export function receipt(items: Item[]): string {", // 11
+    "  return `Total: ${total(items)}`;", // 12
+    "}", // 13
+    "", // 14
+    "export function authorize(user: User): boolean {", // 15
+    "  if (user.banned) return false;", // 16
+    "  return user.active;", // 17
+    "}", // 18
+    "", // 19
+    "export function checkout(user: User, items: Item[]): number {", // 20
+    '  if (!authorize(user)) throw new Error("denied");', // 21
+    "  return total(items);", // 22
+    "}", // 23
+    "",
+  ].join("\n");
+
+  let dirs = 0;
+  const checkoutDir = () => join(root, `related-${dirs++}`);
+
+  /**
+   * The PR edits `receipt` and is reviewed, then `push` edits it again: by default, it changes
+   * `price`, which `total` calls.
+   */
+  async function pushedAfterReview(
+    relatedCode = true,
+    push = (pr: string) => pr.replace("item.cents;", "item.cents * item.quantity;"),
+  ) {
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit(
+      {
+        "src/cart.ts": CART,
+        ...(relatedCode ? {} : { ".lgtmoose.yaml": "review:\n  related_code: false\n" }),
+      },
+      "cart",
+    );
+    await git(work, "checkout", "--quiet", "feature");
+    // The feature branch keeps its own .lgtmoose.yaml; the review reads the base's.
+    await git(work, "merge", "--quiet", "--no-edit", "-X", "ours", "main");
+    const pr = CART.replace("Total:", "Due:");
+    headSha = await commit({ "src/cart.ts": pr }, "receipt");
+    const clone = (otherShas: string[]) =>
+      cloneAtSha({
+        url: pathToFileURL(remote).href,
+        dir: checkoutDir(),
+        headSha,
+        otherShas,
+      });
+    const first = await clone([baseSha]);
+    const github = deps().deps.github;
+    const full = await prepareReview({ github, progress: () => {} }, OPTIONS.target, first, pull());
+    const lastReviewed = headSha;
+    const reviewed = full.files.map((file) => ({
+      path: file.path,
+      blobSha: file.newBlob ?? "",
+      baseBlobSha: file.oldBlob,
+      depth: "full" as const,
+      reviewedAt: lastReviewed,
+    }));
+    headSha = await commit({ "src/cart.ts": push(pr) }, "push");
+    const repo = await clone([baseSha, lastReviewed]);
+    const prepared = await prepareReview(
+      { github, progress: () => {} },
+      OPTIONS.target,
+      repo,
+      pull(),
+      {
+        reviewed,
+      },
+    );
+    return { full, prepared, repo, lastReviewed };
+  }
+
+  const promptFor = (prepared: { jobs: { files: string[]; prompt?: string }[] }) =>
+    prepared.jobs.find((job) => job.files.includes("src/cart.ts"))?.prompt ?? "";
+
+  it("adds the functions that call changed code to an incremental run's prompt, not a full run's", async () => {
+    const { full, prepared } = await pushedAfterReview();
+    expect(prepared.kind).toBe("incremental");
+    const prompt = promptFor(prepared);
+    expect(prompt).toContain("# Related code to re-read");
+    expect(prompt).toContain(
+      'source="related_code" path="src/cart.ts" function="total" lines="5-9" why="calls changed code"',
+    );
+    expect(prompt).toContain("R7     for (const item of items) sum += price(item);");
+    // `receipt` calls `total`, not the changed `price`: not related.
+    expect(prompt).not.toContain('function="receipt"');
+    expect(full.kind).toBe("full");
+    expect(promptFor(full)).not.toContain("Related code");
+  });
+
+  it("posts findings on related lines inline in the PR diff, else in the body, and counts them", async () => {
+    const { prepared, repo, lastReviewed } = await pushedAfterReview();
+    const job = prepared.jobs.find((candidate) => candidate.files.includes("src/cart.ts"));
+    const inDiff = finding({
+      path: "src/cart.ts",
+      line: 5,
+      title: "total doesn't round",
+      evidence: "export function total(items: Item[]): number {",
+    });
+    const outside = finding({
+      path: "src/cart.ts",
+      line: 7,
+      title: "price can overflow the sum",
+      evidence: "for (const item of items) sum += price(item);",
+    });
+    const report = await finishReview(
+      repo,
+      prepared,
+      [{ index: job?.index ?? -1, findings: [inDiff, outside], transcriptKeys: [] }],
+      headSha,
+      { since: lastReviewed },
+    );
+    expect(report.inline).toEqual([inDiff]);
+    expect(report.body).toEqual([outside]);
+    expect(report.headline).toContain("and re-read 1 related function");
+  });
+
+  it("re-reads the callers of a function a push only deleted a line from", async () => {
+    const { prepared } = await pushedAfterReview(true, (pr) =>
+      pr.replace("  if (user.banned) return false;\n", ""),
+    );
+    const prompt = promptFor(prepared);
+    expect(prompt).toContain('function="checkout" lines="19-22" why="calls changed code"');
+    expect(prompt).not.toContain('function="authorize"');
+  });
+
+  it("adds nothing when the base's .lgtmoose.yaml turns it off", async () => {
+    const off = await pushedAfterReview(false);
+    expect(promptFor(off.prepared)).not.toContain("Related code");
+    const quiet = await finishReview(off.repo, off.prepared, [], headSha);
+    expect(quiet.headline).toContain("reviewed the changes since");
+    expect(quiet.headline).not.toContain("related");
+  });
+});
+
 describe("generated files (NIC-1201)", () => {
   const TYPES_HEADER =
     "/**\n * This file was auto-generated by openapi-typescript.\n * Do not make direct changes to the file.\n */\n";

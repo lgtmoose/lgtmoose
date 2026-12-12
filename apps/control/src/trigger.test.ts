@@ -348,6 +348,7 @@ describe("the repo config", () => {
       wait_for_checks: "off",
       wait_timeout_minutes: 60,
       full_before_approval_lines: 400,
+      related_code: true,
     });
   });
 

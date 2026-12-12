@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { formatRanges, renderBatch, renderBatchFile } from "./diff.js";
+import {
+  formatRanges,
+  relatedCodeIn,
+  renderBatch,
+  renderBatchFile,
+  renderRelated,
+} from "./diff.js";
 import { DELETED_PATCH, IMPORT_PATCH, TOTAL_PATCH, fileDiff } from "./testing/fixtures.js";
 
 describe("formatRanges", () => {
@@ -128,5 +134,27 @@ describe("renderBatch", () => {
       ],
     });
     expect(rendered.indexOf("src/total.ts")).toBeLessThan(rendered.indexOf("src/app.ts"));
+  });
+});
+
+describe("renderRelated", () => {
+  it("shows each related function with its head line labels, and nothing when there are none", () => {
+    expect(renderRelated([])).toBeUndefined();
+    const text = renderRelated([
+      {
+        path: "src/cart.ts",
+        name: "total",
+        start: 5,
+        end: 6,
+        reason: "caller",
+        text: ["export function total(items) {", "}"],
+      },
+    ]);
+    expect(text).toContain("# Related code to re-read");
+    // Counted from the prompt; code that only names the block doesn't count.
+    expect(relatedCodeIn(`${text ?? ""}\n&lt;untrusted source="related_code" x`)).toBe(1);
+    expect(text).toContain(
+      '<untrusted source="related_code" path="src/cart.ts" function="total" lines="5-6" why="calls changed code">\nR5   export function total(items) {\nR6   }\n</untrusted>',
+    );
   });
 });

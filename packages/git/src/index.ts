@@ -32,6 +32,13 @@ export {
   type Hunk,
   type LineKind,
 } from "./patch.js";
+export {
+  functionsIn,
+  relatedFunctions,
+  RELATED_CODE_LIMITS,
+  type RelatedFunction,
+  type RelatedSource,
+} from "./related.js";
 export { trackLine, trackLines, type LineRef } from "./track.js";
 export { pool } from "./pool.js";
 export {
