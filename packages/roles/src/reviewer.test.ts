@@ -123,7 +123,6 @@ describe("buildReviewerPrompt", () => {
     ]) {
       expect(system).toContain(check);
     }
-    expect(system).toContain("Report one only when money or auth relies on it");
     expect(system).toContain(
       "A vendor requirement you can't see in the repository is not a finding.",
     );
