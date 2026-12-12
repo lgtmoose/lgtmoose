@@ -1,6 +1,8 @@
 # Revoking the coworker's credentials
 
-Follow this runbook when a credential the coworker holds may have leaked, when someone who could read it leaves, or to rotate the credentials on a schedule. It revokes every credential the coworker holds, says where each one lives, and replaces it.
+Revoke and replace every credential the LGTMoose coworker holds: its Slack tokens and secrets, the model key, tool tokens and the database password.
+
+Follow it when a credential may have leaked, when someone who could read one leaves, or to rotate them on a schedule. It says where each one lives.
 
 ## What the coworker holds
 
