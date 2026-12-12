@@ -6,8 +6,10 @@ export interface ChannelMember {
   /**
    * `person` for a person, `guest` for a guest of their workspace (a Slack single- or
    * multi-channel guest), `bot` for any app, and `self` for the coworker's own bot user.
+   * `anyone` stands for every full member of the workspace who can open the channel without
+   * joining it, as in a Slack public channel (NIC-1710); its `account.userId` is empty.
    */
-  readonly kind: "person" | "guest" | "bot" | "self";
+  readonly kind: "person" | "guest" | "bot" | "self" | "anyone";
 }
 
 /** What the audience check reads. Each part is a port; the chat adapter and NIC-1504 fill them. */
@@ -28,6 +30,8 @@ export interface AudienceSource {
  * It fails closed:
  * - A person with no mapped account reads none of `resources`.
  * - Another app is counted as a guest, because it can read the channel and isn't staff.
+ * - `anyone` counts as a staff member of the workspace with no person and no resources: in a
+ *   public channel, workspace-wide data may go into the thread, and nothing narrower may.
  * - Only the coworker itself is left out.
  * So data labelled for a resource goes by DM when anyone in the channel is unmapped, and
  * workspace-wide data goes by DM when the channel has another app or a guest. If any lookup fails,
@@ -51,6 +55,15 @@ async function toAudienceMember(
 ): Promise<AudienceMember> {
   const { platform, workspaceId, userId } = member.account;
   const workspaceOfMember = { platform, workspaceId };
+  if (member.kind === "anyone") {
+    // Not one person: no one to look up, and no access to any resource.
+    return {
+      personId: `anyone:${platform}:${workspaceId}`,
+      workspace: workspaceOfMember,
+      guest: false,
+      readableResources: [],
+    };
+  }
   const guest = member.kind !== "person";
   const personId = member.kind === "bot" ? undefined : await source.personFor(member.account);
   if (personId === undefined) {

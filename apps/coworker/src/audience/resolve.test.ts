@@ -18,6 +18,7 @@ const con: ChannelMember = { account: account("U-con", connect), kind: "person" 
 const app: ChannelMember = { account: account("B-gh"), kind: "bot" };
 const self: ChannelMember = { account: account("B-coworker"), kind: "self" };
 const newcomer: ChannelMember = { account: account("U-new"), kind: "person" };
+const anyone: ChannelMember = { account: account(""), kind: "anyone" };
 
 /** People, by Slack user: who they are and which resources they may read. */
 const people: Record<string, { personId: string; readable: string[] }> = {
@@ -68,11 +69,26 @@ describe("resolveAudience with decide", () => {
     "D-ana": [self, ana],
     "C-connect": [self, ana, con],
     "C-app": [self, ana, app],
+    // A public channel whose only member is the asker: anyone in the workspace can read it.
+    "C-public-alone": [anyone, self, ana],
   };
   const s = source(channels);
 
   it("keeps staff data out of a public channel with a guest", async () => {
     expect(await replyIn(s, "C-public-guest", staffData)).toBe("refuse");
+  });
+
+  it("keeps the asker's data out of a public channel they are alone in, but lets staff data in (NIC-1710)", async () => {
+    const askerOnly: Label = {
+      source: "linear",
+      readers: { kind: "people", personIds: ["p-ana"] },
+      trusted: false,
+    };
+    expect(await replyIn(s, "C-public-alone", askerOnly)).toBe("refuse");
+    expect(await replyIn(s, "C-public-alone", org1Data)).toBe("refuse");
+    expect(await replyIn(s, "C-public-alone", staffData)).toBe("run");
+    // Ana alone in a private channel may get her own data there.
+    expect(await replyIn(s, "C-org1", askerOnly)).toBe("run");
   });
 
   it("lets staff data into a member-only channel", async () => {
@@ -134,5 +150,21 @@ describe("resolveAudience", () => {
     const audience = await resolveAudience(s, slack, "C", [org1]);
     expect(lookups).toEqual([]);
     expect(audience[0]).toMatchObject({ guest: true, readableResources: [] });
+  });
+
+  it("counts anyone in a public channel as staff with no person and no resources (NIC-1710)", async () => {
+    const lookups: string[] = [];
+    const s = {
+      ...source({ C: [anyone] }),
+      personFor: async (chat: ChatAccount) => {
+        lookups.push(chat.userId);
+        return "p-x";
+      },
+    };
+    const audience = await resolveAudience(s, slack, "C", [org1]);
+    expect(lookups).toEqual([]);
+    expect(audience).toEqual([
+      { personId: "anyone:slack:T1", workspace: slack, guest: false, readableResources: [] },
+    ]);
   });
 });
