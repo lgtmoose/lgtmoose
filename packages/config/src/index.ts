@@ -102,6 +102,7 @@ export {
   MAX_CREDENTIAL_CONCURRENCY,
   PLAN_AUTH_METHODS,
   PROVIDER_ID_PATTERN,
+  PROFILES,
   RESERVED_PROVIDER_ID,
   ROLES,
   TIERS,
@@ -127,10 +128,12 @@ export {
   type DeployConfigInput,
   type EffortLevel,
   type Harness,
+  type Profile,
   type ProviderConfig,
   type Role,
   type Tier,
 } from "./deploy.js";
+
 export {
   CHECK_MODES,
   CHECK_NAME,

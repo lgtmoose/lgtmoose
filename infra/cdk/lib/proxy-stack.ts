@@ -44,6 +44,8 @@ export interface ProxyStackProps extends StackProps {
    * Left out (verify runs off, or no hosts): no verify proxy.
    */
   verify?: { allowedHosts: readonly string[]; securityGroup: ISecurityGroup };
+  /** Override the egress-proxy Docker build context directory (defaults to `apps/egress-proxy/`). */
+  proxyDir?: string;
 }
 
 /** Sorted, deduplicated exact hostnames, or an error: the proxy has no wildcards. */
@@ -63,8 +65,9 @@ function exactHosts(allowedHosts: readonly string[]): string[] {
  * reach the internet. It allows `CONNECT host:443` for the allowlisted model APIs only, and logs
  * every refusal. Sandbox tasks find it at `PROXY_URL` through a Cloud Map private DNS name.
  *
- * lean runs one task; standard runs two, in different AZs. With verify runs and `verify.hosts`,
- * a second service, the verify egress proxy, allows those hosts only, at `VERIFY_PROXY_URL`.
+ * lean runs one task; standard and cloud run two, in different AZs. With verify runs and
+ * `verify.hosts`, a second service, the verify egress proxy, allows those hosts only, at
+ * `VERIFY_PROXY_URL`.
  */
 export class ProxyStack extends Stack {
   /** Set sandbox tasks' HTTPS_PROXY to this. */
@@ -80,6 +83,7 @@ export class ProxyStack extends Stack {
   constructor(scope: Construct, id: string, props: ProxyStackProps) {
     super(scope, id, props);
     const hosts = exactHosts(props.allowedHosts);
+    const proxyDir = props.proxyDir ?? PROXY_DIR;
 
     const cluster = new Cluster(this, "Cluster", { vpc: props.vpc });
     this.namespace = new PrivateDnsNamespace(this, "Namespace", {
@@ -94,9 +98,10 @@ export class ProxyStack extends Stack {
       securityGroup: props.proxySecurityGroup,
       serviceName: PROXY_SERVICE_NAME,
       metricName: "EgressBlocked",
-      // lean runs one task; standard runs two, in different AZs.
+      // lean runs one task; standard and cloud run two, in different AZs.
       desiredCount: props.profile === "lean" ? 1 : 2,
       images: props.images,
+      proxyDir,
     });
     this.logGroup = review.logGroup;
     this.service = review.service;
@@ -116,6 +121,7 @@ export class ProxyStack extends Stack {
         // Verify runs are rare and advisory: one task in either profile.
         desiredCount: 1,
         images: props.images,
+        proxyDir,
       }).service;
       this.verifyProxyUrl = VERIFY_PROXY_URL;
       new CfnOutput(this, STACK_OUTPUTS.proxy.verifyProxyUrl, { value: VERIFY_PROXY_URL });
@@ -138,6 +144,7 @@ export class ProxyStack extends Stack {
       metricName: string;
       desiredCount: number;
       images: DeployConfig["images"] | undefined;
+      proxyDir: string;
     },
   ): { logGroup: LogGroup; service: FargateService } {
     const logGroup = new LogGroup(scope, "Logs", { retention: RetentionDays.ONE_MONTH });
@@ -160,7 +167,7 @@ export class ProxyStack extends Stack {
     });
     task.addContainer("Proxy", {
       image: taskImage(options.images ?? { source: "build" }, "egressProxy", {
-        directory: PROXY_DIR,
+        directory: options.proxyDir,
       }),
       environment: { ALLOWED_HOSTS: options.allowedHosts.join(","), PORT: String(PROXY_PORT) },
       portMappings: [{ containerPort: PROXY_PORT }],

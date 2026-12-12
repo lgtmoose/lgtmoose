@@ -481,6 +481,41 @@ describe("parseDeployConfig", () => {
     expect(paths).toEqual(["allowedOrgs", "providers"]);
   });
 
+  it("reports missing allowedOrgs even when providers is missing unless profile is cloud", () => {
+    expect(issuesOf({ region: "us-east-1" }).map((issue) => issue.path)).toEqual([
+      "allowedOrgs",
+      "providers",
+    ]);
+    expect(issuesOf({ region: "us-east-1", profile: "cloud" }).map((issue) => issue.path)).toEqual([
+      "providers",
+    ]);
+  });
+
+  it("allows empty or omitted allowedOrgs when profile is cloud, while requiring it for lean and standard", () => {
+    const cloudOmitted = parseDeployConfig({
+      profile: "cloud",
+      providers: minimal.providers,
+    });
+    expect(cloudOmitted.profile).toBe("cloud");
+    expect(cloudOmitted.allowedOrgs).toEqual([]);
+
+    const cloudEmpty = parseDeployConfig({
+      profile: "cloud",
+      allowedOrgs: [],
+      providers: minimal.providers,
+    });
+    expect(cloudEmpty.allowedOrgs).toEqual([]);
+
+    for (const profile of ["lean", "standard"] as const) {
+      expect(issuesOf({ profile, providers: minimal.providers })).toEqual([
+        { path: "allowedOrgs", message: "list at least one GitHub org or user" },
+      ]);
+      expect(issuesOf({ profile, allowedOrgs: [], providers: minimal.providers })).toEqual([
+        { path: "allowedOrgs", message: "list at least one GitHub org or user" },
+      ]);
+    }
+  });
+
   it("rejects wildcard egress hosts", () => {
     const issues = issuesOf({ ...minimal, extraEgressHosts: ["*.example.com"] });
     expect(issues[0]?.path).toBe("extraEgressHosts[0]");

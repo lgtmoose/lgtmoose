@@ -1,4 +1,5 @@
 import { App, Tags, type Environment } from "aws-cdk-lib";
+import type { ICertificate } from "aws-cdk-lib/aws-certificatemanager";
 import { Alarm } from "aws-cdk-lib/aws-cloudwatch";
 import { SnsAction } from "aws-cdk-lib/aws-cloudwatch-actions";
 import { RetentionDays } from "aws-cdk-lib/aws-logs";
@@ -24,6 +25,7 @@ import { ApiStack } from "./api-stack.js";
 import { CoworkerStack } from "./coworker-stack.js";
 import { DashboardStack } from "./dashboard-stack.js";
 import { DATABASE_NAME, DataStack } from "./data-stack.js";
+import type { LambdaEntry } from "./lambda.js";
 import { MetaStack } from "./meta-stack.js";
 import { NetworkStack } from "./network-stack.js";
 import { ProxyStack } from "./proxy-stack.js";
@@ -40,6 +42,36 @@ export const PURGE_DATA = CDK_CONTEXT.purge;
 /** Context values from `-c` arrive as strings; from cdk.json or tests they may be booleans. */
 function isTrue(value: unknown): boolean {
   return value === true || value === "true";
+}
+
+export interface LgtmooseAssetOverrides {
+  repoRoot?: string;
+  migrationsDir?: string;
+  migrateHandler?: LambdaEntry;
+  gatewayHandler?: LambdaEntry;
+  proxyDir?: string;
+  dispatchHandler?: LambdaEntry;
+  conversationHandler?: LambdaEntry;
+  reconcileHandler?: LambdaEntry;
+  learningsSyncHandler?: LambdaEntry;
+  credentialHealthHandler?: LambdaEntry;
+  presignHandler?: LambdaEntry;
+  brokerHandler?: LambdaEntry;
+  dashboardHandler?: LambdaEntry;
+  dashboardSiteDir?: string;
+  dashboardSiteSourceDir?: string;
+  dashboardSiteBuildScript?: string;
+}
+
+export interface BuildAppOptions {
+  multiTenant?: boolean;
+  /** Optional custom domain + us-east-1 ACM certificate for CloudFront on DashboardStack. */
+  dashboardDomain?: {
+    domainNames: readonly string[];
+    certificate: ICertificate;
+  };
+  /** Optional overrides for workspace paths, prebuilt Lambda handlers, and dashboard site assets. */
+  assets?: LgtmooseAssetOverrides;
 }
 
 export interface LgtmooseStacks {
@@ -62,9 +94,10 @@ export interface LgtmooseStacks {
 export function buildApp(
   config: DeployConfig,
   app: App = new App(),
-  options: { multiTenant?: boolean } = {},
+  options: BuildAppOptions = {},
 ): LgtmooseStacks {
-  const multiTenant = options.multiTenant === true;
+  const multiTenant = options.multiTenant === true || config.profile === "cloud";
+  const assets = options.assets;
   Tags.of(app).add("project", "lgtmoose");
   const env: Environment = {
     region: config.region,
@@ -98,12 +131,16 @@ export function buildApp(
     allowDatabaseDeletion: isTrue(app.node.tryGetContext(ALLOW_DATABASE_DELETION)),
     purge: isTrue(app.node.tryGetContext(PURGE_DATA)),
     ...(multiTenant ? { multiTenant: true } : {}),
+    ...(assets?.migrationsDir === undefined ? {} : { migrationsDir: assets.migrationsDir }),
+    ...(assets?.migrateHandler === undefined ? {} : { migrateHandler: assets.migrateHandler }),
   });
 
   const api = new ApiStack(app, STACK_NAMES.api, {
     env,
     version: LGTMOOSE_VERSION,
     allowedOrgs: config.allowedOrgs,
+    ...(multiTenant ? { multiTenant: true } : {}),
+    ...(assets?.gatewayHandler === undefined ? {} : { gatewayHandler: assets.gatewayHandler }),
   });
   // Code that may read the database deploys after the Data stack, so migrations finish first.
   api.addDependency(data);
@@ -115,6 +152,7 @@ export function buildApp(
     proxySecurityGroup: network.proxySecurityGroup,
     allowedHosts: egressAllowlist(config),
     images: config.images,
+    ...(assets?.proxyDir === undefined ? {} : { proxyDir: assets.proxyDir }),
     ...(verifyEgress && network.verifyProxySecurityGroup !== undefined
       ? {
           verify: {
@@ -192,6 +230,22 @@ export function buildApp(
     chain: config,
     runtimeProviders: runtimeProvidersOf(config),
     dashboard: config.dashboard,
+    ...(assets?.repoRoot === undefined ? {} : { repoRoot: assets.repoRoot }),
+    ...(assets?.dispatchHandler === undefined ? {} : { dispatchHandler: assets.dispatchHandler }),
+    ...(assets?.conversationHandler === undefined
+      ? {}
+      : { conversationHandler: assets.conversationHandler }),
+    ...(assets?.reconcileHandler === undefined
+      ? {}
+      : { reconcileHandler: assets.reconcileHandler }),
+    ...(assets?.learningsSyncHandler === undefined
+      ? {}
+      : { learningsSyncHandler: assets.learningsSyncHandler }),
+    ...(assets?.credentialHealthHandler === undefined
+      ? {}
+      : { credentialHealthHandler: assets.credentialHealthHandler }),
+    ...(assets?.presignHandler === undefined ? {} : { presignHandler: assets.presignHandler }),
+    ...(assets?.brokerHandler === undefined ? {} : { brokerHandler: assets.brokerHandler }),
   });
   workflow.addDependency(data);
   // Sandbox tasks can only reach model APIs once the proxy runs.
@@ -216,6 +270,24 @@ export function buildApp(
       runtimeFile: runtimeFileOf(config),
       ...(personal ? { personalProvidersEnv: chainConfigEnv(config) } : {}),
       logRetention: config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
+      ...(options.dashboardDomain === undefined
+        ? {}
+        : {
+            domainNames: options.dashboardDomain.domainNames,
+            certificate: options.dashboardDomain.certificate,
+          }),
+      ...(assets?.dashboardHandler === undefined
+        ? {}
+        : { dashboardHandler: assets.dashboardHandler }),
+      ...(assets?.dashboardSiteDir === undefined
+        ? {}
+        : { dashboardSiteDir: assets.dashboardSiteDir }),
+      ...(assets?.dashboardSiteSourceDir === undefined
+        ? {}
+        : { dashboardSiteSourceDir: assets.dashboardSiteSourceDir }),
+      ...(assets?.dashboardSiteBuildScript === undefined
+        ? {}
+        : { dashboardSiteBuildScript: assets.dashboardSiteBuildScript }),
     });
     // It reads the database, so it deploys after the migrations.
     dashboard.addDependency(data);

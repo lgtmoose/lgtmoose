@@ -160,10 +160,11 @@ describe("local adapters", () => {
 });
 
 describe("env", () => {
-  it("splits ALLOWED_ORGS on commas and needs at least one", () => {
+  it("splits ALLOWED_ORGS on commas and needs at least one unless allowEmpty is true", () => {
     expect(parseAllowedOrgs("acme-corp, Other ,,")).toEqual(["acme-corp", "Other"]);
     for (const raw of [undefined, "", " , "]) {
       expect(() => parseAllowedOrgs(raw)).toThrow("ALLOWED_ORGS");
+      expect(parseAllowedOrgs(raw, { allowEmpty: true })).toEqual([]);
     }
   });
 

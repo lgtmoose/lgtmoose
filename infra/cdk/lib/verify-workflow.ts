@@ -3,7 +3,7 @@ import { ArnFormat, Aws, Duration, RemovalPolicy, Stack } from "aws-cdk-lib";
 import type { ISecurityGroup, SubnetSelection } from "aws-cdk-lib/aws-ec2";
 import type { ContainerDefinition, ICluster, TaskDefinition } from "aws-cdk-lib/aws-ecs";
 import { Effect, Policy, PolicyStatement } from "aws-cdk-lib/aws-iam";
-import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
+import type { Function as LambdaFunction } from "aws-cdk-lib/aws-lambda";
 import type { IQueue } from "aws-cdk-lib/aws-sqs";
 import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
 import {
@@ -61,7 +61,7 @@ export interface VerifyWorkflowProps {
   runnerSubnets: SubnetSelection;
   runnerSecurityGroup: ISecurityGroup;
   /** The review workflow's presign Lambda: its `verify-run` action signs the runner's URLs. */
-  presignFunction: NodejsFunction;
+  presignFunction: LambdaFunction;
   /**
    * The gateway's job queue: finish asks for a pull request's decision again on it after a run
    * with `verify.blocking` (NIC-1396).

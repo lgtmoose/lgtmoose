@@ -13,6 +13,7 @@ import {
 } from "aws-cdk-lib";
 import { HttpApi, HttpMethod, HttpStage } from "aws-cdk-lib/aws-apigatewayv2";
 import { HttpLambdaIntegration } from "aws-cdk-lib/aws-apigatewayv2-integrations";
+import type { ICertificate } from "aws-cdk-lib/aws-certificatemanager";
 import {
   AllowedMethods,
   CachePolicy,
@@ -30,7 +31,7 @@ import { HttpOrigin, S3BucketOrigin } from "aws-cdk-lib/aws-cloudfront-origins";
 import type { ISecurityGroup, IVpc, SubnetSelection } from "aws-cdk-lib/aws-ec2";
 import { Effect, PolicyStatement } from "aws-cdk-lib/aws-iam";
 import type { IKey } from "aws-cdk-lib/aws-kms";
-import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
+import type { Function as LambdaFunction } from "aws-cdk-lib/aws-lambda";
 import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
 import { BlockPublicAccess, Bucket, BucketEncryption, type IBucket } from "aws-cdk-lib/aws-s3";
 import type { AssetOptions } from "aws-cdk-lib/aws-s3-assets";
@@ -53,12 +54,28 @@ import {
 } from "@lgtmoose/config";
 import { TENANT_PREFIX } from "@lgtmoose/pipeline";
 
-import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
+import { checkEnvironmentSize, lgtmooseFunction, type LambdaEntry } from "./lambda.js";
 import { TENANT_PRINCIPAL_TAG } from "./tenant-iam.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const DASHBOARD_HANDLER = join(REPO_ROOT, "apps/control/src/dashboard-lambda.ts");
 const SITE_BUILD = join(REPO_ROOT, "apps/dashboard/scripts/build.mjs");
+
+function siteAssetFor(buildScript: string): AssetOptions {
+  return {
+    assetHashType: AssetHashType.OUTPUT,
+    bundling: {
+      // Never used: the site builds locally with the workspace's esbuild.
+      image: DockerImage.fromRegistry("node:24-slim"),
+      local: {
+        tryBundle(outputDir: string) {
+          execFileSync(process.execPath, [buildScript, outputDir], { stdio: "inherit" });
+          return true;
+        },
+      },
+    },
+  };
+}
 
 /**
  * The site's asset: built locally, and hashed by its output, not its sources. The bundle takes in
@@ -66,19 +83,7 @@ const SITE_BUILD = join(REPO_ROOT, "apps/dashboard/scripts/build.mjs");
  * changes the output and redeploys the site; esbuild's minified output is deterministic, so an
  * unchanged site keeps its hash.
  */
-export const SITE_ASSET: AssetOptions = {
-  assetHashType: AssetHashType.OUTPUT,
-  bundling: {
-    // Never used: the site builds locally with the workspace's esbuild.
-    image: DockerImage.fromRegistry("node:24-slim"),
-    local: {
-      tryBundle(outputDir: string) {
-        execFileSync(process.execPath, [SITE_BUILD, outputDir], { stdio: "inherit" });
-        return true;
-      },
-    },
-  },
-};
+export const SITE_ASSET: AssetOptions = siteAssetFor(SITE_BUILD);
 
 /** The site's font files (apps/dashboard/src/fonts, built into fonts/), as an S3 sync filter. */
 const SITE_FONTS = "fonts/*.woff2";
@@ -105,6 +110,9 @@ export interface DashboardStackProps extends StackProps {
    * nothing else.
    */
   artifactBucket: IBucket;
+  /**
+   * GitHub orgs or users allowed to sign in. May be empty when `multiTenant` is true.
+   */
   allowedOrgs: readonly string[];
   /** The deploy config's `budgets` (NIC-1079), shown against spend on the Usage page. */
   budgets?: DeployConfig["budgets"];
@@ -125,6 +133,18 @@ export interface DashboardStackProps extends StackProps {
   multiTenant?: boolean;
   /** Customer-managed KMS key encrypting S3 artifacts when `multiTenant` is enabled. */
   artifactEncryptionKey?: IKey;
+  /** Optional custom domain names for the CloudFront distribution (e.g. `["app.lgtmoose.dev"]`). */
+  domainNames?: readonly string[];
+  /** ACM certificate (in `us-east-1`) matching `domainNames`. Required with `domainNames`. */
+  certificate?: ICertificate;
+  /** Override the dashboard API Lambda handler entry or prebuilt `Code` asset. */
+  dashboardHandler?: LambdaEntry;
+  /** Prebuilt static site output directory (skips running `apps/dashboard/scripts/build.mjs`). */
+  dashboardSiteDir?: string;
+  /** Override the dashboard site source directory (defaults to `apps/dashboard`). */
+  dashboardSiteSourceDir?: string;
+  /** Override the dashboard site build script when building from source. */
+  dashboardSiteBuildScript?: string;
 }
 
 /**
@@ -138,13 +158,28 @@ export interface DashboardStackProps extends StackProps {
  * tokens (`lgtmoose/person/*`, NIC-1231), never read one.
  */
 export class DashboardStack extends Stack {
-  readonly apiFunction: NodejsFunction;
+  readonly apiFunction: LambdaFunction;
   readonly distribution: Distribution;
   readonly siteBucket: Bucket;
 
   constructor(scope: Construct, id: string, props: DashboardStackProps) {
     super(scope, id, props);
-    if (props.allowedOrgs.length === 0) throw new Error("DashboardStack needs an allowed org");
+    const multiTenant = props.multiTenant === true;
+    if (!multiTenant && props.allowedOrgs.length === 0) {
+      throw new Error("DashboardStack needs an allowed org");
+    }
+    const domainNames = props.domainNames ?? [];
+    if (domainNames.some((domain) => domain.trim() === "")) {
+      throw new Error("DashboardStack domainNames must be non-empty hostnames");
+    }
+    if (domainNames.length > 0 && props.certificate === undefined) {
+      throw new Error(
+        "DashboardStack domainNames require a CloudFront ACM certificate (us-east-1)",
+      );
+    }
+    if (domainNames.length === 0 && props.certificate !== undefined) {
+      throw new Error("DashboardStack certificate requires at least one domainName");
+    }
 
     const oauthSecret = Secret.fromSecretNameV2(
       this,
@@ -158,7 +193,7 @@ export class DashboardStack extends Stack {
     });
 
     this.apiFunction = lgtmooseFunction(this, "DashboardApiFunction", {
-      entry: DASHBOARD_HANDLER,
+      entry: props.dashboardHandler ?? DASHBOARD_HANDLER,
       description: "The LGTMoose dashboard's API: sign-in, findings and review runs.",
       memorySize: 256,
       timeout: Duration.seconds(20),
@@ -381,6 +416,8 @@ export class DashboardStack extends Stack {
       defaultRootObject: "index.html",
       httpVersion: HttpVersion.HTTP2_AND_3,
       priceClass: PriceClass.PRICE_CLASS_100,
+      ...(domainNames.length === 0 ? {} : { domainNames: [...domainNames] }),
+      ...(props.certificate === undefined ? {} : { certificate: props.certificate }),
       defaultBehavior: {
         origin: S3BucketOrigin.withOriginAccessControl(this.siteBucket),
         viewerProtocolPolicy: ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
@@ -403,12 +440,24 @@ export class DashboardStack extends Stack {
       },
     });
 
+    const siteSource = () => {
+      if (props.dashboardSiteDir !== undefined) {
+        return Source.asset(props.dashboardSiteDir);
+      }
+      const sourceDir = props.dashboardSiteSourceDir ?? join(REPO_ROOT, "apps/dashboard");
+      const assetOptions =
+        props.dashboardSiteBuildScript === undefined
+          ? SITE_ASSET
+          : siteAssetFor(props.dashboardSiteBuildScript);
+      return Source.asset(sourceDir, assetOptions);
+    };
+
     // The fonts go first, on their own, with their content type: the deployment guesses each
     // file's type from its extension, and Python 3.13, which its Lambda runs, has none built in
     // for .woff2. The site's own deployment then leaves them alone (it doesn't prune them) and
     // clears CloudFront's cache.
     const fonts = new BucketDeployment(this, "SiteFontsDeployment", {
-      sources: [Source.asset(join(REPO_ROOT, "apps/dashboard"), SITE_ASSET)],
+      sources: [siteSource()],
       destinationBucket: this.siteBucket,
       exclude: ["*"],
       include: [SITE_FONTS],
@@ -416,7 +465,7 @@ export class DashboardStack extends Stack {
       prune: false,
     });
     const site = new BucketDeployment(this, "SiteDeployment", {
-      sources: [Source.asset(join(REPO_ROOT, "apps/dashboard"), SITE_ASSET)],
+      sources: [siteSource()],
       destinationBucket: this.siteBucket,
       exclude: [SITE_FONTS],
       distribution: this.distribution,
@@ -424,7 +473,11 @@ export class DashboardStack extends Stack {
     });
     site.node.addDependency(fonts);
 
-    const origin = `https://${this.distribution.distributionDomainName}`;
+    const primaryDomain = domainNames[0];
+    const origin =
+      primaryDomain !== undefined
+        ? `https://${primaryDomain}`
+        : `https://${this.distribution.distributionDomainName}`;
     new StringParameter(this, "OriginParameter", {
       parameterName: ORIGIN_PARAMETER_NAME,
       stringValue: origin,

@@ -23,8 +23,9 @@ import {
   PhysicalResourceId,
 } from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
+import type { Profile } from "@lgtmoose/config";
 
-export type Profile = "lean" | "standard";
+export type { Profile };
 
 export interface NetworkStackProps extends StackProps {
   profile: Profile;
@@ -100,9 +101,9 @@ const SANDBOX_INTERFACE_ENDPOINTS = {
  * - sandbox (isolated, no route to the internet): sandbox tasks. They reach model APIs only
  *   through the proxy, and AWS services only through VPC endpoints.
  *
- * Both profiles span two AZs, because an RDS subnet group needs two.
+ * All profiles span two AZs, because an RDS subnet group needs two.
  * - lean: one NAT instance (t4g.micro); sandbox subnet and interface endpoints in one AZ
- * - standard: a NAT gateway, sandbox subnet and interface endpoints in each AZ
+ * - standard / cloud: a NAT gateway, sandbox subnet and interface endpoints in each AZ
  */
 export class NetworkStack extends Stack {
   readonly vpc: Vpc;

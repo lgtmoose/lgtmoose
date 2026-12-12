@@ -1,7 +1,13 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Stack } from "aws-cdk-lib";
-import { Architecture, Runtime, type CfnFunction } from "aws-cdk-lib/aws-lambda";
+import {
+  Architecture,
+  Function as LambdaFunction,
+  Runtime,
+  type CfnFunction,
+  type Code,
+} from "aws-cdk-lib/aws-lambda";
 import {
   NodejsFunction,
   OutputFormat,
@@ -15,31 +21,61 @@ const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 /** Modules the Node.js Lambda runtime already provides. */
 const RUNTIME_MODULES = ["@aws-sdk/*"];
 
-export interface LgtmooseFunctionProps extends Omit<NodejsFunctionProps, "bundling"> {
-  entry: string;
+/**
+ * Where a Lambda's code comes from:
+ * - `string`: entry `.ts`/`.js` path bundled by `NodejsFunction` from the workspace root;
+ * - `{ entry, projectRoot?, depsLockFilePath? }`: custom `NodejsFunction` bundling root;
+ * - `{ code, handler? }`: prebuilt Lambda asset (`Code.fromAsset(...)`) that skips esbuild.
+ */
+export type LambdaEntry =
+  | string
+  | { entry: string; projectRoot?: string; depsLockFilePath?: string }
+  | { code: Code; handler?: string };
+
+export interface LgtmooseFunctionProps extends Omit<
+  NodejsFunctionProps,
+  "bundling" | "entry" | "code"
+> {
+  entry: LambdaEntry;
   /** Merged over the shared bundling defaults; `externalModules` are added to the defaults. */
   bundling?: BundlingOptions;
 }
 
 /**
- * Every LGTMoose Lambda: Node 24 on arm64, bundled by esbuild as ESM from the workspace root.
- * Stacks pass only what differs (entry, environment, VPC, timeouts, extra bundling hooks).
+ * Every LGTMoose Lambda: Node 24 on arm64, bundled by esbuild as ESM from the workspace root or
+ * created directly from a prebuilt `Code` asset. Stacks pass only what differs.
  */
 export function lgtmooseFunction(
   scope: Construct,
   id: string,
   props: LgtmooseFunctionProps,
-): NodejsFunction {
-  const { bundling = {}, ...rest } = props;
+): LambdaFunction {
+  const { bundling = {}, entry, handler, ...rest } = props;
+  if (typeof entry === "object" && "code" in entry) {
+    return new LambdaFunction(scope, id, {
+      runtime: Runtime.NODEJS_24_X,
+      architecture: Architecture.ARM_64,
+      ...rest,
+      code: entry.code,
+      handler: entry.handler ?? handler ?? "index.handler",
+    });
+  }
+  const entryPath = typeof entry === "string" ? entry : entry.entry;
+  const projectRoot = typeof entry === "string" ? REPO_ROOT : (entry.projectRoot ?? REPO_ROOT);
+  const depsLockFilePath =
+    typeof entry === "string"
+      ? join(REPO_ROOT, "pnpm-lock.yaml")
+      : (entry.depsLockFilePath ?? join(projectRoot, "pnpm-lock.yaml"));
   return new NodejsFunction(scope, id, {
     runtime: Runtime.NODEJS_24_X,
     architecture: Architecture.ARM_64,
-    handler: "handler",
+    handler: handler ?? "handler",
     // CDK bundles by running `pnpm exec esbuild` in projectRoot, so esbuild is a devDependency of
     // the workspace root, not of the CDK package.
-    depsLockFilePath: join(REPO_ROOT, "pnpm-lock.yaml"),
-    projectRoot: REPO_ROOT,
+    depsLockFilePath,
+    projectRoot,
     ...rest,
+    entry: entryPath,
     bundling: {
       format: OutputFormat.ESM,
       mainFields: ["module", "main"],
@@ -94,7 +130,7 @@ const PROVIDERS_ENVIRONMENT_ADVICE =
  * function's variables come from), rather than leaving it to the deploy to fail.
  */
 export function checkEnvironmentSize(
-  fn: NodejsFunction,
+  fn: LambdaFunction,
   name: string,
   advice: string = PROVIDERS_ENVIRONMENT_ADVICE,
 ): void {

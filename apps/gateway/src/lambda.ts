@@ -14,6 +14,9 @@ import { parseAllowedOrgs, requiredEnv } from "./env.js";
  * name), ALLOWED_ORGS (comma-separated) and LGTMOOSE_VERSION. A missing value fails the cold
  * start, which shows up as failed deliveries in GitHub rather than webhooks quietly ignored.
  */
+const cloudInstallations =
+  process.env.CLOUD_INSTALLATIONS === "true" || process.env.MULTI_TENANT === "true";
+
 const app = createApp(
   // API Gateway is the one proxy in front of the Lambda.
   { version: process.env.LGTMOOSE_VERSION ?? "unknown", trustProxyHops: 1 },
@@ -25,10 +28,8 @@ const app = createApp(
       secretId: requiredEnv("GITHUB_WEBHOOK_SECRET_ID"),
     }),
     queue: sqsJobQueue({ client: new SQSClient({}), queueUrl: requiredEnv("JOB_QUEUE_URL") }),
-    allowedOrgs: parseAllowedOrgs(process.env.ALLOWED_ORGS),
-    ...(process.env.CLOUD_INSTALLATIONS === "true" || process.env.MULTI_TENANT === "true"
-      ? { cloudInstallations: true }
-      : {}),
+    allowedOrgs: parseAllowedOrgs(process.env.ALLOWED_ORGS, { allowEmpty: cloudInstallations }),
+    ...(cloudInstallations ? { cloudInstallations: true } : {}),
   },
 );
 

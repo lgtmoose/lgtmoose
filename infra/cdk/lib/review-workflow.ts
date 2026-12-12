@@ -5,7 +5,7 @@ import type { ISecurityGroup, SubnetSelection } from "aws-cdk-lib/aws-ec2";
 import type { ContainerDefinition, ICluster, TaskDefinition } from "aws-cdk-lib/aws-ecs";
 import { Effect, Policy, PolicyStatement, Role } from "aws-cdk-lib/aws-iam";
 import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
-import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
+import type { Function as LambdaFunction } from "aws-cdk-lib/aws-lambda";
 import type { IBucket } from "aws-cdk-lib/aws-s3";
 import type { ISecret } from "aws-cdk-lib/aws-secretsmanager";
 import {
@@ -51,7 +51,7 @@ import {
   PERSON_REFRESH_PREFIX,
   TENANT_PREFIX,
 } from "@lgtmoose/pipeline";
-import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
+import { checkEnvironmentSize, lgtmooseFunction, type LambdaEntry } from "./lambda.js";
 import { secretArnPattern, secretId } from "./secret-ref.js";
 import {
   TENANT_PRINCIPAL_TAG,
@@ -233,6 +233,10 @@ export interface ReviewWorkflowProps {
   multiTenant?: boolean;
   /** KMS key encrypting S3 artifacts in multi-tenant mode. */
   artifactEncryptionKey?: IKey;
+  /** Override the presigner Lambda handler entry or prebuilt `Code` asset. */
+  presignHandler?: LambdaEntry;
+  /** Override the credential-broker Lambda handler entry or prebuilt `Code` asset. */
+  brokerHandler?: LambdaEntry;
   /**
    * PR authors' own credentials (personal providers, NIC-1230): each personal provider's sandbox
    * task (no secret, `LGTMOOSE_CREDENTIAL_SOURCE=handoff`), in the order a batch tries them, the
@@ -338,7 +342,7 @@ function staggeredStart(scope: Construct, batch: IChainable): IChainable {
 export class ReviewWorkflow extends Construct {
   readonly stateMachine: StateMachine;
   /** Signs the sandbox tasks' S3 URLs, and the verify runner's (`VerifyWorkflow`, NIC-1357). */
-  readonly presignFunction: NodejsFunction;
+  readonly presignFunction: LambdaFunction;
 
   constructor(scope: Construct, id: string, props: ReviewWorkflowProps) {
     super(scope, id);
@@ -397,7 +401,7 @@ export class ReviewWorkflow extends Construct {
 
     const multiTenant = props.multiTenant === true;
     const presignFunction = lgtmooseFunction(this, "PresignFunction", {
-      entry: PRESIGN_HANDLER,
+      entry: props.presignHandler ?? PRESIGN_HANDLER,
       description: "Presigns one review batch's S3 URLs for its sandbox task.",
       memorySize: 256,
       timeout: Duration.seconds(30),
@@ -815,7 +819,7 @@ export class ReviewWorkflow extends Construct {
   }
 
   /** The credential broker Lambda, when a provider of the chain has a stored credential. */
-  brokerFunction: NodejsFunction | undefined;
+  brokerFunction: LambdaFunction | undefined;
 
   /**
    * One batch attempt on one provider: fresh URLs, then the provider's sandbox task. A model
@@ -827,7 +831,7 @@ export class ReviewWorkflow extends Construct {
    */
   private attempt(
     props: ReviewWorkflowProps,
-    presignFunction: NodejsFunction,
+    presignFunction: LambdaFunction,
     provider: ReviewProvider,
     suffix: string,
   ): Parallel {
@@ -924,7 +928,7 @@ export class ReviewWorkflow extends Construct {
   private personalAttempt(
     props: ReviewWorkflowProps,
     providers: readonly PersonalReviewProvider[],
-    presignFunction: NodejsFunction,
+    presignFunction: LambdaFunction,
     chain: IChainable,
     /** "" for the review batches, whose state names stay as they were; "Verify" for the verifier. */
     label: string,
@@ -1132,7 +1136,7 @@ export class ReviewWorkflow extends Construct {
     props: ReviewWorkflowProps,
     provider: PersonalReviewProvider,
     position: number,
-    presignFunction: NodejsFunction,
+    presignFunction: LambdaFunction,
     onward: IChainable,
     label: string,
     waitChoice: IChainable,
@@ -1511,7 +1515,7 @@ export class ReviewWorkflow extends Construct {
    * stored credential, and for PR authors' own tokens: one lease table, and IAM for each of
    * their secrets.
    */
-  private broker(props: ReviewWorkflowProps): NodejsFunction {
+  private broker(props: ReviewWorkflowProps): LambdaFunction {
     if (this.brokerFunction !== undefined) return this.brokerFunction;
     const multiTenant = props.multiTenant === true;
     const keyPattern = (pattern: string) =>
@@ -1522,7 +1526,7 @@ export class ReviewWorkflow extends Construct {
         : [{ ...provider.credential, id: provider.providerId }],
     );
     const fn = lgtmooseFunction(this, "BrokerFunction", {
-      entry: BROKER_HANDLER,
+      entry: props.brokerHandler ?? BROKER_HANDLER,
       description: "Leases the reviewers' model credentials around each sandbox task.",
       memorySize: 256,
       timeout: Duration.seconds(30),
@@ -1690,7 +1694,7 @@ export class ReviewWorkflow extends Construct {
    * gives it back too, then fails the attempt for the attempt's own retries.
    */
   private leased(
-    fn: NodejsFunction,
+    fn: LambdaFunction,
     providerId: string,
     suffix: string,
     presign: LambdaInvoke,

@@ -4,14 +4,14 @@ import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from "aws-
 import { HttpApi, HttpMethod, HttpStage, type IHttpApi } from "aws-cdk-lib/aws-apigatewayv2";
 import { HttpLambdaIntegration } from "aws-cdk-lib/aws-apigatewayv2-integrations";
 import { Alarm, ComparisonOperator, TreatMissingData } from "aws-cdk-lib/aws-cloudwatch";
-import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
+import type { Function as LambdaFunction } from "aws-cdk-lib/aws-lambda";
 import { LogGroup, RetentionDays } from "aws-cdk-lib/aws-logs";
 import { Secret } from "aws-cdk-lib/aws-secretsmanager";
 import { Queue, QueueEncryption } from "aws-cdk-lib/aws-sqs";
 import type { Construct } from "constructs";
 import { SECRET_NAMES, STACK_OUTPUTS } from "@lgtmoose/config";
 import { ROUTES } from "@lgtmoose/gateway/paths";
-import { lgtmooseFunction } from "./lambda.js";
+import { lgtmooseFunction, type LambdaEntry } from "./lambda.js";
 import { secretId } from "./secret-ref.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -27,9 +27,17 @@ export interface ApiStackProps extends StackProps {
   version: string;
   /**
    * GitHub orgs or users whose repositories the gateway accepts webhooks for (the deploy
-   * config's `allowedOrgs`). Deliveries for any other owner are ignored.
+   * config's `allowedOrgs`). Deliveries for any other owner are ignored. May be empty when
+   * `multiTenant` is true.
    */
   allowedOrgs: readonly string[];
+  /**
+   * Multi-tenant Cloud mode: allows empty `allowedOrgs` and enables `MULTI_TENANT=true` on the
+   * gateway so new Cloud installations can onboard without a static org allowlist.
+   */
+  multiTenant?: boolean;
+  /** Override the gateway Lambda handler entry or prebuilt `Code` asset. */
+  gatewayHandler?: LambdaEntry;
   /** Steady-state requests per second the API accepts before returning 429. */
   rateLimit?: number;
   /** Requests the API accepts in a burst above the rate limit. */
@@ -48,12 +56,15 @@ export class ApiStack extends Stack {
   readonly api: IHttpApi;
   readonly jobQueue: Queue;
   readonly deadLetterQueue: Queue;
-  readonly gatewayFunction: NodejsFunction;
+  readonly gatewayFunction: LambdaFunction;
 
   constructor(scope: Construct, id: string, props: ApiStackProps) {
     super(scope, id, props);
-    // The gateway refuses to start without at least one; fail at synth, not on the first webhook.
-    if (props.allowedOrgs.length === 0) throw new Error("ApiStack needs at least one allowed org");
+    const multiTenant = props.multiTenant === true;
+    // Self-hosted deployments refuse to start without at least one allowed org; fail at synth.
+    if (!multiTenant && props.allowedOrgs.length === 0) {
+      throw new Error("ApiStack needs at least one allowed org");
+    }
 
     this.deadLetterQueue = new Queue(this, "JobDeadLetterQueue", {
       fifo: true,
@@ -90,7 +101,7 @@ export class ApiStack extends Stack {
     );
 
     this.gatewayFunction = lgtmooseFunction(this, "GatewayFunction", {
-      entry: GATEWAY_HANDLER,
+      entry: props.gatewayHandler ?? GATEWAY_HANDLER,
       memorySize: 256,
       // API Gateway gives up after 30s; GitHub after 10s. The gateway only verifies and enqueues.
       timeout: Duration.seconds(10),
@@ -100,6 +111,7 @@ export class ApiStack extends Stack {
         GITHUB_WEBHOOK_SECRET_ID: secretId(webhookSecret),
         // Org names can't contain commas (the config schema allows letters, digits and hyphens).
         ALLOWED_ORGS: props.allowedOrgs.join(","),
+        ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
       },
       logGroup: new LogGroup(this, "GatewayLogs", {
         retention: RetentionDays.ONE_MONTH,

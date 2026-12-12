@@ -42,10 +42,14 @@ function startupValue<T>(read: () => T): T {
   }
 }
 
+const cloudInstallations =
+  process.env.CLOUD_INSTALLATIONS === "true" || process.env.MULTI_TENANT === "true";
 const port = wholeNumberEnv("PORT", 3000, 1, 65_535);
 const trustProxyHops = wholeNumberEnv("TRUST_PROXY_HOPS", 0, 0, 10);
 startupValue(() => requiredEnv("GITHUB_WEBHOOK_SECRET"));
-const allowedOrgs = startupValue(() => parseAllowedOrgs(process.env.ALLOWED_ORGS));
+const allowedOrgs = startupValue(() =>
+  parseAllowedOrgs(process.env.ALLOWED_ORGS, { allowEmpty: cloudInstallations }),
+);
 
 /** docker compose waits 10s after SIGTERM before SIGKILL; finish in-flight requests before that. */
 const SHUTDOWN_GRACE_MS = 8_000;
@@ -66,9 +70,7 @@ const app = createApp(
     secrets: envWebhookSecret("GITHUB_WEBHOOK_SECRET"),
     queue,
     allowedOrgs,
-    ...(process.env.CLOUD_INSTALLATIONS === "true" || process.env.MULTI_TENANT === "true"
-      ? { cloudInstallations: true }
-      : {}),
+    ...(cloudInstallations ? { cloudInstallations: true } : {}),
   },
 );
 // Express 5 calls this on failure too, with the error, so it reports success only when listening.
