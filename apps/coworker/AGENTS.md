@@ -31,6 +31,7 @@ Later tickets add these folders under `src/`. The ones marked * are the security
 - `model/`: the model client behind the loop, on the team key or Bedrock (NIC-1491).
 - `worker/`: builds the worker's turn from its settings: Slack, the people list, the tool gateway, the model, the spend cap and the turn queue (NIC-1419, NIC-1423).
 - `admin/`: the admin page.
+- `metrics/`: the worker's own CloudWatch metrics, written as embedded-metric log lines (NIC-1669).
 - `pause/`: the kill switch, which stops every new turn (NIC-1661), and the per-channel pause for a channel made public (NIC-1673).
 
 `contracts/`* is in the security core too.

@@ -32,6 +32,7 @@ import {
   type ModelProvider,
   type ModelSettings,
 } from "../model/index.js";
+import { METRIC_NAMES, type MetricSink } from "../metrics/index.js";
 import { createChannelPauses, createPauseSwitch } from "../pause/index.js";
 import { createDecide } from "../policy/index.js";
 import { createTurnQueue, type QueueOptions } from "../queue/index.js";
@@ -41,6 +42,7 @@ import {
   type RunTurn,
   type TurnDeps,
   type TurnLeases,
+  type TurnResult,
 } from "../turn/index.js";
 import { createSpendAlert } from "./alerts.js";
 
@@ -85,10 +87,13 @@ export interface WorkerSettings {
   readonly heartbeatMs: number;
 }
 
-/** Test seams: the parts that would reach Slack or the model provider. */
+/** Test seams: the parts that would reach Slack or the model provider, and where metrics go. */
 export interface ComposeOverrides {
   readonly slackCall?: SlackCall;
   readonly modelClient?: MessagesClient;
+  /** Where each answered turn's reply time and length go (NIC-1669). None without it. */
+  readonly metrics?: MetricSink;
+  readonly now?: () => number;
 }
 
 /** What a worker wake-up uses: the queue and how to run one turn. */
@@ -212,10 +217,37 @@ export function composeWorker(
     previewSettleMs: settings.previewSettleMs,
   };
 
+  const now = overrides.now ?? Date.now;
   return {
     leases: createTurnQueue(pool, settings.queue),
-    run: (job, interrupt) => runChatTurn(job, turnDeps, interrupt),
+    run: async (job, interrupt) => {
+      const startedAt = now();
+      const result = await runChatTurn(job, turnDeps, interrupt);
+      // The turn has posted its reply and settled its spend (NIC-1669).
+      if (countsAsReply(result)) {
+        const at = now();
+        overrides.metrics?.({
+          [METRIC_NAMES.replySeconds]: {
+            value: (at - Date.parse(job.receivedAt)) / 1000,
+            unit: "Seconds",
+          },
+          [METRIC_NAMES.turnSeconds]: { value: (at - startedAt) / 1000, unit: "Seconds" },
+        });
+      }
+      return result;
+    },
     drive,
     turnDeps,
   };
+}
+
+/**
+ * Whether a turn's times count toward the reply time and turn length metrics (NIC-1669): a model
+ * answer, whole or cut off by a cap, delivered to the thread or by DM. Refusals, notices, failed
+ * model calls and interrupted turns end quickly without an answer; counting them would make the
+ * coworker look fastest when it answers least.
+ */
+export function countsAsReply(result: TurnResult): boolean {
+  if (result.kind !== "answered" || result.delivery === "refused") return false;
+  return result.status.kind === "done" || result.status.kind === "capped";
 }

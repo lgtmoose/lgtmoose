@@ -1,7 +1,7 @@
 import pg from "pg";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { composeWorker, type WorkerSettings } from "./index.js";
+import { composeWorker, countsAsReply, type WorkerSettings } from "./index.js";
 
 const settings: WorkerSettings = {
   slack: {
@@ -48,5 +48,28 @@ describe("composeWorker", () => {
   it("refuses a heartbeat that isn't under a third of the queue's lease", () => {
     expect(() => composeWorker(pool, { ...settings, heartbeatMs: 20_000 })).toThrow(RangeError);
     expect(() => composeWorker(pool, { ...settings, heartbeatMs: 0 })).toThrow(RangeError);
+  });
+});
+
+describe("countsAsReply (NIC-1669)", () => {
+  const answered = (status: string, delivery = "thread") =>
+    countsAsReply({ kind: "answered", status: { kind: status }, delivery } as Parameters<
+      typeof countsAsReply
+    >[0]);
+
+  it("counts a model answer, whole or capped, in the thread or by DM", () => {
+    expect(answered("done")).toBe(true);
+    expect(answered("capped")).toBe(true);
+    expect(answered("done", "dm")).toBe(true);
+  });
+
+  it("doesn't count failures, refusals, interruptions or turns that answered nothing", () => {
+    expect(answered("failed")).toBe(false);
+    expect(answered("refused")).toBe(false);
+    expect(answered("interrupted")).toBe(false);
+    expect(answered("done", "refused")).toBe(false);
+    expect(countsAsReply({ kind: "paused" })).toBe(false);
+    expect(countsAsReply({ kind: "over-budget" })).toBe(false);
+    expect(countsAsReply({ kind: "failed", stage: "deliver" })).toBe(false);
   });
 });
