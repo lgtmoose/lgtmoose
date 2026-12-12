@@ -6,6 +6,7 @@ import type { Principal, ToolDescriptor } from "../contracts/index.js";
 import { runMigrations } from "../queue/index.js";
 import { createGateway, type ToolSource } from "./gateway.js";
 import { createAuditLog, createRunStore, pruneGatewayRecords } from "./runs.js";
+import { dropTestDatabase } from "../testing/database.js";
 
 /** Runs the gateway's run store and audit log against a real Postgres, as the queue's test does. */
 const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
@@ -51,10 +52,7 @@ describe.skipIf(adminUrl === undefined)("the gateway's runs on Postgres", () => 
 
   afterAll(async () => {
     await pool?.end();
-    const admin = new pg.Client({ connectionString: adminUrl });
-    await admin.connect();
-    await admin.query(`drop database if exists ${database} with (force)`);
-    await admin.end();
+    await dropTestDatabase(adminUrl ?? "", database);
   });
 
   it("reads back the run it issued, exactly", async () => {

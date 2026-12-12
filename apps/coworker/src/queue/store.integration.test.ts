@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { TurnJob } from "../contracts/index.js";
 import { createTurnQueue, pruneTurnQueue, runMigrations, type TurnQueue } from "./index.js";
 import { SCHEDULE_LOCK } from "./store.js";
+import { dropTestDatabase } from "../testing/database.js";
 
 /**
  * Runs the queue against a real Postgres. Set LGTMOOSE_TEST_DATABASE_URL to an admin connection,
@@ -61,10 +62,7 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
 
   afterAll(async () => {
     await pool?.end();
-    const admin = new pg.Client({ connectionString: adminUrl });
-    await admin.connect();
-    await admin.query(`drop database if exists ${database} with (force)`);
-    await admin.end();
+    await dropTestDatabase(adminUrl ?? "", database);
   });
 
   /** Ends the turn's lease now, as if its worker crashed. */

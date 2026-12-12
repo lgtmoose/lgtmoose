@@ -10,6 +10,7 @@ import type { MessagesClient } from "../model/index.js";
 import { createTurnQueue, runMigrations } from "../queue/index.js";
 import { wakeWorker } from "../turn/index.js";
 import { composeWorker, type WorkerSettings } from "./index.js";
+import { dropTestDatabase } from "../testing/database.js";
 
 /**
  * One turn from the queue to its posted reply, through the composed worker on a real Postgres,
@@ -146,10 +147,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
 
   afterAll(async () => {
     await pool?.end();
-    const admin = new pg.Client({ connectionString: adminUrl });
-    await admin.connect();
-    await admin.query(`drop database if exists ${database} with (force)`);
-    await admin.end();
+    await dropTestDatabase(adminUrl ?? "", database);
   });
 
   it("runs a queued turn to its reply in the thread, and records it done and its cost", async () => {

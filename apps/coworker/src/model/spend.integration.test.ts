@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished }
 
 import { runMigrations } from "../queue/index.js";
 import { createSpendBudget } from "./spend.js";
+import { dropTestDatabase } from "../testing/database.js";
 
 /** Runs the spend budget against a real Postgres, as the queue's integration test does. */
 const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
@@ -37,10 +38,7 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
 
   afterAll(async () => {
     await pool?.end();
-    const admin = new pg.Client({ connectionString: adminUrl });
-    await admin.connect();
-    await admin.query(`drop database if exists ${database} with (force)`);
-    await admin.end();
+    await dropTestDatabase(adminUrl ?? "", database);
   });
 
   it("declines a turn whose reservation would pass the cap, counting open reservations in full", async () => {
