@@ -363,6 +363,8 @@ export class CoworkerStack extends Stack {
     new Schedule(this, "PruneSchedule", {
       description: "Prunes the coworker's tool gateway records.",
       schedule: ScheduleExpression.rate(Duration.days(1)),
+      // These retries cover a failed hand-off to Lambda, such as a throttle. The scheduler
+      // invokes it asynchronously, so Lambda retries a run that throws, twice by default.
       // Tomorrow's run deletes what a failed one left.
       target: new LambdaInvoke(prune, { retryAttempts: 2 }),
     });

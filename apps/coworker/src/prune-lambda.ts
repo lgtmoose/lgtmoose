@@ -10,8 +10,8 @@ export interface PruneDeps extends DeployedDeps {
 /**
  * The daily prune (NIC-1425): deletes the tool gateway's expired runs and audit rows older than
  * `coworker.auditRetentionDays` (`pruneGatewayRecords`). It runs on a schedule; a failure throws,
- * so the scheduler's retry and the function's error metric see it, and tomorrow's run deletes what
- * this one left. Each run opens and closes its own pool.
+ * so Lambda retries the run and its error metric counts it, and tomorrow's run deletes what this
+ * one left. Each run opens and closes its own pool.
  */
 export function createPruneHandler(deps: PruneDeps) {
   return async (): Promise<PruneResult> => {

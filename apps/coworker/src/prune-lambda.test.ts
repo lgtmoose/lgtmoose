@@ -1,3 +1,4 @@
+import { coworkerSchema } from "@lgtmoose/config";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 
@@ -48,6 +49,31 @@ describe("createPruneHandler", () => {
     expect(statements[0]?.before).toEqual(now);
     expect(statements[1]?.before).toEqual(new Date("2026-12-05T09:00:00.000Z"));
     expect(ended()).toBe(true);
+    log.mockRestore();
+  });
+
+  it("reads an enabled config, as the stack writes it", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const config = coworkerSchema.parse({
+      enabled: true,
+      model: {
+        id: "test-model",
+        pricing: {
+          inputPerMTok: 4,
+          outputPerMTok: 20,
+          cacheWritePerMTok: 5,
+          cacheReadPerMTok: 0.2,
+        },
+      },
+      sources: [{ name: "github", url: "https://mcp.example.com/mcp" }],
+      allowedTools: ["github__get_issue"],
+      auditRetentionDays: 90,
+    });
+    const { all, statements } = deps(config);
+    await createPruneHandler(all)();
+    expect(statements.find((s) => s.sql.endsWith("coworker_tool_audit"))?.before).toEqual(
+      new Date("2026-10-06T09:00:00.000Z"),
+    );
     log.mockRestore();
   });
 
