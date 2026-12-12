@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ListInferenceProfilesCommand } from "@aws-sdk/client-bedrock";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { FEEDBACK_REPORT_KEY, chainConfigEnv, parseDeployConfig } from "@lgtmoose/config";
 import type { PersonCredentialStore } from "@lgtmoose/person-credentials";
@@ -15,6 +16,7 @@ import {
   lambdaHandler,
   personSecretsClient,
   readDashboardEnv,
+  verifyBedrockAccess,
 } from "./dashboard-lambda.js";
 import type { DashboardSession } from "./dashboard-store.js";
 
@@ -316,5 +318,33 @@ describe("dashboardArtifactReaders (NIC-1549)", () => {
 
     resolveExport();
     expect((await exportPromise).statusCode).toBe(202);
+  });
+
+  it("verifies cross-account Bedrock access with ListInferenceProfilesCommand (not ListFoundationModels)", async () => {
+    const sent: unknown[] = [];
+    await verifyBedrockAccess(
+      {
+        accessKeyId: "ASIABYO1",
+        secretAccessKey: "sec",
+        sessionToken: "tok",
+        expiration: undefined,
+        region: "us-west-2",
+      },
+      (creds) => {
+        expect(creds.region).toBe("us-west-2");
+        return {
+          send: async (cmd: unknown) => {
+            sent.push(cmd);
+            return {};
+          },
+        };
+      },
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toBeInstanceOf(ListInferenceProfilesCommand);
+    expect((sent[0] as ListInferenceProfilesCommand).input).toEqual({
+      typeEquals: "SYSTEM_DEFINED",
+      maxResults: 1,
+    });
   });
 });

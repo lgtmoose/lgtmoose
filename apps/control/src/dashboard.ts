@@ -80,6 +80,7 @@ import {
   isDeletionStatusReadRoute,
   type DsarDeletionService,
 } from "./dsar-deletion.js";
+import { handleByoCredentialsRoute, type ByoCredentialsService } from "./dashboard-byo.js";
 
 /**
  * The dashboard API (NIC-840), behind the dashboard's CloudFront distribution at `/api/*`, so the
@@ -139,6 +140,7 @@ export type TenantScopedDeps = Partial<
     | "settings"
     | "exports"
     | "deletions"
+    | "byoCredentials"
   >
 >;
 
@@ -194,6 +196,8 @@ export interface DashboardDeps {
   exports?: TenantExportService;
   /** DSAR tenant deletion lifecycle & 5-store purge service (`NIC-1559`). */
   deletions?: DsarDeletionService;
+  /** Owner-only Cloud BYO model credential management service (`NIC-1564`). */
+  byoCredentials?: ByoCredentialsService;
   /** GitHub's web URL, for sign-in; github.com by default. */
   webUrl?: string;
   /**
@@ -1273,6 +1277,16 @@ export async function handleDashboardRequest(
   );
   if (deletionReply !== undefined) return deletionReply;
 
+  const byoReply = await handleByoCredentialsRoute(
+    deps,
+    session,
+    tenantContext?.activeTenant.role,
+    request.method,
+    request.path,
+    request.body,
+  );
+  if (byoReply !== undefined) return byoReply;
+
   // Runtime settings (NIC-1408): read by members, changed by owners, as GitHub said at sign-in.
   if (isSettingsRequest(request)) {
     return handleSettingsRequest(deps, sessionAsker(session), "session", request);
@@ -1343,7 +1357,9 @@ export async function handleDashboardRequest(
       return changeOwnToken(deps, session, "store", request.body, request);
     case "POST /api/me/claude-token/remove":
       return changeOwnToken(deps, session, "remove", request.body, request);
-    case "GET /api/me":
+    case "GET /api/me": {
+      const byoAlerts =
+        deps.byoCredentials === undefined ? [] : await deps.byoCredentials.listAlerts();
       return json(200, {
         login: session.login,
         orgs: session.orgs,
@@ -1359,7 +1375,9 @@ export async function handleDashboardRequest(
               activeRole: tenantContext.activeTenant.role,
               tenants: tenantContext.tenants,
             }),
+        ...(byoAlerts.length === 0 ? {} : { byoAlerts }),
       });
+    }
     case "GET /api/repos":
       return json(200, { repos: await deps.store.repoSummaries(session.repos) });
     case "GET /api/findings": {

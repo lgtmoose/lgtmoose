@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./router.js";
-import { stubApi } from "./testing.js";
+import { stubApi, stubRadixDom } from "./testing.js";
 
 const ME = { login: "ada", orgs: ["acme"], repos: 1, writeRepos: 1, ownerOrgs: [], expiresAt: "" };
 const REPOS = {
@@ -27,6 +27,8 @@ function go(hash: string) {
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
 }
+
+beforeAll(stubRadixDom);
 
 beforeEach(() => {
   window.location.hash = "";
@@ -453,5 +455,132 @@ describe("a change's message on the contributors page", () => {
       expect(screen.getByRole("heading", { name: "Provider usage" })).toBeTruthy(),
     );
     expect(screen.queryByText("Your token is stored.")).toBeNull();
+  });
+
+  it("shows a prominent BYO auth-error banner on non-settings routes and clears it when verified in Settings", async () => {
+    const credId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const alerts = [
+      {
+        credentialId: credId,
+        kind: "anthropic_api_key",
+        reason: "Anthropic rejected the API key (HTTP 401).",
+        fallbackToPool: false,
+        paused: true,
+        updatedAt: "2026-12-12T10:00:00Z",
+      },
+    ];
+    stubApi({
+      "GET /api/me": {
+        body: {
+          ...ME,
+          ownerOrgs: ["acme"],
+          multiTenant: true,
+          activeTenantId: "11111111-1111-4111-8111-111111111111",
+          activeRole: "owner",
+          byoAlerts: alerts,
+        },
+      },
+      "GET /api/repos": { body: REPOS },
+      "GET /api/settings": { body: { settings: [], priceWarnings: [] } },
+      "GET /api/byo-credentials": {
+        body: {
+          plan: "pro",
+          eligibility: {
+            anthropic_api_key: true,
+            openai_api_key: true,
+            bedrock_assume_role: false,
+          },
+          bedrockExternalId: "lgtmoose-11111111-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          credentials: [
+            {
+              id: credId,
+              kind: "anthropic_api_key",
+              fingerprint: "sk-ant-...wxyz",
+              roleArn: null,
+              externalId: null,
+              region: null,
+              fallbackToPool: false,
+              status: "error",
+              lastError: "Anthropic rejected the API key (HTTP 401).",
+              lastVerifiedAt: null,
+              createdAt: "2026-12-12T09:00:00Z",
+              updatedAt: "2026-12-12T10:00:00Z",
+            },
+          ],
+          alerts,
+        },
+      },
+      [`POST /api/byo-credentials/${credId}/verify`]: {
+        body: {
+          ok: true,
+          message: "Anthropic API key verified.",
+          credential: {
+            id: credId,
+            kind: "anthropic_api_key",
+            fingerprint: "sk-ant-...wxyz",
+            roleArn: null,
+            externalId: null,
+            region: null,
+            fallbackToPool: false,
+            status: "active",
+            lastError: null,
+            lastVerifiedAt: "2026-12-12T12:00:00Z",
+            createdAt: "2026-12-12T09:00:00Z",
+            updatedAt: "2026-12-12T12:00:00Z",
+          },
+        },
+      },
+    });
+    window.location.hash = "#/repos";
+    start();
+
+    expect(await screen.findByRole("heading", { name: "Repositories" })).toBeTruthy();
+    const banner = await screen.findByText(/Model credential alert/);
+    expect(banner.closest(".byo-banner")?.textContent).toContain(
+      "paused reviews (pool fallback is off)",
+    );
+    const link = screen.getByRole("link", { name: "Review model keys in Settings" });
+    expect(link.getAttribute("href")).toBe("#/settings");
+
+    // Navigate to Settings and verify -> banner disappears live.
+    go("#/settings");
+    expect(await screen.findByRole("heading", { name: "Model keys (BYO)" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+    await waitFor(() => expect(screen.queryByText(/Model credential alert/)).toBeNull());
+  });
+
+  it("treats activeRole='member' as non-owner in ByoErrorBanner and Settings even when ownerOrgs is non-empty", async () => {
+    const sent = stubApi({
+      "GET /api/me": {
+        body: {
+          ...ME,
+          ownerOrgs: ["org-a"],
+          multiTenant: true,
+          activeTenantId: "22222222-2222-4222-8222-222222222222",
+          activeRole: "member",
+          byoAlerts: [
+            {
+              credentialId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              kind: "anthropic_api_key",
+              reason: "Invalid key.",
+              fallbackToPool: false,
+              paused: true,
+              updatedAt: "2026-12-12T10:00:00Z",
+            },
+          ],
+        },
+      },
+      "GET /api/settings": { body: { settings: [], priceWarnings: [] } },
+    });
+    window.location.hash = "#/settings";
+    start();
+
+    expect(await screen.findByText("Only org owners can change settings.")).toBeTruthy();
+    expect(
+      screen.getByText("Ask an organization owner to update the model key in Settings."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Review model keys in Settings" })).toBeNull();
+    expect(nav.querySelector('a[href="#/settings"]')).toBeNull();
+    expect(sent.map((req) => req.path)).not.toContain("/api/byo-credentials");
   });
 });

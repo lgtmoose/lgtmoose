@@ -19,10 +19,11 @@ import {
 } from "./extensions.js";
 import { parseRoute, type Route } from "./format.js";
 import { PageProvider, type PageControls } from "./page.js";
-import type { Me } from "./types.js";
+import type { ByoAlert, Me } from "./types.js";
 import { Button } from "./ui/kit.js";
 import { Acceptance, loadAcceptance } from "./views/acceptance.js";
 import { BootstrapPage, loadBootstrap } from "./views/bootstrap.js";
+import { byoKindLabel } from "./views/byo-keys.js";
 import { ContributorsPage, loadContributors } from "./views/contributors.js";
 import { Findings, loadFindings } from "./views/findings.js";
 import { Learnings, loadLearnings } from "./views/learnings.js";
@@ -41,16 +42,22 @@ export type { DashboardExtension, DashboardExtensionRoute, DashboardNavItem };
  * (`parseRoute`); every call goes to /api on this same origin.
  */
 
+function isActiveOwner(me: Me): boolean {
+  return me.activeRole === undefined ? me.ownerOrgs.length > 0 : me.activeRole === "owner";
+}
+
 /** Loads a signed-in page's data, then the page built from it. */
 async function loadPage(
   route: Exclude<Route, { page: "signed-out" }>,
   me: Me,
   extensions: readonly DashboardExtension[],
+  onByoAlerts: (alerts: ByoAlert[]) => void,
 ): Promise<ReactNode> {
+  const owner = isActiveOwner(me);
   switch (route.page) {
     // Not awaited: each card shows its own load as it settles.
     case "overview":
-      return <Overview loads={loadOverview()} owner={me.ownerOrgs.length > 0} />;
+      return <Overview loads={loadOverview()} owner={owner} />;
     case "findings":
       return (
         <Findings
@@ -74,7 +81,12 @@ async function loadPage(
       return <ContributorsPage {...await loadContributors()} />;
     case "settings":
       return (
-        <SettingsPage {...await loadSettings()} owner={me.ownerOrgs.length > 0} login={me.login} />
+        <SettingsPage
+          {...await loadSettings({ byo: me.multiTenant === true && owner })}
+          owner={owner}
+          login={me.login}
+          onByoAlerts={onByoAlerts}
+        />
       );
     case "extension": {
       const extension = extensions.find(
@@ -131,7 +143,7 @@ function Nav({
           {item.label}
         </A>
       ))}
-      {me.ownerOrgs.length > 0 ? link({ page: "settings" }, "Settings") : undefined}
+      {isActiveOwner(me) ? link({ page: "settings" }, "Settings") : undefined}
     </>
   );
 }
@@ -230,6 +242,41 @@ interface Shown {
 
 const EMPTY_EXTENSIONS: readonly DashboardExtension[] = [];
 
+function ByoErrorBanner({
+  alerts,
+  owner,
+}: {
+  alerts: readonly ByoAlert[];
+  owner: boolean;
+}): ReactNode {
+  if (alerts.length === 0) return undefined;
+  return (
+    <div className="callout callout--danger byo-banner" role="alert">
+      <strong>Model credential alert</strong>
+      <ul className="byo-banner__list">
+        {alerts.map((alert) => (
+          <li key={alert.credentialId}>
+            <span>
+              <strong>{byoKindLabel(alert.kind)}</strong>{" "}
+              {alert.paused
+                ? "paused reviews (pool fallback is off):"
+                : "failed and is falling back to the Cloud pool:"}{" "}
+              {alert.reason}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {owner ? (
+        <RouteLink route={{ page: "settings" }}>Review model keys in Settings</RouteLink>
+      ) : (
+        <span className="muted">
+          Ask an organization owner to update the model key in Settings.
+        </span>
+      )}
+    </div>
+  );
+}
+
 /**
  * The router: loads the page the location names, on start, on every hash change and when a page
  * asks (`reload`), and shows it in place of the last once it's loaded. A load that another has
@@ -254,6 +301,10 @@ export function App({
   extensionsRef.current = extensions;
   const renders = useRef(0);
 
+  const onByoAlerts = useCallback((alerts: ByoAlert[]) => {
+    setMe((now) => (now === undefined ? undefined : { ...now, byoAlerts: alerts }));
+  }, []);
+
   const render = useCallback(async (): Promise<void> => {
     const activeExtensions = extensionsRef.current;
     renders.current += 1;
@@ -271,7 +322,7 @@ export function App({
       const signedIn = await api<Me>("/api/me");
       if (!current()) return;
       setMe(signedIn);
-      const page = await loadPage(route, signedIn, activeExtensions);
+      const page = await loadPage(route, signedIn, activeExtensions, onByoAlerts);
       if (current()) setShown({ load, page, route: route.page, pathname: routePath });
     } catch (error) {
       if (!current()) return;
@@ -287,7 +338,7 @@ export function App({
         pathname: routePath,
       });
     }
-  }, []);
+  }, [onByoAlerts]);
 
   const switchTenant = useCallback(
     async (tenantId: string): Promise<void> => {
@@ -355,6 +406,11 @@ export function App({
         account,
       )}
       {shown.notice === undefined ? undefined : <p role="status">{shown.notice}</p>}
+      {me === undefined ||
+      shown.route === "signed-out" ||
+      (me.byoAlerts?.length ?? 0) === 0 ? undefined : (
+        <ByoErrorBanner alerts={me.byoAlerts ?? []} owner={isActiveOwner(me)} />
+      )}
       {/* A new page for each load: nothing typed or held on the last one, nor its error, carries over. */}
       <PageBoundary key={shown.load}>{shown.page}</PageBoundary>
     </PageProvider>

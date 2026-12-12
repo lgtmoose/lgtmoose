@@ -207,7 +207,7 @@ export class DashboardStack extends Stack {
         SIGNING_KEY_SECRET_ARN: signingKey.secretArn,
         ORIGIN_PARAMETER_NAME,
         ALLOWED_ORGS: props.allowedOrgs.join(","),
-        ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
+        ...(multiTenant ? { MULTI_TENANT: "true", LGTMOOSE_AWS_ACCOUNT_ID: this.account } : {}),
         ...(multiTenant && props.artifactEncryptionKey !== undefined
           ? { ARTIFACT_KMS_KEY_ID: props.artifactEncryptionKey.keyArn }
           : {}),
@@ -258,12 +258,45 @@ export class DashboardStack extends Stack {
         this.apiFunction.addToRolePolicy(
           new PolicyStatement({
             effect: Effect.ALLOW,
-            actions: ["kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey"],
+            actions: ["kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey"],
             resources: [props.artifactEncryptionKey.keyArn],
             conditions: { Null: { [`kms:EncryptionContext:${TENANT_PRINCIPAL_TAG}`]: "false" } },
           }),
         );
       }
+      // Owner-only BYO credential sealing & Bedrock connection verification (NIC-1564):
+      // scoped strictly to `lgtmoose/tenant/*` and external customer roles with tenant ExternalId.
+      const byoSecrets = this.formatArn({
+        service: "secretsmanager",
+        resource: "secret",
+        arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+        resourceName: "lgtmoose/tenant/*",
+      });
+      this.apiFunction.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: [
+            "secretsmanager:CreateSecret",
+            "secretsmanager:PutSecretValue",
+            "secretsmanager:UpdateSecret",
+            "secretsmanager:TagResource",
+            "secretsmanager:GetSecretValue",
+            "secretsmanager:DescribeSecret",
+            "secretsmanager:DeleteSecret",
+          ],
+          resources: [byoSecrets],
+        }),
+      );
+      this.apiFunction.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["sts:AssumeRole"],
+          resources: ["arn:aws:iam::*:role/*"],
+          conditions: {
+            StringLike: { "sts:ExternalId": "lgtmoose-*" },
+          },
+        }),
+      );
     } else {
       // The acceptance report only: not transcripts, run data or anything else in the bucket.
       props.artifactBucket.grantRead(this.apiFunction, FEEDBACK_REPORT_KEY);

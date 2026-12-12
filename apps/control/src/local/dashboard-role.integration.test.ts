@@ -669,5 +669,83 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
     expect(
       (JSON.parse(resB.body) as { findings: { title: string }[] }).findings.map((f) => f.title),
     ).toEqual(["Tenant B finding"]);
+
+    // Restricted dashboard role has direct tenant_byo_credentials grants on DEFAULT_TENANT_ID
+    // (where readTenantPlan falls back to "self_hosted" without SELECT on tenants), and Cloud's
+    // ownerDb role isolates BYO credentials per tenant under RLS (NIC-1564).
+    const { drizzleByoDashboardService } = await import("../dashboard-byo.js");
+    const secretMap = new Map<string, string>();
+    const byoSecrets = {
+      async store({ secretName, payload }: { secretName: string; payload: unknown }) {
+        secretMap.set(secretName, JSON.stringify(payload));
+        return { versionId: "v1" };
+      },
+      async read({ secretName }: { secretName: string }) {
+        return { payload: JSON.parse(secretMap.get(secretName)!), versionId: "v1" };
+      },
+      async remove(secretName: string) {
+        secretMap.delete(secretName);
+      },
+    };
+    const defaultRoleSvc = drizzleByoDashboardService({
+      db: dashboardDb as unknown as Parameters<typeof drizzleByoDashboardService>[0]["db"],
+      tenantId: DEFAULT_TENANT_ID,
+      secretStore: byoSecrets,
+    });
+    const roleCred = await defaultRoleSvc.upsert({
+      kind: "anthropic_api_key",
+      apiKey: "sk-ant-api03-rolegrant1234",
+    });
+    expect(roleCred.credential.fingerprint).toBe("sk-ant-...1234");
+    expect((await defaultRoleSvc.setFallback(roleCred.credential.id, true))?.fallbackToPool).toBe(
+      true,
+    );
+    expect(await defaultRoleSvc.remove(roleCred.credential.id)).toBe(true);
+
+    // Non-default tenants fail closed to "trial" without SELECT on tenants, so Cloud API uses ownerDb.
+    const rlsDeps: DashboardDeps = {
+      ...multiDeps,
+      tenantDeps: (tenantId) => ({
+        store: drizzleDashboardStore(dashboardDb, { tenantId }),
+        learnings: drizzleLearningStore(dashboardDb, undefined, tenantId),
+        bootstraps: { store: drizzleBootstrapStore(dashboardDb, undefined, tenantId), maxPrs: 200 },
+        settings: postgresSettings(dashboardDb, tenantId),
+        byoCredentials: drizzleByoDashboardService({
+          db: ownerDb as unknown as Parameters<typeof drizzleByoDashboardService>[0]["db"],
+          tenantId,
+          secretStore: byoSecrets,
+        }),
+      }),
+    };
+    const createdByo = await handleDashboardRequest(rlsDeps, {
+      method: "POST",
+      path: "/api/byo-credentials",
+      query: {},
+      headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" },
+      cookies: { [SESSION_COOKIE]: multiToken, [TENANT_COOKIE]: tenantCookie },
+      body: JSON.stringify({
+        kind: "anthropic_api_key",
+        apiKey: "sk-ant-api03-rlsrole9876",
+      }),
+    });
+    expect(createdByo.status).toBe(201);
+    const credId = (JSON.parse(createdByo.body) as { credential: { id: string } }).credential.id;
+    // Member on Tenant B gets 403 on BYO endpoints.
+    const memberByo = await handleDashboardRequest(rlsDeps, {
+      method: "GET",
+      path: "/api/byo-credentials",
+      query: {},
+      headers: {},
+      cookies: { [SESSION_COOKIE]: multiToken, [TENANT_COOKIE]: nextTenantCookie },
+    });
+    expect(memberByo.status).toBe(403);
+    const deletedByo = await handleDashboardRequest(rlsDeps, {
+      method: "DELETE",
+      path: `/api/byo-credentials/${credId}`,
+      query: {},
+      headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" },
+      cookies: { [SESSION_COOKIE]: multiToken, [TENANT_COOKIE]: tenantCookie },
+    });
+    expect(deletedByo.status).toBe(200);
   });
 });

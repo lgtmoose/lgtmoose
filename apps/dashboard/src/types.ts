@@ -9,6 +9,42 @@ export interface DashboardTenant {
   role: "owner" | "member";
 }
 
+export type ByoProviderKind = "anthropic_api_key" | "openai_api_key" | "bedrock_assume_role";
+export type ByoCredentialStatus = "active" | "error" | "disabled";
+
+export interface ByoCredential {
+  id: string;
+  kind: ByoProviderKind;
+  fingerprint: string;
+  roleArn: string | null;
+  externalId: string | null;
+  region: string | null;
+  fallbackToPool: boolean;
+  status: ByoCredentialStatus;
+  lastError: string | null;
+  lastVerifiedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ByoAlert {
+  credentialId: string;
+  kind: ByoProviderKind;
+  reason: string;
+  fallbackToPool: boolean;
+  paused: boolean;
+  updatedAt: string;
+}
+
+export interface ByoCredentialsState {
+  plan: string;
+  eligibility: Record<ByoProviderKind, boolean>;
+  bedrockExternalId: string;
+  awsAccountId?: string | undefined;
+  credentials: ByoCredential[];
+  alerts: ByoAlert[];
+}
+
 export interface Me {
   login: string;
   orgs: string[];
@@ -20,6 +56,7 @@ export interface Me {
   activeTenantId?: string;
   activeRole?: "owner" | "member";
   tenants?: DashboardTenant[];
+  byoAlerts?: ByoAlert[];
 }
 
 export interface Learning {

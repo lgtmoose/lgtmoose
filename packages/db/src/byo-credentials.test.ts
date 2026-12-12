@@ -18,6 +18,7 @@ import {
   maskRoleArn,
   redactByoError,
   toPublicByoCredential,
+  updateByoCredentialFallback,
   upsertByoCredential,
   validateByoRegion,
   validateByoRoleArn,
@@ -149,6 +150,10 @@ describe("tenant BYO credentials (NIC-1554)", () => {
     const verified = await markByoCredentialVerified(db, TENANT_PRO, proKey.id);
     expect(verified?.status).toBe("active");
     expect(verified?.lastError).toBeNull();
+
+    const toggled = await updateByoCredentialFallback(db, TENANT_PRO, proKey.id, true);
+    expect(toggled?.fallbackToPool).toBe(true);
+    expect(await updateByoCredentialFallback(db, TENANT_BIZ, proKey.id, false)).toBeUndefined();
 
     expect((await disableByoCredential(db, TENANT_PRO, proKey.id))?.status).toBe("disabled");
     expect(await listByoCredentials(db, TENANT_BIZ)).toHaveLength(1);
