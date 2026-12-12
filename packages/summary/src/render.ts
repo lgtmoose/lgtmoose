@@ -9,7 +9,7 @@ import {
 } from "@lgtmoose/core";
 import type { FileDiff } from "@lgtmoose/git";
 import type { Plan, ReadingDepth, SkipReason, SkippedFile } from "@lgtmoose/planner";
-import { clip, inline, inlineWithCode, link, paragraphs } from "./markdown.js";
+import { clip, codeSpan, inline, inlineWithCode, link, paragraphs } from "./markdown.js";
 
 /** GitHub refuses issue and PR comments longer than this. */
 export const GITHUB_COMMENT_LIMIT = 65_536;
@@ -326,9 +326,16 @@ function count(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-/** At most `limit` items as list lines, with a line saying how many more there are. */
-function bullets(items: readonly string[], limit = LIST_LIMIT): string[] {
-  const shown = items.slice(0, limit).map((item) => `  - ${inline(clip(item, ITEM_LENGTH))}`);
+/**
+ * At most `limit` items as list lines, with a line saying how many more there are. Each is
+ * escaped text, or with `format` (such as `codeSpan` for paths) shown its way.
+ */
+function bullets(
+  items: readonly string[],
+  limit = LIST_LIMIT,
+  format: (text: string) => string = inline,
+): string[] {
+  const shown = items.slice(0, limit).map((item) => `  - ${format(clip(item, ITEM_LENGTH))}`);
   if (items.length > limit) shown.push(`  - …and ${items.length - limit} more`);
   return shown;
 }
@@ -349,16 +356,28 @@ function lineCounts(file: FileDiff): { added: number; removed: number } {
   return { added, removed };
 }
 
+/** A path in a table cell, as code. */
+function pathCell(path: string): string {
+  return codeSpan(path, { table: true });
+}
+
 function pathText(file: FileDiff): string {
   return file.oldPath === undefined || file.oldPath === file.path
-    ? inline(file.path)
-    : `${inline(file.oldPath)} → ${inline(file.path)}`;
+    ? pathCell(file.path)
+    : `${pathCell(file.oldPath)} → ${pathCell(file.path)}`;
+}
+
+const REPOSITORY_ROOT = "(repository root)";
+
+/** A folder `groupOf` gave: its path as code, or our words for the root. */
+function folderText(key: string, table: boolean): string {
+  return key === REPOSITORY_ROOT ? key : codeSpan(key, { table });
 }
 
 /** Which folder a file is listed under when the table is grouped. */
 function groupOf(path: string): string {
   const parts = path.split("/");
-  if (parts.length === 1) return "(repository root)";
+  if (parts.length === 1) return REPOSITORY_ROOT;
   // In a monorepo, packages/x and apps/y say more than packages alone.
   return parts.length > 2 ? `${parts[0]}/${parts[1]}/` : `${parts[0]}/`;
 }
@@ -425,7 +444,11 @@ function renderStatus(input: SummaryInput): string {
   if (newCode.length > 0) {
     lines.push(
       `- **New code, not reviewed:** ${count(newCode.length, "file")} added to vendored, build or generated paths`,
-      ...bullets(newCode.map((entry) => entry.file.path)),
+      ...bullets(
+        newCode.map((entry) => entry.file.path),
+        LIST_LIMIT,
+        codeSpan,
+      ),
     );
   }
 
@@ -435,7 +458,7 @@ function renderStatus(input: SummaryInput): string {
   if (noted.length > 0) {
     lines.push("- **Dependency changes to check:**");
     for (const entry of noted.slice(0, LOCKFILE_LIMIT)) {
-      lines.push(`  - ${inline(clip(entry.file.path, ITEM_LENGTH))}`);
+      lines.push(`  - ${codeSpan(clip(entry.file.path, ITEM_LENGTH))}`);
       lines.push(...bullets(entry.notes, NOTES_PER_LOCKFILE).map((l) => `  ${l}`));
     }
     if (noted.length > LOCKFILE_LIMIT) {
@@ -447,7 +470,7 @@ function renderStatus(input: SummaryInput): string {
   if (dropped.length > 0) {
     lines.push("- **No longer changed by the PR** (it added these lines at an earlier review):");
     for (const entry of dropped.slice(0, NO_LONGER_CHANGED_LIMIT)) {
-      lines.push(`  - ${inline(clip(entry.path, ITEM_LENGTH))}`);
+      lines.push(`  - ${codeSpan(clip(entry.path, ITEM_LENGTH))}`);
       lines.push(...bullets(entry.lines, LINES_PER_NO_LONGER_CHANGED).map((l) => `  ${l}`));
     }
     if (dropped.length > NO_LONGER_CHANGED_LIMIT) {
@@ -459,7 +482,7 @@ function renderStatus(input: SummaryInput): string {
   if (omitted.length > 0) {
     lines.push(
       `- **Convention files left out** (over the file count or total size limit): ${count(omitted.length, "file")}`,
-      ...bullets(omitted),
+      ...bullets(omitted, LIST_LIMIT, codeSpan),
     );
   }
 
@@ -467,7 +490,7 @@ function renderStatus(input: SummaryInput): string {
   if (copies.length > 0) {
     lines.push(
       `- **Convention files skipped as copies** (same rules as a file the review read): ${count(copies.length, "file")}`,
-      ...bullets(copies),
+      ...bullets(copies, LIST_LIMIT, codeSpan),
     );
   }
 
@@ -522,8 +545,8 @@ function renderFindings(
     const range =
       finding.start_line === undefined || finding.start_line === finding.line
         ? `${finding.line}`
-        : `${finding.start_line}\\-${finding.line}`;
-    const where = `${inline(finding.path)}:${range}`;
+        : `${finding.start_line}-${finding.line}`;
+    const where = `${pathCell(finding.path)}:${range}`;
     lines.push(
       `| ${SEVERITY_TEXT[finding.severity]} | ${where} | ${inlineWithCode(clip(finding.title, 200))} |${why ? ` ${cells[i]} |` : ""}`,
     );
@@ -594,7 +617,7 @@ function fileTable(files: readonly FileDiff[], ctx: Context, detail: Detail): st
   lines.push("", "| Folder | Files | Lines |", "| --- | --- | --- |");
   for (const [key, members] of [...groups].sort(([a], [b]) => byPath(a, b))) {
     const sum = sumCounts(members, ctx);
-    lines.push(`| ${inline(key)} | ${members.length} | +${sum.added} −${sum.removed} |`);
+    lines.push(`| ${folderText(key, true)} | ${members.length} | +${sum.added} −${sum.removed} |`);
   }
   if (!detail.fileRows) return lines;
   for (const [key, members] of [...groups].sort(([a], [b]) => byPath(a, b))) {
@@ -602,7 +625,7 @@ function fileTable(files: readonly FileDiff[], ctx: Context, detail: Detail): st
     // apply, so a folder name in a <summary> could add HTML there.
     lines.push(
       "",
-      `#### ${inline(key)} (${count(members.length, "file")})`,
+      `#### ${folderText(key, false)} (${count(members.length, "file")})`,
       "",
       "| File | Status | Lines | Review |",
       "| --- | --- | --- | --- |",
@@ -760,9 +783,7 @@ function renderUsage(usage: readonly ProviderUsage[]): string | undefined {
     if (entry.limitHits > 0) details.push(count(entry.limitHits, "limit hit"));
     if (entry.fallbacks > 0) details.push(count(entry.fallbacks, "fallback"));
     const name =
-      entry.authorCredential === true
-        ? "author\\'s credential"
-        : inline(clip(entry.providerId, 50));
+      entry.authorCredential === true ? "author's credential" : inline(clip(entry.providerId, 50));
     return `${name} (${details.join(", ")})`;
   });
   if (usage.length > USAGE_LIMIT) parts.push(`${usage.length - USAGE_LIMIT} more`);
@@ -782,8 +803,8 @@ function renderCiSignals(input: SummaryInput): string | undefined {
     const where =
       signal.path === undefined
         ? ""
-        : ` (${inline(clip(signal.path, 120))}${signal.line === undefined ? "" : `:${signal.line}`})`;
-    return `\`${inline(clip(signal.name, 80))}\` ${inline(clip(signal.state, 40))}${where}`;
+        : ` (${codeSpan(clip(signal.path, 120))}${signal.line === undefined ? "" : `:${signal.line}`})`;
+    return `${codeSpan(clip(signal.name, 80))} ${inline(clip(signal.state, 40))}${where}`;
   });
   if (signals.length > shown.length) parts.push(`${signals.length - shown.length} more`);
   const known = new Set(signals.map((signal) => signal.name));
@@ -795,7 +816,7 @@ function renderCiSignals(input: SummaryInput): string | undefined {
   }
   const cites = [...explained.entries()].map(([name, n]) => {
     const noun = n === 1 ? "finding explains" : "findings explain";
-    return `${n} ${noun} \`${inline(clip(name, 80))}\``;
+    return `${n} ${noun} ${codeSpan(clip(name, 80))}`;
   });
   const extra = cites.length === 0 ? "" : ` ${cites.join(", ")}.`;
   return `_CI signals: ${parts.join("; ")}.${extra}_`;
@@ -880,7 +901,8 @@ function cutToFit(text: string, max: number): string {
  * Renders the PR's summary comment from review data. It's a pure function of its input, with no
  * hidden markers: the poster finds the comment to edit by the ID it stored, and the same data
  * always gives the same comment. Untrusted text (the walkthrough, paths, finding titles,
- * lockfile notes, ticket titles) is escaped so it can't add formatting, HTML, links or mentions.
+ * lockfile notes, ticket titles) is escaped so it can't add HTML, links, images or mentions;
+ * inline code spans in model text stay code, and paths are shown as code.
  *
  * The comment stays under GitHub's limit: when it's too long, the walkthrough, per-file rows and
  * findings list are dropped in turn, and the comment says what was left out.

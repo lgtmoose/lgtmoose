@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { inline } from "@lgtmoose/summary";
+import { codeSpan, inline } from "@lgtmoose/summary";
 import { z } from "zod";
 import {
   REPEAT_TOLERANCE,
@@ -160,7 +160,7 @@ function delta(value: number, base: number | undefined): string {
 }
 
 function where(path: string, lines: readonly [number, number]): string {
-  return `${inline(path)}:${lines[0] === lines[1] ? lines[0] : `${lines[0]}\\-${lines[1]}`}`;
+  return `${codeSpan(path)}:${lines[0] === lines[1] ? lines[0] : `${lines[0]}-${lines[1]}`}`;
 }
 
 /**
