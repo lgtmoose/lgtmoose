@@ -104,6 +104,28 @@ describe.skipIf(adminUrl === undefined)("runMigrations on Postgres", () => {
       "select indexdef from pg_indexes where indexname = 'learnings_embedding_idx'",
     );
     expect(indexes[0]?.indexdef).toContain("USING hnsw");
+    const reviewUnitsCols = await query<{
+      column_name: string;
+      data_type: string;
+      numeric_precision: number;
+      numeric_scale: number;
+      is_nullable: string;
+      column_default: string;
+    }>(
+      `select column_name, data_type, numeric_precision, numeric_scale, is_nullable, column_default
+       from information_schema.columns
+       where table_schema = 'public' and table_name = 'provider_usage' and column_name = 'review_units'`,
+    );
+    expect(reviewUnitsCols).toEqual([
+      {
+        column_name: "review_units",
+        data_type: "numeric",
+        numeric_precision: 12,
+        numeric_scale: 4,
+        is_nullable: "NO",
+        column_default: "0",
+      },
+    ]);
   });
 
   it("is safe to run again", async () => {

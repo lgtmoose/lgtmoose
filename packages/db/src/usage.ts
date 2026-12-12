@@ -7,6 +7,18 @@ import { assertTenantId, withTenant } from "./tenant.js";
 /** Any Drizzle Postgres database: node-postgres in the tasks, PGlite in tests. */
 export type Database = PgDatabase<PgQueryResultHKT, Record<string, unknown>>;
 
+/** Matches `provider_usage.review_units` scale (4 decimal places). */
+const REVIEW_UNIT_SCALE = 10_000;
+
+function normalizeReviewUnits(units: number | undefined): number {
+  if (units === undefined) return 0;
+  if (!Number.isFinite(units) || units < 0) {
+    throw new RangeError(`reviewUnits must be a finite non-negative number, got ${units}.`);
+  }
+  const rounded = Math.round(units * REVIEW_UNIT_SCALE) / REVIEW_UNIT_SCALE;
+  return rounded === 0 ? 0 : rounded;
+}
+
 /**
  * One provider attempt from a fallback chain, as `@lgtmoose/harness`'s `ProviderAttempt` gives
  * it. Declared here by shape so the database package doesn't depend on the harness.
@@ -31,6 +43,8 @@ export interface ProviderUsageAttempt {
     cacheWriteTokens?: number;
     costUsd?: number;
   };
+  /** Normalized review units consumed by this attempt (`NIC-1555`). Defaults to `0`. */
+  reviewUnits?: number | undefined;
   cooledUntil?: Date;
   error?: string;
 }
@@ -64,6 +78,7 @@ export function providerUsageRows(
       inputTokens: usage?.inputTokens ?? null,
       outputTokens: usage?.outputTokens ?? null,
       costUsd: usage?.costUsd === undefined ? null : usage.costUsd.toFixed(4),
+      reviewUnits: normalizeReviewUnits(attempt.reviewUnits),
       limitHit: isCooldownReason(attempt.outcome),
       fellBackTo: movedOn && next !== undefined ? next.providerId : null,
       details: {
@@ -88,7 +103,13 @@ function withRowTenant(rows: readonly ProviderUsageRow[], tenantId: string): Pro
     if (row.tenantId !== undefined && row.tenantId !== tenantId) {
       throw new Error("Provider usage row tenantId does not match active tenant.");
     }
-    return { ...row, tenantId };
+    return {
+      ...row,
+      tenantId,
+      ...(row.reviewUnits === undefined
+        ? {}
+        : { reviewUnits: normalizeReviewUnits(row.reviewUnits) }),
+    };
   });
 }
 
@@ -124,6 +145,8 @@ export interface BatchCredentialAttempt {
   reason: string;
   /** What the attempt cost, as the caller priced it (`batchUsageRows`). */
   usage?: BatchOutputUsage | undefined;
+  /** Normalized review units consumed by this attempt (`NIC-1555`). Defaults to `0`. */
+  reviewUnits?: number | undefined;
   at: string;
 }
 
@@ -191,6 +214,7 @@ export function batchUsageRows(
         inputTokens: usage?.inputTokens ?? null,
         outputTokens: usage?.outputTokens ?? null,
         costUsd: usage?.costUsd === undefined ? null : usage.costUsd.toFixed(4),
+        reviewUnits: normalizeReviewUnits(attempt.reviewUnits),
         limitHit: limit,
         fellBackTo: attempt.outcome === "fell_back" && next !== undefined ? nameOf(next) : null,
         details: {
@@ -239,6 +263,99 @@ export async function replaceBatchUsage(
         ),
       );
     if (scoped.length > 0) await tx.insert(providerUsage).values(scoped);
+  });
+}
+
+/** Total review units recorded on `provider_usage` for `runId` (`0` when none). */
+export async function runReviewUnits(
+  db: Database,
+  runId: string,
+  tenantId: string = DEFAULT_TENANT_ID,
+): Promise<number> {
+  assertTenantId(tenantId);
+  return withTenant(db, tenantId, async (tx) => {
+    const [row] = await tx
+      .select({
+        reviewUnits: sql<string>`coalesce(sum(${providerUsage.reviewUnits}), 0)`,
+      })
+      .from(providerUsage)
+      .where(and(eq(providerUsage.tenantId, tenantId), eq(providerUsage.runId, runId)));
+    return normalizeReviewUnits(Number(row?.reviewUnits ?? 0));
+  });
+}
+
+/** Aggregated `provider_usage` metrics for one provider or overall (`NIC-1555`). */
+export interface ProviderUsageTotals {
+  providerId: string;
+  batches: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  reviewUnits: number;
+  limitHits: number;
+  fallbacks: number;
+}
+
+export interface ProviderUsageSummary {
+  reviewUnits: number;
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  batches: number;
+  limitHits: number;
+  fallbacks: number;
+  byProvider: ProviderUsageTotals[];
+}
+
+const PRODUCED_OUTPUT_SQL = sql`coalesce(${providerUsage.details}->>'outcome', 'ok') in ('reviewed', 'ok')`;
+
+/** Aggregates `review_units`, `cost_usd`, tokens, and batch/fallback counts since `since`. */
+export async function summarizeProviderUsage(
+  db: Database,
+  since: Date,
+  tenantId: string = DEFAULT_TENANT_ID,
+): Promise<ProviderUsageSummary> {
+  assertTenantId(tenantId);
+  return withTenant(db, tenantId, async (tx) => {
+    const rows = await tx
+      .select({
+        providerId: providerUsage.providerId,
+        batches: sql<number>`count(*) filter (where ${PRODUCED_OUTPUT_SQL})`,
+        inputTokens: sql<number>`coalesce(sum(${providerUsage.inputTokens}), 0)`,
+        outputTokens: sql<number>`coalesce(sum(${providerUsage.outputTokens}), 0)`,
+        costUsd: sql<string>`coalesce(sum(${providerUsage.costUsd}), 0)`,
+        reviewUnits: sql<string>`coalesce(sum(${providerUsage.reviewUnits}), 0)`,
+        limitHits: sql<number>`count(*) filter (where ${providerUsage.limitHit})`,
+        fallbacks: sql<number>`count(*) filter (where ${providerUsage.fellBackTo} is not null)`,
+      })
+      .from(providerUsage)
+      .where(and(eq(providerUsage.tenantId, tenantId), gt(providerUsage.createdAt, since)))
+      .groupBy(providerUsage.providerId)
+      .orderBy(providerUsage.providerId);
+
+    const byProvider = rows.map((row) => ({
+      providerId: row.providerId,
+      batches: Number(row.batches),
+      inputTokens: Number(row.inputTokens),
+      outputTokens: Number(row.outputTokens),
+      costUsd: Number(row.costUsd),
+      reviewUnits: normalizeReviewUnits(Number(row.reviewUnits)),
+      limitHits: Number(row.limitHits),
+      fallbacks: Number(row.fallbacks),
+    }));
+
+    return {
+      reviewUnits: normalizeReviewUnits(
+        byProvider.reduce((sum, entry) => sum + entry.reviewUnits, 0),
+      ),
+      costUsd: byProvider.reduce((sum, entry) => sum + entry.costUsd, 0),
+      inputTokens: byProvider.reduce((sum, entry) => sum + entry.inputTokens, 0),
+      outputTokens: byProvider.reduce((sum, entry) => sum + entry.outputTokens, 0),
+      batches: byProvider.reduce((sum, entry) => sum + entry.batches, 0),
+      limitHits: byProvider.reduce((sum, entry) => sum + entry.limitHits, 0),
+      fallbacks: byProvider.reduce((sum, entry) => sum + entry.fallbacks, 0),
+      byProvider,
+    };
   });
 }
 

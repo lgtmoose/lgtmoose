@@ -412,7 +412,7 @@ export interface RunStore {
     batches: readonly {
       index: number;
       role: string;
-      attempts: readonly BatchAttempt[];
+      attempts: readonly (BatchAttempt & { reviewUnits?: number | undefined })[];
     }[],
   ): Promise<void>;
   /**

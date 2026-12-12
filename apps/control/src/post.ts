@@ -117,6 +117,7 @@ import {
 import { authorDeclineDetail, resolutionHeld, type Permission } from "./thread-policy.js";
 import { runBlockers, type RunBlocker } from "./finding-blockers.js";
 import { GraphQlError } from "./threads.js";
+import { assignReviewUnits } from "./review-units.js";
 
 /** The App's slug, for the `remember` offer; none when it can't be read (no offer then). */
 async function slugOf(github: { slug?: () => Promise<string> }): Promise<{ slug?: string }> {
@@ -1390,6 +1391,7 @@ export async function recordCredentialUse(
   deps: ControlDeps,
   runId: string,
   batches: readonly AttemptedBatch[],
+  manifest?: RunManifest,
 ): Promise<void> {
   if (batches.length === 0) return;
   // Each step logs its own failure: a usage record that can't be written mustn't keep a person
@@ -1402,10 +1404,8 @@ export async function recordCredentialUse(
   const runs = deps.runs;
   if (runs.recordBatchCredentials === undefined) return;
   try {
-    await runs.recordBatchCredentials(
-      runId,
-      batches.map((batch) => usageRecord(batch, deps.spend?.budgets)),
-    );
+    const usageBatches = batches.map((batch) => usageRecord(batch, deps.spend?.budgets));
+    await runs.recordBatchCredentials(runId, assignReviewUnits(manifest, usageBatches));
     const people = new Set(
       batches.flatMap((batch) =>
         batch.attempts.flatMap((attempt) =>
@@ -1456,7 +1456,7 @@ async function settleRun(
 ): Promise<AttemptedBatch[]> {
   // Which credential each batch ran on (NIC-1230): recorded whatever the spend ledger does.
   const attempted = read ?? (await attemptedBatches(deps, runId, manifest));
-  await recordCredentialUse(deps, runId, attempted);
+  await recordCredentialUse(deps, runId, attempted, manifest);
   await settleAttempted(deps, runId, manifest, repo, attempted);
   return attempted;
 }

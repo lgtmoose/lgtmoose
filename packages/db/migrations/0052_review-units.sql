@@ -1,0 +1,1 @@
+ALTER TABLE "provider_usage" ADD COLUMN "review_units" numeric(12, 4) DEFAULT 0 NOT NULL;

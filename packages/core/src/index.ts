@@ -231,3 +231,18 @@ export {
   type BlockerText,
   type FindingBlocker,
 } from "./finding-blocker.js";
+export {
+  LIGHTWEIGHT_REVIEW_UNITS,
+  REVIEW_BASE_UNITS,
+  REVIEW_LINE_UNITS,
+  REVIEW_REFERENCE_LINES,
+  REVIEW_UNIT_PRECISION,
+  ZERO_WORK_OUTCOMES,
+  allocateReviewUnits,
+  computeReviewUnits,
+  roundReviewUnits,
+  type CodeReviewRunKind,
+  type LightweightRunKind,
+  type ReviewUnitInput,
+  type ZeroWorkOutcome,
+} from "./review-units.js";

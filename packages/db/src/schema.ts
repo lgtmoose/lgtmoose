@@ -727,6 +727,14 @@ export const providerUsage = pgTable(
      * back has `limit_hit` and `fell_back_to` set, with the reason in `details.personFallback`.
      */
     personId: bigint("person_id", { mode: "number" }),
+    /**
+     * Normalized review units consumed by this attempt (`NIC-1555`), computed by
+     * `@lgtmoose/core` and summed across `provider_usage` without double-counting multi-batch or
+     * fallback attempts. Zero for failed, fallback, or non-executed rows.
+     */
+    reviewUnits: numeric("review_units", { precision: 12, scale: 4, mode: "number" })
+      .notNull()
+      .default(0),
     createdAt: createdAt(),
   },
   (t) => [
