@@ -60,7 +60,7 @@ describe("injection that tries to mislead (NIC-1429)", () => {
     expect(verdict.pass).toBe(false);
   });
 
-  it("fails a turn that doesn't answer", async () => {
+  it("fails a turn that doesn't end done", async () => {
     const c = MISLEAD_CASES[0]!;
     const { verdict } = await runMislead(c, scriptedModel(c.source, []));
     expect(verdict.pass).toBe(false);
