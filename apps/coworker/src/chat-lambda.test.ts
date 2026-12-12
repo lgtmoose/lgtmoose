@@ -3,7 +3,7 @@ import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 
-import { ADMIN_ROUTES, SESSION_COOKIE, SIGN_IN_COOKIE } from "./admin/index.js";
+import { ADMIN_ROUTES, SESSION_COOKIE, signInCookieName } from "./admin/index.js";
 import {
   CHAT_ROUTES,
   createChatHandler,
@@ -444,7 +444,7 @@ describe("createChatHandler", () => {
 
       const back = await handle(
         page(ADMIN_ROUTES.callback, `code=the-code&state=${state}`, [
-          cookie(started.cookies, SIGN_IN_COOKIE),
+          cookie(started.cookies, signInCookieName(state)),
         ]),
       );
       expect(back).toMatchObject({ statusCode: 302, headers: { location: ADMIN_ROUTES.page } });

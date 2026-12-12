@@ -10,7 +10,7 @@ import {
   setCookie,
   sign,
   SESSION_COOKIE,
-  SIGN_IN_COOKIE,
+  signInCookieName,
   verify,
 } from "./http.js";
 import {
@@ -152,7 +152,7 @@ function startSignIn(request: AdminRequest, deps: AdminDeps): AdminResponse {
   const nonce = randomToken();
   const exp = deps.now().getTime() + SIGN_IN_MINUTES * 60_000;
   const cookie = setCookie(
-    SIGN_IN_COOKIE,
+    signInCookieName(state),
     sign(deps.key, { state, nonce, exp }),
     SIGN_IN_MINUTES * 60,
   );
@@ -160,14 +160,17 @@ function startSignIn(request: AdminRequest, deps: AdminDeps): AdminResponse {
 }
 
 async function finishSignIn(request: AdminRequest, deps: AdminDeps): Promise<AdminResponse> {
-  const clear = [clearCookie(SIGN_IN_COOKIE)];
-  const started = SignInSchema.safeParse(verify(deps.key, request.cookies[SIGN_IN_COOKIE]));
   const state = request.query.get("state");
+  if (state === null || state === "") {
+    return failed("The sign-in expired or was started in another browser.", []);
+  }
+  const name = signInCookieName(state);
+  const clear = [clearCookie(name)];
+  const started = SignInSchema.safeParse(verify(deps.key, request.cookies[name]));
   const code = request.query.get("code");
   if (
     !started.success ||
     started.data.exp <= deps.now().getTime() ||
-    state === null ||
     !safeEqual(state, started.data.state)
   ) {
     return failed("The sign-in expired or was started in another browser.", clear);
