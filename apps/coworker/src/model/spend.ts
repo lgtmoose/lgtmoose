@@ -14,6 +14,8 @@ export interface SpendOptions {
 export interface SpendPlace {
   readonly workspaceId: string;
   readonly channelId: string;
+  /** The Slack user whose message started the turn, for the spend report (NIC-1633). */
+  readonly userId?: string | undefined;
 }
 
 export type Reservation =
@@ -21,8 +23,34 @@ export type Reservation =
   /** The turn would pass the month's cap, so it must not start. */
   | { readonly ok: false; readonly spentUsd: number; readonly capUsd: number };
 
-export interface ChannelSpend extends SpendPlace {
+export interface ChannelSpend {
+  readonly workspaceId: string;
+  readonly channelId: string;
   readonly costUsd: number;
+}
+
+export interface PersonSpend {
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly costUsd: number;
+}
+
+/** The month so far, for `/coworker spend` (NIC-1633). */
+export interface SpendReport {
+  /** The calendar month in UTC, as `YYYY-MM`. */
+  readonly period: string;
+  /** The database's clock when the report was read. */
+  readonly asOf: Date;
+  /** What finished turns cost. */
+  readonly settledUsd: number;
+  /** What turns still running hold, at their full reservation. */
+  readonly openUsd: number;
+  /** Turns started this month, finished or not. */
+  readonly turns: number;
+  /** The channels that spent the most, settled and open together, most first. */
+  readonly topChannels: readonly ChannelSpend[];
+  /** The people whose turns spent the most, most first. Turns from before NIC-1633 have nobody. */
+  readonly topPeople: readonly PersonSpend[];
 }
 
 /** The alert percents that `spentUsd` has reached, of `capUsd`. */
@@ -42,6 +70,7 @@ const PERIOD = `to_char(now() at time zone 'UTC', 'YYYY-MM')`;
  *   that the month's settled spend has now reached for the first time. Open reservations don't count
  *   toward alerts, since a turn usually costs far less than it reserves.
  * - `byChannel` is the month's spend per channel, for the dashboard.
+ * - `report` is the month so far, for `/coworker spend` (NIC-1633).
  *
  * A reservation whose turn never settles (a worker that crashed) keeps counting at its full
  * amount: the cap errs on the side of spending less. Months and times come from the database's
@@ -89,9 +118,9 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
           return { ok: false, spentUsd, capUsd: options.capUsd };
         }
         const result = await client.query<{ id: number }>(
-          `insert into coworker_spend (period, workspace_id, channel_id, reserved_usd)
-           values (${PERIOD}, $1, $2, $3) returning id`,
-          [place.workspaceId, place.channelId, reserveUsd],
+          `insert into coworker_spend (period, workspace_id, channel_id, user_id, reserved_usd)
+           values (${PERIOD}, $1, $2, $3, $4) returning id`,
+          [place.workspaceId, place.channelId, place.userId ?? null, reserveUsd],
         );
         const id = result.rows[0]?.id;
         if (id === undefined) throw new Error("The reservation wasn't recorded");
@@ -144,6 +173,62 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
         channelId: row.channel_id,
         costUsd: row.cost_usd,
       }));
+    },
+
+    /**
+     * The month so far: settled and open spend, the turn count, and the `top` channels and people
+     * that spent the most. Reads without the lock, so a turn that starts or ends meanwhile may be
+     * in one figure and not another.
+     */
+    async report(top = 5): Promise<SpendReport> {
+      const [totals, channels, people] = await Promise.all([
+        pool.query<{
+          period: string;
+          as_of: Date;
+          settled: number | null;
+          open: number | null;
+          turns: string;
+        }>(
+          `select ${PERIOD} as period, now() as as_of,
+             sum(cost_usd)::double precision as settled,
+             sum(case when cost_usd is null then reserved_usd end)::double precision as open,
+             count(*) as turns
+           from coworker_spend where period = ${PERIOD}`,
+        ),
+        pool.query<{ workspace_id: string; channel_id: string; cost_usd: number }>(
+          `select workspace_id, channel_id,
+             sum(coalesce(cost_usd, reserved_usd))::double precision as cost_usd
+           from coworker_spend where period = ${PERIOD}
+           group by workspace_id, channel_id order by cost_usd desc, channel_id limit $1`,
+          [top],
+        ),
+        pool.query<{ workspace_id: string; user_id: string; cost_usd: number }>(
+          `select workspace_id, user_id,
+             sum(coalesce(cost_usd, reserved_usd))::double precision as cost_usd
+           from coworker_spend where period = ${PERIOD} and user_id is not null
+           group by workspace_id, user_id order by cost_usd desc, user_id limit $1`,
+          [top],
+        ),
+      ]);
+      const row = totals.rows[0];
+      if (row === undefined) throw new Error("The spend report wasn't read");
+      return {
+        period: row.period,
+        asOf: row.as_of,
+        settledUsd: row.settled ?? 0,
+        openUsd: row.open ?? 0,
+        turns: Number(row.turns),
+        topChannels: channels.rows.map((r) => ({
+          workspaceId: r.workspace_id,
+          channelId: r.channel_id,
+          costUsd: r.cost_usd,
+        })),
+        topPeople: people.rows.map((r) => ({
+          workspaceId: r.workspace_id,
+          userId: r.user_id,
+          costUsd: r.cost_usd,
+        })),
+      };
     },
   };
 }

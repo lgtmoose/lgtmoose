@@ -80,7 +80,7 @@ export const coworkerSchema = z
       .boolean()
       .default(false)
       .describe(
-        "Deploy the coworker stack (Lgtmoose-Coworker). It answers in Slack once its chat secret holds the Slack app's bot token, bot user id and signing secret, and the app sends its events and interactivity to the stack's SlackEventsUrl and SlackInteractionsUrl outputs.",
+        "Deploy the coworker stack (Lgtmoose-Coworker). It answers in Slack once its chat secret holds the Slack app's bot token, bot user id and signing secret, and the app sends its events and interactivity to the stack's SlackEventsUrl and SlackInteractionsUrl outputs. For `/coworker spend`, add a `/coworker` slash command whose request URL is the SlackCommandsUrl output.",
       ),
     model: coworkerModelSchema
       .optional()
@@ -99,6 +99,12 @@ export const coworkerSchema = z
       .optional()
       .describe(
         "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd. Invite the coworker's bot to the channel. Unset, the alerts are only logged.",
+      ),
+    admins: z
+      .array(z.string().regex(/^[UW][A-Z0-9]{2,}$/, "use a Slack user id, such as U0123456789"))
+      .default([])
+      .describe(
+        "Slack user ids of the coworker's admins. `/coworker spend` shows them the month's spend by channel and by person; anyone else sees only the month's total against monthlyCapUsd.",
       ),
     auditRetentionDays: z
       .int()

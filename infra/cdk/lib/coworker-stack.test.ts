@@ -150,10 +150,15 @@ describe("the coworker stack", () => {
         },
       },
     });
-    expect(Object.keys(workers)).toHaveLength(1);
-    const worker = Object.values(workers)[0] as {
+    // The chat endpoint has both too (NIC-1633); the worker is the one that doesn't enqueue.
+    const found = Object.values(workers) as {
       Properties: { Timeout: number; Environment: { Variables: Record<string, unknown> } };
-    };
+    }[];
+    const onlyWorkers = found.filter(
+      (fn) => fn.Properties.Environment.Variables.COWORKER_TURN_QUEUE_URL === undefined,
+    );
+    expect(onlyWorkers).toHaveLength(1);
+    const worker = onlyWorkers[0]!;
     const variables = worker.Properties.Environment.Variables;
     expect(JSON.parse(variables.COWORKER_CONFIG as string)).toMatchObject({
       enabled: true,
@@ -190,9 +195,10 @@ describe("the coworker stack", () => {
       Object.values(routes)
         .map((route) => (route as { Properties: { RouteKey: string } }).Properties.RouteKey)
         .sort(),
-    ).toEqual(["POST /slack/events", "POST /slack/interactions"]);
+    ).toEqual(["POST /slack/commands", "POST /slack/events", "POST /slack/interactions"]);
     template.hasOutput("SlackEventsUrl", Match.anyValue());
     template.hasOutput("SlackInteractionsUrl", Match.anyValue());
+    template.hasOutput("SlackCommandsUrl", Match.anyValue());
     template.hasResourceProperties("AWS::Lambda::Function", {
       Timeout: 10,
       VpcConfig: Match.objectLike({ SubnetIds: Match.anyValue() }),
@@ -201,6 +207,8 @@ describe("the coworker stack", () => {
           COWORKER_CHAT_SECRET_ARN: Match.anyValue(),
           COWORKER_TURN_QUEUE_URL: { Ref: Match.stringLikeRegexp("^TurnQueue") },
           COWORKER_DATABASE_SECRET_ARN: Match.anyValue(),
+          // `/coworker spend` reads the cap and the admins (NIC-1633).
+          COWORKER_CONFIG: Match.anyValue(),
         }),
       },
     });

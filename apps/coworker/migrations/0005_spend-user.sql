@@ -1,0 +1,1 @@
+ALTER TABLE "coworker_spend" ADD COLUMN "user_id" text;
