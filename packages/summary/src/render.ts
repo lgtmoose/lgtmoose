@@ -423,10 +423,7 @@ function filesOf(read: number, total: number | undefined): string {
 }
 
 /** What the run covered, for the first line: the whole PR, the changes since a commit, or none. */
-function coverageText(
-  coverage: SummaryCoverage,
-  files: readonly FileDiff[],
-): string {
+function coverageText(coverage: SummaryCoverage, files: readonly FileDiff[]): string {
   if (coverage.kind === "recheck")
     return "decided again on a commit reviewed before, no code reviewed";
   if (coverage.kind === "full") return `reviewed the whole PR (${count(files.length, "file")})`;
