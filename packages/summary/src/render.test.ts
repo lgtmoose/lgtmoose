@@ -222,9 +222,13 @@ describe("renderSummary", () => {
     const wait =
       "- Approval waits for a full review: a large PR is approved only after a full review of its head.";
     const named = renderSummary(input({ awaitsFullReview: true, commandHandle: "moose-bot" }));
-    expect(named).toContain(`\n${wait} Comment \`@moose-bot full review\` to get it.\n`);
+    expect(named).toContain(
+      `\n${wait} LGTMoose queues one automatically unless reviews are paused; if none starts, comment \`@moose-bot full review\`.\n`,
+    );
     const bare = renderSummary(input({ awaitsFullReview: true, commandHandle: "not a slug!" }));
-    expect(bare).toContain(`\n${wait} Ask for a full review to get it.\n`);
+    expect(bare).toContain(
+      `\n${wait} LGTMoose queues one automatically unless reviews are paused; if none starts, ask for a full review.\n`,
+    );
     expect(renderSummary(input())).not.toContain("Approval waits");
   });
 

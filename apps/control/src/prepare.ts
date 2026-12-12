@@ -1888,9 +1888,10 @@ export async function prepare(
   const keys = runKeys(run.runId);
   const person = access.person;
   // A full review someone asked for leaves earlier reviews out: every file is reviewed again,
-  // as on a first review. Duplicates of what earlier reviews posted are still dropped. A
+  // as on a first review. So does the full review the approval gate waits for, which the
+  // reconciler queues (NIC-1659). Duplicates of what earlier reviews posted are still dropped. A
   // conversation-only run reviews nothing, so it picks up no earlier run's batches.
-  const full = job.requested === "full_review";
+  const full = job.requested === "full_review" || job.fullForApproval === true;
   const [resumed, reviewed] = full
     ? [[], []]
     : await Promise.all([

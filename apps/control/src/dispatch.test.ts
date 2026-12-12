@@ -606,6 +606,37 @@ describe("dispatch: pause and requested reviews", () => {
     expect(f.executions.size).toBe(2);
   });
 
+  it("starts the full review the approval gate waits for, once per head, never on a paused PR (NIC-1659)", async () => {
+    const f = fakeDeps();
+    f.reviewedHeads.add(NEW);
+    expect(await dispatch(f.deps, job())).toMatchObject({ action: "started" });
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    const gated = job({ fullForApproval: true, deliveryId: "reconcile-gate", eventAt: T3 });
+    expect(await dispatch(f.deps, gated)).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "reconcile-gate")),
+    });
+    const input = must(f.executions.get(nameOf(NEW, "reconcile-gate"))).input;
+    expect(input).toMatchObject({ fullForApproval: true, kind: "pr_updated" });
+    expect(input.requested).toBeUndefined();
+    // Recorded with no request: a push that stops it carries nothing on.
+    const recorded = must(f.recorded.get(arn(nameOf(NEW, "reconcile-gate"))));
+    expect(recorded.headSha).toBe(NEW);
+    expect(recorded.request).toBeUndefined();
+    // The next sweep's copy starts nothing, running or ended.
+    expect(await dispatch(f.deps, gated)).toMatchObject({ action: "retried" });
+    must(f.executions.get(nameOf(NEW, "reconcile-gate"))).status = "FAILED";
+    expect(await dispatch(f.deps, gated)).toMatchObject({ action: "duplicate" });
+    expect(f.executions.size).toBe(2);
+
+    // On a paused PR it doesn't run.
+    const paused = fakeDeps();
+    paused.reviewedHeads.add(NEW);
+    paused.pausedPrs.add("acme/shop#12");
+    expect(await dispatch(paused.deps, gated)).toMatchObject({ action: "paused" });
+    expect(paused.executions.size).toBe(0);
+  });
+
   it("starts a claims-only recheck of a reviewed head, on a paused PR too (NIC-1206)", async () => {
     const f = fakeDeps();
     f.reviewedHeads.add(NEW);

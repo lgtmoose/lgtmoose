@@ -123,6 +123,7 @@ describe("reconciler handler", () => {
           pendingReplies: 0,
           credentialsAdded: 0,
           credentialsRepliesQueued: 0,
+          fullReviewsQueued: 0,
           labelsResynced: 0,
           statesResynced: 0,
           unreviewed: 0,

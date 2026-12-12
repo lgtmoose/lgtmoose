@@ -57,8 +57,11 @@ import type { PriorityQueueAdmissionResult, PriorityQueuePort } from "./priority
  * - A requested `full_review` starts a new execution for the head even when it was reviewed,
  *   unless one for the head is running. So does a run for `replies` waiting for the reply
  *   judge, except on a paused PR, and a `review` that rechecks only fix claims on a reviewed
- *   head (`claimsOnly`, NIC-1206). A run for replies or `explain` while one for the head is
- *   running starts beside it, and only answers (`conversationOnly`, NIC-1209).
+ *   head (`claimsOnly`, NIC-1206), and the full review the reconciler queues for a head the
+ *   approval gate holds (`fullForApproval`, NIC-1659), except on a paused PR: it's no command,
+ *   so a push neither carries it on nor counts it as a request. A run for replies or `explain`
+ *   while one for the head is running starts beside it, and only answers (`conversationOnly`,
+ *   NIC-1209).
  * - A run for `verify-plan` (NIC-1284) starts its own execution, on a paused PR too and when a
  *   newer event came first, and isn't recorded with the PR's executions: it only makes and posts
  *   the head's plan, or says the PR moved on. There's one per head at a time (NIC-1291): a
@@ -511,9 +514,11 @@ async function startExecution(
     if (existingStatus !== undefined) {
       return { started: false, executionArn };
     }
+    // The full review the approval gate waits for (NIC-1659) is of a reviewed head on purpose.
     if (
       !asksFor(request) &&
       job.requested === undefined &&
+      job.fullForApproval !== true &&
       (await deps.store.reviewed(job.repo, job.prNumber, job.headSha))
     ) {
       return { started: false, executionArn };
@@ -724,8 +729,10 @@ async function review(
   // A run for replies or an explain is a run of its own even when the head was reviewed, like
   // a full review: it judges the replies (or explains the findings) waiting, then posts. So is a
   // claims-only recheck (NIC-1206): the head was reviewed, and only its fix claims are checked.
+  // And the full review the approval gate waits for (NIC-1659): the head was reviewed too.
   if (
     job.requested === "full_review" ||
+    job.fullForApproval === true ||
     job.requested === "replies" ||
     job.requested === "explain" ||
     job.claimsOnly === true
@@ -888,7 +895,7 @@ async function fullReview(
   const besideRunning =
     conversation && runningOthers.length > 0 && (await pastPreparing(deps, runningOthers));
   const { blocked, pushes, alongside, running } =
-    job.requested === "full_review" || job.claimsOnly === true
+    job.requested === "full_review" || job.fullForApproval === true || job.claimsOnly === true
       ? await takeable(deps, job, unstopped, name)
       : {
           blocked: runningOthers.length > 0 && !besideRunning,

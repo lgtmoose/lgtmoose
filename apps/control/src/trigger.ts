@@ -50,6 +50,7 @@ export function reviewGate(
     | "actor"
     | "botActor"
     | "credentialsAdded"
+    | "fullForApproval"
     | "labelGone"
     | "pausedPr"
   >,
@@ -86,8 +87,9 @@ export function reviewGate(
   // Re-queued for a run the access gate turned away once the author stored a credential: that
   // run passed this gate already, so the review goes on. Under `trigger: label`, only while the
   // PR still carries the label: someone may have taken it off since. Unless `label_once`, which
-  // took it off when that run passed.
-  if (job.credentialsAdded === true) {
+  // took it off when that run passed. A full review the approval gate waits for (NIC-1659) is
+  // the same: the run held for it passed this gate on this head.
+  if (job.credentialsAdded === true || job.fullForApproval === true) {
     if (settings.trigger === "label" && !settings.label_once && !labelled) {
       return { review: false, reason: "the label is gone", waiting: true };
     }

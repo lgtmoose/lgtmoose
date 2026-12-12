@@ -570,7 +570,7 @@ export const deployConfigSchema = z
       .max(1440)
       .default(30)
       .describe(
-        "Minutes between reconciler runs, which catch missed webhooks and drifted status labels.",
+        "Minutes between reconciler runs, which catch missed webhooks and drifted status labels, and queue the full review a large PR's approval waits for (so approval can come up to this long after the run that held it).",
       ),
     /**
      * How far back the reconciler looks for missed webhooks: it queues a review only for a PR

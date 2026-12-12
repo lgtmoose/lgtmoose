@@ -285,6 +285,73 @@ export function drizzleReconcileStore(
         return skipped;
       });
     },
+    async heldForFullReview(repo, numbers) {
+      if (numbers.length === 0) return new Map();
+      return withTenant(db, tenantId, async (tx) => {
+        // Each of these PRs' newest run, of any status, with whether the PR is paused. Read only
+        // for the open PRs listed, one row each.
+        const newest = await tx
+          .selectDistinctOn([reviewRuns.pullRequestId], {
+            pullRequestId: reviewRuns.pullRequestId,
+            number: pullRequests.number,
+            headSha: reviewRuns.headSha,
+            status: reviewRuns.status,
+            holds: reviewRuns.decisionHolds,
+            pausedAt: pullRequestDispatches.pausedAt,
+          })
+          .from(reviewRuns)
+          .innerJoin(pullRequests, eq(reviewRuns.pullRequestId, pullRequests.id))
+          .leftJoin(
+            pullRequestDispatches,
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, repo.toLowerCase()),
+              eq(pullRequestDispatches.number, pullRequests.number),
+            ),
+          )
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(pullRequests.tenantId, tenantId),
+              sql`lower(${pullRequests.repo}) = ${repo.toLowerCase()}`,
+              inArray(pullRequests.number, [...numbers]),
+            ),
+          )
+          .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+        // `approve_disabled` (`gate.approve: false`) comes with every decision there: it isn't
+        // another hold on the approval.
+        const holdsOf = (holds: string[]) => holds.filter((hold) => hold !== "approve_disabled");
+        const held = newest.filter(
+          (row) =>
+            row.status === "succeeded" &&
+            row.pausedAt === null &&
+            row.holds !== null &&
+            holdsOf(row.holds).join() === "full_review_required",
+        );
+        if (held.length === 0) return new Map();
+        // A first or full review at the head, whatever became of it (failed, or stopped by a spend
+        // cap): the head isn't queued one again.
+        const full = await tx
+          .select({ pullRequestId: reviewRuns.pullRequestId, headSha: reviewRuns.headSha })
+          .from(reviewRuns)
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              inArray(
+                reviewRuns.pullRequestId,
+                held.map((row) => row.pullRequestId),
+              ),
+              inArray(reviewRuns.kind, ["first", "full"]),
+            ),
+          );
+        const read = new Set(full.map((row) => `${row.pullRequestId}@${row.headSha}`));
+        return new Map(
+          held
+            .filter((row) => !read.has(`${row.pullRequestId}@${row.headSha}`))
+            .map((row) => [row.number, row.headSha]),
+        );
+      });
+    },
     async markOutOfReview(pullRequestId, outOfReview) {
       await withTenant(db, tenantId, async (tx) => {
         await tx
