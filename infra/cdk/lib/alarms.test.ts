@@ -90,4 +90,23 @@ describe("alarm notifications", () => {
       Threshold: 3,
     });
   });
+
+  it("cloud profile adds CommercialPool alarms and notifies the alarm topic when configured (NIC-1563)", () => {
+    const config = parseDeployConfig({
+      profile: "cloud",
+      allowedOrgs: ["lgtmoose"],
+      providers: [{ id: "bedrock", harness: "claude-code", auth: "bedrock" }],
+      alarms: { email: "oncall@example.com" },
+    });
+    const stacks = buildApp(config, appWithoutBundling());
+    const wf = Template.fromStack(stacks.workflow);
+    const poolAlarms = Object.entries(wf.findResources("AWS::CloudWatch::Alarm")).filter(([id]) =>
+      id.startsWith("CommercialPool"),
+    );
+    expect(poolAlarms).toHaveLength(4);
+    for (const [id, alarm] of poolAlarms) {
+      expect(alarm.Properties?.AlarmActions, id).toHaveLength(1);
+      expect(JSON.stringify(alarm.Properties?.AlarmActions), id).toContain("AlarmTopic");
+    }
+  });
 });

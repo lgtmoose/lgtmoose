@@ -167,6 +167,8 @@ export const CREDENTIAL_BUSY = "Lgtmoose.CredentialBusy";
 export const PERSON_RELEASE_LIMITED = "Lgtmoose.PersonReleaseLimited";
 /** Tenant BYO credential failed with fallbackToPool disabled (`ByoCredentialPausedError`). */
 export const BYO_CREDENTIAL_PAUSED = "Lgtmoose.ByoCredentialPaused";
+/** Every configured commercial pool key/provider is exhausted or over limit (`CommercialPoolExhaustedError`). */
+export const COMMERCIAL_POOL_EXHAUSTED = "Lgtmoose.CommercialPoolExhausted";
 const CREDENTIAL_UNAVAILABLE = "Lgtmoose.CredentialUnavailable";
 /** A sandbox attempt that failed after taking its lease, once the lease is given back. */
 const SANDBOX_FAILED = "Lgtmoose.SandboxFailed";
@@ -999,7 +1001,7 @@ export class ReviewWorkflow extends Construct {
       errors: [
         CREDENTIAL_BUSY,
         CREDENTIAL_UNAVAILABLE,
-        ...(multiTenant ? [BYO_CREDENTIAL_PAUSED] : []),
+        ...(multiTenant ? [BYO_CREDENTIAL_PAUSED, COMMERCIAL_POOL_EXHAUSTED] : []),
       ],
       maxAttempts: 0,
     });
@@ -1892,7 +1894,20 @@ export class ReviewWorkflow extends Construct {
               resourceName: "lgtmoose/tenant/*",
               arnFormat: ArnFormat.COLON_RESOURCE_NAME,
             }),
+            Stack.of(this).formatArn({
+              service: "secretsmanager",
+              resource: "secret",
+              resourceName: "lgtmoose/provider/*",
+              arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+            }),
           ],
+        }),
+      );
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+          resources: [bucket.arnForObjects("credentials/commercial-pool/*")],
         }),
       );
       fn.addToRolePolicy(

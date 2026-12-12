@@ -8,6 +8,11 @@ import { isCloudModeEnv } from "@lgtmoose/config";
 import { runKeys } from "@lgtmoose/pipeline";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { awsByoSecretStore, drizzleByoBrokerDeps, type ByoBrokerDeps } from "./byo-credentials.js";
+import {
+  awsCommercialPoolMaterializer,
+  commercialPoolFromEnv,
+  type CommercialPoolBrokerDeps,
+} from "./commercial-pool.js";
 import { databasePool } from "./database.js";
 import {
   CloudBrokerAuthError,
@@ -30,6 +35,7 @@ import {
   kmsSeal,
   logLine,
   personalProvidersFromEnv,
+  reportCommercialPoolMetric,
   reportPersonProblem,
   reportProblem,
   secretsManagerCredentials,
@@ -91,13 +97,33 @@ async function deps(tenantId?: string): Promise<BrokerDeps> {
     );
   }
   const byo = cloud ? await optionalByoDeps(kmsKeyId) : undefined;
+  const secretStore = secretsManagerCredentials(secrets);
+  const poolKeys = cloud ? commercialPoolFromEnv(process.env) : undefined;
+  const byoHandoffKeyId = process.env.LGTMOOSE_BYO_HANDOFF_KMS_KEY?.trim() || undefined;
+  const commercialPool: CommercialPoolBrokerDeps | undefined =
+    poolKeys === undefined
+      ? undefined
+      : {
+          keys: poolKeys,
+          materialize: awsCommercialPoolMaterializer({
+            readSecret: (secretId) => secretStore.readCurrent!(secretId),
+            sts,
+          }),
+          ...(byoHandoffKeyId === undefined ? {} : { seal: kmsByoSeal(kms, byoHandoffKeyId) }),
+          emitMetric: reportCommercialPoolMetric,
+        };
+  const poolStore =
+    commercialPool === undefined
+      ? undefined
+      : s3ArtifactStore(s3, bucket, kmsKeyId === undefined ? undefined : { kmsKeyId });
   return {
     cloud,
     store: s3ArtifactStore(s3, bucket, {
       ...(tenantId === undefined ? {} : { tenantId }),
       ...(kmsKeyId === undefined ? {} : { kmsKeyId }),
     }),
-    secrets: secretsManagerCredentials(secrets),
+    ...(poolStore === undefined ? {} : { poolStore }),
+    secrets: secretStore,
     executionRunning: executionRunning(sfn),
     credentials: credentialsFromEnv(process.env),
     leaseTtlMs: ttl * 1000,
@@ -107,6 +133,7 @@ async function deps(tenantId?: string): Promise<BrokerDeps> {
     audit: (event, fields) => logLine(event, { audit: true, ...fields }),
     problem: reportProblem,
     ...(byo === undefined ? {} : { byo }),
+    ...(commercialPool === undefined ? {} : { commercialPool }),
     ...(personalProviders === undefined
       ? {}
       : {

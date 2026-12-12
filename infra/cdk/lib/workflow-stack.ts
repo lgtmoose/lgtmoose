@@ -333,6 +333,8 @@ export class WorkflowStack extends Stack {
    * alarm in the app, it notifies the alarm topic when one is configured (`notifyAlarms`).
    */
   readonly modelAlarms: ReadonlyMap<string, Alarm>;
+  /** CloudWatch alarms for Cloud commercial pool exhaustion, 429 failovers, and spend warnings (NIC-1563). */
+  readonly commercialPoolAlarms: readonly Alarm[];
   readonly reconcileFunction: LambdaFunction;
   /** Comment jobs the dispatcher forwards, for the conversation Lambda. */
   readonly conversationQueue: Queue;
@@ -806,6 +808,7 @@ export class WorkflowStack extends Stack {
     const health = this.credentialHealth(props, retention);
     this.credentialAlarms = health.credentialAlarms;
     this.modelAlarms = health.modelAlarms;
+    this.commercialPoolAlarms = multiTenant ? this.commercialPoolHealthAlarms() : [];
     if (!lean) {
       // Standard only. A stopped (superseded) execution is ABORTED, not FAILED, so this counts
       // reviews that broke, not ones a newer push replaced.
@@ -1591,6 +1594,59 @@ export class WorkflowStack extends Stack {
       modelAlarms.set(providerId, alarm);
     }
     return { credentialAlarms: alarms, modelAlarms };
+  }
+
+  /**
+   * Multi-tenant Cloud alarms for commercial model-key pool health and spend (`NIC-1563`).
+   * Self-hosted (`lean` / `standard`) deployments never create these alarms.
+   */
+  private commercialPoolHealthAlarms(): Alarm[] {
+    const poolMetric = (metricName: string, period: Duration) =>
+      new Metric({
+        namespace: "LGTMoose",
+        metricName,
+        dimensionsMap: { Scope: "commercial_pool" },
+        statistic: "Sum",
+        period,
+      });
+    return [
+      new Alarm(this, "CommercialPoolExhaustedAlarm", {
+        alarmDescription:
+          "All configured commercial model-pool keys and fallback vendors are exhausted, cooling down, or over spend caps.",
+        metric: poolMetric("CommercialPoolExhausted", Duration.minutes(5)),
+        threshold: 1,
+        comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        evaluationPeriods: 1,
+        treatMissingData: TreatMissingData.NOT_BREACHING,
+      }),
+      new Alarm(this, "CommercialPoolFailoverAlarm", {
+        alarmDescription:
+          "Elevated commercial model-pool 429 rate-limit / provider error failovers in the last 5 minutes.",
+        metric: poolMetric("CommercialPoolFailover", Duration.minutes(5)),
+        threshold: 5,
+        comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        evaluationPeriods: 1,
+        treatMissingData: TreatMissingData.NOT_BREACHING,
+      }),
+      new Alarm(this, "CommercialPoolKeyExhaustedAlarm", {
+        alarmDescription:
+          "One or more commercial model-pool keys hit quota exhaustion, auth rejection, or spend cap limits.",
+        metric: poolMetric("CommercialPoolKeyExhausted", Duration.minutes(5)),
+        threshold: 1,
+        comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        evaluationPeriods: 1,
+        treatMissingData: TreatMissingData.NOT_BREACHING,
+      }),
+      new Alarm(this, "CommercialPoolSpendWarningAlarm", {
+        alarmDescription:
+          "A commercial model-pool key passed 80% of its configured monthly spend cap.",
+        metric: poolMetric("CommercialPoolSpendWarning", Duration.minutes(15)),
+        threshold: 1,
+        comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        evaluationPeriods: 1,
+        treatMissingData: TreatMissingData.NOT_BREACHING,
+      }),
+    ];
   }
 
   private taskDefinition(

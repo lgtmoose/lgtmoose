@@ -23,6 +23,7 @@ import {
   sealHandoff,
   tenantEncryptionContext,
 } from "@lgtmoose/pipeline";
+import { emitCommercialPoolMetric, type CommercialPoolMetricName } from "./commercial-pool.js";
 import {
   assertCloudAllowedBrokerCredential,
   brokerCredentialsSchema,
@@ -37,6 +38,14 @@ import { errorName } from "./sfn.js";
 export const METRIC_NAMESPACE = "LGTMoose";
 /** 1 while a provider's credential has a problem, 0 when a check finds none. */
 export const CREDENTIAL_PROBLEM_METRIC = "CredentialProblem";
+
+/** Reports a Cloud commercial pool EMF metric (Scope=commercial_pool) without secrets. */
+export function reportCommercialPoolMetric(
+  metricName: CommercialPoolMetricName,
+  fields: Record<string, unknown> = {},
+): void {
+  emitCommercialPoolMetric(logLine, metricName, fields);
+}
 
 /** Provider credentials in Secrets Manager. Only `read` and `write` see a value. */
 export function secretsManagerCredentials(client: SecretsManagerClient): CredentialSecrets {
