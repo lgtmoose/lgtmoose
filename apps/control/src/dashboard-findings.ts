@@ -5,7 +5,9 @@ import {
   parseRepoConfigYaml,
 } from "@lgtmoose/config";
 import { answerRequestSchema, plainLine } from "@lgtmoose/core";
+import { DEFAULT_TENANT_ID } from "@lgtmoose/db";
 import { headKeys } from "@lgtmoose/pipeline";
+import { emitOnboardingFunnelEvent } from "./onboarding-telemetry.js";
 import { DashboardGitHubError, type RepoAccess } from "./dashboard-github.js";
 import {
   json,
@@ -597,6 +599,16 @@ export async function answerFinding(
     throw error;
   }
   if (!done) return json(409, { error: "already closed" });
+  if (answer.outcome === "fixed" && deps.multiTenant === true) {
+    const tenantId = deps.tenantId ?? DEFAULT_TENANT_ID;
+    emitOnboardingFunnelEvent((message, fields) => deps.log(message, fields), {
+      tenantId,
+      stage: "first_accepted_finding",
+      source: "dashboard.claim_fix",
+      eventId: `first_accepted_finding:${tenantId}:${target.id}:fixed`,
+      occurredAt: deps.now(),
+    });
+  }
   // Who answered what; never the reason's text or a token.
   deps.log("finding answered", {
     findingId: target.id,

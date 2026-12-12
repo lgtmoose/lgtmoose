@@ -1,4 +1,5 @@
 import { FEEDBACK_REPORT_KEY } from "@lgtmoose/config";
+import { DEFAULT_TENANT_ID } from "@lgtmoose/db";
 import {
   DEFAULT_ACCEPTANCE_THRESHOLD,
   DEFAULT_MIN_SAMPLES,
@@ -10,6 +11,7 @@ import {
   type DeclinedFinding,
   type FeedbackReport,
 } from "@lgtmoose/core";
+import { emitOnboardingFunnelEvent } from "./onboarding-telemetry.js";
 
 /**
  * Feedback signals (NIC-841), run by the reconciler on its schedule. GitHub sends no webhook for
@@ -68,6 +70,8 @@ export interface FeedbackDeps {
   maxComments?: number;
   threshold?: number;
   minSamples?: number;
+  multiTenant?: boolean;
+  tenantId?: string;
   /**
    * A comment whose reactions came out against it (more 👎 than 👍): outcome learning (NIC-1081)
    * may make a learning of a repeated pattern. Its failure is counted, never thrown.
@@ -117,6 +121,16 @@ export async function collectFeedback(deps: FeedbackDeps): Promise<FeedbackCount
         (sum, reaction) => sum + (reaction === "+1" ? 1 : -1),
         0,
       );
+      if (net > 0 && deps.multiTenant === true) {
+        const tenantId = deps.tenantId ?? DEFAULT_TENANT_ID;
+        emitOnboardingFunnelEvent((message, fields) => deps.log(message, fields), {
+          tenantId,
+          stage: "first_accepted_finding",
+          source: "reconcile.feedback_reaction",
+          eventId: `first_accepted_finding:${tenantId}:${comment.findingId}:reaction`,
+          occurredAt: now,
+        });
+      }
       if (net < 0 && deps.onRejected !== undefined) {
         try {
           await deps.onRejected(comment);

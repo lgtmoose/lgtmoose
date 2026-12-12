@@ -1,5 +1,6 @@
 import { payerOf, runtimeConfigSchema, type Budgets, type Payer } from "@lgtmoose/config";
 import { feedbackReportSchema } from "@lgtmoose/core";
+import { DEFAULT_TENANT_ID } from "@lgtmoose/db";
 import {
   approveLearning,
   forgetLearning,
@@ -11,6 +12,7 @@ import {
 } from "@lgtmoose/learnings";
 import { z } from "zod";
 import { authorizeUrl, type DashboardGitHub } from "./dashboard-github.js";
+import { emitOnboardingFunnelEvent } from "./onboarding-telemetry.js";
 import {
   ANSWER_PATH,
   answerFinding,
@@ -154,6 +156,8 @@ export interface DashboardDeps {
   waiting?: WaitingStore;
   /** Multi-tenant Cloud mode (`MULTI_TENANT=true`). */
   multiTenant?: boolean;
+  /** Tenant UUID scoping this dashboard session/deployment (`DEFAULT_TENANT_ID` when self-hosted). */
+  tenantId?: string;
   /** Optional downstream extension route handlers mounted after auth and built-in routes. */
   extensions?: readonly DashboardRouteExtension[];
   now(): Date;
@@ -386,6 +390,16 @@ async function callback(
     });
     await deps.store.deleteExpired(now);
     deps.log("dashboard sign-in", { login: user, orgs, repos: repos.length });
+    if (deps.multiTenant === true) {
+      const tenantId = deps.tenantId ?? DEFAULT_TENANT_ID;
+      emitOnboardingFunnelEvent((message, fields) => deps.log(message, fields), {
+        tenantId,
+        stage: "dashboard_sign_in",
+        source: "dashboard.oauth_callback",
+        eventId: `dashboard_sign_in:${tenantId}:${sha256Hex(session).slice(0, 16)}`,
+        occurredAt: now,
+      });
+    }
     return redirect("/", [...clear, setCookie(SESSION_COOKIE, session, seconds)]);
   } catch (error) {
     deps.log("dashboard sign-in failed", {

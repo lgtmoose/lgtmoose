@@ -429,6 +429,11 @@ export interface RunStore {
     at?: Date,
   ): Promise<void>;
   /**
+   * Tenant creation timestamp (`tenants.created_at`) for computing `timeToFirstReviewMs`
+   * onboarding funnel telemetry (`NIC-1569`).
+   */
+  tenantCreatedAt?(): Promise<Date | undefined>;
+  /**
    * PR authors' own tokens sitting out after a limit or refusal (NIC-1230), in
    * `provider_cooldowns` under `person:<id>`: prepare doesn't name an author whose token is
    * cooling down, and post puts one there. Left out, there are no cooldowns.
@@ -696,6 +701,10 @@ export interface ControlDeps {
    * would have had (NIC-1125), since shadow findings have no thread to write it in.
    */
   shadow?: boolean;
+  /** Tenant UUID scoping this control run (`DEFAULT_TENANT_ID` when self-hosted). */
+  tenantId?: string;
+  /** True when running in multi-tenant Cloud mode (`NIC-1569`). */
+  multiTenant?: boolean;
 }
 
 /** A PR waiting for its CI: the head, since when, and what its check run last said. */

@@ -8,6 +8,7 @@ You deploy it to your own AWS account as a GitHub App, and it reviews every pull
 
 ## Pages
 
+- [LGTMoose Cloud](cloud.md): getting started with the hosted service, permissions, and switching to or from self-hosting
 - [Architecture](architecture.md): the components, how a review runs, harnesses and fallback, security controls
 - [Configuration reference](configuration.md): every key in `lgtmoose.config.ts` and `.lgtmoose.yaml`
 - [Providers and auth](credentials.md): storing model credentials, Bedrock, Vertex AI, the credential broker
