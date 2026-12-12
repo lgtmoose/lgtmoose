@@ -1,11 +1,15 @@
 import type pg from "pg";
 
 import type { AudienceSource } from "../audience/index.js";
+import { admit } from "../chat/index.js";
 import {
   createSlackCall,
   createSlackPoster,
   createSlackThreadReader,
   createSlackUsers,
+  slackAsker,
+  slackHome,
+  slackChannelState,
   slackMembers,
   slackProfile,
   type SlackCall,
@@ -127,6 +131,7 @@ export function composeWorker(
     overrides.slackCall ??
     createSlackCall({ token: settings.slack.botToken, timeoutMs: settings.slack.timeoutMs });
   const users = createSlackUsers(call, { maxAgeMs: settings.slack.usersMaxAgeMs });
+  const channelState = slackChannelState(call);
   const people = createPersonStore(pool);
 
   const identity: IdentitySource = {
@@ -154,6 +159,24 @@ export function composeWorker(
   const pause = createPauseSwitch(pool);
   const turnDeps: TurnDeps = {
     paused: async () => (await pause.state()) !== undefined,
+    // Askers are compared with the workspace the coworker is installed in, not the event's, which
+    // can name another workspace in Slack Connect. A failed read is logged, and the turn fails.
+    admission: async (job) => {
+      try {
+        const [home, asker, channel] = await Promise.all([
+          slackHome(users, settings.slack.botUserId),
+          slackAsker(users, job.userId),
+          channelState(job.channelId),
+        ]);
+        return admit(home, asker, channel);
+      } catch (error) {
+        console.error(
+          "coworker: couldn't read who asked or where",
+          error instanceof Error ? error.message : String(error),
+        );
+        throw error;
+      }
+    },
     identity,
     audience,
     thread: createSlackThreadReader(call, {

@@ -12,6 +12,7 @@ import type {
 import type { SlackReply } from "../links/index.js";
 import type { Reservation, SpendPlace } from "../model/index.js";
 import { resolveAudience, type AudienceSource } from "../audience/index.js";
+import type { Admission, RefusalReason } from "../chat/index.js";
 import { resolvePrincipal, type IdentitySource } from "../identity/index.js";
 import {
   runTurn,
@@ -78,6 +79,11 @@ export interface SpendGate {
 export interface TurnDeps {
   /** Whether the kill switch is on (`PauseSwitch.state`, NIC-1661). */
   readonly paused: () => Promise<boolean>;
+  /**
+   * Whether the coworker takes this question at all (`admit`, NIC-1477): not from another
+   * workspace, a guest, or in a shared channel. Read before anything else about the question.
+   */
+  readonly admission: (job: TurnRequest) => Promise<Admission>;
   readonly identity: IdentitySource;
   readonly audience: AudienceSource;
   readonly thread: ThreadReader;
@@ -106,6 +112,7 @@ export interface TurnDeps {
 export type TurnResult =
   /** The kill switch is on, so the turn didn't start: the thread says so. */
   | { readonly kind: "paused" }
+  | { readonly kind: "refused-admission"; readonly reason: RefusalReason }
   | { readonly kind: "refused-asker"; readonly reason: string }
   /** The month's spend cap would be passed, so the turn didn't start: the thread says so. */
   | { readonly kind: "over-budget" }
@@ -114,10 +121,10 @@ export type TurnResult =
   | { readonly kind: "failed"; readonly stage: Stage };
 
 /**
- * Where a turn failed: checking the kill switch, checking the spend cap, reading the thread, starting the run, the loop, or
- * posting the reply.
+ * Where a turn failed: checking the kill switch, checking admission, checking the spend cap,
+ * reading the thread, starting the run, the loop, or posting the reply.
  */
-type Stage = "pause" | "budget" | "thread" | "start" | "run" | "deliver";
+type Stage = "pause" | "admission" | "budget" | "thread" | "start" | "run" | "deliver";
 
 const FAILED_NOTICE = "_Something went wrong, so I stopped. Try again in a moment._";
 export const PAUSED_NOTICE =
@@ -130,17 +137,20 @@ export const OVER_BUDGET_NOTICE =
  *
  * 0. Checks the kill switch (NIC-1661). While it is on, or when it can't be read, the thread gets a
  *    notice and nothing else happens: no one is looked up and nothing is read or spent.
- * 1. Finds who asked (`resolvePrincipal`). Anyone it refuses gets its reply in the thread, and
+ * 1. Checks admission (`admit`, NIC-1477): an asker from another workspace, a guest, or a question
+ *    in a channel shared with another workspace gets the refusal in the thread and nothing more.
+ *    When the asker or the channel can't be read, it says the turn failed.
+ * 2. Finds who asked (`resolvePrincipal`). Anyone it refuses gets its reply in the thread, and
  *    nothing is read.
- * 2. Reserves the turn's cost cap (`caps.maxCostUsd`) from the month's spend cap. When that would
+ * 3. Reserves the turn's cost cap (`caps.maxCostUsd`) from the month's spend cap. When that would
  *    pass the cap, or the cap can't be read, the thread gets a notice and nothing is read. Once
  *    the turn has ended, after its reply, its cost is recorded: what the loop spent, all of the
  *    reservation when the loop threw or ended interrupted, out of time or failed for any reason
  *    (`costOf`), or nothing when the turn stopped before the loop.
- * 3. Posts the working message with its stop button.
- * 4. Reads the thread, issues the run token and runs the loop, streaming the reply into the
+ * 4. Posts the working message with its stop button.
+ * 5. Reads the thread, issues the run token and runs the loop, streaming the reply into the
  *    working message while `ReplyStream` allows it.
- * 5. Reads who can see the thread again, now, and posts the finished reply where `planReply`
+ * 6. Reads who can see the thread again, now, and posts the finished reply where `planReply`
  *    says: the thread, a DM with a notice in the thread, or only a refusal. A turn that stopped
  *    early says why after its text. If the audience can't be read, the thread isn't used.
  *
@@ -169,6 +179,18 @@ export async function runChatTurn(
   if (paused) {
     await deps.poster.post(where, noticeReply(PAUSED_NOTICE));
     return { kind: "paused" };
+  }
+
+  let admission: Admission;
+  try {
+    admission = await deps.admission(job);
+  } catch {
+    await deps.poster.post(where, noticeReply(FAILED_NOTICE));
+    return { kind: "failed", stage: "admission" };
+  }
+  if (!admission.admit) {
+    await deps.poster.post(where, noticeReply(admission.reply));
+    return { kind: "refused-admission", reason: admission.reason };
   }
 
   const asker = await resolvePrincipal(deps.identity, account);

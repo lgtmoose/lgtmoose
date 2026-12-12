@@ -163,6 +163,7 @@ function spendGate(answer: Partial<SpendGate> = {}) {
 function deps(overrides: Partial<TurnDeps> = {}): TurnDeps {
   return {
     paused: async () => false,
+    admission: async () => ({ admit: true }),
     identity,
     audience: audienceSource(),
     thread: { read: async () => [{ role: "user", content: "How are sales?" }] },
@@ -235,6 +236,70 @@ describe("runChatTurn", () => {
     expect(log[0]).toMatchObject({ kind: "post", stop: false });
     expect(log[0]).not.toMatchObject({ text: PAUSED_NOTICE });
     expect(reserved).toEqual([]);
+  });
+
+  it("refuses a question admission turns away, before looking anyone up (NIC-1477)", async () => {
+    const { p, log } = poster();
+    const { gate, reserved } = spendGate();
+    let looked = false;
+    let read = false;
+    const result = await runChatTurn(
+      job,
+      deps({
+        admission: async () => ({
+          admit: false,
+          reason: "shared-channel",
+          reply: "Sorry, I don't answer in channels shared with other workspaces.",
+        }),
+        identity: {
+          profile: async () => ((looked = true), undefined),
+          personByEmail: async () => undefined,
+        },
+        thread: { read: async () => ((read = true), []) },
+        poster: p,
+        spend: gate,
+      }),
+      live(),
+    );
+    expect(result).toEqual({ kind: "refused-admission", reason: "shared-channel" });
+    expect(looked).toBe(false);
+    expect(read).toBe(false);
+    expect(reserved).toEqual([]);
+    expect(log).toEqual([
+      {
+        kind: "post",
+        text: "Sorry, I don't answer in channels shared with other workspaces.",
+        stop: false,
+      },
+    ]);
+  });
+
+  it("fails closed when admission can't be read", async () => {
+    const { p, log } = poster();
+    let looked = false;
+    const result = await runChatTurn(
+      job,
+      deps({
+        admission: async () => {
+          throw new Error("conversations.info failed: missing_scope");
+        },
+        identity: {
+          profile: async () => ((looked = true), undefined),
+          personByEmail: async () => undefined,
+        },
+        poster: p,
+      }),
+      live(),
+    );
+    expect(result).toEqual({ kind: "failed", stage: "admission" });
+    expect(looked).toBe(false);
+    expect(log).toEqual([
+      {
+        kind: "post",
+        text: "_Something went wrong, so I stopped. Try again in a moment._",
+        stop: false,
+      },
+    ]);
   });
 
   it("refuses an asker it can't map, reading nothing", async () => {

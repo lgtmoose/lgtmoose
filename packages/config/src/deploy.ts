@@ -980,7 +980,7 @@ export const deployConfigSchema = z
         linkHosts: [],
       })
       .describe(
-        "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its alarms notify `alarms.topicArn`, or, for `alarms.email`, a topic of its own, whose confirmation link AWS emails separately. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
+        "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its alarms notify `alarms.topicArn`, or, for `alarms.email`, a topic of its own, whose confirmation link AWS emails separately. It refuses guests, people from other workspaces, and channels shared with another workspace (Slack Connect); to tell, it reads each question's channel, which needs the Slack app's `channels:read`, `groups:read`, `im:read` and `mpim:read` scopes. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
       ),
   })
   .strict()

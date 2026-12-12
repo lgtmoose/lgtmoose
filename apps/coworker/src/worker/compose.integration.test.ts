@@ -52,8 +52,12 @@ const settings: WorkerSettings = {
   heartbeatMs: 5000,
 };
 
-/** Slack as the turn sees it: a DM with the asker and the coworker, and the asker's question. */
-function fakeSlack() {
+/**
+ * Slack as the turn sees it: a DM with the asker and the coworker, and the asker's question. With
+ * `guest` the asker is a guest; with `shared` the channel is shared with another workspace; with
+ * `external` the asker is from workspace T9.
+ */
+function fakeSlack(options: { guest?: boolean; shared?: boolean; external?: boolean } = {}) {
   const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
   const call = (async (method: string, args: Record<string, unknown>) => {
     calls.push({ method, args });
@@ -63,12 +67,15 @@ function fakeSlack() {
           ok: true,
           user: {
             id: args.user,
-            team_id: "T1",
+            team_id: options.external === true && args.user === ASKER ? "T9" : "T1",
             is_bot: args.user === BOT,
+            is_restricted: options.guest === true && args.user === ASKER,
             is_email_confirmed: true,
             profile: { email: args.user === ASKER ? "ana@example.com" : undefined },
           },
         };
+      case "conversations.info":
+        return { ok: true, channel: { id: args.channel, is_ext_shared: options.shared === true } };
       case "conversations.replies":
         return { ok: true, messages: [{ ts: "100.1", user: ASKER, text: "Hi there" }] };
       case "conversations.members":
@@ -176,4 +183,49 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     expect(spend.rows).toHaveLength(1);
     expect(Number(spend.rows[0]?.cost_usd)).toBeCloseTo(0.0006, 6);
   });
+
+  it.each([
+    ["a guest", { guest: true }, "T1", "Sorry, I only answer staff here"],
+    ["a shared channel", { shared: true }, "T1", "Sorry, I don't answer in channels shared"],
+    // Slack Connect: the event can name the asker's own workspace, not the coworker's.
+    [
+      "someone from another workspace, whichever workspace the event names",
+      { external: true },
+      "T9",
+      "Sorry, I only answer people in this workspace",
+    ],
+  ])(
+    "refuses %s before reading the thread or calling the model (NIC-1477)",
+    async (_, options, eventTeam, reply) => {
+      await pool.query("delete from coworker_turn_jobs");
+      await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
+      // Its own message, so the queue doesn't take it for the first test's.
+      const ts = `${String(300 + reply.length)}.1`;
+      await createTurnQueue(pool, settings.queue).enqueue(
+        { ...job, workspaceId: eventTeam, threadId: ts, messageId: ts },
+        `Ev-${ts}`,
+      );
+      const slack = fakeSlack(options);
+      let modelCalled = false;
+      const model = fakeModel("Hello Ana");
+      const stream = model.messages.stream;
+      model.messages.stream = ((...args: Parameters<typeof stream>) => {
+        modelCalled = true;
+        return stream(...args);
+      }) as typeof stream;
+      const worker = composeWorker(pool, settings, { slackCall: slack.call, modelClient: model });
+
+      await expect(
+        wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 }),
+      ).resolves.toBe("done");
+
+      expect(modelCalled).toBe(false);
+      expect(slack.calls.map((c) => c.method)).not.toContain("conversations.replies");
+      const posted = slack.calls.filter((c) => c.method === "chat.postMessage");
+      expect(posted).toHaveLength(1);
+      expect(JSON.stringify(posted[0]?.args)).toContain(reply);
+      const jobs = await pool.query("select state from coworker_turn_jobs");
+      expect(jobs.rows).toEqual([{ state: "done" }]);
+    },
+  );
 });
