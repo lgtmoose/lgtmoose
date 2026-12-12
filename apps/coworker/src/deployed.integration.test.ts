@@ -33,14 +33,20 @@ describe.skipIf(adminUrl === undefined)("openDatabase on Postgres", () => {
     const url = new URL(adminUrl ?? "");
     const database = url.pathname.slice(1) || "postgres";
     const pool = openDatabase(testDeps(), testSecret(url), database, { idleInTransactionMs: 300 });
-    onTestFinished(() => pool.end());
+    let gone: pg.PoolClient | undefined;
+    // The pool ends only once every client is released, so a failed assertion must not leave `gone`
+    // checked out.
+    onTestFinished(async () => {
+      gone?.release(true);
+      await pool.end();
+    });
     const other = new pg.Client({ connectionString: adminUrl });
     await other.connect();
     onTestFinished(() => other.end());
     const lock = 16_560_001;
 
     // The vanished client: it takes the lock inside a transaction, then never sends another word.
-    const gone = await pool.connect();
+    gone = await pool.connect();
     const ended = new Promise<Error>((resolve) => gone.on("error", resolve));
     await gone.query("begin");
     await gone.query("select pg_advisory_xact_lock($1)", [lock]);
@@ -62,7 +68,6 @@ describe.skipIf(adminUrl === undefined)("openDatabase on Postgres", () => {
     expect(got).toBe(true);
     expect(Date.now() - started).toBeLessThan(2000);
     expect(await ended).toMatchObject({ code: "25P03" });
-    gone.release(true);
     await other.query("select pg_advisory_unlock($1)", [lock]);
   });
 
