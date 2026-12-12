@@ -45,8 +45,22 @@ export interface ChatEndpointDeps extends DeployedDeps {
   now(): Date;
 }
 
+/**
+ * How long a container uses the signing secret it read before it reads the chat secret again, so
+ * a corrected secret takes effect in warm containers too (NIC-1628).
+ */
+export const SIGNING_SECRET_MAX_AGE_MS = 5 * 60_000;
+
+/** The signing secret a container holds, when it read it, and a read again still running. */
+interface SigningSecret {
+  value: string;
+  readAt: number;
+  refreshing: Promise<void> | undefined;
+}
+
 interface ChatRuntime {
-  readonly signingSecret: string;
+  readonly chatArn: string;
+  readonly signingSecret: SigningSecret;
   readonly enqueue: SlackHandlerDeps["enqueue"];
 }
 
@@ -61,7 +75,9 @@ interface ChatRuntime {
  *
  * On its first request, a container reads the chat secret and the database secret and opens a
  * pool. If that fails, or enqueuing does, it answers 500 so Slack retries an event; the error it
- * logs never quotes a secret. A changed chat secret is read by new containers only.
+ * logs never quotes a secret. The signing secret is read again once it is
+ * `SIGNING_SECRET_MAX_AGE_MS` old; if that read fails, the container keeps the one it has and
+ * tries again after the same time.
  */
 export function createChatHandler(deps: ChatEndpointDeps) {
   let runtime: Promise<ChatRuntime> | undefined;
@@ -78,6 +94,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
       console.error("coworker: the chat endpoint couldn't load its settings", errorText(error));
       return { statusCode: 500, body: "" };
     }
+    const signingSecret = await freshSigningSecret(deps, loaded);
     const request: SignedRequest = {
       timestamp: event.headers["x-slack-request-timestamp"],
       signature: event.headers["x-slack-signature"],
@@ -85,7 +102,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
     };
     try {
       const response = await handle(request, {
-        signingSecret: loaded.signingSecret,
+        signingSecret,
         now: () => deps.now(),
         enqueue: loaded.enqueue,
       });
@@ -122,15 +139,47 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     readRequiredSecret(deps, databaseArn, "database secret"),
     readRequiredSecret(deps, chatArn, "chat secret"),
   ]);
-  const signingSecret = readSigningSecret(chatValue);
+  const signingSecret: SigningSecret = {
+    value: readSigningSecret(chatValue),
+    readAt: deps.now().getTime(),
+    refreshing: undefined,
+  };
   const queue = createTurnQueue(openDatabase(deps, databaseValue, database), TURN_QUEUE_OPTIONS);
   return {
+    chatArn,
     signingSecret,
     enqueue: async (job: TurnJob, eventId: string) => {
       await queue.enqueue(job, eventId);
       await deps.sendWake(queueUrl);
     },
   };
+}
+
+/**
+ * The signing secret, read again when it is `SIGNING_SECRET_MAX_AGE_MS` old. Requests that arrive
+ * during a read wait for the same one. Never throws.
+ */
+async function freshSigningSecret(deps: ChatEndpointDeps, runtime: ChatRuntime): Promise<string> {
+  const secret = runtime.signingSecret;
+  if (deps.now().getTime() - secret.readAt >= SIGNING_SECRET_MAX_AGE_MS) {
+    secret.refreshing ??= readAgain(deps, runtime.chatArn, secret).finally(() => {
+      secret.refreshing = undefined;
+    });
+    await secret.refreshing;
+  }
+  return secret.value;
+}
+
+async function readAgain(deps: ChatEndpointDeps, arn: string, secret: SigningSecret) {
+  try {
+    secret.value = readSigningSecret(await readRequiredSecret(deps, arn, "chat secret"));
+  } catch (error) {
+    console.error(
+      "coworker: couldn't read the chat secret again; kept the one it had",
+      errorText(error),
+    );
+  }
+  secret.readAt = deps.now().getTime();
 }
 
 function readSigningSecret(chatValue: string): string {
