@@ -26,8 +26,9 @@ export interface DriveOptions {
 /**
  * How a started turn ended for the queue:
  * - `finished`: the run returned, and the queue marked it done (or dropped, when it was stopped).
- * - `retry`: the run threw before it posted anything, and the queue will start it again after a
- *   backoff, or mark it failed when it is out of attempts.
+ * - `retry`: the run threw before it posted anything, or gave up after the worker gave up its lease
+ *   (it posted only `GAVE_UP_NOTICE`), and the queue still held the lease. The queue will start
+ *   the turn again after a backoff, or mark it failed when it is out of attempts.
  * - `lost`: the lease ran out or may have, or the queue couldn't be told. The turn is no longer
  *   this worker's; the queue's recovery takes over.
  */
@@ -42,13 +43,17 @@ export type DriveOutcome = "finished" | "retry" | "lost";
  * from when it gets the request, which is later, so this worker gives up no later than the queue
  * would. It gives up at least one heartbeat before the lease runs out, whether or not a heartbeat
  * answers: a database that is down or hangs can't keep a run going that another worker may start
- * again. Then it still asks the queue to finish the turn, and the queue decides: if the lease held
- * after all, the turn is done; if not, it isn't touched.
+ * again. Then it still tells the queue how the turn ended, and the queue decides: if the lease
+ * held after all, the queue acts on it as below; if not, the turn isn't touched.
  *
- * A turn that returns is finished whatever its result: a failure already replaced the working
- * message with a notice, so running it again would answer twice. A turn that throws failed before
- * its working message was posted (`runChatTurn` throws only from the asker check, a notice it
- * posts in place of the turn, or its first post), so it is retried, unless it was stopped meanwhile: then it is finished, which drops it.
+ * A turn that returns is finished whatever its result (a failure already replaced the working
+ * message with a notice, so running it again would answer twice), except `gave-up`, below. A turn
+ * that throws failed before its working message was posted (`runChatTurn` throws only from the
+ * asker check, a notice it posts in place of the turn, or its first post), so it is retried. A
+ * turn that returns `gave-up` is retried too: it posted no answer, only a notice that it stopped.
+ * Either is finished instead when a heartbeat said it was stopped, which drops it. A stop this
+ * worker didn't hear of (its heartbeats were failing) makes the retry fail, so the outcome is
+ * `lost`, and the queue drops the stopped turn once its lease runs out.
  * Every call to the queue names this start (`attempt`), so it can't end a later start of the turn.
  *
  * Aborting is all a worker can do: a run that already posted keeps what it posted. A lease given
@@ -112,8 +117,10 @@ export async function driveTurn(
   const timer = setInterval(tick, options.heartbeatMs);
 
   let threw = false;
+  /** The run gave up after the worker gave up the lease, posting only `GAVE_UP_NOTICE`. */
+  let gaveUp = false;
   try {
-    await run(turn.job, controller.signal);
+    gaveUp = (await run(turn.job, controller.signal)).kind === "gave-up";
   } catch {
     threw = true;
   } finally {
@@ -124,7 +131,9 @@ export async function driveTurn(
   if (lostByQueue) return "lost";
   try {
     // Giving up on the lease isn't a stop: a turn that threw is still retried, if the queue agrees.
-    if (threw && !stopped) {
+    // So is a run that gave up: it posted no answer, so if the queue still held the lease after
+    // all, the turn runs again rather than ending with only the notice.
+    if ((threw || gaveUp) && !stopped) {
       return (await leases.fail(turn)) ? "retry" : "lost";
     }
     return (await leases.finish(turn)) ? "finished" : "lost";
