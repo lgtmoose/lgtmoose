@@ -354,3 +354,173 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
     expect(JSON.stringify(convList[0])).not.toContain('"StringLike"');
   });
 });
+
+describe("sandbox non-reuse & batch isolation (NIC-1567)", () => {
+  let wfResources: Resources;
+
+  beforeAll(() => {
+    const config = parseDeployConfig({
+      allowedOrgs: ["lgtmoose"],
+      providers: [
+        ...PROVIDERS,
+        {
+          id: "codex-personal",
+          harness: "codex",
+          credentials: "personal",
+          auth: ["chatgpt-login", "api-key"],
+        },
+      ],
+      verify: {
+        enabled: true,
+        repos: ["lgtmoose/repo"],
+        hosts: ["api.staging.example.com"],
+        images: [
+          {
+            name: "node24",
+            ref: `public.ecr.aws/docker/library/node:24-slim@sha256:${"a".repeat(64)}`,
+          },
+        ],
+      },
+    });
+    const stacks = buildApp(config, appWithoutBundling(), { multiTenant: true });
+    wfResources = Template.fromStack(stacks.workflow).toJSON().Resources as Resources;
+  }, 120_000);
+
+  function parseDefinition(resource: Resource): Record<string, unknown> {
+    const body = resource.Properties.DefinitionString as { "Fn::Join": [string, unknown[]] };
+    const text = body["Fn::Join"][1]
+      .map((part) => {
+        if (typeof part === "string") return part;
+        if (part && typeof part === "object") {
+          const rec = part as Record<string, unknown>;
+          if (typeof rec.Ref === "string") return rec.Ref;
+          if (typeof rec["Fn::ImportValue"] === "string") return rec["Fn::ImportValue"];
+          if (Array.isArray(rec["Fn::GetAtt"])) return String(rec["Fn::GetAtt"][0]);
+        }
+        return "REF";
+      })
+      .join("");
+    return JSON.parse(text) as Record<string, unknown>;
+  }
+
+  function collectStates(
+    states: Record<string, Record<string, unknown>> | undefined,
+  ): { name: string; state: Record<string, unknown> }[] {
+    if (states === undefined) return [];
+    const out: { name: string; state: Record<string, unknown> }[] = [];
+    for (const [name, state] of Object.entries(states)) {
+      out.push({ name, state });
+      const processor = state.ItemProcessor as
+        { States?: Record<string, Record<string, unknown>> } | undefined;
+      out.push(...collectStates(processor?.States));
+      const branches = state.Branches as
+        { States?: Record<string, Record<string, unknown>> }[] | undefined;
+      for (const branch of branches ?? []) out.push(...collectStates(branch.States));
+    }
+    return out;
+  }
+
+  it("runs sandboxes and verify runners only as ephemeral ecs:runTask executions with no shared volumes or ECS services", () => {
+    // No persistent ECS services in WorkflowStack (sandboxes and verify runners never stay warm).
+    expect(ofType(wfResources, "AWS::ECS::Service")).toEqual([]);
+
+    const taskDefs = ofType(wfResources, "AWS::ECS::TaskDefinition");
+    const nonControlTasks = taskDefs.filter((def) => {
+      const containers = def.Properties.ContainerDefinitions as { Name: string }[];
+      return !containers.some((c) => c.Name === "control");
+    });
+    expect(nonControlTasks.length).toBeGreaterThanOrEqual(PROVIDERS.length + 2);
+
+    for (const def of nonControlTasks) {
+      // Ephemeral per-task storage and named empty volumes only (never EFS or Host bind mounts).
+      const storage = def.Properties.EphemeralStorage as { SizeInGiB: number } | undefined;
+      expect(storage?.SizeInGiB).toBeGreaterThanOrEqual(30);
+      const volumes = (def.Properties.Volumes as Record<string, unknown>[] | undefined) ?? [];
+      for (const vol of volumes) {
+        expect(Object.keys(vol)).toEqual(["Name"]);
+        expect(vol).not.toHaveProperty("EFSVolumeConfiguration");
+        expect(vol).not.toHaveProperty("Host");
+      }
+
+      const containers = def.Properties.ContainerDefinitions as {
+        Name: string;
+        ReadonlyRootFilesystem?: boolean;
+        LinuxParameters?: { Capabilities?: { Drop?: string[]; Add?: string[] } };
+        Environment?: { Name: string; Value: unknown }[];
+        Secrets?: { Name: string; ValueFrom: unknown }[];
+      }[];
+      for (const container of containers) {
+        expect(container.ReadonlyRootFilesystem).toBe(true);
+        expect(container.LinuxParameters?.Capabilities?.Add).toBeUndefined();
+        expect(container.LinuxParameters?.Capabilities?.Drop?.length ?? 0).toBeGreaterThan(0);
+
+        const names = [
+          ...(container.Environment ?? []).map((e) => e.Name),
+          ...(container.Secrets ?? []).map((s) => s.Name),
+        ];
+        expect(names.filter((n) => /GITHUB|GH_|DATABASE|POSTGRES|WEBHOOK/.test(n))).toEqual([]);
+        expect(names).not.toContain("LGTMOOSE_TENANT_ROLE_ARN");
+        expect(names).not.toContain("ARTIFACT_KMS_KEY_ID");
+      }
+    }
+  });
+
+  it("spawns fresh isolated Fargate tasks per batch/recheck/verify attempt with single-batch presigned URLs", () => {
+    const machines = ofType(wfResources, "AWS::StepFunctions::StateMachine");
+    expect(machines.length).toBe(2);
+
+    const allRunStates = machines.flatMap((machine) => {
+      const def = parseDefinition(machine);
+      return collectStates(def.States as Record<string, Record<string, unknown>>).filter(
+        ({ state }) =>
+          typeof state.Resource === "string" && state.Resource.includes(":states:::ecs:runTask"),
+      );
+    });
+
+    const sandboxRuns = allRunStates.filter(
+      ({ state }) => !JSON.stringify(state.Parameters).includes("LGTMOOSE_COMMAND"),
+    );
+    expect(sandboxRuns.length).toBeGreaterThanOrEqual(PROVIDERS.length + 1);
+
+    for (const { name, state } of sandboxRuns) {
+      const params = state.Parameters as Record<string, unknown>;
+      expect(params.LaunchType, name).toBe("FARGATE");
+      const net = (
+        params.NetworkConfiguration as {
+          AwsvpcConfiguration: {
+            Subnets: string[];
+            SecurityGroups: string[];
+            AssignPublicIp?: string;
+          };
+        }
+      ).AwsvpcConfiguration;
+      expect(net.AssignPublicIp, name).not.toBe("ENABLED");
+      if (name === "StartRunner") expect(net.AssignPublicIp).toBe("DISABLED");
+      expect(net.Subnets.every((s) => s.includes("sandboxSubnet"))).toBe(true);
+      expect(
+        net.SecurityGroups.every((sg) => sg.includes("SandboxSg") || sg.includes("VerifyRunnerSg")),
+      ).toBe(true);
+      expect(JSON.stringify(net)).not.toContain("ControlSg");
+      expect(JSON.stringify(net)).not.toContain("appSubnet");
+
+      const overrides = (
+        params.Overrides as {
+          ContainerOverrides: {
+            Name: string;
+            Environment: { Name: string; "Value.$"?: string }[];
+          }[];
+        }
+      ).ContainerOverrides;
+      const envEntries = overrides.flatMap((o) => o.Environment);
+      expect(envEntries.length).toBeGreaterThan(0);
+      for (const entry of envEntries) {
+        expect(
+          entry["Value.$"] === "$.presigned.urls" ||
+            entry["Value.$"] === "$.presigned.fetch" ||
+            entry["Value.$"] === "$.presigned.executor" ||
+            entry.Name === "LGTMOOSE_MODEL",
+        ).toBe(true);
+      }
+    }
+  });
+});

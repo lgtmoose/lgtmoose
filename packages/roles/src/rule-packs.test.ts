@@ -907,4 +907,90 @@ describe("selectRulePacks", () => {
     const selected = await selectRulePacks(["./rules/x.md"], { dirs: fixtures });
     expect(selected.problems).toEqual([expect.stringMatching(/need the repository/)]);
   });
+
+  it("never caches or leaks repository rule packs across checkouts or tenants (NIC-1567)", async () => {
+    const dirA = await mkdtemp(join(tmpdir(), "lgtmoose-pack-tenant-a-"));
+    const dirB = await mkdtemp(join(tmpdir(), "lgtmoose-pack-tenant-b-"));
+    try {
+      const repoFor = (rootDir: string) => ({
+        git: async (args: readonly string[]) =>
+          (await run("git", ["-C", rootDir, ...args], { encoding: "utf8" })).stdout,
+        readBlobs: async (shas: Iterable<string>) => {
+          const blobs = new Map<string, Buffer>();
+          for (const sha of shas) {
+            const { stdout } = await run("git", ["-C", rootDir, "cat-file", "blob", sha], {
+              encoding: "buffer",
+            });
+            blobs.set(sha, stdout);
+          }
+          return blobs;
+        },
+      });
+      const initCommit = async (rootDir: string, files: Record<string, string>) => {
+        await run("git", ["-C", rootDir, "init", "-q"]);
+        for (const [path, text] of Object.entries(files)) {
+          await mkdir(join(rootDir, path, ".."), { recursive: true });
+          await writeFile(join(rootDir, path), text);
+        }
+        await run("git", ["-C", rootDir, "add", "-A"]);
+        await run("git", [
+          "-C",
+          rootDir,
+          "-c",
+          "user.name=t",
+          "-c",
+          "user.email=t@example.com",
+          "commit",
+          "-qm",
+          "c",
+        ]);
+        return (
+          await run("git", ["-C", rootDir, "rev-parse", "HEAD"], { encoding: "utf8" })
+        ).stdout.trim();
+      };
+
+      const baseA = await initCommit(dirA, {
+        "rules/custom.md": repoPack(
+          "Tenant A Confidential Billing",
+          RULE.replace("a-rule", "tenant-a-only-rule").replace(
+            "Something is wrong.",
+            "Tenant A secret internal ledger invariant.",
+          ),
+        ),
+      });
+      const baseB = await initCommit(dirB, {
+        "rules/custom.md": repoPack(
+          "Tenant B Checkout",
+          RULE.replace("a-rule", "tenant-b-only-rule").replace(
+            "Something is wrong.",
+            "Tenant B checkout invariant.",
+          ),
+        ),
+      });
+
+      const [selA, selB, selBNoRepo] = await Promise.all([
+        selectRulePacks(["./rules/*.md"], { repo: repoFor(dirA), baseSha: baseA, dirs: fixtures }),
+        selectRulePacks(["./rules/*.md"], { repo: repoFor(dirB), baseSha: baseB, dirs: fixtures }),
+        selectRulePacks([], { dirs: fixtures }),
+      ]);
+
+      const renderedA = renderRulePacks(selA.packs);
+      const renderedB = renderRulePacks(selB.packs);
+      const renderedNoRepo = renderRulePacks(selBNoRepo.packs);
+
+      expect(renderedA).toContain("tenant-a-only-rule");
+      expect(renderedA).not.toContain("tenant-b-only-rule");
+      expect(renderedA).not.toContain("Tenant B checkout invariant");
+
+      expect(renderedB).toContain("tenant-b-only-rule");
+      expect(renderedB).not.toContain("tenant-a-only-rule");
+      expect(renderedB).not.toContain("Tenant A secret internal ledger invariant");
+
+      expect(renderedNoRepo).not.toContain("tenant-a-only-rule");
+      expect(renderedNoRepo).not.toContain("tenant-b-only-rule");
+    } finally {
+      await rm(dirA, { recursive: true, force: true });
+      await rm(dirB, { recursive: true, force: true });
+    }
+  });
 });

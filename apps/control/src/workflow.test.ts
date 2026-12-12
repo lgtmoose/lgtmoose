@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import type { S3Client } from "@aws-sdk/client-s3";
 import { budgetsSchema } from "@lgtmoose/config";
 import { blockerText, severityRank, type Finding } from "@lgtmoose/core";
 import { cloneAtSha } from "@lgtmoose/git";
@@ -53,6 +54,8 @@ import {
   sealCheckout,
   type RunManifest,
 } from "./prepare.js";
+import { presignBatch } from "./presign.js";
+import { s3ArtifactStore } from "./s3-store.js";
 import { CHECK_SPEND_CAP_NOTE, memoryNamedCheckStore } from "./named-checks.js";
 import { settleStaleSpend, type SpendSnapshot, type SpendStore } from "./spend.js";
 import { POST_FAILED, PREPARE_FAILED, runCommand, type StepDeps } from "./run.js";
@@ -8669,5 +8672,287 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     headSha = await commit({ "src/checkout.ts": "export const later = 1;\n" }, "later");
     const { manifest } = await run(plain, 2);
     expect(manifest.recheck).toBeUndefined();
+  });
+});
+
+describe("batch & tenant artifact isolation (NIC-1567)", () => {
+  const TENANT_A = "11111111-1111-4111-8111-111111111111";
+  const TENANT_B = "22222222-2222-4222-8222-222222222222";
+
+  function memoryBucketS3(bucket: Map<string, string>) {
+    const kmsHeaders: Record<string, string | undefined>[] = [];
+    const client = {
+      async send(cmd: { constructor: { name: string }; input: Record<string, unknown> }) {
+        const key = cmd.input.Key as string;
+        switch (cmd.constructor.name) {
+          case "PutObjectCommand": {
+            kmsHeaders.push({
+              Key: key,
+              ServerSideEncryption: cmd.input.ServerSideEncryption as string | undefined,
+              SSEKMSKeyId: cmd.input.SSEKMSKeyId as string | undefined,
+              SSEKMSEncryptionContext: cmd.input.SSEKMSEncryptionContext as string | undefined,
+            });
+            const body =
+              typeof cmd.input.Body === "string" ? cmd.input.Body : "binary-checkout-archive";
+            if (cmd.input.IfNoneMatch === "*" && bucket.has(key)) {
+              const err = new Error("PreconditionFailed");
+              err.name = "PreconditionFailed";
+              throw err;
+            }
+            bucket.set(key, body);
+            return { ETag: '"etag-1"' };
+          }
+          case "GetObjectCommand": {
+            const val = bucket.get(key);
+            if (val === undefined) {
+              const err = new Error("NoSuchKey");
+              err.name = "NoSuchKey";
+              throw err;
+            }
+            return { ETag: '"etag-1"', Body: { transformToString: async () => val } };
+          }
+          case "DeleteObjectCommand":
+            bucket.delete(key);
+            return {};
+          default:
+            return {};
+        }
+      },
+    } as unknown as Pick<S3Client, "send">;
+    return { client, kmsHeaders };
+  }
+
+  it("isolates batch inputs, recheck inputs, learnings, rule packs, and presigned URLs across tenants", async () => {
+    const bucket = new Map<string, string>();
+    const s3 = memoryBucketS3(bucket);
+    const kmsKeyId = "arn:aws:kms:us-east-1:123456789012:key/tenant-artifacts";
+
+    // Repo committed with Tenant A confidential rule pack on base branch.
+    baseSha = await commit(
+      {
+        ".lgtmoose.yaml": "rulepacks:\n  - ./rules/tenant-a.md\n",
+        "rules/tenant-a.md": [
+          "---",
+          "title: Tenant A Confidential",
+          "rules:",
+          "  - id: tenant-a-only",
+          "    category: correctness",
+          "    severity: blocking",
+          "    rule: Tenant A internal billing invariant.",
+          "    example: |",
+          "      bad();",
+          "---",
+        ].join("\n"),
+        "src/total.ts": TOTAL,
+      },
+      "base with tenant A rule pack",
+    );
+    headSha = await commit(
+      { "src/total.ts": TOTAL.replace("i < items.length; i++", "i < items.length - 1; i++") },
+      "head",
+    );
+
+    const storeA = s3ArtifactStore(s3.client, "artifacts", { tenantId: TENANT_A, kmsKeyId });
+    const storeB = s3ArtifactStore(s3.client, "artifacts", { tenantId: TENANT_B, kmsKeyId });
+
+    const hA = harness({ commentIds: true });
+    hA.deps.store = storeA;
+    hA.findings.closeFixed = async () => "closed";
+    hA.deps.learnings = async () => [
+      {
+        id: "learn-a",
+        kind: "convention",
+        category: "correctness",
+        scope: "repo",
+        text: "TENANT_A_LEARNING_SECRET",
+      },
+    ];
+
+    // Run 1 raises an open finding on Tenant A; Run 2 produces both a review batch and a recheck batch.
+    const firstA = await prepare(hA.deps, JOB, `${EXECUTION}-1`, SETTINGS);
+    await storeA.putText(
+      runKeys(firstA.runId, TENANT_A).batchOutput(firstA.batches[0]!.index),
+      JSON.stringify({
+        version: 1,
+        index: firstA.batches[0]!.index,
+        findings: [finding()],
+        transcriptKeys: [],
+      }),
+    );
+    await post(hA.deps, firstA.runId);
+    headSha = await commit(
+      { "src/total.ts": TOTAL.replace("i < items.length; i++", "i < items.length - 2; i++") },
+      "touch total.ts for recheck",
+    );
+    const preparedA = await prepare(hA.deps, JOB, `${EXECUTION}-2`, SETTINGS);
+
+    // Tenant B reviews an identical PR shape in a separate repo without Tenant A's rule pack or learnings.
+    const cleanRoot = await mkdtemp(join(tmpdir(), "lgtmoose-tenant-b-"));
+    try {
+      const workB = join(cleanRoot, "work");
+      const remoteB = join(cleanRoot, "remote.git");
+      await exec("git", ["init", "--quiet", "--bare", "--initial-branch=main", remoteB]);
+      for (const key of ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"]) {
+        await git(remoteB, "config", key, "true");
+      }
+      await exec("git", ["init", "--quiet", "--initial-branch=main", workB]);
+      for (const [key, value] of [
+        ["user.name", "Fixture"],
+        ["user.email", "fixture@example.com"],
+        ["commit.gpgsign", "false"],
+      ] as const) {
+        await git(workB, "config", key, value);
+      }
+      await git(workB, "remote", "add", "origin", remoteB);
+      await mkdir(join(workB, "src"), { recursive: true });
+      await writeFile(join(workB, "src/total.ts"), TOTAL);
+      await git(workB, "add", "--all");
+      await git(workB, "commit", "--quiet", "-m", "base");
+      const baseB = await git(workB, "rev-parse", "HEAD");
+      await git(workB, "checkout", "--quiet", "-b", "feature");
+      await writeFile(
+        join(workB, "src/total.ts"),
+        TOTAL.replace("i < items.length; i++", "i < items.length - 1; i++"),
+      );
+      await git(workB, "add", "--all");
+      await git(workB, "commit", "--quiet", "-m", "head");
+      const headB = await git(workB, "rev-parse", "HEAD");
+      await git(workB, "push", "--quiet", "--force", "--all", "origin");
+
+      const hB = harness();
+      hB.deps.store = storeB;
+      hB.deps.learnings = async () => [
+        {
+          id: "learn-b",
+          kind: "convention",
+          category: "correctness",
+          scope: "repo",
+          text: "TENANT_B_LEARNING_SECRET",
+        },
+      ];
+      const origGithub = hB.deps.github.bind(hB.deps);
+      hB.deps.cloneUrl = () => pathToFileURL(remoteB).href;
+      hB.deps.github = async (id) => {
+        const gh = await origGithub(id);
+        return {
+          ...gh,
+          reader: {
+            ...gh.reader,
+            pull: async () => ({
+              title: "Fix totals",
+              body: "Small fix.",
+              author: "dev",
+              headSha: headB,
+              headRef: "feature",
+              baseSha: baseB,
+              baseRef: "main",
+              state: "open",
+            }),
+            comments: async () => [],
+          },
+        };
+      };
+
+      const preparedB = await prepare(hB.deps, JOB, `${EXECUTION}-3`, SETTINGS);
+
+      // Every S3 key written for Tenant A vs Tenant B stays strictly inside its own prefix with KMS context.
+      const keysA = [...bucket.keys()].filter((k) => k.startsWith(`tenants/${TENANT_A}/`));
+      const keysB = [...bucket.keys()].filter((k) => k.startsWith(`tenants/${TENANT_B}/`));
+      expect(keysA.length).toBeGreaterThan(0);
+      expect(keysB.length).toBeGreaterThan(0);
+      expect(keysA.length + keysB.length).toBe(bucket.size);
+
+      // Recheck batch gets its own distinct batch input & presigned URLs, disjoint from review batches and Tenant B.
+      const manifestA = readManifest(
+        (await storeA.getText(runKeys(preparedA.runId).prepared)) ?? "",
+      );
+      expect(manifestA.recheck).toBeDefined();
+      const reviewBatchIdx = manifestA.review.jobs[0]!.index;
+      const recheckBatchIdx = manifestA.recheck!.index;
+      expect(recheckBatchIdx).not.toBe(reviewBatchIdx);
+
+      const signedA: string[] = [];
+      const presignedReviewA = await presignBatch(
+        {
+          presign: async (_method, key) => {
+            signedA.push(key);
+            return `https://s3.example/${key}`;
+          },
+          putText: (key, body) => storeA.putText(key, body),
+        },
+        { tenantId: TENANT_A, runId: preparedA.runId, index: reviewBatchIdx },
+        900,
+      );
+      const signedRecheckA: string[] = [];
+      const presignedRecheckA = await presignBatch(
+        {
+          presign: async (_method, key) => {
+            signedRecheckA.push(key);
+            return `https://s3.example/${key}`;
+          },
+          putText: (key, body) => storeA.putText(key, body),
+        },
+        { tenantId: TENANT_A, runId: preparedA.runId, index: recheckBatchIdx },
+        900,
+      );
+      const signedB: string[] = [];
+      const presignedReviewB = await presignBatch(
+        {
+          presign: async (_method, key) => {
+            signedB.push(key);
+            return `https://s3.example/${key}`;
+          },
+          putText: (key, body) => storeB.putText(key, body),
+        },
+        { tenantId: TENANT_B, runId: preparedB.runId, index: preparedB.batches[0]!.index },
+        900,
+      );
+      expect(presignedReviewA.urls).not.toBe(presignedRecheckA.urls);
+      expect(presignedReviewA.urls).not.toBe(presignedReviewB.urls);
+      expect(signedA.every((k) => k.startsWith(`tenants/${TENANT_A}/`))).toBe(true);
+      expect(signedRecheckA.every((k) => k.startsWith(`tenants/${TENANT_A}/`))).toBe(true);
+      expect(signedB.every((k) => k.startsWith(`tenants/${TENANT_B}/`))).toBe(true);
+      expect(signedA.some((k) => signedB.includes(k))).toBe(false);
+      expect(signedRecheckA.some((k) => signedB.includes(k))).toBe(false);
+      const reviewIo = signedA.filter((k) => !k.endsWith("checkout.tar.gz"));
+      const recheckIo = signedRecheckA.filter((k) => !k.endsWith("checkout.tar.gz"));
+      expect(reviewIo.some((k) => recheckIo.includes(k))).toBe(false);
+      const reviewUrlsJsonA = bucket.get(
+        runKeys(preparedA.runId, TENANT_A).batchUrls(reviewBatchIdx),
+      );
+      expect(reviewUrlsJsonA).toContain(`tenants/${TENANT_A}/`);
+      expect(reviewUrlsJsonA).not.toContain(TENANT_B);
+
+      // Batch inputs carry only that tenant's learnings and repo rule packs, and zero secrets/tokens.
+      const reviewInputA =
+        bucket.get(runKeys(preparedA.runId, TENANT_A).batchInput(reviewBatchIdx)) ?? "";
+      const recheckInputA =
+        bucket.get(runKeys(preparedA.runId, TENANT_A).batchInput(recheckBatchIdx)) ?? "";
+      const reviewInputB =
+        bucket.get(runKeys(preparedB.runId, TENANT_B).batchInput(preparedB.batches[0]!.index)) ??
+        "";
+
+      expect(reviewInputA).toContain("TENANT_A_LEARNING_SECRET");
+      expect(reviewInputA).toContain("tenant-a-only");
+      expect(reviewInputA).not.toContain("TENANT_B_LEARNING_SECRET");
+      expect(recheckInputA).not.toContain("TENANT_A_LEARNING_SECRET");
+      expect(recheckInputA).not.toContain("TENANT_B_LEARNING_SECRET");
+      expect(reviewInputB).toContain("TENANT_B_LEARNING_SECRET");
+      expect(reviewInputB).not.toContain("TENANT_A_LEARNING_SECRET");
+      expect(reviewInputB).not.toContain("tenant-a-only");
+      expect(reviewInputA).not.toMatch(/ghs_|DATABASE_SECRET|GITHUB_APP_SECRET/);
+
+      // Every S3 PutObject carried the matching tenant KMS EncryptionContext.
+      for (const put of s3.kmsHeaders) {
+        const expectedTenant = put.Key?.startsWith(`tenants/${TENANT_A}/`) ? TENANT_A : TENANT_B;
+        expect(put.ServerSideEncryption).toBe("aws:kms");
+        expect(put.SSEKMSKeyId).toBe(kmsKeyId);
+        expect(
+          JSON.parse(Buffer.from(put.SSEKMSEncryptionContext ?? "", "base64").toString("utf8")),
+        ).toEqual({ tenant_id: expectedTenant });
+      }
+    } finally {
+      await rm(cleanRoot, { recursive: true, force: true });
+    }
   });
 });
