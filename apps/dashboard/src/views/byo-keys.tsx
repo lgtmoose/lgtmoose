@@ -1,5 +1,5 @@
 import { CLOUD_BEDROCK_REGIONS } from "@lgtmoose/config";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { SignedOut, errorText, post, send } from "../api.js";
 import { usePage } from "../page.js";
 import type {
@@ -211,13 +211,16 @@ function ApiKeyForm({
 }): ReactNode {
   const label = byoKindLabel(kind);
   const [apiKey, setApiKey] = useState("");
-  const [fallbackToPool, setFallbackToPool] = useState(existingFallback ?? false);
+  const [fallbackOverride, setFallbackOverride] = useState<{
+    base: boolean | undefined;
+    value: boolean;
+  }>();
   const [problem, setProblem] = useState("");
   const inputId = `byo-${kind}-input`;
-
-  useEffect(() => {
-    setFallbackToPool(existingFallback ?? false);
-  }, [existingFallback]);
+  const fallbackToPool =
+    fallbackOverride !== undefined && fallbackOverride.base === existingFallback
+      ? fallbackOverride.value
+      : (existingFallback ?? false);
 
   const submit = async (): Promise<void> => {
     const trimmed = apiKey.trim();
@@ -229,6 +232,7 @@ function ApiKeyForm({
     const ok = await onSave(kind, trimmed, fallbackToPool);
     if (ok) {
       setApiKey("");
+      setFallbackOverride(undefined);
     }
   };
 
@@ -270,7 +274,7 @@ function ApiKeyForm({
           label={`Default fallback to Cloud pool for ${label}`}
           checked={fallbackToPool}
           disabled={busy || !eligible}
-          onChange={setFallbackToPool}
+          onChange={(value) => setFallbackOverride({ base: existingFallback, value })}
         />
         <span className="muted">Fall back to Cloud pool on auth failure</span>
         <Button type="submit" size="sm" variant="primary" disabled={busy || !eligible}>
@@ -307,16 +311,15 @@ export function ByoKeysSection({
   const existingBedrock = state?.credentials.find((c) => c.kind === "bedrock_assume_role");
   const [roleArn, setRoleArn] = useState(existingBedrock?.roleArn ?? "");
   const [region, setRegion] = useState(existingBedrock?.region ?? "us-east-1");
-  const [bedrockFallback, setBedrockFallback] = useState(existingBedrock?.fallbackToPool ?? false);
-
-  useEffect(() => {
-    setBedrockFallback(existingBedrock?.fallbackToPool ?? false);
-  }, [existingBedrock?.fallbackToPool]);
-
-  useEffect(() => {
-    setRoleArn(existingBedrock?.roleArn ?? "");
-    setRegion(existingBedrock?.region ?? "us-east-1");
-  }, [existingBedrock?.roleArn, existingBedrock?.region]);
+  const [bedrockFallbackOverride, setBedrockFallbackOverride] = useState<{
+    base: boolean | undefined;
+    value: boolean;
+  }>();
+  const baseBedrockFallback = existingBedrock?.fallbackToPool;
+  const bedrockFallback =
+    bedrockFallbackOverride !== undefined && bedrockFallbackOverride.base === baseBedrockFallback
+      ? bedrockFallbackOverride.value
+      : (baseBedrockFallback ?? false);
 
   if (loadError !== undefined && state === undefined) {
     return (
@@ -335,6 +338,7 @@ export function ByoKeysSection({
 
   const commitCredentials = (nextCredentials: ByoCredential[]): void => {
     const nextAlerts = deriveAlerts(nextCredentials);
+    setBedrockFallbackOverride(undefined);
     setState((prev) =>
       prev === undefined ? prev : { ...prev, credentials: nextCredentials, alerts: nextAlerts },
     );
@@ -510,6 +514,7 @@ export function ByoKeysSection({
       commitCredentials(state.credentials.filter((item) => item.id !== credential.id));
       if (credential.kind === "bedrock_assume_role") {
         setRoleArn("");
+        setRegion("us-east-1");
       }
       setFormNotice({ ok: true, text: `Removed ${byoKindLabel(credential.kind)}.` });
     } catch (error) {
@@ -669,7 +674,9 @@ export function ByoKeysSection({
                 label="Default fallback to Cloud pool for Amazon Bedrock IAM role"
                 checked={bedrockFallback}
                 disabled={busyKey !== undefined || !state.eligibility.bedrock_assume_role}
-                onChange={setBedrockFallback}
+                onChange={(value) =>
+                  setBedrockFallbackOverride({ base: baseBedrockFallback, value })
+                }
               />
               <span className="muted">Fall back to Cloud pool on auth failure</span>
               <Button
