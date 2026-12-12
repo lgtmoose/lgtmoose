@@ -125,31 +125,33 @@ async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminRe
   const userId = sessionUser(request, deps);
   if (userId === undefined) return redirect(ADMIN_ROUTES.signIn);
   if (!deps.admins.has(userId)) return refused(userId, [clearCookie(SESSION_COOKIE)]);
-  let report: SpendReport;
-  let days: readonly DaySpend[];
-  let paused: PauseState | undefined;
-  try {
-    [report, days, paused] = await Promise.all([
-      deps.spendReport(10),
-      deps.dailySpend(),
-      deps.pauseSwitch.state(),
-    ]);
-  } catch (error) {
-    console.error(
-      "coworker: the admin page couldn't read the spend or the switch",
-      errorText(error),
-    );
+  // The switch is read on its own, so a failed spend read can't hide it when it is needed most.
+  const [spend, state] = await Promise.allSettled([
+    Promise.all([deps.spendReport(10), deps.dailySpend()]),
+    deps.pauseSwitch.state(),
+  ]);
+  if (state.status === "rejected") {
+    console.error("coworker: the admin page couldn't read the switch", errorText(state.reason));
     return page(
       500,
       "Coworker usage",
-      "<p>The spend or the switch couldn't be read. Try again shortly.</p>",
+      "<p>The switch couldn't be read. Try again shortly, or use <code>/coworker pause</code> in Slack.</p>",
     );
+  }
+  const paused: PauseState | undefined = state.value;
+  let usage: string;
+  if (spend.status === "fulfilled") {
+    const [report, days]: [SpendReport, readonly DaySpend[]] = spend.value;
+    usage = usageHtml({ report, days, capUsd: deps.capUsd }, exportForm());
+  } else {
+    console.error("coworker: the admin page couldn't read the spend", errorText(spend.reason));
+    usage = "<p>The spend couldn't be read. Try again shortly.</p>";
   }
   const notice = noticeHtml(request.query.get("done"), paused !== undefined);
   return page(
     200,
     "Coworker usage",
-    `<p>Signed in as <code>${escapeHtml(userId)}</code>.</p>${notice}${switchHtml(paused)}${usageHtml({ report, days, capUsd: deps.capUsd }, exportForm())}${signOutForm()}`,
+    `<p>Signed in as <code>${escapeHtml(userId)}</code>.</p>${notice}${switchHtml(paused)}${usage}${signOutForm()}`,
   );
 }
 

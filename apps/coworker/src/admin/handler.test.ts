@@ -360,7 +360,7 @@ describe("handleAdmin", () => {
       expect(response.body).toContain("None yet this month.");
     });
 
-    it("says the spend couldn't be read when the database fails", async () => {
+    it("says the spend couldn't be read, and still shows the switch, when the spend fails", async () => {
       const response = await handleAdmin(
         request("GET", ADMIN_ROUTES.page, session("U0ADMIN")),
         deps({
@@ -369,8 +369,10 @@ describe("handleAdmin", () => {
           },
         }),
       );
-      expect(response.status).toBe(500);
-      expect(response.body).toContain("The spend or the switch couldn't be read.");
+      expect(response.status).toBe(200);
+      expect(response.body).toContain("The spend couldn't be read.");
+      expect(response.body).toContain(`action="${ADMIN_ROUTES.pause}"`);
+      expect(response.body).not.toContain(`action="${ADMIN_ROUTES.exportCsv}"`);
       expect(response.body).not.toContain("connection refused");
     });
 
@@ -548,7 +550,8 @@ describe("handleAdmin", () => {
         deps({ pauseSwitch: broken }),
       );
       expect(shown.status).toBe(500);
-      expect(shown.body).toContain("couldn't be read");
+      expect(shown.body).toContain("The switch couldn't be read.");
+      expect(shown.body).toContain("/coworker pause");
       expect(shown.body).not.toContain("connection refused");
     });
   });
