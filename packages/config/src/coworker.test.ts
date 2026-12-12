@@ -1,0 +1,53 @@
+import { describe, expect, it } from "vitest";
+
+import { coworkerSchema } from "./coworker.js";
+
+const model = {
+  id: "test-model",
+  pricing: { inputPerMTok: 4, outputPerMTok: 20, cacheWritePerMTok: 5, cacheReadPerMTok: 0.2 },
+};
+
+describe("coworkerSchema", () => {
+  it("is off with a $100 monthly cap by default", () => {
+    expect(coworkerSchema.parse({})).toMatchObject({
+      enabled: false,
+      monthlyCapUsd: 100,
+      sources: [],
+      allowedTools: [],
+    });
+  });
+
+  it("fills the model's defaults: the team's API key, medium effort", () => {
+    expect(coworkerSchema.parse({ enabled: true, model }).model).toMatchObject({
+      provider: "anthropic",
+      effort: "medium",
+      maxTokens: 16_000,
+    });
+  });
+
+  it("refuses a turn cost cap above the monthly cap", () => {
+    const result = coworkerSchema.safeParse({ monthlyCapUsd: 5, caps: { maxCostUsd: 6 } });
+    expect(result.error?.issues[0]?.path).toEqual(["caps", "maxCostUsd"]);
+  });
+
+  it("refuses a source listed twice, and a source that isn't https", () => {
+    const url = "https://mcp.example.com/mcp";
+    expect(
+      coworkerSchema.safeParse({
+        sources: [
+          { name: "github", url },
+          { name: "github", url },
+        ],
+      }).error?.issues[0]?.path,
+    ).toEqual(["sources", 1, "name"]);
+    expect(
+      coworkerSchema.safeParse({ sources: [{ name: "linear", url: "http://mcp.example.com" }] })
+        .success,
+    ).toBe(false);
+  });
+
+  it("takes allowed tools only as <source>__<tool>", () => {
+    expect(coworkerSchema.safeParse({ allowedTools: ["github__get_issue"] }).success).toBe(true);
+    expect(coworkerSchema.safeParse({ allowedTools: ["get_issue"] }).success).toBe(false);
+  });
+});

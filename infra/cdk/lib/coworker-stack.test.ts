@@ -34,7 +34,7 @@ describe("the coworker stack", () => {
 
   it("is off by default", () => {
     expect(off.has(STACK_NAMES.coworker)).toBe(false);
-    expect(parseDeployConfig(EXAMPLE_CONFIG).coworker).toEqual({ enabled: false });
+    expect(parseDeployConfig(EXAMPLE_CONFIG).coworker).toMatchObject({ enabled: false });
   });
 
   it("changes none of the reviewer's stacks when it's on", () => {

@@ -105,8 +105,29 @@ One per install, in your checkout. `lgtmoose setup` writes it; `lgtmoose deploy`
 | `verify.images[].name` (required) | string matching `^[a-z][a-z0-9-]{0,31}$` |  | The name a repository's verify.image uses, such as node24: lowercase letters, digits and hyphens, up to 32. |
 | `verify.images[].ref` (required) | string matching <code>^(?:(?:(?:[A-Za-z0-9&#93;(?:[A-Za-z0-9-&#93;*[A-Za-z0-9&#93;)?(?:\.[A-Za-z0-9&#93;(?:[A-Za-z0-9-&#93;*[A-Za-z0-9&#93;)?)+&#124;localhost&#124;\[[A-Fa-f0-9:&#93;+\&#93;)(?::[0-9&#93;+)?&#124;[A-Za-z0-9&#93;(?:[A-Za-z0-9-&#93;*[A-Za-z0-9&#93;)?:[0-9&#93;+)\/)?[a-z0-9&#93;+(?:(?:[._&#93;&#124;__&#124;-+)[a-z0-9&#93;+)*(?:\/[a-z0-9&#93;+(?:(?:[._&#93;&#124;__&#124;-+)[a-z0-9&#93;+)*)*(?::[A-Za-z0-9_&#93;[A-Za-z0-9_.-&#93;{0,127})?(?:@sha256:[0-9a-f&#93;{64})?$</code> |  | The image on public.ecr.aws, pinned by digest, such as public.ecr.aws/docker/library/node:24-slim@sha256:.... It must have an arm64 variant and /bin/sh. |
 | `dashboard` | boolean | `true` | Deploy the dashboard (Lgtmoose-Dashboard): a CloudFront site where members of allowedOrgs sign in with GitHub and see open findings and review runs for the repositories they can see. false: no dashboard stack. |
-| `coworker` | object | `{"enabled":false}` | The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its dead-letter alarm notifies no one yet. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation. |
+| `coworker` | object | `{"enabled":false,"monthlyCapUsd":100,"caps":{"maxToolCalls":20,"maxTokens":400000,"maxSeconds":120,"maxCostUsd":1},"sources":[],"allowedTools":[],"linkHosts":[]}` | The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its dead-letter alarm notifies no one yet. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation. |
 | `coworker.enabled` | boolean | `false` | Deploy the coworker stack (Lgtmoose-Coworker). An early scaffold: it takes no turns yet. |
+| `coworker.model` | object |  | The coworker's model. The worker takes no turns without one. |
+| `coworker.model.provider` | `"anthropic"` or `"bedrock"` | `"anthropic"` | anthropic: the team's Anthropic API key, from the coworker's chat secret (`anthropicApiKey`). bedrock: Amazon Bedrock in this account and region, through the worker's role; no key. |
+| `coworker.model.id` | string matching `^[\w.:@/-]{1,128}$` |  | The model id, as the provider names it (Bedrock ids start with `anthropic.`). |
+| `coworker.model.effort` | `"low"` or `"medium"` or `"high"` or `"xhigh"` or `"max"` | `"medium"` | How hard the model thinks on each request. |
+| `coworker.model.maxTokens` | integer, 1024 to 128000 | `16000` | The longest reply one model request may write, thinking included. |
+| `coworker.model.pricing` | object |  | What the model costs, in US dollars per million tokens, from the provider's price list. The spend cap counts turns at these prices. |
+| `coworker.model.pricing.inputPerMTok` | number, at least 0 |  |  |
+| `coworker.model.pricing.outputPerMTok` | number, at least 0 |  |  |
+| `coworker.model.pricing.cacheWritePerMTok` | number, at least 0 |  |  |
+| `coworker.model.pricing.cacheReadPerMTok` | number, at least 0 |  |  |
+| `coworker.monthlyCapUsd` | number | `100` | The most the coworker's model calls may cost in a calendar month (UTC), in US dollars. Past it, new turns are refused with a notice. |
+| `coworker.caps` | object | `{"maxToolCalls":20,"maxTokens":400000,"maxSeconds":120,"maxCostUsd":1}` | Limits on one turn: tool calls, tokens across its model requests, seconds from its start, and its cost in US dollars. A turn that reaches one stops and says so. |
+| `coworker.caps.maxToolCalls` | integer, 0 to 200 | `20` |  |
+| `coworker.caps.maxTokens` | integer, 1000 to 10000000 | `400000` |  |
+| `coworker.caps.maxSeconds` | integer, 10 to 840 | `120` |  |
+| `coworker.caps.maxCostUsd` | number | `1` |  |
+| `coworker.sources` | list of object | `[]` | The team's tool sources, each an MCP server. Each source's token goes in the coworker's chat secret, under `sources.<name>`. |
+| `coworker.sources[].name` (required) | `"github"` or `"linear"` or `"sentry"` |  |  |
+| `coworker.sources[].url` (required) | string |  | The source's MCP endpoint. |
+| `coworker.allowedTools` | list of string matching `^[a-z]+__[\w.-]{1,128}$` | `[]` | The tools a turn may call, as `<source>__<tool>`, such as `github__get_issue`. Only read-only tools run, whatever is listed. |
+| `coworker.linkHosts` | list of string matching `^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$` | `[]` | Hosts a reply may link to, such as `github.com`. Other links go out as text. |
 
 Each harness accepts only some `auth` methods: `claude-code` takes `oauth-token`, `api-key`, `bedrock` and `vertex`; `codex` takes `chatgpt-login`, `access-token` and `api-key`; `grok-build` takes `api-key` and `service-account`; `agent-sdk` takes `api-key`, `bedrock` and `vertex`. See [Providers and auth](credentials.md).
 

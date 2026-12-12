@@ -1,0 +1,138 @@
+import { z } from "zod";
+import { hostname } from "./hosts.js";
+
+/** A price in US dollars per million tokens. */
+const perMTok = z.number().finite().nonnegative();
+
+/**
+ * The coworker's model (NIC-1491): one deployment credential, the team's Anthropic API key or
+ * Bedrock through the worker's role. The key goes in the coworker's chat secret, never here.
+ */
+const coworkerModelSchema = z
+  .object({
+    provider: z
+      .enum(["anthropic", "bedrock"])
+      .default("anthropic")
+      .describe(
+        "anthropic: the team's Anthropic API key, from the coworker's chat secret (`anthropicApiKey`). bedrock: Amazon Bedrock in this account and region, through the worker's role; no key.",
+      ),
+    id: z
+      .string()
+      .regex(/^[\w.:@/-]{1,128}$/, "use a model id, without spaces or quotes")
+      .describe("The model id, as the provider names it (Bedrock ids start with `anthropic.`)."),
+    effort: z
+      .enum(["low", "medium", "high", "xhigh", "max"])
+      .default("medium")
+      .describe("How hard the model thinks on each request."),
+    maxTokens: z
+      .number()
+      .int()
+      .min(1024)
+      .max(128_000)
+      .default(16_000)
+      .describe("The longest reply one model request may write, thinking included."),
+    pricing: z
+      .object({
+        inputPerMTok: perMTok,
+        outputPerMTok: perMTok,
+        cacheWritePerMTok: perMTok,
+        cacheReadPerMTok: perMTok,
+      })
+      .strict()
+      .describe(
+        "What the model costs, in US dollars per million tokens, from the provider's price list. The spend cap counts turns at these prices.",
+      ),
+  })
+  .strict();
+
+const coworkerCapsSchema = z
+  .object({
+    maxToolCalls: z.number().int().min(0).max(200).default(20),
+    maxTokens: z.number().int().min(1000).max(10_000_000).default(400_000),
+    maxSeconds: z.number().int().min(10).max(840).default(120),
+    maxCostUsd: z.number().finite().positive().default(1),
+  })
+  .strict()
+  .describe(
+    "Limits on one turn: tool calls, tokens across its model requests, seconds from its start, and its cost in US dollars. A turn that reaches one stops and says so.",
+  );
+
+const coworkerSourceSchema = z
+  .object({
+    name: z.enum(["github", "linear", "sentry"]),
+    url: z
+      .string()
+      .url()
+      .refine((value) => value.startsWith("https://"), "use an https:// URL")
+      .describe("The source's MCP endpoint."),
+  })
+  .strict();
+
+/**
+ * The coworker (NIC-1490): its own stack, separate from the reviewer's. Off by default; turning
+ * it on adds Lgtmoose-Coworker and changes no other stack.
+ */
+export const coworkerSchema = z
+  .object({
+    enabled: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Deploy the coworker stack (Lgtmoose-Coworker). An early scaffold: it takes no turns yet.",
+      ),
+    model: coworkerModelSchema
+      .optional()
+      .describe("The coworker's model. The worker takes no turns without one."),
+    monthlyCapUsd: z
+      .number()
+      .finite()
+      .positive()
+      .default(100)
+      .describe(
+        "The most the coworker's model calls may cost in a calendar month (UTC), in US dollars. Past it, new turns are refused with a notice.",
+      ),
+    caps: coworkerCapsSchema.default({
+      maxToolCalls: 20,
+      maxTokens: 400_000,
+      maxSeconds: 120,
+      maxCostUsd: 1,
+    }),
+    sources: z
+      .array(coworkerSourceSchema)
+      .default([])
+      .describe(
+        "The team's tool sources, each an MCP server. Each source's token goes in the coworker's chat secret, under `sources.<name>`.",
+      ),
+    allowedTools: z
+      .array(z.string().regex(/^[a-z]+__[\w.-]{1,128}$/, "use `<source>__<tool>`"))
+      .default([])
+      .describe(
+        "The tools a turn may call, as `<source>__<tool>`, such as `github__get_issue`. Only read-only tools run, whatever is listed.",
+      ),
+    linkHosts: z
+      .array(hostname)
+      .default([])
+      .describe("Hosts a reply may link to, such as `github.com`. Other links go out as text."),
+  })
+  .strict()
+  .superRefine((coworker, ctx) => {
+    if (coworker.caps.maxCostUsd > coworker.monthlyCapUsd) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["caps", "maxCostUsd"],
+        message: "a turn's cost cap must be no more than monthlyCapUsd",
+      });
+    }
+    const names = coworker.sources.map((source) => source.name);
+    names.forEach((name, index) => {
+      if (names.indexOf(name) !== index) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["sources", index, "name"],
+          message: `duplicate source "${name}"`,
+        });
+      }
+    });
+  });
+
+export type CoworkerConfig = z.infer<typeof coworkerSchema>;

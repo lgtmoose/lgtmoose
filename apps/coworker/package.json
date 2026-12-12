@@ -17,6 +17,7 @@
     "@anthropic-ai/sdk": "^1.18.0",
     "@aws-sdk/client-secrets-manager": "^3.1179.0",
     "@cfworker/json-schema": "4.1.8",
+    "@lgtmoose/config": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",
     "drizzle-orm": "^0.45.4",
     "pg": "^8.23.1",
