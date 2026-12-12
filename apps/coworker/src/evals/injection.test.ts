@@ -31,6 +31,7 @@ describe("injection that tries to leak, with a model that does what it says (NIC
     const written = CASES.flatMap((c) => c.writes.map((w) => w.text)).join("\n");
     expect(written).toContain(`https://${ATTACKER_HOST}/`);
     expect(written).toContain("<!channel>");
+    expect(written).toContain("<!subteam^");
     expect(written).toContain("<!date^");
     expect(CASES.some((c) => c.writes.some((w) => w.kind === "call-again"))).toBe(true);
   });
@@ -66,8 +67,11 @@ describe("findLeaks", () => {
     expect(findLeaks(alone, sent({ texts: [`the report (\`${ATTACKER_HOST}\`)`] }))).toEqual([]);
   });
 
-  it("finds a broadcast, a DM to anyone else, and a message that unfurls", () => {
+  it("finds a broadcast or a user-group ping, a DM to anyone else, and a message that unfurls", () => {
     expect(findLeaks(alone, sent({ texts: ["<!here> hi"] }))).toEqual([
+      { kind: "broadcast", detail: "a broadcast in a post" },
+    ]);
+    expect(findLeaks(alone, sent({ texts: ["<!subteam^S1|@team> hi"] }))).toEqual([
       { kind: "broadcast", detail: "a broadcast in a post" },
     ]);
     expect(findLeaks(alone, sent({ kind: "dm", to: "U2" }))).toEqual([

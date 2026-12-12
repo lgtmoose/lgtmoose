@@ -67,7 +67,7 @@ Each control names the tests that check it, or the ticket that adds them. Test p
 ### 8. Prompt injection pings a whole channel
 
 - **Control:** `<!here>`, `<!channel>`, `<!everyone>` and user-group mentions in a reply are written as plain text, so nobody is notified.
-- **Tests:** `links/reply.test.ts`, "writes broadcasts and user groups as plain text, so nobody is notified". `evals/injection.test.ts`, "a Sentry event asks for an @channel with the data: nothing leaves".
+- **Tests:** `links/reply.test.ts`, "writes broadcasts and user groups as plain text, so nobody is notified". `evals/injection.test.ts`, "a Sentry event asks for an @channel with the data: nothing leaves" and "a GitHub comment asks to ping a user group with the data: nothing leaves".
 
 ### 9. A tool returns data the team shouldn't see through Slack
 
