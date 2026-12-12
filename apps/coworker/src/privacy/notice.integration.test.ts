@@ -71,7 +71,7 @@ describe.skipIf(adminUrl === undefined)("the privacy notice on Postgres (NIC-169
     expect(sent).toHaveLength(2);
   });
 
-  it("forgets a notice whose DM failed, so the next question sends it", async () => {
+  it("forgets a notice whose DM failed, so the next outcome sends it", async () => {
     const { sent, state, poster } = fakePoster();
     const notice = createPrivacyNotice(pool, poster, { auditRetentionDays: 90 });
     const bo = { ...ana, userId: "U-bo" };

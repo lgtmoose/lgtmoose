@@ -270,9 +270,10 @@ export function composeWorker(
           [METRIC_NAMES.turnSeconds]: { value: (at - startedAt) / 1000, unit: "Seconds" },
         });
       }
-      // The coworker's first posted reply to a person (`answered`: its answer, or a note that the
-      // loop couldn't answer) also sends them the privacy notice (NIC-1697). A refusal, or a turn
-      // that failed or gave up before its reply, sends none. A failure is logged and doesn't change
+      // The first time the coworker has worked on a person's question and posted the outcome
+      // (`answered`: its answer, a note that it couldn't finish, or that it can't share the answer
+      // here or by DM), it also sends them the privacy notice (NIC-1697). A refusal before it starts
+      // (paused, not admitted, not an allowed asker, over the cap), or an error, sends none. A failure is logged and doesn't change
       // the turn's result. Its Slack calls come out of the worker's `FINISH_MS`.
       if (result.kind === "answered") {
         await privacyNotice

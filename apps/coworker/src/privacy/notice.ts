@@ -28,8 +28,8 @@ export function privacyNoticeText(auditRetentionDays: number): string {
 export interface PrivacyNotice {
   /**
    * Sends the notice to the account by DM unless it has been sent before. Resolves whether it sent
-   * it. When the DM fails, it forgets that it tried, so the person's next question tries again,
-   * and throws.
+   * it. When the DM fails, it forgets that it tried, so its next posted outcome for the person
+   * tries again, and throws.
    */
   sendOnce(account: ChatAccount): Promise<boolean>;
 }

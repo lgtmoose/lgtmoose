@@ -20,7 +20,7 @@ The question and its thread go to the model provider for that turn (`coworker.mo
 
 ## The notice
 
-The first time the coworker posts its reply to a person's question, it then sends them a short DM. That reply may be its answer or a note that it couldn't answer; a refusal or an error before the reply sends no notice. It says what it reads and keeps, and for how long: the audit log's time is the deployment's `coworker.auditRetentionDays`. It tells them to ask a workspace admin for an export or a delete, and links to this page. It names the main things it keeps, not all of them; this page has the full list. It goes once per person; if the DM fails, its next reply to them sends it again.
+The first time the coworker has worked on a person's question and posted the outcome, it then sends them a short DM. The outcome is its answer, a note that it couldn't finish, or a note that it can't share the answer here or by DM. A refusal before it starts (paused, not admitted, not an allowed asker, over the spend cap), or an error, sends no notice. It says what it reads and keeps, and for how long: the audit log's time is the deployment's `coworker.auditRetentionDays`. It tells them to ask a workspace admin for an export or a delete, and links to this page. It names the main things it keeps, not all of them; this page has the full list. It goes once per person; if the DM fails, its next reply to them sends it again.
 
 ## What it keeps
 
