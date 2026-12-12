@@ -104,10 +104,11 @@ describe("createModel", () => {
 describe("createModel when the provider is busy", () => {
   const options = { signal: new AbortController().signal, onText: () => {} };
   const send = (fail: unknown) =>
-    createModel(fakeClient([], fail).client, { model: "m", maxTokens: 100, effort: "low" }).send(
-      request,
-      options,
-    );
+    createModel(
+      fakeClient([], fail).client,
+      { model: "m", maxTokens: 100, effort: "low" },
+      () => {},
+    ).send(request, options);
   const body = (type: string) => ({ type: "error", error: { type, message: "busy" } });
   const apiError = (status: number, type: string) =>
     Anthropic.APIError.generate(status, body(type), "busy", new Headers());

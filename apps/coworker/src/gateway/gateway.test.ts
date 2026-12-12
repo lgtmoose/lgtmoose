@@ -84,7 +84,10 @@ describe("the tool gateway", () => {
     const gateway = createGateway({
       sources: [
         source("linear", async () => {
-          throw Object.assign(new Error("401 for token lin_secret"), { status: 401 });
+          // As the MCP transport throws a refused request: the HTTP status in `code`, its body in the message.
+          throw Object.assign(new Error("Streamable HTTP error: lin_secret is revoked"), {
+            code: 401,
+          });
         }),
         source("sentry", async () => [tool("get_issue")]),
       ],
@@ -100,7 +103,7 @@ describe("the tool gateway", () => {
     expect(logs).toEqual([
       {
         message: "coworker: a tool source failed to list its tools",
-        detail: { source: "linear", error: "Error", status: 401 },
+        detail: { source: "linear", error: "Error", code: 401 },
       },
     ]);
   });

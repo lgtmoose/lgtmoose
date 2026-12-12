@@ -351,7 +351,11 @@ function byteLength(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
 }
 
-/** An error's class name, and its HTTP status and code when it has them; never its message. */
+/**
+ * An error's `name` (its class name when the class sets one; the MCP transport's errors don't, so
+ * they read "Error"), with its numeric `status` and its `code` when it has them, never its message.
+ * The MCP transport puts a failed request's HTTP status in `code`.
+ */
 function errorKind(error: unknown): Readonly<Record<string, unknown>> {
   if (typeof error !== "object" || error === null) return { error: typeof error };
   const { status, code } = error as { status?: unknown; code?: unknown };
