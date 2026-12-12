@@ -152,6 +152,8 @@ export interface DashboardDeps {
    * credentials" list. Left out, the list is empty.
    */
   waiting?: WaitingStore;
+  /** Multi-tenant Cloud mode (`MULTI_TENANT=true`). */
+  multiTenant?: boolean;
   now(): Date;
   log(message: string, fields?: Record<string, unknown>): void;
 }

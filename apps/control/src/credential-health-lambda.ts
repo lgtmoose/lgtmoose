@@ -1,5 +1,10 @@
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
-import { bedrockClientOptions, bedrockModelApi, type BedrockModelApi } from "@lgtmoose/config";
+import {
+  bedrockClientOptions,
+  bedrockModelApi,
+  isCloudModeEnv,
+  type BedrockModelApi,
+} from "@lgtmoose/config";
 import { checkCredentials } from "./credentials.js";
 import {
   credentialsFromEnv,
@@ -57,6 +62,7 @@ export async function handler(
   return healthCheck({
     credentials: () =>
       checkCredentials({
+        cloud: isCloudModeEnv(process.env),
         secrets: secretsManagerCredentials(secrets),
         credentials: credentialsFromEnv(process.env),
         now: Date.now,

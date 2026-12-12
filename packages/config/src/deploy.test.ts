@@ -860,3 +860,117 @@ describe("personal providers", () => {
     ]);
   });
 });
+
+describe("Cloud mode consumer and personal auth blocklist (NIC-1551)", () => {
+  it("refuses every consumer/plan auth method in profile cloud while allowing shared enterprise/API auth", async () => {
+    const { cloudAuthRefusal, isCloudDisallowedAuth, isCloudModeEnv } = await import("./deploy.js");
+
+    for (const bad of [
+      { id: "c-oauth", harness: "claude-code", auth: "oauth-token" },
+      { id: "x-login", harness: "codex", auth: "chatgpt-login" },
+      { id: "x-access", harness: "codex", auth: "access-token" },
+      { id: "g-user", harness: "grok-build", auth: "api-key" },
+    ] as const) {
+      expect(issuesOf({ profile: "cloud", providers: [bad] }), bad.id).toEqual([
+        expect.objectContaining({
+          path: "providers[0].auth",
+          message: expect.stringContaining('"cloud" profile'),
+        }),
+      ]);
+      expect(isCloudDisallowedAuth(bad)).toBe(true);
+      expect(cloudAuthRefusal(bad)).toContain("disallowed in Cloud mode");
+    }
+
+    for (const good of [
+      { id: "claude-api", harness: "claude-code", auth: "api-key" },
+      { id: "claude-bed", harness: "claude-code", auth: "bedrock" },
+      { id: "claude-vtx", harness: "claude-code", auth: "vertex" },
+      { id: "sdk-api", harness: "agent-sdk", auth: "api-key" },
+      { id: "sdk-bed", harness: "agent-sdk", auth: "bedrock" },
+      { id: "sdk-vtx", harness: "agent-sdk", auth: "vertex" },
+      { id: "codex-api", harness: "codex", auth: "api-key" },
+      { id: "grok-sa", harness: "grok-build", auth: "service-account" },
+    ] as const) {
+      const parsed = parseDeployConfig({ profile: "cloud", providers: [good] });
+      expect(parsed.profile, good.id).toBe("cloud");
+      expect(isCloudDisallowedAuth(good)).toBe(false);
+      expect(cloudAuthRefusal(good)).toBeUndefined();
+    }
+
+    // Self-hosted profiles keep supporting every consumer/personal auth method unchanged.
+    for (const profile of ["lean", "standard"] as const) {
+      expect(
+        parseDeployConfig({
+          profile,
+          allowedOrgs: ["acme"],
+          providers: [
+            { id: "claude", harness: "claude-code", auth: "oauth-token" },
+            { id: "codex", harness: "codex", auth: "chatgpt-login" },
+            { id: "codex-tok", harness: "codex", auth: "access-token" },
+            { id: "grok", harness: "grok-build", auth: "api-key" },
+          ],
+        }).profile,
+      ).toBe(profile);
+    }
+
+    expect(isCloudModeEnv({})).toBe(false);
+    expect(isCloudModeEnv({ MULTI_TENANT: "true" })).toBe(true);
+    expect(isCloudModeEnv({ CLOUD_INSTALLATIONS: "true" })).toBe(true);
+    expect(isCloudModeEnv({ LGTMOOSE_PROFILE: "cloud" })).toBe(true);
+    expect(isCloudModeEnv({ LGTMOOSE_PROFILE: "standard" })).toBe(false);
+  });
+
+  it("refuses personal providers, personalCredentials, and access in profile cloud", () => {
+    expect(
+      issuesOf({
+        profile: "cloud",
+        providers: [{ id: "mine", harness: "codex", credentials: "personal", auth: "api-key" }],
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        path: "providers[0].credentials",
+        message: expect.stringContaining('"cloud" profile'),
+      }),
+    ]);
+
+    expect(
+      issuesOf({
+        profile: "cloud",
+        providers: [
+          { id: "mine", harness: "claude-code", credentials: "personal", auth: "oauth-token" },
+        ],
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: "providers[0].credentials" }),
+        expect.objectContaining({ path: "providers[0].auth" }),
+      ]),
+    );
+
+    expect(
+      issuesOf({
+        profile: "cloud",
+        providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+        personalCredentials: { claude: true },
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        path: "personalCredentials.claude",
+        message: expect.stringContaining('"cloud" profile'),
+      }),
+    ]);
+
+    expect(
+      issuesOf({
+        profile: "cloud",
+        providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+        access: { whenMissing: "block" },
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        path: "access",
+        message: expect.stringContaining('"cloud" profile'),
+      }),
+    ]);
+  });
+});

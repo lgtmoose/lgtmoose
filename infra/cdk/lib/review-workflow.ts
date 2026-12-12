@@ -44,6 +44,7 @@ import {
   PERSON_LIMITED_WAIT_MS,
   SANDBOX_TRIES,
   PERSON_SECRET_PREFIX,
+  type Harness,
 } from "@lgtmoose/config";
 import {
   HANDOFF_PREFIX,
@@ -280,6 +281,7 @@ export interface ReviewProvider {
    * None for a Bedrock provider: it signs with the task role and has nothing to lease.
    */
   credential?: {
+    harness?: Harness;
     auth: string;
     /** Tasks that may hold it at once, across reviews (`credentialConcurrency`). */
     limit: number;
@@ -1555,6 +1557,7 @@ export class ReviewWorkflow extends Construct {
       timeout: Duration.seconds(30),
       environment: {
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
+        ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
         ...(props.artifactEncryptionKey === undefined
           ? {}
           : { ARTIFACT_KMS_KEY_ID: props.artifactEncryptionKey.keyArn }),
@@ -1571,6 +1574,9 @@ export class ReviewWorkflow extends Construct {
               credential.id,
               {
                 secretId: secretId(credential.secret),
+                ...(multiTenant && credential.harness !== undefined
+                  ? { harness: credential.harness }
+                  : {}),
                 auth: credential.auth,
                 limit: credential.limit,
               },

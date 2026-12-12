@@ -10,6 +10,7 @@ import { DecryptCommand, EncryptCommand } from "@aws-sdk/client-kms";
 import {
   PERSONAL_PROVIDERS_ENV,
   PERSON_CREDENTIAL_TAGS,
+  isCloudModeEnv,
   personTokenFirstStored,
   readChainConfig,
 } from "@lgtmoose/config";
@@ -21,6 +22,7 @@ import {
   tenantEncryptionContext,
 } from "@lgtmoose/pipeline";
 import {
+  assertCloudAllowedBrokerCredential,
   brokerCredentialsSchema,
   personalProvidersOf,
   type BrokerCredential,
@@ -280,7 +282,7 @@ export function handoffKmsKeyFromEnv(env: Readonly<Record<string, string | undef
 export function personalProvidersFromEnv(
   env: Readonly<Record<string, string | undefined>>,
 ): Record<string, PersonalProvider> | undefined {
-  const config = readChainConfig(env[PERSONAL_PROVIDERS_ENV]);
+  const config = readChainConfig(env[PERSONAL_PROVIDERS_ENV], { cloud: isCloudModeEnv(env) });
   return config === undefined ? undefined : personalProvidersOf(config);
 }
 
@@ -312,5 +314,11 @@ export function credentialsFromEnv(
 ): Record<string, BrokerCredential> {
   const raw = env.LGTMOOSE_CREDENTIALS;
   if (raw === undefined || raw.trim() === "") throw new Error("LGTMOOSE_CREDENTIALS is not set.");
-  return brokerCredentialsSchema.parse(JSON.parse(raw));
+  const credentials = brokerCredentialsSchema.parse(JSON.parse(raw));
+  if (isCloudModeEnv(env)) {
+    for (const [providerId, credential] of Object.entries(credentials)) {
+      assertCloudAllowedBrokerCredential(providerId, credential);
+    }
+  }
+  return credentials;
 }

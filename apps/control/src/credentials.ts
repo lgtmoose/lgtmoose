@@ -1,9 +1,13 @@
 import {
   DEFAULT_COOLDOWN_MS,
+  HARNESSES,
   LEGACY_PERSONAL_PROVIDER_ID,
+  PLAN_AUTH_METHODS,
   SECRET_NAMES,
-  isPersonTokenTombstone,
+  isCloudModeEnv,
   isCooldownReason,
+  isPersonTokenTombstone,
+  isPlanCredential,
   personalConcurrency,
   personalProviders,
   type AuthMethod,
@@ -68,6 +72,8 @@ export interface BlindWrites {
 export interface BrokerCredential {
   /** The provider's secret: its name or ARN. */
   secretId: string;
+  /** The provider's harness (set in Cloud mode so `grok-build` `api-key` is distinguishable). */
+  harness?: Harness | undefined;
   /** The provider's `auth`, such as `chatgpt-login`. */
   auth: string;
   /** How many tasks may hold it at once (`credentialConcurrency`). */
@@ -79,11 +85,59 @@ export const brokerCredentialsSchema = z.record(
   z
     .object({
       secretId: z.string().min(1),
+      harness: z.enum(HARNESSES).optional(),
       auth: z.string().min(1),
       limit: z.number().int().min(1).max(64),
     })
     .strict(),
 );
+
+/** Disallowed consumer/subscription or personal credential encountered by the broker in Cloud mode. */
+export class CloudBrokerAuthError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CloudBrokerAuthError";
+  }
+}
+
+/**
+ * Refuses consumer/subscription auth methods in Cloud mode (`oauth-token`, `chatgpt-login`,
+ * `access-token`, and `grok-build` `api-key`). Never prints secret IDs or credential values.
+ */
+export function assertCloudAllowedBrokerCredential(
+  providerId: string,
+  credential: Pick<BrokerCredential, "harness" | "auth">,
+): void {
+  const auth = credential.auth as AuthMethod;
+  if (
+    (PLAN_AUTH_METHODS as readonly string[]).includes(credential.auth) ||
+    (credential.harness !== undefined && isPlanCredential({ harness: credential.harness, auth }))
+  ) {
+    throw new CloudBrokerAuthError(
+      `Cloud mode disallows consumer/subscription auth "${credential.auth}" on provider "${providerId}".`,
+    );
+  }
+}
+
+/**
+ * Refuses personal-credential broker configuration and consumer/plan credentials when Cloud mode
+ * is active (`deps.cloud === true` or `isCloudModeEnv(env)`).
+ */
+export function assertCloudSafeBroker(
+  deps: Pick<BrokerDeps, "cloud" | "credentials" | "personal">,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): void {
+  const cloud = deps.cloud ?? isCloudModeEnv(env);
+  if (!cloud) return;
+  if (deps.personal !== undefined) {
+    throw new CloudBrokerAuthError(
+      "Cloud mode disallows personal credentials in the credential broker.",
+    );
+  }
+  for (const [providerId, credential] of Object.entries(deps.credentials)) {
+    assertCloudAllowedBrokerCredential(providerId, credential);
+  }
+}
 
 /** The provider's secret, without its value except where a refresh needs it. */
 export interface CredentialSecrets {
@@ -118,6 +172,8 @@ export interface CredentialSecrets {
 }
 
 export interface BrokerDeps {
+  /** Cloud mode flag (`MULTI_TENANT` / `CLOUD_INSTALLATIONS` / `LGTMOOSE_PROFILE=cloud`). */
+  cloud?: boolean;
   store: Pick<ArtifactStore, "createText" | "replaceText" | "getTagged" | "deleteIfMatch"> &
     Partial<BlindWrites>;
   secrets: CredentialSecrets;
@@ -422,6 +478,7 @@ export function leaseKey(providerId: string, slot: number, tenantId?: string): s
 }
 
 function credentialOf(deps: BrokerDeps, providerId: string): BrokerCredential {
+  assertCloudSafeBroker(deps);
   const credential = deps.credentials[providerId];
   if (credential === undefined) throw new Error(`No credential is configured for ${providerId}.`);
   return credential;
@@ -454,6 +511,7 @@ function unavailable(
  * holder's slot first stores that holder's refreshed credential, if it left one.
  */
 export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promise<HeldLease> {
+  assertCloudSafeBroker(deps);
   const { providerId, runId, index, executionArn } = acquireEventSchema.parse(event);
   const credential = credentialOf(deps, providerId);
   const state = await deps.secrets.describe(credential.secretId);
@@ -936,8 +994,9 @@ export const OAUTH_TOKEN_WARN_AFTER_MS = 330 * 24 * 60 * 60 * 1000;
  * revoked or expired early show up as runs refused for auth (`releaseLease`).
  */
 export async function checkCredentials(
-  deps: Pick<BrokerDeps, "secrets" | "credentials" | "now" | "problem">,
+  deps: Pick<BrokerDeps, "cloud" | "secrets" | "credentials" | "now" | "problem">,
 ): Promise<Record<string, string | undefined>> {
+  assertCloudSafeBroker(deps);
   const results: Record<string, string | undefined> = {};
   for (const [providerId, credential] of Object.entries(deps.credentials)) {
     let reason: string | undefined;
@@ -1043,6 +1102,12 @@ export type PersonLeaseResult =
     };
 
 function personalOf(deps: BrokerDeps): NonNullable<BrokerDeps["personal"]> {
+  assertCloudSafeBroker(deps);
+  if (deps.cloud ?? isCloudModeEnv(process.env)) {
+    throw new CloudBrokerAuthError(
+      "Cloud mode disallows personal credentials in the credential broker.",
+    );
+  }
   if (deps.personal === undefined) throw new Error("Personal credentials aren't on.");
   return deps.personal;
 }
@@ -1802,6 +1867,12 @@ export async function personWaitCheck(
   deps: BrokerDeps,
   event: WaitCheckEvent,
 ): Promise<{ wait: boolean }> {
+  assertCloudSafeBroker(deps);
+  if (deps.cloud ?? isCloudModeEnv(process.env)) {
+    throw new CloudBrokerAuthError(
+      "Cloud mode disallows personal credentials in the credential broker.",
+    );
+  }
   const { userId, providers, runId, index, round, rounds } = waitCheckEventSchema.parse(event);
   const fields = { credential: "person", userId, runId, index, round };
   if (round >= rounds - 1) {
@@ -1837,6 +1908,12 @@ export async function personWaitCheck(
  * busy): recorded as falling back, so the run's record says why it moved on.
  */
 export async function skipPerson(deps: BrokerDeps, event: SkipPersonEvent): Promise<void> {
+  assertCloudSafeBroker(deps);
+  if (deps.cloud ?? isCloudModeEnv(process.env)) {
+    throw new CloudBrokerAuthError(
+      "Cloud mode disallows personal credentials in the credential broker.",
+    );
+  }
   const { userId, providerId, position, runId, index, reason } = skipPersonEventSchema.parse(event);
   await recordAttempt(
     (key, body) => blindOf(deps).putText(key, body),

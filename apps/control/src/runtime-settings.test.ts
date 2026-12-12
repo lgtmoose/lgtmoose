@@ -441,4 +441,78 @@ describe("access, command aliases and the batch stagger (NIC-1470)", () => {
     expect(runtimeWithOverrides(file, {}).access).toBeUndefined();
     expect(runtimeWithOverrides(file, {}).batchStaggerSeconds).toBe(30);
   });
+
+  it("refuses consumer/personal auth in env, runtime file, or DB overrides in Cloud mode (NIC-1551)", () => {
+    const allowedRuntimeProviders = JSON.stringify({
+      claude: { harness: "claude-code", auth: "api-key", credentials: "shared" },
+    });
+    for (const cloudSignal of [
+      { MULTI_TENANT: "true" },
+      { CLOUD_INSTALLATIONS: "true" },
+      { LGTMOOSE_PROFILE: "cloud" },
+    ] as const) {
+      expect(() =>
+        readRuntimeFile(
+          {
+            ...cloudSignal,
+            LGTMOOSE_RUNTIME_PROVIDERS: JSON.stringify({
+              bad: { harness: "claude-code", auth: "oauth-token", credentials: "shared" },
+            }),
+          },
+          RUNTIME_READS.control,
+        ),
+      ).toThrow(/Cloud mode/);
+      expect(() =>
+        readRuntimeFile(
+          {
+            ...cloudSignal,
+            LGTMOOSE_RUNTIME_PROVIDERS: JSON.stringify({
+              bad: { harness: "grok-build", auth: "api-key", credentials: "shared" },
+            }),
+          },
+          RUNTIME_READS.control,
+        ),
+      ).toThrow(/Cloud mode/);
+      expect(() =>
+        readRuntimeFile(
+          {
+            ...cloudSignal,
+            LGTMOOSE_RUNTIME_PROVIDERS: allowedRuntimeProviders,
+            LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(config),
+          },
+          RUNTIME_READS.control,
+        ),
+      ).toThrow(/Cloud mode/);
+      expect(() =>
+        readRuntimeFileJson({
+          ...cloudSignal,
+          LGTMOOSE_RUNTIME_FILE: JSON.stringify({
+            providers: {
+              codex: { harness: "codex", auth: "chatgpt-login", credentials: "shared" },
+            },
+          }),
+        }),
+      ).toThrow(/Cloud mode/);
+    }
+
+    const cloudFile = readRuntimeFile(
+      { MULTI_TENANT: "true", LGTMOOSE_RUNTIME_PROVIDERS: allowedRuntimeProviders },
+      RUNTIME_READS.control,
+    );
+    expect(runtimeWithOverrides(cloudFile, { shadow: false }, { cloud: true }).shadow).toBe(false);
+    expect(() =>
+      runtimeWithOverrides(cloudFile, { "access.whenMissing": "notify" }, { cloud: true }),
+    ).toThrow(/Cloud mode/);
+    expect(() =>
+      runtimeWithOverrides(cloudFile, { "providers.claude.auth": "oauth-token" }, { cloud: true }),
+    ).toThrow(/Cloud mode/);
+    expect(() =>
+      batchProviders(
+        {
+          bad: { harness: "codex", auth: "access-token", credentials: "shared" },
+        },
+        { cloud: true },
+      ),
+    ).toThrow(/Cloud mode/);
+  });
 });

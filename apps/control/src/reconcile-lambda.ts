@@ -157,7 +157,7 @@ function reconcileDeps(): Promise<LambdaParts> {
     pool.on("error", (error) => log("database connection dropped", { error: error.message }));
     const db = drizzle({ client: pool });
     const credentials = reconcileCredentials(
-      readChainConfig(process.env[PERSONAL_PROVIDERS_ENV]),
+      readChainConfig(process.env[PERSONAL_PROVIDERS_ENV], { cloud: env.multiTenant === true }),
       awsAuthorCredentials((command) => secrets.send(command)),
     );
     const bucket = env.artifactBucket;
@@ -266,7 +266,11 @@ function reconcileDeps(): Promise<LambdaParts> {
         spend: {
           store: postgresSpend(db, tenantId),
           budgets: runtime.budgets,
-          firstShared: firstSharedFor(readChainConfig(process.env[PERSONAL_PROVIDERS_ENV])),
+          firstShared: firstSharedFor(
+            readChainConfig(process.env[PERSONAL_PROVIDERS_ENV], {
+              cloud: env.multiTenant === true,
+            }),
+          ),
         },
         runOutputs,
         github: githubOverride ?? baseGithub,

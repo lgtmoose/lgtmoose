@@ -20,7 +20,11 @@ function build(profile: Profile, app: App) {
     profile,
     allowedOrgs: ["lgtmoose"],
     providers: [
-      { id: "claude", harness: "claude-code", auth: "oauth-token" },
+      {
+        id: "claude",
+        harness: "claude-code",
+        auth: profile === "cloud" ? "api-key" : "oauth-token",
+      },
       { id: "bedrock", harness: "claude-code", auth: "bedrock" },
     ],
   });

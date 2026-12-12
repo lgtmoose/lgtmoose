@@ -198,4 +198,78 @@ describe("buildApp cloud profile and decoupled asset overrides (NIC-1545)", () =
       await rm(siteDir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it("refuses consumer and personal auth in buildApp and WorkflowStack when profile is cloud, and tags BrokerFunction/CredentialHealthFunction with harness + MULTI_TENANT (NIC-1551)", () => {
+    const baseCloud = parseDeployConfig({
+      profile: "cloud",
+      region: "us-east-1",
+      providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+    });
+    const stacks = buildApp(baseCloud, appWithoutBundling());
+    const wf = Template.fromStack(stacks.workflow);
+    wf.hasResourceProperties("AWS::Lambda::Function", {
+      Description: "Leases the reviewers' model credentials around each sandbox task.",
+      Environment: {
+        Variables: Match.objectLike({
+          MULTI_TENANT: "true",
+          LGTMOOSE_CREDENTIALS: Match.stringLikeRegexp('"harness":"claude-code"'),
+        }),
+      },
+    });
+    wf.hasResourceProperties("AWS::Lambda::Function", {
+      Description:
+        "Checks each model provider's stored credential, without reading it, and its Bedrock models.",
+      Environment: {
+        Variables: Match.objectLike({
+          MULTI_TENANT: "true",
+          LGTMOOSE_PROFILE: "cloud",
+          LGTMOOSE_CREDENTIALS: Match.stringLikeRegexp('"harness":"claude-code"'),
+        }),
+      },
+    });
+
+    expect(() =>
+      buildApp(
+        {
+          ...baseCloud,
+          providers: [
+            {
+              id: "claude",
+              harness: "claude-code",
+              credentials: "shared",
+              auth: "oauth-token",
+              authMethods: ["oauth-token"],
+            },
+          ],
+        },
+        appWithoutBundling(),
+      ),
+    ).toThrow(/disallowed in Cloud mode/);
+    expect(() =>
+      buildApp(
+        {
+          ...baseCloud,
+          providers: [
+            {
+              id: "grok",
+              harness: "grok-build",
+              credentials: "shared",
+              auth: "api-key",
+              authMethods: ["api-key"],
+            },
+          ],
+        },
+        appWithoutBundling(),
+      ),
+    ).toThrow(/disallowed in Cloud mode/);
+    expect(() =>
+      buildApp(
+        {
+          ...baseCloud,
+          personalCredentials: { claude: true, concurrency: 2 },
+        },
+        appWithoutBundling(),
+      ),
+    ).toThrow(/disallowed/);
+  });
 });

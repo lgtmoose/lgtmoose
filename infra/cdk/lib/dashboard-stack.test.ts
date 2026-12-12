@@ -433,7 +433,7 @@ describe("DashboardStack", () => {
       const customBuilt = buildApp(
         parseDeployConfig({
           profile: "cloud",
-          providers: [{ id: "claude", harness: "claude-code", auth: "oauth-token" }],
+          providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
         }),
         customApp,
         {

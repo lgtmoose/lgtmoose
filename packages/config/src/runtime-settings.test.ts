@@ -390,4 +390,53 @@ describe("access, command aliases and the batch stagger (NIC-1470)", () => {
       true,
     );
   });
+
+  it("refuses access overrides, provider auth mutations, and plan/personal providers in Cloud mode (NIC-1551)", async () => {
+    const { chainConfigEnv, readChainConfig } = await import("./personal-env.js");
+    const { cloudRuntimeRefusal } = await import("./runtime-settings.js");
+    const safeFile = {
+      shadow: true,
+      providers: {
+        claude: { harness: "claude-code", auth: "api-key", credentials: "shared" },
+      },
+    };
+    expect(applyRuntimeSettings(safeFile, {}, { cloud: true }).success).toBe(true);
+    expect(
+      applyRuntimeSettingsTo(safeFile, { "access.whenMissing": "notify" }, { cloud: true }),
+    ).toEqual({
+      success: false,
+      message: expect.stringContaining("access.whenMissing"),
+    });
+    expect(
+      applyRuntimeSettings(safeFile, { "providers.claude.auth": "oauth-token" }, { cloud: true }),
+    ).toEqual({
+      success: false,
+      message: expect.stringContaining("providers.claude.auth"),
+    });
+    expect(
+      applyRuntimeSettings(
+        { providers: { claude: { harness: "claude-code", auth: "oauth-token" } } },
+        {},
+        { cloud: true },
+      ).success,
+    ).toBe(false);
+    expect(
+      cloudRuntimeRefusal({
+        providers: { grok: { harness: "grok-build", auth: "api-key", credentials: "shared" } },
+      }),
+    ).toContain("disallowed in Cloud mode");
+    expect(runtimeSettingKeys(safeFile, { cloud: true })).not.toContain("access.whenMissing");
+    expect(runtimeSettingRefusal(safeFile, "access.bots", { cloud: true })).toContain("Cloud mode");
+
+    const withPersonal = deployConfigSchema.parse({
+      allowedOrgs: ["acme"],
+      providers: [
+        { id: "claude", harness: "claude-code", auth: "api-key" },
+        { id: "mine", harness: "codex", credentials: "personal", auth: "chatgpt-login" },
+      ],
+    });
+    const encoded = chainConfigEnv(withPersonal);
+    expect(readChainConfig(encoded, { cloud: false })).toBeDefined();
+    expect(() => readChainConfig(encoded, { cloud: true })).toThrow(/Cloud mode/);
+  });
 });

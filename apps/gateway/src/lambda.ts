@@ -1,6 +1,7 @@
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { SQSClient } from "@aws-sdk/client-sqs";
 import { configure } from "@codegenie/serverless-express";
+import { isCloudModeEnv } from "@lgtmoose/config";
 import type { APIGatewayProxyHandlerV2 } from "aws-lambda";
 import { secretsManagerWebhookSecret, sqsJobQueue } from "./adapters/aws.js";
 import { createApp } from "./app.js";
@@ -14,8 +15,7 @@ import { parseAllowedOrgs, requiredEnv } from "./env.js";
  * name), ALLOWED_ORGS (comma-separated) and LGTMOOSE_VERSION. A missing value fails the cold
  * start, which shows up as failed deliveries in GitHub rather than webhooks quietly ignored.
  */
-const cloudInstallations =
-  process.env.CLOUD_INSTALLATIONS === "true" || process.env.MULTI_TENANT === "true";
+const cloudInstallations = isCloudModeEnv(process.env);
 
 const app = createApp(
   // API Gateway is the one proxy in front of the Lambda.

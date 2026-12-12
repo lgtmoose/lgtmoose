@@ -9,6 +9,7 @@ import {
   type DeployConfig,
   type Harness,
   isClaudeOauthToken,
+  isCloudModeEnv,
   personChainCooldownKey,
 } from "@lgtmoose/config";
 import {
@@ -409,6 +410,8 @@ export interface ContributorsDeps {
    * Rows not described in time say "Couldn't check" rather than failing the page.
    */
   describeBudgetMs?: number;
+  /** Cloud mode flag (`MULTI_TENANT` / `CLOUD_INSTALLATIONS` / `LGTMOOSE_PROFILE=cloud`). */
+  cloud?: boolean;
 }
 
 /** A personal provider, as the Contributors page shows it: never a credential. */
@@ -1028,6 +1031,12 @@ export async function changeOwnToken(
   const deadline = (request.deadline ?? Date.now() + REQUEST_BUDGET_MS) - REQUEST_MARGIN_MS;
   const contributors = deps.contributors;
   if (contributors === undefined) return json(404, { error: "not found" });
+  if (contributors.cloud === true || isCloudModeEnv(process.env)) {
+    return json(403, {
+      error: "cloud-disallowed",
+      reason: "Personal credentials are disabled in Cloud mode.",
+    });
+  }
   // Docker compose: the dashboard can't reach tokens at all; the CLI on the host does it.
   const credentials = contributors.credentials;
   if (credentials === undefined) return json(409, { error: "use-the-cli", reason: USE_THE_CLI });

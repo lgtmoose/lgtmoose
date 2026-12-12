@@ -295,3 +295,141 @@ describe("tenant KMS encryption context (NIC-1549)", () => {
     });
   });
 });
+
+describe("Cloud mode consumer/personal auth blocklist in broker (NIC-1551)", () => {
+  it("refuses consumer/plan auth in credentialsFromEnv and personalProvidersFromEnv under Cloud mode", () => {
+    const allowed = JSON.stringify({
+      claude: { secretId: "arn:s", harness: "claude-code", auth: "api-key", limit: 16 },
+      codex: { secretId: "arn:c", harness: "codex", auth: "api-key", limit: 16 },
+      grok: { secretId: "arn:g", harness: "grok-build", auth: "service-account", limit: 16 },
+    });
+    expect(
+      credentialsFromEnv({ LGTMOOSE_CREDENTIALS: allowed, MULTI_TENANT: "true" }),
+    ).toMatchObject({ claude: { auth: "api-key" } });
+
+    for (const [envVar, badCred] of [
+      ["MULTI_TENANT", { secretId: "arn", harness: "claude-code", auth: "oauth-token", limit: 2 }],
+      [
+        "CLOUD_INSTALLATIONS",
+        { secretId: "arn", harness: "codex", auth: "chatgpt-login", limit: 1 },
+      ],
+      ["LGTMOOSE_PROFILE", { secretId: "arn", harness: "codex", auth: "access-token", limit: 2 }],
+      ["MULTI_TENANT", { secretId: "arn", harness: "grok-build", auth: "api-key", limit: 2 }],
+    ] as const) {
+      const flag = envVar === "LGTMOOSE_PROFILE" ? "cloud" : "true";
+      expect(() =>
+        credentialsFromEnv({
+          LGTMOOSE_CREDENTIALS: JSON.stringify({ bad: badCred }),
+          [envVar]: flag,
+        }),
+      ).toThrow(/Cloud mode disallows/);
+    }
+
+    const personalCfg = parseDeployConfig({
+      allowedOrgs: ["acme"],
+      providers: [
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+        { id: "mine", harness: "codex", credentials: "personal", auth: "chatgpt-login" },
+      ],
+    });
+    expect(() =>
+      personalProvidersFromEnv({
+        LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(personalCfg),
+        MULTI_TENANT: "true",
+      }),
+    ).toThrow(/Cloud mode/);
+  });
+
+  it("refuses consumer/personal credentials across broker operations when cloud is active", async () => {
+    const {
+      CloudBrokerAuthError,
+      acquireLease,
+      acquirePersonLease,
+      checkCredentials,
+      personWaitCheck,
+      skipPerson,
+    } = await import("./credentials.js");
+
+    const baseDeps = {
+      cloud: true,
+      store: {
+        createText: async () => undefined,
+        replaceText: async () => "etag",
+        getTagged: async () => undefined,
+        deleteIfMatch: async () => undefined,
+        putText: async () => undefined,
+        delete: async () => undefined,
+      },
+      secrets: {
+        describe: async () => ({
+          exists: true,
+          deleting: false,
+          currentVersion: "v1",
+          currentSince: new Date(),
+        }),
+        read: async () => "secret",
+        write: async () => "v2",
+      },
+      executionRunning: async () => true,
+      credentials: {
+        bad: { secretId: "arn:secret", harness: "grok-build" as const, auth: "api-key", limit: 2 },
+      },
+      leaseTtlMs: 60_000,
+      now: Date.now,
+      newToken: () => "tok-1234567890123456",
+      random: () => 0,
+      audit: () => undefined,
+      problem: () => undefined,
+    };
+
+    const runId = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
+    await expect(
+      acquireLease(baseDeps, {
+        action: "acquire",
+        providerId: "bad",
+        runId,
+        index: 0,
+        executionArn: "arn:exec",
+      }),
+    ).rejects.toThrow(CloudBrokerAuthError);
+    await expect(checkCredentials(baseDeps)).rejects.toThrow(CloudBrokerAuthError);
+
+    const safeDeps = {
+      ...baseDeps,
+      credentials: {
+        ok: { secretId: "arn:secret", harness: "claude-code" as const, auth: "api-key", limit: 2 },
+      },
+    };
+    await expect(
+      acquirePersonLease(safeDeps, {
+        action: "acquire-person",
+        userId: 7,
+        providerId: "mine",
+        runId,
+        index: 0,
+        executionArn: "arn:exec",
+      }),
+    ).rejects.toThrow(CloudBrokerAuthError);
+    await expect(
+      personWaitCheck(safeDeps, {
+        action: "wait-check",
+        userId: 7,
+        providers: ["mine"],
+        runId,
+        index: 0,
+        round: 0,
+        rounds: 3,
+      }),
+    ).rejects.toThrow(CloudBrokerAuthError);
+    await expect(
+      skipPerson(safeDeps, {
+        action: "skip-person",
+        userId: 7,
+        providerId: "mine",
+        runId,
+        index: 0,
+        reason: "busy",
+      }),
+    ).rejects.toThrow(CloudBrokerAuthError);
+  });
+});

@@ -2,9 +2,14 @@ import { createHmac } from "node:crypto";
 import {
   MAX_PERSON_CREDENTIAL_BYTES,
   isClaudeOauthToken,
+  isCloudModeEnv,
   type AuthMethod,
   type Harness,
 } from "@lgtmoose/config";
+
+/** Refusal shown when personal credentials or consumer plan tokens are used in Cloud mode. */
+export const CLOUD_PERSON_AUTH_REFUSAL =
+  "Personal credentials and consumer plan auth are disallowed in Cloud mode.";
 
 /**
  * A short fingerprint of a token, for the secret `secretName`: the first 12 hex characters (48
@@ -26,12 +31,36 @@ export class PersonTokenError extends Error {
   }
 }
 
+/** Personal credentials or consumer plan auth were attempted in Cloud mode. */
+export class CloudAuthDisallowedError extends PersonTokenError {
+  constructor(message = CLOUD_PERSON_AUTH_REFUSAL) {
+    super(message);
+    this.name = "CloudAuthDisallowedError";
+  }
+}
+
+export interface PersonAuthCheckOptions {
+  cloud?: boolean;
+  env?: Readonly<Record<string, string | undefined>>;
+}
+
+function isCloudDisallowed(options?: PersonAuthCheckOptions): boolean {
+  if (options?.cloud !== undefined) return options.cloud;
+  return isCloudModeEnv(options?.env ?? process.env);
+}
+
+/** Refuses personal credentials when Cloud mode is active (never quotes credentials or PII). */
+export function assertPersonCredentialsAllowed(options?: PersonAuthCheckOptions): void {
+  if (isCloudDisallowed(options)) throw new CloudAuthDisallowedError();
+}
+
 /**
  * Why a pasted value can't be stored as a person's own token, or true when it can: a Claude
  * Code OAuth token from `claude setup-token` (`sk-ant-oat…`), on one line. The value is trimmed
  * first, as it's stored. Never quotes the value.
  */
-export function checkPersonToken(value: string): true | string {
+export function checkPersonToken(value: string, options?: PersonAuthCheckOptions): true | string {
+  if (isCloudDisallowed(options)) return CLOUD_PERSON_AUTH_REFUSAL;
   const token = value.trim();
   if (token === "") return "Paste the token, or press Ctrl+C to stop.";
   if (/\s/.test(token)) return "That has spaces or line breaks in it. Paste just the token.";
@@ -45,8 +74,9 @@ export function checkPersonToken(value: string): true | string {
 }
 
 /** The token as it's stored: trimmed, and checked (`checkPersonToken`). */
-export function normalizePersonToken(value: string): string {
-  const check = checkPersonToken(value);
+export function normalizePersonToken(value: string, options?: PersonAuthCheckOptions): string {
+  assertPersonCredentialsAllowed(options);
+  const check = checkPersonToken(value, options);
   if (check !== true) throw new PersonTokenError(check);
   return value.trim();
 }
@@ -116,13 +146,16 @@ export function checkPersonCredential(
   harness: Harness,
   auth: AuthMethod,
   value: string,
+  options?: PersonAuthCheckOptions,
 ): true | string {
+  if (isCloudDisallowed(options)) return CLOUD_PERSON_AUTH_REFUSAL;
   if (!PERSONAL_AUTH[harness].includes(auth)) {
     return `${harness} with ${auth} can't be a person's own credential.`;
   }
   const trimmed = value.trim();
   if (Buffer.byteLength(trimmed) > MAX_VALUE_BYTES) return "That's too long to be a credential.";
-  if (harness === "claude-code" && auth === "oauth-token") return checkPersonToken(trimmed);
+  if (harness === "claude-code" && auth === "oauth-token")
+    return checkPersonToken(trimmed, options);
   if (auth === "chatgpt-login") {
     if (trimmed === "") return "Paste the auth.json, or press Ctrl+C to stop.";
     return checkAuthJson(trimmed);
@@ -159,8 +192,10 @@ export function normalizePersonCredential(
   harness: Harness,
   auth: AuthMethod,
   value: string,
+  options?: PersonAuthCheckOptions,
 ): string {
-  const check = checkPersonCredential(harness, auth, value);
+  assertPersonCredentialsAllowed(options);
+  const check = checkPersonCredential(harness, auth, value, options);
   if (check !== true) throw new PersonTokenError(check);
   return value.trim();
 }

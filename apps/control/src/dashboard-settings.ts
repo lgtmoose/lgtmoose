@@ -1,6 +1,7 @@
 import {
   applyRuntimeSettings,
   budgetsSchema,
+  isCloudModeEnv,
   isRuntimeSettingKey,
   runtimeSettingInfo,
   runtimeSettingKeys,
@@ -78,6 +79,10 @@ function fileConfig(deps: DashboardDeps) {
   return { ...deps.runtimeFile, budgets: deps.budgets ?? budgetsSchema.parse({}) };
 }
 
+function isCloudSettings(deps: DashboardDeps): boolean {
+  return deps.multiTenant === true || isCloudModeEnv(process.env);
+}
+
 /**
  * Whether reviews are in shadow mode (NIC-1141), with its override, read now: the dashboard
  * counts unposted shadow findings only while they are.
@@ -85,7 +90,7 @@ function fileConfig(deps: DashboardDeps) {
 export async function effectiveShadow(deps: DashboardDeps): Promise<boolean> {
   const file = { shadow: deps.runtimeFile?.shadow };
   const overrides = deps.settings === undefined ? [] : await deps.settings.list();
-  return runtimeWithOverrides(file, asMap(overrides)).shadow;
+  return runtimeWithOverrides(file, asMap(overrides), { cloud: isCloudSettings(deps) }).shadow;
 }
 
 /** The effective budgets: the file's with the overrides on top, read now. */
@@ -99,15 +104,16 @@ export async function effectiveBudgets(deps: DashboardDeps): Promise<Budgets> {
 /** The tiers priced for another model (`tierPriceWarnings`) in the effective settings, read now. */
 export async function effectivePriceWarnings(deps: DashboardDeps): Promise<TierPriceWarning[]> {
   const overrides = deps.settings === undefined ? [] : await deps.settings.list();
-  return priceWarningsWith(fileConfig(deps), asMap(overrides));
+  return priceWarningsWith(fileConfig(deps), asMap(overrides), isCloudSettings(deps));
 }
 
 /** `tierPriceWarnings` for the file with these overrides; none when they're invalid. */
 function priceWarningsWith(
   file: ReturnType<typeof fileConfig>,
   overrides: Record<string, unknown>,
+  cloud = false,
 ): TierPriceWarning[] {
-  const applied = applyRuntimeSettings(file, overrides);
+  const applied = applyRuntimeSettings(file, overrides, { cloud });
   return applied.success ? tierPriceWarnings(applied.config) : [];
 }
 
@@ -127,9 +133,10 @@ async function roleOf(deps: DashboardDeps, asker: Asker): Promise<"admin" | "mem
 }
 
 async function listSettings(deps: DashboardDeps, store: SettingsStore): Promise<DashboardResponse> {
+  const cloud = isCloudSettings(deps);
   const rows = await store.list();
   const overrides = asMap(rows);
-  const applied = applyRuntimeSettings(fileConfig(deps), overrides);
+  const applied = applyRuntimeSettings(fileConfig(deps), overrides, { cloud });
   if (!applied.success) {
     // An override a later release's schema refuses: zod's message names it, so an owner can
     // remove it, which is never refused. `stored` lists the overrides of current settings, for
@@ -143,7 +150,7 @@ async function listSettings(deps: DashboardDeps, store: SettingsStore): Promise<
   const file = fileConfig(deps);
   return json(200, {
     priceWarnings: tierPriceWarnings(applied.config),
-    settings: runtimeSettingKeys(file).map((key) => {
+    settings: runtimeSettingKeys(file, { cloud }).map((key) => {
       const row = rows.find((stored) => stored.key === key);
       const info = runtimeSettingInfo(key, file);
       return {
@@ -168,6 +175,7 @@ async function changeSetting(
   key: string,
   body: string | undefined,
 ): Promise<DashboardResponse> {
+  const cloud = isCloudSettings(deps);
   if ((await roleOf(deps, asker)) !== "admin") {
     return json(403, {
       error:
@@ -192,9 +200,9 @@ async function changeSetting(
     if (value === undefined) return json(400, { error: 'give the new value as {"value": …}' });
   }
   const file = fileConfig(deps);
-  const refused = body === undefined ? undefined : runtimeSettingRefusal(file, key);
+  const refused = body === undefined ? undefined : runtimeSettingRefusal(file, key, { cloud });
   if (refused !== undefined) return json(400, { error: refused });
-  const fromFile = applyRuntimeSettings(file, {});
+  const fromFile = applyRuntimeSettings(file, {}, { cloud });
   const fileValue = fromFile.success ? settingAt(fromFile.config, key) : undefined;
   // A removal brings back the file's value.
   let after = fileValue;
@@ -205,7 +213,7 @@ async function changeSetting(
     // A removal is never refused: it only brings back the file's value, and checking the other
     // overrides would keep one a later release made invalid from ever being removed.
     if (value === undefined) return undefined;
-    const applied = applyRuntimeSettings(file, overrides);
+    const applied = applyRuntimeSettings(file, overrides, { cloud });
     if (!applied.success) return applied.message;
     after = settingAt(applied.config, key);
     return undefined;
@@ -223,12 +231,12 @@ async function changeSetting(
   const beforeOverrides = { ...afterOverrides };
   if (changed.before === undefined) delete beforeOverrides[key];
   else beforeOverrides[key] = changed.before.value;
-  const had = new Set(priceWarningsWith(file, beforeOverrides).map(warningId));
+  const had = new Set(priceWarningsWith(file, beforeOverrides, cloud).map(warningId));
   return json(200, {
     key,
     value: after ?? null,
     source: value === undefined ? "file" : "database",
-    priceWarnings: priceWarningsWith(file, afterOverrides).map((warning) => ({
+    priceWarnings: priceWarningsWith(file, afterOverrides, cloud).map((warning) => ({
       ...warning,
       created: !had.has(warningId(warning)),
     })),

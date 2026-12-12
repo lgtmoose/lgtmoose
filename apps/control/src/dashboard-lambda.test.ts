@@ -76,6 +76,33 @@ describe("the dashboard's environment", () => {
       allowedOrgs: [],
       multiTenant: true,
     });
+    for (const cloudSignal of [
+      { MULTI_TENANT: "true" },
+      { CLOUD_INSTALLATIONS: "true" },
+      { LGTMOOSE_PROFILE: "cloud" },
+    ] as const) {
+      expect(() =>
+        readDashboardEnv({
+          ...withoutAllowed,
+          ...cloudSignal,
+          LGTMOOSE_PERSONAL_CREDENTIALS: "true",
+        }),
+      ).toThrow(/Cloud mode/);
+      expect(() =>
+        readDashboardEnv({
+          ...withoutAllowed,
+          ...cloudSignal,
+          LGTMOOSE_PERSONAL_PROVIDERS: chainConfigEnv(
+            parseDeployConfig({
+              allowedOrgs: ["acme"],
+              providers: [
+                { id: "codex", harness: "codex", credentials: "personal", auth: "chatgpt-login" },
+              ],
+            }),
+          ),
+        }),
+      ).toThrow(/Cloud mode/);
+    }
   });
 });
 
