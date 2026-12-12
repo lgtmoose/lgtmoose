@@ -10,6 +10,7 @@ import { createDecide } from "../policy/index.js";
 import { DM_NOTICE, type WorkingMessage } from "../reply/index.js";
 import {
   OVER_BUDGET_NOTICE,
+  PAUSED_NOTICE,
   runChatTurn,
   type ChatPoster,
   type SpendGate,
@@ -161,6 +162,7 @@ function spendGate(answer: Partial<SpendGate> = {}) {
 
 function deps(overrides: Partial<TurnDeps> = {}): TurnDeps {
   return {
+    paused: async () => false,
     identity,
     audience: audienceSource(),
     thread: { read: async () => [{ role: "user", content: "How are sales?" }] },
@@ -190,6 +192,51 @@ function deps(overrides: Partial<TurnDeps> = {}): TurnDeps {
 const live = () => new AbortController().signal;
 
 describe("runChatTurn", () => {
+  it("says it is paused and looks up, reads and spends nothing while the kill switch is on (NIC-1661)", async () => {
+    const { p, log } = poster();
+    const { gate, reserved } = spendGate();
+    let looked = false;
+    let read = false;
+    const result = await runChatTurn(
+      job,
+      deps({
+        paused: async () => true,
+        poster: p,
+        spend: gate,
+        identity: {
+          ...identity,
+          profile: async (account) => ((looked = true), identity.profile(account)),
+        },
+        thread: { read: async () => ((read = true), []) },
+      }),
+      live(),
+    );
+    expect(result).toEqual({ kind: "paused" });
+    expect(log).toEqual([{ kind: "post", text: PAUSED_NOTICE, stop: false }]);
+    expect({ looked, read, reserved }).toEqual({ looked: false, read: false, reserved: [] });
+  });
+
+  it("posts a failure notice and runs nothing when the kill switch can't be read", async () => {
+    const { p, log } = poster();
+    const { gate, reserved } = spendGate();
+    const result = await runChatTurn(
+      job,
+      deps({
+        paused: async () => {
+          throw new Error("database down");
+        },
+        poster: p,
+        spend: gate,
+      }),
+      live(),
+    );
+    expect(result).toEqual({ kind: "failed", stage: "pause" });
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({ kind: "post", stop: false });
+    expect(log[0]).not.toMatchObject({ text: PAUSED_NOTICE });
+    expect(reserved).toEqual([]);
+  });
+
   it("refuses an asker it can't map, reading nothing", async () => {
     const { p, log } = poster();
     let read = false;

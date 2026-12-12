@@ -7,6 +7,7 @@ export default defineConfig({
     "./src/model/spend-schema.ts",
     "./src/identity/people-schema.ts",
     "./src/gateway/runs-schema.ts",
+    "./src/pause/schema.ts",
   ],
   out: "./migrations",
   casing: "snake_case",

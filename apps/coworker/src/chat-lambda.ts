@@ -31,6 +31,7 @@ import {
 } from "./deployed.js";
 import type { SpendExportRequest } from "./export-lambda.js";
 import { createSpendBudget } from "./model/index.js";
+import { createPauseSwitch } from "./pause/index.js";
 import { createTurnQueue } from "./queue/index.js";
 import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
@@ -95,6 +96,7 @@ interface ChatRuntime {
   readonly enqueue: SlackHandlerDeps["enqueue"];
   readonly spendReport: SlackCommandDeps["spendReport"];
   readonly requestSpendExport: SlackCommandDeps["requestSpendExport"];
+  readonly pauseSwitch: SlackCommandDeps["pauseSwitch"];
   readonly capUsd: number;
   readonly admins: ReadonlySet<string>;
   /** The admin page's settings, or undefined when the chat secret has no Slack OAuth client. */
@@ -106,7 +108,8 @@ interface ChatRuntime {
  * through the stack's HTTP API. It verifies each request (`handleSlackEvents`,
  * `handleSlackInteractions`, `handleSlackCommands`). A command (`/coworker spend`, NIC-1633) only
  * reads the month's spend and answers, or, for `/coworker spend csv`, puts a request on the export
- * queue (NIC-1635); it queues no turn. An event or a click puts the job on the
+ * queue (NIC-1635), or, for `/coworker pause` and `/coworker resume`, turns the kill switch on or
+ * off (NIC-1661); it queues no turn. An event or a click puts the job on the
  * turn queue in Postgres and sends a message to the SQS turn queue to wake a worker.
  * It wakes the worker for a duplicate too: a retry whose first try queued the job but failed to
  * wake anyone then still wakes one. An extra wake-up only finds nothing to start. Slack doesn't
@@ -154,6 +157,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         enqueue: loaded.enqueue,
         spendReport: loaded.spendReport,
         requestSpendExport: loaded.requestSpendExport,
+        pauseSwitch: loaded.pauseSwitch,
         capUsd: loaded.capUsd,
         admins: loaded.admins,
       });
@@ -245,6 +249,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     signingSecret,
     spendReport: () => budget.report(),
     requestSpendExport,
+    pauseSwitch: createPauseSwitch(pool),
     capUsd: config.monthlyCapUsd,
     admins: new Set(config.admins),
     admin:

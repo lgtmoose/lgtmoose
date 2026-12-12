@@ -12,7 +12,12 @@ export {
   spendReportText,
   SPEND_EXPORT_QUEUED_TEXT,
   SPEND_EXPORT_REFUSED_TEXT,
-  SPEND_HELP_TEXT,
+  HELP_TEXT,
+  PAUSE_REFUSED_TEXT,
+  PAUSED_TEXT,
+  ALREADY_PAUSED_TEXT,
+  RESUMED_TEXT,
+  NOT_PAUSED_TEXT,
   type SlackCommandDeps,
 } from "./commands.js";
 export {

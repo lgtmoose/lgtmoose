@@ -2,6 +2,7 @@ export {
   runChatTurn,
   type ChatPoster,
   OVER_BUDGET_NOTICE,
+  PAUSED_NOTICE,
   type RunIssuer,
   type SpendGate,
   type ThreadReader,
