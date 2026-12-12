@@ -352,7 +352,7 @@ function byteLength(value: unknown): number {
 }
 
 /** A code that reads as a name, such as `ECONNREFUSED`, not text from an answer. */
-const CODE_NAME = /^[A-Z][A-Z0-9_]{0,39}$/;
+const CODE_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 /**
  * An error's `name` (its class name when the class sets one; the MCP transport's errors don't, so

@@ -123,6 +123,10 @@ describe("the tool gateway", () => {
       new TypeError("fetch failed", {
         cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }),
       }),
+      // A TLS failure's code can be long.
+      new TypeError("fetch failed", {
+        cause: { code: "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED" },
+      }),
       Object.assign(new Error("odd"), {
         code: "token lin_secret refused",
         cause: { code: "lin_secret" },
@@ -140,6 +144,7 @@ describe("the tool gateway", () => {
     }
     expect(logs).toEqual([
       { source: "linear", error: "TypeError", cause: "ECONNREFUSED" },
+      { source: "linear", error: "TypeError", cause: "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED" },
       { source: "linear", error: "Error" },
     ]);
   });
