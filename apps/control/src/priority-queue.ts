@@ -1,14 +1,18 @@
 import { getBillingPeriodKey } from "@lgtmoose/config";
 import { LIGHTWEIGHT_REVIEW_UNITS } from "@lgtmoose/core";
 import {
+  CLOUD_MAX_GLOBAL_CONCURRENT_RUNS,
   DEFAULT_AVERAGE_RUN_SECONDS,
   PRIORITY_LANE_LABELS,
   cancelQueuedReviewsForPr,
   classifyPriorityLane,
+  countGlobalActiveRuns,
   drainPriorityQueue,
   enqueuePriorityReview,
   hasPendingPriorityQueueWork,
+  isPriorityTierPlan,
   listActiveInstallationTenants,
+  listQueuedPriorityEntries,
   prHasInitialCompletedReview,
   priorityReviewQueue,
   releasePoolUnits,
@@ -19,12 +23,14 @@ import {
   type PoolDeferralReason,
   type PriorityLane,
   type PriorityQueueRow,
+  type TenantPlan,
 } from "@lgtmoose/db";
 import type { Poster, PullRef } from "@lgtmoose/poster";
 import { and, eq, isNotNull, isNull, notLike, or } from "drizzle-orm";
 import type { DispatchStore, Executions, WorkflowInput } from "./dispatch.js";
 import { carriedOf, asksFor, type Carried } from "./job.js";
 import type { Db } from "./database.js";
+import { emitQueueWaitMetric, emitSchedulerTickMetrics } from "./scheduler-metrics.js";
 
 function splitPull(repo: string, pull: number): PullRef {
   const [owner = "", name = ""] = repo.split("/");
@@ -34,10 +40,23 @@ function splitPull(repo: string, pull: number): PullRef {
 export const DEFAULT_ESTIMATED_UNITS = 1;
 export const LIGHTWEIGHT_ESTIMATED_UNITS = LIGHTWEIGHT_REVIEW_UNITS.command;
 export const DEFAULT_ETA_REFRESH_INTERVAL_MS = 45_000;
+/** Minimum share of open global slots reserved per tick for Business & Enterprise priority tenants (`NIC-1060`). */
+export const DEFAULT_PRIORITY_TIER_SHARE = 0.4;
+
+/** Reads configured global concurrent execution cap (`LGTMOOSE_MAX_GLOBAL_CONCURRENT_RUNS`), defaulting to `128`. */
+export function readGlobalMaxConcurrentRuns(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): number {
+  const raw = env.LGTMOOSE_MAX_GLOBAL_CONCURRENT_RUNS?.trim();
+  if (raw === undefined || raw === "") return CLOUD_MAX_GLOBAL_CONCURRENT_RUNS;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : CLOUD_MAX_GLOBAL_CONCURRENT_RUNS;
+}
 
 const REASON_TEXT: Readonly<Record<PoolDeferralReason, string>> = {
   burst_exhausted: "Daily working-day burst capacity is temporarily full.",
   concurrency_full: "Concurrent pooled review slots are currently full.",
+  global_capacity: "Cloud shared runner pool is temporarily at global capacity.",
   monthly_exhausted: "Monthly pooled review-unit allowance has been reached.",
   overage_cap_reached: "Monthly opt-in overage hard cap has been reached.",
   repo_daily_limit: "Repository daily fair-share limit has been reached.",
@@ -87,6 +106,106 @@ export interface PriorityQueuePort {
     reason: string;
     keepHeadSha?: string;
   }): Promise<PriorityQueueRow[]>;
+}
+
+/**
+ * Pure deterministic cross-tenant round-robin allocator with a priority tier (Business / Enterprise)
+ * reserved share (`priorityShare`, default 40%) and bidirectional spillover so no slot sits idle (`NIC-1060`).
+ *
+ * Calls `tryDispatchOne(tenantId)` one slot per tenant turn in cyclical order until either:
+ * - `maxSlots` dispatches complete,
+ * - `tryDispatchOne` reports global saturation (`stopAll: true`), or
+ * - every active tenant returns `{ dispatched: false }` in a full pass.
+ */
+export async function runTieredRoundRobinAllocation(input: {
+  priorityTenants: readonly string[];
+  standardTenants: readonly string[];
+  maxSlots: number;
+  priorityShare?: number;
+  tryDispatchOne: (
+    tenantId: string,
+  ) => Promise<{ dispatched: boolean; stopAll?: boolean | undefined }>;
+}): Promise<{
+  totalDispatched: number;
+  priorityDispatched: number;
+  standardDispatched: number;
+  globalStopped: boolean;
+}> {
+  const budget = Math.max(0, Math.floor(input.maxSlots));
+  const share = input.priorityShare ?? DEFAULT_PRIORITY_TIER_SHARE;
+  if (budget === 0 || (input.priorityTenants.length === 0 && input.standardTenants.length === 0)) {
+    return {
+      totalDispatched: 0,
+      priorityDispatched: 0,
+      standardDispatched: 0,
+      globalStopped: false,
+    };
+  }
+
+  let totalDispatched = 0;
+  let priorityDispatched = 0;
+  let standardDispatched = 0;
+  let globalStopped = false;
+
+  const schedulablePriority = [...input.priorityTenants];
+  const schedulableStandard = [...input.standardTenants];
+
+  const drainTier = async (
+    tierQueue: string[],
+    tierMaxDispatches: number,
+    onDispatched: () => void,
+  ): Promise<void> => {
+    let tierCount = 0;
+    let cursor = 0;
+    while (
+      tierQueue.length > 0 &&
+      tierCount < tierMaxDispatches &&
+      totalDispatched < budget &&
+      !globalStopped
+    ) {
+      if (cursor >= tierQueue.length) cursor = 0;
+      const tenantId = tierQueue[cursor]!;
+      const res = await input.tryDispatchOne(tenantId);
+      if (res.stopAll === true) {
+        globalStopped = true;
+        break;
+      }
+      if (res.dispatched) {
+        tierCount += 1;
+        totalDispatched += 1;
+        onDispatched();
+        cursor = (cursor + 1) % tierQueue.length;
+      } else {
+        tierQueue.splice(cursor, 1);
+      }
+    }
+  };
+
+  let priorityQuota = 0;
+  if (schedulablePriority.length > 0 && schedulableStandard.length > 0) {
+    priorityQuota = Math.max(1, Math.min(budget, Math.ceil(budget * share)));
+  } else if (schedulablePriority.length > 0) {
+    priorityQuota = budget;
+  }
+
+  // Pass 1: Serve priority tier (Business / Enterprise) up to its reserved share (rotating 1 slot/tenant).
+  await drainTier(schedulablePriority, priorityQuota, () => {
+    priorityDispatched += 1;
+  });
+
+  // Pass 2: Serve standard tier (Trial / Open Source / Pro) with remaining budget + unused priority spillover.
+  await drainTier(schedulableStandard, budget - totalDispatched, () => {
+    standardDispatched += 1;
+  });
+
+  // Pass 3: Spill any unused standard capacity back to remaining priority-tier tenants.
+  if (!globalStopped && totalDispatched < budget && schedulablePriority.length > 0) {
+    await drainTier(schedulablePriority, budget - totalDispatched, () => {
+      priorityDispatched += 1;
+    });
+  }
+
+  return { totalDispatched, priorityDispatched, standardDispatched, globalStopped };
 }
 
 /** Estimates normalized review units required by a queued/dispatched workflow job. */
@@ -159,6 +278,7 @@ export function drizzlePriorityQueuePort(
   db: Db,
   options: {
     now?: () => Date;
+    maxGlobalConcurrentRuns?: number;
     onQueued?: (event: {
       tenantId: string;
       entryId: string;
@@ -178,6 +298,7 @@ export function drizzlePriorityQueuePort(
   } = {},
 ): PriorityQueuePort {
   const clock = options.now ?? (() => new Date());
+  const globalCap = options.maxGlobalConcurrentRuns ?? readGlobalMaxConcurrentRuns();
   return {
     async tryAcquireOrEnqueue(input) {
       const now = clock();
@@ -204,8 +325,19 @@ export function drizzlePriorityQueuePort(
         actor: job.actor,
         units,
         now,
+        maxGlobalConcurrentRuns: globalCap,
       });
       if (attempt.acquired) {
+        if (options.log !== undefined) {
+          emitQueueWaitMetric(options.log, {
+            tenantId,
+            repo: job.repo,
+            prNumber: job.prNumber,
+            lane,
+            waitMs: 0,
+            now,
+          });
+        }
         return {
           admitted: true,
           reservedUnits: attempt.reservedUnits,
@@ -335,6 +467,8 @@ export interface RefreshQueueDeps {
   log(message: string, fields?: Record<string, unknown>): void;
   refreshIntervalMs?: number;
   maxToDrain?: number;
+  maxGlobalConcurrentRuns?: number;
+  priorityTierShare?: number;
 }
 
 export interface RefreshQueueCounts {
@@ -342,6 +476,10 @@ export interface RefreshQueueCounts {
   drained: number;
   checkRunsRefreshed: number;
   errors: number;
+  priorityDispatched?: number;
+  standardDispatched?: number;
+  globalConcurrencyInUse?: number;
+  queueDepth?: number;
 }
 
 function parseStoredPayload(raw: Record<string, unknown>): {
@@ -362,20 +500,11 @@ function parseStoredPayload(raw: Record<string, unknown>): {
   return { workflowInput, executionName, eventAt };
 }
 
-/**
- * Drains admitted items from `priority_review_queue` in strict lane/FIFO order (`lane ASC, seq ASC`),
- * starts their Step Functions executions, transitions dequeued check runs to `in_progress`, and
- * refreshes queued PR check runs' position & ETA on GitHub at least once per minute.
- */
-export async function refreshAndDrainTenantQueue(
+async function closeCanceledCheckRunsForTenant(
   deps: RefreshQueueDeps,
   tenantId: string,
-): Promise<Omit<RefreshQueueCounts, "tenantsChecked">> {
-  const now = (deps.now ?? (() => new Date()))();
-  const refreshIntervalMs = deps.refreshIntervalMs ?? DEFAULT_ETA_REFRESH_INTERVAL_MS;
-  const counts = { drained: 0, checkRunsRefreshed: 0, errors: 0 };
-
-  // 1. Read unclosed canceled rows in a short read-only tx, then call GitHub outside any DB tx.
+  now: Date,
+): Promise<void> {
   const canceledRows = await withTenant(deps.db, tenantId, (tx) =>
     tx
       .select()
@@ -393,109 +522,59 @@ export async function refreshAndDrainTenantQueue(
       ),
   ).catch(() => [] as PriorityQueueRow[]);
 
-  if (canceledRows.length > 0) {
-    const closedRows: PriorityQueueRow[] = [];
-    for (const row of canceledRows) {
-      const ok = await completeCanceledQueuedCheckRuns(
-        [row],
-        row.canceledReason ?? "canceled",
-        (installationId) => deps.posterForInstallation(installationId),
-      );
-      if (ok) closedRows.push(row);
-    }
-    if (closedRows.length > 0) {
-      await withTenant(deps.db, tenantId, async (tx) => {
-        for (const row of closedRows) {
-          const reason = row.canceledReason ?? "canceled";
-          await tx
-            .update(priorityReviewQueue)
-            .set({ canceledReason: `${reason} [check-closed]`, updatedAt: now })
-            .where(eq(priorityReviewQueue.id, row.id));
-        }
-      }).catch(() => undefined);
-    }
+  if (canceledRows.length === 0) return;
+
+  const closedRows: PriorityQueueRow[] = [];
+  for (const row of canceledRows) {
+    const ok = await completeCanceledQueuedCheckRuns(
+      [row],
+      row.canceledReason ?? "canceled",
+      (installationId) => deps.posterForInstallation(installationId),
+    );
+    if (ok) closedRows.push(row);
   }
+  if (closedRows.length === 0) return;
 
-  // 2. Drain eligible rows atomically from Postgres before calling Step Functions / GitHub.
-  const drained = await drainPriorityQueue(deps.db, {
-    tenantId,
-    limit: deps.maxToDrain ?? 20,
-    now,
-  });
+  await withTenant(deps.db, tenantId, async (tx) => {
+    for (const row of closedRows) {
+      const reason = row.canceledReason ?? "canceled";
+      await tx
+        .update(priorityReviewQueue)
+        .set({ canceledReason: `${reason} [check-closed]`, updatedAt: now })
+        .where(eq(priorityReviewQueue.id, row.id));
+    }
+  }).catch(() => undefined);
+}
 
+async function dispatchDrainedEntry(
+  deps: RefreshQueueDeps,
+  tenantId: string,
+  item: { entry: PriorityQueueRow; reservedUnits: number; overageReservedUnits: number },
+  billingPeriod: string,
+  now: Date,
+): Promise<{ dispatched: boolean; errors: number }> {
   const store = deps.storeForTenant(tenantId);
-  const billingPeriod = getBillingPeriodKey(now);
-  for (const { entry, reservedUnits, overageReservedUnits } of drained.dispatched) {
-    const { workflowInput, executionName, eventAt } = parseStoredPayload(entry.jobPayload);
-    const executionArn = deps.executions.arnOf(executionName);
-    const request = carriedOf(workflowInput);
-    let recorded = false;
-    try {
-      await store.record(entry.repo, entry.prNumber, {
-        executionArn,
-        headSha: entry.headSha,
-        eventAt,
-        poolReservedUnits: reservedUnits,
-        poolOverageUnits: overageReservedUnits,
-        poolBillingPeriod: billingPeriod,
-        ...(asksFor(request) ? { request } : {}),
-      });
-      recorded = true;
-      const started = await deps.executions.start(executionName, workflowInput);
-      if (!started.started) {
-        const running =
-          (await deps.executions.status(executionArn).catch(() => undefined)) === "RUNNING";
-        if (running) {
-          await releasePoolUnits(deps.db, {
-            tenantId,
-            reservedUnits,
-            overageReservedUnits,
-            billingPeriod,
-            now,
-          }).catch(() => undefined);
-        } else {
-          const settled = await settleExecutionPoolReservation(deps.db, {
-            tenantId,
-            executionArn,
-            actualUnits: 0,
-            now,
-          }).catch(() => false);
-          if (!settled) {
-            await releasePoolUnits(deps.db, {
-              tenantId,
-              reservedUnits,
-              overageReservedUnits,
-              billingPeriod,
-              now,
-            }).catch(() => undefined);
-          }
-          await store.markStopped(executionArn).catch(() => undefined);
-        }
-      } else {
-        counts.drained += 1;
-        const poster = await deps.posterForInstallation(entry.installationId);
-        const pull = splitPull(entry.repo, entry.prNumber);
-        await poster
-          .upsertQueuedCheckRun(pull, {
-            headSha: entry.headSha,
-            ...(entry.checkRunId === null ? {} : { existingId: entry.checkRunId }),
-            status: "in_progress",
-            title: "Review starting — dequeued from priority queue",
-            summary: `Dequeued from Lane ${entry.lane} (${PRIORITY_LANE_LABELS[entry.lane as PriorityLane] ?? "Pool"}); review execution started.`,
-          })
-          .catch(() => undefined);
-      }
-    } catch (error) {
-      counts.errors += 1;
-      const settled = recorded
-        ? await settleExecutionPoolReservation(deps.db, {
-            tenantId,
-            executionArn,
-            actualUnits: 0,
-            now,
-          }).catch(() => false)
-        : false;
-      if (!settled) {
+  const { entry, reservedUnits, overageReservedUnits } = item;
+  const { workflowInput, executionName, eventAt } = parseStoredPayload(entry.jobPayload);
+  const executionArn = deps.executions.arnOf(executionName);
+  const request = carriedOf(workflowInput);
+  let recorded = false;
+  try {
+    await store.record(entry.repo, entry.prNumber, {
+      executionArn,
+      headSha: entry.headSha,
+      eventAt,
+      poolReservedUnits: reservedUnits,
+      poolOverageUnits: overageReservedUnits,
+      poolBillingPeriod: billingPeriod,
+      ...(asksFor(request) ? { request } : {}),
+    });
+    recorded = true;
+    const started = await deps.executions.start(executionName, workflowInput);
+    if (!started.started) {
+      const running =
+        (await deps.executions.status(executionArn).catch(() => undefined)) === "RUNNING";
+      if (running) {
         await releasePoolUnits(deps.db, {
           tenantId,
           reservedUnits,
@@ -503,21 +582,92 @@ export async function refreshAndDrainTenantQueue(
           billingPeriod,
           now,
         }).catch(() => undefined);
-      }
-      if (recorded) {
+      } else {
+        const settled = await settleExecutionPoolReservation(deps.db, {
+          tenantId,
+          executionArn,
+          actualUnits: 0,
+          now,
+        }).catch(() => false);
+        if (!settled) {
+          await releasePoolUnits(deps.db, {
+            tenantId,
+            reservedUnits,
+            overageReservedUnits,
+            billingPeriod,
+            now,
+          }).catch(() => undefined);
+        }
         await store.markStopped(executionArn).catch(() => undefined);
       }
-      deps.log("failed to dispatch dequeued priority item", {
-        tenantId,
-        entryId: entry.id,
-        repo: entry.repo,
-        prNumber: entry.prNumber,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      return { dispatched: false, errors: 0 };
     }
-  }
 
-  for (const item of drained.remaining) {
+    const waitMs = Math.max(0, now.getTime() - entry.enqueuedAt.getTime());
+    emitQueueWaitMetric((message, fields) => deps.log(message, fields), {
+      tenantId,
+      repo: entry.repo,
+      prNumber: entry.prNumber,
+      lane: entry.lane,
+      waitMs,
+      now,
+    });
+
+    const poster = await deps.posterForInstallation(entry.installationId);
+    const pull = splitPull(entry.repo, entry.prNumber);
+    await poster
+      .upsertQueuedCheckRun(pull, {
+        headSha: entry.headSha,
+        ...(entry.checkRunId === null ? {} : { existingId: entry.checkRunId }),
+        status: "in_progress",
+        title: "Review starting — dequeued from priority queue",
+        summary: `Dequeued from Lane ${entry.lane} (${PRIORITY_LANE_LABELS[entry.lane as PriorityLane] ?? "Pool"}); review execution started.`,
+      })
+      .catch(() => undefined);
+    return { dispatched: true, errors: 0 };
+  } catch (error) {
+    const settled = recorded
+      ? await settleExecutionPoolReservation(deps.db, {
+          tenantId,
+          executionArn,
+          actualUnits: 0,
+          now,
+        }).catch(() => false)
+      : false;
+    if (!settled) {
+      await releasePoolUnits(deps.db, {
+        tenantId,
+        reservedUnits,
+        overageReservedUnits,
+        billingPeriod,
+        now,
+      }).catch(() => undefined);
+    }
+    if (recorded) {
+      await store.markStopped(executionArn).catch(() => undefined);
+    }
+    deps.log("failed to dispatch dequeued priority item", {
+      tenantId,
+      entryId: entry.id,
+      repo: entry.repo,
+      prNumber: entry.prNumber,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { dispatched: false, errors: 1 };
+  }
+}
+
+async function refreshTenantCheckRunEtas(
+  deps: RefreshQueueDeps,
+  tenantId: string,
+  remaining: Awaited<ReturnType<typeof listQueuedPriorityEntries>>,
+  blockedReason: PoolDeferralReason | undefined,
+  now: Date,
+  refreshIntervalMs: number,
+): Promise<{ refreshed: number; errors: number }> {
+  let refreshed = 0;
+  let errors = 0;
+  for (const item of remaining) {
     const lane = (
       item.entry.lane >= 1 && item.entry.lane <= 4 ? item.entry.lane : 3
     ) as PriorityLane;
@@ -526,7 +676,7 @@ export async function refreshAndDrainTenantQueue(
       position: item.position,
       queueLength: item.queueLength,
       estimatedStartAt: item.estimatedStartAt,
-      reason: drained.blockedReason,
+      reason: blockedReason,
       now,
     });
     const lastUpdatedMs = item.entry.lastEtaUpdatedAt?.getTime() ?? 0;
@@ -554,9 +704,9 @@ export async function refreshAndDrainTenantQueue(
         estimatedStartAt: item.estimatedStartAt,
         lastEtaUpdatedAt: now,
       });
-      counts.checkRunsRefreshed += 1;
+      refreshed += 1;
     } catch (error) {
-      counts.errors += 1;
+      errors += 1;
       deps.log("failed to refresh queued check-run ETA", {
         tenantId,
         entryId: item.entry.id,
@@ -566,6 +716,49 @@ export async function refreshAndDrainTenantQueue(
       });
     }
   }
+  return { refreshed, errors };
+}
+
+/**
+ * Drains admitted items from `priority_review_queue` in strict lane/FIFO order (`lane ASC, seq ASC`),
+ * starts their Step Functions executions, transitions dequeued check runs to `in_progress`, and
+ * refreshes queued PR check runs' position & ETA on GitHub at least once per minute.
+ */
+export async function refreshAndDrainTenantQueue(
+  deps: RefreshQueueDeps,
+  tenantId: string,
+): Promise<Omit<RefreshQueueCounts, "tenantsChecked">> {
+  const now = (deps.now ?? (() => new Date()))();
+  const refreshIntervalMs = deps.refreshIntervalMs ?? DEFAULT_ETA_REFRESH_INTERVAL_MS;
+  const globalCap = deps.maxGlobalConcurrentRuns ?? readGlobalMaxConcurrentRuns();
+  const counts = { drained: 0, checkRunsRefreshed: 0, errors: 0 };
+
+  await closeCanceledCheckRunsForTenant(deps, tenantId, now);
+
+  const drained = await drainPriorityQueue(deps.db, {
+    tenantId,
+    limit: deps.maxToDrain ?? 20,
+    maxGlobalConcurrentRuns: globalCap,
+    now,
+  });
+
+  const billingPeriod = getBillingPeriodKey(now);
+  for (const item of drained.dispatched) {
+    const res = await dispatchDrainedEntry(deps, tenantId, item, billingPeriod, now);
+    if (res.dispatched) counts.drained += 1;
+    counts.errors += res.errors;
+  }
+
+  const etaResult = await refreshTenantCheckRunEtas(
+    deps,
+    tenantId,
+    drained.remaining,
+    drained.blockedReason,
+    now,
+    refreshIntervalMs,
+  );
+  counts.checkRunsRefreshed += etaResult.refreshed;
+  counts.errors += etaResult.errors;
 
   return counts;
 }
@@ -598,43 +791,176 @@ export async function completeCanceledQueuedCheckRuns(
 }
 
 /**
- * Multi-tenant scheduled pass across active Cloud tenants (invoked every minute by
- * `QueueRefreshSchedule` and via `QueueRefreshTriggerQueue` on enqueue/cancel).
- * Uses a fast RLS-scoped pending-work check so idle tenants exit without full drain/GitHub calls.
+ * Multi-tenant cross-tenant round-robin scheduler pass (`NIC-1060`).
+ *
+ * - Partitions waiting tenants into priority tier (`business`, `enterprise`) and standard tier
+ *   (`trial`, `open_source`, `pro`), reserving a minimum priority-lane share (default 40%) with
+ *   automatic bidirectional spillover so available slots never sit idle.
+ * - Enforces both per-tenant `maxConcurrentRuns` and global `CLOUD_MAX_GLOBAL_CONCURRENT_RUNS`
+ *   (default `128`), queuing overflow cleanly as `"global_capacity"`.
+ * - Emits CloudWatch EMF telemetry (`TenantQueueWaitMs`, `GlobalConcurrencyInUse`, `QueueDepth`).
  */
 export async function refreshAndDrainAllTenants(
   deps: RefreshQueueDeps,
   targetTenantId?: string,
 ): Promise<RefreshQueueCounts> {
+  const now = (deps.now ?? (() => new Date()))();
+  const refreshIntervalMs = deps.refreshIntervalMs ?? DEFAULT_ETA_REFRESH_INTERVAL_MS;
+  const globalCap = deps.maxGlobalConcurrentRuns ?? readGlobalMaxConcurrentRuns();
+  const billingPeriod = getBillingPeriodKey(now);
   const total: RefreshQueueCounts = {
     tenantsChecked: 0,
     drained: 0,
     checkRunsRefreshed: 0,
     errors: 0,
+    priorityDispatched: 0,
+    standardDispatched: 0,
+    globalConcurrencyInUse: 0,
+    queueDepth: 0,
   };
-  const tenantIds =
+
+  const activeTenants: { tenantId: string; plan: TenantPlan }[] =
+    await listActiveInstallationTenants(deps.db).then((rows) =>
+      rows.map((r) => ({ tenantId: r.tenantId, plan: r.plan })),
+    );
+  const planByTenant = new Map(activeTenants.map((r) => [r.tenantId, r.plan] as const));
+
+  const candidateIds =
     targetTenantId !== undefined
       ? [targetTenantId]
-      : (await listActiveInstallationTenants(deps.db)).map((tenant) => tenant.tenantId);
+      : activeTenants.map((tenant) => tenant.tenantId);
 
-  for (const tenantId of tenantIds) {
+  const pendingTenants: { tenantId: string; plan: TenantPlan }[] = [];
+  for (const tenantId of candidateIds) {
     try {
       if (targetTenantId === undefined && !(await hasPendingPriorityQueueWork(deps.db, tenantId))) {
         continue;
       }
-      total.tenantsChecked += 1;
-      const part = await refreshAndDrainTenantQueue(deps, tenantId);
-      total.drained += part.drained;
-      total.checkRunsRefreshed += part.checkRunsRefreshed;
-      total.errors += part.errors;
+      pendingTenants.push({ tenantId, plan: planByTenant.get(tenantId) ?? "pro" });
     } catch (error) {
       total.errors += 1;
-      deps.log("tenant priority queue refresh failed", {
+      deps.log("tenant pending-work check failed", {
         tenantId,
         error: error instanceof Error ? error.message : String(error),
       });
     }
   }
+
+  total.tenantsChecked = pendingTenants.length;
+  const activeTenantIdsForGlobalCount = activeTenants.map((t) => t.tenantId);
+  if (targetTenantId !== undefined && !planByTenant.has(targetTenantId)) {
+    activeTenantIdsForGlobalCount.push(targetTenantId);
+  }
+  let currentGlobalActive = await countGlobalActiveRuns(
+    deps.db,
+    now,
+    activeTenantIdsForGlobalCount,
+  ).catch(() => 0);
+
+  for (const { tenantId } of pendingTenants) {
+    await closeCanceledCheckRunsForTenant(deps, tenantId, now).catch(() => undefined);
+  }
+
+  const priorityTenants = pendingTenants
+    .filter((t) => isPriorityTierPlan(t.plan))
+    .map((t) => t.tenantId);
+  const standardTenants = pendingTenants
+    .filter((t) => !isPriorityTierPlan(t.plan))
+    .map((t) => t.tenantId);
+
+  const remainingGlobal = Math.max(0, globalCap - currentGlobalActive);
+  const tickBudget =
+    deps.maxToDrain === undefined ? remainingGlobal : Math.min(remainingGlobal, deps.maxToDrain);
+  const lastBlockedReason = new Map<string, PoolDeferralReason>();
+
+  const allocation = await runTieredRoundRobinAllocation({
+    priorityTenants,
+    standardTenants,
+    maxSlots: tickBudget,
+    ...(deps.priorityTierShare === undefined ? {} : { priorityShare: deps.priorityTierShare }),
+    async tryDispatchOne(tenantId) {
+      if (currentGlobalActive >= globalCap) {
+        lastBlockedReason.set(tenantId, "global_capacity");
+        return { dispatched: false, stopAll: true };
+      }
+      try {
+        const one = await drainPriorityQueue(deps.db, {
+          tenantId,
+          limit: 1,
+          now,
+          globalActiveRuns: currentGlobalActive,
+          maxGlobalConcurrentRuns: globalCap,
+          skipEtaSnapshot: true,
+        });
+        if (one.blockedReason !== undefined) {
+          lastBlockedReason.set(tenantId, one.blockedReason);
+        }
+        const item = one.dispatched[0];
+        if (item === undefined) {
+          return { dispatched: false, stopAll: one.blockedReason === "global_capacity" };
+        }
+        const res = await dispatchDrainedEntry(deps, tenantId, item, billingPeriod, now);
+        total.errors += res.errors;
+        if (!res.dispatched) {
+          return { dispatched: false };
+        }
+        currentGlobalActive += 1;
+        total.drained += 1;
+        return { dispatched: true };
+      } catch (error) {
+        total.errors += 1;
+        deps.log("tenant priority queue round-robin turn failed", {
+          tenantId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return { dispatched: false };
+      }
+    },
+  });
+
+  total.priorityDispatched = allocation.priorityDispatched;
+  total.standardDispatched = allocation.standardDispatched;
+  total.globalConcurrencyInUse = currentGlobalActive;
+
+  let queueDepth = 0;
+  for (const { tenantId } of pendingTenants) {
+    try {
+      const reason =
+        lastBlockedReason.get(tenantId) ??
+        (allocation.globalStopped || currentGlobalActive >= globalCap
+          ? "global_capacity"
+          : undefined);
+      const remaining = await listQueuedPriorityEntries(deps.db, tenantId, now, reason);
+      queueDepth += remaining.length;
+      const etaResult = await refreshTenantCheckRunEtas(
+        deps,
+        tenantId,
+        remaining,
+        reason,
+        now,
+        refreshIntervalMs,
+      );
+      total.checkRunsRefreshed += etaResult.refreshed;
+      total.errors += etaResult.errors;
+    } catch (error) {
+      total.errors += 1;
+      deps.log("tenant priority queue ETA refresh failed", {
+        tenantId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  total.queueDepth = queueDepth;
+
+  emitSchedulerTickMetrics((message, fields) => deps.log(message, fields), {
+    globalConcurrencyInUse: currentGlobalActive,
+    queueDepth,
+    drainedCount: total.drained,
+    priorityDispatched: allocation.priorityDispatched,
+    standardDispatched: allocation.standardDispatched,
+    now,
+  });
+
   return total;
 }
 

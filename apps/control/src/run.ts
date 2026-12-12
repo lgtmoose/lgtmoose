@@ -255,6 +255,10 @@ export async function runCommand(
       }
       // How long the batches after the first wait: read here, as the step starts (NIC-1470).
       const tenantField = tenantId === undefined ? {} : { tenantId };
+      const batchLimitField =
+        tenantId !== undefined && output !== undefined && !output.superseded
+          ? { maxConcurrentBatches: Math.max(1, output.maxConcurrentBatches ?? 4) }
+          : {};
       const prepared =
         output === undefined
           ? undefined
@@ -262,6 +266,7 @@ export async function runCommand(
               ...output,
               staggerSeconds: settings.batchStaggerSeconds ?? 0,
               ...tenantField,
+              ...batchLimitField,
             };
       await report(
         deps,

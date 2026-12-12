@@ -674,7 +674,9 @@ export class ReviewWorkflow extends Construct {
     const concurrency = Math.min(props.maxConcurrency, first?.credential?.limit ?? Infinity);
     const batches = new MapState(this, "Batches", {
       itemsPath: "$.prepared.batches",
-      maxConcurrency: concurrency,
+      ...(multiTenant
+        ? { maxConcurrencyPath: "$.prepared.maxConcurrentBatches" }
+        : { maxConcurrency: concurrency }),
       itemSelector: {
         runId: JsonPath.stringAt("$.prepared.runId"),
         index: JsonPath.numberAt("$$.Map.Item.Value.index"),

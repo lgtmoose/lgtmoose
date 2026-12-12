@@ -121,6 +121,7 @@ import { runBlockers, type RunBlocker } from "./finding-blockers.js";
 import { GraphQlError } from "./threads.js";
 import { assignReviewUnits } from "./review-units.js";
 import { fullReviewRequired, isLargePr } from "./full-before-approval.js";
+import { emitRunTimingMetrics } from "./scheduler-metrics.js";
 
 /** The App's slug, for the `remember` offer; none when it can't be read (no offer then). */
 async function slugOf(github: { slug?: () => Promise<string> }): Promise<{ slug?: string }> {
@@ -3445,25 +3446,53 @@ async function postRun(
       });
   }
   if (
-    reviewedCode &&
-    manifest.conversationOnly !== true &&
-    manifest.reviewedBefore === undefined &&
-    manifest.verifySettled !== true &&
-    (deps.multiTenant === true ||
-      (deps.tenantId !== undefined && deps.tenantId !== DEFAULT_TENANT_ID))
+    deps.multiTenant === true ||
+    (deps.tenantId !== undefined && deps.tenantId !== DEFAULT_TENANT_ID)
   ) {
     const tenantId = deps.tenantId ?? DEFAULT_TENANT_ID;
     const occurredAt = new Date();
-    const installAt = await deps.runs.tenantCreatedAt?.().catch(() => undefined);
-    const timeToFirstReviewMs = computeTimeToFirstReviewMs(installAt, occurredAt);
-    emitOnboardingFunnelEvent((message, fields) => deps.log(message, fields), {
-      tenantId,
-      stage: "first_review",
-      source: "post.review",
-      eventId: `first_review:${tenantId}:${runId}`,
-      occurredAt,
-      ...(timeToFirstReviewMs === undefined ? {} : { timeToFirstReviewMs }),
-    });
+    const startRef = run.startedAt ?? run.createdAt;
+    if (startRef !== undefined) {
+      const startMs = Date.parse(startRef);
+      const runDurationMs = Number.isFinite(startMs)
+        ? Math.max(0, occurredAt.getTime() - startMs)
+        : 0;
+      const firstCommentRef = run.eventAt ?? startRef;
+      const firstCommentStartMs = Date.parse(firstCommentRef);
+      const isFirstCommentOnPr =
+        !quiet &&
+        progress.coveredBy === undefined &&
+        run.lastReviewedSha === undefined &&
+        run.summaryCommentId === undefined;
+      const timeToFirstCommentMs =
+        isFirstCommentOnPr && Number.isFinite(firstCommentStartMs)
+          ? Math.max(0, occurredAt.getTime() - firstCommentStartMs)
+          : undefined;
+      emitRunTimingMetrics((message, fields) => deps.log(message, fields), {
+        tenantId,
+        runId,
+        runDurationMs,
+        ...(timeToFirstCommentMs === undefined ? {} : { timeToFirstCommentMs }),
+        now: occurredAt,
+      });
+    }
+    if (
+      reviewedCode &&
+      manifest.conversationOnly !== true &&
+      manifest.reviewedBefore === undefined &&
+      manifest.verifySettled !== true
+    ) {
+      const installAt = await deps.runs.tenantCreatedAt?.().catch(() => undefined);
+      const timeToFirstReviewMs = computeTimeToFirstReviewMs(installAt, occurredAt);
+      emitOnboardingFunnelEvent((message, fields) => deps.log(message, fields), {
+        tenantId,
+        stage: "first_review",
+        source: "post.review",
+        eventId: `first_review:${tenantId}:${runId}`,
+        occurredAt,
+        ...(timeToFirstReviewMs === undefined ? {} : { timeToFirstReviewMs }),
+      });
+    }
   }
   // What the decision settled for the named checks (NIC-1241), only now it's posted (or recorded
   // in shadow mode): a run that failed, went stale or was superseded never gets here. Not

@@ -5,7 +5,12 @@ import { workflowJobSchema } from "../job.js";
 import type { ControlDeps } from "../ports.js";
 import { fail } from "../fail.js";
 import { post } from "../post.js";
-import { prepare, type PersonBatch, type PrepareSettings } from "../prepare.js";
+import {
+  prepare,
+  resolveTenantBatchConcurrency,
+  type PersonBatch,
+  type PrepareSettings,
+} from "../prepare.js";
 import { POST_FAILED, PREPARE_FAILED, VERIFY_FAILED } from "../run.js";
 import { planVerification } from "../verify.js";
 
@@ -234,7 +239,11 @@ export async function runExecution(
     return;
   }
 
-  await eachLimited(prepared.batches, deps.maxConcurrency, async (batch) => {
+  const batchConcurrency = resolveTenantBatchConcurrency({
+    tenantBatchLimit: prepared.maxConcurrentBatches,
+    deployMaxConcurrency: deps.maxConcurrency,
+  });
+  await eachLimited(prepared.batches, batchConcurrency, async (batch) => {
     // A stopped execution starts no more batches: its run is superseded.
     if (!(await running())) return;
     try {

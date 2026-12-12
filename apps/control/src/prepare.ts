@@ -470,6 +470,8 @@ export interface PrepareOutput {
   staggerSeconds?: number;
   /** Tenant ID scoping downstream Step Functions steps in multi-tenant mode. */
   tenantId?: string;
+  /** Per-tenant concurrent batch limit resolved for Cloud `MapState` (`NIC-1060`). */
+  maxConcurrentBatches?: number;
 }
 
 /** What a batch does, for whether it may run on the PR author's own token. */
@@ -2744,8 +2746,28 @@ export async function prepare(
             personalBatches: batches.filter((batch) => batch.person !== undefined).length,
           }),
     });
-    return { runId: run.runId, superseded: false, batches };
+    const tenantBatchLimit = await deps.runs.batchConcurrency?.();
+    const maxConcurrentBatches =
+      tenantBatchLimit === undefined ? undefined : Math.max(1, Math.floor(tenantBatchLimit));
+    return {
+      runId: run.runId,
+      superseded: false,
+      batches,
+      ...(maxConcurrentBatches === undefined ? {} : { maxConcurrentBatches }),
+    };
   } finally {
     await work.remove();
   }
+}
+
+/** Clamps a tenant's concurrent batch limit cleanly within `[1, deployMaxConcurrency]`. */
+export function resolveTenantBatchConcurrency(input: {
+  tenantBatchLimit?: number | undefined;
+  deployMaxConcurrency: number;
+}): number {
+  const deployCap = Math.max(1, Math.floor(input.deployMaxConcurrency));
+  if (input.tenantBatchLimit === undefined || !Number.isFinite(input.tenantBatchLimit)) {
+    return deployCap;
+  }
+  return Math.max(1, Math.min(deployCap, Math.floor(input.tenantBatchLimit)));
 }

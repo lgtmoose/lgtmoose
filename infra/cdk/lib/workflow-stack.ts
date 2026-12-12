@@ -341,6 +341,8 @@ export class WorkflowStack extends Stack {
   readonly modelAlarms: ReadonlyMap<string, Alarm>;
   /** CloudWatch alarms for Cloud commercial pool exhaustion, 429 failovers, and spend warnings (NIC-1563). */
   readonly commercialPoolAlarms: readonly Alarm[];
+  /** Multi-tenant Cloud fair-scheduler p95 time-to-first-comment SLO alarm (`NIC-1060`). */
+  readonly fairSchedulerAlarms: readonly Alarm[];
   readonly reconcileFunction: LambdaFunction;
   /** Comment jobs the dispatcher forwards, for the conversation Lambda. */
   readonly conversationQueue: Queue;
@@ -841,6 +843,7 @@ export class WorkflowStack extends Stack {
     this.credentialAlarms = health.credentialAlarms;
     this.modelAlarms = health.modelAlarms;
     this.commercialPoolAlarms = multiTenant ? this.commercialPoolHealthAlarms() : [];
+    this.fairSchedulerAlarms = multiTenant ? this.fairSchedulerHealthAlarms() : [];
     if (!lean) {
       // Standard only. A stopped (superseded) execution is ABORTED, not FAILED, so this counts
       // reviews that broke, not ones a newer push replaced.
@@ -1758,6 +1761,30 @@ export class WorkflowStack extends Stack {
         threshold: 1,
         comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
         evaluationPeriods: 1,
+        treatMissingData: TreatMissingData.NOT_BREACHING,
+      }),
+    ];
+  }
+
+  /**
+   * Multi-tenant Cloud 5-minute p95 time-to-first-comment SLO alarm (`NIC-1060`).
+   * Automatically wired to `alarmTopic` by `notifyAlarms`; self-hosted stacks never create it.
+   */
+  private fairSchedulerHealthAlarms(): Alarm[] {
+    return [
+      new Alarm(this, "TimeToFirstCommentSloAlarm", {
+        alarmDescription:
+          "Multi-tenant Cloud p95 time-to-first-comment exceeded the 5-minute (300,000 ms) SLO target.",
+        metric: new Metric({
+          namespace: "LGTMoose",
+          metricName: "TimeToFirstCommentMs",
+          dimensionsMap: { Scope: "fair_scheduler" },
+          statistic: "p95",
+          period: Duration.minutes(5),
+        }),
+        threshold: 300_000,
+        comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+        evaluationPeriods: 2,
         treatMissingData: TreatMissingData.NOT_BREACHING,
       }),
     ];
