@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CoworkerConfig } from "@lgtmoose/config";
 import {
+  CfnOutput,
   CfnResource,
   CustomResource,
   Duration,
@@ -27,6 +28,8 @@ import {
   UserData,
   Vpc,
 } from "aws-cdk-lib/aws-ec2";
+import { HttpApi, HttpMethod, HttpStage } from "aws-cdk-lib/aws-apigatewayv2";
+import { HttpLambdaIntegration } from "aws-cdk-lib/aws-apigatewayv2-integrations";
 import { PolicyStatement } from "aws-cdk-lib/aws-iam";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
 import { LogGroup, RetentionDays } from "aws-cdk-lib/aws-logs";
@@ -48,6 +51,9 @@ import { lgtmooseFunction } from "./lambda.js";
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const WORKER_HANDLER = join(REPO_ROOT, "apps/coworker/src/worker-lambda.ts");
 const MIGRATE_HANDLER = join(REPO_ROOT, "apps/coworker/src/migrate-lambda.ts");
+const CHAT_HANDLER = join(REPO_ROOT, "apps/coworker/src/chat-lambda.ts");
+/** The paths Slack calls (`CHAT_ROUTES` in apps/coworker/src/chat-lambda.ts). */
+const SLACK_ROUTES = { events: "/slack/events", interactions: "/slack/interactions" } as const;
 /** The coworker's own migrations (the turn queue's tables), apart from the reviewer's. */
 export const COWORKER_MIGRATIONS_DIR = join(REPO_ROOT, "apps/coworker/migrations");
 
@@ -81,7 +87,8 @@ export interface CoworkerStackProps extends StackProps {
  * gives nothing to one, so turning it on leaves the reviewer's templates as they were, and a copy
  * left deployed after it's turned off blocks no other stack's update or delete. Its alarm doesn't
  * notify the deployment's alarm topic, which would import it from Meta. It holds a turn queue, its
- * dead-letter queue and alarm, the chat credentials secret and the worker that answers turns.
+ * dead-letter queue and alarm, the chat credentials secret, the worker that answers turns and the
+ * chat endpoint Slack calls, behind its own HTTP API.
  *
  * Its Postgres (NIC-1419) is its own too, in its own VPC: the database in isolated subnets, which
  * only the worker may reach, and the worker in private subnets that reach the internet (Slack, the
@@ -131,8 +138,8 @@ export class CoworkerStack extends Stack {
     });
 
     // Created with a random value; the chat app's credentials replace it when one is connected.
-    // The worker reads it (`ChatSecretSchema` in apps/coworker/src/worker/settings.ts), and
-    // fails every message until it holds them.
+    // The worker reads it (`ChatSecretSchema` in apps/coworker/src/worker/settings.ts), and the
+    // chat endpoint reads `slack.signingSecret`; both fail every request until it holds them.
     this.chatSecret = new Secret(this, "ChatSecret", {
       description: "LGTMoose coworker: the chat app's credentials",
     });
@@ -304,6 +311,56 @@ export class CoworkerStack extends Stack {
       );
     }
     worker.node.addDependency(this.migrations);
+
+    // The chat endpoint (NIC-1418): Slack's events and button clicks. It answers within Slack's
+    // three seconds, so it only verifies, queues the job in Postgres and wakes the worker. It runs
+    // beside the worker, in its subnets and security group, so it reaches the database the same way.
+    const chatEndpoint = lgtmooseFunction(this, "ChatEndpoint", {
+      entry: CHAT_HANDLER,
+      memorySize: 512,
+      timeout: Duration.seconds(10),
+      vpc: this.vpc,
+      vpcSubnets: { subnetGroupName: "app" },
+      securityGroups: [workerSecurityGroup],
+      environment: {
+        ...databaseEnvironment,
+        COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
+        COWORKER_TURN_QUEUE_URL: this.turnQueue.queueUrl,
+      },
+      logGroup: new LogGroup(this, "ChatEndpointLogs", {
+        retention: props.logRetention,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }),
+    });
+    databaseSecret.grantRead(chatEndpoint);
+    this.chatSecret.grantRead(chatEndpoint);
+    this.turnQueue.grantSendMessages(chatEndpoint);
+    chatEndpoint.node.addDependency(this.migrations);
+
+    // Slack signs each request, and the endpoint refuses any it can't verify; the throttle caps
+    // what unsigned traffic can cost.
+    const api = new HttpApi(this, "ChatApi", {
+      description: "LGTMoose coworker: Slack events and interactivity",
+      createDefaultStage: false,
+    });
+    new HttpStage(this, "ChatApiStage", {
+      httpApi: api,
+      stageName: "$default",
+      autoDeploy: true,
+      throttle: { rateLimit: 20, burstLimit: 40 },
+    });
+    const integration = new HttpLambdaIntegration("ChatIntegration", chatEndpoint);
+    for (const path of Object.values(SLACK_ROUTES)) {
+      api.addRoutes({ path, methods: [HttpMethod.POST], integration });
+    }
+    new CfnOutput(this, "SlackEventsUrl", {
+      value: `${api.apiEndpoint}${SLACK_ROUTES.events}`,
+      description: "The Slack app's Event Subscriptions request URL.",
+    });
+    new CfnOutput(this, "SlackInteractionsUrl", {
+      value: `${api.apiEndpoint}${SLACK_ROUTES.interactions}`,
+      description: "The Slack app's Interactivity request URL.",
+    });
   }
 }
 

@@ -1,7 +1,13 @@
-import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import type { Context, SQSBatchResponse, SQSEvent } from "aws-lambda";
-import pg from "pg";
+import type pg from "pg";
 
+import {
+  awsDeps,
+  errorText,
+  openDatabase,
+  readRequiredSecret,
+  type DeployedDeps,
+} from "./deployed.js";
 import { wakeWorker, type WakeDeps } from "./turn/index.js";
 import { composeWorker, readWorkerSettings, type WorkerSettings } from "./worker/index.js";
 
@@ -38,20 +44,6 @@ export const FINISH_MS = 30_000;
 export interface WorkerRuntime {
   readonly pool: pg.Pool;
   readonly settings: WorkerSettings;
-}
-
-export interface DeployedDeps {
-  readonly env: Readonly<Record<string, string | undefined>>;
-  readSecret(arn: string): Promise<string | undefined>;
-  makePool(config: pg.PoolConfig): pg.Pool;
-}
-
-/** The fields of CDK's generated RDS secret the worker uses. */
-interface DatabaseSecret {
-  host: string;
-  port: number;
-  username: string;
-  password: string;
 }
 
 /**
@@ -99,48 +91,12 @@ async function loadRuntime(deps: DeployedDeps): Promise<WorkerRuntime> {
     );
   }
   const [databaseValue, chatValue] = await Promise.all([
-    deps.readSecret(databaseArn),
-    deps.readSecret(chatArn),
+    readRequiredSecret(deps, databaseArn, "database secret"),
+    readRequiredSecret(deps, chatArn, "chat secret"),
   ]);
-  if (!databaseValue) throw new Error("the coworker database secret has no value");
-  if (!chatValue) throw new Error("the coworker's chat secret has no value");
   const settings = readWorkerSettings(config, chatValue, region);
-  let secret: DatabaseSecret;
-  try {
-    secret = JSON.parse(databaseValue) as DatabaseSecret;
-  } catch {
-    throw new Error("the coworker database secret is not JSON");
-  }
-  const pool = deps.makePool({
-    host: secret.host,
-    port: secret.port,
-    user: secret.username,
-    password: secret.password,
-    database,
-    // RDS forces TLS; NODE_EXTRA_CA_CERTS lets Node check its certificate.
-    ssl: { rejectUnauthorized: true },
-    max: 5,
-  });
-  // An idle connection can drop while the container is frozen. Without a listener, the pool's
-  // error event would crash the process; the next query reconnects instead.
-  pool.on("error", (error) => {
-    console.error("coworker: a database connection dropped", errorText(error));
-  });
-  return { pool, settings };
-}
-
-/** An error's message, without its cause or stack. */
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : "unknown error";
+  return { pool: openDatabase(deps, databaseValue, database), settings };
 }
 
 /** The Lambda entry point. */
-export const handler = createDeployedHandler({
-  env: process.env,
-  readSecret: async (arn) => {
-    const client = new SecretsManagerClient({});
-    const { SecretString } = await client.send(new GetSecretValueCommand({ SecretId: arn }));
-    return SecretString;
-  },
-  makePool: (config) => new pg.Pool(config),
-});
+export const handler = createDeployedHandler(awsDeps());

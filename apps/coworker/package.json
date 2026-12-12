@@ -2,7 +2,7 @@
   "name": "@lgtmoose/coworker",
   "version": "0.0.0",
   "private": true,
-  "description": "The coworker: answers people in chat. Deployed only with coworker.enabled. Nothing sends it turns until the chat endpoint exists.",
+  "description": "The coworker: answers people in chat. Deployed only with coworker.enabled.",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
@@ -16,6 +16,7 @@
     "@anthropic-ai/bedrock-sdk": "^1.2.1",
     "@anthropic-ai/sdk": "^1.18.0",
     "@aws-sdk/client-secrets-manager": "^3.1179.0",
+    "@aws-sdk/client-sqs": "^3.1179.0",
     "@cfworker/json-schema": "4.1.8",
     "@lgtmoose/config": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",

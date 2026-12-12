@@ -2,7 +2,8 @@ import type { Context, SQSRecord } from "aws-lambda";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import type { TurnLeases } from "./turn/index.js";
-import { createDeployedHandler, createWorkerHandler, type DeployedDeps } from "./worker-lambda.js";
+import type { DeployedDeps } from "./deployed.js";
+import { createDeployedHandler, createWorkerHandler } from "./worker-lambda.js";
 
 function record(messageId: string): SQSRecord {
   return { messageId, body: "{}" } as SQSRecord;

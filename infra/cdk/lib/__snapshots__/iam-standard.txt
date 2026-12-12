@@ -85,6 +85,49 @@ Lgtmoose-Api/JobQueuePolicy1B11027A Queues ["⟪Ref:JobQueueEE3AD499⟫"]
 Lgtmoose-Coworker Parameters/BootstrapVersion {"Default":"/cdk-bootstrap/hnb659fds/version","Description":"Version of the CDK Bootstrap resources in this environment, automatically retrieved from SSM Parameter Store. [cdk:skip]","Type":"AWS::SSM::Parameter::Value<String>"}
 Lgtmoose-Coworker Parameters/SsmParameterValueawsserviceamiamazonlinuxlatestal2023amikernel61arm64C96584B6F00A464EAD1953AFF4B05118Parameter {"Default":"/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.1-arm64","Type":"AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>"}
 Lgtmoose-Coworker Rules/CheckBootstrapVersion {"Assertions":[{"Assert":{"Fn::Not":[{"Fn::Contains":[["1","2","3","4","5"],"⟪Ref:BootstrapVersion⟫"]}]},"AssertDescription":"CDK bootstrap stack version 6 required. Please run 'cdk bootstrap' with a recent version of the CDK CLI."}]}
+Lgtmoose-Coworker/ChatApiD29796E1 Description "LGTMoose coworker: Slack events and interactivity"
+Lgtmoose-Coworker/ChatApiD29796E1 Name "ChatApi"
+Lgtmoose-Coworker/ChatApiD29796E1 ProtocolType "HTTP"
+Lgtmoose-Coworker/ChatApiPOSTslackevents38D2811E ApiId "⟪Ref:ChatApiD29796E1⟫"
+Lgtmoose-Coworker/ChatApiPOSTslackevents38D2811E AuthorizationType "NONE"
+Lgtmoose-Coworker/ChatApiPOSTslackevents38D2811E RouteKey "POST /slack/events"
+Lgtmoose-Coworker/ChatApiPOSTslackevents38D2811E Target "integrations/⟪Ref:ChatApiPOSTslackeventsChatIntegrationF16B611E⟫"
+Lgtmoose-Coworker/ChatApiPOSTslackeventsChatIntegrationF16B611E ApiId "⟪Ref:ChatApiD29796E1⟫"
+Lgtmoose-Coworker/ChatApiPOSTslackeventsChatIntegrationF16B611E IntegrationType "AWS_PROXY"
+Lgtmoose-Coworker/ChatApiPOSTslackeventsChatIntegrationF16B611E IntegrationUri "⟪GetAtt:ChatEndpoint1D8C3852.Arn⟫"
+Lgtmoose-Coworker/ChatApiPOSTslackeventsChatIntegrationF16B611E PayloadFormatVersion "2.0"
+Lgtmoose-Coworker/ChatApiPOSTslackeventsChatIntegrationPermission478291EF Action "lambda:InvokeFunction"
+Lgtmoose-Coworker/ChatApiPOSTslackeventsChatIntegrationPermission478291EF FunctionName "⟪GetAtt:ChatEndpoint1D8C3852.Arn⟫"
+Lgtmoose-Coworker/ChatApiPOSTslackeventsChatIntegrationPermission478291EF Principal "apigateway.amazonaws.com"
+Lgtmoose-Coworker/ChatApiPOSTslackeventsChatIntegrationPermission478291EF SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:ChatApiD29796E1⟫/*/*/slack/events"
+Lgtmoose-Coworker/ChatApiPOSTslackinteractionsC080E966 ApiId "⟪Ref:ChatApiD29796E1⟫"
+Lgtmoose-Coworker/ChatApiPOSTslackinteractionsC080E966 AuthorizationType "NONE"
+Lgtmoose-Coworker/ChatApiPOSTslackinteractionsC080E966 RouteKey "POST /slack/interactions"
+Lgtmoose-Coworker/ChatApiPOSTslackinteractionsC080E966 Target "integrations/⟪Ref:ChatApiPOSTslackeventsChatIntegrationF16B611E⟫"
+Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F Action "lambda:InvokeFunction"
+Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F FunctionName "⟪GetAtt:ChatEndpoint1D8C3852.Arn⟫"
+Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F Principal "apigateway.amazonaws.com"
+Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:ChatApiD29796E1⟫/*/*/slack/interactions"
+Lgtmoose-Coworker/ChatApiStage71526182 ApiId "⟪Ref:ChatApiD29796E1⟫"
+Lgtmoose-Coworker/ChatApiStage71526182 AutoDeploy true
+Lgtmoose-Coworker/ChatApiStage71526182 DefaultRouteSettings {"ThrottlingBurstLimit":40,"ThrottlingRateLimit":20}
+Lgtmoose-Coworker/ChatApiStage71526182 StageName "$default"
+Lgtmoose-Coworker/ChatEndpoint1D8C3852 Architectures ["arm64"]
+Lgtmoose-Coworker/ChatEndpoint1D8C3852 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/ChatEndpoint/Code⟫.zip"}
+Lgtmoose-Coworker/ChatEndpoint1D8C3852 Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","COWORKER_TURN_QUEUE_URL":"⟪Ref:TurnQueueF39484FE⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
+Lgtmoose-Coworker/ChatEndpoint1D8C3852 Handler "index.handler"
+Lgtmoose-Coworker/ChatEndpoint1D8C3852 LoggingConfig {"LogGroup":"⟪Ref:ChatEndpointLogs6D257770⟫"}
+Lgtmoose-Coworker/ChatEndpoint1D8C3852 Role "⟪GetAtt:ChatEndpointServiceRoleE07315A8.Arn⟫"
+Lgtmoose-Coworker/ChatEndpoint1D8C3852 Runtime "nodejs24.x"
+Lgtmoose-Coworker/ChatEndpoint1D8C3852 VpcConfig {"SecurityGroupIds":["⟪GetAtt:WorkerSgD9B79631.GroupId⟫"],"SubnetIds":["⟪Ref:VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:VpcappSubnet2Subnet2449FB56⟫"]}
+Lgtmoose-Coworker/ChatEndpointLogs6D257770 DeletionPolicy "Delete"
+Lgtmoose-Coworker/ChatEndpointLogs6D257770 UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/ChatEndpointServiceRoleDefaultPolicy9B7D4018 Roles ["⟪Ref:ChatEndpointServiceRoleE07315A8⟫"]
+Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole","arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"]
+Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
+Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:ChatSecret7D481CD7⟫"}
+Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}
+Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪GetAtt:TurnQueueF39484FE.Arn⟫"}
 Lgtmoose-Coworker/ChatSecret7D481CD7 DeletionPolicy "Delete"
 Lgtmoose-Coworker/ChatSecret7D481CD7 Description "LGTMoose coworker: the chat app's credentials"
 Lgtmoose-Coworker/ChatSecret7D481CD7 GenerateSecretString {}

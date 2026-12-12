@@ -8,5 +8,6 @@ export {
   ChatSecretSchema,
   readWorkerSettings,
   SYSTEM_PROMPT,
+  TURN_QUEUE_OPTIONS,
   type ChatSecret,
 } from "./settings.js";
