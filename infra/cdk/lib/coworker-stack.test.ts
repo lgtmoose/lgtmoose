@@ -11,10 +11,13 @@ const MODEL = {
   pricing: { inputPerMTok: 3, outputPerMTok: 15, cacheWritePerMTok: 3.75, cacheReadPerMTok: 0.3 },
 };
 
-function build(coworker: Record<string, unknown> | undefined): LgtmooseStacks {
+function build(
+  coworker: Record<string, unknown> | undefined,
+  alarms: Record<string, string> = { email: "alarms@example.com" },
+): LgtmooseStacks {
   const config = parseDeployConfig({
     ...EXAMPLE_CONFIG,
-    alarms: { email: "alarms@example.com" },
+    alarms,
     ...(coworker === undefined ? {} : { coworker }),
   });
   return buildApp(config, appWithoutBundling());
@@ -72,9 +75,9 @@ describe("the coworker stack", () => {
     });
     // The chat credentials and the database's generated credentials.
     template.resourceCountIs("AWS::SecretsManager::Secret", 2);
-    // Its alarm notifies nothing: the alarm topic is Meta's (app.ts).
     template.hasResourceProperties("AWS::CloudWatch::Alarm", {
-      AlarmActions: Match.absent(),
+      MetricName: "ApproximateNumberOfMessagesVisible",
+      Threshold: 0,
     });
   });
 
@@ -108,7 +111,6 @@ describe("the coworker stack", () => {
     template.hasResourceProperties("AWS::CloudWatch::Alarm", {
       MetricName: "FreeStorageSpace",
       ComparisonOperator: "LessThanThreshold",
-      AlarmActions: Match.absent(),
     });
     template.hasResourceProperties("AWS::RDS::DBParameterGroup", {
       Parameters: { "rds.force_ssl": "1" },
@@ -360,4 +362,56 @@ describe("the coworker stack", () => {
     const [worker] = Object.values(workers);
     expect(worker?.DependsOn).toEqual(expect.arrayContaining([id]));
   });
+
+  it("alarms on errors, 5xx answers and a backlog of wake-ups (NIC-1663)", () => {
+    const template = Template.fromStack(on.coworker!);
+    const alarms = Object.values(template.findResources("AWS::CloudWatch::Alarm")).map(
+      (alarm) => alarm.Properties as Record<string, unknown>,
+    );
+    const errors = alarms.filter((alarm) => alarm.MetricName === "Errors");
+    expect(errors).toHaveLength(5);
+    template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      MetricName: "5xx",
+      Namespace: "AWS/ApiGateway",
+      Threshold: 0,
+    });
+    template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      MetricName: "ApproximateNumberOfMessagesVisible",
+      Statistic: "Minimum",
+      EvaluationPeriods: 3,
+    });
+    // dead-letter, storage, 5 errors, 5xx, backlog
+    expect(alarms).toHaveLength(9);
+  });
+
+  it("with alarms.email, every alarm notifies the coworker's own topic, subscribed to it", () => {
+    const template = Template.fromStack(on.coworker!);
+    template.resourceCountIs("AWS::SNS::Topic", 1);
+    template.hasResourceProperties("AWS::SNS::Subscription", {
+      Protocol: "email",
+      Endpoint: "alarms@example.com",
+    });
+    for (const [id, alarm] of Object.entries(template.findResources("AWS::CloudWatch::Alarm"))) {
+      expect(alarm.Properties?.AlarmActions, id).toEqual([
+        { Ref: expect.stringMatching(/^AlarmTopic/) },
+      ]);
+    }
+  });
+
+  it("with alarms.topicArn, every alarm notifies that topic, and without alarms none does", () => {
+    const arn = "arn:aws:sns:us-east-1:123456789012:team-pager";
+    const withArn = Template.fromStack(
+      build({ enabled: true, model: MODEL }, { topicArn: arn }).coworker!,
+    );
+    withArn.resourceCountIs("AWS::SNS::Topic", 0);
+    const armed = Object.entries(withArn.findResources("AWS::CloudWatch::Alarm"));
+    expect(armed.length).toBeGreaterThan(0);
+    for (const [id, alarm] of armed) expect(alarm.Properties?.AlarmActions, id).toEqual([arn]);
+
+    const without = Template.fromStack(build({ enabled: true, model: MODEL }, {}).coworker!);
+    without.resourceCountIs("AWS::SNS::Topic", 0);
+    for (const [id, alarm] of Object.entries(without.findResources("AWS::CloudWatch::Alarm"))) {
+      expect(alarm.Properties?.AlarmActions, id).toBeUndefined();
+    }
+  }, 120_000);
 });

@@ -278,7 +278,7 @@
       "type": "object",
       "properties": {
         "email": {
-          "description": "An address subscribed to a new SNS topic for LGTMoose's alarms. AWS emails it a confirmation link first.",
+          "description": "An address subscribed to a new SNS topic for LGTMoose's alarms. AWS emails it a confirmation link first, and a second one for the coworker's alarms when it's on.",
           "type": "string",
           "format": "email",
           "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
@@ -858,7 +858,7 @@
         "allowedTools": [],
         "linkHosts": []
       },
-      "description": "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its dead-letter alarm notifies no one yet. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
+      "description": "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its alarms notify `alarms.topicArn`, or, for `alarms.email`, a topic of its own, whose confirmation link AWS emails separately. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
       "type": "object",
       "properties": {
         "enabled": {

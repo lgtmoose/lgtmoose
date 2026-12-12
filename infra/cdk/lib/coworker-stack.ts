@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { CoworkerConfig } from "@lgtmoose/config";
+import type { CoworkerConfig, DeployConfig } from "@lgtmoose/config";
 import {
   CfnOutput,
   CfnResource,
@@ -12,6 +12,7 @@ import {
   type StackProps,
 } from "aws-cdk-lib";
 import { Alarm, ComparisonOperator, TreatMissingData } from "aws-cdk-lib/aws-cloudwatch";
+import { SnsAction } from "aws-cdk-lib/aws-cloudwatch-actions";
 import {
   AmazonLinuxCpuType,
   InstanceClass,
@@ -44,6 +45,9 @@ import {
 import { Schedule, ScheduleExpression } from "aws-cdk-lib/aws-scheduler";
 import { LambdaInvoke } from "aws-cdk-lib/aws-scheduler-targets";
 import { CfnSecret, Secret } from "aws-cdk-lib/aws-secretsmanager";
+import type { IFunction } from "aws-cdk-lib/aws-lambda";
+import { Topic, type ITopic } from "aws-cdk-lib/aws-sns";
+import { EmailSubscription } from "aws-cdk-lib/aws-sns-subscriptions";
 import { Queue, QueueEncryption } from "aws-cdk-lib/aws-sqs";
 import { Provider } from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
@@ -95,6 +99,11 @@ export interface CoworkerStackProps extends StackProps {
   /** The deploy config's `coworker` section, passed to the worker as `COWORKER_CONFIG`. */
   config: CoworkerConfig;
   logRetention: RetentionDays;
+  /**
+   * Where the coworker's alarms notify (`alarms` in the deploy config, NIC-1663): the topic ARN
+   * itself, or, for an email, the coworker's own topic subscribed to it.
+   */
+  alarms?: DeployConfig["alarms"];
   /** Allow deleting the database with the stack (`lgtmoose destroy`); it leaves a snapshot. */
   allowDatabaseDeletion?: boolean;
   /** Delete the database with no snapshot (`lgtmoose destroy --purge`). */
@@ -104,9 +113,10 @@ export interface CoworkerStackProps extends StackProps {
 /**
  * The coworker (NIC-1490), only with `coworker.enabled`. It takes nothing from another stack and
  * gives nothing to one, so turning it on leaves the reviewer's templates as they were, and a copy
- * left deployed after it's turned off blocks no other stack's update or delete. Its alarm doesn't
- * notify the deployment's alarm topic, which would import it from Meta. It holds a turn queue, its
- * dead-letter queue and alarm, the chat credentials secret, the worker that answers turns, the
+ * left deployed after it's turned off blocks no other stack's update or delete. Its alarms (NIC-1663)
+ * notify `alarms.topicArn` by its ARN, or its own topic subscribed to `alarms.email`, never Meta's
+ * topic, which it would have to import. It holds a turn queue, its dead-letter queue, the chat
+ * credentials secret, the worker that answers turns, the
  * chat endpoint Slack calls, behind its own HTTP API, and a daily prune of old records.
  *
  * Its Postgres (NIC-1419) is its own too, in its own VPC: the database in isolated subnets, which
@@ -498,6 +508,85 @@ export class CoworkerStack extends Stack {
       value: `${api.apiEndpoint}${ADMIN_ROUTES.callback}`,
       description: "Add to the Slack app's OAuth redirect URLs, for the admin page's sign-in.",
     });
+
+    this.addAlarms({
+      functions: {
+        TurnWorker: worker,
+        ChatEndpoint: chatEndpoint,
+        Export: exporter,
+        Prune: prune,
+        Summary: summary,
+      },
+      api,
+    });
+    notifyAlarms(this, alarmTopic(this, props.alarms));
+  }
+
+  /**
+   * The coworker's alarms from AWS's own metrics (NIC-1663). Each fires on one bad period, as the
+   * dead-letter alarm does, except the backlog, which needs a sustained problem. Turn length and reply time
+   * need the coworker's own metrics (NIC-1669): one worker run can answer several turns.
+   */
+  private addAlarms(parts: { functions: Record<string, IFunction>; api: HttpApi }): void {
+    for (const [name, fn] of Object.entries(parts.functions)) {
+      // A failed turn is reported to SQS, not thrown, so the worker's errors are crashes and
+      // timeouts; the other functions throw only when they can't do their job.
+      new Alarm(this, `${name}ErrorAlarm`, {
+        alarmDescription: `The coworker's ${name} function threw or timed out.`,
+        metric: fn.metricErrors({ period: Duration.minutes(5) }),
+        threshold: 0,
+        comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+        evaluationPeriods: 1,
+        treatMissingData: TreatMissingData.NOT_BREACHING,
+      });
+    }
+    new Alarm(this, "ChatApiServerErrorAlarm", {
+      alarmDescription:
+        "The coworker's chat endpoint answered with a 5xx: a Slack event is retried or dropped, or an admin page request failed.",
+      metric: parts.api.metricServerError({ period: Duration.minutes(5) }),
+      threshold: 0,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+      evaluationPeriods: 1,
+      treatMissingData: TreatMissingData.NOT_BREACHING,
+    });
+    // The worker takes a wake-up within seconds, so one in view for 15 minutes means nothing is
+    // receiving the queue: its event source is off or gone. A throttled worker's wake-ups stay in
+    // flight, unseen here, and reach the dead-letter queue and its alarm. Turns themselves wait in
+    // Postgres (NIC-1669).
+    new Alarm(this, "TurnBacklogAlarm", {
+      alarmDescription:
+        "A coworker wake-up has waited 15 minutes in the turn queue: nothing is receiving it, so check the worker's event source.",
+      metric: this.turnQueue.metricApproximateNumberOfMessagesVisible({
+        period: Duration.minutes(5),
+        statistic: "Minimum",
+      }),
+      threshold: 0,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+      evaluationPeriods: 3,
+      treatMissingData: TreatMissingData.NOT_BREACHING,
+    });
+  }
+}
+
+/** The topic the coworker's alarms notify: `topicArn` by its ARN, or its own for an email. */
+function alarmTopic(stack: Stack, alarms: DeployConfig["alarms"] | undefined): ITopic | undefined {
+  if (alarms?.topicArn !== undefined) {
+    return Topic.fromTopicArn(stack, "AlarmTopic", alarms.topicArn);
+  }
+  if (alarms?.email === undefined) return undefined;
+  // As Meta's topic: not encrypted with the AWS-managed SNS key, which CloudWatch can't publish
+  // to. A notification carries the alarm's name and state, nothing from a chat.
+  const topic = new Topic(stack, "AlarmTopic", { displayName: "LGTMoose coworker alarms" });
+  topic.addSubscription(new EmailSubscription(alarms.email));
+  return topic;
+}
+
+/** Every alarm in `stack` notifies `topic` when it goes into ALARM. */
+function notifyAlarms(stack: Stack, topic: ITopic | undefined): void {
+  if (topic === undefined) return;
+  const action = new SnsAction(topic);
+  for (const construct of stack.node.findAll()) {
+    if (construct instanceof Alarm) construct.addAlarmAction(action);
   }
 }
 

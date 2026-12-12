@@ -633,7 +633,7 @@ export const deployConfigSchema = z
           .email()
           .optional()
           .describe(
-            "An address subscribed to a new SNS topic for LGTMoose's alarms. AWS emails it a confirmation link first.",
+            "An address subscribed to a new SNS topic for LGTMoose's alarms. AWS emails it a confirmation link first, and a second one for the coworker's alarms when it's on.",
           ),
         topicArn: z
           .string()
@@ -980,7 +980,7 @@ export const deployConfigSchema = z
         linkHosts: [],
       })
       .describe(
-        "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its dead-letter alarm notifies no one yet. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
+        "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its alarms notify `alarms.topicArn`, or, for `alarms.email`, a topic of its own, whose confirmation link AWS emails separately. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
       ),
   })
   .strict()

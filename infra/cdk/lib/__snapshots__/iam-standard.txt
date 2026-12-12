@@ -172,6 +172,16 @@ Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F 
 Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F FunctionName "⟪GetAtt:ChatEndpoint1D8C3852.Arn⟫"
 Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F Principal "apigateway.amazonaws.com"
 Lgtmoose-Coworker/ChatApiPOSTslackinteractionsChatIntegrationPermission942A868F SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:ChatApiD29796E1⟫/*/*/slack/interactions"
+Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 AlarmDescription "The coworker's chat endpoint answered with a 5xx: a Slack event is retried or dropped, or an admin page request failed."
+Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 ComparisonOperator "GreaterThanThreshold"
+Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 Dimensions [{"Name":"ApiId","Value":"⟪Ref:ChatApiD29796E1⟫"}]
+Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 EvaluationPeriods 1
+Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 MetricName "5xx"
+Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 Namespace "AWS/ApiGateway"
+Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 Period 300
+Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 Statistic "Sum"
+Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 Threshold 0
+Lgtmoose-Coworker/ChatApiServerErrorAlarm7C8B10F7 TreatMissingData "notBreaching"
 Lgtmoose-Coworker/ChatApiStage71526182 ApiId "⟪Ref:ChatApiD29796E1⟫"
 Lgtmoose-Coworker/ChatApiStage71526182 AutoDeploy true
 Lgtmoose-Coworker/ChatApiStage71526182 DefaultRouteSettings {"ThrottlingBurstLimit":40,"ThrottlingRateLimit":20}
@@ -184,6 +194,16 @@ Lgtmoose-Coworker/ChatEndpoint1D8C3852 LoggingConfig {"LogGroup":"⟪Ref:ChatEnd
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Role "⟪GetAtt:ChatEndpointServiceRoleE07315A8.Arn⟫"
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Runtime "nodejs24.x"
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 VpcConfig {"SecurityGroupIds":["⟪GetAtt:WorkerSgD9B79631.GroupId⟫"],"SubnetIds":["⟪Ref:VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:VpcappSubnet2Subnet2449FB56⟫"]}
+Lgtmoose-Coworker/ChatEndpointErrorAlarm287D2FB9 AlarmDescription "The coworker's ChatEndpoint function threw or timed out."
+Lgtmoose-Coworker/ChatEndpointErrorAlarm287D2FB9 ComparisonOperator "GreaterThanThreshold"
+Lgtmoose-Coworker/ChatEndpointErrorAlarm287D2FB9 Dimensions [{"Name":"FunctionName","Value":"⟪Ref:ChatEndpoint1D8C3852⟫"}]
+Lgtmoose-Coworker/ChatEndpointErrorAlarm287D2FB9 EvaluationPeriods 1
+Lgtmoose-Coworker/ChatEndpointErrorAlarm287D2FB9 MetricName "Errors"
+Lgtmoose-Coworker/ChatEndpointErrorAlarm287D2FB9 Namespace "AWS/Lambda"
+Lgtmoose-Coworker/ChatEndpointErrorAlarm287D2FB9 Period 300
+Lgtmoose-Coworker/ChatEndpointErrorAlarm287D2FB9 Statistic "Sum"
+Lgtmoose-Coworker/ChatEndpointErrorAlarm287D2FB9 Threshold 0
+Lgtmoose-Coworker/ChatEndpointErrorAlarm287D2FB9 TreatMissingData "notBreaching"
 Lgtmoose-Coworker/ChatEndpointLogs6D257770 DeletionPolicy "Delete"
 Lgtmoose-Coworker/ChatEndpointLogs6D257770 UpdateReplacePolicy "Delete"
 Lgtmoose-Coworker/ChatEndpointServiceRoleDefaultPolicy9B7D4018 Roles ["⟪Ref:ChatEndpointServiceRoleE07315A8⟫"]
@@ -247,6 +267,16 @@ Lgtmoose-Coworker/DatabaseStorageAlarm389BBB53 Threshold 2147483648
 Lgtmoose-Coworker/DatabaseStorageAlarm389BBB53 TreatMissingData "notBreaching"
 Lgtmoose-Coworker/DatabaseSubnetGroup7D60F180 DBSubnetGroupDescription "Subnet group for Database database"
 Lgtmoose-Coworker/DatabaseSubnetGroup7D60F180 SubnetIds ["⟪Ref:VpcdataSubnet1SubnetE2B009FB⟫","⟪Ref:VpcdataSubnet2SubnetAD08DFFF⟫"]
+Lgtmoose-Coworker/ExportErrorAlarmC4A24FE0 AlarmDescription "The coworker's Export function threw or timed out."
+Lgtmoose-Coworker/ExportErrorAlarmC4A24FE0 ComparisonOperator "GreaterThanThreshold"
+Lgtmoose-Coworker/ExportErrorAlarmC4A24FE0 Dimensions [{"Name":"FunctionName","Value":"⟪Ref:ExportFunctionD1E50CEC⟫"}]
+Lgtmoose-Coworker/ExportErrorAlarmC4A24FE0 EvaluationPeriods 1
+Lgtmoose-Coworker/ExportErrorAlarmC4A24FE0 MetricName "Errors"
+Lgtmoose-Coworker/ExportErrorAlarmC4A24FE0 Namespace "AWS/Lambda"
+Lgtmoose-Coworker/ExportErrorAlarmC4A24FE0 Period 300
+Lgtmoose-Coworker/ExportErrorAlarmC4A24FE0 Statistic "Sum"
+Lgtmoose-Coworker/ExportErrorAlarmC4A24FE0 Threshold 0
+Lgtmoose-Coworker/ExportErrorAlarmC4A24FE0 TreatMissingData "notBreaching"
 Lgtmoose-Coworker/ExportFunctionD1E50CEC Architectures ["arm64"]
 Lgtmoose-Coworker/ExportFunctionD1E50CEC Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/ExportFunction/Code⟫.zip"}
 Lgtmoose-Coworker/ExportFunctionD1E50CEC Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"admins\":[],\"auditRetentionDays\":365,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
@@ -315,6 +345,16 @@ Lgtmoose-Coworker/Migrations ServiceToken "⟪GetAtt:MigrateProviderframeworkonE
 Lgtmoose-Coworker/Migrations UpdateReplacePolicy "Delete"
 Lgtmoose-Coworker/Migrations databaseEndpoint "⟪GetAtt:DatabaseB269D8BB.Endpoint.Address⟫"
 Lgtmoose-Coworker/Migrations migrationsHash "⟪Asset:Lgtmoose-Coworker/migrations directory⟫"
+Lgtmoose-Coworker/PruneErrorAlarm650C61D1 AlarmDescription "The coworker's Prune function threw or timed out."
+Lgtmoose-Coworker/PruneErrorAlarm650C61D1 ComparisonOperator "GreaterThanThreshold"
+Lgtmoose-Coworker/PruneErrorAlarm650C61D1 Dimensions [{"Name":"FunctionName","Value":"⟪Ref:PruneFunctionF1224C8C⟫"}]
+Lgtmoose-Coworker/PruneErrorAlarm650C61D1 EvaluationPeriods 1
+Lgtmoose-Coworker/PruneErrorAlarm650C61D1 MetricName "Errors"
+Lgtmoose-Coworker/PruneErrorAlarm650C61D1 Namespace "AWS/Lambda"
+Lgtmoose-Coworker/PruneErrorAlarm650C61D1 Period 300
+Lgtmoose-Coworker/PruneErrorAlarm650C61D1 Statistic "Sum"
+Lgtmoose-Coworker/PruneErrorAlarm650C61D1 Threshold 0
+Lgtmoose-Coworker/PruneErrorAlarm650C61D1 TreatMissingData "notBreaching"
 Lgtmoose-Coworker/PruneFunctionF1224C8C Architectures ["arm64"]
 Lgtmoose-Coworker/PruneFunctionF1224C8C Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/PruneFunction/Code⟫.zip"}
 Lgtmoose-Coworker/PruneFunctionF1224C8C Environment {"Variables":{"COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"admins\":[],\"auditRetentionDays\":365,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
@@ -341,6 +381,16 @@ Lgtmoose-Coworker/SchedulerRoleForTarget7906dcF014C732 {"Action":"lambda:InvokeF
 Lgtmoose-Coworker/SchedulerRoleForTarget90107fD54805C5 trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
 Lgtmoose-Coworker/SchedulerRoleForTarget90107fD54805C5 {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:SummaryFunctionF741E427.Arn⟫","⟪GetAtt:SummaryFunctionF741E427.Arn⟫:*"]}
 Lgtmoose-Coworker/SchedulerRoleForTarget90107fDefaultPolicy10E3541C Roles ["⟪Ref:SchedulerRoleForTarget90107fD54805C5⟫"]
+Lgtmoose-Coworker/SummaryErrorAlarm5723EA38 AlarmDescription "The coworker's Summary function threw or timed out."
+Lgtmoose-Coworker/SummaryErrorAlarm5723EA38 ComparisonOperator "GreaterThanThreshold"
+Lgtmoose-Coworker/SummaryErrorAlarm5723EA38 Dimensions [{"Name":"FunctionName","Value":"⟪Ref:SummaryFunctionF741E427⟫"}]
+Lgtmoose-Coworker/SummaryErrorAlarm5723EA38 EvaluationPeriods 1
+Lgtmoose-Coworker/SummaryErrorAlarm5723EA38 MetricName "Errors"
+Lgtmoose-Coworker/SummaryErrorAlarm5723EA38 Namespace "AWS/Lambda"
+Lgtmoose-Coworker/SummaryErrorAlarm5723EA38 Period 300
+Lgtmoose-Coworker/SummaryErrorAlarm5723EA38 Statistic "Sum"
+Lgtmoose-Coworker/SummaryErrorAlarm5723EA38 Threshold 0
+Lgtmoose-Coworker/SummaryErrorAlarm5723EA38 TreatMissingData "notBreaching"
 Lgtmoose-Coworker/SummaryFunctionF741E427 Architectures ["arm64"]
 Lgtmoose-Coworker/SummaryFunctionF741E427 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/SummaryFunction/Code⟫.zip"}
 Lgtmoose-Coworker/SummaryFunctionF741E427 Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"admins\":[],\"auditRetentionDays\":365,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
@@ -362,6 +412,16 @@ Lgtmoose-Coworker/SummarySchedule7B9DE6D9 ScheduleExpression "cron(0 9 ? * MON *
 Lgtmoose-Coworker/SummarySchedule7B9DE6D9 ScheduleExpressionTimezone "Etc/UTC"
 Lgtmoose-Coworker/SummarySchedule7B9DE6D9 State "ENABLED"
 Lgtmoose-Coworker/SummarySchedule7B9DE6D9 Target {"Arn":"⟪GetAtt:SummaryFunctionF741E427.Arn⟫","RetryPolicy":{"MaximumEventAgeInSeconds":86400,"MaximumRetryAttempts":2},"RoleArn":"⟪GetAtt:SchedulerRoleForTarget90107fD54805C5.Arn⟫"}
+Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD AlarmDescription "A coworker wake-up has waited 15 minutes in the turn queue: nothing is receiving it, so check the worker's event source."
+Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD ComparisonOperator "GreaterThanThreshold"
+Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD Dimensions [{"Name":"QueueName","Value":"⟪GetAtt:TurnQueueF39484FE.QueueName⟫"}]
+Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD EvaluationPeriods 3
+Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD MetricName "ApproximateNumberOfMessagesVisible"
+Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD Namespace "AWS/SQS"
+Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD Period 300
+Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD Statistic "Minimum"
+Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD Threshold 0
+Lgtmoose-Coworker/TurnBacklogAlarm1A80DABD TreatMissingData "notBreaching"
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 AlarmDescription "Coworker turns failed every attempt and are in the dead-letter queue."
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 ComparisonOperator "GreaterThanThreshold"
 Lgtmoose-Coworker/TurnDeadLetterAlarm10EB4921 Dimensions [{"Name":"QueueName","Value":"⟪GetAtt:TurnDeadLetterQueue58BCF60B.QueueName⟫"}]
@@ -394,6 +454,16 @@ Lgtmoose-Coworker/TurnWorkerBFD12EDF LoggingConfig {"LogGroup":"⟪Ref:TurnWorke
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Role "⟪GetAtt:TurnWorkerServiceRole6B0140E2.Arn⟫"
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Runtime "nodejs24.x"
 Lgtmoose-Coworker/TurnWorkerBFD12EDF VpcConfig {"SecurityGroupIds":["⟪GetAtt:WorkerSgD9B79631.GroupId⟫"],"SubnetIds":["⟪Ref:VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:VpcappSubnet2Subnet2449FB56⟫"]}
+Lgtmoose-Coworker/TurnWorkerErrorAlarmB6F15263 AlarmDescription "The coworker's TurnWorker function threw or timed out."
+Lgtmoose-Coworker/TurnWorkerErrorAlarmB6F15263 ComparisonOperator "GreaterThanThreshold"
+Lgtmoose-Coworker/TurnWorkerErrorAlarmB6F15263 Dimensions [{"Name":"FunctionName","Value":"⟪Ref:TurnWorkerBFD12EDF⟫"}]
+Lgtmoose-Coworker/TurnWorkerErrorAlarmB6F15263 EvaluationPeriods 1
+Lgtmoose-Coworker/TurnWorkerErrorAlarmB6F15263 MetricName "Errors"
+Lgtmoose-Coworker/TurnWorkerErrorAlarmB6F15263 Namespace "AWS/Lambda"
+Lgtmoose-Coworker/TurnWorkerErrorAlarmB6F15263 Period 300
+Lgtmoose-Coworker/TurnWorkerErrorAlarmB6F15263 Statistic "Sum"
+Lgtmoose-Coworker/TurnWorkerErrorAlarmB6F15263 Threshold 0
+Lgtmoose-Coworker/TurnWorkerErrorAlarmB6F15263 TreatMissingData "notBreaching"
 Lgtmoose-Coworker/TurnWorkerLogs2CA7EAC8 DeletionPolicy "Delete"
 Lgtmoose-Coworker/TurnWorkerLogs2CA7EAC8 UpdateReplacePolicy "Delete"
 Lgtmoose-Coworker/TurnWorkerServiceRole6B0140E2 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole","arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"]
