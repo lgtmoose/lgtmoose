@@ -11,7 +11,7 @@ import {
   Tags,
   type StackProps,
 } from "aws-cdk-lib";
-import { Alarm, ComparisonOperator, TreatMissingData } from "aws-cdk-lib/aws-cloudwatch";
+import { Alarm, ComparisonOperator, Metric, TreatMissingData } from "aws-cdk-lib/aws-cloudwatch";
 import { SnsAction } from "aws-cdk-lib/aws-cloudwatch-actions";
 import {
   AmazonLinuxCpuType,
@@ -67,6 +67,19 @@ const SLACK_ROUTES = {
   interactions: "/slack/interactions",
   commands: "/slack/commands",
 } as const;
+/**
+ * The worker's own metrics (`METRICS_NAMESPACE` and `METRIC_NAMES` in
+ * apps/coworker/src/metrics/emf.ts), with the dimension `Function`, the worker's name.
+ */
+const COWORKER_METRICS = {
+  namespace: "LGTMoose/Coworker",
+  replySeconds: "ReplySeconds",
+  turnSeconds: "TurnSeconds",
+} as const;
+/** How much longer than the turn time cap a reply may take, at the 90th percentile, before it alarms. */
+const REPLY_TIME_MARGIN_SECONDS = 60;
+/** The share of the turn time cap that turns may run, at the 90th percentile, before it alarms. */
+const TURN_LENGTH_SHARE = 0.8;
 /** The admin page's paths (`ADMIN_ROUTES` in apps/coworker/src/admin/handler.ts). */
 const ADMIN_ROUTES = {
   page: "/admin",
@@ -518,16 +531,24 @@ export class CoworkerStack extends Stack {
         Summary: summary,
       },
       api,
+      worker,
+      maxSeconds: props.config.caps.maxSeconds,
     });
     notifyAlarms(this, alarmTopic(this, props.alarms));
   }
 
   /**
    * The coworker's alarms from AWS's own metrics (NIC-1663). Each fires on one bad period, as the
-   * dead-letter alarm does, except the backlog, which needs a sustained problem. Turn length and reply time
-   * need the coworker's own metrics (NIC-1669): one worker run can answer several turns.
+   * dead-letter alarm does, except the backlog, which needs a sustained problem. Reply time and turn
+   * length come from the worker's own metrics (NIC-1669), since one worker run can answer several
+   * turns; each needs 15 minutes of slow answered turns.
    */
-  private addAlarms(parts: { functions: Record<string, IFunction>; api: HttpApi }): void {
+  private addAlarms(parts: {
+    functions: Record<string, IFunction>;
+    api: HttpApi;
+    worker: IFunction;
+    maxSeconds: number;
+  }): void {
     for (const [name, fn] of Object.entries(parts.functions)) {
       // A failed turn is reported to SQS, not thrown, so the worker's errors are crashes and
       // timeouts; the other functions throw only when they can't do their job.
@@ -561,6 +582,32 @@ export class CoworkerStack extends Stack {
         statistic: "Minimum",
       }),
       threshold: 0,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+      evaluationPeriods: 3,
+      treatMissingData: TreatMissingData.NOT_BREACHING,
+    });
+    const workerMetric = (metricName: string) =>
+      new Metric({
+        namespace: COWORKER_METRICS.namespace,
+        metricName,
+        dimensionsMap: { Function: parts.worker.functionName },
+        period: Duration.minutes(5),
+        statistic: "p90",
+      });
+    // A reply that takes much longer than a turn may run waited in the queue: the workspace's turn
+    // limit is too low for its traffic, or the worker is short of capacity.
+    new Alarm(this, "ReplyTimeAlarm", {
+      alarmDescription: `For 15 minutes, a tenth of the coworker's answers took more than ${String(parts.maxSeconds + REPLY_TIME_MARGIN_SECONDS)} seconds from the message to the reply: turns are waiting in the queue.`,
+      metric: workerMetric(COWORKER_METRICS.replySeconds),
+      threshold: parts.maxSeconds + REPLY_TIME_MARGIN_SECONDS,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+      evaluationPeriods: 3,
+      treatMissingData: TreatMissingData.NOT_BREACHING,
+    });
+    new Alarm(this, "TurnLengthAlarm", {
+      alarmDescription: `For 15 minutes, a tenth of the coworker's turns ran more than ${String(Math.round(parts.maxSeconds * TURN_LENGTH_SHARE))} seconds, close to caps.maxSeconds, where a turn is cut off: the model or a tool is slow.`,
+      metric: workerMetric(COWORKER_METRICS.turnSeconds),
+      threshold: parts.maxSeconds * TURN_LENGTH_SHARE,
       comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
       evaluationPeriods: 3,
       treatMissingData: TreatMissingData.NOT_BREACHING,

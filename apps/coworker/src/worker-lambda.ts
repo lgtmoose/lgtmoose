@@ -8,6 +8,7 @@ import {
   readRequiredSecret,
   type DeployedDeps,
 } from "./deployed.js";
+import { stdoutMetrics } from "./metrics/index.js";
 import { wakeWorker, type WakeDeps } from "./turn/index.js";
 import { composeWorker, readWorkerSettings, type WorkerSettings } from "./worker/index.js";
 
@@ -44,6 +45,8 @@ export const FINISH_MS = 30_000;
 export interface WorkerRuntime {
   readonly pool: pg.Pool;
   readonly settings: WorkerSettings;
+  /** The function's name, the `Function` dimension of its metrics (NIC-1669). */
+  readonly functionName: string;
 }
 
 /**
@@ -70,7 +73,9 @@ export function createDeployedHandler(deps: DeployedDeps) {
       };
     }
     const handle = createWorkerHandler((invocation) => ({
-      ...composeWorker(loaded.pool, loaded.settings),
+      ...composeWorker(loaded.pool, loaded.settings, {
+        metrics: stdoutMetrics(loaded.functionName),
+      }),
       remainingMs: () => invocation.getRemainingTimeInMillis(),
       minRemainingMs: loaded.settings.caps.maxMs + FINISH_MS,
     }));
@@ -95,7 +100,11 @@ async function loadRuntime(deps: DeployedDeps): Promise<WorkerRuntime> {
     readRequiredSecret(deps, chatArn, "chat secret"),
   ]);
   const settings = readWorkerSettings(config, chatValue, region);
-  return { pool: openDatabase(deps, databaseValue, database), settings };
+  return {
+    pool: openDatabase(deps, databaseValue, database),
+    settings,
+    functionName: env.AWS_LAMBDA_FUNCTION_NAME ?? "TurnWorker",
+  };
 }
 
 /** The Lambda entry point. */

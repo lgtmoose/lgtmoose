@@ -32,6 +32,7 @@ import {
   type ModelProvider,
   type ModelSettings,
 } from "../model/index.js";
+import { METRIC_NAMES, type MetricSink } from "../metrics/index.js";
 import { createChannelPauses, createPauseSwitch } from "../pause/index.js";
 import { createDecide } from "../policy/index.js";
 import { createTurnQueue, type QueueOptions } from "../queue/index.js";
@@ -85,10 +86,13 @@ export interface WorkerSettings {
   readonly heartbeatMs: number;
 }
 
-/** Test seams: the parts that would reach Slack or the model provider. */
+/** Test seams: the parts that would reach Slack or the model provider, and where metrics go. */
 export interface ComposeOverrides {
   readonly slackCall?: SlackCall;
   readonly modelClient?: MessagesClient;
+  /** Where each answered turn's reply time and length go (NIC-1669). None without it. */
+  readonly metrics?: MetricSink;
+  readonly now?: () => number;
 }
 
 /** What a worker wake-up uses: the queue and how to run one turn. */
@@ -212,9 +216,26 @@ export function composeWorker(
     previewSettleMs: settings.previewSettleMs,
   };
 
+  const now = overrides.now ?? Date.now;
   return {
     leases: createTurnQueue(pool, settings.queue),
-    run: (job, interrupt) => runChatTurn(job, turnDeps, interrupt),
+    run: async (job, interrupt) => {
+      const startedAt = now();
+      const result = await runChatTurn(job, turnDeps, interrupt);
+      // An answered turn posted its reply just now (NIC-1669). Refusals and notices aren't counted:
+      // they don't wait on the model, so they would pull the reply time down.
+      if (result.kind === "answered") {
+        const at = now();
+        overrides.metrics?.({
+          [METRIC_NAMES.replySeconds]: {
+            value: (at - Date.parse(job.receivedAt)) / 1000,
+            unit: "Seconds",
+          },
+          [METRIC_NAMES.turnSeconds]: { value: (at - startedAt) / 1000, unit: "Seconds" },
+        });
+      }
+      return result;
+    },
     drive,
     turnDeps,
   };

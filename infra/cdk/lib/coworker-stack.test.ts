@@ -380,8 +380,31 @@ describe("the coworker stack", () => {
       Statistic: "Minimum",
       EvaluationPeriods: 3,
     });
-    // dead-letter, storage, 5 errors, 5xx, backlog
-    expect(alarms).toHaveLength(9);
+    // dead-letter, storage, 5 errors, 5xx, backlog, reply time, turn length
+    expect(alarms).toHaveLength(11);
+  });
+
+  it("alarms on the worker's own reply time and turn length metrics (NIC-1669)", () => {
+    const template = Template.fromStack(on.coworker!);
+    const workerId = Object.keys(template.findResources("AWS::Lambda::Function")).find((id) =>
+      id.startsWith("TurnWorker"),
+    );
+    expect(workerId).toBeDefined();
+    const own = { Namespace: "LGTMoose/Coworker", ExtendedStatistic: "p90", EvaluationPeriods: 3 };
+    const dimensions = [{ Name: "Function", Value: { Ref: workerId } }];
+    // caps.maxSeconds defaults to 120.
+    template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      ...own,
+      MetricName: "ReplySeconds",
+      Dimensions: dimensions,
+      Threshold: 180,
+    });
+    template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      ...own,
+      MetricName: "TurnSeconds",
+      Dimensions: dimensions,
+      Threshold: 96,
+    });
   });
 
   it("with alarms.email, every alarm notifies the coworker's own topic, subscribed to it", () => {

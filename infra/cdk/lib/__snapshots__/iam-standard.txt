@@ -375,6 +375,16 @@ Lgtmoose-Coworker/PruneScheduleC21FA58A ScheduleExpression "rate(1 day)"
 Lgtmoose-Coworker/PruneScheduleC21FA58A ScheduleExpressionTimezone "Etc/UTC"
 Lgtmoose-Coworker/PruneScheduleC21FA58A State "ENABLED"
 Lgtmoose-Coworker/PruneScheduleC21FA58A Target {"Arn":"⟪GetAtt:PruneFunctionF1224C8C.Arn⟫","RetryPolicy":{"MaximumEventAgeInSeconds":86400,"MaximumRetryAttempts":2},"RoleArn":"⟪GetAtt:SchedulerRoleForTarget7906dcF014C732.Arn⟫"}
+Lgtmoose-Coworker/ReplyTimeAlarm06EA68F5 AlarmDescription "For 15 minutes, a tenth of the coworker's answers took more than 180 seconds from the message to the reply: turns are waiting in the queue."
+Lgtmoose-Coworker/ReplyTimeAlarm06EA68F5 ComparisonOperator "GreaterThanThreshold"
+Lgtmoose-Coworker/ReplyTimeAlarm06EA68F5 Dimensions [{"Name":"Function","Value":"⟪Ref:TurnWorkerBFD12EDF⟫"}]
+Lgtmoose-Coworker/ReplyTimeAlarm06EA68F5 EvaluationPeriods 3
+Lgtmoose-Coworker/ReplyTimeAlarm06EA68F5 ExtendedStatistic "p90"
+Lgtmoose-Coworker/ReplyTimeAlarm06EA68F5 MetricName "ReplySeconds"
+Lgtmoose-Coworker/ReplyTimeAlarm06EA68F5 Namespace "LGTMoose/Coworker"
+Lgtmoose-Coworker/ReplyTimeAlarm06EA68F5 Period 300
+Lgtmoose-Coworker/ReplyTimeAlarm06EA68F5 Threshold 180
+Lgtmoose-Coworker/ReplyTimeAlarm06EA68F5 TreatMissingData "notBreaching"
 Lgtmoose-Coworker/SchedulerRoleForTarget7906dcDefaultPolicy5E2A938D Roles ["⟪Ref:SchedulerRoleForTarget7906dcF014C732⟫"]
 Lgtmoose-Coworker/SchedulerRoleForTarget7906dcF014C732 trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
 Lgtmoose-Coworker/SchedulerRoleForTarget7906dcF014C732 {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:PruneFunctionF1224C8C.Arn⟫","⟪GetAtt:PruneFunctionF1224C8C.Arn⟫:*"]}
@@ -438,6 +448,16 @@ Lgtmoose-Coworker/TurnDeadLetterQueue58BCF60B SqsManagedSseEnabled true
 Lgtmoose-Coworker/TurnDeadLetterQueue58BCF60B UpdateReplacePolicy "Delete"
 Lgtmoose-Coworker/TurnDeadLetterQueuePolicy56789A47 PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:TurnDeadLetterQueue58BCF60B.Arn⟫"}
 Lgtmoose-Coworker/TurnDeadLetterQueuePolicy56789A47 Queues ["⟪Ref:TurnDeadLetterQueue58BCF60B⟫"]
+Lgtmoose-Coworker/TurnLengthAlarm52964326 AlarmDescription "For 15 minutes, a tenth of the coworker's turns ran more than 96 seconds, close to caps.maxSeconds, where a turn is cut off: the model or a tool is slow."
+Lgtmoose-Coworker/TurnLengthAlarm52964326 ComparisonOperator "GreaterThanThreshold"
+Lgtmoose-Coworker/TurnLengthAlarm52964326 Dimensions [{"Name":"Function","Value":"⟪Ref:TurnWorkerBFD12EDF⟫"}]
+Lgtmoose-Coworker/TurnLengthAlarm52964326 EvaluationPeriods 3
+Lgtmoose-Coworker/TurnLengthAlarm52964326 ExtendedStatistic "p90"
+Lgtmoose-Coworker/TurnLengthAlarm52964326 MetricName "TurnSeconds"
+Lgtmoose-Coworker/TurnLengthAlarm52964326 Namespace "LGTMoose/Coworker"
+Lgtmoose-Coworker/TurnLengthAlarm52964326 Period 300
+Lgtmoose-Coworker/TurnLengthAlarm52964326 Threshold 96
+Lgtmoose-Coworker/TurnLengthAlarm52964326 TreatMissingData "notBreaching"
 Lgtmoose-Coworker/TurnQueueF39484FE DeletionPolicy "Delete"
 Lgtmoose-Coworker/TurnQueueF39484FE MessageRetentionPeriod 345600
 Lgtmoose-Coworker/TurnQueueF39484FE RedrivePolicy {"deadLetterTargetArn":"⟪GetAtt:TurnDeadLetterQueue58BCF60B.Arn⟫","maxReceiveCount":3}

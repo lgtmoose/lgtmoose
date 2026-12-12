@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { SlackCall } from "../chat/slack/index.js";
 import type { TurnJob } from "../contracts/index.js";
 import { createPersonStore } from "../identity/index.js";
+import type { MetricValue } from "../metrics/index.js";
 import type { MessagesClient } from "../model/index.js";
 import { createTurnQueue, runMigrations } from "../queue/index.js";
 import { wakeWorker } from "../turn/index.js";
@@ -171,14 +172,24 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
     await createTurnQueue(pool, settings.queue).enqueue(job, "Ev1");
     const slack = fakeSlack();
+    const metrics: Record<string, MetricValue>[] = [];
     const worker = composeWorker(pool, settings, {
       slackCall: slack.call,
       modelClient: fakeModel("Hello Ana"),
+      metrics: (written) => metrics.push({ ...written }),
     });
 
     await expect(
       wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 }),
     ).resolves.toBe("done");
+
+    // Its reply time and length (NIC-1669): the job arrived before the turn started.
+    expect(metrics).toHaveLength(1);
+    const { ReplySeconds: reply, TurnSeconds: turn } = metrics[0]!;
+    expect(reply?.unit).toBe("Seconds");
+    expect(turn?.unit).toBe("Seconds");
+    expect(turn!.value).toBeGreaterThanOrEqual(0);
+    expect(reply!.value).toBeGreaterThanOrEqual(turn!.value);
 
     const posted = slack.calls.filter((c) => c.method === "chat.postMessage");
     expect(posted).toHaveLength(1);
@@ -223,13 +234,20 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
         modelCalled = true;
         return stream(...args);
       }) as typeof stream;
-      const worker = composeWorker(pool, settings, { slackCall: slack.call, modelClient: model });
+      const metrics: unknown[] = [];
+      const worker = composeWorker(pool, settings, {
+        slackCall: slack.call,
+        modelClient: model,
+        metrics: (written) => metrics.push(written),
+      });
 
       await expect(
         wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 }),
       ).resolves.toBe("done");
 
       expect(modelCalled).toBe(false);
+      // A refusal doesn't count toward reply time (NIC-1669).
+      expect(metrics).toEqual([]);
       expect(slack.calls.map((c) => c.method)).not.toContain("conversations.replies");
       const posted = slack.calls.filter((c) => c.method === "chat.postMessage");
       expect(posted).toHaveLength(1);
