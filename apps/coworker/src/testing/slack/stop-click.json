@@ -1,0 +1,64 @@
+{
+  "path": "/slack/interactions",
+  "form": {
+    "payload": {
+      "type": "block_actions",
+      "user": {
+        "id": "U0ASKER",
+        "username": "asker",
+        "name": "asker",
+        "team_id": "T0COWORK"
+      },
+      "api_app_id": "A0COWORK",
+      "token": "verification-token-unused",
+      "container": {
+        "type": "message",
+        "message_ts": "1767517201.000700",
+        "channel_id": "C0GENERAL",
+        "is_ephemeral": false,
+        "thread_ts": "1767517200.000100"
+      },
+      "trigger_id": "1111111111.222222222.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "team": {
+        "id": "T0COWORK",
+        "domain": "cowork-test"
+      },
+      "enterprise": null,
+      "is_enterprise_install": false,
+      "channel": {
+        "id": "C0GENERAL",
+        "name": "general"
+      },
+      "message": {
+        "user": "U0BOT",
+        "type": "message",
+        "ts": "1767517201.000700",
+        "bot_id": "B0COWORK",
+        "app_id": "A0COWORK",
+        "text": "Working on it\u2026",
+        "team": "T0COWORK",
+        "thread_ts": "1767517200.000100",
+        "parent_user_id": "U0ASKER"
+      },
+      "state": {
+        "values": {}
+      },
+      "response_url": "https://hooks.slack.com/actions/T0COWORK/1/abc",
+      "actions": [
+        {
+          "action_id": "coworker_stop",
+          "block_id": "stop",
+          "text": {
+            "type": "plain_text",
+            "text": "Stop",
+            "emoji": true
+          },
+          "value": "1767517200.000100",
+          "style": "danger",
+          "type": "button",
+          "action_ts": "1767517202.000800"
+        }
+      ]
+    }
+  }
+}

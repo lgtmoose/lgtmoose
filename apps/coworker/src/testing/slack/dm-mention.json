@@ -1,0 +1,55 @@
+{
+  "path": "/slack/events",
+  "json": {
+    "token": "verification-token-unused",
+    "team_id": "T0COWORK",
+    "context_team_id": "T0COWORK",
+    "context_enterprise_id": null,
+    "api_app_id": "A0COWORK",
+    "event": {
+      "client_msg_id": "7f5e3d80-2c20-4e70-9f20-3b4c5d6e7f80",
+      "type": "app_mention",
+      "text": "<@U0BOT> how many covers on Friday?",
+      "user": "U0ASKER",
+      "ts": "1767517320.000300",
+      "blocks": [
+        {
+          "type": "rich_text",
+          "block_id": "b1",
+          "elements": [
+            {
+              "type": "rich_text_section",
+              "elements": [
+                {
+                  "type": "user",
+                  "user_id": "U0BOT"
+                },
+                {
+                  "type": "text",
+                  "text": " how many covers on Friday?"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "team": "T0COWORK",
+      "channel": "D0ASKER",
+      "event_ts": "1767517320.000300"
+    },
+    "type": "event_callback",
+    "event_id": "Ev0DM2",
+    "event_time": 1767517320,
+    "authorizations": [
+      {
+        "enterprise_id": null,
+        "team_id": "T0COWORK",
+        "user_id": "U0BOT",
+        "is_bot": true,
+        "is_enterprise_install": false
+      }
+    ],
+    "is_ext_shared_channel": false,
+    "event_context": "4-eyJldCI6ImFwcF9tZW50aW9uIn0"
+  }
+}
