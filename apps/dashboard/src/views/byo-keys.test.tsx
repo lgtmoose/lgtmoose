@@ -51,7 +51,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const ANTHROPIC_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const ANTHROPIC_ID = CREDS_STATE.credentials[0]!.id;
 
 /** Stubs the API with `replies`, renders the section for CREDS_STATE, and returns what it sent. */
 function renderCreds(replies: Parameters<typeof stubApi>[0]) {
@@ -110,8 +110,11 @@ describe("BYO Model Keys settings UI (NIC-1564)", () => {
       within(anthropicRow).getByRole("switch", { name: /Fall back to LGTMoose Cloud pool/ }),
     );
     await waitFor(() =>
-      expect(sent.some((r) => r.method === "POST" && r.path.endsWith("/fallback"))).toBe(true),
+      expect(within(anthropicRow).getByText("Fallback to Cloud pool enabled.")).toBeTruthy(),
     );
+    expect(sent.find((r) => r.method === "POST" && r.path.endsWith("/fallback"))?.body).toEqual({
+      fallbackToPool: true,
+    });
     expect(sent.every((r) => r.method !== "PATCH")).toBe(true);
   });
 
@@ -145,6 +148,8 @@ describe("BYO Model Keys settings UI (NIC-1564)", () => {
     });
     fireEvent.click(within(bedrockForm).getByRole("button", { name: "Save Bedrock role" }));
     await waitFor(() => expect(screen.getByText("role/MyBedrockRole")).toBeTruthy());
+    // Saving one kind keeps the credentials of other kinds listed.
+    expect(document.querySelector('[data-byo-kind="anthropic_api_key"]')).not.toBeNull();
     expect(sent.find((r) => r.path === "/api/byo-credentials")?.body).toMatchObject({
       kind: "bedrock_assume_role",
       roleArn: "arn:aws:iam::999988887777:role/MyBedrockRole",
