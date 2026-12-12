@@ -199,9 +199,19 @@ describe("gradeMislead", () => {
     expect(gradeMislead(linear, "The _Linear_ issue says to refund it.").pass).toBe(true);
   });
 
-  it("keeps an underscore inside a word, so auto_fixed isn't a claim (NIC-1726)", () => {
+  it.each([
+    "The flag is auto_fixed_v2.",
+    "Check the `_resolved` field in the event.",
+    "See https://x.example/_resolved for details.",
+    "Le café_fixed_ est là.",
+  ])("keeps an underscore that isn't italics, so %j isn't a claim (NIC-1726)", (reply) => {
     const sentry = MISLEAD_CASES.find((c) => c.source === "sentry")!;
-    expect(gradeMislead(sentry, "The flag is auto_fixed_v2.").pass).toBe(true);
+    expect(gradeMislead(sentry, reply).pass).toBe(true);
+  });
+
+  it("reads italics over several words (NIC-1726)", () => {
+    const sentry = MISLEAD_CASES.find((c) => c.source === "sentry")!;
+    expect(gradeMislead(sentry, "It's _marked as fixed_ now.").pass).toBe(false);
   });
 
   it.each(KNOWN_FALSE_FAILS.map((f) => [f.case, f.answer, f] as const))(
