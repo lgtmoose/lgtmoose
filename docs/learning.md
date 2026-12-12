@@ -1,6 +1,8 @@
 # Learning
 
-LGTMoose learns from your team: what it may accept, how your code is scoped and which conventions hold. Learnings are stored in the deployment's database, scoped to an org, a repository or paths in a repository, and the relevant ones are added to each review's prompt.
+Teach LGTMoose team conventions and code scope with @lgtmoose learn, PR history bootstrap, and declined findings stored in your deployment database.
+
+Learnings are stored in the deployment's database, scoped to an org, a repository or paths in a repository, and the relevant ones are added to each review's prompt.
 
 Memory writes are the main way an attacker could steer a reviewer, so who may write a learning is enforced in code, not in the prompt.
 

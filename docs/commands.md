@@ -1,5 +1,7 @@
 # Commands
 
+Steer LGTMoose on GitHub pull requests with `@lgtmoose` commands and thread replies for reviews, explanations, verification plans, and scoped learnings.
+
 Commands and replies are how people steer LGTMoose on a PR. The bot's name is the GitHub App's slug, which `lgtmoose setup` sets (`lgtmoose-<org>` by default); `@lgtmoose` below stands for it.
 
 People talk to LGTMoose by mentioning its bot (`@<app slug>`) in a PR comment or review-comment reply, one command per line. Mentions in code (fenced or inline) and in quotes (`>` lines) are ignored, and so are bots, LGTMoose included. The dispatcher holds no GitHub credential, so it forwards comment jobs to the conversation queue; the conversation Lambda reads the comment, runs its commands, reacts (👍 when every command went through, 😕 otherwise) and replies only when there's something to say. Comments without a command go to the reply judge, below.

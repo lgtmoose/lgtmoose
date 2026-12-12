@@ -1,5 +1,7 @@
 # Access: reviews on each person's own credentials
 
+Review pull requests on each author's own stored model credentials, and configure the access gate for missing credentials, forks, bots, and limits.
+
 With a provider marked `credentials: "personal"`, LGTMoose reviews each person's pull requests on their own credential, and a person who hasn't added one doesn't get a review. Their pull request says so, and says how to add one. This page covers that gate: what it decides, what the pull request shows, the `access` settings, and how to roll it out. [Providers and auth](credentials.md) covers storing the credentials themselves.
 
 A deployment without personal providers has no gate: every pull request is reviewed on the shared providers, as before. A deployment can also have only personal providers, with no shared one: the gate then decides everything, and every review, reply judgement, explain and verification runs on the pull request author's credentials or doesn't run.

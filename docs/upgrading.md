@@ -1,5 +1,7 @@
 # Upgrading
 
+Upgrade a self-hosted LGTMoose AWS deployment from git or a published release tag while preserving your config, GitHub App, secrets, and credentials.
+
 LGTMoose hasn't cut a release yet: you upgrade your checkout and deploy it again. Once releases exist, you can also check out a release's tag and deploy its published images (see [Releasing](releasing.md)); `deploy` warns when your checkout is older than the latest release.
 
 ```bash

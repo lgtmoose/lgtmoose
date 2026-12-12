@@ -1,5 +1,7 @@
 # Architecture
 
+How LGTMoose separates GitHub credentials and deterministic review decisions from sandboxed AI model tasks across AWS Lambda, Fargate, and Postgres.
+
 ## Core rule
 
 The model only reads repo files and returns findings as JSON. Plain code does everything else: holding the GitHub token, posting, labels, the review decision, memory writes and bookkeeping. The sandbox that runs the model holds one short-lived model credential and can reach only that vendor's API.

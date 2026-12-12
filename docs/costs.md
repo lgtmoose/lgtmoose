@@ -1,5 +1,7 @@
 # Costs
 
+Understand AWS infrastructure and model token costs when self-hosting LGTMoose in your own account, plus profile estimates and tuning options.
+
 LGTMoose runs in your AWS account, so you pay AWS for what it deploys, and your model vendors for what the reviews use. There's no LGTMoose service to pay for. This page lists what costs money, an estimate for each profile, and what you can change.
 
 ## Always on

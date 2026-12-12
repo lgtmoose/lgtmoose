@@ -1,6 +1,6 @@
 # Evals
 
-Runs the review pipeline (the one behind `lgtmoose review --dry-run`) on fixtures and scores what it would post.
+Evaluate LGTMoose's review pipeline on pull request fixtures locally with `lgtmoose review --dry-run` scoring, recall gates, and provider matrices.
 
 ## Fixtures
 

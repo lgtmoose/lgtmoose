@@ -1,10 +1,8 @@
 # docker compose
 
-LGTMoose on one host, without AWS: a gateway, one or more runners, an egress proxy, Postgres and
-optionally the dashboard, in
-[deploy/compose/compose.yaml](https://github.com/lgtmoose/lgtmoose/blob/main/deploy/compose/compose.yaml). Reviews behave as on AWS. The
-same code runs, with Postgres in place of SQS, S3 and Step Functions, and one Docker container
-per batch in place of a Fargate task.
+Self-host LGTMoose on a single Docker Compose host without AWS, running the gateway, runners, egress proxy, Postgres, and optional dashboard locally.
+
+This setup lives in [deploy/compose/compose.yaml](https://github.com/lgtmoose/lgtmoose/blob/main/deploy/compose/compose.yaml). Reviews behave as on AWS: the same code runs, with Postgres in place of SQS, S3 and Step Functions, and one Docker container per batch in place of a Fargate task.
 
 Read [The Docker socket](#the-docker-socket) before you run it.
 

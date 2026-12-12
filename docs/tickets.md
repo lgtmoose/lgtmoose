@@ -1,5 +1,7 @@
 # Ticket coverage
 
+Check pull requests against referenced Linear tickets and display a Ticket coverage table in each LGTMoose review summary comment automatically.
+
 With a ticket provider set up, each review checks the pull request against the tickets it names and adds a **Ticket coverage** table to the summary comment. Only Linear is built so far. Without a provider, reviews work as before and the table is left out.
 
 ## Turning it on

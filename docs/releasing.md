@@ -1,8 +1,8 @@
 # Releasing
 
-LGTMoose has one version, the `lgtmoose` package's (`apps/cli/package.json`). A release is a
-`v<version>` tag, the control, egress proxy, sandbox and verify runner images published to GHCR, and a GitHub
-release that lists each image's digest. No release has been cut yet.
+How LGTMoose versions changesets, tags releases, and publishes control, egress proxy, sandbox, and verify-runner container images to GitHub Packages.
+
+LGTMoose has one version, the `lgtmoose` package's (`apps/cli/package.json`). A release is a `v<version>` tag, the control, egress proxy, sandbox and verify runner images published to GHCR, and a GitHub release that lists each image's digest. No release has been cut yet.
 
 ## How changes become a release
 

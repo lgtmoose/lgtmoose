@@ -1,5 +1,7 @@
 # Security
 
+Security architecture for LGTMoose: untrusted code stays inside sandbox tasks while plain host code holds every GitHub token and review decision.
+
 LGTMoose reads untrusted text (pull requests, comments, code) with a model, and holds credentials that can write to GitHub. It rests on one rule: the model only reads and returns JSON; plain code holds every credential and makes every decision.
 
 - **[SECURITY.md](https://github.com/lgtmoose/lgtmoose/blob/main/SECURITY.md)** is the security policy: how to report a vulnerability, what's in scope, and the threat model. The threat model lists each threat with the control that handles it and the tests that prove it, and the risks that remain.

@@ -1,5 +1,7 @@
 # Providers: vendor terms for plan credentials and bot approvals
 
+Summary of Anthropic, OpenAI, Grok Build, and GitHub terms for plan credentials, automated review seats, and App approvals on protected branches.
+
 This page records what each vendor's own documentation and terms say about running LGTMoose on a plan (subscription) credential. It also covers whether a GitHub App's approval counts towards required reviews. It answers the questions in NIC-820 and backs the warning `lgtmoose auth` shows before storing a plan credential.
 
 This is not legal advice. Terms change often. Where the sources are silent or ambiguous, this page says so rather than guessing. Check the linked pages before you rely on any of this.
