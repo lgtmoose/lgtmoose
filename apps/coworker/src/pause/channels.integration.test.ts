@@ -32,7 +32,7 @@ describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-
     await dropTestDatabase(adminUrl ?? "", database);
   });
 
-  it("pauses a channel made public after it answered there, until an admin allows it", async () => {
+  it("pauses a channel made public after it was asked there, until an admin allows it", async () => {
     const pauses = createChannelPauses(pool);
     expect(await pauses.observe("C1", "private")).toBe(false);
     expect(await pauses.observe("C1", "private")).toBe(false);

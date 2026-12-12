@@ -13,9 +13,10 @@ export const pauses = pgTable("coworker_pauses", {
 
 /**
  * What the coworker last saw of each channel it was asked in (NIC-1673): whether it was private,
- * and whether it is paused there. A channel it answered in while private and later finds public
- * is paused, because earlier answers there were written for the people who were in it. An admin
- * turns it back on there with `/coworker allow`.
+ * and whether it is paused there. A channel it was asked in while private and later finds public
+ * is paused, because answers there may have been written for the people who were in it. This
+ * counts every question that reached the channel check, including ones it then refused, so it can
+ * pause a channel it never answered in. An admin turns it back on there with `/coworker allow`.
  */
 export const channelStates = pgTable("coworker_channel_states", {
   channelId: text().primaryKey(),

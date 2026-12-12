@@ -134,7 +134,7 @@ export function composeWorker(
   const readChannel = slackChannel(call);
   const channelPauses = createChannelPauses(pool);
   // The channel as Slack shows it now, and whether the coworker is paused there: one made public
-  // after it answered there while private is paused from this question (NIC-1673).
+  // after it was asked there while private is paused from this question (NIC-1673).
   const channelState = async (channelId: string) => {
     const channel = await readChannel(channelId);
     return {
