@@ -8629,7 +8629,7 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       });
       expect(summary(h)).toContain(WAIT);
       expect(summary(h)).toMatch(
-        /One starts shortly unless automatic reviews are paused; you can also (comment `@[a-z0-9-]+ full review`|ask for a full review)\./,
+        /LGTMoose queues one automatically unless reviews are paused; if none starts, (comment `@[a-z0-9-]+ full review`|ask for a full review)\./,
       );
 
       // A claims-only run on that head reviewed no code: it doesn't approve either.

@@ -318,13 +318,15 @@ export function drizzleReconcileStore(
             ),
           )
           .orderBy(reviewRuns.pullRequestId, desc(runOrder));
+        // `approve_disabled` (`gate.approve: false`) comes with every decision there: it isn't
+        // another hold on the approval.
+        const holdsOf = (holds: string[]) => holds.filter((hold) => hold !== "approve_disabled");
         const held = newest.filter(
           (row) =>
             row.status === "succeeded" &&
             row.pausedAt === null &&
             row.holds !== null &&
-            row.holds.length === 1 &&
-            row.holds[0] === "full_review_required",
+            holdsOf(row.holds).join() === "full_review_required",
         );
         if (held.length === 0) return new Map();
         // A first or full review at the head, whatever became of it (failed, or stopped by a spend

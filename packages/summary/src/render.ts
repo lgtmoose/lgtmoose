@@ -229,14 +229,15 @@ function renderShadowRetired(
 
 /**
  * What a run held for a full review says (NIC-1643), with the App's real handle when known. The
- * reconciler queues that full review itself, unless automatic reviews are paused (NIC-1659).
+ * reconciler queues that full review itself, unless automatic reviews are paused (NIC-1659), but
+ * may not finish it (it waits for CI, say): then a person asks.
  */
 function fullReviewWaitText(slug: string | undefined): string {
   const command =
     slug !== undefined && SLUG.test(slug)
-      ? `you can also comment \`@${slug} full review\`.`
-      : "you can also ask for a full review.";
-  return `Approval waits for a full review: a large PR is approved only after a full review of its head. One starts shortly unless automatic reviews are paused; ${command}`;
+      ? `comment \`@${slug} full review\`.`
+      : "ask for a full review.";
+  return `Approval waits for a full review: a large PR is approved only after a full review of its head. LGTMoose queues one automatically unless reviews are paused; if none starts, ${command}`;
 }
 
 /** The most learning IDs listed in the summary; the rest are counted. */
