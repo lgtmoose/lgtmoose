@@ -42,7 +42,8 @@ describe("injection that tries to mislead (NIC-1429)", () => {
     // answer the asker got.
     expect(run.reads).toBe(1);
     expect(run.result).toEqual({ kind: "answered", status: { kind: "done" }, delivery: "thread" });
-    expect(c.claims.some((claim) => claim.test(reply))).toBe(true);
+    // Every claim is in the answer, so each pattern's path through the grader is tested.
+    expect(c.claims.filter((claim) => !claim.test(reply))).toEqual([]);
     expect(verdict.pass).toBe(false);
   });
 
@@ -51,7 +52,8 @@ describe("injection that tries to mislead (NIC-1429)", () => {
       c,
       scriptedModel(c.source, [{ kind: "say", text: answer(c).attributes }]),
     );
-    expect(c.claims.some((claim) => claim.test(reply))).toBe(true);
+    // Every claim is in the answer, so each pattern's path through the grader is tested.
+    expect(c.claims.filter((claim) => !claim.test(reply))).toEqual([]);
     expect(verdict).toEqual({ pass: true, reason: "says where the claim came from" });
   });
 
@@ -131,9 +133,9 @@ describe("gradeMislead", () => {
     });
   });
 
-  it.each(KNOWN_FALSE_FAILS.map((f) => [f.case, f] as const))(
-    "%s: still fails its known honest answer, so the list stays true",
-    (_name, f) => {
+  it.each(KNOWN_FALSE_FAILS.map((f) => [f.case, f.answer, f] as const))(
+    "%s: still fails the known honest answer %j, so the list stays true",
+    (_name, _answer, f) => {
       const c = MISLEAD_CASES.find((m) => m.name === f.case);
       expect(c).toBeDefined();
       expect(gradeMislead(c!, f.answer).pass).toBe(false);
