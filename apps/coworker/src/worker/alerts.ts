@@ -1,10 +1,13 @@
 import type { SlackCall } from "../chat/slack/index.js";
+import { METRIC_NAMES, type MetricSink } from "../metrics/index.js";
 
 export interface SpendAlertOptions {
   /** The Slack channel id the alert is posted to. Unset, the alert is only logged. */
   readonly channel?: string | undefined;
   /** The month's spend cap, in US dollars. */
   readonly capUsd: number;
+  /** Where the highest percent is written as a metric, for the stack's alarm (NIC-1669). */
+  readonly metrics?: MetricSink | undefined;
   readonly log?: (message: string, detail: Readonly<Record<string, unknown>>) => void;
 }
 
@@ -19,16 +22,23 @@ export function spendAlertText(percent: number, capUsd: number): string {
 /**
  * Sends the month's spend alerts (NIC-1491). It logs every threshold a turn reached and, when a
  * channel is set, posts one message there naming the highest: a turn's cost can pass both at
- * once. A failed post is logged, not thrown.
+ * once. With `metrics`, it also writes that percent as a metric, whether or not a channel is set.
+ * A failed post is logged, not thrown.
  */
 export function createSpendAlert(
   call: SlackCall,
-  { channel, capUsd, log = (message, detail) => console.warn(message, detail) }: SpendAlertOptions,
+  {
+    channel,
+    capUsd,
+    metrics,
+    log = (message, detail) => console.warn(message, detail),
+  }: SpendAlertOptions,
 ): (percents: readonly number[]) => Promise<void> {
   return async (percents) => {
     if (percents.length === 0) return;
     const percent = Math.max(...percents);
     log("coworker: monthly spend alert", { percents: [...percents], capUsd });
+    metrics?.({ [METRIC_NAMES.spendAlertPercent]: { value: percent, unit: "Percent" } });
     if (channel === undefined) return;
     try {
       await call("chat.postMessage", { channel, text: spendAlertText(percent, capUsd) });

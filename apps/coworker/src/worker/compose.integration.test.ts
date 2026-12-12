@@ -184,12 +184,20 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     ).resolves.toBe("done");
 
     // Its reply time and length (NIC-1669): the job arrived before the turn started.
-    expect(metrics).toHaveLength(1);
-    const { ReplySeconds: reply, TurnSeconds: turn } = metrics[0]!;
+    const replies = metrics.filter((m) => "ReplySeconds" in m);
+    expect(replies).toHaveLength(1);
+    const { ReplySeconds: reply, TurnSeconds: turn } = replies[0]!;
     expect(reply?.unit).toBe("Seconds");
     expect(turn?.unit).toBe("Seconds");
     expect(turn!.value).toBeGreaterThanOrEqual(0);
     expect(reply!.value).toBeGreaterThanOrEqual(turn!.value);
+    // Depth is read after each look for turns: the only turn was started, so none wait.
+    const depths = metrics.filter((m) => "QueuedTurns" in m);
+    expect(depths.length).toBeGreaterThanOrEqual(1);
+    expect(depths[0]).toEqual({
+      QueuedTurns: { value: 0, unit: "Count" },
+      OldestQueuedSeconds: { value: 0, unit: "Seconds" },
+    });
 
     const posted = slack.calls.filter((c) => c.method === "chat.postMessage");
     expect(posted).toHaveLength(1);
@@ -234,11 +242,11 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
         modelCalled = true;
         return stream(...args);
       }) as typeof stream;
-      const metrics: unknown[] = [];
+      const metrics: Record<string, MetricValue>[] = [];
       const worker = composeWorker(pool, settings, {
         slackCall: slack.call,
         modelClient: model,
-        metrics: (written) => metrics.push(written),
+        metrics: (written) => metrics.push({ ...written }),
       });
 
       await expect(
@@ -247,7 +255,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
 
       expect(modelCalled).toBe(false);
       // A refusal doesn't count toward reply time (NIC-1669).
-      expect(metrics).toEqual([]);
+      expect(metrics.filter((m) => "ReplySeconds" in m)).toEqual([]);
       expect(slack.calls.map((c) => c.method)).not.toContain("conversations.replies");
       const posted = slack.calls.filter((c) => c.method === "chat.postMessage");
       expect(posted).toHaveLength(1);

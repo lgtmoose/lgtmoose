@@ -172,6 +172,44 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect(results.flatMap((result) => result.waiting).length).toBeGreaterThan(0);
   });
 
+  it("counts the turns waiting to start and how long the oldest has waited (NIC-1669)", async () => {
+    expect(await queue.depth()).toEqual({ due: 0, oldestSeconds: 0 });
+    for (const [index, thread] of ["1", "2", "3"].entries()) {
+      await queue.enqueue(turn(`m${thread}`, index, { threadId: thread }), `Ev${thread}`);
+    }
+    // A stop isn't a turn, and a turn waiting out its retry delay isn't due yet.
+    await queue.enqueue({ ...turn("m1", 9), kind: "stop" }, "click:1");
+    await pool.query(
+      `update coworker_turn_jobs set enqueued_at = now() - interval '90 seconds'
+       where message_id = 'm1' and kind = 'turn'`,
+    );
+    await pool.query(
+      `update coworker_turn_jobs set run_after = now() + interval '1 hour' where message_id = 'm3'`,
+    );
+    const before = await queue.depth();
+    expect(before.due).toBe(2);
+    expect(before.oldestSeconds).toBeGreaterThanOrEqual(90);
+    expect(before.oldestSeconds).toBeLessThan(120);
+
+    // The cap starts two; nothing due is left waiting.
+    expect((await queue.schedule()).started).toHaveLength(2);
+    expect(await queue.depth()).toEqual({ due: 0, oldestSeconds: 0 });
+  });
+
+  it("counts a turn left waiting at the workspace's cap (NIC-1669)", async () => {
+    for (const [index, thread] of ["1", "2", "3"].entries()) {
+      await queue.enqueue(turn(`m${thread}`, index, { threadId: thread }), `Ev${thread}`);
+    }
+    await pool.query(
+      `update coworker_turn_jobs set enqueued_at = now() - interval '90 seconds'
+       where message_id = 'm3'`,
+    );
+    expect((await queue.schedule()).started).toHaveLength(2);
+    const waiting = await queue.depth();
+    expect(waiting.due).toBe(1);
+    expect(waiting.oldestSeconds).toBeGreaterThanOrEqual(90);
+  });
+
   it("serializes schedulers: one waits while another holds the schedule lock", async () => {
     const holder = await pool.connect();
     try {

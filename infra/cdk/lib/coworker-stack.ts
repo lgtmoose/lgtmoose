@@ -75,7 +75,14 @@ const COWORKER_METRICS = {
   namespace: "LGTMoose/Coworker",
   replySeconds: "ReplySeconds",
   turnSeconds: "TurnSeconds",
+  oldestQueuedSeconds: "OldestQueuedSeconds",
+  spendAlertPercent: "SpendAlertPercent",
 } as const;
+/**
+ * The spend alert percent that pages (`SPEND_ALERT_PERCENTS` in apps/coworker/src/model/spend.ts):
+ * the last alert before the monthly cap, where the coworker refuses new questions.
+ */
+const SPEND_PAGE_PERCENT = 90;
 /** How much longer than the turn time cap a reply may take, at the 90th percentile, before it alarms. */
 const REPLY_TIME_MARGIN_SECONDS = 60;
 /** The share of the turn time cap that turns may run, at the 90th percentile, before it alarms. */
@@ -542,7 +549,8 @@ export class CoworkerStack extends Stack {
    * dead-letter alarm does, except the backlog, which needs a sustained problem. Reply time and turn
    * length come from the worker's own metrics (NIC-1669), since one worker run can answer several
    * turns. Each alarms on the 90th percentile of answered turns in three 5-minute periods in a row;
-   * with only a few turns in a period, that is close to the slowest one.
+   * with only a few turns in a period, that is close to the slowest one. The worker's metrics also
+   * page on turns waiting in Postgres and on spend near the monthly cap.
    */
   private addAlarms(parts: {
     functions: Record<string, IFunction>;
@@ -611,6 +619,28 @@ export class CoworkerStack extends Stack {
       threshold: parts.maxSeconds * TURN_LENGTH_SHARE,
       comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
       evaluationPeriods: 3,
+      treatMissingData: TreatMissingData.NOT_BREACHING,
+    });
+    // Each time the worker looks for turns it writes how long the oldest turn that could start has
+    // waited in Postgres since it was first queued. Waiting longer than a turn may run, for 15
+    // minutes, means turns don't start: the workspace's turn limit is too low for its traffic, or
+    // the worker is short of capacity.
+    new Alarm(this, "TurnQueueWaitAlarm", {
+      alarmDescription: `In three 5-minute periods in a row, a turn the coworker could start had been queued more than ${String(parts.maxSeconds + REPLY_TIME_MARGIN_SECONDS)} seconds, counted from its first try: the turn limit is too low for the traffic, or the worker is short of capacity.`,
+      metric: workerMetric(COWORKER_METRICS.oldestQueuedSeconds).with({ statistic: "Maximum" }),
+      threshold: parts.maxSeconds + REPLY_TIME_MARGIN_SECONDS,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+      evaluationPeriods: 3,
+      treatMissingData: TreatMissingData.NOT_BREACHING,
+    });
+    // The worker writes the highest percent of the monthly cap a turn's spend passed, when a turn
+    // first passes an alert's percent in a month.
+    new Alarm(this, "SpendNearCapAlarm", {
+      alarmDescription: `The coworker has spent ${String(SPEND_PAGE_PERCENT)}% of this month's spending limit. At the limit it refuses new questions until next month, unless an admin raises it.`,
+      metric: workerMetric(COWORKER_METRICS.spendAlertPercent).with({ statistic: "Maximum" }),
+      threshold: SPEND_PAGE_PERCENT,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      evaluationPeriods: 1,
       treatMissingData: TreatMissingData.NOT_BREACHING,
     });
   }

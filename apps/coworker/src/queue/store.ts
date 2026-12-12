@@ -27,6 +27,14 @@ export interface StartedTurn {
 /** One start of a turn: its id and which start it is. */
 export type TurnStart = Pick<StartedTurn, "id" | "attempt">;
 
+/** The turns waiting to start (`depth`, NIC-1669). */
+export interface QueueDepth {
+  /** Turns queued and due: not waiting out a retry's backoff. */
+  readonly due: number;
+  /** Seconds the longest-waiting due turn has been queued, or 0 with none. */
+  readonly oldestSeconds: number;
+}
+
 export interface ScheduleResult {
   readonly started: readonly StartedTurn[];
   /** Turns left queued because their workspace is at its cap. */
@@ -227,6 +235,22 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
         [turn.id, options.maxAttempts, options.retryAfterSeconds, turn.attempt],
       );
       return result.rowCount === 1;
+    },
+
+    /**
+     * How many turns wait to start, and how long the oldest has waited since it was first queued
+     * (NIC-1669): a retried turn counts from its first try. Only turns that are due count: one waiting out a retry's backoff isn't held up.
+     * A stop job is quick and isn't counted.
+     */
+    async depth(): Promise<QueueDepth> {
+      const { rows } = await pool.query<{ due: string; oldest_seconds: number | null }>(
+        `select count(*) as due,
+           extract(epoch from now() - min(enqueued_at))::float8 as oldest_seconds
+         from coworker_turn_jobs
+         where state = 'queued' and kind = 'turn' and run_after <= now()`,
+      );
+      const row = rows[0];
+      return { due: Number(row?.due ?? 0), oldestSeconds: Math.max(0, row?.oldest_seconds ?? 0) };
     },
   };
 

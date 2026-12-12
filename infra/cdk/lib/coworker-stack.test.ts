@@ -380,8 +380,8 @@ describe("the coworker stack", () => {
       Statistic: "Minimum",
       EvaluationPeriods: 3,
     });
-    // dead-letter, storage, 5 errors, 5xx, backlog, reply time, turn length
-    expect(alarms).toHaveLength(11);
+    // dead-letter, storage, 5 errors, 5xx, backlog, reply time, turn length, queue wait, spend
+    expect(alarms).toHaveLength(13);
   });
 
   it("alarms on the worker's own reply time and turn length metrics (NIC-1669)", () => {
@@ -404,6 +404,34 @@ describe("the coworker stack", () => {
       MetricName: "TurnSeconds",
       Dimensions: dimensions,
       Threshold: 96,
+    });
+  });
+
+  it("alarms on turns waiting in Postgres and on spend near the monthly cap (NIC-1669)", () => {
+    const template = Template.fromStack(on.coworker!);
+    const workerId = Object.keys(template.findResources("AWS::Lambda::Function")).find((id) =>
+      id.startsWith("TurnWorker"),
+    );
+    const own = {
+      Namespace: "LGTMoose/Coworker",
+      Statistic: "Maximum",
+      Dimensions: [{ Name: "Function", Value: { Ref: workerId } }],
+    };
+    template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      ...own,
+      MetricName: "OldestQueuedSeconds",
+      Threshold: 180,
+      ComparisonOperator: "GreaterThanThreshold",
+      EvaluationPeriods: 3,
+      TreatMissingData: "notBreaching",
+    });
+    template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      ...own,
+      MetricName: "SpendAlertPercent",
+      Threshold: 90,
+      ComparisonOperator: "GreaterThanOrEqualToThreshold",
+      EvaluationPeriods: 1,
+      TreatMissingData: "notBreaching",
     });
   });
 

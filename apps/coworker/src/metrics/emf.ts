@@ -7,9 +7,15 @@ export const METRIC_NAMES = {
   replySeconds: "ReplySeconds",
   /** Seconds one turn ran, from the worker starting it to its reply being posted. */
   turnSeconds: "TurnSeconds",
+  /** Turns queued and due, read each time the worker looks for turns to start. */
+  queuedTurns: "QueuedTurns",
+  /** Seconds the longest-waiting due turn has been queued, read with `QueuedTurns`. */
+  oldestQueuedSeconds: "OldestQueuedSeconds",
+  /** The highest share of the monthly cap the month's spend first reached, at a spend alert. */
+  spendAlertPercent: "SpendAlertPercent",
 } as const;
 
-export type MetricUnit = "Seconds" | "Count";
+export type MetricUnit = "Seconds" | "Count" | "Percent";
 
 export interface MetricValue {
   readonly value: number;

@@ -391,6 +391,16 @@ Lgtmoose-Coworker/SchedulerRoleForTarget7906dcF014C732 {"Action":"lambda:InvokeF
 Lgtmoose-Coworker/SchedulerRoleForTarget90107fD54805C5 trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
 Lgtmoose-Coworker/SchedulerRoleForTarget90107fD54805C5 {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:SummaryFunctionF741E427.Arn⟫","⟪GetAtt:SummaryFunctionF741E427.Arn⟫:*"]}
 Lgtmoose-Coworker/SchedulerRoleForTarget90107fDefaultPolicy10E3541C Roles ["⟪Ref:SchedulerRoleForTarget90107fD54805C5⟫"]
+Lgtmoose-Coworker/SpendNearCapAlarmAD635291 AlarmDescription "The coworker has spent 90% of this month's spending limit. At the limit it refuses new questions until next month, unless an admin raises it."
+Lgtmoose-Coworker/SpendNearCapAlarmAD635291 ComparisonOperator "GreaterThanOrEqualToThreshold"
+Lgtmoose-Coworker/SpendNearCapAlarmAD635291 Dimensions [{"Name":"Function","Value":"⟪Ref:TurnWorkerBFD12EDF⟫"}]
+Lgtmoose-Coworker/SpendNearCapAlarmAD635291 EvaluationPeriods 1
+Lgtmoose-Coworker/SpendNearCapAlarmAD635291 MetricName "SpendAlertPercent"
+Lgtmoose-Coworker/SpendNearCapAlarmAD635291 Namespace "LGTMoose/Coworker"
+Lgtmoose-Coworker/SpendNearCapAlarmAD635291 Period 300
+Lgtmoose-Coworker/SpendNearCapAlarmAD635291 Statistic "Maximum"
+Lgtmoose-Coworker/SpendNearCapAlarmAD635291 Threshold 90
+Lgtmoose-Coworker/SpendNearCapAlarmAD635291 TreatMissingData "notBreaching"
 Lgtmoose-Coworker/SummaryErrorAlarm5723EA38 AlarmDescription "The coworker's Summary function threw or timed out."
 Lgtmoose-Coworker/SummaryErrorAlarm5723EA38 ComparisonOperator "GreaterThanThreshold"
 Lgtmoose-Coworker/SummaryErrorAlarm5723EA38 Dimensions [{"Name":"FunctionName","Value":"⟪Ref:SummaryFunctionF741E427⟫"}]
@@ -466,6 +476,16 @@ Lgtmoose-Coworker/TurnQueueF39484FE UpdateReplacePolicy "Delete"
 Lgtmoose-Coworker/TurnQueueF39484FE VisibilityTimeout 300
 Lgtmoose-Coworker/TurnQueuePolicy45CD896E PolicyDocument {"Action":"sqs:*","Condition":{"Bool":{"aws:SecureTransport":"false"}},"Effect":"Deny","Principal":{"AWS":"*"},"Resource":"⟪GetAtt:TurnQueueF39484FE.Arn⟫"}
 Lgtmoose-Coworker/TurnQueuePolicy45CD896E Queues ["⟪Ref:TurnQueueF39484FE⟫"]
+Lgtmoose-Coworker/TurnQueueWaitAlarmD1E38F90 AlarmDescription "In three 5-minute periods in a row, a turn the coworker could start had been queued more than 180 seconds, counted from its first try: the turn limit is too low for the traffic, or the worker is short of capacity."
+Lgtmoose-Coworker/TurnQueueWaitAlarmD1E38F90 ComparisonOperator "GreaterThanThreshold"
+Lgtmoose-Coworker/TurnQueueWaitAlarmD1E38F90 Dimensions [{"Name":"Function","Value":"⟪Ref:TurnWorkerBFD12EDF⟫"}]
+Lgtmoose-Coworker/TurnQueueWaitAlarmD1E38F90 EvaluationPeriods 3
+Lgtmoose-Coworker/TurnQueueWaitAlarmD1E38F90 MetricName "OldestQueuedSeconds"
+Lgtmoose-Coworker/TurnQueueWaitAlarmD1E38F90 Namespace "LGTMoose/Coworker"
+Lgtmoose-Coworker/TurnQueueWaitAlarmD1E38F90 Period 300
+Lgtmoose-Coworker/TurnQueueWaitAlarmD1E38F90 Statistic "Maximum"
+Lgtmoose-Coworker/TurnQueueWaitAlarmD1E38F90 Threshold 180
+Lgtmoose-Coworker/TurnQueueWaitAlarmD1E38F90 TreatMissingData "notBreaching"
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Architectures ["arm64"]
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/TurnWorker/Code⟫.zip"}
 Lgtmoose-Coworker/TurnWorkerBFD12EDF Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"admins\":[],\"auditRetentionDays\":365,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_HOST":"⟪GetAtt:DatabaseB269D8BB.Endpoint.Address⟫","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}

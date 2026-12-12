@@ -12,6 +12,7 @@ export {
 export {
   createTurnQueue,
   type Heartbeat,
+  type QueueDepth,
   type QueueOptions,
   type ScheduleResult,
   type StartedTurn,
