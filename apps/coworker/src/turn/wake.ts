@@ -14,8 +14,9 @@ export interface WakeDeps {
   readonly minRemainingMs: number;
   /**
    * Sends a fresh wake-up to the turn queue (NIC-1676). Called when time runs short after at least
-   * one drain, unless `queuedTurns` reads 0 (NIC-1680), so a turn still queued (one that waited for its workspace's cap) starts in a new
-   * worker now, not when the waking message comes back minutes later. Without it, or when it
+   * one drain, unless `startableTurns` reads 0 (NIC-1680), so a turn a new worker could start (one
+   * that waited for its workspace's cap, say) starts now, not when the waking message comes back
+   * minutes later. Without it, or when it
    * fails, the wake-up asks to come back instead.
    */
   readonly wakeAgain?: () => Promise<void>;
@@ -24,15 +25,15 @@ export interface WakeDeps {
    * worker crashed and whose lease has run out. When it reads 0, no fresh wake-up is sent. When it
    * can't be read, the wake-up is sent anyway.
    */
-  readonly queuedTurns?: () => Promise<number>;
+  readonly startableTurns?: () => Promise<number>;
 }
 
 /**
  * How a wake-up ended for the message that woke the worker:
  * - `done`: every turn this wake-up ran is finished, and either the queue started nothing more or
- *   time ran short, and then either no turn was queued or a fresh wake-up was sent (`wakeAgain`).
+ *   time ran short, and then either no turn was startable or a fresh wake-up was sent (`wakeAgain`).
  * - `again`: a turn failed (the queue retries it, or marks it failed when it is out of attempts),
- *   a turn's lease was lost, or time ran short with turns maybe still queued and no fresh wake-up
+ *   a turn's lease was lost, or time ran short with turns maybe startable and no fresh wake-up
  *   was sent. The waking message should come back later (SQS redelivers it), so the retry or the
  *   queue's recovery gets a wake-up of its own. A turn whose lease ran out is due again as soon as
  *   the queue recovers it.
@@ -41,10 +42,10 @@ export type WakeResult = "done" | "again";
 
 /**
  * One worker wake-up (NIC-1419): drains the turn queue until a drain starts nothing, or until too
- * little time is left for another drain, when it sends a fresh wake-up (`wakeAgain`) if turns are
- * still queued (`queuedTurns`). Each finished
- * turn may free its thread or its workspace's cap for a turn that waited, so the worker looks again
- * rather than wait for another message.
+ * little time is left for another drain, when it sends a fresh wake-up (`wakeAgain`) if a new
+ * worker could start or recover a turn (`startableTurns`). Each finished turn may free its thread
+ * or its workspace's cap for a turn that waited, so the worker looks again rather than wait for
+ * another message.
  *
  * It throws when the queue can't be read; the caller reports the message failed, so SQS retries.
  *
@@ -79,14 +80,14 @@ export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
   }
 }
 
-/** The queue's due turns, or undefined when they can't be read (logged). */
+/** The turns a new worker could start or recover, or undefined when they can't be read (logged). */
 async function queuedOrUnknown(deps: WakeDeps): Promise<number | undefined> {
-  if (deps.queuedTurns === undefined) return undefined;
+  if (deps.startableTurns === undefined) return undefined;
   try {
-    return await deps.queuedTurns();
+    return await deps.startableTurns();
   } catch (error) {
     console.error(
-      "coworker: couldn't read the turn queue's depth before a fresh wake-up",
+      "coworker: couldn't count the startable turns before a fresh wake-up",
       error instanceof Error ? error.message : String(error),
     );
     return undefined;

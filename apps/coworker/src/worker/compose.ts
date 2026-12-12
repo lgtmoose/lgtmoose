@@ -107,7 +107,7 @@ export interface ComposedWorker {
    * How many turns a look for turns could act on now, for whether a fresh wake-up is worth sending
    * (NIC-1680): due turns, and crashed turns whose lease has run out (`startable`).
    */
-  readonly queuedTurns: () => Promise<number>;
+  readonly startableTurns: () => Promise<number>;
 }
 
 /**
@@ -265,7 +265,7 @@ export function composeWorker(
     },
     drive,
     turnDeps,
-    queuedTurns: () => queue.startable(),
+    startableTurns: () => queue.startable(),
   };
 }
 
@@ -285,7 +285,7 @@ async function writeQueueDepth(queue: TurnQueue, metrics: MetricSink): Promise<v
   try {
     const depth = await queue.depth();
     metrics({
-      [METRIC_NAMES.queuedTurns]: { value: depth.due, unit: "Count" },
+      [METRIC_NAMES.startableTurns]: { value: depth.due, unit: "Count" },
       [METRIC_NAMES.oldestQueuedSeconds]: { value: depth.oldestSeconds, unit: "Seconds" },
     });
   } catch (error) {
