@@ -9,6 +9,8 @@ export {
 export {
   alertPercentsReached,
   createSpendBudget,
+  forgetOldSpendAskers,
+  SPEND_ASKER_MONTHS,
   SPEND_ALERT_PERCENTS,
   type ChannelSpend,
   type PersonSpend,

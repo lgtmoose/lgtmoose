@@ -26,6 +26,7 @@ You deploy it to your own AWS account as a GitHub App, and it reviews every pull
 - [Security](security.md): the threat model and how to report a vulnerability
 - [The coworker's Slack app](coworker-slack-app.md): creating the coworker's Slack app from its manifest
 - [Revoking the coworker's credentials](coworker-revoke.md): the runbook for revoking and replacing every credential the coworker holds
+- [What the coworker keeps](coworker-privacy.md): what the coworker reads, what it keeps about each person, and for how long
 - [Troubleshooting](troubleshooting.md)
 - [Upgrading](upgrading.md), and removing it
 - [Releasing](releasing.md): changesets, how a release is published, and deploying a release's images

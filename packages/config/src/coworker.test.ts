@@ -12,7 +12,7 @@ describe("coworkerSchema", () => {
     expect(coworkerSchema.parse({})).toMatchObject({
       enabled: false,
       monthlyCapUsd: 100,
-      auditRetentionDays: 365,
+      auditRetentionDays: 90,
       sources: [],
       allowedTools: [],
     });

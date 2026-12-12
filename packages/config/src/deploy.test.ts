@@ -208,7 +208,7 @@ describe("parseDeployConfig", () => {
         enabled: false,
         monthlyCapUsd: 100,
         admins: [],
-        auditRetentionDays: 365,
+        auditRetentionDays: 90,
         caps: { maxToolCalls: 20, maxTokens: 400_000, maxSeconds: 120, maxCostUsd: 1 },
         sources: [],
         allowedTools: [],
