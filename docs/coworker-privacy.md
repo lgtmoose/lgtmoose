@@ -72,6 +72,8 @@ Not covered:
 - backups, which keep deleted rows for up to 7 days;
 - what Slack and the model provider keep.
 
+A forget that runs again, because the queue delivered it twice or an admin ran it again, doesn't find what an earlier run deleted. Its summary counts only what was left or written since, such as by a turn of theirs that was running (above), so it often counts nothing. That doesn't mean the earlier run did nothing.
+
 ## Copies
 
 - **Backups.** The database is backed up daily, and each backup is kept 7 days. A row deleted or blanked today is gone from every backup within 7 days.
@@ -79,5 +81,6 @@ Not covered:
 - **In Slack.** These stay in Slack under your workspace's retention settings, after the coworker's own copy is gone:
   - the coworker's replies;
   - the spend CSV files it sends admins;
+  - the JSON files `/coworker export` sends admins, which a forget doesn't remove;
   - the weekly spend summary in `coworker.alertChannel`, which names the top people by cost;
   - the notes there that name the admin who paused or resumed it.
