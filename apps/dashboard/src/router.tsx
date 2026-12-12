@@ -9,7 +9,14 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { SignedOut, api, errorText } from "./api.js";
-import { RouteLink } from "./components.js";
+import { A, RouteLink } from "./components.js";
+import {
+  normalizeExtensionPathname,
+  visibleExtensionNavItems,
+  type DashboardExtension,
+  type DashboardExtensionRoute,
+  type DashboardNavItem,
+} from "./extensions.js";
 import { parseRoute, type Route } from "./format.js";
 import { PageProvider, type PageControls } from "./page.js";
 import type { Me } from "./types.js";
@@ -26,6 +33,8 @@ import { loadSettings, SettingsPage } from "./views/settings.js";
 import { SignIn } from "./views/sign-in.js";
 import { loadUsage, Usage } from "./views/usage.js";
 
+export type { DashboardExtension, DashboardExtensionRoute, DashboardNavItem };
+
 /**
  * The dashboard (NIC-840): an overview (NIC-1502), open findings, review runs, learnings, provider
  * usage and acceptance for the repositories the signed-in person can see. The location hash names the page
@@ -33,7 +42,11 @@ import { loadUsage, Usage } from "./views/usage.js";
  */
 
 /** Loads a signed-in page's data, then the page built from it. */
-async function loadPage(route: Exclude<Route, { page: "signed-out" }>, me: Me): Promise<ReactNode> {
+async function loadPage(
+  route: Exclude<Route, { page: "signed-out" }>,
+  me: Me,
+  extensions: readonly DashboardExtension[],
+): Promise<ReactNode> {
   switch (route.page) {
     // Not awaited: each card shows its own load as it settles.
     case "overview":
@@ -63,6 +76,15 @@ async function loadPage(route: Exclude<Route, { page: "signed-out" }>, me: Me): 
       return (
         <SettingsPage {...await loadSettings()} owner={me.ownerOrgs.length > 0} login={me.login} />
       );
+    case "extension": {
+      const extension = extensions.find(
+        (candidate) => candidate.id === route.extensionId && candidate.matchesRoute(route.path),
+      );
+      if (extension !== undefined) {
+        return await extension.loadPage(route.path, me, route.search);
+      }
+      return <Repos {...await loadRepos()} />;
+    }
     case "repos":
       return <Repos {...await loadRepos()} />;
   }
@@ -72,12 +94,23 @@ async function loadPage(route: Exclude<Route, { page: "signed-out" }>, me: Me): 
  * The navigation, the Overview first; Settings only for an owner of an allowed org, who can
  * change them.
  */
-function Nav({ me, page }: { me: Me; page: Route["page"] | undefined }): ReactNode {
+function Nav({
+  me,
+  page,
+  activePathname,
+  extensions,
+}: {
+  me: Me;
+  page: Route["page"] | undefined;
+  activePathname?: string | undefined;
+  extensions: readonly DashboardExtension[];
+}): ReactNode {
   const link = (route: Route, text: string) => (
     <RouteLink route={route} current={route.page === page}>
       {text}
     </RouteLink>
   );
+  const extLinks = visibleExtensionNavItems(extensions, me);
   return (
     <>
       {link({ page: "overview" }, "Overview")}
@@ -89,6 +122,15 @@ function Nav({ me, page }: { me: Me; page: Route["page"] | undefined }): ReactNo
       {link({ page: "usage" }, "Usage")}
       {link({ page: "acceptance" }, "Acceptance")}
       {link({ page: "contributors" }, "Contributors")}
+      {extLinks.map(({ extensionId, item, pathname }) => (
+        <A
+          key={`${extensionId}:${item.id}`}
+          href={item.href.startsWith("#") ? item.href : `#${pathname}`}
+          current={page === "extension" && activePathname === pathname}
+        >
+          {item.label}
+        </A>
+      ))}
       {me.ownerOrgs.length > 0 ? link({ page: "settings" }, "Settings") : undefined}
     </>
   );
@@ -149,37 +191,54 @@ interface Shown {
   notice?: string;
   /** The route it's for, for the navigation's current link. */
   route?: Route["page"];
+  /** Normalized pathname for highlighting matching extension nav items. */
+  pathname?: string;
 }
+
+const EMPTY_EXTENSIONS: readonly DashboardExtension[] = [];
 
 /**
  * The router: loads the page the location names, on start, on every hash change and when a page
  * asks (`reload`), and shows it in place of the last once it's loaded. A load that another has
  * since overtaken is dropped. The navigation and account go in the header's own elements.
  */
-export function App({ nav, account }: { nav: Element; account: Element }): ReactNode {
+export function App({
+  nav,
+  account,
+  extensions = EMPTY_EXTENSIONS,
+}: {
+  nav: Element;
+  account: Element;
+  extensions?: readonly DashboardExtension[];
+}): ReactNode {
   const [me, setMe] = useState<Me>();
   const [shown, setShown] = useState<Shown>({
     load: 0,
     page: <p className="muted">Loading…</p>,
   });
+  const extensionsRef = useRef(extensions);
+  extensionsRef.current = extensions;
   const renders = useRef(0);
 
   const render = useCallback(async (): Promise<void> => {
+    const activeExtensions = extensionsRef.current;
     renders.current += 1;
     const load = renders.current;
     const current = () => renders.current === load;
-    const route = parseRoute(window.location.hash);
+    const route = parseRoute(window.location.hash, activeExtensions);
     if (route.page === "signed-out") {
       setMe(undefined);
       setShown({ load, page: <SignIn error={route.error} /> });
       return;
     }
+    const routePath =
+      route.page === "extension" ? route.path : normalizeExtensionPathname(window.location.hash);
     try {
       const signedIn = await api<Me>("/api/me");
       if (!current()) return;
       setMe(signedIn);
-      const page = await loadPage(route, signedIn);
-      if (current()) setShown({ load, page, route: route.page });
+      const page = await loadPage(route, signedIn, activeExtensions);
+      if (current()) setShown({ load, page, route: route.page, pathname: routePath });
     } catch (error) {
       if (!current()) return;
       if (error instanceof SignedOut) {
@@ -187,7 +246,12 @@ export function App({ nav, account }: { nav: Element; account: Element }): React
         setShown({ load, page: <SignIn error={undefined} /> });
         return;
       }
-      setShown({ load, page: <p role="alert">{errorText(error)}</p>, route: route.page });
+      setShown({
+        load,
+        page: <p role="alert">{errorText(error)}</p>,
+        route: route.page,
+        pathname: routePath,
+      });
     }
   }, []);
 
@@ -210,7 +274,12 @@ export function App({ nav, account }: { nav: Element; account: Element }): React
 
   return (
     <PageProvider value={controls}>
-      {createPortal(me === undefined ? undefined : <Nav me={me} page={shown.route} />, nav)}
+      {createPortal(
+        me === undefined ? undefined : (
+          <Nav me={me} page={shown.route} activePathname={shown.pathname} extensions={extensions} />
+        ),
+        nav,
+      )}
       {createPortal(me === undefined ? undefined : <Account me={me} />, account)}
       {shown.notice === undefined ? undefined : <p role="status">{shown.notice}</p>}
       {/* A new page for each load: nothing typed or held on the last one, nor its error, carries over. */}

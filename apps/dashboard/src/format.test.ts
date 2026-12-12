@@ -669,4 +669,36 @@ describe("numbers and refusals", () => {
     expect(learningRefusal(404, undefined)).toContain("isn't there");
     expect(learningRefusal(500, undefined)).toContain("500");
   });
+
+  it("matches extension routes only when registered and never shadows built-in routes (NIC-1568)", () => {
+    const ext = {
+      id: "ext-insights",
+      matchesRoute: (pathname: string) =>
+        pathname === "/insights" || pathname.startsWith("/insights/"),
+    };
+    expect(parseRoute("#/insights")).toEqual({ page: "repos" });
+    expect(parseRoute("#/insights?tab=monthly", [ext])).toEqual({
+      page: "extension",
+      extensionId: "ext-insights",
+      path: "/insights",
+      search: "tab=monthly",
+    });
+    expect(parseRoute("/insights/detail", [ext])).toEqual({
+      page: "extension",
+      extensionId: "ext-insights",
+      path: "/insights/detail",
+      search: "",
+    });
+    expect(
+      routeHash({
+        page: "extension",
+        extensionId: "ext-insights",
+        path: "/insights",
+        search: "tab=monthly",
+      }),
+    ).toBe("#/insights?tab=monthly");
+    expect(parseRoute("#/settings", [{ id: "greedy", matchesRoute: () => true }])).toEqual({
+      page: "settings",
+    });
+  });
 });

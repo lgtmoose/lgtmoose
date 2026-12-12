@@ -283,7 +283,10 @@ function dashboardDeps(): Promise<DashboardDeps> {
  * The Lambda handler over `getDeps`. When the invocation is cut off is read first, before any
  * await: a cold start's setup (secrets, the database pool) comes out of the same time.
  */
-export function lambdaHandler(getDeps: () => Promise<DashboardDeps>) {
+export function lambdaHandler(
+  getDeps: () => Promise<DashboardDeps>,
+  options?: { extensions?: DashboardDeps["extensions"] },
+) {
   return async (
     event: HttpApiEvent,
     context?: { getRemainingTimeInMillis?: () => number },
@@ -297,6 +300,7 @@ export function lambdaHandler(getDeps: () => Promise<DashboardDeps>) {
         await handleDashboardRequest(
           deps,
           deadline === undefined ? request : { ...request, deadline },
+          options?.extensions === undefined ? undefined : { extensions: options.extensions },
         ),
       );
     } catch (error) {

@@ -16,7 +16,13 @@ export type Route =
   | { page: "contributors" }
   /** Runtime settings (NIC-1408): changed by org owners, read by everyone else. */
   | { page: "settings" }
+  | { page: "extension"; extensionId: string; path: string; search: string }
   | { page: "signed-out"; error: string | undefined };
+
+export interface RouteExtensionMatcher {
+  id: string;
+  matchesRoute(pathname: string): boolean;
+}
 
 export type LearningStatus = "pending" | "active" | "retired";
 export const LEARNING_STATUSES: readonly LearningStatus[] = ["pending", "active", "retired"];
@@ -41,10 +47,12 @@ function pullNumber(value: string | null): number | undefined {
 
 /**
  * The page a location hash names, such as `#/findings?repo=acme/api`. No path, or `/`, is the
- * Overview; any other path it doesn't know is Repositories, as it was before the Overview.
+ * Overview; any other path it doesn't know (unless matched by a registered extension) is
+ * Repositories, as it was before the Overview.
  */
-export function parseRoute(hash: string): Route {
-  const [path = "", search = ""] = hash.replace(/^#/, "").split("?", 2);
+export function parseRoute(hash: string, extensions: readonly RouteExtensionMatcher[] = []): Route {
+  const [rawPath = "", search = ""] = hash.replace(/^#/, "").split("?", 2);
+  const path = rawPath !== "" && !rawPath.startsWith("/") ? `/${rawPath}` : rawPath;
   const params = new URLSearchParams(search);
   const repoParam = params.get("repo") ?? undefined;
   const repo = repoParam !== undefined && REPO.test(repoParam) ? repoParam : undefined;
@@ -76,14 +84,23 @@ export function parseRoute(hash: string): Route {
       return { page: "settings" };
     case "/signed-out":
       return { page: "signed-out", error: params.get("error") ?? undefined };
-    default:
+    default: {
+      const matched = extensions.find((extension) => extension.matchesRoute(path));
+      if (matched !== undefined) {
+        return { page: "extension", extensionId: matched.id, path, search };
+      }
       return { page: "repos" };
+    }
   }
 }
 
 export function routeHash(route: Route): string {
   if (route.page === "overview") return "#/";
   if (route.page === "signed-out") return "#/signed-out";
+  if (route.page === "extension") {
+    const normalized = route.path.startsWith("/") ? route.path : `/${route.path}`;
+    return route.search === "" ? `#${normalized}` : `#${normalized}?${route.search}`;
+  }
   if (
     route.page === "repos" ||
     route.page === "usage" ||
