@@ -4,6 +4,9 @@ import { awsDeps, openDatabase, readRequiredSecret, type DeployedDeps } from "./
 import { pruneGatewayRecords, type PruneResult } from "./gateway/index.js";
 import { pruneTurnQueue, type TurnQueuePruneResult } from "./queue/index.js";
 
+/** How long one of the prune's statements may run: a batch of up to 5,000 deletes. */
+export const PRUNE_QUERY_TIMEOUT_MS = 60_000;
+
 export interface PruneDeps extends DeployedDeps {
   now(): Date;
 }
@@ -27,10 +30,12 @@ export function createPruneHandler(deps: PruneDeps) {
       );
     }
     const { auditRetentionDays } = coworkerSchema.parse(JSON.parse(config));
+    // A batch of deletes can outlast the default statement limit on a large table.
     const pool = openDatabase(
       deps,
       await readRequiredSecret(deps, databaseArn, "database secret"),
       database,
+      { queryMs: PRUNE_QUERY_TIMEOUT_MS },
     );
     try {
       const now = deps.now();

@@ -2,13 +2,14 @@ import { coworkerSchema } from "@lgtmoose/config";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 
-import { createPruneHandler, type PruneDeps } from "./prune-lambda.js";
+import { createPruneHandler, PRUNE_QUERY_TIMEOUT_MS, type PruneDeps } from "./prune-lambda.js";
 
 const now = new Date("2027-01-04T09:00:00.000Z");
 
 function deps(config: unknown, deleted: number[] = [3, 7, 4, 9]) {
   const statements: { sql: string; before: Date }[] = [];
   let ended = false;
+  let poolConfig: pg.PoolConfig | undefined;
   const remaining = [...deleted];
   const all: PruneDeps = {
     env: {
@@ -18,8 +19,9 @@ function deps(config: unknown, deleted: number[] = [3, 7, 4, 9]) {
     },
     readSecret: async () =>
       JSON.stringify({ host: "db", port: 5432, username: "u", password: "p" }),
-    makePool: () =>
-      ({
+    makePool: (config) => {
+      poolConfig = config;
+      return {
         on: () => undefined,
         query: async (sql: string, values: [Date, number]) => {
           statements.push({
@@ -31,10 +33,11 @@ function deps(config: unknown, deleted: number[] = [3, 7, 4, 9]) {
         end: async () => {
           ended = true;
         },
-      }) as unknown as pg.Pool,
+      } as unknown as pg.Pool;
+    },
     now: () => now,
   };
-  return { all, statements, ended: () => ended };
+  return { all, statements, ended: () => ended, poolConfig: () => poolConfig };
 }
 
 describe("createPruneHandler", () => {
@@ -58,6 +61,17 @@ describe("createPruneHandler", () => {
     expect(statements[1]?.before).toEqual(new Date("2026-12-05T09:00:00.000Z"));
     expect(ended()).toBe(true);
     log.mockRestore();
+  });
+
+  it("gives each batch of deletes a minute, past the default statement limit (NIC-1651)", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const { all, poolConfig } = deps({});
+    await createPruneHandler(all)();
+    expect(poolConfig()).toMatchObject({
+      statement_timeout: PRUNE_QUERY_TIMEOUT_MS,
+      query_timeout: PRUNE_QUERY_TIMEOUT_MS + 1000,
+    });
+    vi.mocked(console.log).mockRestore();
   });
 
   it("reads an enabled config, as the stack writes it", async () => {
