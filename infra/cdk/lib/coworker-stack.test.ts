@@ -124,7 +124,7 @@ describe("the coworker stack", () => {
     template.hasResourceProperties("AWS::RDS::DBSubnetGroup", Match.anyValue());
   });
 
-  it("keeps each daily backup 7 days, so a forget leaves no copy after that (NIC-1665)", () => {
+  it("keeps 7 days of backups, which the privacy doc's backup window rests on (NIC-1665)", () => {
     // docs/coworker-privacy.md promises this: change both together.
     Template.fromStack(on.coworker!).hasResourceProperties("AWS::RDS::DBInstance", {
       BackupRetentionPeriod: 7,
