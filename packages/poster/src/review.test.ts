@@ -262,12 +262,12 @@ describe("buildReview", () => {
       ],
       0,
     );
-    const groups = body.split("\n\n<details>\n<summary>").slice(1, 3);
+    const groups = body.split("\n\n<details open>\n<summary>").slice(1, 3);
     expect(groups[0]).toMatch(
       /^<code>src\/b\.ts<\/code> \(2 findings\)<\/summary>\n\n- `src\/b\.ts`:5: 🔴[\s\S]*\*\*B block\*\*[\s\S]*\n- `src\/b\.ts`:1: 🔵[\s\S]*\*\*B nit\*\*[\s\S]*\n\n<\/details>$/,
     );
     expect(groups[1]).toMatch(
-      /^<code>src\/a\.ts<\/code> \(1 finding\)<\/summary>\n\n- `src\/a\.ts`:2: 🟠[\s\S]*\*\*A fix\*\*\n\n  The loop skips the last item\.\n\n<\/details>$/,
+      /^<code>src\/a\.ts<\/code> \(1 finding\)<\/summary>\n\n- `src\/a\.ts`:2: 🟠[\s\S]*\*\*A fix\*\*\n\n  The loop skips the last item\.\n\n<\/details>\n\n<details>\n<summary>🤖 Prompt for AI agents/,
     );
   });
 
@@ -300,7 +300,7 @@ describe("buildReview", () => {
     const path = 'src/</summary></details><script>@admin #12 "q" & ``\n\nx.ts';
     const body = reviewBody("COMMENT", [finding({ path, line: 3 })], 0);
     expect(body).toContain(
-      "\n<details>\n<summary><code>src/&lt;/summary&gt;&lt;/details&gt;&lt;script&gt;@admin #12 &quot;q&quot; &amp; `` x.ts</code> (1 finding)</summary>\n\n- ",
+      "\n<details open>\n<summary><code>src/&lt;/summary&gt;&lt;/details&gt;&lt;script&gt;@admin #12 &quot;q&quot; &amp; `` x.ts</code> (1 finding)</summary>\n\n- ",
     );
     const { before, code } = promptSection(body);
     expect(code).toContain("Location: src/</summary></details><script>@admin #12");
@@ -308,8 +308,38 @@ describe("buildReview", () => {
     const listed = before.slice(before.indexOf("</summary>\n\n") + 1);
     expect(listed).not.toMatch(/(?<!\\)<(?!\/details>)/);
     expect(listed).toContain("\\@\u2060admin");
-    expect(body.match(/^<details>$/gm)).toHaveLength(2);
+    expect(body.match(/^<details open>$/gm)).toHaveLength(1);
+    expect(body.match(/^<details>$/gm)).toHaveLength(1);
     expect(body.match(/^<\/details>$/gm)).toHaveLength(2);
+  });
+
+  it("lists findings in severity order across files when the body is full (NIC-1640)", () => {
+    const big = "word ".repeat(2_000).trim();
+    const nits = Array.from({ length: 5 }, (_, i) =>
+      finding({ severity: "nit", path: "src/a.ts", line: 10 + i, title: `A nit ${i}`, body: big }),
+    );
+    const body = reviewBody(
+      "COMMENT",
+      [
+        finding({ path: "src/a.ts", line: 1, title: "A block", body: big }),
+        ...nits,
+        finding({ path: "src/b.ts", line: 1, title: "B block", body: big }),
+      ],
+      0,
+    );
+    expect(body.length).toBeLessThanOrEqual(65_536);
+    expect(body).toContain("**A block**");
+    expect(body).toContain("**B block**");
+    const listedNits = nits.filter((nit) => body.includes(`**${nit.title}**`)).length;
+    expect(listedNits).toBeLessThan(5);
+    expect(body).toContain(
+      `…and ${5 - listedNits} more ${5 - listedNits === 1 ? "finding" : "findings"} that didn't fit`,
+    );
+    // Shown by file, most severe first: a.ts's group holds its blocking finding and the nits.
+    expect(body.indexOf("<code>src/a.ts</code>")).toBeLessThan(
+      body.indexOf("<code>src/b.ts</code>"),
+    );
+    expect(body).toContain(`<code>src/a.ts</code> (${1 + listedNits} findings)`);
   });
 
   it("leaves out the prompt before any finding when the body is full (NIC-1640)", () => {

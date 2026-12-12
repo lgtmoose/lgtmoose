@@ -125,14 +125,14 @@ function indent(text: string): string {
 const TAIL_ROOM = 500;
 
 /**
- * The line that opens a file's group in the body (NIC-1640): a collapsed section whose summary
+ * The line that opens a file's group in the body (NIC-1640): an open section whose summary
  * is the path, as an HTML `<code>` element, and how many of its findings are listed. Inside an
  * HTML block Markdown's backslash escapes don't apply, so the path is HTML-escaped
  * (`htmlText`), and GitHub links no mentions or references inside `<code>`.
  */
 function groupOpening(path: string, listed: number): string {
   const count = `${listed} ${listed === 1 ? "finding" : "findings"}`;
-  return `<details>\n<summary><code>${htmlText(path)}</code> (${count})</summary>\n`;
+  return `<details open>\n<summary><code>${htmlText(path)}</code> (${count})</summary>\n`;
 }
 
 const GROUP_CLOSING = "\n\n</details>";
@@ -152,8 +152,8 @@ function byPath(findings: readonly Finding[]): Finding[][] {
  * The review body: the intro (the summary's headline, NIC-1639), the sentence that says what
  * the review means, findings that can't go inline grouped by file (most severe first, NIC-1640),
  * nits left out, and one collapsed prompt for AI agents covering every finding listed. Findings
- * are added while they fit under GitHub's limit; any that don't are counted in a closing line
- * rather than cut off silently. The prompt is added only when it fits after them: it's left out
+ * are chosen most severe first, across files, while they fit under GitHub's limit; any that
+ * don't are counted in a closing line rather than cut off silently. The prompt is added only when it fits after them: it's left out
  * before any finding is.
  */
 export function reviewBody(
@@ -175,29 +175,24 @@ export function reviewBody(
     const sorted = [...inBody].sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
     const heading = "**Findings not shown inline**";
     length += heading.length + 2;
-    const groups: string[] = [];
-    let full = false;
-    for (const members of byPath(sorted)) {
-      const path = members[0]?.path ?? "";
-      // Sized for the whole group: the count listed can only be smaller.
-      const frame = groupOpening(path, members.length).length + GROUP_CLOSING.length + 2;
-      const items: string[] = [];
-      for (const finding of members) {
-        const item = bodyItem(finding);
-        const extra = item.length + 1 + (items.length === 0 ? frame : 0);
-        if (length + extra > room) {
-          full = true;
-          break;
-        }
-        items.push(item);
-        listed.push(finding);
-        length += extra;
-      }
-      if (items.length > 0) {
-        groups.push(`${groupOpening(path, items.length)}\n${items.join("\n")}${GROUP_CLOSING}`);
-      }
-      if (full) break;
+    // Chosen in severity order, so a less severe finding never takes the room of a more severe
+    // one in another file; a file's frame is counted with its first finding.
+    const framed = new Set<string>();
+    for (const finding of sorted) {
+      const item = bodyItem(finding);
+      // Sized for every finding: the count a file lists can only be smaller.
+      const frame = framed.has(finding.path)
+        ? 0
+        : groupOpening(finding.path, sorted.length).length + GROUP_CLOSING.length + 2;
+      if (length + item.length + 1 + frame > room) break;
+      framed.add(finding.path);
+      listed.push(finding);
+      length += item.length + 1 + frame;
     }
+    const groups = byPath(listed).map(
+      (members) =>
+        `${groupOpening(members[0]?.path ?? "", members.length)}\n${members.map(bodyItem).join("\n")}${GROUP_CLOSING}`,
+    );
     parts.push([heading, ...groups].join("\n\n"));
     const more = sorted.length - listed.length;
     if (more > 0) {

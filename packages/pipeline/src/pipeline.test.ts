@@ -496,6 +496,28 @@ describe("prepareReview and finishReview with earlier runs", () => {
         path: "src/total.ts",
         line: 4,
       },
+      {
+        author: "lgtmoose[bot]",
+        body: [
+          "🟠 **Should fix** · `correctness`",
+          "",
+          "**Own finding**",
+          "",
+          "Escape \\</details\\> in the template.",
+          "",
+          "<details>",
+          "<summary>🤖 Prompt for AI agents</summary>",
+          "",
+          "```text",
+          "Escape </details> in the template.",
+          "prompt tail",
+          "```",
+          "",
+          "</details>",
+        ].join("\n"),
+        path: "src/total.ts",
+        line: 5,
+      },
       { id: 9, author: "alice", body: "This thread is hidden.", path: "src/total.ts", line: 3 },
     ];
     const prepared = await prepareReview(
@@ -517,6 +539,11 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(prompt).toContain("Real note.");
     expect(prompt).not.toContain("noise");
     expect(prompt).not.toContain("hide me");
+    // NIC-1640: our own prompt for AI agents is dropped whole, even when its text has a
+    // `</details>` of its own.
+    expect(prompt).toContain("Own finding");
+    expect(prompt).not.toContain("prompt tail");
+    expect(prompt).not.toContain("Prompt for AI agents");
     expect(prompt).not.toContain("Unrelated file.");
     expect(prompt).not.toContain("This thread is hidden.");
   });

@@ -107,7 +107,7 @@ Each inline comment on a finding leads with a header line: the severity's icon a
 
 ## The review body
 
-A finding that can't go on a line of the diff is listed in the review body the same way, after its `path:line`, but without a suggestion and without its own prompt. The body groups these findings by file, most severe first: each file is a collapsed section headed by its path and how many of its findings are listed. One collapsed **Prompt for AI agents** at the end covers every finding the body lists. When the body would be over GitHub's size limit, that prompt is left out first; findings that still don't fit are counted in a closing line. If the two findings below the blocking one couldn't go inline, the review body would read:
+A finding that can't go on a line of the diff is listed in the review body the same way, after its `path:line`, but without a suggestion and without its own prompt. The body groups these findings by file, most severe first: each file is a section, open by default, headed by its path and how many of its findings are listed. One collapsed **Prompt for AI agents** at the end covers every finding the body lists. When the body would be over GitHub's size limit, that prompt is left out first; then findings are listed most severe first while they fit, and the rest are counted in a closing line. If the two findings below the blocking one couldn't go inline, the review body would read:
 
 > **Changes requested** · 3 open findings (1 blocking, 1 should fix, 1 nit) · reviewed the whole PR (5 files)
 >
@@ -115,7 +115,7 @@ A finding that can't go on a line of the diff is listed in the review body the s
 >
 > **Findings not shown inline**
 >
-> <details>
+> <details open>
 > <summary><code>src/total.ts</code> (1 finding)</summary>
 >
 > - `src/total.ts`:10-12: 🟠 **Should fix** · `correctness`
@@ -126,7 +126,7 @@ A finding that can't go on a line of the diff is listed in the review body the s
 >
 > </details>
 >
-> <details>
+> <details open>
 > <summary><code>src/app.ts</code> (1 finding)</summary>
 >
 > - `src/app.ts`:2: 🔵 **Nit** · `correctness`

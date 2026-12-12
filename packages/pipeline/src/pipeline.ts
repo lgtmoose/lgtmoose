@@ -834,13 +834,22 @@ function lineReader(repo: Repo): (blob: string | undefined) => Promise<string[]>
 }
 
 /**
+ * The line that opens the prompt for AI agents at the end of LGTMoose's own inline comments
+ * (`agentPromptBlock` in @lgtmoose/poster, NIC-1640).
+ */
+const OWN_AGENT_PROMPT = "<details>\n<summary>🤖 Prompt for AI agents</summary>";
+
+/**
  * A bot comment's finding is the sentence before its collapsible detail. The `<details>` block
  * and HTML comments are the same text on every batch and are most of a busy PR's prompt, so
- * they are dropped before the length cut. A person's comment is left as they wrote it.
+ * they are dropped before the length cut. A person's comment is left as they wrote it. Our own
+ * prompt for AI agents is always last in its comment and quotes the finding's text, which can
+ * hold a `</details>` of its own, so everything from its opening line on is dropped first.
  */
 function trimBotCommentBody(author: string, body: string): string {
   if (!author.endsWith("[bot]")) return body;
-  return body
+  const prompt = body.indexOf(OWN_AGENT_PROMPT);
+  return (prompt === -1 ? body : body.slice(0, prompt))
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<details\b[^>]*>[\s\S]*?<\/details>/gi, "")
     .trim();
