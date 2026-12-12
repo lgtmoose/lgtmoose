@@ -109,7 +109,13 @@ function input(overrides: Partial<SummaryInput> = {}): SummaryInput {
         title: "No test for an empty list",
       }),
     ],
-    walkthrough: "Fixes the total.\n\nMoves sum into src/math and updates the import.",
+    walkthrough: {
+      summary: "Fixes the total. Moves sum into `src/math` and updates the import.",
+      groups: [
+        { area: "Math", files: ["src/total.ts", "src/math/sum.ts"], change: "Fixes the total." },
+        { area: "App", files: ["src/app.ts"], change: "Updates the import." },
+      ],
+    },
     tickets: {
       provider: "Linear",
       tickets: [
@@ -207,7 +213,7 @@ describe("renderSummary", () => {
       "**Changes requested** · 3 open findings (1 blocking, 1 should fix, 1 nit) · reviewed the whole PR (5 files)",
     ]);
     expect(text.indexOf("- **Label:** Requires Changes")).toBeLessThan(
-      text.indexOf("### Walkthrough"),
+      text.indexOf("<summary>Walkthrough</summary>"),
     );
   });
 
@@ -321,7 +327,7 @@ describe("renderSummary", () => {
   it("closes a collapsed block the last-resort cut leaves open", () => {
     const text = renderSummary(
       input({
-        walkthrough: "",
+        walkthrough: { summary: "", groups: [] },
         conventionFilesOmitted: Array.from(
           { length: 25 },
           (_, i) => `docs/${"x".repeat(150)}-${i}.md`,
@@ -513,7 +519,7 @@ describe("renderSummary", () => {
     const without = renderSummary(input());
     const tight = renderSummary(input({ verifyPlan }), { maxLength: without.length + 200 });
     expect(tight).not.toContain("### How to verify");
-    expect(tight).toContain("### Walkthrough");
+    expect(tight).toContain("<summary>Walkthrough</summary>");
     expect(tight).not.toContain("part of the findings list");
     expect(tight).toContain(
       "_Left out to stay under GitHub's comment size limit: the verification plan._",
@@ -571,19 +577,90 @@ describe("renderSummary", () => {
     expect(text).toContain("no Approved label");
   });
 
+  // NIC-1641: model text in the walkthrough can't leave its escaping.
+  it("escapes a hostile walkthrough: mentions, references, links, HTML, pipes, newlines, bidi", () => {
+    const text = renderSummary(
+      input({
+        walkthrough: {
+          summary: "Pings @octocat, closes #12 and org/repo#3.\n\n- see https://evil.example",
+          groups: [
+            {
+              area: "A | B\n| x | y |",
+              files: ["src/a|b.ts", "src/\u202Egnp.ts", "src/`x`.ts", "src/ok.ts"],
+              change: "<img src=x> [l](https://evil.example) ![i](x) </details> @team www.x.io",
+            },
+          ],
+        },
+      }),
+    );
+    const block = text.slice(text.indexOf("<details open>"), text.indexOf("### Changes"));
+    expect(block).toContain("<summary>Walkthrough</summary>");
+    // No mention, reference, link, image or HTML survives.
+    expect(block).not.toMatch(/(^|[^\\])@octocat|(^|[^\\])@team/m);
+    expect(block).toContain("\\@\u2060octocat");
+    expect(block).toContain("\\#\u206012");
+    expect(block).not.toMatch(/(^|[^\\])\]\(/m);
+    expect(block).not.toMatch(/(^|[^\\])!\[/m);
+    expect(block).toContain("https\\:\u2060\\/\\/evil.example");
+    expect(block).toContain("www\\.\u2060x.io");
+    const html = block.split("\n").filter((line) => /(^|[^\\])<[a-z/]/i.test(line));
+    expect(html).toEqual(["<details open>", "<summary>Walkthrough</summary>", "</details>"]);
+    // One table row with three cells: pipes and newlines can't add cells or rows.
+    const rows = block.split("\n").filter((line) => line.startsWith("|"));
+    expect(rows).toHaveLength(3);
+    expect(rows[2]?.match(/(^|[^\\])\|/g)).toHaveLength(4);
+    expect(rows[2]).toContain("A \\| B \\| x \\| y \\|");
+    // Paths: a | or a backtick can't be code in a cell, so they're escaped; bidi controls go.
+    expect(rows[2]).toContain("src/a\\|b.ts");
+    expect(rows[2]).toContain("`src/gnp.ts`");
+    expect(block).not.toMatch(/[\u202A-\u202E\u2066-\u2069]/);
+    expect(rows[2]).toContain("`src/ok.ts`");
+    // A list item in the summary stays a list item, escaped.
+    expect(block).toContain("- see https");
+  });
+
+  it("caps the walkthrough's rows and files per row, and leaves out an empty one", () => {
+    const paths = Array.from({ length: 8 }, (_, i) => `src/f${i}.ts`);
+    const text = renderSummary(
+      input({
+        walkthrough: {
+          summary: "Does it.",
+          groups: Array.from({ length: 10 }, (_, i) => ({
+            area: `Area ${i}`,
+            files: paths,
+            change: "Changes.",
+          })),
+        },
+      }),
+    );
+    expect(text).toContain("`src/f4.ts`, and 3 more |");
+    expect(text).not.toContain("`src/f5.ts`");
+    expect(text).toContain("Area 7");
+    expect(text).not.toContain("Area 8");
+    expect(text).toContain("…and 2 more areas.");
+    const empty = renderSummary(input({ walkthrough: { summary: " ", groups: [] } }));
+    expect(empty).not.toContain("Walkthrough");
+  });
+
   it("escapes untrusted text so it can't break tables, add HTML or ping people", () => {
     const text = renderSummary(
       input({
         findings: [
           finding({ title: "x | y </details><img src=x> @octocat #1", path: "src/a|b.ts" }),
         ],
-        walkthrough: "<details><summary>hi</summary>\n![t](https://evil.example/p.png) @team",
+        walkthrough: {
+          summary: "<details><summary>hi</summary>\n![t](https://evil.example/p.png) @team",
+          groups: [],
+        },
       }),
     );
-    // Every <, ! and [ from the untrusted text is backslash-escaped; the only HTML is the file
-    // table's own fixed lines.
+    // Every <, ! and [ from the untrusted text is backslash-escaped; the only HTML is the
+    // walkthrough's and the file table's own fixed lines.
     const html = text.split("\n").filter((line) => /(^|[^\\])<[a-z/]/i.test(line));
     expect(html).toEqual([
+      "<details open>",
+      "<summary>Walkthrough</summary>",
+      "</details>",
       "<details>",
       "<summary>Files</summary>",
       "</details>",
@@ -637,8 +714,10 @@ describe("renderSummary", () => {
     expect(text).toContain("#### `x<img src=1 onerror=alert(1)>/` (11 files)");
     expect(text).toContain("| `x<img src=1 onerror=alert(1)>/` | 11 | +33 −11 |");
     expect(text.replace(/`[^`\n]*`/g, "")).not.toContain("<img");
-    // The only <summary> is the fixed one around the whole table; folders get headings.
+    // The only <summary> lines are fixed ones (the walkthrough's and the table's); folders get
+    // headings.
     expect(text.split("\n").filter((line) => line.includes("<summary>"))).toEqual([
+      "<summary>Walkthrough</summary>",
       "<summary>Files</summary>",
       "<summary>Run details</summary>",
     ]);
@@ -657,7 +736,7 @@ describe("renderSummary", () => {
       ),
     ]) {
       const open = text.indexOf("<details>\n<summary>Files</summary>\n\n");
-      const close = text.indexOf("\n\n</details>\n");
+      const close = text.indexOf("\n\n</details>\n", open);
       expect(open).toBeGreaterThan(text.indexOf(" changed, +"));
       expect(text.indexOf("| File | Status | Lines | Review |")).toBeGreaterThan(open);
       expect(text.lastIndexOf("| modified |")).toBeLessThan(close);
@@ -778,7 +857,14 @@ describe("renderSummary", () => {
         files,
         findings,
         plan: { files: files.map((f, i) => planned(f, "full", i)), skipped: [] },
-        walkthrough: "w ".repeat(20_000),
+        walkthrough: {
+          summary: "w ".repeat(20_000),
+          groups: Array.from({ length: 50 }, (_, i) => ({
+            area: "a".repeat(500),
+            files: files.slice(i * 30, i * 30 + 30).map((f) => f.path),
+            change: "c".repeat(500),
+          })),
+        },
       }),
     );
     expect(text.length).toBeLessThanOrEqual(GITHUB_COMMENT_LIMIT);

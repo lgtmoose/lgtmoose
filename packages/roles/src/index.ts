@@ -75,6 +75,7 @@ export {
   type ReplyJudgeInput,
 } from "./reply-judge.js";
 export { EXPLAINER_TIER, buildExplainPrompt, type ExplainInput } from "./explainer.js";
+export { WALKTHROUGH_TIER, buildWalkthroughPrompt, type WalkthroughInput } from "./walkthrough.js";
 export {
   MAX_RECHECK_FINDINGS,
   RECHECK_TIER,

@@ -1384,6 +1384,47 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(report.summary).toContain("with write access");
   });
 
+  // NIC-1641: model output, so files the PR doesn't change are dropped, and later reviews don't
+  // read it back from our summary comment.
+  it("shows the walkthrough with only the PR's files, and keeps it out of later prompts", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const report = await finishReview(repo, prepared, [], headSha, {
+      walkthrough: {
+        summary: "Fixes the total. WALKTHROUGH-MARKER.",
+        groups: [
+          { area: "Math", files: ["src/total.ts", "src/invented.ts"], change: "Fixes it." },
+          { area: "Ghost", files: ["nowhere.ts"], change: "Invented." },
+        ],
+      },
+    });
+    expect(report.summary).toContain("<details open>\n<summary>Walkthrough</summary>");
+    expect(report.summary).toContain("| Math | `src/total.ts` | Fixes it. |");
+    expect(report.summary).not.toContain("invented.ts");
+    expect(report.summary).not.toContain("Ghost");
+    const none = await finishReview(repo, prepared, [], headSha, {
+      walkthrough: { summary: "Gone.", groups: [{ area: "A", files: ["x.ts"], change: "c" }] },
+    });
+    expect(none.summary).not.toContain("Walkthrough");
+
+    const later = await prepareReview(
+      {
+        github: {
+          pull: async () => pull(),
+          comments: async () => [{ author: "lgtmoose[bot]", body: report.summary }],
+        },
+        progress: () => {},
+      },
+      OPTIONS.target,
+      repo,
+      pull(),
+    );
+    const prompt = later.jobs[0]?.prompt ?? "";
+    expect(prompt).toContain("LGTMoose review");
+    expect(prompt).not.toContain("WALKTHROUGH");
+    expect(prompt).not.toContain("Fixes it.");
+  });
+
   it("counts open blocking verify findings as blocking, and says why (NIC-1380)", async () => {
     const { repo, prepare } = await setUp();
     const prepared = await prepare({});

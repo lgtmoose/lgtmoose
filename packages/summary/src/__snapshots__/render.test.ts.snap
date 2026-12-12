@@ -8,11 +8,17 @@ exports[`renderSummary > renders every section 1`] = `
 - **Label:** Requires Changes
 - 2 more findings past the per-batch limit, least severe first, weren't posted
 
-### Walkthrough
+<details open>
+<summary>Walkthrough</summary>
 
-Fixes the total.
+Fixes the total. Moves sum into \`src/math\` and updates the import.
 
-Moves sum into src/math and updates the import.
+| Area | Files | What changed |
+| --- | --- | --- |
+| Math | \`src/total.ts\`, \`src/math/sum.ts\` | Fixes the total. |
+| App | \`src/app.ts\` | Updates the import. |
+
+</details>
 
 ### Changes
 

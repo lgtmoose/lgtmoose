@@ -23,6 +23,7 @@ import {
   missingCore,
   namedChecksOutputSchema,
   ticketCoverageSchema,
+  keepPrFiles,
   type BootstrapCandidate,
   type Explanation,
   type Finding,
@@ -38,6 +39,7 @@ import {
   type SettledCheck,
   type TicketCoverageResult,
   type VerifyPlan,
+  type Walkthrough,
   type FingerprintParts,
   type KnownFinding,
   type ReviewDecision,
@@ -325,6 +327,12 @@ export interface FinishOptions {
    */
   verifyPlan?: VerifyPlan;
   /**
+   * The walkthrough (NIC-1641): what the PR does and its changes by area, model output. Files
+   * the PR doesn't change are dropped, and so is a row left with none. Shown in the summary only:
+   * nothing in the decision reads it.
+   */
+  walkthrough?: Walkthrough;
+  /**
    * Review batches a spend cap kept from running (NIC-1079), and what the summary says about it:
    * which cap and when it resets. They count as not reviewed, so the review is incomplete and
    * their files are reviewed by the next run, but not as failed.
@@ -373,6 +381,19 @@ export interface FinishOptions {
    * review.
    */
   since?: string;
+}
+
+/** The walkthrough with only the files the PR changes (`keepPrFiles`), for the summary. */
+function prWalkthrough(
+  walkthrough: Walkthrough | undefined,
+  prepared: Pick<PreparedReview, "files" | "prFiles">,
+): { walkthrough?: Walkthrough } {
+  if (walkthrough === undefined) return {};
+  const kept = keepPrFiles(
+    walkthrough,
+    new Set((prepared.prFiles ?? prepared.files).map((file) => file.path)),
+  );
+  return kept === undefined ? {} : { walkthrough: kept };
 }
 
 /**
@@ -2084,6 +2105,7 @@ export async function finishReview(
           },
         }),
     ...(options.verifyPlan === undefined ? {} : { verifyPlan: options.verifyPlan }),
+    ...prWalkthrough(options.walkthrough, prepared),
     // The team's learnings this run's prompts had (NIC-1081), so people see them at work.
     learningsApplied: [...new Set(prepared.jobs.flatMap((job) => job.learningIds ?? []))],
     ...(options.notices === undefined || options.notices.length === 0
