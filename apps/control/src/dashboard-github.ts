@@ -464,65 +464,70 @@ export function githubDashboard(
       return granted.has("admin:org") || granted.has("write:org");
     },
     async visibleRepos(token, owners, limit) {
-      const installs = await this.userInstallations?.(token, limit);
-      if (installs !== undefined) {
-        const repos = new Set<string>();
-        const writeRepos = new Set<string>();
-        for (const installation of installs) {
-          if (!owners.has(installation.login.toLowerCase())) continue;
-          for (const repo of installation.repos) {
-            if (repos.size >= limit) break;
-            repos.add(repo);
-          }
-          for (const repo of installation.writeRepos) {
-            if (writeRepos.size >= limit) break;
-            writeRepos.add(repo);
-          }
+      const installs = await collectInstallations(token, limit, owners);
+      const repos = new Set<string>();
+      const writeRepos = new Set<string>();
+      for (const installation of installs) {
+        for (const repo of installation.repos) {
+          if (repos.size >= limit) break;
+          repos.add(repo);
         }
-        return { repos: [...repos].sort(), writeRepos: [...writeRepos].sort() };
+        for (const repo of installation.writeRepos) {
+          if (writeRepos.size >= limit) break;
+          writeRepos.add(repo);
+        }
       }
-      return { repos: [], writeRepos: [] };
+      return { repos: [...repos].sort(), writeRepos: [...writeRepos].sort() };
     },
     async userInstallations(token, limit = 2000) {
-      const installations = installationsReply.parse(
-        await (
-          await get(token, `/user/installations?per_page=${PAGE}`, "listing installations")
-        ).json(),
-      ).installations;
-      const out: UserInstallation[] = [];
-      for (const installation of installations) {
-        const owner = installation.account?.login.toLowerCase();
-        if (owner === undefined) continue;
-        const repos = new Set<string>();
-        const writeRepos = new Set<string>();
-        for (let page = 1; repos.size < limit; page += 1) {
-          const response = await get(
-            token,
-            `/user/installations/${installation.id}/repositories?per_page=${PAGE}&page=${page}`,
-            "listing repositories",
-          );
-          if (!response.ok) break;
-          const reply = repositoriesReply.parse(await response.json());
-          for (const repo of reply.repositories) {
-            const name = repo.full_name.toLowerCase();
-            if ((name.split("/")[0] ?? "") !== owner) continue;
-            repos.add(name);
-            const can = repo.permissions;
-            if (can?.push === true || can?.maintain === true || can?.admin === true) {
-              writeRepos.add(name);
-            }
-            if (repos.size >= limit) break;
-          }
-          if (reply.repositories.length < PAGE) break;
-        }
-        out.push({
-          installationId: installation.id,
-          login: owner,
-          repos: [...repos].sort(),
-          writeRepos: [...writeRepos].sort(),
-        });
-      }
-      return out;
+      return collectInstallations(token, limit);
     },
   };
+
+  async function collectInstallations(
+    token: string,
+    limit: number,
+    owners?: ReadonlySet<string>,
+  ): Promise<UserInstallation[]> {
+    const installations = installationsReply.parse(
+      await (
+        await get(token, `/user/installations?per_page=${PAGE}`, "listing installations")
+      ).json(),
+    ).installations;
+    const out: UserInstallation[] = [];
+    for (const installation of installations) {
+      const owner = installation.account?.login.toLowerCase();
+      if (owner === undefined) continue;
+      if (owners !== undefined && !owners.has(owner)) continue;
+      const repos = new Set<string>();
+      const writeRepos = new Set<string>();
+      for (let page = 1; repos.size < limit; page += 1) {
+        const response = await get(
+          token,
+          `/user/installations/${installation.id}/repositories?per_page=${PAGE}&page=${page}`,
+          "listing repositories",
+        );
+        if (!response.ok) break;
+        const reply = repositoriesReply.parse(await response.json());
+        for (const repo of reply.repositories) {
+          const name = repo.full_name.toLowerCase();
+          if ((name.split("/")[0] ?? "") !== owner) continue;
+          repos.add(name);
+          const can = repo.permissions;
+          if (can?.push === true || can?.maintain === true || can?.admin === true) {
+            writeRepos.add(name);
+          }
+          if (repos.size >= limit) break;
+        }
+        if (reply.repositories.length < PAGE) break;
+      }
+      out.push({
+        installationId: installation.id,
+        login: owner,
+        repos: [...repos].sort(),
+        writeRepos: [...writeRepos].sort(),
+      });
+    }
+    return out;
+  }
 }
