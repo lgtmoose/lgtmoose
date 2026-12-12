@@ -547,9 +547,6 @@ async function startExecution(
     if (!started && reservedUnits !== undefined && job.tenantId !== undefined) {
       const running =
         (await deps.executions.status(executionArn).catch(() => undefined)) === "RUNNING";
-      if (!running) {
-        await deps.store.markStopped(executionArn).catch(() => undefined);
-      }
       if (deps.priorityQueue?.releaseReservation !== undefined) {
         await deps.priorityQueue
           .releaseReservation({
@@ -560,12 +557,12 @@ async function startExecution(
           })
           .catch(() => undefined);
       }
+      if (!running) {
+        await deps.store.markStopped(executionArn).catch(() => undefined);
+      }
     }
     return { started, executionArn };
   } catch (error) {
-    if (recorded && reservedUnits !== undefined) {
-      await deps.store.markStopped(executionArn).catch(() => undefined);
-    }
     if (
       reservedUnits !== undefined &&
       job.tenantId !== undefined &&
@@ -579,6 +576,9 @@ async function startExecution(
           ...(billingPeriod === undefined ? {} : { billingPeriod }),
         })
         .catch(() => undefined);
+    }
+    if (recorded && reservedUnits !== undefined) {
+      await deps.store.markStopped(executionArn).catch(() => undefined);
     }
     throw error;
   }

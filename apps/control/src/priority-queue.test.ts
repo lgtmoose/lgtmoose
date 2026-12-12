@@ -539,7 +539,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       now: now(),
       monthlyUnitsLimit: 20,
       burstBucketCapacity: 5,
-      burstBucketAvailable: 5,
+      burstBucketAvailable: 3,
       maxConcurrentRuns: 4,
     });
     const throwingExecutions = {
@@ -575,6 +575,102 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
     );
     expect(exec14Rows[0]?.stoppedAt).not.toBeNull();
     expect(exec14Rows[0]?.poolSettledAt).not.toBeNull();
+    // Burst started at 3 (cap 5) and PR #13 still holds 1.0 reserved:
+    // throwing after record refunded q14's 1.0 EXACTLY ONCE (burst = 3, reserved = 1 — never 0!).
+    const afterThrowDrain = await readAllowance();
+    expect(Number(afterThrowDrain?.burstBucketAvailable)).toBeCloseTo(3, 4);
+    expect(Number(afterThrowDrain?.monthlyUnitsReserved)).toBeCloseTo(1, 4);
+
+    // 5. Same single-refund guarantee inside direct dispatch() when executions.start throws,
+    //    and preserve a live RUNNING execution's row & reservation when drain hits started:false.
+    await expect(
+      dispatch(
+        { ...deps, executions: throwingExecutions },
+        makeJob({
+          prNumber: 15,
+          installationId: 888,
+          headSha: "1".repeat(40),
+          deliveryId: "b-throw-15",
+          eventAt: "2026-12-11T18:03:00Z",
+        }),
+      ),
+    ).rejects.toThrow("SFN unavailable");
+    const afterThrowDispatch = await readAllowance();
+    expect(Number(afterThrowDispatch?.burstBucketAvailable)).toBeCloseTo(3, 4);
+    expect(Number(afterThrowDispatch?.monthlyUnitsReserved)).toBeCloseTo(1, 4);
+
+    // Start live PR #16 (reserves 1.0 -> burst 2.0, reserved 2.0 with PR #13 + PR #16), then force
+    // PR #16 again via queue while status === "RUNNING" and start() returns { started: false }:
+    // live PR #16's row stays unstopped & unsettled, and the duplicate refunds ONCE -> burst 2.0, reserved 2.0!
+    const liveSha16 = "2".repeat(40);
+    const live16 = await dispatch(
+      deps,
+      makeJob({
+        prNumber: 16,
+        installationId: 888,
+        headSha: liveSha16,
+        deliveryId: "b-live-16",
+        eventAt: "2026-12-11T18:04:00Z",
+      }),
+    );
+    expect(live16.action).toBe("started");
+    const liveExecName = live16.action === "started" ? live16.executionArn.split(":").at(-1)! : "";
+    await withTenant(db as unknown as Database, TENANT_B, async (tx) => {
+      await tx.insert(priorityReviewQueue).values({
+        tenantId: TENANT_B,
+        lane: 1,
+        status: "queued",
+        installationId: 888,
+        repo: "acme/app",
+        prNumber: 16,
+        headSha: liveSha16,
+        actor: "alice",
+        deliveryId: "b-live-16-dup",
+        estimatedUnits: "1.0000",
+        jobPayload: {
+          ...makeJob({
+            prNumber: 16,
+            installationId: 888,
+            headSha: liveSha16,
+            deliveryId: "b-live-16",
+          }),
+          __executionName: liveExecName,
+          __eventAt: "2026-12-11T18:04:30Z",
+        },
+      });
+    });
+    await upsertTenantPoolAllowance(db as unknown as Database, {
+      tenantId: TENANT_B,
+      now: now(),
+      monthlyUnitsLimit: 20,
+      burstBucketCapacity: 5,
+      burstBucketAvailable: 2,
+      maxConcurrentRuns: 4,
+    });
+    await refreshAndDrainAllTenants(
+      {
+        db,
+        executions,
+        storeForTenant: (tenantId) => drizzleDispatchStore(db, now, tenantId),
+        posterForInstallation: async () => poster,
+        now,
+        log: () => undefined,
+      },
+      TENANT_B,
+    );
+    const afterDupDrain = await readAllowance();
+    expect(Number(afterDupDrain?.burstBucketAvailable)).toBeCloseTo(2, 4);
+    expect(Number(afterDupDrain?.monthlyUnitsReserved)).toBeCloseTo(2, 4);
+    const exec16Rows = await withTenant(db as unknown as Database, TENANT_B, (tx) =>
+      tx
+        .select()
+        .from(dispatchedExecutions)
+        .where(
+          and(eq(dispatchedExecutions.tenantId, TENANT_B), eq(dispatchedExecutions.number, 16)),
+        ),
+    );
+    expect(exec16Rows[0]?.stoppedAt).toBeNull();
+    expect(exec16Rows[0]?.poolSettledAt).toBeNull();
     expect(started.length).toBeGreaterThan(0);
   });
 });

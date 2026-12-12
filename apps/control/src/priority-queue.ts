@@ -422,6 +422,7 @@ export async function refreshAndDrainTenantQueue(
     const { workflowInput, executionName, eventAt } = parseStoredPayload(entry.jobPayload);
     const executionArn = deps.executions.arnOf(executionName);
     const request = carriedOf(workflowInput);
+    let recorded = false;
     try {
       await store.record(entry.repo, entry.prNumber, {
         executionArn,
@@ -431,23 +432,28 @@ export async function refreshAndDrainTenantQueue(
         poolBillingPeriod: billingPeriod,
         ...(asksFor(request) ? { request } : {}),
       });
+      recorded = true;
       const started = await deps.executions.start(executionName, workflowInput);
       if (!started.started) {
         const running =
           (await deps.executions.status(executionArn).catch(() => undefined)) === "RUNNING";
-        if (!running) {
-          await store.markStopped(executionArn).catch(() => undefined);
-        }
-        const settled = await settleExecutionPoolReservation(deps.db, {
-          tenantId,
-          executionArn,
-          actualUnits: 0,
-          now,
-        }).catch(() => false);
-        if (!settled) {
+        if (running) {
           await releasePoolUnits(deps.db, { tenantId, reservedUnits, billingPeriod, now }).catch(
             () => undefined,
           );
+        } else {
+          const settled = await settleExecutionPoolReservation(deps.db, {
+            tenantId,
+            executionArn,
+            actualUnits: 0,
+            now,
+          }).catch(() => false);
+          if (!settled) {
+            await releasePoolUnits(deps.db, { tenantId, reservedUnits, billingPeriod, now }).catch(
+              () => undefined,
+            );
+          }
+          await store.markStopped(executionArn).catch(() => undefined);
         }
       } else {
         counts.drained += 1;
@@ -465,17 +471,21 @@ export async function refreshAndDrainTenantQueue(
       }
     } catch (error) {
       counts.errors += 1;
-      await store.markStopped(executionArn).catch(() => undefined);
-      const settled = await settleExecutionPoolReservation(deps.db, {
-        tenantId,
-        executionArn,
-        actualUnits: 0,
-        now,
-      }).catch(() => false);
+      const settled = recorded
+        ? await settleExecutionPoolReservation(deps.db, {
+            tenantId,
+            executionArn,
+            actualUnits: 0,
+            now,
+          }).catch(() => false)
+        : false;
       if (!settled) {
         await releasePoolUnits(deps.db, { tenantId, reservedUnits, billingPeriod, now }).catch(
           () => undefined,
         );
+      }
+      if (recorded) {
+        await store.markStopped(executionArn).catch(() => undefined);
       }
       deps.log("failed to dispatch dequeued priority item", {
         tenantId,
