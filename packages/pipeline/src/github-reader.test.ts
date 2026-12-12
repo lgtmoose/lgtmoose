@@ -457,4 +457,28 @@ describe("githubPullReader", () => {
       ]);
     });
   });
+
+  it("reads PR commit author and committer GitHub accounts, returning [] on 404 (NIC-1553)", async () => {
+    const { get } = fakeGet({
+      "/repos/acme/shop/pulls/7/commits?per_page=100": [
+        {
+          author: { login: "alice", id: 11, type: "User" },
+          committer: { login: "web-flow", id: 19864447, type: "User" },
+        },
+        {
+          author: { login: "bob", id: 22, type: "User" },
+          committer: null,
+        },
+      ],
+    });
+    expect(await githubPullReader(get).commitAuthors?.(target)).toEqual([
+      { login: "alice", userId: 11, type: "User" },
+      { login: "web-flow", userId: 19864447, type: "User" },
+      { login: "bob", userId: 22, type: "User" },
+    ]);
+    const missing = githubPullReader(async () => {
+      throw Object.assign(new Error("Not Found"), { status: 404 });
+    });
+    expect(await missing.commitAuthors?.(target)).toEqual([]);
+  });
 });

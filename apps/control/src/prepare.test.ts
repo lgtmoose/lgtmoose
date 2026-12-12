@@ -1555,3 +1555,51 @@ describe("pre-call tenant daily & monthly review budgets (NIC-1552)", () => {
     expect([...h.comments.values()][0]?.body).toContain("monthly review budget (100 review units)");
   });
 });
+
+describe("activeContributors manifest attribution in prepare (NIC-1553)", () => {
+  it("records human PR author and commit co-authors on executed reviews while excluding bots and comment requesters", async () => {
+    const h = harness({ stored: ["codex"] });
+    const origGithub = h.deps.github.bind(h.deps);
+    h.deps.github = async (installationId) => {
+      const gh = await origGithub(installationId);
+      return {
+        ...gh,
+        reader: {
+          ...gh.reader,
+          commitAuthors: async () => [
+            { login: "bob", userId: 88, type: "User" },
+            { login: "renovate[bot]", userId: 29139614, type: "Bot" },
+          ],
+        },
+      };
+    };
+
+    const output = await prepare(
+      h.deps,
+      job({ kind: "comment", requested: "review", actor: "charlie" }),
+      EXECUTION,
+      settings(PERSONAL),
+    );
+    expect(output.superseded).toBe(false);
+    const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}") as {
+      activeContributors?: { login: string; userId?: number; sourceKind: string }[];
+    };
+    expect(manifest.activeContributors).toEqual([
+      { login: "dev", userId: AUTHOR_ID, sourceKind: "pr_opened" },
+      { login: "bob", userId: 88, sourceKind: "pr_commit" },
+    ]);
+
+    // Conversation-only runs leave activeContributors omitted even with human PR author.
+    const convo = await prepare(
+      h.deps,
+      job({ kind: "comment", requested: "replies", actor: "charlie", conversationOnly: true }),
+      EXECUTION,
+      settings(PERSONAL),
+    );
+    expect(convo.superseded).toBe(false);
+    const convoManifest = JSON.parse(h.objects.get(runKeys(runId(2)).prepared) ?? "{}") as {
+      activeContributors?: unknown;
+    };
+    expect(convoManifest.activeContributors).toBeUndefined();
+  });
+});

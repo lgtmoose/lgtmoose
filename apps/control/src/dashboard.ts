@@ -188,10 +188,14 @@ function withPayers(
 async function spendView(deps: DashboardDeps, session: DashboardSession, now: Date) {
   const totals = await deps.store.spendThisMonth(session.repos, now);
   const budgets = await effectiveBudgets(deps);
-  const tenantBudget =
+  const [tenantBudget, activeContributors] = await Promise.all([
     deps.store.tenantUsageBudget === undefined
       ? undefined
-      : await deps.store.tenantUsageBudget(now, { monthlyUsd: budgets.monthlyUsd });
+      : deps.store.tenantUsageBudget(now, { monthlyUsd: budgets.monthlyUsd }),
+    deps.store.activeContributorCount === undefined
+      ? undefined
+      : deps.store.activeContributorCount(now),
+  ]);
   const showTenantBudget =
     tenantBudget !== undefined &&
     (deps.multiTenant === true ||
@@ -217,7 +221,14 @@ async function spendView(deps: DashboardDeps, session: DashboardSession, now: Da
     },
     ...(session.ownerOrgs.length === 0 ? {} : { deploymentUsd: totals.monthUsd }),
     repos: totals.repos,
-    ...(showTenantBudget ? { tenantBudget } : {}),
+    ...(showTenantBudget
+      ? {
+          tenantBudget: {
+            ...tenantBudget,
+            ...(activeContributors === undefined ? {} : { activeContributors }),
+          },
+        }
+      : {}),
   };
 }
 
@@ -753,6 +764,30 @@ export async function handleDashboardRequest(
       return listContributors(deps, session, request);
     case "GET /api/contributors/waiting":
       return listWaiting(deps, session);
+    case "GET /api/contributors/active": {
+      const now = deps.now();
+      if (deps.contributors?.store.activeMonthlySeats !== undefined) {
+        const summary = await deps.contributors.store.activeMonthlySeats(now);
+        const visibleContributors =
+          session.ownerOrgs.length > 0
+            ? summary.contributors
+            : summary.contributors.filter((entry) => entry.login === session.login.toLowerCase());
+        return json(200, {
+          billingPeriod: summary.billingPeriod,
+          count: summary.count,
+          contributors: visibleContributors,
+        });
+      }
+      if (deps.store.activeContributorCount !== undefined) {
+        const summary = await deps.store.activeContributorCount(now);
+        return json(200, { ...summary, contributors: [] });
+      }
+      return json(200, {
+        billingPeriod: now.toISOString().slice(0, 7),
+        count: 0,
+        contributors: [],
+      });
+    }
     // The person's own Claude token (NIC-1231): stored under the session's user ID, never one
     // the request names. A POST from the dashboard's own origin, checked above.
     case "POST /api/me/claude-token":
@@ -839,11 +874,15 @@ export async function handleDashboardRequest(
     case "GET /api/usage/budget": {
       const now = deps.now();
       const budgets = await effectiveBudgets(deps);
+      const activeContributors =
+        deps.store.activeContributorCount === undefined
+          ? undefined
+          : await deps.store.activeContributorCount(now);
       if (deps.store.tenantUsageBudget !== undefined) {
-        return json(
-          200,
-          await deps.store.tenantUsageBudget(now, { monthlyUsd: budgets.monthlyUsd }),
-        );
+        return json(200, {
+          ...(await deps.store.tenantUsageBudget(now, { monthlyUsd: budgets.monthlyUsd })),
+          ...(activeContributors === undefined ? {} : { activeContributors }),
+        });
       }
       const totals = await deps.store.spendThisMonth(session.repos, now);
       return json(200, {
@@ -867,6 +906,7 @@ export async function handleDashboardRequest(
           ).toISOString(),
           reached: budgets.monthlyUsd !== undefined && totals.monthUsd >= budgets.monthlyUsd,
         },
+        ...(activeContributors === undefined ? {} : { activeContributors }),
       });
     }
     case "GET /api/acceptance":

@@ -32,6 +32,7 @@ import {
   pullRequestDispatches,
   pullRequests,
   readSettingOverrides,
+  recordActiveContributors,
   reviewRuns,
   tenantUsageRollups,
   withTenant,
@@ -488,6 +489,16 @@ export function drizzleRunStore(
         batchUsageRows(runId, batches, tenantId),
         tenantId,
       );
+    },
+    async recordActiveContributors(repo, contributors, at) {
+      await recordActiveContributors(db, {
+        tenantId,
+        ...(at === undefined ? {} : { at }),
+        contributors: contributors.map((entry) => ({
+          ...entry,
+          repo,
+        })),
+      });
     },
     personCooldowns: new DbCooldownStore(db as unknown as Database, tenantId),
     async succeedRun(runId, result) {

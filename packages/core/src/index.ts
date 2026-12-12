@@ -248,3 +248,15 @@ export {
   type ReviewUnitInput,
   type ZeroWorkOutcome,
 } from "./review-units.js";
+export {
+  KNOWN_BOT_LOGINS,
+  eligibleActiveContributors,
+  getBillingPeriodKey,
+  isBotLogin,
+  isBotUser,
+  normalizeContributorLogin,
+  type ContributorCandidate,
+  type ContributorSourceKind,
+  type EligibleActiveContributor,
+  type EligibleContributorInput,
+} from "./contributors.js";

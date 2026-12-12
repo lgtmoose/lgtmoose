@@ -2,6 +2,7 @@ import {
   DEFAULT_TENANT_ID,
   PERSON_USAGE_PROVIDER,
   assertTenantId,
+  countActiveContributors,
   dashboardSessions,
   findings,
   getTenantBudgetConfig,
@@ -386,6 +387,8 @@ export interface DashboardStore {
     now: Date,
     deployBudgets?: { dailyUsd?: number | undefined; monthlyUsd?: number | undefined },
   ): Promise<TenantUsageBudgetStatus>;
+  /** Distinct human active contributor count for `(tenantId, YYYY-MM)` (`NIC-1553`). */
+  activeContributorCount?(now: Date): Promise<{ billingPeriod: string; count: number }>;
 }
 
 export interface TenantBudgetWindowStatus {
@@ -929,6 +932,9 @@ export function drizzleDashboardStore(
           reached: monthlyReached,
         },
       };
+    },
+    async activeContributorCount(now) {
+      return countActiveContributors(db, { at: now, tenantId });
     },
     async cooldowns(now) {
       return withTenant(db, tenantId, async (tx) => {

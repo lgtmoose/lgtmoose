@@ -1356,3 +1356,36 @@ export const tenantRepositories = pgTable(
     index("tenant_repositories_github_repo_idx").on(t.tenantId, t.githubRepoId),
   ],
 );
+
+/**
+ * Monthly active human contributors per tenant (`NIC-1553`, `NIC-1076`).
+ * Deduplicated on `(tenant_id, billing_period, contributor_key)` where `billing_period` is
+ * UTC `YYYY-MM` and `contributor_key` is `id:<github_user_id>` when known, else `login:<lower>`.
+ */
+export const activeContributors = pgTable(
+  "active_contributors",
+  {
+    tenantId: tenantId(),
+    /** UTC billing month (`YYYY-MM`). */
+    billingPeriod: text("billing_period").notNull(),
+    /** Stable deduplication key (`id:<userId>` when known, else `login:<lowercased_login>`). */
+    contributorKey: text("contributor_key").notNull(),
+    /** Latest observed lowercased GitHub login (minimal metadata; no tokens or code). */
+    githubLogin: text("github_login").notNull(),
+    /** Numeric GitHub user ID when available from GitHub. */
+    githubUserId: bigint("github_user_id", { mode: "number" }),
+    /** Latest lowercased `owner/repo` where an eligible PR review or push occurred. */
+    lastRepo: text("last_repo").notNull(),
+    /** Source of latest eligible contribution (`pr_opened`, `pr_push`, `pr_commit`). */
+    sourceKind: text("source_kind").notNull(),
+    firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.billingPeriod, t.contributorKey] }),
+    index("active_contributors_tenant_period_idx").on(t.tenantId, t.billingPeriod),
+    index("active_contributors_user_id_idx")
+      .on(t.tenantId, t.billingPeriod, t.githubUserId)
+      .where(sql`${t.githubUserId} is not null`),
+  ],
+);

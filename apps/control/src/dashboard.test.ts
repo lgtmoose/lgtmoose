@@ -541,6 +541,82 @@ describe("dashboard API", () => {
     });
     const selfHostedUsage = await usage(setup({ store: selfHostedStore, budgets }).deps);
     expect(selfHostedUsage).not.toHaveProperty("tenantBudget");
+
+    // Active contributors exposure on /api/contributors/active, /api/usage/budget, and multi-tenant /api/usage.
+    budgetStore.activeContributorCount = async () => ({ billingPeriod: "2026-11", count: 2 });
+    const activeContributorsDeps = {
+      enabled: true,
+      store: {
+        contributors: async () => [],
+        personUse: async () => new Map(),
+        activeMonthlySeats: async () => ({
+          billingPeriod: "2026-11",
+          count: 2,
+          contributors: [
+            {
+              login: "alice",
+              userId: 1,
+              lastRepo: "acme/web",
+              sourceKind: "pr_opened",
+              firstSeenAt: "2026-11-01T00:00:00.000Z",
+              lastSeenAt: "2026-11-12T00:00:00.000Z",
+            },
+            {
+              login: "bob",
+              userId: 2,
+              lastRepo: "acme/api",
+              sourceKind: "pr_push",
+              firstSeenAt: "2026-11-03T00:00:00.000Z",
+              lastSeenAt: "2026-11-12T00:00:00.000Z",
+            },
+          ],
+        }),
+      },
+    } as unknown as NonNullable<DashboardDeps["contributors"]>;
+    cloudSetup.deps.contributors = activeContributorsDeps;
+
+    expect(await usage(cloudSetup.deps)).toMatchObject({
+      tenantBudget: {
+        activeContributors: { billingPeriod: "2026-11", count: 2 },
+      },
+    });
+    const budgetWithSeats = await handleDashboardRequest(
+      cloudSetup.deps,
+      request("GET", "/api/usage/budget", { cookies: { [SESSION_COOKIE]: cloudSession ?? "" } }),
+    );
+    expect(JSON.parse(budgetWithSeats.body)).toMatchObject({
+      activeContributors: { billingPeriod: "2026-11", count: 2 },
+    });
+
+    // Member sees total count + only their own login; owner sees all seats.
+    const memberSeats = await handleDashboardRequest(
+      cloudSetup.deps,
+      request("GET", "/api/contributors/active", {
+        cookies: { [SESSION_COOKIE]: cloudSession ?? "" },
+      }),
+    );
+    expect(memberSeats.status).toBe(200);
+    expect(JSON.parse(memberSeats.body)).toMatchObject({
+      billingPeriod: "2026-11",
+      count: 2,
+      contributors: [{ login: "alice" }],
+    });
+
+    const ownerSeatsSetup = setup({
+      store: budgetStore,
+      budgets,
+      github: fakeGitHub({ orgRole: async (_token, org) => (org === "acme" ? "admin" : "none") }),
+    });
+    ownerSeatsSetup.deps.contributors = activeContributorsDeps;
+    const { session: ownerSession } = await signIn(ownerSeatsSetup.deps);
+    const ownerSeats = await handleDashboardRequest(
+      ownerSeatsSetup.deps,
+      request("GET", "/api/contributors/active", {
+        cookies: { [SESSION_COOKIE]: ownerSession ?? "" },
+      }),
+    );
+    expect(ownerSeats.status).toBe(200);
+    expect(JSON.parse(ownerSeats.body).contributors).toHaveLength(2);
   });
 
   it("lists findings and runs only in the repositories the person can see", async () => {

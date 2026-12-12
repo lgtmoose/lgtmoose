@@ -44,6 +44,18 @@ export interface PullReader {
    * description. Not used while waiting for CI. Optional: without it, a review has no CI evidence.
    */
   ciEvidence?(target: PullTarget, sha: string, required: readonly string[]): Promise<CiSignal[]>;
+  /**
+   * Verified GitHub accounts (`author` / `committer`) across commits on the pull request, used for
+   * active-contributor billing attribution (`NIC-1553`). Optional: defaults to PR author / push actor.
+   */
+  commitAuthors?(target: PullTarget): Promise<readonly PullCommitAuthor[]>;
+}
+
+/** GitHub user metadata attached to a pull request commit. */
+export interface PullCommitAuthor {
+  login: string;
+  userId?: number;
+  type?: string;
 }
 
 /** A commit's CI as `checksAt` reads it. */

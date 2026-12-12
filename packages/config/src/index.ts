@@ -266,3 +266,12 @@ export {
   VERIFY_PLAN_KEY_PATTERN,
 } from "./stacks.js";
 export { coworkerSchema, type CoworkerConfig } from "./coworker.js";
+export {
+  KNOWN_BOT_LOGINS,
+  getBillingPeriodKey,
+  isBotLogin,
+  isBotUser,
+  normalizeContributorLogin,
+  type ContributorCandidate,
+  type ContributorSourceKind,
+} from "./contributors.js";
