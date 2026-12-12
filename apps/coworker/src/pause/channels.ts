@@ -39,7 +39,7 @@ export interface ChannelPauses {
    */
   turnOff(channelId: string): Promise<boolean>;
   /**
-   * Turns the coworker back on in the channel, and forgets that it was private (NIC-1675): a
+   * Lifts the channel's pause (it doesn't turn the channel on: see `turnOn`), and forgets that it was private (NIC-1675): a
    * channel made public before or after this doesn't pause, until a question finds it private
    * again and records that.
    */
