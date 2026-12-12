@@ -493,8 +493,9 @@ export function drizzleOrgSettingsService(deps: DrizzleOrgSettingsServiceDeps): 
       const parsed = parseJsonBody(context.body, spendSchema);
       if (!parsed.ok) return parsed.response;
 
-      if (parsed.data.overageEnabled === true) {
-        const existingBudgets = await getTenantBudgetConfig(deps.db, tenantId);
+      const existingBudgets = await getTenantBudgetConfig(deps.db, tenantId);
+      const nextEnabled = parsed.data.overageEnabled ?? existingBudgets.overageEnabled === true;
+      if (nextEnabled) {
         const nextCap =
           parsed.data.overageCapUsd === undefined
             ? existingBudgets.overageCapUsd

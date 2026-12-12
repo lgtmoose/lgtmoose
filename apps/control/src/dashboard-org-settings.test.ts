@@ -452,6 +452,38 @@ describe("Cloud org settings, Linear ticket creds, member roles, and usage headr
         overageUnitPriceUsd: 0.25,
       },
     });
+    // Partial clear/zero while overage remains enabled is rejected (400).
+    expect(
+      (
+        await call(ownerCookies, "POST", "/api/org/settings/spend", {
+          overageCapUsd: null,
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await call(ownerCookies, "POST", "/api/org/settings/spend", {
+          overageCapUsd: 0,
+        })
+      ).status,
+    ).toBe(400);
+    // Turning overage off while clearing the cap succeeds, and re-enabling restores state for usage check.
+    expect(
+      (
+        await call(ownerCookies, "POST", "/api/org/settings/spend", {
+          overageEnabled: false,
+          overageCapUsd: null,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await call(ownerCookies, "POST", "/api/org/settings/spend", {
+          overageEnabled: true,
+          overageCapUsd: 120,
+        })
+      ).status,
+    ).toBe(200);
 
     // Member role updates block demoting the sole owner (409), and live role changes apply immediately to active cookies.
     expect(
