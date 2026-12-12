@@ -1,0 +1,19 @@
+# Slack requests for the replay test
+
+`src/chat/slack/replay.integration.test.ts` sends each file here to the deployed chat endpoint
+(`createChatHandler`), with the real turn queue and channel table on Postgres (NIC-1693).
+
+Each file is one request as Slack sends it:
+
+- `path`: the endpoint path, such as `/slack/events`.
+- `json`: a JSON body (the Events API), or `form`: a form body. A `form` field whose value is an
+  object is sent as JSON text, as Slack sends an interaction's `payload`.
+- `headers`, optional: more headers, such as the retry headers Slack adds to a retried event.
+
+The test signs each request with a test signing secret when it sends it, so no file holds a
+signature or a secret.
+
+The files follow the shapes in Slack's API documentation, with the fields Slack sends that the
+coworker doesn't read. They aren't recordings yet. Once the test workspace exists (NIC-1480),
+replace a file with the same request recorded there; give it the same ids, or change the test's
+expectations to match.
