@@ -53,3 +53,19 @@ export {
   type StoredSetting,
 } from "./settings.js";
 export { TENANT_SETTING, assertTenantId, isTenantId, withTenant } from "./tenant.js";
+export {
+  findTenantByInstallationId,
+  listTenantRepositories,
+  syncInstallationRepositories,
+  updateTenantLifecycleStatus,
+  upsertTenantFromInstallation,
+  type InstallationRepositoryInput,
+  type SyncInstallationRepositoriesInput,
+  type SyncInstallationRepositoriesResult,
+  type TenantPlan,
+  type TenantRepositoryRow,
+  type TenantRow,
+  type TenantStatus,
+  type UpdateTenantLifecycleInput,
+  type UpsertTenantInstallationInput,
+} from "./tenants.js";

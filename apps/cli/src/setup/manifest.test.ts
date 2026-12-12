@@ -64,6 +64,22 @@ describe("buildManifest", () => {
     expect(manifest.default_permissions).not.toHaveProperty("members");
     expect(manifest.default_permissions.pull_requests).toBe("write");
   });
+
+  it("never requests contents:write or unneeded write permissions (NIC-1548)", () => {
+    const manifest = buildManifest({
+      name: "lgtmoose-acme",
+      owner: { login: "acme", kind: "org" },
+      redirectUrl,
+    });
+    expect(manifest.default_permissions.contents).toBe("read");
+    expect(manifest.default_permissions.metadata).toBe("read");
+    expect(manifest.default_permissions.statuses).toBe("read");
+    const writeScopes = Object.entries(manifest.default_permissions)
+      .filter(([, access]) => access === "write")
+      .map(([scope]) => scope)
+      .sort();
+    expect(writeScopes).toEqual(["checks", "issues", "pull_requests"]);
+  });
 });
 
 describe("newAppUrl", () => {

@@ -62,7 +62,14 @@ if (databaseUrl !== undefined && databaseUrl !== "") {
 
 const app = createApp(
   { version: process.env.LGTMOOSE_VERSION ?? "dev", trustProxyHops },
-  { secrets: envWebhookSecret("GITHUB_WEBHOOK_SECRET"), queue, allowedOrgs },
+  {
+    secrets: envWebhookSecret("GITHUB_WEBHOOK_SECRET"),
+    queue,
+    allowedOrgs,
+    ...(process.env.CLOUD_INSTALLATIONS === "true" || process.env.MULTI_TENANT === "true"
+      ? { cloudInstallations: true }
+      : {}),
+  },
 );
 // Express 5 calls this on failure too, with the error, so it reports success only when listening.
 const server = app.listen(port, (error?: NodeJS.ErrnoException) => {

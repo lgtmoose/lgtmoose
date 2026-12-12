@@ -3,9 +3,12 @@ import {
   REVIEW_JOB_KINDS,
   SKIP_LABEL,
   commitStatusGroupId,
+  installationGroupId,
+  isInstallationLifecycleJob,
   isReviewJobKind,
   reviewJobGroupId,
   toCommitStatus,
+  toInstallationJob,
   toReviewJob,
   type ReviewJob,
 } from "./review-job.js";
@@ -546,5 +549,163 @@ describe("toCommitStatus", () => {
     expect(toCommitStatus({ sha: "not-a-sha", repository, installation }, options)).toEqual({
       ignored: "status SHA is not a commit",
     });
+  });
+});
+
+describe("toInstallationJob", () => {
+  const baseInstallation = {
+    id: 4242,
+    account: { id: 9001, login: "New-Tenant-Org", type: "Organization" },
+    repository_selection: "selected",
+    created_at: "2026-11-12T09:50:00Z",
+    updated_at: "2026-11-12T09:59:00Z",
+  };
+
+  it("maps installation.created in Cloud mode without rejecting non-allowedOrgs accounts", () => {
+    const job = toInstallationJob(
+      "installation",
+      {
+        action: "created",
+        installation: baseInstallation,
+        repositories: [
+          { id: 101, full_name: "New-Tenant-Org/api", private: true },
+          { id: 102, full_name: "New-Tenant-Org/web", private: false },
+          { id: 103, full_name: "bad name without slash" },
+        ],
+      },
+      {
+        deliveryId: options.deliveryId,
+        receivedAt: options.receivedAt,
+        allowedOrgs: ["Acme-Corp"],
+        cloudInstallations: true,
+      },
+    );
+    expect(job).toEqual({
+      kind: "installation",
+      action: "created",
+      deliveryId: options.deliveryId,
+      installationId: 4242,
+      accountId: 9001,
+      login: "New-Tenant-Org",
+      accountType: "Organization",
+      repositorySelection: "selected",
+      repositoriesAdded: [
+        { id: 101, fullName: "New-Tenant-Org/api", private: true },
+        { id: 102, fullName: "New-Tenant-Org/web", private: false },
+      ],
+      receivedAt: "2026-11-12T10:00:00.000Z",
+      eventAt: "2026-11-12T09:59:00.000Z",
+    });
+    if (!("ignored" in job)) {
+      expect(isInstallationLifecycleJob(job)).toBe(true);
+      expect(installationGroupId(job.installationId)).toBe("installation#4242");
+    }
+  });
+
+  it("maps installation deleted, suspend, and unsuspend and accepts empty allowedOrgs", () => {
+    for (const action of ["deleted", "suspend", "unsuspend"] as const) {
+      expect(
+        toInstallationJob(
+          "installation",
+          { action, installation: baseInstallation },
+          {
+            deliveryId: options.deliveryId,
+            receivedAt: options.receivedAt,
+            allowedOrgs: [],
+          },
+        ),
+      ).toEqual({
+        kind: "installation",
+        action,
+        deliveryId: options.deliveryId,
+        installationId: 4242,
+        accountId: 9001,
+        login: "New-Tenant-Org",
+        accountType: "Organization",
+        repositorySelection: "selected",
+        receivedAt: "2026-11-12T10:00:00.000Z",
+        eventAt: "2026-11-12T09:59:00.000Z",
+      });
+    }
+  });
+
+  it("maps installation_repositories added and removed", () => {
+    const job = toInstallationJob(
+      "installation_repositories",
+      {
+        action: "added",
+        installation: baseInstallation,
+        repository_selection: "selected",
+        repositories_added: [{ id: 201, full_name: "New-Tenant-Org/docs", private: false }],
+        repositories_removed: [{ id: 101, full_name: "New-Tenant-Org/api", private: true }],
+      },
+      {
+        deliveryId: options.deliveryId,
+        receivedAt: options.receivedAt,
+        cloudInstallations: true,
+      },
+    );
+    expect(job).toEqual({
+      kind: "installation_repositories",
+      action: "added",
+      deliveryId: options.deliveryId,
+      installationId: 4242,
+      accountId: 9001,
+      login: "New-Tenant-Org",
+      accountType: "Organization",
+      repositorySelection: "selected",
+      repositoriesAdded: [{ id: 201, fullName: "New-Tenant-Org/docs", private: false }],
+      repositoriesRemoved: [{ id: 101, fullName: "New-Tenant-Org/api", private: true }],
+      receivedAt: "2026-11-12T10:00:00.000Z",
+      eventAt: "2026-11-12T09:59:00.000Z",
+    });
+  });
+
+  it("enforces allowedOrgs in self-hosted mode and ignores unsupported or malformed payloads", () => {
+    expect(
+      toInstallationJob(
+        "installation",
+        { action: "created", installation: baseInstallation },
+        options,
+      ),
+    ).toEqual({ ignored: "owner not allowed: New-Tenant-Org" });
+
+    expect(
+      toInstallationJob(
+        "installation",
+        {
+          action: "created",
+          installation: {
+            ...baseInstallation,
+            account: { id: 1, login: "acme-corp", type: "Organization" },
+          },
+        },
+        options,
+      ),
+    ).toMatchObject({ kind: "installation", action: "created", login: "acme-corp" });
+
+    expect(
+      toInstallationJob(
+        "installation",
+        { action: "new_permissions_accepted", installation: baseInstallation },
+        { ...options, cloudInstallations: true },
+      ),
+    ).toEqual({ ignored: "unsupported action: installation.new_permissions_accepted" });
+
+    expect(
+      toInstallationJob(
+        "installation_repositories",
+        { action: "created", installation: baseInstallation },
+        { ...options, cloudInstallations: true },
+      ),
+    ).toEqual({ ignored: "unsupported action: installation_repositories.created" });
+
+    expect(
+      toInstallationJob(
+        "installation",
+        { action: "created", installation: { id: 4242 } },
+        { ...options, cloudInstallations: true },
+      ),
+    ).toEqual({ ignored: "payload is missing the installation or account" });
   });
 });

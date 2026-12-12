@@ -7,6 +7,7 @@ import { databasePool } from "./database.js";
 import {
   drizzleChecksWaits,
   drizzleDispatchStore,
+  drizzleInstallationStore,
   sfnExecutions,
   sqsConversationQueue,
   sqsDeadLetter,
@@ -48,6 +49,7 @@ function dispatchDeps(): Promise<{ db: ReturnType<typeof drizzle>; deps: Dispatc
         executions: sfnExecutions(new SFNClient({}), env.stateMachineArn),
         store: drizzleDispatchStore(db),
         checksWaits: drizzleChecksWaits(db),
+        installations: drizzleInstallationStore(db),
         deadLetter: sqsDeadLetter(sqs, env.deadLetterQueueUrl),
         ...(env.conversationQueueUrl === undefined
           ? {}

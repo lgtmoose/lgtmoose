@@ -4,16 +4,22 @@ import {
   dispatchedExecutions,
   findingEvents,
   findings,
+  listTenantRepositories,
   pullRequestDispatches,
   pullRequests,
   reviewRuns,
+  tenants,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { drizzleChecksWaits, drizzleDispatchStore } from "./dispatch-aws.js";
+import {
+  drizzleChecksWaits,
+  drizzleDispatchStore,
+  drizzleInstallationStore,
+} from "./dispatch-aws.js";
 import type { Carried } from "./job.js";
 import { drizzleReconcileStore } from "./reconcile-aws.js";
 
@@ -529,5 +535,78 @@ describe("the wait for CI (NIC-1078)", () => {
       );
     expect(await waits.get("acme/shop", 70)).toBeUndefined();
     expect(await waits.byHead("acme/shop", A)).toEqual([]);
+  });
+});
+
+describe("drizzleInstallationStore (NIC-1548)", () => {
+  it("provisions tenants, syncs repositories, and transitions lifecycle statuses", async () => {
+    const installations = drizzleInstallationStore(db);
+
+    const provisioned = await installations.upsertFromInstallation({
+      githubInstallationId: 8801,
+      githubAccountId: 4401,
+      login: "Store-Org",
+      accountType: "Organization",
+      repositories: [
+        { id: 101, fullName: "Store-Org/One", private: true },
+        { id: 102, fullName: "Store-Org/Two", private: false },
+      ],
+    });
+    expect(provisioned.status).toBe("trial");
+    expect((await listTenantRepositories(db, provisioned.tenantId)).map((r) => r.repo)).toEqual([
+      "store-org/one",
+      "store-org/two",
+    ]);
+
+    const synced = await installations.syncRepositories({
+      githubInstallationId: 8801,
+      added: [{ id: 103, fullName: "Store-Org/Three", private: false }],
+      removed: [{ id: 101, fullName: "STORE-ORG/ONE" }],
+    });
+    expect(synced).toEqual({ tenantId: provisioned.tenantId, added: 1, removed: 1 });
+    expect((await listTenantRepositories(db, provisioned.tenantId)).map((r) => r.repo)).toEqual([
+      "store-org/three",
+      "store-org/two",
+    ]);
+
+    expect(
+      await installations.updateLifecycleStatus({
+        githubInstallationId: 8801,
+        action: "suspend",
+      }),
+    ).toEqual({ tenantId: provisioned.tenantId, status: "suspended" });
+    expect(
+      await installations.updateLifecycleStatus({
+        githubInstallationId: 8801,
+        action: "unsuspend",
+      }),
+    ).toEqual({ tenantId: provisioned.tenantId, status: "trial" });
+    expect(
+      await installations.updateLifecycleStatus({
+        githubInstallationId: 8801,
+        action: "deleted",
+      }),
+    ).toEqual({ tenantId: provisioned.tenantId, status: "deleted" });
+    expect(
+      await installations.updateLifecycleStatus({
+        githubInstallationId: 8801,
+        action: "unsuspend",
+      }),
+    ).toEqual({ tenantId: provisioned.tenantId, status: "deleted" });
+
+    const [row] = await db.select().from(tenants).where(eq(tenants.id, provisioned.tenantId));
+    expect(row?.status).toBe("deleted");
+    expect(
+      await installations.updateLifecycleStatus({
+        githubInstallationId: 999_888,
+        action: "suspend",
+      }),
+    ).toBeUndefined();
+    expect(
+      await installations.syncRepositories({
+        githubInstallationId: 999_888,
+        added: [{ fullName: "unknown/repo" }],
+      }),
+    ).toBeUndefined();
   });
 });

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { CommitStatusJob, ReviewJob } from "@lgtmoose/core";
+import type { CommitStatusJob, InstallationLifecycleJob, ReviewJob } from "@lgtmoose/core";
 import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.js";
@@ -46,11 +46,23 @@ function rotatingSecrets(initial: string) {
   return { store, get, rotate: (next: string) => void (current = next) };
 }
 
-function setup(options: { secrets?: WebhookSecretSource; send?: JobQueue["send"] } = {}) {
-  const sent: { job: ReviewJob | CommitStatusJob; options: SendOptions }[] = [];
+function setup(
+  options: {
+    secrets?: WebhookSecretSource;
+    send?: JobQueue["send"];
+    cloudInstallations?: boolean;
+  } = {},
+) {
+  const sent: {
+    job: ReviewJob | CommitStatusJob | InstallationLifecycleJob;
+    options: SendOptions;
+  }[] = [];
   const send = vi.fn(
     options.send ??
-      (async (job: ReviewJob | CommitStatusJob, sendOptions: SendOptions) => {
+      (async (
+        job: ReviewJob | CommitStatusJob | InstallationLifecycleJob,
+        sendOptions: SendOptions,
+      ) => {
         sent.push({ job, options: sendOptions });
       }),
   );
@@ -60,6 +72,9 @@ function setup(options: { secrets?: WebhookSecretSource; send?: JobQueue["send"]
       secrets: options.secrets ?? { get: async () => SECRET },
       queue: { send },
       allowedOrgs: ["Acme-Corp"],
+      ...(options.cloudInstallations === undefined
+        ? {}
+        : { cloudInstallations: options.cloudInstallations }),
       now: () => NOW,
     },
   );
@@ -520,5 +535,102 @@ describe("parsePayload", () => {
     });
     expect(parsePayload(form, "application/json")).toBeUndefined();
     expect(parsePayload(Buffer.from("{"), "application/json")).toBeUndefined();
+  });
+});
+
+describe("POST /webhooks/github: installation lifecycle", () => {
+  const installationPayload = {
+    id: 55667788,
+    account: { id: 9911, login: "New-Cloud-Org", type: "Organization" },
+    repository_selection: "selected",
+    created_at: "2026-11-12T09:00:00Z",
+    updated_at: "2026-11-12T09:30:00Z",
+  };
+
+  it("queues installation.created in Cloud mode with installation#<id> FIFO group and delivery dedupeId", async () => {
+    const { app, sent } = setup({ cloudInstallations: true });
+    const body = JSON.stringify({
+      action: "created",
+      installation: installationPayload,
+      repositories: [
+        { id: 10, full_name: "New-Cloud-Org/api", private: true },
+        { id: 11, full_name: "New-Cloud-Org/web", private: false },
+      ],
+    });
+    const response = await deliver(app, body, { event: "installation" });
+    expect(response.status).toBe(202);
+    expect(response.body).toEqual({ queued: true });
+    expect(sent).toEqual([
+      {
+        job: {
+          kind: "installation",
+          action: "created",
+          deliveryId: DELIVERY,
+          installationId: 55667788,
+          accountId: 9911,
+          login: "New-Cloud-Org",
+          accountType: "Organization",
+          repositorySelection: "selected",
+          repositoriesAdded: [
+            { id: 10, fullName: "New-Cloud-Org/api", private: true },
+            { id: 11, fullName: "New-Cloud-Org/web", private: false },
+          ],
+          receivedAt: NOW.toISOString(),
+          eventAt: "2026-11-12T09:30:00.000Z",
+        },
+        options: { groupId: "installation#55667788", dedupeId: DELIVERY },
+      },
+    ]);
+  });
+
+  it("queues installation_repositories added and removed events", async () => {
+    const { app, sent } = setup({ cloudInstallations: true });
+    const body = JSON.stringify({
+      action: "removed",
+      installation: installationPayload,
+      repository_selection: "selected",
+      repositories_added: [],
+      repositories_removed: [{ id: 10, full_name: "New-Cloud-Org/api", private: true }],
+    });
+    const response = await deliver(app, body, { event: "installation_repositories" });
+    expect(response.status).toBe(202);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.job).toMatchObject({
+      kind: "installation_repositories",
+      action: "removed",
+      installationId: 55667788,
+      repositoriesRemoved: [{ id: 10, fullName: "New-Cloud-Org/api", private: true }],
+    });
+    expect(sent[0]?.options).toEqual({ groupId: "installation#55667788", dedupeId: DELIVERY });
+  });
+
+  it("rejects invalid signatures on installation webhooks and enforces allowedOrgs in self-hosted mode", async () => {
+    const { app, sent } = setup({ cloudInstallations: false });
+    const body = JSON.stringify({
+      action: "created",
+      installation: installationPayload,
+    });
+    const badSig = await deliver(app, body, { event: "installation", secret: "wrong" });
+    expect(badSig.status).toBe(401);
+
+    const disallowed = await deliver(app, body, { event: "installation" });
+    expect(disallowed.status).toBe(200);
+    expect(disallowed.body).toEqual({ ignored: "owner not allowed: New-Cloud-Org" });
+
+    const allowedBody = JSON.stringify({
+      action: "suspend",
+      installation: {
+        ...installationPayload,
+        account: { id: 1, login: "acme-corp", type: "Organization" },
+      },
+    });
+    const allowed = await deliver(app, allowedBody, { event: "installation" });
+    expect(allowed.status).toBe(202);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.job).toMatchObject({
+      kind: "installation",
+      action: "suspend",
+      login: "acme-corp",
+    });
   });
 });

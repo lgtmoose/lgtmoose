@@ -41,10 +41,17 @@ import {
   settingEvents,
   settings,
   spendLedger,
+  tenantRepositories,
   tenants,
   verifyRuns,
 } from "./schema.js";
 import { TENANT_SETTING, withTenant } from "./tenant.js";
+import {
+  listTenantRepositories,
+  syncInstallationRepositories,
+  updateTenantLifecycleStatus,
+  upsertTenantFromInstallation,
+} from "./tenants.js";
 import type { Database } from "./usage.js";
 
 const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
@@ -84,6 +91,7 @@ const TENANT_TABLES = [
   "setting_events",
   "settings",
   "spend_ledger",
+  "tenant_repositories",
   "verify_runs",
 ] as const;
 
@@ -422,6 +430,10 @@ async function seedTenantData(db: Database, tenantId: string, tag: "a" | "b"): P
       .insert(settings)
       .values({ tenantId, key: settingKey, value: tag === "a", updatedBy: `user-${tag}` });
 
+    await tx
+      .insert(tenantRepositories)
+      .values({ tenantId, repo, githubRepoId: num * 1000, private: tag === "b" });
+
     const [sEvent] = await tx
       .insert(settingEvents)
       .values({
@@ -623,7 +635,7 @@ describe.skipIf(adminUrl === undefined)(
     });
 
     it("denies reads, writes, views, and SECURITY DEFINER calls when app.tenant_id is unset", async () => {
-      // Both lgtmoose_app and the non-superuser table owner (FORCE RLS) see 0 rows across all 27 tables.
+      // Both lgtmoose_app and the non-superuser table owner (FORCE RLS) see 0 rows across all 28 tables.
       for (const [label, target] of [
         ["lgtmoose_app", appPool],
         ["owner (FORCE RLS)", ownerPool],
@@ -703,11 +715,11 @@ describe.skipIf(adminUrl === undefined)(
       ).toHaveLength(1);
     });
 
-    it("isolates reads, updates, deletes, and cross-tenant inserts across all 27 tables", async () => {
+    it("isolates reads, updates, deletes, and cross-tenant inserts across all 28 tables", async () => {
       const appDb = drizzle({ client: appPool }) as unknown as Database;
 
       await withTenant(appDb, TENANT_A, async (tx) => {
-        // 1. SELECT on all 27 tables returns ONLY Tenant A rows.
+        // 1. SELECT on all 28 tables returns ONLY Tenant A rows.
         for (const table of TENANT_TABLES) {
           const res = (await tx.execute(sql.raw(`select tenant_id from ${table}`))) as unknown as {
             rows: { tenant_id: string }[];
@@ -719,7 +731,7 @@ describe.skipIf(adminUrl === undefined)(
           ).toBe(true);
         }
 
-        // 2. UPDATE targeting Tenant B rows affects 0 rows across all 27 tables.
+        // 2. UPDATE targeting Tenant B rows affects 0 rows across all 28 tables.
         expect(
           await tx
             .update(pullRequests)
@@ -925,8 +937,20 @@ describe.skipIf(adminUrl === undefined)(
             .where(eq(settingEvents.id, seedB.settingEventId))
             .returning({ id: settingEvents.id }),
         ).toEqual([]);
+        expect(
+          await tx
+            .update(tenantRepositories)
+            .set({ private: false })
+            .where(
+              and(
+                eq(tenantRepositories.tenantId, TENANT_B),
+                eq(tenantRepositories.repo, seedB.repo),
+              ),
+            )
+            .returning({ repo: tenantRepositories.repo }),
+        ).toEqual([]);
 
-        // 3. DELETE targeting Tenant B rows affects 0 rows across all 27 tables.
+        // 3. DELETE targeting Tenant B rows affects 0 rows across all 28 tables.
         expect(
           await tx
             .delete(pullRequests)
@@ -1105,8 +1129,19 @@ describe.skipIf(adminUrl === undefined)(
             .where(eq(settingEvents.id, seedB.settingEventId))
             .returning({ id: settingEvents.id }),
         ).toEqual([]);
+        expect(
+          await tx
+            .delete(tenantRepositories)
+            .where(
+              and(
+                eq(tenantRepositories.tenantId, TENANT_B),
+                eq(tenantRepositories.repo, seedB.repo),
+              ),
+            )
+            .returning({ repo: tenantRepositories.repo }),
+        ).toEqual([]);
 
-        // 4. Cross-tenant INSERT (tenantId: TENANT_B inside TENANT_A tx) is rejected across all 27 tables.
+        // 4. Cross-tenant INSERT (tenantId: TENANT_B inside TENANT_A tx) is rejected across all 28 tables.
         const crossInserts: [string, () => Promise<unknown>][] = [
           [
             "pull_requests",
@@ -1423,9 +1458,19 @@ describe.skipIf(adminUrl === undefined)(
                 source: "session",
               }),
           ],
+          [
+            "tenant_repositories",
+            () =>
+              tx.insert(tenantRepositories).values({
+                tenantId: TENANT_B,
+                repo: "evil/repo",
+                githubRepoId: 9999,
+                private: true,
+              }),
+          ],
         ];
 
-        expect(crossInserts).toHaveLength(27);
+        expect(crossInserts).toHaveLength(28);
         for (const [table, insertOp] of crossInserts) {
           // Use a savepoint per statement so an expected RLS error doesn't abort the outer transaction.
           await tx.execute(sql`savepoint rls_insert_check`);
@@ -1434,7 +1479,7 @@ describe.skipIf(adminUrl === undefined)(
         }
       });
 
-      // Verify Tenant B's seeded rows remain completely untouched across all 27 tables.
+      // Verify Tenant B's seeded rows remain completely untouched across all 28 tables.
       await withTenant(appDb, TENANT_B, async (tx) => {
         for (const table of TENANT_TABLES) {
           const res = (await tx.execute(sql.raw(`select tenant_id from ${table}`))) as unknown as {
@@ -1586,6 +1631,79 @@ describe.skipIf(adminUrl === undefined)(
       } finally {
         await singlePool.end();
       }
+    });
+
+    it("provisions tenants and syncs tenant_repositories under lgtmoose_app FORCE RLS (NIC-1548)", async () => {
+      const appDb = drizzle({ client: appPool }) as unknown as Database;
+
+      const provisioned = await upsertTenantFromInstallation(appDb, {
+        githubInstallationId: 55667788,
+        githubAccountId: 9911,
+        login: "Provisioned-Org",
+        accountType: "Organization",
+        repositories: [
+          { id: 1, fullName: "Provisioned-Org/API", private: true },
+          { id: 2, fullName: "Provisioned-Org/Web", private: false },
+        ],
+      });
+      expect(provisioned.status).toBe("trial");
+      expect((await listTenantRepositories(appDb, provisioned.id)).map((r) => r.repo)).toEqual([
+        "provisioned-org/api",
+        "provisioned-org/web",
+      ]);
+
+      // Tenant A cannot read the newly provisioned tenant's repositories.
+      await withTenant(appDb, TENANT_A, async (tx) => {
+        const leaked = await tx
+          .select()
+          .from(tenantRepositories)
+          .where(eq(tenantRepositories.tenantId, provisioned.id));
+        expect(leaked).toEqual([]);
+      });
+
+      const synced = await syncInstallationRepositories(appDb, {
+        githubInstallationId: 55667788,
+        added: [{ id: 3, fullName: "Provisioned-Org/CLI", private: false }],
+        removed: [{ id: 1, fullName: "PROVISIONED-ORG/API" }],
+      });
+      expect(synced).toMatchObject({ added: 1, removed: 1 });
+      expect((await listTenantRepositories(appDb, provisioned.id)).map((r) => r.repo)).toEqual([
+        "provisioned-org/cli",
+        "provisioned-org/web",
+      ]);
+
+      expect(
+        (
+          await updateTenantLifecycleStatus(appDb, {
+            githubInstallationId: 55667788,
+            action: "suspend",
+          })
+        )?.status,
+      ).toBe("suspended");
+      expect(
+        (
+          await updateTenantLifecycleStatus(appDb, {
+            githubInstallationId: 55667788,
+            action: "unsuspend",
+          })
+        )?.status,
+      ).toBe("trial");
+      expect(
+        (
+          await updateTenantLifecycleStatus(appDb, {
+            githubInstallationId: 55667788,
+            action: "deleted",
+          })
+        )?.status,
+      ).toBe("deleted");
+      expect(
+        (
+          await updateTenantLifecycleStatus(appDb, {
+            githubInstallationId: 55667788,
+            action: "unsuspend",
+          })
+        )?.status,
+      ).toBe("deleted");
     });
   },
 );
