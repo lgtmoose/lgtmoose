@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
 import { runMigrations } from "../queue/index.js";
 import { createSpendBudget } from "./spend.js";
@@ -17,6 +17,7 @@ const random = { workspaceId: "T1", channelId: "C-random" };
 describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
   const database = `coworker_test_${randomBytes(4).toString("hex")}`;
   let pool: pg.Pool;
+  let databaseUrl: string;
 
   beforeAll(async () => {
     const admin = new pg.Client({ connectionString: adminUrl });
@@ -26,7 +27,8 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     const url = new URL(adminUrl ?? "");
     url.pathname = `/${database}`;
     await runMigrations({ connectionString: url.toString() });
-    pool = new pg.Pool({ connectionString: url.toString() });
+    databaseUrl = url.toString();
+    pool = new pg.Pool({ connectionString: databaseUrl });
   });
 
   beforeEach(async () => {
@@ -182,7 +184,13 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
   });
 
   it("sums each UTC day of the month, a running turn at its reservation (NIC-1636)", async () => {
-    const budget = createSpendBudget(pool, { capUsd: 10 });
+    // A session in another time zone, so 23:59 UTC on the 1st is still the 1st only by UTC days.
+    const eastern = new pg.Pool({
+      connectionString: databaseUrl,
+      options: "-c timezone=America/New_York",
+    });
+    onTestFinished(() => eastern.end());
+    const budget = createSpendBudget(eastern, { capUsd: 10 });
     const month = `to_char(now() at time zone 'UTC', 'YYYY-MM')`;
     await pool.query(
       `insert into coworker_spend
