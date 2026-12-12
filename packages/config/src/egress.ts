@@ -62,6 +62,47 @@ const PROVIDER_HOSTS: Record<
 };
 
 /**
+ * Commercial AWS Bedrock regions supported by multi-tenant cross-region BYO Bedrock AssumeRole
+ * (`profile === "cloud"`, NIC-1554). Self-hosted deployments allow only `config.region` unless
+ * `extraEgressHosts` adds more.
+ */
+export const CLOUD_BEDROCK_REGIONS = [
+  "af-south-1",
+  "ap-east-1",
+  "ap-east-2",
+  "ap-northeast-1",
+  "ap-northeast-2",
+  "ap-northeast-3",
+  "ap-south-1",
+  "ap-south-2",
+  "ap-southeast-1",
+  "ap-southeast-2",
+  "ap-southeast-3",
+  "ap-southeast-4",
+  "ap-southeast-5",
+  "ap-southeast-7",
+  "ca-central-1",
+  "ca-west-1",
+  "eu-central-1",
+  "eu-central-2",
+  "eu-north-1",
+  "eu-south-1",
+  "eu-south-2",
+  "eu-west-1",
+  "eu-west-2",
+  "eu-west-3",
+  "il-central-1",
+  "me-central-1",
+  "me-south-1",
+  "mx-central-1",
+  "sa-east-1",
+  "us-east-1",
+  "us-east-2",
+  "us-west-1",
+  "us-west-2",
+] as const;
+
+/**
  * The hosts one provider needs, with the region filled in. A personal provider needs those of
  * every auth method its people may store (`authMethods`).
  */
@@ -77,10 +118,12 @@ export function providerEgressHosts(provider: ProviderConfig, region: string): s
  * providers, those of the personal providers (`credentials: "personal"`, or the deprecated
  * `personalCredentials`) for every auth method they allow, and
  * the config's `extraEgressHosts`, deduplicated and sorted. GitHub and everything else is refused.
+ * When `profile === "cloud"`, Bedrock providers allow commercial AWS Bedrock regions for
+ * cross-region tenant BYO AssumeRole (`CLOUD_BEDROCK_REGIONS`).
  */
 export function egressAllowlist(
   config: Pick<DeployConfig, "providers" | "region" | "extraEgressHosts"> &
-    Partial<Pick<DeployConfig, "personalCredentials">>,
+    Partial<Pick<DeployConfig, "personalCredentials" | "profile">>,
 ): string[] {
   const hosts = new Set<string>();
   // The deployment's providers and its personal ones, the deprecated personal Claude one too.
@@ -91,8 +134,16 @@ export function egressAllowlist(
           ...config.providers,
           ...personalProviders({ ...config, personalCredentials: config.personalCredentials }),
         ];
+  const bedrockRegions =
+    config.profile === "cloud" ? new Set([config.region, ...CLOUD_BEDROCK_REGIONS]) : undefined;
   for (const provider of providers) {
-    for (const host of providerEgressHosts(provider, config.region)) hosts.add(host);
+    if (bedrockRegions !== undefined && provider.auth === "bedrock") {
+      for (const region of bedrockRegions) {
+        for (const host of providerEgressHosts(provider, region)) hosts.add(host);
+      }
+    } else {
+      for (const host of providerEgressHosts(provider, config.region)) hosts.add(host);
+    }
   }
   for (const host of config.extraEgressHosts) hosts.add(host);
   return [...hosts].sort();

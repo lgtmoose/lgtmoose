@@ -439,6 +439,73 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
       }
     }
   });
+
+  it("isolates ByoHandoffKey so only BrokerFunction encrypts and only each sandbox task role decrypts its own provider (NIC-1554 Part B)", () => {
+    const byoPolicies = ofType(mtWorkflow, "AWS::IAM::Policy").filter((p) =>
+      JSON.stringify(p.Properties.PolicyDocument).includes("ByoHandoffKey"),
+    );
+    expect(byoPolicies.length).toBeGreaterThanOrEqual(2);
+
+    const brokerRole = findRoleId(mtWorkflow, "ReviewBrokerFunctionServiceRole");
+    const brokerByoGrants = grantsIn(mtWorkflow, brokerRole).filter((s) =>
+      JSON.stringify(s.Resource).includes("ByoHandoffKey"),
+    );
+    expect(brokerByoGrants).toHaveLength(1);
+    expect(actionsOf(brokerByoGrants[0]!)).toEqual(["kms:Encrypt", "kms:GenerateDataKey*"]);
+    expect(brokerByoGrants[0]).toMatchObject({
+      Condition: {
+        "ForAllValues:StringEquals": {
+          "kms:EncryptionContextKeys": ["run", "batch", "tenant", "provider"],
+        },
+        Null: {
+          "kms:EncryptionContext:run": "false",
+          "kms:EncryptionContext:batch": "false",
+          "kms:EncryptionContext:tenant": "false",
+          "kms:EncryptionContext:provider": "false",
+        },
+      },
+    });
+
+    // Only ReviewBrokerFunctionServiceRole and Sandbox-* TaskRoles touch ByoHandoffKey.
+    const sandboxRoles = Object.entries(mtWorkflow)
+      .filter(
+        ([id, r]) =>
+          r.Type === "AWS::IAM::Role" && id.startsWith("Sandbox") && id.includes("TaskRole"),
+      )
+      .map(([id]) => id);
+    expect(sandboxRoles.length).toBeGreaterThan(0);
+
+    for (const p of byoPolicies) {
+      const roles = ((p.Properties.Roles ?? []) as { Ref?: string }[]).map((r) => r.Ref ?? "");
+      for (const role of roles) {
+        expect(role === brokerRole || sandboxRoles.includes(role)).toBe(true);
+      }
+    }
+
+    for (const sandboxRole of sandboxRoles) {
+      const kmsGrants = grantsIn(mtWorkflow, sandboxRole).filter((s) =>
+        JSON.stringify(s.Resource).includes("ByoHandoffKey"),
+      );
+      expect(kmsGrants).toHaveLength(1);
+      expect(actionsOf(kmsGrants[0]!)).toEqual(["kms:Decrypt"]);
+      expect(kmsGrants[0]).toMatchObject({
+        Condition: {
+          "ForAllValues:StringEquals": {
+            "kms:EncryptionContextKeys": ["run", "batch", "tenant", "provider"],
+          },
+          Null: {
+            "kms:EncryptionContext:run": "false",
+            "kms:EncryptionContext:batch": "false",
+            "kms:EncryptionContext:tenant": "false",
+            "kms:EncryptionContext:provider": "false",
+          },
+          StringEquals: {
+            "kms:EncryptionContext:provider": expect.any(String),
+          },
+        },
+      });
+    }
+  });
 });
 
 describe("sandbox non-reuse & batch isolation (NIC-1567)", () => {

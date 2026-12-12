@@ -1,4 +1,6 @@
+import { TIER_VARIABLE, type ModelProfiles, type Tier } from "@lgtmoose/config";
 import { GOOGLE_CREDENTIALS_JSON } from "@lgtmoose/harness";
+import type { ByoHandoffPayload } from "@lgtmoose/pipeline";
 
 /**
  * The variables a harness reads its credential from, for a provider's auth method. The task
@@ -113,6 +115,65 @@ export function personalHarnessEnv(
   const env = harnessEnv(task, credentialEnv(harness, handedOver.auth, handedOver.value));
   for (const name of Object.keys(env)) {
     if (name.startsWith("AWS_")) delete env[name];
+  }
+  return env;
+}
+
+const ECS_CREDENTIAL_VARS = [
+  "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+  "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+  "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+  "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+] as const;
+
+/**
+ * The CLI's environment for a tenant BYO credential (`NIC-1554`), from a sealed BYO handoff:
+ *
+ * - `api-key`: injects `credentialEnv(harness, "api-key", value)` and strips ALL `AWS_*` vars so
+ *   the harness cannot access LGTMoose's task role / AWS credentials.
+ * - `bedrock-sts`: strips ECS container credential vars so the harness never falls back to
+ *   LGTMoose's task role, injects `CLAUDE_CODE_USE_BEDROCK=1`, STS temporary credentials, and
+ *   the tenant's configured `AWS_REGION` / `AWS_DEFAULT_REGION`, and un-maps LGTMoose's own
+ *   Bedrock application inference profile ARNs back to base model IDs so cross-account calls
+ *   never fail on LGTMoose account-owned profile ARNs.
+ */
+export function byoHarnessEnv(
+  task: Readonly<Record<string, string | undefined>>,
+  harness: string,
+  handedOver: ByoHandoffPayload | undefined,
+  profiles?: ModelProfiles,
+): Record<string, string> {
+  if (handedOver === undefined) throw new Error("No BYO credential was handed over.");
+  if (handedOver.kind === "api-key") {
+    const env = harnessEnv(task, credentialEnv(harness, "api-key", handedOver.value));
+    for (const name of Object.keys(env)) {
+      if (name.startsWith("AWS_")) delete env[name];
+    }
+    return env;
+  }
+  if (harness !== "claude-code" && harness !== "agent-sdk") {
+    throw new Error(`A BYO Bedrock STS credential can't run ${harness}.`);
+  }
+  const env = harnessEnv(task, {
+    CLAUDE_CODE_USE_BEDROCK: "1",
+    AWS_ACCESS_KEY_ID: handedOver.accessKeyId,
+    AWS_SECRET_ACCESS_KEY: handedOver.secretAccessKey,
+    AWS_SESSION_TOKEN: handedOver.sessionToken,
+    AWS_REGION: handedOver.region,
+    AWS_DEFAULT_REGION: handedOver.region,
+  });
+  for (const name of ECS_CREDENTIAL_VARS) {
+    delete env[name];
+  }
+  for (const [tier, variable] of Object.entries(TIER_VARIABLE) as [Tier, string][]) {
+    const value = env[variable];
+    if (value === undefined) continue;
+    const profile = profiles?.[tier];
+    if (profile !== undefined && value === profile.arn) {
+      env[variable] = profile.model;
+    } else if (value.startsWith("arn:")) {
+      delete env[variable];
+    }
   }
   return env;
 }

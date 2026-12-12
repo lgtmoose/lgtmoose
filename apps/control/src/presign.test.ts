@@ -374,4 +374,74 @@ describe("tenant-scoped presign and outcomes (NIC-1549)", () => {
       presignBatch(a.deps, { tenantId: "not-a-uuid", runId: RUN_ID, index: 0 }, 900),
     ).rejects.toThrow(/not a tenant ID/);
   });
+
+  it("presigns tenant-scoped BYO handoff GET/DELETE when handoff=true and omits handoff when handoff=false (NIC-1554)", async () => {
+    const withHandoff = deps();
+    await presignBatch(
+      withHandoff.deps,
+      {
+        tenantId: TENANT_A,
+        runId: RUN_ID,
+        index: 2,
+        handoff: true,
+        providerId: "bedrock",
+      },
+      900,
+    );
+    const urlsWith = JSON.parse(
+      withHandoff.objects.get(runKeys(RUN_ID, TENANT_A).batchUrls(2)) ?? "",
+    ) as { handoff?: { get: string; delete: string } };
+    const expectedKey = handoffKey(RUN_ID, 2, "bedrock", TENANT_A);
+    expect(urlsWith.handoff?.get).toContain(`${expectedKey}?method=GET`);
+    expect(urlsWith.handoff?.delete).toContain(`${expectedKey}?method=DELETE`);
+
+    const withoutHandoff = deps();
+    await presignBatch(
+      withoutHandoff.deps,
+      {
+        tenantId: TENANT_A,
+        runId: RUN_ID,
+        index: 2,
+        handoff: false,
+        providerId: "bedrock",
+      },
+      900,
+    );
+    const urlsWithout = JSON.parse(
+      withoutHandoff.objects.get(runKeys(RUN_ID, TENANT_A).batchUrls(2)) ?? "",
+    ) as { handoff?: unknown };
+    expect(urlsWithout.handoff).toBeUndefined();
+  });
+
+  it("persists isByo and billingSource onto attempts/*.json from checkOutcome (NIC-1554)", async () => {
+    const writes = new Map<string, string>();
+    await checkOutcome(
+      {
+        getText: async () =>
+          JSON.stringify({ version: 1, index: 0, transcriptKeys: [], findings: [] }),
+        putText: async (key, body) => {
+          writes.set(key, body);
+        },
+        log: () => undefined,
+      },
+      {
+        action: "outcome",
+        tenantId: TENANT_A,
+        runId: RUN_ID,
+        index: 0,
+        providerId: "claude",
+        position: 1,
+        isByo: false,
+        billingSource: "pool",
+      },
+    );
+    const attempt = JSON.parse(writes.get(runKeys(RUN_ID, TENANT_A).batchAttempt(0, 1)) ?? "") as {
+      credential: { providerId: string; isByo?: boolean; billingSource?: string };
+    };
+    expect(attempt.credential).toEqual({
+      kind: "provider",
+      providerId: "claude",
+      billingSource: "pool",
+    });
+  });
 });

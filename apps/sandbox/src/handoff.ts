@@ -1,5 +1,5 @@
 import { DecryptCommand } from "@aws-sdk/client-kms";
-import { openHandoff, parseKmsHandoff } from "@lgtmoose/pipeline";
+import { openHandoff, parseByoKmsHandoff, parseKmsHandoff } from "@lgtmoose/pipeline";
 
 /** Which batch a handoff is opened for. */
 export interface HandoffBatch {
@@ -8,7 +8,7 @@ export interface HandoffBatch {
 }
 
 /**
- * This task's personal provider (`LGTMOOSE_PROVIDER`), which every handoff must be sealed for:
+ * This task's provider (`LGTMOOSE_PROVIDER`), which every handoff must be sealed for:
  * a task that takes a handoff without naming one doesn't start.
  */
 function taskProvider(providerId: string | undefined): string {
@@ -54,6 +54,44 @@ export function kmsHandoffOpener(client: KmsDecrypter, provider: string | undefi
       } catch (error) {
         throw new Error(
           `KMS wouldn't open the credential handoff (${error instanceof Error ? error.name : "error"}).`,
+        );
+      }
+      if (reply.Plaintext === undefined) throw new Error("KMS returned no plaintext.");
+      return openHandoff(sealed, Buffer.from(reply.Plaintext).toString("utf8"), {
+        ...batch,
+        providerId,
+      });
+    },
+  };
+}
+
+/**
+ * Opens a KMS-sealed BYO handoff (`NIC-1554`) with this task's role: `Decrypt` of its key under
+ * `{ run, batch, tenant, provider }`, verified for this batch and provider, then the payload with
+ * that key. Errors never quote the object or the credential.
+ */
+export function kmsByoHandoffOpener(client: KmsDecrypter, provider: string | undefined) {
+  const providerId = taskProvider(provider);
+  return {
+    async open(body: string, batch: HandoffBatch): Promise<string> {
+      const { ciphertext, context, sealed } = parseByoKmsHandoff(body, batch);
+      if (context.provider !== providerId) {
+        throw new Error("The BYO credential handoff is for another provider.");
+      }
+      const encryptionContext: Record<string, string> = {
+        run: context.run,
+        batch: context.batch,
+        tenant: context.tenant,
+        provider: context.provider,
+      };
+      let reply;
+      try {
+        reply = await client.send(
+          new DecryptCommand({ CiphertextBlob: ciphertext, EncryptionContext: encryptionContext }),
+        );
+      } catch (error) {
+        throw new Error(
+          `KMS wouldn't open the BYO credential handoff (${error instanceof Error ? error.name : "error"}).`,
         );
       }
       if (reply.Plaintext === undefined) throw new Error("KMS returned no plaintext.");

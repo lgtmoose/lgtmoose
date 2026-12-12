@@ -1,18 +1,22 @@
 import type { DecryptCommand } from "@aws-sdk/client-kms";
 import type { Harness, HarnessRunOptions } from "@lgtmoose/harness";
 import {
+  byoHandoffContext,
+  byoHandoffPayload,
+  byoKmsHandoffBody,
   handoffContext,
   handoffPayload,
   kmsHandoffBody,
   newHandoffKey,
   sealHandoff,
+  type ByoHandoffPayload,
   type HandoffPayload,
 } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import { runSandboxBatch, type SandboxDeps } from "./batch.js";
-import { credentialEnv, harnessEnv, personalHarnessEnv } from "./credential.js";
+import { byoHarnessEnv, credentialEnv, harnessEnv, personalHarnessEnv } from "./credential.js";
 import { readSandboxEnv } from "./env.js";
-import { keyHandoffOpener, kmsHandoffOpener } from "./handoff.js";
+import { keyHandoffOpener, kmsByoHandoffOpener, kmsHandoffOpener } from "./handoff.js";
 
 const RUN_ID = "0b6f6d8e-3c1a-4c3e-9a51-6f1f0e0c2a11";
 const BASE = "https://bucket.s3.eu-west-1.amazonaws.com";
@@ -20,6 +24,7 @@ const TOKEN = "sk-ant-oat01-PERSONAL-SECRET-abcdefghijklmnop";
 const USER = 583231;
 const PROVIDER = "claude-personal";
 const PAYLOAD: HandoffPayload = { auth: "oauth-token", value: TOKEN };
+const TENANT_ID = "11111111-1111-4111-8111-111111111111";
 
 /**
  * KMS as the task role sees it: Decrypt gives the payload's key back only for the blob the broker
@@ -286,5 +291,265 @@ describe("a handoff for one personal provider", () => {
       expect(() => kmsHandoffOpener(fakeKms(), provider)).toThrow("LGTMOOSE_PROVIDER");
       expect(() => keyHandoffOpener(newHandoffKey(), provider)).toThrow("LGTMOOSE_PROVIDER");
     }
+  });
+});
+
+describe("multi-tenant BYO credential handoff & harness isolation (NIC-1554 Part B)", () => {
+  function fakeByoKms(payload: ByoHandoffPayload, providerId: string, refuse = false) {
+    const context = byoHandoffContext(RUN_ID, 1, TENANT_ID, providerId);
+    const key = newHandoffKey();
+    const calls: Record<string, string>[] = [];
+    return {
+      calls,
+      context,
+      body: byoKmsHandoffBody(
+        Buffer.from("byo-kms-blob"),
+        context,
+        sealHandoff(byoHandoffPayload(payload), key, { runId: RUN_ID, index: 1, providerId }),
+      ),
+      async send(command: DecryptCommand) {
+        calls.push(command.input.EncryptionContext ?? {});
+        if (
+          refuse ||
+          JSON.stringify(command.input.EncryptionContext) !== JSON.stringify(context) ||
+          Buffer.from(command.input.CiphertextBlob ?? new Uint8Array()).toString() !==
+            "byo-kms-blob"
+        ) {
+          throw Object.assign(new Error("denied"), { name: "AccessDeniedException" });
+        }
+        return { Plaintext: Buffer.from(key) };
+      },
+    };
+  }
+
+  it("opens BYO handoff when urls.handoff is present, deletes it immediately, and runs Cloud pool unchanged when absent", async () => {
+    const stsPayload: ByoHandoffPayload = {
+      kind: "bedrock-sts",
+      auth: "bedrock",
+      accessKeyId: "ASIATESTBYO1234",
+      secretAccessKey: "byo-secret-key-xyz",
+      sessionToken: "byo-session-token-xyz",
+      region: "us-west-2",
+    };
+    const kms = fakeByoKms(stsPayload, "bedrock");
+    let sealed: string | undefined = kms.body;
+    const calls: string[] = [];
+    const byoHanded: (ByoHandoffPayload | undefined)[] = [];
+    const seenModels: string[] = [];
+    const logs: string[] = [];
+
+    const runWithHandoff = async (hasHandoff: boolean) => {
+      const fakeFetch = (async (url: string | URL, init?: RequestInit) => {
+        const path = new URL(String(url)).pathname;
+        const method = init?.method ?? "GET";
+        calls.push(`${method} ${path}`);
+        if (path === "/credentials/handoffs/h.json") {
+          if (method === "DELETE") {
+            sealed = undefined;
+            return new Response(null, { status: 204 });
+          }
+          return sealed === undefined
+            ? new Response("NoSuchKey", { status: 404 })
+            : new Response(sealed);
+        }
+        if (method === "PUT") return new Response(null, { status: 200 });
+        if (path === "/runs/checkout.tar.gz") return new Response(new Uint8Array([1]));
+        if (path === "/runs/urls.json") {
+          return Response.json({
+            checkout: `${BASE}/runs/checkout.tar.gz?X-Amz-Signature=s`,
+            input: `${BASE}/runs/input.json?X-Amz-Signature=s`,
+            output: `${BASE}/runs/output.json?X-Amz-Signature=s`,
+            transcripts: {},
+            ...(hasHandoff
+              ? {
+                  handoff: {
+                    get: `${BASE}/credentials/handoffs/h.json?X-Amz-Signature=g`,
+                    delete: `${BASE}/credentials/handoffs/h.json?X-Amz-Signature=d`,
+                  },
+                }
+              : {}),
+          });
+        }
+        return Response.json({
+          version: 1,
+          runId: RUN_ID,
+          index: 1,
+          prompt: "Review src/total.ts",
+          model: "us.anthropic.claude-sonnet-4-6",
+          timeoutMs: 60_000,
+        });
+      }) as typeof fetch;
+
+      await runSandboxBatch(
+        {
+          fetch: fakeFetch,
+          writeFile: async () => undefined,
+          extract: async () => undefined,
+          dropSymlinks: async () => [],
+          byoHandoff: kmsByoHandoffOpener(kms, "bedrock"),
+          profiles: {
+            standard: {
+              model: "us.anthropic.claude-sonnet-4-6",
+              arn: "arn:aws:bedrock:us-east-1:111122223333:application-inference-profile/lgtmoose",
+            },
+          },
+          harness: (_t, _r, _personal, _tuning, byoHandedOver): Harness => {
+            byoHanded.push(byoHandedOver);
+            return {
+              id: "fake",
+              run: async <T>(run: HarnessRunOptions<T>) => {
+                seenModels.push(run.model);
+                return { output: run.schema.parse({ findings: [] }), transcriptKey: "t" };
+              },
+            };
+          },
+          workDir: "/work",
+          log: (message, fields) => logs.push(`${message} ${JSON.stringify(fields ?? {})}`),
+        },
+        URLS,
+      );
+    };
+
+    // With BYO handoff: reads/deletes handoff before checkout, skips LGTMoose profile ARN, never logs secrets.
+    await runWithHandoff(true);
+    expect(sealed).toBeUndefined();
+    expect(byoHanded).toEqual([stsPayload]);
+    expect(seenModels).toEqual(["us.anthropic.claude-sonnet-4-6"]);
+    expect(calls.indexOf("DELETE /credentials/handoffs/h.json")).toBeLessThan(
+      calls.indexOf("GET /runs/checkout.tar.gz"),
+    );
+    expect(logs.join("\n")).not.toContain("byo-secret-key-xyz");
+    expect(logs.join("\n")).not.toContain("byo-session-token-xyz");
+
+    // Without urls.handoff: Cloud pool runs unchanged (with LGTMoose inference profile ARN).
+    await runWithHandoff(false);
+    expect(byoHanded).toEqual([stsPayload, undefined]);
+    expect(seenModels).toEqual([
+      "us.anthropic.claude-sonnet-4-6",
+      "arn:aws:bedrock:us-east-1:111122223333:application-inference-profile/lgtmoose",
+    ]);
+  });
+
+  it("refuses personal handoffs or another provider's BYO handoff in kmsByoHandoffOpener", async () => {
+    const personal = fakeKms();
+    await expect(
+      kmsByoHandoffOpener(personal, PROVIDER).open(personal.body, { runId: RUN_ID, index: 1 }),
+    ).rejects.toThrow("isn't a KMS-sealed handoff");
+
+    const byoKms = fakeByoKms(
+      { kind: "api-key", auth: "api-key", value: "sk-ant-byo-abc" },
+      "claude",
+    );
+    await expect(
+      kmsByoHandoffOpener(byoKms, "codex").open(byoKms.body, { runId: RUN_ID, index: 1 }),
+    ).rejects.toThrow("another provider");
+
+    const refused = fakeByoKms(
+      { kind: "api-key", auth: "api-key", value: "sk-ant-byo-abc" },
+      "claude",
+      true,
+    );
+    const err = await kmsByoHandoffOpener(refused, "claude")
+      .open(refused.body, { runId: RUN_ID, index: 1 })
+      .then(
+        () => "",
+        (e: unknown) => (e instanceof Error ? e.message : String(e)),
+      );
+    expect(err).toContain("KMS wouldn't open");
+    expect(err).not.toContain("sk-ant-byo-abc");
+  });
+
+  it("isolates AWS env vars in byoHarnessEnv for api-key and bedrock-sts", () => {
+    const task = {
+      PATH: "/bin",
+      HOME: "/tmp",
+      HTTPS_PROXY: "http://proxy:3128",
+      NO_PROXY: "169.254.170.2,kms.us-east-1.amazonaws.com",
+      AWS_REGION: "us-east-1",
+      AWS_DEFAULT_REGION: "us-east-1",
+      AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/credentials/abc",
+      AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://169.254.170.2/v2/credentials",
+      AWS_CONTAINER_AUTHORIZATION_TOKEN: "task-role-token",
+      AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE: "/var/run/token",
+      LGTMOOSE_PROVIDER_CREDENTIAL: "shared-pool-secret",
+    };
+
+    // API key: strips ALL AWS_* variables and never leaks shared pool credential.
+    const apiEnv = byoHarnessEnv(task, "claude-code", {
+      kind: "api-key",
+      auth: "api-key",
+      value: "sk-ant-byo-1",
+    });
+    expect(Object.keys(apiEnv).filter((k) => k.startsWith("AWS_"))).toEqual([]);
+    expect(apiEnv).toEqual({
+      PATH: "/bin",
+      HOME: "/tmp",
+      HTTPS_PROXY: "http://proxy:3128",
+      NO_PROXY: "169.254.170.2,kms.us-east-1.amazonaws.com",
+      ANTHROPIC_API_KEY: "sk-ant-byo-1",
+    });
+    expect(
+      byoHarnessEnv(task, "codex", { kind: "api-key", auth: "api-key", value: "sk-oai" }),
+    ).toMatchObject({
+      CODEX_API_KEY: "sk-oai",
+    });
+
+    // Bedrock STS: strips ECS container credential vars so harness never uses task role, injects STS creds + region,
+    // and un-maps LGTMoose's own application inference profile ARNs back to base model IDs.
+    const profiles = {
+      fast: {
+        model: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+        arn: "arn:aws:bedrock:us-east-1:111122223333:application-inference-profile/haiku-prof",
+      },
+      standard: {
+        model: "us.anthropic.claude-sonnet-4-6",
+        arn: "arn:aws:bedrock:us-east-1:111122223333:application-inference-profile/sonnet-prof",
+      },
+    };
+    const stsEnv = byoHarnessEnv(
+      {
+        ...task,
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: profiles.fast.arn,
+        ANTHROPIC_DEFAULT_SONNET_MODEL: profiles.standard.arn,
+        ANTHROPIC_DEFAULT_OPUS_MODEL:
+          "arn:aws:bedrock:us-east-1:111122223333:application-inference-profile/unmapped-opus",
+      },
+      "claude-code",
+      {
+        kind: "bedrock-sts",
+        auth: "bedrock",
+        accessKeyId: "ASIABYO1",
+        secretAccessKey: "byo-sec",
+        sessionToken: "byo-tok",
+        region: "eu-west-1",
+      },
+      profiles,
+    );
+    expect(stsEnv).not.toHaveProperty("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI");
+    expect(stsEnv).not.toHaveProperty("AWS_CONTAINER_CREDENTIALS_FULL_URI");
+    expect(stsEnv).not.toHaveProperty("AWS_CONTAINER_AUTHORIZATION_TOKEN");
+    expect(stsEnv).not.toHaveProperty("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE");
+    expect(stsEnv).not.toHaveProperty("LGTMOOSE_PROVIDER_CREDENTIAL");
+    expect(stsEnv).not.toHaveProperty("ANTHROPIC_DEFAULT_OPUS_MODEL");
+    expect(stsEnv).toMatchObject({
+      CLAUDE_CODE_USE_BEDROCK: "1",
+      AWS_ACCESS_KEY_ID: "ASIABYO1",
+      AWS_SECRET_ACCESS_KEY: "byo-sec",
+      AWS_SESSION_TOKEN: "byo-tok",
+      AWS_REGION: "eu-west-1",
+      AWS_DEFAULT_REGION: "eu-west-1",
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+      ANTHROPIC_DEFAULT_SONNET_MODEL: "us.anthropic.claude-sonnet-4-6",
+    });
+    expect(() =>
+      byoHarnessEnv(task, "codex", {
+        kind: "bedrock-sts",
+        auth: "bedrock",
+        accessKeyId: "A",
+        secretAccessKey: "S",
+        sessionToken: "T",
+        region: "us-east-1",
+      }),
+    ).toThrow("can't run codex");
   });
 });

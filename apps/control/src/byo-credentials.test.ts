@@ -10,6 +10,12 @@ import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { getByoCredentialByKind, tenants, type Database } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
+import {
+  handoffKey,
+  openHandoff,
+  parseByoHandoffPayload,
+  parseByoKmsHandoff,
+} from "@lgtmoose/pipeline";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { describe, expect, it, vi } from "vitest";
@@ -30,12 +36,39 @@ import {
   type BrokerDeps,
   type CredentialSecrets,
 } from "./credentials.js";
+import { kmsByoSeal, type KmsEncrypter } from "./credentials-aws.js";
 import { checkOutcome } from "./presign.js";
 
 const TENANT_BIZ = "11111111-1111-4111-8111-111111111111";
 const TENANT_PRO = "22222222-2222-4222-8222-222222222222";
 const RUN_ID = "0f0e8c2a-4b1d-4c3e-9a7f-1234567890ab";
 const EXEC_ARN = "arn:aws:states:us-east-1:1:execution:review:a";
+
+function fakeByoSealer() {
+  const aesKeys = new Map<string, string>();
+  const kms: KmsEncrypter = {
+    async send(command) {
+      const pt = Buffer.from(command.input.Plaintext ?? []).toString("utf8");
+      const token = `kms-key-${aesKeys.size + 1}`;
+      aesKeys.set(token, pt);
+      return { CiphertextBlob: Buffer.from(token, "utf8") };
+    },
+  };
+  return {
+    seal: kmsByoSeal(kms, "arn:aws:kms:us-east-1:123:key/byo-handoff"),
+    open(body: string, batch: { runId: string; index: number; providerId: string }) {
+      const parsed = parseByoKmsHandoff(body, { runId: batch.runId, index: batch.index });
+      expect(parsed.context.provider).toBe(batch.providerId);
+      const token = Buffer.from(parsed.ciphertext).toString("utf8");
+      const aesKey = aesKeys.get(token);
+      if (!aesKey) throw new Error("Unknown test KMS key blob");
+      return {
+        context: parsed.context,
+        payload: parseByoHandoffPayload(openHandoff(parsed.sealed, aesKey, batch)),
+      };
+    },
+  };
+}
 
 function memoryStore() {
   const objects = new Map<string, { text: string; etag: string }>();
@@ -310,6 +343,7 @@ describe("encrypted BYO keys, Bedrock AssumeRole, and broker precedence (NIC-155
         return "pool-v2";
       },
     };
+    const sealer = fakeByoSealer();
     const brokerDeps: BrokerDeps = {
       cloud: true,
       store,
@@ -326,6 +360,7 @@ describe("encrypted BYO keys, Bedrock AssumeRole, and broker precedence (NIC-155
       byo: drizzleByoBrokerDeps({
         db: db as unknown as Parameters<typeof drizzleByoBrokerDeps>[0]["db"],
         secretStore: mockSecretStore,
+        seal: sealer.seal,
         alertSink: {
           notifyAdmin: (alert) => {
             alerts.push(alert);
@@ -360,7 +395,7 @@ describe("encrypted BYO keys, Bedrock AssumeRole, and broker precedence (NIC-155
       }),
     ).rejects.toBeInstanceOf(CredentialBusyError);
 
-    // Tenant BYO succeeds despite full pool, marked billingSource="byo", isByo=true!
+    // Tenant BYO succeeds despite full pool, marked handoff=true, billingSource="byo", isByo=true!
     const byoLease = await acquireLease(brokerDeps, {
       action: "acquire",
       tenantId: TENANT_BIZ,
@@ -370,11 +405,21 @@ describe("encrypted BYO keys, Bedrock AssumeRole, and broker precedence (NIC-155
       executionArn: EXEC_ARN,
     });
     expect(byoLease).toMatchObject({
+      handoff: true,
       isByo: true,
       billingSource: "byo",
       byoCredentialId: byoCred.id,
       byoKind: "anthropic_api_key",
       versionId: "v-byo-1",
+    });
+    expect(JSON.stringify(byoLease)).not.toContain("leakedsecret1234");
+    const byoHandoffObj = handoffKey(RUN_ID, 0, "claude", TENANT_BIZ);
+    const sealedHandoff = store.objects.get(byoHandoffObj)?.text;
+    expect(sealedHandoff).toBeDefined();
+    expect(sealedHandoff).not.toContain("leakedsecret1234");
+    expect(sealer.open(sealedHandoff!, { runId: RUN_ID, index: 0, providerId: "claude" })).toEqual({
+      context: { run: RUN_ID, batch: "0", tenant: TENANT_BIZ, provider: "claude" },
+      payload: { kind: "api-key", auth: "api-key", value: "sk-ant-api03-leakedsecret1234" },
     });
 
     // Presign checkOutcome preserves BYO attribution on recorded batch attempts.
@@ -409,7 +454,7 @@ describe("encrypted BYO keys, Bedrock AssumeRole, and broker precedence (NIC-155
       billingSource: "byo",
     });
 
-    // Auth failure in releaseLease marks status="error", emits redacted admin alert, and does NOT trip global pool alarm.
+    // Auth failure in releaseLease deletes BYO handoff object, marks status="error", emits redacted admin alert, and does NOT trip global pool alarm.
     await releaseLease(
       brokerDeps,
       {
@@ -422,6 +467,7 @@ describe("encrypted BYO keys, Bedrock AssumeRole, and broker precedence (NIC-155
       },
       JSON.stringify({ error: "auth: invalid api key sk-ant-api03-leakedsecret1234" }),
     );
+    expect(store.objects.has(byoHandoffObj)).toBe(false);
     expect(problems).toEqual([]);
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toMatchObject({
@@ -479,7 +525,11 @@ describe("encrypted BYO keys, Bedrock AssumeRole, and broker precedence (NIC-155
       index: 2,
       executionArn: EXEC_ARN,
     });
-    expect(fallbackLease.isByo).not.toBe(true);
+    expect(fallbackLease).toMatchObject({
+      handoff: false,
+      isByo: false,
+      billingSource: "pool",
+    });
     expect(alerts).toHaveLength(2);
     expect(alerts[1]).toMatchObject({ paused: false, fallbackToPool: true });
 
@@ -658,6 +708,7 @@ describe("encrypted BYO keys, Bedrock AssumeRole, and broker precedence (NIC-155
       byo: drizzleByoBrokerDeps({
         db: db as unknown as Parameters<typeof drizzleByoBrokerDeps>[0]["db"],
         secretStore: mockSecretStore,
+        seal: fakeByoSealer().seal,
         alertSink: {
           notifyAdmin: (alert) => {
             alerts.push(alert);
@@ -722,6 +773,201 @@ describe("encrypted BYO keys, Bedrock AssumeRole, and broker precedence (NIC-155
     expect(currentCred?.id).toBe(newCred.id);
     expect(currentCred?.status).toBe("active");
     expect(currentCred?.lastError).toBeNull();
+
+    await client.close();
+  }, 60_000);
+
+  it("seals Bedrock STS BYO handoffs, cleans up stale handoffs on takeover, and passes through Bedrock Cloud pool", async () => {
+    const client = new PGlite({ extensions: { vector } });
+    const db = drizzle(client);
+    await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    await db.insert(tenants).values([
+      {
+        id: TENANT_BIZ,
+        githubInstallationId: 501,
+        login: "acme-biz-bedrock",
+        accountType: "Organization",
+        plan: "business",
+        status: "active",
+      },
+      {
+        id: TENANT_PRO,
+        githubInstallationId: 502,
+        login: "acme-pro-pool",
+        accountType: "Organization",
+        plan: "pro",
+        status: "active",
+      },
+    ]);
+
+    const store = memoryStore();
+    const secretsMap = new Map<string, string>();
+    const mockSecretStore = {
+      async store({
+        secretName,
+        payload,
+      }: {
+        tenantId: string;
+        secretName: string;
+        payload: unknown;
+      }) {
+        secretsMap.set(secretName, JSON.stringify(payload));
+        return { versionId: "v-sts-1" };
+      },
+      async read({ secretName }: { tenantId: string; secretName: string }) {
+        const raw = secretsMap.get(secretName);
+        if (!raw) throw new Error("Missing secret");
+        return { payload: JSON.parse(raw), versionId: "v-sts-1" };
+      },
+      async remove(secretName: string) {
+        secretsMap.delete(secretName);
+      },
+    };
+
+    const stsClient = {
+      send: async () => ({
+        Credentials: {
+          AccessKeyId: "ASIABYOROLEKEY1234",
+          SecretAccessKey: "byo-sts-secret-never-in-sfn",
+          SessionToken: "byo-sts-token-never-in-sfn",
+          Expiration: new Date("2026-12-12T15:00:00Z"),
+        },
+      }),
+    } as unknown as Pick<STSClient, "send">;
+
+    await registerByoCredential({
+      db: db as unknown as Parameters<typeof registerByoCredential>[0]["db"],
+      secretStore: mockSecretStore,
+      tenantId: TENANT_BIZ,
+      kind: "bedrock_assume_role",
+      roleArn: "arn:aws:iam::999988887777:role/CustomerBedrock",
+      region: "us-west-2",
+    });
+
+    const sealer = fakeByoSealer();
+    let execAlive = true;
+    const brokerDeps: BrokerDeps = {
+      cloud: true,
+      store,
+      secrets: {
+        async describe() {
+          throw new Error("should not describe secrets for bedrock");
+        },
+        async read() {
+          throw new Error("should not read secrets for bedrock");
+        },
+        async write() {
+          throw new Error("should not write secrets for bedrock");
+        },
+      },
+      executionRunning: async () => execAlive,
+      credentials: {
+        bedrock: {
+          harness: "claude-code",
+          auth: "bedrock",
+          limit: 4,
+        },
+      },
+      byo: drizzleByoBrokerDeps({
+        db: db as unknown as Parameters<typeof drizzleByoBrokerDeps>[0]["db"],
+        secretStore: mockSecretStore,
+        sts: stsClient,
+        seal: sealer.seal,
+        defaultConcurrency: 1,
+      }),
+      leaseTtlMs: 60_000,
+      now: () => 1_000_000,
+      newToken: () => `tok-${Math.random().toString(36).slice(2)}-${"0".repeat(16)}`,
+      random: () => 0,
+      audit: () => undefined,
+      problem: () => undefined,
+    };
+
+    // Acquire BYO Bedrock STS lease for batch 0.
+    const lease0 = await acquireLease(brokerDeps, {
+      action: "acquire",
+      tenantId: TENANT_BIZ,
+      providerId: "bedrock",
+      runId: RUN_ID,
+      index: 0,
+      executionArn: EXEC_ARN,
+    });
+    expect(lease0).toMatchObject({
+      handoff: true,
+      isByo: true,
+      billingSource: "byo",
+      byoKind: "bedrock_assume_role",
+    });
+    expect(JSON.stringify(lease0)).not.toContain("byo-sts-secret-never-in-sfn");
+    expect(JSON.stringify(lease0)).not.toContain("byo-sts-token-never-in-sfn");
+    const h0 = handoffKey(RUN_ID, 0, "bedrock", TENANT_BIZ);
+    expect(
+      sealer.open(store.objects.get(h0)!.text, { runId: RUN_ID, index: 0, providerId: "bedrock" }),
+    ).toEqual({
+      context: { run: RUN_ID, batch: "0", tenant: TENANT_BIZ, provider: "bedrock" },
+      payload: {
+        kind: "bedrock-sts",
+        auth: "bedrock",
+        accessKeyId: "ASIABYOROLEKEY1234",
+        secretAccessKey: "byo-sts-secret-never-in-sfn",
+        sessionToken: "byo-sts-token-never-in-sfn",
+        region: "us-west-2",
+      },
+    });
+
+    // Previous execution dies; batch 1 takes over slot 0 and deletes stale handoff h0.
+    execAlive = false;
+    const lease1 = await acquireLease(brokerDeps, {
+      action: "acquire",
+      tenantId: TENANT_BIZ,
+      providerId: "bedrock",
+      runId: RUN_ID,
+      index: 1,
+      executionArn: "arn:aws:states:us-east-1:1:execution:review:b",
+    });
+    expect(store.objects.has(h0)).toBe(false);
+    const h1 = handoffKey(RUN_ID, 1, "bedrock", TENANT_BIZ);
+    expect(store.objects.has(h1)).toBe(true);
+    await releaseLease(
+      brokerDeps,
+      {
+        action: "release",
+        tenantId: TENANT_BIZ,
+        providerId: "bedrock",
+        runId: RUN_ID,
+        index: 1,
+        lease: lease1,
+      },
+      undefined,
+    );
+    expect(store.objects.has(h1)).toBe(false);
+
+    // Tenant without BYO Bedrock runs through Bedrock Cloud pool passthrough cleanly.
+    const poolBedrock = await acquireLease(brokerDeps, {
+      action: "acquire",
+      tenantId: TENANT_PRO,
+      providerId: "bedrock",
+      runId: RUN_ID,
+      index: 2,
+      executionArn: EXEC_ARN,
+    });
+    expect(poolBedrock).toMatchObject({
+      handoff: false,
+      isByo: false,
+      billingSource: "pool",
+    });
+    await releaseLease(
+      brokerDeps,
+      {
+        action: "release",
+        tenantId: TENANT_PRO,
+        providerId: "bedrock",
+        runId: RUN_ID,
+        index: 2,
+        lease: poolBedrock,
+      },
+      undefined,
+    );
 
     await client.close();
   }, 60_000);

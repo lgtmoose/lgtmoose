@@ -1416,4 +1416,147 @@ describe("learnings embeddings", () => {
     expect(JSON.stringify(brokerPolicies)).toContain("secretsmanager:GetSecretValue");
     expect(JSON.stringify(brokerPolicies)).toContain("lgtmoose/tenant/*");
   }, 120_000);
+
+  it("wires Bedrock leasing, BYO handoffs, ByoCredentialPaused fail-closed catch, and $.lease threading in cloud mode (NIC-1554 Part B)", () => {
+    const cloudConfig = parseDeployConfig({
+      profile: "cloud",
+      region: "us-east-1",
+      providers: [
+        { id: "claude", harness: "claude-code", auth: "api-key" },
+        { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+      ],
+    });
+    const cloud = buildApp(cloudConfig, appWithoutBundling());
+    const netResources = Template.fromStack(cloud.network).toJSON().Resources as Resources;
+    const kmsEndpoints = Object.values(netResources).filter(
+      (r) =>
+        r.Type === "AWS::EC2::VPCEndpoint" &&
+        JSON.stringify(r.Properties.ServiceName).includes(".kms"),
+    );
+    expect(kmsEndpoints).toHaveLength(1);
+
+    const proxyResources = Template.fromStack(cloud.proxy).toJSON().Resources as Resources;
+    const proxyTask = Object.values(proxyResources).find(
+      (r) => r.Type === "AWS::ECS::TaskDefinition",
+    );
+    const proxyEnv = (
+      proxyTask?.Properties.ContainerDefinitions as {
+        Environment?: { Name: string; Value: string }[];
+      }[]
+    )?.[0]?.Environment;
+    const allowedHosts = proxyEnv?.find((e) => e.Name === "ALLOWED_HOSTS")?.Value ?? "";
+    expect(allowedHosts).toContain("bedrock-runtime.us-west-2.amazonaws.com");
+    expect(allowedHosts).toContain("bedrock.eu-west-1.amazonaws.com");
+
+    const wfResources = Template.fromStack(cloud.workflow).toJSON().Resources as Resources;
+    const brokerEntry = Object.entries(wfResources).find(
+      ([id, r]) => r.Type === "AWS::Lambda::Function" && id.startsWith("ReviewBrokerFunction"),
+    );
+    expect(brokerEntry).toBeDefined();
+    const brokerVars = (
+      brokerEntry![1].Properties.Environment as { Variables?: Record<string, unknown> }
+    )?.Variables;
+    expect(brokerVars?.LGTMOOSE_BYO_HANDOFF_KMS_KEY).toBeDefined();
+    const brokerCreds = JSON.parse(String(brokerVars?.LGTMOOSE_CREDENTIALS)) as Record<
+      string,
+      Record<string, unknown>
+    >;
+    expect(brokerCreds.bedrock).toMatchObject({ harness: "claude-code", auth: "bedrock" });
+    expect(brokerCreds.bedrock?.secretId).toBeUndefined();
+
+    // Shared sandboxes get LGTMOOSE_BYO_HANDOFF=1 and kms.<region>.amazonaws.com in NO_PROXY.
+    const sandboxDefs = Object.entries(wfResources).filter(
+      ([id, r]) => r.Type === "AWS::ECS::TaskDefinition" && id.startsWith("Sandbox"),
+    );
+    expect(sandboxDefs).toHaveLength(2);
+    for (const [, def] of sandboxDefs) {
+      const [container] = def.Properties.ContainerDefinitions as {
+        Environment: { Name: string; Value: unknown }[];
+      }[];
+      const envMap = Object.fromEntries(container!.Environment.map((e) => [e.Name, e.Value]));
+      expect(envMap.LGTMOOSE_BYO_HANDOFF).toBe("1");
+      expect(String(envMap.NO_PROXY)).toContain("kms.us-east-1.amazonaws.com");
+    }
+
+    // PresignerRole and BrokerFunction both receive tenant-scoped credentials/handoffs/* S3 grants.
+    const presignerPolicies = Object.values(wfResources)
+      .filter((r) => r.Type === "AWS::IAM::Policy")
+      .filter((p) => JSON.stringify(p.Properties.Roles ?? []).includes("ReviewPresignerRole"));
+    expect(JSON.stringify(presignerPolicies)).toContain("credentials/handoffs/*");
+
+    // ReviewWorkflow wraps Bedrock in Lease/Release, catches ByoCredentialPaused BEFORE States.ALL,
+    // threads $.lease.handoff into Presign, and threads $.lease.isByo / billingSource into CheckOutcome.
+    const [sm] = Object.values(wfResources).filter(
+      (r) => r.Type === "AWS::StepFunctions::StateMachine",
+    );
+    const joined = (sm!.Properties.DefinitionString as { "Fn::Join": [string, unknown[]] })[
+      "Fn::Join"
+    ][1]
+      .map((part) => (typeof part === "string" ? part : "REF"))
+      .join("");
+    const parsedDef = JSON.parse(joined) as {
+      States: {
+        Batches: {
+          ItemProcessor: {
+            States: Record<
+              string,
+              {
+                Type: string;
+                Error?: string;
+                ResultPath?: string;
+                ResultSelector?: Record<string, string>;
+                Retry?: { ErrorEquals: string[]; MaxAttempts?: number }[];
+                Catch?: { ErrorEquals: string[]; Next: string }[];
+                Parameters?: Record<string, unknown>;
+                Branches?: {
+                  States: Record<string, { Parameters?: Record<string, unknown> }>;
+                }[];
+              }
+            >;
+          };
+        };
+      };
+    };
+    const batchStates = parsedDef.States.Batches.ItemProcessor.States;
+    expect(batchStates.ByoCredentialPaused).toMatchObject({
+      Type: "Fail",
+      Error: "Lgtmoose.ByoCredentialPaused",
+    });
+
+    for (const [attemptName, branchSuffix] of [
+      ["Attempt", ""],
+      ["Attempt-bedrock", "-bedrock"],
+    ] as const) {
+      const attempt = batchStates[attemptName]!;
+      expect(attempt.ResultPath).toBe("$.lease");
+      expect(attempt.ResultSelector).toEqual({
+        "isByo.$": "$[0].lease.isByo",
+        "billingSource.$": "$[0].lease.billingSource",
+      });
+      expect(attempt.Retry?.[0]?.ErrorEquals).toContain("Lgtmoose.ByoCredentialPaused");
+      expect(attempt.Retry?.[0]?.MaxAttempts).toBe(0);
+      expect(attempt.Catch?.[0]).toMatchObject({
+        ErrorEquals: ["Lgtmoose.ByoCredentialPaused"],
+        Next: "ByoCredentialPaused",
+      });
+      expect(attempt.Catch?.[1]?.ErrorEquals).toEqual(["States.ALL"]);
+
+      const branchStates = attempt.Branches?.[0]?.States ?? {};
+      expect(branchStates[`Lease${branchSuffix}`]).toBeDefined();
+      expect(branchStates[`Release${branchSuffix}`]).toBeDefined();
+      expect(branchStates[`Presign${branchSuffix}`]?.Parameters).toMatchObject({
+        "handoff.$": "$.lease.handoff",
+        providerId: branchSuffix === "" ? "claude" : "bedrock",
+      });
+
+      const outcome = batchStates[`CheckOutcome${branchSuffix}`]!;
+      expect(outcome.Parameters).toMatchObject({
+        "isByo.$": "$.lease.isByo",
+        "billingSource.$": "$.lease.billingSource",
+      });
+      const recordFailed = batchStates[`RecordFailed${branchSuffix}`]!;
+      expect(recordFailed.Parameters).toBeDefined();
+      expect(JSON.stringify(recordFailed.Parameters)).not.toContain("$.lease");
+    }
+  }, 120_000);
 });

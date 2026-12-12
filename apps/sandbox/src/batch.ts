@@ -6,6 +6,7 @@ import {
   batchOutputSchema,
   batchRunId,
   batchUrlsSchema,
+  parseByoHandoffPayload,
   parseHandoffPayload,
   runBatch,
   runBootstrap,
@@ -19,6 +20,7 @@ import {
   type BatchOutput,
   type BatchInput,
   type BatchUrls,
+  type ByoHandoffPayload,
   type HandoffPayload,
   type ProviderTuning,
 } from "@lgtmoose/pipeline";
@@ -49,6 +51,8 @@ export interface SandboxDeps {
      * task definition's. Undefined: the task definition's.
      */
     tuning?: ProviderTuning,
+    /** Tenant BYO credential opened from the batch's sealed BYO handoff (`NIC-1554`). */
+    byoHandedOver?: ByoHandoffPayload,
   ): Harness;
   /**
    * How this task opens its credential handoff, for a task that runs a PR author's own token
@@ -57,6 +61,13 @@ export interface SandboxDeps {
    * once and opens it. Without it, a batch with a handoff is refused.
    */
   handoff?: { open(sealed: string, batch: { runId: string; index: number }): Promise<string> };
+  /**
+   * How a multi-tenant Cloud task opens an optional per-batch BYO credential handoff (`NIC-1554`).
+   * Unlike `handoff`, `urls.handoff` is optional: when present, the sandbox reads, deletes, and
+   * decrypts it with KMS (`{ run, batch, tenant, provider }`); when absent, the shared Cloud pool
+   * credential runs unchanged.
+   */
+  byoHandoff?: { open(sealed: string, batch: { runId: string; index: number }): Promise<string> };
   /** A writable directory for the checkout. */
   workDir: string;
   /**
@@ -97,12 +108,17 @@ function tuningOf(deps: SandboxDeps, input: BatchInput): ProviderTuning | undefi
  * task definition's (fast, or the one it runs: a batch that fell back to this provider runs its
  * model, not the reviewer provider's in the input). A batch without a tier is standard. Then, on
  * the tier's deploy-config model, its tagged profile's ARN (`profiledModel`); any other model,
- * such as a runtime override, is called as given.
+ * such as a runtime override or a cross-account BYO Bedrock role, is called as given.
  */
-function modelOf(deps: SandboxDeps, input: BatchInput, tuning: ProviderTuning | undefined): string {
+function modelOf(
+  deps: SandboxDeps,
+  input: BatchInput,
+  tuning: ProviderTuning | undefined,
+  byoHandedOver?: ByoHandoffPayload,
+): string {
   const tier = input.tier ?? "standard";
   const model = tuning === undefined ? configuredModel(deps, input) : (tuning.models[tier] ?? "");
-  return profiledModel(model, tier, deps.profiles);
+  return byoHandedOver?.kind === "bedrock-sts" ? model : profiledModel(model, tier, deps.profiles);
 }
 
 /** The task definition's model for the batch (`modelOf` without tuning). */
@@ -148,28 +164,11 @@ async function put(deps: SandboxDeps, url: string, body: string): Promise<void> 
   if (!response.ok) throw new Error(`PUT ${where(url)} failed with HTTP ${response.status}.`);
 }
 
-/**
- * Takes this task's credential handoff (NIC-1230): reads the sealed object, deletes it at once so
- * nobody else can read it after, and opens it (`deps.handoff`). A handoff that's already gone
- * (someone else read it first, or it expired) fails the task: its lease is given back, and the
- * batch is tried again or goes to the provider chain. Never logs the object or the token.
- * Undefined for a task that doesn't run a person's token, whose batch must have no handoff.
- */
-async function takeHandoff(
+async function fetchAndDeleteHandoff(
   deps: SandboxDeps,
-  urls: BatchUrls,
-  input: { runId: string; index: number },
-): Promise<HandoffPayload | undefined> {
-  if (deps.handoff === undefined) {
-    if (urls.handoff !== undefined) {
-      throw new Error("This task doesn't run a person's token, but its batch has a handoff.");
-    }
-    return undefined;
-  }
-  if (urls.handoff === undefined) {
-    throw new Error("This task runs a person's token, but its batch has no credential handoff.");
-  }
-  const response = await deps.fetch(urls.handoff.get);
+  handoffUrls: NonNullable<BatchUrls["handoff"]>,
+): Promise<string> {
+  const response = await deps.fetch(handoffUrls.get);
   if (!response.ok) {
     throw new Error(
       // A presigned GET of a missing object is a 403 when the signer can't list the bucket.
@@ -179,16 +178,52 @@ async function takeHandoff(
     );
   }
   const sealed = await response.text();
-  const deleted = await deps.fetch(urls.handoff.delete, { method: "DELETE" });
+  const deleted = await deps.fetch(handoffUrls.delete, { method: "DELETE" });
   if (!deleted.ok) {
     // The broker deletes it when the lease is given back; say so, and go on.
     deps.log("the credential handoff couldn't be deleted yet", { status: deleted.status });
   }
+  return sealed;
+}
+
+/**
+ * Takes this task's credential handoff:
+ * - For personal tasks (`deps.handoff`): required `urls.handoff` -> `HandoffPayload`.
+ * - For BYO-capable Cloud tasks (`deps.byoHandoff`): optional `urls.handoff` -> `ByoHandoffPayload`.
+ * - For self-hosted shared tasks (neither): refuses `urls.handoff` if present.
+ */
+async function takeTaskHandoffs(
+  deps: SandboxDeps,
+  urls: BatchUrls,
+  input: { runId: string; index: number },
+): Promise<{ personal?: HandoffPayload; byo?: ByoHandoffPayload }> {
+  if (deps.handoff !== undefined && deps.byoHandoff !== undefined) {
+    throw new Error("Sandbox task cannot configure both personal and BYO handoffs.");
+  }
+  if (deps.byoHandoff !== undefined) {
+    if (urls.handoff === undefined) return {};
+    const sealed = await fetchAndDeleteHandoff(deps, urls.handoff);
+    const payload = parseByoHandoffPayload(
+      await deps.byoHandoff.open(sealed, { runId: input.runId, index: input.index }),
+    );
+    deps.log("took the BYO credential handoff", { kind: payload.kind, auth: payload.auth });
+    return { byo: payload };
+  }
+  if (deps.handoff === undefined) {
+    if (urls.handoff !== undefined) {
+      throw new Error("This task doesn't run a person's token, but its batch has a handoff.");
+    }
+    return {};
+  }
+  if (urls.handoff === undefined) {
+    throw new Error("This task runs a person's token, but its batch has no credential handoff.");
+  }
+  const sealed = await fetchAndDeleteHandoff(deps, urls.handoff);
   const payload = parseHandoffPayload(
     await deps.handoff.open(sealed, { runId: input.runId, index: input.index }),
   );
   deps.log("took the credential handoff", { auth: payload.auth });
-  return payload;
+  return { personal: payload };
 }
 
 /** Transcripts go to their presigned PUTs. A key without one is logged and dropped. */
@@ -215,8 +250,8 @@ function presignedTranscripts(deps: SandboxDeps, urls: BatchUrls): TranscriptSto
 export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Promise<BatchOutput> {
   const urls = batchUrlsSchema.parse(await (await get(deps, batchUrls)).json());
   const input = batchInputSchema.parse(await (await get(deps, urls.input)).json());
-  // A PR author's own token comes first, before anything slow, so its handoff lives briefly.
-  const handedOver = await takeHandoff(deps, urls, input);
+  // Handed-over tokens come first, before anything slow, so the handoff lives briefly.
+  const handoffs = await takeTaskHandoffs(deps, urls, input);
 
   const archive = join(deps.workDir, "checkout.tar.gz");
   const checkout = join(deps.workDir, "checkout");
@@ -247,8 +282,9 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
   const harness = deps.harness(
     presignedTranscripts(deps, urls),
     onAuthRefreshed,
-    handedOver,
+    handoffs.personal,
     tuning,
+    handoffs.byo,
   );
   if (input.role === "judge") {
     const judged = await runJudge(
@@ -256,7 +292,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: modelOf(deps, input, tuning),
+        model: modelOf(deps, input, tuning, handoffs.byo),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
         ...thinkingCap(deps, input.tier, tuning),
@@ -284,7 +320,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: modelOf(deps, input, tuning),
+        model: modelOf(deps, input, tuning, handoffs.byo),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
         ...thinkingCap(deps, input.tier, tuning),
@@ -313,7 +349,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: modelOf(deps, input, tuning),
+        model: modelOf(deps, input, tuning, handoffs.byo),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
         ...thinkingCap(deps, input.tier, tuning),
@@ -342,7 +378,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: modelOf(deps, input, tuning),
+        model: modelOf(deps, input, tuning, handoffs.byo),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
         ...thinkingCap(deps, input.tier, tuning),
@@ -371,7 +407,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: modelOf(deps, input, tuning),
+        model: modelOf(deps, input, tuning, handoffs.byo),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
         ...thinkingCap(deps, input.tier, tuning),
@@ -399,7 +435,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: modelOf(deps, input, tuning),
+        model: modelOf(deps, input, tuning, handoffs.byo),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
         ...thinkingCap(deps, input.tier, tuning),
@@ -434,7 +470,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: modelOf(deps, input, tuning),
+        model: modelOf(deps, input, tuning, handoffs.byo),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
         ...thinkingCap(deps, input.tier, tuning),
@@ -462,7 +498,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       { index: input.index, prompt: input.prompt },
       {
         cwd: checkout,
-        model: modelOf(deps, input, tuning),
+        model: modelOf(deps, input, tuning, handoffs.byo),
         timeoutMs: input.timeoutMs,
         runId: batchRunId(input.runId, input.index),
         ...thinkingCap(deps, input.tier, tuning),
@@ -497,7 +533,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
     },
     {
       cwd: checkout,
-      model: modelOf(deps, input, tuning),
+      model: modelOf(deps, input, tuning, handoffs.byo),
       timeoutMs: input.timeoutMs,
       runId: batchRunId(input.runId, input.index),
       ...thinkingCap(deps, undefined, tuning),

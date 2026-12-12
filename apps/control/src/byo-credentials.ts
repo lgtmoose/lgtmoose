@@ -378,6 +378,10 @@ export interface ByoBrokerDeps {
     reason: string;
     paused: boolean;
   }): Promise<void>;
+  seal?: (
+    payload: string,
+    batch: { runId: string; index: number; tenantId: string; providerId: string },
+  ) => Promise<{ body: string }>;
   defaultConcurrency?: number;
 }
 
@@ -387,6 +391,7 @@ export function drizzleByoBrokerDeps(input: {
   secretStore: ByoSecretStore;
   sts?: Pick<STSClient, "send"> | undefined;
   alertSink?: ByoAlertSink | undefined;
+  seal?: ByoBrokerDeps["seal"];
   log?: ((message: string, fields?: Record<string, unknown>) => void) | undefined;
   now?: (() => Date) | undefined;
   defaultConcurrency?: number;
@@ -394,6 +399,7 @@ export function drizzleByoBrokerDeps(input: {
   const now = input.now ?? (() => new Date());
   return {
     defaultConcurrency: input.defaultConcurrency ?? DEFAULT_BYO_CONCURRENCY,
+    ...(input.seal === undefined ? {} : { seal: input.seal }),
     async resolveForProvider(tenantId, providerId, credential) {
       const kind = resolveByoKindForProvider(providerId, credential);
       if (kind === undefined) return undefined;

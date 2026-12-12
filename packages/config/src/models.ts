@@ -37,7 +37,7 @@ export function isModelAlias(model: string): boolean {
  * (small and fast) model, which uses the Haiku pin
  * (https://code.claude.com/docs/en/amazon-bedrock#4-pin-model-versions).
  */
-const TIER_VARIABLE: Record<Tier, string> = {
+export const TIER_VARIABLE: Record<Tier, string> = {
   fast: "ANTHROPIC_DEFAULT_HAIKU_MODEL",
   standard: "ANTHROPIC_DEFAULT_SONNET_MODEL",
   deep: "ANTHROPIC_DEFAULT_OPUS_MODEL",
