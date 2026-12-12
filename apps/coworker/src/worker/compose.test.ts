@@ -56,11 +56,13 @@ describe("composeWorker", () => {
         reads++;
         return { ok: true, user: { id: "U1", team_id: "T1", profile: {} } };
       }) as SlackCall;
-      const { identity } = composeWorker(pool, settings, { slackCall }).turnDeps;
+      // An age the worker's own settings don't use, so a literal in compose can't pass.
+      const s = { ...settings, slack: { ...settings.slack, usersMaxAgeMs: 45_000 } };
+      const { identity } = composeWorker(pool, s, { slackCall }).turnDeps;
       const account = { platform: "slack", workspaceId: "T1", userId: "U1" } as const;
 
       await identity.profile(account);
-      vi.advanceTimersByTime(settings.slack.usersMaxAgeMs - 1);
+      vi.advanceTimersByTime(s.slack.usersMaxAgeMs - 1);
       await identity.profile(account);
       expect(reads).toBe(1);
       vi.advanceTimersByTime(1);
