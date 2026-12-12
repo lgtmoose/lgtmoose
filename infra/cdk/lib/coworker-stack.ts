@@ -41,6 +41,8 @@ import {
   PostgresEngineVersion,
   StorageType,
 } from "aws-cdk-lib/aws-rds";
+import { Schedule, ScheduleExpression } from "aws-cdk-lib/aws-scheduler";
+import { LambdaInvoke } from "aws-cdk-lib/aws-scheduler-targets";
 import { CfnSecret, Secret } from "aws-cdk-lib/aws-secretsmanager";
 import { Queue, QueueEncryption } from "aws-cdk-lib/aws-sqs";
 import { Provider } from "aws-cdk-lib/custom-resources";
@@ -52,6 +54,7 @@ const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const WORKER_HANDLER = join(REPO_ROOT, "apps/coworker/src/worker-lambda.ts");
 const MIGRATE_HANDLER = join(REPO_ROOT, "apps/coworker/src/migrate-lambda.ts");
 const CHAT_HANDLER = join(REPO_ROOT, "apps/coworker/src/chat-lambda.ts");
+const PRUNE_HANDLER = join(REPO_ROOT, "apps/coworker/src/prune-lambda.ts");
 /** The paths Slack calls (`CHAT_ROUTES` in apps/coworker/src/chat-lambda.ts). */
 const SLACK_ROUTES = { events: "/slack/events", interactions: "/slack/interactions" } as const;
 /** The coworker's own migrations (the turn queue's tables), apart from the reviewer's. */
@@ -87,8 +90,8 @@ export interface CoworkerStackProps extends StackProps {
  * gives nothing to one, so turning it on leaves the reviewer's templates as they were, and a copy
  * left deployed after it's turned off blocks no other stack's update or delete. Its alarm doesn't
  * notify the deployment's alarm topic, which would import it from Meta. It holds a turn queue, its
- * dead-letter queue and alarm, the chat credentials secret, the worker that answers turns and the
- * chat endpoint Slack calls, behind its own HTTP API.
+ * dead-letter queue and alarm, the chat credentials secret, the worker that answers turns, the
+ * chat endpoint Slack calls, behind its own HTTP API, and a daily prune of the gateway's records.
  *
  * Its Postgres (NIC-1419) is its own too, in its own VPC: the database in isolated subnets, which
  * only the worker may reach, and the worker in private subnets that reach the internet (Slack, the
@@ -337,6 +340,34 @@ export class CoworkerStack extends Stack {
     this.chatSecret.grantRead(chatEndpoint);
     this.turnQueue.grantSendMessages(chatEndpoint);
     chatEndpoint.node.addDependency(this.migrations);
+
+    // The daily prune (NIC-1425): the tool gateway's expired runs and audit rows past
+    // `coworker.auditRetentionDays`. Deletes run in batches, so it can run while turns do.
+    const prune = lgtmooseFunction(this, "PruneFunction", {
+      entry: PRUNE_HANDLER,
+      timeout: Duration.minutes(5),
+      vpc: this.vpc,
+      vpcSubnets: { subnetGroupName: "app" },
+      securityGroups: [workerSecurityGroup],
+      environment: {
+        ...databaseEnvironment,
+        COWORKER_CONFIG: JSON.stringify(props.config),
+      },
+      logGroup: new LogGroup(this, "PruneLogs", {
+        retention: props.logRetention,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }),
+    });
+    databaseSecret.grantRead(prune);
+    prune.node.addDependency(this.migrations);
+    new Schedule(this, "PruneSchedule", {
+      description: "Prunes the coworker's tool gateway records.",
+      schedule: ScheduleExpression.rate(Duration.days(1)),
+      // These retries cover a failed hand-off to Lambda, such as a throttle. The scheduler
+      // invokes it asynchronously, so Lambda retries a run that throws, twice by default.
+      // Tomorrow's run deletes what a failed one left.
+      target: new LambdaInvoke(prune, { retryAttempts: 2 }),
+    });
 
     // Slack signs each request, and the endpoint refuses any it can't verify; the throttle caps
     // what unsigned traffic can cost.

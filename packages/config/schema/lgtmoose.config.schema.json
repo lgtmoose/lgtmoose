@@ -845,6 +845,7 @@
       "default": {
         "enabled": false,
         "monthlyCapUsd": 100,
+        "auditRetentionDays": 365,
         "caps": {
           "maxToolCalls": 20,
           "maxTokens": 400000,
@@ -941,6 +942,13 @@
           "description": "The most the coworker's model calls may cost in a calendar month (UTC), in US dollars. Past it, new turns are refused with a notice.",
           "type": "number",
           "exclusiveMinimum": 0
+        },
+        "auditRetentionDays": {
+          "default": 365,
+          "description": "How long the tool gateway's audit log keeps each tool call, in days. A daily job deletes older rows, and runs whose token has expired.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 36500
         },
         "caps": {
           "default": {

@@ -93,6 +93,14 @@ export const coworkerSchema = z
       .describe(
         "The most the coworker's model calls may cost in a calendar month (UTC), in US dollars. Past it, new turns are refused with a notice.",
       ),
+    auditRetentionDays: z
+      .int()
+      .min(1)
+      .max(36_500)
+      .default(365)
+      .describe(
+        "How long the tool gateway's audit log keeps each tool call, in days. A daily job deletes older rows, and runs whose token has expired.",
+      ),
     caps: coworkerCapsSchema.default({
       maxToolCalls: 20,
       maxTokens: 400_000,
