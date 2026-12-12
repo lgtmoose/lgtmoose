@@ -76,7 +76,7 @@ The full example:
 
 ## An inline comment
 
-Each inline comment on a finding leads with a header line: the severity's icon and label (🔴 Blocking, 🟠 Should fix or 🔵 Nit) and the finding's category. The title follows in bold on its own line, then the body, and a suggestion when the finding has one. For the blocking finding above, with a body and a suggestion made up for this page, it reads:
+Each inline comment on a finding leads with a header line: the severity's icon and label (🔴 Blocking, 🟠 Should fix or 🔵 Nit) and the finding's category. The title follows in bold on its own line, then the body, and a suggestion when the finding has one on an added or unchanged line. For the blocking finding above, with a body and a suggestion made up for this page, it reads:
 
 > 🔴 **Blocking** · `correctness`
 >
@@ -88,4 +88,4 @@ Each inline comment on a finding leads with a header line: the severity's icon a
 >   for (let i = 0; i < items.length; i++) {
 > ```
 
-A finding that can't go on a line of the diff is listed in the review body the same way, after its `path:line`.
+A finding that can't go on a line of the diff is listed in the review body the same way, after its `path:line`, but without a suggestion.
