@@ -282,7 +282,7 @@ When `coworker.enabled` is on and its model runs on Bedrock, `lgtmoose deploy` a
 - the input tokens per minute are under twice `maxTokens`: fewer than two requests a minute;
 - the output tokens per minute are under `maxTokens`: one full reply doesn't fit.
 
-Otherwise it prints both values. It finds the quotas by name ("Bedrock Mantle input tokens per minute for <model>"); when none names the model, it says to check them in Service Quotas instead. Bedrock takes increases to these quotas through an AWS Support case, not Service Quotas, and the warning links to it. The deploy goes ahead in every case. The identity running `lgtmoose deploy` needs `servicequotas:ListServiceQuotas`; without it, the quotas are reported as not checked.
+Otherwise it prints both values. It finds the quotas by name ("Bedrock Mantle input tokens per minute for <model>"); when none names the model, it says to check them in Service Quotas instead. Bedrock takes increases to these quotas through an AWS Support case, not Service Quotas, and the warning links to it. The deploy goes ahead in every case. It reads each quota's applied value, or AWS's default for one never changed, so the identity running `lgtmoose deploy` needs `servicequotas:ListServiceQuotas` and `servicequotas:ListAWSDefaultServiceQuotas`. When it can't read them, deploy prints "Warning: couldn't check the coworker's Bedrock quotas" with the error, and deploys anyway.
 
 A check doesn't reorder the fallback chain. A batch still tries the provider, and moves to the next one if the failure is one the chain falls back on.
 
