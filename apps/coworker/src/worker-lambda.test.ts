@@ -2,8 +2,11 @@ import type { Context, SQSRecord } from "aws-lambda";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import type { TurnLeases } from "./turn/index.js";
-import type { DeployedDeps } from "./deployed.js";
-import { createDeployedHandler, createWorkerHandler } from "./worker-lambda.js";
+import {
+  createDeployedHandler,
+  createWorkerHandler,
+  type WorkerDeployedDeps,
+} from "./worker-lambda.js";
 
 function record(messageId: string): SQSRecord {
   return { messageId, body: "{}" } as SQSRecord;
@@ -74,6 +77,7 @@ describe("createDeployedHandler", () => {
     COWORKER_DATABASE_NAME: "coworker",
     COWORKER_CHAT_SECRET_ARN: "arn:chat",
     COWORKER_CONFIG: JSON.stringify(config),
+    COWORKER_TURN_QUEUE_URL: "https://sqs.test/turns",
     AWS_REGION: "eu-west-1",
   };
   const secrets: Record<string, string> = {
@@ -85,13 +89,17 @@ describe("createDeployedHandler", () => {
   };
 
   /** A pool whose queries fail, so a wake-up that reaches the queue throws. */
-  function deps(overrides: Partial<DeployedDeps> = {}) {
+  function deps(overrides: Partial<WorkerDeployedDeps> = {}) {
     const reads: string[] = [];
     const pools: pg.PoolConfig[] = [];
     const connects: pg.PoolConfig[] = [];
     const listeners: { event: string; listener: (error: Error) => void }[] = [];
-    const all: DeployedDeps = {
+    const wakes: string[] = [];
+    const all: WorkerDeployedDeps = {
       env,
+      sendWake: async (queueUrl) => {
+        wakes.push(queueUrl);
+      },
       readSecret: async (arn) => {
         reads.push(arn);
         return secrets[arn];
@@ -110,11 +118,11 @@ describe("createDeployedHandler", () => {
       },
       ...overrides,
     };
-    return { all, reads, pools, connects, listeners };
+    return { all, reads, pools, connects, listeners, wakes };
   }
 
   it("starts no turn without time for the longest turn and its finish", async () => {
-    const { all, connects } = deps();
+    const { all, connects, wakes } = deps();
     const run = createDeployedHandler(all);
     // The default cap is 120 seconds, and the worker keeps 30 more to finish.
     const short = { getRemainingTimeInMillis: () => 149_000 } as Context;
@@ -122,6 +130,8 @@ describe("createDeployedHandler", () => {
       batchItemFailures: [{ itemIdentifier: "a" }],
     });
     expect(connects).toEqual([]);
+    // It drained nothing, so it sends no fresh wake-up: its message comes back instead.
+    expect(wakes).toEqual([]);
   });
 
   it("logs a dropped database connection instead of crashing", () => {
@@ -185,6 +195,17 @@ describe("createDeployedHandler", () => {
     await expect(createDeployedHandler(all)({ Records: [record("a")] }, context)).resolves.toEqual({
       batchItemFailures: [{ itemIdentifier: "a" }],
     });
+    error.mockRestore();
+  });
+
+  it("needs the turn queue's URL, where it sends a fresh wake-up", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { all, reads } = deps({ env: { ...env, COWORKER_TURN_QUEUE_URL: undefined } });
+    await expect(createDeployedHandler(all)({ Records: [record("a")] }, context)).resolves.toEqual({
+      batchItemFailures: [{ itemIdentifier: "a" }],
+    });
+    expect(JSON.stringify(error.mock.calls)).toContain("COWORKER_TURN_QUEUE_URL");
+    expect(reads).toEqual([]);
     error.mockRestore();
   });
 });

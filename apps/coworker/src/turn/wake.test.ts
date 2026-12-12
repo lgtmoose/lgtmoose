@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { StartedTurn } from "../queue/index.js";
 import { wakeWorker, type TurnLeases } from "./index.js";
@@ -86,6 +86,82 @@ describe("wakeWorker", () => {
       }),
     ).resolves.toBe("again");
     expect(log).toEqual(["schedule", "finish a"]);
+  });
+
+  it("sends a fresh wake-up when time runs short after a drain, and is done (NIC-1676)", async () => {
+    const { leases, run, log } = queue([["a"], ["b"]]);
+    const left = [60_000, 500];
+    await expect(
+      wakeWorker({
+        leases,
+        run,
+        drive: DRIVE,
+        remainingMs: () => left.shift() ?? 0,
+        minRemainingMs: 1000,
+        wakeAgain: async () => {
+          log.push("wake");
+        },
+      }),
+    ).resolves.toBe("done");
+    expect(log).toEqual(["schedule", "finish a", "wake"]);
+  });
+
+  it("still asks to come back for a retry when it sends a fresh wake-up", async () => {
+    const { leases, run, log } = queue([["a", "b"], ["c"]], ["b"]);
+    const left = [60_000, 500];
+    await expect(
+      wakeWorker({
+        leases,
+        run,
+        drive: DRIVE,
+        remainingMs: () => left.shift() ?? 0,
+        minRemainingMs: 1000,
+        wakeAgain: async () => {
+          log.push("wake");
+        },
+      }),
+    ).resolves.toBe("again");
+    expect(log).toEqual(["schedule", "finish a", "fail b", "wake"]);
+  });
+
+  it("asks to come back when the fresh wake-up can't be sent", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { leases, run } = queue([["a"], ["b"]]);
+    const left = [60_000, 500];
+    await expect(
+      wakeWorker({
+        leases,
+        run,
+        drive: DRIVE,
+        remainingMs: () => left.shift() ?? 0,
+        minRemainingMs: 1000,
+        wakeAgain: async () => {
+          throw new Error("queue down");
+        },
+      }),
+    ).resolves.toBe("again");
+    expect(error).toHaveBeenCalledWith(
+      "coworker: the worker couldn't send a fresh wake-up",
+      expect.any(Error),
+    );
+    error.mockRestore();
+  });
+
+  it("sends no fresh wake-up when it drained nothing, so a short timeout can't loop", async () => {
+    const { leases, run, log } = queue([["a"]]);
+    await expect(
+      wakeWorker({
+        leases,
+        run,
+        drive: DRIVE,
+        remainingMs: () => 500,
+        minRemainingMs: 1000,
+        wakeAgain: async () => {
+          log.push("wake");
+        },
+      }),
+    ).resolves.toBe("again");
+    expect(log).toEqual([]);
   });
 
   it("throws when the queue can't be read", async () => {

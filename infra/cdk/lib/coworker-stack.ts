@@ -342,6 +342,8 @@ export class CoworkerStack extends Stack {
         ...databaseEnvironment,
         COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
         COWORKER_CONFIG: JSON.stringify(props.config),
+        // Where a worker short of time sends a fresh wake-up (NIC-1676).
+        COWORKER_TURN_QUEUE_URL: this.turnQueue.queueUrl,
       },
       logGroup: new LogGroup(this, "TurnWorkerLogs", {
         retention: props.logRetention,
@@ -353,6 +355,7 @@ export class CoworkerStack extends Stack {
     );
     databaseSecret.grantRead(worker);
     this.chatSecret.grantRead(worker);
+    this.turnQueue.grantSendMessages(worker);
     if (props.config.model?.provider === "bedrock") {
       // Claude in Amazon Bedrock (the `bedrock-mantle` endpoint the worker's client calls).
       worker.addToRolePolicy(
