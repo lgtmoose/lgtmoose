@@ -342,5 +342,9 @@ describe("DataStack", () => {
     customWf.hasResourceProperties("AWS::Logs::LogGroup", { RetentionInDays: 90 });
     const customDash = Template.fromStack(custom.dashboard!);
     customDash.hasResourceProperties("AWS::Logs::LogGroup", { RetentionInDays: 90 });
+    const customApi = Template.fromStack(custom.api);
+    customApi.hasResourceProperties("AWS::Logs::LogGroup", { RetentionInDays: 90 });
+    const customProxy = Template.fromStack(custom.proxy);
+    customProxy.hasResourceProperties("AWS::Logs::LogGroup", { RetentionInDays: 90 });
   }, 60_000);
 });

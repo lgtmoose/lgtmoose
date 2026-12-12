@@ -169,4 +169,79 @@ describe("runTenantRetentionSweep (NIC-1070)", () => {
       RetentionSweepErrors: 1,
     });
   });
+
+  it("excludes DEFAULT_TENANT_ID / self_hosted and pending tenants while sweeping active, trial, suspended, and deleted Cloud tenants", async () => {
+    const { PGlite } = await import("@electric-sql/pglite");
+    const { vector } = await import("@electric-sql/pglite-pgvector");
+    const { drizzle } = await import("drizzle-orm/pglite");
+    const { migrate } = await import("drizzle-orm/pglite/migrator");
+    const { DEFAULT_TENANT_ID, tenants } = await import("@lgtmoose/db");
+    const { MIGRATIONS_FOLDER } = await import("@lgtmoose/db/migrate");
+    const { listSweepTenants } = await import("./retention-sweep.js");
+
+    const pg = new PGlite({ extensions: { vector } });
+    const db = drizzle({ client: pg });
+    await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+
+    const pendingId = "44444444-4444-4444-8444-444444444444";
+    const suspendedId = "55555555-5555-4555-8555-555555555555";
+    const deletedId = "66666666-6666-4666-8666-666666666666";
+    const selfHostedOtherId = "77777777-7777-4777-8777-777777777777";
+    await db
+      .insert(tenants)
+      .values([
+        {
+          id: TENANT_ENT,
+          login: "acme-ent",
+          accountType: "Organization",
+          plan: "enterprise",
+          status: "active",
+        },
+        {
+          id: TENANT_TRIAL,
+          login: "acme-trial",
+          accountType: "Organization",
+          plan: "trial",
+          status: "trial",
+        },
+        {
+          id: suspendedId,
+          login: "acme-suspended",
+          accountType: "Organization",
+          plan: "pro",
+          status: "suspended",
+        },
+        {
+          id: deletedId,
+          login: "acme-deleted",
+          accountType: "Organization",
+          plan: "business",
+          status: "deleted",
+        },
+        {
+          id: pendingId,
+          login: "acme-pending",
+          accountType: "Organization",
+          plan: "pro",
+          status: "pending",
+        },
+        {
+          id: selfHostedOtherId,
+          login: "acme-self",
+          accountType: "Organization",
+          plan: "self_hosted",
+          status: "active",
+        },
+      ])
+      .onConflictDoNothing();
+
+    const rows = await listSweepTenants(db);
+    await pg.close();
+
+    const ids = rows.map((r) => r.tenantId).sort();
+    expect(ids).not.toContain(DEFAULT_TENANT_ID);
+    expect(ids).not.toContain(pendingId);
+    expect(ids).not.toContain(selfHostedOtherId);
+    expect(ids).toEqual([TENANT_ENT, TENANT_TRIAL, suspendedId, deletedId].sort());
+  }, 60_000);
 });

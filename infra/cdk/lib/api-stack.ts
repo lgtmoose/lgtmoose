@@ -42,6 +42,8 @@ export interface ApiStackProps extends StackProps {
   rateLimit?: number;
   /** Requests the API accepts in a burst above the rate limit. */
   burstLimit?: number;
+  /** CloudWatch Logs retention for the gateway log group (`RetentionDays.ONE_MONTH` by default). */
+  logRetention?: RetentionDays;
 }
 
 /**
@@ -114,7 +116,7 @@ export class ApiStack extends Stack {
         ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
       },
       logGroup: new LogGroup(this, "GatewayLogs", {
-        retention: RetentionDays.ONE_MONTH,
+        retention: props.logRetention ?? RetentionDays.ONE_MONTH,
         removalPolicy: RemovalPolicy.DESTROY,
       }),
     });

@@ -155,6 +155,9 @@ export function buildApp(
     version: LGTMOOSE_VERSION,
     allowedOrgs: config.allowedOrgs,
     ...(multiTenant ? { multiTenant: true } : {}),
+    ...(config.logRetentionDays === undefined
+      ? {}
+      : { logRetention: resolveLogRetention(config.logRetentionDays, RetentionDays.ONE_MONTH) }),
     ...(assets?.gatewayHandler === undefined ? {} : { gatewayHandler: assets.gatewayHandler }),
   });
   // Code that may read the database deploys after the Data stack, so migrations finish first.
@@ -167,6 +170,9 @@ export function buildApp(
     proxySecurityGroup: network.proxySecurityGroup,
     allowedHosts: egressAllowlist(config),
     images: config.images,
+    ...(config.logRetentionDays === undefined
+      ? {}
+      : { logRetention: resolveLogRetention(config.logRetentionDays, RetentionDays.ONE_MONTH) }),
     ...(assets?.proxyDir === undefined ? {} : { proxyDir: assets.proxyDir }),
     ...(verifyEgress && network.verifyProxySecurityGroup !== undefined
       ? {

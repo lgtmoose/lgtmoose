@@ -1,8 +1,8 @@
 import { DeleteObjectsCommand, ListObjectsV2Command, type S3Client } from "@aws-sdk/client-s3";
 import { codeArtifactCutoffDate, codeArtifactRetentionHours } from "@lgtmoose/config";
-import { tenants, type TenantPlan, type TenantStatus } from "@lgtmoose/db";
+import { DEFAULT_TENANT_ID, tenants, type TenantPlan, type TenantStatus } from "@lgtmoose/db";
 import { isCodeBearingArtifactKey } from "@lgtmoose/pipeline";
-import { inArray } from "drizzle-orm";
+import { and, inArray, ne } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 
 type AnyPgDb = PgDatabase<PgQueryResultHKT, Record<string, unknown>>;
@@ -23,7 +23,7 @@ export const RETENTION_OBJECTS_DELETED_METRIC = "RetentionObjectsDeleted";
 export const RETENTION_TENANTS_SWEPT_METRIC = "RetentionTenantsSwept";
 export const RETENTION_SWEEP_ERRORS_METRIC = "RetentionSweepErrors";
 
-const SWEEP_TENANT_STATUSES: readonly TenantStatus[] = ["active", "trial", "suspended"];
+const SWEEP_TENANT_STATUSES: readonly TenantStatus[] = ["active", "trial", "suspended", "deleted"];
 const MAX_DELETE_BATCH = 1000;
 
 export interface RetentionSweepTenant {
@@ -90,7 +90,8 @@ export function emitRetentionSweepMetrics(
   emitMetric(buildRetentionSweepEmfPayload(counts, now));
 }
 
-async function listSweepTenants(db: AnyPgDb): Promise<RetentionSweepTenant[]> {
+/** Lists Cloud tenants eligible for S3 code-artifact retention sweeping (`NIC-1070`). */
+export async function listSweepTenants(db: AnyPgDb): Promise<RetentionSweepTenant[]> {
   const rows = await db
     .select({
       id: tenants.id,
@@ -98,7 +99,13 @@ async function listSweepTenants(db: AnyPgDb): Promise<RetentionSweepTenant[]> {
       limits: tenants.limits,
     })
     .from(tenants)
-    .where(inArray(tenants.status, [...SWEEP_TENANT_STATUSES]));
+    .where(
+      and(
+        ne(tenants.id, DEFAULT_TENANT_ID),
+        ne(tenants.plan, "self_hosted"),
+        inArray(tenants.status, [...SWEEP_TENANT_STATUSES]),
+      ),
+    );
   return rows.map((row) => ({
     tenantId: row.id.toLowerCase(),
     plan: row.plan,

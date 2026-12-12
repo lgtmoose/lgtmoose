@@ -46,6 +46,8 @@ export interface ProxyStackProps extends StackProps {
   verify?: { allowedHosts: readonly string[]; securityGroup: ISecurityGroup };
   /** Override the egress-proxy Docker build context directory (defaults to `apps/egress-proxy/`). */
   proxyDir?: string;
+  /** CloudWatch Logs retention for the proxy log groups (`RetentionDays.ONE_MONTH` by default). */
+  logRetention?: RetentionDays;
 }
 
 /** Sorted, deduplicated exact hostnames, or an error: the proxy has no wildcards. */
@@ -84,6 +86,7 @@ export class ProxyStack extends Stack {
     super(scope, id, props);
     const hosts = exactHosts(props.allowedHosts);
     const proxyDir = props.proxyDir ?? PROXY_DIR;
+    const logRetention = props.logRetention ?? RetentionDays.ONE_MONTH;
 
     const cluster = new Cluster(this, "Cluster", { vpc: props.vpc });
     this.namespace = new PrivateDnsNamespace(this, "Namespace", {
@@ -102,6 +105,7 @@ export class ProxyStack extends Stack {
       desiredCount: props.profile === "lean" ? 1 : 2,
       images: props.images,
       proxyDir,
+      logRetention,
     });
     this.logGroup = review.logGroup;
     this.service = review.service;
@@ -122,6 +126,7 @@ export class ProxyStack extends Stack {
         desiredCount: 1,
         images: props.images,
         proxyDir,
+        logRetention,
       }).service;
       this.verifyProxyUrl = VERIFY_PROXY_URL;
       new CfnOutput(this, STACK_OUTPUTS.proxy.verifyProxyUrl, { value: VERIFY_PROXY_URL });
@@ -145,9 +150,10 @@ export class ProxyStack extends Stack {
       desiredCount: number;
       images: DeployConfig["images"] | undefined;
       proxyDir: string;
+      logRetention: RetentionDays;
     },
   ): { logGroup: LogGroup; service: FargateService } {
-    const logGroup = new LogGroup(scope, "Logs", { retention: RetentionDays.ONE_MONTH });
+    const logGroup = new LogGroup(scope, "Logs", { retention: options.logRetention });
     // Refusals as a metric, so a task that keeps trying to reach somewhere else stands out.
     new MetricFilter(scope, "BlockedRequests", {
       logGroup,
