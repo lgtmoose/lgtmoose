@@ -100,8 +100,9 @@ const SignInSchema = z.object({ state: z.string(), nonce: z.string(), exp: z.num
  *   another site. A region missing from the list, or a custom domain that shares a site with other
  *   pages, wouldn't be protected by SameSite alone.
  * - A POST must carry an `Origin` header equal to the page's own origin, or it changes nothing and
- *   gets 403. Browsers send the real origin on the page's own form POSTs only because the page's
- *   Referrer-Policy is `same-origin` (`PAGE_HEADERS`); under `no-referrer` they send `null`.
+ *   gets 403. Browsers send the real origin on the page's own form POSTs as long as the page's
+ *   Referrer-Policy isn't `no-referrer`, under which they send `null`; it is `same-origin`
+ *   (`PAGE_HEADERS`).
  */
 export async function handleAdmin(request: AdminRequest, deps: AdminDeps): Promise<AdminResponse> {
   const route = `${request.method} ${request.path}`;
