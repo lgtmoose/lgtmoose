@@ -164,6 +164,61 @@ describe("wakeWorker", () => {
     expect(log).toEqual([]);
   });
 
+  it.each([
+    ["no turn is queued", async () => 0, "done", []],
+    ["turns are queued", async () => 2, "done", ["wake"]],
+    [
+      "the queue's depth can't be read",
+      async () => {
+        throw new Error("database down");
+      },
+      "done",
+      ["wake"],
+    ],
+  ])(
+    "when time runs short and %s, sends a fresh wake-up only if one may be needed (NIC-1680)",
+    async (_, queuedTurns, expected, wakes) => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { leases, run, log } = queue([["a"], ["b"]]);
+      const left = [60_000, 500];
+      const sent: string[] = [];
+      await expect(
+        wakeWorker({
+          leases,
+          run,
+          drive: DRIVE,
+          remainingMs: () => left.shift() ?? 0,
+          minRemainingMs: 1000,
+          wakeAgain: async () => {
+            sent.push("wake");
+          },
+          queuedTurns,
+        }),
+      ).resolves.toBe(expected);
+      expect(sent).toEqual(wakes);
+      expect(log).toEqual(["schedule", "finish a"]);
+      error.mockRestore();
+    },
+  );
+
+  it("still asks to come back for a retry when no turn is queued", async () => {
+    const { leases, run } = queue([["a", "b"], ["c"]], ["b"]);
+    const left = [60_000, 500];
+    await expect(
+      wakeWorker({
+        leases,
+        run,
+        drive: DRIVE,
+        remainingMs: () => left.shift() ?? 0,
+        minRemainingMs: 1000,
+        wakeAgain: async () => {
+          throw new Error("not sent when nothing is queued");
+        },
+        queuedTurns: async () => 0,
+      }),
+    ).resolves.toBe("again");
+  });
+
   it("throws when the queue can't be read", async () => {
     const { leases, run } = queue([]);
     leases.schedule = async () => {

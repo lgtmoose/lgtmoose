@@ -103,6 +103,8 @@ export interface ComposedWorker {
   readonly run: RunTurn;
   readonly drive: DriveOptions;
   readonly turnDeps: TurnDeps;
+  /** How many turns are queued and due, for whether a fresh wake-up is worth sending (NIC-1680). */
+  readonly queuedTurns: () => Promise<number>;
 }
 
 /**
@@ -260,6 +262,7 @@ export function composeWorker(
     },
     drive,
     turnDeps,
+    queuedTurns: async () => (await queue.depth()).due,
   };
 }
 

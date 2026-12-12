@@ -14,17 +14,22 @@ export interface WakeDeps {
   readonly minRemainingMs: number;
   /**
    * Sends a fresh wake-up to the turn queue (NIC-1676). Called when time runs short after at least
-   * one drain, so a turn still queued (one that waited for its workspace's cap) starts in a new
+   * one drain, unless `queuedTurns` reads 0 (NIC-1680), so a turn still queued (one that waited for its workspace's cap) starts in a new
    * worker now, not when the waking message comes back minutes later. Without it, or when it
    * fails, the wake-up asks to come back instead.
    */
   readonly wakeAgain?: () => Promise<void>;
+  /**
+   * How many turns are queued and due (NIC-1680). When it reads 0, no fresh wake-up is sent: a new
+   * worker would find nothing to start. When it can't be read, the wake-up is sent anyway.
+   */
+  readonly queuedTurns?: () => Promise<number>;
 }
 
 /**
  * How a wake-up ended for the message that woke the worker:
  * - `done`: every turn this wake-up ran is finished, and either the queue started nothing more or
- *   time ran short and a fresh wake-up was sent (`wakeAgain`) for turns maybe still queued.
+ *   time ran short, and then either no turn was queued or a fresh wake-up was sent (`wakeAgain`).
  * - `again`: a turn failed (the queue retries it, or marks it failed when it is out of attempts),
  *   a turn's lease was lost, or time ran short with turns maybe still queued and no fresh wake-up
  *   was sent. The waking message should come back later (SQS redelivers it), so the retry or the
@@ -35,7 +40,8 @@ export type WakeResult = "done" | "again";
 
 /**
  * One worker wake-up (NIC-1419): drains the turn queue until a drain starts nothing, or until too
- * little time is left for another drain, when it sends a fresh wake-up (`wakeAgain`). Each finished
+ * little time is left for another drain, when it sends a fresh wake-up (`wakeAgain`) if turns are
+ * still queued (`queuedTurns`). Each finished
  * turn may free its thread or its workspace's cap for a turn that waited, so the worker looks again
  * rather than wait for another message.
  *
@@ -56,6 +62,7 @@ export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
       // A wake-up that drained nothing never sends another: a worker whose timeout is too short
       // would otherwise wake itself in a loop. Its message comes back instead.
       if (!drained || deps.wakeAgain === undefined) return "again";
+      if ((await queuedOrUnknown(deps)) === 0) return result;
       try {
         await deps.wakeAgain();
       } catch (error) {
@@ -68,5 +75,19 @@ export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
     const outcomes = await drainTurns(deps.leases, deps.run, deps.drive);
     if (outcomes.some((outcome) => outcome !== "finished")) result = "again";
     if (outcomes.length === 0) return result;
+  }
+}
+
+/** The queue's due turns, or undefined when they can't be read (logged). */
+async function queuedOrUnknown(deps: WakeDeps): Promise<number | undefined> {
+  if (deps.queuedTurns === undefined) return undefined;
+  try {
+    return await deps.queuedTurns();
+  } catch (error) {
+    console.error(
+      "coworker: couldn't read the turn queue's depth before a fresh wake-up",
+      error instanceof Error ? error.message : String(error),
+    );
+    return undefined;
   }
 }

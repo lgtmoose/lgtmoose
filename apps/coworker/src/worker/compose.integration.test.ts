@@ -190,10 +190,13 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       modelClient: fakeModel("Hello Ana"),
       metrics: (written) => metrics.push({ ...written }),
     });
+    // Whether a fresh wake-up is worth sending reads the queue's due turns (NIC-1680).
+    await expect(worker.queuedTurns()).resolves.toBe(1);
 
     await expect(
       wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 }),
     ).resolves.toBe("done");
+    await expect(worker.queuedTurns()).resolves.toBe(0);
 
     // Its reply time and length (NIC-1669): the job arrived before the turn started.
     const replies = metrics.filter((m) => "ReplySeconds" in m);
