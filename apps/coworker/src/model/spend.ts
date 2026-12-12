@@ -112,6 +112,9 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
 
   async function inTransaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
     const client = await pool.connect();
+    // A client whose rollback failed (a timed-out query still holds it, or the connection is gone)
+    // is destroyed rather than returned to the pool.
+    let broken: Error | undefined;
     try {
       await client.query("begin");
       await client.query("select pg_advisory_xact_lock($1)", [SPEND_LOCK]);
@@ -119,10 +122,12 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
       await client.query("commit");
       return result;
     } catch (error) {
-      await client.query("rollback").catch(() => undefined);
+      await client.query("rollback").catch((rollbackError: unknown) => {
+        broken = rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError));
+      });
       throw error;
     } finally {
-      client.release();
+      client.release(broken);
     }
   }
 
