@@ -7,6 +7,7 @@ import {
   CHAT_ROUTES,
   createChatHandler,
   SIGNING_SECRET_MAX_AGE_MS,
+  SIGNING_SECRET_READ_WAIT_MS,
   type ChatEndpointDeps,
 } from "./chat-lambda.js";
 
@@ -220,7 +221,8 @@ describe("createChatHandler", () => {
     function moving() {
       const state = {
         at: now.getTime(),
-        chat: JSON.stringify({ slack: { signingSecret: "wrong-secret" } }) as string | undefined,
+        chat: JSON.stringify({ slack: { signingSecret: "wrong-secret" } }) as
+          string | Promise<string> | undefined,
       };
       const { all, reads } = deps();
       const handle = createChatHandler({
@@ -251,6 +253,28 @@ describe("createChatHandler", () => {
       state.at += SIGNING_SECRET_MAX_AGE_MS;
       const responses = await Promise.all([handle(request(mention)), handle(request(mention))]);
       expect(responses).toMatchObject([{ statusCode: 200 }, { statusCode: 200 }]);
+      expect(chatReads()).toBe(2);
+    });
+
+    it("answers with the secret it holds when the read is slow, and uses the read once it ends", async () => {
+      const { state, handle, chatReads } = moving();
+      await handle(request(mention, { key: "wrong-secret" }));
+      let finish: (value: string) => void = () => undefined;
+      state.chat = new Promise<string>((resolve) => {
+        finish = resolve;
+      });
+      state.at += SIGNING_SECRET_MAX_AGE_MS;
+      vi.useFakeTimers();
+      try {
+        const answered = handle(request(mention, { key: "wrong-secret" }));
+        await vi.advanceTimersByTimeAsync(SIGNING_SECRET_READ_WAIT_MS);
+        expect(await answered).toMatchObject({ statusCode: 200 });
+      } finally {
+        vi.useRealTimers();
+      }
+      finish(chatSecret);
+      await state.chat;
+      expect(await handle(request(mention))).toMatchObject({ statusCode: 200 });
       expect(chatReads()).toBe(2);
     });
 

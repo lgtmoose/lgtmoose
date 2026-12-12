@@ -51,6 +51,12 @@ export interface ChatEndpointDeps extends DeployedDeps {
  */
 export const SIGNING_SECRET_MAX_AGE_MS = 5 * 60_000;
 
+/**
+ * How long a request waits for that read before it uses the secret the container holds, so a slow
+ * Secrets Manager can't hold a request past Slack's three seconds.
+ */
+export const SIGNING_SECRET_READ_WAIT_MS = 1000;
+
 /** The signing secret a container holds, when it read it, and a read again still running. */
 interface SigningSecret {
   value: string;
@@ -157,7 +163,8 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
 
 /**
  * The signing secret, read again when it is `SIGNING_SECRET_MAX_AGE_MS` old. Requests that arrive
- * during a read wait for the same one. Never throws.
+ * during a read wait for the same one, for at most `SIGNING_SECRET_READ_WAIT_MS`; past that they
+ * use the secret the container holds, and the read goes on for later requests. Never throws.
  */
 async function freshSigningSecret(deps: ChatEndpointDeps, runtime: ChatRuntime): Promise<string> {
   const secret = runtime.signingSecret;
@@ -165,7 +172,14 @@ async function freshSigningSecret(deps: ChatEndpointDeps, runtime: ChatRuntime):
     secret.refreshing ??= readAgain(deps, runtime.chatArn, secret).finally(() => {
       secret.refreshing = undefined;
     });
-    await secret.refreshing;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      secret.refreshing,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SIGNING_SECRET_READ_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
   }
   return secret.value;
 }
