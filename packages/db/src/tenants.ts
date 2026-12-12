@@ -1,4 +1,4 @@
-import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, or, sql, type SQL } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { tenantRepositories, tenants } from "./schema.js";
 import { withTenant } from "./tenant.js";
@@ -313,5 +313,124 @@ export async function listTenantRepositories<
       .from(tenantRepositories)
       .where(eq(tenantRepositories.tenantId, tenantId))
       .orderBy(tenantRepositories.repo),
+  );
+}
+
+/** Tenant statuses allowed to run reviews, commands, and scheduled reconciliation. */
+export const ACTIVE_TENANT_STATUSES = [
+  "trial",
+  "active",
+] as const satisfies readonly TenantStatus[];
+
+/** Returns true when a tenant's status permits reviews and commands. */
+export function isTenantActive(status: TenantStatus): boolean {
+  return status === "trial" || status === "active";
+}
+
+export type TenantGateDecision =
+  | { allowed: true; tenantId: string; status: TenantStatus }
+  | {
+      allowed: false;
+      reason: "unknown_installation" | "inactive_tenant" | "repository_disabled";
+      tenantId?: string;
+      status?: TenantStatus;
+    };
+
+/**
+ * Resolves a GitHub App installation ID to its tenant and checks active-tenant + repository
+ * enablement gates (`NIC-1561`). When `repo` is provided and `tenant_repositories` has synced
+ * rows for the tenant, `repo` must match (case-insensitively) an enabled row.
+ */
+export async function resolveTenantForInstallation<
+  TQueryResult extends PgQueryResultHKT,
+  TSchema extends Record<string, unknown>,
+>(
+  db: PgDatabase<TQueryResult, TSchema>,
+  input: { githubInstallationId: number; repo?: string },
+): Promise<TenantGateDecision> {
+  const tenant = await findTenantByInstallationId(db, input.githubInstallationId);
+  if (tenant === undefined) {
+    return { allowed: false, reason: "unknown_installation" };
+  }
+  if (!isTenantActive(tenant.status)) {
+    return {
+      allowed: false,
+      reason: "inactive_tenant",
+      tenantId: tenant.id,
+      status: tenant.status,
+    };
+  }
+  if (input.repo !== undefined) {
+    const normalizedRepo = normalizeRepo(input.repo);
+    const repoAllowed = await withTenant(db as unknown as Database, tenant.id, async (tx) => {
+      const [anyRepo] = await tx
+        .select({ repo: tenantRepositories.repo })
+        .from(tenantRepositories)
+        .where(eq(tenantRepositories.tenantId, tenant.id))
+        .limit(1);
+      if (anyRepo === undefined) return true;
+      const [matched] = await tx
+        .select({ repo: tenantRepositories.repo })
+        .from(tenantRepositories)
+        .where(
+          and(
+            eq(tenantRepositories.tenantId, tenant.id),
+            eq(tenantRepositories.repo, normalizedRepo),
+          ),
+        )
+        .limit(1);
+      return matched !== undefined;
+    });
+    if (!repoAllowed) {
+      return {
+        allowed: false,
+        reason: "repository_disabled",
+        tenantId: tenant.id,
+        status: tenant.status,
+      };
+    }
+  }
+  return { allowed: true, tenantId: tenant.id, status: tenant.status };
+}
+
+export interface ActiveInstallationTenant {
+  tenantId: string;
+  githubInstallationId: number;
+  login: string;
+  status: TenantStatus;
+}
+
+/** Lists all active (`trial` or `active`) Cloud tenants with a GitHub App installation ID. */
+export async function listActiveInstallationTenants<
+  TQueryResult extends PgQueryResultHKT,
+  TSchema extends Record<string, unknown>,
+>(db: PgDatabase<TQueryResult, TSchema>): Promise<ActiveInstallationTenant[]> {
+  const client = db as unknown as AnyPgDb;
+  const rows = await client
+    .select({
+      tenantId: tenants.id,
+      githubInstallationId: tenants.githubInstallationId,
+      login: tenants.login,
+      status: tenants.status,
+    })
+    .from(tenants)
+    .where(
+      and(
+        isNotNull(tenants.githubInstallationId),
+        inArray(tenants.status, [...ACTIVE_TENANT_STATUSES]),
+      ),
+    )
+    .orderBy(asc(tenants.createdAt));
+  return rows.flatMap((row) =>
+    row.githubInstallationId === null
+      ? []
+      : [
+          {
+            tenantId: row.tenantId,
+            githubInstallationId: row.githubInstallationId,
+            login: row.login,
+            status: row.status,
+          },
+        ],
   );
 }

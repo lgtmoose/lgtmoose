@@ -435,6 +435,7 @@ export class WorkflowStack extends Stack {
         ...(controlTenantRole === undefined
           ? {}
           : { LGTMOOSE_TENANT_ROLE_ARN: controlTenantRole.roleArn }),
+        ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
         DATABASE_SECRET_ARN: props.databaseSecret.secretArn,
         DATABASE_NAME: props.databaseName,
         LGTMOOSE_DATABASE_CA_FILE: DATABASE_CA_FILE,
@@ -798,6 +799,7 @@ export class WorkflowStack extends Stack {
             runnerSecurityGroup: props.verifyRunner.securityGroup,
             presignFunction: this.reviewWorkflow.presignFunction,
             jobQueue: props.jobQueue,
+            ...(multiTenant ? { multiTenant: true } : {}),
           });
     this.conversationFunction = this.conversation(props, retention);
 
@@ -882,6 +884,7 @@ export class WorkflowStack extends Stack {
    * queue's dead-letter queue, whose alarm is in the API stack.
    */
   private dispatcher(props: WorkflowStackProps, retention: RetentionDays): LambdaFunction {
+    const multiTenant = props.multiTenant === true;
     const stateMachine = this.reviewWorkflow.stateMachine;
     const fn = lgtmooseFunction(this, "DispatchFunction", {
       entry: props.dispatchHandler ?? DISPATCH_HANDLER,
@@ -897,6 +900,7 @@ export class WorkflowStack extends Stack {
         DATABASE_SECRET_ARN: props.databaseSecret.secretArn,
         DATABASE_NAME: props.databaseName,
         CONVERSATION_QUEUE_URL: this.conversationQueue.queueUrl,
+        ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
         LGTMOOSE_REVIEW_DEBOUNCE_SECONDS: String(props.reviewDebounceSeconds ?? 60),
         // Lets Node verify the RDS server certificate.
         NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
@@ -967,6 +971,7 @@ export class WorkflowStack extends Stack {
    * heads' verification plans, which `verify-plan` posts.
    */
   private conversation(props: WorkflowStackProps, retention: RetentionDays): LambdaFunction {
+    const multiTenant = props.multiTenant === true;
     const fn = lgtmooseFunction(this, "ConversationFunction", {
       entry: props.conversationHandler ?? CONVERSATION_HANDLER,
       description: "Handles @lgtmoose commands in pull request comments.",
@@ -982,6 +987,7 @@ export class WorkflowStack extends Stack {
         GITHUB_APP_SECRET_ARN: secretId(props.githubAppSecret),
         // Where `verify-plan` reads a head's stored plan (NIC-1284).
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
+        ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
         LGTMOOSE_SHADOW: String(props.shadow),
         LGTMOOSE_MAX_PENDING_LEARNINGS: String(props.maxPendingLearnings ?? 5),
         LGTMOOSE_LEARNINGS_REPEAT_THRESHOLD: String(props.repeatThreshold ?? 2),
@@ -1038,7 +1044,6 @@ export class WorkflowStack extends Stack {
         ],
       });
     }
-    const multiTenant = props.multiTenant === true;
     const tenantPattern = (pattern: string) =>
       multiTenant ? `${TENANT_PREFIX}*/${pattern}` : pattern;
     // `verify-plan` posts a head's stored plan (NIC-1284): GetObject on those keys and nothing
@@ -1143,6 +1148,7 @@ export class WorkflowStack extends Stack {
         DATABASE_NAME: props.databaseName,
         GITHUB_APP_SECRET_ARN: secretId(props.githubAppSecret),
         ALLOWED_ORGS: props.allowedOrgs.join(","),
+        ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
         LGTMOOSE_SHADOW: String(props.shadow),
         RECONCILE_LOOKBACK_HOURS: String(props.reconcileLookbackHours),
         // The schedule's interval, which an overridden lookback must cover (NIC-1408).
@@ -1277,6 +1283,7 @@ export class WorkflowStack extends Stack {
    * work for 10 minutes from its start and the next picks up the rest.
    */
   private learningsSync(props: WorkflowStackProps, retention: RetentionDays): void {
+    const multiTenant = props.multiTenant === true;
     const fn = lgtmooseFunction(this, "LearningsSyncFunction", {
       entry: props.learningsSyncHandler ?? LEARNINGS_SYNC_HANDLER,
       description: "Opens or updates the learnings sync PR in repositories that opt in, daily.",
@@ -1291,6 +1298,7 @@ export class WorkflowStack extends Stack {
         DATABASE_NAME: props.databaseName,
         GITHUB_APP_SECRET_ARN: secretId(props.githubAppSecret),
         ALLOWED_ORGS: props.allowedOrgs.join(","),
+        ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
         LGTMOOSE_SHADOW: String(props.shadow),
         // The PR body names the first when the App's slug can't be read.
         LGTMOOSE_COMMAND_ALIASES: (props.commandAliases ?? []).join(","),

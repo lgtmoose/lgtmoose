@@ -121,6 +121,11 @@ export interface ReviewJob {
    * pause still holds. The prepare step reads the pause again and sets or clears it to match.
    */
   pausedPr?: true;
+  /**
+   * Multi-tenant Cloud mode: optional tenant UUID resolved by the dispatcher / control layer.
+   * Left out in self-hosted deployments.
+   */
+  tenantId?: string;
   /** ISO 8601 time the gateway received the delivery. */
   receivedAt: string;
   /**
@@ -138,6 +143,7 @@ export interface CommitStatusJob {
   kind: "commit_status";
   deliveryId: string;
   installationId: number;
+  tenantId?: string;
   /** "owner/name", as GitHub spells it. */
   repo: string;
   sha: string;
@@ -152,6 +158,11 @@ export interface ToReviewJobOptions {
   deliveryId: string;
   /** GitHub orgs or users whose repositories may be reviewed. Compared case-insensitively. */
   allowedOrgs: readonly string[];
+  /**
+   * Multi-tenant Cloud mode: bypasses the static `allowedOrgs` allowlist at webhook ingestion so
+   * any verified installation can reach the dispatcher for active-tenant database gating.
+   */
+  cloudInstallations?: boolean;
   receivedAt: Date;
 }
 
@@ -374,8 +385,10 @@ export function toReviewJob(
     return { ignored: "payload is missing the repository, installation, PR or sender" };
   }
 
-  const allowed = options.allowedOrgs.some((org) => org.toLowerCase() === owner.toLowerCase());
-  if (!allowed) return { ignored: `owner not allowed: ${owner}` };
+  if (options.cloudInstallations !== true) {
+    const allowed = options.allowedOrgs.some((org) => org.toLowerCase() === owner.toLowerCase());
+    if (!allowed) return { ignored: `owner not allowed: ${owner}` };
+  }
 
   const bot = isBot(sender);
   if (kind !== "pr_closed") {
@@ -443,8 +456,10 @@ export function toCommitStatus(
   }
   if (!COMMIT_SHA.test(sha)) return { ignored: "status SHA is not a commit" };
 
-  const allowed = options.allowedOrgs.some((org) => org.toLowerCase() === owner.toLowerCase());
-  if (!allowed) return { ignored: `owner not allowed: ${owner}` };
+  if (options.cloudInstallations !== true) {
+    const allowed = options.allowedOrgs.some((org) => org.toLowerCase() === owner.toLowerCase());
+    if (!allowed) return { ignored: `owner not allowed: ${owner}` };
+  }
 
   return {
     kind: "commit_status",

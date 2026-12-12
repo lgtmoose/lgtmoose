@@ -633,4 +633,74 @@ describe("POST /webhooks/github: installation lifecycle", () => {
       login: "acme-corp",
     });
   });
+
+  it("queues PR, comment, and status webhooks for non-allowedOrgs accounts in Cloud mode and drops missing installationId cleanly", async () => {
+    const sent: { job: unknown; options: SendOptions }[] = [];
+    const logged: { message: string; fields?: Record<string, unknown> }[] = [];
+    const cloudApp = createApp(
+      { version: "1.0.0", trustProxyHops: 0 },
+      {
+        secrets: { get: async () => SECRET },
+        queue: {
+          send: async (job, opts) => {
+            sent.push({ job, options: opts });
+          },
+        },
+        allowedOrgs: [],
+        cloudInstallations: true,
+        log: (message, fields) => {
+          logged.push({ message, ...(fields === undefined ? {} : { fields }) });
+        },
+        now: () => NOW,
+      },
+    );
+
+    const prBody = modified("pull_request.opened", (payload) => {
+      payload.repository = {
+        full_name: "External-Cloud/service",
+        owner: { login: "External-Cloud" },
+      };
+    });
+    const prRes = await deliver(cloudApp, prBody, { event: "pull_request" });
+    expect(prRes.status).toBe(202);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.job).toMatchObject({
+      kind: "pr_opened",
+      installationId: expect.any(Number),
+      repo: "External-Cloud/service",
+    });
+
+    const commentBody = modified("issue_comment.created", (payload) => {
+      payload.repository = {
+        full_name: "External-Cloud/service",
+        owner: { login: "External-Cloud" },
+      };
+    });
+    const commentRes = await deliver(cloudApp, commentBody, { event: "issue_comment" });
+    expect(commentRes.status).toBe(202);
+
+    const statusBody = JSON.stringify({
+      sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+      repository: { full_name: "External-Cloud/service", owner: { login: "External-Cloud" } },
+      installation: { id: 8899 },
+    });
+    const statusRes = await deliver(cloudApp, statusBody, { event: "status" });
+    expect(statusRes.status).toBe(202);
+    expect(sent).toHaveLength(3);
+
+    const missingInstallBody = JSON.stringify({
+      sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+      repository: { full_name: "External-Cloud/service", owner: { login: "External-Cloud" } },
+    });
+    const dropped = await deliver(cloudApp, missingInstallBody, { event: "status" });
+    expect(dropped.status).toBe(200);
+    expect(dropped.body).toEqual({
+      ignored: "payload is missing the repository, installation or SHA",
+    });
+    expect(logged).toHaveLength(1);
+    expect(logged[0]?.fields).toMatchObject({
+      event: "status",
+      Component: "gateway",
+    });
+  });
 });

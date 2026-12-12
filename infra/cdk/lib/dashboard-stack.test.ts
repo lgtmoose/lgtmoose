@@ -448,6 +448,14 @@ describe("DashboardStack", () => {
         },
       );
       const customTemplate = Template.fromStack(customBuilt.dashboard!);
+      customTemplate.hasResourceProperties("AWS::Lambda::Function", {
+        Environment: {
+          Variables: Match.objectLike({
+            ALLOWED_ORGS: "",
+            MULTI_TENANT: "true",
+          }),
+        },
+      });
       customTemplate.hasResourceProperties("AWS::CloudFront::Distribution", {
         DistributionConfig: Match.objectLike({
           Aliases: ["app.lgtmoose.dev"],

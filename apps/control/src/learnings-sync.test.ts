@@ -1351,4 +1351,14 @@ describe("syncLearnings", () => {
     expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
     expect(shop.commits.at(-1)?.fresh).toBe(true);
   });
+
+  it("skips allowedOrgs filtering when multiTenant is true (NIC-1561)", async () => {
+    const shop = fakeRepo(ENABLED);
+    const { deps, learnings } = setup({ "other-org/shop": shop });
+    await learnings.insert(learning({ org: "other-org", repo: "other-org/shop" }), []);
+    deps.allowedOrgs = [];
+    deps.multiTenant = true;
+    expect(await syncLearnings(deps)).toMatchObject({ pullsUpdated: 1, errors: 0 });
+    expect(shop.commits).toHaveLength(1);
+  });
 });

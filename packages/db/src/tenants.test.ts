@@ -8,7 +8,10 @@ import { MIGRATIONS_FOLDER } from "./migrate.js";
 import { tenants } from "./schema.js";
 import {
   findTenantByInstallationId,
+  isTenantActive,
+  listActiveInstallationTenants,
   listTenantRepositories,
+  resolveTenantForInstallation,
   syncInstallationRepositories,
   updateTenantLifecycleStatus,
   upsertTenantFromInstallation,
@@ -198,5 +201,94 @@ describe("tenant lifecycle and repository sync store (NIC-1548)", () => {
     expect(
       await updateTenantLifecycleStatus(db, { githubInstallationId: 999_999, action: "deleted" }),
     ).toBeUndefined();
+  });
+
+  it("gates installations by active status and synced tenant_repositories", async () => {
+    expect(isTenantActive("trial")).toBe(true);
+    expect(isTenantActive("active")).toBe(true);
+    expect(isTenantActive("pending")).toBe(false);
+    expect(isTenantActive("suspended")).toBe(false);
+    expect(isTenantActive("deleted")).toBe(false);
+
+    expect(
+      await resolveTenantForInstallation(db, {
+        githubInstallationId: 999_888,
+        repo: "unknown/repo",
+      }),
+    ).toEqual({ allowed: false, reason: "unknown_installation" });
+
+    const trialTenant = await upsertTenantFromInstallation(db, {
+      githubInstallationId: 7010,
+      login: "gate-trial",
+      accountType: "Organization",
+      repositories: [{ id: 101, fullName: "Gate-Trial/Allowed", private: true }],
+    });
+    expect(
+      await resolveTenantForInstallation(db, {
+        githubInstallationId: 7010,
+        repo: "gate-trial/allowed",
+      }),
+    ).toEqual({ allowed: true, tenantId: trialTenant.id, status: "trial" });
+    expect(
+      await resolveTenantForInstallation(db, {
+        githubInstallationId: 7010,
+        repo: "gate-trial/other",
+      }),
+    ).toEqual({
+      allowed: false,
+      reason: "repository_disabled",
+      tenantId: trialTenant.id,
+      status: "trial",
+    });
+
+    // When a tenant has no synced rows in tenant_repositories (e.g. "all" repos without payload),
+    // any repo on the active tenant is permitted.
+    const allReposTenant = await upsertTenantFromInstallation(db, {
+      githubInstallationId: 7011,
+      login: "gate-all",
+      accountType: "Organization",
+    });
+    await db
+      .update(tenants)
+      .set({ plan: "pro", status: "active" })
+      .where(eq(tenants.id, allReposTenant.id));
+    expect(
+      await resolveTenantForInstallation(db, {
+        githubInstallationId: 7011,
+        repo: "gate-all/anything",
+      }),
+    ).toEqual({ allowed: true, tenantId: allReposTenant.id, status: "active" });
+
+    // Suspended, pending, and deleted tenants are rejected with inactive_tenant.
+    await updateTenantLifecycleStatus(db, { githubInstallationId: 7010, action: "suspend" });
+    expect(
+      await resolveTenantForInstallation(db, {
+        githubInstallationId: 7010,
+        repo: "gate-trial/allowed",
+      }),
+    ).toEqual({
+      allowed: false,
+      reason: "inactive_tenant",
+      tenantId: trialTenant.id,
+      status: "suspended",
+    });
+
+    const pendingTenant = await upsertTenantFromInstallation(db, {
+      githubInstallationId: 7012,
+      login: "gate-pending",
+      accountType: "User",
+      initialStatus: "pending",
+    });
+    expect(await resolveTenantForInstallation(db, { githubInstallationId: 7012 })).toEqual({
+      allowed: false,
+      reason: "inactive_tenant",
+      tenantId: pendingTenant.id,
+      status: "pending",
+    });
+
+    const activeList = await listActiveInstallationTenants(db);
+    expect(activeList.some((row) => row.githubInstallationId === 7011)).toBe(true);
+    expect(activeList.some((row) => row.githubInstallationId === 7010)).toBe(false);
+    expect(activeList.some((row) => row.githubInstallationId === 7012)).toBe(false);
   });
 });

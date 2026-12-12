@@ -17,10 +17,12 @@ export interface WebhookDeps {
   /** GitHub orgs or users whose repositories may be reviewed. */
   allowedOrgs: readonly string[];
   /**
-   * Multi-tenant Cloud mode: allows `installation` and `installation_repositories` webhooks for
-   * any GitHub account to queue tenant provisioning jobs instead of filtering by `allowedOrgs`.
+   * Multi-tenant Cloud mode: allows webhooks for any GitHub installation to queue jobs for
+   * active-tenant database gating instead of filtering by `allowedOrgs`.
    */
   cloudInstallations?: boolean;
+  /** Optional structured logger for ignored/dropped webhook diagnostics (never logs secrets/PII). */
+  log?: (message: string, fields?: Record<string, unknown>) => void;
   /** Injectable clock for tests. */
   now?: () => Date;
 }
@@ -62,6 +64,28 @@ const DELIVERY_ID = /^[\w.:-]{1,128}$/;
  */
 export function githubWebhookHandler(deps: WebhookDeps): RequestHandler {
   const now = deps.now ?? (() => new Date());
+  const logIgnored = (event: string, deliveryId: string, reason: string) => {
+    deps.log?.("webhook ignored", {
+      event,
+      deliveryId,
+      reason,
+      ...(deps.cloudInstallations === true
+        ? {
+            _aws: {
+              Timestamp: now().getTime(),
+              CloudWatchMetrics: [
+                {
+                  Namespace: "LGTMoose",
+                  Dimensions: [["Component"]],
+                  Metrics: [{ Name: "GatewayWebhookIgnored", Unit: "Count" }],
+                },
+              ],
+            },
+            Component: "gateway",
+          }
+        : {}),
+    });
+  };
 
   return async (req, res) => {
     // No body at all (express.raw leaves req.body unset) or an empty one: a client error.
@@ -112,6 +136,7 @@ export function githubWebhookHandler(deps: WebhookDeps): RequestHandler {
         receivedAt: now(),
       });
       if ("ignored" in installation) {
+        logIgnored(event, deliveryId, installation.ignored);
         res.status(200).json({ ignored: installation.ignored });
         return;
       }
@@ -127,9 +152,13 @@ export function githubWebhookHandler(deps: WebhookDeps): RequestHandler {
       const status = toCommitStatus(parsed.payload, {
         deliveryId,
         allowedOrgs: deps.allowedOrgs,
+        ...(deps.cloudInstallations === undefined
+          ? {}
+          : { cloudInstallations: deps.cloudInstallations }),
         receivedAt: now(),
       });
       if ("ignored" in status) {
+        logIgnored(event, deliveryId, status.ignored);
         res.status(200).json({ ignored: status.ignored });
         return;
       }
@@ -144,9 +173,13 @@ export function githubWebhookHandler(deps: WebhookDeps): RequestHandler {
     const result = toReviewJob(event, parsed.payload, {
       deliveryId,
       allowedOrgs: deps.allowedOrgs,
+      ...(deps.cloudInstallations === undefined
+        ? {}
+        : { cloudInstallations: deps.cloudInstallations }),
       receivedAt: now(),
     });
     if ("ignored" in result) {
+      logIgnored(event, deliveryId, result.ignored);
       res.status(200).json({ ignored: result.ignored });
       return;
     }

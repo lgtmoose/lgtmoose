@@ -2140,3 +2140,69 @@ describe("override (NIC-1241)", () => {
     expect(thread.replies[0]?.body).toContain("not in a thread");
   });
 });
+
+describe("conversationBatch multi-tenant gating and tenantId propagation (NIC-1561)", () => {
+  const TENANT_A = "11111111-1111-4111-8111-111111111111";
+
+  it("drops inactive or unknown installations cleanly and forwards tenantId for active tenants", async () => {
+    const { conversationBatch } = await import("./conversation-lambda.js");
+    const logged: { message: string; fields?: Record<string, unknown> }[] = [];
+    const f = fakeDeps(from("maintainer", "@lgtmoose review"), {
+      permissions: { maintainer: "write" },
+    });
+    const startedVerify: unknown[] = [];
+    f.deps.startVerifyRun = async (run) => {
+      startedVerify.push(run);
+    };
+
+    const result = await conversationBatch(
+      {
+        multiTenant: true,
+        resolveTenant: async (installationId) =>
+          installationId === 77
+            ? { allowed: true, tenantId: TENANT_A, status: "active" }
+            : {
+                allowed: false,
+                reason: "inactive_tenant",
+                tenantId: TENANT_A,
+                status: "suspended",
+              },
+        depsForTenant: () => f.deps,
+        log: (message, fields) => {
+          logged.push({ message, ...(fields === undefined ? {} : { fields }) });
+        },
+      },
+      [
+        {
+          messageId: "m-suspended",
+          body: JSON.stringify(job({ installationId: 88, deliveryId: "d-susp" })),
+          attributes: { MessageGroupId: "acme/shop#12" },
+        },
+        {
+          messageId: "m-active",
+          body: JSON.stringify(job({ installationId: 77, deliveryId: "d-act" })),
+          attributes: { MessageGroupId: "acme/shop#12" },
+        },
+      ],
+    );
+
+    expect(result).toEqual({ batchItemFailures: [] });
+    expect(logged).toContainEqual(
+      expect.objectContaining({
+        message: "tenant gate dropped delivery",
+        fields: expect.objectContaining({
+          Component: "conversation",
+          Reason: "inactive_tenant",
+          installationId: 88,
+          tenantStatus: "suspended",
+        }),
+      }),
+    );
+    expect(f.queued).toHaveLength(1);
+    expect(f.queued[0]).toMatchObject({
+      requested: "review",
+      installationId: 77,
+      tenantId: TENANT_A,
+    });
+  });
+});

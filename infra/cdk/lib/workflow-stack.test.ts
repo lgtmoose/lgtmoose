@@ -1231,6 +1231,65 @@ describe("learnings embeddings", () => {
     );
     expect(controlEnv.ARTIFACT_KMS_KEY_ID).toBeDefined();
     expect(controlEnv.LGTMOOSE_TENANT_ROLE_ARN).toBeDefined();
+    expect(controlEnv.MULTI_TENANT).toBe("true");
+
+    for (const [label, match] of [
+      ["Dispatch", "STATE_MACHINE_ARN"],
+      ["Conversation", "LGTMOOSE_COMMAND_HINT"],
+      ["Reconcile", "RECONCILE_LOOKBACK_HOURS"],
+      ["LearningsSync", "LGTMOOSE_COMMAND_ALIASES"],
+    ] as const) {
+      const fn = Object.values(wf).find(
+        (r) =>
+          r.Type === "AWS::Lambda::Function" &&
+          JSON.stringify(r.Properties.Environment).includes(match) &&
+          (label !== "LearningsSync" ||
+            JSON.stringify(r.Properties.Description ?? "").includes("learnings sync")),
+      );
+      const vars = (fn?.Properties.Environment as { Variables?: Record<string, unknown> })
+        ?.Variables;
+      expect(vars?.MULTI_TENANT, `${label} missing MULTI_TENANT`).toBe("true");
+    }
+
+    // State machine threads tenantId through map selectors, presign/outcome, broker, and control overrides.
+    const mtMachine = Object.values(wf).find((r) => r.Type === "AWS::StepFunctions::StateMachine");
+    const mtDefParts =
+      (
+        mtMachine?.Properties.DefinitionString as { "Fn::Join"?: [string, unknown[]] } | undefined
+      )?.["Fn::Join"]?.[1] ?? [];
+    const mtDef = JSON.parse(
+      mtDefParts.map((part) => (typeof part === "string" ? part : "REF")).join(""),
+    ) as ReturnType<typeof definition>;
+    expect(mtDef.States.Batches?.ItemSelector).toMatchObject({
+      "tenantId.$": "$.prepared.tenantId",
+    });
+    expect(mtDef.States.Verify?.ItemSelector).toMatchObject({
+      "tenantId.$": "$.prepared.tenantId",
+    });
+    for (const stateName of ["PlanVerification", "Post", "MarkFailed"]) {
+      expect(overrides(mtDef.States[stateName]).LGTMOOSE_JOB).toBe(
+        "$:States.JsonToString($$.Execution.Input)",
+      );
+    }
+    const mtBatch = mtDef.States.Batches?.ItemProcessor?.States ?? {};
+    expect(mtBatch.CheckOutcome?.Parameters).toMatchObject({ "tenantId.$": "$.tenantId" });
+    expect(mtBatch.RecordFailed?.Parameters).toMatchObject({ "tenantId.$": "$.tenantId" });
+    const mtAttempt = mtBatch.Attempt?.Branches?.[0]?.States ?? {};
+    expect(mtAttempt.Lease?.Parameters).toMatchObject({ "tenantId.$": "$.tenantId" });
+    expect(mtAttempt.Presign?.Parameters).toMatchObject({ "tenantId.$": "$.tenantId" });
+    expect(mtAttempt.Release?.Parameters).toMatchObject({ "tenantId.$": "$.tenantId" });
+    expect(mtBatch.PersonalExhausted?.Parameters).toMatchObject({ "tenantId.$": "$.tenantId" });
+    expect(mtBatch.PersonalWaitCheck?.Parameters).toMatchObject({ "tenantId.$": "$.tenantId" });
+    const mtPersonAttempt = mtBatch["Attempt-Person-codex-personal"]?.Branches?.[0]?.States ?? {};
+    expect(mtPersonAttempt["Lease-Person-codex-personal"]?.Parameters).toMatchObject({
+      "tenantId.$": "$.tenantId",
+    });
+    expect(mtPersonAttempt["Presign-Person-codex-personal"]?.Parameters).toMatchObject({
+      "tenantId.$": "$.tenantId",
+    });
+    expect(mtPersonAttempt["Release-Person-codex-personal"]?.Parameters).toMatchObject({
+      "tenantId.$": "$.tenantId",
+    });
 
     const presignFn = Object.entries(wf).find(
       ([id, r]) => r.Type === "AWS::Lambda::Function" && id.startsWith("ReviewPresignFunction"),

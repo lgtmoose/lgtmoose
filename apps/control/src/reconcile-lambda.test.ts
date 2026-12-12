@@ -22,6 +22,20 @@ describe("reconciler handler", () => {
     expect(databasePool).not.toHaveBeenCalled();
   });
 
+  it("permits empty ALLOWED_ORGS when MULTI_TENANT is true", async () => {
+    const { readReconcileEnv } = await import("./env.js");
+    expect(
+      readReconcileEnv({
+        JOB_QUEUE_URL: "https://sqs/jobs.fifo",
+        DATABASE_SECRET_ARN: "arn:db",
+        DATABASE_NAME: "lgtmoose",
+        GITHUB_APP_SECRET_ARN: "arn:app",
+        ALLOWED_ORGS: "",
+        MULTI_TENANT: "true",
+      }),
+    ).toMatchObject({ allowedOrgs: [], multiTenant: true });
+  });
+
   it("lists and deletes bootstrap requests under tenants/<id>/ for non-default tenants", async () => {
     const TENANT_A = "11111111-1111-4111-8111-111111111111";
     const TENANT_B = "22222222-2222-4222-8222-222222222222";

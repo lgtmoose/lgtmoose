@@ -31,8 +31,11 @@ import {
 import {
   DEFAULT_TENANT_ID,
   STALE_RESERVATION_MS,
+  listActiveInstallationTenants,
+  listTenantRepositories,
   postgresSpend,
   readSettingOverrides,
+  resolveTenantForInstallation,
 } from "@lgtmoose/db";
 import type { RuntimeConfig } from "@lgtmoose/config";
 import { assertTenantPrefix, scopeArtifactKey } from "@lgtmoose/pipeline";
@@ -45,8 +48,14 @@ import { drizzleAnswerLearningStore, outcomeLearner } from "./outcome-learning-a
 import { learnFromAnswers, type AnswerLearningDeps } from "./finding-answers.js";
 import { collectFeedback, type FeedbackDeps } from "./feedback.js";
 import { drizzleFeedbackStore, githubFeedback } from "./feedback-aws.js";
-import { log } from "./log.js";
-import { metricsLine, reconcile, type ReconcileCounts, type ReconcileDeps } from "./reconcile.js";
+import { log, logTenantGateDrop } from "./log.js";
+import {
+  metricsLine,
+  reconcile,
+  type ReconcileCounts,
+  type ReconcileDeps,
+  type ReconcileGitHub,
+} from "./reconcile.js";
 import { drizzleReconcileStore, githubReconcile, sqsReconcileQueue } from "./reconcile-aws.js";
 import { kmsPutEncryption, s3ArtifactStore } from "./s3-store.js";
 import { RUNTIME_READS, readRuntimeFile, runtimeWithOverrides } from "./runtime-settings.js";
@@ -83,7 +92,9 @@ type LambdaDeps = ReconcileDeps & {
 /** The database, and the deps for a run's runtime settings (NIC-1408). */
 interface LambdaParts {
   db: ReturnType<typeof drizzle>;
-  deps(runtime: RuntimeConfig): LambdaDeps;
+  multiTenant: boolean;
+  github: ReconcileGitHub;
+  deps(runtime: RuntimeConfig, tenantId?: string, githubOverride?: ReconcileGitHub): LambdaDeps;
 }
 
 let deps: Promise<LambdaParts> | undefined;
@@ -151,13 +162,21 @@ function reconcileDeps(): Promise<LambdaParts> {
     );
     const bucket = env.artifactBucket;
     const kmsKeyId = env.artifactKmsKeyId;
-    const tenantId = DEFAULT_TENANT_ID;
-    const kmsFields = kmsPutEncryption(tenantId, kmsKeyId);
     const s3 = new S3Client({});
-    const outcomesFor = (runtime: RuntimeConfig) =>
-      outcomeLearner({
+    const baseGithub = githubReconcile(app, { timeoutMs: GITHUB_TIMEOUT_MS });
+    const queue = sqsReconcileQueue(new SQSClient({}), env.jobQueueUrl);
+    const stateMachineArn = env.stateMachineArn;
+    const sfn = new SFNClient({});
+    const forRuntime = (
+      runtime: RuntimeConfig,
+      tenantId: string = DEFAULT_TENANT_ID,
+      githubOverride?: ReconcileGitHub,
+    ): LambdaDeps => {
+      const kmsFields = kmsPutEncryption(tenantId, kmsKeyId);
+      const learningStore = drizzleLearningStore(db, undefined, tenantId);
+      const outcomes = outcomeLearner({
         db,
-        learnings: drizzleLearningStore(db),
+        learnings: learningStore,
         client: (installationId) =>
           new GitHubClient({
             token: installationTokenProvider({
@@ -169,68 +188,75 @@ function reconcileDeps(): Promise<LambdaParts> {
           }),
         maxPendingPerAuthor: runtime.learnings.maxPendingPerAuthor,
         repeatThreshold: runtime.learnings.repeatThreshold,
+        tenantId,
         log,
       });
-    const feedbackFor = (
-      runtime: RuntimeConfig,
-      outcomes: ReturnType<typeof outcomesFor>,
-    ): FeedbackDeps | undefined =>
-      bucket === undefined
-        ? undefined
-        : {
-            store: drizzleFeedbackStore(db),
-            github: githubFeedback(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
-            async putReport(key, body) {
-              await s3.send(
-                new PutObjectCommand({
-                  Bucket: bucket,
-                  Key: scopeArtifactKey(tenantId, key),
-                  Body: body,
-                  ContentType: "application/json",
-                  ...kmsFields,
-                }),
-              );
-            },
-            log,
-            maxComments: runtime.feedback.maxCommentsPerRun,
-            threshold: runtime.feedback.acceptanceThreshold,
-            minSamples: runtime.feedback.minSamples,
-            // A comment newly 👎'd may complete a repeated rejection (NIC-1081).
-            onRejected: (comment) =>
-              outcomes.rejected(comment.installationId, comment.repo, [
-                { findingId: comment.findingId },
-              ]),
-          };
-    // Bootstraps from review history (NIC-1080): started on the review workflow, with the CLI's
-    // requests taken from the artifact bucket.
-    const stateMachineArn = env.stateMachineArn;
-    const sfn = new SFNClient({});
-    const bootstraps: BootstrapStarter | undefined =
-      stateMachineArn === undefined
-        ? undefined
-        : {
-            store: drizzleBootstrapStore(db),
-            async startExecution(name, input) {
-              const started = await sfn.send(
-                new StartExecutionCommand({ stateMachineArn, name, input: JSON.stringify(input) }),
-              );
-              if (started.executionArn === undefined) {
-                throw new Error("StartExecution returned no execution ARN.");
-              }
-              return started.executionArn;
-            },
-            ...(bucket === undefined
-              ? {}
-              : { incoming: () => takeBootstrapRequests(s3, bucket, log, tenantId) }),
-            maxCostUsd: readBootstrapMaxCost(process.env) ?? BOOTSTRAP_DEFAULTS.maxCostUsd,
-            ...bootstrapRefusalOf(process.env),
-          };
-    const forRuntime = (runtime: RuntimeConfig): LambdaDeps => {
-      const outcomes = outcomesFor(runtime);
+      const feedback: FeedbackDeps | undefined =
+        bucket === undefined
+          ? undefined
+          : {
+              store: drizzleFeedbackStore(db, undefined, tenantId),
+              github: githubFeedback(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
+              async putReport(key, body) {
+                await s3.send(
+                  new PutObjectCommand({
+                    Bucket: bucket,
+                    Key: scopeArtifactKey(tenantId, key),
+                    Body: body,
+                    ContentType: "application/json",
+                    ...kmsFields,
+                  }),
+                );
+              },
+              log,
+              maxComments: runtime.feedback.maxCommentsPerRun,
+              threshold: runtime.feedback.acceptanceThreshold,
+              minSamples: runtime.feedback.minSamples,
+              // A comment newly 👎'd may complete a repeated rejection (NIC-1081).
+              onRejected: (comment) =>
+                outcomes.rejected(comment.installationId, comment.repo, [
+                  { findingId: comment.findingId },
+                ]),
+            };
+      // Bootstraps from review history (NIC-1080): started on the review workflow, with the CLI's
+      // requests taken from the artifact bucket.
+      const multiTenantFields = env.multiTenant === true ? { tenantId } : {};
+      const incomingRequests =
+        bucket === undefined
+          ? {}
+          : { incoming: () => takeBootstrapRequests(s3, bucket, log, tenantId) };
+      const kmsOption = kmsKeyId === undefined ? {} : { kmsKeyId };
+      const bootstraps: BootstrapStarter | undefined =
+        stateMachineArn === undefined
+          ? undefined
+          : {
+              store: drizzleBootstrapStore(db, undefined, tenantId),
+              ...multiTenantFields,
+              async startExecution(name, input) {
+                const started = await sfn.send(
+                  new StartExecutionCommand({
+                    stateMachineArn,
+                    name,
+                    input: JSON.stringify(input),
+                  }),
+                );
+                if (started.executionArn === undefined) {
+                  throw new Error("StartExecution returned no execution ARN.");
+                }
+                return started.executionArn;
+              },
+              ...incomingRequests,
+              maxCostUsd: readBootstrapMaxCost(process.env) ?? BOOTSTRAP_DEFAULTS.maxCostUsd,
+              ...bootstrapRefusalOf(process.env),
+            };
+      const runOutputs =
+        bucket === undefined
+          ? { getText: async () => undefined }
+          : s3ArtifactStore(s3, bucket, { tenantId, ...kmsOption });
       return {
-        feedback: feedbackFor(runtime, outcomes),
+        feedback,
         answers: {
-          store: drizzleAnswerLearningStore(db),
+          store: drizzleAnswerLearningStore(db, tenantId),
           rejected: (installationId: number, repo: string, rejected) =>
             outcomes.rejectedResults?.(installationId, repo, rejected) ??
             outcomes.rejected(installationId, repo, rejected),
@@ -238,22 +264,17 @@ function reconcileDeps(): Promise<LambdaParts> {
         } satisfies AnswerLearningDeps,
         ...(bootstraps === undefined ? {} : { bootstraps }),
         spend: {
-          store: postgresSpend(db),
+          store: postgresSpend(db, tenantId),
           budgets: runtime.budgets,
           firstShared: firstSharedFor(readChainConfig(process.env[PERSONAL_PROVIDERS_ENV])),
         },
-        runOutputs:
-          bucket === undefined
-            ? { getText: async () => undefined }
-            : s3ArtifactStore(s3, bucket, {
-                tenantId,
-                ...(kmsKeyId === undefined ? {} : { kmsKeyId }),
-              }),
-        github: githubReconcile(app, { timeoutMs: GITHUB_TIMEOUT_MS }),
-        store: drizzleReconcileStore(db),
-        learnings: drizzleLearningStore(db),
-        queue: sqsReconcileQueue(new SQSClient({}), env.jobQueueUrl),
+        runOutputs,
+        github: githubOverride ?? baseGithub,
+        store: drizzleReconcileStore(db, undefined, tenantId),
+        learnings: learningStore,
+        queue,
         allowedOrgs: env.allowedOrgs,
+        ...(env.multiTenant === true ? { multiTenant: true, tenantId } : {}),
         shadow: runtime.shadow,
         lookbackMs: runtime.reconcileLookbackHours * 3_600_000,
         log,
@@ -261,7 +282,7 @@ function reconcileDeps(): Promise<LambdaParts> {
         ...(credentials === undefined ? {} : { credentials }),
       };
     };
-    return { db, deps: forRuntime };
+    return { db, multiTenant: env.multiTenant === true, github: baseGithub, deps: forRuntime };
   })().catch((error: unknown) => {
     // Try again on the next invocation rather than keep a failed setup.
     deps = undefined;
@@ -270,15 +291,7 @@ function reconcileDeps(): Promise<LambdaParts> {
   return deps;
 }
 
-export async function handler(): Promise<ReconcileCounts> {
-  const parts = await reconcileDeps();
-  // Runtime settings (NIC-1408): read as each run starts, so a change applies to the next.
-  const ready = parts.deps(
-    runtimeWithOverrides(
-      readRuntimeFile(process.env, RUNTIME_READS.reconcile),
-      await readSettingOverrides(parts.db),
-    ),
-  );
+async function runReconcilePass(ready: LambdaDeps): Promise<ReconcileCounts> {
   const counts = await reconcile(ready);
   // Learnings unused for 90 days are retired here too: a small, model-free upkeep step that
   // needs only the database. A failure is logged and counted, never thrown.
@@ -318,6 +331,95 @@ export async function handler(): Promise<ReconcileCounts> {
       error: error instanceof Error ? error.message : String(error),
     });
   }
-  process.stdout.write(`${metricsLine(counts, new Date())}\n`);
   return counts;
+}
+
+function addCounts(total: ReconcileCounts, part: ReconcileCounts): void {
+  for (const key of Object.keys(total) as (keyof ReconcileCounts)[]) {
+    total[key] += part[key];
+  }
+}
+
+export async function handler(): Promise<ReconcileCounts> {
+  const parts = await reconcileDeps();
+  // Runtime settings (NIC-1408): read as each run starts, so a change applies to the next.
+  const runtime = runtimeWithOverrides(
+    readRuntimeFile(process.env, RUNTIME_READS.reconcile),
+    await readSettingOverrides(parts.db),
+  );
+  if (!parts.multiTenant) {
+    const counts = await runReconcilePass(parts.deps(runtime));
+    process.stdout.write(`${metricsLine(counts, new Date())}\n`);
+    return counts;
+  }
+
+  const total: ReconcileCounts = {
+    openPullRequests: 0,
+    missedHeads: 0,
+    missedLabels: 0,
+    missedComments: 0,
+    checksRechecked: 0,
+    pendingReplies: 0,
+    credentialsAdded: 0,
+    credentialsRepliesQueued: 0,
+    labelsResynced: 0,
+    statesResynced: 0,
+    unreviewed: 0,
+    skippedStale: 0,
+    learningsRetired: 0,
+    feedbackCommentsRead: 0,
+    categoriesFlagged: 0,
+    bootstrapsStarted: 0,
+    errors: 0,
+  };
+  const appInstallations = await parts.github.installations();
+  const activeTenants = await listActiveInstallationTenants(parts.db);
+  const activeByInstall = new Map(
+    activeTenants.map((tenant) => [tenant.githubInstallationId, tenant]),
+  );
+
+  for (const inst of appInstallations) {
+    if (activeByInstall.has(inst.id)) continue;
+    const decision = await resolveTenantForInstallation(parts.db, {
+      githubInstallationId: inst.id,
+    });
+    if (!decision.allowed) {
+      logTenantGateDrop(log, {
+        component: "reconcile",
+        reason: decision.reason,
+        installationId: inst.id,
+        ...(decision.tenantId === undefined ? {} : { tenantId: decision.tenantId }),
+        ...(decision.status === undefined ? {} : { status: decision.status }),
+      });
+    }
+  }
+
+  for (const tenant of activeTenants) {
+    if (!appInstallations.some((inst) => inst.id === tenant.githubInstallationId)) continue;
+    const syncedRepos = await listTenantRepositories(parts.db, tenant.tenantId);
+    const allowedRepos =
+      syncedRepos.length === 0
+        ? undefined
+        : new Set(syncedRepos.map((row) => row.repo.toLowerCase()));
+    const tenantGithub: ReconcileGitHub = {
+      installations: async () => [{ id: tenant.githubInstallationId, account: tenant.login }],
+      forInstallation: async (installationId) => {
+        const ig = await parts.github.forInstallation(installationId);
+        if (allowedRepos === undefined) return ig;
+        return {
+          ...ig,
+          repositories: async () =>
+            (await ig.repositories()).filter((repo) => allowedRepos.has(repo.toLowerCase())),
+        };
+      },
+    };
+    const tenantRuntime = runtimeWithOverrides(
+      readRuntimeFile(process.env, RUNTIME_READS.reconcile),
+      await readSettingOverrides(parts.db, tenant.tenantId),
+    );
+    const counts = await runReconcilePass(parts.deps(tenantRuntime, tenant.tenantId, tenantGithub));
+    addCounts(total, counts);
+  }
+  process.stdout.write(`${metricsLine(total, new Date())}\n`);
+  return total;
 }

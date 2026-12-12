@@ -347,6 +347,7 @@ export class ReviewWorkflow extends Construct {
   constructor(scope: Construct, id: string, props: ReviewWorkflowProps) {
     super(scope, id);
 
+    const multiTenant = props.multiTenant === true;
     const runControl = (
       name: string,
       environment: TaskEnvironmentVariable[],
@@ -366,6 +367,14 @@ export class ReviewWorkflow extends Construct {
             containerDefinition: props.control.container,
             environment: [
               { name: "LGTMOOSE_EXECUTION_ARN", value: JsonPath.stringAt("$$.Execution.Id") },
+              ...(multiTenant && name !== "Prepare"
+                ? [
+                    {
+                      name: "LGTMOOSE_JOB",
+                      value: JsonPath.jsonToString(JsonPath.objectAt("$$.Execution.Input")),
+                    },
+                  ]
+                : []),
               ...environment,
             ],
           },
@@ -399,7 +408,6 @@ export class ReviewWorkflow extends Construct {
       jitterStrategy: JitterType.FULL,
     });
 
-    const multiTenant = props.multiTenant === true;
     const presignFunction = lgtmooseFunction(this, "PresignFunction", {
       entry: props.presignHandler ?? PRESIGN_HANDLER,
       description: "Presigns one review batch's S3 URLs for its sandbox task.",
@@ -535,6 +543,7 @@ export class ReviewWorkflow extends Construct {
                 action: "outcome",
                 runId: JsonPath.stringAt("$.runId"),
                 index: JsonPath.numberAt("$.index"),
+                ...(multiTenant ? { tenantId: JsonPath.stringAt("$.tenantId") } : {}),
                 providerId: provider.providerId,
                 // Its place in the batch's attempts: after the PR author's personal providers.
                 position: firstShared + i,
@@ -604,6 +613,7 @@ export class ReviewWorkflow extends Construct {
         runId: JsonPath.stringAt("$.prepared.runId"),
         index: JsonPath.numberAt("$$.Map.Item.Value.index"),
         stagger: JsonPath.numberAt("$.prepared.staggerSeconds"),
+        ...(multiTenant ? { tenantId: JsonPath.stringAt("$.prepared.tenantId") } : {}),
         // The batch as prepare listed it: with `person` when it tries the PR author's own token
         // first (`PrepareOutput.batches`). The whole item, which is always there, so a batch
         // without one reads no missing path.
@@ -720,6 +730,7 @@ export class ReviewWorkflow extends Construct {
         itemSelector: {
           runId: JsonPath.stringAt("$.prepared.runId"),
           index: JsonPath.numberAt("$$.Map.Item.Value.index"),
+          ...(multiTenant ? { tenantId: JsonPath.stringAt("$.prepared.tenantId") } : {}),
           // With `person` when the run waits on its author's credentials (`planVerification`):
           // then it runs on their personal chain only, never on the shared providers.
           ...(props.personal === undefined ? {} : { item: JsonPath.objectAt("$$.Map.Item.Value") }),
@@ -840,6 +851,7 @@ export class ReviewWorkflow extends Construct {
       payload: TaskInput.fromObject({
         runId: JsonPath.stringAt("$.runId"),
         index: JsonPath.numberAt("$.index"),
+        ...(props.multiTenant === true ? { tenantId: JsonPath.stringAt("$.tenantId") } : {}),
         // A ChatGPT sign-in's task also gets a URL to hand its refreshed auth.json back.
         ...(provider.credential?.auth === "chatgpt-login" ? { credentialRefresh: true } : {}),
       }),
@@ -883,7 +895,14 @@ export class ReviewWorkflow extends Construct {
     attempt.branch(
       provider.credential === undefined
         ? presign.next(sandbox)
-        : this.leased(this.broker(props), provider.providerId, suffix, presign, sandbox),
+        : this.leased(
+            this.broker(props),
+            provider.providerId,
+            suffix,
+            presign,
+            sandbox,
+            props.multiTenant === true,
+          ),
     );
     // Waiting for a credential slot has its own retries; a credential that can't be used won't
     // be fixed by another attempt.
@@ -983,6 +1002,7 @@ export class ReviewWorkflow extends Construct {
         action: "waited-on-author",
         runId: JsonPath.stringAt("$.runId"),
         index: JsonPath.numberAt("$.index"),
+        ...(props.multiTenant === true ? { tenantId: JsonPath.stringAt("$.tenantId") } : {}),
       }),
       payloadResponseOnly: true,
       resultPath: JsonPath.DISCARD,
@@ -1022,6 +1042,7 @@ export class ReviewWorkflow extends Construct {
         providers: JsonPath.listAt("$.item.person.providers"),
         runId: JsonPath.stringAt("$.runId"),
         index: JsonPath.numberAt("$.index"),
+        ...(props.multiTenant === true ? { tenantId: JsonPath.stringAt("$.tenantId") } : {}),
         round: JsonPath.numberAt("$.personRound.n"),
         rounds: PERSON_LIMITED_ROUNDS,
       }),
@@ -1152,6 +1173,7 @@ export class ReviewWorkflow extends Construct {
       userId: JsonPath.numberAt("$.item.person.userId"),
       runId: JsonPath.stringAt("$.runId"),
       index: JsonPath.numberAt("$.index"),
+      ...(props.multiTenant === true ? { tenantId: JsonPath.stringAt("$.tenantId") } : {}),
       providerId: provider.providerId,
       position,
     };
@@ -1182,6 +1204,7 @@ export class ReviewWorkflow extends Construct {
       payload: TaskInput.fromObject({
         runId: JsonPath.stringAt("$.runId"),
         index: JsonPath.numberAt("$.index"),
+        ...(props.multiTenant === true ? { tenantId: JsonPath.stringAt("$.tenantId") } : {}),
         handoff: true,
         // The handoff is keyed by provider, and so is a ChatGPT sign-in's refreshed auth.json,
         // apart from a shared provider's on the same batch.
@@ -1699,11 +1722,13 @@ export class ReviewWorkflow extends Construct {
     suffix: string,
     presign: LambdaInvoke,
     sandbox: EcsRunTask,
+    multiTenant: boolean,
   ): IChainable {
     const batchRef = {
       providerId,
       runId: JsonPath.stringAt("$.runId"),
       index: JsonPath.numberAt("$.index"),
+      ...(multiTenant ? { tenantId: JsonPath.stringAt("$.tenantId") } : {}),
     };
     const acquire = new LambdaInvoke(this, `Lease${suffix}`, {
       lambdaFunction: fn,

@@ -30,5 +30,16 @@ describe("learnings sync handler", () => {
       ALLOWED_ORGS: "acme, other",
     };
     expect(readLearningsSyncEnv(base)).toMatchObject({ allowedOrgs: ["acme", "other"] });
+    const withoutOrgs = { ...base, ALLOWED_ORGS: undefined };
+    expect(readLearningsSyncEnv({ ...withoutOrgs, MULTI_TENANT: "true" })).toMatchObject({
+      allowedOrgs: [],
+      multiTenant: true,
+    });
+    expect(readLearningsSyncEnv({ ...base, ALLOWED_ORGS: "", MULTI_TENANT: "true" })).toMatchObject(
+      {
+        allowedOrgs: [],
+        multiTenant: true,
+      },
+    );
   });
 });

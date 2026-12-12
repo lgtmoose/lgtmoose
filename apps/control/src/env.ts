@@ -32,6 +32,8 @@ export interface ControlEnv {
   artifactKmsKeyId?: string;
   /** Optional STS role ARN assumed with `tenant_id` session tag (`LGTMOOSE_TENANT_ROLE_ARN`). */
   tenantRoleArn?: string;
+  /** Multi-tenant Cloud mode (`MULTI_TENANT=true`). */
+  multiTenant?: boolean;
 }
 
 const VARIABLES = {
@@ -40,7 +42,10 @@ const VARIABLES = {
   databaseName: "DATABASE_NAME",
   githubAppSecretArn: "GITHUB_APP_SECRET_ARN",
 } as const satisfies Record<
-  Exclude<keyof ControlEnv, "databaseCaFile" | "artifactKmsKeyId" | "tenantRoleArn">,
+  Exclude<
+    keyof ControlEnv,
+    "databaseCaFile" | "artifactKmsKeyId" | "tenantRoleArn" | "multiTenant"
+  >,
   string
 >;
 
@@ -67,11 +72,13 @@ export function readControlEnv(env: Env): ControlEnv | { missing: string[] } {
   const databaseCaFile = env.LGTMOOSE_DATABASE_CA_FILE?.trim();
   const artifactKmsKeyId = env.ARTIFACT_KMS_KEY_ID?.trim();
   const tenantRoleArn = env.LGTMOOSE_TENANT_ROLE_ARN?.trim();
+  const multiTenant = env.MULTI_TENANT?.trim() === "true";
   return {
     ...read,
     ...(databaseCaFile ? { databaseCaFile } : {}),
     ...(artifactKmsKeyId ? { artifactKmsKeyId } : {}),
     ...(tenantRoleArn ? { tenantRoleArn } : {}),
+    ...(multiTenant ? { multiTenant: true } : {}),
   };
 }
 
@@ -84,6 +91,8 @@ export interface DispatchEnv {
   databaseName: string;
   /** `CONVERSATION_QUEUE_URL`: where comment jobs go. Unset, they're dropped as before. */
   conversationQueueUrl?: string;
+  /** Multi-tenant Cloud mode (`MULTI_TENANT=true`). */
+  multiTenant?: boolean;
 }
 
 /** Reads the dispatcher's settings, or says which variables are missing (blank counts). */
@@ -96,7 +105,12 @@ export function readDispatchEnv(env: Env): DispatchEnv | { missing: string[] } {
   });
   if ("missing" in read) return read;
   const conversationQueueUrl = env.CONVERSATION_QUEUE_URL?.trim();
-  return { ...read, ...(conversationQueueUrl ? { conversationQueueUrl } : {}) };
+  const multiTenant = env.MULTI_TENANT?.trim() === "true";
+  return {
+    ...read,
+    ...(conversationQueueUrl ? { conversationQueueUrl } : {}),
+    ...(multiTenant ? { multiTenant: true } : {}),
+  };
 }
 
 /** What the conversation Lambda reads from its environment, set by the Workflow stack. */
@@ -111,6 +125,8 @@ export interface ConversationEnv {
    * `verify-plan` replies that the plan couldn't be read.
    */
   artifactBucket?: string;
+  /** Multi-tenant Cloud mode (`MULTI_TENANT=true`). */
+  multiTenant?: boolean;
 }
 
 /** Reads the conversation Lambda's settings, or says which variables are missing. */
@@ -123,7 +139,12 @@ export function readConversationEnv(env: Env): ConversationEnv | { missing: stri
   });
   if ("missing" in read) return read;
   const artifactBucket = env.ARTIFACT_BUCKET?.trim();
-  return { ...read, ...(artifactBucket ? { artifactBucket } : {}) };
+  const multiTenant = env.MULTI_TENANT?.trim() === "true";
+  return {
+    ...read,
+    ...(artifactBucket ? { artifactBucket } : {}),
+    ...(multiTenant ? { multiTenant: true } : {}),
+  };
 }
 
 /** What the reconciler Lambda reads from its environment, set by the Workflow stack. */
@@ -133,8 +154,10 @@ export interface ReconcileEnv {
   databaseSecretArn: string;
   databaseName: string;
   githubAppSecretArn: string;
-  /** GitHub orgs or users whose repositories may be reviewed. */
+  /** GitHub orgs or users whose repositories may be reviewed (empty when `multiTenant`). */
   allowedOrgs: string[];
+  /** Multi-tenant Cloud mode (`MULTI_TENANT=true`). */
+  multiTenant?: boolean;
   /** `ARTIFACT_BUCKET`: where the feedback report goes. Without it, none is written. */
   artifactBucket?: string;
   /** Optional KMS key ID/ARN for tenant-scoped artifact encryption context (`ARTIFACT_KMS_KEY_ID`). */
@@ -148,24 +171,33 @@ export interface ReconcileEnv {
 
 /** Reads the reconciler's settings, or says which variables are missing (blank counts). */
 export function readReconcileEnv(env: Env): ReconcileEnv | { missing: string[] } {
-  const read = readVariables(env, {
-    jobQueueUrl: "JOB_QUEUE_URL",
-    databaseSecretArn: VARIABLES.databaseSecretArn,
-    databaseName: VARIABLES.databaseName,
-    githubAppSecretArn: VARIABLES.githubAppSecretArn,
-    allowedOrgs: "ALLOWED_ORGS",
-  });
+  const multiTenant = env.MULTI_TENANT?.trim() === "true";
+  const read = multiTenant
+    ? readVariables(env, {
+        jobQueueUrl: "JOB_QUEUE_URL",
+        databaseSecretArn: VARIABLES.databaseSecretArn,
+        databaseName: VARIABLES.databaseName,
+        githubAppSecretArn: VARIABLES.githubAppSecretArn,
+      })
+    : readVariables(env, {
+        jobQueueUrl: "JOB_QUEUE_URL",
+        databaseSecretArn: VARIABLES.databaseSecretArn,
+        databaseName: VARIABLES.databaseName,
+        githubAppSecretArn: VARIABLES.githubAppSecretArn,
+        allowedOrgs: "ALLOWED_ORGS",
+      });
   if ("missing" in read) return read;
-  const allowedOrgs = read.allowedOrgs
+  const allowedOrgs = (env.ALLOWED_ORGS ?? "")
     .split(",")
     .map((org) => org.trim())
     .filter((org) => org.length > 0);
-  if (allowedOrgs.length === 0) return { missing: ["ALLOWED_ORGS"] };
+  if (!multiTenant && allowedOrgs.length === 0) return { missing: ["ALLOWED_ORGS"] };
   const artifactBucket = env.ARTIFACT_BUCKET?.trim();
   const artifactKmsKeyId = env.ARTIFACT_KMS_KEY_ID?.trim();
   return {
     ...read,
     allowedOrgs,
+    ...(multiTenant ? { multiTenant: true } : {}),
     ...(artifactBucket ? { artifactBucket } : {}),
     ...(artifactKmsKeyId ? { artifactKmsKeyId } : {}),
     ...(env.STATE_MACHINE_ARN?.trim() ? { stateMachineArn: env.STATE_MACHINE_ARN.trim() } : {}),
@@ -178,22 +210,30 @@ export interface LearningsSyncEnv {
   databaseName: string;
   githubAppSecretArn: string;
   allowedOrgs: string[];
+  multiTenant?: boolean;
 }
 
 export function readLearningsSyncEnv(env: Env): LearningsSyncEnv | { missing: string[] } {
-  const read = readVariables(env, {
-    databaseSecretArn: VARIABLES.databaseSecretArn,
-    databaseName: VARIABLES.databaseName,
-    githubAppSecretArn: VARIABLES.githubAppSecretArn,
-    allowedOrgs: "ALLOWED_ORGS",
-  });
+  const multiTenant = env.MULTI_TENANT?.trim() === "true";
+  const read = multiTenant
+    ? readVariables(env, {
+        databaseSecretArn: VARIABLES.databaseSecretArn,
+        databaseName: VARIABLES.databaseName,
+        githubAppSecretArn: VARIABLES.githubAppSecretArn,
+      })
+    : readVariables(env, {
+        databaseSecretArn: VARIABLES.databaseSecretArn,
+        databaseName: VARIABLES.databaseName,
+        githubAppSecretArn: VARIABLES.githubAppSecretArn,
+        allowedOrgs: "ALLOWED_ORGS",
+      });
   if ("missing" in read) return read;
-  const allowedOrgs = read.allowedOrgs
+  const allowedOrgs = (env.ALLOWED_ORGS ?? "")
     .split(",")
     .map((org) => org.trim())
     .filter((org) => org.length > 0);
-  if (allowedOrgs.length === 0) return { missing: ["ALLOWED_ORGS"] };
-  return { ...read, allowedOrgs };
+  if (!multiTenant && allowedOrgs.length === 0) return { missing: ["ALLOWED_ORGS"] };
+  return { ...read, allowedOrgs, ...(multiTenant ? { multiTenant: true } : {}) };
 }
 
 /** How the review runs, from the deploy config. The Workflow stack sets these on the task. */
