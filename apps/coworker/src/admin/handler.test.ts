@@ -194,7 +194,10 @@ describe("handleAdmin", () => {
     const second = await startSignIn(admin);
     expect(first.name).not.toBe(second.name);
     const browser = { ...first.cookies, ...second.cookies };
-    for (const tab of [first, second]) {
+    for (const [tab, other] of [
+      [first, second],
+      [second, first],
+    ] as const) {
       const back = await handleAdmin(
         request("GET", ADMIN_ROUTES.callback, browser, `code=the-code&state=${tab.state}`),
         admin,
@@ -202,6 +205,7 @@ describe("handleAdmin", () => {
       expect(back.status).toBe(302);
       expect(back.headers.location).toBe(ADMIN_ROUTES.page);
       expect(setCookies(back)[tab.name]).toContain("Max-Age=0");
+      expect(setCookies(back)[other.name]).toBeUndefined();
     }
     expect(admin.exchange).toHaveBeenNthCalledWith(1, "the-code", expect.any(String), first.nonce);
     expect(admin.exchange).toHaveBeenNthCalledWith(2, "the-code", expect.any(String), second.nonce);
