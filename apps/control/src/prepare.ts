@@ -96,6 +96,7 @@ import {
 } from "./checks-gate.js";
 import { z } from "zod";
 import { readOutcome } from "./outcomes.js";
+import { fullBeforeApproval, isLargePr } from "./full-before-approval.js";
 import { firstSharedFor } from "./env.js";
 import type { ControlDeps, FindingRecord } from "./ports.js";
 import { inline } from "@lgtmoose/summary";
@@ -602,6 +603,37 @@ export async function sealCheckout(
 
 /** How many of a PR's unposted runs are looked at for finished batches. */
 export const RESUME_RUNS = 3;
+
+/**
+ * Whether an incremental run on this PR reviews the whole PR instead (`fullBeforeApproval`,
+ * NIC-1643). `closable`: the findings this run may close whatever its review reads. The PR's
+ * runs and findings are read only for a large PR.
+ */
+async function wholeBeforeApproval(
+  deps: Pick<ControlDeps, "runs" | "findings" | "shadow">,
+  pullRequestId: string,
+  pr: PullRequest,
+  planned: PreparedReview,
+  closable: readonly string[],
+): Promise<boolean> {
+  const largeLines = planned.config.review.full_before_approval_lines;
+  if (!isLargePr(pr.changedLines, largeLines) || deps.runs.reviewHistory === undefined) {
+    return false;
+  }
+  const [history, records] = await Promise.all([
+    deps.runs.reviewHistory(pullRequestId),
+    deps.findings.trackedFindings(pullRequestId),
+  ]);
+  return fullBeforeApproval({
+    changedLines: pr.changedLines,
+    largeLines,
+    history,
+    // A live run's post retires unanswered shadow findings (NIC-1141): they hold nothing up.
+    findings: records.filter((record) => deps.shadow === true || record.unpostedShadow !== true),
+    closable: new Set(closable),
+    unchanged: new Set(planned.unchanged.map((file) => file.path)),
+  });
+}
 
 function runKind(
   prepared: PreparedReview,
@@ -1977,6 +2009,8 @@ export async function prepare(
         target.githubCommentId === undefined ? [] : [target.githubCommentId],
       ) ?? [];
     let recheckIds = commentsOf(rechecking);
+    // The records the review plans from: none once a large PR's run is made full (NIC-1643).
+    let planFrom = reviewed;
     const review = (hidden: readonly number[]) =>
       prepareReview(
         {
@@ -1999,12 +2033,28 @@ export async function prepare(
         repo,
         pr,
         {
-          reviewed,
+          reviewed: planFrom,
           resumed,
           hiddenThreads: new Set([...repliedThreads(replied), ...fixedIds, ...hidden]),
         },
       );
-    const planned = await review(recheckIds);
+    let planned = await review(recheckIds);
+    // A large PR whose run could approve after incremental runs is reviewed in full instead
+    // (NIC-1643): every file is read again, and the recheck runs as a full review's, below.
+    if (
+      !full &&
+      !conversationOnly &&
+      !claimsOnly &&
+      planned.kind === "incremental" &&
+      (await wholeBeforeApproval(deps, run.pullRequestId, pr, planned, [
+        ...(rechecking?.targets.map((target) => target.findingId) ?? []),
+        ...repliedFindings(replied),
+      ]))
+    ) {
+      planFrom = [];
+      planned = { ...(await review(recheckIds)), fullReason: "before_approval" };
+      deps.log("large PR: a full review before approval", { runId: run.runId });
+    }
     // A conversation-only run keeps the plan (the post step reads the PR from it) but reviews
     // none of it: no review batches. Nor does a claims-only recheck.
     let prepared: PreparedReview =

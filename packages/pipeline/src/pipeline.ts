@@ -380,11 +380,15 @@ export interface FinishOptions {
  * recheck, else the prepared kind, with the commit an incremental review compared with.
  */
 function runCoverage(
-  prepared: Pick<PreparedReview, "kind" | "prFiles">,
+  prepared: Pick<PreparedReview, "kind" | "prFiles" | "fullReason">,
   options: Pick<FinishOptions, "reviewedBefore" | "since">,
 ): SummaryCoverage {
   if (options.reviewedBefore !== undefined) return { kind: "recheck" };
-  if (prepared.kind === "full") return { kind: "full" };
+  if (prepared.kind === "full") {
+    return prepared.fullReason === undefined
+      ? { kind: "full" }
+      : { kind: "full", reason: prepared.fullReason };
+  }
   return {
     kind: "incremental",
     ...(options.since === undefined ? {} : { since: options.since }),
@@ -574,6 +578,12 @@ export interface PreparedReview {
   kind: "full" | "incremental";
   /** Why an incremental review became a full one: the last reviewed commit is gone. */
   fallbackReason?: string;
+  /**
+   * Why the run reviews the whole PR though it could have been incremental (NIC-1643):
+   * `before_approval`, a large PR's full review before it can approve. The summary says so.
+   * Left out otherwise, and by runs prepared before it.
+   */
+  fullReason?: "before_approval";
   /**
    * Planned files that need no model run: an earlier run reviewed the same blob at least as
    * closely (see `PrepareOptions.reviewed` and `resumed`), with the depth it read them at.

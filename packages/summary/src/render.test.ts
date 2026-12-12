@@ -211,6 +211,14 @@ describe("renderSummary", () => {
     );
   });
 
+  // NIC-1643: a large PR's full review before approval says why it read everything.
+  it("says why a full review ran before approval on a large PR", () => {
+    const text = renderSummary(input({ coverage: { kind: "full", reason: "before_approval" } }));
+    expect(text).toContain(
+      "· reviewed the whole PR (5 files): a large PR gets a full review before approval\n",
+    );
+  });
+
   it("says an incremental run read only the changes since the last reviewed commit", () => {
     const changed = file("src/total.ts", { hunks: [hunk(41, 3)] });
     const changes = {

@@ -110,6 +110,11 @@ export interface PullRequest {
   labels?: string[];
   /** Whether the PR is a draft, when GitHub said. */
   draft?: boolean;
+  /**
+   * The lines the PR changes, additions plus deletions as GitHub counts them, when it said: how
+   * large it is (NIC-1643).
+   */
+  changedLines?: number;
 }
 
 export interface PullComment {

@@ -250,6 +250,16 @@ export const repoConfigSchema = z
           .describe(
             "After this many automatic reviews of a pull request, later pushes wait. Unset never pauses. @lgtmoose review, full review and resume start the count over.",
           ),
+        // NIC-1643: see `fullBeforeApproval` in apps/control.
+        full_before_approval_lines: z
+          .number()
+          .int()
+          .min(0)
+          .max(1_000_000)
+          .default(400)
+          .describe(
+            "A PR that changes at least this many lines (additions plus deletions, as GitHub counts them) is large. When a run on a large PR could approve it after incremental runs since its last full review, it reviews the whole PR instead, at most once between approvals. 0 turns this off.",
+          ),
       })
       .strict()
       .prefault({})

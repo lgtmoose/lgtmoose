@@ -97,6 +97,16 @@ If several were stopped, the strongest command is carried (a full review, then `
 
 The setting is read from the PR's base, so a PR can't change its own trigger. The prepare step decides before it clones anything, so a run that doesn't review reads no code and spends no model time. A PR that waits gets a check run titled "Waiting for a trigger" that says how to start the review: `action_required` with `gate.check_run: required` (so code nobody reviewed can't merge on it), neutral with `optional`, none with `off`. No summary comment is posted until the first review. A requested review (`review`, `full review`) always runs. A run for replies or `explain` is gated like a push: when the code waits for a trigger, the run only judges the replies and answers the explains. It reviews no code, posts no review, summary or label, and leaves the PR's last reviewed commit where it was, so the new commits stay unreviewed. A fix the judge sees then stays open, with a reply saying its file wasn't reviewed again. Its check run says the PR waits, as a push's would. A label that isn't `review.label`, or a label from a bot that isn't trusted, posts nothing. The reconciler queues a review for a PR that carries its label but whose head waited, in case the `labeled` webhook was missed. The App already receives `labeled`: it's an action of the `pull_request` event it subscribes to, so existing installs need no change.
 
+### Incremental reviews and a full review before approval
+
+After a PR's first review, a push is reviewed incrementally: only the files whose change moved since they were last reviewed are read. On a large PR that lets code read before a run of fixes drift from what the reviewer last saw. So a run on a PR that changes at least `review.full_before_approval_lines` lines (additions plus deletions, as GitHub counts them; 400 by default, `0` turns it off) reviews the whole PR at the head instead, when all of these hold:
+
+- the PR's last review was incremental, and it didn't approve;
+- no full review (`full review`, or one made full this way) ran since the PR's last approval;
+- the run could approve: every open blocking or should-fix finding is on a file whose change moved, or is one this run rechecks or judges a reply on.
+
+So it runs at most once between approvals, just before the run that would approve. The summary and the review body say so: "reviewed the whole PR (12 files): a large PR gets a full review before approval". A small PR, and a large one whose last review was full, are reviewed as before. Runs that only recheck fix claims never review code, so they're never made full.
+
 ### Waiting for CI
 
 A review can also wait until the PR's CI passes, so model time isn't spent on code that's about to change:

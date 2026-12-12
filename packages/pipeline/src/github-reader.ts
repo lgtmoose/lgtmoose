@@ -48,6 +48,8 @@ const pullSchema = z.object({
   }),
   labels: z.array(z.object({ name: z.string() })).optional(),
   draft: z.boolean().optional(),
+  additions: z.number().int().nonnegative().optional(),
+  deletions: z.number().int().nonnegative().optional(),
 });
 
 const checkRunsSchema = z.object({
@@ -293,6 +295,9 @@ export function githubPullReader(get: GitHubGet): PullReader {
         state: pr.state,
         ...(pr.labels === undefined ? {} : { labels: pr.labels.map((label) => label.name) }),
         ...(pr.draft === undefined ? {} : { draft: pr.draft }),
+        ...(pr.additions === undefined || pr.deletions === undefined
+          ? {}
+          : { changedLines: pr.additions + pr.deletions }),
       };
     },
     async checksAt(target, sha) {

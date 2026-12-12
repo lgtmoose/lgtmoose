@@ -344,6 +344,39 @@ describe("drizzleRunStore", () => {
     expect(await store.headReview?.(first.pullRequestId, "f".repeat(40))).toBeUndefined();
   });
 
+  it("reads the PR's posted code runs, newest first, for a full review before approval (NIC-1643)", async () => {
+    const shape = [
+      { kind: "first", decision: "request_changes" },
+      { kind: "incremental", decision: null },
+      // A claims-only run, a capped run and a failed one didn't review code as their kind says.
+      { kind: "incremental", decision: "approve", reviewsCode: false },
+      { kind: "incremental", decision: "approve", spendCap: "pr_cost" },
+      { kind: "full", decision: "approve", status: "failed" },
+      { kind: "full", decision: "comment" },
+    ] as const;
+    let pullRequestId = "";
+    for (const [i, row] of shape.entries()) {
+      const run = await start(`arn:exec:1643-${i}`, 1643);
+      pullRequestId = run.pullRequestId;
+      await db
+        .update(reviewRuns)
+        .set({
+          status: "status" in row ? row.status : "succeeded",
+          kind: row.kind,
+          decision: row.decision,
+          reviewsCode: "reviewsCode" in row ? row.reviewsCode : true,
+          spendCap: "spendCap" in row ? row.spendCap : null,
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
+        })
+        .where(eq(reviewRuns.id, run.runId));
+    }
+    expect(await store.reviewHistory?.(pullRequestId)).toEqual([
+      { kind: "full", decision: "comment" },
+      { kind: "incremental", decision: undefined },
+      { kind: "first", decision: "request_changes" },
+    ]);
+  });
+
   it("records a run that posted even if it was superseded while posting", async () => {
     const run = await start("arn:exec:9", 9);
     await store.supersedeRun(run.runId);

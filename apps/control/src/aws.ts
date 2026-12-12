@@ -78,6 +78,7 @@ import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import { githubBootstrap } from "./bootstrap-github.js";
 import { drizzleBootstrapStore } from "./bootstrap-store.js";
 import { databaseTls } from "./database.js";
+import { REVIEW_HISTORY_LIMIT, type ReviewHistoryEntry } from "./full-before-approval.js";
 import { retiredSinceFullReview, unpostedShadow } from "./shadow-findings.js";
 import type { ControlEnv, EmbeddingsSettings, TicketSettings } from "./env.js";
 import { ticketSourceFor } from "./tickets.js";
@@ -235,6 +236,16 @@ async function recordOnPr(
     .where(and(eq(pullRequests.tenantId, tenantId), eq(pullRequests.id, run.pullRequestId)));
 }
 
+/** A stored `review_runs.decision` as a run's history reads it: none kept is undefined. */
+function decisionOutcome(value: string | null): ReviewHistoryEntry["decision"] {
+  return value === "approve" ||
+    value === "request_changes" ||
+    value === "comment" ||
+    value === "skipped"
+    ? value
+    : undefined;
+}
+
 /** `review_runs` and `pull_requests` with drizzle. */
 export function drizzleRunStore(
   db: Db,
@@ -381,6 +392,32 @@ export function drizzleRunStore(
           .orderBy(desc(reviewRuns.createdAt))
           .limit(1);
         return row === undefined ? undefined : { runId: row.id, complete: row.complete === true };
+      });
+    },
+    async reviewHistory(pullRequestId) {
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select({ kind: reviewRuns.kind, decision: reviewRuns.decision })
+          .from(reviewRuns)
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.pullRequestId, pullRequestId),
+              eq(reviewRuns.status, "succeeded"),
+              inArray(reviewRuns.kind, ["first", "incremental", "full"]),
+              // A run that reviewed no code (a claims-only run) or that a spend cap stopped didn't
+              // read the PR as its kind says.
+              sql`coalesce(${reviewRuns.reviewsCode}, true)`,
+              isNull(reviewRuns.spendCap),
+            ),
+          )
+          .orderBy(desc(reviewRuns.createdAt))
+          .limit(REVIEW_HISTORY_LIMIT);
+        return rows.flatMap((row) =>
+          row.kind === "comments"
+            ? []
+            : [{ kind: row.kind, decision: decisionOutcome(row.decision) }],
+        );
       });
     },
     async takingReplies(runId) {

@@ -102,6 +102,11 @@ export interface SummaryCoverage {
    * run read. Left out: not known.
    */
   prFiles?: number;
+  /**
+   * Full only: why a run that could have been incremental read the whole PR (NIC-1643).
+   * `before_approval`: a large PR gets a full review before it can approve.
+   */
+  reason?: "before_approval";
 }
 
 export interface SummaryInput {
@@ -446,7 +451,12 @@ function filesOf(read: number, total: number | undefined): string {
 function coverageText(coverage: SummaryCoverage, files: readonly FileDiff[]): string {
   if (coverage.kind === "recheck")
     return "decided again on a commit reviewed before, no code reviewed";
-  if (coverage.kind === "full") return `reviewed the whole PR (${count(files.length, "file")})`;
+  if (coverage.kind === "full") {
+    const whole = `reviewed the whole PR (${count(files.length, "file")})`;
+    return coverage.reason === "before_approval"
+      ? `${whole}: a large PR gets a full review before approval`
+      : whole;
+  }
   const since = coverage.since === undefined ? "the last review" : shortSha(coverage.since);
   return `reviewed the changes since ${since} (${filesOf(files.length, coverage.prFiles)})`;
 }

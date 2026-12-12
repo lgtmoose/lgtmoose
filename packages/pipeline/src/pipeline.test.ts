@@ -589,6 +589,19 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(full.summary).toContain(`\n${full.headline}\n`);
     expect(full.openCounts).toEqual({ blocking: 0, should_fix: 0, nit: 0 });
 
+    // NIC-1643: a large PR's full review before approval says why.
+    const beforeApproval = await finishReview(
+      repo,
+      { ...prepared, fullReason: "before_approval" },
+      ran,
+      headSha,
+      { since: baseSha },
+    );
+    expect(beforeApproval.headline).toBe(
+      `${full.headline}: a large PR gets a full review before approval`,
+    );
+    expect(beforeApproval.summary).toContain(`\n${beforeApproval.headline}\n`);
+
     const incremental = await finishReview(
       repo,
       {
