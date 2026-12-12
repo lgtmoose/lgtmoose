@@ -31,7 +31,7 @@ import {
   readRequiredSecret,
   type DeployedDeps,
 } from "./deployed.js";
-import type { SpendExportRequest } from "./export-lambda.js";
+import type { PersonRequest, SpendExportRequest } from "./export-lambda.js";
 import { createSpendBudget } from "./model/index.js";
 import {
   announcingSwitch,
@@ -116,6 +116,7 @@ interface ChatRuntime {
   readonly enqueue: SlackHandlerDeps["enqueue"];
   readonly spendReport: SlackCommandDeps["spendReport"];
   readonly requestSpendExport: SlackCommandDeps["requestSpendExport"];
+  readonly requestPersonJob: SlackCommandDeps["requestPersonJob"];
   readonly pauseSwitch: SlackCommandDeps["pauseSwitch"];
   readonly channelPauses: SlackCommandDeps["channelPauses"];
   readonly capUsd: number;
@@ -189,6 +190,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         enqueue: loaded.enqueue,
         spendReport: loaded.spendReport,
         requestSpendExport: loaded.requestSpendExport,
+        requestPersonJob: loaded.requestPersonJob,
         pauseSwitch: loaded.pauseSwitch,
         channelPauses: loaded.channelPauses,
         capUsd: loaded.capUsd,
@@ -306,11 +308,17 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     const request: SpendExportRequest = { userId };
     await deps.sendExport(exportQueueUrl, JSON.stringify(request));
   };
+  // `/coworker export` and `/coworker forget` go on the same queue as the spend CSV (NIC-1698).
+  const requestPersonJob: SlackCommandDeps["requestPersonJob"] = async (kind, userId, subject) => {
+    const request: PersonRequest = { kind: `person-${kind}`, userId, subject };
+    await deps.sendExport(exportQueueUrl, JSON.stringify(request));
+  };
   return {
     chatArn,
     signingSecret,
     spendReport: () => budget.report(),
     requestSpendExport,
+    requestPersonJob,
     pauseSwitch,
     channelPauses: createChannelPauses(pool),
     capUsd: config.monthlyCapUsd,

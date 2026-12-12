@@ -5,6 +5,7 @@ import { z } from "zod";
 import {
   createSlackCall,
   createSlackUpload,
+  createSlackUsers,
   sendFileByDm,
   type SlackCall,
   type SlackUpload,
@@ -17,13 +18,32 @@ import {
   type DeployedDeps,
 } from "./deployed.js";
 import { createSpendBudget, spendCsv } from "./model/index.js";
+import { createPersonData, type ForgetResult, type PersonData } from "./privacy/index.js";
 
-/** What the chat endpoint queues for `/coworker spend csv`: who asked. */
-export const SpendExportRequestSchema = z.object({
-  userId: z.string().regex(/^[UW][A-Z0-9]{2,}$/),
-});
+const SlackUserId = z.string().regex(/^[UW][A-Z0-9]{2,}$/);
 
+/**
+ * What the chat endpoint queues: `/coworker spend csv`, with who asked (NIC-1635); or
+ * `/coworker export` and `/coworker forget` (NIC-1698), with the admin who asked and the person
+ * (`subject`). A request with no `kind` is a spend export, as queued before NIC-1698.
+ */
+export const SpendExportRequestSchema = z
+  .object({ kind: z.literal("spend").optional(), userId: SlackUserId })
+  .strict();
+export const PersonRequestSchema = z
+  .object({
+    kind: z.enum(["person-export", "person-forget"]),
+    userId: SlackUserId,
+    subject: SlackUserId,
+  })
+  .strict();
+export const ExportRequestSchema = z.union([SpendExportRequestSchema, PersonRequestSchema]);
+
+/** `/coworker spend csv`'s request. */
 export type SpendExportRequest = z.infer<typeof SpendExportRequestSchema>;
+/** `/coworker export` and `/coworker forget`'s request (NIC-1698). */
+export type PersonRequest = z.infer<typeof PersonRequestSchema>;
+export type ExportRequest = SpendExportRequest | PersonRequest;
 
 /** The part of the chat secret the export reads: the bot token it sends with. */
 const ExportSecretSchema = z.object({ slack: z.object({ botToken: z.string().min(1) }) });
@@ -36,12 +56,22 @@ export interface ExportDeps extends DeployedDeps {
 export const SPEND_EXPORT_FAILED_TEXT =
   "I couldn't make this month's spend CSV. Try `/coworker spend csv` again in a minute.";
 
+export const PERSON_EXPORT_FAILED_TEXT =
+  "I couldn't export what I keep about that person. Try `/coworker export` again in a minute.";
+export const PERSON_FORGET_FAILED_TEXT =
+  "I couldn't forget that person: nothing was changed. Try `/coworker forget` again in a minute.";
+
 export type ExportOutcome = "sent" | "refused" | "invalid" | "failed";
 
 /**
- * The spend CSV export (NIC-1635), fed by the export queue. For each request it checks that the
- * person is in `coworker.admins` (the chat endpoint checked too), reads this month's turns
- * (`SpendBudget.turns`) and sends them as a CSV by DM (`sendFileByDm`).
+ * The spend CSV export (NIC-1635) and a person's export and forget (NIC-1698), fed by the export
+ * queue. For each request it checks that whoever asked is in `coworker.admins` (the chat endpoint
+ * checked too). A spend export reads this month's turns (`SpendBudget.turns`) and sends them as a
+ * CSV by DM (`sendFileByDm`). A person's export reads what the coworker keeps about them
+ * (`PersonData.collect`) and sends it to the admin as JSON by DM; a forget deletes it
+ * (`PersonData.forget`) and tells the admin what changed. Both find the person's people-list entry
+ * by the confirmed email Slack shows for them now, as the identity check does. Each is logged with the admin's and the person's ids and
+ * the counts, never the data.
  *
  * It never throws for one request, so the queue never sends it again: a failure is logged and,
  * when it can, the person gets a DM saying so and can ask again. A run that passes the function's
@@ -73,6 +103,7 @@ export function createExportHandler(deps: ExportDeps) {
       database,
     );
     const budget = createSpendBudget(pool, { capUsd: config.monthlyCapUsd });
+    const people = createPersonData(pool);
     const outcomes: ExportOutcome[] = [];
     try {
       for (const record of event.Records) {
@@ -87,6 +118,10 @@ export function createExportHandler(deps: ExportDeps) {
             userId: request.userId,
           });
           outcomes.push("refused");
+          continue;
+        }
+        if (request.kind === "person-export" || request.kind === "person-forget") {
+          outcomes.push(await personJob(call, deps.upload, people, request));
           continue;
         }
         try {
@@ -124,9 +159,86 @@ export function createExportHandler(deps: ExportDeps) {
   };
 }
 
-function readRequest(body: string): SpendExportRequest | undefined {
+/**
+ * Runs `/coworker export` or `/coworker forget` for one person (NIC-1698). Never throws: a failure
+ * is logged, and the admin is told when it can. A forget runs in one transaction, so a failure
+ * changes nothing.
+ */
+async function personJob(
+  call: SlackCall,
+  upload: SlackUpload,
+  people: PersonData,
+  request: PersonRequest,
+): Promise<ExportOutcome> {
+  const forget = request.kind === "person-forget";
   try {
-    const parsed = SpendExportRequestSchema.safeParse(JSON.parse(body));
+    const user = await createSlackUsers(call, { maxAgeMs: 0 }).get(request.subject);
+    // As the identity check reads it: an unconfirmed email could name someone else's entry.
+    const email = user !== undefined && !user.isBot && user.emailConfirmed ? user.email : undefined;
+    if (forget) {
+      const result = await people.forget(request.subject, email);
+      console.warn("coworker: an admin forgot a person", {
+        by: request.userId,
+        subject: request.subject,
+        ...result,
+      });
+      await call("chat.postMessage", {
+        channel: request.userId,
+        text: forgetText(request.subject, result),
+      });
+    } else {
+      const record = await people.collect(request.subject, email);
+      await sendFileByDm(call, upload, {
+        userId: request.userId,
+        filename: `coworker-person-${request.subject}.json`,
+        title: `What the coworker keeps about ${request.subject}`,
+        content: `${JSON.stringify(record, null, 2)}\n`,
+        comment: `What I keep about <@${request.subject}>, as JSON.`,
+      });
+      console.warn("coworker: an admin exported a person's data", {
+        by: request.userId,
+        subject: request.subject,
+        person: record.person !== null,
+        toolCalls: record.toolCalls.length,
+        spendRows: record.spend.length,
+      });
+    }
+    return "sent";
+  } catch (error) {
+    console.error(
+      `coworker: couldn't ${forget ? "forget" : "export"} a person's data`,
+      errorText(error),
+    );
+    await call("chat.postMessage", {
+      channel: request.userId,
+      text: forget ? PERSON_FORGET_FAILED_TEXT : PERSON_EXPORT_FAILED_TEXT,
+    }).catch((notice: unknown) => {
+      console.error("coworker: couldn't tell the admin it failed", errorText(notice));
+    });
+    return "failed";
+  }
+}
+
+/** What the admin is told after `/coworker forget` (NIC-1698). */
+export function forgetText(subject: string, result: ForgetResult): string {
+  const plural = (n: number, one: string) => `${String(n)} ${n === 1 ? one : `${one}s`}`;
+  return [
+    `I've forgotten <@${subject}>:`,
+    result.personRemoved
+      ? "• removed them from the people list, so I won't answer them until an admin adds them again;"
+      : "• they weren't on the people list;",
+    `• deleted ${plural(result.toolCallsDeleted, "tool call")} from the audit log;`,
+    `• blanked their user id on ${plural(result.spendRowsBlanked, "spend row")} (the cost stays in the totals);`,
+    result.privacyNoticeDeleted
+      ? "• deleted the record of their privacy notice."
+      : "• they had no privacy notice record.",
+    "Channels they turned me on in, and a pause they made, still name them. Backups keep the old rows for up to 7 days.",
+  ].join("\n");
+}
+
+function readRequest(body: string): ExportRequest | undefined {
+  try {
+    const parsed = ExportRequestSchema.safeParse(JSON.parse(body));
     return parsed.success ? parsed.data : undefined;
   } catch {
     return undefined;
