@@ -72,6 +72,12 @@ describe("s3TenantExports and async tenant export routes (NIC-1558)", () => {
     });
     expect((await store.presignDownload(s3Key, 10)).expiresInSeconds).toBe(60);
     expect((await store.presignDownload(s3Key, 99_999)).expiresInSeconds).toBe(3600);
+    expect((await store.presignDownload(s3Key, Number.NaN)).expiresInSeconds).toBe(
+      DEFAULT_EXPORT_URL_EXPIRES_SECONDS,
+    );
+    expect((await store.presignDownload(s3Key, Number.POSITIVE_INFINITY)).expiresInSeconds).toBe(
+      DEFAULT_EXPORT_URL_EXPIRES_SECONDS,
+    );
     expect(() => store.exportKey("../escape")).toThrow(/Invalid export ID/);
     await expect(
       store.presignDownload(

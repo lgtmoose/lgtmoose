@@ -186,8 +186,6 @@ export interface DashboardDeps {
   settings?: SettingsStore;
   /** Async tenant JSON data and Business audit-log export service (`NIC-1558`). */
   exports?: TenantExportService;
-  /** Flushes any scheduled in-flight export jobs before a Lambda invocation exits. */
-  flushExports?(): Promise<void>;
   /** GitHub's web URL, for sign-in; github.com by default. */
   webUrl?: string;
   /**
@@ -1181,6 +1179,7 @@ async function acceptance(
 
 export interface DashboardHandlerOptions {
   extensions?: readonly DashboardRouteExtension[];
+  onExportScheduled?: (task: Promise<void>) => void;
 }
 
 /** Handles one request to `/api/*`. */
@@ -1241,7 +1240,7 @@ export async function handleDashboardRequest(
     return handleTenantSwitch(deps, session, tenantId, tenantContext, request.body);
   }
   if (route === `POST ${EXPORT_PATH}`) {
-    return requestExport(deps, session, request.body);
+    return requestExport(deps, session, request.body, options?.onExportScheduled);
   }
   if (route === `GET ${EXPORT_PATH}`) {
     return listExportsRoute(deps, session);

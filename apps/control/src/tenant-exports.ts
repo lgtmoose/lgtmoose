@@ -48,7 +48,7 @@ export interface TenantExportService {
   get(exportId: string): Promise<TenantExportRow | undefined>;
   list(limit?: number): Promise<TenantExportRow[]>;
   process(exportId: string): Promise<TenantExportRow | undefined>;
-  schedule(exportId: string): Promise<void>;
+  schedule(exportId: string, onScheduled?: (task: Promise<void>) => void): Promise<void>;
   presignDownload(
     s3Key: string,
     expiresInSeconds?: number,
@@ -82,13 +82,12 @@ export function drizzleTenantExportService(input: {
   now?: () => Date;
   log?: (message: string, fields?: Record<string, unknown>) => void;
   retentionHours?: number;
-  inFlight?: Set<Promise<void>>;
 }): TenantExportService {
   const tenantId = input.tenantId ?? DEFAULT_TENANT_ID;
   assertTenantId(tenantId);
   const now = input.now ?? (() => new Date());
   const retentionMs = (input.retentionHours ?? DEFAULT_EXPORT_RETENTION_HOURS) * 3_600_000;
-  const inFlight = input.inFlight ?? new Set<Promise<void>>();
+  const inFlight = new Set<Promise<void>>();
 
   const process = async (exportId: string): Promise<TenantExportRow | undefined> => {
     const claimed = await markTenantExportProcessing(input.db, tenantId, exportId);
@@ -130,7 +129,7 @@ export function drizzleTenantExportService(input: {
     get: (exportId) => getTenantExport(input.db, tenantId, exportId),
     list: (limit = EXPORT_LIST_LIMIT) => listTenantExports(input.db, tenantId, limit),
     process,
-    async schedule(exportId) {
+    async schedule(exportId, onScheduled) {
       const task = process(exportId)
         .then(() => undefined)
         .catch(() => undefined)
@@ -138,6 +137,7 @@ export function drizzleTenantExportService(input: {
           inFlight.delete(task);
         });
       inFlight.add(task);
+      onScheduled?.(task);
     },
     presignDownload: (s3Key, expiresInSeconds = DEFAULT_EXPORT_URL_EXPIRES_SECONDS) =>
       input.artifacts.presignDownload(s3Key, expiresInSeconds),
@@ -153,6 +153,7 @@ export async function requestExport(
   deps: { exports?: TenantExportService; now(): Date },
   session: DashboardSession,
   body: string | undefined,
+  onScheduled?: (task: Promise<void>) => void,
 ): Promise<DashboardResponse> {
   if (session.ownerOrgs.length === 0) return json(403, { error: "forbidden" });
   if (deps.exports === undefined) {
@@ -182,7 +183,7 @@ export async function requestExport(
     requestedBy: session.login,
     expiresAt,
   });
-  await deps.exports.schedule(job.id);
+  await deps.exports.schedule(job.id, onScheduled);
   return json(202, { export: publicExportView(job) });
 }
 

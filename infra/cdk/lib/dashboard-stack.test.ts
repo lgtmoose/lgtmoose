@@ -453,9 +453,14 @@ describe("DashboardStack", () => {
           Variables: Match.objectLike({
             ALLOWED_ORGS: "",
             MULTI_TENANT: "true",
+            ARTIFACT_KMS_KEY_ID: Match.anyValue(),
           }),
         },
       });
+      const customPolicies = JSON.stringify(customTemplate.findResources("AWS::IAM::Policy"));
+      expect(customPolicies).toContain("tenants/*/exports/*");
+      expect(customPolicies).toContain("s3:PutObject*");
+      expect(customPolicies).toContain("kms:GenerateDataKey*");
       customTemplate.hasResourceProperties("AWS::CloudFront::Distribution", {
         DistributionConfig: Match.objectLike({
           Aliases: ["app.lgtmoose.dev"],

@@ -283,9 +283,12 @@ export function s3TenantExports(
     },
     async presignDownload(s3Key, requestedExpiry = DEFAULT_EXPORT_URL_EXPIRES_SECONDS) {
       const scopedKey = scopeArtifactKey(tenantId, s3Key);
+      const safeExpiry = Number.isFinite(requestedExpiry)
+        ? requestedExpiry
+        : DEFAULT_EXPORT_URL_EXPIRES_SECONDS;
       const bounded = Math.min(
         MAX_EXPORT_URL_EXPIRES_SECONDS,
-        Math.max(MIN_EXPORT_URL_EXPIRES_SECONDS, Math.floor(requestedExpiry)),
+        Math.max(MIN_EXPORT_URL_EXPIRES_SECONDS, Math.floor(safeExpiry)),
       );
       const signFn = options.signUrl ?? getSignedUrl;
       const url = await signFn(client, new GetObjectCommand({ Bucket: bucket, Key: scopedKey }), {

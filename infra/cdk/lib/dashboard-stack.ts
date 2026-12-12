@@ -208,6 +208,9 @@ export class DashboardStack extends Stack {
         ORIGIN_PARAMETER_NAME,
         ALLOWED_ORGS: props.allowedOrgs.join(","),
         ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
+        ...(multiTenant && props.artifactEncryptionKey !== undefined
+          ? { ARTIFACT_KMS_KEY_ID: props.artifactEncryptionKey.keyArn }
+          : {}),
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
         // The spend caps, for the Usage page (NIC-1079).
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
@@ -240,14 +243,22 @@ export class DashboardStack extends Stack {
             props.artifactBucket.bucketArn,
             props.artifactBucket.arnForObjects(tenantPattern(FEEDBACK_REPORT_KEY)),
             props.artifactBucket.arnForObjects(tenantPattern(VERIFY_PLAN_KEY_PATTERN)),
+            props.artifactBucket.arnForObjects(tenantPattern("exports/*")),
           ],
+        }),
+      );
+      this.apiFunction.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["s3:PutObject*"],
+          resources: [props.artifactBucket.arnForObjects(tenantPattern("exports/*"))],
         }),
       );
       if (props.artifactEncryptionKey !== undefined) {
         this.apiFunction.addToRolePolicy(
           new PolicyStatement({
             effect: Effect.ALLOW,
-            actions: ["kms:Decrypt", "kms:DescribeKey"],
+            actions: ["kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey"],
             resources: [props.artifactEncryptionKey.keyArn],
             conditions: { Null: { [`kms:EncryptionContext:${TENANT_PRINCIPAL_TAG}`]: "false" } },
           }),
