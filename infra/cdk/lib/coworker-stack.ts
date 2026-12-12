@@ -70,6 +70,8 @@ const ADMIN_ROUTES = {
   callback: "/admin/callback",
   signOut: "/admin/sign-out",
   exportCsv: "/admin/export",
+  pause: "/admin/pause",
+  resume: "/admin/resume",
 } as const;
 /** The coworker's own migrations (the turn queue's tables), apart from the reviewer's. */
 export const COWORKER_MIGRATIONS_DIR = join(REPO_ROOT, "apps/coworker/migrations");
@@ -468,7 +470,12 @@ export class CoworkerStack extends Stack {
     for (const path of [ADMIN_ROUTES.page, ADMIN_ROUTES.signIn, ADMIN_ROUTES.callback]) {
       api.addRoutes({ path, methods: [HttpMethod.GET], integration });
     }
-    for (const path of [ADMIN_ROUTES.signOut, ADMIN_ROUTES.exportCsv]) {
+    for (const path of [
+      ADMIN_ROUTES.signOut,
+      ADMIN_ROUTES.exportCsv,
+      ADMIN_ROUTES.pause,
+      ADMIN_ROUTES.resume,
+    ]) {
       api.addRoutes({ path, methods: [HttpMethod.POST], integration });
     }
     new CfnOutput(this, "SlackEventsUrl", {

@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { errorText } from "../deployed.js";
 import type { DaySpend, SpendReport } from "../model/index.js";
+import type { PauseState, PauseSwitch } from "../pause/index.js";
 import {
   clearCookie,
   escapeHtml,
@@ -28,6 +29,8 @@ export const ADMIN_ROUTES = {
   callback: "/admin/callback",
   signOut: "/admin/sign-out",
   exportCsv: "/admin/export",
+  pause: "/admin/pause",
+  resume: "/admin/resume",
 } as const;
 
 /** How long a session lasts before signing in again. */
@@ -68,6 +71,8 @@ export interface AdminDeps {
   readonly dailySpend: () => Promise<readonly DaySpend[]>;
   /** Queues the month's CSV for this admin, sent by DM (NIC-1635). */
   readonly requestSpendExport: (userId: string) => Promise<void>;
+  /** The kill switch, the same one `/coworker pause` turns on (NIC-1662). */
+  readonly pauseSwitch: PauseSwitch;
 }
 
 const SessionSchema = z.object({ userId: z.string(), exp: z.number() });
@@ -80,8 +85,9 @@ const SignInSchema = z.object({ state: z.string(), nonce: z.string(), exp: z.num
  * expiry; signing out clears it in that browser only, and the cookie stops working after
  * `SESSION_HOURS` either way.
  *
- * The page shows the month's spend (`usageHtml`). Its one form that changes something, the CSV
- * export, is a POST that only the session cookie authorizes; SameSite=Lax keeps other sites'
+ * The page shows whether the coworker is paused, with a button to pause or resume it (NIC-1662),
+ * and the month's spend (`usageHtml`). Its forms that change something (pause, resume and the CSV
+ * export) are POSTs that only the session cookie authorizes; SameSite=Lax keeps other sites'
  * forms from sending that cookie.
  */
 export async function handleAdmin(request: AdminRequest, deps: AdminDeps): Promise<AdminResponse> {
@@ -95,6 +101,10 @@ export async function handleAdmin(request: AdminRequest, deps: AdminDeps): Promi
       return finishSignIn(request, deps);
     case `POST ${ADMIN_ROUTES.exportCsv}`:
       return exportCsv(request, deps);
+    case `POST ${ADMIN_ROUTES.pause}`:
+      return setPaused(request, deps, true);
+    case `POST ${ADMIN_ROUTES.resume}`:
+      return setPaused(request, deps, false);
     case `POST ${ADMIN_ROUTES.signOut}`:
       return page(200, "Signed out", "<p>You're signed out.</p>" + signInLink(), [
         clearCookie(SESSION_COOKIE),
@@ -117,21 +127,70 @@ async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminRe
   if (!deps.admins.has(userId)) return refused(userId, [clearCookie(SESSION_COOKIE)]);
   let report: SpendReport;
   let days: readonly DaySpend[];
+  let paused: PauseState | undefined;
   try {
-    [report, days] = await Promise.all([deps.spendReport(10), deps.dailySpend()]);
+    [report, days, paused] = await Promise.all([
+      deps.spendReport(10),
+      deps.dailySpend(),
+      deps.pauseSwitch.state(),
+    ]);
   } catch (error) {
-    console.error("coworker: the admin page couldn't read the spend", errorText(error));
-    return page(500, "Coworker usage", "<p>The spend couldn't be read. Try again shortly.</p>");
+    console.error(
+      "coworker: the admin page couldn't read the spend or the switch",
+      errorText(error),
+    );
+    return page(
+      500,
+      "Coworker usage",
+      "<p>The spend or the switch couldn't be read. Try again shortly.</p>",
+    );
   }
-  const notice =
-    request.query.get("export") === "queued"
-      ? "<p><strong>This month's CSV is on its way to you in Slack.</strong></p>"
-      : "";
+  const notice = NOTICES[request.query.get("done") ?? ""] ?? "";
   return page(
     200,
     "Coworker usage",
-    `<p>Signed in as <code>${escapeHtml(userId)}</code>.</p>${notice}${usageHtml({ report, days, capUsd: deps.capUsd }, exportForm())}${signOutForm()}`,
+    `<p>Signed in as <code>${escapeHtml(userId)}</code>.</p>${notice}${switchHtml(paused)}${usageHtml({ report, days, capUsd: deps.capUsd }, exportForm())}${signOutForm()}`,
   );
+}
+
+/** What the page says after a form, by the `done` it redirects with. */
+const NOTICES: Readonly<Record<string, string>> = {
+  export: "<p><strong>This month's CSV is on its way to you in Slack.</strong></p>",
+  paused:
+    "<p><strong>Paused. The coworker starts no new turn anywhere until an admin resumes it. Turns already running finish.</strong></p>",
+  "already-paused": "<p><strong>The coworker was already paused.</strong></p>",
+  resumed: "<p><strong>Resumed. The coworker is answering again.</strong></p>",
+  "not-paused": "<p><strong>The coworker wasn't paused, so nothing changed.</strong></p>",
+};
+
+/** The kill switch's state and the one button that flips it. */
+function switchHtml(paused: PauseState | undefined): string {
+  if (paused === undefined) {
+    return `<h2>Answering</h2><p>The coworker is answering. Pausing it stops every new turn, everywhere, until an admin resumes it.</p><form method="post" action="${ADMIN_ROUTES.pause}"><button type="submit">Pause the coworker</button></form>`;
+  }
+  return `<h2>Paused</h2><p>Paused by <code>${escapeHtml(paused.pausedBy)}</code> at ${escapeHtml(paused.pausedAt.toISOString())}. Anyone who asks is told it is paused.</p><form method="post" action="${ADMIN_ROUTES.resume}"><button type="submit">Resume the coworker</button></form>`;
+}
+
+async function setPaused(
+  request: AdminRequest,
+  deps: AdminDeps,
+  pause: boolean,
+): Promise<AdminResponse> {
+  const userId = sessionUser(request, deps);
+  if (userId === undefined) return redirect(ADMIN_ROUTES.signIn, [], 303);
+  if (!deps.admins.has(userId)) return refused(userId, [clearCookie(SESSION_COOKIE)]);
+  let done: string;
+  try {
+    if (pause) {
+      done = (await deps.pauseSwitch.pause(userId)) ? "paused" : "already-paused";
+    } else {
+      done = (await deps.pauseSwitch.resume()) ? "resumed" : "not-paused";
+    }
+  } catch (error) {
+    console.error("coworker: the admin page couldn't change the kill switch", errorText(error));
+    return page(500, "Coworker usage", "<p>The switch couldn't be changed. Try again shortly.</p>");
+  }
+  return redirect(`${ADMIN_ROUTES.page}?done=${done}`, [], 303);
 }
 
 async function exportCsv(request: AdminRequest, deps: AdminDeps): Promise<AdminResponse> {
@@ -144,7 +203,7 @@ async function exportCsv(request: AdminRequest, deps: AdminDeps): Promise<AdminR
     console.error("coworker: the admin page couldn't queue a spend export", errorText(error));
     return page(500, "Coworker usage", "<p>The CSV couldn't be requested. Try again shortly.</p>");
   }
-  return redirect(`${ADMIN_ROUTES.page}?export=queued`, [], 303);
+  return redirect(`${ADMIN_ROUTES.page}?done=export`, [], 303);
 }
 
 function startSignIn(request: AdminRequest, deps: AdminDeps): AdminResponse {

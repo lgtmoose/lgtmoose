@@ -17,6 +17,7 @@ import {
   signInCookieName,
 } from "./http.js";
 import type { DaySpend, SpendReport } from "../model/index.js";
+import type { PauseState, PauseSwitch } from "../pause/index.js";
 import { SignInError, type SignedInPerson } from "./slack-sign-in.js";
 
 const ORIGIN = "https://chat.example.com";
@@ -51,8 +52,31 @@ function deps(overrides: Partial<AdminDeps> = {}): AdminDeps {
     spendReport: async () => REPORT,
     dailySpend: async () => DAYS,
     requestSpendExport: async () => undefined,
+    pauseSwitch: switchFake().pauseSwitch,
     ...overrides,
   };
+}
+
+/** A kill switch in memory, recording each change. */
+function switchFake(initial?: PauseState) {
+  let state = initial;
+  const changes: string[] = [];
+  const pauseSwitch: PauseSwitch = {
+    state: async () => state,
+    pause: async (userId) => {
+      changes.push(`pause ${userId}`);
+      if (state !== undefined) return false;
+      state = { pausedBy: userId, pausedAt: NOW };
+      return true;
+    },
+    resume: async () => {
+      changes.push("resume");
+      const was = state !== undefined;
+      state = undefined;
+      return was;
+    },
+  };
+  return { pauseSwitch, changes, state: () => state };
 }
 
 function request(
@@ -346,7 +370,7 @@ describe("handleAdmin", () => {
         }),
       );
       expect(response.status).toBe(500);
-      expect(response.body).toContain("The spend couldn't be read.");
+      expect(response.body).toContain("The spend or the switch couldn't be read.");
       expect(response.body).not.toContain("connection refused");
     });
 
@@ -367,9 +391,9 @@ describe("handleAdmin", () => {
       );
       expect(requestSpendExport).toHaveBeenCalledWith("U0ADMIN");
       expect(response.status).toBe(303);
-      expect(response.headers.location).toBe(`${ADMIN_ROUTES.page}?export=queued`);
+      expect(response.headers.location).toBe(`${ADMIN_ROUTES.page}?done=export`);
       const shown = await handleAdmin(
-        request("GET", ADMIN_ROUTES.page, session("U0ADMIN"), "export=queued"),
+        request("GET", ADMIN_ROUTES.page, session("U0ADMIN"), "done=export"),
         deps(),
       );
       expect(shown.body).toContain("on its way to you in Slack");
@@ -410,6 +434,100 @@ describe("handleAdmin", () => {
         deps(),
       );
       expect(response.status).toBe(404);
+    });
+  });
+
+  describe("the kill switch (NIC-1662)", () => {
+    it("shows the coworker answering, with a button to pause it", async () => {
+      const response = await handleAdmin(
+        request("GET", ADMIN_ROUTES.page, session("U0ADMIN")),
+        deps(),
+      );
+      expect(response.body).toContain("<h2>Answering</h2>");
+      expect(response.body).toContain(`action="${ADMIN_ROUTES.pause}"`);
+      expect(response.body).not.toContain(`action="${ADMIN_ROUTES.resume}"`);
+    });
+
+    it("pauses and resumes for the signed-in admin, and shows who paused it", async () => {
+      const fake = switchFake();
+      const d = deps({ pauseSwitch: fake.pauseSwitch });
+      const post = async (path: string) =>
+        handleAdmin(request("POST", path, session("U0ADMIN")), d);
+
+      const paused = await post(ADMIN_ROUTES.pause);
+      expect(paused.status).toBe(303);
+      expect(paused.headers.location).toBe(`${ADMIN_ROUTES.page}?done=paused`);
+      const shown = await handleAdmin(
+        request("GET", ADMIN_ROUTES.page, session("U0ADMIN"), "done=paused"),
+        d,
+      );
+      expect(shown.body).toContain("<h2>Paused</h2>");
+      expect(shown.body).toContain("Paused by <code>U0ADMIN</code> at 2026-12-01T12:00:00.000Z");
+      expect(shown.body).toContain("starts no new turn anywhere");
+      expect(shown.body).toContain(`action="${ADMIN_ROUTES.resume}"`);
+      expect(shown.body).not.toContain(`action="${ADMIN_ROUTES.pause}"`);
+
+      expect((await post(ADMIN_ROUTES.pause)).headers.location).toBe(
+        `${ADMIN_ROUTES.page}?done=already-paused`,
+      );
+      expect((await post(ADMIN_ROUTES.resume)).headers.location).toBe(
+        `${ADMIN_ROUTES.page}?done=resumed`,
+      );
+      expect((await post(ADMIN_ROUTES.resume)).headers.location).toBe(
+        `${ADMIN_ROUTES.page}?done=not-paused`,
+      );
+      expect(fake.changes).toEqual(["pause U0ADMIN", "pause U0ADMIN", "resume", "resume"]);
+      expect(fake.state()).toBeUndefined();
+    });
+
+    it("escapes who paused it", async () => {
+      const fake = switchFake({ pausedBy: "U<b>", pausedAt: NOW });
+      const response = await handleAdmin(
+        request("GET", ADMIN_ROUTES.page, session("U0ADMIN")),
+        deps({ pauseSwitch: fake.pauseSwitch }),
+      );
+      expect(response.body).toContain("<code>U&lt;b&gt;</code>");
+    });
+
+    it("changes nothing without a session, for someone who isn't an admin, or with a GET", async () => {
+      const fake = switchFake();
+      const d = deps({ pauseSwitch: fake.pauseSwitch });
+      for (const path of [ADMIN_ROUTES.pause, ADMIN_ROUTES.resume]) {
+        const unsigned = await handleAdmin(request("POST", path), d);
+        expect(unsigned.status).toBe(303);
+        expect(unsigned.headers.location).toBe(ADMIN_ROUTES.signIn);
+        expect((await handleAdmin(request("POST", path, session("U0BEN")), d)).status).toBe(403);
+        expect((await handleAdmin(request("GET", path, session("U0ADMIN")), d)).status).toBe(404);
+      }
+      expect(fake.changes).toEqual([]);
+    });
+
+    it("says the switch couldn't be changed or read when the database fails", async () => {
+      const broken: PauseSwitch = {
+        state: async () => {
+          throw new Error("connection refused");
+        },
+        pause: async () => {
+          throw new Error("connection refused");
+        },
+        resume: async () => {
+          throw new Error("connection refused");
+        },
+      };
+      const changed = await handleAdmin(
+        request("POST", ADMIN_ROUTES.pause, session("U0ADMIN")),
+        deps({ pauseSwitch: broken }),
+      );
+      expect(changed.status).toBe(500);
+      expect(changed.body).toContain("couldn't be changed");
+      expect(changed.body).not.toContain("connection refused");
+      const shown = await handleAdmin(
+        request("GET", ADMIN_ROUTES.page, session("U0ADMIN")),
+        deps({ pauseSwitch: broken }),
+      );
+      expect(shown.status).toBe(500);
+      expect(shown.body).toContain("couldn't be read");
+      expect(shown.body).not.toContain("connection refused");
     });
   });
 });
