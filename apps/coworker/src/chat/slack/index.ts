@@ -51,4 +51,5 @@ export {
   type SlackUser,
   type SlackUsers,
   type SlackUsersOptions,
+  UnsupportedInstallError,
 } from "./users.js";
