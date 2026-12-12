@@ -8,7 +8,7 @@ import type {
   OrgSettingsRepositoryItem,
   OrgSettingsState,
 } from "../types.js";
-import { Badge, Button, Card, Select, TextField } from "../ui/kit.js";
+import { Badge, Button, Card, Select, Switch, TextField } from "../ui/kit.js";
 
 /**
  * Owner-only Cloud Organization Settings sections (`NIC-1566`), mounted inside Settings in
@@ -71,6 +71,9 @@ export function OrgSettingsSections({
   const [overageCapUsd, setOverageCapUsd] = useState(() =>
     initial?.spend.overageCapUsd === undefined ? "" : String(initial.spend.overageCapUsd),
   );
+  const [overageEnabled, setOverageEnabled] = useState(
+    () => initial?.spend.overageEnabled === true,
+  );
   const [busyKey, setBusyKey] = useState<string | undefined>();
   const [repoMsg, setRepoMsg] = useState("");
   const [packMsg, setPackMsg] = useState("");
@@ -90,6 +93,7 @@ export function OrgSettingsSections({
     setOverageCapUsd(
       next.spend.overageCapUsd === undefined ? "" : String(next.spend.overageCapUsd),
     );
+    setOverageEnabled(next.spend.overageEnabled === true);
   }
 
   if (loadError !== undefined) {
@@ -215,6 +219,7 @@ export function OrgSettingsSections({
         monthlyUsd: monthly,
         perRepoMonthlyUsd: perRepo,
         overageCapUsd: overage,
+        overageEnabled,
       });
       if (res.status >= 400) {
         setSpendMsg(responseError(res.status, res.body, "Could not update spend caps"));
@@ -425,9 +430,22 @@ export function OrgSettingsSections({
       <Card
         id="settings-org-spend"
         title="Spend & overage caps"
-        description="Set monthly, per-repository, and overage USD guardrails for this organization."
+        description={`Set monthly, per-repository, and opt-in pay-as-you-go overage USD guardrails ($${state.spend.overageUnitPriceUsd.toFixed(2)}/unit).`}
       >
         <div className="org-stack">
+          <div className="byo-form__row">
+            <Switch
+              label="Allow pay-as-you-go overage"
+              checked={overageEnabled}
+              disabled={busyKey !== undefined}
+              onChange={(checked) => setOverageEnabled(checked)}
+            />
+            <span className="muted">
+              {overageEnabled
+                ? "Reviews past your included monthly/burst allowance continue up to your hard monthly overage cap."
+                : "Off by default: reviews pause in the priority queue when included monthly or working-day burst allowance runs out."}
+            </span>
+          </div>
           <div className="org-caps-grid">
             <div className="byo-form__row">
               <label htmlFor="org-monthly-cap" className="byo-form__label">

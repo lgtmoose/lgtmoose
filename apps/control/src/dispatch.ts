@@ -276,6 +276,8 @@ export interface DispatchedExecution {
   merged?: Carried;
   /** Normalized review units reserved from the tenant pool for this execution (`NIC-1565`). */
   poolReservedUnits?: number;
+  /** Opt-in overage review units reserved from the tenant pool for this execution (`NIC-1571`). */
+  poolOverageUnits?: number;
   /** Billing period (`YYYY-MM`) of the tenant pool reservation (`NIC-1565`). */
   poolBillingPeriod?: string;
 }
@@ -508,6 +510,7 @@ async function startExecution(
   };
 
   let reservedUnits: number | undefined;
+  let overageReservedUnits: number | undefined;
   let billingPeriod: string | undefined;
   if (deps.priorityQueue !== undefined && job.tenantId !== undefined) {
     const existingStatus = await deps.executions.status(executionArn);
@@ -534,6 +537,7 @@ async function startExecution(
       return { started: false, executionArn, queued: admission };
     }
     reservedUnits = admission.reservedUnits;
+    overageReservedUnits = admission.overageReservedUnits;
     billingPeriod = admission.billingPeriod;
   }
 
@@ -544,12 +548,17 @@ async function startExecution(
       headSha: job.headSha,
       eventAt,
       ...(reservedUnits === undefined ? {} : { poolReservedUnits: reservedUnits }),
+      ...(overageReservedUnits === undefined ? {} : { poolOverageUnits: overageReservedUnits }),
       ...(billingPeriod === undefined ? {} : { poolBillingPeriod: billingPeriod }),
       ...(asksFor(request) ? { request } : {}),
     });
     recorded = true;
     const { started } = await deps.executions.start(name, payload);
-    if (!started && reservedUnits !== undefined && job.tenantId !== undefined) {
+    if (
+      !started &&
+      (reservedUnits !== undefined || overageReservedUnits !== undefined) &&
+      job.tenantId !== undefined
+    ) {
       const running =
         (await deps.executions.status(executionArn).catch(() => undefined)) === "RUNNING";
       if (deps.priorityQueue?.releaseReservation !== undefined) {
@@ -557,7 +566,8 @@ async function startExecution(
           .releaseReservation({
             tenantId: job.tenantId,
             ...(running ? {} : { executionArn }),
-            reservedUnits,
+            reservedUnits: reservedUnits ?? 0,
+            ...(overageReservedUnits === undefined ? {} : { overageReservedUnits }),
             ...(billingPeriod === undefined ? {} : { billingPeriod }),
           })
           .catch(() => undefined);
@@ -569,7 +579,7 @@ async function startExecution(
     return { started, executionArn };
   } catch (error) {
     if (
-      reservedUnits !== undefined &&
+      (reservedUnits !== undefined || overageReservedUnits !== undefined) &&
       job.tenantId !== undefined &&
       deps.priorityQueue?.releaseReservation !== undefined
     ) {
@@ -577,12 +587,13 @@ async function startExecution(
         .releaseReservation({
           tenantId: job.tenantId,
           ...(recorded ? { executionArn } : {}),
-          reservedUnits,
+          reservedUnits: reservedUnits ?? 0,
+          ...(overageReservedUnits === undefined ? {} : { overageReservedUnits }),
           ...(billingPeriod === undefined ? {} : { billingPeriod }),
         })
         .catch(() => undefined);
     }
-    if (recorded && reservedUnits !== undefined) {
+    if (recorded && (reservedUnits !== undefined || overageReservedUnits !== undefined)) {
       await deps.store.markStopped(executionArn).catch(() => undefined);
     }
     throw error;

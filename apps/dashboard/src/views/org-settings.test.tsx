@@ -30,7 +30,12 @@ function makeOrg(overrides: Partial<OrgSettingsState> = {}): OrgSettingsState {
     tickets: {
       linear: { configured: false, status: "none", teamKeys: [] },
     },
-    spend: { monthlyUsd: 150, perRepoMonthlyUsd: 50 },
+    spend: {
+      monthlyUsd: 150,
+      perRepoMonthlyUsd: 50,
+      overageEnabled: false,
+      overageUnitPriceUsd: 0.25,
+    },
     members: [
       {
         id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -81,7 +86,13 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     });
     const afterSpend = makeOrg({
       ...afterLinear,
-      spend: { monthlyUsd: 300, perRepoMonthlyUsd: 75, overageCapUsd: 100 },
+      spend: {
+        monthlyUsd: 300,
+        perRepoMonthlyUsd: 75,
+        overageCapUsd: 100,
+        overageEnabled: true,
+        overageUnitPriceUsd: 0.25,
+      },
     });
     const afterLinearRemove = makeOrg({
       ...afterSpend,
@@ -132,7 +143,8 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
     expect(await screen.findByText("lin_api_...9876")).toBeTruthy();
     expect((screen.getByLabelText("Linear API key") as HTMLInputElement).value).toBe("");
 
-    // Update spend & overage caps.
+    // Enable pay-as-you-go overage and update spend & overage caps.
+    fireEvent.click(screen.getByRole("switch", { name: "Allow pay-as-you-go overage" }));
     fireEvent.change(screen.getByLabelText("Monthly spend cap (USD)"), {
       target: { value: "300" },
     });

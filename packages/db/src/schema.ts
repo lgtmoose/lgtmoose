@@ -894,6 +894,8 @@ export const dispatchedExecutions = pgTable(
     mergedRequest: jsonb("merged_request"),
     /** Normalized review units reserved from `tenant_pool_allowances` for this execution (`NIC-1565`). */
     poolReservedUnits: numeric("pool_reserved_units", { precision: 12, scale: 4 }),
+    /** Opt-in overage review units reserved from `tenant_pool_allowances` for this execution (`NIC-1571`). */
+    poolOverageUnits: numeric("pool_overage_units", { precision: 12, scale: 4 }),
     /** Billing period (`YYYY-MM`) from which `poolReservedUnits` was debited (`NIC-1565`). */
     poolBillingPeriod: text("pool_billing_period"),
     /** Idempotency timestamp ensuring this execution's pool reservation is settled/released once (`NIC-1565`). */
@@ -1551,6 +1553,16 @@ export const tenantPoolAllowances = pgTable(
     maxConcurrentRuns: integer("max_concurrent_runs").notNull().default(4),
     perRepoDailyLimit: numeric("per_repo_daily_limit", { precision: 12, scale: 4 }),
     perPersonDailyLimit: numeric("per_person_daily_limit", { precision: 12, scale: 4 }),
+    /** Opt-in pay-as-you-go overage toggle (`NIC-1571`, strictly false by default). */
+    overageEnabled: boolean("overage_enabled").notNull().default(false),
+    /** Hard monthly overage review-unit cap derived from admin `overageCapUsd` (`NIC-1571`). */
+    overageUnitsCap: numeric("overage_units_cap", { precision: 12, scale: 4 }),
+    overageUnitsUsed: numeric("overage_units_used", { precision: 12, scale: 4 })
+      .notNull()
+      .default("0"),
+    overageUnitsReserved: numeric("overage_units_reserved", { precision: 12, scale: 4 })
+      .notNull()
+      .default("0"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

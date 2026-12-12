@@ -1,4 +1,11 @@
-import { getBillingPeriodKey, isBotLogin, normalizeContributorLogin } from "@lgtmoose/config";
+import {
+  DEFAULT_OVERAGE_UNIT_PRICE_USD,
+  getBillingPeriodKey,
+  isBotLogin,
+  normalizeContributorLogin,
+  overageUnitsFromCapUsd,
+  overageUsdFromUnits,
+} from "@lgtmoose/config";
 import { and, asc, eq, gt, inArray, isNotNull, isNull, ne, notLike, or, sql } from "drizzle-orm";
 import {
   DEFAULT_TENANT_ID,
@@ -6,6 +13,7 @@ import {
   priorityReviewQueue,
   pullRequests,
   reviewRuns,
+  tenantByoCredentials,
   tenantPoolAllowances,
   tenantPoolSubUsage,
   tenants,
@@ -36,13 +44,18 @@ export interface PoolAllowanceConfig {
   maxConcurrentRuns: number;
   perRepoDailyLimit?: number | undefined;
   perPersonDailyLimit?: number | undefined;
+  overageEnabled: boolean;
+  overageCapUsd?: number | undefined;
+  overageUnitsCap?: number | undefined;
 }
 
 /**
  * Plan defaults for Cloud pooled org allowances & working-day burst buckets (`NIC-1565`).
  * `tenants.limits` can override any field per tenant.
  */
-export const DEFAULT_POOL_ALLOWANCES: Readonly<Record<TenantPlan, PoolAllowanceConfig>> = {
+export const DEFAULT_POOL_ALLOWANCES: Readonly<
+  Record<TenantPlan, Omit<PoolAllowanceConfig, "overageEnabled">>
+> = {
   trial: {
     monthlyUnitsLimit: 50,
     burstBucketCapacity: 15,
@@ -86,6 +99,7 @@ export const DEFAULT_POOL_ALLOWANCES: Readonly<Record<TenantPlan, PoolAllowanceC
 export type PoolDeferralReason =
   | "monthly_exhausted"
   | "burst_exhausted"
+  | "overage_cap_reached"
   | "concurrency_full"
   | "repo_daily_limit"
   | "person_daily_limit";
@@ -109,7 +123,7 @@ function validPositiveInt(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-/** Resolves effective pooled org allowance, burst capacity, concurrency, and sub-limits. */
+/** Resolves effective pooled org allowance, burst capacity, concurrency, sub-limits, and opt-in overage cap. */
 export function resolvePoolAllowanceConfig(
   plan: TenantPlan,
   limits: Readonly<Record<string, unknown>> = {},
@@ -122,10 +136,20 @@ export function resolvePoolAllowanceConfig(
   const perRepoDailyLimit = validPositiveOrZero(limits.perRepoDailyLimit) ?? base.perRepoDailyLimit;
   const perPersonDailyLimit =
     validPositiveOrZero(limits.perPersonDailyLimit) ?? base.perPersonDailyLimit;
+  const overageEnabled = limits.overageEnabled === true;
+  const overageCapUsd = validPositiveOrZero(limits.overageCapUsd);
+  const explicitUnitsCap = validPositiveOrZero(limits.overageUnitsCap);
+  let overageUnitsCap = explicitUnitsCap;
+  if (overageUnitsCap === undefined && overageCapUsd !== undefined) {
+    overageUnitsCap = overageUnitsFromCapUsd(overageCapUsd, DEFAULT_OVERAGE_UNIT_PRICE_USD);
+  }
   return {
     monthlyUnitsLimit,
     burstBucketCapacity,
     maxConcurrentRuns,
+    overageEnabled,
+    ...(overageCapUsd === undefined ? {} : { overageCapUsd }),
+    ...(overageUnitsCap === undefined ? {} : { overageUnitsCap }),
     ...(perRepoDailyLimit === undefined ? {} : { perRepoDailyLimit }),
     ...(perPersonDailyLimit === undefined ? {} : { perPersonDailyLimit }),
   };
@@ -203,12 +227,22 @@ export interface PoolAllowanceSnapshot {
   activeRuns: number;
   perRepoDailyLimit?: number;
   perPersonDailyLimit?: number;
+  overageEnabled: boolean;
+  overageUnitsCap?: number;
+  overageUnitsUsed: number;
+  overageUnitsReserved: number;
+  overageUnitsRemaining?: number;
+  overageUsdUsed: number;
+  overageCapUsd?: number;
+  byoBypass?: boolean;
 }
 
 export type AcquirePoolSlotResult =
   | {
       acquired: true;
       reservedUnits: number;
+      overageReservedUnits: number;
+      byoBypass?: boolean;
       snapshot: PoolAllowanceSnapshot;
     }
   | {
@@ -227,7 +261,7 @@ async function readAllowanceConfigInTx(
     .where(eq(tenants.id, tenantId))
     .limit(1);
   if (tenantRow === undefined) {
-    return DEFAULT_POOL_ALLOWANCES.pro;
+    return { ...DEFAULT_POOL_ALLOWANCES.pro, overageEnabled: false };
   }
   return resolvePoolAllowanceConfig(tenantRow.plan, tenantRow.limits);
 }
@@ -266,6 +300,7 @@ function toSnapshot(
   effectiveBurst: number,
   effectiveBurstDay: string,
   activeRuns: number,
+  options: { byoBypass?: boolean; overageCapUsd?: number | undefined } = {},
 ): PoolAllowanceSnapshot {
   const monthlyUnitsLimit = roundUnits(Number(row.monthlyUnitsLimit));
   const monthlyUnitsUsed = roundUnits(Number(row.monthlyUnitsUsed));
@@ -273,6 +308,20 @@ function toSnapshot(
   const monthlyRemaining = roundUnits(
     Math.max(0, monthlyUnitsLimit - (monthlyUnitsUsed + monthlyUnitsReserved)),
   );
+  const overageEnabled = row.overageEnabled;
+  const overageUnitsCap =
+    row.overageUnitsCap === null ? undefined : roundUnits(Number(row.overageUnitsCap));
+  const overageUnitsUsed = roundUnits(Number(row.overageUnitsUsed));
+  const overageUnitsReserved = roundUnits(Number(row.overageUnitsReserved));
+  const overageUnitsRemaining =
+    overageUnitsCap === undefined
+      ? undefined
+      : roundUnits(Math.max(0, overageUnitsCap - overageUnitsUsed - overageUnitsReserved));
+  const capUsd =
+    options.overageCapUsd ??
+    (overageUnitsCap === undefined
+      ? undefined
+      : overageUsdFromUnits(overageUnitsCap, DEFAULT_OVERAGE_UNIT_PRICE_USD));
   return {
     billingPeriod: row.billingPeriod,
     monthlyUnitsLimit,
@@ -290,6 +339,14 @@ function toSnapshot(
     ...(row.perPersonDailyLimit === null
       ? {}
       : { perPersonDailyLimit: roundUnits(Number(row.perPersonDailyLimit)) }),
+    overageEnabled,
+    ...(overageUnitsCap === undefined ? {} : { overageUnitsCap }),
+    overageUnitsUsed,
+    overageUnitsReserved,
+    ...(overageUnitsRemaining === undefined ? {} : { overageUnitsRemaining }),
+    overageUsdUsed: overageUsdFromUnits(overageUnitsUsed, DEFAULT_OVERAGE_UNIT_PRICE_USD),
+    ...(capUsd === undefined ? {} : { overageCapUsd: capUsd }),
+    ...(options.byoBypass === true ? { byoBypass: true } : {}),
   };
 }
 
@@ -297,6 +354,8 @@ function toSnapshot(
  * Core atomic transactional debit inside an active `withTenant(db, tenantId, ...)` transaction.
  * Uses `SELECT ... FOR UPDATE` on `tenant_pool_allowances` (and `tenant_pool_sub_usage` when
  * configured) so concurrent dispatchers / queue drainers never race or overspend.
+ * Active BYO-key tenants (`tenant_byo_credentials.status = 'active'` or `bypassPoolAllowance`)
+ * bypass monthly/burst/overage limits while still honoring concurrency caps (`NIC-1083`).
  */
 export async function acquirePoolDispatchSlotInTx(
   tx: Database,
@@ -307,6 +366,7 @@ export async function acquirePoolDispatchSlotInTx(
     units: number;
     now?: Date;
     activeRunsOverride?: number;
+    bypassPoolAllowance?: boolean;
   },
 ): Promise<AcquirePoolSlotResult> {
   const now = input.now ?? new Date();
@@ -335,6 +395,11 @@ export async function acquirePoolDispatchSlotInTx(
         defaults.perRepoDailyLimit === undefined ? null : defaults.perRepoDailyLimit.toFixed(4),
       perPersonDailyLimit:
         defaults.perPersonDailyLimit === undefined ? null : defaults.perPersonDailyLimit.toFixed(4),
+      overageEnabled: defaults.overageEnabled,
+      overageUnitsCap:
+        defaults.overageUnitsCap === undefined ? null : defaults.overageUnitsCap.toFixed(4),
+      overageUnitsUsed: "0.0000",
+      overageUnitsReserved: "0.0000",
     })
     .onConflictDoNothing({
       target: [tenantPoolAllowances.tenantId, tenantPoolAllowances.billingPeriod],
@@ -383,28 +448,91 @@ export async function acquirePoolDispatchSlotInTx(
       .where(eq(tenantPoolAllowances.id, locked.id));
   };
 
-  if (monthlyRemaining < units) {
+  let byoBypass = input.bypassPoolAllowance === true;
+  if (!byoBypass) {
+    const [activeByo] = await tx
+      .select({ id: tenantByoCredentials.id })
+      .from(tenantByoCredentials)
+      .where(
+        and(
+          eq(tenantByoCredentials.tenantId, input.tenantId),
+          eq(tenantByoCredentials.status, "active"),
+        ),
+      )
+      .limit(1);
+    byoBypass = activeByo !== undefined;
+  }
+
+  if (byoBypass) {
+    if (activeRuns >= locked.maxConcurrentRuns) {
+      await persistRefillIfNeeded();
+      return {
+        acquired: false,
+        reason: "concurrency_full",
+        snapshot: toSnapshot(locked, burstAvailable, burstDay, activeRuns, {
+          byoBypass: true,
+          overageCapUsd: defaults.overageCapUsd,
+        }),
+      };
+    }
     await persistRefillIfNeeded();
     return {
-      acquired: false,
-      reason: "monthly_exhausted",
-      snapshot: toSnapshot(locked, burstAvailable, burstDay, activeRuns),
+      acquired: true,
+      reservedUnits: 0,
+      overageReservedUnits: 0,
+      byoBypass: true,
+      snapshot: toSnapshot(locked, burstAvailable, burstDay, activeRuns, {
+        byoBypass: true,
+        overageCapUsd: defaults.overageCapUsd,
+      }),
     };
   }
-  if (burstAvailable < units) {
-    await persistRefillIfNeeded();
-    return {
-      acquired: false,
-      reason: "burst_exhausted",
-      snapshot: toSnapshot(locked, burstAvailable, burstDay, activeRuns),
-    };
+
+  const includedRemaining = roundUnits(Math.min(monthlyRemaining, burstAvailable));
+  let poolUnitsToReserve = units;
+  let overageUnitsToReserve = 0;
+
+  if (units > includedRemaining) {
+    if (!locked.overageEnabled) {
+      await persistRefillIfNeeded();
+      return {
+        acquired: false,
+        reason: monthlyRemaining < units ? "monthly_exhausted" : "burst_exhausted",
+        snapshot: toSnapshot(locked, burstAvailable, burstDay, activeRuns, {
+          overageCapUsd: defaults.overageCapUsd,
+        }),
+      };
+    }
+    poolUnitsToReserve = roundUnits(Math.max(0, includedRemaining));
+    overageUnitsToReserve = roundUnits(units - poolUnitsToReserve);
+    const overageCap =
+      locked.overageUnitsCap === null ? undefined : roundUnits(Number(locked.overageUnitsCap));
+    const overageUsed = roundUnits(Number(locked.overageUnitsUsed));
+    const overageReserved = roundUnits(Number(locked.overageUnitsReserved));
+    if (
+      overageCap === undefined ||
+      overageCap <= 0 ||
+      roundUnits(overageUsed + overageReserved + overageUnitsToReserve) > overageCap
+    ) {
+      await persistRefillIfNeeded();
+      return {
+        acquired: false,
+        reason: "overage_cap_reached",
+        snapshot: toSnapshot(locked, burstAvailable, burstDay, activeRuns, {
+          overageCapUsd: defaults.overageCapUsd,
+        }),
+      };
+    }
   }
+
   if (activeRuns >= locked.maxConcurrentRuns) {
     await persistRefillIfNeeded();
     return {
       acquired: false,
       reason: "concurrency_full",
-      snapshot: toSnapshot(locked, burstAvailable, burstDay, activeRuns),
+      snapshot: toSnapshot(locked, burstAvailable, burstDay, activeRuns, {
+        overageCapUsd: defaults.overageCapUsd,
+      }),
     };
   }
 
@@ -463,7 +591,9 @@ export async function acquirePoolDispatchSlotInTx(
     return {
       acquired: false,
       reason: "repo_daily_limit",
-      snapshot: toSnapshot(locked, burstAvailable, burstDay, activeRuns),
+      snapshot: toSnapshot(locked, burstAvailable, burstDay, activeRuns, {
+        overageCapUsd: defaults.overageCapUsd,
+      }),
     };
   }
   if (
@@ -474,17 +604,22 @@ export async function acquirePoolDispatchSlotInTx(
     return {
       acquired: false,
       reason: "person_daily_limit",
-      snapshot: toSnapshot(locked, burstAvailable, burstDay, activeRuns),
+      snapshot: toSnapshot(locked, burstAvailable, burstDay, activeRuns, {
+        overageCapUsd: defaults.overageCapUsd,
+      }),
     };
   }
 
-  const nextReserved = roundUnits(monthlyReserved + units);
-  const nextBurstAvailable = roundUnits(burstAvailable - units);
+  const currentOverageReserved = roundUnits(Number(locked.overageUnitsReserved));
+  const nextReserved = roundUnits(monthlyReserved + poolUnitsToReserve);
+  const nextBurstAvailable = roundUnits(Math.max(0, burstAvailable - poolUnitsToReserve));
+  const nextOverageReserved = roundUnits(currentOverageReserved + overageUnitsToReserve);
   const [updated] = await tx
     .update(tenantPoolAllowances)
     .set({
       monthlyUnitsReserved: nextReserved.toFixed(4),
       burstBucketAvailable: nextBurstAvailable.toFixed(4),
+      overageUnitsReserved: nextOverageReserved.toFixed(4),
       burstDay,
       updatedAt: now,
     })
@@ -502,14 +637,17 @@ export async function acquirePoolDispatchSlotInTx(
 
   return {
     acquired: true,
-    reservedUnits: units,
-    snapshot: toSnapshot(updated ?? locked, nextBurstAvailable, burstDay, activeRuns),
+    reservedUnits: poolUnitsToReserve,
+    overageReservedUnits: overageUnitsToReserve,
+    snapshot: toSnapshot(updated ?? locked, nextBurstAvailable, burstDay, activeRuns, {
+      overageCapUsd: defaults.overageCapUsd,
+    }),
   };
 }
 
 /**
- * Atomically checks monthly allowance, working-day burst bucket, concurrent run limit, and
- * optional per-repo/per-person daily limits, debiting/reserving `units` when capacity allows.
+ * Atomically checks monthly allowance, working-day burst bucket, concurrent run limit, optional
+ * per-repo/per-person daily limits, and opt-in overage caps, debiting/reserving `units` when allowed.
  */
 export async function tryAcquirePoolDispatchSlot(
   db: Database,
@@ -520,6 +658,7 @@ export async function tryAcquirePoolDispatchSlot(
     units: number;
     now?: Date;
     activeRunsOverride?: number;
+    bypassPoolAllowance?: boolean;
   },
 ): Promise<AcquirePoolSlotResult> {
   const tenantId = input.tenantId ?? DEFAULT_TENANT_ID;
@@ -534,26 +673,37 @@ export async function tryAcquirePoolDispatchSlot(
       ...(input.activeRunsOverride === undefined
         ? {}
         : { activeRunsOverride: input.activeRunsOverride }),
+      ...(input.bypassPoolAllowance === undefined
+        ? {}
+        : { bypassPoolAllowance: input.bypassPoolAllowance }),
     }),
   );
 }
 
+export interface SettlePoolUnitsResult {
+  billingPeriod: string;
+  poolUnits: number;
+  overageUnits: number;
+}
+
 /**
- * Settles a previously reserved pool run (`reservedUnits` -> `actualUnits`), refunding any unused
- * reservation back into `burst_bucket_available` (capped at `burst_bucket_capacity`).
+ * Settles a previously reserved pool/overage run (`reservedUnits` + `overageReservedUnits` -> `actualUnits`),
+ * refunding unused pool reservation to `burst_bucket_available` and releasing unused overage reservation.
  */
 export async function settlePoolUnitsInTx(
   tx: Database,
   input: {
     tenantId: string;
     reservedUnits: number;
+    overageReservedUnits?: number | undefined;
     actualUnits: number;
     now: Date;
     billingPeriod?: string | undefined;
   },
-): Promise<void> {
+): Promise<SettlePoolUnitsResult> {
   const period = input.billingPeriod ?? getBillingPeriodKey(input.now);
-  const reserved = roundUnits(input.reservedUnits);
+  const poolReserved = roundUnits(input.reservedUnits);
+  const overageReserved = roundUnits(input.overageReservedUnits ?? 0);
   const actual = roundUnits(input.actualUnits);
   const [locked] = await tx
     .select()
@@ -565,25 +715,80 @@ export async function settlePoolUnitsInTx(
       ),
     )
     .for("update");
-  if (locked === undefined) return;
+  if (locked === undefined) {
+    return { billingPeriod: period, poolUnits: 0, overageUnits: 0 };
+  }
 
+  const monthlyLimit = roundUnits(Number(locked.monthlyUnitsLimit));
   const currentUsed = roundUnits(Number(locked.monthlyUnitsUsed));
   const currentReserved = roundUnits(Number(locked.monthlyUnitsReserved));
   const currentBurst = roundUnits(Number(locked.burstBucketAvailable));
   const burstCap = roundUnits(Number(locked.burstBucketCapacity));
-  const refund = Math.max(0, reserved - actual);
-  const extraOver = Math.max(0, actual - reserved);
-  const nextBurst = Math.min(burstCap, Math.max(0, roundUnits(currentBurst + refund - extraOver)));
+  const currentOverageUsed = roundUnits(Number(locked.overageUnitsUsed));
+  const currentOverageReserved = roundUnits(Number(locked.overageUnitsReserved));
+  const overageCap =
+    locked.overageUnitsCap === null ? undefined : roundUnits(Number(locked.overageUnitsCap));
+
+  if (overageReserved === 0 && !locked.overageEnabled) {
+    const refund = Math.max(0, poolReserved - actual);
+    const extraOver = Math.max(0, actual - poolReserved);
+    const nextBurst = Math.min(
+      burstCap,
+      Math.max(0, roundUnits(currentBurst + refund - extraOver)),
+    );
+    await tx
+      .update(tenantPoolAllowances)
+      .set({
+        monthlyUnitsUsed: roundUnits(currentUsed + actual).toFixed(4),
+        monthlyUnitsReserved: roundUnits(Math.max(0, currentReserved - poolReserved)).toFixed(4),
+        burstBucketAvailable: nextBurst.toFixed(4),
+        updatedAt: input.now,
+      })
+      .where(eq(tenantPoolAllowances.id, locked.id));
+    return { billingPeriod: period, poolUnits: actual, overageUnits: 0 };
+  }
+
+  const basePoolUsed = roundUnits(Math.min(actual, poolReserved));
+  const refundPool = roundUnits(Math.max(0, poolReserved - basePoolUsed));
+  const remainingActual = roundUnits(Math.max(0, actual - basePoolUsed));
+  const otherPoolReserved = roundUnits(Math.max(0, currentReserved - poolReserved));
+  const availablePoolRoom =
+    overageReserved === 0 && remainingActual > 0
+      ? Math.max(
+          0,
+          Math.min(
+            monthlyLimit - (currentUsed + basePoolUsed + otherPoolReserved),
+            currentBurst + refundPool,
+          ),
+        )
+      : 0;
+  const extraPoolUsed = roundUnits(Math.min(remainingActual, availablePoolRoom));
+  const totalPoolUsed = roundUnits(basePoolUsed + extraPoolUsed);
+  const neededOverage = roundUnits(Math.max(0, remainingActual - extraPoolUsed));
+  const otherOverageReserved = roundUnits(Math.max(0, currentOverageReserved - overageReserved));
+  const maxOverageAllowed =
+    overageCap === undefined
+      ? overageReserved
+      : roundUnits(Math.max(0, overageCap - (currentOverageUsed + otherOverageReserved)));
+  const actualOverage = roundUnits(Math.min(neededOverage, maxOverageAllowed));
+  const nextBurst = Math.min(
+    burstCap,
+    Math.max(0, roundUnits(currentBurst + refundPool - extraPoolUsed)),
+  );
 
   await tx
     .update(tenantPoolAllowances)
     .set({
-      monthlyUnitsUsed: roundUnits(currentUsed + actual).toFixed(4),
-      monthlyUnitsReserved: roundUnits(Math.max(0, currentReserved - reserved)).toFixed(4),
+      monthlyUnitsUsed: roundUnits(currentUsed + totalPoolUsed).toFixed(4),
+      monthlyUnitsReserved: otherPoolReserved.toFixed(4),
       burstBucketAvailable: nextBurst.toFixed(4),
+      overageUnitsUsed: roundUnits(currentOverageUsed + actualOverage).toFixed(4),
+      overageUnitsReserved: otherOverageReserved.toFixed(4),
       updatedAt: input.now,
     })
     .where(eq(tenantPoolAllowances.id, locked.id));
+
+  return { billingPeriod: period, poolUnits: totalPoolUsed, overageUnits: actualOverage };
 }
 
 /**
@@ -595,23 +800,88 @@ export async function settlePoolUnits(
   input: {
     tenantId?: string;
     reservedUnits: number;
+    overageReservedUnits?: number;
     actualUnits: number;
     now?: Date;
     billingPeriod?: string;
   },
-): Promise<void> {
+): Promise<SettlePoolUnitsResult> {
   const tenantId = input.tenantId ?? DEFAULT_TENANT_ID;
   assertTenantId(tenantId);
   const now = input.now ?? new Date();
-  await withTenant(db, tenantId, (tx) =>
+  return withTenant(db, tenantId, (tx) =>
     settlePoolUnitsInTx(tx, {
       tenantId,
       reservedUnits: input.reservedUnits,
+      ...(input.overageReservedUnits === undefined
+        ? {}
+        : { overageReservedUnits: input.overageReservedUnits }),
       actualUnits: input.actualUnits,
       now,
       ...(input.billingPeriod === undefined ? {} : { billingPeriod: input.billingPeriod }),
     }),
   );
+}
+
+export type SettleExecutionPoolResult =
+  | {
+      settled: true;
+      executionArn: string;
+      billingPeriod: string;
+      poolUnits: number;
+      overageUnits: number;
+    }
+  | { settled: false };
+
+/**
+ * Atomically claims and settles an execution's pool & overage reservation (`WHERE pool_settled_at IS NULL`)
+ * inside `tx`, returning exact settled pool & overage units for metering (`NIC-1571`).
+ */
+export async function settleExecutionPoolReservationDetailedInTx(
+  tx: Database,
+  input: {
+    tenantId: string;
+    executionArn: string;
+    actualUnits: number;
+    now?: Date;
+  },
+): Promise<SettleExecutionPoolResult> {
+  const now = input.now ?? new Date();
+  const [claimed] = await tx
+    .update(dispatchedExecutions)
+    .set({ poolSettledAt: now })
+    .where(
+      and(
+        eq(dispatchedExecutions.tenantId, input.tenantId),
+        eq(dispatchedExecutions.executionArn, input.executionArn),
+        or(
+          isNotNull(dispatchedExecutions.poolReservedUnits),
+          isNotNull(dispatchedExecutions.poolOverageUnits),
+        ),
+        isNull(dispatchedExecutions.poolSettledAt),
+      ),
+    )
+    .returning({
+      reservedUnits: dispatchedExecutions.poolReservedUnits,
+      overageUnits: dispatchedExecutions.poolOverageUnits,
+      billingPeriod: dispatchedExecutions.poolBillingPeriod,
+    });
+  if (claimed === undefined) return { settled: false };
+  const result = await settlePoolUnitsInTx(tx, {
+    tenantId: input.tenantId,
+    reservedUnits: claimed.reservedUnits === null ? 0 : Number(claimed.reservedUnits),
+    overageReservedUnits: claimed.overageUnits === null ? 0 : Number(claimed.overageUnits),
+    actualUnits: input.actualUnits,
+    now,
+    ...(claimed.billingPeriod === null ? {} : { billingPeriod: claimed.billingPeriod }),
+  });
+  return {
+    settled: true,
+    executionArn: input.executionArn,
+    billingPeriod: result.billingPeriod,
+    poolUnits: result.poolUnits,
+    overageUnits: result.overageUnits,
+  };
 }
 
 /**
@@ -628,31 +898,8 @@ export async function settleExecutionPoolReservationInTx(
     now?: Date;
   },
 ): Promise<boolean> {
-  const now = input.now ?? new Date();
-  const [claimed] = await tx
-    .update(dispatchedExecutions)
-    .set({ poolSettledAt: now })
-    .where(
-      and(
-        eq(dispatchedExecutions.tenantId, input.tenantId),
-        eq(dispatchedExecutions.executionArn, input.executionArn),
-        isNotNull(dispatchedExecutions.poolReservedUnits),
-        isNull(dispatchedExecutions.poolSettledAt),
-      ),
-    )
-    .returning({
-      reservedUnits: dispatchedExecutions.poolReservedUnits,
-      billingPeriod: dispatchedExecutions.poolBillingPeriod,
-    });
-  if (claimed === undefined || claimed.reservedUnits === null) return false;
-  await settlePoolUnitsInTx(tx, {
-    tenantId: input.tenantId,
-    reservedUnits: Number(claimed.reservedUnits),
-    actualUnits: input.actualUnits,
-    now,
-    ...(claimed.billingPeriod === null ? {} : { billingPeriod: claimed.billingPeriod }),
-  });
-  return true;
+  const result = await settleExecutionPoolReservationDetailedInTx(tx, input);
+  return result.settled;
 }
 
 /** Idempotently settles or releases an execution's pool reservation in its own tenant transaction. */
@@ -677,6 +924,52 @@ export async function settleExecutionPoolReservation(
   );
 }
 
+/** Idempotently settles a `review_runs` row's reservation inside `tx` with detailed pool/overage output. */
+export async function settleRunPoolReservationDetailedInTx(
+  tx: Database,
+  input: {
+    tenantId: string;
+    runId: string;
+    actualUnits: number;
+    now?: Date;
+  },
+): Promise<SettleExecutionPoolResult> {
+  const [run] = await tx
+    .select({ executionArn: reviewRuns.executionArn })
+    .from(reviewRuns)
+    .where(and(eq(reviewRuns.tenantId, input.tenantId), eq(reviewRuns.id, input.runId)))
+    .limit(1);
+  if (run?.executionArn === null || run?.executionArn === undefined) return { settled: false };
+  return settleExecutionPoolReservationDetailedInTx(tx, {
+    tenantId: input.tenantId,
+    executionArn: run.executionArn,
+    actualUnits: input.actualUnits,
+    ...(input.now === undefined ? {} : { now: input.now }),
+  });
+}
+
+/** Idempotently settles a `review_runs` row's reservation in its own tenant transaction with detailed output. */
+export async function settleRunPoolReservationDetailed(
+  db: Database,
+  input: {
+    tenantId?: string;
+    runId: string;
+    actualUnits: number;
+    now?: Date;
+  },
+): Promise<SettleExecutionPoolResult> {
+  const tenantId = input.tenantId ?? DEFAULT_TENANT_ID;
+  assertTenantId(tenantId);
+  return withTenant(db, tenantId, (tx) =>
+    settleRunPoolReservationDetailedInTx(tx, {
+      tenantId,
+      runId: input.runId,
+      actualUnits: input.actualUnits,
+      ...(input.now === undefined ? {} : { now: input.now }),
+    }),
+  );
+}
+
 /** Idempotently settles or releases a `review_runs` row's pool reservation inside `tx`. */
 export async function settleRunPoolReservationInTx(
   tx: Database,
@@ -687,18 +980,8 @@ export async function settleRunPoolReservationInTx(
     now?: Date;
   },
 ): Promise<boolean> {
-  const [run] = await tx
-    .select({ executionArn: reviewRuns.executionArn })
-    .from(reviewRuns)
-    .where(and(eq(reviewRuns.tenantId, input.tenantId), eq(reviewRuns.id, input.runId)))
-    .limit(1);
-  if (run?.executionArn === null || run?.executionArn === undefined) return false;
-  return settleExecutionPoolReservationInTx(tx, {
-    tenantId: input.tenantId,
-    executionArn: run.executionArn,
-    actualUnits: input.actualUnits,
-    ...(input.now === undefined ? {} : { now: input.now }),
-  });
+  const res = await settleRunPoolReservationDetailedInTx(tx, input);
+  return res.settled;
 }
 
 /** Idempotently settles or releases a `review_runs` row's pool reservation in its own tenant transaction. */
@@ -711,16 +994,8 @@ export async function settleRunPoolReservation(
     now?: Date;
   },
 ): Promise<boolean> {
-  const tenantId = input.tenantId ?? DEFAULT_TENANT_ID;
-  assertTenantId(tenantId);
-  return withTenant(db, tenantId, (tx) =>
-    settleRunPoolReservationInTx(tx, {
-      tenantId,
-      runId: input.runId,
-      actualUnits: input.actualUnits,
-      ...(input.now === undefined ? {} : { now: input.now }),
-    }),
-  );
+  const res = await settleRunPoolReservationDetailed(db, input);
+  return res.settled;
 }
 
 /** Releases a reserved slot cleanly when a run is canceled or superseded before execution. */
@@ -729,14 +1004,15 @@ export async function releasePoolUnits(
   input: {
     tenantId?: string;
     reservedUnits: number;
+    overageReservedUnits?: number;
     now?: Date;
     billingPeriod?: string;
   },
 ): Promise<void> {
-  return settlePoolUnits(db, { ...input, actualUnits: 0 });
+  await settlePoolUnits(db, { ...input, actualUnits: 0 });
 }
 
-/** Overrides or initializes a tenant's monthly allowance, burst bucket, concurrency, and sub-limits. */
+/** Overrides or initializes a tenant's monthly allowance, burst bucket, concurrency, overage, and sub-limits. */
 export async function upsertTenantPoolAllowance(
   db: Database,
   input: {
@@ -749,6 +1025,9 @@ export async function upsertTenantPoolAllowance(
     maxConcurrentRuns?: number;
     perRepoDailyLimit?: number | null;
     perPersonDailyLimit?: number | null;
+    overageEnabled?: boolean;
+    overageCapUsd?: number | null;
+    overageUnitsCap?: number | null;
   },
 ): Promise<TenantPoolAllowanceRow> {
   const tenantId = input.tenantId ?? DEFAULT_TENANT_ID;
@@ -757,6 +1036,16 @@ export async function upsertTenantPoolAllowance(
   const period = input.billingPeriod ?? getBillingPeriodKey(now);
   const burstDay = utcDateString(now);
   const available = input.burstBucketAvailable ?? input.burstBucketCapacity;
+  let computedOverageUnitsCap: string | null | undefined;
+  if (input.overageUnitsCap !== undefined) {
+    computedOverageUnitsCap =
+      input.overageUnitsCap === null ? null : roundUnits(input.overageUnitsCap).toFixed(4);
+  } else if (input.overageCapUsd !== undefined) {
+    computedOverageUnitsCap =
+      input.overageCapUsd === null
+        ? null
+        : overageUnitsFromCapUsd(input.overageCapUsd, DEFAULT_OVERAGE_UNIT_PRICE_USD).toFixed(4);
+  }
 
   return withTenant(db, tenantId, async (tx) => {
     const [row] = await tx
@@ -779,6 +1068,10 @@ export async function upsertTenantPoolAllowance(
           input.perPersonDailyLimit === undefined || input.perPersonDailyLimit === null
             ? null
             : roundUnits(input.perPersonDailyLimit).toFixed(4),
+        overageEnabled: input.overageEnabled ?? false,
+        overageUnitsCap: computedOverageUnitsCap ?? null,
+        overageUnitsUsed: "0.0000",
+        overageUnitsReserved: "0.0000",
       })
       .onConflictDoUpdate({
         target: [tenantPoolAllowances.tenantId, tenantPoolAllowances.billingPeriod],
@@ -807,6 +1100,10 @@ export async function upsertTenantPoolAllowance(
                     ? null
                     : roundUnits(input.perPersonDailyLimit).toFixed(4),
               }),
+          ...(input.overageEnabled === undefined ? {} : { overageEnabled: input.overageEnabled }),
+          ...(computedOverageUnitsCap === undefined
+            ? {}
+            : { overageUnitsCap: computedOverageUnitsCap }),
           updatedAt: now,
         },
       })
@@ -827,7 +1124,7 @@ export interface QueuedEntryEta {
 /**
  * Computes deterministic 1-based queue position and estimated start time for ordered queued rows.
  * Considers concurrency slot turnover (`avgRunSeconds / maxConcurrentRuns`) and delays past
- * working-day burst or monthly allowance boundaries when applicable.
+ * working-day burst or monthly/overage cap boundaries when applicable.
  */
 export function computeQueueEtas(
   orderedEntries: readonly PriorityQueueRow[],
@@ -844,7 +1141,7 @@ export function computeQueueEtas(
   let floorMs = nowMs;
   if (options.reason === "burst_exhausted") {
     floorMs = Math.max(floorMs, nextWorkingDayStartUtc(options.now).getTime());
-  } else if (options.reason === "monthly_exhausted") {
+  } else if (options.reason === "monthly_exhausted" || options.reason === "overage_cap_reached") {
     floorMs = Math.max(floorMs, nextBillingPeriodStartUtc(options.now).getTime());
   }
   const queueLength = orderedEntries.length;
@@ -1072,7 +1369,7 @@ export async function drainPriorityQueue(
     activeRunsOverride?: number;
   } = {},
 ): Promise<{
-  dispatched: { entry: PriorityQueueRow; reservedUnits: number }[];
+  dispatched: { entry: PriorityQueueRow; reservedUnits: number; overageReservedUnits: number }[];
   remaining: QueuedEntryEta[];
   blockedReason?: PoolDeferralReason;
 }> {
@@ -1091,7 +1388,11 @@ export async function drainPriorityQueue(
       .orderBy(asc(priorityReviewQueue.lane), asc(priorityReviewQueue.seq))
       .for("update", { skipLocked: true });
 
-    const dispatched: { entry: PriorityQueueRow; reservedUnits: number }[] = [];
+    const dispatched: {
+      entry: PriorityQueueRow;
+      reservedUnits: number;
+      overageReservedUnits: number;
+    }[] = [];
     let blockedReason: PoolDeferralReason | undefined;
     let activeCountOverride = input.activeRunsOverride;
 
@@ -1127,7 +1428,11 @@ export async function drainPriorityQueue(
         })
         .where(eq(priorityReviewQueue.id, candidate.id))
         .returning();
-      dispatched.push({ entry: marked ?? candidate, reservedUnits: slot.reservedUnits });
+      dispatched.push({
+        entry: marked ?? candidate,
+        reservedUnits: slot.reservedUnits,
+        overageReservedUnits: slot.overageReservedUnits,
+      });
     }
 
     const stillQueued = await tx

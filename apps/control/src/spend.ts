@@ -358,7 +358,8 @@ export function planSpend(input: {
   let reserveUsd = 0;
   for (const batch of wanted) {
     const estimate = batchEstimate(batch, prices, snapshot.averageBatchUsd);
-    const fits = binding === undefined || reserveUsd + estimate <= binding.left;
+    const fits =
+      binding === undefined || (binding.left > 0 && reserveUsd + estimate <= binding.left);
     // The recheck relies on the review having read every file it was to (NIC-1120): with a
     // review batch cut, it's dropped too, and nothing is reserved for it. So is the verification
     // plan (NIC-1242) and the walkthrough (NIC-1641): a capped run never pays for advice.

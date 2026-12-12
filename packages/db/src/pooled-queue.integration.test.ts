@@ -14,11 +14,17 @@ import {
   listQueuedPriorityEntries,
   releasePoolUnits,
   settleExecutionPoolReservation,
+  settleExecutionPoolReservationDetailedInTx,
   settlePoolUnits,
   tryAcquirePoolDispatchSlot,
   upsertTenantPoolAllowance,
 } from "./pooled-queue.js";
-import { dispatchedExecutions, tenantPoolAllowances, tenants } from "./schema.js";
+import {
+  dispatchedExecutions,
+  tenantByoCredentials,
+  tenantPoolAllowances,
+  tenants,
+} from "./schema.js";
 import { withTenant } from "./tenant.js";
 import type { Database } from "./usage.js";
 
@@ -535,6 +541,194 @@ describe.skipIf(adminUrl === undefined)(
       expect(await hasPendingPriorityQueueWork(db, TENANT_1)).toBe(true);
       const queuedList = await listQueuedPriorityEntries(db, TENANT_1, now);
       expect(queuedList.map((q) => `${q.entry.lane}:${q.entry.deliveryId}`)).toEqual(["1:d-lane1"]);
+    });
+
+    it("enforces opt-in overage metering with hard monthly caps under concurrency, refunds once, and bypasses pool limits for active BYO tenants (NIC-1571, NIC-1083)", async () => {
+      const now = new Date("2027-01-11T14:00:00Z"); // Monday in 2027-01
+
+      // Default overageEnabled = false -> burst/monthly exhaustion queues without charging overage.
+      await upsertTenantPoolAllowance(db, {
+        tenantId: TENANT_2,
+        billingPeriod: "2027-01",
+        now,
+        monthlyUnitsLimit: 2,
+        burstBucketCapacity: 2,
+        burstBucketAvailable: 2,
+        maxConcurrentRuns: 10,
+      });
+      const firstOff = await tryAcquirePoolDispatchSlot(db, {
+        tenantId: TENANT_2,
+        repo: "acme/off",
+        actor: "alice",
+        units: 2,
+        now,
+      });
+      expect(firstOff).toMatchObject({
+        acquired: true,
+        reservedUnits: 2,
+        overageReservedUnits: 0,
+      });
+      const refusedOff = await tryAcquirePoolDispatchSlot(db, {
+        tenantId: TENANT_2,
+        repo: "acme/off",
+        actor: "alice",
+        units: 1,
+        now,
+      });
+      expect(refusedOff).toMatchObject({ acquired: false, reason: "monthly_exhausted" });
+
+      // Opt-in overageEnabled = true with hard cap $1.50 (= 6.0 units at $0.25/unit) + 2 remaining included units.
+      // 12 concurrent requests for 1 unit each => strictly 2 included + 6 overage = 8 granted; 4 stopped at overage_cap_reached!
+      await upsertTenantPoolAllowance(db, {
+        tenantId: TENANT_1,
+        billingPeriod: "2027-01",
+        now,
+        monthlyUnitsLimit: 2,
+        burstBucketCapacity: 2,
+        burstBucketAvailable: 2,
+        maxConcurrentRuns: 15,
+        overageEnabled: true,
+        overageCapUsd: 1.5,
+      });
+      const concurrent = await Promise.all(
+        Array.from({ length: 12 }, (_, idx) =>
+          tryAcquirePoolDispatchSlot(db, {
+            tenantId: TENANT_1,
+            repo: "acme/overage",
+            actor: `dev-${idx}`,
+            units: 1,
+            now,
+          }),
+        ),
+      );
+      const granted = concurrent.filter((r) => r.acquired);
+      const deferred = concurrent.filter((r) => !r.acquired);
+      expect(granted).toHaveLength(8);
+      expect(deferred).toHaveLength(4);
+      for (const item of deferred) {
+        if (!item.acquired) expect(item.reason).toBe("overage_cap_reached");
+      }
+
+      const [beforeSettle] = await withTenant(db, TENANT_1, (tx) =>
+        tx
+          .select()
+          .from(tenantPoolAllowances)
+          .where(
+            and(
+              eq(tenantPoolAllowances.tenantId, TENANT_1),
+              eq(tenantPoolAllowances.billingPeriod, "2027-01"),
+            ),
+          ),
+      );
+      expect(Number(beforeSettle?.monthlyUnitsReserved)).toBe(2);
+      expect(Number(beforeSettle?.overageUnitsReserved)).toBe(6);
+
+      // Pure overage execution settlement (poolReservedUnits = 0, poolOverageUnits = 1) is single-claim & refunds unused overage.
+      const ovArn = "arn:aws:states:us-east-1:123:exec:overage-once";
+      await withTenant(db, TENANT_1, async (tx) => {
+        await tx.insert(dispatchedExecutions).values({
+          tenantId: TENANT_1,
+          executionArn: ovArn,
+          repo: "acme/overage",
+          number: 101,
+          headSha: "e".repeat(40),
+          eventAt: now,
+          poolReservedUnits: "0.0000",
+          poolOverageUnits: "1.0000",
+          poolBillingPeriod: "2027-01",
+        });
+      });
+
+      const settleCalls = await Promise.all([
+        withTenant(db, TENANT_1, (tx) =>
+          settleExecutionPoolReservationDetailedInTx(tx, {
+            tenantId: TENANT_1,
+            executionArn: ovArn,
+            actualUnits: 0.4,
+            now,
+          }),
+        ),
+        withTenant(db, TENANT_1, (tx) =>
+          settleExecutionPoolReservationDetailedInTx(tx, {
+            tenantId: TENANT_1,
+            executionArn: ovArn,
+            actualUnits: 0.4,
+            now,
+          }),
+        ),
+      ]);
+      expect(settleCalls.filter((r) => r.settled)).toEqual([
+        {
+          settled: true,
+          executionArn: ovArn,
+          billingPeriod: "2027-01",
+          poolUnits: 0,
+          overageUnits: 0.4,
+        },
+      ]);
+
+      const [afterSettle] = await withTenant(db, TENANT_1, (tx) =>
+        tx
+          .select()
+          .from(tenantPoolAllowances)
+          .where(
+            and(
+              eq(tenantPoolAllowances.tenantId, TENANT_1),
+              eq(tenantPoolAllowances.billingPeriod, "2027-01"),
+            ),
+          ),
+      );
+      expect(Number(afterSettle?.overageUnitsUsed)).toBeCloseTo(0.4, 4);
+      expect(Number(afterSettle?.overageUnitsReserved)).toBeCloseTo(5, 4);
+
+      // Active BYO credential bypasses exhausted monthly/burst/overage limits while still enforcing concurrency.
+      await upsertTenantPoolAllowance(db, {
+        tenantId: TENANT_3,
+        billingPeriod: "2027-01",
+        now,
+        monthlyUnitsLimit: 0,
+        burstBucketCapacity: 0,
+        burstBucketAvailable: 0,
+        maxConcurrentRuns: 2,
+        overageEnabled: false,
+      });
+      await withTenant(db, TENANT_3, async (tx) => {
+        await tx.insert(tenantByoCredentials).values({
+          tenantId: TENANT_3,
+          kind: "anthropic_api_key",
+          secretName: `lgtmoose/tenant/${TENANT_3}/byo/key`,
+          fingerprint: "sk-ant-...byo1",
+          status: "active",
+        });
+      });
+
+      const byoAdmitted = await tryAcquirePoolDispatchSlot(db, {
+        tenantId: TENANT_3,
+        repo: "acme/byo",
+        actor: "alice",
+        units: 1,
+        now,
+        activeRunsOverride: 1,
+      });
+      expect(byoAdmitted).toMatchObject({
+        acquired: true,
+        reservedUnits: 0,
+        overageReservedUnits: 0,
+        byoBypass: true,
+      });
+
+      const byoConcurrencyFull = await tryAcquirePoolDispatchSlot(db, {
+        tenantId: TENANT_3,
+        repo: "acme/byo",
+        actor: "alice",
+        units: 1,
+        now,
+        activeRunsOverride: 2,
+      });
+      expect(byoConcurrencyFull).toMatchObject({
+        acquired: false,
+        reason: "concurrency_full",
+      });
     });
   },
 );

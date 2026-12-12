@@ -1,3 +1,4 @@
+import { DEFAULT_OVERAGE_UNIT_PRICE_USD } from "@lgtmoose/config";
 import {
   DEFAULT_TENANT_ID,
   assertTenantId,
@@ -88,6 +89,8 @@ export interface OrgSettingsSpendView {
   monthlyUsd?: number;
   perRepoMonthlyUsd?: number;
   overageCapUsd?: number;
+  overageEnabled: boolean;
+  overageUnitPriceUsd: number;
   dailyUsd?: number;
 }
 
@@ -158,6 +161,7 @@ const spendSchema = z
     monthlyUsd: spendCapValue,
     perRepoMonthlyUsd: spendCapValue,
     overageCapUsd: spendCapValue,
+    overageEnabled: z.boolean().optional(),
   })
   .strict();
 
@@ -310,6 +314,8 @@ export function drizzleOrgSettingsService(deps: DrizzleOrgSettingsServiceDeps): 
           ? {}
           : { perRepoMonthlyUsd: budgets.perRepoMonthlyUsd }),
         ...(budgets.overageCapUsd === undefined ? {} : { overageCapUsd: budgets.overageCapUsd }),
+        overageEnabled: budgets.overageEnabled === true,
+        overageUnitPriceUsd: DEFAULT_OVERAGE_UNIT_PRICE_USD,
       },
       members: memberRows.map((m) => ({
         id: m.id,
@@ -487,6 +493,20 @@ export function drizzleOrgSettingsService(deps: DrizzleOrgSettingsServiceDeps): 
       const parsed = parseJsonBody(context.body, spendSchema);
       if (!parsed.ok) return parsed.response;
 
+      if (parsed.data.overageEnabled === true) {
+        const existingBudgets = await getTenantBudgetConfig(deps.db, tenantId);
+        const nextCap =
+          parsed.data.overageCapUsd === undefined
+            ? existingBudgets.overageCapUsd
+            : parsed.data.overageCapUsd;
+        if (nextCap === undefined || nextCap === null || nextCap <= 0) {
+          return json(400, {
+            error:
+              "Set a positive monthly overage cap (USD) before enabling pay-as-you-go overage.",
+          });
+        }
+      }
+
       const updated = await updateTenantSpendLimits(deps.db, tenantId, parsed.data, clock());
       if (updated === undefined) {
         return json(404, { error: "Active organization tenant not found." });
@@ -496,6 +516,9 @@ export function drizzleOrgSettingsService(deps: DrizzleOrgSettingsServiceDeps): 
         hasMonthly: parsed.data.monthlyUsd !== undefined,
         hasPerRepo: parsed.data.perRepoMonthlyUsd !== undefined,
         hasOverage: parsed.data.overageCapUsd !== undefined,
+        ...(parsed.data.overageEnabled === undefined
+          ? {}
+          : { overageEnabled: parsed.data.overageEnabled }),
       });
       return json(200, await buildState(context));
     },

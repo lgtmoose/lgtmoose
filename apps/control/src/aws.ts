@@ -36,7 +36,7 @@ import {
   recordActiveContributors,
   reviewRuns,
   settleExecutionPoolReservationInTx,
-  settleRunPoolReservation,
+  settleRunPoolReservationDetailed,
   settleRunPoolReservationInTx,
   tenants,
   tenantUsageRollups,
@@ -87,6 +87,7 @@ import type { ControlEnv, EmbeddingsSettings, TicketSettings } from "./env.js";
 import { ticketSourceFor } from "./tickets.js";
 import { readTenantTicketSecret, resolveRunTicketSettings } from "./ticket-credentials.js";
 import { embedderFor, learningsRetriever } from "./learnings.js";
+import { buildOverageMeterEvent, emfOverageMeterReporter } from "./overage-meter.js";
 import type { ControlDeps, FindingStore, RunRecord, RunStore, TaskTokens } from "./ports.js";
 import { collaboratorPermission, orgRole } from "./github-access.js";
 import { outcomeLearner } from "./outcome-learning-aws.js";
@@ -519,12 +520,24 @@ export function drizzleRunStore(
         }
         return sum + Number(row.reviewUnits ?? 0);
       }, 0);
-      await settleRunPoolReservation(db as unknown as Database, {
+      const settled = await settleRunPoolReservationDetailed(db as unknown as Database, {
         tenantId,
         runId,
         actualUnits: poolUnits,
         now: now(),
       });
+      if (settled.settled && settled.overageUnits > 0) {
+        await emfOverageMeterReporter().recordOverage(
+          buildOverageMeterEvent({
+            tenantId,
+            billingPeriod: settled.billingPeriod,
+            executionArn: settled.executionArn,
+            runId,
+            overageUnits: settled.overageUnits,
+            occurredAt: now(),
+          }),
+        );
+      }
     },
     async recordActiveContributors(repo, contributors, at) {
       await recordActiveContributors(db, {

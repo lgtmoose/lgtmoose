@@ -216,3 +216,32 @@ export function estimateCost(usage: TokenUsage | undefined, price: TierPrice): n
     1e6
   );
 }
+
+/**
+ * Published per-review-unit USD price for Cloud pay-as-you-go overage metering (`NIC-1571`).
+ * Used consistently by admission cap checks, billing meter events, and Dashboard meters.
+ */
+export const DEFAULT_OVERAGE_UNIT_PRICE_USD = 0.25;
+
+/** Converts a hard admin USD monthly overage cap into the max permitted overage review units. */
+export function overageUnitsFromCapUsd(
+  capUsd: number,
+  unitPriceUsd: number = DEFAULT_OVERAGE_UNIT_PRICE_USD,
+): number {
+  if (!Number.isFinite(capUsd) || capUsd < 0) {
+    throw new RangeError(`Overage cap USD must be non-negative, got ${capUsd}.`);
+  }
+  if (!Number.isFinite(unitPriceUsd) || unitPriceUsd <= 0) {
+    throw new RangeError(`Overage unit price USD must be positive, got ${unitPriceUsd}.`);
+  }
+  return Math.floor((capUsd / unitPriceUsd) * 10_000) / 10_000;
+}
+
+/** Converts metered overage review units into rounded USD (2 decimal places). */
+export function overageUsdFromUnits(
+  units: number,
+  unitPriceUsd: number = DEFAULT_OVERAGE_UNIT_PRICE_USD,
+): number {
+  if (!Number.isFinite(units) || units < 0) return 0;
+  return Math.round(units * unitPriceUsd * 100) / 100;
+}

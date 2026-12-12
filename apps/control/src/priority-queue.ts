@@ -39,6 +39,7 @@ const REASON_TEXT: Readonly<Record<PoolDeferralReason, string>> = {
   burst_exhausted: "Daily working-day burst capacity is temporarily full.",
   concurrency_full: "Concurrent pooled review slots are currently full.",
   monthly_exhausted: "Monthly pooled review-unit allowance has been reached.",
+  overage_cap_reached: "Monthly opt-in overage hard cap has been reached.",
   repo_daily_limit: "Repository daily fair-share limit has been reached.",
   person_daily_limit: "Author daily fair-share limit has been reached.",
 };
@@ -55,6 +56,7 @@ export type PriorityQueueAdmissionResult =
   | {
       admitted: true;
       reservedUnits: number;
+      overageReservedUnits: number;
       billingPeriod: string;
       lane: PriorityLane;
     }
@@ -75,6 +77,7 @@ export interface PriorityQueuePort {
     tenantId: string;
     executionArn?: string;
     reservedUnits: number;
+    overageReservedUnits?: number;
     billingPeriod?: string;
   }): Promise<void>;
   cancelForPr?(input: {
@@ -206,6 +209,7 @@ export function drizzlePriorityQueuePort(
         return {
           admitted: true,
           reservedUnits: attempt.reservedUnits,
+          overageReservedUnits: attempt.overageReservedUnits,
           billingPeriod: attempt.snapshot.billingPeriod,
           lane,
         };
@@ -295,6 +299,9 @@ export function drizzlePriorityQueuePort(
       await releasePoolUnits(db, {
         tenantId: input.tenantId,
         reservedUnits: input.reservedUnits,
+        ...(input.overageReservedUnits === undefined
+          ? {}
+          : { overageReservedUnits: input.overageReservedUnits }),
         now,
         ...(input.billingPeriod === undefined ? {} : { billingPeriod: input.billingPeriod }),
       });
@@ -418,7 +425,7 @@ export async function refreshAndDrainTenantQueue(
 
   const store = deps.storeForTenant(tenantId);
   const billingPeriod = getBillingPeriodKey(now);
-  for (const { entry, reservedUnits } of drained.dispatched) {
+  for (const { entry, reservedUnits, overageReservedUnits } of drained.dispatched) {
     const { workflowInput, executionName, eventAt } = parseStoredPayload(entry.jobPayload);
     const executionArn = deps.executions.arnOf(executionName);
     const request = carriedOf(workflowInput);
@@ -429,6 +436,7 @@ export async function refreshAndDrainTenantQueue(
         headSha: entry.headSha,
         eventAt,
         poolReservedUnits: reservedUnits,
+        poolOverageUnits: overageReservedUnits,
         poolBillingPeriod: billingPeriod,
         ...(asksFor(request) ? { request } : {}),
       });
@@ -438,9 +446,13 @@ export async function refreshAndDrainTenantQueue(
         const running =
           (await deps.executions.status(executionArn).catch(() => undefined)) === "RUNNING";
         if (running) {
-          await releasePoolUnits(deps.db, { tenantId, reservedUnits, billingPeriod, now }).catch(
-            () => undefined,
-          );
+          await releasePoolUnits(deps.db, {
+            tenantId,
+            reservedUnits,
+            overageReservedUnits,
+            billingPeriod,
+            now,
+          }).catch(() => undefined);
         } else {
           const settled = await settleExecutionPoolReservation(deps.db, {
             tenantId,
@@ -449,9 +461,13 @@ export async function refreshAndDrainTenantQueue(
             now,
           }).catch(() => false);
           if (!settled) {
-            await releasePoolUnits(deps.db, { tenantId, reservedUnits, billingPeriod, now }).catch(
-              () => undefined,
-            );
+            await releasePoolUnits(deps.db, {
+              tenantId,
+              reservedUnits,
+              overageReservedUnits,
+              billingPeriod,
+              now,
+            }).catch(() => undefined);
           }
           await store.markStopped(executionArn).catch(() => undefined);
         }
@@ -480,9 +496,13 @@ export async function refreshAndDrainTenantQueue(
           }).catch(() => false)
         : false;
       if (!settled) {
-        await releasePoolUnits(deps.db, { tenantId, reservedUnits, billingPeriod, now }).catch(
-          () => undefined,
-        );
+        await releasePoolUnits(deps.db, {
+          tenantId,
+          reservedUnits,
+          overageReservedUnits,
+          billingPeriod,
+          now,
+        }).catch(() => undefined);
       }
       if (recorded) {
         await store.markStopped(executionArn).catch(() => undefined);

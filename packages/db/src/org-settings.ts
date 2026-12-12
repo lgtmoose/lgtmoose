@@ -378,9 +378,10 @@ export interface TenantSpendLimitsInput {
   monthlyUsd?: number | null | undefined;
   perRepoMonthlyUsd?: number | null | undefined;
   overageCapUsd?: number | null | undefined;
+  overageEnabled?: boolean | undefined;
 }
 
-/** Updates monthly / per-repo / overage USD caps inside `tenants.limits`. */
+/** Updates monthly / per-repo / overage USD caps and opt-in overage toggle inside `tenants.limits`, syncing active pool row. */
 export async function updateTenantSpendLimits<
   TQueryResult extends PgQueryResultHKT,
   TSchema extends Record<string, unknown>,
@@ -391,6 +392,8 @@ export async function updateTenantSpendLimits<
   now: Date = new Date(),
 ): Promise<{ plan: TenantPlan; limits: Record<string, unknown> } | undefined> {
   assertTenantId(tenantId);
+  const { DEFAULT_OVERAGE_UNIT_PRICE_USD, overageUnitsFromCapUsd } =
+    await import("@lgtmoose/config");
   const client = db as unknown as AnyPgDb;
   const [existing] = await client
     .select({ plan: tenants.plan, limits: tenants.limits })
@@ -417,12 +420,50 @@ export async function updateTenantSpendLimits<
   applyField("monthlyUsd", input.monthlyUsd);
   applyField("perRepoMonthlyUsd", input.perRepoMonthlyUsd);
   applyField("overageCapUsd", input.overageCapUsd);
+  if (input.overageEnabled !== undefined) {
+    nextLimits.overageEnabled = input.overageEnabled;
+  }
 
   const [updated] = await client
     .update(tenants)
     .set({ limits: nextLimits, updatedAt: now })
     .where(eq(tenants.id, tenantId))
     .returning({ plan: tenants.plan, limits: tenants.limits });
+
+  if (
+    updated !== undefined &&
+    (input.overageEnabled !== undefined || input.overageCapUsd !== undefined)
+  ) {
+    const period = getBillingPeriodKey(now);
+    const overageCapUsd =
+      typeof nextLimits.overageCapUsd === "number" && Number.isFinite(nextLimits.overageCapUsd)
+        ? nextLimits.overageCapUsd
+        : undefined;
+    const overageUnitsCap =
+      overageCapUsd === undefined
+        ? null
+        : overageUnitsFromCapUsd(overageCapUsd, DEFAULT_OVERAGE_UNIT_PRICE_USD).toFixed(4);
+    try {
+      await withTenant(db as unknown as Database, tenantId, (tx) =>
+        tx
+          .update(tenantPoolAllowances)
+          .set({
+            overageEnabled: nextLimits.overageEnabled === true,
+            overageUnitsCap,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(tenantPoolAllowances.tenantId, tenantId),
+              eq(tenantPoolAllowances.billingPeriod, period),
+            ),
+          ),
+      );
+    } catch (error) {
+      if (!isPermissionDenied(error)) throw error;
+    }
+  }
+
   return updated;
 }
 
@@ -459,6 +500,16 @@ export interface TenantUsageHeadroomSnapshot {
     isWorkingDay: boolean;
     resetsAt: string;
   };
+  overage: {
+    enabled: boolean;
+    unitPriceUsd: number;
+    capUsd?: number;
+    unitsCap?: number;
+    unitsUsed: number;
+    unitsReserved: number;
+    unitsRemaining?: number;
+    usdUsed: number;
+  };
   concurrency: {
     active: number;
     limit: number;
@@ -471,8 +522,8 @@ export interface TenantUsageHeadroomSnapshot {
 }
 
 /**
- * Reads live Cloud allowance headroom, working-day burst bucket, active concurrency, queued
- * priority runs with ETAs, and active contributor count for `tenantId` (`NIC-1566`, `NIC-1067`).
+ * Reads live Cloud allowance headroom, working-day burst bucket, opt-in overage metering, active
+ * concurrency, queued priority runs with ETAs, and active contributor count (`NIC-1566`, `NIC-1571`, `NIC-1067`).
  */
 export async function getTenantUsageHeadroomSnapshot<
   TQueryResult extends PgQueryResultHKT,
@@ -483,6 +534,7 @@ export async function getTenantUsageHeadroomSnapshot<
   now: Date = new Date(),
 ): Promise<TenantUsageHeadroomSnapshot> {
   assertTenantId(tenantId);
+  const { DEFAULT_OVERAGE_UNIT_PRICE_USD, overageUsdFromUnits } = await import("@lgtmoose/config");
   const pgDb = db as unknown as Database;
   const billingPeriod = getBillingPeriodKey(now);
   const todayStr = utcDateString(now);
@@ -558,6 +610,23 @@ export async function getTenantUsageHeadroomSnapshot<
       const usedToday = roundUnits(Number(subRows?.total ?? 0));
       const burstRemaining = roundUnits(Math.min(Math.max(0, burstAvailable), monthlyRemaining));
 
+      const overageEnabled =
+        allowanceRow === undefined ? config.overageEnabled : allowanceRow.overageEnabled;
+      let overageUnitsCap: number | undefined;
+      if (allowanceRow === undefined) {
+        overageUnitsCap = config.overageUnitsCap;
+      } else if (allowanceRow.overageUnitsCap !== null) {
+        overageUnitsCap = roundUnits(Number(allowanceRow.overageUnitsCap));
+      }
+      const overageUnitsUsed =
+        allowanceRow === undefined ? 0 : roundUnits(Number(allowanceRow.overageUnitsUsed));
+      const overageUnitsReserved =
+        allowanceRow === undefined ? 0 : roundUnits(Number(allowanceRow.overageUnitsReserved));
+      const overageUnitsRemaining =
+        overageUnitsCap === undefined
+          ? undefined
+          : roundUnits(Math.max(0, overageUnitsCap - overageUnitsUsed - overageUnitsReserved));
+
       let activeRuns = 0;
       try {
         const cutoff = new Date(now.getTime() - STALE_DISPATCH_MS).toISOString();
@@ -595,11 +664,18 @@ export async function getTenantUsageHeadroomSnapshot<
       const effectiveConcurrency =
         config.maxConcurrentRuns ?? DEFAULT_POOL_ALLOWANCES[plan].maxConcurrentRuns;
       let queueBlockReason: PoolDeferralReason | undefined;
-      if (monthlyRemaining <= 0) {
-        queueBlockReason = "monthly_exhausted";
-      } else if (burstRemaining <= 0) {
-        queueBlockReason = "burst_exhausted";
-      } else if (activeRuns >= effectiveConcurrency) {
+      if (monthlyRemaining <= 0 || burstRemaining <= 0) {
+        if (!overageEnabled) {
+          queueBlockReason = monthlyRemaining <= 0 ? "monthly_exhausted" : "burst_exhausted";
+        } else if (
+          overageUnitsCap === undefined ||
+          overageUnitsCap <= 0 ||
+          (overageUnitsRemaining ?? 0) <= 0
+        ) {
+          queueBlockReason = "overage_cap_reached";
+        }
+      }
+      if (queueBlockReason === undefined && activeRuns >= effectiveConcurrency) {
         queueBlockReason = "concurrency_full";
       }
 
@@ -631,6 +707,12 @@ export async function getTenantUsageHeadroomSnapshot<
         };
       });
 
+      const capUsd =
+        config.overageCapUsd ??
+        (overageUnitsCap === undefined
+          ? undefined
+          : overageUsdFromUnits(overageUnitsCap, DEFAULT_OVERAGE_UNIT_PRICE_USD));
+
       return {
         allowance: {
           billingPeriod,
@@ -647,6 +729,16 @@ export async function getTenantUsageHeadroomSnapshot<
           remaining: burstRemaining,
           isWorkingDay: workingDay,
           resetsAt: burstReset,
+        },
+        overage: {
+          enabled: overageEnabled,
+          unitPriceUsd: DEFAULT_OVERAGE_UNIT_PRICE_USD,
+          ...(capUsd === undefined ? {} : { capUsd }),
+          ...(overageUnitsCap === undefined ? {} : { unitsCap: overageUnitsCap }),
+          unitsUsed: overageUnitsUsed,
+          unitsReserved: overageUnitsReserved,
+          ...(overageUnitsRemaining === undefined ? {} : { unitsRemaining: overageUnitsRemaining }),
+          usdUsed: overageUsdFromUnits(overageUnitsUsed, DEFAULT_OVERAGE_UNIT_PRICE_USD),
         },
         concurrency: {
           active: activeRuns,

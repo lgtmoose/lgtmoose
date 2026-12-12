@@ -180,7 +180,7 @@ export function drizzleDispatchStore(
       });
     },
     async record(repo, number, execution) {
-      const { poolReservedUnits, poolBillingPeriod, ...rest } = execution;
+      const { poolReservedUnits, poolOverageUnits, poolBillingPeriod, ...rest } = execution;
       await withTenant(db, tenantId, async (tx) => {
         await tx
           .insert(dispatchedExecutions)
@@ -192,6 +192,9 @@ export function drizzleDispatchStore(
             ...(poolReservedUnits === undefined
               ? {}
               : { poolReservedUnits: poolReservedUnits.toFixed(4) }),
+            ...(poolOverageUnits === undefined
+              ? {}
+              : { poolOverageUnits: poolOverageUnits.toFixed(4) }),
             ...(poolBillingPeriod === undefined ? {} : { poolBillingPeriod }),
           })
           // Recorded again (a job whose start is a duplicate of it): left as it is.
