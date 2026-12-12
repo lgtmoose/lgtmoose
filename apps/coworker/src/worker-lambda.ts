@@ -1,3 +1,4 @@
+import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import type { Context, SQSBatchResponse, SQSEvent } from "aws-lambda";
 import type pg from "pg";
 
@@ -19,7 +20,8 @@ export type WakeDepsFor = (context: Pick<Context, "getRemainingTimeInMillis">) =
  * The turn worker's handler (NIC-1419). A message on the turn queue only wakes the worker; the
  * jobs are in Postgres. Each message runs one wake-up (`wakeWorker`). The message is reported
  * failed, so SQS delivers it again later, when the wake-up throws or says to come back (a retry, a
- * lost lease or too little time). After the queue's last attempt it goes to the dead-letter queue.
+ * lost lease, or too little time when no fresh wake-up was sent). After the queue's last attempt it
+ * goes to the dead-letter queue.
  */
 export function createWorkerHandler(depsFor: WakeDepsFor) {
   return async (event: SQSEvent, context: Context): Promise<SQSBatchResponse> => {
@@ -47,6 +49,14 @@ export interface WorkerRuntime {
   readonly settings: WorkerSettings;
   /** The function's name, the `Function` dimension of its metrics (NIC-1669). */
   readonly functionName: string;
+  /** The turn queue, where a worker short of time sends a fresh wake-up (NIC-1676). */
+  readonly queueUrl: string;
+}
+
+/** What the deployed worker needs beyond the shared deps. */
+export interface WorkerDeployedDeps extends DeployedDeps {
+  /** Sends one message to the turn queue at `queueUrl`, which wakes a worker. */
+  sendWake(queueUrl: string): Promise<void>;
 }
 
 /**
@@ -58,7 +68,7 @@ export interface WorkerRuntime {
  *
  * A changed chat secret is read by new containers only.
  */
-export function createDeployedHandler(deps: DeployedDeps) {
+export function createDeployedHandler(deps: WorkerDeployedDeps) {
   let runtime: Promise<WorkerRuntime> | undefined;
   return async (event: SQSEvent, context: Context): Promise<SQSBatchResponse> => {
     runtime ??= loadRuntime(deps);
@@ -72,14 +82,24 @@ export function createDeployedHandler(deps: DeployedDeps) {
         batchItemFailures: event.Records.map((record) => ({ itemIdentifier: record.messageId })),
       };
     }
-    const handle = createWorkerHandler((invocation) => ({
-      ...composeWorker(loaded.pool, loaded.settings, {
-        metrics: stdoutMetrics(loaded.functionName),
-      }),
-      remainingMs: () => invocation.getRemainingTimeInMillis(),
-      minRemainingMs: loaded.settings.caps.maxMs + FINISH_MS,
-    }));
+    const handle = createWorkerHandler((invocation) => deployedWakeDeps(loaded, deps, invocation));
     return handle(event, context);
+  };
+}
+
+/** One invocation's wake-up deps for the deployed worker, from what its container loaded. */
+export function deployedWakeDeps(
+  loaded: WorkerRuntime,
+  deps: Pick<WorkerDeployedDeps, "sendWake">,
+  invocation: Pick<Context, "getRemainingTimeInMillis">,
+): WakeDeps {
+  return {
+    ...composeWorker(loaded.pool, loaded.settings, {
+      metrics: stdoutMetrics(loaded.functionName),
+    }),
+    remainingMs: () => invocation.getRemainingTimeInMillis(),
+    minRemainingMs: loaded.settings.caps.maxMs + FINISH_MS,
+    wakeAgain: () => deps.sendWake(loaded.queueUrl),
   };
 }
 
@@ -90,9 +110,10 @@ async function loadRuntime(deps: DeployedDeps): Promise<WorkerRuntime> {
   const chatArn = env.COWORKER_CHAT_SECRET_ARN;
   const config = env.COWORKER_CONFIG;
   const region = env.AWS_REGION;
-  if (!databaseArn || !database || !chatArn || !config || !region) {
+  const queueUrl = env.COWORKER_TURN_QUEUE_URL;
+  if (!databaseArn || !database || !chatArn || !config || !region || !queueUrl) {
     throw new Error(
-      "COWORKER_DATABASE_SECRET_ARN, COWORKER_DATABASE_NAME, COWORKER_CHAT_SECRET_ARN, COWORKER_CONFIG and AWS_REGION must be set",
+      "COWORKER_DATABASE_SECRET_ARN, COWORKER_DATABASE_NAME, COWORKER_CHAT_SECRET_ARN, COWORKER_CONFIG, COWORKER_TURN_QUEUE_URL and AWS_REGION must be set",
     );
   }
   const [databaseValue, chatValue] = await Promise.all([
@@ -104,8 +125,15 @@ async function loadRuntime(deps: DeployedDeps): Promise<WorkerRuntime> {
     pool: openDatabase(deps, databaseValue, database),
     settings,
     functionName: env.AWS_LAMBDA_FUNCTION_NAME ?? "TurnWorker",
+    queueUrl,
   };
 }
 
 /** The Lambda entry point. */
-export const handler = createDeployedHandler(awsDeps());
+const sqs = new SQSClient({});
+export const handler = createDeployedHandler({
+  ...awsDeps(),
+  sendWake: async (queueUrl) => {
+    await sqs.send(new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: "wake" }));
+  },
+});

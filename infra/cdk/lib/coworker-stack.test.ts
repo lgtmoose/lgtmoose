@@ -164,7 +164,11 @@ describe("the coworker stack", () => {
     ) as { Properties: { FunctionName: { Ref: string } } }[];
     expect(mappings).toHaveLength(1);
     const worker = workers[mappings[0]!.Properties.FunctionName.Ref] as {
-      Properties: { Timeout: number; Environment: { Variables: Record<string, unknown> } };
+      Properties: {
+        Timeout: number;
+        Role: { "Fn::GetAtt": [string, string] };
+        Environment: { Variables: Record<string, unknown> };
+      };
     };
     expect(worker).toBeDefined();
     const variables = worker.Properties.Environment.Variables;
@@ -176,6 +180,25 @@ describe("the coworker stack", () => {
     expect(variables.COWORKER_CHAT_SECRET_ARN).toEqual({
       Ref: expect.stringMatching(/^ChatSecret/),
     });
+    // A worker short of time sends a fresh wake-up to its own queue (NIC-1676).
+    expect(variables.COWORKER_TURN_QUEUE_URL).toEqual({
+      Ref: expect.stringMatching(/^TurnQueue/),
+    });
+    const workerPolicies = Object.values(
+      template.findResources("AWS::IAM::Policy", {
+        Properties: { Roles: [{ Ref: worker.Properties.Role["Fn::GetAtt"][0] }] },
+      }),
+    ) as {
+      Properties: { PolicyDocument: { Statement: { Action: unknown; Resource: unknown }[] } };
+    }[];
+    expect(
+      workerPolicies.flatMap((policy) => policy.Properties.PolicyDocument.Statement),
+    ).toContainEqual(
+      expect.objectContaining({
+        Action: expect.arrayContaining(["sqs:SendMessage"]),
+        Resource: { "Fn::GetAtt": [expect.stringMatching(/^TurnQueue/), "Arn"] },
+      }),
+    );
     // The longest turn plus a minute to post the reply and finish.
     expect(worker.Properties.Timeout).toBe(180);
     // A message comes back only after the worker's timeout and a turn's 60-second lease.
