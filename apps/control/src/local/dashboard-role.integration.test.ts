@@ -670,7 +670,9 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
       (JSON.parse(resB.body) as { findings: { title: string }[] }).findings.map((f) => f.title),
     ).toEqual(["Tenant B finding"]);
 
-    // Dashboard role can also persist & isolate tenant_byo_credentials under RLS (NIC-1564).
+    // Restricted dashboard role has direct tenant_byo_credentials grants on DEFAULT_TENANT_ID
+    // (where readTenantPlan falls back to "self_hosted" without SELECT on tenants), and Cloud's
+    // ownerDb role isolates BYO credentials per tenant under RLS (NIC-1564).
     const { drizzleByoDashboardService } = await import("../dashboard-byo.js");
     const secretMap = new Map<string, string>();
     const byoSecrets = {
@@ -685,6 +687,22 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
         secretMap.delete(secretName);
       },
     };
+    const defaultRoleSvc = drizzleByoDashboardService({
+      db: dashboardDb as unknown as Parameters<typeof drizzleByoDashboardService>[0]["db"],
+      tenantId: DEFAULT_TENANT_ID,
+      secretStore: byoSecrets,
+    });
+    const roleCred = await defaultRoleSvc.upsert({
+      kind: "anthropic_api_key",
+      apiKey: "sk-ant-api03-rolegrant1234",
+    });
+    expect(roleCred.credential.fingerprint).toBe("sk-ant-...1234");
+    expect((await defaultRoleSvc.setFallback(roleCred.credential.id, true))?.fallbackToPool).toBe(
+      true,
+    );
+    expect(await defaultRoleSvc.remove(roleCred.credential.id)).toBe(true);
+
+    // Non-default tenants fail closed to "trial" without SELECT on tenants, so Cloud API uses ownerDb.
     const rlsDeps: DashboardDeps = {
       ...multiDeps,
       tenantDeps: (tenantId) => ({
@@ -693,7 +711,7 @@ describe.skipIf(adminUrl === undefined)("the dashboard's database login", () => 
         bootstraps: { store: drizzleBootstrapStore(dashboardDb, undefined, tenantId), maxPrs: 200 },
         settings: postgresSettings(dashboardDb, tenantId),
         byoCredentials: drizzleByoDashboardService({
-          db: dashboardDb as unknown as Parameters<typeof drizzleByoDashboardService>[0]["db"],
+          db: ownerDb as unknown as Parameters<typeof drizzleByoDashboardService>[0]["db"],
           tenantId,
           secretStore: byoSecrets,
         }),
