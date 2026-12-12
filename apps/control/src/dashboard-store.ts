@@ -6,6 +6,7 @@ import {
   dashboardSessions,
   findings,
   getTenantBudgetConfig,
+  getTenantUsageHeadroomSnapshot,
   postgresSpend,
   providerCooldowns,
   providerUsage,
@@ -14,6 +15,7 @@ import {
   tenantUsageRollups,
   withTenant,
   type Database,
+  type TenantUsageHeadroomSnapshot,
 } from "@lgtmoose/db";
 import {
   MAX_DECLINE_REASON,
@@ -394,11 +396,15 @@ export interface DashboardStore {
   ): Promise<TenantUsageBudgetStatus>;
   /** Distinct human active contributor count for `(tenantId, YYYY-MM)` (`NIC-1553`). */
   activeContributorCount?(now: Date): Promise<{ billingPeriod: string; count: number }>;
+  /** Cloud pooled allowance, working-day burst bucket, concurrency, and live queue headroom (`NIC-1566`, `NIC-1067`). */
+  usageHeadroom?(now: Date): Promise<TenantUsageHeadroomSnapshot>;
 }
 
 export interface TenantBudgetWindowStatus {
   costUsd: number;
   capUsd?: number;
+  perRepoCapUsd?: number;
+  overageCapUsd?: number;
   reviewUnits: number;
   capReviewUnits?: number;
   resetsAt: string;
@@ -929,6 +935,10 @@ export function drizzleDashboardStore(
         monthly: {
           costUsd: monthCostUsd,
           ...(budget.monthlyUsd === undefined ? {} : { capUsd: budget.monthlyUsd }),
+          ...(budget.perRepoMonthlyUsd === undefined
+            ? {}
+            : { perRepoCapUsd: budget.perRepoMonthlyUsd }),
+          ...(budget.overageCapUsd === undefined ? {} : { overageCapUsd: budget.overageCapUsd }),
           reviewUnits: rollups.month.reviewUnits,
           ...(budget.monthlyReviewUnits === undefined
             ? {}
@@ -940,6 +950,9 @@ export function drizzleDashboardStore(
     },
     async activeContributorCount(now) {
       return countActiveContributors(db, { at: now, tenantId });
+    },
+    async usageHeadroom(now) {
+      return getTenantUsageHeadroomSnapshot(db as unknown as Database, tenantId, now);
     },
     async cooldowns(now) {
       return withTenant(db, tenantId, async (tx) => {

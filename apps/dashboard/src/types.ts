@@ -95,6 +95,7 @@ export interface Spend {
   caps: {
     monthlyUsd?: number;
     perRepoMonthlyUsd?: number;
+    overageCapUsd?: number;
     prCostPerDayUsd?: number;
     prRunsPerDay?: number;
   };
@@ -411,4 +412,99 @@ export interface OnboardingState {
     bootstrapTriggered: boolean;
     sampleReviewTriggered: boolean;
   };
+}
+
+export interface CloudQueueEntry {
+  id: string;
+  repo: string;
+  prNumber: number;
+  headSha: string;
+  lane: number;
+  laneLabel: string;
+  position: number;
+  estimatedWaitSeconds: number;
+  estimatedStartAt: string;
+  status: string;
+  actor: string;
+  enqueuedAt: string;
+}
+
+export interface CloudUsageHeadroom {
+  plan: string;
+  allowance: {
+    billingPeriod: string;
+    monthlyUnitsLimit: number;
+    monthlyUnitsUsed: number;
+    monthlyUnitsReserved: number;
+    monthlyUnitsRemaining: number;
+    resetsAt: string;
+  };
+  burst: {
+    capacity: number;
+    usedToday: number;
+    reserved: number;
+    remaining: number;
+    isWorkingDay: boolean;
+    resetsAt: string;
+  };
+  concurrency: {
+    active: number;
+    limit: number;
+  };
+  queue: CloudQueueEntry[];
+  activeContributors: {
+    billingPeriod: string;
+    count: number;
+  };
+}
+
+export interface OrgSettingsRepositoryItem {
+  repo: string;
+  private: boolean;
+  enabled: boolean;
+}
+
+export interface OrgSettingsLinearTicketView {
+  configured: boolean;
+  status: "active" | "paused" | "removed" | "none";
+  keyLast4?: string;
+  teamKeys: string[];
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export interface OrgSettingsMemberView {
+  id: string;
+  githubUserId: number;
+  login: string;
+  githubRole: "owner" | "member";
+  dashboardRole: "owner" | "member";
+  lastSeenAt: string;
+  updatedBy?: string;
+  updatedAt: string;
+}
+
+export interface OrgSettingsSpendView {
+  monthlyUsd?: number;
+  perRepoMonthlyUsd?: number;
+  overageCapUsd?: number;
+  dailyUsd?: number;
+}
+
+export interface OrgSettingsState {
+  organization: {
+    tenantId: string;
+    login: string;
+    plan: string;
+    status: string;
+    billingUrl?: string;
+  };
+  repositories: OrgSettingsRepositoryItem[];
+  availableRulePacks: OnboardingRulePack[];
+  selectedRulePacks: string[];
+  tickets: {
+    linear: OrgSettingsLinearTicketView;
+  };
+  spend: OrgSettingsSpendView;
+  members: OrgSettingsMemberView[];
 }

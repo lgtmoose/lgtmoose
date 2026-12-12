@@ -132,11 +132,20 @@ async function roleOf(deps: DashboardDeps, asker: Asker): Promise<"admin" | "mem
   return best;
 }
 
+async function fileConfigForTenant(deps: DashboardDeps) {
+  const base = fileConfig(deps);
+  if (deps.activeTickets === undefined) return base;
+  const active = await deps.activeTickets();
+  if (active === undefined) return base;
+  return { ...base, tickets: { provider: "linear", teamKeys: active.teamKeys } };
+}
+
 async function listSettings(deps: DashboardDeps, store: SettingsStore): Promise<DashboardResponse> {
   const cloud = isCloudSettings(deps);
   const rows = await store.list();
   const overrides = asMap(rows);
-  const applied = applyRuntimeSettings(fileConfig(deps), overrides, { cloud });
+  const file = await fileConfigForTenant(deps);
+  const applied = applyRuntimeSettings(file, overrides, { cloud });
   if (!applied.success) {
     // An override a later release's schema refuses: zod's message names it, so an owner can
     // remove it, which is never refused. `stored` lists the overrides of current settings, for
@@ -147,7 +156,6 @@ async function listSettings(deps: DashboardDeps, store: SettingsStore): Promise<
       stored: keys.filter(isRuntimeSettingKey),
     });
   }
-  const file = fileConfig(deps);
   return json(200, {
     priceWarnings: tierPriceWarnings(applied.config),
     settings: runtimeSettingKeys(file, { cloud }).map((key) => {
@@ -199,7 +207,7 @@ async function changeSetting(
     }
     if (value === undefined) return json(400, { error: 'give the new value as {"value": …}' });
   }
-  const file = fileConfig(deps);
+  const file = await fileConfigForTenant(deps);
   const refused = body === undefined ? undefined : runtimeSettingRefusal(file, key, { cloud });
   if (refused !== undefined) return json(400, { error: refused });
   const fromFile = applyRuntimeSettings(file, {}, { cloud });

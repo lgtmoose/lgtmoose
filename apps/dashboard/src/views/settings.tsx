@@ -14,7 +14,13 @@ import {
   subgroupOf,
   type Control,
 } from "../setting-options.js";
-import type { ByoAlert, ByoCredentialsState, PriceWarning, Setting } from "../types.js";
+import type {
+  ByoAlert,
+  ByoCredentialsState,
+  OrgSettingsState,
+  PriceWarning,
+  Setting,
+} from "../types.js";
 import {
   Badge,
   Button,
@@ -29,6 +35,7 @@ import {
 } from "../ui/kit.js";
 import { ToastProvider, useToast } from "../ui/toast.js";
 import { ByoKeysSection } from "./byo-keys.js";
+import { ORG_SETTINGS_TOC, OrgSettingsSections } from "./org-settings.js";
 
 /**
  * Runtime settings (NIC-1408): the deploy file's values with owners' overrides on top. Everyone
@@ -53,9 +60,15 @@ export interface SettingsData {
   /** Owner-only Cloud BYO model credentials state (`NIC-1564`), loaded in Cloud mode. */
   byo?: ByoCredentialsState;
   byoError?: string;
+  /** Owner-only Cloud Organization Settings (`NIC-1566`), loaded in Cloud mode. */
+  org?: OrgSettingsState;
+  orgError?: string;
 }
 
-export async function loadSettings(options?: { byo?: boolean }): Promise<SettingsData> {
+export async function loadSettings(options?: {
+  byo?: boolean;
+  org?: boolean;
+}): Promise<SettingsData> {
   const fetchByo = async (): Promise<{ byo?: ByoCredentialsState; byoError?: string }> => {
     if (options?.byo !== true) return {};
     try {
@@ -68,13 +81,32 @@ export async function loadSettings(options?: { byo?: boolean }): Promise<Setting
       return { byoError: errorText(error) };
     }
   };
+  const fetchOrg = async (): Promise<{ org?: OrgSettingsState; orgError?: string }> => {
+    if (options?.org !== true) return {};
+    try {
+      return { org: await api<OrgSettingsState>("/api/org/settings") };
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+        return {};
+      }
+      if (error instanceof SignedOut) throw error;
+      return { orgError: errorText(error) };
+    }
+  };
   try {
-    const [data, byoState] = await Promise.all([api<SettingsData>("/api/settings"), fetchByo()]);
-    return { ...data, ...byoState };
+    const [data, byoState, orgState] = await Promise.all([
+      api<SettingsData>("/api/settings"),
+      fetchByo(),
+      fetchOrg(),
+    ]);
+    return { ...data, ...byoState, ...orgState };
   } catch (error) {
     if (!(error instanceof ApiError) || typeof error.body.error !== "string") throw error;
     const stored = Array.isArray(error.body.stored) ? error.body.stored : [];
-    const byoState = await fetchByo().catch(() => ({}));
+    const [byoState, orgState] = await Promise.all([
+      fetchByo().catch(() => ({})),
+      fetchOrg().catch(() => ({})),
+    ]);
     return {
       settings: [],
       failed: {
@@ -82,6 +114,7 @@ export async function loadSettings(options?: { byo?: boolean }): Promise<Setting
         stored: stored.filter((key): key is string => typeof key === "string"),
       },
       ...byoState,
+      ...orgState,
     };
   }
 }
@@ -798,6 +831,8 @@ export function SettingsPage({
   failed,
   byo,
   byoError,
+  org,
+  orgError,
   owner,
   login,
   onByoAlerts,
@@ -813,6 +848,16 @@ export function SettingsPage({
     if (warnings !== undefined) setPriceWarnings(warnings);
   };
   const showByo = owner && (byo !== undefined || byoError !== undefined);
+  const showOrg = owner && (org !== undefined || orgError !== undefined);
+  const refreshRuntimeSettings = async (): Promise<void> => {
+    try {
+      const fresh = await api<SettingsData>("/api/settings");
+      setSettings(fresh.settings);
+      if (fresh.priceWarnings !== undefined) setPriceWarnings(fresh.priceWarnings);
+    } catch {
+      // Non-fatal refresh if settings endpoint is unavailable in a test stub.
+    }
+  };
   if (failed !== undefined) {
     return (
       <>
@@ -837,6 +882,13 @@ export function SettingsPage({
             />
           </Card>
         )}
+        {showOrg ? (
+          <OrgSettingsSections
+            initial={org}
+            loadError={orgError}
+            onTicketsChanged={refreshRuntimeSettings}
+          />
+        ) : undefined}
         {showByo ? (
           <ByoKeysSection initial={byo} loadError={byoError} onAlertsChanged={onByoAlerts} />
         ) : undefined}
@@ -854,11 +906,27 @@ export function SettingsPage({
         description="Runtime settings: the deploy file's values, with any overrides on top. A change applies to work that starts after it. Reset to file removes the override, so the deploy file's value applies again."
       />
       {owner ? undefined : OWNERS_ONLY}
-      {sections.length === 0 && !showByo ? (
+      {sections.length === 0 && !showByo && !showOrg ? (
         <EmptyState title="No runtime settings">This deployment has none to show.</EmptyState>
       ) : (
         <div className="settings-layout">
           <nav className="settings-toc" aria-label="Settings sections">
+            {showOrg
+              ? ORG_SETTINGS_TOC.map((entry) => (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    className="settings-toc__link"
+                    onClick={() =>
+                      document
+                        .getElementById(entry.id)
+                        ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                    }
+                  >
+                    {entry.label}
+                  </button>
+                ))
+              : undefined}
             {sections.map((section) => (
               <button
                 key={section.id}
@@ -888,6 +956,13 @@ export function SettingsPage({
             ) : undefined}
           </nav>
           <div className="settings-sections">
+            {showOrg ? (
+              <OrgSettingsSections
+                initial={org}
+                loadError={orgError}
+                onTicketsChanged={refreshRuntimeSettings}
+              />
+            ) : undefined}
             {sections.map((section) => (
               <Card
                 key={section.id}

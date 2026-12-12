@@ -34,9 +34,11 @@ import {
   tenantByoCredentials,
   tenantDeletions,
   tenantExports,
+  tenantMembers,
   tenantPoolAllowances,
   tenantPoolSubUsage,
   tenantRepositories,
+  tenantTicketCredentials,
   tenants,
   verifyRuns,
   type DeletionCompletionReceipt,
@@ -536,6 +538,8 @@ export async function purgeTenantRows<
       await deleteTable(dashboardSessions, dashboardSessions.tenantId),
       await deleteTable(tenantExports, tenantExports.tenantId),
       await deleteTable(tenantByoCredentials, tenantByoCredentials.tenantId),
+      await deleteTable(tenantTicketCredentials, tenantTicketCredentials.tenantId),
+      await deleteTable(tenantMembers, tenantMembers.tenantId),
       await deleteTable(priorityReviewQueue, priorityReviewQueue.tenantId),
       await deleteTable(tenantPoolSubUsage, tenantPoolSubUsage.tenantId),
       await deleteTable(tenantPoolAllowances, tenantPoolAllowances.tenantId),
@@ -667,6 +671,16 @@ export async function purgeTenantRows<
         .select({ _: sql`1` })
         .from(tenantByoCredentials)
         .where(eq(tenantByoCredentials.tenantId, tenantId))
+        .limit(1),
+      tx
+        .select({ _: sql`1` })
+        .from(tenantTicketCredentials)
+        .where(eq(tenantTicketCredentials.tenantId, tenantId))
+        .limit(1),
+      tx
+        .select({ _: sql`1` })
+        .from(tenantMembers)
+        .where(eq(tenantMembers.tenantId, tenantId))
         .limit(1),
       tx
         .select({ _: sql`1` })

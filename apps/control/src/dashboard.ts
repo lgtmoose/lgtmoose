@@ -82,6 +82,7 @@ import {
 } from "./dsar-deletion.js";
 import { handleByoCredentialsRoute, type ByoCredentialsService } from "./dashboard-byo.js";
 import { handleOnboardingRoute, type OnboardingService } from "./dashboard-onboarding.js";
+import { handleOrgSettingsRoute, type OrgSettingsService } from "./dashboard-org-settings.js";
 
 /**
  * The dashboard API (NIC-840), behind the dashboard's CloudFront distribution at `/api/*`, so the
@@ -126,6 +127,14 @@ export interface MultiTenantAuth {
     }[]
   >;
   isTenantActive?(tenantId: string): Promise<boolean>;
+  /** Records verified org member login into `tenant_members` and returns effective `dashboardRole`. */
+  syncMemberLogin?(input: {
+    tenantId: string;
+    githubUserId: number;
+    login: string;
+    githubRole: TenantRole;
+    now: Date;
+  }): Promise<TenantRole>;
 }
 
 export type TenantScopedDeps = Partial<
@@ -143,6 +152,8 @@ export type TenantScopedDeps = Partial<
     | "deletions"
     | "byoCredentials"
     | "onboarding"
+    | "orgSettings"
+    | "activeTickets"
   >
 >;
 
@@ -202,6 +213,10 @@ export interface DashboardDeps {
   byoCredentials?: ByoCredentialsService;
   /** Self-serve onboarding wizard API service (`NIC-1557`). */
   onboarding?: OnboardingService;
+  /** Owner-only Cloud Organization Settings API service (`NIC-1566`). */
+  orgSettings?: OrgSettingsService;
+  /** Optional active tenant Linear ticket metadata lookup so Settings exposes `tickets.*` overrides. */
+  activeTickets?: () => Promise<{ teamKeys: string[] } | undefined>;
   /** GitHub's web URL, for sign-in; github.com by default. */
   webUrl?: string;
   /**
@@ -302,15 +317,23 @@ async function spendView(deps: DashboardDeps, session: DashboardSession, now: Da
       tenantBudget.monthly.capUsd !== undefined ||
       tenantBudget.daily.capReviewUnits !== undefined ||
       tenantBudget.monthly.capReviewUnits !== undefined);
+  const monthlyUsdCap =
+    deps.multiTenant === true
+      ? (tenantBudget?.monthly.capUsd ?? budgets.monthlyUsd)
+      : budgets.monthlyUsd;
+  const perRepoMonthlyUsdCap =
+    deps.multiTenant === true
+      ? (tenantBudget?.monthly.perRepoCapUsd ?? budgets.perRepoMonthlyUsd)
+      : budgets.perRepoMonthlyUsd;
+  const overageCapUsd = deps.multiTenant === true ? tenantBudget?.monthly.overageCapUsd : undefined;
   return {
     month: now.toISOString().slice(0, 7),
     // Tiers whose spend is priced for another model (NIC-1501).
     priceWarnings: await effectivePriceWarnings(deps),
     caps: {
-      ...(budgets.monthlyUsd === undefined ? {} : { monthlyUsd: budgets.monthlyUsd }),
-      ...(budgets.perRepoMonthlyUsd === undefined
-        ? {}
-        : { perRepoMonthlyUsd: budgets.perRepoMonthlyUsd }),
+      ...(monthlyUsdCap === undefined ? {} : { monthlyUsd: monthlyUsdCap }),
+      ...(perRepoMonthlyUsdCap === undefined ? {} : { perRepoMonthlyUsd: perRepoMonthlyUsdCap }),
+      ...(overageCapUsd === undefined ? {} : { overageCapUsd }),
       ...(budgets.perPullRequest.costPerDayUsd === undefined
         ? {}
         : { prCostPerDayUsd: budgets.perPullRequest.costPerDayUsd }),
@@ -457,6 +480,7 @@ async function resolveMultiTenantLogin(
   deps: DashboardDeps,
   token: string,
   user: string,
+  userId?: number,
 ): Promise<{
   tenants: AuthorizedTenantGrant[];
   orgs: string[];
@@ -474,6 +498,7 @@ async function resolveMultiTenantLogin(
   const ownerOrgs: string[] = [];
   const reposSet = new Set<string>();
   const writeReposSet = new Set<string>();
+  const now = deps.now();
 
   for (const tenant of activeTenants) {
     if (seenTenants.has(tenant.tenantId)) continue;
@@ -486,7 +511,17 @@ async function resolveMultiTenantLogin(
     const ghRole =
       lowerLogin === user.toLowerCase() ? "admin" : await deps.github.orgRole(token, tenant.login);
     if (ghRole === "none") continue;
-    const role: TenantRole = ghRole === "admin" ? "owner" : "member";
+    const githubRole: TenantRole = ghRole === "admin" ? "owner" : "member";
+    let role: TenantRole = githubRole;
+    if (userId !== undefined && deps.multiTenantAuth?.syncMemberLogin !== undefined) {
+      role = await deps.multiTenantAuth.syncMemberLogin({
+        tenantId: tenant.tenantId,
+        githubUserId: userId,
+        login: user,
+        githubRole,
+        now,
+      });
+    }
     seenTenants.add(tenant.tenantId);
     tenants.push({ tenantId: tenant.tenantId, login: lowerLogin, role });
     if (!orgs.includes(lowerLogin)) orgs.push(lowerLogin);
@@ -813,7 +848,7 @@ async function callback(
     let authorizedTenants: AuthorizedTenantGrant[] = [];
 
     if (deps.multiTenant === true && deps.multiTenantAuth !== undefined) {
-      const resolved = await resolveMultiTenantLogin(deps, token, user);
+      const resolved = await resolveMultiTenantLogin(deps, token, user, userId);
       orgs = resolved.orgs;
       ownerOrgs = resolved.ownerOrgs;
       repos = resolved.repos;
@@ -1324,6 +1359,20 @@ export async function handleDashboardRequest(
     if (onboardingReply !== undefined) return onboardingReply;
   }
 
+  if (request.path === "/api/org/settings" || request.path.startsWith("/api/org/settings/")) {
+    const orgReply = await handleOrgSettingsRoute(
+      deps.orgSettings,
+      {
+        session,
+        activeRole: tenantContext?.activeTenant.role,
+        body: request.body,
+      },
+      request.method,
+      request.path,
+    );
+    if (orgReply !== undefined) return orgReply;
+  }
+
   // Runtime settings (NIC-1408): read by members, changed by owners, as GitHub said at sign-in.
   if (isSettingsRequest(request)) {
     return handleSettingsRequest(deps, sessionAsker(session), "session", request);
@@ -1476,11 +1525,20 @@ export async function handleDashboardRequest(
     case "GET /api/usage": {
       const now = deps.now();
       const since = new Date(now.getTime() - USAGE_DAYS * 24 * 3600 * 1000);
+      const [providers, cooldowns, spend, cloud] = await Promise.all([
+        deps.store.providerUse(session.repos, since),
+        deps.store.cooldowns(now),
+        spendView(deps, session, now),
+        deps.multiTenant === true && deps.store.usageHeadroom !== undefined
+          ? deps.store.usageHeadroom(now)
+          : undefined,
+      ]);
       return json(200, {
         days: USAGE_DAYS,
-        providers: withPayers(await deps.store.providerUse(session.repos, since), deps.runtimeFile),
-        cooldowns: await deps.store.cooldowns(now),
-        spend: await spendView(deps, session, now),
+        providers: withPayers(providers, deps.runtimeFile),
+        cooldowns,
+        spend,
+        ...(cloud === undefined ? {} : { cloud }),
       });
     }
     case "GET /api/usage/budget": {

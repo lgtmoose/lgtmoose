@@ -554,6 +554,32 @@ export class WorkflowStack extends Stack {
         controlRole,
       );
     }
+    if (multiTenant) {
+      controlRole.addToPrincipalPolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["secretsmanager:GetSecretValue"],
+          resources: [
+            this.formatArn({
+              service: "secretsmanager",
+              resource: "secret",
+              arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+              resourceName: "lgtmoose/cloud/tenants/*/tickets/*",
+            }),
+          ],
+        }),
+      );
+      if (props.artifactEncryptionKey !== undefined) {
+        controlRole.addToPrincipalPolicy(
+          new PolicyStatement({
+            effect: Effect.ALLOW,
+            actions: ["kms:Decrypt"],
+            resources: [props.artifactEncryptionKey.keyArn],
+            conditions: { Null: { [`kms:EncryptionContext:${TENANT_PRINCIPAL_TAG}`]: "false" } },
+          }),
+        );
+      }
+    }
     // Post's review claim names the claiming task; a later attempt asks whether it still runs.
     controlRole.addToPrincipalPolicy(
       new PolicyStatement({
@@ -1428,6 +1454,12 @@ export class WorkflowStack extends Stack {
               resource: "secret",
               arnFormat: ArnFormat.COLON_RESOURCE_NAME,
               resourceName: "lgtmoose/tenant/*",
+            }),
+            this.formatArn({
+              service: "secretsmanager",
+              resource: "secret",
+              arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+              resourceName: "lgtmoose/cloud/tenants/*",
             }),
           ],
         }),

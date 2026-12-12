@@ -539,6 +539,28 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
     expect(stsStmt).toMatchObject({
       Condition: { StringLike: { "sts:ExternalId": "lgtmoose-*" } },
     });
+
+    const ticketSecretStmt = stmts.find((s) =>
+      JSON.stringify(s.Resource).includes("lgtmoose/cloud/tenants/*/tickets/*"),
+    );
+    expect(ticketSecretStmt).toBeDefined();
+    expect(actionsOf(ticketSecretStmt!).sort()).toEqual([
+      "secretsmanager:CreateSecret",
+      "secretsmanager:DeleteSecret",
+      "secretsmanager:DescribeSecret",
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:PutSecretValue",
+      "secretsmanager:TagResource",
+      "secretsmanager:UpdateSecret",
+    ]);
+
+    const controlRole = findRoleId(mtWorkflow, "ControlTaskTaskRole");
+    const controlStmts = grantsIn(mtWorkflow, controlRole);
+    const controlTicketStmt = controlStmts.find((s) =>
+      JSON.stringify(s.Resource).includes("lgtmoose/cloud/tenants/*/tickets/*"),
+    );
+    expect(controlTicketStmt).toBeDefined();
+    expect(actionsOf(controlTicketStmt!)).toEqual(["secretsmanager:GetSecretValue"]);
   });
 });
 

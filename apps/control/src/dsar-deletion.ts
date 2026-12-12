@@ -13,6 +13,7 @@ import {
   type SecretsManagerClient,
 } from "@aws-sdk/client-secrets-manager";
 import {
+  CLOUD_TENANT_SECRET_PREFIX,
   DEFAULT_DELETION_CONFIRMATION_DELAY_DAYS,
   DEFAULT_TENANT_ID,
   assertTenantId,
@@ -153,7 +154,10 @@ export async function purgeS3TenantArtifacts(
 }
 
 function matchesTenantSecret(secret: SecretListEntry, normalizedTenantId: string): boolean {
-  if (secret.Name?.startsWith(`${TENANT_SECRET_PREFIX}${normalizedTenantId}/`) === true) {
+  if (
+    secret.Name?.startsWith(`${TENANT_SECRET_PREFIX}${normalizedTenantId}/`) === true ||
+    secret.Name?.startsWith(`${CLOUD_TENANT_SECRET_PREFIX}${normalizedTenantId}/`) === true
+  ) {
     return true;
   }
   return (

@@ -285,6 +285,12 @@ export class DashboardStack extends Stack {
         arnFormat: ArnFormat.COLON_RESOURCE_NAME,
         resourceName: "lgtmoose/tenant/*",
       });
+      const ticketSecrets = this.formatArn({
+        service: "secretsmanager",
+        resource: "secret",
+        arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+        resourceName: "lgtmoose/cloud/tenants/*/tickets/*",
+      });
       this.apiFunction.addToRolePolicy(
         new PolicyStatement({
           effect: Effect.ALLOW,
@@ -298,6 +304,21 @@ export class DashboardStack extends Stack {
             "secretsmanager:DeleteSecret",
           ],
           resources: [byoSecrets],
+        }),
+      );
+      this.apiFunction.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: [
+            "secretsmanager:CreateSecret",
+            "secretsmanager:PutSecretValue",
+            "secretsmanager:UpdateSecret",
+            "secretsmanager:TagResource",
+            "secretsmanager:GetSecretValue",
+            "secretsmanager:DescribeSecret",
+            "secretsmanager:DeleteSecret",
+          ],
+          resources: [ticketSecrets],
         }),
       );
       this.apiFunction.addToRolePolicy(

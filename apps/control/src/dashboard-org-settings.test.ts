@@ -1,0 +1,482 @@
+import { PGlite } from "@electric-sql/pglite";
+import { vector } from "@electric-sql/pglite-pgvector";
+import {
+  enqueuePriorityReview,
+  listTenantMembers,
+  listTenantRepositories,
+  postgresSettings,
+  tenants,
+  upsertTenantFromInstallation,
+  upsertTenantMemberOnLogin,
+} from "@lgtmoose/db";
+import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
+import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { handleDashboardRequest, type DashboardDeps } from "./dashboard.js";
+import {
+  SESSION_COOKIE,
+  SIGN_IN_COOKIE,
+  TENANT_COOKIE,
+  sha256Hex,
+  sign,
+} from "./dashboard-http.js";
+import { drizzleOrgSettingsService, resolveBillingPortalUrl } from "./dashboard-org-settings.js";
+import { drizzleDashboardStore } from "./dashboard-store.js";
+import type { Db } from "./database.js";
+import { resolveRunTicketSettings, type TicketSecretStore } from "./ticket-credentials.js";
+
+const ORIGIN = "https://app.lgtmoose.dev";
+const SIGNING_KEY = Buffer.from("0123456789abcdef0123456789abcdef", "utf8");
+const TENANT_A = "11111111-1111-4111-8111-111111111111";
+const TENANT_B = "22222222-2222-4222-8222-222222222222";
+
+describe("Cloud org settings, Linear ticket creds, member roles, and usage headroom (NIC-1566, NIC-1067)", () => {
+  let client: PGlite;
+  let db: Db;
+
+  beforeAll(async () => {
+    client = new PGlite({ extensions: { vector } });
+    db = drizzle({ client }) as unknown as Db;
+    await migrate(db as unknown as Parameters<typeof migrate>[0], {
+      migrationsFolder: MIGRATIONS_FOLDER,
+    });
+    await (db as unknown as ReturnType<typeof drizzle>)
+      .insert(tenants)
+      .values([
+        {
+          id: TENANT_A,
+          githubInstallationId: 8101,
+          login: "acme",
+          accountType: "Organization",
+          plan: "pro",
+          status: "active",
+        },
+        {
+          id: TENANT_B,
+          githubInstallationId: 8102,
+          login: "beta",
+          accountType: "Organization",
+          plan: "trial",
+          status: "trial",
+        },
+      ])
+      .onConflictDoNothing();
+
+    await upsertTenantFromInstallation(
+      db as unknown as Parameters<typeof upsertTenantFromInstallation>[0],
+      {
+        githubInstallationId: 8101,
+        login: "acme",
+        accountType: "Organization",
+        repositories: [
+          { id: 101, fullName: "acme/api", private: true },
+          { id: 102, fullName: "acme/web", private: false },
+        ],
+      },
+    );
+    await upsertTenantFromInstallation(
+      db as unknown as Parameters<typeof upsertTenantFromInstallation>[0],
+      {
+        githubInstallationId: 8102,
+        login: "beta",
+        accountType: "Organization",
+        repositories: [{ id: 201, fullName: "beta/secret", private: true }],
+      },
+    );
+  }, 60_000);
+
+  afterAll(async () => {
+    await client?.close();
+  }, 30_000);
+
+  function makeSecretStore(): TicketSecretStore & { map: Map<string, string> } {
+    const map = new Map<string, string>();
+    return {
+      map,
+      async store({ secretName, apiKey }) {
+        map.set(secretName, apiKey);
+        return { secretArn: `arn:aws:secretsmanager:us-east-1:123:secret:${secretName}` };
+      },
+      async read({ secretArn }) {
+        const key = secretArn.split(":secret:")[1] ?? secretArn;
+        const val = map.get(key);
+        if (val === undefined) throw new Error("missing secret");
+        return val;
+      },
+      async remove(secretName) {
+        const key = secretName.split(":secret:")[1] ?? secretName;
+        map.delete(key);
+      },
+    };
+  }
+
+  async function buildDeps(ticketSecrets: TicketSecretStore) {
+    const now = () => new Date("2026-12-14T15:00:00Z"); // Monday (working day)
+    const store = drizzleDashboardStore(db, { tenantId: TENANT_A });
+    const deps: DashboardDeps = {
+      multiTenant: true,
+      store,
+      learnings: {} as DashboardDeps["learnings"],
+      feedbackReport: async () => undefined,
+      github: {
+        exchangeCode: async () => ({ token: "gho_test", expiresInSeconds: 3600 }),
+        identity: async () => ({ login: "alice", id: 501 }),
+        orgRole: async (_t, org) => (org === "acme" ? "admin" : "none"),
+        userInstallations: async () => [
+          {
+            installationId: 8101,
+            login: "acme",
+            repos: ["acme/api", "acme/web"],
+            writeRepos: ["acme/api", "acme/web"],
+          },
+        ],
+        visibleRepos: async () => ({ repos: ["acme/api", "acme/web"], writeRepos: ["acme/api"] }),
+        login: async () => "alice",
+        repoAccess: async () => "write",
+        membership: async () => "member",
+      },
+      oauthClient: async () => ({ clientId: "Iv1.test", clientSecret: "secret" }),
+      signingKey: async () => SIGNING_KEY,
+      origin: async () => ORIGIN,
+      allowedOrgs: [],
+      runtimeFile: { shadow: false },
+      tenantDeps: (tenantId) => ({
+        store: drizzleDashboardStore(db, { tenantId }),
+        settings: postgresSettings(
+          db as unknown as Parameters<typeof postgresSettings>[0],
+          tenantId,
+        ),
+        orgSettings: drizzleOrgSettingsService({
+          db: db as unknown as Parameters<typeof drizzleOrgSettingsService>[0]["db"],
+          tenantId,
+          multiTenant: true,
+          settings: postgresSettings(
+            db as unknown as Parameters<typeof postgresSettings>[0],
+            tenantId,
+          ),
+          ticketSecrets,
+          billingUrl: "https://lgtmoose.dev/billing",
+          now,
+          log: () => undefined,
+        }),
+      }),
+      multiTenantAuth: {
+        listActiveTenants: async () => [
+          { tenantId: TENANT_A, githubInstallationId: 8101, login: "acme", status: "active" },
+          { tenantId: TENANT_B, githubInstallationId: 8102, login: "beta", status: "trial" },
+        ],
+        isTenantActive: async () => true,
+        syncMemberLogin: async (member) => {
+          const row = await upsertTenantMemberOnLogin(
+            db as unknown as Parameters<typeof upsertTenantMemberOnLogin>[0],
+            member.tenantId,
+            member,
+          );
+          return row.dashboardRole;
+        },
+      },
+      now,
+      log: () => undefined,
+    };
+    return { deps, now };
+  }
+
+  async function sessionCookies(
+    deps: DashboardDeps,
+    role: "owner" | "member",
+    login: string,
+    userId: number,
+  ) {
+    const token = `tok-${login}-${Math.random().toString(36).slice(2)}`;
+    const hash = sha256Hex(token);
+    await deps.store.createSession(hash, {
+      login,
+      userId,
+      orgs: ["acme"],
+      repos: ["acme/api", "acme/web"],
+      writeRepos: role === "owner" ? ["acme/api", "acme/web"] : [],
+      ownerOrgs: role === "owner" ? ["acme"] : [],
+      expiresAt: new Date("2026-12-15T15:00:00Z"),
+    });
+    const tenantCookie = sign(SIGNING_KEY, {
+      s: hash.slice(0, 16),
+      a: TENANT_A,
+      t: [{ id: TENANT_A, l: "acme", r: role }],
+    });
+    return { [SESSION_COOKIE]: token, [TENANT_COOKIE]: tenantCookie };
+  }
+
+  it("enforces owner auth, stores/isolates Linear keys, updates spend caps, syncs members, and blocks sole-owner demotion", async () => {
+    const ticketSecrets = makeSecretStore();
+    const { deps } = await buildDeps(ticketSecrets);
+
+    expect(resolveBillingPortalUrl("https://lgtmoose.dev/billing")).toBe(
+      "https://lgtmoose.dev/billing",
+    );
+    expect(resolveBillingPortalUrl("javascript:alert(1)")).toBeUndefined();
+    expect(resolveBillingPortalUrl("http://insecure.local")).toBeUndefined();
+
+    // OAuth callback syncs Alice into tenant_members on Tenant A (and never touches Tenant B).
+    const loginRes = await handleDashboardRequest(deps, {
+      method: "GET",
+      path: "/api/auth/login",
+      query: {},
+      headers: {},
+      cookies: {},
+    });
+    const signInPair = loginRes.cookies.find((c) => c.startsWith(`${SIGN_IN_COOKIE}=`)) ?? "";
+    const signInVal = decodeURIComponent(
+      signInPair.split(";")[0]?.slice(`${SIGN_IN_COOKIE}=`.length) ?? "",
+    );
+    const state = new URL(loginRes.headers.location ?? "").searchParams.get("state") ?? "";
+    const cbRes = await handleDashboardRequest(deps, {
+      method: "GET",
+      path: "/api/auth/callback",
+      query: { code: "ok", state },
+      headers: {},
+      cookies: { [SIGN_IN_COOKIE]: signInVal },
+    });
+    expect(cbRes.status).toBe(302);
+    expect(
+      (
+        await listTenantMembers(db as unknown as Parameters<typeof listTenantMembers>[0], TENANT_A)
+      ).map((m) => ({ login: m.login, githubRole: m.githubRole, dashboardRole: m.dashboardRole })),
+    ).toEqual([{ login: "alice", githubRole: "owner", dashboardRole: "owner" }]);
+
+    // Seed Bob as verified member.
+    await upsertTenantMemberOnLogin(
+      db as unknown as Parameters<typeof upsertTenantMemberOnLogin>[0],
+      TENANT_A,
+      { githubUserId: 502, login: "bob", githubRole: "member" },
+    );
+
+    const ownerCookies = await sessionCookies(deps, "owner", "alice", 501);
+    const memberCookies = await sessionCookies(deps, "member", "bob", 502);
+
+    const call = (
+      cookies: Record<string, string>,
+      method: "GET" | "POST",
+      path: string,
+      body?: unknown,
+      headers: Record<string, string> = {},
+    ) =>
+      handleDashboardRequest(deps, {
+        method,
+        path,
+        query: {},
+        headers: { ...(method === "GET" ? {} : { origin: ORIGIN }), ...headers },
+        cookies,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+
+    // Non-owner blocked with 403 on all org settings endpoints.
+    expect((await call(memberCookies, "GET", "/api/org/settings")).status).toBe(403);
+    expect(
+      (await call(memberCookies, "POST", "/api/org/settings/spend", { monthlyUsd: 50 })).status,
+    ).toBe(403);
+
+    // Owner reads org settings.
+    const initial = await call(ownerCookies, "GET", "/api/org/settings");
+    expect(initial.status).toBe(200);
+    expect(JSON.parse(initial.body)).toMatchObject({
+      organization: {
+        tenantId: TENANT_A,
+        login: "acme",
+        plan: "pro",
+        billingUrl: "https://lgtmoose.dev/billing",
+      },
+      tickets: { linear: { configured: false, status: "none", teamKeys: [] } },
+    });
+
+    // Save repositories & rule packs.
+    const repoSave = await call(ownerCookies, "POST", "/api/org/settings/repositories", {
+      repositories: [
+        { repo: "acme/api", enabled: true },
+        { repo: "acme/web", enabled: false },
+      ],
+    });
+    expect(repoSave.status).toBe(200);
+    expect(
+      (
+        await listTenantRepositories(
+          db as unknown as Parameters<typeof listTenantRepositories>[0],
+          TENANT_A,
+        )
+      ).map((r) => ({ repo: r.repo, enabled: r.enabled })),
+    ).toEqual([
+      { repo: "acme/api", enabled: true },
+      { repo: "acme/web", enabled: false },
+    ]);
+
+    const packSave = await call(ownerCookies, "POST", "/api/org/settings/rule-packs", {
+      rulepacks: ["typescript"],
+    });
+    expect(packSave.status).toBe(200);
+    expect(JSON.parse(packSave.body)).toMatchObject({
+      rulepacks: ["generic", "security", "typescript"],
+    });
+
+    // Save Linear API key -> rejects malformed key with 400; stores masked keyLast4 on valid key, never echoes secret.
+    expect(
+      (
+        await call(ownerCookies, "POST", "/api/org/settings/tickets/linear", {
+          apiKey: "not-a-linear-key-1234",
+          teamKeys: ["ENG"],
+        })
+      ).status,
+    ).toBe(400);
+
+    const linearSecret = "lin_api_secret_value_for_tenant_a_9876";
+    const linearSave = await call(ownerCookies, "POST", "/api/org/settings/tickets/linear", {
+      apiKey: linearSecret,
+      teamKeys: ["eng", "OPS"],
+    });
+    expect(linearSave.status).toBe(200);
+    expect(linearSave.body).not.toContain(linearSecret);
+    expect(JSON.parse(linearSave.body)).toMatchObject({
+      tickets: {
+        linear: {
+          configured: true,
+          status: "active",
+          keyLast4: "9876",
+          teamKeys: ["ENG", "OPS"],
+        },
+      },
+    });
+    expect(ticketSecrets.map.get(`lgtmoose/cloud/tenants/${TENANT_A}/tickets/linear`)).toBe(
+      linearSecret,
+    );
+
+    // Control task ticket resolution finds Tenant A's Linear config and isolates Tenant B (none).
+    const resolvedA = await resolveRunTicketSettings({
+      db: db as unknown as Parameters<typeof resolveRunTicketSettings>[0]["db"],
+      tenantId: TENANT_A,
+      cloud: true,
+      runtimeFile: { shadow: false },
+      overrides: {},
+    });
+    expect(resolvedA.tenantSecretUsed).toBe(true);
+    expect(resolvedA.ticketSettings).toMatchObject({
+      provider: "linear",
+      teamKeys: ["ENG", "OPS"],
+    });
+    const resolvedB = await resolveRunTicketSettings({
+      db: db as unknown as Parameters<typeof resolveRunTicketSettings>[0]["db"],
+      tenantId: TENANT_B,
+      cloud: true,
+      runtimeFile: { shadow: false },
+      overrides: {},
+    });
+    expect(resolvedB.tenantSecretUsed).toBe(false);
+    expect(resolvedB.ticketSettings).toEqual({ provider: "none" });
+
+    // Remove Linear credential cleanly and ensure stale tickets.* overrides never break Cloud run config.
+    const linearRemoved = await call(
+      ownerCookies,
+      "POST",
+      "/api/org/settings/tickets/linear/remove",
+      {},
+    );
+    expect(linearRemoved.status).toBe(200);
+    expect(JSON.parse(linearRemoved.body)).toMatchObject({
+      tickets: { linear: { configured: false, status: "removed" } },
+    });
+    expect(ticketSecrets.map.has(`lgtmoose/cloud/tenants/${TENANT_A}/tickets/linear`)).toBe(false);
+    const afterRemove = await resolveRunTicketSettings({
+      db: db as unknown as Parameters<typeof resolveRunTicketSettings>[0]["db"],
+      tenantId: TENANT_A,
+      cloud: true,
+      runtimeFile: { shadow: false },
+      overrides: { "tickets.maxPerPullRequest": 5 },
+    });
+    expect(afterRemove.ticketSettings).toEqual({ provider: "none" });
+
+    // Spend & overage caps save and propagate cleanly into GET /api/usage spend.caps.
+    const spendSave = await call(ownerCookies, "POST", "/api/org/settings/spend", {
+      monthlyUsd: 300,
+      perRepoMonthlyUsd: 75,
+      overageCapUsd: 120,
+    });
+    expect(spendSave.status).toBe(200);
+    expect(JSON.parse(spendSave.body)).toMatchObject({
+      spend: { monthlyUsd: 300, perRepoMonthlyUsd: 75, overageCapUsd: 120 },
+    });
+
+    // Member role updates block demoting the sole owner (409), allow promoting second member and then demoting first.
+    expect(
+      (
+        await call(ownerCookies, "POST", "/api/org/settings/members", {
+          githubUserId: 501,
+          role: "member",
+        })
+      ).status,
+    ).toBe(409);
+    const promoteBob = await call(ownerCookies, "POST", "/api/org/settings/members", {
+      githubUserId: 502,
+      role: "owner",
+    });
+    expect(promoteBob.status).toBe(200);
+    const demoteAlice = await call(ownerCookies, "POST", "/api/org/settings/members", {
+      githubUserId: 501,
+      role: "member",
+    });
+    expect(demoteAlice.status).toBe(200);
+    expect(
+      (
+        await call(ownerCookies, "POST", "/api/org/settings/members", {
+          githubUserId: 502,
+          role: "member",
+        })
+      ).status,
+    ).toBe(409);
+
+    // Enqueue a priority review and verify GET /api/usage returns live Cloud allowance, burst, queue, and updated spend caps.
+    await enqueuePriorityReview(db as unknown as Parameters<typeof enqueuePriorityReview>[0], {
+      tenantId: TENANT_A,
+      lane: 1,
+      installationId: 8101,
+      repo: "acme/api",
+      prNumber: 77,
+      headSha: "d".repeat(40),
+      actor: "alice",
+      deliveryId: "del-usage-1",
+      estimatedUnits: 1,
+      jobPayload: { kind: "comment" },
+      now: new Date("2026-12-14T15:00:00Z"),
+    });
+    const usageRes = await call(ownerCookies, "GET", "/api/usage");
+    expect(usageRes.status).toBe(200);
+    expect(JSON.parse(usageRes.body)).toMatchObject({
+      spend: {
+        caps: {
+          monthlyUsd: 300,
+          perRepoMonthlyUsd: 75,
+          overageCapUsd: 120,
+        },
+      },
+      cloud: {
+        plan: "pro",
+        allowance: { monthlyUnitsLimit: 500 },
+        burst: { capacity: 100, isWorkingDay: true },
+        concurrency: { active: 0, limit: 4 },
+        queue: [
+          {
+            repo: "acme/api",
+            prNumber: 77,
+            lane: 1,
+            laneLabel: "Human command",
+            position: 1,
+            actor: "alice",
+          },
+        ],
+      },
+    });
+
+    // Tenant B has completely empty queue in its own scope.
+    const snapB = await drizzleDashboardStore(db, { tenantId: TENANT_B }).usageHeadroom?.(
+      new Date("2026-12-14T15:00:00Z"),
+    );
+    expect(snapB?.queue).toEqual([]);
+  });
+});

@@ -110,6 +110,10 @@ export async function ensureDashboardRole(
   await client.query(
     `grant select, insert, update, delete on table tenant_byo_credentials to ${name}`,
   );
+  await client.query(
+    `grant select, insert, update, delete on table tenant_ticket_credentials to ${name}`,
+  );
+  await client.query(`grant select, insert, update on table tenant_members to ${name}`);
   // What the learnings page counts (NIC-1081): which learning, what happened, and when. Not who.
   await client.query(
     `grant select (tenant_id, learning_id, type, created_at) on table learning_events to ${name}`,
