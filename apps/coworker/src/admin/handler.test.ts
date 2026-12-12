@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   ADMIN_ROUTES,
+  CROSS_SITE_TEXT,
   handleAdmin,
   SESSION_HOURS,
   type AdminDeps,
@@ -10,6 +11,7 @@ import {
 } from "./handler.js";
 import {
   cookieKey,
+  escapeHtml,
   parseCookies,
   sign,
   SESSION_COOKIE,
@@ -85,7 +87,8 @@ function request(
   cookies: Record<string, string> = {},
   query = "",
 ): AdminRequest {
-  return { method, path, query: new URLSearchParams(query), cookies, origin: ORIGIN };
+  const params = new URLSearchParams(query);
+  return { method, path, query: params, cookies, origin: ORIGIN, sentOrigin: ORIGIN };
 }
 
 /** The cookies a response sets, by name, with their attributes. */
@@ -524,6 +527,43 @@ describe("handleAdmin", () => {
         expect((await handleAdmin(request("GET", path, session("U0ADMIN")), d)).status).toBe(404);
       }
       expect(fake.changes).toEqual([]);
+    });
+
+    it("changes nothing for a POST from another origin or with no Origin (NIC-1668)", async () => {
+      const fake = switchFake();
+      const requestSpendExport = vi.fn(async () => undefined);
+      const d = deps({ pauseSwitch: fake.pauseSwitch, requestSpendExport });
+      const routes = [
+        ADMIN_ROUTES.pause,
+        ADMIN_ROUTES.resume,
+        ADMIN_ROUTES.exportCsv,
+        ADMIN_ROUTES.signOut,
+      ];
+      const origins = [
+        "https://other.execute-api.us-east-1.amazonaws.com",
+        "http://chat.example.com",
+        "null",
+        undefined,
+      ];
+      for (const path of routes) {
+        for (const origin of origins) {
+          const response = await handleAdmin(
+            { ...request("POST", path, session("U0ADMIN")), sentOrigin: origin },
+            d,
+          );
+          expect(response.status).toBe(403);
+          expect(response.body).toContain(escapeHtml(CROSS_SITE_TEXT));
+          expect(response.cookies).toEqual([]);
+        }
+      }
+      expect(fake.changes).toEqual([]);
+      expect(requestSpendExport).not.toHaveBeenCalled();
+      // The page must let the browser send its real origin on its own forms: under no-referrer it
+      // sends `Origin: null`, and every button on the page would be refused.
+      const shown = await handleAdmin(request("GET", ADMIN_ROUTES.page, session("U0ADMIN")), d);
+      expect(shown.headers["referrer-policy"]).toBe("same-origin");
+      const own = await handleAdmin(request("POST", ADMIN_ROUTES.pause, session("U0ADMIN")), d);
+      expect(own.status).toBe(303);
     });
 
     it("says the switch couldn't be changed or read when the database fails", async () => {

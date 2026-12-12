@@ -213,6 +213,7 @@ async function adminResponse(
           ...(event.headers.cookie ? [event.headers.cookie] : []),
         ]),
         origin: `https://${event.requestContext.domainName}`,
+        sentOrigin: event.headers.origin,
       },
       { ...runtime.admin, now: () => deps.now() },
     );
