@@ -160,9 +160,9 @@ export const outcomeEventSchema = z
     last: z.boolean().optional(),
     /** The attempt failed outright (its retries spent): no output to judge. */
     failed: z.boolean().optional(),
-    /** True when the credential broker leased a tenant BYO credential for this attempt. */
+    /** True when the credential broker leased a tenant BYO credential for this attempt (threaded from ReviewWorkflow in Part B). */
     isByo: z.boolean().optional(),
-    /** Billing attribution source recorded on provider_usage for Cloud pool-charge exemptions. */
+    /** Billing attribution source recorded on provider_usage for Cloud pool-charge exemptions (threaded from ReviewWorkflow in Part B). */
     billingSource: z.enum(["byo", "pool"]).optional(),
   })
   .strict();

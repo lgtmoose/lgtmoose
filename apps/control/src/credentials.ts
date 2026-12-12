@@ -542,9 +542,10 @@ export function byoLeaseKey(tenantId: string, credentialId: string, slot: number
 
 /**
  * Takes one of the credential's slots for a batch. When an active tenant BYO credential exists
- * for the provider, prefers it ahead of shared Cloud pool keys (exempting pool limits and pool
- * charges while enforcing per-tenant BYO concurrency) and fails closed unless `fallbackToPool`
- * is enabled.
+ * for the provider, leases and verifies it ahead of shared Cloud pool keys (exempting pool limits
+ * and pool charges while enforcing per-tenant BYO concurrency) and fails closed unless
+ * `fallbackToPool` is enabled. Runtime sandbox delivery of materialized BYO secrets is wired
+ * separately in Part B.
  */
 export async function acquireLease(deps: BrokerDeps, event: AcquireEvent): Promise<HeldLease> {
   assertCloudSafeBroker(deps);

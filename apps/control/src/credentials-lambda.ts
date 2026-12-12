@@ -47,9 +47,17 @@ async function optionalByoDeps(kmsKeyId: string | undefined): Promise<ByoBrokerD
   const secretArn = process.env.DATABASE_SECRET_ARN?.trim();
   const dbName = process.env.DATABASE_NAME?.trim();
   if (!secretArn || !dbName) return undefined;
-  cachedDb ??= databasePool(secrets, secretArn, dbName, 1).then((pool) =>
-    drizzle({ client: pool }),
-  );
+  cachedDb ??= databasePool(secrets, secretArn, dbName, 1)
+    .then((pool) => {
+      pool.on("error", (error) =>
+        logLine("byo database connection dropped", { audit: true, error: error.message }),
+      );
+      return drizzle({ client: pool });
+    })
+    .catch((error: unknown) => {
+      cachedDb = undefined;
+      throw error;
+    });
   const db = await cachedDb;
   const secretStore = awsByoSecretStore({
     secrets,

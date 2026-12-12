@@ -484,4 +484,99 @@ describe("encrypted BYO keys, Bedrock AssumeRole, and broker precedence (NIC-155
 
     await client.close();
   }, 60_000);
+
+  it("compensates cleanly when secretStore.store fails so no active ghost row remains", async () => {
+    const client = new PGlite({ extensions: { vector } });
+    const db = drizzle(client);
+    await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+    await db.insert(tenants).values({
+      id: TENANT_PRO,
+      githubInstallationId: 401,
+      login: "acme-pro",
+      accountType: "Organization",
+      plan: "pro",
+      status: "active",
+    });
+
+    let failStore = true;
+    let storeErrorMessage = "SecretsManager PutSecret failed for sk-ant-api03-ghostleak9999";
+    const secretsMap = new Map<string, string>();
+    const flakySecretStore = {
+      async store({
+        secretName,
+        payload,
+      }: {
+        tenantId: string;
+        secretName: string;
+        payload: unknown;
+      }) {
+        if (failStore) {
+          throw new Error(storeErrorMessage);
+        }
+        secretsMap.set(secretName, JSON.stringify(payload));
+        return { versionId: "v-1" };
+      },
+      async read({ secretName }: { tenantId: string; secretName: string }) {
+        const raw = secretsMap.get(secretName);
+        if (!raw) throw new Error("Missing secret");
+        return { payload: JSON.parse(raw), versionId: "v-1" };
+      },
+      async remove(secretName: string) {
+        secretsMap.delete(secretName);
+      },
+    };
+
+    // Initial creation failure deletes the newly inserted row instead of leaving an active ghost record.
+    await expect(
+      registerByoCredential({
+        db: db as unknown as Parameters<typeof registerByoCredential>[0]["db"],
+        secretStore: flakySecretStore,
+        tenantId: TENANT_PRO,
+        kind: "anthropic_api_key",
+        apiKey: "sk-ant-api03-ghostleak9999",
+      }),
+    ).rejects.toThrow(/SecretsManager PutSecret failed/);
+
+    const afterInitialFail = await getByoCredentialByKind(
+      db as unknown as Database,
+      TENANT_PRO,
+      "anthropic_api_key",
+    );
+    expect(afterInitialFail).toBeUndefined();
+
+    // Subsequent successful registration works cleanly.
+    failStore = false;
+    const registered = await registerByoCredential({
+      db: db as unknown as Parameters<typeof registerByoCredential>[0]["db"],
+      secretStore: flakySecretStore,
+      tenantId: TENANT_PRO,
+      kind: "anthropic_api_key",
+      apiKey: "sk-ant-api03-validkey1111",
+    });
+    expect(registered.status).toBe("active");
+
+    // Rotation failure on an existing record marks it "error" with a redacted error instead of leaving it "active".
+    failStore = true;
+    storeErrorMessage = "KMS failure for sk-ant-api03-rotatedsecret2222";
+    await expect(
+      registerByoCredential({
+        db: db as unknown as Parameters<typeof registerByoCredential>[0]["db"],
+        secretStore: flakySecretStore,
+        tenantId: TENANT_PRO,
+        kind: "anthropic_api_key",
+        apiKey: "sk-ant-api03-rotatedsecret2222",
+      }),
+    ).rejects.toThrow(/KMS failure/);
+
+    const afterRotationFail = await getByoCredentialByKind(
+      db as unknown as Database,
+      TENANT_PRO,
+      "anthropic_api_key",
+    );
+    expect(afterRotationFail?.status).toBe("error");
+    expect(afterRotationFail?.lastError).toContain("[REDACTED]");
+    expect(afterRotationFail?.lastError).not.toContain("rotatedsecret2222");
+
+    await client.close();
+  }, 60_000);
 });

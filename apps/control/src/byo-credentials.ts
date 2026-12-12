@@ -301,6 +301,7 @@ export async function registerByoCredential(input: {
     fingerprint = maskApiKey(key);
   }
 
+  const existing = await getByoCredentialByKind(input.db, input.tenantId, input.kind);
   const row = await upsertByoCredential(input.db, input.tenantId, {
     kind: input.kind,
     fingerprint,
@@ -323,11 +324,23 @@ export async function registerByoCredential(input: {
           apiKey: input.apiKey?.trim(),
         };
 
-  await input.secretStore.store({
-    tenantId: input.tenantId,
-    secretName: buildByoSecretName(input.tenantId, row.id),
-    payload,
-  });
+  try {
+    await input.secretStore.store({
+      tenantId: input.tenantId,
+      secretName: buildByoSecretName(input.tenantId, row.id),
+      payload,
+    });
+  } catch (error) {
+    if (existing === undefined) {
+      await deleteByoCredential(input.db, input.tenantId, row.id).catch(() => undefined);
+    } else {
+      const reason = error instanceof Error ? error.message : String(error);
+      await markByoCredentialError(input.db, input.tenantId, row.id, reason, now).catch(
+        () => undefined,
+      );
+    }
+    throw error;
+  }
 
   return toPublicByoCredential(row);
 }
