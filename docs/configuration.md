@@ -109,7 +109,7 @@ One per install, in your checkout. `lgtmoose setup` writes it; `lgtmoose deploy`
 | `coworker.enabled` | boolean | `false` | Deploy the coworker stack (Lgtmoose-Coworker). An early scaffold: it takes no turns yet. |
 | `coworker.model` | object |  | The coworker's model. The worker takes no turns without one. |
 | `coworker.model.provider` | `"anthropic"` or `"bedrock"` | `"anthropic"` | anthropic: the team's Anthropic API key, from the coworker's chat secret (`anthropicApiKey`). bedrock: Amazon Bedrock in this account and region, through the worker's role; no key. |
-| `coworker.model.id` | string matching `^[\w.:@/-]{1,128}$` |  | The model id, as the provider names it (Bedrock ids start with `anthropic.`). |
+| `coworker.model.id` | string matching `^[\w.:@/-]{1,128}$` |  | The model id, as the provider names it. On Bedrock, use an inference profile id, which starts with a region prefix such as `us.`, `eu.` or `global.`. |
 | `coworker.model.effort` | `"low"` or `"medium"` or `"high"` or `"xhigh"` or `"max"` | `"medium"` | How hard the model thinks on each request. |
 | `coworker.model.maxTokens` | integer, 1024 to 128000 | `16000` | The longest reply one model request may write, thinking included. |
 | `coworker.model.pricing` | object |  | What the model costs, in US dollars per million tokens, from the provider's price list. The spend cap counts turns at these prices. |

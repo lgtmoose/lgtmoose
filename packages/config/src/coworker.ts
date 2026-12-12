@@ -19,7 +19,9 @@ const coworkerModelSchema = z
     id: z
       .string()
       .regex(/^[\w.:@/-]{1,128}$/, "use a model id, without spaces or quotes")
-      .describe("The model id, as the provider names it (Bedrock ids start with `anthropic.`)."),
+      .describe(
+        "The model id, as the provider names it. On Bedrock, use an inference profile id, which starts with a region prefix such as `us.`, `eu.` or `global.`.",
+      ),
     effort: z
       .enum(["low", "medium", "high", "xhigh", "max"])
       .default("medium")

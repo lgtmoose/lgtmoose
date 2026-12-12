@@ -879,7 +879,7 @@
             "id": {
               "type": "string",
               "pattern": "^[\\w.:@/-]{1,128}$",
-              "description": "The model id, as the provider names it (Bedrock ids start with `anthropic.`)."
+              "description": "The model id, as the provider names it. On Bedrock, use an inference profile id, which starts with a region prefix such as `us.`, `eu.` or `global.`."
             },
             "effort": {
               "default": "medium",
