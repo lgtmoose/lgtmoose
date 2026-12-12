@@ -8,6 +8,7 @@ import {
   ticketCoverageSchema,
   verifierOutputSchema,
   verifyPlanSchema,
+  walkthroughSchema,
 } from "@lgtmoose/core";
 import {
   DEFAULT_COOLDOWN_MS,
@@ -266,7 +267,8 @@ export const batchInputSchema = z
      * on this run's new findings (`buildVerifierPrompt`, NIC-1239). The recheck and the verifier
      * return `verdicts`. The named checks (`buildNamedChecksPrompt`, NIC-1241) return `checks`.
      * Or the verification planner on the pull request (`buildVerifyPlanPrompt`, NIC-1242), whose
-     * output is a `plan`.
+     * output is a `plan`, or the walkthrough (`buildWalkthroughPrompt`, NIC-1641), whose output is
+     * a `walkthrough`.
      */
     role: z
       .enum([
@@ -279,6 +281,7 @@ export const batchInputSchema = z
         "verifier",
         "checks",
         "plan",
+        "walkthrough",
       ])
       .optional(),
     /**
@@ -667,6 +670,11 @@ export const batchOutputSchema = z
      * runner before it carries any out.
      */
     scenarios: plannedScenariosSchema.optional(),
+    /**
+     * The walkthrough, for a walkthrough batch (`BatchInput.role`, NIC-1641). Model output: shown
+     * escaped in the summary, never part of the decision.
+     */
+    walkthrough: walkthroughSchema.optional(),
     error: z.string().max(4000).optional(),
     transcriptKeys: z.array(z.string().max(300)).max(TRANSCRIPT_ATTEMPTS),
     usage: usageSchema.optional(),
@@ -683,11 +691,12 @@ export const batchOutputSchema = z
         output.candidates,
         output.verdicts,
         output.plan,
+        output.walkthrough,
         output.error,
       ].filter((part) => part !== undefined).length === 1,
     {
       message:
-        "a batch output has exactly one of findings, a judgement, a coverage, checks, an explanation, candidates, verdicts, a plan or an error",
+        "a batch output has exactly one of findings, a judgement, a coverage, checks, an explanation, candidates, verdicts, a plan, a walkthrough or an error",
     },
   )
   .refine((output) => output.notes === undefined || output.findings !== undefined, {

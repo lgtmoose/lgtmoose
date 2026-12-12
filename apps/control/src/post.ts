@@ -89,7 +89,7 @@ import {
   type SettleDeps,
 } from "./judged-replies.js";
 import { learningIdsFor } from "./outcome-learning.js";
-import { readJudgement, readOutcome } from "./outcomes.js";
+import { readJudgement, readOutcome, readWalkthrough } from "./outcomes.js";
 import {
   readVerdicts,
   recheckBlockers,
@@ -1101,6 +1101,9 @@ function dispatchedBatches(manifest: RunManifest): DispatchedBatch[] {
     ...(manifest.verifyPlan?.index === undefined
       ? []
       : [{ index: manifest.verifyPlan.index, tier: "fast" as const }]),
+    ...(manifest.walkthrough === undefined
+      ? []
+      : [{ index: manifest.walkthrough.index, tier: "fast" as const }]),
   ];
 }
 
@@ -1121,6 +1124,7 @@ function batchRoles(manifest: RunManifest): Map<number, string> {
   if (manifest.verifyPlan?.index !== undefined) {
     roles.set(manifest.verifyPlan.index, "verifyPlanner");
   }
+  if (manifest.walkthrough !== undefined) roles.set(manifest.walkthrough.index, "walkthrough");
   return roles;
 }
 
@@ -2413,6 +2417,12 @@ async function postRun(
       manifest.verifyPlan === undefined
         ? undefined
         : await verifyPlanFor(deps.store, runId, prepared, manifest.verifyPlan);
+    // The walkthrough (NIC-1641), for the summary only: one that failed or doesn't validate is
+    // left out, and the review posts without it.
+    const walkthrough =
+      manifest.walkthrough === undefined
+        ? undefined
+        : await readWalkthrough(deps.store, runId, manifest.walkthrough.index);
     // Open verify findings from runs with `verify.blocking` (NIC-1380): each blocks.
     const verifyBlocking = (await deps.findings.openVerifyBlocking?.(run.pullRequestId)) ?? 0;
     // The handle the summary's footer names (NIC-1119): the slug, else the first alias, else none.
@@ -2437,6 +2447,7 @@ async function postRun(
         ...(checks === undefined ? {} : { checks }),
         ...(verifyBlocking === 0 ? {} : { verifyBlocking }),
         ...(verifyPlan === undefined ? {} : { verifyPlan }),
+        ...(walkthrough === undefined ? {} : { walkthrough }),
         ...(manifest.reviewedBefore === undefined
           ? {}
           : { reviewedBefore: manifest.reviewedBefore }),

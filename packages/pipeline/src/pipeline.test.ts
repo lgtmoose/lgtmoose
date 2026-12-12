@@ -227,6 +227,51 @@ describe("runReview", () => {
     expect(report.summary).toContain("needs-work");
   });
 
+  it("writes the walkthrough beside the batches when asked, and posts without one that fails (NIC-1641)", async () => {
+    const walkthrough = {
+      summary: "Fixes the loop bound.",
+      groups: [{ area: "Math", files: ["src/total.ts"], change: "Changes the bound." }],
+    };
+    const run = async (answer: unknown, options: { walkthrough?: true }) => {
+      const { deps: d, prompts } = deps({ findings: [finding()] });
+      const review = d.harness;
+      const tiers: (string | undefined)[] = [];
+      d.harness = {
+        id: "fake",
+        run: async <T>(run: HarnessRunOptions<T>) => {
+          tiers.push(run.tier);
+          if (run.tier !== "fast") return review.run(run);
+          prompts.push(run.prompt);
+          return {
+            output: run.schema.parse(answer),
+            transcriptKey: "transcripts/x/2.jsonl",
+            usage: { inputTokens: 100, outputTokens: 10, costUsd: 0.01 },
+          };
+        },
+      };
+      return { report: await runReview(d, { ...OPTIONS, ...options }), prompts, tiers };
+    };
+
+    const asked = await run(walkthrough, { walkthrough: true });
+    expect(asked.tiers.filter((tier) => tier === "fast")).toHaveLength(1);
+    const prompt = asked.prompts.find((text) => text.includes("# The pull request")) ?? "";
+    expect(prompt).toContain("Fix totals");
+    expect(prompt).toContain('modified +1 -1 "src/total.ts"');
+    expect(asked.report.summary).toContain("Fixes the loop bound.");
+    expect(asked.report.complete).toBe(true);
+
+    // Output that doesn't validate: no walkthrough, and the review is the same.
+    const invalid = await run({ summary: "", groups: [] }, { walkthrough: true });
+    expect(invalid.report.summary).not.toContain("Walkthrough");
+    expect(invalid.report.complete).toBe(true);
+    expect(invalid.report.inline).toEqual([finding()]);
+
+    // Not asked (the evals): no walkthrough run.
+    const unasked = await run(walkthrough, {});
+    expect(unasked.tiers).not.toContain("fast");
+    expect(unasked.report.summary).not.toContain("Walkthrough");
+  });
+
   it("links a finding to the failing check it explains, and redacts the check's text (NIC-1240)", async () => {
     const token = `ghp_${"a".repeat(20)}`;
     const {

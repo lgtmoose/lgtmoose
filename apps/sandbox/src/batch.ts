@@ -17,6 +17,7 @@ import {
   runTicketCheck,
   runVerifier,
   runVerifyPlan,
+  runWalkthrough,
   type BatchOutput,
   type BatchInput,
   type BatchUrls,
@@ -460,6 +461,35 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
             runScenarios: output.scenarios.document?.scenarios.length ?? 0,
             runScenariosDropped: output.scenarios.notes.length,
           }),
+      error: output.error,
+    });
+    return output;
+  }
+  if (input.role === "walkthrough") {
+    // Reads only the PR's title, body and file list (NIC-1641): the checkout is there, unread.
+    const walked = await runWalkthrough(
+      harness,
+      { index: input.index, prompt: input.prompt },
+      {
+        cwd: checkout,
+        model: modelOf(deps, input, tuning),
+        timeoutMs: input.timeoutMs,
+        runId: batchRunId(input.runId, input.index),
+        ...thinkingCap(deps, input.tier, tuning),
+      },
+    );
+    const output: BatchOutput = batchOutputSchema.parse({
+      version: 1,
+      index: input.index,
+      ...(walked.walkthrough === undefined ? {} : { walkthrough: walked.walkthrough }),
+      ...(walked.error === undefined ? {} : { error: walked.error.slice(0, 4000) }),
+      transcriptKeys: walked.transcriptKeys.slice(0, 3),
+      ...(walked.usage === undefined ? {} : { usage: walked.usage }),
+    });
+    await put(deps, urls.output, JSON.stringify(output));
+    deps.log("walkthrough written", {
+      index: input.index,
+      groups: output.walkthrough?.groups.length,
       error: output.error,
     });
     return output;
