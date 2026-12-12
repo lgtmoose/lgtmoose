@@ -8,15 +8,15 @@ The design rests on one rule, set in `apps/coworker/AGENTS.md`. Plain code decid
 
 ## Assets
 
-| Asset                                                   | Where it lives                                                                                                 |
-| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Slack bot token and signing secret                      | The chat secret in Secrets Manager ([revoking](coworker-revoke.md))                                            |
-| The team's model key, or the worker's Bedrock role      | The chat secret, or the worker's IAM role                                                                      |
-| Team tokens for Linear, Sentry and GitHub               | The chat secret                                                                                                |
-| The people list, run records, the audit log, spend rows | The coworker's Postgres database ([what it keeps](coworker-privacy.md))                                        |
-| Admin sessions                                          | A signed cookie, checked against `coworker.admins` on each request                                             |
-| The data tools return                                   | Read for one turn, then posted; never stored                                                                   |
-| Who may read a reply                                    | Slack: the channel's members, read when the reply is planned; in a public channel, anyone in the workspace too |
+| Asset                                                   | Where it lives                                                                                                     |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Slack bot token, signing secret and OAuth client secret | The chat secret in Secrets Manager ([revoking](coworker-revoke.md))                                                |
+| The team's model key, or the worker's Bedrock role      | The chat secret, or the worker's IAM role                                                                          |
+| Team tokens for Linear, Sentry and GitHub               | The chat secret                                                                                                    |
+| The people list, run records, the audit log, spend rows | The coworker's Postgres database ([what it keeps](coworker-privacy.md))                                            |
+| Admin sessions                                          | A cookie signed with a key derived from the Slack client secret, checked against `coworker.admins` on each request |
+| The data tools return                                   | Read for one turn, then posted; never stored                                                                       |
+| Who may read a reply                                    | Slack: the channel's members, read when the reply is planned; in a public channel, anyone in the workspace too     |
 
 ## Trust boundaries
 
@@ -36,8 +36,8 @@ Each control names the tests that check it, or the ticket that adds them. Test p
 
 ### 2. Someone who isn't staff gets an answer
 
-- **Control:** a person is found on the people list only by the confirmed email Slack shows for their account; a deactivated account is refused. Slack accounts are read again after a minute, so a deactivation or a change to guest counts within a minute. A turn whose asker isn't on the list reads nothing and posts a refusal.
-- **Tests:** `identity/principal.test.ts`, "maps an account to the person with its confirmed email" and "refuses a deactivated account even when its email is mapped". `turn/run.test.ts`, "refuses an asker it can't map, reading nothing".
+- **Control:** a person is found on the people list only by the confirmed email Slack shows for their account; a deactivated account is refused. Slack accounts are read again after a minute, so a deactivation or a change to guest counts within a minute; the one-minute age has no test of its own yet (NIC-1708). A turn whose asker isn't on the list reads nothing and posts a refusal.
+- **Tests:** `identity/principal.test.ts`, "maps an account to the person with its confirmed email" and "refuses a deactivated account even when its email is mapped". `turn/run.test.ts`, "refuses an asker it can't map, reading nothing". `chat/slack/users.test.ts`, "reuses a user for maxAgeMs, then reads it again".
 
 ### 3. A guest, someone from another workspace, or a shared channel reaches the coworker
 
@@ -91,8 +91,8 @@ Each control names the tests that check it, or the ticket that adds them. Test p
 
 ### 13. The coworker keeps answering when it must stop
 
-- **Control:** the kill switch stops every new turn: a paused turn looks up, reads and spends nothing, and a switch that can't be read stops it too. A channel made public after the coworker answered there while it was private is paused until an admin allows it. The coworker answers only in channels an admin turned on; DMs and group DMs are always on.
-- **Tests:** `turn/run.test.ts`, "says it is paused and looks up, reads and spends nothing while the kill switch is on (NIC-1661)" and "posts a failure notice and runs nothing when the kill switch can't be read". `pause/channels.integration.test.ts`, "pauses a channel made public after it was asked there, until an admin allows it" and "answers in a channel only once an admin turned it on, until one turns it off (NIC-1687)".
+- **Control:** the kill switch stops every new turn: a paused turn looks up, reads and spends nothing, and a switch that can't be read stops it too. A channel made public after the coworker was asked there while it was private and on is paused until an admin allows it. The coworker answers only in channels an admin turned on; DMs and group DMs are always on.
+- **Tests:** `turn/run.test.ts`, "says it is paused and looks up, reads and spends nothing while the kill switch is on (NIC-1661)" and "posts a failure notice and runs nothing when the kill switch can't be read". `pause/channels.integration.test.ts`, "pauses a channel made public after it was asked there, until an admin allows it", "never pauses a channel that was public whenever it was asked in, or a DM" and "answers in a channel only once an admin turned it on, until one turns it off (NIC-1687)".
 
 ### 14. Someone who isn't an admin uses the admin page or admin commands
 
@@ -120,11 +120,11 @@ These controls come with features that aren't built yet. Each is tested in its o
 
 What these controls don't cover:
 
-- **Team tokens read as the team.** Linear, Sentry and GitHub are read with the team's tokens, so anyone on the people list can read through the coworker what those tokens read. The answer goes to them alone, by DM, but the people list is the boundary: add only people who may read that.
+- **Team tokens read as the team.** Linear, Sentry and GitHub are read with the team's tokens, so anyone on the people list can read through the coworker what those tokens read. The answer goes to them alone, by DM or in a thread no one else is in (but see Public channels), and the people list is the boundary: add only people who may read that.
 - **Injection can still mislead.** A tool result can steer what the answer says. The coworker can't act on it, and a link, broadcast or user-group mention it plants is neutered, but the asker can be told something false, and a mention of one person still notifies them. Earlier messages in the thread reach the model too, and can steer it the same way. The injection evals (NIC-1429) measure how often.
 - **What the model provider sees.** Each turn sends the thread and the tool results to the model provider. Choose a provider and plan whose terms suit the data ([what the coworker keeps](coworker-privacy.md)).
 - **Public channels.** The audience is the channel's members, but anyone in the workspace can read a public channel. So in a public channel where the asker is the only member, tool data can go into the thread. NIC-1710 fixes this.
-- **Membership changes.** Someone who joins after a reply can read what was posted there, as in any Slack thread. Someone who joins while a turn runs can see text streamed before the finished reply was checked.
+- **Membership changes.** Someone who joins after a reply can read what was posted there, as in any Slack thread. Someone who joins while a turn runs can see text streamed before the finished reply was checked. A private channel made public shows its earlier replies to the whole workspace; the pause stops only new answers.
 - **Read-only is the server's claim.** A tool counts as read-only when its MCP server says so. List in `coworker.allowedTools` only tools you have checked, and give the team tokens read-only scopes where the service allows it.
 - **What Sentry's core tools return.** Feedback that Sentry files as issues, replays linked from an issue, and replay ids in search results come through the issue and search tools, which aren't excluded.
 - **Spend can pass the cap** by up to one model request for each turn running when it is reached.
