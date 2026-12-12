@@ -11,8 +11,10 @@ export {
   createSpendBudget,
   SPEND_ALERT_PERCENTS,
   type ChannelSpend,
+  type PersonSpend,
   type Reservation,
   type SpendBudget,
   type SpendOptions,
   type SpendPlace,
+  type SpendReport,
 } from "./spend.js";

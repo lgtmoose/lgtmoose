@@ -20,6 +20,7 @@ const env = {
   COWORKER_DATABASE_NAME: "coworker",
   COWORKER_CHAT_SECRET_ARN: "arn:chat",
   COWORKER_TURN_QUEUE_URL: "https://sqs.example/turns",
+  COWORKER_CONFIG: JSON.stringify({ monthlyCapUsd: 50, admins: ["U0ADMIN"] }),
 };
 
 const chatSecret = JSON.stringify({
@@ -74,6 +75,15 @@ function deps(
     makePool: () =>
       ({
         on: () => undefined,
+        // The spend report's reads (`/coworker spend`, NIC-1633).
+        query: async (text: string) => {
+          if (pool.down) throw new Error("no database in this test");
+          return {
+            rows: text.includes("count(*)")
+              ? [{ period: "2027-01", as_of: now, settled: 10, open: null, turns: "3" }]
+              : [],
+          };
+        },
         connect: async () => {
           if (pool.down) throw new Error("no database in this test");
           return {
@@ -185,7 +195,7 @@ describe("createChatHandler", () => {
     expect(await createChatHandler(all)(request(mention))).toMatchObject({ statusCode: 500 });
     expect(wakes).toEqual([]);
     expect(error).toHaveBeenCalledWith(
-      "coworker: couldn't queue a chat request",
+      "coworker: couldn't handle a chat request",
       "no database in this test",
     );
     error.mockRestore();
@@ -205,14 +215,52 @@ describe("createChatHandler", () => {
     error.mockRestore();
   });
 
+  it("answers /coworker spend on the commands path with an ephemeral JSON reply (NIC-1633)", async () => {
+    const { all, wakes, queries } = deps();
+    const handle = createChatHandler(all);
+    const ask = (user: string) =>
+      handle(
+        request(
+          new URLSearchParams({ command: "/coworker", text: "spend", user_id: user }).toString(),
+          {
+            path: CHAT_ROUTES.slackCommands,
+          },
+        ),
+      );
+    const admin = await ask("U0ADMIN");
+    expect(admin).toMatchObject({
+      statusCode: 200,
+      headers: { "content-type": "application/json" },
+    });
+    const adminText = (JSON.parse(admin.body!) as { text: string }).text;
+    expect(adminText).toContain("Used $10.00 of the $50.00 monthly limit (20%).");
+    expect(adminText).toContain("3 turns");
+    const other = JSON.parse((await ask("U0BEN")).body!) as { response_type: string; text: string };
+    expect(other.response_type).toBe("ephemeral");
+    expect(other.text).not.toContain("turns");
+    expect(queries).toEqual([]);
+    expect(wakes).toEqual([]);
+  });
+
+  it("answers 500 when the spend can't be read, which Slack shows as a failed command", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { all } = deps({}, { down: true });
+    const response = await createChatHandler(all)(
+      request(new URLSearchParams({ text: "spend", user_id: "U0ADMIN" }).toString(), {
+        path: CHAT_ROUTES.slackCommands,
+      }),
+    );
+    expect(response).toMatchObject({ statusCode: 500 });
+    error.mockRestore();
+  });
+
   it("answers 500 when its environment is incomplete", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const { all } = deps();
-    const handle = createChatHandler({
-      ...all,
-      env: { ...env, COWORKER_TURN_QUEUE_URL: undefined },
-    });
-    expect(await handle(request(mention))).toMatchObject({ statusCode: 500 });
+    for (const missing of ["COWORKER_TURN_QUEUE_URL", "COWORKER_CONFIG"]) {
+      const handle = createChatHandler({ ...all, env: { ...env, [missing]: undefined } });
+      expect(await handle(request(mention))).toMatchObject({ statusCode: 500 });
+    }
     error.mockRestore();
   });
 

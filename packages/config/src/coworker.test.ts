@@ -33,6 +33,17 @@ describe("coworkerSchema", () => {
     }
   });
 
+  it("takes Slack user ids as admins, and has none by default (NIC-1633)", () => {
+    expect(coworkerSchema.parse({}).admins).toEqual([]);
+    expect(coworkerSchema.parse({ admins: ["U0123ABCD", "W0123ABCD"] }).admins).toEqual([
+      "U0123ABCD",
+      "W0123ABCD",
+    ]);
+    for (const user of ["@ana", "u0123abcd", "C0123ABCD", ""]) {
+      expect(coworkerSchema.safeParse({ admins: [user] }).success).toBe(false);
+    }
+  });
+
   it("fills the model's defaults: the team's API key, medium effort", () => {
     expect(coworkerSchema.parse({ enabled: true, model }).model).toMatchObject({
       provider: "anthropic",

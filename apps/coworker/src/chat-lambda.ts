@@ -1,11 +1,14 @@
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
+import { coworkerSchema } from "@lgtmoose/config";
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from "aws-lambda";
 import { z } from "zod";
 
 import {
+  handleSlackCommands,
   handleSlackEvents,
   handleSlackInteractions,
   type SignedRequest,
+  type SlackCommandDeps,
   type SlackHandlerDeps,
   type SlackResponse,
 } from "./chat/slack/index.js";
@@ -17,6 +20,7 @@ import {
   readRequiredSecret,
   type DeployedDeps,
 } from "./deployed.js";
+import { createSpendBudget } from "./model/index.js";
 import { createTurnQueue } from "./queue/index.js";
 import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
@@ -24,14 +28,16 @@ import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
 export const CHAT_ROUTES = {
   slackEvents: "/slack/events",
   slackInteractions: "/slack/interactions",
+  slackCommands: "/slack/commands",
 } as const;
 
 const HANDLERS: Record<
   string,
-  (request: SignedRequest, deps: SlackHandlerDeps) => Promise<SlackResponse>
+  (request: SignedRequest, deps: SlackCommandDeps) => Promise<SlackResponse>
 > = {
   [CHAT_ROUTES.slackEvents]: handleSlackEvents,
   [CHAT_ROUTES.slackInteractions]: handleSlackInteractions,
+  [CHAT_ROUTES.slackCommands]: handleSlackCommands,
 };
 
 /** The part of the chat secret the endpoint reads: the Slack app's signing secret. */
@@ -68,11 +74,14 @@ interface ChatRuntime {
   readonly chatArn: string;
   readonly signingSecret: SigningSecret;
   readonly enqueue: SlackHandlerDeps["enqueue"];
+  readonly spendReport: SlackCommandDeps["spendReport"];
+  readonly capUsd: number;
+  readonly admins: ReadonlySet<string>;
 }
 
 /**
- * The deployed chat endpoint (NIC-1418): Slack's events and interactivity requests, through the
- * stack's HTTP API. It verifies each request (`handleSlackEvents`, `handleSlackInteractions`), puts
+ * The deployed chat endpoint (NIC-1418): Slack's events, interactivity and slash command requests
+ * (`/coworker spend`, NIC-1633), through the stack's HTTP API. It verifies each request (`handleSlackEvents`, `handleSlackInteractions`), puts
  * the job on the turn queue in Postgres and sends a message to the SQS turn queue to wake a worker.
  * It wakes the worker for a duplicate too: a retry whose first try queued the job but failed to
  * wake anyone then still wakes one. An extra wake-up only finds nothing to start. Slack doesn't
@@ -111,14 +120,17 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         signingSecret,
         now: () => deps.now(),
         enqueue: loaded.enqueue,
+        spendReport: loaded.spendReport,
+        capUsd: loaded.capUsd,
+        admins: loaded.admins,
       });
       return {
         statusCode: response.status,
-        headers: { "content-type": "text/plain" },
+        headers: { "content-type": response.contentType ?? "text/plain" },
         body: response.body,
       };
     } catch (error) {
-      console.error("coworker: couldn't queue a chat request", errorText(error));
+      console.error("coworker: couldn't handle a chat request", errorText(error));
       return { statusCode: 500, body: "" };
     }
   };
@@ -136,11 +148,13 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
   const database = env.COWORKER_DATABASE_NAME;
   const chatArn = env.COWORKER_CHAT_SECRET_ARN;
   const queueUrl = env.COWORKER_TURN_QUEUE_URL;
-  if (!databaseArn || !database || !chatArn || !queueUrl) {
+  const configJson = env.COWORKER_CONFIG;
+  if (!databaseArn || !database || !chatArn || !queueUrl || !configJson) {
     throw new Error(
-      "COWORKER_DATABASE_SECRET_ARN, COWORKER_DATABASE_NAME, COWORKER_CHAT_SECRET_ARN and COWORKER_TURN_QUEUE_URL must be set",
+      "COWORKER_DATABASE_SECRET_ARN, COWORKER_DATABASE_NAME, COWORKER_CHAT_SECRET_ARN, COWORKER_TURN_QUEUE_URL and COWORKER_CONFIG must be set",
     );
   }
+  const config = coworkerSchema.parse(JSON.parse(configJson));
   const [databaseValue, chatValue] = await Promise.all([
     readRequiredSecret(deps, databaseArn, "database secret"),
     readRequiredSecret(deps, chatArn, "chat secret"),
@@ -150,10 +164,15 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     readAt: deps.now().getTime(),
     refreshing: undefined,
   };
-  const queue = createTurnQueue(openDatabase(deps, databaseValue, database), TURN_QUEUE_OPTIONS);
+  const pool = openDatabase(deps, databaseValue, database);
+  const queue = createTurnQueue(pool, TURN_QUEUE_OPTIONS);
+  const budget = createSpendBudget(pool, { capUsd: config.monthlyCapUsd });
   return {
     chatArn,
     signingSecret,
+    spendReport: () => budget.report(),
+    capUsd: config.monthlyCapUsd,
+    admins: new Set(config.admins),
     enqueue: async (job: TurnJob, eventId: string) => {
       await queue.enqueue(job, eventId);
       await deps.sendWake(queueUrl);

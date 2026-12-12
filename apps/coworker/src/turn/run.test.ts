@@ -387,7 +387,9 @@ describe("runChatTurn", () => {
     const { gate, reserved, settled } = spendGate();
     const result = await runChatTurn(job, deps({ spend: gate }), live());
     expect(result.kind).toBe("answered");
-    expect(reserved).toEqual([{ place: { workspaceId: "T1", channelId: "C1" }, usd: 1 }]);
+    expect(reserved).toEqual([
+      { place: { workspaceId: "T1", channelId: "C1", userId: "U1" }, usd: 1 },
+    ]);
     // One request of 10 input and 10 output tokens at $1 per million each.
     expect(settled).toEqual([{ id: 7, usd: 0.00002 }]);
   });

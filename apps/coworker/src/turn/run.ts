@@ -161,7 +161,7 @@ export async function runChatTurn(
   let reservation: Reservation;
   try {
     reservation = await deps.spend.reserve(
-      { workspaceId: job.workspaceId, channelId: job.channelId },
+      { workspaceId: job.workspaceId, channelId: job.channelId, userId: job.userId },
       deps.caps.maxCostUsd,
     );
   } catch {

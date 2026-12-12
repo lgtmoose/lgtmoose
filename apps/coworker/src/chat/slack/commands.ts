@@ -1,0 +1,110 @@
+import type { SpendReport } from "../../model/index.js";
+import type { SlackHandlerDeps, SlackResponse } from "./handler.js";
+import { verifySlackRequest, type SignedRequest } from "./verify.js";
+
+export interface SlackCommandDeps extends SlackHandlerDeps {
+  /** The month's spend so far (`SpendBudget.report`). */
+  readonly spendReport: () => Promise<SpendReport>;
+  /** `coworker.monthlyCapUsd`. */
+  readonly capUsd: number;
+  /** `coworker.admins`: the Slack user ids who see the breakdown. */
+  readonly admins: ReadonlySet<string>;
+}
+
+export const SPEND_HELP_TEXT = "Try `/coworker spend` to see this month's spend.";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The Slack slash command endpoint (NIC-1633): verify, then answer `/coworker spend` with an
+ * ephemeral reply, which only the person who typed it sees. A request that fails verification gets
+ * 401 and nothing else happens. No model runs. Anything other than `spend` gets the help text.
+ *
+ * An admin (`coworker.admins`) sees the month's breakdown; anyone else sees only the total against
+ * the cap. If the report can't be read, the error is thrown: the caller answers with a server
+ * error, and Slack tells the person the command failed.
+ */
+export async function handleSlackCommands(
+  request: SignedRequest,
+  deps: SlackCommandDeps,
+): Promise<SlackResponse> {
+  if (!verifySlackRequest(request, deps.signingSecret, deps.now()).ok) {
+    return { status: 401, body: "" };
+  }
+  const form = new URLSearchParams(request.rawBody);
+  const text = (form.get("text") ?? "").trim().toLowerCase();
+  if (text !== "spend") return ephemeral(SPEND_HELP_TEXT);
+  const report = await deps.spendReport();
+  const admin = deps.admins.has(form.get("user_id") ?? "");
+  return ephemeral(spendReportText(report, deps.capUsd, admin));
+}
+
+function ephemeral(text: string): SlackResponse {
+  return {
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ response_type: "ephemeral", text }),
+  };
+}
+
+/**
+ * The reply to `/coworker spend`. Spend counts finished turns at their cost and running ones at
+ * their reservation, as the cap does. With `breakdown`, it adds what running turns hold, the turn
+ * count, the average a day, the month-end projection at that average, and the top channels and
+ * people.
+ */
+export function spendReportText(report: SpendReport, capUsd: number, breakdown: boolean): string {
+  const usedUsd = report.settledUsd + report.openUsd;
+  const percent = Math.round((usedUsd / capUsd) * 100);
+  const lines = [
+    `*The coworker's spend for ${monthName(report.period)}*`,
+    `Used ${usd(usedUsd)} of the ${usd(capUsd)} monthly limit (${percent}%).`,
+  ];
+  if (!breakdown) return lines.join("\n");
+
+  const { elapsedDays, daysInMonth } = monthProgress(report.period, report.asOf);
+  const perDayUsd = usedUsd / Math.max(1, elapsedDays);
+  const projectedUsd = perDayUsd * daysInMonth;
+  if (report.openUsd > 0)
+    lines.push(`${usd(report.openUsd)} of it is held by turns still running.`);
+  lines.push(
+    `${report.turns} ${report.turns === 1 ? "turn" : "turns"}, about ${usd(perDayUsd)} a day. ` +
+      `At that rate the month ends near ${usd(projectedUsd)}` +
+      (projectedUsd > capUsd ? ", past the limit." : "."),
+  );
+  if (report.topChannels.length > 0) {
+    lines.push("*Top channels*");
+    for (const channel of report.topChannels) {
+      lines.push(`• <#${channel.channelId}> ${usd(channel.costUsd)}`);
+    }
+  }
+  if (report.topPeople.length > 0) {
+    lines.push("*Top people*");
+    for (const person of report.topPeople) {
+      lines.push(`• <@${person.userId}> ${usd(person.costUsd)}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function usd(amount: number): string {
+  return `$${amount.toFixed(2)}`;
+}
+
+/** `2026-12` as `December 2026`. */
+function monthName(period: string): string {
+  const [year, month] = period.split("-").map(Number);
+  return new Date(Date.UTC(year ?? 1970, (month ?? 1) - 1, 1)).toLocaleString("en-US", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+/** How far into the month (UTC) `asOf` is, in days, and how many days the month has. */
+function monthProgress(period: string, asOf: Date): { elapsedDays: number; daysInMonth: number } {
+  const [year, month] = period.split("-").map(Number);
+  const start = Date.UTC(year ?? 1970, (month ?? 1) - 1, 1);
+  const end = Date.UTC(year ?? 1970, month ?? 1, 1);
+  return { elapsedDays: (asOf.getTime() - start) / DAY_MS, daysInMonth: (end - start) / DAY_MS };
+}
