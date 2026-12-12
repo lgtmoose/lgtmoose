@@ -200,3 +200,29 @@ describe("spendReportText (NIC-1633)", () => {
     );
   });
 });
+
+describe("spendReportText for an ended month (NIC-1645)", () => {
+  it("says final and gives the average over the whole month, with no projection or running line", () => {
+    expect(spendReportText(report, 100, true, true)).toBe(
+      [
+        "*The coworker's final spend for December 2026*",
+        "Used $30.00 of the $100.00 monthly limit (30%).",
+        "40 turns, about $0.97 a day.",
+        "*Top channels*",
+        "• <#C-general> $20.00",
+        "• <#C-random> $10.00",
+        "*Top people*",
+        "• <@U-ana> $18.00",
+      ].join("\n"),
+    );
+  });
+
+  it("says final without the breakdown too", () => {
+    expect(spendReportText(report, 100, false, true)).toBe(
+      [
+        "*The coworker's final spend for December 2026*",
+        "Used $30.00 of the $100.00 monthly limit (30%).",
+      ].join("\n"),
+    );
+  });
+});

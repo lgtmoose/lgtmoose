@@ -12,6 +12,7 @@ export {
   SPEND_ALERT_PERCENTS,
   type ChannelSpend,
   type PersonSpend,
+  type ReportMonth,
   type Reservation,
   type DaySpend,
   type SpendBudget,

@@ -15,8 +15,12 @@ const env = {
   COWORKER_CHAT_SECRET_ARN: "arn:chat",
 };
 
-/** A pool that answers the spend report: $30 settled, with one channel and one person. */
-function deps(config: unknown, options: { post?: "fail"; chat?: string } = {}) {
+/**
+ * A pool that answers the spend report: this month $30 settled, with one channel and one person;
+ * the month before (its query has `interval '1 day'`) $60 settled and $1.50 open, with one channel.
+ */
+function deps(config: unknown, options: { post?: "fail"; chat?: string; asOf?: Date } = {}) {
+  const queries: string[] = [];
   const posts: { token: string; method: string; body: Record<string, unknown> }[] = [];
   const reads: string[] = [];
   let ended = false;
@@ -34,11 +38,27 @@ function deps(config: unknown, options: { post?: "fail"; chat?: string } = {}) {
         on: () => undefined,
         query: async (text: string) => {
           if (!text.includes("count(*)")) throw new Error(`unexpected query: ${text}`);
+          queries.push(text);
+          if (text.includes("interval '1 day'")) {
+            return {
+              rows: [
+                {
+                  period: "2026-11",
+                  as_of: options.asOf ?? now,
+                  settled: 60,
+                  open: 1.5,
+                  turns: "40",
+                  channels: [{ workspace_id: "T1", channel_id: "C-random", cost_usd: 61.5 }],
+                  people: [],
+                },
+              ],
+            };
+          }
           return {
             rows: [
               {
                 period: "2026-12",
-                as_of: now,
+                as_of: options.asOf ?? now,
                 settled: 30,
                 open: null,
                 turns: "12",
@@ -63,7 +83,7 @@ function deps(config: unknown, options: { post?: "fail"; chat?: string } = {}) {
         return { ok: true } as unknown as T;
       },
   };
-  return { all, posts, reads, ended: () => ended };
+  return { all, posts, reads, queries, ended: () => ended };
 }
 
 describe("createSummaryHandler (NIC-1634)", () => {
@@ -123,5 +143,42 @@ describe("createSummaryHandler (NIC-1634)", () => {
     await expect(
       createSummaryHandler({ ...all, env: { ...all.env, COWORKER_CHAT_SECRET_ARN: undefined } })(),
     ).rejects.toThrow(/must be set/);
+  });
+});
+
+describe("createSummaryHandler in a month's first week (NIC-1645)", () => {
+  it("gives last month's final figures first on the month's first Monday", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const firstMonday = new Date("2026-12-07T09:00:00.000Z");
+    const { all, posts, queries } = deps(
+      { monthlyCapUsd: 100, alertChannel: "C0ALERTS" },
+      { asOf: firstMonday },
+    );
+    await createSummaryHandler(all)();
+    expect(queries).toHaveLength(2);
+    const text = posts[0]!.body.text as string;
+    const final = "*The coworker's final spend for November 2026*";
+    expect(text.startsWith(`${WEEKLY_SUMMARY_HEADING}\n${final}`)).toBe(true);
+    expect(text).toContain(
+      "Used $61.50 of the $100.00 monthly limit (62%).\n40 turns, about $2.05 a day.",
+    );
+    expect(text).toContain("<#C-random> $61.50");
+    expect(text.indexOf(final)).toBeLessThan(
+      text.indexOf("*The coworker's spend for December 2026*"),
+    );
+    log.mockRestore();
+  });
+
+  it("gives only this month from the second Monday on", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const secondMonday = new Date("2026-12-14T09:00:00.000Z");
+    const { all, posts, queries } = deps(
+      { monthlyCapUsd: 100, alertChannel: "C0ALERTS" },
+      { asOf: secondMonday },
+    );
+    await createSummaryHandler(all)();
+    expect(queries).toHaveLength(1);
+    expect(posts[0]!.body.text as string).not.toContain("final spend");
+    log.mockRestore();
   });
 });

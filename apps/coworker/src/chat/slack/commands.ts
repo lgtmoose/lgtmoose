@@ -72,26 +72,40 @@ function ephemeral(text: string): SlackResponse {
  * their reservation, as the cap does. With `breakdown`, it adds what running turns hold, the turn
  * count, the average a day, the month-end projection at that average, and the top channels and
  * people.
+ *
+ * With `final`, the report is of a month that has ended (NIC-1645): it says "final", and with
+ * `breakdown` gives the turn count and the average a day over the whole month, with no projection
+ * and no line on running turns.
  */
-export function spendReportText(report: SpendReport, capUsd: number, breakdown: boolean): string {
+export function spendReportText(
+  report: SpendReport,
+  capUsd: number,
+  breakdown: boolean,
+  final = false,
+): string {
   const usedUsd = report.settledUsd + report.openUsd;
   const percent = Math.round((usedUsd / capUsd) * 100);
   const lines = [
-    `*The coworker's spend for ${monthName(report.period)}*`,
+    `*The coworker's ${final ? "final " : ""}spend for ${monthName(report.period)}*`,
     `Used ${usd(usedUsd)} of the ${usd(capUsd)} monthly limit (${percent}%).`,
   ];
   if (!breakdown) return lines.join("\n");
 
   const { elapsedDays, daysInMonth } = monthProgress(report.period, report.asOf);
-  const perDayUsd = usedUsd / Math.max(1, elapsedDays);
-  const projectedUsd = perDayUsd * daysInMonth;
-  if (report.openUsd > 0)
-    lines.push(`${usd(report.openUsd)} of it is held by turns still running.`);
-  lines.push(
-    `${report.turns} ${report.turns === 1 ? "turn" : "turns"}, about ${usd(perDayUsd)} a day. ` +
-      `At that rate the month ends near ${usd(projectedUsd)}` +
-      (projectedUsd > capUsd ? ", past the limit." : "."),
-  );
+  const turns = `${report.turns} ${report.turns === 1 ? "turn" : "turns"}`;
+  if (final) {
+    lines.push(`${turns}, about ${usd(usedUsd / daysInMonth)} a day.`);
+  } else {
+    const perDayUsd = usedUsd / Math.max(1, elapsedDays);
+    const projectedUsd = perDayUsd * daysInMonth;
+    if (report.openUsd > 0)
+      lines.push(`${usd(report.openUsd)} of it is held by turns still running.`);
+    lines.push(
+      `${turns}, about ${usd(perDayUsd)} a day. ` +
+        `At that rate the month ends near ${usd(projectedUsd)}` +
+        (projectedUsd > capUsd ? ", past the limit." : "."),
+    );
+  }
   if (report.topChannels.length > 0) {
     lines.push("*Top channels*");
     for (const channel of report.topChannels) {
