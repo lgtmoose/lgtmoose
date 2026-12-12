@@ -626,15 +626,15 @@ export class CoworkerStack extends Stack {
     // minutes, means turns don't start: the workspace's turn limit is too low for its traffic, or
     // the worker is short of capacity.
     new Alarm(this, "TurnQueueWaitAlarm", {
-      alarmDescription: `In three 5-minute periods in a row, a turn the coworker could start had waited more than ${String(parts.maxSeconds + REPLY_TIME_MARGIN_SECONDS)} seconds in the queue: the turn limit is too low for the traffic, or the worker is short of capacity.`,
+      alarmDescription: `In three 5-minute periods in a row, a turn the coworker could start had been queued more than ${String(parts.maxSeconds + REPLY_TIME_MARGIN_SECONDS)} seconds, counted from its first try: the turn limit is too low for the traffic, or the worker is short of capacity.`,
       metric: workerMetric(COWORKER_METRICS.oldestQueuedSeconds).with({ statistic: "Maximum" }),
       threshold: parts.maxSeconds + REPLY_TIME_MARGIN_SECONDS,
       comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
       evaluationPeriods: 3,
       treatMissingData: TreatMissingData.NOT_BREACHING,
     });
-    // The worker writes the highest percent of the monthly cap a turn's spend passed, once a month
-    // for each alert.
+    // The worker writes the highest percent of the monthly cap a turn's spend passed, when a turn
+    // first passes an alert's percent in a month.
     new Alarm(this, "SpendNearCapAlarm", {
       alarmDescription: `The coworker has spent ${String(SPEND_PAGE_PERCENT)}% of this month's spending limit. At the limit it refuses new questions until next month, unless an admin raises it.`,
       metric: workerMetric(COWORKER_METRICS.spendAlertPercent).with({ statistic: "Maximum" }),

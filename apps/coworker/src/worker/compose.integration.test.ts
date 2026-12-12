@@ -191,7 +191,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     expect(turn?.unit).toBe("Seconds");
     expect(turn!.value).toBeGreaterThanOrEqual(0);
     expect(reply!.value).toBeGreaterThanOrEqual(turn!.value);
-    // Each look for turns writes the queue's depth: one turn due at first, none after.
+    // Depth is read after each look for turns: the only turn was started, so none wait.
     const depths = metrics.filter((m) => "QueuedTurns" in m);
     expect(depths.length).toBeGreaterThanOrEqual(1);
     expect(depths[0]).toEqual({
