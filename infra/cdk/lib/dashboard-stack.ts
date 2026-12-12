@@ -29,6 +29,7 @@ import {
 import { HttpOrigin, S3BucketOrigin } from "aws-cdk-lib/aws-cloudfront-origins";
 import type { ISecurityGroup, IVpc, SubnetSelection } from "aws-cdk-lib/aws-ec2";
 import { Effect, PolicyStatement } from "aws-cdk-lib/aws-iam";
+import type { IKey } from "aws-cdk-lib/aws-kms";
 import type { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
 import { BlockPublicAccess, Bucket, BucketEncryption, type IBucket } from "aws-cdk-lib/aws-s3";
@@ -50,8 +51,10 @@ import {
   STACK_OUTPUTS,
   type DeployConfig,
 } from "@lgtmoose/config";
+import { TENANT_PREFIX } from "@lgtmoose/pipeline";
 
 import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
+import { TENANT_PRINCIPAL_TAG } from "./tenant-iam.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const DASHBOARD_HANDLER = join(REPO_ROOT, "apps/control/src/dashboard-lambda.ts");
@@ -118,6 +121,10 @@ export interface DashboardStackProps extends StackProps {
    * row and a form for each. Left out: personal credentials off.
    */
   personalProvidersEnv?: string;
+  /** Multi-tenant Cloud mode: scopes artifact bucket reads to `tenants/*` with KMS context. */
+  multiTenant?: boolean;
+  /** Customer-managed KMS key encrypting S3 artifacts when `multiTenant` is enabled. */
+  artifactEncryptionKey?: IKey;
 }
 
 /**
@@ -187,10 +194,35 @@ export class DashboardStack extends Stack {
     props.databaseSecret.grantRead(this.apiFunction);
     oauthSecret.grantRead(this.apiFunction);
     signingKey.grantRead(this.apiFunction);
-    // The acceptance report only: not transcripts, run data or anything else in the bucket.
-    props.artifactBucket.grantRead(this.apiFunction, FEEDBACK_REPORT_KEY);
-    // Each head's verification plan, for `lgtmoose plan` (NIC-1284): those keys and no others.
-    props.artifactBucket.grantRead(this.apiFunction, VERIFY_PLAN_KEY_PATTERN);
+    if (props.multiTenant === true) {
+      const tenantPattern = (pattern: string) => `${TENANT_PREFIX}*/${pattern}`;
+      this.apiFunction.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["s3:GetBucket*", "s3:GetObject*", "s3:List*"],
+          resources: [
+            props.artifactBucket.bucketArn,
+            props.artifactBucket.arnForObjects(tenantPattern(FEEDBACK_REPORT_KEY)),
+            props.artifactBucket.arnForObjects(tenantPattern(VERIFY_PLAN_KEY_PATTERN)),
+          ],
+        }),
+      );
+      if (props.artifactEncryptionKey !== undefined) {
+        this.apiFunction.addToRolePolicy(
+          new PolicyStatement({
+            effect: Effect.ALLOW,
+            actions: ["kms:Decrypt", "kms:DescribeKey"],
+            resources: [props.artifactEncryptionKey.keyArn],
+            conditions: { Null: { [`kms:EncryptionContext:${TENANT_PRINCIPAL_TAG}`]: "false" } },
+          }),
+        );
+      }
+    } else {
+      // The acceptance report only: not transcripts, run data or anything else in the bucket.
+      props.artifactBucket.grantRead(this.apiFunction, FEEDBACK_REPORT_KEY);
+      // Each head's verification plan, for `lgtmoose plan` (NIC-1284): those keys and no others.
+      props.artifactBucket.grantRead(this.apiFunction, VERIFY_PLAN_KEY_PATTERN);
+    }
     // People's own Claude tokens (NIC-1231): the token form creates, replaces, tags and removes
     // `lgtmoose/person/*` secrets, and the Contributors page describes them. Never a value: no
     // GetSecretValue here, and an explicit deny in case another policy ever grants one. Which

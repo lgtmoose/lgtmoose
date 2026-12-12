@@ -6,6 +6,7 @@ import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedroc
 import { S3Client } from "@aws-sdk/client-s3";
 import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
+import { STSClient } from "@aws-sdk/client-sts";
 import { awsAuthorCredentials } from "./author-credentials.js";
 import { SendTaskFailureCommand, SendTaskSuccessCommand, SFNClient } from "@aws-sdk/client-sfn";
 import {
@@ -80,7 +81,7 @@ import { embedderFor, learningsRetriever } from "./learnings.js";
 import type { ControlDeps, FindingStore, RunRecord, RunStore, TaskTokens } from "./ports.js";
 import { collaboratorPermission, orgRole } from "./github-access.js";
 import { outcomeLearner } from "./outcome-learning-aws.js";
-import { s3ArtifactStore } from "./s3-store.js";
+import { assumeTenantRole, s3ArtifactStore } from "./s3-store.js";
 import { drizzleChecksWaits } from "./dispatch-aws.js";
 import { drizzleNamedCheckStore } from "./named-checks-aws.js";
 import { drizzleVerifyFindingStore, drizzleVerifyRunStore } from "./verify-runs-aws.js";
@@ -1399,8 +1400,12 @@ export async function awsControlDeps(
     dashboardOriginParameter?: string;
     /** Where a batch's shared attempts start (`firstSharedFor`). Left out, 1. */
     firstShared?: number;
+    /** Tenant ID scoping Postgres + S3 + KMS operations; defaults to `DEFAULT_TENANT_ID`. */
+    tenantId?: string;
   },
 ): Promise<ControlDeps & { runtime: RuntimeConfig; close(): Promise<void> }> {
+  const tenantId = options.tenantId ?? DEFAULT_TENANT_ID;
+  assertTenantId(tenantId);
   const secrets = new SecretsManagerClient({});
   const app = parseSecret(
     appSecretSchema,
@@ -1421,7 +1426,19 @@ export async function awsControlDeps(
     ssl: databaseTls(env.databaseCaFile),
     max: 2,
   });
-  const store = s3ArtifactStore(new S3Client({}), env.artifactBucket);
+  const s3Client =
+    env.tenantRoleArn !== undefined && tenantId !== DEFAULT_TENANT_ID
+      ? new S3Client({
+          credentials: await assumeTenantRole(new STSClient({}), {
+            roleArn: env.tenantRoleArn,
+            tenantId,
+          }),
+        })
+      : new S3Client({});
+  const store = s3ArtifactStore(s3Client, env.artifactBucket, {
+    tenantId,
+    ...(env.artifactKmsKeyId === undefined ? {} : { kmsKeyId: env.artifactKmsKeyId }),
+  });
   const db = drizzle({ client: pool });
   // Runtime settings (NIC-1408): read once, as the task starts, so a change applies to the next.
   const runtime = runtimeWithOverrides(options.runtimeFile, await readSettingOverrides(db));
@@ -1471,6 +1488,7 @@ export async function awsControlDeps(
       commandAliases: runtime.commandAliases,
       ...(options.firstShared === undefined ? {} : { firstShared: options.firstShared }),
       providers: runtime.providers,
+      tenantId,
     }),
     // A verify run's environment (NIC-1398), read here in prepare: the run task has no role.
     readVerifyEnvironment: async (name) => {

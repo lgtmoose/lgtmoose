@@ -1,14 +1,17 @@
 import {
+  DEFAULT_TENANT_ID,
   MAX_ATTEMPT_POSITION,
   assertRunId,
   attemptOutcome,
   batchTranscriptKeys,
   batchUrlsSchema,
   handoffKey,
+  isTenantKeyId,
   personRefreshKey,
   recordAttempt,
   recordWaitedOnAuthor,
   runKeys,
+  scopeArtifactKey,
   type BatchUrls,
 } from "@lgtmoose/pipeline";
 import { z } from "zod";
@@ -33,8 +36,11 @@ export interface PresignDeps {
  */
 export const HANDOFF_URL_TTL_SECONDS = 15 * 60;
 
+const tenantIdField = z.string().refine(isTenantKeyId, "not a tenant ID").optional();
+
 const presignEventFields = z
   .object({
+    tenantId: tenantIdField,
     runId: z.string().refine((id) => {
       try {
         assertRunId(id);
@@ -87,31 +93,36 @@ export async function presignBatch(
   event: PresignEvent,
   expiresInSeconds: number,
 ): Promise<PresignResult> {
-  const { runId, index, credentialRefresh, handoff, providerId } = presignEventSchema.parse(event);
+  const { tenantId, runId, index, credentialRefresh, handoff, providerId } =
+    presignEventSchema.parse(event);
+  const effectiveTenant = tenantId ?? DEFAULT_TENANT_ID;
   const handoffTtl = Math.min(expiresInSeconds, HANDOFF_URL_TTL_SECONDS);
-  const keys = runKeys(runId);
+  const keys = runKeys(runId, effectiveTenant);
+  const scope = (key: string) => scopeArtifactKey(effectiveTenant, key);
   const transcripts: Record<string, string> = {};
   for (const key of batchTranscriptKeys(runId, index)) {
     transcripts[key] = await deps.presign(
       "PUT",
-      keys.batchTranscript(index, key),
+      scope(keys.batchTranscript(index, key)),
       expiresInSeconds,
     );
   }
   const handoffObject =
-    handoff === true && providerId !== undefined ? handoffKey(runId, index, providerId) : undefined;
+    handoff === true && providerId !== undefined
+      ? scope(handoffKey(runId, index, providerId, effectiveTenant))
+      : undefined;
   const urls: BatchUrls = batchUrlsSchema.parse({
-    checkout: await deps.presign("GET", keys.checkout, expiresInSeconds),
-    input: await deps.presign("GET", keys.batchInput(index), expiresInSeconds),
-    output: await deps.presign("PUT", keys.batchOutput(index), expiresInSeconds),
+    checkout: await deps.presign("GET", scope(keys.checkout), expiresInSeconds),
+    input: await deps.presign("GET", scope(keys.batchInput(index)), expiresInSeconds),
+    output: await deps.presign("PUT", scope(keys.batchOutput(index)), expiresInSeconds),
     transcripts,
     ...(credentialRefresh === true
       ? {
           credential: await deps.presign(
             "PUT",
             handoff === true && providerId !== undefined
-              ? personRefreshKey(runId, index, providerId)
-              : keys.batchCredential(index),
+              ? scope(personRefreshKey(runId, index, providerId, effectiveTenant))
+              : scope(keys.batchCredential(index)),
             expiresInSeconds,
           ),
         }
@@ -125,14 +136,16 @@ export async function presignBatch(
         }
       : {}),
   });
-  await deps.putText(keys.batchUrls(index), JSON.stringify(urls));
-  return { urls: await deps.presign("GET", keys.batchUrls(index), expiresInSeconds) };
+  const urlsKey = scope(keys.batchUrls(index));
+  await deps.putText(urlsKey, JSON.stringify(urls));
+  return { urls: await deps.presign("GET", urlsKey, expiresInSeconds) };
 }
 
 /** After a batch's attempt on one provider: whether to try it on the next one. */
 export const outcomeEventSchema = z
   .object({
     action: z.literal("outcome"),
+    tenantId: tenantIdField,
     runId: presignEventFields.shape.runId,
     index: z.number().int().min(0),
     /** The provider the attempt ran on, for the log and the batch's record. */
@@ -169,7 +182,9 @@ export async function checkOutcome(
   },
   event: OutcomeEvent,
 ): Promise<{ fallback: boolean }> {
-  const { runId, index, providerId, position, last, failed } = outcomeEventSchema.parse(event);
+  const { tenantId, runId, index, providerId, position, last, failed } =
+    outcomeEventSchema.parse(event);
+  const effectiveTenant = tenantId ?? DEFAULT_TENANT_ID;
   const hasNext = last !== true;
   const { fallback, outcome, reason, usage } =
     failed === true
@@ -179,7 +194,12 @@ export async function checkOutcome(
           reason: "attempt failed",
           usage: undefined,
         }
-      : attemptOutcome(await deps.getText(runKeys(runId).batchOutput(index)), hasNext);
+      : attemptOutcome(
+          await deps.getText(
+            scopeArtifactKey(effectiveTenant, runKeys(runId, effectiveTenant).batchOutput(index)),
+          ),
+          hasNext,
+        );
   deps.log(fallback ? "batch falls back to the next provider" : "batch done on this provider", {
     runId,
     index,
@@ -202,6 +222,7 @@ export async function checkOutcome(
       },
       deps.now?.() ?? new Date(),
       (message, fields) => deps.log(message, fields),
+      effectiveTenant,
     );
   }
   return { fallback };
@@ -215,6 +236,7 @@ export async function checkOutcome(
 export const waitedOnAuthorEventSchema = z
   .object({
     action: z.literal("waited-on-author"),
+    tenantId: tenantIdField,
     runId: presignEventSchema.shape.runId,
     index: z.number().int().min(0),
   })
@@ -230,12 +252,14 @@ export async function waitedOnAuthor(
   },
   event: WaitedOnAuthorEvent,
 ): Promise<{ recorded: true }> {
-  const { runId, index } = waitedOnAuthorEventSchema.parse(event);
+  const { tenantId, runId, index } = waitedOnAuthorEventSchema.parse(event);
+  const effectiveTenant = tenantId ?? DEFAULT_TENANT_ID;
   await recordWaitedOnAuthor(
-    (key, body) => deps.putText(key, body),
+    (key, body) => deps.putText(scopeArtifactKey(effectiveTenant, key), body),
     runId,
     index,
     deps.now?.() ?? new Date(),
+    effectiveTenant,
   );
   deps.log("batch waits on the author's credentials", { runId, index });
   return { recorded: true };
@@ -243,7 +267,11 @@ export async function waitedOnAuthor(
 
 /** The verify workflow's run task (NIC-1357): its URLs. */
 export const verifyRunUrlsEventSchema = z
-  .object({ action: z.literal("verify-run"), verifyRunId: presignEventFields.shape.runId })
+  .object({
+    action: z.literal("verify-run"),
+    tenantId: tenantIdField,
+    verifyRunId: presignEventFields.shape.runId,
+  })
   .strict();
 
 export type VerifyRunUrlsEvent = z.infer<typeof verifyRunUrlsEventSchema>;
@@ -259,14 +287,17 @@ export async function verifyRunUrls(
   event: VerifyRunUrlsEvent,
   expiresInSeconds: number,
 ): Promise<{ fetch: string; executor: string }> {
-  const keys = verifyRunKeys(verifyRunUrlsEventSchema.parse(event).verifyRunId);
+  const parsed = verifyRunUrlsEventSchema.parse(event);
+  const effectiveTenant = parsed.tenantId ?? DEFAULT_TENANT_ID;
+  const keys = verifyRunKeys(parsed.verifyRunId, effectiveTenant);
+  const scope = (key: string) => scopeArtifactKey(effectiveTenant, key);
   return {
     fetch: JSON.stringify({
-      checkout: await deps.presign("GET", keys.checkout, expiresInSeconds),
-      input: await deps.presign("GET", keys.input, expiresInSeconds),
+      checkout: await deps.presign("GET", scope(keys.checkout), expiresInSeconds),
+      input: await deps.presign("GET", scope(keys.input), expiresInSeconds),
     }),
     executor: JSON.stringify({
-      result: await deps.presign("PUT", keys.result, expiresInSeconds),
+      result: await deps.presign("PUT", scope(keys.result), expiresInSeconds),
     }),
   };
 }

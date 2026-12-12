@@ -21,4 +21,52 @@ describe("reconciler handler", () => {
     expect(readSecret).not.toHaveBeenCalled();
     expect(databasePool).not.toHaveBeenCalled();
   });
+
+  it("lists and deletes bootstrap requests under tenants/<id>/ for non-default tenants", async () => {
+    const TENANT_A = "11111111-1111-4111-8111-111111111111";
+    const TENANT_B = "22222222-2222-4222-8222-222222222222";
+    const commands: { name: string; input: Record<string, unknown> }[] = [];
+    const s3 = {
+      async send(cmd: { constructor: { name: string }; input: Record<string, unknown> }) {
+        commands.push({ name: cmd.constructor.name, input: cmd.input });
+        if (cmd.constructor.name === "ListObjectsV2Command") {
+          return {
+            Contents: [{ Key: `tenants/${TENANT_A}/requests/learnings-bootstrap/req-1.json` }],
+          };
+        }
+        if (cmd.constructor.name === "GetObjectCommand") {
+          return {
+            Body: {
+              transformToString: async () => JSON.stringify({ version: 1, repo: "acme/shop" }),
+            },
+          };
+        }
+        return {};
+      },
+    };
+    const { takeBootstrapRequests } = await import("./reconcile-lambda.js");
+    const items = await takeBootstrapRequests(s3, "bucket", () => undefined, TENANT_A);
+    expect(items).toEqual([{ version: 1, repo: "acme/shop" }]);
+    expect(commands[0]?.input.Prefix).toBe(`tenants/${TENANT_A}/requests/learnings-bootstrap/`);
+    expect(commands[1]?.input.Key).toBe(
+      `tenants/${TENANT_A}/requests/learnings-bootstrap/req-1.json`,
+    );
+    expect(commands[2]?.input.Key).toBe(
+      `tenants/${TENANT_A}/requests/learnings-bootstrap/req-1.json`,
+    );
+
+    const poisonedS3 = {
+      async send(cmd: { constructor: { name: string } }) {
+        if (cmd.constructor.name === "ListObjectsV2Command") {
+          return {
+            Contents: [{ Key: `tenants/${TENANT_B}/requests/learnings-bootstrap/req-2.json` }],
+          };
+        }
+        return {};
+      },
+    };
+    await expect(
+      takeBootstrapRequests(poisonedS3, "bucket", () => undefined, TENANT_A),
+    ).rejects.toThrow(/another tenant/);
+  });
 });

@@ -1197,4 +1197,76 @@ describe("learnings embeddings", () => {
     expect(JSON.stringify(reads)).toContain(SECRET_NAMES.linearTickets);
     expect(sandboxes).not.toContain(SECRET_NAMES.linearTickets);
   }, 120_000);
+
+  it("wires ARTIFACT_KMS_KEY_ID, LGTMOOSE_TENANT_ROLE_ARN, and tenants/* IAM scopes in multiTenant mode", () => {
+    const config = parseDeployConfig({
+      allowedOrgs: ["lgtmoose"],
+      providers: [
+        { id: "claude", harness: "claude-code", auth: "oauth-token" },
+        {
+          id: "codex-personal",
+          harness: "codex",
+          credentials: "personal",
+          auth: ["chatgpt-login", "api-key"],
+        },
+      ],
+    });
+    const mt = buildApp(config, appWithoutBundling(), { multiTenant: true });
+    const wf = Template.fromStack(mt.workflow).toJSON().Resources as Resources;
+
+    const controlDef = Object.values(wf).find(
+      (r) =>
+        r.Type === "AWS::ECS::TaskDefinition" &&
+        (r.Properties.ContainerDefinitions as { Name: string }[])[0]?.Name === "control",
+    );
+    expect(controlDef).toBeDefined();
+    const controlEnv = Object.fromEntries(
+      (
+        (
+          controlDef!.Properties.ContainerDefinitions as {
+            Environment: { Name: string; Value: unknown }[];
+          }[]
+        )[0]?.Environment ?? []
+      ).map((e) => [e.Name, e.Value]),
+    );
+    expect(controlEnv.ARTIFACT_KMS_KEY_ID).toBeDefined();
+    expect(controlEnv.LGTMOOSE_TENANT_ROLE_ARN).toBeDefined();
+
+    const presignFn = Object.entries(wf).find(
+      ([id, r]) => r.Type === "AWS::Lambda::Function" && id.startsWith("ReviewPresignFunction"),
+    )?.[1];
+    const presignEnv = (presignFn?.Properties.Environment as { Variables: Record<string, unknown> })
+      ?.Variables;
+    expect(presignEnv?.ARTIFACT_KMS_KEY_ID).toBeDefined();
+
+    // Personal handoff KMS policies on sandbox task role and broker include tenant_id in multi-tenant mode.
+    const personalTask = Object.values(wf).find(
+      (r) =>
+        r.Type === "AWS::ECS::TaskDefinition" &&
+        (
+          r.Properties.ContainerDefinitions as {
+            Environment?: { Name: string; Value: unknown }[];
+          }[]
+        )[0]?.Environment?.some(
+          (e) => e.Name === "LGTMOOSE_PROVIDER" && e.Value === "codex-personal",
+        ),
+    );
+    expect(personalTask).toBeDefined();
+    const personalPolicies = Object.values(wf)
+      .filter((r) => r.Type === "AWS::IAM::Policy")
+      .filter((p) =>
+        (p.Properties.Roles as { Ref: string }[]).some(
+          (role) => role.Ref === getAttId(personalTask!.Properties.TaskRoleArn),
+        ),
+      );
+    expect(JSON.stringify(personalPolicies)).toContain('"tenant_id"');
+    const brokerPolicies = Object.values(wf)
+      .filter((r) => r.Type === "AWS::IAM::Policy")
+      .filter((p) =>
+        (p.Properties.Roles as { Ref: string }[]).some((role) =>
+          role.Ref.startsWith("ReviewBrokerFunctionServiceRole"),
+        ),
+      );
+    expect(JSON.stringify(brokerPolicies)).toContain('"tenant_id"');
+  }, 120_000);
 });

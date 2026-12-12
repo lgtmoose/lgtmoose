@@ -1,7 +1,8 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chainConfigEnv, parseDeployConfig } from "@lgtmoose/config";
+import type { S3Client } from "@aws-sdk/client-s3";
+import { FEEDBACK_REPORT_KEY, chainConfigEnv, parseDeployConfig } from "@lgtmoose/config";
 import type { PersonCredentialStore } from "@lgtmoose/person-credentials";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DashboardDeps } from "./dashboard.js";
@@ -10,6 +11,7 @@ import { SESSION_COOKIE, sha256Hex } from "./dashboard-http.js";
 import {
   PERSON_SECRETS_CALL_MS,
   PERSON_SECRETS_CONNECT_MS,
+  dashboardArtifactReaders,
   lambdaHandler,
   personSecretsClient,
   readDashboardEnv,
@@ -165,5 +167,39 @@ describe("the handler's deadline", () => {
     expect((await reply).statusCode).toBe(200);
     // The invocation's own deadline, less the margin: not 3 s later.
     expect(seen).toEqual([started + 15_000 - REQUEST_MARGIN_MS]);
+  });
+});
+
+describe("dashboardArtifactReaders (NIC-1549)", () => {
+  const TENANT_A = "11111111-1111-4111-8111-111111111111";
+  const TENANT_B = "22222222-2222-4222-8222-222222222222";
+
+  it("scopes feedbackReport and verifyPlan reads per tenant and rejects cross-tenant keys", async () => {
+    const seenKeys: string[] = [];
+    const s3 = {
+      send: vi.fn(async (cmd: { input: { Key: string } }) => {
+        seenKeys.push(cmd.input.Key);
+        return { Body: { transformToString: async () => '{"ok":true}' } };
+      }),
+    } as unknown as Pick<S3Client, "send">;
+
+    const defaultReaders = dashboardArtifactReaders(s3, "bucket");
+    await defaultReaders.feedbackReport();
+    await defaultReaders.verifyPlan("runs/heads/acme/shop/1/aaaa/verify-plan.json");
+
+    const tenantAReaders = dashboardArtifactReaders(s3, "bucket", TENANT_A);
+    await tenantAReaders.feedbackReport();
+    await tenantAReaders.verifyPlan("runs/heads/acme/shop/1/aaaa/verify-plan.json");
+
+    expect(seenKeys).toEqual([
+      FEEDBACK_REPORT_KEY,
+      "runs/heads/acme/shop/1/aaaa/verify-plan.json",
+      `tenants/${TENANT_A}/${FEEDBACK_REPORT_KEY}`,
+      `tenants/${TENANT_A}/runs/heads/acme/shop/1/aaaa/verify-plan.json`,
+    ]);
+
+    await expect(
+      tenantAReaders.verifyPlan(`tenants/${TENANT_B}/runs/heads/acme/shop/1/aaaa/verify-plan.json`),
+    ).rejects.toThrow(/another tenant/);
   });
 });

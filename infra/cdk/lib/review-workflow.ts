@@ -45,9 +45,22 @@ import {
   SANDBOX_TRIES,
   PERSON_SECRET_PREFIX,
 } from "@lgtmoose/config";
-import { HANDOFF_PREFIX, PERSON_LEASE_PREFIX, PERSON_REFRESH_PREFIX } from "@lgtmoose/pipeline";
+import {
+  HANDOFF_PREFIX,
+  PERSON_LEASE_PREFIX,
+  PERSON_REFRESH_PREFIX,
+  TENANT_PREFIX,
+} from "@lgtmoose/pipeline";
 import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
 import { secretArnPattern, secretId } from "./secret-ref.js";
+import {
+  TENANT_PRINCIPAL_TAG,
+  tenantAssumeRoleStatement,
+  tenantAssumedPrincipal,
+  tenantKmsStatement,
+  tenantS3ListStatement,
+  tenantS3ObjectStatement,
+} from "./tenant-iam.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const PRESIGN_HANDLER = join(REPO_ROOT, "apps/control/src/lambda.ts");
@@ -71,12 +84,14 @@ export const HANDOFF_CONTEXT_KEYS = ["run", "batch", "person", "provider"] as co
  */
 export function handoffContextCondition(
   provider?: string,
+  multiTenant = false,
 ): Record<string, Record<string, unknown>> {
+  const keys = multiTenant
+    ? [...HANDOFF_CONTEXT_KEYS, TENANT_PRINCIPAL_TAG]
+    : [...HANDOFF_CONTEXT_KEYS];
   return {
-    "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": [...HANDOFF_CONTEXT_KEYS] },
-    Null: Object.fromEntries(
-      HANDOFF_CONTEXT_KEYS.map((key) => [`kms:EncryptionContext:${key}`, "false"]),
-    ),
+    "ForAllValues:StringEquals": { "kms:EncryptionContextKeys": keys },
+    Null: Object.fromEntries(keys.map((key) => [`kms:EncryptionContext:${key}`, "false"])),
     ...(provider === undefined
       ? {}
       : { StringEquals: { "kms:EncryptionContext:provider": provider } }),
@@ -214,6 +229,10 @@ export interface ReviewWorkflowProps {
   maxConcurrency: number;
   /** How long the broker's audit log is kept. */
   auditRetention: RetentionDays;
+  /** Multi-tenant Cloud mode: scopes presigner and broker IAM by tenant_id tag and prefix. */
+  multiTenant?: boolean;
+  /** KMS key encrypting S3 artifacts in multi-tenant mode. */
+  artifactEncryptionKey?: IKey;
   /**
    * PR authors' own credentials (personal providers, NIC-1230): each personal provider's sandbox
    * task (no secret, `LGTMOOSE_CREDENTIAL_SOURCE=handoff`), in the order a batch tries them, the
@@ -376,6 +395,7 @@ export class ReviewWorkflow extends Construct {
       jitterStrategy: JitterType.FULL,
     });
 
+    const multiTenant = props.multiTenant === true;
     const presignFunction = lgtmooseFunction(this, "PresignFunction", {
       entry: PRESIGN_HANDLER,
       description: "Presigns one review batch's S3 URLs for its sandbox task.",
@@ -383,6 +403,9 @@ export class ReviewWorkflow extends Construct {
       timeout: Duration.seconds(30),
       environment: {
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
+        ...(props.artifactEncryptionKey === undefined
+          ? {}
+          : { ARTIFACT_KMS_KEY_ID: props.artifactEncryptionKey.keyArn }),
         // One attempt of the batch, with room to start. Each attempt is presigned afresh.
         LGTMOOSE_URL_TTL_SECONDS: String(URL_TTL.toSeconds()),
       },
@@ -397,38 +420,76 @@ export class ReviewWorkflow extends Construct {
     // ever reach (a URL is one request on one object). It may list the bucket, so that a batch
     // output that isn't there reads as missing (NoSuchKey), not as access denied.
     const presigner = new Role(this, "PresignerRole", {
-      assumedBy: presignFunction.role!,
+      assumedBy: multiTenant
+        ? tenantAssumedPrincipal(presignFunction.role!)
+        : presignFunction.role!,
       maxSessionDuration: PRESIGNER_SESSION,
       description: "Signs review batches' S3 URLs (assumed by the presign function).",
     });
-    presigner.addToPolicy(
-      new PolicyStatement({
-        effect: Effect.ALLOW,
-        actions: ["s3:GetObject", "s3:PutObject"],
-        resources: [props.artifactBucket.arnForObjects(`${RUN_PREFIX}*`)],
-      }),
-    );
-    presigner.addToPolicy(listBucket(props.artifactBucket));
-    if (props.personal !== undefined) {
-      // A PR author's sealed token (NIC-1230): a GET and a DELETE for its task, nothing more. The
-      // presigner can't write one; only the broker does.
+    if (multiTenant) {
+      presigner.addToPolicy(
+        tenantS3ObjectStatement({
+          bucket: props.artifactBucket,
+          actions: ["s3:GetObject", "s3:PutObject"],
+          suffixPatterns: [`${RUN_PREFIX}*`],
+        }),
+      );
+      presigner.addToPolicy(tenantS3ListStatement(props.artifactBucket, ["*"]));
+      if (props.personal !== undefined) {
+        presigner.addToPolicy(
+          tenantS3ObjectStatement({
+            bucket: props.artifactBucket,
+            actions: ["s3:GetObject", "s3:DeleteObject"],
+            suffixPatterns: [`${HANDOFF_PREFIX}*`],
+          }),
+        );
+        presigner.addToPolicy(
+          tenantS3ObjectStatement({
+            bucket: props.artifactBucket,
+            actions: ["s3:PutObject"],
+            suffixPatterns: [`${PERSON_REFRESH_PREFIX}*`],
+          }),
+        );
+      }
+      if (props.artifactEncryptionKey !== undefined) {
+        presigner.addToPolicy(
+          tenantKmsStatement({
+            key: props.artifactEncryptionKey,
+            actions: ["kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey"],
+          }),
+        );
+      }
+      presignFunction.role!.addToPrincipalPolicy(tenantAssumeRoleStatement(presigner.roleArn));
+    } else {
       presigner.addToPolicy(
         new PolicyStatement({
           effect: Effect.ALLOW,
-          actions: ["s3:GetObject", "s3:DeleteObject"],
-          resources: [props.artifactBucket.arnForObjects(`${HANDOFF_PREFIX}*`)],
+          actions: ["s3:GetObject", "s3:PutObject"],
+          resources: [props.artifactBucket.arnForObjects(`${RUN_PREFIX}*`)],
         }),
       );
-      // A PUT for a person's refreshed ChatGPT sign-in, which only the broker reads.
-      presigner.addToPolicy(
-        new PolicyStatement({
-          effect: Effect.ALLOW,
-          actions: ["s3:PutObject"],
-          resources: [props.artifactBucket.arnForObjects(`${PERSON_REFRESH_PREFIX}*`)],
-        }),
-      );
+      presigner.addToPolicy(listBucket(props.artifactBucket));
+      if (props.personal !== undefined) {
+        // A PR author's sealed token (NIC-1230): a GET and a DELETE for its task, nothing more. The
+        // presigner can't write one; only the broker does.
+        presigner.addToPolicy(
+          new PolicyStatement({
+            effect: Effect.ALLOW,
+            actions: ["s3:GetObject", "s3:DeleteObject"],
+            resources: [props.artifactBucket.arnForObjects(`${HANDOFF_PREFIX}*`)],
+          }),
+        );
+        // A PUT for a person's refreshed ChatGPT sign-in, which only the broker reads.
+        presigner.addToPolicy(
+          new PolicyStatement({
+            effect: Effect.ALLOW,
+            actions: ["s3:PutObject"],
+            resources: [props.artifactBucket.arnForObjects(`${PERSON_REFRESH_PREFIX}*`)],
+          }),
+        );
+      }
+      presigner.grantAssumeRole(presignFunction.role!);
     }
-    presigner.grantAssumeRole(presignFunction.role!);
     this.presignFunction = presignFunction;
     presignFunction.addEnvironment("LGTMOOSE_PRESIGNER_ROLE_ARN", presigner.roleArn);
     presignFunction.addEnvironment(
@@ -1452,6 +1513,9 @@ export class ReviewWorkflow extends Construct {
    */
   private broker(props: ReviewWorkflowProps): NodejsFunction {
     if (this.brokerFunction !== undefined) return this.brokerFunction;
+    const multiTenant = props.multiTenant === true;
+    const keyPattern = (pattern: string) =>
+      multiTenant ? `${TENANT_PREFIX}*/${pattern}` : pattern;
     const stored = props.providers.flatMap((provider) =>
       provider.credential === undefined
         ? []
@@ -1464,6 +1528,9 @@ export class ReviewWorkflow extends Construct {
       timeout: Duration.seconds(30),
       environment: {
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
+        ...(props.artifactEncryptionKey === undefined
+          ? {}
+          : { ARTIFACT_KMS_KEY_ID: props.artifactEncryptionKey.keyArn }),
         LGTMOOSE_LEASE_TTL_SECONDS: String(LEASE_TTL.toSeconds()),
         ...(props.personal === undefined
           ? {}
@@ -1497,7 +1564,7 @@ export class ReviewWorkflow extends Construct {
       new PolicyStatement({
         effect: Effect.ALLOW,
         actions: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
-        resources: [bucket.arnForObjects(`${LEASE_PREFIX}*`)],
+        resources: [bucket.arnForObjects(keyPattern(`${LEASE_PREFIX}*`))],
       }),
     );
     // A batch's output, to tell an auth failure; and a sign-in's refreshed auth.json.
@@ -1506,8 +1573,8 @@ export class ReviewWorkflow extends Construct {
         effect: Effect.ALLOW,
         actions: ["s3:GetObject"],
         resources: [
-          bucket.arnForObjects(`${RUN_PREFIX}*/batches/*/output.json`),
-          bucket.arnForObjects(`${RUN_PREFIX}*/batches/*/credential.json`),
+          bucket.arnForObjects(keyPattern(`${RUN_PREFIX}*/batches/*/output.json`)),
+          bucket.arnForObjects(keyPattern(`${RUN_PREFIX}*/batches/*/credential.json`)),
         ],
       }),
     );
@@ -1515,7 +1582,7 @@ export class ReviewWorkflow extends Construct {
       new PolicyStatement({
         effect: Effect.ALLOW,
         actions: ["s3:DeleteObject"],
-        resources: [bucket.arnForObjects(`${RUN_PREFIX}*/batches/*/credential.json`)],
+        resources: [bucket.arnForObjects(keyPattern(`${RUN_PREFIX}*/batches/*/credential.json`))],
       }),
     );
     // Their state and version, never their values...
@@ -1558,8 +1625,8 @@ export class ReviewWorkflow extends Construct {
           effect: Effect.ALLOW,
           actions: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
           resources: [
-            bucket.arnForObjects(`${PERSON_LEASE_PREFIX}*`),
-            bucket.arnForObjects(`${HANDOFF_PREFIX}*`),
+            bucket.arnForObjects(keyPattern(`${PERSON_LEASE_PREFIX}*`)),
+            bucket.arnForObjects(keyPattern(`${HANDOFF_PREFIX}*`)),
           ],
         }),
       );
@@ -1568,14 +1635,14 @@ export class ReviewWorkflow extends Construct {
         new PolicyStatement({
           effect: Effect.ALLOW,
           actions: ["s3:GetObject", "s3:DeleteObject"],
-          resources: [bucket.arnForObjects(`${PERSON_REFRESH_PREFIX}*`)],
+          resources: [bucket.arnForObjects(keyPattern(`${PERSON_REFRESH_PREFIX}*`))],
         }),
       );
       fn.addToRolePolicy(
         new PolicyStatement({
           effect: Effect.ALLOW,
           actions: ["s3:PutObject"],
-          resources: [bucket.arnForObjects(`${RUN_PREFIX}*/batches/*/attempts/*`)],
+          resources: [bucket.arnForObjects(keyPattern(`${RUN_PREFIX}*/batches/*/attempts/*`))],
         }),
       );
       // Sealing: Encrypt with the handoff key, only under the handoff context. Never Decrypt.
@@ -1584,7 +1651,19 @@ export class ReviewWorkflow extends Construct {
           effect: Effect.ALLOW,
           actions: ["kms:Encrypt"],
           resources: [props.personal.handoffKey.keyArn],
-          conditions: handoffContextCondition(),
+          conditions: handoffContextCondition(undefined, multiTenant),
+        }),
+      );
+    }
+    if (multiTenant && props.artifactEncryptionKey !== undefined) {
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey"],
+          resources: [props.artifactEncryptionKey.keyArn],
+          conditions: {
+            Null: { [`kms:EncryptionContext:${TENANT_PRINCIPAL_TAG}`]: "false" },
+          },
         }),
       );
     }
