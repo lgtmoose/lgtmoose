@@ -36,7 +36,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-bedrock": "^3.1179.0",
-    "@aws-sdk/client-bedrock-runtime": "^3.1179.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.1187.0",
     "@aws-sdk/client-ecs": "^3.1179.0",
     "@aws-sdk/client-kms": "^3.1179.0",
     "@aws-sdk/client-pricing": "^3.1179.0",
