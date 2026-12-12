@@ -1,4 +1,4 @@
 ---
 ---
 
-The coworker privacy page now says the export file stays in the admin's DM, and that a repeated forget reports zeros.
+The coworker privacy page now lists the export file among the copies kept in Slack, and says what a repeated forget reports.

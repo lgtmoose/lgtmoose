@@ -70,10 +70,9 @@ Not covered:
 - the export queue and the logs, which hold only Slack ids and expire within an hour and within a week or a month (above); these commands add log lines with the person's user id;
 - a turn of theirs that is running during a forget, which can still write its own rows;
 - backups, which keep deleted rows for up to 7 days;
-- the export file, which stays in the admin's DM with the coworker until they delete it;
 - what Slack and the model provider keep.
 
-A forget that runs again, because Slack or the queue delivered it twice, finds nothing left and says so: its summary counts zero.
+A forget that runs again, because the queue delivered it twice or an admin ran it again, finds what the first run deleted already gone: its summary counts 0 tool calls and 0 spend rows, and finds no people-list entry or privacy notice record.
 
 ## Copies
 
@@ -82,5 +81,6 @@ A forget that runs again, because Slack or the queue delivered it twice, finds n
 - **In Slack.** These stay in Slack under your workspace's retention settings, after the coworker's own copy is gone:
   - the coworker's replies;
   - the spend CSV files it sends admins;
+  - the JSON files `/coworker export` sends admins, which a forget doesn't remove;
   - the weekly spend summary in `coworker.alertChannel`, which names the top people by cost;
   - the notes there that name the admin who paused or resumed it.
