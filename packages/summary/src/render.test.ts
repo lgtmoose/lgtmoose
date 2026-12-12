@@ -185,10 +185,10 @@ describe("renderSummary", () => {
     );
     expect(text.trimEnd().split("\n").at(-1)).toBe(
       "_Model usage, costs estimated at the configured tier prices: " +
-        "claude\\-max (0 in, 0 out, est. \\$0.00, person\\'s plan, 1 limit hit, 3 fallbacks) · " +
+        "claude-max (0 in, 0 out, est. \\$0.00, person's plan, 1 limit hit, 3 fallbacks) · " +
         "api\\_key\\* (123.5k in (100.0k cached), 7.9k out, est. \\$0.42, billed by the vendor) · " +
         "gone (10 in, 2 out, est. < \\$0.01, payer unknown) · " +
-        "author\\'s credential (1.0k in (900 cached), 100 out, est. \\$0.01, 1 limit hit, 1 fallback)_",
+        "author's credential (1.0k in (900 cached), 100 out, est. \\$0.01, 1 limit hit, 1 fallback)_",
     );
   });
 
@@ -216,9 +216,7 @@ describe("renderSummary", () => {
         ],
       }),
     );
-    expect(text).toContain(
-      "_This review didn\\'t wait for CI\\: after 60 minutes\\, e2e \\@\u2060team",
-    );
+    expect(text).toContain("_This review didn't wait for CI: after 60 minutes, e2e \\@\u2060team");
     expect(renderSummary(input())).not.toContain("didn");
   });
 
@@ -230,7 +228,7 @@ describe("renderSummary", () => {
       }),
     );
     expect(text).toContain(
-      "_CI signals: `test` failure (src\\/pay\\.ts:4). 1 finding explains `test`._",
+      "_CI signals: `test` failure (`src/pay.ts`:4). 1 finding explains `test`._",
     );
     const hostile = renderSummary(input({ ci: [{ name: "a` <b>", state: "failure" }] }));
     expect(hostile).not.toContain("<b>");
@@ -265,7 +263,7 @@ describe("renderSummary", () => {
       }),
     );
     expect(summary).toContain("No longer changed by the PR");
-    expect(summary).toContain("src\\/auth\\.ts");
+    expect(summary).toContain("  - `src/auth.ts`\n");
     expect(summary).not.toContain("<!--");
 
     const many = renderSummary(
@@ -273,8 +271,8 @@ describe("renderSummary", () => {
         noLongerChanged: [{ path: "a.ts", lines: Array.from({ length: 8 }, (_, i) => `l${i}()`) }],
       }),
     );
-    expect(many).toContain("l4\\(\\)");
-    expect(many).not.toContain("l5\\(\\)");
+    expect(many).toContain("l4()");
+    expect(many).not.toContain("l5()");
     expect(many).toContain("…and 3 more");
   });
 
@@ -337,10 +335,10 @@ describe("renderSummary", () => {
     expect(section).toContain("### How to verify (suggested plan)");
     expect(section).toContain("Nothing here was run, and it doesn't affect the decision.");
     expect(section).toContain(
-      "1. **Totals round to \\*\\*cents\\*\\* for \\@\u2060alice** (covered by an existing test: src\\/total\\.test\\.ts \\> rounds to cents)",
+      "1. **Totals round to \\*\\*cents\\*\\* for \\@\u2060alice** (covered by an existing test: src/total.test.ts \\> rounds to cents)",
     );
-    expect(section).toContain("   1. Add an item at \\$1\\.005 \\<img src\\=x\\>");
-    expect(section).toContain("   _Expected:_ The total reads \\$1\\.01 \\| not \\$1\\.00");
+    expect(section).toContain("   1. Add an item at \\$1.005 \\<img src=x\\>");
+    expect(section).toContain("   _Expected:_ The total reads \\$1.01 \\| not \\$1.00");
     expect(section).toContain("2. **Refunds round too** (manual)");
     expect(section).not.toMatch(/[^\\]<img/);
     // It never reads as a result.
@@ -383,10 +381,10 @@ describe("renderSummary", () => {
   it("lists convention files skipped as copies apart from those over the limits", () => {
     const text = renderSummary(input());
     expect(text).toContain(
-      "- **Convention files left out** (over the file count or total size limit): 1 file\n  - docs\\/agents\\/extra\\.md\n",
+      "- **Convention files left out** (over the file count or total size limit): 1 file\n  - `docs/agents/extra.md`\n",
     );
     expect(text).toContain(
-      "- **Convention files skipped as copies** (same rules as a file the review read): 2 files\n  - AGENTS\\.md\n  - CLAUDE\\.md\n",
+      "- **Convention files skipped as copies** (same rules as a file the review read): 2 files\n  - `AGENTS.md`\n  - `CLAUDE.md`\n",
     );
 
     // A run prepared before copies had their own list: its omitted paths render as before.
@@ -426,7 +424,7 @@ describe("renderSummary", () => {
       }),
     );
     expect(text).toContain(
-      "**Decision:** Commented, no approval\n  - The head moved during the run\\.",
+      "**Decision:** Commented, no approval\n  - The head moved during the run.",
     );
     expect(text).toContain("no Approved label");
   });
@@ -445,8 +443,9 @@ describe("renderSummary", () => {
     const html = text.split("\n").filter((line) => /(^|[^\\])<[a-z/]/i.test(line));
     expect(html).toEqual(["<details>", "<summary>Files</summary>", "</details>"]);
     expect(text).not.toMatch(/(^|[^\\])!\[/m);
-    expect(text).toContain("x \\| y \\<\\/details\\>\\<img src\\=x\\> \\@\u2060octocat \\#\u20601");
-    expect(text).toContain("src\\/a\\|b\\.ts:9");
+    expect(text).toContain("x \\| y \\</details\\>\\<img src=x\\> \\@\u2060octocat \\#\u20601");
+    // A path with a | can't be code in a table cell, so it's escaped text.
+    expect(text).toContain("| src/a\\|b.ts:9 |");
     expect(text).not.toMatch(/(^|[^\\])@octocat/);
   });
 
@@ -458,9 +457,9 @@ describe("renderSummary", () => {
       input({ files, plan: { files: files.map((f, i) => planned(f, "full", i)), skipped: [] } }),
     );
     expect(text).toContain("| Folder | Files | Lines |");
-    expect(text).toContain("| packages\\/core\\/ | 8 | +24 −8 |");
-    expect(text).toContain("| \\(repository root\\) | 4 | +12 −4 |");
-    expect(text).toContain("#### packages\\/core\\/ (8 files)");
+    expect(text).toContain("| `packages/core/` | 8 | +24 −8 |");
+    expect(text).toContain("| (repository root) | 4 | +12 −4 |");
+    expect(text).toContain("#### `packages/core/` (8 files)");
   });
 
   it("shows a one-line range as one line and binary files as binary", () => {
@@ -473,8 +472,8 @@ describe("renderSummary", () => {
         missingLabels: ["Approved", "Requires Changes"],
       }),
     );
-    expect(text).toContain("| src\\/total\\.ts:9 |");
-    expect(text).toContain("| logo\\.png | modified | binary | skipped (binary) |");
+    expect(text).toContain("| `src/total.ts`:9 |");
+    expect(text).toContain("| `logo.png` | modified | binary | skipped (binary) |");
     expect(text).toContain("no Approved, Requires Changes labels");
   });
 
@@ -485,7 +484,10 @@ describe("renderSummary", () => {
     const text = renderSummary(
       input({ files, plan: { files: files.map((f, i) => planned(f, "full", i)), skipped: [] } }),
     );
-    expect(text).not.toMatch(/(^|[^\\])<img/m);
+    // Each folder name is code, which GitHub reads no HTML in.
+    expect(text).toContain("#### `x<img src=1 onerror=alert(1)>/` (11 files)");
+    expect(text).toContain("| `x<img src=1 onerror=alert(1)>/` | 11 | +33 −11 |");
+    expect(text.replace(/`[^`\n]*`/g, "")).not.toContain("<img");
     // The only <summary> is the fixed one around the whole table; folders get headings.
     expect(text.split("\n").filter((line) => line.includes("<summary>"))).toEqual([
       "<summary>Files</summary>",

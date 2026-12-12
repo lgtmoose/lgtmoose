@@ -184,7 +184,7 @@ describe("GitHubPoster", () => {
     expect(posted).toMatchObject({ id: 12, movedToBody: true });
     const retry = calls[1]?.body as { comments: unknown[]; body: string } | undefined;
     expect(retry?.comments).toEqual([]);
-    expect(retry?.body).toContain("src\\/total\\.ts:9");
+    expect(retry?.body).toContain("`src/total.ts`:9");
   });
 
   it("doesn't retry other errors, or a 422 with no comments to move", async () => {

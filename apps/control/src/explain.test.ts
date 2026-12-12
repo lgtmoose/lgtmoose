@@ -164,7 +164,7 @@ describe("answerExplanations", () => {
     const s = store();
     const a = answerDeps(s);
     expect(await answerExplanations([job()], run, a.deps)).toBe(0);
-    expect(a.replies[0]).toContain("The catch drops the error\\.");
+    expect(a.replies[0]).toContain("The catch drops the error.");
     expect(s.objects.size).toBe(0);
     expect(a.finished).toEqual(["r-1"]);
   });
@@ -179,8 +179,8 @@ describe("answerExplanations", () => {
     delete cachedJob.index;
     expect(await answerExplanations([cachedJob], run, a.deps)).toBe(1);
     expect(a.replies).toEqual([]);
-    expect(a.comments[0]).toContain("Kept from earlier\\.");
-    expect(a.comments[0]).toContain("src\\/sync\\.ts:3");
+    expect(a.comments[0]).toContain("Kept from earlier.");
+    expect(a.comments[0]).toContain("`src/sync.ts`:3");
   });
 });
 

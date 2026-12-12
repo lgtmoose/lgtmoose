@@ -265,7 +265,7 @@ describe("recall by tag", () => {
         message: "ok",
       },
     );
-    expect(markdown).toContain("Recall by tag: cross\\-file 1/2 (50%), money 1/1 (100%).");
+    expect(markdown).toContain("Recall by tag: cross-file 1/2 (50%), money 1/1 (100%).");
   });
 });
 
@@ -541,7 +541,7 @@ describe("baseline gate", () => {
     expect(markdown).toContain("evil\\|name");
     expect(markdown).toContain("\\<img");
     expect(markdown).toContain("\\@\u2060someone");
-    expect(markdown).toContain("false positive at src\\/cart\\.ts:10");
+    expect(markdown).toContain("false positive at `src/cart.ts`:10");
     expect(markdown).toContain("100% (+20 pts)");
     expect(markdown).toContain("100% (+100 pts)");
   });

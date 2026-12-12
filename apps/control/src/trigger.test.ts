@@ -241,8 +241,8 @@ describe("waitingCheckRun", () => {
   it("blocks a required check, so unreviewed code can't merge on it", () => {
     const check = waitingCheckRun(settings({ trigger: "label" }), gate(), "moose", false);
     expect(check).toMatchObject({ conclusion: "action_required", title: "Waiting for a trigger" });
-    // Escaped like every config value in Markdown; it renders as lgtmoose:review.
-    expect(check?.summary).toContain("Add the lgtmoose\\:review label");
+    // Escaped like every config value in Markdown, which leaves a colon alone.
+    expect(check?.summary).toContain("Add the lgtmoose:review label");
     expect(check?.summary).toContain("`@moose review`");
   });
 

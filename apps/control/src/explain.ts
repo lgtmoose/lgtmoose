@@ -8,7 +8,7 @@ import {
   type InjectionKind,
 } from "@lgtmoose/pipeline";
 import { buildExplainPrompt, codeExcerpt } from "@lgtmoose/roles";
-import { inline, inlineWithCode, paragraphs } from "@lgtmoose/summary";
+import { codeSpan, inline, paragraphs, proseWithCode } from "@lgtmoose/summary";
 import { z } from "zod";
 import type { ArtifactStore, ControlDeps, FindingRecord } from "./ports.js";
 import {
@@ -63,13 +63,13 @@ const short = (sha: string) => sha.slice(0, 7);
 function where(finding: Pick<ExplainedFinding, "path" | "line">): string {
   return finding.path === undefined
     ? "the whole PR"
-    : `${inline(finding.path)}${finding.line === undefined ? "" : `:${finding.line}`}`;
+    : `${codeSpan(finding.path)}${finding.line === undefined ? "" : `:${finding.line}`}`;
 }
 
 /** A finding as a short Markdown block: its fields escaped, its text as plain paragraphs. */
 export function describeFinding(finding: ExplainedFinding): string {
   return [
-    `**${inlineWithCode(finding.title)}**`,
+    `**${proseWithCode(finding.title)}**`,
     "",
     `Severity: ${finding.severity}. Category: ${inline(finding.ruleCategory)}. Where: ${where(finding)}. Status: ${finding.status}. Raised at ${short(finding.raisedAtSha)}.`,
     "",
@@ -82,9 +82,9 @@ export function explanationReply(finding: ExplainedFinding, explanation: Explana
   const see =
     explanation.line === undefined || finding.path === undefined
       ? []
-      : ["", `See ${inline(finding.path)} line ${explanation.line}.`];
+      : ["", `See ${codeSpan(finding.path)} line ${explanation.line}.`];
   return [
-    `**${inlineWithCode(finding.title)}** (${where(finding)})`,
+    `**${proseWithCode(finding.title)}** (${where(finding)})`,
     "",
     paragraphs(explanation.text),
     ...see,

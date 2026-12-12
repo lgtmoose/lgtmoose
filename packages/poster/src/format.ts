@@ -1,5 +1,5 @@
 import type { Finding, Severity } from "@lgtmoose/core";
-import { clip, inline, inlineWithCode, paragraphs } from "@lgtmoose/summary";
+import { clip, codeSpan, paragraphs, proseWithCode } from "@lgtmoose/summary";
 
 const SEVERITY_TEXT: Record<Severity, string> = {
   blocking: "Blocking",
@@ -29,14 +29,15 @@ export function suggestionBlock(code: string): string {
 
 /** The heading line of a finding: severity, then the title. */
 export function findingHeading(finding: Finding): string {
-  return `**${SEVERITY_TEXT[finding.severity]}:** ${inlineWithCode(clip(finding.title, 200))}`;
+  return `**${SEVERITY_TEXT[finding.severity]}:** ${proseWithCode(clip(finding.title, 200))}`;
 }
 
 /**
  * An inline review comment for a finding: severity and title, the body as plain paragraphs, and
  * a suggestion block when the finding has one. The title and body are model output about PR
- * text, so they are escaped: they can't add links, mentions, HTML or formatting. Their inline
- * code spans stay code (`inlineWithCode`), which GitHub doesn't read Markdown in.
+ * text, so they are escaped: they can't add links, mentions, images or HTML. Their inline code
+ * spans stay code (`proseWithCode`), which GitHub doesn't read Markdown in, and the body keeps
+ * its lists (`paragraphs`).
  */
 export function formatComment(finding: Finding, options: { suggestion?: boolean } = {}): string {
   const parts = [findingHeading(finding), paragraphs(finding.body)];
@@ -46,12 +47,12 @@ export function formatComment(finding: Finding, options: { suggestion?: boolean 
   return clip(parts.join("\n\n"), GITHUB_BODY_LIMIT);
 }
 
-/** `path:line` (or `path:start-end`), escaped, for a finding listed in the review body. */
+/** `path:line` (or `path:start-end`), the path as code, for a finding listed in the review body. */
 export function findingLocation(finding: Finding): string {
   const range =
     finding.start_line === undefined || finding.start_line === finding.line
       ? `${finding.line}`
-      : `${finding.start_line}\\-${finding.line}`;
+      : `${finding.start_line}-${finding.line}`;
   const side = finding.side === "LEFT" ? " (old version)" : "";
-  return `${inline(finding.path)}:${range}${side}`;
+  return `${codeSpan(finding.path)}:${range}${side}`;
 }
