@@ -123,7 +123,9 @@ export interface SummaryInput {
   /**
    * What the PR does and its changes by area (NIC-1641), from the model, with paths not in the PR
    * already dropped. Untrusted: every field is escaped. Rendered expanded, in a `<details open>`
-   * block, so LGTMoose's later reviews don't read it back from this comment.
+   * block, so LGTMoose's later reviews don't read it back from this comment. Not covered: a PR
+   * file path that itself holds `</details>` or `<!--` can still end that strip early, since
+   * paths are shown raw in code spans, as in the Files table.
    */
   walkthrough?: Walkthrough;
   /** Only when a ticket provider is configured. */
@@ -969,7 +971,9 @@ function hasWalkthrough(input: SummaryInput): boolean {
  * what changed. Model text is escaped with `inline`, code spans included: a code span would keep
  * a `</details>` or `<!--` raw, and end `trimBotCommentBody`'s strip early. Paths are code
  * (`codeSpan`). The block opens expanded; `trimBotCommentBody` in @lgtmoose/pipeline drops it
- * from the comments later reviews read, as it does every `<details>` block of ours.
+ * from the comments later reviews read, as it does every `<details>` block of ours. Not covered:
+ * a PR file path that itself holds `</details>` or `<!--` is raw inside its code span, as in the
+ * Files table, so it can still end that strip early.
  */
 function renderWalkthrough(walkthrough: Walkthrough): string {
   const lines = ["<details open>", "<summary>Walkthrough</summary>", ""];
@@ -1080,7 +1084,8 @@ function cutToFit(text: string, max: number): string {
  * hidden markers: the poster finds the comment to edit by the ID it stored, and the same data
  * always gives the same comment. Untrusted text (the walkthrough, paths, finding titles,
  * lockfile notes, ticket titles) is escaped so it can't add HTML, links, images or mentions;
- * inline code spans in model text stay code, and paths are shown as code.
+ * code spans in finding titles stay code, the walkthrough's are escaped so its `<details>`
+ * block's strip can't end early, and paths are shown as code.
  *
  * The comment stays under GitHub's limit: when it's too long, the walkthrough, per-file rows and
  * findings list are dropped in turn, and the comment says what was left out.
