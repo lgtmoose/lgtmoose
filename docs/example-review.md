@@ -2,7 +2,7 @@
 
 Inspect an example LGTMoose pull request summary comment showing review decisions, open findings by severity, changed files, and run details.
 
-**This is an example, not a real review.** It's the summary comment as LGTMoose's renderer (`packages/summary`) writes it for the made-up pull request in its own tests, with the ticket section left out: it only appears when a ticket provider is set up (see [Ticket coverage](tickets.md)). The usage line in **Run details** is made up too; a real review's says what its own run used ([Model usage](costs.md#model-usage)). The first line gives the decision, the open findings by severity and what the run covered. The table of changed files is collapsed under **Files**, so the open findings come first on a large pull request; click it to see each file. Run details (convention files left out, learnings applied, model usage) are collapsed at the end. A real review also posts inline comments on the lines its findings cite, a check run titled with the decision and the counts (here, "Changes requested: 3 open findings (1 blocking, 1 should fix, 1 nit)"), and a status label. Its review body starts with the same first line as the summary.
+**This is an example, not a real review.** It's the summary comment as LGTMoose's renderer (`packages/summary`) writes it for the made-up pull request in its own tests, with the ticket section left out: it only appears when a ticket provider is set up (see [Ticket coverage](tickets.md)). The usage line in **Run details** is made up too; a real review's says what its own run used ([Model usage](costs.md#model-usage)). The first line gives the decision, the open findings by severity and what the run covered. The **Walkthrough** (what the pull request does, and its changes by area) is shown here as the renderer draws it, but no review writes one yet: the walkthrough role and its rendering exist, and running it on full reviews comes later. The table of changed files is collapsed under **Files**, so the open findings come first on a large pull request; click it to see each file. Run details (convention files left out, learnings applied, model usage) are collapsed at the end. A real review also posts inline comments on the lines its findings cite, a check run titled with the decision and the counts (here, "Changes requested: 3 open findings (1 blocking, 1 should fix, 1 nit)"), and a status label. Its review body starts with the same first line as the summary.
 
 On a later push, an incremental review reads only the files whose change moved since the last reviewed commit, and says so. Its first line, and the line its Changes section starts with, read for example:
 
@@ -19,11 +19,17 @@ The full example:
 > - **Label:** Requires Changes
 > - 2 more findings past the per-batch limit, least severe first, weren't posted
 >
-> ### Walkthrough
+> <details open>
+> <summary>Walkthrough</summary>
 >
-> Fixes the total.
+> Fixes the total. Moves sum into \`src/math\` and updates the import.
 >
-> Moves sum into src/math and updates the import.
+> | Area | Files                             | What changed        |
+> | ---- | --------------------------------- | ------------------- |
+> | Math | `src/total.ts`, `src/math/sum.ts` | Fixes the total.    |
+> | App  | `src/app.ts`                      | Updates the import. |
+>
+> </details>
 >
 > ### Changes
 >

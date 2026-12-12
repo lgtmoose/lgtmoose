@@ -159,6 +159,14 @@ export {
   type VerifyScenario,
 } from "./verify-plan.js";
 export {
+  WALKTHROUGH_LIMITS,
+  keepPrFiles,
+  walkthroughGroupSchema,
+  walkthroughSchema,
+  type Walkthrough,
+  type WalkthroughGroup,
+} from "./walkthrough.js";
+export {
   MAX_FINDINGS_PER_VERIFIER_RUN,
   recheckOutputSchema,
   recheckVerdictSchema,

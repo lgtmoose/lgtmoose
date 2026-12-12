@@ -9,10 +9,11 @@ import {
   type FindingCounts,
   type Severity,
   type VerifyPlan,
+  type Walkthrough,
 } from "@lgtmoose/core";
 import type { FileDiff } from "@lgtmoose/git";
 import type { Plan, ReadingDepth, SkipReason, SkippedFile } from "@lgtmoose/planner";
-import { clip, codeSpan, inline, inlineWithCode, link, paragraphs } from "./markdown.js";
+import { clip, codeSpan, inline, inlineWithCode, link } from "./markdown.js";
 
 /** GitHub refuses issue and PR comments longer than this. */
 export const GITHUB_COMMENT_LIMIT = 65_536;
@@ -119,8 +120,14 @@ export interface SummaryInput {
   decision: SummaryDecision;
   /** The PR's open findings: what still needs attention, whoever raised it. */
   findings: readonly Finding[];
-  /** A short description of the change, from the model. Untrusted; rendered as plain text. */
-  walkthrough?: string;
+  /**
+   * What the PR does and its changes by area (NIC-1641), from the model, with paths not in the PR
+   * already dropped. Untrusted: every field is escaped. Rendered expanded, in a `<details open>`
+   * block, so LGTMoose's later reviews don't read it back from this comment. Not covered: a PR
+   * file path that itself holds `</details>` or `<!--` can still end that strip early, since
+   * paths are shown raw in code spans, as in the Files table.
+   */
+  walkthrough?: Walkthrough;
   /** Only when a ticket provider is configured. */
   tickets?: TicketCoverage;
   /** Named checks from the base branch (NIC-1241). Left out when the repository configures none. */
@@ -269,7 +276,11 @@ const LINES_PER_NO_LONGER_CHANGED = 5;
 const REASON_LIMIT = 10;
 /** Longest single item (a path, a note, a reason) shown in a list. */
 const ITEM_LENGTH = 200;
-const WALKTHROUGH_LIMIT = 8_000;
+/** The walkthrough's caps, whatever its input: rows, paths per row and each text. */
+const WALKTHROUGH_ROWS = 8;
+const WALKTHROUGH_FILES_SHOWN = 5;
+const WALKTHROUGH_SUMMARY = 400;
+const WALKTHROUGH_CELL = 200;
 
 const EVENT_TEXT: Record<ReviewEvent, string> = {
   APPROVE: "Approved",
@@ -947,6 +958,49 @@ function renderCiSignals(input: SummaryInput): string | undefined {
   return `_CI signals: ${parts.join("; ")}.${extra}_`;
 }
 
+function hasWalkthrough(input: SummaryInput): boolean {
+  const walkthrough = input.walkthrough;
+  return (
+    walkthrough !== undefined &&
+    (walkthrough.summary.trim() !== "" || walkthrough.groups.some((g) => g.files.length > 0))
+  );
+}
+
+/**
+ * The walkthrough (NIC-1641): its summary as one line of prose, then a table of area, files and
+ * what changed. Model text is escaped with `inline`, code spans included: a code span would keep
+ * a `</details>` or `<!--` raw, and end `trimBotCommentBody`'s strip early. Paths are code
+ * (`codeSpan`). The block opens expanded; `trimBotCommentBody` in @lgtmoose/pipeline drops it
+ * from the comments later reviews read, as it does every `<details>` block of ours. Not covered:
+ * a PR file path that itself holds `</details>` or `<!--` is raw inside its code span, as in the
+ * Files table, so it can still end that strip early.
+ */
+function renderWalkthrough(walkthrough: Walkthrough): string {
+  const lines = ["<details open>", "<summary>Walkthrough</summary>", ""];
+  const summary = inline(clip(walkthrough.summary, WALKTHROUGH_SUMMARY));
+  if (summary !== "") lines.push(summary, "");
+  const groups = walkthrough.groups.filter((group) => group.files.length > 0);
+  if (groups.length > 0) {
+    lines.push("| Area | Files | What changed |", "| --- | --- | --- |");
+    for (const group of groups.slice(0, WALKTHROUGH_ROWS)) {
+      const files = group.files
+        .slice(0, WALKTHROUGH_FILES_SHOWN)
+        .map((path) => pathCell(clip(path, ITEM_LENGTH)));
+      const more = group.files.length - WALKTHROUGH_FILES_SHOWN;
+      if (more > 0) files.push(`and ${more} more`);
+      lines.push(
+        `| ${inline(clip(group.area, WALKTHROUGH_CELL))} | ${files.join(", ")} | ${inline(clip(group.change, WALKTHROUGH_CELL))} |`,
+      );
+    }
+    if (groups.length > WALKTHROUGH_ROWS) {
+      lines.push("", `…and ${count(groups.length - WALKTHROUGH_ROWS, "more area")}.`);
+    }
+    lines.push("");
+  }
+  lines.push("</details>");
+  return lines.join("\n");
+}
+
 function renderAt(
   input: SummaryInput,
   ctx: Context,
@@ -954,11 +1008,8 @@ function renderAt(
   cut: readonly string[],
 ): string {
   const sections = ["## LGTMoose review", renderHeader(input)];
-  const walkthrough = input.walkthrough?.trim() ?? "";
-  if (detail.walkthrough && walkthrough !== "") {
-    sections.push(
-      ["### Walkthrough", "", paragraphs(clip(walkthrough, WALKTHROUGH_LIMIT))].join("\n"),
-    );
+  if (detail.walkthrough && input.walkthrough !== undefined && hasWalkthrough(input)) {
+    sections.push(renderWalkthrough(input.walkthrough));
   }
   sections.push(renderChanges(input, ctx, detail));
   sections.push(renderStatus(input));
@@ -993,7 +1044,7 @@ function renderAt(
 /** What a detail level leaves out compared with the full comment, for the note at the end. */
 function cutAt(input: SummaryInput, detail: Detail): string[] {
   const cut: string[] = [];
-  if (!detail.walkthrough && (input.walkthrough?.trim() ?? "") !== "") cut.push("the walkthrough");
+  if (!detail.walkthrough && hasWalkthrough(input)) cut.push("the walkthrough");
   if (!detail.fileTable) cut.push("the file table");
   else if (!detail.fileRows && input.files.length > GROUP_FILES_OVER) cut.push("the per-file rows");
   if (input.findings.length > detail.findingRows) {
@@ -1033,7 +1084,8 @@ function cutToFit(text: string, max: number): string {
  * hidden markers: the poster finds the comment to edit by the ID it stored, and the same data
  * always gives the same comment. Untrusted text (the walkthrough, paths, finding titles,
  * lockfile notes, ticket titles) is escaped so it can't add HTML, links, images or mentions;
- * inline code spans in model text stay code, and paths are shown as code.
+ * code spans in finding titles stay code, the walkthrough's are escaped so its `<details>`
+ * block's strip can't end early, and paths are shown as code.
  *
  * The comment stays under GitHub's limit: when it's too long, the walkthrough, per-file rows and
  * findings list are dropped in turn, and the comment says what was left out.
