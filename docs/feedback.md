@@ -1,8 +1,8 @@
 # Feedback signals
 
-LGTMoose keeps track of how often people accept its findings, per rule category, so you can see
-which rules are worth their noise. These are signals only: nothing changes a decision, a
-severity or a rule on its own.
+Track how often contributors fix, decline, or react to LGTMoose review findings per rule category and export declined findings as eval fixtures.
+
+LGTMoose keeps track of how often people accept its findings, per rule category, so you can see which rules are worth their noise. These are signals only: nothing changes a decision, a severity or a rule on its own.
 
 ## What's recorded
 

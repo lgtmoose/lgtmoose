@@ -1,5 +1,7 @@
 # Verify runs
 
+Opt in per repository to run a pull request's own app in an isolated runner against test or staging environments and surface runtime regressions.
+
 A verify run starts a pull request's own app in an isolated runner, with a named environment, and tests it. Reading a diff can't catch everything: code that reviews well can still break when it runs.
 
 LGTMoose never runs pull request code otherwise. That's a core security property, so verify runs are off by default and need an explicit opt-in at two levels: the deployment and the repository.

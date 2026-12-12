@@ -1,5 +1,7 @@
 # AWS smoke test
 
+Run the manual AWS smoke test workflow to verify an end-to-end deployment with signed webhook deliveries, SQS dispatch, and automated teardown.
+
 `.github/workflows/smoke-aws.yml` checks that a real deployment works end to end. It's started by hand from the Actions tab ("AWS smoke test", **Run workflow**) and does this:
 
 1. Writes an `lgtmoose.config.ts` for the environment's region and org, with Claude Code on Bedrock, which needs no stored model credential.

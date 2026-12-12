@@ -2,7 +2,9 @@
 
 # Configuration reference
 
-LGTMoose has two config files. Both are checked with zod when they're read, and a bad key fails with its path. The JSON Schemas in `packages/config/schema/` give editors autocompletion.
+Reference for every key in `lgtmoose.config.ts` and `.lgtmoose.yaml`, validated with zod at read time and backed by JSON Schemas for editor autocomplete.
+
+Both configuration files fail fast with exact key paths on invalid values, using the schemas in `packages/config/schema/`.
 
 ## `lgtmoose.config.ts`: the deployment
 

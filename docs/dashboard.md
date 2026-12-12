@@ -1,6 +1,8 @@
 # Dashboard
 
-The dashboard shows open findings, review runs, learnings, provider usage and acceptance by rule category for the repositories you can see on GitHub. You can answer findings, approve and reject learnings, and, as an org owner, change runtime settings there. Members of the organizations in `allowedOrgs` sign in with GitHub; nobody else can.
+Use the LGTMoose web dashboard to inspect open findings, review runs, learnings, usage, and acceptance, and manage organization runtime settings.
+
+You can answer findings, approve and reject learnings, and, as an org owner, change runtime settings there. Members of the organizations in `allowedOrgs` sign in with GitHub; nobody else can.
 
 It's deployed by default as the `Lgtmoose-Dashboard` stack. Set `dashboard: false` in `lgtmoose.config.ts` to leave it out. With [docker compose](compose.md), it's the `dashboard` service: see [The dashboard](compose.md#the-dashboard) there for setting it up.
 

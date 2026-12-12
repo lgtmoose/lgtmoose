@@ -1,5 +1,7 @@
 # Rule packs
 
+Configure built-in and custom Markdown rule packs in .lgtmoose.yaml to guide LGTMoose reviews with explicit rule IDs, categories, and severities.
+
 Rule packs are the review criteria LGTMoose gives the reviewer, on top of a repo's own convention files (`CLAUDE.md`, `AGENTS.md` and so on). Each rule has an id, a category, a default severity and a short example. The category is what the reviewer reports as a finding's `rule_category`.
 
 ## Turning packs on

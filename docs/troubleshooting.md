@@ -1,5 +1,7 @@
 # Troubleshooting
 
+Diagnose and resolve common LGTMoose deployment, Docker ARM64 build, AWS permission, shadow mode, and pull request review gating issues quickly.
+
 ## Deploying
 
 **`deploy` fails building images.** It builds ARM64 images, so Docker must be running: Docker Desktop, or on x86 Linux, Docker with QEMU emulation for arm64 (for example `docker run --privileged --rm tonistiigi/binfmt --install arm64`).

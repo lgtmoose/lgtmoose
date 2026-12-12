@@ -40,10 +40,12 @@ jobs:
           persist-credentials: false
       # Jekyll doesn't fail on a broken link, so links between pages are checked first. The
       # runner's own Node is enough: the checker has no dependencies.
-      - name: Check links between pages
+      - name: Check links and meta leads
         run: |
           node --test tools/docs/check-links.test.mjs
+          node --test tools/docs/check-leads.test.mjs
           node tools/docs/check-links.mjs docs
+          node tools/docs/check-leads.mjs docs
       - name: Build the site
         uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1.0.13
         with:
