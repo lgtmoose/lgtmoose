@@ -744,7 +744,14 @@ export class WorkflowStack extends Stack {
       cluster: this.cluster,
       retention,
       artifactBucket: props.artifactBucket,
-      ...(multiTenant ? { multiTenant: true } : {}),
+      ...(multiTenant
+        ? {
+            multiTenant: true,
+            vpc: props.vpc,
+            databaseSecret: props.databaseSecret,
+            databaseName: props.databaseName,
+          }
+        : {}),
       ...(props.artifactEncryptionKey === undefined
         ? {}
         : { artifactEncryptionKey: props.artifactEncryptionKey }),

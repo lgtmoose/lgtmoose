@@ -140,7 +140,12 @@ export interface BatchCredentialAttempt {
         versionId?: string | undefined;
         providerId?: string | undefined;
       }
-    | { kind: "provider"; providerId: string };
+    | {
+        kind: "provider";
+        providerId: string;
+        isByo?: boolean | undefined;
+        billingSource?: "byo" | "pool" | undefined;
+      };
   outcome: "reviewed" | "fell_back" | "failed";
   reason: string;
   /** What the attempt cost, as the caller priced it (`batchUsageRows`). */
@@ -203,6 +208,9 @@ export function batchUsageRows(
     batch.attempts.map((attempt, i) => {
       const next = batch.attempts[i + 1];
       const person = attempt.credential.kind === "person" ? attempt.credential : undefined;
+      const providerByo =
+        attempt.credential.kind === "provider" &&
+        (attempt.credential.isByo === true || attempt.credential.billingSource === "byo");
       const limit = isCooldownReason(attempt.reason) && attempt.outcome !== "reviewed";
       const usage = attempt.usage;
       return {
@@ -224,6 +232,7 @@ export function batchUsageRows(
           outcome: attempt.outcome,
           reason: attempt.reason.slice(0, ERROR_LIMIT),
           at: attempt.at,
+          ...(providerByo ? { isByo: true, billingSource: "byo" } : {}),
           ...(usage?.cacheReadTokens === undefined
             ? {}
             : { cacheReadTokens: usage.cacheReadTokens }),
@@ -566,4 +575,66 @@ export class DbCooldownStore {
         });
     });
   }
+}
+
+/**
+ * Pool-chargeable usage rollup (`NIC-1554`): excludes BYO (`details.billingSource = 'byo'` or
+ * `details.isByo = true`) and personal author credentials (`person_id is not null`) from Cloud
+ * pool charges and pool throughput usage totals.
+ */
+export async function summarizePoolUsageRollup(
+  db: Database,
+  since: Date,
+  tenantId: string = DEFAULT_TENANT_ID,
+): Promise<ProviderUsageSummary> {
+  assertTenantId(tenantId);
+  return withTenant(db, tenantId, async (tx) => {
+    const rows = await tx
+      .select({
+        providerId: providerUsage.providerId,
+        batches: sql<number>`count(*) filter (where ${PRODUCED_OUTPUT_SQL})`,
+        inputTokens: sql<number>`coalesce(sum(${providerUsage.inputTokens}), 0)`,
+        outputTokens: sql<number>`coalesce(sum(${providerUsage.outputTokens}), 0)`,
+        costUsd: sql<string>`coalesce(sum(${providerUsage.costUsd}), 0)`,
+        reviewUnits: sql<string>`coalesce(sum(${providerUsage.reviewUnits}), 0)`,
+        limitHits: sql<number>`count(*) filter (where ${providerUsage.limitHit})`,
+        fallbacks: sql<number>`count(*) filter (where ${providerUsage.fellBackTo} is not null)`,
+      })
+      .from(providerUsage)
+      .where(
+        and(
+          eq(providerUsage.tenantId, tenantId),
+          gt(providerUsage.createdAt, since),
+          sql`${providerUsage.personId} is null`,
+          sql`coalesce(${providerUsage.details}->>'billingSource', 'pool') <> 'byo'`,
+          sql`coalesce(${providerUsage.details}->>'isByo', 'false') <> 'true'`,
+        ),
+      )
+      .groupBy(providerUsage.providerId)
+      .orderBy(providerUsage.providerId);
+
+    const byProvider = rows.map((row) => ({
+      providerId: row.providerId,
+      batches: Number(row.batches),
+      inputTokens: Number(row.inputTokens),
+      outputTokens: Number(row.outputTokens),
+      costUsd: Number(row.costUsd),
+      reviewUnits: normalizeReviewUnits(Number(row.reviewUnits)),
+      limitHits: Number(row.limitHits),
+      fallbacks: Number(row.fallbacks),
+    }));
+
+    return {
+      reviewUnits: normalizeReviewUnits(
+        byProvider.reduce((sum, entry) => sum + entry.reviewUnits, 0),
+      ),
+      costUsd: byProvider.reduce((sum, entry) => sum + entry.costUsd, 0),
+      inputTokens: byProvider.reduce((sum, entry) => sum + entry.inputTokens, 0),
+      outputTokens: byProvider.reduce((sum, entry) => sum + entry.outputTokens, 0),
+      batches: byProvider.reduce((sum, entry) => sum + entry.batches, 0),
+      limitHits: byProvider.reduce((sum, entry) => sum + entry.limitHits, 0),
+      fallbacks: byProvider.reduce((sum, entry) => sum + entry.fallbacks, 0),
+      byProvider,
+    };
+  });
 }

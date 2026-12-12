@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ArnFormat, Duration, RemovalPolicy, Stack } from "aws-cdk-lib";
-import type { ISecurityGroup, SubnetSelection } from "aws-cdk-lib/aws-ec2";
+import type { ISecurityGroup, IVpc, SubnetSelection } from "aws-cdk-lib/aws-ec2";
 import type { ContainerDefinition, ICluster, TaskDefinition } from "aws-cdk-lib/aws-ecs";
 import { Effect, Policy, PolicyStatement, Role } from "aws-cdk-lib/aws-iam";
 import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
@@ -232,6 +232,12 @@ export interface ReviewWorkflowProps {
   auditRetention: RetentionDays;
   /** Multi-tenant Cloud mode: scopes presigner and broker IAM by tenant_id tag and prefix. */
   multiTenant?: boolean;
+  /** VPC where the multi-tenant credential broker reaches Postgres for BYO lookups. */
+  vpc?: IVpc;
+  /** RDS database secret read by the multi-tenant credential broker for BYO lookups. */
+  databaseSecret?: ISecret;
+  /** RDS database name passed to the multi-tenant credential broker for BYO lookups. */
+  databaseName?: string;
   /** KMS key encrypting S3 artifacts in multi-tenant mode. */
   artifactEncryptionKey?: IKey;
   /** Override the presigner Lambda handler entry or prebuilt `Code` asset. */
@@ -1543,6 +1549,27 @@ export class ReviewWorkflow extends Construct {
   private broker(props: ReviewWorkflowProps): LambdaFunction {
     if (this.brokerFunction !== undefined) return this.brokerFunction;
     const multiTenant = props.multiTenant === true;
+    if (
+      multiTenant &&
+      (props.vpc === undefined ||
+        props.databaseSecret === undefined ||
+        props.databaseName === undefined)
+    ) {
+      throw new Error(
+        "multiTenant ReviewWorkflow requires vpc, databaseSecret, and databaseName for BrokerFunction.",
+      );
+    }
+    const byoDb =
+      multiTenant &&
+      props.vpc !== undefined &&
+      props.databaseSecret !== undefined &&
+      props.databaseName !== undefined
+        ? {
+            vpc: props.vpc,
+            databaseSecret: props.databaseSecret,
+            databaseName: props.databaseName,
+          }
+        : undefined;
     const keyPattern = (pattern: string) =>
       multiTenant ? `${TENANT_PREFIX}*/${pattern}` : pattern;
     const stored = props.providers.flatMap((provider) =>
@@ -1555,9 +1582,25 @@ export class ReviewWorkflow extends Construct {
       description: "Leases the reviewers' model credentials around each sandbox task.",
       memorySize: 256,
       timeout: Duration.seconds(30),
+      ...(byoDb === undefined
+        ? {}
+        : {
+            vpc: byoDb.vpc,
+            vpcSubnets: props.controlSubnets,
+            securityGroups: [props.controlSecurityGroup],
+            bundling: { externalModules: ["pg-native"] },
+          }),
       environment: {
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
         ...(multiTenant ? { MULTI_TENANT: "true" } : {}),
+        ...(byoDb === undefined
+          ? {}
+          : {
+              DATABASE_SECRET_ARN: byoDb.databaseSecret.secretArn,
+              DATABASE_NAME: byoDb.databaseName,
+              // Lets Node verify the RDS server certificate.
+              NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
+            }),
         ...(props.artifactEncryptionKey === undefined
           ? {}
           : { ARTIFACT_KMS_KEY_ID: props.artifactEncryptionKey.keyArn }),
@@ -1592,6 +1635,9 @@ export class ReviewWorkflow extends Construct {
     });
     this.brokerFunction = fn;
     checkEnvironmentSize(fn, "credential broker");
+    if (byoDb !== undefined) {
+      byoDb.databaseSecret.grantRead(fn);
+    }
     const bucket = props.artifactBucket;
     fn.addToRolePolicy(
       new PolicyStatement({
@@ -1696,6 +1742,34 @@ export class ReviewWorkflow extends Construct {
           resources: [props.artifactEncryptionKey.keyArn],
           conditions: {
             Null: { [`kms:EncryptionContext:${TENANT_PRINCIPAL_TAG}`]: "false" },
+          },
+        }),
+      );
+    }
+    if (multiTenant) {
+      // Per-tenant BYO model credentials and cross-account Bedrock AssumeRole leasing (NIC-1554):
+      // only `lgtmoose/tenant/*` secrets and STS AssumeRole with a tenant-bound ExternalId.
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"],
+          resources: [
+            Stack.of(this).formatArn({
+              service: "secretsmanager",
+              resource: "secret",
+              resourceName: "lgtmoose/tenant/*",
+              arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+            }),
+          ],
+        }),
+      );
+      fn.addToRolePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["sts:AssumeRole"],
+          resources: ["arn:aws:iam::*:role/*"],
+          conditions: {
+            StringLike: { "sts:ExternalId": "lgtmoose-*" },
           },
         }),
       );

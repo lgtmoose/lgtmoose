@@ -372,6 +372,73 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
     });
     expect(JSON.stringify(convList[0])).not.toContain('"StringLike"');
   });
+
+  it("wires multi-tenant BrokerFunction into control VPC with DB/BYO least-privilege and keeps sandboxes isolated", () => {
+    const brokerEntry = Object.entries(mtWorkflow).find(
+      ([id, r]) => r.Type === "AWS::Lambda::Function" && id.startsWith("ReviewBrokerFunction"),
+    );
+    expect(brokerEntry).toBeDefined();
+    const brokerFn = brokerEntry![1];
+    const vpcConfig = brokerFn.Properties.VpcConfig as
+      { SecurityGroupIds?: unknown[]; SubnetIds?: unknown[] } | undefined;
+    expect(vpcConfig?.SubnetIds?.length).toBeGreaterThan(0);
+    expect(JSON.stringify(vpcConfig?.SecurityGroupIds)).toContain("ControlSg");
+    expect(JSON.stringify(vpcConfig?.SecurityGroupIds)).not.toContain("SandboxSg");
+
+    const brokerEnv = (brokerFn.Properties.Environment as { Variables?: Record<string, unknown> })
+      ?.Variables;
+    expect(brokerEnv).toMatchObject({
+      MULTI_TENANT: "true",
+      DATABASE_NAME: "lgtmoose",
+      NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
+    });
+    expect(brokerEnv?.DATABASE_SECRET_ARN).toBeDefined();
+
+    const brokerRole = findRoleId(mtWorkflow, "ReviewBrokerFunctionServiceRole");
+    const brokerStatements = grantsIn(mtWorkflow, brokerRole);
+    const secretReads = brokerStatements.filter((s) =>
+      actionsOf(s).some((a) => a.startsWith("secretsmanager:")),
+    );
+    expect(secretReads.length).toBeGreaterThan(0);
+    for (const s of secretReads) {
+      const res = JSON.stringify(s.Resource);
+      expect(res).not.toBe('"*"');
+      expect(res).not.toContain(SECRET_NAMES.githubApp);
+      expect(res).not.toContain(SECRET_NAMES.githubWebhook);
+      expect(res).not.toContain(SECRET_NAMES.linearTickets);
+      expect(
+        res.includes("DatabaseSecret") ||
+          res.includes("lgtmoose/provider/") ||
+          res.includes("lgtmoose/person/") ||
+          res.includes("lgtmoose/tenant/*"),
+      ).toBe(true);
+    }
+
+    const assumeRole = brokerStatements.filter((s) => actionsOf(s).includes("sts:AssumeRole"));
+    expect(assumeRole).toHaveLength(1);
+    expect(actionsOf(assumeRole[0]!)).toEqual(["sts:AssumeRole"]);
+    expect(assumeRole[0]).toMatchObject({
+      Effect: "Allow",
+      Condition: { StringLike: { "sts:ExternalId": "lgtmoose-*" } },
+    });
+
+    // Sandboxes in multi-tenant mode never receive DB secrets, tenant BYO secrets, or sts:AssumeRole.
+    const mtSandboxes = ofType(mtWorkflow, "AWS::ECS::TaskDefinition").filter((def) => {
+      const [container] = def.Properties.ContainerDefinitions as { Name: string }[];
+      return container?.Name !== "control";
+    });
+    for (const def of mtSandboxes) {
+      for (const arn of [def.Properties.TaskRoleArn, def.Properties.ExecutionRoleArn]) {
+        const id = roleId(arn);
+        const stmts = grantsIn(mtWorkflow, id);
+        expect(JSON.stringify(stmts)).not.toContain("lgtmoose/tenant/");
+        expect(JSON.stringify(stmts)).not.toContain("DatabaseSecret");
+        expect(
+          actionsOf({ Action: stmts.flatMap((s) => actionsOf(s)), Resource: "" }),
+        ).not.toContain("sts:AssumeRole");
+      }
+    }
+  });
 });
 
 describe("sandbox non-reuse & batch isolation (NIC-1567)", () => {

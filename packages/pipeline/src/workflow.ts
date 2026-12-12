@@ -369,6 +369,8 @@ export const batchAttemptSchema = z
         .object({
           kind: z.literal("provider"),
           providerId: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+          isByo: z.boolean().optional(),
+          billingSource: z.enum(["byo", "pool"]).optional(),
         })
         .strict(),
     ]),

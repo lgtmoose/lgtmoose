@@ -1335,5 +1335,85 @@ describe("learnings embeddings", () => {
         ),
       );
     expect(JSON.stringify(brokerPolicies)).toContain('"tenant_id"');
+    expect(JSON.stringify(brokerPolicies)).toContain("lgtmoose/tenant/*");
+    expect(JSON.stringify(brokerPolicies)).toContain("sts:AssumeRole");
+    expect(JSON.stringify(brokerPolicies)).toContain("sts:ExternalId");
+
+    // Multi-tenant BrokerFunction runs in the VPC with control SG and DB credentials for BYO lookups.
+    const mtBrokerEntry = Object.entries(wf).find(
+      ([id, r]) => r.Type === "AWS::Lambda::Function" && id.startsWith("ReviewBrokerFunction"),
+    );
+    expect(mtBrokerEntry).toBeDefined();
+    const mtBroker = mtBrokerEntry![1];
+    expect(mtBroker.Properties.VpcConfig).toMatchObject({
+      SecurityGroupIds: [expect.objectContaining({ "Fn::ImportValue": expect.any(String) })],
+      SubnetIds: expect.any(Array),
+    });
+    expect(JSON.stringify(mtBroker.Properties.VpcConfig)).toContain("ControlSg");
+    expect(JSON.stringify(mtBroker.Properties.VpcConfig)).toContain("appSubnet");
+    const mtBrokerVars = (
+      mtBroker.Properties.Environment as { Variables?: Record<string, unknown> }
+    )?.Variables;
+    expect(mtBrokerVars).toMatchObject({
+      MULTI_TENANT: "true",
+      DATABASE_NAME: "lgtmoose",
+      NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
+    });
+    expect(mtBrokerVars?.DATABASE_SECRET_ARN).toBeDefined();
+    expect(JSON.stringify(brokerPolicies)).toContain("secretsmanager:GetSecretValue");
+    expect(JSON.stringify(brokerPolicies)).toContain("DatabaseSecret");
+
+    // Self-hosted (lean) BrokerFunction keeps no VPC, no DB env vars, and no databaseSecret grant.
+    const leanBrokerEntry = Object.entries(resources).find(
+      ([id, r]) => r.Type === "AWS::Lambda::Function" && id.startsWith("ReviewBrokerFunction"),
+    );
+    expect(leanBrokerEntry).toBeDefined();
+    const leanBroker = leanBrokerEntry![1];
+    expect(leanBroker.Properties.VpcConfig).toBeUndefined();
+    const leanBrokerVars = (
+      leanBroker.Properties.Environment as { Variables?: Record<string, unknown> }
+    )?.Variables;
+    expect(leanBrokerVars?.DATABASE_SECRET_ARN).toBeUndefined();
+    expect(leanBrokerVars?.DATABASE_NAME).toBeUndefined();
+    expect(leanBrokerVars?.NODE_EXTRA_CA_CERTS).toBeUndefined();
+    const leanBrokerPolicies = statements(getAttId(leanBroker.Properties.Role));
+    expect(JSON.stringify(leanBrokerPolicies)).not.toContain("DatabaseSecret");
+  }, 120_000);
+
+  it("wires BrokerFunction with VPC, DB secret, and RDS CA in cloud profile deployments (NIC-1554)", () => {
+    const cloudConfig = parseDeployConfig({
+      profile: "cloud",
+      region: "us-east-1",
+      providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+    });
+    const cloud = buildApp(cloudConfig, appWithoutBundling());
+    const cloudWf = Template.fromStack(cloud.workflow);
+    cloudWf.hasResourceProperties("AWS::Lambda::Function", {
+      Description: "Leases the reviewers' model credentials around each sandbox task.",
+      VpcConfig: {
+        SecurityGroupIds: Match.anyValue(),
+        SubnetIds: Match.anyValue(),
+      },
+      Environment: {
+        Variables: Match.objectLike({
+          MULTI_TENANT: "true",
+          DATABASE_SECRET_ARN: Match.anyValue(),
+          DATABASE_NAME: "lgtmoose",
+          NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
+        }),
+      },
+    });
+    const wfResources = cloudWf.toJSON().Resources as Resources;
+    const broker = Object.entries(wfResources).find(
+      ([id, r]) => r.Type === "AWS::Lambda::Function" && id.startsWith("ReviewBrokerFunction"),
+    );
+    expect(broker).toBeDefined();
+    const brokerRoleId = getAttId(broker![1].Properties.Role);
+    const brokerPolicies = Object.values(wfResources)
+      .filter((r) => r.Type === "AWS::IAM::Policy")
+      .filter((p) => (p.Properties.Roles as { Ref: string }[]).some((r) => r.Ref === brokerRoleId));
+    expect(JSON.stringify(brokerPolicies)).toContain("DatabaseSecret");
+    expect(JSON.stringify(brokerPolicies)).toContain("secretsmanager:GetSecretValue");
+    expect(JSON.stringify(brokerPolicies)).toContain("lgtmoose/tenant/*");
   }, 120_000);
 });
