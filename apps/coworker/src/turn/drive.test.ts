@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Heartbeat, StartedTurn } from "../queue/index.js";
-import { drainTurns, driveTurn, type TurnLeases } from "./index.js";
+import { drainTurns, driveTurn, LeaseGivenUp, type TurnLeases } from "./index.js";
 import type { TurnResult } from "./run.js";
 
 const turn = (id: string): StartedTurn => ({
@@ -93,6 +93,7 @@ describe("driveTurn", () => {
     await vi.advanceTimersByTimeAsync(200);
     await expect(outcome).resolves.toBe("finished");
     expect(seen.signal?.aborted).toBe(true);
+    expect(seen.signal?.reason).not.toBeInstanceOf(LeaseGivenUp);
     expect(log).toEqual(["beat a", "beat a", "finish a#1"]);
   });
 
@@ -103,7 +104,7 @@ describe("driveTurn", () => {
 
     await vi.advanceTimersByTimeAsync(100);
     await expect(outcome).resolves.toBe("lost");
-    expect(seen.signal?.aborted).toBe(true);
+    expect(seen.signal?.reason).toBeInstanceOf(LeaseGivenUp);
     expect(log).toEqual(["beat a"]);
   });
 
@@ -128,7 +129,8 @@ describe("driveTurn", () => {
     await vi.advanceTimersByTimeAsync(700);
     expect(seen.signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(100);
-    expect(seen.signal?.aborted).toBe(true);
+    // The run is told the lease was given up, so it posts no reply of its own.
+    expect(seen.signal?.reason).toBeInstanceOf(LeaseGivenUp);
     // The queue still holds the lease in this fake, so the turn is finished, not run again.
     await expect(outcome).resolves.toBe("finished");
     expect(log.at(-1)).toBe("finish a#1");
