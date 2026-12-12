@@ -46,10 +46,14 @@ for (const user of Object.values(USERS)) {
   if (user.team_id === null) delete user.team_id;
 }
 
-function slack(pages: unknown[][] = []) {
+/** A fake Slack: users from USERS, channel members in `pages`, and a private channel unless `public`. */
+function slack(pages: unknown[][] = [], options: { public?: boolean } = {}) {
   const log: Array<{ method: string; body: Record<string, unknown> }> = [];
   const call = (async (method: string, body: Record<string, unknown>) => {
     log.push({ method, body });
+    if (method === "conversations.info") {
+      return { ok: true, channel: { is_private: options.public !== true } };
+    }
     if (method === "users.info") {
       const user = USERS[String(body.user)];
       if (user === undefined) throw new SlackApiError(method, "user_not_found");
@@ -202,8 +206,37 @@ describe("slackMembers", () => {
     ]);
   });
 
+  it("adds anyone in the workspace for a public channel, read when it is asked (NIC-1710)", async () => {
+    const { call, log } = slack([["UBOT", "U1"]], { public: true });
+    const members = slackMembers(call, createSlackUsers(call, { maxAgeMs: 60_000 }), {
+      botUserId: "UBOT",
+    });
+
+    await expect(members(workspace, "C1")).resolves.toEqual([
+      { account: { ...workspace, userId: "" }, kind: "anyone" },
+      { account: { ...workspace, userId: "UBOT" }, kind: "self" },
+      { account: { ...workspace, userId: "U1" }, kind: "person" },
+    ]);
+    expect(log.find((entry) => entry.method === "conversations.info")?.body).toEqual({
+      channel: "C1",
+    });
+  });
+
+  it("throws when the channel can't be read, so nothing is posted to the thread", async () => {
+    const call = (async (method: string) => {
+      if (method === "conversations.info") throw new SlackApiError(method, "timeout");
+      return { ok: true, members: ["U1"] };
+    }) as SlackCall;
+    const members = slackMembers(call, createSlackUsers(call, { maxAgeMs: 1 }), {
+      botUserId: "UBOT",
+    });
+
+    await expect(members(workspace, "C1")).rejects.toMatchObject({ code: "timeout" });
+  });
+
   it("throws when a lookup fails, so nothing is posted to the thread", async () => {
     const call = (async (method: string) => {
+      if (method === "conversations.info") return { ok: true, channel: { is_private: true } };
       if (method === "users.info") throw new SlackApiError(method, "timeout");
       return { ok: true, members: ["U1"] };
     }) as SlackCall;

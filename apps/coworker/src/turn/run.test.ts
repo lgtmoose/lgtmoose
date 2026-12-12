@@ -370,6 +370,35 @@ describe("runChatTurn", () => {
     ]);
   });
 
+  it("answers by DM in a public channel the asker is alone in, once it read their data (NIC-1710)", async () => {
+    const alone = (publicChannel: boolean): AudienceSource => ({
+      members: async () => [
+        ...(publicChannel ? [{ account: { ...slack, userId: "" }, kind: "anyone" as const }] : []),
+        { account: { ...slack, userId: "U1" }, kind: "person" },
+        { account: { ...slack, userId: "UBOT" }, kind: "self" },
+      ],
+      personFor: async (account) => people[account.userId],
+      readable: async () => [],
+    });
+    const run = async (publicChannel: boolean) => {
+      const { p } = poster();
+      return runChatTurn(
+        job,
+        deps({
+          poster: p,
+          audience: alone(publicChannel),
+          gateway: gateway(anaOnly),
+          model: model([callTool("partake__sales"), say("Your sales are 12.")]),
+        }),
+        live(),
+      );
+    };
+
+    await expect(run(true)).resolves.toMatchObject({ kind: "answered", delivery: "dm" });
+    // Alone in a private channel, her own data may go in the thread.
+    await expect(run(false)).resolves.toMatchObject({ kind: "answered", delivery: "thread" });
+  });
+
   it("doesn't answer in the thread when its audience can't be read after the turn", async () => {
     const { p, log } = poster();
     const fail = { now: false };

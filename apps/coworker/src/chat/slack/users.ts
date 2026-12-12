@@ -2,6 +2,7 @@ import type { ChannelMember } from "../../audience/index.js";
 import type { Asker } from "../admission.js";
 import type { ChatAccount, WorkspaceRef } from "../../contracts/index.js";
 import type { ChatProfile } from "../../identity/index.js";
+import { slackChannel } from "./channels.js";
 import { SlackApiError, type SlackCall } from "./web.js";
 
 /** The parts of Slack's `users.info` user that the coworker reads. */
@@ -171,7 +172,8 @@ export interface SlackMembersOptions {
  * `conversations.members`, each typed with `users.info`. It fails closed: a member Slack doesn't
  * know, or one from another workspace, counts as a guest, and any failed request throws. Checking
  * at post time catches someone who joined from another organisation during the turn. Deactivated accounts can't read the
- * channel, so they are left out.
+ * channel, so they are left out. In a public channel, anyone in the workspace can read it without
+ * joining, so the list also holds an `anyone` member (NIC-1710), from `conversations.info`.
  */
 export function slackMembers(call: SlackCall, users: SlackUsers, options: SlackMembersOptions) {
   return async (workspace: WorkspaceRef, channelId: string): Promise<ChannelMember[]> => {
@@ -196,6 +198,12 @@ export function slackMembers(call: SlackCall, users: SlackUsers, options: SlackM
     } while (cursor !== undefined);
 
     const members: ChannelMember[] = [];
+    // Anyone in the workspace can read a public channel without joining it (NIC-1710). Read after
+    // the members, so a channel made public while they were read still counts as public.
+    const { visibility } = await slackChannel(call)(channelId);
+    if (visibility === "public") {
+      members.push({ account: { ...workspace, userId: "" }, kind: "anyone" });
+    }
     for (const userId of new Set(ids)) {
       const account = { ...workspace, userId };
       if (userId === options.botUserId) {
