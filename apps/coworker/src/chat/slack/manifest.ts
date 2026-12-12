@@ -66,9 +66,12 @@ export function slackAppManifest(apiUrl: string, name = "Coworker"): Record<stri
         {
           command: "/coworker",
           url: `${apiUrl}${SLACK_APP_PATHS.commands}`,
-          description: "Spend, pause and resume, and turning the coworker on in a channel",
-          usage_hint: "spend | spend csv | pause | resume | on | off | allow",
-          should_escape: false,
+          description:
+            "Spend, pause and resume, turning the coworker on in a channel, and privacy requests",
+          usage_hint:
+            "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person",
+          // Escaped, a mention reaches `/coworker export` and `forget` as `<@U123|name>` (NIC-1698).
+          should_escape: true,
         },
       ],
     },

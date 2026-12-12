@@ -2,8 +2,15 @@ import type { SQSEvent } from "aws-lambda";
 import type pg from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { SlackCall } from "./chat/slack/index.js";
-import { createExportHandler, SPEND_EXPORT_FAILED_TEXT, type ExportDeps } from "./export-lambda.js";
+import { SlackApiError, type SlackCall } from "./chat/slack/index.js";
+import {
+  createExportHandler,
+  forgetText,
+  PERSON_FORGET_FAILED_TEXT,
+  SPEND_EXPORT_FAILED_TEXT,
+  unknownPersonText,
+  type ExportDeps,
+} from "./export-lambda.js";
 
 const now = new Date("2026-12-11T09:00:00.000Z");
 
@@ -140,5 +147,211 @@ describe("createExportHandler (NIC-1635)", () => {
         event(ask("U0ADMIN")),
       ),
     ).rejects.toThrow(/must be set/);
+  });
+});
+
+/**
+ * The person jobs against a pool that records its statements: Ana has a confirmed email unless
+ * `unconfirmed`. `fail` makes the database fail; `failSummary` makes the forget's summary DM fail.
+ */
+function personDeps(
+  options: { unconfirmed?: boolean; fail?: boolean; failSummary?: boolean; unknown?: boolean } = {},
+) {
+  const calls: { method: string; body: Record<string, unknown> }[] = [];
+  const uploads: string[] = [];
+  const statements: { text: string; values: unknown[] }[] = [];
+  const query = async (text: string, values: unknown[] = []) => {
+    statements.push({ text, values });
+    if (options.fail === true && /delete|select id, email/.test(text)) {
+      throw new Error("no database in this test");
+    }
+    if (text.includes("select id, email")) {
+      return {
+        rows: [{ id: "p-1", email: "ana@example.com", name: "Ana", created_at: now }],
+        rowCount: 1,
+      };
+    }
+    return { rows: [], rowCount: text.startsWith("delete from coworker_people") ? 1 : 0 };
+  };
+  const call = (async (method: string, body: Readonly<Record<string, unknown>>) => {
+    calls.push({ method, body: { ...body } });
+    if (
+      options.failSummary === true &&
+      method === "chat.postMessage" &&
+      String(body.text).startsWith("I've forgotten")
+    ) {
+      throw new Error("slack is busy");
+    }
+    if (method === "users.info" && options.unknown === true) {
+      throw new SlackApiError("users.info", "user_not_found");
+    }
+    if (method === "users.info") {
+      return {
+        ok: true,
+        user: {
+          id: body.user,
+          is_email_confirmed: options.unconfirmed !== true,
+          profile: { email: "ana@example.com" },
+        },
+      };
+    }
+    return {
+      ok: true,
+      channel: { id: "D1" },
+      upload_url: "https://files.example/up",
+      file_id: "F1",
+    };
+  }) as SlackCall;
+  const all: ExportDeps = {
+    env,
+    readSecret: async (arn) =>
+      arn === "arn:db"
+        ? JSON.stringify({ host: "db", port: 5432, username: "u", password: "p" })
+        : JSON.stringify({ slack: { botToken: "xoxb-secret-value", botUserId: "UBOT" } }),
+    makePool: () =>
+      ({
+        on: () => undefined,
+        query,
+        connect: async () => ({ query, release: () => undefined }),
+        end: async () => undefined,
+      }) as unknown as pg.Pool,
+    slackCall: () => call,
+    upload: async (_url, content) => {
+      uploads.push(content);
+    },
+  };
+  return { all, calls, uploads, statements };
+}
+
+const person = (kind: string, userId: string, subject: string) =>
+  JSON.stringify({ kind, userId, subject });
+
+describe("a person's export and forget (NIC-1698)", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("sends an admin what it keeps about a person as JSON, found by their confirmed email", async () => {
+    const { all, calls, uploads, statements } = personDeps();
+    await expect(
+      createExportHandler(all)(event(person("person-export", "U0ADMIN", "U0ANA"))),
+    ).resolves.toEqual(["sent"]);
+    expect(calls[0]).toEqual({ method: "users.info", body: { user: "U0ANA" } });
+    expect(statements.find((s) => s.text.includes("select id, email"))?.values).toEqual([
+      "ana@example.com",
+    ]);
+    const record = JSON.parse(uploads[0] ?? "") as Record<string, unknown>;
+    expect(record).toMatchObject({ userId: "U0ANA", person: { email: "ana@example.com" } });
+    expect(calls.find((c) => c.method === "files.getUploadURLExternal")?.body).toMatchObject({
+      filename: "coworker-person-U0ANA.json",
+    });
+    // Nothing is deleted by an export.
+    expect(statements.map((s) => s.text).join("\n")).not.toMatch(/delete|update/);
+    // The log names the ids and counts, never the data.
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("ana@example.com");
+  });
+
+  it("doesn't match a people-list entry by an email Slack hasn't confirmed", async () => {
+    const { all, calls, statements } = personDeps({ unconfirmed: true });
+    await createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0ANA")));
+    expect(statements.map((s) => s.text).join("\n")).not.toContain("select id, email");
+    expect(String(calls.at(-1)?.body.text)).toContain("I couldn't check the people list");
+  });
+
+  it("forgets a person in one transaction and tells the admin what changed", async () => {
+    const { all, calls, statements } = personDeps();
+    await expect(
+      createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0ANA"))),
+    ).resolves.toEqual(["sent"]);
+    const texts = statements.map((s) => s.text.trim().split(/\s+/).slice(0, 3).join(" "));
+    expect(texts[0]).toBe("begin");
+    expect(texts.at(-1)).toBe("commit");
+    expect(texts).toContain("delete from coworker_people");
+    expect(calls.at(-1)).toEqual({
+      method: "chat.postMessage",
+      body: {
+        channel: "U0ADMIN",
+        text: forgetText("U0ANA", {
+          personRemoved: true,
+          toolCallsDeleted: 0,
+          spendRowsBlanked: 0,
+          privacyNoticeDeleted: false,
+        }),
+      },
+    });
+  });
+
+  it("reads and changes nothing for a user id Slack doesn't know, and says so", async () => {
+    const { all, calls, statements } = personDeps({ unknown: true });
+    await expect(
+      createExportHandler(all)(
+        event(
+          person("person-forget", "U0ADMIN", "U0TYPO"),
+          person("person-export", "U0ADMIN", "U0TYPO"),
+        ),
+      ),
+    ).resolves.toEqual(["failed", "failed"]);
+    expect(statements).toEqual([]);
+    expect(calls.filter((c) => c.method === "chat.postMessage").map((c) => c.body)).toEqual([
+      { channel: "U0ADMIN", text: unknownPersonText("U0TYPO") },
+      { channel: "U0ADMIN", text: unknownPersonText("U0TYPO") },
+    ]);
+  });
+
+  it("doesn't say nothing changed when only the summary after a forget fails", async () => {
+    const { all, calls, statements } = personDeps({ failSummary: true });
+    await expect(
+      createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0ANA"))),
+    ).resolves.toEqual(["failed"]);
+    expect(statements.map((s) => s.text.trim())).toContain("commit");
+    expect(calls.map((c) => c.body.text)).not.toContain(PERSON_FORGET_FAILED_TEXT);
+  });
+
+  it("tells the admin when a forget fails, rolls it back, and refuses someone not an admin", async () => {
+    const { all, calls, statements } = personDeps({ fail: true });
+    await expect(
+      createExportHandler(all)(
+        event(
+          person("person-forget", "U0ADMIN", "U0ANA"),
+          person("person-forget", "U0BEN", "U0ANA"),
+          JSON.stringify({ kind: "person-forget", userId: "U0ADMIN" }),
+        ),
+      ),
+    ).resolves.toEqual(["failed", "refused", "invalid"]);
+    expect(statements.map((s) => s.text)).toContain("rollback");
+    expect(calls.at(-1)).toEqual({
+      method: "chat.postMessage",
+      body: { channel: "U0ADMIN", text: PERSON_FORGET_FAILED_TEXT },
+    });
+  });
+
+  it("says what forget did, and what it leaves", () => {
+    const text = forgetText("U0ANA", {
+      personRemoved: false,
+      toolCallsDeleted: 1,
+      spendRowsBlanked: 2,
+      privacyNoticeDeleted: true,
+    });
+    expect(text).toContain("there's no people-list entry under the email Slack shows");
+    expect(
+      forgetText(
+        "U0ANA",
+        {
+          personRemoved: false,
+          toolCallsDeleted: 0,
+          spendRowsBlanked: 0,
+          privacyNoticeDeleted: false,
+        },
+        false,
+      ),
+    ).toContain("Slack shows no confirmed email for them, so I couldn't check the people list");
+    expect(text).toContain("deleted 1 tool call from");
+    expect(text).toContain("on 2 spend rows");
+    expect(text).toContain("Backups keep the old rows for up to 7 days.");
   });
 });

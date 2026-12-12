@@ -43,9 +43,9 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
       {
         "command": "/coworker",
         "url": "https://API_ID.execute-api.REGION.amazonaws.com/slack/commands",
-        "description": "Spend, pause and resume, and turning the coworker on in a channel",
-        "usage_hint": "spend | spend csv | pause | resume | on | off | allow",
-        "should_escape": false
+        "description": "Spend, pause and resume, turning the coworker on in a channel, and privacy requests",
+        "usage_hint": "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person",
+        "should_escape": true
       }
     ]
   },
@@ -94,10 +94,10 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 - **`channels:history`, `groups:history`, `im:history`, `mpim:history`**: reading the thread a question is in.
 - **`channels:read`, `groups:read`, `im:read`, `mpim:read`**: telling whether a channel is public, private, a DM or shared with another workspace, and who is in it.
 - **`users:read`, `users:read.email`**: who is asking, whether they're a guest, and their email, which matches them to a person.
-- **`im:write`, `files:write`**: sending a private reply or a spend CSV by DM.
+- **`im:write`, `files:write`**: sending a private reply, a spend CSV, or a person's export by DM.
 - **`app_mentions:read` and the `app_mention` event**: a mention in a channel.
 - **The `message.im` event and the Messages tab**: a DM.
-- **`commands` and `/coworker`**: spend, pause and resume, and turning the coworker on in a channel.
+- **`commands` and `/coworker`**: spend, pause and resume, turning the coworker on in a channel, and an admin's export or forget of what it keeps about a person. `should_escape` makes Slack send a mention as the person's user id. An app created from an older manifest has it off: update the app's manifest, or give the person's user id instead of a mention.
 - **Interactivity**: the stop button on the working message.
 - **The `openid` user scope and the redirect URL**: signing in to the admin page with Slack.
 

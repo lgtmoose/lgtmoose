@@ -15,6 +15,15 @@ export interface SlackCommandDeps extends SlackHandlerDeps {
    * export, so the reply stays within Slack's three seconds.
    */
   readonly requestSpendExport: (userId: string) => Promise<void>;
+  /**
+   * Queues `/coworker export` or `/coworker forget` of `subject` for the admin `userId` (NIC-1698).
+   * The export queue runs it and tells the admin by DM.
+   */
+  readonly requestPersonJob: (
+    kind: "export" | "forget",
+    userId: string,
+    subject: string,
+  ) => Promise<void>;
   /** The kill switch (NIC-1661), which `/coworker pause` and `/coworker resume` turn on and off. */
   readonly pauseSwitch: Pick<PauseSwitch, "pause" | "resume">;
   /**
@@ -28,7 +37,8 @@ export const HELP_TEXT =
   "Try `/coworker spend` to see this month's spend, or `/coworker spend csv` for a CSV by DM (admins only). " +
   "Admins can stop me everywhere with `/coworker pause` and turn me back on with `/coworker resume`. " +
   "I answer only in channels an admin has turned on: an admin runs `/coworker on` in a channel to turn me on there, and `/coworker off` to turn me off. DMs always work. " +
-  "If I'm paused in a channel because it was made public, an admin can run `/coworker allow` there.";
+  "If I'm paused in a channel because it was made public, an admin can run `/coworker allow` there. " +
+  "For a privacy request, an admin runs `/coworker export @person` for what I keep about someone, or `/coworker forget @person` to delete it.";
 
 export const PAUSE_REFUSED_TEXT = "Only the coworker's admins can pause or resume it.";
 export const PAUSED_TEXT =
@@ -64,13 +74,33 @@ export const SPEND_EXPORT_QUEUED_TEXT =
 
 export const SPEND_EXPORT_REFUSED_TEXT = "Only the coworker's admins can export the spend.";
 
+export const PERSON_REFUSED_TEXT =
+  "Only the coworker's admins can export or forget what I keep about a person.";
+export const PERSON_USAGE_TEXT =
+  "Name one person: `/coworker export @person` or `/coworker forget @person`. If a mention doesn't work, give their Slack user id (it starts with U or W) instead.";
+export const PERSON_EXPORT_QUEUED_TEXT =
+  "I'll send you what I keep about them as a JSON file by DM in a moment.";
+export const PERSON_FORGET_QUEUED_TEXT =
+  "I'm forgetting them now, and I'll tell you by DM what I deleted.";
+
+/** `/coworker forget @person` without `confirm`: what it would do, and how to go ahead (NIC-1698). */
+export function forgetConfirmText(subject: string): string {
+  return (
+    `This deletes what I keep about <@${subject}>: their people-list entry (so I stop answering them), their tool calls in the audit log and their privacy notice record, and it blanks their user id on spend rows. It can't be undone. ` +
+    `To go ahead, run \`/coworker forget ${subject} confirm\`.`
+  );
+}
+
+/** A Slack user mention as a command escapes it (`<@U123|name>`), or a bare user id. */
+const SUBJECT = /^(?:<@([UW][A-Z0-9]{2,})(?:\|[^>]*)?>|([UW][A-Z0-9]{2,}))$/;
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The Slack slash command endpoint (NIC-1633): verify, then answer `/coworker spend` with an
  * ephemeral reply, which only the person who typed it sees. A request that fails verification gets
  * 401 and nothing else happens. No model runs. Anything other than `spend`, `spend csv`, `pause`,
- * `resume`, `allow`, `on` or `off` gets the help text.
+ * `resume`, `allow`, `on`, `off`, `export` or `forget` gets the help text.
  *
  * An admin (`coworker.admins`) sees the month's breakdown; anyone else sees only the total against
  * the cap. `spend csv` queues the month's CSV for an admin, which the export sends by DM
@@ -90,6 +120,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * admin, and are refused to anyone else. It answers only in channels turned on. In a DM or group
  * DM, which are always on, they change nothing and say so.
  *
+ * `export @person` queues, for an admin, a JSON file by DM of what the coworker keeps about the
+ * person, and `forget @person` deletes it (NIC-1698). Forget first replies with what it deletes, and
+ * runs only as `forget @person confirm`. The person is a mention, which Slack escapes as
+ * `<@U123|name>` when the command's `should_escape` is on, or a bare Slack user id. Both are refused
+ * to anyone else.
+ *
  * If the report can't be read, the export can't be queued or the switch can't be changed, the
  * error is thrown: the caller answers with a server error, and Slack tells the person
  * the command failed.
@@ -102,9 +138,25 @@ export async function handleSlackCommands(
     return { status: 401, body: "" };
   }
   const form = new URLSearchParams(request.rawBody);
-  const text = (form.get("text") ?? "").trim().toLowerCase().split(/\s+/).join(" ");
+  const words = (form.get("text") ?? "").trim().split(/\s+/);
+  const text = words.join(" ").toLowerCase();
   const userId = form.get("user_id") ?? "";
   const admin = deps.admins.has(userId);
+  const verb = words[0]?.toLowerCase();
+  if (verb === "export" || verb === "forget") {
+    if (!admin) return ephemeral(PERSON_REFUSED_TEXT);
+    const match = SUBJECT.exec(words[1] ?? "");
+    const subject = match?.[1] ?? match?.[2];
+    const confirm = words[2]?.toLowerCase() === "confirm";
+    if (subject === undefined || words.length > (verb === "forget" ? 3 : 2)) {
+      return ephemeral(PERSON_USAGE_TEXT);
+    }
+    if (words.length === 3 && !confirm) return ephemeral(PERSON_USAGE_TEXT);
+    if (verb === "forget" && !confirm) return ephemeral(forgetConfirmText(subject));
+    await deps.requestPersonJob(verb, userId, subject);
+    console.warn(`coworker: an admin asked to ${verb} a person's data`, { by: userId, subject });
+    return ephemeral(verb === "export" ? PERSON_EXPORT_QUEUED_TEXT : PERSON_FORGET_QUEUED_TEXT);
+  }
   if (text === "spend csv") {
     if (!admin) return ephemeral(SPEND_EXPORT_REFUSED_TEXT);
     await deps.requestSpendExport(userId);

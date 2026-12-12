@@ -1,0 +1,176 @@
+import { randomBytes } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { createPersonStore } from "../identity/index.js";
+import { createChannelPauses, createPauseSwitch } from "../pause/index.js";
+import { runMigrations } from "../queue/index.js";
+import { dropTestDatabase } from "../testing/database.js";
+import { createPersonData } from "./person-data.js";
+
+/** Runs a person's export and forget against a real Postgres, as the queue's integration test does. */
+const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
+if (adminUrl === undefined && process.env.CI === "true") {
+  throw new Error("LGTMOOSE_TEST_DATABASE_URL must be set in CI");
+}
+
+describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)", () => {
+  const database = `coworker_test_${randomBytes(4).toString("hex")}`;
+  let pool: pg.Pool;
+
+  beforeAll(async () => {
+    const admin = new pg.Client({ connectionString: adminUrl });
+    await admin.connect();
+    await admin.query(`create database ${database}`);
+    await admin.end();
+    const url = new URL(adminUrl ?? "");
+    url.pathname = `/${database}`;
+    await runMigrations({ connectionString: url.toString() });
+    pool = new pg.Pool({ connectionString: url.toString() });
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    await dropTestDatabase(adminUrl ?? "", database);
+  });
+
+  /** A person with a run, two tool calls, a spend row, and a notice; and Ben, who has the same. */
+  async function seed(userId: string, email: string) {
+    const person = await createPersonStore(pool).add({ email, name: userId });
+    const { rows } = await pool.query<{ run_id: string }>(
+      `insert into coworker_runs (run_id, person_id, platform, workspace_id, user_id, allowed_tools, expires_at)
+       values (gen_random_uuid(), $1, 'slack', 'T1', $2, '{}', now() + interval '1 hour')
+       returning run_id`,
+      [person.id, userId],
+    );
+    const run = rows[0]?.run_id;
+    for (const tool of ["docs__search", "docs__read"]) {
+      await pool.query(
+        `insert into coworker_tool_audit (at, run_id, person_id, tool, arg_names, outcome)
+         values (now(), $1, $2, $3, '{query}', 'ok')`,
+        [run, person.id, tool],
+      );
+    }
+    // A call from an earlier people-list entry, found through the run record.
+    await pool.query(
+      `insert into coworker_runs (run_id, person_id, platform, workspace_id, user_id, allowed_tools, expires_at)
+       values (gen_random_uuid(), $1, 'slack', 'T1', $2, '{}', now() + interval '1 hour')`,
+      [`old-${userId}`, userId],
+    );
+    await pool.query(
+      `insert into coworker_tool_audit (at, run_id, person_id, tool, arg_names, outcome)
+       values (now(), 'r-old', $1, 'docs__search', '{}', 'ok')`,
+      [`old-${userId}`],
+    );
+    await pool.query(
+      `insert into coworker_spend (period, workspace_id, channel_id, user_id, reserved_usd, cost_usd)
+       values ('2026-12', 'T1', 'C1', $1, 1, 0.25)`,
+      [userId],
+    );
+    await pool.query(
+      "insert into coworker_privacy_notices (platform, workspace_id, user_id) values ('slack', 'T1', $1)",
+      [userId],
+    );
+    return person;
+  }
+
+  it("exports what it keeps about a person, and after a forget finds nothing left", async () => {
+    const data = createPersonData(pool);
+    const ana = await seed("U0ANA", "ana@example.com");
+    await seed("U0BEN", "ben@example.com");
+
+    const before = await data.collect("U0ANA", " Ana@Example.com ");
+    expect(before.userId).toBe("U0ANA");
+    expect(before.person).toMatchObject({ id: ana.id, email: "ana@example.com", name: "U0ANA" });
+    expect(before.toolCalls.map((call) => call.tool).sort()).toEqual([
+      "docs__read",
+      "docs__search",
+      "docs__search",
+    ]);
+    expect(before.toolCalls[0]).toHaveProperty("argNames");
+    expect(before.spend).toEqual([
+      expect.objectContaining({ period: "2026-12", channelId: "C1", costUsd: 0.25 }),
+    ]);
+    expect(before.channelsTurnedOn).toEqual([]);
+    expect(before.pause).toBeNull();
+    expect(before.privacyNotice?.claimedAt).toEqual(expect.any(String));
+
+    // Without an email, the people-list entry isn't found, but the rest is.
+    const noEmail = await data.collect("U0ANA", undefined);
+    expect(noEmail.person).toBeNull();
+    expect(noEmail.toolCalls).toHaveLength(3);
+
+    await expect(data.forget("U0ANA", "ana@example.com")).resolves.toEqual({
+      personRemoved: true,
+      toolCallsDeleted: 3,
+      spendRowsBlanked: 1,
+      privacyNoticeDeleted: true,
+    });
+    const after = await data.collect("U0ANA", "ana@example.com");
+    expect(after).toEqual({
+      userId: "U0ANA",
+      person: null,
+      toolCalls: [],
+      spend: [],
+      channelsTurnedOn: [],
+      pause: null,
+      privacyNotice: null,
+    });
+    // The cost stays in the totals, with no user id.
+    const spend = await pool.query("select user_id, cost_usd from coworker_spend order by id");
+    expect(spend.rows).toEqual([
+      { user_id: null, cost_usd: 0.25 },
+      { user_id: "U0BEN", cost_usd: 0.25 },
+    ]);
+
+    // Ben is untouched.
+    const ben = await data.collect("U0BEN", "ben@example.com");
+    expect(ben.person?.email).toBe("ben@example.com");
+    expect(ben.toolCalls).toHaveLength(3);
+    expect(ben.privacyNotice).not.toBeNull();
+
+    // A second forget finds nothing to change.
+    await expect(data.forget("U0ANA", "ana@example.com")).resolves.toEqual({
+      personRemoved: false,
+      toolCallsDeleted: 0,
+      spendRowsBlanked: 0,
+      privacyNoticeDeleted: false,
+    });
+  });
+
+  it("lists an admin's channel switches and pause, which forget leaves", async () => {
+    const data = createPersonData(pool);
+    await createChannelPauses(pool).turnOn("C-on", "U0ADMIN");
+    await createPauseSwitch(pool).pause("U0ADMIN");
+
+    const record = await data.collect("U0ADMIN", undefined);
+    expect(record.channelsTurnedOn).toEqual([{ channelId: "C-on", enabledAt: expect.any(String) }]);
+    expect(record.pause?.pausedAt).toEqual(expect.any(String));
+
+    await data.forget("U0ADMIN", undefined);
+    const after = await data.collect("U0ADMIN", undefined);
+    expect(after.channelsTurnedOn).toHaveLength(1);
+    expect(after.pause).not.toBeNull();
+  });
+
+  it("changes nothing when a forget fails partway", async () => {
+    const data = createPersonData(pool);
+    await seed("U0CAT", "cat@example.com");
+    // A trigger makes the last statement, the people-list delete, fail.
+    await pool.query(`
+      create function coworker_test_refuse() returns trigger language plpgsql as
+        $$ begin raise exception 'refused in this test'; end $$;
+      create trigger coworker_test_refuse before delete on coworker_people
+        for each row execute function coworker_test_refuse();`);
+    try {
+      await expect(data.forget("U0CAT", "cat@example.com")).rejects.toThrow("refused in this test");
+    } finally {
+      await pool.query("drop trigger coworker_test_refuse on coworker_people");
+    }
+    const record = await data.collect("U0CAT", "cat@example.com");
+    expect(record.person).not.toBeNull();
+    expect(record.toolCalls).toHaveLength(3);
+    expect(record.spend).toHaveLength(1);
+    expect(record.privacyNotice).not.toBeNull();
+  });
+});

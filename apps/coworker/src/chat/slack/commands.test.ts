@@ -22,7 +22,12 @@ import {
   NOT_PAUSED_TEXT,
   PAUSE_REFUSED_TEXT,
   PAUSED_TEXT,
+  PERSON_EXPORT_QUEUED_TEXT,
+  PERSON_FORGET_QUEUED_TEXT,
+  PERSON_REFUSED_TEXT,
+  PERSON_USAGE_TEXT,
   RESUMED_TEXT,
+  forgetConfirmText,
   spendReportText,
 } from "./commands.js";
 
@@ -53,6 +58,7 @@ const report: SpendReport = {
 function deps(options: { admins?: string[]; fail?: boolean } = {}) {
   let reads = 0;
   const exports: string[] = [];
+  const personJobs: string[] = [];
   const switches: string[] = [];
   const allowed: string[] = [];
   const onChannels = new Set(["C-on"]);
@@ -62,6 +68,7 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
   return {
     reads: () => reads,
     exports,
+    personJobs,
     switches,
     allowed,
     onChannels,
@@ -81,6 +88,10 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
       requestSpendExport: async (userId: string) => {
         if (options.fail) throw new Error("no queue in this test");
         exports.push(userId);
+      },
+      requestPersonJob: async (kind: "export" | "forget", userId: string, subject: string) => {
+        if (options.fail) throw new Error("no queue in this test");
+        personJobs.push(`${kind} ${subject} by ${userId}`);
       },
       channelPauses: {
         allow: async (channelId: string) => {
@@ -131,6 +142,53 @@ function replyText(response: { body: string }): string {
 }
 
 describe("handleSlackCommands (NIC-1633)", () => {
+  it("queues an admin's export or confirmed forget of one person, and refuses anyone else (NIC-1698)", async () => {
+    const { deps: d, personJobs } = deps();
+    const say = async (user: string, text: string) =>
+      replyText(
+        await handleSlackCommands(signed({ command: "/coworker", text, user_id: user }), d),
+      );
+
+    expect(await say("U-other", "export <@U0ANA|ana>")).toBe(PERSON_REFUSED_TEXT);
+    expect(await say("U-other", "forget U0ANA confirm")).toBe(PERSON_REFUSED_TEXT);
+    expect(personJobs).toEqual([]);
+
+    // A mention as Slack escapes it, or a bare user id; the id keeps its case.
+    expect(await say("U-admin", "export <@U0ANA|ana>")).toBe(PERSON_EXPORT_QUEUED_TEXT);
+    expect(await say("U-admin", " Export   W0BEN ")).toBe(PERSON_EXPORT_QUEUED_TEXT);
+    // Forget says what it deletes, and runs only with confirm.
+    expect(await say("U-admin", "forget <@U0ANA|ana>")).toBe(forgetConfirmText("U0ANA"));
+    expect(forgetConfirmText("U0ANA")).toContain("`/coworker forget U0ANA confirm`");
+    expect(personJobs).toEqual(["export U0ANA by U-admin", "export W0BEN by U-admin"]);
+    expect(await say("U-admin", "forget U0ANA CONFIRM")).toBe(PERSON_FORGET_QUEUED_TEXT);
+    expect(personJobs.at(-1)).toBe("forget U0ANA by U-admin");
+
+    // No person, two people, a name with no id, an id in lower case, or extra words.
+    for (const text of [
+      "export",
+      "forget",
+      "export @ana",
+      "export u0ana",
+      "export <@U0ANA> <@U0BEN>",
+      "export U0ANA confirm",
+      "forget U0ANA now",
+      "forget U0ANA confirm please",
+    ]) {
+      expect(await say("U-admin", text)).toBe(PERSON_USAGE_TEXT);
+    }
+    expect(personJobs).toHaveLength(3);
+  });
+
+  it("throws when a person's job can't be queued, so Slack says the command failed (NIC-1698)", async () => {
+    const { deps: d } = deps({ fail: true });
+    await expect(
+      handleSlackCommands(
+        signed({ command: "/coworker", text: "export U0ANA", user_id: "U-admin" }),
+        d,
+      ),
+    ).rejects.toThrow("no queue in this test");
+  });
+
   it("lets an admin turn the coworker on and off in the channel they run it in (NIC-1687)", async () => {
     const { deps: d, switches, onChannels } = deps();
     const say = async (user: string, text: string, channel: string, name = "general") =>

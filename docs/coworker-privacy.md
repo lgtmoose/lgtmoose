@@ -38,9 +38,39 @@ In its database:
 
 A daily job deletes and blanks rows as they age.
 
-Outside the database, the export queue holds the Slack user id of an admin who asked for a spend CSV, until the CSV is sent, and at most an hour.
+Outside the database, the export queue holds the Slack user id of an admin who asked for a spend CSV, an export or a forget, and for an export or a forget the person's user id, until it runs, and at most an hour.
 
 Its logs in CloudWatch name Slack user and channel ids in some lines, never message text. They expire after a week on the `lean` profile and after a month otherwise.
+
+## Export and delete
+
+An admin (`coworker.admins`) answers a person's request with two commands. Slack shows each reply only to the admin.
+
+- **`/coworker export @person`** sends the admin, by DM, a JSON file of what the coworker keeps about that person:
+  - their people-list entry;
+  - their tool calls in the audit log;
+  - the spend rows that name them;
+  - the channels they turned the coworker on in, and a pause they made;
+  - when their privacy notice was sent.
+- **`/coworker forget @person`** first says what it deletes. Run it again as `/coworker forget @person confirm` to go ahead. In one transaction it:
+  - removes them from the people list, so the coworker stops answering them until an admin adds them again;
+  - deletes their tool calls from the audit log;
+  - blanks their user id on spend rows (the cost and channel stay in the totals);
+  - deletes the record of their privacy notice.
+
+  The admin gets a DM saying what changed. Afterwards an export finds nothing left about them, except channel switches and a pause they made as an admin, which record that admin action while it stands.
+
+Both find a person's people-list entry by the confirmed email Slack shows for them now. Their tool calls are found by that entry's id, and by the person ids in their user id's run records, which last a day. So for someone whose Slack account no longer shows a confirmed email, neither command finds their entry or the tool calls under it; an admin removes the entry on the admin page, and the audit log's retention deletes the calls. Forget's summary says when it couldn't check the people list, or found no entry under the email Slack shows now.
+
+Each command is logged with the admin's and the person's user ids and the counts, never the data. A mention needs the app's `/coworker` command to escape mentions, as the current manifest does ([the Slack app](coworker-slack-app.md)); otherwise give the person's Slack user id.
+
+Not covered:
+
+- run records and turn jobs, which hold only Slack ids and expire within a day and a week;
+- the export queue and the logs, which hold only Slack ids and expire within an hour and within a week or a month (above); these commands add log lines with the person's user id;
+- a turn of theirs that is running during a forget, which can still write its own rows;
+- backups, which keep deleted rows for up to 7 days;
+- what Slack and the model provider keep.
 
 ## Copies
 
