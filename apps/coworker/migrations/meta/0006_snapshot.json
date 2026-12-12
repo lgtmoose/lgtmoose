@@ -239,10 +239,7 @@
       "compositePrimaryKeys": {
         "coworker_spend_alerts_period_percent_pk": {
           "name": "coworker_spend_alerts_period_percent_pk",
-          "columns": [
-            "period",
-            "percent"
-          ]
+          "columns": ["period", "percent"]
         }
       },
       "uniqueConstraints": {},
@@ -288,9 +285,7 @@
         "coworker_people_email_unique": {
           "name": "coworker_people_email_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "email"
-          ]
+          "columns": ["email"]
         }
       },
       "policies": {},
