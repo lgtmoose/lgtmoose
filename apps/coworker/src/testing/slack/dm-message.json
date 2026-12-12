@@ -9,7 +9,7 @@
     "event": {
       "client_msg_id": "7f5e3d80-2c20-4e70-9f20-3b4c5d6e7f80",
       "type": "message",
-      "text": "how many covers on Friday?",
+      "text": "<@U0BOT> how many covers on Friday?",
       "user": "U0ASKER",
       "ts": "1767517320.000300",
       "blocks": [

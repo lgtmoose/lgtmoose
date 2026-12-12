@@ -14,6 +14,8 @@ The test signs each request with a test signing secret when it sends it, so no f
 signature or a secret.
 
 The files follow the shapes in Slack's API documentation, with the fields Slack sends that the
-coworker doesn't read. They aren't recordings yet. Once the test workspace exists (NIC-1480),
+coworker doesn't read. They aren't recordings yet. `dm-mention.json` is the DM in
+`dm-message.json` as an `app_mention` under another event id, which `dedupeKeys` (`src/queue/keys.ts`)
+says Slack sends for a DM that mentions the app; no recording has shown it yet. Once the test workspace exists (NIC-1480),
 replace a file with the same request recorded there; give it the same ids, or change the test's
 expectations to match.

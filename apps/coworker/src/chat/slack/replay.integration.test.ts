@@ -72,10 +72,15 @@ const workspace = "T0COWORK";
 const asker = "U0ASKER";
 const channel = "C0GENERAL";
 const mentionTs = "1767517200.000100";
+/** Slack's acknowledgement: 200 with an empty body. */
+const acknowledged = { statusCode: 200, body: "" };
 
 describe.skipIf(adminUrl === undefined)("Slack requests replayed through the chat endpoint", () => {
   const database = `coworker_test_${randomBytes(4).toString("hex")}`;
+  /** The test's own pool, for setting up and checking the tables. */
   let pool: pg.Pool;
+  /** The pool the endpoint opens on its first request, from its settings and the database secret. */
+  let endpointPool: pg.Pool | undefined;
   let handle: ReturnType<typeof createChatHandler>;
   const wakes: string[] = [];
 
@@ -99,13 +104,18 @@ describe.skipIf(adminUrl === undefined)("Slack requests replayed through the cha
       },
       readSecret: async (arn) =>
         ({
-          "arn:db": JSON.stringify({ host: "db", port: 5432, username: "u", password: "p" }),
+          "arn:db": JSON.stringify({
+            host: url.hostname,
+            port: Number(url.port || 5432),
+            username: decodeURIComponent(url.username),
+            password: decodeURIComponent(url.password),
+          }),
           "arn:chat": JSON.stringify({
             slack: { botToken: "xoxb-test", botUserId: "U0BOT", signingSecret },
           }),
         })[arn],
-      // The test's own pool: the deployed settings (TLS to RDS) don't apply to a local Postgres.
-      makePool: () => pool,
+      // As deployed, but without TLS, which the test server doesn't have.
+      makePool: (config) => (endpointPool = new pg.Pool({ ...config, ssl: false })),
       sendWake: async (queueUrl) => {
         wakes.push(queueUrl);
       },
@@ -125,6 +135,7 @@ describe.skipIf(adminUrl === undefined)("Slack requests replayed through the cha
   });
 
   afterAll(async () => {
+    await endpointPool?.end();
     await pool?.end();
     await dropTestDatabase(adminUrl ?? "", database);
   });
@@ -158,7 +169,7 @@ describe.skipIf(adminUrl === undefined)("Slack requests replayed through the cha
   });
 
   it("queues a mention in a channel as a turn in its own thread, and wakes a worker", async () => {
-    expect(await handle(signed("app-mention"))).toMatchObject({ statusCode: 200, body: "" });
+    expect(await handle(signed("app-mention"))).toMatchObject(acknowledged);
     expect(await jobs()).toEqual([
       turn({ messageId: mentionTs, channelId: channel, threadId: mentionTs }),
     ]);
@@ -166,40 +177,42 @@ describe.skipIf(adminUrl === undefined)("Slack requests replayed through the cha
   });
 
   it("queues Slack's retry of a mention once, and wakes a worker again", async () => {
-    expect(await handle(signed("app-mention"))).toMatchObject({ statusCode: 200 });
+    expect(await handle(signed("app-mention"))).toMatchObject(acknowledged);
     const later = new Date(now.getTime() + 60_000);
-    expect(await handle(signed("app-mention-retry", { at: later }))).toMatchObject({
-      statusCode: 200,
-    });
+    expect(await handle(signed("app-mention-retry", { at: later }))).toMatchObject(acknowledged);
     expect(await jobs()).toHaveLength(1);
     expect(wakes).toHaveLength(2);
   });
 
   it("queues a mention in a thread in that thread", async () => {
-    await handle(signed("app-mention-in-thread"));
+    expect(await handle(signed("app-mention-in-thread"))).toMatchObject(acknowledged);
     expect(await jobs()).toEqual([
       turn({ messageId: "1767517260.000200", channelId: channel, threadId: mentionTs }),
     ]);
+    expect(wakes).toHaveLength(1);
   });
 
-  it("queues a DM once when it also arrives as a mention", async () => {
-    expect(await handle(signed("dm-message"))).toMatchObject({ statusCode: 200 });
-    expect(await handle(signed("dm-mention"))).toMatchObject({ statusCode: 200 });
+  // `dedupeKeys` says a DM that mentions the app also arrives as an `app_mention`, with another
+  // event id. Not yet seen in a recording: `dm-mention.json` is that message under a second id.
+  it("queues one message once when it arrives under two event ids", async () => {
+    expect(await handle(signed("dm-message"))).toMatchObject(acknowledged);
+    expect(await handle(signed("dm-mention"))).toMatchObject(acknowledged);
     expect(await jobs()).toEqual([
       turn({ messageId: "1767517320.000300", channelId: "D0ASKER", threadId: "1767517320.000300" }),
     ]);
+    expect(wakes).toHaveLength(2);
   });
 
   it("acknowledges an edit, a file share, its own reply and another click, and queues nothing", async () => {
     for (const name of ["dm-edit", "dm-file-share", "bot-reply", "other-click"]) {
-      expect(await handle(signed(name)), name).toMatchObject({ statusCode: 200, body: "" });
+      expect(await handle(signed(name)), name).toMatchObject(acknowledged);
     }
     expect(await jobs()).toEqual([]);
     expect(wakes).toEqual([]);
   });
 
   it("queues a stop click as a stop for the turn its button names", async () => {
-    expect(await handle(signed("stop-click"))).toMatchObject({ statusCode: 200 });
+    expect(await handle(signed("stop-click"))).toMatchObject(acknowledged);
     expect(await jobs()).toEqual([
       turn({ kind: "stop", messageId: mentionTs, channelId: channel, threadId: mentionTs }),
     ]);
