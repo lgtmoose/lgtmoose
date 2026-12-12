@@ -86,7 +86,17 @@ function deps(
           }
           if (text.includes("count(*)")) {
             return {
-              rows: [{ period: "2027-01", as_of: now, settled: 10, open: null, turns: "3" }],
+              rows: [
+                {
+                  period: "2027-01",
+                  as_of: now,
+                  settled: 10,
+                  open: null,
+                  turns: "3",
+                  channels: [],
+                  people: [],
+                },
+              ],
             };
           }
           return { rows: [] };

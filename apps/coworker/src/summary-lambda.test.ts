@@ -33,15 +33,20 @@ function deps(config: unknown, options: { post?: "fail"; chat?: string } = {}) {
       ({
         on: () => undefined,
         query: async (text: string) => {
-          if (text.includes("count(*)")) {
-            return {
-              rows: [{ period: "2026-12", as_of: now, settled: 30, open: null, turns: "12" }],
-            };
-          }
-          if (text.includes("group by workspace_id, channel_id")) {
-            return { rows: [{ workspace_id: "T1", channel_id: "C-general", cost_usd: 30 }] };
-          }
-          return { rows: [{ workspace_id: "T1", user_id: "U-ana", cost_usd: 30 }] };
+          if (!text.includes("count(*)")) throw new Error(`unexpected query: ${text}`);
+          return {
+            rows: [
+              {
+                period: "2026-12",
+                as_of: now,
+                settled: 30,
+                open: null,
+                turns: "12",
+                channels: [{ workspace_id: "T1", channel_id: "C-general", cost_usd: 30 }],
+                people: [{ workspace_id: "T1", user_id: "U-ana", cost_usd: 30 }],
+              },
+            ],
+          };
         },
         end: async () => {
           ended = true;

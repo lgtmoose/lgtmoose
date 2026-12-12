@@ -223,40 +223,43 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
 
     /**
      * The month so far: settled and open spend, the turn count, and the `top` channels and people
-     * that spent the most. Reads without the lock, so a turn that starts or ends meanwhile may be
-     * in one figure and not another.
+     * that spent the most. Reads without the lock, in one statement, so all the figures come from
+     * one snapshot and agree with each other.
      */
     async report(top = 5): Promise<SpendReport> {
-      const [totals, channels, people] = await Promise.all([
-        pool.query<{
-          period: string;
-          as_of: Date;
-          settled: number | null;
-          open: number | null;
-          turns: string;
-        }>(
-          `select ${PERIOD} as period, now() as as_of,
-             sum(cost_usd)::double precision as settled,
-             sum(case when cost_usd is null then reserved_usd end)::double precision as open,
-             count(*) as turns
-           from coworker_spend where period = ${PERIOD}`,
-        ),
-        pool.query<{ workspace_id: string; channel_id: string; cost_usd: number }>(
-          `select workspace_id, channel_id,
-             sum(coalesce(cost_usd, reserved_usd))::double precision as cost_usd
-           from coworker_spend where period = ${PERIOD}
-           group by workspace_id, channel_id order by cost_usd desc, channel_id limit $1`,
-          [top],
-        ),
-        pool.query<{ workspace_id: string; user_id: string; cost_usd: number }>(
-          `select workspace_id, user_id,
-             sum(coalesce(cost_usd, reserved_usd))::double precision as cost_usd
-           from coworker_spend where period = ${PERIOD} and user_id is not null
-           group by workspace_id, user_id order by cost_usd desc, user_id limit $1`,
-          [top],
-        ),
-      ]);
-      const row = totals.rows[0];
+      // One query, so a cold pool opens one connection (NIC-1644): Slack gives a slash command 3 s.
+      const result = await pool.query<{
+        period: string;
+        as_of: Date;
+        settled: number | null;
+        open: number | null;
+        turns: string;
+        channels: { workspace_id: string; channel_id: string; cost_usd: number }[];
+        people: { workspace_id: string; user_id: string; cost_usd: number }[];
+      }>(
+        `with month as (select * from coworker_spend where period = ${PERIOD}),
+           channels as (
+             select workspace_id, channel_id,
+               sum(coalesce(cost_usd, reserved_usd))::double precision as cost_usd
+             from month group by workspace_id, channel_id
+             order by cost_usd desc, channel_id limit $1),
+           people as (
+             select workspace_id, user_id,
+               sum(coalesce(cost_usd, reserved_usd))::double precision as cost_usd
+             from month where user_id is not null group by workspace_id, user_id
+             order by cost_usd desc, user_id limit $1)
+         select ${PERIOD} as period, now() as as_of,
+           (select sum(cost_usd)::double precision from month) as settled,
+           (select sum(case when cost_usd is null then reserved_usd end)::double precision
+              from month) as open,
+           (select count(*) from month) as turns,
+           (select coalesce(json_agg(c order by c.cost_usd desc, c.channel_id), '[]')
+              from channels c) as channels,
+           (select coalesce(json_agg(p order by p.cost_usd desc, p.user_id), '[]')
+              from people p) as people`,
+        [top],
+      );
+      const row = result.rows[0];
       if (row === undefined) throw new Error("The spend report wasn't read");
       return {
         period: row.period,
@@ -264,12 +267,12 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
         settledUsd: row.settled ?? 0,
         openUsd: row.open ?? 0,
         turns: Number(row.turns),
-        topChannels: channels.rows.map((r) => ({
+        topChannels: row.channels.map((r) => ({
           workspaceId: r.workspace_id,
           channelId: r.channel_id,
           costUsd: r.cost_usd,
         })),
-        topPeople: people.rows.map((r) => ({
+        topPeople: row.people.map((r) => ({
           workspaceId: r.workspace_id,
           userId: r.user_id,
           costUsd: r.cost_usd,

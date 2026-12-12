@@ -85,3 +85,33 @@ describe("createSpendBudget's transactions (NIC-1651)", () => {
     expect(release).toHaveBeenCalledWith(undefined);
   });
 });
+
+describe("createSpendBudget's report (NIC-1644)", () => {
+  it("reads the whole report in one query, so a cold pool opens one connection", async () => {
+    const query = vi.fn(() =>
+      Promise.resolve({
+        rows: [
+          {
+            period: "2026-12",
+            as_of: new Date("2026-12-12T12:00:00Z"),
+            settled: 1.5,
+            open: null,
+            turns: "3",
+            channels: [{ workspace_id: "T1", channel_id: "C1", cost_usd: 1.5 }],
+            people: [],
+          },
+        ],
+      }),
+    );
+    const pool = { query } as unknown as pg.Pool;
+    const report = await createSpendBudget(pool, { capUsd: 10 }).report(5);
+    expect(query).toHaveBeenCalledOnce();
+    expect(report).toMatchObject({
+      settledUsd: 1.5,
+      openUsd: 0,
+      turns: 3,
+      topChannels: [{ workspaceId: "T1", channelId: "C1", costUsd: 1.5 }],
+      topPeople: [],
+    });
+  });
+});
