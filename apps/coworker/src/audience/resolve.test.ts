@@ -19,6 +19,10 @@ const app: ChannelMember = { account: account("B-gh"), kind: "bot" };
 const self: ChannelMember = { account: account("B-coworker"), kind: "self" };
 const newcomer: ChannelMember = { account: account("U-new"), kind: "person" };
 const anyone: ChannelMember = { account: account(""), kind: "anyone" };
+const anyoneInTheOrg: ChannelMember = {
+  account: account("", { platform: "slack", workspaceId: "" }),
+  kind: "anyone",
+};
 
 /** People, by Slack user: who they are and which resources they may read. */
 const people: Record<string, { personId: string; readable: string[] }> = {
@@ -71,6 +75,8 @@ describe("resolveAudience with decide", () => {
     "C-app": [self, ana, app],
     // A public channel whose only member is the asker: anyone in the workspace can read it.
     "C-public-alone": [anyone, self, ana],
+    // The same, shared across an Enterprise Grid org: its other workspaces can read it too.
+    "C-org-shared": [anyone, anyoneInTheOrg, self, ana],
   };
   const s = source(channels);
 
@@ -89,6 +95,11 @@ describe("resolveAudience with decide", () => {
     expect(await replyIn(s, "C-public-alone", staffData)).toBe("run");
     // Ana alone in a private channel may get her own data there.
     expect(await replyIn(s, "C-org1", askerOnly)).toBe("run");
+  });
+
+  it("keeps even staff data out of a public channel shared across the org (NIC-1711)", async () => {
+    expect(await replyIn(s, "C-org-shared", staffData)).toBe("refuse");
+    expect(await replyIn(s, "C-org-shared", org1Data)).toBe("refuse");
   });
 
   it("lets staff data into a member-only channel", async () => {

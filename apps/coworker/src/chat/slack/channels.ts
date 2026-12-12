@@ -8,12 +8,18 @@ interface SlackChannelJson {
   readonly is_private?: unknown;
   readonly is_im?: unknown;
   readonly is_mpim?: unknown;
+  readonly is_org_shared?: unknown;
 }
 
 /** A channel as admission needs it from Slack. */
 export interface SlackChannel {
   /** Shared with another workspace (Slack Connect), or invited to be. */
   readonly shared: boolean;
+  /**
+   * Shared with the other workspaces of its Enterprise Grid org (NIC-1711). Not refused: their
+   * members are staff of the same org. But they aren't of this workspace.
+   */
+  readonly orgShared: boolean;
   /** A DM or group DM is `direct`; otherwise public or private. */
   readonly visibility: ChannelVisibility;
 }
@@ -33,6 +39,7 @@ export function slackChannel(call: SlackCall) {
     const channel = answer.channel ?? {};
     return {
       shared: channel.is_ext_shared === true || channel.is_pending_ext_shared === true,
+      orgShared: channel.is_org_shared === true,
       visibility: visibilityOf(channel),
     };
   };
