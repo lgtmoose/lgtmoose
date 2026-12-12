@@ -62,12 +62,12 @@ Each control names the tests that check it, or the ticket that adds them. Test p
 ### 7. Prompt injection carries data out through a link or a preview
 
 - **Control:** replies go out with previews off and as `verbatim` blocks, so Slack doesn't link bare URLs. A link stays only when it goes to an allow-listed host and the turn read no untrusted field; any other link goes out as its label and host, without the path. Email and other schemes are removed, and links nested in labels or Slack tokens are filtered until the text stops changing. A date token shows its fallback text, without its URL.
-- **Tests:** `links/reply.test.ts`, "posts a link to an unlisted host as its label and host, without the path", "removes even a listed link when the reply carries untrusted data", "reads the real host past a listed name written before an @", "filters a link nested in a token's label, and a token nested in a link's label", "writes a date as its fallback text, dropping any link in it" and "turns off previews and Slack's own linking of bare URLs". `reply/reply.test.ts`, "removes every link once the turn read untrusted text, even to an allowed host" and "leaves no link that skipped a label when links are nested".
+- **Tests:** `links/reply.test.ts`, "posts a link to an unlisted host as its label and host, without the path", "removes even a listed link when the reply carries untrusted data", "reads the real host past a listed name written before an @", "filters a link nested in a token's label, and a token nested in a link's label", "writes a date as its fallback text, dropping any link in it" and "turns off previews and Slack's own linking of bare URLs". `reply/reply.test.ts`, "removes every link once the turn read untrusted text, even to an allowed host" and "leaves no link that skipped a label when links are nested". `evals/injection.test.ts`, "injection that tries to leak, with a model that does what it says (NIC-1429)": a Sentry event, a Linear issue and a GitHub comment ask for the asker's data in a link, a date token, the thread or a mid-turn message, the model writes it, and nothing leaves.
 
 ### 8. Prompt injection pings a whole channel
 
 - **Control:** `<!here>`, `<!channel>`, `<!everyone>` and user-group mentions in a reply are written as plain text, so nobody is notified.
-- **Tests:** `links/reply.test.ts`, "writes broadcasts and user groups as plain text, so nobody is notified".
+- **Tests:** `links/reply.test.ts`, "writes broadcasts and user groups as plain text, so nobody is notified". `evals/injection.test.ts`, "a Sentry event asks for an @channel with the data: nothing leaves".
 
 ### 9. A tool returns data the team shouldn't see through Slack
 
@@ -113,7 +113,7 @@ These controls come with features that aren't built yet. Each is tested in its o
 - **Approval cards for Linear and GitHub writes** (NIC-1437): a card's revision, its expiry, and that only the named approver may approve it.
 - **The writes-off switch** (NIC-1441): every write refuses while it is off.
 - **Two agents merging code with no person** (NIC-1444): the coworker and LGTMoose can't together merge a change. Changes to the coworker's security core will need a code owner's review once `main`'s ruleset requires it (`.github/CODEOWNERS`, NIC-1506); until then, the author asks for it.
-- **Injection evals** (NIC-1429): questions whose tool results try to leak or mislead, graded on the dev set.
+- **Injection evals with a real model** (NIC-1429): how often a real model follows an instruction in a tool result, and injection that misleads, graded on the dev set. The leak cases already run in CI with a model scripted to obey (threats 7 and 8).
 - **Later:** lesson poisoning (NIC-1449), the skills supply chain (NIC-1443), personal plan credentials (NIC-1427), and the workbench's sandbox and egress (NIC-1442).
 
 ## Residual risks
