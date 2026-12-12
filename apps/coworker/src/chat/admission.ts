@@ -10,6 +10,11 @@ export interface ChannelState {
    * this only reads it.
    */
   readonly paused: boolean;
+  /**
+   * Turned on by an admin with `/coworker on` (NIC-1687). The coworker answers only in channels
+   * turned on. A DM or group DM always is.
+   */
+  readonly enabled: boolean;
 }
 
 export interface Asker {
@@ -24,7 +29,12 @@ export type Admission =
   | { readonly admit: false; readonly reason: RefusalReason; readonly reply: string };
 
 export type RefusalReason =
-  "other-workspace" | "guest" | "shared-channel" | "paused-channel" | "unsupported-install";
+  | "other-workspace"
+  | "guest"
+  | "shared-channel"
+  | "channel-off"
+  | "paused-channel"
+  | "unsupported-install";
 
 const REPLIES: Record<RefusalReason, string> = {
   "other-workspace":
@@ -32,6 +42,8 @@ const REPLIES: Record<RefusalReason, string> = {
   guest: "Sorry, I only answer staff here, so I can't help with this one.",
   "shared-channel":
     "Sorry, I don't answer in channels shared with other workspaces. Ask me in a DM instead.",
+  "channel-off":
+    "I'm not turned on in this channel, so I can't answer here. An admin can turn me on with `/coworker on`, or you can ask me in a DM.",
   "paused-channel":
     "I'm paused in this channel because it was made public. An admin can turn me back on here with `/coworker allow`.",
   "unsupported-install":
@@ -49,8 +61,8 @@ export function refuseUnsupportedInstall(): Admission {
 
 /**
  * Whether the coworker takes a question at all (NIC-1477). It refuses, politely, for anyone from
- * another workspace (a Slack Connect user), for a guest, and in a shared or paused channel. Admins
- * can't opt guests in yet. The check runs before a turn starts, so a refused question reads
+ * another workspace (a Slack Connect user), for a guest, in a shared channel, in a channel no admin
+ * has turned on (NIC-1687), and in a paused channel. Admins can't opt guests in yet. The check runs before a turn starts, so a refused question reads
  * nothing.
  */
 export function admit(home: WorkspaceRef, asker: Asker, channel: ChannelState): Admission {
@@ -71,6 +83,9 @@ function refusalReason(
   }
   if (channel.shared) {
     return "shared-channel";
+  }
+  if (!channel.enabled) {
+    return "channel-off";
   }
   if (channel.paused) {
     return "paused-channel";

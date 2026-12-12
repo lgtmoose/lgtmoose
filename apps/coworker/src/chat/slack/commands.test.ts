@@ -7,6 +7,12 @@ import {
   SPEND_EXPORT_QUEUED_TEXT,
   SPEND_EXPORT_REFUSED_TEXT,
   ALLOW_REFUSED_TEXT,
+  ALREADY_OFF_TEXT,
+  ALREADY_ON_TEXT,
+  DIRECT_SWITCH_TEXT,
+  SWITCH_REFUSED_TEXT,
+  TURNED_OFF_TEXT,
+  TURNED_ON_TEXT,
   ALLOWED_TEXT,
   ALREADY_PAUSED_TEXT,
   NOT_CHANNEL_PAUSED_TEXT,
@@ -48,6 +54,7 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
   const exports: string[] = [];
   const switches: string[] = [];
   const allowed: string[] = [];
+  const onChannels = new Set(["C-on"]);
   const pausedChannels = new Set(["C-public"]);
   const wasPrivate = new Set(["C-was-private"]);
   let paused = false;
@@ -56,6 +63,7 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
     exports,
     switches,
     allowed,
+    onChannels,
     deps: {
       signingSecret: secret,
       now: () => now,
@@ -79,6 +87,18 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
           allowed.push(channelId);
           if (pausedChannels.delete(channelId)) return "lifted";
           return wasPrivate.delete(channelId) ? "cleared" : "none";
+        },
+        turnOn: async (channelId: string, adminId: string) => {
+          if (options.fail) throw new Error("no database in this test");
+          switches.push(`on ${channelId} ${adminId}`);
+          const changed = !onChannels.has(channelId);
+          onChannels.add(channelId);
+          return changed;
+        },
+        turnOff: async (channelId: string) => {
+          if (options.fail) throw new Error("no database in this test");
+          switches.push(`off ${channelId}`);
+          return onChannels.delete(channelId);
         },
       },
       pauseSwitch: {
@@ -108,6 +128,38 @@ function replyText(response: { body: string }): string {
 }
 
 describe("handleSlackCommands (NIC-1633)", () => {
+  it("lets an admin turn the coworker on and off in the channel they run it in (NIC-1687)", async () => {
+    const { deps: d, switches, onChannels } = deps();
+    const say = async (user: string, text: string, channel: string, name = "general") =>
+      replyText(
+        await handleSlackCommands(
+          signed({
+            command: "/coworker",
+            text,
+            user_id: user,
+            channel_id: channel,
+            channel_name: name,
+          }),
+          d,
+        ),
+      );
+    expect(await say("U-other", "on", "C-new")).toBe(SWITCH_REFUSED_TEXT);
+    expect(await say("U-other", " OFF ", "C-on")).toBe(SWITCH_REFUSED_TEXT);
+    expect(switches).toEqual([]);
+
+    expect(await say("U-admin", "on", "C-new")).toBe(TURNED_ON_TEXT);
+    expect(await say("U-admin", "On", "C-new")).toBe(ALREADY_ON_TEXT);
+    expect(await say("U-admin", "off", "C-on")).toBe(TURNED_OFF_TEXT);
+    expect(await say("U-admin", "off", "C-on")).toBe(ALREADY_OFF_TEXT);
+    expect(switches).toEqual(["on C-new U-admin", "on C-new U-admin", "off C-on", "off C-on"]);
+    expect([...onChannels]).toEqual(["C-new"]);
+
+    // A DM or group DM is always on: nothing is recorded.
+    expect(await say("U-admin", "on", "D1", "directmessage")).toBe(DIRECT_SWITCH_TEXT);
+    expect(await say("U-admin", "off", "G1", "mpdm-ana--ben-1")).toBe(DIRECT_SWITCH_TEXT);
+    expect(switches).toHaveLength(4);
+  });
+
   it("lets an admin turn the coworker back on in the channel they run allow in (NIC-1673)", async () => {
     const { deps: d, allowed } = deps();
     const say = async (user: string, channel: string) =>

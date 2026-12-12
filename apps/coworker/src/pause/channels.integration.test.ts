@@ -34,44 +34,45 @@ describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-
 
   it("pauses a channel made public after it was asked there, until an admin allows it", async () => {
     const pauses = createChannelPauses(pool);
-    expect(await pauses.observe("C1", "private")).toBe(false);
-    expect(await pauses.observe("C1", "private")).toBe(false);
+    expect((await pauses.observe("C1", "private")).paused).toBe(false);
+    expect((await pauses.observe("C1", "private")).paused).toBe(false);
     // Made public: paused from this question, and it stays paused.
-    expect(await pauses.observe("C1", "public")).toBe(true);
-    expect(await pauses.observe("C1", "public")).toBe(true);
+    expect((await pauses.observe("C1", "public")).paused).toBe(true);
+    expect((await pauses.observe("C1", "public")).paused).toBe(true);
     // Made private again while paused: still paused.
-    expect(await pauses.observe("C1", "private")).toBe(true);
+    expect((await pauses.observe("C1", "private")).paused).toBe(true);
 
     expect(await pauses.allow("C1")).toBe("lifted");
     expect(await pauses.allow("C1")).toBe("none");
     // Asked while private after the allow, so making it public again pauses it again.
-    expect(await pauses.observe("C1", "private")).toBe(false);
-    expect(await pauses.observe("C1", "public")).toBe(true);
+    expect((await pauses.observe("C1", "private")).paused).toBe(false);
+    expect((await pauses.observe("C1", "public")).paused).toBe(true);
   });
 
   it("doesn't pause a channel allowed after it was made public, before anyone asked (NIC-1675)", async () => {
     const pauses = createChannelPauses(pool);
-    expect(await pauses.observe("C4", "private")).toBe(false);
+    expect((await pauses.observe("C4", "private")).paused).toBe(false);
     // Made public, and an admin allows it before the next question.
     expect(await pauses.allow("C4")).toBe("cleared");
-    expect(await pauses.observe("C4", "public")).toBe(false);
+    expect((await pauses.observe("C4", "public")).paused).toBe(false);
     expect(await pauses.allow("C4")).toBe("none");
 
     // A paused channel made private again, asked there, then public again: one allow is enough.
-    expect(await pauses.observe("C5", "private")).toBe(false);
-    expect(await pauses.observe("C5", "public")).toBe(true);
-    expect(await pauses.observe("C5", "private")).toBe(true);
+    expect((await pauses.observe("C5", "private")).paused).toBe(false);
+    expect((await pauses.observe("C5", "public")).paused).toBe(true);
+    expect((await pauses.observe("C5", "private")).paused).toBe(true);
     expect(await pauses.allow("C5")).toBe("lifted");
-    expect(await pauses.observe("C5", "public")).toBe(false);
+    expect((await pauses.observe("C5", "public")).paused).toBe(false);
   });
 
   it("never pauses a channel that was public whenever it was asked in, or a DM", async () => {
     const pauses = createChannelPauses(pool);
-    expect(await pauses.observe("C2", "public")).toBe(false);
-    expect(await pauses.observe("C2", "public")).toBe(false);
+    expect((await pauses.observe("C2", "public")).paused).toBe(false);
+    expect((await pauses.observe("C2", "public")).paused).toBe(false);
     expect(await pauses.allow("C2")).toBe("none");
     expect(await pauses.allow("C-never")).toBe("none");
-    expect(await pauses.observe("D1", "direct")).toBe(false);
+    // A DM is never paused and always on, and isn't recorded.
+    expect(await pauses.observe("D1", "direct")).toEqual({ paused: false, enabled: true });
     const { rows } = await pool.query(
       "select channel_id from coworker_channel_states where channel_id = 'D1'",
     );
@@ -85,6 +86,34 @@ describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-
       pauses.observe("C3", "public"),
       createChannelPauses(pool).observe("C3", "public"),
     ]);
-    expect(seen).toEqual([true, true]);
+    expect(seen.map((channel) => channel.paused)).toEqual([true, true]);
+  });
+
+  it("answers in a channel only once an admin turned it on, until one turns it off (NIC-1687)", async () => {
+    const pauses = createChannelPauses(pool);
+    expect(await pauses.observe("C6", "public")).toEqual({ paused: false, enabled: false });
+
+    expect(await pauses.turnOn("C6", "U-admin")).toBe(true);
+    expect(await pauses.turnOn("C6", "U-other-admin")).toBe(false);
+    expect(await pauses.observe("C6", "public")).toEqual({ paused: false, enabled: true });
+    const { rows } = await pool.query(
+      "select enabled_by from coworker_channel_states where channel_id = 'C6'",
+    );
+    expect(rows).toEqual([{ enabled_by: "U-admin" }]);
+
+    expect(await pauses.turnOff("C6")).toBe(true);
+    expect(await pauses.turnOff("C6")).toBe(false);
+    expect(await pauses.observe("C6", "public")).toEqual({ paused: false, enabled: false });
+    expect(await pauses.turnOff("C-never-seen")).toBe(false);
+  });
+
+  it("turns on a channel no one has asked in yet, and still pauses it once found public after private", async () => {
+    const pauses = createChannelPauses(pool);
+    expect(await pauses.turnOn("C7", "U-admin")).toBe(true);
+    expect(await pauses.observe("C7", "private")).toEqual({ paused: false, enabled: true });
+    expect(await pauses.observe("C7", "public")).toEqual({ paused: true, enabled: true });
+    // Turning it on doesn't lift a pause: that is still `/coworker allow`.
+    expect(await pauses.turnOn("C7", "U-admin")).toBe(false);
+    expect(await pauses.observe("C7", "public")).toEqual({ paused: true, enabled: true });
   });
 });

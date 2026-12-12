@@ -17,11 +17,22 @@ export const pauses = pgTable("coworker_pauses", {
  * is paused, because answers there may have been written for the people who were in it. This
  * counts every question that reached the channel check, including ones it then refused, so it can
  * pause a channel it never answered in. An admin turns it back on there with `/coworker allow`.
+ *
+ * It also holds the channel opt-in (NIC-1687): the coworker answers in a channel only once an admin
+ * has turned it on there with `/coworker on`. A row an admin turned on may have no question yet,
+ * so its `wasPrivate` is false until the first question records how the channel looks.
  */
 export const channelStates = pgTable("coworker_channel_states", {
   channelId: text().primaryKey(),
   wasPrivate: boolean().notNull(),
   /** When it was paused, or null while it answers there. */
   pausedAt: timestamp({ withTimezone: true }),
+  /**
+   * When an admin turned the coworker on in the channel with `/coworker on` (NIC-1687), or null
+   * while it is off there. It answers only in channels turned on; DMs aren't recorded.
+   */
+  enabledAt: timestamp({ withTimezone: true }),
+  /** The Slack user id of the admin who turned it on, or null while it is off. */
+  enabledBy: text(),
   updatedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
 });

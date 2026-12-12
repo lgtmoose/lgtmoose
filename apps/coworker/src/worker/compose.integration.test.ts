@@ -7,6 +7,7 @@ import type { SlackCall } from "../chat/slack/index.js";
 import type { TurnJob } from "../contracts/index.js";
 import { createPersonStore } from "../identity/index.js";
 import type { MetricValue } from "../metrics/index.js";
+import { createChannelPauses } from "../pause/index.js";
 import type { MessagesClient } from "../model/index.js";
 import { createTurnQueue, runMigrations } from "../queue/index.js";
 import { wakeWorker } from "../turn/index.js";
@@ -97,6 +98,8 @@ function fakeSlack(
             id: args.channel,
             is_ext_shared: options.shared === true,
             is_private: options.private === true,
+            // A DM's id starts with D, as Slack's do.
+            is_im: String(args.channel).startsWith("D"),
           },
         };
       case "conversations.replies":
@@ -298,6 +301,7 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
       slackCall: slack.call,
       modelClient: fakeModel("Hello Ana"),
     });
+    await createChannelPauses(pool).turnOn("G1", "U-admin");
     const ask = async (ts: string) => {
       await queue.enqueue({ ...job, channelId: "G1", threadId: ts, messageId: ts }, `Ev-${ts}`);
       await wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
@@ -314,5 +318,34 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     options.private = true;
     expect(await ask("402.1")).toContain("made public");
     expect(slack.calls.filter((c) => c.method === "chat.update")).toHaveLength(updates);
+  });
+
+  it("answers in a channel only once an admin turned it on there, and in a DM always (NIC-1687)", async () => {
+    await pool.query("delete from coworker_turn_jobs");
+    await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
+    const queue = createTurnQueue(pool, settings.queue);
+    const slack = fakeSlack();
+    const worker = composeWorker(pool, settings, {
+      slackCall: slack.call,
+      modelClient: fakeModel("Hello Ana"),
+    });
+    const ask = async (channelId: string, ts: string) => {
+      await queue.enqueue({ ...job, channelId, threadId: ts, messageId: ts }, `Ev-${ts}`);
+      await wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 });
+      return JSON.stringify(slack.calls.filter((c) => c.method.startsWith("chat.")).at(-1)?.args);
+    };
+
+    const reads = () => slack.calls.filter((c) => c.method === "conversations.replies").length;
+    expect(await ask("C-off", "500.1")).toContain("I'm not turned on in this channel");
+    expect(reads()).toBe(0);
+
+    await createChannelPauses(pool).turnOn("C-off", "U-admin");
+    expect(await ask("C-off", "501.1")).toContain("Hello Ana");
+    expect(await ask("D2", "502.1")).toContain("Hello Ana");
+
+    await createChannelPauses(pool).turnOff("C-off");
+    const before = reads();
+    expect(await ask("C-off", "503.1")).toContain("I'm not turned on in this channel");
+    expect(reads()).toBe(before);
   });
 });

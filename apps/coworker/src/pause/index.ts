@@ -10,6 +10,7 @@ export {
   createChannelPauses,
   type AllowResult,
   type ChannelPauses,
+  type ChannelSeen,
   type ChannelVisibility,
 } from "./channels.js";
 export { createPauseSwitch, type PauseState, type PauseSwitch } from "./store.js";

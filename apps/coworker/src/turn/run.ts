@@ -154,7 +154,8 @@ export const OVER_BUDGET_NOTICE =
  * 0. Checks the kill switch (NIC-1661). While it is on, or when it can't be read, the thread gets a
  *    notice and nothing else happens: no one is looked up and nothing is read or spent.
  * 1. Checks admission (`admit`, NIC-1477): an asker from another workspace, a guest, or a question
- *    in a channel shared with another workspace gets the refusal in the thread and nothing more.
+ *    in a channel shared with another workspace, a channel no admin has turned on, or a paused
+ *    channel gets the refusal in the thread and nothing more.
  *    When the asker or the channel can't be read, it says the turn failed.
  * 2. Finds who asked (`resolvePrincipal`). Anyone it refuses gets its reply in the thread, and
  *    nothing is read.

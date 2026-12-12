@@ -57,6 +57,13 @@
       "when": 1797085724072,
       "tag": "0007_channel-pauses",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797095799156,
+      "tag": "0008_channel-opt-in",
+      "breakpoints": true
     }
   ]
 }

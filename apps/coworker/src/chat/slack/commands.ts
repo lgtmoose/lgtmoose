@@ -17,13 +17,17 @@ export interface SlackCommandDeps extends SlackHandlerDeps {
   readonly requestSpendExport: (userId: string) => Promise<void>;
   /** The kill switch (NIC-1661), which `/coworker pause` and `/coworker resume` turn on and off. */
   readonly pauseSwitch: Pick<PauseSwitch, "pause" | "resume">;
-  /** The per-channel pause (NIC-1673), which `/coworker allow` lifts in the channel it's run in. */
-  readonly channelPauses: Pick<ChannelPauses, "allow">;
+  /**
+   * The per-channel pause (NIC-1673), which `/coworker allow` lifts in the channel it's run in, and
+   * the opt-in (NIC-1687), which `/coworker on` and `/coworker off` turn on and off there.
+   */
+  readonly channelPauses: Pick<ChannelPauses, "allow" | "turnOn" | "turnOff">;
 }
 
 export const HELP_TEXT =
   "Try `/coworker spend` to see this month's spend, or `/coworker spend csv` for a CSV by DM (admins only). " +
   "Admins can stop me everywhere with `/coworker pause` and turn me back on with `/coworker resume`. " +
+  "I answer only in channels an admin has turned on: an admin runs `/coworker on` in a channel to turn me on there, and `/coworker off` to turn me off. DMs always work. " +
   "If I'm paused in a channel because it was made public, an admin can run `/coworker allow` there.";
 
 export const PAUSE_REFUSED_TEXT = "Only the coworker's admins can pause or resume it.";
@@ -38,7 +42,16 @@ export const ALLOWED_TEXT = "I'm no longer paused in this channel.";
 export const NOT_CHANNEL_PAUSED_TEXT = "I wasn't paused in this channel, so nothing changed.";
 /** `/coworker allow` in a channel that hadn't paused yet but would have once found public. */
 export const PAUSE_CLEARED_TEXT =
-  "I wasn't paused in this channel. I'll keep answering here even if it's made public, until someone asks me here while it's private.";
+  "I wasn't paused in this channel. I won't pause here if it's made public, until someone asks me here while it's private.";
+
+export const SWITCH_REFUSED_TEXT = "Only the coworker's admins can turn me on or off in a channel.";
+export const TURNED_ON_TEXT =
+  "I'm on in this channel now. If I'm paused here because it was made public, an admin also needs to run `/coworker allow`. I never answer in a channel shared with another workspace.";
+export const ALREADY_ON_TEXT = "I was already on in this channel, so nothing changed.";
+export const TURNED_OFF_TEXT =
+  "I'm off in this channel now: I won't answer here until an admin runs `/coworker on`. Answers already being written finish.";
+export const ALREADY_OFF_TEXT = "I wasn't on in this channel, so nothing changed.";
+export const DIRECT_SWITCH_TEXT = "DMs are always on, so there's nothing to turn on or off here.";
 
 export const SPEND_EXPORT_QUEUED_TEXT =
   "I'll send you this month's spend as a CSV by DM in a moment.";
@@ -51,7 +64,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * The Slack slash command endpoint (NIC-1633): verify, then answer `/coworker spend` with an
  * ephemeral reply, which only the person who typed it sees. A request that fails verification gets
  * 401 and nothing else happens. No model runs. Anything other than `spend`, `spend csv`, `pause`,
- * `resume` or `allow` gets the help text.
+ * `resume`, `allow`, `on` or `off` gets the help text.
  *
  * An admin (`coworker.admins`) sees the month's breakdown; anyone else sees only the total against
  * the cap. `spend csv` queues the month's CSV for an admin, which the export sends by DM
@@ -64,6 +77,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * `allow` lifts the per-channel pause (NIC-1673) in the channel it's run in, for an admin, and is
  * refused to anyone else. It also forgets that the channel was private, so run before anyone asks in
  * a channel just made public, it keeps the channel from pausing at all (NIC-1675).
+ *
+ * `on` and `off` turn the coworker on and off in the channel they're run in (NIC-1687), for an
+ * admin, and are refused to anyone else. It answers only in channels turned on. In a DM or group
+ * DM, which are always on, they change nothing and say so.
  *
  * If the report can't be read, the export can't be queued or the switch can't be changed, the
  * error is thrown: the caller answers with a server error, and Slack tells the person
@@ -106,9 +123,38 @@ export async function handleSlackCommands(
     if (result === "lifted") return ephemeral(ALLOWED_TEXT);
     return ephemeral(result === "cleared" ? PAUSE_CLEARED_TEXT : NOT_CHANNEL_PAUSED_TEXT);
   }
+  if (text === "on" || text === "off") {
+    if (!admin) return ephemeral(SWITCH_REFUSED_TEXT);
+    const channelId = form.get("channel_id") ?? "";
+    if (channelId === "" || isDirect(channelId, form.get("channel_name") ?? "")) {
+      return ephemeral(DIRECT_SWITCH_TEXT);
+    }
+    const changed =
+      text === "on"
+        ? await deps.channelPauses.turnOn(channelId, userId)
+        : await deps.channelPauses.turnOff(channelId);
+    if (changed) {
+      console.warn(`coworker: an admin turned the coworker ${text} in a channel`, {
+        channel: channelId,
+        by: userId,
+      });
+    }
+    if (text === "on") return ephemeral(changed ? TURNED_ON_TEXT : ALREADY_ON_TEXT);
+    return ephemeral(changed ? TURNED_OFF_TEXT : ALREADY_OFF_TEXT);
+  }
   if (text !== "spend") return ephemeral(HELP_TEXT);
   const report = await deps.spendReport();
   return ephemeral(spendReportText(report, deps.capUsd, admin));
+}
+
+/**
+ * A DM or group DM, as a slash command names it: a DM's id starts with `D`, and Slack names a DM
+ * `directmessage` and a group DM `mpdm-…`.
+ */
+function isDirect(channelId: string, channelName: string): boolean {
+  return (
+    channelId.startsWith("D") || channelName === "directmessage" || channelName.startsWith("mpdm-")
+  );
 }
 
 function ephemeral(text: string): SlackResponse {
