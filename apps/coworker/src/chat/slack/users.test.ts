@@ -47,12 +47,15 @@ for (const user of Object.values(USERS)) {
 }
 
 /** A fake Slack: users from USERS, channel members in `pages`, and a private channel unless `public`. */
-function slack(pages: unknown[][] = [], options: { public?: boolean } = {}) {
+function slack(pages: unknown[][] = [], options: { public?: boolean; orgShared?: boolean } = {}) {
   const log: Array<{ method: string; body: Record<string, unknown> }> = [];
   const call = (async (method: string, body: Record<string, unknown>) => {
     log.push({ method, body });
     if (method === "conversations.info") {
-      return { ok: true, channel: { is_private: options.public !== true } };
+      return {
+        ok: true,
+        channel: { is_private: options.public !== true, is_org_shared: options.orgShared === true },
+      };
     }
     if (method === "users.info") {
       const user = USERS[String(body.user)];
@@ -220,6 +223,25 @@ describe("slackMembers", () => {
     expect(log.find((entry) => entry.method === "conversations.info")?.body).toEqual({
       channel: "C1",
     });
+  });
+
+  it("adds anyone of the org's other workspaces for a public channel shared across the org (NIC-1711)", async () => {
+    const read = (options: { public?: boolean; orgShared?: boolean }) => {
+      const { call } = slack([["U1"]], options);
+      return slackMembers(call, createSlackUsers(call, { maxAgeMs: 60_000 }), {
+        botUserId: "UBOT",
+      })(workspace, "C1");
+    };
+
+    await expect(read({ public: true, orgShared: true })).resolves.toEqual([
+      { account: { ...workspace, userId: "" }, kind: "anyone" },
+      { account: { ...workspace, workspaceId: "", userId: "" }, kind: "anyone" },
+      { account: { ...workspace, userId: "U1" }, kind: "person" },
+    ]);
+    // A private channel shared across the org lists its members, who are all there is.
+    await expect(read({ orgShared: true })).resolves.toEqual([
+      { account: { ...workspace, userId: "U1" }, kind: "person" },
+    ]);
   });
 
   it("throws when the channel can't be read, so nothing is posted to the thread", async () => {

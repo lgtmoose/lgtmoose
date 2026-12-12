@@ -173,7 +173,9 @@ export interface SlackMembersOptions {
  * know, or one from another workspace, counts as a guest, and any failed request throws. Checking
  * at post time catches someone who joined from another organisation during the turn. Deactivated accounts can't read the
  * channel, so they are left out. In a public channel, anyone in the workspace can read it without
- * joining, so the list also holds an `anyone` member (NIC-1710), from `conversations.info`.
+ * joining, so the list also holds an `anyone` member (NIC-1710), from `conversations.info`. A
+ * public channel shared across an Enterprise Grid org also gets an `anyone` with an empty
+ * `workspaceId`, for the org's other workspaces (NIC-1711).
  */
 export function slackMembers(call: SlackCall, users: SlackUsers, options: SlackMembersOptions) {
   return async (workspace: WorkspaceRef, channelId: string): Promise<ChannelMember[]> => {
@@ -200,9 +202,13 @@ export function slackMembers(call: SlackCall, users: SlackUsers, options: SlackM
     const members: ChannelMember[] = [];
     // Anyone in the workspace can read a public channel without joining it (NIC-1710). Read after
     // the members, so a channel made public while they were read still counts as public.
-    const { visibility } = await slackChannel(call)(channelId);
+    const { visibility, orgShared } = await slackChannel(call)(channelId);
     if (visibility === "public") {
       members.push({ account: { ...workspace, userId: "" }, kind: "anyone" });
+      // The org's other workspaces can open it too (NIC-1711): anyone of no workspace of ours.
+      if (orgShared) {
+        members.push({ account: { ...workspace, workspaceId: "", userId: "" }, kind: "anyone" });
+      }
     }
     for (const userId of new Set(ids)) {
       const account = { ...workspace, userId };
