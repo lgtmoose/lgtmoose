@@ -31,7 +31,8 @@ export interface WakeDeps {
 /**
  * How a wake-up ended for the message that woke the worker:
  * - `done`: every turn this wake-up ran is finished, and either the queue started nothing more or
- *   time ran short, and then either no turn was startable or a fresh wake-up was sent (`wakeAgain`).
+ *   time ran short, and then either no turn was startable or a fresh wake-up was sent
+ *   (`wakeAgain`).
  * - `again`: a turn failed (the queue retries it, or marks it failed when it is out of attempts),
  *   a turn's lease was lost, or time ran short with turns maybe startable and no fresh wake-up
  *   was sent. The waking message should come back later (SQS redelivers it), so the retry or the
