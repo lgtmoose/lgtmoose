@@ -48,7 +48,7 @@ const settings: WorkerSettings = {
   previewIntervalMs: 1000,
   previewSettleMs: 100,
   queue: { leaseSeconds: 60, maxAttempts: 2, retryAfterSeconds: 1, maxRunningPerWorkspace: 2 },
-  drive: { heartbeatMs: 5000, leaseMs: 60_000 },
+  heartbeatMs: 5000,
 };
 
 /** Slack as the turn sees it: a DM with the asker and the coworker, and the asker's question. */

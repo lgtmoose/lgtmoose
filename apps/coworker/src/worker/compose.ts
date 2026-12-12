@@ -70,7 +70,11 @@ export interface WorkerSettings {
   readonly previewIntervalMs: number;
   readonly previewSettleMs: number;
   readonly queue: QueueOptions;
-  readonly drive: DriveOptions;
+  /**
+   * The time between a running turn's heartbeats, in milliseconds: less than a third of the
+   * queue's lease. The worker counts the lease from `queue.leaseSeconds`, so the two can't differ.
+   */
+  readonly heartbeatMs: number;
 }
 
 /** Test seams: the parts that would reach Slack or the model provider. */
@@ -93,6 +97,9 @@ export interface ComposedWorker {
  * with the excluded tools left out; the model; the spend cap; and the turn queue. Nothing connects
  * until a turn runs.
  *
+ * Throws a RangeError when a turn's cost cap is more than the monthly cap, which would refuse
+ * every turn, or when `heartbeatMs` isn't under a third of the queue's lease.
+ *
  * The audience's `readable` reads nothing for now: every tool result is labelled for the asker
  * alone (`askerOnly`), so no label names a resource, and a resource no one is known to read goes
  * by DM.
@@ -102,6 +109,16 @@ export function composeWorker(
   settings: WorkerSettings,
   overrides: ComposeOverrides = {},
 ): ComposedWorker {
+  if (!(settings.caps.maxCostUsd <= settings.monthlyCapUsd)) {
+    throw new RangeError("caps.maxCostUsd must be no more than monthlyCapUsd");
+  }
+  const drive: DriveOptions = {
+    heartbeatMs: settings.heartbeatMs,
+    leaseMs: settings.queue.leaseSeconds * 1000,
+  };
+  if (!(drive.heartbeatMs > 0 && drive.heartbeatMs * 3 < drive.leaseMs)) {
+    throw new RangeError("heartbeatMs must be more than 0 and less than a third of the lease");
+  }
   const call =
     overrides.slackCall ??
     createSlackCall({ token: settings.slack.botToken, timeoutMs: settings.slack.timeoutMs });
@@ -155,7 +172,7 @@ export function composeWorker(
   return {
     leases: createTurnQueue(pool, settings.queue),
     run: (job, interrupt) => runChatTurn(job, turnDeps, interrupt),
-    drive: settings.drive,
+    drive,
     turnDeps,
   };
 }
