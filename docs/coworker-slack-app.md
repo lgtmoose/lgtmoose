@@ -1,6 +1,6 @@
 # The coworker's Slack app
 
-The coworker answers in Slack through a Slack app that you create in your own workspace. Create it from the manifest below: it has every scope, event and request URL the coworker uses, and nothing else.
+Create the coworker's Slack app in your workspace from this manifest. It holds every scope, event and request URL the coworker uses, and nothing else.
 
 Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack prints the URLs the app needs.
 
