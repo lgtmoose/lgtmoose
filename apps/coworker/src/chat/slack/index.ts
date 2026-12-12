@@ -34,10 +34,12 @@ export {
 } from "./verify.js";
 export { createSlackCall, SlackApiError, type SlackCall, type SlackWebOptions } from "./web.js";
 export { createSlackPoster } from "./poster.js";
+export { slackChannelState } from "./channels.js";
 export { createSlackUpload, sendFileByDm, type DirectFile, type SlackUpload } from "./files.js";
 export { createSlackThreadReader, type SlackThreadOptions } from "./thread.js";
 export {
   createSlackUsers,
+  slackAsker,
   slackMembers,
   slackProfile,
   type SlackMembersOptions,

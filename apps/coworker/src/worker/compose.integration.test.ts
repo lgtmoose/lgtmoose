@@ -52,8 +52,11 @@ const settings: WorkerSettings = {
   heartbeatMs: 5000,
 };
 
-/** Slack as the turn sees it: a DM with the asker and the coworker, and the asker's question. */
-function fakeSlack() {
+/**
+ * Slack as the turn sees it: a DM with the asker and the coworker, and the asker's question. With
+ * `guest` the asker is a guest; with `shared` the channel is shared with another workspace.
+ */
+function fakeSlack(options: { guest?: boolean; shared?: boolean } = {}) {
   const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
   const call = (async (method: string, args: Record<string, unknown>) => {
     calls.push({ method, args });
@@ -65,10 +68,13 @@ function fakeSlack() {
             id: args.user,
             team_id: "T1",
             is_bot: args.user === BOT,
+            is_restricted: options.guest === true && args.user === ASKER,
             is_email_confirmed: true,
             profile: { email: args.user === ASKER ? "ana@example.com" : undefined },
           },
         };
+      case "conversations.info":
+        return { ok: true, channel: { id: args.channel, is_ext_shared: options.shared === true } };
       case "conversations.replies":
         return { ok: true, messages: [{ ts: "100.1", user: ASKER, text: "Hi there" }] };
       case "conversations.members":
@@ -176,4 +182,42 @@ describe.skipIf(adminUrl === undefined)("the composed worker on Postgres", () =>
     expect(spend.rows).toHaveLength(1);
     expect(Number(spend.rows[0]?.cost_usd)).toBeCloseTo(0.0006, 6);
   });
+
+  it.each([
+    ["a guest", { guest: true }, "Sorry, I only answer staff here"],
+    ["a shared channel", { shared: true }, "Sorry, I don't answer in channels shared"],
+  ])(
+    "refuses %s before reading the thread or calling the model (NIC-1477)",
+    async (_, options, reply) => {
+      await pool.query("delete from coworker_turn_jobs");
+      await createPersonStore(pool).add({ email: "ana@example.com", name: "Ana" });
+      // Its own message, so the queue doesn't take it for the first test's.
+      const ts = `${String(300 + reply.length)}.1`;
+      await createTurnQueue(pool, settings.queue).enqueue(
+        { ...job, threadId: ts, messageId: ts },
+        `Ev-${ts}`,
+      );
+      const slack = fakeSlack(options);
+      let modelCalled = false;
+      const model = fakeModel("Hello Ana");
+      const stream = model.messages.stream;
+      model.messages.stream = ((...args: Parameters<typeof stream>) => {
+        modelCalled = true;
+        return stream(...args);
+      }) as typeof stream;
+      const worker = composeWorker(pool, settings, { slackCall: slack.call, modelClient: model });
+
+      await expect(
+        wakeWorker({ ...worker, remainingMs: () => 60_000, minRemainingMs: 1000 }),
+      ).resolves.toBe("done");
+
+      expect(modelCalled).toBe(false);
+      expect(slack.calls.map((c) => c.method)).not.toContain("conversations.replies");
+      const posted = slack.calls.filter((c) => c.method === "chat.postMessage");
+      expect(posted).toHaveLength(1);
+      expect(JSON.stringify(posted[0]?.args)).toContain(reply);
+      const jobs = await pool.query("select state from coworker_turn_jobs");
+      expect(jobs.rows).toEqual([{ state: "done" }]);
+    },
+  );
 });

@@ -1,4 +1,5 @@
 import type { ChannelMember } from "../../audience/index.js";
+import type { Asker } from "../admission.js";
 import type { ChatAccount, WorkspaceRef } from "../../contracts/index.js";
 import type { ChatProfile } from "../../identity/index.js";
 import { SlackApiError, type SlackCall } from "./web.js";
@@ -96,6 +97,20 @@ interface SlackUserJson {
 /** Whether the user belongs to this workspace. Missing `team_id` counts as another workspace. */
 function isHome(user: SlackUser, workspaceId: string): boolean {
   return !user.stranger && user.teamId === workspaceId;
+}
+
+/**
+ * The admission check's asker for Slack (NIC-1477): the user's own workspace, as Slack gives it,
+ * and whether they are a guest. A user Slack doesn't know, a stranger and one with no `team_id`
+ * get no workspace, so admission refuses them as from another workspace.
+ */
+export async function slackAsker(users: SlackUsers, userId: string): Promise<Asker> {
+  const user = await users.get(userId);
+  const workspaceId = user === undefined || user.stranger ? undefined : user.teamId;
+  return {
+    account: { platform: "slack", workspaceId: workspaceId ?? "", userId },
+    guest: user?.isGuest ?? false,
+  };
 }
 
 /**

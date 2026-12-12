@@ -1,11 +1,14 @@
 import type pg from "pg";
 
 import type { AudienceSource } from "../audience/index.js";
+import { admit } from "../chat/index.js";
 import {
   createSlackCall,
   createSlackPoster,
   createSlackThreadReader,
   createSlackUsers,
+  slackAsker,
+  slackChannelState,
   slackMembers,
   slackProfile,
   type SlackCall,
@@ -127,6 +130,7 @@ export function composeWorker(
     overrides.slackCall ??
     createSlackCall({ token: settings.slack.botToken, timeoutMs: settings.slack.timeoutMs });
   const users = createSlackUsers(call, { maxAgeMs: settings.slack.usersMaxAgeMs });
+  const channelState = slackChannelState(call);
   const people = createPersonStore(pool);
 
   const identity: IdentitySource = {
@@ -154,6 +158,13 @@ export function composeWorker(
   const pause = createPauseSwitch(pool);
   const turnDeps: TurnDeps = {
     paused: async () => (await pause.state()) !== undefined,
+    admission: async (job) => {
+      const [asker, channel] = await Promise.all([
+        slackAsker(users, job.userId),
+        channelState(job.channelId),
+      ]);
+      return admit({ platform: job.platform, workspaceId: job.workspaceId }, asker, channel);
+    },
     identity,
     audience,
     thread: createSlackThreadReader(call, {

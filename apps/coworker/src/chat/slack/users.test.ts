@@ -5,6 +5,7 @@ import { resolvePrincipal } from "../../identity/index.js";
 import {
   createSlackUsers,
   SlackApiError,
+  slackAsker,
   slackMembers,
   slackProfile,
   type SlackCall,
@@ -236,5 +237,34 @@ describe("slackMembers", () => {
       ["unmapped:slack:T1:B1", true, []],
     ]);
     expect(log.filter((entry) => entry.method === "users.info")).toHaveLength(3);
+  });
+});
+
+describe("slackAsker (NIC-1477)", () => {
+  it("gives admission the user's own workspace and whether they are a guest", async () => {
+    const users = createSlackUsers(slack().call, { maxAgeMs: 1000 });
+    const asker = (id: string) => slackAsker(users, id);
+    expect(await asker("U1")).toEqual({
+      account: { platform: "slack", workspaceId: "T1", userId: "U1" },
+      guest: false,
+    });
+    expect(await asker("U2")).toMatchObject({ guest: true });
+    expect(await asker("U3")).toMatchObject({ guest: true });
+    expect(await asker("E1")).toMatchObject({ account: { workspaceId: "T9" } });
+    // A stranger, a user with no team and one Slack doesn't know have no workspace.
+    for (const id of ["S1", "M1", "X9"]) {
+      expect(await asker(id), id).toEqual({
+        account: { platform: "slack", workspaceId: "", userId: id },
+        guest: false,
+      });
+    }
+  });
+
+  it("throws when Slack can't be read", async () => {
+    const failing = (async () => {
+      throw new SlackApiError("users.info", "ratelimited");
+    }) as SlackCall;
+    const users = createSlackUsers(failing, { maxAgeMs: 1000 });
+    await expect(slackAsker(users, "U1")).rejects.toThrow("ratelimited");
   });
 });
