@@ -81,6 +81,7 @@ import {
   type DsarDeletionService,
 } from "./dsar-deletion.js";
 import { handleByoCredentialsRoute, type ByoCredentialsService } from "./dashboard-byo.js";
+import { handleOnboardingRoute, type OnboardingService } from "./dashboard-onboarding.js";
 
 /**
  * The dashboard API (NIC-840), behind the dashboard's CloudFront distribution at `/api/*`, so the
@@ -141,6 +142,7 @@ export type TenantScopedDeps = Partial<
     | "exports"
     | "deletions"
     | "byoCredentials"
+    | "onboarding"
   >
 >;
 
@@ -198,6 +200,8 @@ export interface DashboardDeps {
   deletions?: DsarDeletionService;
   /** Owner-only Cloud BYO model credential management service (`NIC-1564`). */
   byoCredentials?: ByoCredentialsService;
+  /** Self-serve onboarding wizard API service (`NIC-1557`). */
+  onboarding?: OnboardingService;
   /** GitHub's web URL, for sign-in; github.com by default. */
   webUrl?: string;
   /**
@@ -347,7 +351,17 @@ const signInSchema = z.object({
   state: z.string().min(16),
   verifier: z.string().min(43),
   expiresAt: z.number(),
+  next: z.string().optional(),
 });
+
+const SAFE_NEXT_HASH = /^#\/[A-Za-z0-9/?=&_%-]{0,200}$/;
+
+function safeDashboardNext(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!SAFE_NEXT_HASH.test(trimmed) || trimmed.includes("//")) return undefined;
+  return trimmed;
+}
 
 const REPO_PARAM = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/;
 
@@ -373,16 +387,18 @@ async function currentSession(
   return session === undefined ? undefined : { hash, session };
 }
 
-async function login(deps: DashboardDeps): Promise<DashboardResponse> {
+async function login(deps: DashboardDeps, request?: DashboardRequest): Promise<DashboardResponse> {
   const client = await deps.oauthClient();
   if (client === undefined) return signedOut("not-configured");
   const origin = await deps.origin();
   const state = randomToken();
   const verifier = randomToken(48);
+  const next = safeDashboardNext(request?.query.next);
   const cookie = sign(await deps.signingKey(), {
     state,
     verifier,
     expiresAt: deps.now().getTime() + SIGN_IN_SECONDS * 1000,
+    ...(next === undefined ? {} : { next }),
   });
   return redirect(
     authorizeUrl({
@@ -869,7 +885,8 @@ async function callback(
         occurredAt: now,
       });
     }
-    return redirect("/", responseCookies);
+    const next = safeDashboardNext(signIn.data.next);
+    return redirect(next === undefined ? "/" : `/${next}`, responseCookies);
   } catch (error) {
     deps.log("dashboard sign-in failed", {
       error: error instanceof Error ? error.message : String(error),
@@ -1208,7 +1225,7 @@ export async function handleDashboardRequest(
   options?: DashboardHandlerOptions,
 ): Promise<DashboardResponse> {
   const route = `${request.method} ${request.path}`;
-  if (route === "GET /api/auth/login") return login(given);
+  if (route === "GET /api/auth/login") return login(given, request);
   if (route === `GET ${CALLBACK_PATH}`) return callback(given, request);
   // The CLI's GitHub token (NIC-1140): only the findings list and answers, never the session.
   // Authenticate the token via GitHub BEFORE tenant lookup and per-tenant rate limiting.
@@ -1247,12 +1264,17 @@ export async function handleDashboardRequest(
     given.tenantDeps === undefined
       ? { ...given, ...activeOrgs, tenantId }
       : { ...given, ...given.tenantDeps(tenantId), ...activeOrgs, tenantId };
+  let cachedShadow: boolean | undefined;
+  const getShadow = async () => {
+    cachedShadow ??= await effectiveShadow(scopedBase);
+    return cachedShadow;
+  };
   const deps: DashboardDeps =
     scopedBase.storeFor === undefined
       ? scopedBase
       : {
           ...scopedBase,
-          store: scopedBase.storeFor({ live: !(await effectiveShadow(scopedBase)), tenantId }),
+          store: scopedBase.storeFor({ live: !(await getShadow()), tenantId }),
         };
 
   if (route === "POST /api/tenant") {
@@ -1286,6 +1308,21 @@ export async function handleDashboardRequest(
     request.body,
   );
   if (byoReply !== undefined) return byoReply;
+
+  if (request.path === "/api/onboarding" || request.path.startsWith("/api/onboarding/")) {
+    const onboardingReply = await handleOnboardingRoute(
+      deps.onboarding,
+      {
+        session,
+        activeRole: tenantContext?.activeTenant.role,
+        shadow: await getShadow(),
+        body: request.body,
+      },
+      request.method,
+      request.path,
+    );
+    if (onboardingReply !== undefined) return onboardingReply;
+  }
 
   // Runtime settings (NIC-1408): read by members, changed by owners, as GitHub said at sign-in.
   if (isSettingsRequest(request)) {

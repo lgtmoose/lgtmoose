@@ -152,7 +152,7 @@ async function listSettings(deps: DashboardDeps, store: SettingsStore): Promise<
     priceWarnings: tierPriceWarnings(applied.config),
     settings: runtimeSettingKeys(file, { cloud }).map((key) => {
       const row = rows.find((stored) => stored.key === key);
-      const info = runtimeSettingInfo(key, file);
+      const info = runtimeSettingInfo(key, file, { cloud });
       return {
         key,
         value: settingAt(applied.config, key) ?? null,

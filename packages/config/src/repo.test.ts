@@ -185,4 +185,21 @@ labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "A
 `),
     ).toThrow(/unique/);
   });
+
+  it("applies defaultRulepacks when .lgtmoose.yaml omits rulepacks and lets explicit YAML override", () => {
+    expect(
+      parseRepoConfigYaml(undefined, { defaultRulepacks: ["generic", "security", "typescript"] })
+        .rulepacks,
+    ).toEqual(["generic", "security", "typescript"]);
+    expect(
+      parseRepoConfigYaml("skip: [dist/**]\n", {
+        defaultRulepacks: ["generic", "security", "react"],
+      }).rulepacks,
+    ).toEqual(["generic", "security", "react"]);
+    expect(
+      parseRepoConfigYaml("rulepacks: [generic, ci-cd]\n", {
+        defaultRulepacks: ["generic", "security", "react"],
+      }).rulepacks,
+    ).toEqual(["generic", "ci-cd"]);
+  });
 });

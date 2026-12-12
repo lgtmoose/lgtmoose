@@ -94,8 +94,11 @@ export function readRuntimeFile(env: Env, sections: readonly string[]): Record<s
   return sectionsOf(
     {
       budgets: readBudgets(env),
-      // Shadow mode is the safe side: only an explicit "false" posts to GitHub.
-      shadow: env.LGTMOOSE_SHADOW?.trim() !== "false",
+      // Shadow mode is the safe default for self-hosted ("true" unless "false"); Cloud installations
+      // post real PR comments immediately ("false" unless explicitly overridden to "true").
+      shadow: cloud
+        ? env.LGTMOOSE_SHADOW?.trim() === "true"
+        : env.LGTMOOSE_SHADOW?.trim() !== "false",
       maxReplyJudgements: number("LGTMOOSE_MAX_REPLY_JUDGEMENTS"),
       maxExplanations: number("LGTMOOSE_MAX_EXPLANATIONS"),
       commandHint: readCommandHint(env),
@@ -177,6 +180,9 @@ export function readRuntimeFileJson(env: Env): Record<string, unknown> {
   if (isCloudModeEnv(env)) {
     const refused = cloudRuntimeRefusal(file);
     if (refused !== undefined) throw new Error(refused);
+    if (file.shadow === undefined) {
+      return { ...file, shadow: false };
+    }
   }
   return file;
 }

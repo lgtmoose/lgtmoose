@@ -275,7 +275,7 @@ export function buildApp(
       databaseSecret: data.databaseSecret,
       databaseName: DATABASE_NAME,
       artifactBucket: data.artifactBucket,
-      ...(multiTenant ? { multiTenant: true } : {}),
+      ...(multiTenant ? { multiTenant: true, jobQueue: api.jobQueue } : {}),
       ...(data.artifactEncryptionKey === undefined
         ? {}
         : { artifactEncryptionKey: data.artifactEncryptionKey }),

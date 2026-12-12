@@ -1,6 +1,6 @@
-import { and, asc, eq, inArray, isNotNull, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
-import { tenantRepositories, tenants } from "./schema.js";
+import { pullRequestDispatches, pullRequests, tenantRepositories, tenants } from "./schema.js";
 import { withTenant } from "./tenant.js";
 import type { Database } from "./usage.js";
 
@@ -130,6 +130,7 @@ async function syncRepositoriesInTx(
             repo: row.repo,
             githubRepoId: row.githubRepoId,
             private: row.private,
+            enabled: true,
             updatedAt: at,
           })),
         )
@@ -138,6 +139,7 @@ async function syncRepositoriesInTx(
           set: {
             githubRepoId: sql`coalesce(excluded.github_repo_id, ${tenantRepositories.githubRepoId})`,
             private: sql`excluded.private`,
+            enabled: true,
             updatedAt: at,
           },
         });
@@ -302,6 +304,22 @@ export async function findTenantByInstallationId<
   return row;
 }
 
+/** Looks up a tenant row by tenant UUID. Returns undefined when missing or unreadable by caller role. */
+export async function findTenantById<
+  TQueryResult extends PgQueryResultHKT,
+  TSchema extends Record<string, unknown>,
+>(db: PgDatabase<TQueryResult, TSchema>, tenantId: string): Promise<TenantRow | undefined> {
+  const client = db as unknown as AnyPgDb;
+  try {
+    const [row] = await client.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+    return row;
+  } catch (error) {
+    const err = error as { code?: string; cause?: { code?: string } };
+    if ((err.code ?? err.cause?.code) === "42501") return undefined;
+    throw error;
+  }
+}
+
 /** Lists a tenant's repositories inside `withTenant(db, tenantId, ...)`, sorted by `repo`. */
 export async function listTenantRepositories<
   TQueryResult extends PgQueryResultHKT,
@@ -314,6 +332,133 @@ export async function listTenantRepositories<
       .where(eq(tenantRepositories.tenantId, tenantId))
       .orderBy(tenantRepositories.repo),
   );
+}
+
+/**
+ * Updates `enabled` flags on existing `tenant_repositories` rows inside `withTenant(db, tenantId)`.
+ * Never touches repositories that do not belong to `tenantId`. Returns the updated repository list.
+ */
+export async function setTenantRepositoriesEnabled<
+  TQueryResult extends PgQueryResultHKT,
+  TSchema extends Record<string, unknown>,
+>(
+  db: PgDatabase<TQueryResult, TSchema>,
+  tenantId: string,
+  updates: readonly { repo: string; enabled: boolean }[],
+  now: Date = new Date(),
+): Promise<TenantRepositoryRow[]> {
+  return withTenant(db as unknown as Database, tenantId, async (tx) => {
+    for (const update of updates) {
+      const normalized = normalizeRepo(update.repo);
+      if (normalized === "") continue;
+      await tx
+        .update(tenantRepositories)
+        .set({ enabled: update.enabled, updatedAt: now })
+        .where(
+          and(eq(tenantRepositories.tenantId, tenantId), eq(tenantRepositories.repo, normalized)),
+        );
+    }
+    return tx
+      .select()
+      .from(tenantRepositories)
+      .where(eq(tenantRepositories.tenantId, tenantId))
+      .orderBy(tenantRepositories.repo);
+  });
+}
+
+export interface TenantOpenPullRequest {
+  repo: string;
+  prNumber: number;
+  headSha: string;
+  author: string;
+  updatedAt: Date;
+}
+
+/**
+ * Lists open (unclosed, reviewable) pull requests already tracked in `pull_requests` for
+ * `tenantId` across `repos`, newest first.
+ */
+export async function listTenantOpenPullRequests<
+  TQueryResult extends PgQueryResultHKT,
+  TSchema extends Record<string, unknown>,
+>(
+  db: PgDatabase<TQueryResult, TSchema>,
+  tenantId: string,
+  repos: readonly string[],
+  limit = 20,
+): Promise<TenantOpenPullRequest[]> {
+  const normalized = [...new Set(repos.map(normalizeRepo).filter(Boolean))];
+  if (normalized.length === 0) return [];
+  const cap = Math.max(1, Math.min(100, limit));
+  try {
+    return await withTenant(db as unknown as Database, tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          repo: pullRequests.repo,
+          prNumber: pullRequests.number,
+          headSha: pullRequests.headSha,
+          author: pullRequests.author,
+          updatedAt: pullRequests.updatedAt,
+        })
+        .from(pullRequests)
+        .leftJoin(
+          pullRequestDispatches,
+          and(
+            eq(pullRequestDispatches.tenantId, tenantId),
+            sql`lower(${pullRequestDispatches.repo}) = lower(${pullRequests.repo})`,
+            eq(pullRequestDispatches.number, pullRequests.number),
+          ),
+        )
+        .where(
+          and(
+            eq(pullRequests.tenantId, tenantId),
+            inArray(sql`lower(${pullRequests.repo})`, normalized),
+            eq(pullRequests.outOfReview, false),
+            isNull(pullRequestDispatches.closedAt),
+          ),
+        )
+        .orderBy(desc(pullRequests.updatedAt))
+        .limit(cap);
+      return rows.map((row) => ({
+        repo: row.repo.toLowerCase(),
+        prNumber: row.prNumber,
+        headSha: row.headSha,
+        author: row.author,
+        updatedAt: row.updatedAt,
+      }));
+    });
+  } catch (error) {
+    // Self-hosted dashboard role has no SELECT on `pull_request_dispatches`: query `pull_requests` directly.
+    const err = error as { code?: string; cause?: { code?: string } };
+    if ((err.code ?? err.cause?.code) !== "42501") throw error;
+    return withTenant(db as unknown as Database, tenantId, async (tx) => {
+      const rows = await tx
+        .select({
+          repo: pullRequests.repo,
+          prNumber: pullRequests.number,
+          headSha: pullRequests.headSha,
+          author: pullRequests.author,
+          updatedAt: pullRequests.updatedAt,
+        })
+        .from(pullRequests)
+        .where(
+          and(
+            eq(pullRequests.tenantId, tenantId),
+            inArray(sql`lower(${pullRequests.repo})`, normalized),
+            eq(pullRequests.outOfReview, false),
+          ),
+        )
+        .orderBy(desc(pullRequests.updatedAt))
+        .limit(cap);
+      return rows.map((row) => ({
+        repo: row.repo.toLowerCase(),
+        prNumber: row.prNumber,
+        headSha: row.headSha,
+        author: row.author,
+        updatedAt: row.updatedAt,
+      }));
+    });
+  }
 }
 
 /** Tenant statuses allowed to run reviews, commands, and scheduled reconciliation. */
@@ -376,6 +521,7 @@ export async function resolveTenantForInstallation<
           and(
             eq(tenantRepositories.tenantId, tenant.id),
             eq(tenantRepositories.repo, normalizedRepo),
+            eq(tenantRepositories.enabled, true),
           ),
         )
         .limit(1);

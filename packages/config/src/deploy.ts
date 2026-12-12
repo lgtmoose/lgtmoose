@@ -1161,7 +1161,15 @@ export function withoutSchemaKey(raw: unknown): unknown {
 
 /** Validates a deploy config and fills defaults. Throws ConfigError naming each bad key. */
 export function parseDeployConfig(input: unknown, source = "lgtmoose.config.ts"): DeployConfig {
-  const result = deployConfigSchema.safeParse(input);
+  const effectiveInput =
+    typeof input === "object" &&
+    input !== null &&
+    !Array.isArray(input) &&
+    (input as Record<string, unknown>).profile === "cloud" &&
+    (input as Record<string, unknown>).shadow === undefined
+      ? { ...(input as Record<string, unknown>), shadow: false }
+      : input;
+  const result = deployConfigSchema.safeParse(effectiveInput);
   if (!result.success) {
     const error = toConfigError(source, result.error);
     if (typeof input === "object" && input !== null && !Array.isArray(input)) {

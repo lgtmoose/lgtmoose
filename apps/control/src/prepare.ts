@@ -2012,6 +2012,9 @@ export async function prepare(
           reviewed,
           resumed,
           hiddenThreads: new Set([...repliedThreads(replied), ...fixedIds, ...hidden]),
+          ...(deps.defaultRulepacks === undefined
+            ? {}
+            : { defaultRulepacks: deps.defaultRulepacks }),
         },
       );
     const planned = await review(recheckIds);

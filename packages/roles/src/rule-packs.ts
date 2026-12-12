@@ -26,6 +26,79 @@ export const PRIVATE_RULE_PACK_DIR = new URL("private/", RULE_PACK_DIR);
 /** Packs a repo's config can't turn off. */
 export const MANDATORY_RULE_PACKS = ["generic", "security"] as const;
 
+export interface BuiltinRulePackSummary {
+  id: string;
+  title: string;
+  description: string;
+  mandatory: boolean;
+}
+
+/**
+ * Built-in rule pack metadata catalog for onboarding & Lambda bundles without filesystem scans.
+ * A unit test verifies every non-private markdown pack in `RULE_PACK_DIR` matches this catalog.
+ */
+export const BUILTIN_RULE_PACK_CATALOG: readonly BuiltinRulePackSummary[] = [
+  {
+    id: "generic",
+    title: "Generic",
+    description: "Rules for any language and any repo. Always on.",
+    mandatory: true,
+  },
+  {
+    id: "security",
+    title: "Security",
+    description: "Security rules beyond the generic pack, for any language. Always on.",
+    mandatory: true,
+  },
+  {
+    id: "typescript",
+    title: "TypeScript",
+    description: "Rules for TypeScript and JavaScript code.",
+    mandatory: false,
+  },
+  {
+    id: "react",
+    title: "React",
+    description: "Rules for React components and hooks.",
+    mandatory: false,
+  },
+  {
+    id: "node-api",
+    title: "Node.js APIs",
+    description: "Rules for Node.js HTTP APIs, workers and database code.",
+    mandatory: false,
+  },
+  {
+    id: "ci-cd",
+    title: "CI and CD",
+    description: "Rules for CI workflows, build scripts and deployment config.",
+    mandatory: false,
+  },
+];
+
+const VALID_BUILTIN_PACK_IDS = new Set(BUILTIN_RULE_PACK_CATALOG.map((pack) => pack.id));
+
+/** Normalizes selected rule pack ids, preserving mandatory packs first and rejecting unknown ids. */
+export function normalizeSelectedRulePacks(
+  ids: readonly string[],
+): { ok: true; rulepacks: string[] } | { ok: false; unknown: string[] } {
+  const unknown: string[] = [];
+  const selected: string[] = [...MANDATORY_RULE_PACKS];
+  const seen = new Set<string>(selected);
+  for (const raw of ids) {
+    const id = raw.trim().toLowerCase();
+    if (!VALID_BUILTIN_PACK_IDS.has(id)) {
+      unknown.push(raw);
+      continue;
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      selected.push(id);
+    }
+  }
+  return unknown.length > 0 ? { ok: false, unknown } : { ok: true, rulepacks: selected };
+}
+
 /** Limits for repo packs, which come from repository content. */
 export const REPO_RULE_PACK_LIMITS = {
   /** Bytes in one pack file. A longer file is skipped, not cut: cut YAML doesn't parse. */

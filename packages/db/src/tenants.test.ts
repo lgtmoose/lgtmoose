@@ -291,4 +291,77 @@ describe("tenant lifecycle and repository sync store (NIC-1548)", () => {
     expect(activeList.some((row) => row.githubInstallationId === 7010)).toBe(false);
     expect(activeList.some((row) => row.githubInstallationId === 7012)).toBe(false);
   });
+
+  it("toggles tenant_repositories.enabled cleanly and enforces it in resolveTenantForInstallation", async () => {
+    const { setTenantRepositoriesEnabled, listTenantOpenPullRequests, findTenantById } =
+      await import("./tenants.js");
+    const { pullRequestDispatches, pullRequests } = await import("./schema.js");
+    const tenant = await upsertTenantFromInstallation(db, {
+      githubInstallationId: 7020,
+      login: "toggle-org",
+      accountType: "Organization",
+      repositories: [
+        { id: 201, fullName: "toggle-org/api", private: true },
+        { id: 202, fullName: "toggle-org/web", private: false },
+      ],
+    });
+    expect((await findTenantById(db, tenant.id))?.login).toBe("toggle-org");
+
+    const updated = await setTenantRepositoriesEnabled(db, tenant.id, [
+      { repo: "toggle-org/api", enabled: true },
+      { repo: "toggle-org/web", enabled: false },
+      // Cross-tenant/unknown repo update must be ignored cleanly.
+      { repo: "other-org/secret", enabled: false },
+    ]);
+    expect(updated.map((row) => ({ repo: row.repo, enabled: row.enabled }))).toEqual([
+      { repo: "toggle-org/api", enabled: true },
+      { repo: "toggle-org/web", enabled: false },
+    ]);
+
+    expect(
+      (
+        await resolveTenantForInstallation(db, {
+          githubInstallationId: 7020,
+          repo: "toggle-org/api",
+        })
+      ).allowed,
+    ).toBe(true);
+    expect(
+      await resolveTenantForInstallation(db, {
+        githubInstallationId: 7020,
+        repo: "toggle-org/web",
+      }),
+    ).toMatchObject({ allowed: false, reason: "repository_disabled" });
+
+    // Seed an open PR on api and a closed PR on api, verify listTenantOpenPullRequests skips closed & disabled repos.
+    await db.insert(pullRequests).values([
+      {
+        tenantId: tenant.id,
+        installationId: 7020,
+        repo: "toggle-org/api",
+        number: 11,
+        author: "alice",
+        headSha: "a".repeat(40),
+        baseSha: "0".repeat(40),
+      },
+      {
+        tenantId: tenant.id,
+        installationId: 7020,
+        repo: "toggle-org/api",
+        number: 12,
+        author: "bob",
+        headSha: "b".repeat(40),
+        baseSha: "0".repeat(40),
+      },
+    ]);
+    await db.insert(pullRequestDispatches).values({
+      tenantId: tenant.id,
+      repo: "toggle-org/api",
+      number: 12,
+      lastEventAt: new Date("2026-12-12T00:00:00Z"),
+      closedAt: new Date("2026-12-12T00:01:00Z"),
+    });
+    const open = await listTenantOpenPullRequests(db, tenant.id, ["toggle-org/api"]);
+    expect(open.map((p) => `${p.repo}#${p.prNumber}`)).toEqual(["toggle-org/api#11"]);
+  });
 });

@@ -2420,3 +2420,106 @@ td .badge {
 .byo-feedback--error {
   color: var(--blocking);
 }
+
+/* Cloud onboarding wizard (#/welcome, NIC-1557). */
+.welcome-checklist {
+  margin-bottom: var(--space-5);
+}
+
+.welcome-checklist__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.welcome-checklist__items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.welcome-step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.welcome-org {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.welcome-org__login {
+  display: block;
+  margin-bottom: var(--space-1);
+  font-size: 16px;
+}
+
+.welcome-defaults {
+  margin: 0;
+  padding-left: var(--space-5);
+  display: grid;
+  gap: var(--space-2);
+}
+
+.welcome-list {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.welcome-option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+
+.welcome-option input {
+  margin-top: 4px;
+}
+
+.welcome-option__label {
+  font: 600 14px/20px var(--font-mono);
+}
+
+.welcome-option__desc {
+  display: block;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.welcome-step__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.welcome-bootstraps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.welcome-bootstraps__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.welcome-sample-link {
+  margin: 0;
+}

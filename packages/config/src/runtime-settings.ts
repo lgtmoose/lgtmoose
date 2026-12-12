@@ -363,6 +363,9 @@ export function applyRuntimeSettings(
     if (refused !== undefined) return { success: false, message: refused };
   }
   let merged = asObject(file) ?? {};
+  if (options.cloud === true && merged.shadow === undefined) {
+    merged = { ...merged, shadow: false };
+  }
   const known = new Set<string>(runtimeSettingKeys(file));
   for (const [key, value] of Object.entries(overrides)) {
     if (known.has(key)) merged = withSetting(merged, key, value);
@@ -403,6 +406,7 @@ export function applyRuntimeSettingsTo(
 export function runtimeSettingInfo(
   key: RuntimeSettingKey,
   file?: unknown,
+  options: { cloud?: boolean } = {},
 ): {
   description?: string;
   default?: unknown;
@@ -413,9 +417,10 @@ export function runtimeSettingInfo(
     z.toJSONSchema(runtimeConfigSchema, { io: "input", unrepresentable: "any" }),
   );
   for (const part of key.split(".")) node = asObject(asObject(node?.properties)?.[part]);
+  const defaultValue = options.cloud === true && key === "shadow" ? false : node?.default;
   return {
     ...(typeof node?.description === "string" ? { description: node.description } : {}),
-    ...(node?.default === undefined ? {} : { default: node.default }),
+    ...(defaultValue === undefined ? {} : { default: defaultValue }),
   };
 }
 

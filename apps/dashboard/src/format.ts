@@ -3,6 +3,7 @@
 export type Route =
   /** The home page after sign-in (NIC-1502): a card per page, with what needs looking at. */
   | { page: "overview" }
+  | { page: "welcome" }
   | { page: "repos" }
   /** `pr` only with `repo`: one pull request's findings (NIC-1142). */
   | { page: "findings"; repo: string | undefined; pr?: number | undefined }
@@ -45,6 +46,21 @@ function pullNumber(value: string | null): number | undefined {
   return number <= MAX_PR_NUMBER ? number : undefined;
 }
 
+/** Normalizes `/welcome` or `/welcome/` path entries into `#/welcome` so Cloud redirects preserve the wizard route. */
+export function normalizeOnboardingPath(pathname: string, hash: string): string | undefined {
+  if (pathname !== "/welcome" && pathname !== "/welcome/") return undefined;
+  if (hash !== "" && hash !== "#" && hash !== "#/") return undefined;
+  return "#/welcome";
+}
+
+/** GitHub OAuth sign-in URL preserving `#/welcome` continuity when starting from the onboarding route. */
+export function signInHref(hash: string, pathname = ""): string {
+  const normalized = normalizeOnboardingPath(pathname, hash) ?? hash;
+  return parseRoute(normalized).page === "welcome"
+    ? "/api/auth/login?next=%23%2Fwelcome"
+    : "/api/auth/login";
+}
+
 /**
  * The page a location hash names, such as `#/findings?repo=acme/api`. No path, or `/`, is the
  * Overview; any other path it doesn't know (unless matched by a registered extension) is
@@ -60,6 +76,8 @@ export function parseRoute(hash: string, extensions: readonly RouteExtensionMatc
     case "":
     case "/":
       return { page: "overview" };
+    case "/welcome":
+      return { page: "welcome" };
     case "/repos":
       return { page: "repos" };
     case "/findings": {
@@ -102,6 +120,7 @@ export function routeHash(route: Route): string {
     return route.search === "" ? `#${normalized}` : `#${normalized}?${route.search}`;
   }
   if (
+    route.page === "welcome" ||
     route.page === "repos" ||
     route.page === "usage" ||
     route.page === "acceptance" ||

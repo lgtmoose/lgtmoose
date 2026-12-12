@@ -733,6 +733,8 @@ export interface PrepareOptions {
    * still count for duplicate checks.
    */
   hiddenThreads?: ReadonlySet<number>;
+  /** Org-level default rule pack IDs applied when `.lgtmoose.yaml` omits `rulepacks`. */
+  defaultRulepacks?: readonly string[];
 }
 
 /** What one batch's reviewer run returned. Findings are placed and checked in `finishReview`. */
@@ -804,11 +806,16 @@ async function blobAt(repo: Repo, sha: string, path: string): Promise<string | u
  * The repo config from the base commit, not the PR's head: a PR could otherwise change what is
  * skipped or how it's judged. Defaults when the base has no `.lgtmoose.yaml`.
  */
-async function baseConfig(repo: Repo, baseSha: string): Promise<RepoConfig> {
+async function baseConfig(
+  repo: Repo,
+  baseSha: string,
+  defaultRulepacks?: readonly string[],
+): Promise<RepoConfig> {
   const blob = await blobAt(repo, baseSha, ".lgtmoose.yaml");
-  if (blob === undefined) return parseRepoConfigYaml(undefined);
+  const options = defaultRulepacks === undefined ? {} : { defaultRulepacks };
+  if (blob === undefined) return parseRepoConfigYaml(undefined, options);
   const content = (await repo.readBlobs([blob])).get(blob);
-  return parseRepoConfigYaml(content?.toString("utf8"));
+  return parseRepoConfigYaml(content?.toString("utf8"), options);
 }
 
 /** The root `.gitattributes` from the base commit (NIC-1201), for `linguist-generated`. */
@@ -1055,7 +1062,7 @@ export async function prepareReview(
   options: PrepareOptions = {},
 ): Promise<PreparedReview> {
   const comments = await deps.github.comments(target, COMMENT_LIMIT);
-  const config = await baseConfig(repo, pr.baseSha);
+  const config = await baseConfig(repo, pr.baseSha, options.defaultRulepacks);
   // With records, each file is compared with its own last review: a file whose batch failed
   // keeps the commit it was last reviewed at, so what changed since then is still reviewed.
   const reviewed = new Map((options.reviewed ?? []).map((entry) => [entry.path, entry]));

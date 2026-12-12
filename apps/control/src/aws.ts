@@ -1528,10 +1528,12 @@ export async function awsControlDeps(
   });
   const db = drizzle({ client: pool });
   // Runtime settings (NIC-1408): read once, as the task starts, so a change applies to the next.
-  const runtime = runtimeWithOverrides(
-    options.runtimeFile,
-    await readSettingOverrides(db as unknown as Database, tenantId),
-  );
+  const overrides = await readSettingOverrides(db as unknown as Database, tenantId);
+  const runtime = runtimeWithOverrides(options.runtimeFile, overrides);
+  const rawRulepacks = overrides["onboarding.rulepacks"];
+  const defaultRulepacks = Array.isArray(rawRulepacks)
+    ? rawRulepacks.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+    : undefined;
   const bedrock = new BedrockRuntimeClient({});
   const embedder = await embedderFor(options.embeddings ?? { provider: "none" }, {
     bedrock: () => async (modelId, body) => {
@@ -1566,6 +1568,9 @@ export async function awsControlDeps(
       store,
       tokens: sfnTaskTokens(new SFNClient({})),
       shadow: runtime.shadow,
+      ...(defaultRulepacks === undefined || defaultRulepacks.length === 0
+        ? {}
+        : { defaultRulepacks }),
       embedder,
       ...(tickets === undefined ? {} : { tickets }),
       maxPendingLearnings: runtime.learnings.maxPendingPerAuthor,
@@ -1632,6 +1637,7 @@ export interface ControlParts {
   store: ControlDeps["store"];
   tokens: TaskTokens;
   shadow: boolean;
+  defaultRulepacks?: readonly string[];
   embedder: Parameters<typeof learningsRetriever>[1];
   tickets?: NonNullable<ControlDeps["tickets"]>;
   /** `learnings.maxPendingPerAuthor`; left out, the policy's default. */
@@ -1695,6 +1701,7 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
     tokens: parts.tokens,
     ...(parts.commandAliases === undefined ? {} : { commandAliases: parts.commandAliases }),
     shadow: parts.shadow,
+    ...(parts.defaultRulepacks === undefined ? {} : { defaultRulepacks: parts.defaultRulepacks }),
     ...(parts.firstShared === undefined ? {} : { firstShared: parts.firstShared }),
     ...(parts.providers === undefined ? {} : { providers: parts.providers }),
     async github(installationId) {

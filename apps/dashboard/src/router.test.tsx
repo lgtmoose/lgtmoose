@@ -583,4 +583,58 @@ describe("a change's message on the contributors page", () => {
     expect(nav.querySelector('a[href="#/settings"]')).toBeNull();
     expect(sent.map((req) => req.path)).not.toContain("/api/byo-credentials");
   });
+
+  it("normalizes /welcome to #/welcome, keeps OAuth next continuity when signed out, and renders Welcome in multiTenant mode", async () => {
+    window.history.replaceState(null, "", "/welcome");
+    stubApi({ "GET /api/me": { status: 401 } });
+    start();
+
+    const signInButton = await screen.findByRole("link", { name: "Sign in with GitHub" });
+    expect(signInButton.getAttribute("href")).toBe("/api/auth/login?next=%23%2Fwelcome");
+    expect(window.location.hash).toBe("#/welcome");
+
+    cleanup();
+    document.body.replaceChildren();
+    stubApi({
+      "GET /api/me": {
+        body: { ...ME, multiTenant: true, ownerOrgs: ["acme"], activeRole: "owner" },
+      },
+      "GET /api/onboarding": {
+        body: {
+          organization: {
+            tenantId: "11111111-1111-4111-8111-111111111111",
+            login: "acme",
+            status: "trial",
+            activeRole: "owner",
+          },
+          defaults: {
+            shadow: false,
+            incrementalReviews: true,
+            statusLabels: true,
+            commercialPool: true,
+            rulepacks: ["generic", "security"],
+          },
+          repositories: [{ repo: "acme/api", private: true, enabled: true }],
+          availableRulePacks: [
+            { id: "generic", title: "Generic", description: "Always on.", mandatory: true },
+          ],
+          selectedRulePacks: ["generic", "security"],
+          bootstrapAvailable: true,
+          bootstraps: [],
+          candidateOpenPulls: [],
+          checklist: {
+            orgConfirmed: true,
+            reposConfigured: true,
+            rulePacksConfigured: false,
+            bootstrapTriggered: false,
+            sampleReviewTriggered: false,
+          },
+        },
+      },
+    });
+    start();
+    expect(await screen.findByRole("heading", { name: "Welcome to LGTMoose Cloud" })).toBeTruthy();
+    expect(nav.querySelector('a[href="#/welcome"]')?.textContent).toBe("Welcome");
+    window.history.replaceState(null, "", "/");
+  });
 });

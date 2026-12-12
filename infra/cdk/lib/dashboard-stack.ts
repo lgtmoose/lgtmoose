@@ -18,6 +18,10 @@ import {
   AllowedMethods,
   CachePolicy,
   Distribution,
+  Function as CloudFrontFunction,
+  FunctionCode,
+  FunctionEventType,
+  FunctionRuntime,
   HeadersFrameOption,
   HeadersReferrerPolicy,
   HttpVersion,
@@ -37,6 +41,7 @@ import { BlockPublicAccess, Bucket, BucketEncryption, type IBucket } from "aws-c
 import type { AssetOptions } from "aws-cdk-lib/aws-s3-assets";
 import { BucketDeployment, Source } from "aws-cdk-lib/aws-s3-deployment";
 import { Secret, type ISecret } from "aws-cdk-lib/aws-secretsmanager";
+import type { IQueue } from "aws-cdk-lib/aws-sqs";
 import { StringParameter } from "aws-cdk-lib/aws-ssm";
 import type { Construct } from "constructs";
 import {
@@ -131,6 +136,8 @@ export interface DashboardStackProps extends StackProps {
   personalProvidersEnv?: string;
   /** Multi-tenant Cloud mode: scopes artifact bucket reads to `tenants/*` with KMS context. */
   multiTenant?: boolean;
+  /** Gateway FIFO job queue used only in multi-tenant Cloud mode for onboarding sample reviews. */
+  jobQueue?: IQueue;
   /** Customer-managed KMS key encrypting S3 artifacts when `multiTenant` is enabled. */
   artifactEncryptionKey?: IKey;
   /** Optional custom domain names for the CloudFront distribution (e.g. `["app.lgtmoose.dev"]`). */
@@ -211,6 +218,9 @@ export class DashboardStack extends Stack {
         ...(multiTenant && props.artifactEncryptionKey !== undefined
           ? { ARTIFACT_KMS_KEY_ID: props.artifactEncryptionKey.keyArn }
           : {}),
+        ...(multiTenant && props.jobQueue !== undefined
+          ? { JOB_QUEUE_URL: props.jobQueue.queueUrl }
+          : {}),
         ARTIFACT_BUCKET: props.artifactBucket.bucketName,
         // The spend caps, for the Usage page (NIC-1079).
         LGTMOOSE_BUDGETS: JSON.stringify(props.budgets ?? {}),
@@ -234,6 +244,9 @@ export class DashboardStack extends Stack {
     oauthSecret.grantRead(this.apiFunction);
     signingKey.grantRead(this.apiFunction);
     if (props.multiTenant === true) {
+      if (props.jobQueue !== undefined) {
+        props.jobQueue.grantSendMessages(this.apiFunction);
+      }
       const tenantPattern = (pattern: string) => `${TENANT_PREFIX}*/${pattern}`;
       this.apiFunction.addToRolePolicy(
         new PolicyStatement({
@@ -456,6 +469,22 @@ export class DashboardStack extends Stack {
       },
     });
 
+    const welcomePathFn = new CloudFrontFunction(this, "WelcomePathRewrite", {
+      comment: "Rewrites /welcome to /index.html for self-serve Cloud onboarding SPA entry.",
+      runtime: FunctionRuntime.JS_2_0,
+      code: FunctionCode.fromInline(
+        [
+          "function handler(event) {",
+          "  var req = event.request;",
+          '  if (req.uri === "/welcome" || req.uri === "/welcome/") {',
+          '    req.uri = "/index.html";',
+          "  }",
+          "  return req;",
+          "}",
+        ].join("\n"),
+      ),
+    });
+
     this.distribution = new Distribution(this, "Distribution", {
       comment: "LGTMoose dashboard",
       defaultRootObject: "index.html",
@@ -469,6 +498,12 @@ export class DashboardStack extends Stack {
         allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
         cachePolicy: CachePolicy.CACHING_OPTIMIZED,
         responseHeadersPolicy: headers,
+        functionAssociations: [
+          {
+            eventType: FunctionEventType.VIEWER_REQUEST,
+            function: welcomePathFn,
+          },
+        ],
       },
       additionalBehaviors: {
         "/api/*": {

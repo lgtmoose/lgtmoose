@@ -499,7 +499,24 @@ describe("access, command aliases and the batch stagger (NIC-1470)", () => {
       { MULTI_TENANT: "true", LGTMOOSE_RUNTIME_PROVIDERS: allowedRuntimeProviders },
       RUNTIME_READS.control,
     );
-    expect(runtimeWithOverrides(cloudFile, { shadow: false }, { cloud: true }).shadow).toBe(false);
+    expect(cloudFile.shadow).toBe(false);
+    expect(runtimeWithOverrides(cloudFile, {}, { cloud: true }).shadow).toBe(false);
+    expect(
+      runtimeWithOverrides(
+        readRuntimeFile(
+          {
+            MULTI_TENANT: "true",
+            LGTMOOSE_SHADOW: "true",
+            LGTMOOSE_RUNTIME_PROVIDERS: allowedRuntimeProviders,
+          },
+          RUNTIME_READS.control,
+        ),
+        {},
+        { cloud: true },
+      ).shadow,
+    ).toBe(true);
+    expect(readRuntimeFileJson({ MULTI_TENANT: "true" }).shadow).toBe(false);
+    expect(readRuntimeFileJson({}).shadow).toBeUndefined();
     expect(() =>
       runtimeWithOverrides(cloudFile, { "access.whenMissing": "notify" }, { cloud: true }),
     ).toThrow(/Cloud mode/);
