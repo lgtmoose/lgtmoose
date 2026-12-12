@@ -6,7 +6,7 @@ export interface ChannelState {
   readonly shared: boolean;
   /**
    * Paused until an admin allows the coworker there again (`/coworker allow`): the channel was made
-   * public after the coworker was asked there while it was private (NIC-1673). The worker sets it;
+   * public after the coworker was asked there while it was private and on (NIC-1673, NIC-1688). The worker sets it;
    * this only reads it.
    */
   readonly paused: boolean;
