@@ -54,3 +54,9 @@ export {
   type SlackUsersOptions,
   UnsupportedInstallError,
 } from "./users.js";
+export {
+  SLACK_APP_PATHS,
+  SLACK_EVENT_SCOPES,
+  SLACK_METHOD_SCOPES,
+  slackAppManifest,
+} from "./manifest.js";

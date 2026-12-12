@@ -230,6 +230,7 @@ describe("the coworker stack", () => {
       "GET /admin",
       "GET /admin/callback",
       "GET /admin/sign-in",
+      "GET /slack/manifest",
       "POST /admin/export",
       "POST /admin/pause",
       "POST /admin/resume",
@@ -241,6 +242,7 @@ describe("the coworker stack", () => {
     template.hasOutput("AdminPageUrl", Match.anyValue());
     template.hasOutput("AdminRedirectUrl", Match.anyValue());
     template.hasOutput("SlackEventsUrl", Match.anyValue());
+    template.hasOutput("SlackAppManifestUrl", Match.anyValue());
     template.hasOutput("SlackInteractionsUrl", Match.anyValue());
     template.hasOutput("SlackCommandsUrl", Match.anyValue());
     template.hasResourceProperties("AWS::Lambda::Function", {

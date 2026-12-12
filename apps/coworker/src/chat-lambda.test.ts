@@ -4,9 +4,11 @@ import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 
 import { ADMIN_ROUTES, SESSION_COOKIE, signInCookieName } from "./admin/index.js";
+import { slackAppManifest } from "./chat/slack/index.js";
 import {
   CHAT_ROUTES,
   createChatHandler,
+  MANIFEST_ROUTE,
   SIGNING_SECRET_MAX_AGE_MS,
   SIGNING_SECRET_READ_WAIT_MS,
   type ChatEndpointDeps,
@@ -131,6 +133,32 @@ describe("createChatHandler", () => {
     const handle = createChatHandler(all);
     expect(await handle(request(mention, { path: "/other" }))).toMatchObject({ statusCode: 404 });
     expect(await handle(request(mention, { method: "GET" }))).toMatchObject({ statusCode: 404 });
+    expect(reads).toEqual([]);
+  });
+
+  it("serves the Slack app manifest with its own URLs, reading no secret (NIC-1691)", async () => {
+    const { all, reads } = deps();
+    const handle = createChatHandler(all);
+    const get = (path: string, method = "GET") =>
+      handle({
+        rawPath: path,
+        requestContext: {
+          http: { method },
+          domainName: "abc123.execute-api.eu-west-1.amazonaws.com",
+        },
+        headers: {},
+        isBase64Encoded: false,
+      } as unknown as APIGatewayProxyEventV2);
+    const response = await get(MANIFEST_ROUTE);
+    expect(response).toMatchObject({
+      statusCode: 200,
+      headers: { "content-type": "application/json" },
+    });
+    expect(JSON.parse(String(response.body))).toEqual(
+      slackAppManifest("https://abc123.execute-api.eu-west-1.amazonaws.com"),
+    );
+    // Only GET: a POST there is a path the endpoint doesn't serve.
+    expect(await get(MANIFEST_ROUTE, "POST")).toMatchObject({ statusCode: 404 });
     expect(reads).toEqual([]);
   });
 

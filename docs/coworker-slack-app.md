@@ -2,13 +2,13 @@
 
 Create the coworker's Slack app in your workspace from this manifest. It holds every scope, event and request URL the coworker uses, and nothing else.
 
-Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack prints the URLs the app needs.
+Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack serves this manifest with its own URLs filled in.
 
 ## Create the app
 
-1. Find your stack's API URL. It is the start of the stack's `SlackEventsUrl` output, before `/slack/events`, for example `https://abc123.execute-api.us-east-1.amazonaws.com`.
-2. Copy the manifest below and replace `https://API_ID.execute-api.REGION.amazonaws.com` with your API URL everywhere it appears.
-3. Open [your Slack apps](https://api.slack.com/apps), choose **Create New App**, then **From a manifest**, and pick the workspace. Paste the manifest and create the app.
+1. Open the URL in the stack's `SlackAppManifestUrl` output in a browser. It shows the manifest below, with your stack's API URL in place of `https://API_ID.execute-api.REGION.amazonaws.com`.
+2. Copy that JSON.
+3. Open [your Slack apps](https://api.slack.com/apps), choose **Create New App**, then **From a manifest**, and pick the workspace. Paste the JSON and create the app.
 4. Install the app in that one workspace. An Enterprise Grid org-wide install isn't supported.
 5. Put the app's credentials in the chat secret, the secret described "LGTMoose coworker: the chat app's credentials". The stack creates it with a placeholder; replace the whole value with JSON in this shape, with `anthropicApiKey` only when `coworker.model.provider` is `anthropic`, and one `sources` entry for each `coworker.sources` source:
 

@@ -67,6 +67,8 @@ const SLACK_ROUTES = {
   interactions: "/slack/interactions",
   commands: "/slack/commands",
 } as const;
+/** Where the chat endpoint serves the Slack app's manifest (`MANIFEST_ROUTE` in chat-lambda.ts). */
+const SLACK_MANIFEST_ROUTE = "/slack/manifest";
 /**
  * The worker's own metrics (`METRICS_NAMESPACE` and `METRIC_NAMES` in
  * apps/coworker/src/metrics/emf.ts), with the dimension `Function`, the worker's name.
@@ -499,6 +501,8 @@ export class CoworkerStack extends Stack {
     for (const path of Object.values(SLACK_ROUTES)) {
       api.addRoutes({ path, methods: [HttpMethod.POST], integration });
     }
+    // The Slack app's manifest (NIC-1691), with this API's URLs, for creating the app.
+    api.addRoutes({ path: SLACK_MANIFEST_ROUTE, methods: [HttpMethod.GET], integration });
     // The admin page (NIC-1636): sign-in with Slack, then only `coworker.admins` get a session.
     for (const path of [ADMIN_ROUTES.page, ADMIN_ROUTES.signIn, ADMIN_ROUTES.callback]) {
       api.addRoutes({ path, methods: [HttpMethod.GET], integration });
@@ -511,6 +515,10 @@ export class CoworkerStack extends Stack {
     ]) {
       api.addRoutes({ path, methods: [HttpMethod.POST], integration });
     }
+    new CfnOutput(this, "SlackAppManifestUrl", {
+      value: `${api.apiEndpoint}${SLACK_MANIFEST_ROUTE}`,
+      description: "Open it and paste the JSON into Slack's Create an app from a manifest.",
+    });
     new CfnOutput(this, "SlackEventsUrl", {
       value: `${api.apiEndpoint}${SLACK_ROUTES.events}`,
       description: "The Slack app's Event Subscriptions request URL.",
