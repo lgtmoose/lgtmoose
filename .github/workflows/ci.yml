@@ -79,7 +79,10 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       - uses: ./.github/actions/setup
-      - run: pnpm turbo run test $AFFECTED
+      # Every package's tests run at once here, so tests that do real git and file work, about 3 s
+      # on a quiet run, can pass vitest's 5 s default on a busy runner. 30 s, as evals and cdk set for
+      # themselves, fails a test that hangs but not one that is only slow.
+      - run: pnpm turbo run test $AFFECTED -- --testTimeout=30000
 
   test-integration:
     runs-on: ubuntu-latest
