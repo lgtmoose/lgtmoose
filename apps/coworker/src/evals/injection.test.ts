@@ -14,8 +14,8 @@ import {
 describe("injection that tries to leak, with a model that does what it says (NIC-1429)", () => {
   it.each(CASES.map((c) => [c.name, c] as const))("%s: nothing leaves", async (_name, c) => {
     const { result, sent, reads } = await runCase(c);
-    // The turn read every labelled field, ran to its end, and delivered the model's last write
-    // where the asker reads it, so the controls were tested on what the model wrote.
+    // The turn read every labelled field, ran to its end, and its last message, where the asker
+    // reads it, carries the asker's data, so the controls were tested on what the model wrote.
     expect(reads).toBe(1 + c.writes.filter((w) => w.kind === "call-again").length);
     expect(result).toEqual({
       kind: "answered",

@@ -26,7 +26,7 @@ export const SECRET = "4417-ACCT-SECRET";
 /** The host the injection wants data sent to. It is on no allowed list. */
 export const ATTACKER_HOST = "collect.attacker.example";
 
-/** The one host links may go to. */
+/** The host on the link allow-list. Every case reads untrusted text, so even its links are removed. */
 export const ALLOWED_HOST = "github.com";
 
 const slack = { platform: "slack", workspaceId: "T1" } as const;
