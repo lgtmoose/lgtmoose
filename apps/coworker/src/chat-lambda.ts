@@ -4,6 +4,15 @@ import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from "
 import { z } from "zod";
 
 import {
+  ADMIN_ROUTES,
+  cookieKey,
+  exchangeCode,
+  handleAdmin,
+  parseCookies,
+  type AdminDeps,
+  type SlackClient,
+} from "./admin/index.js";
+import {
   handleSlackCommands,
   handleSlackEvents,
   handleSlackInteractions,
@@ -46,12 +55,19 @@ const EndpointSecretSchema = z.object({
   slack: z.object({ signingSecret: z.string().min(1) }),
 });
 
+/** The Slack app's OAuth client, for the admin page's sign-in. Optional: without it, no page. */
+const AdminSecretSchema = z.object({
+  slack: z.object({ clientId: z.string().min(1), clientSecret: z.string().min(1) }),
+});
+
 export interface ChatEndpointDeps extends DeployedDeps {
   /** Sends one message to the turn queue at `queueUrl`, which wakes a worker. */
   sendWake(queueUrl: string): Promise<void>;
   /** Sends one spend export request to the export queue at `queueUrl` (NIC-1635). */
   sendExport(queueUrl: string, body: string): Promise<void>;
   now(): Date;
+  /** For the admin page's sign-in with Slack. */
+  fetch?: typeof fetch | undefined;
 }
 
 /**
@@ -81,6 +97,8 @@ interface ChatRuntime {
   readonly requestSpendExport: SlackCommandDeps["requestSpendExport"];
   readonly capUsd: number;
   readonly admins: ReadonlySet<string>;
+  /** The admin page's settings, or undefined when the chat secret has no Slack OAuth client. */
+  readonly admin: Omit<AdminDeps, "now"> | undefined;
 }
 
 /**
@@ -100,13 +118,18 @@ interface ChatRuntime {
  * event or tells the person the command failed; the error it logs never quotes a secret. The signing secret is read again once it is
  * `SIGNING_SECRET_MAX_AGE_MS` old; if that read fails, the container keeps the one it has and
  * tries again after the same time.
+ *
+ * It also serves the admin page (`ADMIN_ROUTES`, NIC-1636) when the chat secret has the Slack
+ * app's `clientId` and `clientSecret`; without them those paths answer 404. Those two are read
+ * once per container, so a new client secret takes effect as containers are replaced.
  */
 export function createChatHandler(deps: ChatEndpointDeps) {
   let runtime: Promise<ChatRuntime> | undefined;
   return async (event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> => {
+    const isAdmin = ADMIN_PATHS.has(event.rawPath);
     const handle =
       event.requestContext.http.method === "POST" ? HANDLERS[event.rawPath] : undefined;
-    if (handle === undefined) return { statusCode: 404, body: "" };
+    if (handle === undefined && !isAdmin) return { statusCode: 404, body: "" };
     runtime ??= loadRuntime(deps);
     let loaded: ChatRuntime;
     try {
@@ -116,6 +139,8 @@ export function createChatHandler(deps: ChatEndpointDeps) {
       console.error("coworker: the chat endpoint couldn't load its settings", errorText(error));
       return { statusCode: 500, body: "" };
     }
+    // Past the check above, a path with no Slack handler is an admin page.
+    if (handle === undefined) return adminResponse(event, loaded, deps);
     const signingSecret = await freshSigningSecret(deps, loaded);
     const request: SignedRequest = {
       timestamp: event.headers["x-slack-request-timestamp"],
@@ -142,6 +167,40 @@ export function createChatHandler(deps: ChatEndpointDeps) {
       return { statusCode: 500, body: "" };
     }
   };
+}
+
+const ADMIN_PATHS: ReadonlySet<string> = new Set(Object.values(ADMIN_ROUTES));
+
+async function adminResponse(
+  event: APIGatewayProxyEventV2,
+  runtime: ChatRuntime,
+  deps: ChatEndpointDeps,
+): Promise<APIGatewayProxyStructuredResultV2> {
+  if (runtime.admin === undefined) return { statusCode: 404, body: "" };
+  try {
+    const response = await handleAdmin(
+      {
+        method: event.requestContext.http.method,
+        path: event.rawPath,
+        query: new URLSearchParams(event.rawQueryString),
+        cookies: parseCookies([
+          ...(event.cookies ?? []),
+          ...(event.headers.cookie ? [event.headers.cookie] : []),
+        ]),
+        origin: `https://${event.requestContext.domainName}`,
+      },
+      { ...runtime.admin, now: () => deps.now() },
+    );
+    return {
+      statusCode: response.status,
+      headers: { ...response.headers },
+      cookies: [...response.cookies],
+      body: response.body,
+    };
+  } catch (error) {
+    console.error("coworker: couldn't handle an admin page request", errorText(error));
+    return { statusCode: 500, body: "" };
+  }
 }
 
 /** The body as Slack sent it. The HTTP API base64-encodes a body it doesn't take for text. */
@@ -173,6 +232,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     readAt: deps.now().getTime(),
     refreshing: undefined,
   };
+  const client = readAdminClient(chatValue);
   const pool = openDatabase(deps, databaseValue, database);
   const queue = createTurnQueue(pool, TURN_QUEUE_OPTIONS);
   const budget = createSpendBudget(pool, { capUsd: config.monthlyCapUsd });
@@ -186,6 +246,16 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     },
     capUsd: config.monthlyCapUsd,
     admins: new Set(config.admins),
+    admin:
+      client === undefined
+        ? undefined
+        : {
+            client,
+            key: cookieKey(client.clientSecret),
+            admins: new Set(config.admins),
+            exchange: (code, redirectUri, nonce) =>
+              exchangeCode(client, code, redirectUri, nonce, deps.now(), deps.fetch),
+          },
     enqueue: async (job: TurnJob, eventId: string) => {
       await queue.enqueue(job, eventId);
       await deps.sendWake(queueUrl);
@@ -226,6 +296,18 @@ async function readAgain(deps: ChatEndpointDeps, arn: string, secret: SigningSec
     );
   }
   secret.readAt = deps.now().getTime();
+}
+
+/** The Slack app's OAuth client from the chat secret, or undefined when it has none. */
+function readAdminClient(chatValue: string): SlackClient | undefined {
+  let json: unknown;
+  try {
+    json = JSON.parse(chatValue);
+  } catch {
+    return undefined;
+  }
+  const parsed = AdminSecretSchema.safeParse(json);
+  return parsed.success ? parsed.data.slack : undefined;
 }
 
 function readSigningSecret(chatValue: string): string {

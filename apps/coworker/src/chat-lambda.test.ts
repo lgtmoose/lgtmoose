@@ -3,6 +3,7 @@ import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 
+import { ADMIN_ROUTES, SESSION_COOKIE, SIGN_IN_COOKIE } from "./admin/index.js";
 import {
   CHAT_ROUTES,
   createChatHandler,
@@ -364,6 +365,92 @@ describe("createChatHandler", () => {
       expect(chatReads()).toBe(2);
       expect(JSON.stringify(error.mock.calls)).not.toContain("secret-value");
       error.mockRestore();
+    });
+  });
+
+  describe("the admin page (NIC-1636)", () => {
+    const withClient = {
+      "arn:chat": JSON.stringify({
+        slack: { signingSecret, clientId: "client-id", clientSecret: "client-secret" },
+      }),
+    };
+
+    function page(path: string, query = "", cookies: string[] = []): APIGatewayProxyEventV2 {
+      return {
+        rawPath: path,
+        rawQueryString: query,
+        requestContext: { http: { method: "GET" }, domainName: "chat.example.com" },
+        headers: {},
+        cookies,
+        isBase64Encoded: false,
+      } as unknown as APIGatewayProxyEventV2;
+    }
+
+    function cookie(cookies: string[] | undefined, name: string): string {
+      const found = (cookies ?? []).find((value) => value.startsWith(`${name}=`))!;
+      return found.split(";")[0]!;
+    }
+
+    it("answers 404 when the chat secret has no Slack OAuth client", async () => {
+      const { all } = deps();
+      const handle = createChatHandler(all);
+      expect(await handle(page(ADMIN_ROUTES.page))).toMatchObject({ statusCode: 404 });
+    });
+
+    it("signs a listed admin in with Slack and shows the page", async () => {
+      const { all } = deps(withClient);
+      const claims = (nonce: string) => ({
+        iss: "https://slack.com",
+        aud: "client-id",
+        exp: now.getTime() / 1000 + 300,
+        nonce,
+        "https://slack.com/user_id": "U0ADMIN",
+        "https://slack.com/team_id": "T1",
+      });
+      let nonce = "";
+      all.fetch = vi.fn(async () => {
+        const payload = Buffer.from(JSON.stringify(claims(nonce))).toString("base64url");
+        return new Response(JSON.stringify({ ok: true, id_token: `h.${payload}.s` }));
+      });
+      const handle = createChatHandler(all);
+
+      const unsigned = await handle(page(ADMIN_ROUTES.page));
+      expect(unsigned).toMatchObject({
+        statusCode: 302,
+        headers: { location: ADMIN_ROUTES.signIn },
+      });
+
+      const started = await handle(page(ADMIN_ROUTES.signIn));
+      const slack = new URL(started.headers!.location as string);
+      expect(slack.searchParams.get("redirect_uri")).toBe(
+        "https://chat.example.com/admin/callback",
+      );
+      nonce = slack.searchParams.get("nonce")!;
+      const state = slack.searchParams.get("state")!;
+
+      const back = await handle(
+        page(ADMIN_ROUTES.callback, `code=the-code&state=${state}`, [
+          cookie(started.cookies, SIGN_IN_COOKIE),
+        ]),
+      );
+      expect(back).toMatchObject({ statusCode: 302, headers: { location: ADMIN_ROUTES.page } });
+
+      const shown = await handle(
+        page(ADMIN_ROUTES.page, "", [cookie(back.cookies, SESSION_COOKIE)]),
+      );
+      expect(shown.statusCode).toBe(200);
+      expect(shown.body).toContain("U0ADMIN");
+      expect(shown.headers).toMatchObject({ "content-type": "text/html; charset=utf-8" });
+    });
+
+    it("still verifies Slack's requests when the secret has an OAuth client", async () => {
+      const { all, wakes } = deps(withClient);
+      const handle = createChatHandler(all);
+      expect(await handle(request(mention))).toMatchObject({ statusCode: 200 });
+      expect(wakes).toHaveLength(1);
+      expect(await handle(request(mention, { key: "another-secret" }))).toMatchObject({
+        statusCode: 401,
+      });
     });
   });
 });
