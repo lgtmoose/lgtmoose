@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { SlackApiError, slackChannelState, type SlackCall } from "./index.js";
+import { SlackApiError, slackChannel, type SlackCall } from "./index.js";
 
 function slack(channel: Record<string, unknown> | Error) {
   const log: Array<{ method: string; body: Record<string, unknown> }> = [];
@@ -12,12 +12,12 @@ function slack(channel: Record<string, unknown> | Error) {
   return { call, log };
 }
 
-describe("slackChannelState (NIC-1477)", () => {
-  it("reads the channel each time, so sharing it counts from the next question", async () => {
+describe("slackChannel (NIC-1477, NIC-1673)", () => {
+  it("reads the channel each time, so a change counts from the next question", async () => {
     const { call, log } = slack({ id: "C1", is_ext_shared: true });
-    const state = slackChannelState(call);
-    expect(await state("C1")).toEqual({ shared: true, paused: false });
-    await state("C1");
+    const read = slackChannel(call);
+    expect(await read("C1")).toEqual({ shared: true, visibility: "public" });
+    await read("C1");
     expect(log).toEqual([
       { method: "conversations.info", body: { channel: "C1" } },
       { method: "conversations.info", body: { channel: "C1" } },
@@ -25,8 +25,8 @@ describe("slackChannelState (NIC-1477)", () => {
   });
 
   it("counts a channel invited to Slack Connect as shared", async () => {
-    const state = slackChannelState(slack({ is_pending_ext_shared: true }).call);
-    expect(await state("C1")).toEqual({ shared: true, paused: false });
+    const read = slackChannel(slack({ is_pending_ext_shared: true }).call);
+    expect(await read("C1")).toMatchObject({ shared: true });
   });
 
   it("leaves a channel of this workspace alone, an org-shared one too", async () => {
@@ -35,15 +35,26 @@ describe("slackChannelState (NIC-1477)", () => {
       { is_shared: true, is_org_shared: true },
       {},
     ]) {
-      const state = slackChannelState(slack(channel).call);
-      expect(await state("C1")).toEqual({ shared: false, paused: false });
+      const read = slackChannel(slack(channel).call);
+      expect(await read("C1")).toMatchObject({ shared: false });
+    }
+  });
+
+  it("tells public and private channels from DMs and group DMs", async () => {
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ is_private: false }, "public"],
+      [{ is_private: true }, "private"],
+      [{ is_im: true }, "direct"],
+      [{ is_mpim: true, is_private: true }, "direct"],
+    ];
+    for (const [channel, visibility] of cases) {
+      const read = slackChannel(slack(channel).call);
+      expect(await read("C1"), JSON.stringify(channel)).toMatchObject({ visibility });
     }
   });
 
   it("throws when the channel can't be read", async () => {
-    const state = slackChannelState(
-      slack(new SlackApiError("conversations.info", "missing_scope")).call,
-    );
-    await expect(state("C1")).rejects.toThrow("missing_scope");
+    const read = slackChannel(slack(new SlackApiError("conversations.info", "missing_scope")).call);
+    await expect(read("C1")).rejects.toThrow("missing_scope");
   });
 });

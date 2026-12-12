@@ -18,6 +18,9 @@ export {
   ALREADY_PAUSED_TEXT,
   RESUMED_TEXT,
   NOT_PAUSED_TEXT,
+  ALLOW_REFUSED_TEXT,
+  ALLOWED_TEXT,
+  NOT_CHANNEL_PAUSED_TEXT,
   type SlackCommandDeps,
 } from "./commands.js";
 export {
@@ -34,7 +37,7 @@ export {
 } from "./verify.js";
 export { createSlackCall, SlackApiError, type SlackCall, type SlackWebOptions } from "./web.js";
 export { createSlackPoster } from "./poster.js";
-export { slackChannelState } from "./channels.js";
+export { slackChannel, type SlackChannel } from "./channels.js";
 export { createSlackUpload, sendFileByDm, type DirectFile, type SlackUpload } from "./files.js";
 export { createSlackThreadReader, type SlackThreadOptions } from "./thread.js";
 export {

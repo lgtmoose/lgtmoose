@@ -32,7 +32,12 @@ import {
 } from "./deployed.js";
 import type { SpendExportRequest } from "./export-lambda.js";
 import { createSpendBudget } from "./model/index.js";
-import { announcingSwitch, createPauseSwitch, createSwitchAnnouncer } from "./pause/index.js";
+import {
+  announcingSwitch,
+  createChannelPauses,
+  createPauseSwitch,
+  createSwitchAnnouncer,
+} from "./pause/index.js";
 import { createTurnQueue } from "./queue/index.js";
 import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
@@ -108,6 +113,7 @@ interface ChatRuntime {
   readonly spendReport: SlackCommandDeps["spendReport"];
   readonly requestSpendExport: SlackCommandDeps["requestSpendExport"];
   readonly pauseSwitch: SlackCommandDeps["pauseSwitch"];
+  readonly channelPauses: SlackCommandDeps["channelPauses"];
   readonly capUsd: number;
   readonly admins: ReadonlySet<string>;
   /** The admin page's settings, or undefined when the chat secret has no Slack OAuth client. */
@@ -120,7 +126,8 @@ interface ChatRuntime {
  * `handleSlackInteractions`, `handleSlackCommands`). A command (`/coworker spend`, NIC-1633) only
  * reads the month's spend and answers, or, for `/coworker spend csv`, puts a request on the export
  * queue (NIC-1635), or, for `/coworker pause` and `/coworker resume`, turns the kill switch on or
- * off (NIC-1661); it queues no turn. A change to the switch, from a command or the admin page, is
+ * off (NIC-1661), or, for `/coworker allow`, lifts the pause on a channel made public (NIC-1673);
+ * it queues no turn. A change to the switch, from a command or the admin page, is
  * logged and posted to `coworker.alertChannel` with the chat secret's bot token, waiting at most
  * `SWITCH_ANNOUNCE_TIMEOUT_MS` (NIC-1666). An event or a click puts the job on the
  * turn queue in Postgres and sends a message to the SQS turn queue to wake a worker.
@@ -171,6 +178,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         spendReport: loaded.spendReport,
         requestSpendExport: loaded.requestSpendExport,
         pauseSwitch: loaded.pauseSwitch,
+        channelPauses: loaded.channelPauses,
         capUsd: loaded.capUsd,
         admins: loaded.admins,
       });
@@ -278,6 +286,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     spendReport: () => budget.report(),
     requestSpendExport,
     pauseSwitch,
+    channelPauses: createChannelPauses(pool),
     capUsd: config.monthlyCapUsd,
     admins: new Set(config.admins),
     admin:

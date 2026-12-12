@@ -1,28 +1,44 @@
-import type { ChannelState } from "../admission.js";
+import type { ChannelVisibility } from "../../pause/index.js";
 import type { SlackCall } from "./web.js";
 
 /** The parts of Slack's `conversations.info` channel that admission reads. */
 interface SlackChannelJson {
   readonly is_ext_shared?: unknown;
   readonly is_pending_ext_shared?: unknown;
+  readonly is_private?: unknown;
+  readonly is_im?: unknown;
+  readonly is_mpim?: unknown;
+}
+
+/** A channel as admission needs it from Slack. */
+export interface SlackChannel {
+  /** Shared with another workspace (Slack Connect), or invited to be. */
+  readonly shared: boolean;
+  /** A DM or group DM is `direct`; otherwise public or private. */
+  readonly visibility: ChannelVisibility;
 }
 
 /**
- * The admission check's channel for Slack (NIC-1477), read with `conversations.info` for each
- * turn, so a channel shared with another workspace (Slack Connect), or invited to be, is refused
- * from its next question. It needs the app's `channels:read`, `groups:read`, `im:read` and
- * `mpim:read` scopes. Any failed request throws, and the turn fails closed. No channel is paused
- * yet: a per-channel pause comes with NIC-1673.
+ * Reads a channel for admission (NIC-1477, NIC-1673) with `conversations.info`, on every question,
+ * so a channel shared with another workspace (Slack Connect), or invited to be, is refused from
+ * its next question, and one made public is seen as public. It needs the app's `channels:read`,
+ * `groups:read`, `im:read` and `mpim:read` scopes. Any failed request throws, and the turn fails
+ * closed.
  */
-export function slackChannelState(call: SlackCall) {
-  return async (channelId: string): Promise<ChannelState> => {
+export function slackChannel(call: SlackCall) {
+  return async (channelId: string): Promise<SlackChannel> => {
     const answer = await call<{ channel?: SlackChannelJson }>("conversations.info", {
       channel: channelId,
     });
     const channel = answer.channel ?? {};
     return {
       shared: channel.is_ext_shared === true || channel.is_pending_ext_shared === true,
-      paused: false,
+      visibility: visibilityOf(channel),
     };
   };
+}
+
+function visibilityOf(channel: SlackChannelJson): ChannelVisibility {
+  if (channel.is_im === true || channel.is_mpim === true) return "direct";
+  return channel.is_private === true ? "private" : "public";
 }
