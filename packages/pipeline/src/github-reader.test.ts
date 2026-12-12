@@ -104,6 +104,26 @@ describe("githubPullReader", () => {
     expect((await githubPullReader(get).pull(target)).labels).toEqual(["bug", "lgtmoose:review"]);
   });
 
+  it("reads how many lines the PR changes, when GitHub says (NIC-1643)", async () => {
+    const pr = {
+      title: "Fix",
+      body: "",
+      state: "open",
+      user: { login: "dev" },
+      head: { sha: SHA_A, ref: "feature" },
+      base: { sha: SHA_B, ref: "main" },
+    };
+    const read = async (fields: object) =>
+      (
+        await githubPullReader(
+          fakeGet({ "/repos/acme/shop/pulls/7": { ...pr, ...fields } }).get,
+        ).pull(target)
+      ).changedLines;
+    expect(await read({ additions: 300, deletions: 120 })).toBe(420);
+    expect(await read({ additions: 300 })).toBeUndefined();
+    expect(await read({})).toBeUndefined();
+  });
+
   it("reads a file at a commit, and nothing when there's none", async () => {
     const calls: string[] = [];
     const get: GitHubGet = async (path) => {

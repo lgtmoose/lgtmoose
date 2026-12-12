@@ -327,7 +327,7 @@ export const reviewRuns = pgTable(
     decisionNits: integer("decision_nits"),
     /**
      * What kept the decision from approving, apart from findings: `incomplete`,
-     * `prompt_injection` or `approve_disabled`. Empty when nothing did; null when not kept.
+     * `prompt_injection`, `approve_disabled` or `full_review_required` (NIC-1643). Empty when nothing did; null when not kept.
      */
     decisionHolds: text("decision_holds").array(),
     startedAt: timestamp("started_at", { withTimezone: true }),

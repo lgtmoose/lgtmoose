@@ -344,6 +344,36 @@ describe("drizzleRunStore", () => {
     expect(await store.headReview?.(first.pullRequestId, "f".repeat(40))).toBeUndefined();
   });
 
+  it("says whether a full review read a head, for a large PR's approval (NIC-1643)", async () => {
+    const head = "c".repeat(40);
+    const rows = [
+      // A claims-only run, a capped one, a failed one and an incremental one don't count.
+      { kind: "full", reviewsCode: false },
+      { kind: "full", spendCap: "pr_cost" },
+      { kind: "first", status: "failed" },
+      { kind: "incremental" },
+    ] as const;
+    let pullRequestId = "";
+    const add = async (i: number, row: (typeof rows)[number] | { kind: "first" | "full" }) => {
+      const run = await start(`arn:exec:1643-${i}`, 1643, head);
+      pullRequestId = run.pullRequestId;
+      await db
+        .update(reviewRuns)
+        .set({
+          status: "status" in row ? row.status : "succeeded",
+          kind: row.kind,
+          reviewsCode: "reviewsCode" in row ? row.reviewsCode : true,
+          spendCap: "spendCap" in row ? row.spendCap : null,
+        })
+        .where(eq(reviewRuns.id, run.runId));
+    };
+    for (const [i, row] of rows.entries()) await add(i, row);
+    expect(await store.fullReviewAt?.(pullRequestId, head)).toBe(false);
+    await add(rows.length, { kind: "full" });
+    expect(await store.fullReviewAt?.(pullRequestId, head)).toBe(true);
+    expect(await store.fullReviewAt?.(pullRequestId, "d".repeat(40))).toBe(false);
+  });
+
   it("records a run that posted even if it was superseded while posting", async () => {
     const run = await start("arn:exec:9", 9);
     await store.supersedeRun(run.runId);

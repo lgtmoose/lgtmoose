@@ -26,6 +26,7 @@ describe("parseRepoConfigYaml", () => {
         trusted_bots: [],
         wait_for_checks: "off",
         wait_timeout_minutes: 60,
+        full_before_approval_lines: 400,
       },
       decline: { blocking_by: [] },
       checks: [],

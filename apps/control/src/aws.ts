@@ -383,6 +383,27 @@ export function drizzleRunStore(
         return row === undefined ? undefined : { runId: row.id, complete: row.complete === true };
       });
     },
+    async fullReviewAt(pullRequestId, headSha) {
+      return withTenant(db, tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ id: reviewRuns.id })
+          .from(reviewRuns)
+          .where(
+            and(
+              eq(reviewRuns.tenantId, tenantId),
+              eq(reviewRuns.pullRequestId, pullRequestId),
+              eq(reviewRuns.headSha, headSha),
+              eq(reviewRuns.status, "succeeded"),
+              inArray(reviewRuns.kind, ["first", "full"]),
+              // A claims-only run reviewed no code; one a spend cap stopped didn't read it all.
+              sql`coalesce(${reviewRuns.reviewsCode}, true)`,
+              isNull(reviewRuns.spendCap),
+            ),
+          )
+          .limit(1);
+        return row !== undefined;
+      });
+    },
     async takingReplies(runId) {
       await withTenant(db, tenantId, async (tx) => {
         await tx

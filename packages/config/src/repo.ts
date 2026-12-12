@@ -250,6 +250,16 @@ export const repoConfigSchema = z
           .describe(
             "After this many automatic reviews of a pull request, later pushes wait. Unset never pauses. @lgtmoose review, full review and resume start the count over.",
           ),
+        // NIC-1643: see apps/control/src/full-before-approval.ts.
+        full_before_approval_lines: z
+          .number()
+          .int()
+          .min(0)
+          .max(1_000_000)
+          .default(400)
+          .describe(
+            "A PR that changes at least this many lines (additions plus deletions, as GitHub counts them) is large: it is approved only after a full review (its first review, or full review) of its head. A run that would otherwise approve it comments instead and says to comment @lgtmoose full review. 0 turns this off.",
+          ),
       })
       .strict()
       .prefault({})
@@ -307,7 +317,7 @@ export const repoConfigSchema = z
           .min(1)
           .default("Approved")
           .describe(
-            "Set when no blocking or should-fix finding is open, also with gate.approve: false.",
+            "Set when no blocking or should-fix finding is open, also with gate.approve: false. On a large PR (review.full_before_approval_lines) whose head no full review has read, the pending label is set instead, with gate.approve: false too.",
           ),
       })
       .strict()

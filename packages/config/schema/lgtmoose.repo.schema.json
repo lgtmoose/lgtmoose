@@ -198,6 +198,13 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 50
+        },
+        "full_before_approval_lines": {
+          "default": 400,
+          "description": "A PR that changes at least this many lines (additions plus deletions, as GitHub counts them) is large: it is approved only after a full review (its first review, or full review) of its head. A run that would otherwise approve it comments instead and says to comment @lgtmoose full review. 0 turns this off.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
         }
       },
       "additionalProperties": false
@@ -276,7 +283,7 @@
         },
         "approved": {
           "default": "Approved",
-          "description": "Set when no blocking or should-fix finding is open, also with gate.approve: false.",
+          "description": "Set when no blocking or should-fix finding is open, also with gate.approve: false. On a large PR (review.full_before_approval_lines) whose head no full review has read, the pending label is set instead, with gate.approve: false too.",
           "type": "string",
           "minLength": 1
         }

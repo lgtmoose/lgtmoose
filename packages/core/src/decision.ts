@@ -15,7 +15,8 @@ export type CheckConclusion = "success" | "failure" | "neutral" | "action_requir
 export type DecisionOutcome = "approve" | "request_changes" | "comment" | "skipped";
 
 /** What keeps a review from approving, apart from open findings. */
-export type HoldReason = "incomplete" | "prompt_injection" | "approve_disabled";
+export type HoldReason =
+  "incomplete" | "prompt_injection" | "approve_disabled" | "full_review_required";
 
 /**
  * A finding still open on the PR. Only the severity matters here; findings from other
@@ -36,6 +37,11 @@ export interface DecisionContext {
   injectionFlagged: boolean;
   /** The PR's head SHA moved while the run was going; its result is about an old commit. */
   headMoved: boolean;
+  /**
+   * A large PR whose head no full review has read (NIC-1643): a clean result comments instead
+   * of approving, until a full review of the head decides. Left out: false.
+   */
+  fullReviewRequired?: boolean;
 }
 
 export interface FindingCounts {
@@ -116,6 +122,13 @@ function forGate(
  * during the run, the decision is skipped: the post is a COMMENT, labels are left alone and the
  * check is marked skipped.
  *
+ * `fullReviewRequired` (NIC-1643): a clean result that would approve posts COMMENT with the
+ * pending label and a check that asks a person to look (`action_required`) instead, holding
+ * `full_review_required`, so a required check holds the merge until a full review of the head
+ * decides. With `gate.approve: false` too, the hold wins: not the approved label and a passing
+ * check. It's listed only then: it changes nothing that findings or another hold already keep
+ * from approving.
+ *
  * `gate.check_run: optional` turns failing and held checks into neutral ones; `off` posts no
  * check run. `gate.nit_cap` limits how many nits are posted; it doesn't affect the decision.
  */
@@ -157,6 +170,12 @@ export function decide(
     return result("comment", "COMMENT", labels.pending, conclusion, holds);
   }
   if (held) return result("comment", "COMMENT", labels.pending, "action_required", holds);
+  if (context.fullReviewRequired === true) {
+    return result("comment", "COMMENT", labels.pending, "action_required", [
+      ...holds,
+      "full_review_required",
+    ]);
+  }
   const event = gate.approve ? "APPROVE" : "COMMENT";
   return result("approve", event, labels.approved, "success", holds);
 }

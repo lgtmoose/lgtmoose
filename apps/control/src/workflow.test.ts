@@ -281,6 +281,16 @@ function memoryRuns(): RunStore & {
         ? undefined
         : { runId: last.runId, complete: last.result?.complete === true };
     },
+    async fullReviewAt(_pr, headSha) {
+      // A posted first or full run at the head that reviewed code, as `drizzleRunStore` reads it.
+      return [...runs.values()].some(
+        (run) =>
+          run.status === "succeeded" &&
+          run.headSha === headSha &&
+          run.reviewsCode !== false &&
+          (run.kind === "first" || run.kind === "full"),
+      );
+    },
     async reviewedFiles() {
       // The latest posted run's record of each path, with that run's head.
       const latest = new Map<string, FileRecord & { reviewedAt: string }>();
@@ -569,6 +579,8 @@ interface Setup {
    */
   checks?: () => HeadChecks;
   required?: string[];
+  /** The lines the PR changes, as GitHub says (NIC-1643); left out, GitHub doesn't say. */
+  changedLines?: number;
 }
 
 /** `pull_request_dispatches`' wait for CI, in memory, for one PR. */
@@ -708,6 +720,7 @@ function harness(setup: Setup = {}) {
       ...pull(setup.head ?? headSha),
       state: setup.state ?? "open",
       ...(setup.labels === undefined ? {} : { labels: [...setup.labels] }),
+      ...(setup.changedLines === undefined ? {} : { changedLines: setup.changedLines }),
       ...(setup.decline === undefined
         ? {}
         : { baseRef: setup.decline.baseRef, defaultBranch: setup.decline.defaultBranch }),
@@ -8462,6 +8475,104 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     );
     expect(manifest.review.kind).toBe("full");
     expect(manifest.recheck).toMatchObject({ mode: "full", targets: [{ findingId: "f0" }] });
+  });
+
+  // NIC-1643: a large PR is approved only after a full review of its head.
+  describe("a large PR's approval waits for a full review of its head", () => {
+    const LARGE = 500;
+    const FIXED = [{ id: "F1", confirmed: false, reason: "src/checkout.ts adds the item." }];
+    const WAIT =
+      "- Approval waits for a full review: a large PR is approved only after a full review of its head.";
+    /** A verify run's claims-only decision on the head (`decideAfterVerifyRun`). */
+    const settled: WorkflowJob = {
+      ...JOB,
+      requested: "review",
+      actor: "dev",
+      claimsOnly: true,
+      verifySettled: true,
+    };
+    const summary = (h: ReturnType<typeof harness>) =>
+      String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+    const checkRun = (h: ReturnType<typeof harness>) =>
+      shadowRecords(h.objects, "check-run").at(-1);
+
+    it("comments instead of approving after an incremental run, until a full review decides", async () => {
+      const { h } = rechecking({ changedLines: LARGE });
+      h.deps.shadow = true;
+      await run(h, 1, [finding()]);
+      await fixElsewhere();
+
+      const { prepared, manifest, posted } = await run(h, 2, [], FIXED);
+      expect(manifest.review.kind).toBe("incremental");
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(posted).toMatchObject({ event: "COMMENT" });
+      expect(h.runs.runs.get(prepared.runId)?.result?.decision).toMatchObject({
+        outcome: "comment",
+        holds: ["full_review_required"],
+      });
+      expect(checkRun(h)).toMatchObject({
+        conclusion: "action_required",
+        title: "Approval waits for a full review: no open findings",
+      });
+      expect(summary(h)).toContain(WAIT);
+      expect(summary(h)).toMatch(
+        /Comment `@[a-z0-9-]+ full review` to get it\.|Ask for a full review/,
+      );
+
+      // A claims-only run on that head reviewed no code: it doesn't approve either.
+      const decided = await prepare(h.deps, settled, exec(3), SETTINGS);
+      expect(await post(h.deps, decided.runId)).toMatchObject({ event: "COMMENT" });
+
+      // The full review someone asks for reads everything again, nothing reused, and approves.
+      const { manifest: full, posted: approved } = await run(h, 4, [], undefined, FULL_REVIEW);
+      expect(full.review).toMatchObject({ kind: "full", done: [], carried: [] });
+      expect(approved).toMatchObject({ event: "APPROVE" });
+      expect(checkRun(h)).toMatchObject({ conclusion: "success" });
+      expect(summary(h)).not.toContain(WAIT);
+
+      // Now a full review read the head: a claims-only decision there may approve.
+      const again = await prepare(h.deps, settled, exec(5), SETTINGS);
+      expect(await post(h.deps, again.runId)).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("approves a large PR on its first review, and a small PR after an incremental run", async () => {
+      const large = rechecking({ changedLines: LARGE });
+      expect((await run(large.h, 1)).posted).toMatchObject({ event: "APPROVE" });
+
+      const { h } = rechecking({ changedLines: 50 });
+      await run(h, 1, [finding()]);
+      await fixElsewhere();
+      expect((await run(h, 2, [], FIXED)).posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("decides as before without a line count or a store that can tell", async () => {
+      for (const setup of [{}, { changedLines: LARGE }]) {
+        const { h } = rechecking(setup);
+        if ("changedLines" in setup) delete h.runs.fullReviewAt;
+        await run(h, 1, [finding()]);
+        headSha = await commit(
+          { "src/checkout.ts": `export const items = ${JSON.stringify(setup)};\n` },
+          "fix in the caller",
+        );
+        expect((await run(h, 2, [], FIXED)).posted).toMatchObject({ event: "APPROVE" });
+      }
+    });
+
+    it("says nothing of it when findings keep the run from approving anyway", async () => {
+      const { h } = rechecking({ changedLines: LARGE });
+      h.deps.shadow = true;
+      await run(h, 1, [finding()]);
+      await fixElsewhere();
+      const { prepared, posted } = await run(
+        h,
+        2,
+        [],
+        [{ id: "F1", confirmed: true, reason: "Still there." }],
+      );
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(h.runs.runs.get(prepared.runId)?.result?.decision?.holds).toEqual([]);
+      expect(summary(h)).not.toContain(WAIT);
+    });
   });
 
   // NIC-1124: a finding whose cited line is edited goes outdated; the recheck resolves its

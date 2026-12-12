@@ -348,6 +348,11 @@ export interface FinishOptions {
   /** Notes for the summary about how the run started (`SummaryInput.notices`), such as CI. */
   notices?: readonly string[];
   /**
+   * A large PR whose head no full review has read (NIC-1643): a clean result comments instead of
+   * approving (`DecisionContext.fullReviewRequired`), and the summary says to ask for one.
+   */
+  fullReviewRequired?: boolean;
+  /**
    * The handle that works here, for the summary's pointer to the commands: the App's slug, else
    * the deployment's first alias (`SummaryInput.commandHandle`).
    */
@@ -734,8 +739,11 @@ const COMMENT_LIMIT = 200;
 /** Longest comment body passed to the model as context. */
 const COMMENT_BODY_LIMIT = 4000;
 
-/** Why a run held approval; `incomplete` is spelled out from the batches and the plan instead. */
-const HOLD_TEXT: Record<Exclude<HoldReason, "incomplete">, string> = {
+/**
+ * Why a run held approval. `incomplete` is spelled out from the batches and the plan instead, and
+ * `full_review_required` by the summary (`SummaryInput.awaitsFullReview`), with the command.
+ */
+const HOLD_TEXT: Record<Exclude<HoldReason, "incomplete" | "full_review_required">, string> = {
   prompt_injection: "a prompt-injection attempt was flagged",
   approve_disabled: "approvals are turned off (gate.approve: false)",
 };
@@ -763,7 +771,7 @@ function injectionReason(hit: TextInjection): string {
 
 /** The summary's lines for a hold: one per flagged text for a prompt-injection hold. */
 function holdReasons(hold: HoldReason, injected: readonly TextInjection[]): string[] {
-  if (hold === "incomplete") return [];
+  if (hold === "incomplete" || hold === "full_review_required") return [];
   if (hold === "prompt_injection") return injected.map(injectionReason);
   return [HOLD_TEXT[hold]];
 }
@@ -2022,6 +2030,7 @@ export async function finishReview(
       // Hits on added lines are blocking findings instead, which hold approval on their own.
       injectionFlagged: injection.text.length > 0 || ticketsInjected.length > 0,
       headMoved: latestHeadSha !== pr.headSha,
+      ...(options.fullReviewRequired === true ? { fullReviewRequired: true } : {}),
     },
     config,
   );
@@ -2115,6 +2124,7 @@ export async function finishReview(
       ? {}
       : { ci: ciForSummary(prepared.ci) }),
     ...(options.commandHandle === undefined ? {} : { commandHandle: options.commandHandle }),
+    ...(decision.holds.includes("full_review_required") ? { awaitsFullReview: true } : {}),
     ...(options.usage === undefined ? {} : { usage: options.usage }),
     ...(shadowRetired > 0 ? { shadowRetired } : {}),
     ...(blockerOf.size === 0 ? {} : { blockers: blockerOf }),

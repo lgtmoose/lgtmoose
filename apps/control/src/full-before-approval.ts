@@ -1,0 +1,35 @@
+/**
+ * A large PR is approved only after a full review of its head (NIC-1643). An incremental run
+ * reads only what moved since the last review, so after a run of fixes on a large PR the rest
+ * was last read before them. A run that would approve such a head comments instead, and says to
+ * ask for `full review`; that review, or a later full one at the head, decides.
+ */
+
+/** A PR changing at least `largeLines` lines is large; 0 turns it off, and unknown isn't. */
+export function isLargePr(changedLines: number | undefined, largeLines: number): boolean {
+  return largeLines > 0 && changedLines !== undefined && changedLines >= largeLines;
+}
+
+export interface FullReviewInput {
+  /** The lines the PR changes (`PullRequest.changedLines`); undefined when GitHub didn't say. */
+  changedLines: number | undefined;
+  /** `review.full_before_approval_lines`. */
+  largeLines: number;
+  /** This run read the whole PR at its head: a first or full review, not a claims-only run. */
+  fullRun: boolean;
+  /**
+   * Whether an earlier posted full review (kind `first` or `full`, code reviewed, not stopped by
+   * a spend cap) read this head (`RunStore.fullReviewAt`). Undefined when the store can't tell.
+   */
+  readBefore: boolean | undefined;
+}
+
+/**
+ * Whether the run's decision must hold approval for a full review: a large PR, a run that isn't
+ * a full review, and no full review of this head on record. Anything it can't tell (no line
+ * count, a store that can't say) leaves the decision as it was.
+ */
+export function fullReviewRequired(input: FullReviewInput): boolean {
+  if (!isLargePr(input.changedLines, input.largeLines) || input.fullRun) return false;
+  return input.readBefore === false;
+}

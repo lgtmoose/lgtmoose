@@ -126,6 +126,41 @@ describe("decide", () => {
     });
   });
 
+  // NIC-1643: a large PR's head that no full review has read.
+  describe("a full review required", () => {
+    const waiting = { ...CLEAN, fullReviewRequired: true };
+
+    it("comments instead of approving, with the pending label and a check that holds", () => {
+      expect(decide(open("nit"), waiting, config())).toEqual({
+        outcome: "comment",
+        event: "COMMENT",
+        label: "needs-review",
+        conclusion: "action_required",
+        holds: ["full_review_required"],
+        counts: { blocking: 0, should_fix: 0, nit: 1 },
+      });
+      // With approving turned off, the hold wins over the approved label and a passing check.
+      expect(decide(open(), waiting, config({ approve: false }))).toMatchObject({
+        label: "needs-review",
+        conclusion: "action_required",
+        holds: ["approve_disabled", "full_review_required"],
+      });
+      // An optional check never holds a merge.
+      expect(decide(open(), waiting, config({ check_run: "optional" })).conclusion).toBe("neutral");
+    });
+
+    it("is listed only when it's what keeps the run from approving", () => {
+      expect(decide(open("blocking"), waiting, config()).holds).toEqual([]);
+      expect(decide(open("should_fix"), waiting, config())).toMatchObject({
+        conclusion: "neutral",
+        holds: [],
+      });
+      expect(decide(open(), { ...waiting, complete: false }, config()).holds).toEqual([
+        "incomplete",
+      ]);
+    });
+  });
+
   describe("gate.approve: false", () => {
     const noApprove = config({ approve: false });
 

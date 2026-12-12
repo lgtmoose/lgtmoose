@@ -127,7 +127,9 @@ export const runDecisionSchema = z.object({
   /** In shadow mode: nothing was posted to GitHub. */
   shadow: z.boolean(),
   /** What kept it from approving, apart from findings; absent when that wasn't kept. */
-  holds: z.array(z.enum(["incomplete", "prompt_injection", "approve_disabled"])).optional(),
+  holds: z
+    .array(z.enum(["incomplete", "prompt_injection", "approve_disabled", "full_review_required"]))
+    .optional(),
   finishedAt: z.string().optional(),
 });
 

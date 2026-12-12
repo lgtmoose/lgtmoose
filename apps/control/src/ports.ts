@@ -337,6 +337,12 @@ export interface RunStore {
    * (NIC-1288). It takes no more after, so the dispatcher answers a later one beside it.
    */
   takingReplies(runId: string): Promise<void>;
+  /**
+   * Whether a posted run read the whole PR at `headSha` (NIC-1643): a succeeded `first` or `full`
+   * run there that reviewed code (not a claims-only run) and no spend cap stopped. A large PR is
+   * approved only then. Optional: without it, no decision waits for a full review.
+   */
+  fullReviewAt?(pullRequestId: string, headSha: string): Promise<boolean>;
   /** Records what the run reviews: how many files, and whether only since `fromSha`. */
   setPlan(
     runId: string,
