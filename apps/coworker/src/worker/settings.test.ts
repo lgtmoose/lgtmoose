@@ -39,6 +39,7 @@ describe("readWorkerSettings", () => {
     ]);
     expect(settings.allowedTools).toEqual(["github__get_issue"]);
     expect(settings.monthlyCapUsd).toBe(100);
+    expect(settings.alertChannel).toBeUndefined();
     expect(settings.caps).toEqual({
       maxToolCalls: 20,
       maxTokens: 400_000,
@@ -46,6 +47,10 @@ describe("readWorkerSettings", () => {
       maxCostUsd: 1,
     });
     expect(settings.system).toBe(SYSTEM_PROMPT);
+  });
+
+  it("takes the spend alert channel from the config", () => {
+    expect(read({ ...config, alertChannel: "C0ALERTS" }).alertChannel).toBe("C0ALERTS");
   });
 
   it("uses Bedrock in the worker's region, and needs no key for it", () => {

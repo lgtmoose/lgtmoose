@@ -25,6 +25,14 @@ describe("coworkerSchema", () => {
     }
   });
 
+  it("takes a Slack channel id for spend alerts, and has none by default", () => {
+    expect(coworkerSchema.parse({}).alertChannel).toBeUndefined();
+    expect(coworkerSchema.parse({ alertChannel: "C0123ABCD" }).alertChannel).toBe("C0123ABCD");
+    for (const channel of ["#alerts", "c0123abcd", "U0123ABCD", ""]) {
+      expect(coworkerSchema.safeParse({ alertChannel: channel }).success).toBe(false);
+    }
+  });
+
   it("fills the model's defaults: the team's API key, medium effort", () => {
     expect(coworkerSchema.parse({ enabled: true, model }).model).toMatchObject({
       provider: "anthropic",
