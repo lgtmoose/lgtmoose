@@ -123,7 +123,8 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
   async function inTransaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
     const client = await pool.connect();
     // A client that may still hold a query is destroyed rather than returned to the pool; the server
-    // rolls back the transaction when the connection closes.
+    // rolls back the transaction when the connection closes. A client that vanishes instead is
+    // ended by the server's idle-in-transaction limit (`openDatabase`, NIC-1656).
     let broken: Error | undefined;
     try {
       await client.query("begin");

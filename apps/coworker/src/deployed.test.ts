@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   DATABASE_CONNECT_TIMEOUT_MS,
+  DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS,
   DATABASE_QUERY_TIMEOUT_MS,
   openDatabase,
   secretReader,
@@ -13,7 +14,7 @@ import {
 const SECRET = JSON.stringify({ host: "db", port: 5432, username: "u", password: "p" });
 
 /** The config `openDatabase` gives the pool. */
-function poolConfig(limits?: { queryMs?: number }): pg.PoolConfig {
+function poolConfig(limits?: { queryMs?: number; idleInTransactionMs?: number }): pg.PoolConfig {
   let seen: pg.PoolConfig | undefined;
   const deps = {
     env: {},
@@ -42,6 +43,15 @@ describe("openDatabase (NIC-1651)", () => {
       connectionTimeoutMillis: DATABASE_CONNECT_TIMEOUT_MS,
       statement_timeout: 60_000,
       query_timeout: 61_000,
+    });
+  });
+
+  it("ends a connection left idle inside a transaction (NIC-1656)", () => {
+    expect(poolConfig()).toMatchObject({
+      idle_in_transaction_session_timeout: DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS,
+    });
+    expect(poolConfig({ idleInTransactionMs: 300 })).toMatchObject({
+      idle_in_transaction_session_timeout: 300,
     });
   });
 });
