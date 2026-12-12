@@ -103,6 +103,11 @@ export interface ComposedWorker {
   readonly run: RunTurn;
   readonly drive: DriveOptions;
   readonly turnDeps: TurnDeps;
+  /**
+   * How many turns a look for turns could act on now, for whether a fresh wake-up is worth sending
+   * (NIC-1680): due turns, and crashed turns whose lease has run out (`startable`).
+   */
+  readonly startableTurns: () => Promise<number>;
 }
 
 /**
@@ -260,6 +265,7 @@ export function composeWorker(
     },
     drive,
     turnDeps,
+    startableTurns: () => queue.startable(),
   };
 }
 

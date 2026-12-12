@@ -252,6 +252,23 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
       const row = rows[0];
       return { due: Number(row?.due ?? 0), oldestSeconds: Math.max(0, row?.oldest_seconds ?? 0) };
     },
+
+    /**
+     * How many turns a look for turns (`schedule`) could act on now (NIC-1680): queued turns that are
+     * due, and running turns whose lease has run out, which it recovers (a worker crashed). A worker
+     * short of time sends a fresh wake-up only when this is more than 0. A turn waiting out a
+     * retry's backoff isn't counted, nor is a stop job.
+     */
+    async startable(): Promise<number> {
+      const { rows } = await pool.query<{ startable: string }>(
+        `select count(*) as startable
+         from coworker_turn_jobs
+         where kind = 'turn'
+           and ((state = 'queued' and run_after <= now())
+             or (state = 'running' and lease_until <= now()))`,
+      );
+      return Number(rows[0]?.startable ?? 0);
+    },
   };
 
   async function recoverExpired(client: pg.PoolClient): Promise<void> {
