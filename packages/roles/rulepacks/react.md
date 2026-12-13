@@ -24,8 +24,8 @@ rules:
       useEffect(() => { const id = setInterval(poll, 1000); }, []);
   - id: stale-async-result
     category: correctness
-    severity: blocking
-    rule: Async work that uses what is current when it finishes instead of what it started with, such as a result written into the cache of an account or item the user has since left, an action on the item shown now instead of the one submitted, or a ref or idempotency key cleared by an older attempt.
+    severity: should_fix
+    rule: Async work that uses what is current when it finishes instead of what it started with, such as a result written into the cache of an account or item the user has since left, an action on the item shown now instead of the one submitted, or a ref or idempotency key cleared by an older attempt. An effect whose fetch isn't cancelled or ignored when its dependencies change is effect-cleanup.
     example: |
       const saved = await api.saveDraft(draft);
       cache.set(openDraftId.current, saved); // the user may have opened another draft
