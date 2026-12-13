@@ -686,7 +686,9 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(none.decision.holds).toContain("incomplete");
     expect(none.reviewedFiles.filter((file) => file.blobSha !== "not-changed")).toEqual([]);
     expect(fullRows(none.summary)).toEqual([]);
-    expect(none.headline).toContain(`· ${planned} files not reviewed`);
+    expect(none.headline).toContain(`· ${planned} of them not reviewed`);
+    expect(none.headline).toContain("· planned the whole PR (");
+    expect(none.headline).not.toContain("reviewed the whole PR");
     expect(none.summary).toContain(
       `${jobs.length} batches failed: the ${planned} files in them weren't reviewed`,
     );
@@ -704,13 +706,12 @@ describe("prepareReview and finishReview with earlier runs", () => {
     );
     expect(one.complete).toBe(false);
     expect(one.decision.event).not.toBe("APPROVE");
-    const word = lost.files.length === 1 ? "file" : "files";
     expect(one.summary).toContain(
       lost.files.length === 1
         ? "1 batch failed: its file wasn't reviewed"
         : `1 batch failed: the ${lost.files.length} files in it weren't reviewed`,
     );
-    expect(one.headline).toContain(`· ${lost.files.length} ${word} not reviewed`);
+    expect(one.headline).toContain(`· ${lost.files.length} of them not reviewed`);
     const rowOf = (path: string) =>
       one.summary.split("\n").find((line) => line.startsWith(`| \`${path}\` |`));
     for (const path of lost.files) expect(rowOf(path)).toMatch(/\| not reviewed \|$/);
@@ -2093,7 +2094,8 @@ describe("related code on incremental reviews (NIC-1657)", () => {
     const off = await pushedAfterReview(false);
     expect(promptFor(off.prepared)).not.toContain("Related code");
     const quiet = await finishReview(off.repo, off.prepared, [], headSha);
-    expect(quiet.headline).toContain("reviewed the changes since");
+    // No batch output here, so it says what it planned (NIC-1733); never related code.
+    expect(quiet.headline).toContain("planned the changes since");
     expect(quiet.headline).not.toContain("related");
   });
 });

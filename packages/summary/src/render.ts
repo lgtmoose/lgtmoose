@@ -486,17 +486,25 @@ function filesOf(read: number, total: number | undefined): string {
   return total === undefined ? count(read, "file") : `${read} of ${count(total, "file")}`;
 }
 
-/** What the run covered, for the first line: the whole PR, the changes since a commit, or none. */
-function coverageText(coverage: SummaryCoverage, files: readonly FileDiff[]): string {
+/**
+ * What the run covered, for the first line: the whole PR, the changes since a commit, or none.
+ * With files it didn't read (`notReviewed`, NIC-1733), it says what it planned, not reviewed.
+ */
+function coverageText(
+  coverage: SummaryCoverage,
+  files: readonly FileDiff[],
+  notReviewed: number,
+): string {
   if (coverage.kind === "recheck")
     return "decided again on a commit reviewed before, no code reviewed";
-  if (coverage.kind === "full") return `reviewed the whole PR (${count(files.length, "file")})`;
+  const verb = notReviewed > 0 ? "planned" : "reviewed";
+  if (coverage.kind === "full") return `${verb} the whole PR (${count(files.length, "file")})`;
   const since = coverage.since === undefined ? "the last review" : shortSha(coverage.since);
   const related =
     (coverage.relatedFunctions ?? 0) > 0
       ? ` and re-read ${count(coverage.relatedFunctions ?? 0, "related function")}`
       : "";
-  return `reviewed the changes since ${since} (${filesOf(files.length, coverage.prFiles)})${related}`;
+  return `${verb} the changes since ${since} (${filesOf(files.length, coverage.prFiles)})${related}`;
 }
 
 /**
@@ -511,9 +519,17 @@ export function renderHeadline(
     `**${EVENT_TEXT[input.decision.event]}**`,
     openFindingsText(countsOf(input.findings)),
   ];
-  if (input.coverage !== undefined) parts.push(coverageText(input.coverage, input.files));
   const notReviewed = notReviewedOf(input).size;
-  if (notReviewed > 0) parts.push(`${count(notReviewed, "file")} not reviewed`);
+  if (input.coverage !== undefined) {
+    parts.push(coverageText(input.coverage, input.files, notReviewed));
+  }
+  if (notReviewed > 0) {
+    parts.push(
+      input.coverage === undefined || input.coverage.kind === "recheck"
+        ? `${count(notReviewed, "file")} not reviewed`
+        : `${notReviewed} of them not reviewed`,
+    );
+  }
   return parts.join(" · ");
 }
 

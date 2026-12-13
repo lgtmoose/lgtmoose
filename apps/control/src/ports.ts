@@ -344,8 +344,8 @@ export interface RunStore {
   /**
    * Whether a posted run read the whole PR at `headSha` (NIC-1643): a succeeded `first` or `full`
    * run there that reviewed code (not a claims-only run), no spend cap stopped, and that recorded
-   * itself `complete` (NIC-1733: a run with a failed batch didn't read its files). A large PR is
-   * approved only then. Optional: without it, no decision waits for a full review.
+   * itself `complete` (NIC-1733): every planned file was read and nothing left the review
+   * incomplete. A large PR is approved only then. Optional: without it, no decision waits for a full review.
    */
   fullReviewAt?(pullRequestId: string, headSha: string): Promise<boolean>;
   /** Records what the run reviews: how many files, and whether only since `fromSha`. */
