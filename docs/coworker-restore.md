@@ -25,13 +25,13 @@ An admin also runs `/coworker spend` now and keeps the month's spend: the deploy
 
 ## 2. Find the database
 
-On top of what `lgtmoose deploy` needs, the AWS profile and region need `cloudformation:ListStackResources`, `cloudformation:DescribeStackEvents`, `cloudformation:DescribeStacks`, `cloudformation:ContinueUpdateRollback`, `logs:FilterLogEvents`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots`, `rds:ModifyDBInstance`, `rds:CreateDBSnapshot`, `rds:CopyDBSnapshot`, `rds:RestoreDBInstanceToPointInTime`, `rds:DeleteDBInstance`, `rds:DeleteDBSnapshot`, `rds:DeleteDBSubnetGroup` and `kms:CreateGrant` and `kms:DescribeKey` on the database's key, `secretsmanager:ListSecrets`, `secretsmanager:DeleteSecret`.
+On top of what `lgtmoose deploy` needs, the AWS profile and region need `cloudformation:ListStackResources`, `cloudformation:DescribeStackEvents`, `cloudformation:DescribeStacks`, `cloudformation:ContinueUpdateRollback`, `logs:DescribeLogGroups`, `logs:FilterLogEvents`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots`, `rds:ModifyDBInstance`, `rds:CreateDBSnapshot`, `rds:CopyDBSnapshot`, `rds:RestoreDBInstanceToPointInTime`, `rds:DeleteDBInstance`, `rds:DeleteDBSnapshot`, `rds:DeleteDBSubnetGroup` and `kms:CreateGrant` and `kms:DescribeKey` on the database's key, `secretsmanager:ListSecrets`, `secretsmanager:DeleteSecret`.
 
 ```bash
 aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query "StackResourceSummaries[?ResourceType=='AWS::RDS::DBInstance'].PhysicalResourceId" --output text
 ```
 
-That prints the instance's identifier. Later steps call it `<instance>`. Also note every database in the account now, so step 4 can tell a new one apart: `aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier" --output text`. Its subnet group, which later steps call `<subnet group>`:
+That prints the instance's identifier. Later steps call it `<instance>`. Also note every database in the region now, so step 4 can tell a new one apart: `aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier" --output text`. Its subnet group, which later steps call `<subnet group>`:
 
 ```bash
 aws rds describe-db-instances --db-instance-identifier <instance> --query "DBInstances[0].DBSubnetGroup.DBSubnetGroupName" --output text
@@ -97,16 +97,10 @@ The new database has deletion protection from the start. If the deploy fails, Cl
 aws rds modify-db-instance --db-instance-identifier <instance> --deletion-protection --apply-immediately
 ```
 
-When `lgtmoose deploy` reports an error or you stopped it, first wait until the coworker stack's status doesn't end in `_IN_PROGRESS` (`aws cloudformation describe-stacks --stack-name Lgtmoose-Coworker --query "Stacks[0].StackStatus" --output text`). Then check which database it holds: run step 2's `list-stack-resources` command again. The deploy can fail on another stack, before the coworker stack is touched, or after its update finished.
+When `lgtmoose deploy` reports an error or you stopped it, first wait until the coworker stack's status doesn't end in `_IN_PROGRESS` (`aws cloudformation describe-stacks --stack-name Lgtmoose-Coworker --query "Stacks[0].StackStatus" --output text`). If it's `UPDATE_ROLLBACK_FAILED`, the rollback stopped and the stack can hold both databases: keep the coworker paused, run `aws cloudformation continue-update-rollback --stack-name Lgtmoose-Coworker`, and wait again. Then check which database it holds: run step 2's `list-stack-resources` command again. The deploy can fail on another stack, before the coworker stack is touched, or after its update finished.
 
-- **Another instance than `<instance>`.** The restore went through: go on to step 6. Never delete that database, or the secret its tag names.
-- **`<instance>`.** Nothing was restored. Turn its deletion protection back on, as above. Then check the stack's status:
-
-  ```bash
-  aws cloudformation describe-stacks --stack-name Lgtmoose-Coworker --query "Stacks[0].StackStatus" --output text
-  ```
-
-  `UPDATE_ROLLBACK_FAILED` means the rollback stopped: keep the coworker paused and run `aws cloudformation continue-update-rollback --stack-name Lgtmoose-Coworker` before you try again. After a rollback, the new database can be left behind, outside the stack, because of its deletion protection. It holds the snapshot's rows. List the databases:
+- **One instance, not `<instance>`.** The restore went through: go on to step 6. Never delete that database, or the secret its tag names.
+- **`<instance>` alone.** Nothing was restored. Turn its deletion protection back on, as above. After a rollback, the new database can be left behind, outside the stack, because of its deletion protection. It holds the snapshot's rows. List the databases:
 
   ```bash
   aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier" --output text

@@ -353,7 +353,7 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(text).toContain("deleted 1 tool call from");
     expect(text).toContain("on 2 spend rows");
     expect(text).toContain(
-      "Backups can keep the old rows for up to about 8 days, and a database restore can keep copies longer (see the privacy doc).",
+      "Backups can keep the old rows for up to about 8 days, and a database restore can keep copies longer (see “What the coworker keeps” in the LGTMoose docs).",
     );
   });
 });
