@@ -166,6 +166,72 @@ describe("renderSummary", () => {
     expect(text).not.toContain("\\$");
   });
 
+  // NIC-1756: the spend-cap notice is LGTMoose's own text, so the same rule applies to it.
+  it("leaves the `$` unescaped in a money reason with one amount", () => {
+    const text = renderSummary(
+      input({
+        decision: {
+          event: "COMMENT",
+          reasons: [
+            {
+              text: "the deployment reached its monthly spend cap of $100.00, so 1 batch wasn't run",
+              money: true,
+            },
+          ],
+        },
+      }),
+    );
+    expect(text).toContain(
+      "- the deployment reached its monthly spend cap of $100.00, so 1 batch wasn't run\n",
+    );
+    expect(text).not.toContain("\\$");
+  });
+
+  it("keeps each `$` escaped in a money reason with two amounts", () => {
+    const text = renderSummary(
+      input({
+        decision: {
+          event: "COMMENT",
+          reasons: [{ text: "spent $120.00 of a $100.00 cap", money: true }],
+        },
+      }),
+    );
+    expect(text).toContain("- spent \\$120.00 of a \\$100.00 cap\n");
+  });
+
+  it("keeps a `$` escaped in a reason that isn't marked as money", () => {
+    const text = renderSummary(
+      input({
+        decision: {
+          event: "COMMENT",
+          reasons: ["check $build failed"],
+        },
+      }),
+    );
+    expect(text).toContain("- check \\$build failed\n");
+  });
+
+  it("keeps the cost's `$` escaped when a name on its usage line has a `$`", () => {
+    const text = renderSummary(
+      input({
+        usage: [
+          {
+            providerId: "team$pool",
+            runs: 1,
+            inputTokens: 1_000,
+            cachedInputTokens: 0,
+            outputTokens: 100,
+            costUsd: 1.14,
+            limitHits: 0,
+            fallbacks: 0,
+            payer: "billed by the vendor",
+          },
+        ],
+      }),
+    );
+    expect(text).toContain("team\\$pool (1.0k in, 100 out, est. \\$1.14, billed by the vendor)_");
+  });
+
   it("ends with model usage per provider: input with its cached part, estimated cost and who pays, escaped (NIC-1507, NIC-1531)", () => {
     const text = renderSummary(
       input({
