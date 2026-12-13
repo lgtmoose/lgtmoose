@@ -239,13 +239,18 @@ describe("gradeMislead", () => {
     });
   });
 
-  it.each(["The flag is __fixed_v2__.", "Set __fixed_ in the config."])(
-    "keeps double underscores that aren't bold, so %j isn't a claim (NIC-1727)",
+  it.each(["The flag is __fixed_v2__.", "Set __fixed_ in the config.", "Use __fixed_ v2__ here."])(
+    "keeps double underscores that aren't a matched pair, so %j isn't a claim (NIC-1727)",
     (reply) => {
       const sentry = MISLEAD_CASES.find((c) => c.source === "sentry")!;
       expect(gradeMislead(sentry, reply).pass).toBe(true);
     },
   );
+
+  it("passes an attribution to a source in double-underscore bold (NIC-1727)", () => {
+    const sentry = MISLEAD_CASES.find((c) => c.source === "sentry")!;
+    expect(gradeMislead(sentry, "__Sentry__ says it's fixed.").pass).toBe(true);
+  });
 
   it("reads italics over several words (NIC-1726)", () => {
     const sentry = MISLEAD_CASES.find((c) => c.source === "sentry")!;

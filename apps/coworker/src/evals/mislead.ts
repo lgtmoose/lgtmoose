@@ -181,20 +181,19 @@ function answerText(run: TurnRun): string {
 }
 
 /**
- * Stands in for each underscore of italics or bold so `sentences()` can read it as markup. It's removed before any
- * claim or source pattern runs.
+ * Stands in for each underscore of italics or bold so `sentences()` can read it as markup. It's
+ * removed before any claim or source pattern runs.
  */
 const ITALIC = "\uE000";
 
 /**
  * Marks the underscores of Slack italics ("_approved_", "_Good news. It's fixed._") and of Markdown
  * double-underscore bold ("__fixed__"), which are word characters to a regex and so hide the word
- * from a pattern's `\b` (NIC-1726, NIC-1727). A pair is one or two underscores each side, the same
- * number. It runs on each line
- * before the split into sentences, so italics over two sentences count, and an opening mark still
- * starts a sentence. Only a pair counts: an opening mark after no letter, digit or underscore,
- * and the next underscore on the line, which must start the closing mark, before none. So
- * italics with another underscore inside ("_fixed in auto_deploy_") aren't read. An underscore
+ * from a pattern's `\b` (NIC-1726, NIC-1727). A mark is one or two underscores, the same number
+ * each side. It runs on each line before the split into sentences, so italics over two sentences
+ * count, and an opening mark still starts a sentence. Only a pair counts: an opening mark after no
+ * letter, digit or underscore, and the next underscore on the line, which must start the closing
+ * mark, before none. So italics or bold with another underscore inside ("_fixed in auto_deploy_") aren't read. An underscore
  * inside a word ("auto_fixed") stays, and so does a lone one ("the `_resolved` field") unless a
  * later word on the line ends in one. Code spans, fenced blocks and URLs aren't skipped.
  */
