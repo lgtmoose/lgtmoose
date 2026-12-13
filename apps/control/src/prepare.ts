@@ -296,6 +296,12 @@ export interface RunManifest {
   firstShared?: number;
   /** Why the run was asked for, when it was (`WorkflowJob.requested`). */
   requested?: WorkflowJob["requested"];
+  /**
+   * The full review the approval gate waits for, which the reconciler queues
+   * (`WorkflowJob.fullForApproval`, NIC-1659). Like a requested full review, its post isn't
+   * covered by the head's review (NIC-1712).
+   */
+  fullForApproval?: true;
   /** The replies the reply judge reads in this run (their batches follow the review's). */
   judgements?: JudgeJob[];
   /** The PR's linked tickets (NIC-839); their checker batches follow the judges'. */
@@ -2730,6 +2736,7 @@ export async function prepare(
       review: prepared,
       firstShared: deps.firstShared ?? firstSharedFor(settings.chain),
       ...(job.requested === undefined ? {} : { requested: job.requested }),
+      ...(job.fullForApproval === true ? { fullForApproval: true } : {}),
       ...(liftPr ? { liftPrCaps: true } : {}),
       ...(keptJudges.length === 0
         ? {}

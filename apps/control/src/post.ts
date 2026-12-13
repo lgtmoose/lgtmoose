@@ -3266,10 +3266,11 @@ async function postRun(
       // didn't (it died after its review) leaves the head to this one, which posts a review
       // of its own. Holding the head's claim, nobody adds one between this look and the submit.
       // A run someone asked for (a full review, or one for replies) is never covered: it ran
-      // because the head's review isn't the last word any more.
+      // because the head's review isn't the last word any more. Nor is the full review the
+      // approval gate waits for (NIC-1712): the head's review is the one that held it.
       let coveredBy: string | undefined;
       const coverable =
-        manifest.requested === undefined
+        manifest.requested === undefined && manifest.fullForApproval !== true
           ? coveringReviews(await headReviews(), report.complete)
           : [];
       for (const review of coverable) {
