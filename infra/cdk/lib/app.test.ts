@@ -272,4 +272,83 @@ describe("buildApp cloud profile and decoupled asset overrides (NIC-1545)", () =
       ),
     ).toThrow(/disallowed/);
   });
+
+  it("supports env override, crossRegionReferences, and queueRefreshHandler override (NIC-1545)", async () => {
+    const prevAccount = process.env.CDK_DEFAULT_ACCOUNT;
+    process.env.CDK_DEFAULT_ACCOUNT = "999999999999";
+    const siteDir = await mkdtemp(join(tmpdir(), "lgtmoose-app-xregion-site-"));
+    try {
+      await writeFile(join(siteDir, "index.html"), "<!doctype html><html></html>");
+      const app = appWithoutBundling();
+      const config = parseDeployConfig({
+        profile: "cloud",
+        region: "us-east-1",
+        providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+      });
+      const inlineHandler = {
+        code: Code.fromInline("export const handler = async () => ({ statusCode: 200 });"),
+        handler: "index.handler",
+      };
+      const stacks = buildApp(config, app, {
+        env: { account: "111111111111", region: "us-east-2" },
+        crossRegionReferences: true,
+        assets: { queueRefreshHandler: inlineHandler, dashboardSiteDir: siteDir },
+      });
+      expect(stacks.network.account).toBe("111111111111");
+      expect(stacks.network.region).toBe("us-east-2");
+      expect(stacks.dashboard?.account).toBe("111111111111");
+      expect(stacks.dashboard?.region).toBe("us-east-2");
+
+      // Cross-region consumer in us-east-1 reading from us-east-2 DataStack succeeds on synth.
+      const reader = new Stack(app, "CrossRegionConsumer", {
+        env: { account: "111111111111", region: "us-east-1" },
+        crossRegionReferences: true,
+      });
+      reader.exportValue(stacks.data.artifactBucket.bucketArn, { name: "BucketArnTest" });
+      const assembly = app.synth();
+      const consumerTemplate = assembly.getStackByName("CrossRegionConsumer").template as {
+        Resources?: Record<string, { Type?: string }>;
+      };
+      expect(
+        Object.values(consumerTemplate.Resources ?? {}).some(
+          (resource) => resource.Type === "Custom::CrossRegionExportReader",
+        ),
+      ).toBe(true);
+
+      const wf = Template.fromStack(stacks.workflow);
+      wf.hasResourceProperties("AWS::Lambda::Function", {
+        Description:
+          "Drains the Cloud 4-lane priority queue and updates queued GitHub check-run ETAs every minute.",
+        Handler: "index.handler",
+      });
+
+      // Omitting region in options.env falls back to config.region without reading CDK_DEFAULT_ACCOUNT.
+      const accountOnly = buildApp(config, appWithoutBundling(), {
+        env: { account: "222222222222" },
+      });
+      expect(accountOnly.network.account).toBe("222222222222");
+      expect(accountOnly.network.region).toBe("us-east-1");
+    } finally {
+      await rm(siteDir, { recursive: true, force: true });
+      if (prevAccount === undefined) delete process.env.CDK_DEFAULT_ACCOUNT;
+      else process.env.CDK_DEFAULT_ACCOUNT = prevAccount;
+    }
+  }, 60_000);
+
+  it("exports the public Cloud composition surface from @lgtmoose/cdk entrypoint", async () => {
+    const cdk = await import("./index.js");
+    expect(cdk.buildApp).toBe(buildApp);
+    expect(cdk.reviewerModel).toBe(reviewerModel);
+    expect(cdk.STACK_NAMES).toEqual(STACK_NAMES);
+    expect(cdk.DATABASE_NAME).toBe("lgtmoose");
+    expect(typeof cdk.resolveLogRetention).toBe("function");
+    expect(typeof cdk.MetaStack).toBe("function");
+    expect(typeof cdk.NetworkStack).toBe("function");
+    expect(typeof cdk.DataStack).toBe("function");
+    expect(typeof cdk.ApiStack).toBe("function");
+    expect(typeof cdk.ProxyStack).toBe("function");
+    expect(typeof cdk.WorkflowStack).toBe("function");
+    expect(typeof cdk.DashboardStack).toBe("function");
+    expect(typeof cdk.CoworkerStack).toBe("function");
+  });
 });

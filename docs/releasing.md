@@ -82,6 +82,14 @@ routes are the VPC endpoints. Docker still has to run during a deploy, but nothi
 is older. It never stops a deploy, and says so when it can't check (offline, say). Set
 `LGTMOOSE_NO_RELEASE_CHECK=1` to skip it.
 
+## Consuming from `lgtmoose/cloud` (pinned git release tag / tarball)
+
+The internal workspace packages in `lgtmoose/lgtmoose` stay `"private": true` and are not published to npm or GitHub Packages. Instead, the private `lgtmoose/cloud` repository consumes the open-core CDK composition surface and runtime packages from a pinned `lgtmoose/lgtmoose` release tarball — requiring no npm or GitHub Packages registry tokens in Cloud CI or deployments.
+
+- **Pinned revision (`lgtmoose-core.lock.json`):** `lgtmoose/cloud` pins the exact upstream `lgtmoose/lgtmoose` reference in `lgtmoose-core.lock.json` as either a `v<version>` release tag or a full 40-character commit SHA (never a moving branch name such as `main`), keeping builds and `cdk synth` reproducible.
+- **Public `@lgtmoose/cdk` composition contract:** Building `@lgtmoose/cdk` (`pnpm --filter @lgtmoose/cdk build`) emits `dist/index.js` and `dist/index.d.ts` with `buildApp`, `BuildAppOptions` (`env`, `crossRegionReferences`, `dashboardDomain`, `assets`, `multiTenant`), `LgtmooseAssetOverrides`, `LgtmooseStacks`, `STACK_NAMES`, `DATABASE_NAME`, `resolveLogRetention`, and the stack classes. Passing `dashboardDomain` (custom hostname + `us-east-1` CloudFront ACM certificate) automatically enables `crossRegionReferences` on `DashboardStack`, and `env` lets `lgtmoose/cloud` target its deployment account and region (such as `us-east-2`) without affecting self-hosted `lean` or `standard` templates.
+- **Upgrade workflow:** Land changes in `lgtmoose/lgtmoose` with a `lgtmoose` changeset and cut a `v<version>` tag (or select a verified `main` commit SHA), update `lgtmoose-core.lock.json` in `lgtmoose/cloud`, rebuild the pinned `@lgtmoose/cdk` and runtime bundles, and verify `lgtmoose/cloud` CI (`pnpm check`, tests, and `cdk synth`) before deploying. Self-hosted users deploying from a checkout or using `images: { source: "release" }` are unaffected.
+
 ## Owner setup (once)
 
 - **GHCR visibility.** The first release creates the three packages, private by default because
