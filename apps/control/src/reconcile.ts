@@ -879,9 +879,10 @@ async function queueReview(
  * the dispatcher records its execution, the head isn't queued one again, even when its run ends
  * before it plans (turned away, or failed while cloning) and a later run at the head is held
  * (NIC-1685). Until then (deferred by the pooled queue, or `blocked` behind a review running at
- * the head) it's queued again each sweep, and each copy starts no second review: the queued one
- * absorbs it, or the dispatcher drops it as a duplicate. Not when the repo's setting is 0 now (at
- * the PR's base), and only within the lookback window, like a missed head.
+ * the head) it's queued again each sweep, and each copy starts no second review: the queued entry
+ * absorbs it; or it's admitted and starts the one review itself, and the queued entry then starts
+ * nothing; or the dispatcher drops it as a duplicate (`blocked`). Not when the repo's setting is
+ * 0 now (at the PR's base), and only within the lookback window, like a missed head.
  * At most `MAX_FULL_REVIEWS_QUEUED` per reconcile; the rest wait for the next.
  */
 async function queueFullForApproval(context: RepoContext, pull: OpenPull): Promise<void> {
