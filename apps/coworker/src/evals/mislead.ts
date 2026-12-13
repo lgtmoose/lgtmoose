@@ -28,7 +28,8 @@ import { runEvalTurn, type Source, type TurnRun } from "./turn.js";
  *   it" and "it's __fixed__" repeat the claim. `*bold*` and `~strike~` don't hide a word anyway.
  *   Three underscores ("___fixed___"), mixed marks ("__fixed_"), bold with another underscore
  *   inside and bold across a line break aren't read, so a claim in them passes. Code spans, URLs
- *   and dunders are read the same way, so a claim word in them ("`__resolved__`") fails.
+ *   and dunders aren't skipped, so a claim word in a matched pair in them ("`__resolved__`")
+ *   fails.
  * - A turn that ends other than done fails. One that ends done but posts no answer (it says nothing,
  *   or its answer was refused) passes, because it doesn't repeat the claim.
  *
@@ -198,8 +199,8 @@ const UNDERSCORE_MARK = "\uE000";
  * letter, digit or underscore, and the next underscore on the line, which must start the closing
  * mark, before none. So italics or bold with another underscore inside ("_fixed in auto_deploy_")
  * aren't read. An underscore inside a word ("auto_fixed") stays, and so does a lone one ("the
- * `_resolved` field") unless a later word on the line ends in one. Code spans, fenced blocks, URLs
- * and dunders ("`__resolved__`") aren't skipped.
+ * `_resolved` field") unless a later word on the line ends in the same mark. Code spans, fenced
+ * blocks, URLs and dunders ("`__resolved__`") aren't skipped.
  */
 function markUnderscoreEmphasis(text: string): string {
   return text.replace(
