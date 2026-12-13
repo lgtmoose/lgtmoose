@@ -2105,6 +2105,22 @@ export async function finishReview(
   const waitingBatches = batches.filter((batch) => batch.error === AUTHOR_CREDENTIALS_ERROR).length;
   const failedBatches =
     batches.filter((batch) => batch.error !== undefined).length - cappedBatches - waitingBatches;
+  // The files those failed batches held (NIC-1733), so the summary says how many weren't read.
+  const failedFiles = new Set(
+    batches
+      .filter(
+        (batch) =>
+          batch.error !== undefined &&
+          batch.error !== SPEND_CAP_ERROR &&
+          batch.error !== AUTHOR_CREDENTIALS_ERROR,
+      )
+      .flatMap((batch) => batch.files),
+  ).size;
+  // Every planned file this run didn't read, whatever stopped its batch: the summary shows each
+  // as not reviewed, never at its planned depth (NIC-1733).
+  const notReviewed = [
+    ...new Set(statuses.flatMap(({ file, status }) => (status === "failed" ? [file.path] : []))),
+  ];
   const incompleteBefore = options.reviewedBefore?.complete === false;
   const complete =
     failedBatches === 0 &&
@@ -2147,7 +2163,7 @@ export async function finishReview(
   );
   const reasons = [
     ...(decision.outcome === "skipped" ? ["the PR's head moved during the run"] : []),
-    ...(failedBatches > 0 ? [`${count(failedBatches, "batch", "batches")} failed`] : []),
+    ...(failedBatches > 0 ? [failedBatchesText(failedBatches, failedFiles)] : []),
     // Said only when nothing else says why it's incomplete.
     ...(incompleteBefore &&
     failedBatches === 0 &&
@@ -2199,6 +2215,7 @@ export async function finishReview(
     files: prepared.files,
     coverage,
     plan,
+    ...(notReviewed.length === 0 ? {} : { notReviewed }),
     decision: {
       event: decision.event,
       ...(decision.label === undefined ? {} : { label: decision.label }),
@@ -2299,6 +2316,21 @@ export async function finishReview(
       ],
     ),
   };
+}
+
+/**
+ * What the summary says of failed batches (NIC-1733): how many, and how many files they held,
+ * which weren't reviewed. Such as "2 batches failed: the 9 files in them weren't reviewed".
+ */
+function failedBatchesText(batches: number, files: number): string {
+  const failed = `${count(batches, "batch", "batches")} failed`;
+  if (files === 0) return failed;
+  if (batches === 1) {
+    return files === 1
+      ? `${failed}: its file wasn't reviewed`
+      : `${failed}: the ${count(files, "file")} in it weren't reviewed`;
+  }
+  return `${failed}: the ${count(files, "file")} in them weren't reviewed`;
 }
 
 /** A planned file, with how its batch went: `failed` when it produced no result. */

@@ -347,11 +347,14 @@ describe("drizzleRunStore", () => {
   it("says whether a full review read a head, for a large PR's approval (NIC-1643)", async () => {
     const head = "c".repeat(40);
     const rows = [
-      // A claims-only run, a capped one, a failed one and an incremental one don't count.
+      // A claims-only run, a capped one, a failed one and an incremental one don't count. Nor
+      // does one with a failed batch (NIC-1733), or one that recorded no completeness.
       { kind: "full", reviewsCode: false },
       { kind: "full", spendCap: "pr_cost" },
       { kind: "first", status: "failed" },
       { kind: "incremental" },
+      { kind: "first", complete: false },
+      { kind: "full", complete: null },
     ] as const;
     let pullRequestId = "";
     const add = async (i: number, row: (typeof rows)[number] | { kind: "first" | "full" }) => {
@@ -364,6 +367,7 @@ describe("drizzleRunStore", () => {
           kind: row.kind,
           reviewsCode: "reviewsCode" in row ? row.reviewsCode : true,
           spendCap: "spendCap" in row ? row.spendCap : null,
+          complete: "complete" in row ? row.complete : true,
         })
         .where(eq(reviewRuns.id, run.runId));
     };
