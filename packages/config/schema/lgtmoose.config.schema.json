@@ -1051,7 +1051,14 @@
         "restoreFromSnapshot": {
           "description": "Restore the coworker's database from this manual RDS DB snapshot (NIC-1665): its identifier or ARN. The next deploy builds a new database from it and deletes the current one, keeping a final snapshot of it. Keep the key exactly as written, and keep the snapshot it names: changing the text, even its case, restores again, and removing it replaces the database with an empty one. See docs/coworker-restore.md.",
           "type": "string",
-          "pattern": "^(arn:aws[a-z-]*:rds:[a-z0-9-]+:\\d{12}:snapshot:)?(?!.*--)(?!.*-$)[A-Za-z][A-Za-z0-9-]{0,254}$"
+          "allOf": [
+            {
+              "pattern": "^(?!(arn:[^:]*:rds:[^:]*:[^:]*:snapshot:)?rds:)"
+            },
+            {
+              "pattern": "^(arn:aws[a-z-]*:rds:[a-z0-9-]+:\\d{12}:snapshot:)?(?!.*--)(?!.*-$)[A-Za-z][A-Za-z0-9-]{0,254}$"
+            }
+          ]
         }
       },
       "additionalProperties": false

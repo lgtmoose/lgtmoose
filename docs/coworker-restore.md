@@ -19,7 +19,9 @@ Then save every one of these log lines the logs still hold, from the coworker st
 
 The coworker's logs keep a week on the lean profile and a month otherwise, whatever `logRetentionDays` says, so save them now. A change older than the logs can't be found again. An automatic pause, which the coworker sets when a channel it answers in is made public, writes no line at all; step 6 deals with it.
 
-The people list's changes write no line either. Save the list as it is now, from the admin page.
+The people list's changes write no line either, and the coworker has no command that lists the people. Note who was added to it or removed from it since the time you'll restore to, from whoever changed it.
+
+An admin also runs `/coworker spend` now and keeps the month's spend: the deploy deletes the database that holds it.
 
 ## 2. Find the database
 
@@ -29,7 +31,7 @@ On top of what `lgtmoose deploy` needs, the AWS profile and region need `cloudfo
 aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query "StackResourceSummaries[?ResourceType=='AWS::RDS::DBInstance'].PhysicalResourceId" --output text
 ```
 
-That prints the instance's identifier. Later steps call it `<instance>`. Its subnet group, which later steps call `<subnet group>`:
+That prints the instance's identifier. Later steps call it `<instance>`. Also note every database in the account now, so step 4 can tell a new one apart: `aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier" --output text`. Its subnet group, which later steps call `<subnet group>`:
 
 ```bash
 aws rds describe-db-instances --db-instance-identifier <instance> --query "DBInstances[0].DBSubnetGroup.DBSubnetGroupName" --output text
@@ -101,7 +103,7 @@ A failed deploy can leave the new database behind, outside the stack, because of
 aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier" --output text
 ```
 
-One other than `<instance>` whose name contains `restoreddatabase`, and that you didn't have before the deploy, is the leftover. Its `lgtmoose:credentials-secret` tag names its secret; no other database uses it:
+One other than `<instance>` whose name contains `restoreddatabase`, and that isn't in the list you noted in step 2, is the leftover. Its `lgtmoose:credentials-secret` tag names its secret; no other database uses it:
 
 ```bash
 aws rds describe-db-instances --db-instance-identifier <leftover> --query "DBInstances[0].TagList[?Key=='lgtmoose:credentials-secret'].Value" --output text
@@ -138,20 +140,20 @@ Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it nam
 ## 6. Check and resume
 
 1. An admin runs `/coworker pause` again, so no turn starts before the checks are done.
-2. Check that the old database is gone: `aws rds describe-db-instances --db-instance-identifier <instance>` should say it isn't found. If it still runs, its deletion protection was on, and the deploy left it outside the stack: turn the protection off as in step 4, delete it with `aws rds delete-db-instance --db-instance-identifier <instance> --final-db-snapshot-identifier coworker-old-<date>`, and treat that snapshot as its final snapshot below. Once it's gone, delete the subnet group it used, which the deploy couldn't: `aws rds delete-db-subnet-group --db-subnet-group-name <subnet group>`.
+2. Check that the old database is gone: `aws rds describe-db-instances --db-instance-identifier <instance>` should say it isn't found. If it still runs, its deletion protection was on, and the deploy left it outside the stack: turn the protection off as in step 4, delete it with `aws rds delete-db-instance --db-instance-identifier <instance> --final-db-snapshot-identifier coworker-old-<date>`, and treat that snapshot as its final snapshot below. In that case, once it's gone, also delete the subnet group it used, which the deploy couldn't: `aws rds delete-db-subnet-group --db-subnet-group-name <subnet group>`.
 3. The admin runs `/coworker spend`. The month's spend should match the snapshot's time, plus any turns the coworker answered between the deploy and the pause.
-4. While paused, the admin runs again each forget, and each channel setting change, made since the snapshot's time, and makes the people list match the one saved in step 1 (see [After the restore](#after-the-restore)).
+4. While paused, the admin runs again each forget, and each channel setting change, made since the snapshot's time, and the people list changes noted in step 1 are made again, the same way (see [After the restore](#after-the-restore)).
 5. The admin runs `/coworker resume` and asks the coworker one question. An answer means the worker reads the new database.
 6. Check that the coworker's alarms are quiet: its functions' error alarms and the dead-letter alarm. While the deploy moves the functions, one that starts in between can fail to read the old secret, so an alarm raised during the deploy can be from that; one raised after it is not.
 
 ## After the restore
 
 - **Forgets.** The snapshot holds everything deleted after it was taken. Rows `/coworker forget` deleted after that time are back, and so are rows the daily prune deleted, until its next run. Run each forget made since the snapshot's time again, in step 6, from the lines saved in step 1 and any the logs gained since.
-- **People.** The people list is as it was at the snapshot's time: people removed since can use the coworker again, and people added since can't. Make it match the list saved in step 1, in step 6.
+- **People.** The people list is as it was at the snapshot's time: people removed since can use the coworker again, and people added since can't. Make each change noted in step 1 again, in step 6.
 - **Settings.** Channel settings, such as which channels the coworker answers in and their pauses, are as they were at the snapshot's time. Make each change since then again, in step 6, from the lines saved in step 1 and any the logs gained since. A channel the snapshot recorded as private pauses on its next question once it's public. One the snapshot has no record of, such as a channel turned on after it, doesn't: replaying `/coworker on` there forgets it was private. Ask who made channels public since the snapshot's time. In each one the coworker answers in, run `/coworker off`, and turn it back on (`/coworker on`, then `/coworker allow`) only once an admin decides it may answer there.
 - **Turns.** Turns queued after the snapshot's time aren't in the new database. Slack has their messages; ask the people to ask again. Turns that were waiting or running at the snapshot's time are back, though most were answered after it: the coworker answers them again, late, and records their spend again, or posts its paused notice in their threads while paused.
 - **Notices and alerts.** People who got the privacy notice after the snapshot's time get it again with their next answer, and spend alerts sent since then can be sent again.
-- **Spend.** Spend recorded after the snapshot's time is gone, so the month's spend that `coworker.monthlyCapUsd` checks is too low by that much. Lower the cap by it for the rest of the month, and raise it back with a deploy when the next month starts. If the snapshot is from an earlier month, the amount lost is everything spent this month before the restore.
+- **Spend.** Spend recorded after the snapshot's time is gone, so the month's spend that `coworker.monthlyCapUsd` checks is too low by that much: the spend saved in step 1 less what step 6 shows. Lower the cap by it for the rest of the month, and raise it back with a deploy when the next month starts. If the snapshot is from an earlier month, the amount lost is everything spent this month before the restore.
 - **Old copies.** These stay until you delete them:
   - the old database's final snapshot: of the snapshots this lists, the one created during the deploy, which isn't the one `restoreFromSnapshot` names:
 
@@ -166,4 +168,4 @@ Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it nam
 
 ## Practise a restore
 
-Run steps 1 to 6 once on a stack you can disrupt, from the latest daily backup. Each restore replaces the database, so every function moves to a new secret and address. A practice run is how you learn how long that takes.
+Run steps 1 to 6 once on a stack you can disrupt, from the latest daily backup. Each restore replaces the database, so every function moves to a new secret and address. A practice run is how you learn how long that takes, and shows that the migrations can sign in to the restored database with its new password.

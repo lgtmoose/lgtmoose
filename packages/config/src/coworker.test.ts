@@ -106,5 +106,14 @@ describe("coworkerSchema", () => {
     ]) {
       expect(coworkerSchema.safeParse({ restoreFromSnapshot: snapshot }).success).toBe(false);
     }
+    // An automated backup is told to copy it first; a malformed name, what a name looks like.
+    const message = (snapshot: string) =>
+      coworkerSchema
+        .safeParse({ restoreFromSnapshot: snapshot })
+        .error?.issues.map((i) => i.message);
+    expect(message("rds:lgtmoose-coworker-database-2026-12-12")?.[0]).toMatch(/^copy an automated/);
+    expect(message("coworker-restore-")).toEqual([
+      expect.stringMatching(/^use an RDS DB snapshot/),
+    ]);
   });
 });

@@ -139,8 +139,12 @@ export const coworkerSchema = z
     restoreFromSnapshot: z
       .string()
       .regex(
+        /^(?!(arn:[^:]*:rds:[^:]*:[^:]*:snapshot:)?rds:)/,
+        "copy an automated `rds:` backup to a manual snapshot first",
+      )
+      .regex(
         /^(arn:aws[a-z-]*:rds:[a-z0-9-]+:\d{12}:snapshot:)?(?!.*--)(?!.*-$)[A-Za-z][A-Za-z0-9-]{0,254}$/,
-        "use a manual RDS DB snapshot's identifier or ARN: copy an automated `rds:` backup first",
+        "use an RDS DB snapshot's identifier, a letter then letters, digits and single hyphens, not ending in one, or its ARN",
       )
       .optional()
       .describe(
