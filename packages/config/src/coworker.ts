@@ -149,7 +149,7 @@ export const coworkerSchema = z
       )
       .optional()
       .describe(
-        "Restore the coworker's database from this manual RDS DB snapshot (NIC-1665): its identifier (a letter, then letters, digits and single hyphens) or ARN, never an automated `rds:` backup's, which must be copied first. The next deploy builds a new database from it and moves every function to it, then deletes the current one, keeping a final snapshot of it; with the current one's deletion protection on, it is left running outside the stack instead. Keep the key exactly as written, and keep the snapshot it names: changing the text, even its case, restores again, and removing it replaces the database with an empty one. See docs/coworker-restore.md.",
+        "Restore the coworker's database from this manual RDS DB snapshot (NIC-1665): its identifier (a letter, then letters, digits and single hyphens, not ending in one) or ARN, never an automated `rds:` backup's, which must be copied first. The next deploy builds a new database from it and moves every function to it, then deletes the current one, keeping a final snapshot of it; with the current one's deletion protection on, it is left running outside the stack instead. Keep the key exactly as written, and keep the snapshot it names: changing the text, even its case, restores again, and removing it replaces the database with an empty one. See docs/coworker-restore.md.",
       ),
   })
   .strict()
