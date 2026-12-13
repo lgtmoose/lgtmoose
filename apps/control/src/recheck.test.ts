@@ -236,6 +236,49 @@ describe("fixedByRecheck", () => {
   });
 });
 
+// NIC-1713: a protected finding fixed in its own file closes on a verdict naming that file.
+describe("a protected finding fixed in its own file (NIC-1713)", () => {
+  const own = "src/config/keys.ts";
+  const run = (related: string[], reason: string) => {
+    const job = { targets: [entry({ path: own, ruleCategory: "secrets", related })] };
+    const verdicts = [{ id: "F1", confirmed: false, reason }];
+    const outcome = recheckOutcome(job, verdicts, {
+      reraised: new Set(),
+      open: new Set(["f1"]),
+      counts: () => true,
+      reviewed: new Set(related),
+      unreviewed: new Set(),
+      skipped: new Set(),
+    });
+    const closed = new Set(outcome.fixes.map((fix) => fix.entry.findingId));
+    const blockers = recheckBlockers(job, verdicts, {
+      reraised: new Set(),
+      closed,
+      skipped: new Set(),
+    });
+    return { closed: [...closed], blocker: blockers.get("f1") };
+  };
+
+  it("closes when its own file changed and the verdict names it by full path", () => {
+    expect(run([own], `${own} line 12 now reads the key from the secret store.`)).toEqual({
+      closed: ["f1"],
+      blocker: undefined,
+    });
+  });
+
+  it("stays open when its own file didn't change and no fix file is named", () => {
+    expect(run([], "The key is no longer hard-coded.")).toEqual({
+      closed: [],
+      blocker: { reason: "fix_not_named", detail: "protected" },
+    });
+    // Its own file changed, but the verdict names it by its file name alone: still open.
+    expect(run([own], "keys.ts line 12 now reads the key from the secret store.")).toEqual({
+      closed: [],
+      blocker: { reason: "fix_not_named", detail: "protected" },
+    });
+  });
+});
+
 // Review finding 3: a recheck that doesn't run took nobody's place, so nobody waits on its limit.
 describe("recheckNotRun (NIC-1202)", () => {
   it("says why its targets weren't rechecked, and turns its own limit into the same", () => {
