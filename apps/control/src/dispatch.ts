@@ -1172,7 +1172,8 @@ async function checksJob(deps: DispatchDeps, job: DispatchJob): Promise<Dispatch
   }
   if (await deps.store.paused(job.repo, job.prNumber)) return { action: "paused" };
   // A full review that waits (a `full review` asked for, or the one the approval gate waits for)
-  // runs once CI passes even on a reviewed head (NIC-1684). The run that reads the checks clears
+  // runs once CI passes even on a reviewed head (NIC-1684). Only a check webhook gets here for it:
+  // the reconciler doesn't check a reviewed head's wait again. The run that reads the checks clears
   // the wait as it starts the review, so it's resumed once.
   if (
     !waitsForFullReview(wait.request) &&
