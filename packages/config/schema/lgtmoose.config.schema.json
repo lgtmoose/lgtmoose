@@ -1049,7 +1049,7 @@
           }
         },
         "restoreFromSnapshot": {
-          "description": "Restore the coworker's database from this manual RDS DB snapshot (NIC-1665): its identifier or ARN. The next deploy builds a new database from it and deletes the current one, keeping a final snapshot of it. Keep the key exactly as written, and keep the snapshot it names: changing the text, even its case, restores again, and removing it replaces the database with an empty one. See docs/coworker-restore.md.",
+          "description": "Restore the coworker's database from this manual RDS DB snapshot (NIC-1665): its identifier or ARN. The next deploy builds a new database from it and deletes the current one, keeping a final snapshot of it, once its deletion protection is turned off. Keep the key exactly as written, and keep the snapshot it names: changing the text, even its case, restores again, and removing it replaces the database with an empty one. See docs/coworker-restore.md.",
           "type": "string",
           "allOf": [
             {

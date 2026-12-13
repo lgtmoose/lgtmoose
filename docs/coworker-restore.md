@@ -97,7 +97,13 @@ The new database has deletion protection from the start. If the deploy fails, Cl
 aws rds modify-db-instance --db-instance-identifier <instance> --deletion-protection --apply-immediately
 ```
 
-A failed deploy can leave the new database behind, outside the stack, because of its deletion protection. It holds the snapshot's rows. List the databases:
+When `lgtmoose deploy` reports an error, first check what the coworker stack did. It can fail after the stack's update finished, on a later step:
+
+```bash
+aws cloudformation describe-stacks --stack-name Lgtmoose-Coworker --query "Stacks[0].StackStatus" --output text
+```
+
+`UPDATE_COMPLETE` means the restore went through: go on to step 6. Never delete the database step 2's `list-stack-resources` command now prints, or the secret its tag names. `UPDATE_ROLLBACK_COMPLETE` means the stack kept the current database. A rollback can leave the new database behind, outside the stack, because of its deletion protection. It holds the snapshot's rows. List the databases:
 
 ```bash
 aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier" --output text
@@ -140,7 +146,7 @@ Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it nam
 ## 6. Check and resume
 
 1. An admin runs `/coworker pause` again, so no turn starts before the checks are done.
-2. Check that the old database is gone: `aws rds describe-db-instances --db-instance-identifier <instance>` should say it isn't found. If it still runs, run step 2's `list-stack-resources` command again. If it still prints `<instance>`, the deploy didn't finish: don't delete it, and see step 4. If it prints another instance, `<instance>`'s deletion protection was on, and the deploy left it outside the stack: turn the protection off as in step 4, delete it with `aws rds delete-db-instance --db-instance-identifier <instance> --final-db-snapshot-identifier coworker-old-<date>`, and treat that snapshot as its final snapshot below. In that case, once it's gone, also delete the subnet group it used, which the deploy couldn't: `aws rds delete-db-subnet-group --db-subnet-group-name <subnet group>`.
+2. Check that the old database is gone: `aws rds describe-db-instances --db-instance-identifier <instance>` should say it isn't found. If it still runs, run step 2's `list-stack-resources` command again. If it still prints `<instance>`, the deploy didn't finish: don't delete it, and see step 4. If it prints another instance, `<instance>`'s deletion protection was on, and the deploy left it outside the stack: turn the protection off as in step 4, delete it with `aws rds delete-db-instance --db-instance-identifier <instance> --final-db-snapshot-identifier coworker-old-<date>-<time>`, and treat that snapshot as its final snapshot below. In that case, once it's gone, also delete the subnet group it used, which the deploy couldn't: `aws rds delete-db-subnet-group --db-subnet-group-name <subnet group>`.
 3. The admin runs `/coworker spend`. The month's spend should match the snapshot's time, plus any turns the coworker answered between the deploy and the pause.
 4. While paused, the admin runs again each forget, and each channel setting change, made since the snapshot's time, and the people list changes noted in step 1 are made again, the same way (see [After the restore](#after-the-restore)).
 5. The admin runs `/coworker resume` and asks the coworker one question. An answer means the worker reads the new database.
