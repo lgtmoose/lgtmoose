@@ -136,6 +136,21 @@ export const coworkerSchema = z
       .array(hostname)
       .default([])
       .describe("Hosts a reply may link to, such as `github.com`. Other links go out as text."),
+    restoreFromSnapshot: z
+      .string()
+      .regex(
+        /^(?!(arn:[^:]*:rds:[^:]*:[^:]*:snapshot:)?[Rr][Dd][Ss]:)/,
+        "copy an automated `rds:` backup to a manual snapshot first",
+      )
+      .regex(
+        // The first check refuses an `rds:` name, so this one lets it by, to give one message.
+        /^(arn:aws[a-z-]*:rds:[a-z0-9-]+:\d{12}:snapshot:)?([Rr][Dd][Ss]:)?(?!.*--)(?!.*-$)[A-Za-z][A-Za-z0-9-]{0,254}$/,
+        "use an RDS DB snapshot's identifier, a letter then letters, digits and single hyphens, not ending in one, or its ARN",
+      )
+      .optional()
+      .describe(
+        "Restore the coworker's database from this manual RDS DB snapshot (NIC-1665): its identifier (a letter, then letters, digits and single hyphens, not ending in one) or ARN, never an automated `rds:` backup's, which must be copied first. The next deploy builds a new database from it and moves every function to it, then deletes the current one, keeping a final snapshot of it; with the current one's deletion protection on, it is left running outside the stack instead. Keep the key exactly as written, and keep the snapshot it names: changing the text, even its case, restores again, and removing it replaces the database with an empty one. See docs/coworker-restore.md.",
+      ),
   })
   .strict()
   .superRefine((coworker, ctx) => {

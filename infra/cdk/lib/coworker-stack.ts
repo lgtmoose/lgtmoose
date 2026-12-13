@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CoworkerConfig, DeployConfig } from "@lgtmoose/config";
@@ -38,8 +39,10 @@ import {
   Credentials,
   DatabaseInstance,
   DatabaseInstanceEngine,
+  DatabaseInstanceFromSnapshot,
   ParameterGroup,
   PostgresEngineVersion,
+  SnapshotCredentials,
   StorageType,
 } from "aws-cdk-lib/aws-rds";
 import { Schedule, ScheduleExpression } from "aws-cdk-lib/aws-scheduler";
@@ -117,8 +120,16 @@ export const COWORKER_DATABASE_NAME = "coworker";
 /** Apart from the reviewer's VPC (10.0.0.0/16), so the two could be peered later. */
 export const COWORKER_VPC_CIDR = "10.1.0.0/16";
 
+/** The construct id of a database restored from `snapshot`: a new one for each snapshot. */
+export function restoredDatabaseId(snapshot: string): string {
+  return `RestoredDatabase${createHash("sha256").update(snapshot).digest("hex").slice(0, 8)}`;
+}
+
 export interface CoworkerStackProps extends StackProps {
-  /** The deploy config's `coworker` section, passed to the worker as `COWORKER_CONFIG`. */
+  /**
+   * The deploy config's `coworker` section. The functions get it as `COWORKER_CONFIG`, without
+   * `restoreFromSnapshot`, which only the stack reads.
+   */
   config: CoworkerConfig;
   logRetention: RetentionDays;
   /**
@@ -150,7 +161,7 @@ export class CoworkerStack extends Stack {
   readonly deadLetterQueue: Queue;
   readonly chatSecret: Secret;
   readonly vpc: Vpc;
-  readonly database: DatabaseInstance;
+  readonly database: DatabaseInstance | DatabaseInstanceFromSnapshot;
   /** Applies the coworker's migrations on each deploy that changes one (NIC-1419). */
   readonly migrations: CustomResource;
 
@@ -240,18 +251,15 @@ export class CoworkerStack extends Stack {
 
     const purge = props.purge ?? false;
     const engine = DatabaseInstanceEngine.postgres({ version: PostgresEngineVersion.VER_18 });
-    this.database = new DatabaseInstance(this, "Database", {
+    const databaseProps = {
       engine,
       vpc: this.vpc,
       vpcSubnets: { subnetGroupName: "data" },
       securityGroups: [databaseSecurityGroup],
-      credentials: Credentials.fromGeneratedSecret("coworker"),
-      databaseName: COWORKER_DATABASE_NAME,
       instanceType: InstanceType.of(InstanceClass.T4G, InstanceSize.MICRO),
       allocatedStorage: 20,
       maxAllocatedStorage: 50,
       storageType: StorageType.GP3,
-      storageEncrypted: true,
       multiAz: false,
       publiclyAccessible: false,
       backupRetention: Duration.days(7),
@@ -263,7 +271,27 @@ export class CoworkerStack extends Stack {
         engine,
         parameters: { "rds.force_ssl": "1" },
       }),
-    });
+    };
+    // A restore (NIC-1665) builds the database from a snapshot under a new id, one for each
+    // snapshot, so CloudFormation creates it, moves every function to its new secret and endpoint,
+    // and then deletes the current one, keeping a final snapshot of it. The snapshot holds the
+    // database name and its encryption; the new secret's password replaces the one it holds.
+    const snapshot = props.config.restoreFromSnapshot;
+    // The functions don't use the snapshot, and Lambda caps a function's environment at 4 KB.
+    const functionConfig = JSON.stringify({ ...props.config, restoreFromSnapshot: undefined });
+    this.database =
+      snapshot === undefined
+        ? new DatabaseInstance(this, "Database", {
+            ...databaseProps,
+            credentials: Credentials.fromGeneratedSecret("coworker"),
+            storageEncrypted: true,
+            databaseName: COWORKER_DATABASE_NAME,
+          })
+        : new DatabaseInstanceFromSnapshot(this, restoredDatabaseId(snapshot), {
+            ...databaseProps,
+            snapshotIdentifier: snapshot,
+            credentials: SnapshotCredentials.fromGeneratedSecret("coworker"),
+          });
     const databaseSecret = this.database.secret;
     if (databaseSecret === undefined) throw new Error("the coworker database has no secret");
     // The database outlives the stack as a snapshot, so its credential must too, as the
@@ -343,7 +371,7 @@ export class CoworkerStack extends Stack {
         COWORKER_DATABASE_HOST: this.database.instanceEndpoint.hostname,
         ...databaseEnvironment,
         COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
-        COWORKER_CONFIG: JSON.stringify(props.config),
+        COWORKER_CONFIG: functionConfig,
         // Where a worker short of time sends a fresh wake-up (NIC-1676).
         COWORKER_TURN_QUEUE_URL: this.turnQueue.queueUrl,
       },
@@ -385,7 +413,7 @@ export class CoworkerStack extends Stack {
       environment: {
         ...databaseEnvironment,
         COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
-        COWORKER_CONFIG: JSON.stringify(props.config),
+        COWORKER_CONFIG: functionConfig,
       },
       logGroup: new LogGroup(this, "ExportLogs", {
         retention: props.logRetention,
@@ -413,7 +441,7 @@ export class CoworkerStack extends Stack {
         ...databaseEnvironment,
         COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
         COWORKER_TURN_QUEUE_URL: this.turnQueue.queueUrl,
-        COWORKER_CONFIG: JSON.stringify(props.config),
+        COWORKER_CONFIG: functionConfig,
         COWORKER_EXPORT_QUEUE_URL: exportQueue.queueUrl,
       },
       logGroup: new LogGroup(this, "ChatEndpointLogs", {
@@ -439,7 +467,7 @@ export class CoworkerStack extends Stack {
       securityGroups: [workerSecurityGroup],
       environment: {
         ...databaseEnvironment,
-        COWORKER_CONFIG: JSON.stringify(props.config),
+        COWORKER_CONFIG: functionConfig,
       },
       logGroup: new LogGroup(this, "PruneLogs", {
         retention: props.logRetention,
@@ -469,7 +497,7 @@ export class CoworkerStack extends Stack {
       environment: {
         ...databaseEnvironment,
         COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
-        COWORKER_CONFIG: JSON.stringify(props.config),
+        COWORKER_CONFIG: functionConfig,
       },
       logGroup: new LogGroup(this, "SummaryLogs", {
         retention: props.logRetention,
