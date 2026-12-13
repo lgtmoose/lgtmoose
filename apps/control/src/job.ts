@@ -86,6 +86,13 @@ export interface Carried {
    * `combine` drops it, so whatever takes it over carries the duty alone.
    */
   answersOnly?: true;
+  /**
+   * A full review the approval gate waits for (`WorkflowJob.fullForApproval`, NIC-1659) that
+   * waits for CI (NIC-1684). Kept only by the wait at its head, so the run that reads the checks
+   * once they pass is that full review: `added` keeps it, `combine` drops it, and `carriedOf`
+   * never makes it, so neither a push nor a duplicate carries it on.
+   */
+  fullForApproval?: true;
 }
 
 /** Labels carried at most: a few people adding labels in a burst. */
@@ -103,6 +110,7 @@ export const carriedSchema = z.object({
   labels: z.array(labelRequest).max(MAX_LABELS).default([]),
   conversation: z.literal(true).optional(),
   answersOnly: z.literal(true).optional(),
+  fullForApproval: z.literal(true).optional(),
 });
 
 export const NOTHING_CARRIED: Carried = { labels: [] };
@@ -111,8 +119,19 @@ export const NOTHING_CARRIED: Carried = { labels: [] };
 export function asksFor(carried: Carried | undefined): carried is Carried {
   return (
     carried !== undefined &&
-    (carried.command !== undefined || carried.labels.length > 0 || carried.conversation === true)
+    (carried.command !== undefined ||
+      carried.labels.length > 0 ||
+      carried.conversation === true ||
+      carried.fullForApproval === true)
   );
+}
+
+/**
+ * Whether a wait for CI holds a full review (NIC-1684): a `full review` someone asked for, or the
+ * one the approval gate waits for. Once CI passes it runs even on a head that was reviewed.
+ */
+export function waitsForFullReview(carried: Carried | undefined): boolean {
+  return carried?.command?.kind === "full_review" || carried?.fullForApproval === true;
 }
 
 /** `carried` without a run for replies' duty: what a wait for CI keeps for the run after it. */
@@ -182,10 +201,13 @@ export interface Combined {
  * label, at most `MAX_LABELS`.
  */
 export function added(stored: Carried, next: Carried): Combined {
-  return combine([
+  const { carried, dropped } = combine([
     { carried: stored, source: "stored" },
     { carried: next, source: "added" },
   ]);
+  // Both are at one head, so a full review the approval gate waits for there stays (NIC-1684).
+  const full = stored.fullForApproval === true || next.fullForApproval === true;
+  return { carried: full ? { ...carried, fullForApproval: true } : carried, dropped };
 }
 
 /**
@@ -193,7 +215,8 @@ export function added(stored: Carried, next: Carried): Combined {
  * strongest of them all (a full review, then a `review`); of two as strong, the earlier part's
  * wins. The labels are taken in part order, one per label (any case), the first `MAX_LABELS`
  * kept; the rest are `dropped`. So a caller lists first what must not be pushed out (the runs'
- * own requests, newest first), then the rest.
+ * own requests, newest first), then the rest. A `fullForApproval` is dropped: it's for its own
+ * head only (`added` keeps it).
  */
 export function combine(parts: readonly Sourced[]): Combined {
   let command: Carried["command"];
@@ -242,6 +265,7 @@ export function carrying<T extends WorkflowJob>(job: T, carried: Carried): T {
   if (carried.labels.length > 0) next.carriedLabels = carried.labels;
   else delete next.carriedLabels;
   if (carried.conversation === true) next.answersConversation = true;
+  if (carried.fullForApproval === true) next.fullForApproval = true;
   return next;
 }
 export function parseJob(text: string | undefined): WorkflowJob {

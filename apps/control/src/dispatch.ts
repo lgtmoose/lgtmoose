@@ -22,6 +22,7 @@ import {
   workflowJobSchema,
   type Carried,
   type WorkflowJob,
+  waitsForFullReview,
   withoutConversation,
 } from "./job.js";
 import { logTenantGateDrop } from "./log.js";
@@ -1146,8 +1147,9 @@ async function needsRetry(
 /**
  * A check finished on a PR's head (`pr_checks`, NIC-1078). It matters only when the PR's review
  * waits for CI on that very head: then a run is started to read the checks again, which reviews
- * once they pass. Anything else (no wait, another head, a reviewed head, a closed or paused PR)
- * starts nothing, so CI on PRs that don't wait costs one database read.
+ * once they pass. Anything else (no wait, another head, a reviewed head unless the wait holds a
+ * full review, a closed or paused PR) starts nothing, so CI on PRs that don't wait costs one
+ * database read.
  *
  * It's not a PR event: it neither advances the PR's event time nor stops other executions, and
  * the run it starts takes the PR's newest event time, so it never orders before or after the
@@ -1169,7 +1171,14 @@ async function checksJob(deps: DispatchDeps, job: DispatchJob): Promise<Dispatch
     return { action: "ignored", reason: "the PR is closed" };
   }
   if (await deps.store.paused(job.repo, job.prNumber)) return { action: "paused" };
-  if (await deps.store.reviewed(job.repo, job.prNumber, headSha)) {
+  // A full review that waits (a `full review` asked for, or the one the approval gate waits for)
+  // runs once CI passes even on a reviewed head (NIC-1684). Only a check suite or commit status
+  // webhook gets here for it: the reconciler doesn't check a reviewed head's wait again. The run
+  // that reads the checks clears the wait as it starts the review, so it's resumed once.
+  if (
+    !waitsForFullReview(wait.request) &&
+    (await deps.store.reviewed(job.repo, job.prNumber, headSha))
+  ) {
     return { action: "ignored", reason: "the head is reviewed" };
   }
   const unstopped = await deps.store.unstopped(job.repo, job.prNumber);

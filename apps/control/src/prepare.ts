@@ -74,7 +74,14 @@ import {
   type RecheckJob,
   type RecheckMode,
 } from "./recheck.js";
-import { asksFor, carriedOf, jobTarget, withoutConversation, type WorkflowJob } from "./job.js";
+import {
+  asksFor,
+  carriedOf,
+  jobTarget,
+  withoutConversation,
+  type Carried,
+  type WorkflowJob,
+} from "./job.js";
 import {
   TICKET_TIMEOUT_MS,
   prepareTickets,
@@ -1570,7 +1577,10 @@ async function waitForChecks(
   const said = waitState(decision.checks);
   // A review someone asked for waits with it, for a push that supersedes the wait (NIC-1204).
   // The review that waits, not a run for replies' duty: this run answers those now (NIC-1204).
-  const asked = withoutConversation(carriedOf(job));
+  // The full review the approval gate waits for waits with it too, for the run once CI passes
+  // at this head (NIC-1684); a push doesn't carry it on (`combine`).
+  const own = withoutConversation(carriedOf(job));
+  const asked: Carried = job.fullForApproval === true ? { ...own, fullForApproval: true } : own;
   const previous = await waits.wait(
     job.repo,
     job.prNumber,

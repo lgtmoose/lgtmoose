@@ -453,6 +453,22 @@ describe("the wait for CI (NIC-1078)", () => {
     ]);
   });
 
+  it("keeps the approval gate's full review with the wait, and past a second request (NIC-1684)", async () => {
+    await store.advance("acme/shop", 176, T1, false);
+    const gated: Carried = { labels: [], fullForApproval: true };
+    await waits.wait("acme/shop", 176, A, "pending", T1, gated);
+    expect((await waits.get("acme/shop", 176))?.request).toEqual(gated);
+    // A `review` from the author waits on the same head: the flag stays beside it.
+    const review: Carried = { command: { kind: "review", actor: "dev" }, labels: [] };
+    await waits.wait("acme/shop", 176, A, "pending", T2, review);
+    expect((await waits.get("acme/shop", 176))?.request).toEqual({
+      command: { kind: "review", actor: "dev" },
+      labels: [],
+      fullForApproval: true,
+    });
+    await waits.clear("acme/shop", 176);
+  });
+
   it("keeps the request waiting on a head when a run without one waits there too (NIC-1204)", async () => {
     await store.advance("acme/shop", 172, T1, false);
     const request: Carried = { command: { kind: "full_review", actor: "lead" }, labels: [] };

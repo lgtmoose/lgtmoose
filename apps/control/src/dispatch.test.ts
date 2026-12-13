@@ -2391,6 +2391,96 @@ describe("dispatch: checks finishing (NIC-1078)", () => {
   });
 });
 
+describe("dispatch: a full review waiting for CI on a reviewed head (NIC-1684)", () => {
+  const checks = (deliveryId: string) =>
+    job({ kind: "pr_checks", deliveryId, eventAt: T3, actor: "ci[bot]" });
+
+  /** The PR's head was reviewed, and its wait for CI holds `request`, until a run clears it. */
+  async function reviewedWaiting(request?: Carried) {
+    const f = fakeDeps();
+    const wait = {
+      current: { headSha: NEW, since: new Date(T1), state: "pending", request } as
+        { headSha: string; since: Date; state: string; request?: Carried } | undefined,
+    };
+    f.deps.checksWaits = { get: async () => wait.current };
+    await dispatch(f.deps, job());
+    must(f.executions.get(nameOf(NEW))).status = "SUCCEEDED";
+    f.reviewedHeads.add(NEW);
+    return { f, wait };
+  }
+
+  it("resumes the approval gate's full review, keeping `fullForApproval`", async () => {
+    const { f } = await reviewedWaiting({ labels: [], fullForApproval: true });
+    expect(await dispatch(f.deps, checks("d-ci"))).toMatchObject({
+      action: "retried",
+      executionArn: arn(nameOf(NEW, "d-ci")),
+    });
+    const input = must(f.executions.get(nameOf(NEW, "d-ci"))).input;
+    expect(input).toMatchObject({ kind: "pr_checks", headSha: NEW, fullForApproval: true });
+    expect(input.requested).toBeUndefined();
+    // It's no request: nothing is recorded for a push to carry on.
+    expect(must(f.recorded.get(arn(nameOf(NEW, "d-ci")))).request).toBeUndefined();
+  });
+
+  it("resumes a requested full review, as the person asked", async () => {
+    const { f } = await reviewedWaiting({
+      command: { kind: "full_review", actor: "dev" },
+      labels: [],
+    });
+    expect(await dispatch(f.deps, checks("d-ci"))).toMatchObject({ action: "retried" });
+    expect(must(f.executions.get(nameOf(NEW, "d-ci"))).input).toMatchObject({
+      kind: "pr_checks",
+      requested: "full_review",
+      actor: "dev",
+    });
+  });
+
+  it("still drops an incremental wait on a reviewed head", async () => {
+    for (const request of [
+      undefined,
+      { command: { kind: "review" as const, actor: "dev" }, labels: [] },
+      { labels: [{ label: "lgtmoose:review", actor: "dev" }] },
+    ]) {
+      const { f } = await reviewedWaiting(request);
+      const before = f.executions.size;
+      expect(await dispatch(f.deps, checks("d-ci"))).toMatchObject({
+        action: "ignored",
+        reason: "the head is reviewed",
+      });
+      expect(f.executions.size).toBe(before);
+    }
+  });
+
+  it("isn't carried by a push to another head: it was for the held head only", async () => {
+    const f = fakeDeps();
+    f.deps.checksWaits = {
+      get: async () => ({
+        headSha: OLD,
+        since: new Date(T1),
+        state: "pending",
+        request: { labels: [], fullForApproval: true },
+      }),
+      clear: async () => {},
+    };
+    await dispatch(f.deps, job({ eventAt: T3, deliveryId: "d-push" }));
+    const input = must(f.executions.get(nameOf(NEW))).input;
+    expect(input.fullForApproval).toBeUndefined();
+    expect(input.requested).toBeUndefined();
+  });
+
+  it("resumes it once: a second check is a duplicate while it runs, and nothing once it cleared the wait", async () => {
+    const { f, wait } = await reviewedWaiting({ labels: [], fullForApproval: true });
+    expect(await dispatch(f.deps, checks("d-ci-1"))).toMatchObject({ action: "retried" });
+    expect(await dispatch(f.deps, checks("d-ci-2"))).toMatchObject({ action: "duplicate" });
+    expect(f.executions.has(nameOf(NEW, "d-ci-2"))).toBe(false);
+    // Its prepare step read the passing checks and cleared the wait, then the run ended.
+    wait.current = undefined;
+    must(f.executions.get(nameOf(NEW, "d-ci-1"))).status = "SUCCEEDED";
+    expect(await dispatch(f.deps, checks("d-ci-3"))).toMatchObject({ action: "ignored" });
+    expect(f.executions.has(nameOf(NEW, "d-ci-3"))).toBe(false);
+  });
+});
+
 describe("dispatch: commit statuses (NIC-1088)", () => {
   const status = {
     kind: "commit_status" as const,
