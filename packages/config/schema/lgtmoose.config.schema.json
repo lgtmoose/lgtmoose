@@ -1053,7 +1053,7 @@
           "type": "string",
           "allOf": [
             {
-              "pattern": "^(?!(arn:[^:]*:rds:[^:]*:[^:]*:snapshot:)?rds:)"
+              "pattern": "^(?!(arn:[^:]*:rds:[^:]*:[^:]*:snapshot:)?[Rr][Dd][Ss]:)"
             },
             {
               "pattern": "^(arn:aws[a-z-]*:rds:[a-z0-9-]+:\\d{12}:snapshot:)?([Rr][Dd][Ss]:)?(?!.*--)(?!.*-$)[A-Za-z][A-Za-z0-9-]{0,254}$"

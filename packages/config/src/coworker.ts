@@ -139,7 +139,7 @@ export const coworkerSchema = z
     restoreFromSnapshot: z
       .string()
       .regex(
-        /^(?!(arn:[^:]*:rds:[^:]*:[^:]*:snapshot:)?rds:)/i,
+        /^(?!(arn:[^:]*:rds:[^:]*:[^:]*:snapshot:)?[Rr][Dd][Ss]:)/,
         "copy an automated `rds:` backup to a manual snapshot first",
       )
       .regex(
