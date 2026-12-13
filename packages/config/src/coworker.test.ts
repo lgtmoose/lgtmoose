@@ -87,14 +87,23 @@ describe("coworkerSchema", () => {
     expect(coworkerSchema.parse({}).restoreFromSnapshot).toBeUndefined();
     for (const snapshot of [
       "coworker-before-incident",
-      "rds:lgtmoose-coworker-database-2026-12-12-03-10",
       "arn:aws:rds:us-east-1:123456789012:snapshot:coworker-before-incident",
     ]) {
       expect(coworkerSchema.parse({ restoreFromSnapshot: snapshot }).restoreFromSnapshot).toBe(
         snapshot,
       );
     }
-    for (const snapshot of ["", "1coworker", "coworker snapshot", "arn:aws:s3:::bucket"]) {
+    for (const snapshot of [
+      "",
+      "1coworker",
+      "coworker snapshot",
+      "arn:aws:s3:::bucket",
+      // An automated backup is deleted with its database, which the restore deletes.
+      "rds:lgtmoose-coworker-database-2026-12-12-03-10",
+      "arn:aws:rds:us-east-1:123456789012:snapshot:rds:lgtmoose-coworker-database-2026-12-12",
+      "coworker-",
+      "coworker--restore",
+    ]) {
       expect(coworkerSchema.safeParse({ restoreFromSnapshot: snapshot }).success).toBe(false);
     }
   });

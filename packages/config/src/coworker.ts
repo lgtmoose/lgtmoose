@@ -139,12 +139,12 @@ export const coworkerSchema = z
     restoreFromSnapshot: z
       .string()
       .regex(
-        /^(arn:aws[a-z-]*:rds:[a-z0-9-]+:\d{12}:snapshot:)?(rds:)?[A-Za-z][A-Za-z0-9-]{0,254}$/,
-        "use an RDS DB snapshot identifier or ARN",
+        /^(arn:aws[a-z-]*:rds:[a-z0-9-]+:\d{12}:snapshot:)?(?!.*--)(?!.*-$)[A-Za-z][A-Za-z0-9-]{0,254}$/,
+        "use a manual RDS DB snapshot's identifier or ARN: copy an automated `rds:` backup first",
       )
       .optional()
       .describe(
-        "Restore the coworker's database from this RDS DB snapshot (NIC-1665): its identifier or ARN. The next deploy builds a new database from it and deletes the current one, keeping a final snapshot of it. Keep the key once set: changing it restores again, and removing it replaces the database with an empty one. See docs/coworker-restore.md.",
+        "Restore the coworker's database from this manual RDS DB snapshot (NIC-1665): its identifier or ARN. The next deploy builds a new database from it and deletes the current one, keeping a final snapshot of it. Keep the key exactly as written, and keep the snapshot it names: changing the text, even its case, restores again, and removing it replaces the database with an empty one. See docs/coworker-restore.md.",
       ),
   })
   .strict()
