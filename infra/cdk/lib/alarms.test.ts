@@ -91,7 +91,7 @@ describe("alarm notifications", () => {
     });
   });
 
-  it("cloud profile adds CommercialPool alarms and notifies the alarm topic when configured (NIC-1563)", () => {
+  it("cloud profile adds CommercialPool and SLO alarms and notifies the alarm topic when configured (NIC-1563, NIC-1072)", () => {
     const config = parseDeployConfig({
       profile: "cloud",
       allowedOrgs: ["lgtmoose"],
@@ -108,5 +108,23 @@ describe("alarm notifications", () => {
       expect(alarm.Properties?.AlarmActions, id).toHaveLength(1);
       expect(JSON.stringify(alarm.Properties?.AlarmActions), id).toContain("AlarmTopic");
     }
+
+    const wfSloAlarms = Object.entries(wf.findResources("AWS::CloudWatch::Alarm")).filter(
+      ([id]) =>
+        id.startsWith("ReviewSuccessRateSloAlarm") || id.startsWith("TimeToFirstCommentSloAlarm"),
+    );
+    expect(wfSloAlarms).toHaveLength(2);
+    for (const [id, alarm] of wfSloAlarms) {
+      expect(alarm.Properties?.AlarmActions, id).toHaveLength(1);
+      expect(JSON.stringify(alarm.Properties?.AlarmActions), id).toContain("AlarmTopic");
+    }
+
+    const api = Template.fromStack(stacks.api);
+    const gwAlarms = Object.entries(api.findResources("AWS::CloudWatch::Alarm")).filter(([id]) =>
+      id.startsWith("GatewayApiAvailabilityAlarm"),
+    );
+    expect(gwAlarms).toHaveLength(1);
+    expect(gwAlarms[0]?.[1].Properties?.AlarmActions).toHaveLength(1);
+    expect(JSON.stringify(gwAlarms[0]?.[1].Properties?.AlarmActions)).toContain("AlarmTopic");
   });
 });

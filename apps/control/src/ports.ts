@@ -449,6 +449,11 @@ export interface RunStore {
    */
   batchConcurrency?(): Promise<number | undefined>;
   /**
+   * Multi-tenant Cloud tenant plan and per-tenant limits JSON (`NIC-1072`).
+   * Left out (or returns undefined) in self-hosted runs.
+   */
+  tenantPlan?(): Promise<{ plan: string; limits: Record<string, unknown> } | undefined>;
+  /**
    * PR authors' own tokens sitting out after a limit or refusal (NIC-1230), in
    * `provider_cooldowns` under `person:<id>`: prepare doesn't name an author whose token is
    * cooling down, and post puts one there. Left out, there are no cooldowns.

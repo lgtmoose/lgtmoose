@@ -43,6 +43,7 @@ const pullSchema = z.object({
         private: z.boolean(),
         default_branch: z.string().optional(),
         full_name: z.string().optional(),
+        size: z.number().int().nonnegative().optional(),
       })
       .nullish(),
   }),
@@ -50,6 +51,7 @@ const pullSchema = z.object({
   draft: z.boolean().optional(),
   additions: z.number().int().nonnegative().optional(),
   deletions: z.number().int().nonnegative().optional(),
+  changed_files: z.number().int().nonnegative().optional(),
 });
 
 const checkRunsSchema = z.object({
@@ -298,6 +300,8 @@ export function githubPullReader(get: GitHubGet): PullReader {
         ...(pr.additions === undefined || pr.deletions === undefined
           ? {}
           : { changedLines: pr.additions + pr.deletions }),
+        ...(pr.changed_files === undefined ? {} : { changedFiles: pr.changed_files }),
+        ...(pr.base.repo?.size === undefined ? {} : { repoSizeKb: pr.base.repo.size }),
       };
     },
     async checksAt(target, sha) {

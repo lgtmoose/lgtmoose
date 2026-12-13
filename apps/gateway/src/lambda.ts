@@ -3,6 +3,7 @@ import { SQSClient } from "@aws-sdk/client-sqs";
 import { configure } from "@codegenie/serverless-express";
 import { isCloudModeEnv } from "@lgtmoose/config";
 import type { APIGatewayProxyHandlerV2 } from "aws-lambda";
+import { createCloudAbuseGuard, readCloudAbuseGuardConfig } from "./abuse-guard.js";
 import { secretsManagerWebhookSecret, sqsJobQueue } from "./adapters/aws.js";
 import { createApp } from "./app.js";
 import { parseAllowedOrgs, requiredEnv } from "./env.js";
@@ -16,6 +17,9 @@ import { parseAllowedOrgs, requiredEnv } from "./env.js";
  * start, which shows up as failed deliveries in GitHub rather than webhooks quietly ignored.
  */
 const cloudInstallations = isCloudModeEnv(process.env);
+const abuseGuard = cloudInstallations
+  ? createCloudAbuseGuard(readCloudAbuseGuardConfig(process.env))
+  : undefined;
 
 const app = createApp(
   // API Gateway is the one proxy in front of the Lambda.
@@ -30,6 +34,7 @@ const app = createApp(
     queue: sqsJobQueue({ client: new SQSClient({}), queueUrl: requiredEnv("JOB_QUEUE_URL") }),
     allowedOrgs: parseAllowedOrgs(process.env.ALLOWED_ORGS, { allowEmpty: cloudInstallations }),
     ...(cloudInstallations ? { cloudInstallations: true } : {}),
+    ...(abuseGuard === undefined ? {} : { abuseGuard }),
     log: (message, fields) => {
       process.stdout.write(`${JSON.stringify({ message, ...fields })}\n`);
     },

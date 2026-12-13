@@ -1579,6 +1579,7 @@ describe("learnings embeddings", () => {
       "CommercialPoolKeyExhaustedAlarm",
       "CommercialPoolSpendWarningAlarm",
       "TimeToFirstCommentSloAlarm",
+      "ReviewSuccessRateSloAlarm",
       "RetentionSweepMissingAlarm",
     ]) {
       expect(
@@ -1597,6 +1598,43 @@ describe("learnings embeddings", () => {
       Threshold: 300_000,
       EvaluationPeriods: 2,
       ComparisonOperator: "GreaterThanThreshold",
+    });
+
+    const successRateAlarm = cloudAlarms.find(({ id }) =>
+      id.startsWith("ReviewSuccessRateSloAlarm"),
+    );
+    expect(successRateAlarm?.props).toMatchObject({
+      Threshold: 98,
+      EvaluationPeriods: 1,
+      ComparisonOperator: "LessThanThreshold",
+      TreatMissingData: "notBreaching",
+      Metrics: expect.arrayContaining([
+        expect.objectContaining({
+          Expression: "100 - (100 * FILL(failed, 0) / MAX([FILL(started, 0), 1]))",
+        }),
+        expect.objectContaining({
+          Id: "started",
+          MetricStat: expect.objectContaining({
+            Period: 900,
+            Stat: "Sum",
+            Metric: expect.objectContaining({
+              Namespace: "AWS/States",
+              MetricName: "ExecutionsStarted",
+            }),
+          }),
+        }),
+        expect.objectContaining({
+          Id: "failed",
+          MetricStat: expect.objectContaining({
+            Period: 900,
+            Stat: "Sum",
+            Metric: expect.objectContaining({
+              Namespace: "AWS/States",
+              MetricName: "ExecutionsFailed",
+            }),
+          }),
+        }),
+      ]),
     });
 
     const retentionAlarm = cloudAlarms.find(({ id }) =>
@@ -1645,6 +1683,7 @@ describe("learnings embeddings", () => {
         (id) =>
           id.startsWith("CommercialPool") ||
           id.startsWith("TimeToFirstCommentSloAlarm") ||
+          id.startsWith("ReviewSuccessRateSloAlarm") ||
           id.startsWith("RetentionSweepMissingAlarm"),
       ),
     ).toBe(false);

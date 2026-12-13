@@ -527,6 +527,9 @@ describe("a turned-away run's status (NIC-1221)", () => {
     expect(runStatusLabel({ status: "turned_away", turnedAway: "spend_cap" })).toBe(
       "turned away: spend cap",
     );
+    expect(runStatusLabel({ status: "turned_away", turnedAway: "size_limit" })).toBe(
+      "turned away: free-tier size limit",
+    );
     expect(runStatusLabel({ status: "turned_away", turnedAway: "not_a_trigger" })).toBe(
       "turned away: not a review trigger",
     );
