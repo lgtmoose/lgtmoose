@@ -8698,6 +8698,34 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(h.runs.pause.noted).toEqual([]);
     });
 
+    // NIC-1712: the held run's review is on the head, as it is on GitHub. Like a requested full
+    // review, the one the reconciler queues isn't covered by it: it posts, and approves.
+    it("posts the reconciler's full review at a head that has the held run's review", async () => {
+      const { h } = rechecking({ changedLines: LARGE });
+      await run(h, 1, [finding()]);
+      await fixElsewhere();
+      const held = await run(h, 2, [], FIXED);
+      expect(held.posted).toMatchObject({ event: "COMMENT", posted: true });
+      h.addReview(headSha, reviewMarker(held.prepared.runId, true));
+      const gated: WorkflowJob = { ...JOB, kind: "pr_updated", fullForApproval: true };
+      const { manifest, posted } = await run(h, 3, [], undefined, gated);
+      expect(manifest.fullForApproval).toBe(true);
+      expect(posted).toMatchObject({ event: "APPROVE", posted: true });
+      expect(posted.coveredBy).toBeUndefined();
+      expect(checkRun(h)).toMatchObject({ conclusion: "success" });
+
+      // Another push-like run at that head is still covered by the review that's there.
+      const after = await prepare(h.deps, { ...JOB, kind: "pr_updated" }, exec(4), SETTINGS);
+      h.objects.set(
+        runKeys(after.runId).batchOutput(0),
+        JSON.stringify(output({ index: 0, findings: [] })),
+      );
+      expect(await post(h.deps, after.runId)).toMatchObject({
+        posted: false,
+        coveredBy: reviewMarker(held.prepared.runId, true),
+      });
+    });
+
     it("approves a large PR on its first review, and a small PR after an incremental run", async () => {
       const large = rechecking({ changedLines: LARGE });
       expect((await run(large.h, 1)).posted).toMatchObject({ event: "APPROVE" });
