@@ -257,7 +257,6 @@ export class CoworkerStack extends Stack {
       allocatedStorage: 20,
       maxAllocatedStorage: 50,
       storageType: StorageType.GP3,
-      storageEncrypted: true,
       multiAz: false,
       publiclyAccessible: false,
       backupRetention: Duration.days(7),
@@ -273,7 +272,7 @@ export class CoworkerStack extends Stack {
     // A restore (NIC-1665) builds the database from a snapshot under a new id, one for each
     // snapshot, so CloudFormation creates it, moves every function to its new secret and endpoint,
     // and then deletes the current one, keeping a final snapshot of it. The snapshot holds the
-    // database name; the new secret's password replaces the one it holds.
+    // database name and its encryption; the new secret's password replaces the one it holds.
     const snapshot = props.config.restoreFromSnapshot;
     // The functions don't use the snapshot, and Lambda caps a function's environment at 4 KB.
     const functionConfig = JSON.stringify({ ...props.config, restoreFromSnapshot: undefined });
@@ -282,6 +281,7 @@ export class CoworkerStack extends Stack {
         ? new DatabaseInstance(this, "Database", {
             ...databaseProps,
             credentials: Credentials.fromGeneratedSecret("coworker"),
+            storageEncrypted: true,
             databaseName: COWORKER_DATABASE_NAME,
           })
         : new DatabaseInstanceFromSnapshot(this, restoredDatabaseId(snapshot), {

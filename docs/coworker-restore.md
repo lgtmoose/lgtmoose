@@ -153,7 +153,7 @@ Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it nam
 - **Settings.** Channel settings, such as which channels the coworker answers in and their pauses, are as they were at the snapshot's time. Make each change since then again, in step 6, from the lines saved in step 1 and any the logs gained since. A channel the snapshot recorded as private pauses on its next question once it's public. One the snapshot has no record of, such as a channel turned on after it, doesn't: replaying `/coworker on` there forgets it was private. Ask who made channels public since the snapshot's time. In each one the coworker answers in, run `/coworker off`, and turn it back on (`/coworker on`, then `/coworker allow`) only once an admin decides it may answer there.
 - **Turns.** Turns queued after the snapshot's time aren't in the new database. Slack has their messages; ask the people to ask again. Turns that were waiting or running at the snapshot's time are back, though most were answered after it: the coworker answers them again, late, and records their spend again, or posts its paused notice in their threads while paused.
 - **Notices and alerts.** People who got the privacy notice after the snapshot's time get it again with their next answer, and spend alerts sent since then can be sent again.
-- **Spend.** Spend recorded after the snapshot's time is gone, so the month's spend that `coworker.monthlyCapUsd` checks is too low by that much: the spend saved in step 1 less what step 6 shows. Lower the cap by it for the rest of the month, and raise it back with a deploy when the next month starts. If the snapshot is from an earlier month, the amount lost is everything spent this month before the restore.
+- **Spend.** Spend recorded after the snapshot's time is gone, so the month's spend that `coworker.monthlyCapUsd` checks is too low by that much: the spend saved in step 1 less what step 6 shows. Lower the cap by it for the rest of the month, and raise it back with a deploy when the next month starts. The config refuses a cap below `coworker.caps.maxCostUsd`, so lower that too if the cap would fall under it. If the snapshot is from an earlier month, the amount lost is everything spent this month before the restore.
 - **Old copies.** These stay until you delete them:
   - the old database's final snapshot: of the snapshots this lists, the one created during the deploy, which isn't the one `restoreFromSnapshot` names:
 
@@ -165,6 +165,8 @@ Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it nam
   - the snapshot you copied or made in step 3, named `coworker-restore-<date>-<time>`, which `aws rds describe-db-snapshots --db-snapshot-identifier coworker-restore-<date>-<time>` shows.
 
   Each holds the rows as they were, so forgets don't reach them. Delete the first two once the restore checks out. Keep the snapshot `restoreFromSnapshot` names: a later deploy that has to rebuild the database restores from it. To delete it, first restore from a newer snapshot.
+
+  After a second restore, the snapshot the first restore named is no longer needed. Delete it, with the first restore's final snapshot and secret, if you kept them: `aws rds describe-db-snapshots --snapshot-type manual --query "DBSnapshots[].[DBSnapshotIdentifier,DBInstanceIdentifier,SnapshotCreateTime]" --output table` lists every snapshot to choose from.
 
 ## Practise a restore
 

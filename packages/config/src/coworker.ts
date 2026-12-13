@@ -143,7 +143,8 @@ export const coworkerSchema = z
         "copy an automated `rds:` backup to a manual snapshot first",
       )
       .regex(
-        /^(arn:aws[a-z-]*:rds:[a-z0-9-]+:\d{12}:snapshot:)?(?!.*--)(?!.*-$)[A-Za-z][A-Za-z0-9-]{0,254}$/,
+        // The first check refuses an `rds:` name, so this one lets it by, to give one message.
+        /^(arn:aws[a-z-]*:rds:[a-z0-9-]+:\d{12}:snapshot:)?(rds:)?(?!.*--)(?!.*-$)[A-Za-z][A-Za-z0-9-]{0,254}$/,
         "use an RDS DB snapshot's identifier, a letter then letters, digits and single hyphens, not ending in one, or its ARN",
       )
       .optional()

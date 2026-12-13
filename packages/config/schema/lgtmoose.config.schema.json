@@ -1056,7 +1056,7 @@
               "pattern": "^(?!(arn:[^:]*:rds:[^:]*:[^:]*:snapshot:)?rds:)"
             },
             {
-              "pattern": "^(arn:aws[a-z-]*:rds:[a-z0-9-]+:\\d{12}:snapshot:)?(?!.*--)(?!.*-$)[A-Za-z][A-Za-z0-9-]{0,254}$"
+              "pattern": "^(arn:aws[a-z-]*:rds:[a-z0-9-]+:\\d{12}:snapshot:)?(rds:)?(?!.*--)(?!.*-$)[A-Za-z][A-Za-z0-9-]{0,254}$"
             }
           ]
         }

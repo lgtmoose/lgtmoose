@@ -111,7 +111,9 @@ describe("coworkerSchema", () => {
       coworkerSchema
         .safeParse({ restoreFromSnapshot: snapshot })
         .error?.issues.map((i) => i.message);
-    expect(message("rds:lgtmoose-coworker-database-2026-12-12")?.[0]).toMatch(/^copy an automated/);
+    expect(message("rds:lgtmoose-coworker-database-2026-12-12")).toEqual([
+      expect.stringMatching(/^copy an automated/),
+    ]);
     expect(message("coworker-restore-")).toEqual([
       expect.stringMatching(/^use an RDS DB snapshot/),
     ]);
