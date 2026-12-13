@@ -8,7 +8,7 @@ A restore builds a new database from a snapshot. The stack then moves every func
 
 ## 1. Pause the coworker
 
-In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch. No new turn starts until an admin runs `/coworker resume`. Wait `coworker.caps.maxSeconds` plus a minute, so no turn is still running.
+In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch. No new turn starts until an admin runs `/coworker resume`. Wait as long as the turn worker's timeout, `coworker.caps.maxSeconds` plus the stack's one-minute margin (`WORKER_TIMEOUT_MARGIN_SECONDS`), so no turn is still running.
 
 The pause is a row in the database, so the restored database has the snapshot's pause, usually none. From the moment the deploy moves the functions until step 6 pauses again, the coworker answers, with the snapshot's channel settings and the rows of people forgotten since. Have an admin ready to pause again as soon as the stack's events (`aws cloudformation describe-stack-events --stack-name Lgtmoose-Coworker`) show the chat endpoint's function (`ChatEndpoint`) updated, before the deploy ends; `/coworker pause` sent earlier goes to the old database. The turn worker can move first and answer the snapshot's waiting turns until then.
 
@@ -64,7 +64,7 @@ To restore a time between two backups, make a snapshot at that time:
    aws rds restore-db-instance-to-point-in-time --source-db-instance-identifier <instance> --target-db-instance-identifier coworker-restore-source --restore-time <UTC time, such as 2026-12-12T09:30:00Z> --db-subnet-group-name <subnet group> --no-publicly-accessible
    ```
 
-2. When it's available, snapshot it. It can start its first backup soon after; if the snapshot is refused because the instance isn't available, wait and run it again:
+2. When it's available, snapshot it. It can start its first backup soon after; if the snapshot is refused because the instance isn't available, wait and run it again. Each `aws rds wait` command in this step gives up after about 30 minutes; if one does, run it again until it returns:
 
    ```bash
    aws rds wait db-instance-available --db-instance-identifier coworker-restore-source
@@ -117,7 +117,7 @@ aws rds describe-db-instances --db-instance-identifier <leftover> --query "DBIns
 
 Note its subnet group (`DBSubnetGroup.DBSubnetGroupName` in the same output), which the rollback couldn't delete either. Turn off the leftover's deletion protection as above, delete it with `aws rds delete-db-instance --db-instance-identifier <leftover> --skip-final-snapshot`, and then delete that secret. When `aws rds wait db-instance-deleted --db-instance-identifier <leftover>` returns, delete the subnet group with `aws rds delete-db-subnet-group --db-subnet-group-name <its subnet group>`.
 
-A deploy that fails before the new database exists, for example on a mistyped snapshot name or a snapshot larger than 20 GiB, leaves only its secret: one whose name starts with `LgtmooseCoworkerRestoredDatabase`, created during the failed deploy. List them with their creation times, and delete only that one; an older one can be an earlier restore's, which its final snapshot needs:
+A deploy that fails before the new database exists, for example on a mistyped snapshot name or a snapshot larger than 20 GiB, leaves only its secret: one whose name starts with `LgtmooseCoworkerRestoredDatabase`, created during the failed deploy. List them with their creation times, and delete only that one. Never delete an older one: it can be the running database's secret, which every function reads (the `lgtmoose:credentials-secret` tag on the database `list-stack-resources` prints names it), or an earlier restore's, which its final snapshot needs:
 
 ```bash
 aws secretsmanager list-secrets --filters Key=name,Values=LgtmooseCoworkerRestoredDatabase --query "SecretList[].[Name,CreatedDate]" --output table

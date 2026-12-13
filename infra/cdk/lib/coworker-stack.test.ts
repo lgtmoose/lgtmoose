@@ -409,6 +409,21 @@ describe("the coworker stack", () => {
       Properties: { databaseEndpoint: unknown };
     };
     expect(JSON.stringify(migrations.Properties.databaseEndpoint)).toContain(id);
+    // The new database's secret is kept with it, and the database's tag names it, as the runbook
+    // finds it.
+    const secrets = template.findResources("AWS::SecretsManager::Secret");
+    const secretIds = Object.keys(secrets).filter((key) => key.includes("RestoredDatabase"));
+    expect(secretIds).toHaveLength(1);
+    const [secretId] = secretIds as [string];
+    expect(secrets[secretId]).toMatchObject({
+      DeletionPolicy: "Retain",
+      Properties: {
+        Tags: expect.arrayContaining([expect.objectContaining({ Key: "lgtmoose:stack" })]),
+      },
+    });
+    expect(instances[id]!.Properties.Tags).toEqual(
+      expect.arrayContaining([{ Key: "lgtmoose:credentials-secret", Value: { Ref: secretId } }]),
+    );
     // Every function that reads the database reads the new one's secret.
     const readers = Object.values(template.findResources("AWS::Lambda::Function")).filter(
       (fn) => fn.Properties.Environment?.Variables?.COWORKER_DATABASE_SECRET_ARN !== undefined,
