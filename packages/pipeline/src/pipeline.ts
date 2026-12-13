@@ -99,6 +99,7 @@ import {
   renderFailedChecks,
   renderHeld,
   renderSummary,
+  type MoneyReason,
   type ProviderUsage,
   type SummaryCoverage,
   type SummaryInput,
@@ -361,7 +362,8 @@ export interface FinishOptions {
   /**
    * Review batches a spend cap kept from running (NIC-1079), and what the summary says about it:
    * which cap and when it resets. They count as not reviewed, so the review is incomplete and
-   * their files are reviewed by the next run, but not as failed.
+   * their files are reviewed by the next run, but not as failed. The reason is LGTMoose's own
+   * text, with no text from users or GitHub: its one amount's `$` isn't escaped (NIC-1756).
    */
   spendCap?: { batches: readonly number[]; reason: string };
   /**
@@ -2211,8 +2213,10 @@ export async function finishReview(
       : []),
     ...(cappedBatches > 0 || (options.spendCap !== undefined && decision.outcome !== "skipped")
       ? [
-          options.spendCap?.reason ??
-            `${count(cappedBatches, "batch", "batches")} weren't run: a spend cap was reached`,
+          // LGTMoose's own text, so its amount's `$` needn't be escaped (NIC-1756).
+          options.spendCap === undefined
+            ? `${count(cappedBatches, "batch", "batches")} weren't run: a spend cap was reached`
+            : ({ text: options.spendCap.reason, money: true } satisfies MoneyReason),
         ]
       : []),
     ...(decision.outcome === "skipped" ? [] : unreviewed),

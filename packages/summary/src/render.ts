@@ -43,7 +43,16 @@ export interface SummaryDecision {
    * Why the decision is weaker than the findings alone would give, such as "the review didn't
    * finish" or "the head moved during the run". Shown as written: plain code text, not PR text.
    */
-  reasons?: readonly string[];
+  reasons?: readonly (string | MoneyReason)[];
+}
+
+/**
+ * A reason LGTMoose writes whole, with no text from users or GitHub, such as a spend cap's
+ * (NIC-1756): every `$` in it is a money amount, so a lone one isn't escaped (`dollarSign`).
+ */
+export interface MoneyReason {
+  text: string;
+  money: true;
 }
 
 /**
@@ -449,6 +458,16 @@ function bullets(
   return shown;
 }
 
+/**
+ * A reason as one line of Markdown: escaped text, but a `MoneyReason`'s `$` is left alone when
+ * it's the only one in the line (`dollarSign`).
+ */
+function reasonText(reason: string | MoneyReason): string {
+  if (typeof reason === "string") return inline(clip(reason, ITEM_LENGTH));
+  const text = clip(reason.text, ITEM_LENGTH);
+  return inline(text).replaceAll("\\$", dollarSign(text.split("$").length > 2));
+}
+
 function shortSha(sha: string): string {
   return /^[0-9a-f]{7,64}$/i.test(sha) ? `\`${sha.slice(0, 12)}\`` : inline(sha);
 }
@@ -577,8 +596,10 @@ export function renderHeadline(
  */
 function renderHeader(input: SummaryInput): string {
   const lines = [renderHeadline(input), ""];
-  // Top-level items: `bullets` indents them for a parent item, and here there's none.
-  lines.push(...bullets(input.decision.reasons ?? [], REASON_LIMIT).map((line) => line.slice(2)));
+  // Top-level items, as `bullets` gives them, but each reason is escaped its own way.
+  const reasons = input.decision.reasons ?? [];
+  for (const reason of reasons.slice(0, REASON_LIMIT)) lines.push(`- ${reasonText(reason)}`);
+  if (reasons.length > REASON_LIMIT) lines.push(`- …and ${reasons.length - REASON_LIMIT} more`);
   // Fixed text and a checked slug: not escaped, so the command shows as code.
   if (input.awaitsFullReview === true) lines.push(`- ${fullReviewWaitText(input.commandHandle)}`);
   const label = input.decision.label;
@@ -969,12 +990,17 @@ function compact(n: number): string {
 }
 
 /**
- * An estimated cost to the cent; one under half a cent isn't shown as nothing. The `$` is
- * escaped only when the line has another cost: two on one line would otherwise read as GitHub
- * math, and one alone reads cleanly in raw text and email.
+ * The `$` of a money amount LGTMoose writes (NIC-1716, NIC-1756): escaped only when its paragraph
+ * has another `$`, from any text. GitHub reads inline math only between two `$` in one paragraph,
+ * so one alone is safe, and it reads cleanly in raw text and email.
  */
+function dollarSign(escape: boolean): string {
+  return escape ? "\\$" : "$";
+}
+
+/** An estimated cost to the cent; one under half a cent isn't shown as nothing. */
 function estimate(usd: number, escapeDollar: boolean): string {
-  const dollar = escapeDollar ? "\\$" : "$";
+  const dollar = dollarSign(escapeDollar);
   if (usd > 0 && usd < 0.005) return `est. < ${dollar}0.01`;
   return `est. ${dollar}${usd.toFixed(2)}`;
 }
@@ -994,10 +1020,17 @@ function inputTokens(entry: ProviderUsage): string {
 function renderUsage(usage: readonly ProviderUsage[]): string | undefined {
   if (usage.length === 0) return undefined;
   const shown = usage.slice(0, USAGE_LIMIT);
+  // The line is one paragraph: another cost, or a `$` in a name it shows, keeps each `$` escaped.
+  const escapeDollar =
+    shown.length > 1 ||
+    shown.some(
+      (entry) =>
+        entry.authorCredential !== true && `${entry.providerId}${entry.payer ?? ""}`.includes("$"),
+    );
   const parts = shown.map((entry) => {
     const details = [
       `${inputTokens(entry)}, ${compact(entry.outputTokens)} out`,
-      estimate(entry.costUsd, shown.length > 1),
+      estimate(entry.costUsd, escapeDollar),
     ];
     if (entry.authorCredential !== true) {
       details.push(entry.payer === undefined ? "payer unknown" : inline(clip(entry.payer, 50)));

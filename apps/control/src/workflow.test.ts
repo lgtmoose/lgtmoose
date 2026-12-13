@@ -5998,8 +5998,8 @@ describe("spend caps (NIC-1079)", () => {
     const [check] = shadowRecords(h.objects, "check-run");
     expect(check).toMatchObject({ title: "Spend cap reached", conclusion: "action_required" });
     const [summary] = shadowRecords(h.objects, "summary-comment");
-    // Escaped, as every reason in the summary is.
-    expect(String(summary?.body)).toContain("monthly spend cap of \\$100.00");
+    // Its one amount's `$` alone isn't escaped (NIC-1756): it can't read as math.
+    expect(String(summary?.body)).toContain("monthly spend cap of $100.00,");
     expect(String(summary?.body)).not.toContain("failed");
     const [review] = shadowRecords(h.objects, "review");
     expect(review).toMatchObject({ event: "COMMENT" });

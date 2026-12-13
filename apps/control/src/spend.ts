@@ -387,7 +387,8 @@ const day = (at: Date) => at.toISOString().slice(0, 10);
 
 /**
  * What the summary says about a cap: which one, what didn't run, when it resets, and what can
- * lift it. Kept under the summary's 200-character bullet. Plain text; the summary escapes it.
+ * lift it. Kept under the summary's 200-character bullet. Plain text; the summary escapes it,
+ * all but the `$` of its one amount (NIC-1756), so it must hold no text from users or GitHub.
  */
 export function capReason(cap: ReachedCap, notRun: number): string {
   const what = notRun === 1 ? "1 batch wasn't run" : `${notRun} batches weren't run`;
