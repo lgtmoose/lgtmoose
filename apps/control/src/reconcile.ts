@@ -33,7 +33,7 @@ import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
  *   starting from a random author each time, so none waits behind the same first ones forever.
  * - Its head's newest run is a succeeded one whose only hold (`approve_disabled` aside) is
  *   `full_review_required` (a large PR whose head no full review has read, NIC-1643), with no
- *   first or full run at that head, of any status, and no execution started for the full review
+ *   first or full run at that head, of any status, and no execution recorded for the full review
  *   queued for that head before (NIC-1685): a full review of the head is queued
  *   (`fullForApproval`, NIC-1659), once per head, at most `MAX_FULL_REVIEWS_QUEUED` per
  *   reconcile, and only for a PR updated within the lookback window. Not on a paused PR. It
@@ -186,7 +186,7 @@ export interface ReconcileStore {
    * succeeded one whose decision's holds are exactly `full_review_required` (`approve_disabled`
    * aside, which `gate.approve: false` adds to every decision), no run at that head is a first or
    * full review (of any status: one that failed or a spend cap stopped counts), the dispatcher
-   * started no execution for the full review queued for that head (`fullForApprovalDeliveryId`,
+   * recorded no execution for the full review queued for that head (`fullForApprovalDeliveryId`,
    * whatever became of it: one turned away or failed before it planned still counts, NIC-1685),
    * and automatic reviews aren't paused on it. Optional: without it, none is queued.
    */
@@ -875,10 +875,12 @@ async function queueReview(
  * `fullForApproval`): like one turned away or failed, a person comments `full review`. Its
  * delivery ID names the head, so the queue drops a copy within its window and the dispatcher
  * names its execution after it: one full review per head, whatever becomes of it. Once
- * its execution starts, the head isn't queued one again, even when its run ends before it plans
- * (turned away, or failed while cloning) and a later run at the head is held (NIC-1685). Not
- * when the repo's setting is 0 now (at the PR's base), and only within the lookback window, like
- * a missed head.
+ * the dispatcher records its execution, the head isn't queued one again, even when its run ends
+ * before it plans (turned away, or failed while cloning) and a later run at the head is held
+ * (NIC-1685). Until then (deferred by the pooled queue, or `blocked` behind a review running at
+ * the head) it's queued again each sweep, and each copy is dropped as a duplicate. Not when the
+ * repo's setting is 0 now (at the PR's base), and only within the lookback window, like a missed
+ * head.
  * At most `MAX_FULL_REVIEWS_QUEUED` per reconcile; the rest wait for the next.
  */
 async function queueFullForApproval(context: RepoContext, pull: OpenPull): Promise<void> {

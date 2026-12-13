@@ -350,9 +350,12 @@ export function drizzleReconcileStore(
         const read = new Set(full.map((row) => `${row.pullRequestId}@${row.headSha}`));
         const unread = held.filter((row) => !read.has(`${row.pullRequestId}@${row.headSha}`));
         if (unread.length === 0) return new Map();
-        // The full review queued for the head before, once the dispatcher started its execution,
-        // whatever became of it: its run is `incremental` until it plans, so one turned away (for
-        // CI, a spend cap or access) or failed while cloning isn't a full run above (NIC-1685).
+        // The full review queued for the head before, once the dispatcher recorded its execution
+        // (it records it before it starts it, and keeps the row if the start throws), whatever
+        // became of it: its run is `incremental` until it plans, so one turned away (for CI, a
+        // spend cap or access) or failed while cloning isn't a full run above (NIC-1685). Until
+        // a row is recorded (deferred by the pooled queue, or refused as `blocked` behind a
+        // review running at the head), the head is still listed and queued again each sweep.
         // The execution is named after the head's delivery ID, under the state machine's ARN.
         const started = await tx
           .select({ executionArn: dispatchedExecutions.executionArn })
