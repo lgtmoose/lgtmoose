@@ -1030,9 +1030,28 @@ describe("planPersonalBatch (NIC-1242)", () => {
     const verifierBatches = FINDING_LIMITS.findingsPerRun;
     const fits = planPersonalBatch(one, left, verifierBatches);
     expect(fits).toEqual({ person: { ...one, onePass: true }, events: personChainEvents(1) });
-    // The verifier's plan out of what the batch leaves is the one it had without it.
+    // The verifier's plan for the most findings is the one it had without the batch.
     expect(personalBatchPlan(1, verifierBatches, left - (fits?.events ?? 0))).toEqual(
       personalBatchPlan(1, verifierBatches, left),
     );
+  });
+
+  it("can cost a verifier with fewer findings one wait per chain taken, the accepted trade-off (NIC-1714)", () => {
+    // One review batch waiting on the author's 2 providers; under `stayWhenLimited` the verifier
+    // waits on 1 (`verifierPerson`). The plan and the walkthrough both fit, as prepare plans them.
+    const author = { userId: 42, providers: ["claude", "codex"], waitWhenLimited: true };
+    const left = PERSON_EVENT_BUDGET - personWaitEvents(2);
+    const most = FINDING_LIMITS.findingsPerRun;
+    const plan = planPersonalBatch(author, left, most);
+    expect(plan?.events).toBe(personChainEvents(2));
+    const afterPlan = left - (plan?.events ?? 0);
+    const walk = planPersonalBatch(author, afterPlan, most);
+    expect(walk?.events).toBe(personChainEvents(2));
+    const afterWalk = afterPlan - (walk?.events ?? 0);
+    // 6 findings: every verifier batch still runs on the author, but one fewer may wait.
+    const before = personalBatchPlan(1, 6, left);
+    const after = personalBatchPlan(1, 6, afterWalk);
+    expect(after.personal).toBe(before.personal);
+    expect(after.waiting).toBe(before.waiting - 1);
   });
 });
