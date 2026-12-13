@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CoworkerConfig, DeployConfig } from "@lgtmoose/config";
@@ -38,8 +39,10 @@ import {
   Credentials,
   DatabaseInstance,
   DatabaseInstanceEngine,
+  DatabaseInstanceFromSnapshot,
   ParameterGroup,
   PostgresEngineVersion,
+  SnapshotCredentials,
   StorageType,
 } from "aws-cdk-lib/aws-rds";
 import { Schedule, ScheduleExpression } from "aws-cdk-lib/aws-scheduler";
@@ -117,6 +120,11 @@ export const COWORKER_DATABASE_NAME = "coworker";
 /** Apart from the reviewer's VPC (10.0.0.0/16), so the two could be peered later. */
 export const COWORKER_VPC_CIDR = "10.1.0.0/16";
 
+/** The construct id of a database restored from `snapshot`: a new one for each snapshot. */
+export function restoredDatabaseId(snapshot: string): string {
+  return `RestoredDatabase${createHash("sha256").update(snapshot).digest("hex").slice(0, 8)}`;
+}
+
 export interface CoworkerStackProps extends StackProps {
   /** The deploy config's `coworker` section, passed to the worker as `COWORKER_CONFIG`. */
   config: CoworkerConfig;
@@ -150,7 +158,7 @@ export class CoworkerStack extends Stack {
   readonly deadLetterQueue: Queue;
   readonly chatSecret: Secret;
   readonly vpc: Vpc;
-  readonly database: DatabaseInstance;
+  readonly database: DatabaseInstance | DatabaseInstanceFromSnapshot;
   /** Applies the coworker's migrations on each deploy that changes one (NIC-1419). */
   readonly migrations: CustomResource;
 
@@ -240,13 +248,11 @@ export class CoworkerStack extends Stack {
 
     const purge = props.purge ?? false;
     const engine = DatabaseInstanceEngine.postgres({ version: PostgresEngineVersion.VER_18 });
-    this.database = new DatabaseInstance(this, "Database", {
+    const databaseProps = {
       engine,
       vpc: this.vpc,
       vpcSubnets: { subnetGroupName: "data" },
       securityGroups: [databaseSecurityGroup],
-      credentials: Credentials.fromGeneratedSecret("coworker"),
-      databaseName: COWORKER_DATABASE_NAME,
       instanceType: InstanceType.of(InstanceClass.T4G, InstanceSize.MICRO),
       allocatedStorage: 20,
       maxAllocatedStorage: 50,
@@ -263,7 +269,24 @@ export class CoworkerStack extends Stack {
         engine,
         parameters: { "rds.force_ssl": "1" },
       }),
-    });
+    };
+    // A restore (NIC-1665) builds the database from a snapshot under a new id, one for each
+    // snapshot, so CloudFormation creates it, moves every function to its new secret and endpoint,
+    // and then deletes the current one, keeping a final snapshot of it. The snapshot holds the
+    // database name; the new secret's password replaces the one it holds.
+    const snapshot = props.config.restoreFromSnapshot;
+    this.database =
+      snapshot === undefined
+        ? new DatabaseInstance(this, "Database", {
+            ...databaseProps,
+            credentials: Credentials.fromGeneratedSecret("coworker"),
+            databaseName: COWORKER_DATABASE_NAME,
+          })
+        : new DatabaseInstanceFromSnapshot(this, restoredDatabaseId(snapshot), {
+            ...databaseProps,
+            snapshotIdentifier: snapshot,
+            credentials: SnapshotCredentials.fromGeneratedSecret("coworker"),
+          });
     const databaseSecret = this.database.secret;
     if (databaseSecret === undefined) throw new Error("the coworker database has no secret");
     // The database outlives the stack as a snapshot, so its credential must too, as the

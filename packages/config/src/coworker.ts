@@ -136,6 +136,16 @@ export const coworkerSchema = z
       .array(hostname)
       .default([])
       .describe("Hosts a reply may link to, such as `github.com`. Other links go out as text."),
+    restoreFromSnapshot: z
+      .string()
+      .regex(
+        /^(arn:aws[a-z-]*:rds:[a-z0-9-]+:\d{12}:snapshot:)?(rds:)?[A-Za-z][A-Za-z0-9-]{0,254}$/,
+        "use an RDS DB snapshot identifier or ARN",
+      )
+      .optional()
+      .describe(
+        "Restore the coworker's database from this RDS DB snapshot (NIC-1665): its identifier or ARN. The next deploy builds a new database from it and deletes the current one, keeping a final snapshot of it. Keep the key once set: changing it restores again, and removing it replaces the database with an empty one. See docs/coworker-restore.md.",
+      ),
   })
   .strict()
   .superRefine((coworker, ctx) => {

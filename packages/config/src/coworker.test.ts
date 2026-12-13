@@ -83,4 +83,19 @@ describe("coworkerSchema", () => {
     expect(coworkerSchema.safeParse({ allowedTools: ["github__get_issue"] }).success).toBe(true);
     expect(coworkerSchema.safeParse({ allowedTools: ["get_issue"] }).success).toBe(false);
   });
+  it("takes an RDS DB snapshot identifier or ARN to restore from (NIC-1665)", () => {
+    expect(coworkerSchema.parse({}).restoreFromSnapshot).toBeUndefined();
+    for (const snapshot of [
+      "coworker-before-incident",
+      "rds:lgtmoose-coworker-database-2026-12-12-03-10",
+      "arn:aws:rds:us-east-1:123456789012:snapshot:coworker-before-incident",
+    ]) {
+      expect(coworkerSchema.parse({ restoreFromSnapshot: snapshot }).restoreFromSnapshot).toBe(
+        snapshot,
+      );
+    }
+    for (const snapshot of ["", "1coworker", "coworker snapshot", "arn:aws:s3:::bucket"]) {
+      expect(coworkerSchema.safeParse({ restoreFromSnapshot: snapshot }).success).toBe(false);
+    }
+  });
 });
