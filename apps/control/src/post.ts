@@ -360,7 +360,8 @@ export interface PostOutput {
   /**
    * False when no review was posted for the run's decision: an incremental run found nothing
    * new and the review on the PR already has this run's event and label (for an approval, one
-   * that still stands), or another run's review covers the head.
+   * that still stands), a verify run's decision has the review's event (NIC-1715), or another
+   * run's review covers the head.
    */
   reviewed: boolean;
 }
@@ -2837,20 +2838,27 @@ async function postRun(
   // Nothing to say when the review on GitHub already says it: same event, same label, and for
   // an approval, one that still stands (a push can dismiss it as stale). Decided once: a retry
   // after the review was posted (or skipped) goes by what was done.
-  // A verify run's decision (NIC-1396) posts none: only the check run, the summary and the label.
-  const quiet = progress.review
-    ? progress.quiet === true
-    : manifest.verifySettled === true ||
-      (report.kind === "incremental" &&
-        fresh === 0 &&
-        // A shadow run's review and label were never on GitHub (NIC-1141): a live run posts its
-        // own. In shadow mode, nothing is posted either way, so the record is all there is.
-        (deps.shadow === true || run.reviewLive === true) &&
-        decision.label !== undefined &&
-        decision.label === run.statusLabel &&
-        decision.event === run.lastReviewEvent &&
-        (decision.event !== "APPROVE" ||
-          (await approvalStands(github.reader, target, run, pr.headSha))));
+  // A verify run's decision (NIC-1396) posts one only when its event isn't the PR's last
+  // review's (NIC-1715): a run that closed the findings a request for changes listed posts the
+  // approval or comment it decided, so the PR's latest review isn't a stale request.
+  const sameEvent = async () =>
+    decision.event === run.lastReviewEvent &&
+    (decision.event !== "APPROVE" ||
+      (await approvalStands(github.reader, target, run, pr.headSha)));
+  const alreadySaid = async () => {
+    if (manifest.verifySettled === true) return sameEvent();
+    return (
+      report.kind === "incremental" &&
+      fresh === 0 &&
+      // A shadow run's review and label were never on GitHub (NIC-1141): a live run posts its
+      // own. In shadow mode, nothing is posted either way, so the record is all there is.
+      (deps.shadow === true || run.reviewLive === true) &&
+      decision.label !== undefined &&
+      decision.label === run.statusLabel &&
+      (await sameEvent())
+    );
+  };
+  const quiet = progress.review ? progress.quiet === true : await alreadySaid();
   // Each inline finding's comment on GitHub, to follow its review thread (this attempt's only).
   const commentIds = new Map<Finding, number>();
   const payload = buildReview({
@@ -2861,6 +2869,8 @@ async function postRun(
     nitCap: config.gate.nit_cap,
     // The summary's headline leads the body (NIC-1639): the decision, counts and coverage.
     intro: report.headline,
+    // Why a COMMENT review didn't approve (NIC-1715): the summary that said so is edited later.
+    ...(report.held === undefined ? {} : { held: report.held }),
     marker: reviewMarker(runId, report.complete),
   });
   const counts = { filesDone: report.plan.reviewed, costUsd: costOf(report, attempted) };

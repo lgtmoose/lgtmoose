@@ -216,6 +216,32 @@ describe("buildReview", () => {
     expect(withFinding.body).toBe("LGTMoose left comments; none of them block the merge.");
   });
 
+  it("states the holds in the body when it's given them (NIC-1715)", () => {
+    const held = "Approval is held: approvals are turned off (`gate.approve: false`).";
+    const empty = buildReview({
+      event: "COMMENT",
+      inline: [],
+      outsideDiff: [],
+      files,
+      nitCap: 10,
+      held,
+    });
+    expect(empty.body).toBe(`LGTMoose reviewed this pull request and didn't approve it. ${held}`);
+    const withFinding = buildReview({
+      event: "COMMENT",
+      inline: [],
+      outsideDiff: [finding({ severity: "should_fix", line: 120 })],
+      files,
+      nitCap: 10,
+      held,
+    });
+    expect(withFinding.body).toContain(
+      `LGTMoose left comments; none of them block the merge. ${held}`,
+    );
+    // Rebuilt with the comments in the body, it keeps the sentence.
+    expect(withCommentsInBody(withFinding).body).toContain(held);
+  });
+
   it("puts findings in hunks inline and the rest in the body as path:line", () => {
     const review = buildReview({
       event: "REQUEST_CHANGES",

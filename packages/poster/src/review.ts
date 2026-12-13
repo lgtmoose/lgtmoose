@@ -33,6 +33,12 @@ export interface ReviewInput {
    */
   intro?: string;
   /**
+   * Why the review didn't approve, apart from its findings (`renderHeld` in @lgtmoose/summary,
+   * NIC-1715): a sentence after the one that says what the review means. The summary comment
+   * is edited in place, so the review states its own reason.
+   */
+  held?: string;
+  /**
    * Text for a hidden HTML comment at the end of the body, so the poster can find this review
    * again (say, the run's ID). Letters, digits, `-`, `_` and `:` only.
    */
@@ -52,6 +58,8 @@ export interface ReviewPayload {
   nitsLeftOut: number;
   /** The intro the body starts with, kept so a retry rebuilds the same body. */
   intro?: string;
+  /** The hold sentence, kept for the same reason. */
+  held?: string;
   /** The hidden marker at the end of the body, kept for the same reason. */
   marker?: string;
 }
@@ -69,17 +77,19 @@ function withMarker(body: string, marker: string | undefined): string {
 }
 
 /**
- * The body's first line when the caller gives no intro. A COMMENT review isn't always about
- * comments: decide() also posts one with no findings when the review didn't finish, approvals
- * are off or the head moved, so without findings it only says the PR wasn't approved.
+ * The sentence that says what the review means. A COMMENT review isn't always about comments:
+ * decide() also posts one with no findings when the review didn't finish, approvals are off or
+ * the head moved, so without findings it only says the PR wasn't approved, and why when the
+ * caller gives the holds (`held`); without them, the summary comment says.
  */
-function defaultIntro(event: ReviewEvent, findings: number): string {
+function defaultIntro(event: ReviewEvent, findings: number, held: boolean): string {
   if (event === "APPROVE") return "LGTMoose found nothing that needs changing.";
   if (event === "REQUEST_CHANGES") {
     return "LGTMoose found problems that should be fixed before merging.";
   }
-  return findings > 0
-    ? "LGTMoose left comments; none of them block the merge."
+  if (findings > 0) return "LGTMoose left comments; none of them block the merge.";
+  return held
+    ? "LGTMoose reviewed this pull request and didn't approve it."
     : "LGTMoose reviewed this pull request and didn't approve it; the summary comment says why.";
 }
 
@@ -162,11 +172,14 @@ export function reviewBody(
   nitsLeftOut: number,
   intro?: string,
   inlineCount = 0,
+  held?: string,
 ): string {
   const lead = intro?.trim() ?? "";
+  const reason = held?.trim() ?? "";
+  const meaning = defaultIntro(event, inBody.length + inlineCount, reason !== "");
   const parts = [
     ...(lead === "" ? [] : [clip(lead, 2_000)]),
-    defaultIntro(event, inBody.length + inlineCount),
+    reason === "" ? meaning : `${meaning} ${clip(reason, 1_000)}`,
   ];
   const room = GITHUB_BODY_LIMIT - TAIL_ROOM;
   let length = parts.join("\n\n").length;
@@ -248,7 +261,7 @@ export function buildReview(input: ReviewInput): ReviewPayload {
   return {
     event: input.event,
     body: withMarker(
-      reviewBody(input.event, inBody, capped.left, input.intro, comments.length),
+      reviewBody(input.event, inBody, capped.left, input.intro, comments.length, input.held),
       input.marker,
     ),
     comments,
@@ -256,6 +269,7 @@ export function buildReview(input: ReviewInput): ReviewPayload {
     inBody,
     nitsLeftOut: capped.left,
     ...(input.intro === undefined ? {} : { intro: input.intro }),
+    ...(input.held === undefined ? {} : { held: input.held }),
     ...(input.marker === undefined ? {} : { marker: input.marker }),
   };
 }
@@ -269,7 +283,7 @@ export function withCommentsInBody(payload: ReviewPayload): ReviewPayload {
   return {
     ...payload,
     body: withMarker(
-      reviewBody(payload.event, inBody, payload.nitsLeftOut, payload.intro),
+      reviewBody(payload.event, inBody, payload.nitsLeftOut, payload.intro, 0, payload.held),
       payload.marker,
     ),
     comments: [],

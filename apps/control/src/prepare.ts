@@ -415,7 +415,8 @@ export interface RunManifest {
   fromSha?: string;
   /**
    * A claims-only run a verify run asked for (`WorkflowJob.verifySettled`, NIC-1396): post makes
-   * the decision again and updates the check run, the summary and the label, but posts no review.
+   * the decision again and updates the check run, the summary and the label, and posts a review
+   * only when its event isn't the PR's last review's (NIC-1715).
    */
   verifySettled?: true;
   /**

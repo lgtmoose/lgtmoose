@@ -543,7 +543,8 @@ export interface ReviewQueue {
  * without waiting for the next review. It queues a claims-only run, as `@lgtmoose override`
  * does, marked `verifySettled`: no review batches, and post makes the decision again from the
  * head's own findings, its named checks and the PR's open blocking verify findings, then updates
- * the check run, the label and the summary, posting no review (in shadow mode, it records them).
+ * the check run, the label and the summary. It posts a review only when its decision's event isn't
+ * the PR's last review's (NIC-1715); in shadow mode, it records them.
  * Only while the run's head is still the PR's head and was reviewed: on any other head, the next
  * review counts them.
  * Best effort: a failure is logged, and the next review still counts them.

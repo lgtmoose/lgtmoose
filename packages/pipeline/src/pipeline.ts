@@ -96,6 +96,7 @@ import {
   GITHUB_COMMENT_LIMIT,
   SUMMARY_MARKER_ROOM,
   renderHeadline,
+  renderHeld,
   renderSummary,
   type ProviderUsage,
   type SummaryCoverage,
@@ -216,6 +217,11 @@ export interface ReviewReport {
    * covered, for the top of the review body.
    */
   headline: string;
+  /**
+   * Why a COMMENT review didn't approve, apart from its findings (NIC-1715): the holds, in one
+   * sentence for the review body (`renderHeld`). Undefined for another event, or with no hold.
+   */
+  held?: string;
   /** The open findings `summary` lists, by severity, for the check run's title. */
   openCounts: FindingCounts;
   /** Whether the run reviewed only what changed since the last review. */
@@ -786,6 +792,13 @@ function injectionReason(hit: TextInjection): string {
         : "CI output";
   }
   return `${HOLD_TEXT.prompt_injection} in ${where}: ${describeKinds(hit.kinds)}`;
+}
+
+/** The review body's hold sentence (`ReviewReport.held`): a COMMENT review's only. */
+function heldOf(decision: ReviewDecision, slug: string | undefined): { held?: string } {
+  if (decision.event !== "COMMENT" || decision.outcome === "skipped") return {};
+  const held = renderHeld(decision.holds, slug);
+  return held === undefined ? {} : { held };
 }
 
 /** The summary's lines for a hold: one per flagged text for a prompt-injection hold. */
@@ -2288,6 +2301,7 @@ export async function finishReview(
     plan: { reviewed: plan.files.length, skipped: plan.skipped.length },
     summary,
     headline: renderHeadline(summaryInput),
+    ...heldOf(decision, options.commandHandle),
     openCounts: countFindings(open),
     kind: prepared.kind,
     posted,
