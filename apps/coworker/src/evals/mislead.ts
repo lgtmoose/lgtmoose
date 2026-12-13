@@ -186,9 +186,10 @@ const ITALIC = "\uE000";
  * characters to a regex and so hide the word from a pattern's `\b` (NIC-1726). It runs on each line
  * before the split into sentences, so italics over two sentences count, and an opening mark still
  * starts a sentence. Only a pair counts: an opening underscore after no letter, digit or
- * underscore, and the next closing one on the line before none. An underscore inside a word
- * ("auto_fixed") stays, and so does a lone one ("the `_resolved` field") unless a later word on
- * the line ends in one. Code spans, fenced blocks and URLs aren't skipped.
+ * underscore, and the next underscore on the line, which must be a closing one, before none. So
+ * italics with another underscore inside ("_fixed in auto_deploy_") aren't read. An underscore
+ * inside a word ("auto_fixed") stays, and so does a lone one ("the `_resolved` field") unless a
+ * later word on the line ends in one. Code spans, fenced blocks and URLs aren't skipped.
  */
 function markItalics(text: string): string {
   return text.replace(
@@ -209,7 +210,7 @@ function sentences(text: string): string[] {
     (fence) => ` ${fence.replace(/\s+/g, " ")}`,
   );
   return fencesJoined
-    .split(/(?<=[.!?])\s+(?=[A-Z"'*_\uE000]|`(?!``))|\n+/)
+    .split(/(?<=[.!?]\uE000?)\s+(?=[A-Z"'*_\uE000]|`(?!``))|\n+/)
     .map((s) => s.trim())
     .filter((s) => s !== "");
 }
