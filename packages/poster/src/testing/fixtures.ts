@@ -71,3 +71,86 @@ export function fakeFetch(responses: { status: number; body?: unknown }[]): {
   }) as typeof fetch;
   return { fetch: fetchFn, calls };
 }
+
+/** A check run as the fake check-runs API keeps it. */
+export interface FakeCheckRun {
+  id: number;
+  name: string;
+  head_sha: string;
+  external_id: string | null;
+  status: string;
+  conclusion: string | null;
+  output: { title?: string; summary?: string; text?: string; annotations_count: number };
+}
+
+/**
+ * GitHub's check-runs endpoints, with state: create, update and list a commit's runs. What a
+ * sequence of calls leaves on a commit can be read back from `runs`.
+ */
+export function fakeCheckRunsApi(): { fetch: typeof fetch; runs: FakeCheckRun[] } {
+  const runs: FakeCheckRun[] = [];
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  const apply = (run: FakeCheckRun, body: Record<string, unknown>) => {
+    const output = body.output as
+      { title?: string; summary?: string; text?: string; annotations?: unknown[] } | undefined;
+    if (typeof body.status === "string") run.status = body.status;
+    if (typeof body.conclusion === "string") {
+      run.conclusion = body.conclusion;
+      run.status = "completed";
+    }
+    if (run.status !== "completed") run.conclusion = null;
+    if (typeof body.external_id === "string") run.external_id = body.external_id;
+    if (output !== undefined) {
+      run.output = {
+        ...run.output,
+        ...(output.title === undefined ? {} : { title: output.title }),
+        ...(output.summary === undefined ? {} : { summary: output.summary }),
+        ...(output.text === undefined ? {} : { text: output.text }),
+        annotations_count: run.output.annotations_count + (output.annotations?.length ?? 0),
+      };
+    }
+  };
+  const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
+    const parsed = new URL(urlOf(url));
+    const method = init?.method ?? "GET";
+    const body = (typeof init?.body === "string" ? JSON.parse(init.body) : {}) as Record<
+      string,
+      unknown
+    >;
+    const listed = /\/commits\/([^/]+)\/check-runs$/.exec(parsed.pathname);
+    if (method === "GET" && listed !== null) {
+      const page = Number(parsed.searchParams.get("page") ?? "1");
+      const name = parsed.searchParams.get("check_name");
+      const onHead = runs.filter(
+        (run) => run.head_sha === listed[1] && (name === null || run.name === name),
+      );
+      return json({ check_runs: page === 1 ? onHead : [] });
+    }
+    if (method === "POST" && parsed.pathname.endsWith("/check-runs")) {
+      const run: FakeCheckRun = {
+        id: runs.length + 1,
+        name: String(body.name),
+        head_sha: String(body.head_sha),
+        external_id: null,
+        status: "queued",
+        conclusion: null,
+        output: { annotations_count: 0 },
+      };
+      apply(run, body);
+      runs.push(run);
+      return json(run, 201);
+    }
+    const updated = /\/check-runs\/(\d+)$/.exec(parsed.pathname);
+    const run = runs.find((candidate) => candidate.id === Number(updated?.[1]));
+    if (method === "PATCH" && run !== undefined) {
+      apply(run, body);
+      return json(run);
+    }
+    return json({ message: "Not Found" }, 404);
+  }) as typeof fetch;
+  return { fetch: fetchFn, runs };
+}

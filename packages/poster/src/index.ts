@@ -40,7 +40,9 @@ export {
   type Annotation,
   type AnnotationLevel,
   type CheckRunInput,
+  type CloseCheckRunInput,
   type QueuedCheckRunInput,
+  type StartCheckRunInput,
 } from "./check-run.js";
 export {
   GitHubLabelClient,

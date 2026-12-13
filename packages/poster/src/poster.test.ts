@@ -6,7 +6,7 @@ import { GitHubClient, GitHubError } from "./github.js";
 import { GitHubPoster } from "./poster.js";
 import { buildReview, reviewMarkerComment } from "./review.js";
 import { ShadowPoster } from "./shadow.js";
-import { fakeFetch, fileDiff, finding } from "./testing/fixtures.js";
+import { fakeCheckRunsApi, fakeFetch, fileDiff, finding } from "./testing/fixtures.js";
 
 const PULL = { owner: "acme", repo: "app", pull: 7 };
 const TOKEN = "ghs_secret_installation_token";
@@ -408,6 +408,140 @@ describe("GitHubPoster", () => {
       method: "PATCH",
       url: "https://api.github.com/repos/acme/app/check-runs/77",
       body: { status: "completed", conclusion: "success", external_id: "run-99" },
+    });
+  });
+
+  describe("the check run while a review runs (NIC-1755)", () => {
+    const sha = "def456";
+    const live = () => {
+      const api = fakeCheckRunsApi();
+      const github = new GitHubClient({ token: async () => TOKEN, fetch: api.fetch });
+      return { api, poster: new GitHubPoster(github) };
+    };
+    const start = { headSha: sha, externalId: "run-1", title: "Reviewing", summary: "…" };
+    const close = {
+      headSha: sha,
+      externalId: "run-1",
+      conclusion: "action_required" as const,
+      title: "Review failed",
+      summary: "It failed.",
+      note: "No new decision.",
+    };
+    const decided = {
+      headSha: sha,
+      conclusion: "failure" as const,
+      title: "Changes requested: 1 blocking finding",
+      summary: "summary",
+      annotations: annotationsFor([finding()]),
+      externalId: "run-1",
+    };
+
+    it("starts the run's check run in progress, and its decision completes that same run", async () => {
+      const { api, poster: p } = live();
+      await p.startCheckRun(PULL, start);
+      expect(api.runs).toMatchObject([
+        { status: "in_progress", external_id: "run-1", output: { title: "Reviewing" } },
+      ]);
+      // In progress, it isn't a run that finished the head.
+      expect(await p.checkRunsOn(PULL, sha)).toEqual([]);
+      await p.completeCheckRun(PULL, decided);
+      expect(api.runs).toMatchObject([
+        {
+          status: "completed",
+          conclusion: "failure",
+          external_id: "run-1",
+          output: { annotations_count: 1 },
+        },
+      ]);
+      expect(await p.checkRunsOn(PULL, sha)).toEqual([{ externalId: "run-1", annotations: 1 }]);
+      // Closing after the decision changes nothing.
+      expect(await p.closeCheckRun(PULL, close)).toBeUndefined();
+      expect(api.runs).toMatchObject([{ conclusion: "failure" }]);
+    });
+
+    it("takes over the queue's open run, so the head keeps a single LGTMoose check", async () => {
+      const { api, poster: p } = live();
+      await p.upsertQueuedCheckRun(PULL, { headSha: sha, title: "Queued", summary: "…" });
+      await p.upsertQueuedCheckRun(PULL, {
+        headSha: sha,
+        existingId: 1,
+        status: "in_progress",
+        title: "Review starting",
+        summary: "…",
+      });
+      await p.startCheckRun(PULL, start);
+      // A retry of the step finds it again.
+      await p.startCheckRun(PULL, start);
+      await p.completeCheckRun(PULL, decided);
+      expect(api.runs).toHaveLength(1);
+      expect(api.runs[0]).toMatchObject({
+        status: "completed",
+        conclusion: "failure",
+        external_id: "run-1",
+      });
+    });
+
+    it("leaves a completed run as it is when started again", async () => {
+      const { api, poster: p } = live();
+      await p.startCheckRun(PULL, start);
+      await p.completeCheckRun(PULL, decided);
+      await p.startCheckRun(PULL, start);
+      expect(api.runs).toMatchObject([{ status: "completed", conclusion: "failure" }]);
+    });
+
+    it("closes a run with no decision with the given result on a head with no earlier one", async () => {
+      const { api, poster: p } = live();
+      // Never started: nothing to close, and nothing created.
+      expect(await p.closeCheckRun(PULL, close)).toBeUndefined();
+      expect(api.runs).toEqual([]);
+      // A run the queue closed isn't an earlier result.
+      await p.upsertQueuedCheckRun(PULL, { headSha: sha, title: "Queued", summary: "…" });
+      await p.completeCheckRun(PULL, {
+        headSha: sha,
+        existingId: 1,
+        conclusion: "skipped",
+        title: "Removed from priority queue",
+        summary: "…",
+        annotations: [],
+      });
+      await p.startCheckRun(PULL, start);
+      await p.closeCheckRun(PULL, close);
+      expect(api.runs[1]).toMatchObject({
+        status: "completed",
+        conclusion: "action_required",
+        output: { title: "Review failed", summary: "It failed." },
+      });
+    });
+
+    it("shows the head's earlier result again when a later run there ends with no decision", async () => {
+      const { api, poster: p } = live();
+      await p.startCheckRun(PULL, { ...start, externalId: "run-0" });
+      await p.completeCheckRun(PULL, { ...decided, externalId: "run-0" });
+      await p.startCheckRun(PULL, start);
+      await p.closeCheckRun(PULL, close);
+      expect(api.runs[1]).toMatchObject({
+        external_id: "run-1",
+        status: "completed",
+        conclusion: "failure",
+        output: {
+          title: "Changes requested: 1 blocking finding",
+          summary: "summary",
+          text: "No new decision.",
+        },
+      });
+      expect(api.runs.every((run) => run.status === "completed")).toBe(true);
+    });
+
+    it("never shows a skipped run's result again: it says nothing about the head", async () => {
+      const { api, poster: p } = live();
+      await p.startCheckRun(PULL, { ...start, externalId: "run-0" });
+      await p.closeCheckRun(PULL, { ...close, externalId: "run-0", conclusion: "skipped" });
+      await p.startCheckRun(PULL, start);
+      await p.closeCheckRun(PULL, close);
+      expect(api.runs[1]).toMatchObject({
+        conclusion: "action_required",
+        output: { title: "Review failed" },
+      });
     });
   });
 

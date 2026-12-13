@@ -155,7 +155,7 @@ Optional, at the repository's root. It's read from the PR's base branch, never f
 | `include` | list of string | `[]` | Globs to review even though a default skip matches them. skip still wins, and binaries are always skipped. |
 | `registries` | list of string matching `^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$` | `[]` | Extra package hosts to trust in lockfiles, such as a private registry. |
 | `gate` | object | `{}` | How a review's decision is posted. |
-| `gate.check_run` | `"required"` or `"optional"` or `"off"` | `"required"` | The LGTMoose check run. required: it fails on open blocking findings. optional: failing and held results are posted as neutral. off: no check run. |
+| `gate.check_run` | `"required"` or `"optional"` or `"off"` | `"required"` | The LGTMoose check run, in progress while a review runs. required: it fails on open blocking findings. optional: failing and held results are posted as neutral. off: no check run. |
 | `gate.approve` | boolean | `true` | false: a clean review posts COMMENT instead of APPROVE. |
 | `gate.nit_cap` | integer, 0 to 100 | `10` | Most nits posted in one review. The rest are counted in the summary. |
 | `injection` | object | `{}` | The prompt-injection detector. |

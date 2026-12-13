@@ -664,8 +664,8 @@ export function drizzleRunStore(
     },
     async failRun(executionArn, error) {
       // A run that already finished (or was superseded or turned away) keeps its status.
-      await withTenant(db, tenantId, async (tx) => {
-        await tx
+      return withTenant(db, tenantId, async (tx) => {
+        const [failed] = await tx
           .update(reviewRuns)
           .set({ status: "failed", error, finishedAt: now() })
           .where(
@@ -674,13 +674,15 @@ export function drizzleRunStore(
               eq(reviewRuns.executionArn, executionArn),
               inArray(reviewRuns.status, ["queued", "running"]),
             ),
-          );
+          )
+          .returning({ runId: reviewRuns.id });
         await settleExecutionPoolReservationInTx(tx as unknown as Database, {
           tenantId,
           executionArn,
           actualUnits: 0,
           now: now(),
         });
+        return failed?.runId;
       });
     },
     async recordShadow(runId, shadow) {

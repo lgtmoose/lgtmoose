@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { redactSensitive, type RedactionKind } from "@lgtmoose/learnings";
 import { isBootstrapInput, postBootstrap, prepareBootstrap } from "./bootstrap.js";
+import { endCheckRun } from "./check-run-lifecycle.js";
 import type { ControlCommand, ReviewSettings } from "./env.js";
 import { fail } from "./fail.js";
 import { parseJob } from "./job.js";
@@ -297,10 +298,16 @@ export async function runCommand(
           prepared === undefined
             ? deps.tokens.fail(command.taskToken, PREPARE_FAILED, causeOf(failure))
             : deps.tokens.succeed(command.taskToken, prepared),
-        () =>
-          prepared === undefined
-            ? deps.runs.failRun(executionArn, PREPARE_FAILED)
-            : deps.runs.supersedeRun(prepared.runId),
+        async () => {
+          let stopped: string | undefined;
+          if (prepared === undefined) {
+            stopped = await deps.runs.failRun(executionArn, PREPARE_FAILED);
+          } else {
+            await deps.runs.supersedeRun(prepared.runId);
+            stopped = prepared.runId;
+          }
+          if (stopped !== undefined) await endCheckRun(deps, stopped, "superseded");
+        },
       );
       return;
     }
@@ -343,8 +350,11 @@ export async function runCommand(
             ? deps.tokens.succeed(command.taskToken, {})
             : deps.tokens.fail(command.taskToken, POST_FAILED, causeOf(failure)),
         // A finished post recorded its run; a failed one leaves it for this to fail.
-        () =>
-          failure === undefined ? Promise.resolve() : deps.runs.failRun(executionArn, POST_FAILED),
+        async () => {
+          if (failure === undefined) return;
+          const stopped = await deps.runs.failRun(executionArn, POST_FAILED);
+          if (stopped !== undefined) await endCheckRun(deps, stopped, "superseded");
+        },
       );
       return;
     }
@@ -368,10 +378,11 @@ export async function runCommand(
           planned === undefined
             ? deps.tokens.fail(command.taskToken, VERIFY_FAILED, causeOf(failure))
             : deps.tokens.succeed(command.taskToken, planned),
-        () =>
-          planned === undefined
-            ? deps.runs.failRun(executionArn, VERIFY_FAILED)
-            : deps.runs.supersedeRun(command.runId),
+        async () => {
+          if (planned === undefined) await deps.runs.failRun(executionArn, VERIFY_FAILED);
+          else await deps.runs.supersedeRun(command.runId);
+          await endCheckRun(deps, command.runId, "superseded");
+        },
       );
       return;
     }

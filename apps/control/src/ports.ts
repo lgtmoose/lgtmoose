@@ -408,8 +408,11 @@ export interface RunStore {
       decision?: RunDecisionRecord | undefined;
     },
   ): Promise<void>;
-  /** Marks the execution's run failed, if it got as far as having one. */
-  failRun(executionArn: string, error: string): Promise<void>;
+  /**
+   * Marks the execution's run failed, if it got as far as having one and it hasn't ended. Returns
+   * the run's ID when it marked it; undefined otherwise.
+   */
+  failRun(executionArn: string, error: string): Promise<string | undefined>;
   /**
    * Records which credential each attempt at the run's batches used, in `provider_usage`
    * (NIC-1230): a PR author's own token by `person_id`, a provider by id, and why a batch fell

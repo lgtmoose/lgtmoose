@@ -104,6 +104,7 @@ import { namedCheckReview, recordNamedCheckDecision } from "./named-checks.js";
 import { ticketReview } from "./tickets.js";
 import { verifyPlanFor, verifyPlanReply } from "./verify-plan.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
+import { endCheckRun, type CheckRunEnd } from "./check-run-lifecycle.js";
 import {
   commandHandle,
   readManifest,
@@ -2068,6 +2069,11 @@ export async function post(
   options: PostOptions = {},
 ): Promise<PostOutput> {
   const output = await postRun(deps, runId, options);
+  // The run's check run, if this run didn't write its decision there (NIC-1755): stale, covered
+  // by another run's review, or one that posts no decision (it only answered).
+  let end: CheckRunEnd = "no_decision";
+  if (!output.posted && output.coveredBy === undefined) end = "superseded";
+  await endCheckRun(deps, runId, end);
   // Ended, after every write: what this run took and left unanswered is free for the next run
   // (NIC-1210). Until now a retry of this step could still answer it. Best effort: left held,
   // the claim lapses (`CLAIM_LAPSES_AFTER_MS`).
