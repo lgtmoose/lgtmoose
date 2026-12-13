@@ -9,7 +9,13 @@ import {
   Stack,
   type StackProps,
 } from "aws-cdk-lib";
-import { Alarm, ComparisonOperator, Metric, TreatMissingData } from "aws-cdk-lib/aws-cloudwatch";
+import {
+  Alarm,
+  ComparisonOperator,
+  MathExpression,
+  Metric,
+  TreatMissingData,
+} from "aws-cdk-lib/aws-cloudwatch";
 import type { ISecurityGroup, IVpc, SubnetSelection } from "aws-cdk-lib/aws-ec2";
 import {
   Capability,
@@ -1776,8 +1782,9 @@ export class WorkflowStack extends Stack {
   }
 
   /**
-   * Multi-tenant Cloud 5-minute p95 time-to-first-comment SLO alarm (`NIC-1060`).
-   * Automatically wired to `alarmTopic` by `notifyAlarms`; self-hosted stacks never create it.
+   * Multi-tenant Cloud 5-minute p95 time-to-first-comment and 15-minute review success-rate SLO
+   * alarms (`NIC-1060`, `NIC-1072`). Automatically wired to `alarmTopic` by `notifyAlarms`;
+   * self-hosted stacks never create them.
    */
   private fairSchedulerHealthAlarms(): Alarm[] {
     return [
@@ -1794,6 +1801,29 @@ export class WorkflowStack extends Stack {
         threshold: 300_000,
         comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
         evaluationPeriods: 2,
+        treatMissingData: TreatMissingData.NOT_BREACHING,
+      }),
+      new Alarm(this, "ReviewSuccessRateSloAlarm", {
+        alarmDescription:
+          "Multi-tenant Cloud review workflow success rate dropped below the 98% SLO target over 15 minutes.",
+        metric: new MathExpression({
+          expression: "100 - (100 * FILL(failed, 0) / MAX([FILL(started, 0), 1]))",
+          usingMetrics: {
+            started: this.reviewWorkflow.stateMachine.metricStarted({
+              period: Duration.minutes(15),
+              statistic: "Sum",
+            }),
+            failed: this.reviewWorkflow.stateMachine.metricFailed({
+              period: Duration.minutes(15),
+              statistic: "Sum",
+            }),
+          },
+          period: Duration.minutes(15),
+          label: "Review Success Rate (%)",
+        }),
+        threshold: 98,
+        comparisonOperator: ComparisonOperator.LESS_THAN_THRESHOLD,
+        evaluationPeriods: 1,
         treatMissingData: TreatMissingData.NOT_BREACHING,
       }),
     ];

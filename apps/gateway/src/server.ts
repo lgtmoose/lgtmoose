@@ -2,6 +2,7 @@ import { PostgresQueue } from "@lgtmoose/db";
 import { isCloudModeEnv } from "@lgtmoose/config";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
+import { createCloudAbuseGuard, readCloudAbuseGuardConfig } from "./abuse-guard.js";
 import { envWebhookSecret, logJobQueue, postgresJobQueue } from "./adapters/local.js";
 import { createApp } from "./app.js";
 import { parseAllowedOrgs, requiredEnv } from "./env.js";
@@ -44,6 +45,9 @@ function startupValue<T>(read: () => T): T {
 }
 
 const cloudInstallations = isCloudModeEnv(process.env);
+const abuseGuard = cloudInstallations
+  ? createCloudAbuseGuard(readCloudAbuseGuardConfig(process.env))
+  : undefined;
 const port = wholeNumberEnv("PORT", 3000, 1, 65_535);
 const trustProxyHops = wholeNumberEnv("TRUST_PROXY_HOPS", 0, 0, 10);
 startupValue(() => requiredEnv("GITHUB_WEBHOOK_SECRET"));
@@ -71,6 +75,7 @@ const app = createApp(
     queue,
     allowedOrgs,
     ...(cloudInstallations ? { cloudInstallations: true } : {}),
+    ...(abuseGuard === undefined ? {} : { abuseGuard }),
     log: (message, fields) => {
       process.stdout.write(`${JSON.stringify({ message, ...fields })}\n`);
     },

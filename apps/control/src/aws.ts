@@ -577,6 +577,16 @@ export function drizzleRunStore(
       if (row === undefined || row.plan === "self_hosted") return undefined;
       return resolvePoolAllowanceConfig(row.plan, row.limits).maxConcurrentBatches;
     },
+    async tenantPlan() {
+      if (tenantId === DEFAULT_TENANT_ID) return undefined;
+      const [row] = await db
+        .select({ plan: tenants.plan, limits: tenants.limits })
+        .from(tenants)
+        .where(eq(tenants.id, tenantId))
+        .limit(1);
+      if (row === undefined || row.plan === "self_hosted") return undefined;
+      return { plan: row.plan, limits: row.limits };
+    },
     personCooldowns: new DbCooldownStore(db as unknown as Database, tenantId),
     async succeedRun(runId, result) {
       await withTenant(db, tenantId, async (tx) => {

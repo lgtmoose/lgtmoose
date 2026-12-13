@@ -115,6 +115,10 @@ export interface PullRequest {
    * large it is (NIC-1643).
    */
   changedLines?: number;
+  /** Number of files changed in the PR (`changed_files`), when GitHub said. */
+  changedFiles?: number;
+  /** Base repository size in kilobytes (`base.repo.size`), when GitHub said. */
+  repoSizeKb?: number;
 }
 
 export interface PullComment {

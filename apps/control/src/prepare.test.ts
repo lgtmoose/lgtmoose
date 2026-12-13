@@ -10,6 +10,7 @@ import {
   VERIFY_RUNS_ENV,
   chainConfigEnv,
   parseDeployConfig,
+  personChainEvents,
   personWaitEvents,
   type ChainConfig,
 } from "@lgtmoose/config";
@@ -901,20 +902,33 @@ describe("the access gate in the prepare step", () => {
     });
     expect(manifestOf(free).authorOnly?.batches ?? []).not.toContain(index);
 
-    // Waiting on the author: the verifier's most, waits and all, leaves no room. The plan is
-    // dropped, never moved to the shared providers, and the verifier keeps the whole rest.
+    // Waiting on the author, with room after what the verifier may spend of what the review
+    // leaves (NIC-1714): the plan tries the author's credential once, never waiting, and only
+    // the author's credentials may run it. Without room it's dropped (`planPersonalBatch`).
     const waits = harness({ stored: ["codex"] });
-    const dropped = await prepare(waits.deps, job(), EXECUTION, settings());
+    const planned = await prepare(waits.deps, job(), EXECUTION, settings());
     const manifest = manifestOf(waits);
-    expect(manifest.verifyPlan).toBeUndefined();
-    const reviews = dropped.batches.length;
-    expect(reviews).toBeGreaterThan(0);
-    expect(dropped.batches.every((batch) => batch.person?.onePass !== true)).toBe(true);
-    expect(manifest.authorOnly?.batches).toEqual(dropped.batches.map((batch) => batch.index));
-    expect(manifest.authorOnly?.personalEventsLeft).toBe(
-      PERSON_EVENT_BUDGET - reviews * personWaitEvents(1),
+    const planIndex = manifest.verifyPlan?.index;
+    expect(planIndex).toBeDefined();
+    // The base's config here leaves the walkthrough on (NIC-1641): it fits after the plan.
+    const walkIndex = manifest.walkthrough?.index;
+    expect(walkIndex).toBeDefined();
+    const reviews = planned.batches.filter(
+      (batch) => batch.index !== planIndex && batch.index !== walkIndex,
     );
-    expect(waits.logs.map((log) => log.message)).toContain(
+    expect(reviews.length).toBeGreaterThan(0);
+    expect(reviews.every((batch) => batch.person?.onePass !== true)).toBe(true);
+    expect(planned.batches.find((batch) => batch.index === planIndex)?.person).toEqual({
+      userId: AUTHOR_ID,
+      providers: ["codex"],
+      waitWhenLimited: true,
+      onePass: true,
+    });
+    expect(manifest.authorOnly?.batches).toEqual(planned.batches.map((batch) => batch.index));
+    expect(manifest.authorOnly?.personalEventsLeft).toBe(
+      PERSON_EVENT_BUDGET - reviews.length * personWaitEvents(1) - 2 * personChainEvents(1),
+    );
+    expect(waits.logs.map((log) => log.message)).not.toContain(
       "verification plan left out: no room on the author's credentials",
     );
   });
@@ -952,12 +966,26 @@ describe("the access gate in the prepare step", () => {
     });
     expect(manifestOf(free).authorOnly?.batches ?? []).not.toContain(index);
 
-    // Waiting on the author with no room left: dropped, never moved to the shared providers.
+    // Waiting on the author, a review that leaves room (NIC-1714): the walkthrough runs on the
+    // author's credentials once, never waiting, and only they may run it. Without room it's
+    // dropped quietly, never moved to the shared providers (`planPersonalBatch`).
     const waits = harness({ stored: ["codex"] });
-    const dropped = await prepare(waits.deps, job(), EXECUTION, settings());
-    expect(manifestOf(waits).walkthrough).toBeUndefined();
-    expect(dropped.batches.every((batch) => batch.person?.onePass !== true)).toBe(true);
-    expect(waits.logs.map((log) => log.message)).toContain(
+    const walked = await prepare(waits.deps, job(), EXECUTION, settings());
+    const walkIndex = manifestOf(waits).walkthrough?.index;
+    expect(walkIndex).toBe(Math.max(...walked.batches.map((batch) => batch.index)));
+    const reviews = walked.batches.filter((batch) => batch.index !== walkIndex);
+    expect(reviews.every((batch) => batch.person?.onePass !== true)).toBe(true);
+    expect(walked.batches.find((batch) => batch.index === walkIndex)?.person).toEqual({
+      userId: AUTHOR_ID,
+      providers: ["codex"],
+      waitWhenLimited: true,
+      onePass: true,
+    });
+    expect(manifestOf(waits).authorOnly?.batches).toContain(walkIndex);
+    expect(manifestOf(waits).authorOnly?.personalEventsLeft).toBe(
+      PERSON_EVENT_BUDGET - reviews.length * personWaitEvents(1) - personChainEvents(1),
+    );
+    expect(waits.logs.map((log) => log.message)).not.toContain(
       "walkthrough left out: no room on the author's credentials",
     );
   });
@@ -1651,5 +1679,116 @@ describe("activeContributors manifest attribution in prepare (NIC-1553)", () => 
       activeContributors?: unknown;
     };
     expect(convoManifest.activeContributors).toBeUndefined();
+  });
+});
+
+describe("free-tier repo and PR size limits in prepare (NIC-1072)", () => {
+  it("turns away Cloud trial/open_source PRs exceeding maxChangedFiles, maxChangedLines, or maxRepoSizeKb before cloning, dedupes PR comment, and emits FreeTierSizeLimitBlocked EMF", async () => {
+    const h = harness({
+      stored: ["codex"],
+      pr: { changedFiles: 251, changedLines: 1200, repoSizeKb: 40_000 },
+    });
+    let cloned = false;
+    h.deps.clone = async () => {
+      cloned = true;
+      throw new Error("unexpected clone");
+    };
+    h.deps.multiTenant = true;
+    h.deps.runs.tenantPlan = async () => ({ plan: "trial", limits: {} });
+
+    const first = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(first).toEqual({ runId: runId(1), superseded: true, batches: [] });
+    expect(cloned).toBe(false);
+    expect(h.turnedAway).toEqual(["size_limit"]);
+    expect([...h.comments.values()]).toHaveLength(1);
+    expect([...h.comments.values()][0]?.body).toContain("250 changed files");
+    expect([...h.comments.values()][0]?.body).toContain("251");
+    expect([...h.comments.values()][0]?.body).toContain("upgrade to a paid plan");
+    expect(h.logs.some((entry) => entry.fields?.FreeTierSizeLimitBlocked === 1)).toBe(true);
+    const emf = h.logs.find((entry) => entry.fields?.FreeTierSizeLimitBlocked === 1)?.fields;
+    expect(emf).toMatchObject({
+      Scope: "abuse_guard",
+      FreeTierSizeLimitBlocked: 1,
+      plan: "trial",
+      capKind: "changed_files",
+      actual: 251,
+      limit: 250,
+      _aws: {
+        CloudWatchMetrics: [
+          {
+            Namespace: "LGTMoose",
+            Dimensions: [["Scope"]],
+            Metrics: [{ Name: "FreeTierSizeLimitBlocked", Unit: "Count" }],
+          },
+        ],
+      },
+    });
+
+    // Redelivery with same violation uses S3 cache -> zero extra GitHub comment writes.
+    const second = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(second).toEqual({ runId: runId(2), superseded: true, batches: [] });
+    expect(h.commentWrites).toHaveLength(1);
+
+    // open_source plan enforces maxChangedLines and maxRepoSizeKb too; updating PR edits single marked comment in place.
+    h.deps.runs.tenantPlan = async () => ({ plan: "open_source", limits: {} });
+    const origGithub = h.deps.github.bind(h.deps);
+    h.deps.github = async (id) => {
+      const gh = await origGithub(id);
+      return {
+        ...gh,
+        reader: {
+          ...gh.reader,
+          pull: async (target) => ({
+            ...(await gh.reader.pull(target)),
+            changedFiles: 10,
+            changedLines: 25_001,
+            repoSizeKb: 10_000,
+          }),
+        },
+      };
+    };
+    const third = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(third).toEqual({ runId: runId(3), superseded: true, batches: [] });
+    expect([...h.comments.values()]).toHaveLength(1);
+    expect([...h.comments.values()][0]?.body).toContain("25,000 changed lines");
+    expect([...h.comments.values()][0]?.body).toContain("`open-source` plan");
+  });
+
+  it("honors tenants.limits overrides and leaves pro and self_hosted plans unlimited", async () => {
+    // Raising maxChangedFiles via tenants.limits allows a 300-file PR on trial.
+    const raised = harness({
+      stored: ["codex"],
+      pr: { changedFiles: 300, changedLines: 5_000, repoSizeKb: 10_000 },
+    });
+    raised.deps.multiTenant = true;
+    raised.deps.runs.tenantPlan = async () => ({
+      plan: "trial",
+      limits: { maxChangedFiles: 400 },
+    });
+    const raisedOut = await prepare(raised.deps, job(), EXECUTION, settings());
+    expect(raisedOut.superseded).toBe(false);
+    expect(raised.turnedAway).toEqual([]);
+
+    // Paid pro plan allows > 250 changed files and > 512 MB repo size without blocking.
+    const pro = harness({
+      stored: ["codex"],
+      pr: { changedFiles: 400, changedLines: 40_000, repoSizeKb: 1_000_000 },
+    });
+    pro.deps.multiTenant = true;
+    pro.deps.runs.tenantPlan = async () => ({ plan: "pro", limits: {} });
+    const proOut = await prepare(pro.deps, job(), EXECUTION, settings());
+    expect(proOut.superseded).toBe(false);
+    expect(pro.turnedAway).toEqual([]);
+
+    // Self-hosted mode never invokes free-tier caps even if PR size is huge.
+    const selfHosted = harness({
+      stored: ["codex"],
+      pr: { changedFiles: 1_000, changedLines: 100_000, repoSizeKb: 5_000_000 },
+    });
+    selfHosted.deps.multiTenant = false;
+    selfHosted.deps.runs.tenantPlan = async () => ({ plan: "trial", limits: {} });
+    const shOut = await prepare(selfHosted.deps, job(), EXECUTION, settings());
+    expect(shOut.superseded).toBe(false);
+    expect(selfHosted.turnedAway).toEqual([]);
   });
 });

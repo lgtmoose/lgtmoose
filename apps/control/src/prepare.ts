@@ -1,22 +1,27 @@
 import { join } from "node:path";
 import {
-  accessPolicy,
-  effectiveCaps,
+  ABUSE_GUARD_NAMESPACE,
+  ABUSE_GUARD_SCOPE,
   PERSON_EVENT_BUDGET,
+  accessPolicy,
+  checkRepoSizeLimits,
+  effectiveCaps,
+  parseRepoConfigYaml,
+  personChainCooldownKey,
   personChainEvents,
   personWaitEvents,
   personalBatchPlan,
-  parseRepoConfigYaml,
-  personChainCooldownKey,
   personalChainForRole,
   personalChainOf,
   personalProviders,
-  type ChainConfig,
+  resolveRepoSizeLimits,
   tierPrices,
+  verifyRunsProp,
+  type ChainConfig,
   type RepoConfig,
+  type RepoSizeViolation,
   type Tier,
   type VerifyRunsPolicy,
-  verifyRunsProp,
 } from "@lgtmoose/config";
 import {
   FINDING_LIMITS,
@@ -291,6 +296,12 @@ export interface RunManifest {
   firstShared?: number;
   /** Why the run was asked for, when it was (`WorkflowJob.requested`). */
   requested?: WorkflowJob["requested"];
+  /**
+   * The full review the approval gate waits for, which the reconciler queues
+   * (`WorkflowJob.fullForApproval`, NIC-1659). Like a requested full review, its post isn't
+   * covered by the head's review (NIC-1712).
+   */
+  fullForApproval?: true;
   /** The replies the reply judge reads in this run (their batches follow the review's). */
   judgements?: JudgeJob[];
   /** The PR's linked tickets (NIC-839); their checker batches follow the judges'. */
@@ -565,11 +576,18 @@ export function capPersonalBatches<T extends { index: number; person?: PersonBat
  * The verification planner's personal credentials (NIC-1242), on a run whose batches use its
  * author's: the plan is advice, so it comes last. `left` is what every review and recheck batch
  * left of the run's personal event budget. `verifierBatches` is the verifier's batches that run
- * on the author's credentials (`authorOnly`, so 0 unless `waitWhenLimited`): their most, waits
- * and all, is kept back first. The plan tries the author's credentials once and never waits
- * (`onePass`), so it can't hold up the post; `events` is what it may spend. When what's left
- * doesn't cover it, it goes to the shared providers the policy allows (no `person`, as
- * `capPersonalBatches` does), or, kept off them (`waitWhenLimited`), it's dropped: undefined.
+ * on the author's credentials (`authorOnly`, so 0 unless `waitWhenLimited`), the most there may
+ * be. The batch takes one chain only when their plan out of `left`, with the author's providers,
+ * still fits after it (`planVerification` plans them out of what's left, `capPersonalBatches`):
+ * NIC-1714. That's a trade-off the owner accepted in place of NIC-1242's rule that the verifier
+ * always comes first. With fewer findings than the most, or on fewer providers
+ * (`stayWhenLimited`, `verifierPerson`), the verifier can lose one waiting batch for each chain
+ * taken: that batch tries once (`onePass`), and while the author is limited its finding goes
+ * unverified. It only touches runs that wait on the author. The plan tries the author's credentials
+ * once and never waits (`onePass`), so it can't hold up the post; `events` is what it may spend.
+ * When what's left doesn't cover it, it goes to the shared providers the policy allows (no
+ * `person`, as `capPersonalBatches` does), or, kept off them (`waitWhenLimited`), it's dropped:
+ * undefined.
  */
 export function planPersonalBatch(
   person: PersonBatch,
@@ -578,7 +596,7 @@ export function planPersonalBatch(
 ): { person?: PersonBatch; events: number } | undefined {
   const providers = person.providers.length;
   const chain = personChainEvents(providers);
-  const verifier = personalBatchPlan(providers, verifierBatches, Number.MAX_SAFE_INTEGER).events;
+  const verifier = personalBatchPlan(providers, verifierBatches, left).events;
   if (providers > 0 && left - verifier >= chain) {
     return { person: { ...person, onePass: true }, events: chain };
   }
@@ -1766,6 +1784,64 @@ export async function prepare(
     return { runId: run.runId, superseded: true, batches: [] };
   }
 
+  const tenantTier = deps.multiTenant === false ? undefined : await deps.runs.tenantPlan?.();
+  if (tenantTier !== undefined && tenantTier.plan !== "self_hosted") {
+    const sizeLimits = resolveRepoSizeLimits(tenantTier.plan, tenantTier.limits);
+    const sizeViolation = checkRepoSizeLimits(sizeLimits, {
+      changedFiles: pr.changedFiles,
+      changedLines: pr.changedLines,
+      repoSizeKb: pr.repoSizeKb,
+    });
+    if (sizeViolation !== undefined) {
+      const commentBody = freeTierSizeLimitCommentBody(tenantTier.plan, sizeViolation);
+      await noPlan(commentBody);
+      await deps.runs.turnAwayRun(run.runId, "size_limit");
+      const noticeKey = freeTierSizeNoticeKey(job.repo, job.prNumber);
+      const noticeState = JSON.stringify({
+        kind: sizeViolation.kind,
+        limit: sizeViolation.limit,
+        actual: sizeViolation.actual,
+      });
+      try {
+        const existing = await deps.store.getText(noticeKey);
+        if (existing !== noticeState) {
+          const pullRef = { owner: target.owner, repo: target.repo, pull: target.number };
+          const poster = github.poster(run.runId, pullRef);
+          const edited = await poster.editMarkedComment(
+            pullRef,
+            FREE_TIER_SIZE_COMMENT_MARKER,
+            commentBody,
+          );
+          if (edited === "none") {
+            await poster.upsertSummaryComment(
+              pullRef,
+              commentBody,
+              undefined,
+              FREE_TIER_SIZE_COMMENT_MARKER,
+            );
+          }
+          await deps.store.putText(noticeKey, noticeState);
+        }
+      } catch (error) {
+        deps.log("free-tier size notice not posted", {
+          runId: run.runId,
+          capKind: sizeViolation.kind,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      deps.log(
+        "free-tier size limit reached before model calls",
+        buildFreeTierSizeBlockedEmf({
+          runId: run.runId,
+          plan: tenantTier.plan,
+          violation: sizeViolation,
+          now: new Date(),
+        }),
+      );
+      return { runId: run.runId, superseded: true, batches: [] };
+    }
+  }
+
   const spendAt = new Date();
   const tenantBudgets: TenantBudgetCaps | undefined =
     deps.spend?.tenantBudgets === undefined ? undefined : await deps.spend.tenantBudgets();
@@ -2546,8 +2622,9 @@ export async function prepare(
       });
     }
     // The verification plan (NIC-1242), last of all: on the author's credentials, only with
-    // what every other batch, the verifier on them included, leaves of the budget
-    // (`planPersonalBatch`). It never waits on a limit.
+    // what every other batch leaves of the budget, once the verifier's plan for the most findings
+    // fits (`planPersonalBatch`; a verifier with fewer may lose a wait, NIC-1714). It never waits
+    // on a limit.
     let eventsLeft = Math.max(0, PERSON_EVENT_BUDGET - capped.spent);
     // The verifier spends the author's budget only where it waits on them (`authorOnly`).
     const verifierBatches = (who: PersonBatch) =>
@@ -2667,6 +2744,7 @@ export async function prepare(
       review: prepared,
       firstShared: deps.firstShared ?? firstSharedFor(settings.chain),
       ...(job.requested === undefined ? {} : { requested: job.requested }),
+      ...(job.fullForApproval === true ? { fullForApproval: true } : {}),
       ...(liftPr ? { liftPrCaps: true } : {}),
       ...(keptJudges.length === 0
         ? {}
@@ -2770,4 +2848,66 @@ export function resolveTenantBatchConcurrency(input: {
     return deployCap;
   }
   return Math.max(1, Math.min(deployCap, Math.floor(input.tenantBatchLimit)));
+}
+
+/** Hidden comment marker used to post at most one free-tier size limit notice per PR (`NIC-1072`). */
+export const FREE_TIER_SIZE_COMMENT_MARKER = "lgtmoose:free-tier-size-limit";
+
+/** Artifact key tracking the last free-tier size limit notice announced on a PR. */
+export function freeTierSizeNoticeKey(repo: string, prNumber: number): string {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(prNumber)) {
+    throw new Error(`Not a pull request: ${JSON.stringify(repo)}#${prNumber}`);
+  }
+  return `pulls/${repo.toLowerCase()}/${prNumber}/free-tier-size-notice.json`;
+}
+
+/** Polite PR comment explaining the free-tier repo/PR size cap and upgrade path. */
+export function freeTierSizeLimitCommentBody(plan: string, violation: RepoSizeViolation): string {
+  const planLabel = plan === "open_source" ? "open-source" : plan;
+  let capClause: string;
+  switch (violation.kind) {
+    case "repo_size_kb":
+      capClause = `supports repositories up to **${Math.round(violation.limit / 1024).toLocaleString("en-US")} MB** (${violation.limit.toLocaleString("en-US")} KB; this repository is **${violation.actual.toLocaleString("en-US")} KB**)`;
+      break;
+    case "changed_files":
+      capClause = `allows up to **${violation.limit.toLocaleString("en-US")} changed files** per pull request (this pull request changes **${violation.actual.toLocaleString("en-US")}** files)`;
+      break;
+    case "changed_lines":
+      capClause = `allows up to **${violation.limit.toLocaleString("en-US")} changed lines** per pull request (this pull request changes **${violation.actual.toLocaleString("en-US")}** lines)`;
+      break;
+  }
+  return [
+    `**LGTMoose skipped automated review for this pull request.** This workspace's \`${planLabel}\` plan ${capClause}.`,
+    "",
+    "No model calls were run for this update. Reduce the pull request size or upgrade to a paid plan (Pro, Business, or Enterprise) in your LGTMoose Cloud dashboard to lift free-tier size limits.",
+  ].join("\n");
+}
+
+/** Builds structured CloudWatch EMF payload for `FreeTierSizeLimitBlocked` without secrets or code. */
+export function buildFreeTierSizeBlockedEmf(input: {
+  runId: string;
+  plan: string;
+  violation: RepoSizeViolation;
+  now?: Date;
+}): Record<string, unknown> {
+  const at = input.now ?? new Date();
+  return {
+    _aws: {
+      Timestamp: Number.isFinite(at.getTime()) ? at.getTime() : Date.now(),
+      CloudWatchMetrics: [
+        {
+          Namespace: ABUSE_GUARD_NAMESPACE,
+          Dimensions: [["Scope"]],
+          Metrics: [{ Name: "FreeTierSizeLimitBlocked", Unit: "Count" }],
+        },
+      ],
+    },
+    Scope: ABUSE_GUARD_SCOPE,
+    FreeTierSizeLimitBlocked: 1,
+    runId: input.runId,
+    plan: input.plan,
+    capKind: input.violation.kind,
+    actual: input.violation.actual,
+    limit: input.violation.limit,
+  };
 }

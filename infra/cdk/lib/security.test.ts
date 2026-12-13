@@ -155,6 +155,7 @@ describe("sandbox controls", () => {
 
 describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () => {
   let mtData: Resources;
+  let mtApi: Resources;
   let mtWorkflow: Resources;
   let mtDashboard: Resources;
 
@@ -173,6 +174,7 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
     });
     const stacks = buildApp(config, appWithoutBundling(), { multiTenant: true });
     mtData = Template.fromStack(stacks.data).toJSON().Resources as Resources;
+    mtApi = Template.fromStack(stacks.api).toJSON().Resources as Resources;
     mtWorkflow = Template.fromStack(stacks.workflow).toJSON().Resources as Resources;
     mtDashboard = Template.fromStack(stacks.dashboard!).toJSON().Resources as Resources;
   }, 120_000);
@@ -581,6 +583,28 @@ describe("multi-tenant S3, KMS, and STS session-tag isolation (NIC-1549)", () =>
     const stdReconcileRole = findRoleId(workflow, "ReconcileFunctionServiceRole");
     const stdReconcileStmts = grantsIn(workflow, stdReconcileRole);
     expect(JSON.stringify(stdReconcileStmts)).not.toContain("tenants/*");
+  });
+
+  it("adds GatewayApiAvailabilityAlarm and ReviewSuccessRateSloAlarm in multiTenant mode without expanding Gateway IAM (NIC-1072)", () => {
+    const apiAlarms = ofType(mtApi, "AWS::CloudWatch::Alarm");
+    expect(apiAlarms.some((a) => a.Properties.MetricName === "Errors")).toBe(true);
+
+    const wfAlarms = ofType(mtWorkflow, "AWS::CloudWatch::Alarm");
+    expect(
+      wfAlarms.some((a) => JSON.stringify(a.Properties.Metrics ?? []).includes("ExecutionsFailed")),
+    ).toBe(true);
+
+    const gwRole = findRoleId(mtApi, "GatewayFunctionServiceRole");
+    const gwActions = new Set(grantsIn(mtApi, gwRole).flatMap((s) => actionsOf(s)));
+    expect(gwActions).toEqual(
+      new Set([
+        "sqs:SendMessage",
+        "sqs:GetQueueAttributes",
+        "sqs:GetQueueUrl",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret",
+      ]),
+    );
   });
 });
 

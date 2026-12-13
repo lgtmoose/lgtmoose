@@ -1,4 +1,9 @@
-import { MAX_FINDINGS_PER_VERIFIER_RUN, recheckOutputSchema, type Severity } from "@lgtmoose/core";
+import {
+  MAX_FINDINGS_PER_VERIFIER_RUN,
+  isProtectedCategory,
+  recheckOutputSchema,
+  type Severity,
+} from "@lgtmoose/core";
 import { z } from "zod";
 import { UNTRUSTED_TAG, wrapUntrusted } from "./untrusted.js";
 import type { CodeExcerpt } from "./verifier.js";
@@ -207,6 +212,14 @@ function renderTarget(target: RecheckTarget): string {
     parts.push(
       "",
       "Someone says this one is fixed. That is a claim, not evidence. It counts as fixed only if your reason names, by its full repository path (for example packages/app/src/file.ts), a file the pull request changed that holds the fix. The fix may be in another file than the cited one, such as a source file that generated code is built from. If you can't name such a file, say it is still there.",
+    );
+  } else if (isProtectedCategory(target.ruleCategory) && target.oldSide !== true) {
+    // NIC-1713: the post step closes a protected one only on a verdict naming its fix file by
+    // full path (`fixedByRecheck`), the cited file included; without this the reason named it
+    // by its file name or "the cited file", and a fix in its own file never closed it.
+    parts.push(
+      "",
+      `This finding is in a protected category. It counts as fixed only if your reason names, by its full repository path (for example packages/app/src/file.ts), the file the pull request changed that holds the fix. When the fix is in the cited file, name ${target.path}. A file name alone doesn't count.`,
     );
   }
   const { excerpt } = target;

@@ -161,6 +161,34 @@ describe("ApiStack", () => {
     expect(JSON.stringify(outputs.GithubWebhookUrl?.Value)).toContain(ROUTES.githubWebhook);
   });
 
+  it("adds GatewayApiAvailabilityAlarm strictly when multiTenant is true (NIC-1072)", () => {
+    expect(stack.apiAlarms).toHaveLength(0);
+    const selfHostedAlarms = Object.keys(template.findResources("AWS::CloudWatch::Alarm"));
+    expect(selfHostedAlarms.some((id) => id.startsWith("GatewayApiAvailabilityAlarm"))).toBe(false);
+
+    const mt = new ApiStack(appWithoutBundling(), "CloudApiAlarm", {
+      version: "1.2.3",
+      allowedOrgs: [],
+      multiTenant: true,
+      gatewayHandler: {
+        code: Code.fromInline("export const handler = async () => ({ statusCode: 200 });"),
+        handler: "index.handler",
+      },
+    });
+    expect(mt.apiAlarms).toHaveLength(1);
+    const mtTemplate = Template.fromStack(mt);
+    mtTemplate.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      MetricName: "Errors",
+      Namespace: "AWS/Lambda",
+      Statistic: "Sum",
+      Period: 300,
+      Threshold: 5,
+      ComparisonOperator: "GreaterThanOrEqualToThreshold",
+      EvaluationPeriods: 1,
+      TreatMissingData: "notBreaching",
+    });
+  });
+
   it("bundles the gateway handler", () => {
     const app = new App({ outdir: mkdtempSync(join(tmpdir(), "lgtmoose-api-")) });
     new ApiStack(app, "Api", { version: "1.2.3", allowedOrgs: ["acme-corp"] });
