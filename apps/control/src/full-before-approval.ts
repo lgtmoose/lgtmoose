@@ -19,7 +19,8 @@ export interface FullReviewInput {
   fullRun: boolean;
   /**
    * Whether an earlier posted full review (kind `first` or `full`, code reviewed, not stopped by
-   * a spend cap) read this head (`RunStore.fullReviewAt`). Undefined when the store can't tell.
+   * a spend cap, complete: no failed batch, NIC-1733) read this head (`RunStore.fullReviewAt`).
+   * Undefined when the store can't tell.
    */
   readBefore: boolean | undefined;
 }

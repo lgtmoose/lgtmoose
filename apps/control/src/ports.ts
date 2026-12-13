@@ -343,7 +343,8 @@ export interface RunStore {
   takingReplies(runId: string): Promise<void>;
   /**
    * Whether a posted run read the whole PR at `headSha` (NIC-1643): a succeeded `first` or `full`
-   * run there that reviewed code (not a claims-only run) and no spend cap stopped. A large PR is
+   * run there that reviewed code (not a claims-only run), no spend cap stopped, and that recorded
+   * itself `complete` (NIC-1733: a run with a failed batch didn't read its files). A large PR is
    * approved only then. Optional: without it, no decision waits for a full review.
    */
   fullReviewAt?(pullRequestId: string, headSha: string): Promise<boolean>;

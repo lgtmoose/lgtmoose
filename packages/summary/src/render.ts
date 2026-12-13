@@ -122,6 +122,13 @@ export interface SummaryInput {
   coverage?: SummaryCoverage;
   /** The planner's result: which files were reviewed, how closely, and which were skipped. */
   plan: Pick<Plan, "files" | "skipped">;
+  /**
+   * Of `plan.files`, those this run didn't read (NIC-1733): their batch failed, timed out, waited
+   * on the author's credentials or was stopped by a spend cap. The file table shows them as not
+   * reviewed, not at their planned depth, and the first line and the status count them. Left
+   * out, or empty: every planned file was read.
+   */
+  notReviewed?: readonly string[];
   decision: SummaryDecision;
   /** The PR's open findings: what still needs attention, whoever raised it. */
   findings: readonly Finding[];
@@ -322,6 +329,9 @@ const DEPTH_TEXT: Record<ReadingDepth, string> = {
   move: "moved only",
 };
 
+/** The file table's Review column for a planned file whose batch didn't finish (NIC-1733). */
+const NOT_REVIEWED_TEXT = "not reviewed";
+
 const SKIP_TEXT: Record<SkipReason, string> = {
   binary: "binary",
   lockfile: "lockfile",
@@ -495,13 +505,15 @@ function coverageText(coverage: SummaryCoverage, files: readonly FileDiff[]): st
  * "**Approved** · no open findings · reviewed the changes since `abc1234` (2 of 42 files)".
  */
 export function renderHeadline(
-  input: Pick<SummaryInput, "decision" | "findings" | "files" | "coverage">,
+  input: Pick<SummaryInput, "decision" | "findings" | "files" | "coverage" | "notReviewed">,
 ): string {
   const parts = [
     `**${EVENT_TEXT[input.decision.event]}**`,
     openFindingsText(countsOf(input.findings)),
   ];
   if (input.coverage !== undefined) parts.push(coverageText(input.coverage, input.files));
+  const notReviewed = notReviewedOf(input).size;
+  if (notReviewed > 0) parts.push(`${count(notReviewed, "file")} not reviewed`);
   return parts.join(" · ");
 }
 
@@ -541,16 +553,23 @@ function renderStatus(input: SummaryInput): string {
   const lines = ["### Review status", ""];
   lines.push(`- **Commit:** ${shortSha(input.headSha)}`);
 
+  // A file whose batch didn't finish isn't counted at its planned depth (NIC-1733).
+  const notReviewed = notReviewedOf(input);
+  const read = input.plan.files.filter((planned) => !notReviewed.has(planned.file.path));
   const depths = new Map<ReadingDepth, number>();
-  for (const planned of input.plan.files) {
+  for (const planned of read) {
     depths.set(planned.depth, (depths.get(planned.depth) ?? 0) + 1);
   }
   const reviewed = (["full", "mechanical", "move"] as const)
     .filter((depth) => (depths.get(depth) ?? 0) > 0)
     .map((depth) => `${depths.get(depth) ?? 0} ${DEPTH_TEXT[depth]}`);
   lines.push(
-    `- **Files reviewed:** ${input.plan.files.length}${reviewed.length > 0 ? ` (${reviewed.join(", ")})` : ""}`,
+    `- **Files reviewed:** ${read.length}${reviewed.length > 0 ? ` (${reviewed.join(", ")})` : ""}`,
   );
+  const unread = input.plan.files.length - read.length;
+  if (unread > 0) {
+    lines.push(`- **Files not reviewed:** ${unread} (their review batch didn't complete)`);
+  }
 
   const skipped = input.plan.skipped;
   const reasons = new Map<SkipReason, number>();
@@ -851,10 +870,25 @@ export function renderVerifyPlan(plan: VerifyPlan): string {
   return [head, ...blocks].join("\n\n");
 }
 
-/** How each file was handled, for the changes table. */
-function reviewColumn(plan: SummaryInput["plan"]): Map<string, string> {
+/** The planned files this run didn't read (`SummaryInput.notReviewed`), by path. */
+function notReviewedOf(input: Pick<SummaryInput, "notReviewed">): Set<string> {
+  return new Set(input.notReviewed ?? []);
+}
+
+/**
+ * How each file was handled, for the changes table. A planned file whose batch didn't finish is
+ * `not reviewed` (NIC-1733), never its planned depth.
+ */
+function reviewColumn(input: SummaryInput): Map<string, string> {
+  const { plan } = input;
+  const notReviewed = notReviewedOf(input);
   const review = new Map<string, string>();
-  for (const planned of plan.files) review.set(planned.file.path, DEPTH_TEXT[planned.depth]);
+  for (const planned of plan.files) {
+    review.set(
+      planned.file.path,
+      notReviewed.has(planned.file.path) ? NOT_REVIEWED_TEXT : DEPTH_TEXT[planned.depth],
+    );
+  }
   for (const skipped of plan.skipped) {
     review.set(
       skipped.file.path,
@@ -1122,7 +1156,7 @@ function cutToFit(text: string, max: number): string {
 export function renderSummary(input: SummaryInput, options: RenderOptions = {}): string {
   const max = options.maxLength ?? GITHUB_COMMENT_LIMIT;
   const ctx: Context = {
-    review: reviewColumn(input.plan),
+    review: reviewColumn(input),
     counts: new Map(input.files.map((file) => [file, lineCounts(file)])),
   };
   let last = "";

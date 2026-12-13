@@ -217,6 +217,36 @@ describe("renderSummary", () => {
     );
   });
 
+  // NIC-1733: a file whose batch failed was planned for a full review but never read.
+  it("shows files whose batch didn't finish as not reviewed, never at their planned depth", () => {
+    const all = renderSummary(
+      input({ notReviewed: ["src/total.ts", "src/app.ts", "src/math/sum.ts"] }),
+    );
+    expect(all).toContain("reviewed the whole PR (5 files) · 3 files not reviewed");
+    expect(all).not.toMatch(/\| (full review|imports only|moved only) \|/);
+    expect(all).toContain("| `src/total.ts` | modified | +3 −1 | not reviewed |");
+    expect(all).toContain("| `src/app.ts` | modified | +3 −1 | not reviewed |");
+    expect(all).toContain("- **Files reviewed:** 0\n");
+    expect(all).toContain("- **Files not reviewed:** 3 (their review batch didn't complete)");
+
+    // One of several: only its file is marked, the others keep their depth.
+    const one = renderSummary(input({ notReviewed: ["src/total.ts"] }));
+    expect(one).toContain("· 1 file not reviewed");
+    expect(one).toContain("| `src/total.ts` | modified | +3 −1 | not reviewed |");
+    expect(one).toContain("| `src/app.ts` | modified | +3 −1 | imports only |");
+    expect(one).toContain("- **Files reviewed:** 2 (1 imports only, 1 moved only)");
+    expect(one).toContain("- **Files not reviewed:** 1 ");
+
+    // Every file read: nothing said.
+    for (const text of [renderSummary(input()), renderSummary(input({ notReviewed: [] }))]) {
+      expect(text).not.toContain("not reviewed |");
+      expect(text).not.toContain("Files not reviewed");
+      expect(text).toContain(
+        "- **Files reviewed:** 3 (1 full review, 1 imports only, 1 moved only)",
+      );
+    }
+  });
+
   // NIC-1643: a large PR's run that waits for a full review says how to ask for one.
   it("says approval waits for a full review, naming the command when the handle is known", () => {
     const wait =

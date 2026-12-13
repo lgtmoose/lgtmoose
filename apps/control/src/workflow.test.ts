@@ -289,12 +289,14 @@ function memoryRuns(): RunStore & {
         : { runId: last.runId, complete: last.result?.complete === true };
     },
     async fullReviewAt(_pr, headSha) {
-      // A posted first or full run at the head that reviewed code, as `drizzleRunStore` reads it.
+      // A posted, complete first or full run at the head that reviewed code, as
+      // `drizzleRunStore` reads it.
       return [...runs.values()].some(
         (run) =>
           run.status === "succeeded" &&
           run.headSha === headSha &&
           run.reviewsCode !== false &&
+          run.result?.complete === true &&
           (run.kind === "first" || run.kind === "full"),
       );
     },
@@ -8696,6 +8698,34 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(checkRun(h)).toMatchObject({ conclusion: "success" });
       expect(h.runs.pause.arms).toEqual([]);
       expect(h.runs.pause.noted).toEqual([]);
+    });
+
+    // NIC-1733: a first review whose batches all failed read nothing.
+    it("doesn't count a full review with failed batches as having read the head", async () => {
+      const { h } = rechecking({ changedLines: LARGE });
+      h.deps.shadow = true;
+      // No batch output: every batch failed.
+      const failed = await prepare(h.deps, JOB, exec(1), SETTINGS);
+      expect(h.runs.runs.get(failed.runId)).toMatchObject({ kind: "first" });
+      expect(await post(h.deps, failed.runId)).toMatchObject({
+        event: "COMMENT",
+        complete: false,
+      });
+      const result = h.runs.runs.get(failed.runId)?.result;
+      expect(result).toMatchObject({ complete: false, decision: { holds: ["incomplete"] } });
+      expect(summary(h)).not.toContain("| full review |");
+      expect(summary(h)).toContain("| `src/total.ts` | modified | +1 −1 | not reviewed |");
+      expect(summary(h)).toMatch(
+        /1 batch failed: (its file wasn't|the \d+ files in it weren't) reviewed/,
+      );
+      expect(await h.runs.fullReviewAt?.("pr-1", headSha)).toBe(false);
+
+      // The next full review of the head reads everything: it counts, and approves.
+      const { manifest, posted } = await run(h, 2);
+      expect(manifest.review.kind).toBe("full");
+      expect(posted).toMatchObject({ event: "APPROVE" });
+      expect(summary(h)).not.toContain("not reviewed |");
+      expect(await h.runs.fullReviewAt?.("pr-1", headSha)).toBe(true);
     });
 
     it("approves a large PR on its first review, and a small PR after an incremental run", async () => {

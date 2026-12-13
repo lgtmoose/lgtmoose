@@ -661,6 +661,63 @@ describe("prepareReview and finishReview with earlier runs", () => {
     );
   });
 
+  // NIC-1733: a failed batch's files were planned for a full review but never read.
+  it("shows a failed batch's files as not reviewed and says how many, whichever batches failed", async () => {
+    headSha = await commit(
+      Object.fromEntries(
+        Array.from({ length: 40 }, (_, i) => [
+          `src/gen/file-${String(i).padStart(2, "0")}.ts`,
+          `export const value${i} = ${i};\n`,
+        ]),
+      ),
+      "40 files",
+    );
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const jobs = prepared.jobs.filter((job) => job.prompt !== undefined);
+    expect(jobs.length).toBeGreaterThanOrEqual(2);
+    const planned = prepared.plan.files.length;
+    const fullRows = (summary: string) =>
+      summary.split("\n").filter((line) => line.endsWith("| full review |"));
+
+    // Every batch failed: no file is shown as read, and the summary says how many weren't.
+    const none = await finishReview(repo, prepared, [], headSha);
+    expect(none.complete).toBe(false);
+    expect(none.decision.holds).toContain("incomplete");
+    expect(none.reviewedFiles.filter((file) => file.blobSha !== "not-changed")).toEqual([]);
+    expect(fullRows(none.summary)).toEqual([]);
+    expect(none.headline).toContain(`· ${planned} files not reviewed`);
+    expect(none.summary).toContain(
+      `${jobs.length} batches failed: the ${planned} files in them weren't reviewed`,
+    );
+    expect(none.summary).toContain("- **Files reviewed:** 0\n");
+    expect(none.summary).toContain(`- **Files not reviewed:** ${planned} `);
+
+    // One of several failed: only its files are marked, and the run is still incomplete.
+    const [lost, ...ran] = jobs;
+    if (lost === undefined) throw new Error("expected a batch");
+    const one = await finishReview(
+      repo,
+      prepared,
+      ran.map((job) => ({ index: job.index, findings: [], transcriptKeys: [] })),
+      headSha,
+    );
+    expect(one.complete).toBe(false);
+    expect(one.decision.event).not.toBe("APPROVE");
+    const word = lost.files.length === 1 ? "file" : "files";
+    expect(one.summary).toContain(
+      lost.files.length === 1
+        ? "1 batch failed: its file wasn't reviewed"
+        : `1 batch failed: the ${lost.files.length} files in it weren't reviewed`,
+    );
+    expect(one.headline).toContain(`· ${lost.files.length} ${word} not reviewed`);
+    const rowOf = (path: string) =>
+      one.summary.split("\n").find((line) => line.startsWith(`| \`${path}\` |`));
+    for (const path of lost.files) expect(rowOf(path)).toMatch(/\| not reviewed \|$/);
+    expect(fullRows(one.summary)).toHaveLength(planned - lost.files.length);
+    expect(one.reviewedNow.some((path) => lost.files.includes(path))).toBe(false);
+  });
+
   // NIC-1206: a claims-only recheck keeps the head's review's completeness, said once.
   it("keeps an incomplete earlier review incomplete, giving its reason only when none other is", async () => {
     const { repo, prepare } = await setUp();

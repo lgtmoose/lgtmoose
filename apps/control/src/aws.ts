@@ -410,6 +410,9 @@ export function drizzleRunStore(
               // A claims-only run reviewed no code; one a spend cap stopped didn't read it all.
               sql`coalesce(${reviewRuns.reviewsCode}, true)`,
               isNull(reviewRuns.spendCap),
+              // Nor did one with a failed batch or a file left unreviewed (NIC-1733): it recorded
+              // itself incomplete, or recorded nothing.
+              eq(reviewRuns.complete, true),
             ),
           )
           .limit(1);
