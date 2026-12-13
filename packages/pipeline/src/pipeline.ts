@@ -96,6 +96,7 @@ import {
   GITHUB_COMMENT_LIMIT,
   SUMMARY_MARKER_ROOM,
   renderHeadline,
+  renderFailedChecks,
   renderHeld,
   renderSummary,
   type ProviderUsage,
@@ -103,7 +104,13 @@ import {
   type SummaryInput,
   type TicketCoverage,
 } from "@lgtmoose/summary";
-import { ciForSummary, linkExplainsCheck, redactCiSignals, type CiSignal } from "./ci.js";
+import {
+  ciForSummary,
+  failedCheckNames,
+  linkExplainsCheck,
+  redactCiSignals,
+  type CiSignal,
+} from "./ci.js";
 import {
   describeKinds,
   detectInjection,
@@ -218,8 +225,10 @@ export interface ReviewReport {
    */
   headline: string;
   /**
-   * Why a COMMENT review didn't approve, apart from its findings (NIC-1715): the holds, in one
-   * sentence for the review body (`renderHeld`). Undefined for another event, or with no hold.
+   * The review body's sentence after the one that says what the review means. On a COMMENT
+   * review, why it didn't approve, apart from its findings (NIC-1715): the holds
+   * (`renderHeld`). On an approval, the CI checks prepare read as failed on the head
+   * (NIC-1716, `renderFailedChecks`). Undefined for another event, or with nothing to say.
    */
   held?: string;
   /** The open findings `summary` lists, by severity, for the check run's title. */
@@ -794,10 +803,19 @@ function injectionReason(hit: TextInjection): string {
   return `${HOLD_TEXT.prompt_injection} in ${where}: ${describeKinds(hit.kinds)}`;
 }
 
-/** The review body's hold sentence (`ReviewReport.held`): a COMMENT review's only. */
-function heldOf(decision: ReviewDecision, slug: string | undefined): { held?: string } {
-  if (decision.event !== "COMMENT" || decision.outcome === "skipped") return {};
-  const held = renderHeld(decision.holds, slug);
+/**
+ * The review body's sentence after its meaning (`ReviewReport.held`): a COMMENT review's holds,
+ * or an approval's failed CI checks. The approval stands either way (NIC-1716).
+ */
+function heldOf(
+  decision: ReviewDecision,
+  slug: string | undefined,
+  ci: readonly CiSignal[] | undefined,
+): { held?: string } {
+  if (decision.outcome === "skipped") return {};
+  let held: string | undefined;
+  if (decision.event === "COMMENT") held = renderHeld(decision.holds, slug);
+  else if (decision.event === "APPROVE") held = renderFailedChecks(failedCheckNames(ci ?? []));
   return held === undefined ? {} : { held };
 }
 
@@ -2301,7 +2319,7 @@ export async function finishReview(
     plan: { reviewed: plan.files.length, skipped: plan.skipped.length },
     summary,
     headline: renderHeadline(summaryInput),
-    ...heldOf(decision, options.commandHandle),
+    ...heldOf(decision, options.commandHandle, prepared.ci),
     openCounts: countFindings(open),
     kind: prepared.kind,
     posted,

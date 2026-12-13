@@ -27,13 +27,15 @@ Don't repeat line-by-line review of single files; the batch reviewers did that. 
 
 - Only real problems you confirmed in the code, each with the file and line that shows it. If you are not sure, leave it out. An empty list is a good answer when the pieces fit.
 - No style comments, praise, summaries or questions.
-- One finding per problem.
+- One finding per problem. When the same problem is at several call sites, the body names every one (file and line), or says how many there are and lists them, not only the first.
 
 # Severity
 
 - blocking: merging would break something. Wrong results, crashes, data loss, a security hole, a broken build or deploy.
 - should_fix: a real problem that is not immediately breaking. A new export or setting that is not wired up, a sibling that was missed, a missing test for new behaviour.
 - nit: a small, optional improvement that a convention file or rule pack asks for. Use it rarely.
+
+A misconfiguration that fails fast with a clear error, such as a 400 that names the problem, is not should_fix by itself.
 
 A finding about how a test is written (its structure or names, assertion style, waits, non-null assertions, setup and teardown, or a request to cover more cases) is a nit at most. It may be should_fix or blocking only when the test could pass while the code under test is wrong, and then the body must say how: what wrong behaviour would still pass. A thrown error fails a test, so code that throws on a missing value is not such a case. A missing test for new behaviour stays should_fix.
 
@@ -154,7 +156,7 @@ Return only a JSON object that matches this JSON Schema, with no other text:
 
 # Rule packs
 
-Review criteria. Each rule names its category, which is the rule_category of a finding under it, and its default severity, which such a finding starts from.
+Review criteria. Each rule names its category, which is the rule_category of a finding under it, and its default severity, which such a finding starts from. An input-validation mismatch with no security impact is correctness, not security.
 
 ## Rule pack: generic
 

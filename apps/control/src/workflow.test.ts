@@ -5879,7 +5879,7 @@ describe("spend caps (NIC-1079)", () => {
       // At the standard tier: 10 × $3 + 2,600 × $15 + 100k × $0.30 + 20k × $3.75 per million.
       expect(usageLine(h)).toBe(
         "_Model usage, costs estimated at the configured tier prices: " +
-          "claude (120.0k in (120.0k cached), 2.6k out, est. \\$0.14, billed by the vendor)_",
+          "claude (120.0k in (120.0k cached), 2.6k out, est. $0.14, billed by the vendor)_",
       );
     });
 

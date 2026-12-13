@@ -294,6 +294,18 @@ export function presentCiEvidence(
   return redactCiSignals(signals);
 }
 
+/**
+ * The names of the signals that failed (NIC-1716): a check run's failed conclusion or a commit
+ * status's failed state. A required check that hasn't finished isn't one.
+ */
+export function failedCheckNames(signals: readonly CiSignal[]): string[] {
+  return signals
+    .filter((signal) =>
+      (signal.kind === "check" ? FAILED_CONCLUSIONS : FAILED_STATES).has(signal.state),
+    )
+    .map((signal) => signal.name);
+}
+
 /** What the summary lists: the name, the state, and where the first annotation points. */
 export function ciForSummary(
   signals: readonly CiSignal[],

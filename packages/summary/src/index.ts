@@ -9,6 +9,7 @@ export {
   SUMMARY_MARKER_ROOM,
   VERIFY_PLAN_SECTION_LIMIT,
   openFindingsText,
+  renderFailedChecks,
   renderHeadline,
   renderHeld,
   renderSummary,

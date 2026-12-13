@@ -7,6 +7,7 @@ import {
   VERIFY_PLAN_SECTION_LIMIT,
   openFindingsText,
   renderHeadline,
+  renderFailedChecks,
   renderHeld,
   renderSummary,
   type SummaryInput,
@@ -140,6 +141,29 @@ function input(overrides: Partial<SummaryInput> = {}): SummaryInput {
 describe("renderSummary", () => {
   it("renders every section", () => {
     expect(renderSummary(input())).toMatchSnapshot();
+  });
+
+  // NIC-1716: one cost alone can't read as math, so its `$` reads cleanly in raw text and email.
+  it("leaves the `$` unescaped when the usage line has one cost", () => {
+    const text = renderSummary(
+      input({
+        usage: [
+          {
+            providerId: "claude-max",
+            runs: 2,
+            inputTokens: 1_000,
+            cachedInputTokens: 0,
+            outputTokens: 100,
+            costUsd: 1.14,
+            limitHits: 0,
+            fallbacks: 0,
+            payer: "person's plan",
+          },
+        ],
+      }),
+    );
+    expect(text).toContain("claude-max (1.0k in, 100 out, est. $1.14, person's plan)_");
+    expect(text).not.toContain("\\$");
   });
 
   it("ends with model usage per provider: input with its cached part, estimated cost and who pays, escaped (NIC-1507, NIC-1531)", () => {
@@ -790,9 +814,10 @@ describe("renderSummary", () => {
   });
 
   it("keeps folder names out of HTML in the grouped table", () => {
-    const files = Array.from({ length: 11 }, (_, i) =>
-      file(`x<img src=1 onerror=alert(1)>/f${i}.ts`),
-    );
+    const files = [
+      ...Array.from({ length: 11 }, (_, i) => file(`x<img src=1 onerror=alert(1)>/f${i}.ts`)),
+      file("README.md"),
+    ];
     const text = renderSummary(
       input({ files, plan: { files: files.map((f, i) => planned(f, "full", i)), skipped: [] } }),
     );
@@ -811,7 +836,9 @@ describe("renderSummary", () => {
 
   // NIC-1530: the file table is collapsed, so the open findings come before its rows.
   it("collapses the file table, small or grouped, and keeps the totals line in view", () => {
-    const many = Array.from({ length: 12 }, (_, i) => file(`packages/core/src/f${i}.ts`));
+    const many = Array.from({ length: 12 }, (_, i) =>
+      file(`packages/${i < 6 ? "core" : "web"}/src/f${i}.ts`),
+    );
     for (const text of [
       renderSummary(input()),
       renderSummary(
@@ -926,6 +953,47 @@ describe("renderSummary", () => {
     expect(mixed).not.toContain("(every finding below)");
   });
 
+  // NIC-1716: one folder's row would only repeat the totals line above the table.
+  it("lists files in a single folder without a folder table, however many there are", () => {
+    const files = Array.from({ length: 12 }, (_, i) => file(`packages/core/src/f${i}.ts`));
+    const many = input({
+      files,
+      plan: { files: files.map((f, i) => planned(f, "full", i)), skipped: [] },
+    });
+    const text = renderSummary(many);
+    expect(text).toContain("12 files changed, +36 −12.");
+    expect(text).toContain("| File | Status | Lines | Review |");
+    expect(text).toContain("| `packages/core/src/f0.ts` | modified |");
+    expect(text).not.toContain("| Folder |");
+    expect(text).not.toContain("#### ");
+    // With the per-file rows cut, nothing is left to show but the totals line.
+    const cut = renderSummary(many, { maxLength: text.length - 1 });
+    expect(cut).toContain("12 files changed, +36 −12.");
+    expect(cut).not.toContain("<summary>Files</summary>");
+    expect(cut).not.toContain("| Folder |");
+  });
+
+  // NIC-1716: an incremental run's files carry their whole change in the PR, not the change
+  // since the last review, so the column says so.
+  it("labels the line counts as the PR's on an incremental run", () => {
+    const incremental = renderSummary(input({ coverage: { kind: "incremental" } }));
+    expect(incremental).toContain("| File | Status | Lines in PR | Review |");
+    const files = Array.from({ length: 12 }, (_, i) =>
+      file(`packages/${i < 6 ? "core" : "web"}/src/f${i}.ts`),
+    );
+    const grouped = renderSummary(
+      input({
+        files,
+        plan: { files: files.map((f, i) => planned(f, "full", i)), skipped: [] },
+        coverage: { kind: "incremental" },
+      }),
+    );
+    expect(grouped).toContain("| Folder | Files | Lines in PR |");
+    expect(grouped).toContain("| File | Status | Lines in PR | Review |");
+    expect(grouped).not.toContain("| Lines |");
+    expect(renderSummary(input())).not.toContain("Lines in PR");
+  });
+
   it("lists a small change without grouping", () => {
     expect(renderSummary(input())).toContain("| File | Status | Lines | Review |");
     expect(renderSummary(input())).not.toContain("| Folder |");
@@ -1011,6 +1079,16 @@ describe("renderSummary", () => {
     expect(text).toContain("\\<b\\>");
     expect(text).toContain("`@lgtmoose override`");
     expect(text).toContain("Inconclusive never counts as a pass");
+  });
+});
+
+describe("renderFailedChecks (NIC-1716)", () => {
+  it("names each failed check as code, or says nothing without one", () => {
+    expect(renderFailedChecks([])).toBeUndefined();
+    expect(renderFailedChecks(["test"])).toBe("Note: CI check `test` failed on this head.");
+    expect(renderFailedChecks(["test", "a`b @x"])).toBe(
+      "Note: CI checks `test`, a\\`b \\@\u2060x failed on this head.",
+    );
   });
 });
 

@@ -2870,7 +2870,8 @@ async function postRun(
     nitCap: config.gate.nit_cap,
     // The summary's headline leads the body (NIC-1639): the decision, counts and coverage.
     intro: report.headline,
-    // Why a COMMENT review didn't approve (NIC-1715): the summary that said so is edited later.
+    // Why a COMMENT review didn't approve (NIC-1715), or the CI checks that failed under an
+    // approval (NIC-1716): the summary that said so is edited later.
     ...(report.held === undefined ? {} : { held: report.held }),
     marker: reviewMarker(runId, report.complete),
   });

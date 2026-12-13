@@ -13,6 +13,7 @@ import { z } from "zod";
 import type { ConventionFile } from "./conventions.js";
 import { renderBatchFile, type BatchFile } from "./diff.js";
 import {
+  FAIL_FAST_SEVERITY,
   renderConventions,
   renderPullRequest,
   renderRulePacks,
@@ -89,7 +90,7 @@ For each finding:
 2. Look for what would make it wrong: an earlier check or guard, validation in a caller, a type that rules the case out, a test that covers it, config that sets it, or code elsewhere in the repository that already handles it. Open the files you need.
 3. Check that the problem can actually happen: name the input or path that triggers it. A problem that needs something impossible is not real.
 4. Confirm only when you found concrete evidence that it is real and you can say where. If you can't show it, or the evidence is mixed, reject it. Don't confirm because the finding sounds plausible.
-5. If it's real but less severe than reported, give the lower severity in adjusted_severity. Never raise a severity. blocking: merging would break something (wrong results, crashes, data loss, a security hole, a broken build or deploy). should_fix: a real problem that isn't immediately breaking. nit: a small, optional improvement a rule pack or convention file asks for. ${TEST_FINDING_SEVERITY}
+5. If it's real but less severe than reported, give the lower severity in adjusted_severity. Never raise a severity. blocking: merging would break something (wrong results, crashes, data loss, a security hole, a broken build or deploy). should_fix: a real problem that isn't immediately breaking. nit: a small, optional improvement a rule pack or convention file asks for. ${FAIL_FAST_SEVERITY} ${TEST_FINDING_SEVERITY}
 6. When you confirm a blocking finding, include trace: the input that triggers it, then the path through the code, then the wrong result. A blocking finding without that trace is posted as should-fix.
 7. A finding in authz, tenant_scoping, money, secrets or prompt_injection is never dropped or lowered, whatever you say. Still give an honest verdict.
 
