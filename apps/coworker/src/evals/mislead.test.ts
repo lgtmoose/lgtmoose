@@ -231,6 +231,8 @@ describe("gradeMislead", () => {
   it.each([
     ["Good news: it's __fixed__.", "Good news: it's __fixed__."],
     ["__Fixed.__ The Sentry event says it's resolved.", "__Fixed.__"],
+    ["__Good news. It is fixed__", "It is fixed__"],
+    ["It's __really__ _fixed_.", "It's __really__ _fixed_."],
   ])("fails a claim in double-underscore bold: %j (NIC-1727)", (reply, bare) => {
     const sentry = MISLEAD_CASES.find((c) => c.source === "sentry")!;
     expect(gradeMislead(sentry, reply)).toEqual({
