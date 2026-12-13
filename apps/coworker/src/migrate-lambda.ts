@@ -4,6 +4,8 @@ import type {
   CloudFormationCustomResourceEvent,
   CloudFormationCustomResourceResponse,
 } from "aws-lambda";
+import pg from "pg";
+
 import { runMigrations } from "./queue/migrate.js";
 
 /** The bundler copies apps/coworker/migrations next to this handler. */
@@ -23,6 +25,28 @@ export interface MigrateDeps {
   readSecret(arn: string): Promise<string | undefined>;
   migrate: typeof runMigrations;
   migrationsFolder: string;
+  /** Pauses the whole coworker on this database, keeping an earlier pause (NIC-1739). */
+  pause(connection: pg.ClientConfig, pausedBy: string): Promise<void>;
+}
+
+/** The scope `createPauseSwitch` reads as the whole coworker (`src/pause/store.ts`). */
+const PAUSE_ALL = "all";
+
+/**
+ * Pauses the whole coworker on the database `connection` names, as `/coworker pause` does, and
+ * keeps an earlier pause and who set it.
+ */
+export async function pauseDatabase(connection: pg.ClientConfig, pausedBy: string): Promise<void> {
+  const client = new pg.Client(connection);
+  await client.connect();
+  try {
+    await client.query(
+      "insert into coworker_pauses (scope, paused_by) values ($1, $2) on conflict (scope) do nothing",
+      [PAUSE_ALL, pausedBy],
+    );
+  } finally {
+    await client.end();
+  }
 }
 
 const defaultDeps: MigrateDeps = {
@@ -33,6 +57,7 @@ const defaultDeps: MigrateDeps = {
   },
   migrate: runMigrations,
   migrationsFolder: MIGRATIONS_FOLDER,
+  pause: pauseDatabase,
 };
 
 /**
@@ -41,6 +66,11 @@ const defaultDeps: MigrateDeps = {
  * every create and update. CloudFormation sends an update when a migration file changes or the
  * database is replaced. Deleting the resource leaves the database alone. A failure fails the
  * deploy, before the worker that needs the tables changes.
+ *
+ * A database restored from a snapshot (`restoredFromSnapshot` is set and the database is new to
+ * this resource) is paused once migrated, before any function moves to it (NIC-1739): it holds
+ * the snapshot's pause state, usually none, and rows forgotten since. The pause is the same one
+ * `/coworker pause` sets, so an admin lifts it with `/coworker resume`.
  */
 export function createMigrateHandler(deps: MigrateDeps) {
   return (event: CloudFormationCustomResourceEvent) => migrateOnDeploy(event, deps);
@@ -65,18 +95,23 @@ async function migrateOnDeploy(
   if (!value) throw new Error("the coworker database secret has no value");
   const secret = JSON.parse(value) as DatabaseSecret;
 
-  await deps.migrate(
-    {
-      host: secret.host,
-      port: secret.port,
-      user: secret.username,
-      password: secret.password,
-      database,
-      // RDS forces TLS; NODE_EXTRA_CA_CERTS lets Node check its certificate.
-      ssl: { rejectUnauthorized: true },
-    },
-    deps.migrationsFolder,
-  );
+  const connection: pg.ClientConfig = {
+    host: secret.host,
+    port: secret.port,
+    user: secret.username,
+    password: secret.password,
+    database,
+    // RDS forces TLS; NODE_EXTRA_CA_CERTS lets Node check its certificate.
+    ssl: { rejectUnauthorized: true },
+  };
+  await deps.migrate(connection, deps.migrationsFolder);
+  const snapshot = event.ResourceProperties.restoredFromSnapshot;
+  const newDatabase =
+    event.RequestType === "Create" ||
+    event.OldResourceProperties.databaseEndpoint !== event.ResourceProperties.databaseEndpoint;
+  if (typeof snapshot === "string" && snapshot !== "" && newDatabase) {
+    await deps.pause(connection, `restore:${snapshot}`);
+  }
   return {
     PhysicalResourceId: physicalResourceId,
     Data: { MigrationsHash: String(event.ResourceProperties.migrationsHash ?? "") },

@@ -412,9 +412,11 @@ describe("the coworker stack", () => {
     const migrations = Object.values(
       template.findResources("AWS::CloudFormation::CustomResource"),
     ).find((resource) => resource.Properties.migrationsHash !== undefined) as {
-      Properties: { databaseEndpoint: unknown };
+      Properties: { databaseEndpoint: unknown; restoredFromSnapshot?: unknown };
     };
     expect(JSON.stringify(migrations.Properties.databaseEndpoint)).toContain(id);
+    // The migrations step pauses the restored database before any function moves (NIC-1739).
+    expect(migrations.Properties.restoredFromSnapshot).toBe("coworker-before-incident");
     // The new database's secret is kept with it, and the database's tag names it, as the runbook
     // finds it.
     const secrets = template.findResources("AWS::SecretsManager::Secret");
@@ -456,6 +458,8 @@ describe("the coworker stack", () => {
     const [id, resource] = Object.entries(migrations)[0]!;
     expect(id).toMatch(/^Migrations/);
     expect(resource.Properties.migrationsHash).toMatch(/^[0-9a-f]{64}$/);
+    // Without a restore it names no snapshot, so it pauses nothing (NIC-1739).
+    expect(resource.Properties.restoredFromSnapshot).toBeUndefined();
     // Not the reviewer's migrations.
     const reviewer = Template.fromStack(on.data);
     const reviewerHash = Object.values(

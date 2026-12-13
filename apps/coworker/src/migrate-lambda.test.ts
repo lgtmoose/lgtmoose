@@ -12,16 +12,27 @@ const secret = JSON.stringify({
   password: "pw",
 });
 
-function event(type: "Create" | "Update" | "Delete"): CloudFormationCustomResourceEvent {
+function event(
+  type: "Create" | "Update" | "Delete",
+  props: Record<string, string> = {},
+  oldProps: Record<string, string> = {},
+): CloudFormationCustomResourceEvent {
   return {
     RequestType: type,
-    ResourceProperties: { ServiceToken: "token", migrationsHash: "abc" },
+    ResourceProperties: { ServiceToken: "token", migrationsHash: "abc", ...props },
+    OldResourceProperties: { ServiceToken: "token", migrationsHash: "abc", ...oldProps },
   } as unknown as CloudFormationCustomResourceEvent;
 }
 
 function deps(value: string | undefined = secret) {
   const migrate = vi.fn<MigrateDeps["migrate"]>(async () => undefined);
-  return { readSecret: async () => value, migrate, migrationsFolder: "/m" } satisfies MigrateDeps;
+  const pause = vi.fn<MigrateDeps["pause"]>(async () => undefined);
+  return {
+    readSecret: async () => value,
+    migrate,
+    migrationsFolder: "/m",
+    pause,
+  } satisfies MigrateDeps;
 }
 
 describe("the coworker's migration handler", () => {
@@ -61,6 +72,46 @@ describe("the coworker's migration handler", () => {
     await expect(run(event("Create"), deps(""))).rejects.toThrow("no value");
     vi.stubEnv("COWORKER_DATABASE_NAME", "");
     await expect(run(event("Create"), deps())).rejects.toThrow("must be set");
+  });
+
+  it("pauses a database restored from a snapshot once migrated, before functions move (NIC-1739)", async () => {
+    const d = deps();
+    const restored = {
+      restoredFromSnapshot: "coworker-restore-2026-12-12-0930",
+      databaseEndpoint: "new",
+    };
+    await run(event("Update", restored, { databaseEndpoint: "old" }), d);
+    expect(d.pause).toHaveBeenCalledWith(
+      expect.objectContaining({ host: "db.local", database: "coworker" }),
+      "restore:coworker-restore-2026-12-12-0930",
+    );
+    expect(d.migrate.mock.invocationCallOrder[0]).toBeLessThan(
+      d.pause.mock.invocationCallOrder[0]!,
+    );
+    const created = deps();
+    await run(event("Create", restored), created);
+    expect(created.pause).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["a deploy without a restore", { databaseEndpoint: "new" }, { databaseEndpoint: "old" }],
+    [
+      "a later deploy on the same restored database",
+      { restoredFromSnapshot: "coworker-restore-2026-12-12-0930", databaseEndpoint: "same" },
+      { restoredFromSnapshot: "coworker-restore-2026-12-12-0930", databaseEndpoint: "same" },
+    ],
+  ])("doesn't pause on %s (NIC-1739)", async (_name, props, oldProps) => {
+    const d = deps();
+    await run(event("Update", props, oldProps), d);
+    expect(d.migrate).toHaveBeenCalledOnce();
+    expect(d.pause).not.toHaveBeenCalled();
+  });
+
+  it("fails the deploy when the pause fails, so no function moves to an unpaused database (NIC-1739)", async () => {
+    const d = deps();
+    d.pause.mockRejectedValueOnce(new Error("no table"));
+    const restored = { restoredFromSnapshot: "s", databaseEndpoint: "new" };
+    await expect(run(event("Create", restored), d)).rejects.toThrow("no table");
   });
 
   it("fails the deploy when a migration fails", async () => {

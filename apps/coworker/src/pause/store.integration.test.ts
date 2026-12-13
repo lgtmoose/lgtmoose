@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { runMigrations } from "../queue/index.js";
 import { dropTestDatabase } from "../testing/database.js";
+import { pauseDatabase } from "../migrate-lambda.js";
 import { createPauseSwitch } from "./store.js";
 
 /** Runs the kill switch against a real Postgres, as the queue's integration test does. */
@@ -30,6 +31,21 @@ describe.skipIf(adminUrl === undefined)("the kill switch on Postgres (NIC-1661)"
   afterAll(async () => {
     await pool?.end();
     await dropTestDatabase(adminUrl ?? "", database);
+  });
+
+  it("reads a restore's pause from the migrations step as paused, until an admin resumes (NIC-1739)", async () => {
+    const url = new URL(adminUrl ?? "");
+    url.pathname = `/${database}`;
+    const pause = createPauseSwitch(pool);
+    await pauseDatabase(
+      { connectionString: url.toString() },
+      "restore:coworker-restore-2026-12-12-0930",
+    );
+    expect(await pause.state()).toMatchObject({
+      pausedBy: "restore:coworker-restore-2026-12-12-0930",
+    });
+    expect(await pause.resume("U-admin")).toBe(true);
+    expect(await pause.state()).toBeUndefined();
   });
 
   it("pauses and resumes, keeps who paused first, and every switch on the database agrees", async () => {
