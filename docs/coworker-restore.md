@@ -91,7 +91,7 @@ The database has deletion protection. Turn it off, or CloudFormation can't delet
 aws rds modify-db-instance --db-instance-identifier <instance> --no-deletion-protection --apply-immediately
 ```
 
-The new database has deletion protection from the start. If the deploy fails, CloudFormation rolls back and keeps the current database: turn its deletion protection back on.
+The new database has deletion protection from the start. If the deploy fails, CloudFormation rolls back and keeps the current database: turn its deletion protection back on. Do the same if the deploy doesn't run, for example when you decline its approval prompt or stop it.
 
 ```bash
 aws rds modify-db-instance --db-instance-identifier <instance> --deletion-protection --apply-immediately
@@ -111,10 +111,10 @@ aws rds describe-db-instances --db-instance-identifier <leftover> --query "DBIns
 
 Note its subnet group (`DBSubnetGroup.DBSubnetGroupName` in the same output), which the rollback couldn't delete either. Turn off the leftover's deletion protection as above, delete it with `aws rds delete-db-instance --db-instance-identifier <leftover> --skip-final-snapshot`, and then delete that secret. When `aws rds wait db-instance-deleted --db-instance-identifier <leftover>` returns, delete the subnet group with `aws rds delete-db-subnet-group --db-subnet-group-name <its subnet group>`.
 
-A deploy that fails before the new database exists, for example on a mistyped snapshot name or a snapshot larger than 20 GiB, leaves only its secret: one whose name starts with `RestoredDatabase`, created during the failed deploy. List them with their creation times, and delete only that one; an older one can be an earlier restore's, which its final snapshot needs:
+A deploy that fails before the new database exists, for example on a mistyped snapshot name or a snapshot larger than 20 GiB, leaves only its secret: one whose name starts with `LgtmooseCoworkerRestoredDatabase`, created during the failed deploy. List them with their creation times, and delete only that one; an older one can be an earlier restore's, which its final snapshot needs:
 
 ```bash
-aws secretsmanager list-secrets --filters Key=name,Values=RestoredDatabase --query "SecretList[].[Name,CreatedDate]" --output table
+aws secretsmanager list-secrets --filters Key=name,Values=LgtmooseCoworkerRestoredDatabase --query "SecretList[].[Name,CreatedDate]" --output table
 ```
 
 ## 5. Deploy with the snapshot

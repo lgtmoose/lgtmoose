@@ -268,7 +268,7 @@ export function forgetText(subject: string, result: ForgetResult, emailKnown = t
     result.privacyNoticeDeleted
       ? "• deleted the record of their privacy notice."
       : "• they had no privacy notice record.",
-    "Channels they turned me on in, and a pause they made, still name them. Backups can keep the old rows for up to about 8 days.",
+    "Channels they turned me on in, and a pause they made, still name them. Backups can keep the old rows for up to about 8 days, and a restore's kept snapshots until they're deleted.",
   ].join("\n");
 }
 
