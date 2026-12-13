@@ -24,7 +24,7 @@ import { GitHubError, ShadowPoster, type MarkedReview, type Poster } from "@lgtm
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tarArchive } from "./aws.js";
 import type { WorkflowJob } from "./job.js";
-import { added, asksFor } from "./job.js";
+import { added, asksFor, carrying } from "./job.js";
 import { GraphQlError, type ReviewThread } from "./threads.js";
 import type {
   ArtifactStore,
@@ -8753,6 +8753,76 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(await post(h.deps, after.runId)).toMatchObject({
         posted: false,
         coveredBy: reviewMarker(held.prepared.runId, true),
+      });
+    });
+
+    // NIC-1684: a full review that waits for CI on the held head is the run once CI passes.
+    describe("a full review that waits for CI at the held head", () => {
+      const BUILD = "review:\n  wait_for_checks: [build]\n";
+      const build = (status: string, conclusion?: string): HeadChecks => ({
+        runs: [{ name: "build", status, conclusion }],
+        statuses: [],
+      });
+
+      for (const [name, job, request] of [
+        [
+          "the one the approval gate waits for",
+          { ...JOB, kind: "pr_updated" as const, fullForApproval: true as const },
+          { labels: [], fullForApproval: true },
+        ],
+        [
+          "a `full review` from an author without write access",
+          { ...JOB, requested: "full_review" as const, actor: "dev" },
+          { command: { kind: "full_review", actor: "dev" }, labels: [] },
+        ],
+      ] as const) {
+        it(`keeps ${name} with the wait, and posts it once CI passes`, async () => {
+          const checks = { current: build("completed", "success") };
+          const { h } = rechecking({
+            changedLines: LARGE,
+            config: BUILD,
+            checks: () => checks.current,
+          });
+          const waits = memoryChecksWaits();
+          h.deps.checksWaits = waits.store;
+          await run(h, 1, [finding()]);
+          await fixElsewhere();
+          const held = await run(h, 2, [], FIXED);
+          expect(held.posted).toMatchObject({ event: "COMMENT", posted: true });
+          h.addReview(headSha, reviewMarker(held.prepared.runId, true));
+
+          checks.current = build("in_progress");
+          const waited = await prepare(h.deps, job, exec(3), SETTINGS);
+          expect(waited).toMatchObject({ superseded: true });
+          expect(h.runs.runs.get(waited.runId)).toMatchObject({ turnedAway: "checks" });
+          expect(waits.row).toMatchObject({ headSha, request });
+
+          // CI passes: the dispatcher starts the run with what the wait holds.
+          checks.current = build("completed", "success");
+          const resumed = carrying(
+            { ...JOB, kind: "pr_checks", actor: "ci[bot]" },
+            waits.row?.request ?? { labels: [] },
+          );
+          const { manifest, posted } = await run(h, 4, [], undefined, resumed);
+          expect(manifest.review.kind).toBe("full");
+          expect(posted).toMatchObject({ event: "APPROVE", posted: true });
+          expect(posted.coveredBy).toBeUndefined();
+          expect(waits.row).toBeUndefined();
+        });
+      }
+
+      it("keeps the gate's full review when a `review` command waits beside it", async () => {
+        const { h } = rechecking({ config: BUILD, checks: () => build("in_progress") });
+        const waits = memoryChecksWaits();
+        h.deps.checksWaits = waits.store;
+        const gated = { ...JOB, kind: "pr_updated" as const, fullForApproval: true as const };
+        await prepare(h.deps, gated, exec(1), SETTINGS);
+        await prepare(h.deps, { ...JOB, requested: "review", actor: "dev" }, exec(2), SETTINGS);
+        expect(waits.row?.request).toEqual({
+          command: { kind: "review", actor: "dev" },
+          labels: [],
+          fullForApproval: true,
+        });
       });
     });
 
