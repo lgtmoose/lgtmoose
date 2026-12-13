@@ -6,6 +6,7 @@ import type {
 } from "aws-lambda";
 import pg from "pg";
 
+import { DATABASE_CONNECT_TIMEOUT_MS, DATABASE_QUERY_TIMEOUT_MS } from "./deployed.js";
 import { createPauseSwitch } from "./pause/store.js";
 import { runMigrations } from "./queue/migrate.js";
 
@@ -41,7 +42,15 @@ export async function pauseDatabase(
   connection: pg.ClientConfig,
   pausedBy: string,
 ): Promise<boolean> {
-  const pool = new pg.Pool({ ...connection, max: 1 });
+  // The same limits as the coworker's other pools (`openDatabase`), so a database that stalls
+  // fails the deploy with an error, not the function's timeout.
+  const pool = new pg.Pool({
+    ...connection,
+    max: 1,
+    connectionTimeoutMillis: DATABASE_CONNECT_TIMEOUT_MS,
+    statement_timeout: DATABASE_QUERY_TIMEOUT_MS,
+    query_timeout: DATABASE_QUERY_TIMEOUT_MS + 1000,
+  });
   // An idle client that drops would otherwise crash the function after the pause is written.
   pool.on("error", (error) => console.warn("coworker: pause connection error", error.message));
   try {

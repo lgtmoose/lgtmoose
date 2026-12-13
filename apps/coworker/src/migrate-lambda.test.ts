@@ -119,6 +119,11 @@ describe("the coworker's migration handler", () => {
       { databaseEndpoint: "same" },
     ],
     [
+      "the rollback of a failed first restore",
+      { databaseEndpoint: "old" },
+      { restoredFromSnapshot: "coworker-restore-2026-12-12-0930", databaseEndpoint: "new" },
+    ],
+    [
       "a later deploy on the same restored database",
       { restoredFromSnapshot: "coworker-restore-2026-12-12-0930", databaseEndpoint: "same" },
       { restoredFromSnapshot: "coworker-restore-2026-12-12-0930", databaseEndpoint: "same" },

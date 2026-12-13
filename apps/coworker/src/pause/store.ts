@@ -16,8 +16,10 @@ export interface PauseSwitch {
   state(): Promise<PauseState | undefined>;
   /**
    * Pauses the coworker. Returns false when it was already paused, and keeps who paused it first.
+   * `pausedBy` is a Slack user id, or `restore:<snapshot>` from a restore deploy (NIC-1739),
+   * which nothing announces.
    */
-  pause(userId: string): Promise<boolean>;
+  pause(pausedBy: string): Promise<boolean>;
   /** Turns the coworker back on, for `userId`. Returns false when it wasn't paused. */
   resume(userId: string): Promise<boolean>;
 }
@@ -36,10 +38,10 @@ export function createPauseSwitch(pool: pg.Pool): PauseSwitch {
       const row = rows[0];
       return row === undefined ? undefined : { pausedBy: row.paused_by, pausedAt: row.paused_at };
     },
-    async pause(userId) {
+    async pause(pausedBy) {
       const { rowCount } = await pool.query(
         "insert into coworker_pauses (scope, paused_by) values ($1, $2) on conflict (scope) do nothing",
-        [ALL, userId],
+        [ALL, pausedBy],
       );
       return rowCount === 1;
     },
