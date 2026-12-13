@@ -445,6 +445,18 @@ describe("the coworker stack", () => {
         Ref: expect.stringMatching(new RegExp(`^${construct}SecretAttachment`)),
       });
     }
+    // Every one but the migrations' own waits for the migrations step, which pauses the restored
+    // database before any function moves to it (NIC-1739).
+    const migrationsId = Object.keys(
+      template.findResources("AWS::CloudFormation::CustomResource"),
+    ).find((key) => key.startsWith("Migrations"))!;
+    const waiting = Object.entries(template.findResources("AWS::Lambda::Function")).filter(
+      ([key, fn]) =>
+        !key.startsWith("MigrateFunction") &&
+        fn.Properties.Environment?.Variables?.COWORKER_DATABASE_SECRET_ARN !== undefined,
+    );
+    expect(waiting.length).toBeGreaterThan(1);
+    for (const [, fn] of waiting) expect(fn.DependsOn).toContain(migrationsId);
     // Another snapshot restores again: a new id, so CloudFormation replaces the database.
     const [again] = Object.keys(restore("coworker-later").findResources("AWS::RDS::DBInstance"));
     expect(again?.startsWith(restoredDatabaseId("coworker-later"))).toBe(true);

@@ -10,7 +10,7 @@ A restore builds a new database from a snapshot. The stack then moves every func
 
 In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch. No new turn starts until an admin runs `/coworker resume`. Wait as long as the turn worker's timeout, `coworker.caps.maxSeconds` plus the stack's one-minute margin (`WORKER_TIMEOUT_MARGIN_SECONDS`), so no turn is still running.
 
-The pause is a row in the database, so the restored database has the snapshot's pause, usually none. The deploy pauses the restored database itself, once migrated and before any function moves to it: the admin page shows it paused by `restore:` and the snapshot's name, or by whoever paused the snapshot, which the deploy keeps. It posts nothing to the alert channel. Keep the current database paused, as step 1 left it, through the deploy and step 6, so neither answers during the deploy.
+The pause is a row in the database, so the restored database has the snapshot's pause, usually none. The deploy pauses the restored database itself, once migrated and before any function moves to it: the admin page shows it paused by `restore:` and the snapshot's identifier or ARN, as `restoreFromSnapshot` names it, or by whoever paused the snapshot, which the deploy keeps. It posts nothing to the alert channel. Keep the current database paused, as step 1 left it, through the deploy and step 6, so neither answers during the deploy.
 
 Then save every one of these log lines the logs still hold, from the coworker stack's log groups in CloudWatch, before you pick the time to restore to, and ask the admins not to forget anyone, change the people list or change a channel's settings until step 6:
 
@@ -133,7 +133,7 @@ coworker: {
 Run `lgtmoose deploy`. CloudFormation then:
 
 1. creates a new database from the snapshot, with a new password in a new secret;
-2. runs the coworker's migrations on it, which add any tables newer than the snapshot;
+2. runs the coworker's migrations on it, which add any tables newer than the snapshot, and pauses it until an admin runs `/coworker resume`, keeping a pause the snapshot held;
 3. moves every function to the new database's secret and address;
 4. deletes the old database, keeping a final snapshot of it.
 

@@ -122,7 +122,7 @@ async function migrateOnDeploy(
     console.log(
       paused
         ? "coworker: paused the database restored from a snapshot"
-        : "coworker: the database restored from a snapshot was already paused; kept that pause",
+        : "coworker: the database restored from a snapshot was already paused, by the snapshot or an earlier run; kept that pause (the admin page says whose)",
       { snapshot },
     );
   }

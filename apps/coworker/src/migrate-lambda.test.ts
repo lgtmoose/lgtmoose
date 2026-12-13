@@ -103,7 +103,7 @@ describe("the coworker's migration handler", () => {
       d.pause.mockResolvedValueOnce(false);
       await run(event("Create", { restoredFromSnapshot: "s", databaseEndpoint: "new" }), d);
       expect(log).toHaveBeenCalledWith(
-        "coworker: the database restored from a snapshot was already paused; kept that pause",
+        "coworker: the database restored from a snapshot was already paused, by the snapshot or an earlier run; kept that pause (the admin page says whose)",
         { snapshot: "s" },
       );
     } finally {
