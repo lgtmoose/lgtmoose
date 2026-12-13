@@ -10,7 +10,7 @@ A restore builds a new database from a snapshot. The stack then moves every func
 
 In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch. No new turn starts until an admin runs `/coworker resume`. Wait as long as the turn worker's timeout, `coworker.caps.maxSeconds` plus the stack's one-minute margin (`WORKER_TIMEOUT_MARGIN_SECONDS`), so no turn is still running.
 
-The pause is a row in the database, so the restored database has the snapshot's pause, usually none. From the moment the deploy moves the functions until step 6 pauses again, the coworker answers, with the snapshot's channel settings and the rows of people forgotten since. Have an admin ready to pause again as soon as the stack's events (`aws cloudformation describe-stack-events --stack-name Lgtmoose-Coworker`) show the chat endpoint's function (`ChatEndpoint`) updated, before the deploy ends; `/coworker pause` sent earlier goes to the old database. The turn worker can move first and answer the snapshot's waiting turns until then.
+The pause is a row in the database, so the restored database has the snapshot's pause, usually none. From the moment the deploy moves the functions until step 6 pauses again, the coworker answers, with the snapshot's channel settings and the rows of people forgotten since. Have an admin ready to pause again as soon as the stack's events (`aws cloudformation describe-stack-events --stack-name Lgtmoose-Coworker`) show `UPDATE_COMPLETE` for the chat endpoint's function itself, the `AWS::Lambda::Function` whose logical id starts with `ChatEndpoint`, not its role or policy, before the deploy ends; `/coworker pause` sent earlier goes to the old database. The turn worker can move first and answer the snapshot's waiting turns until then.
 
 Then save every one of these log lines the logs still hold, from the coworker stack's log groups in CloudWatch, before you pick the time to restore to, and ask the admins not to forget anyone, change the people list or change a channel's settings until step 6:
 
@@ -25,7 +25,7 @@ An admin also runs `/coworker spend` now and keeps the month's spend: the deploy
 
 ## 2. Find the database
 
-On top of what `lgtmoose deploy` needs, the AWS profile and region need `cloudformation:ListStackResources`, `cloudformation:DescribeStackEvents`, `logs:FilterLogEvents`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots`, `rds:ModifyDBInstance`, `rds:CreateDBSnapshot`, `rds:CopyDBSnapshot`, `rds:RestoreDBInstanceToPointInTime`, `rds:DeleteDBInstance`, `rds:DeleteDBSnapshot`, `rds:DeleteDBSubnetGroup` and `secretsmanager:ListSecrets`, `secretsmanager:DeleteSecret`.
+On top of what `lgtmoose deploy` needs, the AWS profile and region need `cloudformation:ListStackResources`, `cloudformation:DescribeStackEvents`, `cloudformation:DescribeStacks`, `cloudformation:ContinueUpdateRollback`, `logs:FilterLogEvents`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots`, `rds:ModifyDBInstance`, `rds:CreateDBSnapshot`, `rds:CopyDBSnapshot`, `rds:RestoreDBInstanceToPointInTime`, `rds:DeleteDBInstance`, `rds:DeleteDBSnapshot`, `rds:DeleteDBSubnetGroup` and `kms:CreateGrant` and `kms:DescribeKey` on the database's key, `secretsmanager:ListSecrets`, `secretsmanager:DeleteSecret`.
 
 ```bash
 aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query "StackResourceSummaries[?ResourceType=='AWS::RDS::DBInstance'].PhysicalResourceId" --output text
@@ -97,13 +97,16 @@ The new database has deletion protection from the start. If the deploy fails, Cl
 aws rds modify-db-instance --db-instance-identifier <instance> --deletion-protection --apply-immediately
 ```
 
-When `lgtmoose deploy` reports an error, first check what the coworker stack did. It can fail after the stack's update finished, on a later step:
+When `lgtmoose deploy` reports an error, first check which database the coworker stack holds now: run step 2's `list-stack-resources` command again. The deploy can fail on another stack, before the coworker stack is touched, or after its update finished.
 
-```bash
-aws cloudformation describe-stacks --stack-name Lgtmoose-Coworker --query "Stacks[0].StackStatus" --output text
-```
+- **Another instance than `<instance>`.** The restore went through: go on to step 6. Never delete that database, or the secret its tag names.
+- **`<instance>`.** Nothing was restored. Turn its deletion protection back on, as above. Then check the stack's status:
 
-`UPDATE_COMPLETE` means the restore went through: go on to step 6. Never delete the database step 2's `list-stack-resources` command now prints, or the secret its tag names. `UPDATE_ROLLBACK_COMPLETE` means the stack kept the current database. A rollback can leave the new database behind, outside the stack, because of its deletion protection. It holds the snapshot's rows. List the databases:
+  ```bash
+  aws cloudformation describe-stacks --stack-name Lgtmoose-Coworker --query "Stacks[0].StackStatus" --output text
+  ```
+
+  `UPDATE_ROLLBACK_FAILED` means the rollback stopped: keep the coworker paused and run `aws cloudformation continue-update-rollback --stack-name Lgtmoose-Coworker` before you try again. After a rollback, the new database can be left behind, outside the stack, because of its deletion protection. It holds the snapshot's rows. List the databases:
 
 ```bash
 aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier" --output text
