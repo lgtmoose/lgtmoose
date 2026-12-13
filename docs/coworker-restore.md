@@ -2,7 +2,7 @@
 
 Restore the LGTMoose coworker's database from a backup: pick a snapshot, set `coworker.restoreFromSnapshot`, deploy, then redo the forgets the snapshot predates.
 
-The database holds the turn queue, the tool gateway's runs and audit log, spend, channel settings and who has had the privacy notice. [What the coworker keeps](coworker-privacy.md) lists it all. RDS backs it up daily and keeps each backup 7 days, so you can restore to any time in about the last 7 days.
+The database holds the people list, the turn queue, the tool gateway's runs and audit log, spend, channel settings and who has had the privacy notice. [What the coworker keeps](coworker-privacy.md) lists it all. RDS backs it up daily and keeps each backup 7 days, so you can restore to any time in about the last 7 days.
 
 A restore builds a new database from a snapshot. The stack then moves every function to it and deletes the current database, keeping a final snapshot of it. Nothing is copied into the current database.
 
@@ -12,12 +12,14 @@ In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch
 
 The pause is a row in the database, so the restored database has the snapshot's pause, usually none. From the moment the deploy moves the functions until step 6 pauses again, the coworker answers, with the snapshot's channel settings and the rows of people forgotten since. Have an admin ready to pause again as soon as the stack's events (`aws cloudformation describe-stack-events --stack-name Lgtmoose-Coworker`) show the chat endpoint's function (`ChatEndpoint`) updated, before the deploy ends; `/coworker pause` sent earlier goes to the old database. The turn worker can move first and answer the snapshot's waiting turns until then.
 
-Then save every one of these log lines the logs still hold, from the coworker stack's log groups in CloudWatch, before you pick the time to restore to, and ask the admins not to forget anyone or change a channel's settings until step 6:
+Then save every one of these log lines the logs still hold, from the coworker stack's log groups in CloudWatch, before you pick the time to restore to, and ask the admins not to forget anyone, change the people list or change a channel's settings until step 6:
 
 - `coworker: an admin forgot a person`, in the export function's log (`ExportLogs`);
 - `coworker: an admin turned the coworker on in a channel`, `... off in a channel` and `coworker: an admin ran /coworker allow in a channel`, in the chat endpoint's log (`ChatEndpointLogs`).
 
 The coworker's logs keep a week on the lean profile and a month otherwise, whatever `logRetentionDays` says, so save them now. A change older than the logs can't be found again. An automatic pause, which the coworker sets when a channel it answers in is made public, writes no line at all; step 6 deals with it.
+
+The people list's changes write no line either. Save the list as it is now, from the admin page.
 
 ## 2. Find the database
 
@@ -43,11 +45,11 @@ aws rds describe-db-snapshots --db-instance-identifier <instance> --snapshot-typ
 
 Pick a time no older than the logs reach back: now less the coworker's log retention (a week on the lean profile, a month otherwise), whether or not step 1 found any lines. Before that, the logs no longer say who was forgotten, so an older snapshot can bring back a forgotten person's rows with no line to forget them again.
 
-The deploy deletes the current database and, with it, these daily backups. Copy the one you pick to a snapshot of your own, and restore from the copy:
+The deploy deletes the current database and, with it, these daily backups. Copy the one you pick to a snapshot of your own, and restore from the copy. Name it, as any snapshot you make here, with the date and time, and pick a name no snapshot has. Never delete an older one to reuse its name, because it can be the one `restoreFromSnapshot` names:
 
 ```bash
-aws rds copy-db-snapshot --source-db-snapshot-identifier rds:<instance>-<date> --target-db-snapshot-identifier coworker-restore-<date>
-aws rds wait db-snapshot-available --db-snapshot-identifier coworker-restore-<date>
+aws rds copy-db-snapshot --source-db-snapshot-identifier rds:<instance>-<date> --target-db-snapshot-identifier coworker-restore-<date>-<time>
+aws rds wait db-snapshot-available --db-snapshot-identifier coworker-restore-<date>-<time>
 ```
 
 The stack builds the new database with 20 GiB of storage. A snapshot whose `AllocatedStorage` is larger can't be restored this way: the deploy fails and rolls back, and the current database stays.
@@ -60,15 +62,17 @@ To restore a time between two backups, make a snapshot at that time:
    aws rds restore-db-instance-to-point-in-time --source-db-instance-identifier <instance> --target-db-instance-identifier coworker-restore-source --restore-time <UTC time, such as 2026-12-12T09:30:00Z> --db-subnet-group-name <subnet group> --no-publicly-accessible
    ```
 
-2. When it's available, snapshot it:
+2. When it's available, snapshot it. It can start its first backup soon after; if the snapshot is refused because the instance isn't available, wait and run it again:
 
    ```bash
-   aws rds create-db-snapshot --db-instance-identifier coworker-restore-source --db-snapshot-identifier coworker-restore-<date>
+   aws rds wait db-instance-available --db-instance-identifier coworker-restore-source
+   aws rds create-db-snapshot --db-instance-identifier coworker-restore-source --db-snapshot-identifier coworker-restore-<date>-<time>
    ```
 
 3. When the snapshot is available, delete the instance:
 
    ```bash
+   aws rds wait db-snapshot-available --db-snapshot-identifier coworker-restore-<date>-<time>
    aws rds delete-db-instance --db-instance-identifier coworker-restore-source --skip-final-snapshot
    aws rds wait db-instance-deleted --db-instance-identifier coworker-restore-source
    ```
@@ -103,9 +107,13 @@ One other than `<instance>` whose name contains `restoreddatabase`, and that you
 aws rds describe-db-instances --db-instance-identifier <leftover> --query "DBInstances[0].TagList[?Key=='lgtmoose:credentials-secret'].Value" --output text
 ```
 
-Turn off the leftover's deletion protection as above, delete it with `aws rds delete-db-instance --db-instance-identifier <leftover> --skip-final-snapshot`, and then delete that secret.
+Note its subnet group (`DBSubnetGroup.DBSubnetGroupName` in the same output), which the rollback couldn't delete either. Turn off the leftover's deletion protection as above, delete it with `aws rds delete-db-instance --db-instance-identifier <leftover> --skip-final-snapshot`, and then delete that secret. When `aws rds wait db-instance-deleted --db-instance-identifier <leftover>` returns, delete the subnet group with `aws rds delete-db-subnet-group --db-subnet-group-name <its subnet group>`.
 
-A deploy that fails before the new database exists, for example on a mistyped snapshot name or a snapshot larger than 20 GiB, leaves only its secret: one whose name starts with `RestoredDatabase` that no database's `lgtmoose:credentials-secret` tag names. List them with `aws secretsmanager list-secrets --filters Key=name,Values=RestoredDatabase --query "SecretList[].Name" --output text`, and delete it.
+A deploy that fails before the new database exists, for example on a mistyped snapshot name or a snapshot larger than 20 GiB, leaves only its secret: one whose name starts with `RestoredDatabase`, created during the failed deploy. List them with their creation times, and delete only that one; an older one can be an earlier restore's, which its final snapshot needs:
+
+```bash
+aws secretsmanager list-secrets --filters Key=name,Values=RestoredDatabase --query "SecretList[].[Name,CreatedDate]" --output table
+```
 
 ## 5. Deploy with the snapshot
 
@@ -114,7 +122,7 @@ Set the snapshot's identifier, or its ARN, in `lgtmoose.config.ts`:
 ```ts
 coworker: {
   // ...
-  restoreFromSnapshot: "coworker-restore-<date>",
+  restoreFromSnapshot: "coworker-restore-<date>-<time>",
 },
 ```
 
@@ -132,13 +140,14 @@ Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it nam
 1. An admin runs `/coworker pause` again, so no turn starts before the checks are done.
 2. Check that the old database is gone: `aws rds describe-db-instances --db-instance-identifier <instance>` should say it isn't found. If it still runs, its deletion protection was on, and the deploy left it outside the stack: turn the protection off as in step 4, delete it with `aws rds delete-db-instance --db-instance-identifier <instance> --final-db-snapshot-identifier coworker-old-<date>`, and treat that snapshot as its final snapshot below. Once it's gone, delete the subnet group it used, which the deploy couldn't: `aws rds delete-db-subnet-group --db-subnet-group-name <subnet group>`.
 3. The admin runs `/coworker spend`. The month's spend should match the snapshot's time, plus any turns the coworker answered between the deploy and the pause.
-4. While paused, the admin runs again each forget, and each channel setting change, made since the snapshot's time (see [After the restore](#after-the-restore)).
+4. While paused, the admin runs again each forget, and each channel setting change, made since the snapshot's time, and makes the people list match the one saved in step 1 (see [After the restore](#after-the-restore)).
 5. The admin runs `/coworker resume` and asks the coworker one question. An answer means the worker reads the new database.
 6. Check that the coworker's alarms are quiet: its functions' error alarms and the dead-letter alarm. While the deploy moves the functions, one that starts in between can fail to read the old secret, so an alarm raised during the deploy can be from that; one raised after it is not.
 
 ## After the restore
 
 - **Forgets.** The snapshot holds everything deleted after it was taken. Rows `/coworker forget` deleted after that time are back, and so are rows the daily prune deleted, until its next run. Run each forget made since the snapshot's time again, in step 6, from the lines saved in step 1 and any the logs gained since.
+- **People.** The people list is as it was at the snapshot's time: people removed since can use the coworker again, and people added since can't. Make it match the list saved in step 1, in step 6.
 - **Settings.** Channel settings, such as which channels the coworker answers in and their pauses, are as they were at the snapshot's time. Make each change since then again, in step 6, from the lines saved in step 1 and any the logs gained since. A channel the snapshot recorded as private pauses on its next question once it's public. One the snapshot has no record of, such as a channel turned on after it, doesn't: replaying `/coworker on` there forgets it was private. Ask who made channels public since the snapshot's time. In each one the coworker answers in, run `/coworker off`, and turn it back on (`/coworker on`, then `/coworker allow`) only once an admin decides it may answer there.
 - **Turns.** Turns queued after the snapshot's time aren't in the new database. Slack has their messages; ask the people to ask again. Turns that were waiting or running at the snapshot's time are back, though most were answered after it: the coworker answers them again, late, and records their spend again, or posts its paused notice in their threads while paused.
 - **Notices and alerts.** People who got the privacy notice after the snapshot's time get it again with their next answer, and spend alerts sent since then can be sent again.
@@ -151,7 +160,7 @@ Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it nam
     ```
 
   - the old database's secret, which the final snapshot's `lgtmoose:credentials-secret` tag names: `aws rds describe-db-snapshots --db-snapshot-identifier <final snapshot> --query "DBSnapshots[0].TagList[?Key=='lgtmoose:credentials-secret'].Value" --output text`;
-  - the snapshot you copied or made in step 3, named `coworker-restore-<date>`, which `aws rds describe-db-snapshots --db-snapshot-identifier coworker-restore-<date>` shows.
+  - the snapshot you copied or made in step 3, named `coworker-restore-<date>-<time>`, which `aws rds describe-db-snapshots --db-snapshot-identifier coworker-restore-<date>-<time>` shows.
 
   Each holds the rows as they were, so forgets don't reach them. Delete the first two once the restore checks out. Keep the snapshot `restoreFromSnapshot` names: a later deploy that has to rebuild the database restores from it. To delete it, first restore from a newer snapshot.
 
