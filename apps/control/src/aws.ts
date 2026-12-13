@@ -682,7 +682,14 @@ export function drizzleRunStore(
           actualUnits: 0,
           now: now(),
         });
-        return failed?.runId;
+        if (failed !== undefined) return failed.runId;
+        // Ended already (a post that recorded its run, then failed): still the run to close.
+        const [ended] = await tx
+          .select({ runId: reviewRuns.id })
+          .from(reviewRuns)
+          .where(and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.executionArn, executionArn)))
+          .limit(1);
+        return ended?.runId;
       });
     },
     async recordShadow(runId, shadow) {

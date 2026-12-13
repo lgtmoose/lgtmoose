@@ -3,6 +3,7 @@ import type { LabelClient } from "@lgtmoose/summary";
 import {
   ANNOTATIONS_PER_REQUEST,
   CHECK_NAME,
+  CLOSED_CHECK_MARKER,
   annotationPages,
   checkOutput,
   QUEUED_CHECK_EXTERNAL_ID_PREFIX,
@@ -95,7 +96,8 @@ export interface Poster {
   /**
    * Our App's completed check runs on the head that carry an external ID (see
    * `CheckRunInput.externalId`), with how many annotations each has. One still queued or in
-   * progress isn't listed: it says nothing yet. Always none in shadow mode.
+   * progress isn't listed, nor one `closeCheckRun` completed: neither holds its run's decision.
+   * Always none in shadow mode.
    */
   checkRunsOn(pull: PullRef, headSha: string): Promise<OurCheckRun[]>;
 }
@@ -170,6 +172,7 @@ interface ListedCheckRun {
   output?: {
     title?: string | null;
     summary?: string | null;
+    text?: string | null;
     annotations_count?: number;
   } | null;
 }
@@ -184,6 +187,11 @@ const SHOWN_AGAIN: ReadonlySet<string> = new Set<CheckConclusion>([
   "neutral",
   "action_required",
 ]);
+
+/** Whether `closeCheckRun` completed a listed check run: it holds no decision. */
+function closedWithoutDecision(run: ListedCheckRun): boolean {
+  return run.output?.text?.includes(CLOSED_CHECK_MARKER) === true;
+}
 
 /** Whether a listed check run is still queued or in progress. */
 function isOpen(run: ListedCheckRun): boolean {
@@ -363,7 +371,11 @@ export class GitHubPoster implements Poster {
       .sort((a, b) => b.id - a.id)[0];
     const fields =
       earlier === undefined
-        ? { status: "completed", conclusion: input.conclusion, output: checkOutput(input, []) }
+        ? {
+            status: "completed",
+            conclusion: input.conclusion,
+            output: checkOutput({ ...input, text: CLOSED_CHECK_MARKER }, []),
+          }
         : {
             status: "completed",
             conclusion: earlier.conclusion,
@@ -371,7 +383,7 @@ export class GitHubPoster implements Poster {
               {
                 title: earlier.output?.title ?? input.title,
                 summary: earlier.output?.summary ?? input.summary,
-                text: input.note,
+                text: `${input.note}\n\n${CLOSED_CHECK_MARKER}`,
               },
               [],
             ),
@@ -488,7 +500,7 @@ export class GitHubPoster implements Poster {
 
   async checkRunsOn(pull: PullRef, headSha: string): Promise<OurCheckRun[]> {
     return (await this.checkRuns(pull, headSha)).flatMap((run) =>
-      typeof run.external_id === "string" && !isOpen(run)
+      typeof run.external_id === "string" && !isOpen(run) && !closedWithoutDecision(run)
         ? [{ externalId: run.external_id, annotations: run.output?.annotations_count ?? 0 }]
         : [],
     );

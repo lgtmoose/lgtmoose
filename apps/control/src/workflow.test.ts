@@ -356,14 +356,13 @@ function memoryRuns(): RunStore & {
       });
     },
     async failRun(executionArn, error) {
-      let failed: string | undefined;
+      let found: string | undefined;
       for (const [id, run] of runs) {
-        if (run.executionArn === executionArn && run.status === "running") {
-          Object.assign(run, { status: "failed", error });
-          failed = id;
-        }
+        if (run.executionArn !== executionArn) continue;
+        found = id;
+        if (run.status === "running") Object.assign(run, { status: "failed", error });
       }
-      return failed;
+      return found;
     },
     async automaticReviews() {
       return pause.reviews;
@@ -1518,13 +1517,16 @@ describe("post", () => {
     Object.assign(setup, change);
     const result = await post(h.deps, RUN_ID, { running: async () => running });
     expect(result).toMatchObject({ posted: false });
-    // Only the check run it showed in progress, closed as superseded (NIC-1755).
+    // Only the check run it showed in progress, closed (NIC-1755): skipped only when the head
+    // moved on or the PR closed, never for a run stopped on the PR's head.
     expect(shadowed(h).map((key) => key.replace(/^.*\/\d{3}-/, ""))).toEqual([
       "check-run-start.json",
       "check-run-close.json",
     ]);
     expect(shadowRecords(h.objects, "check-run-close")).toMatchObject([
-      { conclusion: "skipped", title: "Superseded", external_id: RUN_ID },
+      running
+        ? { conclusion: "skipped", title: "Superseded", external_id: RUN_ID }
+        : { conclusion: "action_required", title: "Stopped", external_id: RUN_ID },
     ]);
     // Superseded, with nothing recorded for the PR.
     expect(h.runs.runs.get(RUN_ID)?.status).toBe("superseded");
@@ -5317,9 +5319,10 @@ describe("runCommand", () => {
     };
     await runCommand(h.deps, prepareCommand, { ...SETTINGS, shadow: true });
     expect(h.runs.runs.get(RUN_ID)?.status).toBe("superseded");
-    // Its check run, shown in progress, is closed as superseded (NIC-1755).
+    // Its check run, shown in progress, is closed as stopped (NIC-1755): the head may still be
+    // the PR's, so not skipped, which would pass a required check.
     expect(shadowRecords(h.objects, "check-run-close")).toMatchObject([
-      { conclusion: "skipped", external_id: RUN_ID },
+      { conclusion: "action_required", title: "Stopped", external_id: RUN_ID },
     ]);
 
     // Any other error is the task's to fail with.
@@ -5353,9 +5356,9 @@ describe("runCommand", () => {
     };
     await runCommand(h.deps, { ...prepareCommand, job: "{}" }, { ...SETTINGS, shadow: true });
     expect(h.runs.runs.get(RUN_ID)).toMatchObject({ status: "failed", error: PREPARE_FAILED });
-    // Stopped, not failed for itself: its check run is closed as superseded (NIC-1755).
+    // Stopped, not failed for itself: its check run is closed as stopped (NIC-1755).
     expect(shadowRecords(h.objects, "check-run-close")).toMatchObject([
-      { conclusion: "skipped", external_id: RUN_ID },
+      { conclusion: "action_required", title: "Stopped", external_id: RUN_ID },
     ]);
   });
 
@@ -9466,7 +9469,12 @@ interface LiveCheckRun {
   external_id: string | null;
   status: string;
   conclusion: string | null;
-  output: { title?: string | undefined; summary?: string | undefined; annotations_count: number };
+  output: {
+    title?: string | undefined;
+    summary?: string | undefined;
+    text?: string | undefined;
+    annotations_count: number;
+  };
 }
 
 /**
@@ -9483,7 +9491,7 @@ function liveCheckRuns(h: ReturnType<typeof harness>) {
       external_id?: string;
       status?: string;
       conclusion?: string;
-      output?: { title?: string; summary?: string; annotations?: unknown[] };
+      output?: { title?: string; summary?: string; text?: string; annotations?: unknown[] };
     };
     const apply = (run: LiveCheckRun) => {
       if (body.status !== undefined) run.status = body.status;
@@ -9493,6 +9501,7 @@ function liveCheckRuns(h: ReturnType<typeof harness>) {
         run.output = {
           title: body.output.title ?? run.output.title,
           summary: body.output.summary ?? run.output.summary,
+          text: body.output.text ?? run.output.text,
           annotations_count: run.output.annotations_count + (body.output.annotations?.length ?? 0),
         };
       }
@@ -9606,6 +9615,45 @@ describe("the check run while a review runs (NIC-1755)", () => {
         { conclusion: "action_required", output: { title: "Review failed" } },
       ]);
       ends.failed = runs;
+    }
+
+    // Only answering after it started (a quiet spend cap with replies to answer): its post is no
+    // decision, so the stand-in, never a skipped check that passes on unreviewed code.
+    {
+      const h = harness();
+      const { runs } = liveCheckRuns(h);
+      h.deps.spend = {
+        store: memorySpend({ monthUsd: 9.5 }, "monthly").store,
+        budgets: budgetsSchema.parse({ monthlyUsd: 10 }),
+      };
+      h.deps.runs.carriesConversation = async () => true;
+      const answering = await prepare(h.deps, push, EXECUTION, SETTINGS);
+      expect(runs).toMatchObject([{ status: "in_progress", external_id: answering.runId }]);
+      expect(await post(h.deps, answering.runId)).toMatchObject({ posted: false });
+      expect(runs).toMatchObject([
+        { conclusion: "action_required", output: { title: "No new decision" } },
+      ]);
+      ends.conversationOnly = runs;
+    }
+
+    // Failed after post recorded its run: the run has ended, and its check run is still closed.
+    {
+      const h = harness();
+      const { runs, live } = liveCheckRuns(h);
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      Object.assign(h.runs.runs.get(RUN_ID) ?? {}, { status: "succeeded" });
+      await runCommand(
+        h.deps,
+        { command: "fail", executionArn: EXECUTION, error: "Lgtmoose.PostFailed" },
+        { ...SETTINGS, shadow: false },
+      );
+      expect(runs).toMatchObject([
+        { conclusion: "action_required", output: { title: "Review failed" } },
+      ]);
+      // Closed with no decision, it isn't a run that finished the head: a later run there isn't
+      // covered by it.
+      expect(await live.checkRunsOn(PULL, headSha)).toEqual([]);
+      ends.failedAfterRecord = runs;
     }
 
     // Turned away after it started: a spend cap.

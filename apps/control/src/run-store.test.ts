@@ -695,7 +695,9 @@ describe("drizzleRunStore", () => {
 
     const superseded = await start("arn:exec:5", 5);
     await store.supersedeRun(superseded.runId);
-    expect(await store.failRun("arn:exec:5", "States.Timeout")).toBeUndefined();
+    // Ended already: kept as it is, and still named, for its check run.
+    expect(await store.failRun("arn:exec:5", "States.Timeout")).toBe(superseded.runId);
+    expect(await store.failRun("arn:exec:none", "States.Timeout")).toBeUndefined();
     expect(await runRow(superseded.runId)).toMatchObject({ status: "superseded", error: null });
   });
 

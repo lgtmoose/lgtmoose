@@ -410,7 +410,8 @@ export interface RunStore {
   ): Promise<void>;
   /**
    * Marks the execution's run failed, if it got as far as having one and it hasn't ended. Returns
-   * the run's ID when it marked it; undefined otherwise.
+   * the run's ID, also when it had ended (its check run may still be open, NIC-1755); undefined
+   * when the execution has no run.
    */
   failRun(executionArn: string, error: string): Promise<string | undefined>;
   /**

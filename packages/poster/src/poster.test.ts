@@ -1,6 +1,6 @@
 import { syncStatusLabel } from "@lgtmoose/summary";
 import { describe, expect, it } from "vitest";
-import { annotationsFor, queuedCheckExternalId } from "./check-run.js";
+import { CLOSED_CHECK_MARKER, annotationsFor, queuedCheckExternalId } from "./check-run.js";
 import { MAX_MARKER_LENGTH, SUMMARY_MARKER_ROOM } from "@lgtmoose/summary";
 import { GitHubClient, GitHubError } from "./github.js";
 import { GitHubPoster } from "./poster.js";
@@ -526,10 +526,12 @@ describe("GitHubPoster", () => {
         output: {
           title: "Changes requested: 1 blocking finding",
           summary: "summary",
-          text: "No new decision.",
+          text: `No new decision.\n\n${CLOSED_CHECK_MARKER}`,
         },
       });
       expect(api.runs.every((run) => run.status === "completed")).toBe(true);
+      // Neither close holds its run's decision: only the decided run finished the head.
+      expect(await p.checkRunsOn(PULL, sha)).toEqual([{ externalId: "run-0", annotations: 1 }]);
     });
 
     it("never shows a skipped run's result again: it says nothing about the head", async () => {

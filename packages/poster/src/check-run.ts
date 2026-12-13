@@ -67,6 +67,12 @@ export interface QueuedCheckRunInput {
   externalId?: string;
 }
 
+/**
+ * Ends the text of a check run `closeCheckRun` completed (NIC-1755), hidden: it holds no decision
+ * of its run's, so `checkRunsOn` never lists it as one that finished the head.
+ */
+export const CLOSED_CHECK_MARKER = "<!-- lgtmoose:closed-without-decision -->";
+
 /** The in-progress check run a review run shows while it runs (NIC-1755). */
 export interface StartCheckRunInput {
   headSha: string;

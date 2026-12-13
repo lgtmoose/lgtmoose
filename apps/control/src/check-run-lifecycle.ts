@@ -17,14 +17,24 @@ const IN_PROGRESS_TITLE = "Reviewing";
 const IN_PROGRESS_SUMMARY =
   "LGTMoose is reviewing this commit. The result shows here when it's done.";
 
-/** How a run ended without writing its decision to its check run. */
-export type CheckRunEnd = "superseded" | "not_reviewed" | "no_decision" | "failed";
+/**
+ * How a run ended without writing its decision to its check run. Only `superseded`, for a PR
+ * whose head moved on or that closed, may end it `skipped`: a run stopped on a head that's still
+ * the PR's (`stopped`) never passes a required check.
+ */
+export type CheckRunEnd = "superseded" | "stopped" | "not_reviewed" | "no_decision" | "failed";
 
 const ENDS: Record<CheckRunEnd, { title: string; summary: string; reason: string }> = {
   superseded: {
     title: "Superseded",
-    summary: "The pull request moved on, or the run was stopped, before this review finished.",
+    summary: "The pull request moved on, or closed, before this review finished.",
     reason: "it was superseded",
+  },
+  stopped: {
+    title: "Stopped",
+    summary:
+      "The run was stopped before this review finished. A newer run, or a push or a review command, reviews the commit.",
+    reason: "it was stopped",
   },
   not_reviewed: {
     title: "Not reviewed",

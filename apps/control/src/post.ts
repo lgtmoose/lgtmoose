@@ -350,6 +350,12 @@ export interface PostOutput {
    */
   posted: boolean;
   /**
+   * Why `posted` is false, for a run that no longer counts (NIC-1755): the PR's head moved on or
+   * it closed (`head_moved`), or its execution was stopped on the PR's head (`stopped`). Left out
+   * for a run that only answered.
+   */
+  stale?: "head_moved" | "stopped";
+  /**
    * The marker of another run's review that already covers this head, when this run posted
    * nothing because of it. Then it wrote nothing to the PR, and left the PR's record alone.
    */
@@ -2069,10 +2075,12 @@ export async function post(
   options: PostOptions = {},
 ): Promise<PostOutput> {
   const output = await postRun(deps, runId, options);
-  // The run's check run, if this run didn't write its decision there (NIC-1755): stale, covered
-  // by another run's review, or one that posts no decision (it only answered).
+  // The run's check run, if this run didn't write its decision there (NIC-1755): stale, stopped,
+  // covered by another run's review, or one that posts no decision (it only answered). Skipped
+  // only when the PR's head moved on or it closed.
   let end: CheckRunEnd = "no_decision";
-  if (!output.posted && output.coveredBy === undefined) end = "superseded";
+  if (output.stale === "head_moved") end = "superseded";
+  else if (output.stale === "stopped") end = "stopped";
   await endCheckRun(deps, runId, end);
   // Ended, after every write: what this run took and left unanswered is free for the next run
   // (NIC-1210). Until now a retry of this step could still answer it. Best effort: left held,
@@ -2809,6 +2817,7 @@ async function postRun(
     return {
       runId,
       posted: false,
+      stale: staleReason(latest, pr.headSha) === undefined ? "stopped" : "head_moved",
       event: report.decision.event,
       complete: false,
       findings,
