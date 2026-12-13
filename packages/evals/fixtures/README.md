@@ -68,8 +68,8 @@ how it's written is a nit at most:
 should-fix finding.
 
 Six fixtures cover bugs an earlier review missed (NIC-1734). Each is tagged with its class:
-`lost-response` (a side effect in another system repeated by a retry: `repost-after-failed-save`,
-`retry-key-cleared`), `lifecycle-race` (`older-pairing-overwrites`,
+`lost-response` (a call that moves money or creates a record in another system, repeated by a
+retry: `repost-after-failed-save`, `retry-key-cleared`), `lifecycle-race` (`older-pairing-overwrites`,
 `reversal-to-current-account`) and `stale-async-state` (`approve-shown-item`,
 `late-result-other-account`, `retry-key-cleared`). `clean-idempotent-post` is the correct version
 of `repost-after-failed-save`: a retry resends the same idempotency key. `clean-last-write-wins`
