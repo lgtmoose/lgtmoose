@@ -576,11 +576,18 @@ export function capPersonalBatches<T extends { index: number; person?: PersonBat
  * The verification planner's personal credentials (NIC-1242), on a run whose batches use its
  * author's: the plan is advice, so it comes last. `left` is what every review and recheck batch
  * left of the run's personal event budget. `verifierBatches` is the verifier's batches that run
- * on the author's credentials (`authorOnly`, so 0 unless `waitWhenLimited`): their most, waits
- * and all, is kept back first. The plan tries the author's credentials once and never waits
- * (`onePass`), so it can't hold up the post; `events` is what it may spend. When what's left
- * doesn't cover it, it goes to the shared providers the policy allows (no `person`, as
- * `capPersonalBatches` does), or, kept off them (`waitWhenLimited`), it's dropped: undefined.
+ * on the author's credentials (`authorOnly`, so 0 unless `waitWhenLimited`), the most there may
+ * be. The batch takes one chain only when their plan out of `left`, with the author's providers,
+ * still fits after it (`planVerification` plans them out of what's left, `capPersonalBatches`):
+ * NIC-1714. That's a trade-off the owner accepted in place of NIC-1242's rule that the verifier
+ * always comes first. With fewer findings than the most, or on fewer providers
+ * (`stayWhenLimited`, `verifierPerson`), the verifier can lose one waiting batch for each chain
+ * taken: that batch tries once (`onePass`), and while the author is limited its finding goes
+ * unverified. It only touches runs that wait on the author. The plan tries the author's credentials
+ * once and never waits (`onePass`), so it can't hold up the post; `events` is what it may spend.
+ * When what's left doesn't cover it, it goes to the shared providers the policy allows (no
+ * `person`, as `capPersonalBatches` does), or, kept off them (`waitWhenLimited`), it's dropped:
+ * undefined.
  */
 export function planPersonalBatch(
   person: PersonBatch,
@@ -589,7 +596,7 @@ export function planPersonalBatch(
 ): { person?: PersonBatch; events: number } | undefined {
   const providers = person.providers.length;
   const chain = personChainEvents(providers);
-  const verifier = personalBatchPlan(providers, verifierBatches, Number.MAX_SAFE_INTEGER).events;
+  const verifier = personalBatchPlan(providers, verifierBatches, left).events;
   if (providers > 0 && left - verifier >= chain) {
     return { person: { ...person, onePass: true }, events: chain };
   }
@@ -2615,8 +2622,9 @@ export async function prepare(
       });
     }
     // The verification plan (NIC-1242), last of all: on the author's credentials, only with
-    // what every other batch, the verifier on them included, leaves of the budget
-    // (`planPersonalBatch`). It never waits on a limit.
+    // what every other batch leaves of the budget, once the verifier's plan for the most findings
+    // fits (`planPersonalBatch`; a verifier with fewer may lose a wait, NIC-1714). It never waits
+    // on a limit.
     let eventsLeft = Math.max(0, PERSON_EVENT_BUDGET - capped.spent);
     // The verifier spends the author's budget only where it waits on them (`authorOnly`).
     const verifierBatches = (who: PersonBatch) =>
