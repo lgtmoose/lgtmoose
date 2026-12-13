@@ -953,13 +953,13 @@ describe("renderSummary", () => {
     expect(mixed).not.toContain("(every finding below)");
   });
 
-  // NIC-1716: one folder's row would only repeat the totals line above the table.
   it("shows no file table when the run has no files", () => {
     const text = renderSummary(input({ files: [], plan: { files: [], skipped: [] } }));
     expect(text).not.toContain("<summary>Files</summary>");
     expect(text).not.toContain("| File | Status |");
   });
 
+  // NIC-1716: one folder's row would only repeat the totals line above the table.
   it("lists files in a single folder without a folder table, however many there are", () => {
     const files = Array.from({ length: 12 }, (_, i) => file(`packages/core/src/f${i}.ts`));
     const many = input({
