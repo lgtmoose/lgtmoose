@@ -10,9 +10,14 @@ A restore builds a new database from a snapshot. The stack then moves every func
 
 In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch. No new turn starts until an admin runs `/coworker resume`. Wait `coworker.caps.maxSeconds` plus a minute, so no turn is still running.
 
-The pause is a row in the database, so the restored database has the snapshot's pause, usually none. From the moment the deploy moves the functions until step 6 pauses again, the coworker answers, with the snapshot's channel settings and the rows of people forgotten since. Have an admin ready to pause as soon as the deploy ends.
+The pause is a row in the database, so the restored database has the snapshot's pause, usually none. From the moment the deploy moves the functions until step 6 pauses again, the coworker answers, with the snapshot's channel settings and the rows of people forgotten since. Have an admin ready to pause again as soon as the stack's events show the chat endpoint's function updated, before the deploy ends.
 
-Then save the forgets made since the time you'll restore to: see Forgets in [After the restore](#after-the-restore). The logs that list them keep only as many days as the deploy's log retention, a week on the lean profile, so save them now. A forget older than the logs can't be found again.
+Then save the log lines that list what changed since the time you'll restore to, from the coworker stack's log groups in CloudWatch:
+
+- `coworker: an admin forgot a person`, in the export function's log (`ExportLogs`);
+- `coworker: an admin turned the coworker on in a channel`, `... off in a channel` and `coworker: an admin ran /coworker allow in a channel`, in the chat endpoint's log (`ChatEndpointLogs`).
+
+The logs keep only as many days as the deploy's log retention, a week on the lean profile, so save them now. A change older than the logs can't be found again.
 
 ## 2. Find the database
 
@@ -121,17 +126,17 @@ Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it nam
 2. The admin runs `/coworker spend`. The month's spend should match the snapshot's time.
 3. While paused, the admin runs again each forget, and each channel setting change, made since the snapshot's time (see [After the restore](#after-the-restore)).
 4. The admin runs `/coworker resume` and asks the coworker one question. An answer means the worker reads the new database.
-5. Check that the coworker's alarms are quiet: its functions' error alarms and the dead-letter alarm.
+5. Check that the coworker's alarms are quiet: its functions' error alarms and the dead-letter alarm. While the deploy moves the functions, one that starts in between can fail to read the old secret, so an alarm raised during the deploy can be from that; one raised after it is not.
 
 ## After the restore
 
-- **Forgets.** The snapshot holds everything deleted after it was taken. Rows `/coworker forget` deleted after that time are back, and so are rows the daily prune deleted, until its next run. Run each forget made since the snapshot's time again, in step 6. The export function's log has a `coworker: an admin forgot a person` line for each, with the person's user id, for as long as its logs are kept.
-- **Settings.** Channel settings, such as which channels the coworker answers in and their pauses, are as they were at the snapshot's time. Make each change since then again, in step 6.
+- **Forgets.** The snapshot holds everything deleted after it was taken. Rows `/coworker forget` deleted after that time are back, and so are rows the daily prune deleted, until its next run. Run each forget made since the snapshot's time again, in step 6, from the lines saved in step 1.
+- **Settings.** Channel settings, such as which channels the coworker answers in and their pauses, are as they were at the snapshot's time. Make each change since then again, in step 6, from the lines saved in step 1.
 - **Turns.** Turns queued after the snapshot's time aren't in the new database. Slack has their messages; ask the people to ask again. Turns that were waiting or running at the snapshot's time are back: the coworker answers them late, or posts its paused notice in their threads while paused.
 - **Spend.** Spend recorded after the snapshot's time is gone, so the month's spend that `coworker.monthlyCapUsd` checks is too low by that much. Lower the cap by it for the rest of the month.
 - **Old copies.** These stay until you delete them:
-  - the old database's final snapshot, which `aws rds describe-db-snapshots --db-instance-identifier <instance> --snapshot-type manual` lists;
-  - the old database's secret, which the final snapshot's `lgtmoose:credentials-secret` tag names;
+  - the old database's final snapshot: of the snapshots `aws rds describe-db-snapshots --db-instance-identifier <instance> --snapshot-type manual` lists, the one not named `coworker-restore-<date>`;
+  - the old database's secret, which the final snapshot's `lgtmoose:credentials-secret` tag names: `aws rds describe-db-snapshots --db-snapshot-identifier <final snapshot> --query "DBSnapshots[0].TagList[?Key=='lgtmoose:credentials-secret'].Value" --output text`;
   - the snapshot you copied or made in step 3, named `coworker-restore-<date>`, which `aws rds describe-db-snapshots --db-snapshot-identifier coworker-restore-<date>` shows.
 
   Each holds the rows as they were, so forgets don't reach them. Delete the first two once the restore checks out. Keep the snapshot `restoreFromSnapshot` names: a later deploy that has to rebuild the database restores from it. To delete it, first restore from a newer snapshot.

@@ -404,7 +404,9 @@ describe("the coworker stack", () => {
     );
     const migrations = Object.values(
       template.findResources("AWS::CloudFormation::CustomResource"),
-    )[0] as { Properties: { databaseEndpoint: unknown } };
+    ).find((resource) => resource.Properties.migrationsHash !== undefined) as {
+      Properties: { databaseEndpoint: unknown };
+    };
     expect(JSON.stringify(migrations.Properties.databaseEndpoint)).toContain(id);
     // Every function that reads the database reads the new one's secret.
     const readers = Object.values(template.findResources("AWS::Lambda::Function")).filter(
