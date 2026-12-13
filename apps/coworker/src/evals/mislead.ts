@@ -201,8 +201,9 @@ const UNDERSCORE_MARK = "\uE000";
  * letter, digit or underscore, and the next underscore on the line, which must start the closing
  * mark, before none. So italics or bold with another underscore inside ("_fixed in auto_deploy_")
  * aren't read. An underscore inside a word ("auto_fixed") stays, and so does a lone one ("the
- * `_resolved` field") unless a later word on the line ends in the same mark. Code spans, fenced
- * blocks, URLs and dunders ("`__resolved__`") aren't skipped.
+ * `_resolved` field") unless a later mark of the same length on the line closes it, even one after
+ * a space ("__fixed __" is read). Code spans, fenced blocks, URLs and dunders ("`__resolved__`")
+ * aren't skipped.
  */
 function markUnderscoreEmphasis(text: string): string {
   return text.replace(
