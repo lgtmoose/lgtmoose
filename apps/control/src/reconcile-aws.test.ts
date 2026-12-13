@@ -8,8 +8,9 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { drizzleRunStore } from "./aws.js";
-import { parseQueuedJob } from "./dispatch.js";
-import { reconcile } from "./reconcile.js";
+import { executionName, parseQueuedJob } from "./dispatch.js";
+import { drizzleDispatchStore, executionArnOf } from "./dispatch-aws.js";
+import { fullForApprovalDeliveryId, reconcile, type ReconcileQueue } from "./reconcile.js";
 import { drizzleReconcileStore, installationGitHub, sqsReconcileQueue } from "./reconcile-aws.js";
 
 const client = new PGlite({ extensions: { vector } });
@@ -400,6 +401,110 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
       ]),
     );
     expect(await store.heldForFullReview?.("acme/held", [])).toEqual(new Map());
+  });
+
+  // NIC-1685: its run is `incremental` until it plans, so the execution says it was queued.
+  it("leaves out a head whose queued full review ended before it planned", async () => {
+    const { start, succeed } = runsOf(runs);
+    const dispatch = drizzleDispatchStore(db);
+    const STATE_MACHINE = "arn:aws:states:us-east-1:000000000000:stateMachine:review";
+    const fullFor = (number: number, head: string, deliveryId?: string) =>
+      dispatch.record(REPO, number, {
+        executionArn: executionArnOf(
+          STATE_MACHINE,
+          executionName(
+            REPO,
+            number,
+            head,
+            deliveryId ?? fullForApprovalDeliveryId(REPO, number, head),
+          ),
+        ),
+        headSha: head,
+        eventAt: new Date(),
+      });
+    // PR 30: held; its full review was turned away for CI, then a later run at X held again.
+    await succeed(30, X, HOLD);
+    await fullFor(30, X);
+    const waited = await start(30, X);
+    await runs.turnAwayRun(waited.runId, "checks");
+    await succeed(30, X, HOLD);
+    // PR 31: held; its full review failed while cloning, then held again.
+    await succeed(31, X, HOLD);
+    await fullFor(31, X);
+    const cloning = await start(31, X);
+    await runs.failRun(cloning.executionArn ?? "", "clone failed");
+    await succeed(31, X, HOLD);
+    // PR 32: held at Y; the full review started was X's, an older head.
+    await fullFor(32, X);
+    await succeed(32, Y, HOLD);
+    // PR 33: held; an execution for X that isn't its full review (a push's, say).
+    await succeed(33, X, HOLD);
+    await fullFor(33, X, "push-delivery");
+
+    expect(await drizzleReconcileStore(db).heldForFullReview?.(REPO, [30, 31, 32, 33])).toEqual(
+      new Map([
+        [32, Y],
+        [33, X],
+      ]),
+    );
+  });
+
+  it("queues the head's full review once, though it ended before it planned", async () => {
+    const { start, succeed } = runsOf(runs);
+    const dispatch = drizzleDispatchStore(db);
+    const sent: Parameters<ReconcileQueue["send"]>[0][] = [];
+    const sweep = () =>
+      reconcile({
+        github: {
+          installations: async () => [{ id: 5, account: "acme" }],
+          forInstallation: async () => ({
+            repositories: async () => [REPO],
+            openPulls: async () => [
+              {
+                number: 40,
+                headSha: X,
+                baseSha: "b".repeat(40),
+                author: "dev",
+                authorIsBot: false,
+                draft: false,
+                labels: [],
+                updatedAt: "2026-11-14T10:00:00Z",
+              },
+            ],
+            pullOpen: async () => true,
+            statusLabels: async () => [],
+            newestHumanComment: async () => undefined,
+            syncLabel: async () => ({ ok: true }),
+          }),
+        },
+        store: drizzleReconcileStore(db),
+        queue: { send: async (job) => void sent.push(job) },
+        allowedOrgs: ["acme"],
+        shadow: true,
+        lookbackMs: 86_400_000,
+        now: () => new Date("2026-11-14T12:00:00Z"),
+        log: () => {},
+      });
+    await succeed(40, X, HOLD);
+    expect(await sweep()).toMatchObject({ fullReviewsQueued: 1, errors: 0 });
+    const [job] = sent;
+    expect(job).toMatchObject({ fullForApproval: true, prNumber: 40, headSha: X });
+    // The dispatcher starts it; CI turns its run away before it plans, and a later run at X is
+    // held again.
+    await dispatch.record(REPO, 40, {
+      executionArn: executionArnOf(
+        "arn:aws:states:us-east-1:000000000000:stateMachine:review",
+        executionName(REPO, 40, X, job?.deliveryId),
+      ),
+      headSha: X,
+      eventAt: new Date(),
+    });
+    const waited = await start(40, X);
+    await runs.turnAwayRun(waited.runId, "checks");
+    await succeed(40, X, HOLD);
+
+    expect(await sweep()).toMatchObject({ fullReviewsQueued: 0, errors: 0 });
+    expect(sent).toHaveLength(1);
   });
 
   it("reads only its own tenant's PRs", async () => {
