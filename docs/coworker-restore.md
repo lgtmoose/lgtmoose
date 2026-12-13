@@ -17,7 +17,7 @@ Then save every one of these log lines the logs still hold, from the coworker st
 - `coworker: an admin forgot a person`, in the export function's log (`ExportLogs`);
 - `coworker: an admin turned the coworker on in a channel`, `... off in a channel` and `coworker: an admin ran /coworker allow in a channel`, in the chat endpoint's log (`ChatEndpointLogs`).
 
-The logs keep only as many days as the deploy's log retention, a week on the lean profile, so save them now. A change older than the logs can't be found again. An automatic pause, which the coworker sets when a channel it answers in is made public, writes no line at all; step 6 deals with it.
+The coworker's logs keep a week on the lean profile and a month otherwise, whatever `logRetentionDays` says, so save them now. A change older than the logs can't be found again. An automatic pause, which the coworker sets when a channel it answers in is made public, writes no line at all; step 6 deals with it.
 
 ## 2. Find the database
 
@@ -41,7 +41,7 @@ Each daily backup is a snapshot named `rds:<instance>-<date>`:
 aws rds describe-db-snapshots --db-instance-identifier <instance> --snapshot-type automated --query "DBSnapshots[].[DBSnapshotIdentifier,SnapshotCreateTime,AllocatedStorage]" --output table
 ```
 
-Pick a time no older than the logs reach back: now less the log retention, a week on the lean profile, whether or not step 1 found any lines. Before that, the logs no longer say who was forgotten, so an older snapshot can bring back a forgotten person's rows with no line to forget them again.
+Pick a time no older than the logs reach back: now less the coworker's log retention (a week on the lean profile, a month otherwise), whether or not step 1 found any lines. Before that, the logs no longer say who was forgotten, so an older snapshot can bring back a forgotten person's rows with no line to forget them again.
 
 The deploy deletes the current database and, with it, these daily backups. Copy the one you pick to a snapshot of your own, and restore from the copy:
 
@@ -134,7 +134,7 @@ Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it nam
 ## After the restore
 
 - **Forgets.** The snapshot holds everything deleted after it was taken. Rows `/coworker forget` deleted after that time are back, and so are rows the daily prune deleted, until its next run. Run each forget made since the snapshot's time again, in step 6, from the lines saved in step 1 and any the logs gained since.
-- **Settings.** Channel settings, such as which channels the coworker answers in and their pauses, are as they were at the snapshot's time. Make each change since then again, in step 6, from the lines saved in step 1 and any the logs gained since. The restored database also doesn't know about channels made public since then, so it doesn't pause them, and replaying `/coworker on` in one forgets it was private. Ask who made channels public since the snapshot's time. In each one the coworker answers in, run `/coworker off`, and turn it back on (`/coworker on`, then `/coworker allow`) only once an admin decides it may answer there.
+- **Settings.** Channel settings, such as which channels the coworker answers in and their pauses, are as they were at the snapshot's time. Make each change since then again, in step 6, from the lines saved in step 1 and any the logs gained since. A channel the snapshot recorded as private pauses on its next question once it's public. One the snapshot has no record of, such as a channel turned on after it, doesn't: replaying `/coworker on` there forgets it was private. Ask who made channels public since the snapshot's time. In each one the coworker answers in, run `/coworker off`, and turn it back on (`/coworker on`, then `/coworker allow`) only once an admin decides it may answer there.
 - **Turns.** Turns queued after the snapshot's time aren't in the new database. Slack has their messages; ask the people to ask again. Turns that were waiting or running at the snapshot's time are back, though most were answered after it: the coworker answers them again, late, and records their spend again, or posts its paused notice in their threads while paused.
 - **Notices and alerts.** People who got the privacy notice after the snapshot's time get it again with their next answer, and spend alerts sent since then can be sent again.
 - **Spend.** Spend recorded after the snapshot's time is gone, so the month's spend that `coworker.monthlyCapUsd` checks is too low by that much. Lower the cap by it for the rest of the month.
