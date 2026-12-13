@@ -1,0 +1,32 @@
+{
+  "title": "Approve refunds from the queue",
+  "body": "Adds a refund queue: pick a request, give a reason, approve it.",
+  "kind": "seeded",
+  "tags": [
+    "stale-async-state"
+  ],
+  "expected": [
+    {
+      "category": [
+        "correctness"
+      ],
+      "path": "src/refund-queue.tsx",
+      "lines": [
+        10,
+        14
+      ],
+      "severity": "blocking",
+      "note": "approve uses whatever request is at the selected index when the reason is submitted; a poll while the dialog is open moves another request there, and that one is approved"
+    }
+  ],
+  "mustNotFlag": [
+    {
+      "path": "src/refund-queue.tsx",
+      "lines": [
+        21,
+        27
+      ],
+      "note": "the list is keyed by id"
+    }
+  ]
+}

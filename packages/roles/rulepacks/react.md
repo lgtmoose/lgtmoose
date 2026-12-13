@@ -22,6 +22,13 @@ rules:
     rule: An effect that subscribes, starts a timer or fetches without cleanup, so it leaks or sets state after unmount.
     example: |
       useEffect(() => { const id = setInterval(poll, 1000); }, []);
+  - id: stale-async-result
+    category: correctness
+    severity: blocking
+    rule: Async work that uses what is current when it finishes instead of what it started with, such as a result written into the cache of an account or item the user has since left, an action on the item shown now instead of the one submitted, or a ref or idempotency key cleared by an older attempt.
+    example: |
+      const saved = await api.saveDraft(draft);
+      cache.set(openDraftId.current, saved); // the user may have opened another draft
   - id: unstable-key
     category: correctness
     severity: should_fix
@@ -53,5 +60,7 @@ rules:
     example: |
       const key = process.env.NEXT_PUBLIC_STRIPE_SECRET_KEY;
 ---
+
+For async work in components and hooks, check what happens when the user switches account or item, or starts another attempt, before the first one finishes. The work should use the ids it started with, and drop or key its results by them.
 
 In tests, act() runs a synchronous callback and applies its updates before it returns, so act(() => { … }) with a synchronous callback needs no await and gives no warning, in React 18 and 19. Only act with an async callback must be awaited.

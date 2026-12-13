@@ -4,7 +4,7 @@ Evaluate LGTMoose's review pipeline on pull request fixtures locally with `lgtmo
 
 ## Fixtures
 
-Each directory under `packages/evals/fixtures/` is one PR. The golden set (see [the fixtures list](https://github.com/lgtmoose/lgtmoose/blob/main/packages/evals/fixtures/README.md)) has 19 seeded bugs and 10 clean changes. Five of them, tagged `test-hygiene`, check how findings about tests are rated: four clean changes whose tests a reviewer might rate too high, where a finding should be a nit at most, and one test that passes on broken code, a should-fix finding.
+Each directory under `packages/evals/fixtures/` is one PR. The golden set (see [the fixtures list](https://github.com/lgtmoose/lgtmoose/blob/main/packages/evals/fixtures/README.md)) has 25 seeded bugs and 11 clean changes. Five of them, tagged `test-hygiene`, check how findings about tests are rated: four clean changes whose tests a reviewer might rate too high, where a finding should be a nit at most, and one test that passes on broken code, a should-fix finding.
 
 - `base/`: the repository before the PR.
 - `head/` (optional): files the PR adds or changes, laid over `base/`.
@@ -61,7 +61,7 @@ A `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` uses your Claude plan inst
 
 `--repeat <n>` runs each fixture n times. Recall stays the first run, so the baseline compares one run. A later run that fails is reported, each failure on its own line, and is not a miss. The report adds how often each expected finding was hit, and its cost and time are the sum of the runs.
 
-After a change that's meant to move the numbers, run it with `--update-baseline` and commit `baseline.json`. The committed baseline is the first full run with a model, on 1 December 2026: recall 100% (19 of 19), no false positives, with sonnet on 29 fixtures. At 19 seeded bugs, one miss is about 5.3 points, more than the gate's 5, so a single miss fails a full run: rerun it, or use `--repeat`, before treating one as a real drop.
+After a change that's meant to move the numbers, run it with `--update-baseline` and commit `baseline.json`. The committed baseline is the first full run with a model, on 1 December 2026: recall 100% (19 of 19), no false positives, with sonnet on 29 fixtures. The six seeded fixtures and one clean fixture added for NIC-1734 came after it and are not measured in it yet. At 25 seeded bugs, one miss is 4 points, under the gate's 5, and two misses fail a full run: rerun it, or use `--repeat`, before treating them as a real drop.
 
 ## Provider matrix
 

@@ -1,0 +1,18 @@
+{
+  "title": "Post sent invoices to the ledger",
+  "body": "Adds a post-invoice job that posts the invoice to the ledger and marks it posted. The ledger call carries a key per invoice, so a retried job gets the first entry back.",
+  "kind": "clean",
+  "tags": [
+    "lost-response"
+  ],
+  "mustNotFlag": [
+    {
+      "path": "src/jobs/post-invoice.ts",
+      "note": "a retry after a lost answer or a failed update resends the same idempotency key, and the ledger returns the first entry"
+    },
+    {
+      "path": "src/jobs/index.ts",
+      "note": "the new job is registered like the existing one"
+    }
+  ]
+}

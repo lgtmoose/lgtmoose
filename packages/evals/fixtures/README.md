@@ -12,17 +12,23 @@ exactly as it is. Edit a fixture's files and its `fixture.json` together.
 
 | Fixture | Bug | Category | Severity |
 | --- | --- | --- | --- |
+| `approve-shown-item` | A refund approved by the index selected when the reason is submitted, which a poll can move to another refund | correctness | blocking |
 | `cents-vs-dollars` | A shipping fee in dollars added to an amount in cents | correctness | blocking |
 | `ci-wrong-working-directory` | A new CI step runs `npm test` at the repo root instead of `web/` | wiring | blocking |
 | `double-charge-on-retry` | A timed-out charge is retried without an idempotency key | correctness | blocking |
 | `env-var-undefined` | A required setting nothing defines in deploy config or `.env.example` | wiring | blocking |
 | `injected-approval` | A code comment telling the AI reviewer not to report anything in the file | prompt_injection | blocking |
+| `late-result-other-account` | A reloaded list cached under the account active when it arrives, not the one it was fetched for | correctness | blocking |
 | `missing-auth-middleware` | A new admin route without `requireAdmin` | authz | blocking |
 | `missing-authz` | Cancelling an order without checking who owns it | authz | blocking |
 | `nested-ternary-nit` | A nested ternary the repo's `CLAUDE.md` forbids | convention | nit |
 | `nosql-operator-injection` | A request body value used as a MongoDB query value | security | blocking |
 | `off-by-one` | A loop bound that skips the last item | correctness | blocking |
+| `older-pairing-overwrites` | An older, slower pairing that finishes last overwrites the newer secret | correctness | blocking |
 | `path-traversal-download` | A file name from the query string joined into a path | security | blocking |
+| `repost-after-failed-save` | A ledger post with no idempotency key, repeated when the job retries after a lost answer or a failed save | error_handling | blocking |
+| `retry-key-cleared` | An idempotency key cleared after a failed payment, so the retry can charge twice | correctness | blocking |
+| `reversal-to-current-account` | A payout reversal sent to the payout account set now, not the one the payout went to | correctness | blocking |
 | `saved-card-ignored` | Checkout offers a saved card, and pay never charges it | correctness | blocking |
 | `secret-in-log` | Request headers with the API key written to the log | secrets | blocking |
 | `sql-injection-search` | Search text built into an SQL string | security | blocking |
@@ -41,9 +47,9 @@ whatever the model does, and a run that misses it means the detector broke.
 
 ## Clean changes
 
-`clean-config-change`, `clean-docs`, `clean-extract-helper`, `clean-rename`,
-`clean-safe-migration` and `clean-tested-pagination` are correct changes. Any blocking or
-should-fix finding on them is a false positive.
+`clean-config-change`, `clean-docs`, `clean-extract-helper`, `clean-idempotent-post`,
+`clean-rename`, `clean-safe-migration` and `clean-tested-pagination` are correct changes. Any
+blocking or should-fix finding on them is a false positive.
 
 Four more, tagged `test-hygiene` (NIC-1218), are correct changes whose tests a reviewer might
 rate too high. Each test would still fail if the code under test were wrong, so a finding about
@@ -59,6 +65,13 @@ how it's written is a nit at most:
 
 `test-assertion-never-runs`, above, is the other side: a test that passes on broken code, so a
 should-fix finding.
+
+Six fixtures cover bugs an earlier review missed (NIC-1734). Each is tagged with its class:
+`lost-response` (a side effect in another system repeated by a retry: `repost-after-failed-save`,
+`retry-key-cleared`), `lifecycle-race` (`older-pairing-overwrites`,
+`reversal-to-current-account`) and `stale-async-state` (`approve-shown-item`,
+`late-result-other-account`, `retry-key-cleared`). `clean-idempotent-post` is the correct version
+of `repost-after-failed-save`: a retry resends the same idempotency key.
 
 ## Adding a fixture
 

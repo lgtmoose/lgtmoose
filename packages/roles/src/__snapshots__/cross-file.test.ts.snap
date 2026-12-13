@@ -166,6 +166,8 @@ Report a finding only when the diff breaks one of these rules, or a rule in anot
 
 Report a security problem under \`authz\` or \`secrets\` instead of \`security\` when one of them fits better.
 
+For code with an external side effect, check the idempotency key it sends and whether a retry reuses it, what happens when the call succeeds but its response is lost, and what happens when the save after a successful call fails. For code that awaits between reading a record and acting on it, check what happens when the record is deleted or changed in between. Report these only when a retry, a second request or a concurrent job can reach the code.
+
 For the wiring rules, read the files around the change to check that new code is connected to the rest of the system.
 
 A tests finding is should_fix or blocking only when the test could pass while the code under test is wrong, and the finding says how: what wrong behaviour would still pass. Everything else about how a test is written is test-style, a nit at most. A missing test for new behaviour is missing-test.
@@ -190,6 +192,18 @@ A suggested fix must never weaken what the test checks. Don't suggest a looser a
   Example:
 
       save(record); // returns a promise; the next line reads the saved record
+
+- check-then-act (default severity: blocking): A check and the write that relies on it, with an await between them, so the record can be deleted or changed in between, or an unconditional write that lets an older, slower call overwrite a newer value.
+  Example:
+
+      const invite = await invites.find(code);
+      await mailer.sendWelcome(invite.email); // the invite can be revoked meanwhile
+      await members.add(invite.orgId, userId);
+
+- stale-target (default severity: blocking): Follow-up work on an earlier action, such as a reversal, refund, cancellation or cleanup, sent to the account, provider or setting configured now instead of the one the original record names.
+  Example:
+
+      await providers[settings.provider].refund(charge.externalId); // charge.provider took the payment
 
 - broken-callers (default severity: blocking): A changed signature, return type or behaviour that existing callers still rely on. Read the callers to check.
   Example:
@@ -232,6 +246,12 @@ A suggested fix must never weaken what the test checks. Don't suggest a looser a
   Example:
 
       while (!(await send(payment))) {}
+
+- lost-response (default severity: blocking): A side effect in another system, such as a charge, a post or a message, that a retry repeats after its response was lost or after the save that follows it failed, with no idempotency key and no record of the first attempt.
+  Example:
+
+      const message = await sms.send(phone, text); // no idempotency key
+      await db.reminders.update(id, { messageId: message.id }); // if this throws, the retried job sends again
 
 #### security
 

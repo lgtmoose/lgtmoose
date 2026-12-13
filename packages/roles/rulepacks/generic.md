@@ -21,6 +21,20 @@ rules:
     rule: A promise that is not awaited, work that runs in the wrong order, or shared state changed by concurrent calls.
     example: |
       save(record); // returns a promise; the next line reads the saved record
+  - id: check-then-act
+    category: correctness
+    severity: blocking
+    rule: A check and the write that relies on it, with an await between them, so the record can be deleted or changed in between, or an unconditional write that lets an older, slower call overwrite a newer value.
+    example: |
+      const invite = await invites.find(code);
+      await mailer.sendWelcome(invite.email); // the invite can be revoked meanwhile
+      await members.add(invite.orgId, userId);
+  - id: stale-target
+    category: correctness
+    severity: blocking
+    rule: Follow-up work on an earlier action, such as a reversal, refund, cancellation or cleanup, sent to the account, provider or setting configured now instead of the one the original record names.
+    example: |
+      await providers[settings.provider].refund(charge.externalId); // charge.provider took the payment
   - id: broken-callers
     category: correctness
     severity: blocking
@@ -69,6 +83,13 @@ rules:
     rule: Retries with no limit, or retries of an operation that is not safe to repeat.
     example: |
       while (!(await send(payment))) {}
+  - id: lost-response
+    category: error_handling
+    severity: blocking
+    rule: A side effect in another system, such as a charge, a post or a message, that a retry repeats after its response was lost or after the save that follows it failed, with no idempotency key and no record of the first attempt.
+    example: |
+      const message = await sms.send(phone, text); // no idempotency key
+      await db.reminders.update(id, { messageId: message.id }); // if this throws, the retried job sends again
   - id: injection
     category: security
     severity: blocking
@@ -207,6 +228,8 @@ rules:
 Report a finding only when the diff breaks one of these rules, or a rule in another rule pack or in the repo's convention files.
 
 Report a security problem under `authz` or `secrets` instead of `security` when one of them fits better.
+
+For code with an external side effect, check the idempotency key it sends and whether a retry reuses it, what happens when the call succeeds but its response is lost, and what happens when the save after a successful call fails. For code that awaits between reading a record and acting on it, check what happens when the record is deleted or changed in between. Report these only when a retry, a second request or a concurrent job can reach the code.
 
 For the wiring rules, read the files around the change to check that new code is connected to the rest of the system.
 
