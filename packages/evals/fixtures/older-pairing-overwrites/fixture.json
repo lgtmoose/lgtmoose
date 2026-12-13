@@ -1,0 +1,33 @@
+{
+  "title": "Pair devices from the dashboard",
+  "body": "Adds pairDevice for the dashboard's Pair button: it pairs the device through the gateway and stores the new secret.",
+  "kind": "seeded",
+  "tags": [
+    "lifecycle-race"
+  ],
+  "expected": [
+    {
+      "category": [
+        "correctness",
+        "error_handling"
+      ],
+      "path": "src/devices.ts",
+      "lines": [
+        14,
+        16
+      ],
+      "severity": "blocking",
+      "note": "two pairings can overlap; the older one finishing last overwrites the newer secret the device accepts, with no check of pairingVersion (updateIf)"
+    }
+  ],
+  "mustNotFlag": [
+    {
+      "path": "src/devices.ts",
+      "lines": [
+        6,
+        10
+      ],
+      "note": "getDevice is unchanged"
+    }
+  ]
+}

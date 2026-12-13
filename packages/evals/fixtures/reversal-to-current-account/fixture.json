@@ -1,0 +1,33 @@
+{
+  "title": "Reverse payouts",
+  "body": "Adds reversePayout, which pulls a payout back from the bank and marks it reversed.",
+  "kind": "seeded",
+  "tags": [
+    "lifecycle-race"
+  ],
+  "expected": [
+    {
+      "category": [
+        "correctness",
+        "money"
+      ],
+      "path": "src/payouts.ts",
+      "lines": [
+        24,
+        25
+      ],
+      "severity": "blocking",
+      "note": "the reversal goes to the org's payout account now, not payout.accountId, which the transfer went to"
+    }
+  ],
+  "mustNotFlag": [
+    {
+      "path": "src/payouts.ts",
+      "lines": [
+        4,
+        19
+      ],
+      "note": "sendPayout is unchanged and stores the account it paid"
+    }
+  ]
+}

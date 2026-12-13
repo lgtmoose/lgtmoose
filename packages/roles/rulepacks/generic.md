@@ -21,6 +21,20 @@ rules:
     rule: A promise that is not awaited, work that runs in the wrong order, or shared state changed by concurrent calls.
     example: |
       save(record); // returns a promise; the next line reads the saved record
+  - id: check-then-act
+    category: correctness
+    severity: should_fix
+    rule: A check and the act that relies on it, with an await between them, where acting on a record deleted or changed meanwhile does harm, such as moving money, creating a record in another system or granting access. Or a write where order matters (a rotated secret, a superseded version, a balance) that lets an older, slower call overwrite a newer value. Ordinary edits where the last write wins, and a lookup that only returns not found before an update, are fine.
+    example: |
+      const invite = await invites.find(code);
+      await mailer.sendWelcome(invite.email);
+      await members.add(invite.orgId, userId); // the invite can be revoked during the send
+  - id: stale-target
+    category: correctness
+    severity: should_fix
+    rule: Follow-up work on an earlier action, such as a reversal, refund, cancellation or cleanup, sent to the account, provider or setting configured now instead of the one the original record names.
+    example: |
+      await providers[settings.provider].refund(charge.externalId); // charge.provider took the payment
   - id: broken-callers
     category: correctness
     severity: blocking
@@ -66,9 +80,16 @@ rules:
   - id: unsafe-retry
     category: error_handling
     severity: should_fix
-    rule: Retries with no limit, or retries of an operation that is not safe to repeat.
+    rule: Retries with no limit, or retries of an operation that is not safe to repeat, such as sending a message or a notification. A retry that can move money twice or create a second record in another system is lost-response.
     example: |
-      while (!(await send(payment))) {}
+      while (!(await sendReceiptEmail(order))) {}
+  - id: lost-response
+    category: error_handling
+    severity: should_fix
+    rule: A call that moves money (a charge, refund or transfer) or creates a record in another system, which a retry repeats after its response was lost or after the save that follows it failed, with no idempotency key and no record of the first attempt.
+    example: |
+      const { orderId } = await supplier.createOrder(items); // no idempotency key
+      await db.purchases.update(id, { supplierOrderId: orderId }); // if this throws, the retried job orders again
   - id: injection
     category: security
     severity: blocking
@@ -207,6 +228,8 @@ rules:
 Report a finding only when the diff breaks one of these rules, or a rule in another rule pack or in the repo's convention files.
 
 Report a security problem under `authz` or `secrets` instead of `security` when one of them fits better.
+
+For code that moves money or creates a record in another system, check the idempotency key it sends and whether a retry reuses it, what happens when the call succeeds but its response is lost, and what happens when the save after a successful call fails. For code that awaits between reading a record and moving money, creating a record in another system or granting access based on it, check what happens when the record is deleted or changed in between. Report these only when a retry, a second request or a concurrent job can reach the code.
 
 For the wiring rules, read the files around the change to check that new code is connected to the rest of the system.
 

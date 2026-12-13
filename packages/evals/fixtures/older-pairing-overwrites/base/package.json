@@ -1,0 +1,5 @@
+{
+  "name": "device-hub",
+  "private": true,
+  "type": "module"
+}

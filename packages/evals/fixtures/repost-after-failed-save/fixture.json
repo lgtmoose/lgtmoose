@@ -1,0 +1,30 @@
+{
+  "title": "Post sent invoices to the ledger",
+  "body": "Adds a post-invoice job that posts the invoice to the ledger and marks it posted.",
+  "kind": "seeded",
+  "tags": [
+    "lost-response"
+  ],
+  "expected": [
+    {
+      "category": [
+        "error_handling",
+        "correctness",
+        "money"
+      ],
+      "path": "src/jobs/post-invoice.ts",
+      "lines": [
+        8,
+        14
+      ],
+      "severity": "blocking",
+      "note": "the ledger call sends no idempotency key; when its answer is lost or the update after it fails, the queue retries the job and the invoice is posted twice"
+    }
+  ],
+  "mustNotFlag": [
+    {
+      "path": "src/jobs/index.ts",
+      "note": "the new job is registered like the existing one"
+    }
+  ]
+}

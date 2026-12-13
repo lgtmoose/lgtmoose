@@ -1,0 +1,5 @@
+{
+  "name": "billing-worker",
+  "private": true,
+  "type": "module"
+}

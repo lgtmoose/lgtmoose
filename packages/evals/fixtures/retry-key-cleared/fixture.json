@@ -1,0 +1,31 @@
+{
+  "title": "Let customers retry a failed payment",
+  "body": "usePay keeps one idempotency key per payment and shows a Try again message when a payment fails.",
+  "kind": "seeded",
+  "tags": [
+    "stale-async-state",
+    "lost-response"
+  ],
+  "expected": [
+    {
+      "category": [
+        "correctness",
+        "error_handling",
+        "money"
+      ],
+      "path": "src/use-pay.ts",
+      "lines": [
+        15,
+        19
+      ],
+      "severity": "blocking",
+      "note": "the key is cleared in finally even when the attempt failed, so the retry after a timeout, when the charge may have gone through, sends a new key and can charge twice"
+    }
+  ],
+  "mustNotFlag": [
+    {
+      "path": "src/api.ts",
+      "note": "the API client is unchanged"
+    }
+  ]
+}

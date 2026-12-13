@@ -1,0 +1,32 @@
+{
+  "title": "Add a Refresh button to the invoice list",
+  "body": "Adds useRefreshInvoices, which reloads the invoice list into the account's cache.",
+  "kind": "seeded",
+  "tags": [
+    "stale-async-state"
+  ],
+  "expected": [
+    {
+      "category": [
+        "correctness"
+      ],
+      "path": "src/use-refresh-invoices.ts",
+      "lines": [
+        10,
+        11
+      ],
+      "severity": "blocking",
+      "note": "the list is fetched for the account at the start but cached under whichever account is active when it arrives, so a switch in between puts one account's invoices in another's cache"
+    }
+  ],
+  "mustNotFlag": [
+    {
+      "path": "src/use-refresh-invoices.ts",
+      "lines": [
+        12,
+        12
+      ],
+      "note": "the callback lists accountId, the value it reads"
+    }
+  ]
+}

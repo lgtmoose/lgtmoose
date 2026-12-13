@@ -1,0 +1,12 @@
+{
+  "title": "Save team settings",
+  "body": "Adds updateSettings for the settings form: it checks that the team exists and saves the display name and time zone.",
+  "kind": "clean",
+  "tags": ["lifecycle-race"],
+  "mustNotFlag": [
+    {
+      "path": "src/settings.ts",
+      "note": "an ordinary edit where the last save wins: two people saving the form at once is not a race worth reporting"
+    }
+  ]
+}
