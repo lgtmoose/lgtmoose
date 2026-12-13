@@ -10,18 +10,18 @@ A restore builds a new database from a snapshot. The stack then moves every func
 
 In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch. No new turn starts until an admin runs `/coworker resume`. Wait `coworker.caps.maxSeconds` plus a minute, so no turn is still running.
 
-The pause is a row in the database, so the restored database has the snapshot's pause, usually none. From the moment the deploy moves the functions until step 6 pauses again, the coworker answers, with the snapshot's channel settings and the rows of people forgotten since. Have an admin ready to pause again as soon as the stack's events show the chat endpoint's function updated, before the deploy ends.
+The pause is a row in the database, so the restored database has the snapshot's pause, usually none. From the moment the deploy moves the functions until step 6 pauses again, the coworker answers, with the snapshot's channel settings and the rows of people forgotten since. Have an admin ready to pause again as soon as the stack's events (`aws cloudformation describe-stack-events --stack-name Lgtmoose-Coworker`) show the first of the turn worker's and the chat endpoint's functions updated, before the deploy ends. The worker can move first and answer the snapshot's waiting turns.
 
-Then save the log lines that list what changed since the time you'll restore to, from the coworker stack's log groups in CloudWatch:
+Then save every one of these log lines the logs still hold, from the coworker stack's log groups in CloudWatch, before you pick the time to restore to:
 
 - `coworker: an admin forgot a person`, in the export function's log (`ExportLogs`);
 - `coworker: an admin turned the coworker on in a channel`, `... off in a channel` and `coworker: an admin ran /coworker allow in a channel`, in the chat endpoint's log (`ChatEndpointLogs`).
 
-The logs keep only as many days as the deploy's log retention, a week on the lean profile, so save them now. A change older than the logs can't be found again.
+The logs keep only as many days as the deploy's log retention, a week on the lean profile, so save them now. A change older than the logs can't be found again. An automatic pause, which the coworker sets when a channel it answers in is made public, writes no line at all; step 6 deals with it.
 
 ## 2. Find the database
 
-On top of what `lgtmoose deploy` needs, the AWS profile and region need `cloudformation:ListStackResources`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots`, `rds:ModifyDBInstance`, `rds:CreateDBSnapshot`, `rds:CopyDBSnapshot`, `rds:RestoreDBInstanceToPointInTime`, `rds:DeleteDBInstance`, `rds:DeleteDBSnapshot` and `secretsmanager:DeleteSecret`.
+On top of what `lgtmoose deploy` needs, the AWS profile and region need `cloudformation:ListStackResources`, `cloudformation:DescribeStackEvents`, `logs:FilterLogEvents`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots`, `rds:ModifyDBInstance`, `rds:CreateDBSnapshot`, `rds:CopyDBSnapshot`, `rds:RestoreDBInstanceToPointInTime`, `rds:DeleteDBInstance`, `rds:DeleteDBSnapshot` and `secretsmanager:DeleteSecret`.
 
 ```bash
 aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query "StackResourceSummaries[?ResourceType=='AWS::RDS::DBInstance'].PhysicalResourceId" --output text
@@ -40,6 +40,8 @@ Each daily backup is a snapshot named `rds:<instance>-<date>`:
 ```bash
 aws rds describe-db-snapshots --db-instance-identifier <instance> --snapshot-type automated --query "DBSnapshots[].[DBSnapshotIdentifier,SnapshotCreateTime,AllocatedStorage]" --output table
 ```
+
+Pick a time no older than the oldest line you saved in step 1. Before that, the logs no longer say who was forgotten, so an older snapshot can bring back a forgotten person's rows with no line to forget them again.
 
 The deploy deletes the current database and, with it, these daily backups. Copy the one you pick to a snapshot of your own, and restore from the copy:
 
@@ -131,11 +133,17 @@ Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it nam
 ## After the restore
 
 - **Forgets.** The snapshot holds everything deleted after it was taken. Rows `/coworker forget` deleted after that time are back, and so are rows the daily prune deleted, until its next run. Run each forget made since the snapshot's time again, in step 6, from the lines saved in step 1.
-- **Settings.** Channel settings, such as which channels the coworker answers in and their pauses, are as they were at the snapshot's time. Make each change since then again, in step 6, from the lines saved in step 1.
-- **Turns.** Turns queued after the snapshot's time aren't in the new database. Slack has their messages; ask the people to ask again. Turns that were waiting or running at the snapshot's time are back: the coworker answers them late, or posts its paused notice in their threads while paused.
+- **Settings.** Channel settings, such as which channels the coworker answers in and their pauses, are as they were at the snapshot's time. Make each change since then again, in step 6, from the lines saved in step 1. The restored database also doesn't know about channels made public since then, so it doesn't pause them, and replaying `/coworker on` in one forgets it was private. Ask who made channels public since the snapshot's time. In each one the coworker answers in, run `/coworker off`, and turn it back on (`/coworker on`, then `/coworker allow`) only once an admin decides it may answer there.
+- **Turns.** Turns queued after the snapshot's time aren't in the new database. Slack has their messages; ask the people to ask again. Turns that were waiting or running at the snapshot's time are back, though most were answered after it: the coworker answers them again, late, and records their spend again, or posts its paused notice in their threads while paused.
+- **Notices and alerts.** People who got the privacy notice after the snapshot's time get it again with their next answer, and spend alerts sent since then can be sent again.
 - **Spend.** Spend recorded after the snapshot's time is gone, so the month's spend that `coworker.monthlyCapUsd` checks is too low by that much. Lower the cap by it for the rest of the month.
 - **Old copies.** These stay until you delete them:
-  - the old database's final snapshot: of the snapshots `aws rds describe-db-snapshots --db-instance-identifier <instance> --snapshot-type manual` lists, the one not named `coworker-restore-<date>`;
+  - the old database's final snapshot: of the snapshots this lists, the one created during the deploy, which isn't the one `restoreFromSnapshot` names:
+
+    ```bash
+    aws rds describe-db-snapshots --db-instance-identifier <instance> --snapshot-type manual --query "DBSnapshots[].[DBSnapshotIdentifier,SnapshotCreateTime]" --output table
+    ```
+
   - the old database's secret, which the final snapshot's `lgtmoose:credentials-secret` tag names: `aws rds describe-db-snapshots --db-snapshot-identifier <final snapshot> --query "DBSnapshots[0].TagList[?Key=='lgtmoose:credentials-secret'].Value" --output text`;
   - the snapshot you copied or made in step 3, named `coworker-restore-<date>`, which `aws rds describe-db-snapshots --db-snapshot-identifier coworker-restore-<date>` shows.
 
