@@ -2840,7 +2840,8 @@ async function postRun(
   // after the review was posted (or skipped) goes by what was done.
   // A verify run's decision (NIC-1396) posts one only when its event isn't the PR's last
   // review's (NIC-1715): a run that closed the findings a request for changes listed posts the
-  // approval or comment it decided, so the PR's latest review isn't a stale request.
+  // approval or comment it decided, so the PR's latest review states the current decision. A
+  // comment doesn't replace GitHub's "changes requested" state for LGTMoose; an approval does.
   const sameEvent = async () =>
     decision.event === run.lastReviewEvent &&
     (decision.event !== "APPROVE" ||
