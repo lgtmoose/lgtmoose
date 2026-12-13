@@ -5,6 +5,7 @@ const ALL = "all";
 
 /** Who paused the coworker, and when. */
 export interface PauseState {
+  /** A Slack user id, or `restore:<snapshot>` after a restore (see `pauses.pausedBy`). */
   readonly pausedBy: string;
   readonly pausedAt: Date;
 }

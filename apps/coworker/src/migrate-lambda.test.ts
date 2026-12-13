@@ -29,7 +29,7 @@ function event(
 
 function deps(value: string | undefined = secret) {
   const migrate = vi.fn<MigrateDeps["migrate"]>(async () => undefined);
-  const pause = vi.fn<MigrateDeps["pause"]>(async () => undefined);
+  const pause = vi.fn<MigrateDeps["pause"]>(async () => true);
   return {
     readSecret: async () => value,
     migrate,

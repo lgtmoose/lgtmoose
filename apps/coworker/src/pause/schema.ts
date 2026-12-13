@@ -6,7 +6,10 @@ import { boolean, pgTable, text, timestamp } from "drizzle-orm/pg-core";
  */
 export const pauses = pgTable("coworker_pauses", {
   scope: text().primaryKey(),
-  /** The Slack user id of the admin who paused it. */
+  /**
+   * The Slack user id of the admin who paused it, or `restore:` and the snapshot's identifier or
+   * ARN when a restore deploy paused it (NIC-1739).
+   */
   pausedBy: text().notNull(),
   pausedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
 });

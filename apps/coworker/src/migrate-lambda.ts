@@ -25,8 +25,11 @@ export interface MigrateDeps {
   readSecret(arn: string): Promise<string | undefined>;
   migrate: typeof runMigrations;
   migrationsFolder: string;
-  /** Pauses the whole coworker on this database, keeping an earlier pause (NIC-1739). */
-  pause(connection: pg.ClientConfig, pausedBy: string): Promise<void>;
+  /**
+   * Pauses the whole coworker on this database, keeping an earlier pause (NIC-1739). Returns
+   * false when it was already paused.
+   */
+  pause(connection: pg.ClientConfig, pausedBy: string): Promise<boolean>;
 }
 
 /** The scope `createPauseSwitch` reads as the whole coworker (`src/pause/store.ts`). */
@@ -34,16 +37,20 @@ const PAUSE_ALL = "all";
 
 /**
  * Pauses the whole coworker on the database `connection` names, as `/coworker pause` does, and
- * keeps an earlier pause and who set it.
+ * keeps an earlier pause and who set it. Returns false when it was already paused.
  */
-export async function pauseDatabase(connection: pg.ClientConfig, pausedBy: string): Promise<void> {
+export async function pauseDatabase(
+  connection: pg.ClientConfig,
+  pausedBy: string,
+): Promise<boolean> {
   const client = new pg.Client(connection);
   await client.connect();
   try {
-    await client.query(
+    const { rowCount } = await client.query(
       "insert into coworker_pauses (scope, paused_by) values ($1, $2) on conflict (scope) do nothing",
       [PAUSE_ALL, pausedBy],
     );
+    return rowCount === 1;
   } finally {
     await client.end();
   }
@@ -110,9 +117,14 @@ async function migrateOnDeploy(
     event.RequestType === "Create" ||
     event.OldResourceProperties.databaseEndpoint !== event.ResourceProperties.databaseEndpoint;
   if (typeof snapshot === "string" && snapshot !== "" && newDatabase) {
-    await deps.pause(connection, `restore:${snapshot}`);
+    const paused = await deps.pause(connection, `restore:${snapshot}`);
     // The only record of it: a deploy step posts nothing to the alert channel.
-    console.log("coworker: paused the database restored from a snapshot", { snapshot });
+    console.log(
+      paused
+        ? "coworker: paused the database restored from a snapshot"
+        : "coworker: the database restored from a snapshot was already paused; kept that pause",
+      { snapshot },
+    );
   }
   return {
     PhysicalResourceId: physicalResourceId,
