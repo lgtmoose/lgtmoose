@@ -10,7 +10,9 @@ A restore builds a new database from a snapshot. The stack then moves every func
 
 In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch. No new turn starts until an admin runs `/coworker resume`. Wait `coworker.caps.maxSeconds` plus a minute, so no turn is still running.
 
-The pause is a row in the database, so the restored database has the snapshot's pause, usually none. From the moment the deploy moves the functions until step 6 pauses again, the coworker answers.
+The pause is a row in the database, so the restored database has the snapshot's pause, usually none. From the moment the deploy moves the functions until step 6 pauses again, the coworker answers, with the snapshot's channel settings and the rows of people forgotten since. Have an admin ready to pause as soon as the deploy ends.
+
+Then save the forgets made since the time you'll restore to: see Forgets in [After the restore](#after-the-restore). The logs that list them keep only as many days as the deploy's log retention, a week on the lean profile, so save them now. A forget older than the logs can't be found again.
 
 ## 2. Find the database
 
@@ -38,6 +40,7 @@ The deploy deletes the current database and, with it, these daily backups. Copy 
 
 ```bash
 aws rds copy-db-snapshot --source-db-snapshot-identifier rds:<instance>-<date> --target-db-snapshot-identifier coworker-restore-<date>
+aws rds wait db-snapshot-available --db-snapshot-identifier coworker-restore-<date>
 ```
 
 The stack builds the new database with 20 GiB of storage. A snapshot whose `AllocatedStorage` is larger can't be restored this way: the deploy fails and rolls back, and the current database stays.
@@ -84,7 +87,13 @@ A failed deploy can leave the new database behind, outside the stack, because of
 aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier" --output text
 ```
 
-One other than `<instance>` whose name contains `restoreddatabase` is the leftover. Turn off its deletion protection as above, then delete it with `aws rds delete-db-instance --db-instance-identifier <leftover> --skip-final-snapshot`, and delete its secret, whose name starts with `RestoredDatabase`, in Secrets Manager.
+One other than `<instance>` whose name contains `restoreddatabase`, and that you didn't have before the deploy, is the leftover. Its `lgtmoose:credentials-secret` tag names its secret; no other database uses it:
+
+```bash
+aws rds describe-db-instances --db-instance-identifier <leftover> --query "DBInstances[0].TagList[?Key=='lgtmoose:credentials-secret'].Value" --output text
+```
+
+Turn off the leftover's deletion protection as above, delete it with `aws rds delete-db-instance --db-instance-identifier <leftover> --skip-final-snapshot`, and then delete that secret.
 
 ## 5. Deploy with the snapshot
 
@@ -104,7 +113,7 @@ Run `lgtmoose deploy`. CloudFormation then:
 3. moves every function to the new database's secret and address;
 4. deletes the old database, keeping a final snapshot of it.
 
-Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it names: the stack names the database after the text, so the same snapshot written as an ARN or in another case restores again, and a later deploy that has to rebuild the database needs the snapshot. Changing it to another snapshot restores again. Removing it replaces the database with an empty one. Either way, turn off deletion protection first, as in step 4.
+Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it names: the stack names the database after the text, so the same snapshot written as an ARN or in another case restores again, and a later deploy that has to rebuild the database needs the snapshot. Writing the same text again changes nothing: turn deletion protection back on if you turned it off. Changing it to another snapshot restores again. Removing it replaces the database with an empty one. Either way, turn off deletion protection first, as in step 4.
 
 ## 6. Check and resume
 
@@ -123,7 +132,7 @@ Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it nam
 - **Old copies.** These stay until you delete them:
   - the old database's final snapshot, which `aws rds describe-db-snapshots --db-instance-identifier <instance> --snapshot-type manual` lists;
   - the old database's secret, which the final snapshot's `lgtmoose:credentials-secret` tag names;
-  - the snapshot you copied or made in step 3, named `coworker-restore-<date>`, which the same command also lists.
+  - the snapshot you copied or made in step 3, named `coworker-restore-<date>`, which `aws rds describe-db-snapshots --db-snapshot-identifier coworker-restore-<date>` shows.
 
   Each holds the rows as they were, so forgets don't reach them. Delete the first two once the restore checks out. Keep the snapshot `restoreFromSnapshot` names: a later deploy that has to rebuild the database restores from it. To delete it, first restore from a newer snapshot.
 

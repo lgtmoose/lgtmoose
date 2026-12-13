@@ -406,15 +406,16 @@ describe("the coworker stack", () => {
       template.findResources("AWS::CloudFormation::CustomResource"),
     )[0] as { Properties: { databaseEndpoint: unknown } };
     expect(JSON.stringify(migrations.Properties.databaseEndpoint)).toContain(id);
-    template.hasResourceProperties("AWS::Lambda::Function", {
-      Environment: {
-        Variables: Match.objectLike({
-          COWORKER_DATABASE_SECRET_ARN: {
-            Ref: Match.stringLikeRegexp(`^${construct}SecretAttachment`),
-          },
-        }),
-      },
-    });
+    // Every function that reads the database reads the new one's secret.
+    const readers = Object.values(template.findResources("AWS::Lambda::Function")).filter(
+      (fn) => fn.Properties.Environment?.Variables?.COWORKER_DATABASE_SECRET_ARN !== undefined,
+    );
+    expect(readers.length).toBeGreaterThan(1);
+    for (const fn of readers) {
+      expect(fn.Properties.Environment.Variables.COWORKER_DATABASE_SECRET_ARN).toEqual({
+        Ref: expect.stringMatching(new RegExp(`^${construct}SecretAttachment`)),
+      });
+    }
     // Another snapshot restores again: a new id, so CloudFormation replaces the database.
     const [again] = Object.keys(restore("coworker-later").findResources("AWS::RDS::DBInstance"));
     expect(again?.startsWith(restoredDatabaseId("coworker-later"))).toBe(true);
