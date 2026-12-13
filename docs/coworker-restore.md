@@ -91,16 +91,16 @@ The database has deletion protection. Turn it off, or CloudFormation can't delet
 aws rds modify-db-instance --db-instance-identifier <instance> --no-deletion-protection --apply-immediately
 ```
 
-The new database has deletion protection from the start. If the deploy fails, CloudFormation rolls back and keeps the current database: turn its deletion protection back on. Do the same if you decline the deploy's approval prompt. Stopping `lgtmoose deploy` once it runs doesn't stop CloudFormation's update, so check as below.
+The new database has deletion protection from the start. If the deploy fails, CloudFormation rolls back and keeps the current database: turn its deletion protection back on. Do the same if you decline the deploy's approval prompt, and take `restoreFromSnapshot` out of the config again, or the next deploy restores while nobody watches. Stopping `lgtmoose deploy` once it runs doesn't stop CloudFormation's update, so check as below.
 
 ```bash
 aws rds modify-db-instance --db-instance-identifier <instance> --deletion-protection --apply-immediately
 ```
 
-When `lgtmoose deploy` reports an error or you stopped it, first wait until the coworker stack's status doesn't end in `_IN_PROGRESS` (`aws cloudformation describe-stacks --stack-name Lgtmoose-Coworker --query "Stacks[0].StackStatus" --output text`). If it's `UPDATE_ROLLBACK_FAILED`, the rollback stopped and the stack can hold both databases: keep the coworker paused, run `aws cloudformation continue-update-rollback --stack-name Lgtmoose-Coworker`, and wait again. Then check which database it holds: run step 2's `list-stack-resources` command again. The deploy can fail on another stack, before the coworker stack is touched, or after its update finished.
+When `lgtmoose deploy` reports an error or you stopped it, first wait until the coworker stack's status doesn't end in `_IN_PROGRESS` (`aws cloudformation describe-stacks --stack-name Lgtmoose-Coworker --query "Stacks[0].StackStatus" --output text`). If it's `UPDATE_ROLLBACK_FAILED`, the rollback stopped and the stack can hold both databases: keep the coworker paused, run `aws cloudformation continue-update-rollback --stack-name Lgtmoose-Coworker`, and wait again. If it stops on the migrations again (the `AWS::CloudFormation::CustomResource` whose logical id starts with `Migrations`), run it once more with `--resources-to-skip <its logical id>`. Then check which database it holds: run step 2's `list-stack-resources` command again. The deploy can fail on another stack, before the coworker stack is touched, or after its update finished.
 
 - **One instance, not `<instance>`.** The restore went through: go on to step 6. Never delete that database, or the secret its tag names.
-- **`<instance>` alone.** Nothing was restored. Turn its deletion protection back on, as above. After a rollback, the new database can be left behind, outside the stack, because of its deletion protection. It holds the snapshot's rows. List the databases:
+- **`<instance>` alone.** Nothing was restored. Turn its deletion protection back on, as above, and take `restoreFromSnapshot` out of the config again before any other deploy: the stack still holds the current database, so that's safe, and left in, the next deploy restores while nobody watches. If you aren't trying again, an admin runs `/coworker resume`. After a rollback, the new database can be left behind, outside the stack, because of its deletion protection. It holds the snapshot's rows. List the databases:
 
   ```bash
   aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier" --output text
@@ -138,7 +138,7 @@ Run `lgtmoose deploy`. CloudFormation then:
 3. moves every function to the new database's secret and address;
 4. deletes the old database, keeping a final snapshot of it.
 
-Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it names: the stack names the database after the text, so the same snapshot written as an ARN or in another case restores again, and a later deploy that has to rebuild the database needs the snapshot. Writing the same text again changes nothing: turn deletion protection back on if you turned it off. Changing it to another snapshot restores again. Removing it replaces the database with an empty one, even with deletion protection on, so never remove it. To restore again, turn off deletion protection first, as in step 4.
+Once a restore went through, keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it names: the stack names the database after the text, so the same snapshot written as an ARN or in another case restores again, and a later deploy that has to rebuild the database needs the snapshot. Writing the same text again changes nothing: turn deletion protection back on if you turned it off. Changing it to another snapshot restores again. Removing it replaces the database with an empty one, even with deletion protection on, so never remove it. To restore again, turn off deletion protection first, as in step 4.
 
 ## 6. Check and resume
 
