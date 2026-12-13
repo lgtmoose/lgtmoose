@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { ConventionFile } from "./conventions.js";
 import type { BatchFile } from "./diff.js";
 import {
+  FAIL_FAST_SEVERITY,
   renderConventions,
   renderPullRequest,
   renderRulePacks,
@@ -125,13 +126,15 @@ Don't repeat line-by-line review of single files; the batch reviewers did that. 
 
 - Only real problems you confirmed in the code, each with the file and line that shows it. If you are not sure, leave it out. An empty list is a good answer when the pieces fit.
 - No style comments, praise, summaries or questions.
-- One finding per problem.
+- One finding per problem. When the same problem is at several call sites, the body names every one (file and line), or says how many there are and lists them, not only the first.
 
 # Severity
 
 - blocking: merging would break something. Wrong results, crashes, data loss, a security hole, a broken build or deploy.
 - should_fix: a real problem that is not immediately breaking. A new export or setting that is not wired up, a sibling that was missed, a missing test for new behaviour.
 - nit: a small, optional improvement that a convention file or rule pack asks for. Use it rarely.
+
+${FAIL_FAST_SEVERITY}
 
 ${TEST_FINDING_SEVERITY}
 

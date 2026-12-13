@@ -33,8 +33,9 @@ export interface ReviewInput {
    */
   intro?: string;
   /**
-   * Why the review didn't approve, apart from its findings (`renderHeld` in @lgtmoose/summary,
-   * NIC-1715): a sentence after the one that says what the review means. The summary comment
+   * A sentence after the one that says what the review means: why the review didn't approve,
+   * apart from its findings (`renderHeld` in @lgtmoose/summary, NIC-1715), or on an approval,
+   * the CI checks that failed on the head (`renderFailedChecks`, NIC-1716). The summary comment
    * is edited in place, so the review states its own reason.
    */
   held?: string;
@@ -58,7 +59,7 @@ export interface ReviewPayload {
   nitsLeftOut: number;
   /** The intro the body starts with, kept so a retry rebuilds the same body. */
   intro?: string;
-  /** The hold sentence, kept for the same reason. */
+  /** The hold or failed-checks sentence, kept for the same reason. */
   held?: string;
   /** The hidden marker at the end of the body, kept for the same reason. */
   marker?: string;

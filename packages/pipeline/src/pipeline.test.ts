@@ -322,6 +322,27 @@ describe("runReview", () => {
     expect(report.summary).toContain("CI output from test");
   });
 
+  // NIC-1716: a test can be flaky, so the approval stands, and its body names what failed.
+  it("approves with failed CI checks and names them, but not one still running", async () => {
+    const { deps: d } = deps({
+      findings: [],
+      ci: [
+        { name: "test", kind: "check", state: "failure", annotations: [] },
+        { name: "e2e", kind: "check", state: "in_progress", annotations: [] },
+        { name: "ci/legacy", kind: "status", state: "error", annotations: [] },
+      ],
+    });
+    const report = await runReview(d, OPTIONS);
+    expect(report.decision.event).toBe("APPROVE");
+    expect(report.held).toBe("Note: CI checks `test`, `ci/legacy` failed on this head.");
+    // Nothing failed: nothing to say.
+    const { deps: passed } = deps({
+      findings: [],
+      ci: [{ name: "e2e", kind: "check", state: "in_progress", annotations: [] }],
+    });
+    expect((await runReview(passed, OPTIONS)).held).toBeUndefined();
+  });
+
   it("sorts findings into inline, review body and dropped", async () => {
     // Line 3 is in the diff, but this quotes another line, so it goes in the body.
     const outside = finding({ evidence: "return sum;", title: "Return is unchecked" });

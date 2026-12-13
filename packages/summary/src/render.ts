@@ -248,6 +248,20 @@ function fullReviewWaitText(slug: string | undefined): string {
   return `Approval waits for a full review: a large PR is approved only after a full review of its head. LGTMoose queues one automatically unless reviews are paused; if none starts, ${command}`;
 }
 
+/**
+ * An approval's note on the CI checks that failed on its head (NIC-1716), for the review body:
+ * LGTMoose approves anyway, as a test can be flaky, and names them, the first `CI_SHOWN` and
+ * then how many more, so the sentence stays whole under the body's clip. Names come from the
+ * repository, so each is a code span. Undefined with none.
+ */
+export function renderFailedChecks(names: readonly string[]): string | undefined {
+  if (names.length === 0) return undefined;
+  const noun = names.length === 1 ? "check" : "checks";
+  const shown = names.slice(0, CI_SHOWN).map((name) => codeSpan(clip(name, 80)));
+  if (names.length > CI_SHOWN) shown.push(`and ${names.length - CI_SHOWN} more`);
+  return `Note: CI ${noun} ${shown.join(", ")} failed on this head.`;
+}
+
 /** What each hold says in the review body (`renderHeld`). */
 const HELD_TEXT: Record<HoldReason, string> = {
   incomplete: "the review of this commit is incomplete",
@@ -723,6 +737,11 @@ function renderFindings(
 interface Context {
   review: Map<string, string>;
   counts: Map<FileDiff, { added: number; removed: number }>;
+  /**
+   * The line counts' column: each file's whole change in the PR, which on an incremental run
+   * isn't the change since the last review, so the column says so there.
+   */
+  linesHeader: string;
 }
 
 function sumCounts(files: readonly FileDiff[], ctx: Context): { added: number; removed: number } {
@@ -771,35 +790,35 @@ function renderChanges(input: SummaryInput, ctx: Context, detail: Detail): strin
   const files = [...input.files].sort((a, b) => byPath(a.path, b.path));
   const totals = sumCounts(files, ctx);
   const lines = ["### Changes", "", changesLine(input, files.length, totals)];
-  if (!detail.fileTable || files.length === 0) return lines.join("\n");
+  const table = detail.fileTable && files.length > 0 ? fileTable(files, ctx, detail) : [];
+  if (table.length === 0) return lines.join("\n");
   // Collapsed, so the open findings below come first however many files changed. The HTML holds
   // only fixed text; the table follows a blank line, so it's Markdown and its escapes apply.
-  return [
-    ...lines,
-    "",
-    "<details>",
-    "<summary>Files</summary>",
-    ...fileTable(files, ctx, detail),
-    "",
-    "</details>",
-  ].join("\n");
+  return [...lines, "", "<details>", "<summary>Files</summary>", ...table, "", "</details>"].join(
+    "\n",
+  );
 }
 
-/** The per-file table as lines, grouped by folder past `GROUP_FILES_OVER` files. */
+/**
+ * The per-file table as lines, grouped by folder past `GROUP_FILES_OVER` files in more than one
+ * folder. A single folder's row would only repeat the line above the table, so its files are
+ * listed without one, and not at all when the per-file rows are cut. Empty: no table.
+ */
 function fileTable(files: readonly FileDiff[], ctx: Context, detail: Detail): string[] {
   const lines: string[] = [];
-  if (files.length <= GROUP_FILES_OVER) {
-    lines.push("", "| File | Status | Lines | Review |", "| --- | --- | --- | --- |");
-    for (const file of files) lines.push(fileRow(file, ctx));
-    return lines;
-  }
-
   const groups = new Map<string, FileDiff[]>();
   for (const file of files) {
     const key = groupOf(file.path);
     groups.set(key, [...(groups.get(key) ?? []), file]);
   }
-  lines.push("", "| Folder | Files | Lines |", "| --- | --- | --- |");
+  if (files.length <= GROUP_FILES_OVER || groups.size === 1) {
+    if (files.length > GROUP_FILES_OVER && !detail.fileRows) return lines;
+    lines.push("", `| File | Status | ${ctx.linesHeader} | Review |`, "| --- | --- | --- | --- |");
+    for (const file of files) lines.push(fileRow(file, ctx));
+    return lines;
+  }
+
+  lines.push("", `| Folder | Files | ${ctx.linesHeader} |`, "| --- | --- | --- |");
   for (const [key, members] of [...groups].sort(([a], [b]) => byPath(a, b))) {
     const sum = sumCounts(members, ctx);
     lines.push(`| ${folderText(key, true)} | ${members.length} | +${sum.added} −${sum.removed} |`);
@@ -812,7 +831,7 @@ function fileTable(files: readonly FileDiff[], ctx: Context, detail: Detail): st
       "",
       `#### ${folderText(key, false)} (${count(members.length, "file")})`,
       "",
-      "| File | Status | Lines | Review |",
+      `| File | Status | ${ctx.linesHeader} | Review |`,
       "| --- | --- | --- | --- |",
       ...members.map((file) => fileRow(file, ctx)),
     );
@@ -951,11 +970,13 @@ function compact(n: number): string {
 
 /**
  * An estimated cost to the cent; one under half a cent isn't shown as nothing. The `$` is
- * escaped: two on one line would otherwise read as GitHub math.
+ * escaped only when the line has another cost: two on one line would otherwise read as GitHub
+ * math, and one alone reads cleanly in raw text and email.
  */
-function estimate(usd: number): string {
-  if (usd > 0 && usd < 0.005) return "est. < \\$0.01";
-  return `est. \\$${usd.toFixed(2)}`;
+function estimate(usd: number, escapeDollar: boolean): string {
+  const dollar = escapeDollar ? "\\$" : "$";
+  if (usd > 0 && usd < 0.005) return `est. < ${dollar}0.01`;
+  return `est. ${dollar}${usd.toFixed(2)}`;
 }
 
 /** `120.0k in (100.0k cached)`: input with its cached part, when there was one. */
@@ -972,10 +993,11 @@ function inputTokens(entry: ProviderUsage): string {
  */
 function renderUsage(usage: readonly ProviderUsage[]): string | undefined {
   if (usage.length === 0) return undefined;
-  const parts = usage.slice(0, USAGE_LIMIT).map((entry) => {
+  const shown = usage.slice(0, USAGE_LIMIT);
+  const parts = shown.map((entry) => {
     const details = [
       `${inputTokens(entry)}, ${compact(entry.outputTokens)} out`,
-      estimate(entry.costUsd),
+      estimate(entry.costUsd, shown.length > 1),
     ];
     if (entry.authorCredential !== true) {
       details.push(entry.payer === undefined ? "payer unknown" : inline(clip(entry.payer, 50)));
@@ -1197,6 +1219,7 @@ export function renderSummary(input: SummaryInput, options: RenderOptions = {}):
   const ctx: Context = {
     review: reviewColumn(input),
     counts: new Map(input.files.map((file) => [file, lineCounts(file)])),
+    linesHeader: input.coverage?.kind === "incremental" ? "Lines in PR" : "Lines",
   };
   let last = "";
   for (const detail of DETAIL_LEVELS) {

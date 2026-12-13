@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   CI_LIMITS,
   ciRunsToRead,
+  failedCheckNames,
   linkExplainsCheck,
   presentCiEvidence,
   type RawCheckRun,
@@ -22,6 +23,27 @@ const finding = {
 function run(name: string, conclusion: string, id = 1): RawCheckRun {
   return { id, name, status: "completed", conclusion };
 }
+
+describe("failedCheckNames (NIC-1716)", () => {
+  it("names checks and statuses that failed, not a required check still pending or cancelled", () => {
+    const signal = (name: string, kind: "check" | "status", state: string) => ({
+      name,
+      kind,
+      state,
+      annotations: [],
+    });
+    expect(
+      failedCheckNames([
+        signal("test", "check", "failure"),
+        signal("slow", "check", "timed_out"),
+        signal("e2e", "check", "in_progress"),
+        signal("old", "check", "cancelled"),
+        signal("ci/legacy", "status", "error"),
+        signal("ci/wait", "status", "pending"),
+      ]),
+    ).toEqual(["test", "slow", "ci/legacy"]);
+  });
+});
 
 describe("CI evidence (NIC-1240)", () => {
   it("keeps failed checks and a required check that has not passed, and skips the rest", () => {

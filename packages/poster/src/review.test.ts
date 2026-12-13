@@ -278,6 +278,21 @@ describe("buildReview", () => {
     );
   });
 
+  // NIC-1716: an approval keeps its meaning and names the CI checks that failed under it.
+  it("puts an approval's failed-checks note after the sentence that says what it means", () => {
+    const body = reviewBody(
+      "APPROVE",
+      [],
+      0,
+      "**Approved**",
+      0,
+      "Note: CI check `test` failed on this head.",
+    );
+    expect(body).toBe(
+      "**Approved**\n\nLGTMoose found nothing that needs changing. Note: CI check `test` failed on this head.",
+    );
+  });
+
   it("groups the body's findings by file, most severe first (NIC-1640)", () => {
     const body = reviewBody(
       "COMMENT",
