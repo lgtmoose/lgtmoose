@@ -42,6 +42,8 @@ export async function pauseDatabase(
   pausedBy: string,
 ): Promise<boolean> {
   const pool = new pg.Pool({ ...connection, max: 1 });
+  // An idle client that drops would otherwise crash the function after the pause is written.
+  pool.on("error", (error) => console.warn("coworker: pause connection error", error.message));
   try {
     return await createPauseSwitch(pool).pause(pausedBy);
   } finally {
@@ -115,7 +117,8 @@ async function migrateOnDeploy(
     event.OldResourceProperties.databaseEndpoint !== event.ResourceProperties.databaseEndpoint;
   if (typeof snapshot === "string" && snapshot !== "" && newDatabase) {
     const paused = await deps.pause(connection, `restore:${snapshot}`);
-    // The only record of it: a deploy step posts nothing to the alert channel.
+    // The only record of whether the deploy paused or kept a pause: it posts nothing to the
+    // alert channel.
     console.log(
       paused
         ? "coworker: paused the database restored from a snapshot"

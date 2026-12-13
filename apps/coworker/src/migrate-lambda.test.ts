@@ -98,18 +98,26 @@ describe("the coworker's migration handler", () => {
 
   it("logs a pause the restored database already held, and keeps it (NIC-1739)", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const d = deps();
-    d.pause.mockResolvedValueOnce(false);
-    await run(event("Create", { restoredFromSnapshot: "s", databaseEndpoint: "new" }), d);
-    expect(log).toHaveBeenCalledWith(
-      "coworker: the database restored from a snapshot was already paused; kept that pause",
-      { snapshot: "s" },
-    );
-    log.mockRestore();
+    try {
+      const d = deps();
+      d.pause.mockResolvedValueOnce(false);
+      await run(event("Create", { restoredFromSnapshot: "s", databaseEndpoint: "new" }), d);
+      expect(log).toHaveBeenCalledWith(
+        "coworker: the database restored from a snapshot was already paused; kept that pause",
+        { snapshot: "s" },
+      );
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it.each([
     ["a deploy without a restore", { databaseEndpoint: "new" }, { databaseEndpoint: "old" }],
+    [
+      "the first deploy after this change on a database restored before it",
+      { restoredFromSnapshot: "coworker-restore-2026-12-12-0930", databaseEndpoint: "same" },
+      { databaseEndpoint: "same" },
+    ],
     [
       "a later deploy on the same restored database",
       { restoredFromSnapshot: "coworker-restore-2026-12-12-0930", databaseEndpoint: "same" },
