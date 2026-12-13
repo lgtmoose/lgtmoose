@@ -1518,13 +1518,14 @@ describe("post", () => {
     const result = await post(h.deps, RUN_ID, { running: async () => running });
     expect(result).toMatchObject({ posted: false });
     // Only the check run it showed in progress, closed (NIC-1755): skipped only when the head
-    // moved on or the PR closed, never for a run stopped on the PR's head.
+    // moved on. Stopped on the PR's head, or on a PR closed there (it can be reopened as it is),
+    // it doesn't pass a required check.
     expect(shadowed(h).map((key) => key.replace(/^.*\/\d{3}-/, ""))).toEqual([
       "check-run-start.json",
       "check-run-close.json",
     ]);
     expect(shadowRecords(h.objects, "check-run-close")).toMatchObject([
-      running
+      "head" in change
         ? { conclusion: "skipped", title: "Superseded", external_id: RUN_ID }
         : { conclusion: "action_required", title: "Stopped", external_id: RUN_ID },
     ]);
@@ -9599,6 +9600,20 @@ describe("the check run while a review runs (NIC-1755)", () => {
       expect(await post(h.deps, prepared.runId)).toMatchObject({ posted: false });
       expect(runs).toMatchObject([{ conclusion: "skipped", output: { title: "Superseded" } }]);
       ends.superseded = runs;
+    }
+
+    // The PR closed during post on an unchanged head: it can be reopened as it is, so the check
+    // run doesn't pass, on a head with no earlier result.
+    {
+      const setup: Setup = {};
+      const h = harness(setup);
+      const { runs } = liveCheckRuns(h);
+      const prepared = await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      h.objects.set(runKeys(prepared.runId).batchOutput(0), JSON.stringify(output()));
+      setup.state = "closed";
+      expect(await post(h.deps, prepared.runId)).toMatchObject({ posted: false });
+      expect(runs).toMatchObject([{ conclusion: "action_required", output: { title: "Stopped" } }]);
+      ends.closed = runs;
     }
 
     // Failed: the failure path completes it, short of passing a required check.

@@ -350,8 +350,9 @@ export interface PostOutput {
    */
   posted: boolean;
   /**
-   * Why `posted` is false, for a run that no longer counts (NIC-1755): the PR's head moved on or
-   * it closed (`head_moved`), or its execution was stopped on the PR's head (`stopped`). Left out
+   * Why `posted` is false, for a run that no longer counts (NIC-1755): the PR's head moved on
+   * (`head_moved`), or the run stopped counting on the PR's head: its execution was stopped or
+   * the PR closed (`stopped`). Left out
    * for a run that only answered.
    */
   stale?: "head_moved" | "stopped";
@@ -2077,7 +2078,7 @@ export async function post(
   const output = await postRun(deps, runId, options);
   // The run's check run, if this run didn't write its decision there (NIC-1755): stale, stopped,
   // covered by another run's review, or one that posts no decision (it only answered). Skipped
-  // only when the PR's head moved on or it closed.
+  // only when the PR's head moved on: a PR closed on this head may be reopened as it is.
   let end: CheckRunEnd = "no_decision";
   if (output.stale === "head_moved") end = "superseded";
   else if (output.stale === "stopped") end = "stopped";
@@ -2817,7 +2818,7 @@ async function postRun(
     return {
       runId,
       posted: false,
-      stale: staleReason(latest, pr.headSha) === undefined ? "stopped" : "head_moved",
+      stale: latest.headSha === pr.headSha ? "stopped" : "head_moved",
       event: report.decision.event,
       complete: false,
       findings,
