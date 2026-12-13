@@ -10,12 +10,14 @@ A restore builds a new database from a snapshot. The stack then moves every func
 
 In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch. No new turn starts until an admin runs `/coworker resume`. Wait `coworker.caps.maxSeconds` plus a minute, so no turn is still running.
 
+The pause is a row in the database, so the restored database has the snapshot's pause, usually none. Step 6 pauses again.
+
 ## 2. Find the database
 
-The deploy's AWS profile and region need `cloudformation:DescribeStackResources`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots`, `rds:ModifyDBInstance`, `rds:CreateDBSnapshot`, `rds:RestoreDBInstanceToPointInTime` and `rds:DeleteDBInstance`.
+The deploy's AWS profile and region need `cloudformation:ListStackResources`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots`, `rds:ModifyDBInstance`, `rds:CreateDBSnapshot`, `rds:CopyDBSnapshot`, `rds:RestoreDBInstanceToPointInTime` and `rds:DeleteDBInstance`.
 
 ```bash
-aws cloudformation describe-stack-resources --stack-name Lgtmoose-Coworker --query "StackResources[?ResourceType=='AWS::RDS::DBInstance'].PhysicalResourceId" --output text
+aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query "StackResourceSummaries[?ResourceType=='AWS::RDS::DBInstance'].PhysicalResourceId" --output text
 ```
 
 That prints the instance's identifier. Later steps call it `<instance>`. Its subnet group, which later steps call `<subnet group>`:
@@ -29,8 +31,16 @@ aws rds describe-db-instances --db-instance-identifier <instance> --query "DBIns
 Each daily backup is a snapshot named `rds:<instance>-<date>`:
 
 ```bash
-aws rds describe-db-snapshots --db-instance-identifier <instance> --snapshot-type automated --query "DBSnapshots[].[DBSnapshotIdentifier,SnapshotCreateTime]" --output table
+aws rds describe-db-snapshots --db-instance-identifier <instance> --snapshot-type automated --query "DBSnapshots[].[DBSnapshotIdentifier,SnapshotCreateTime,AllocatedStorage]" --output table
 ```
+
+The deploy deletes the current database and, with it, these daily backups. Copy the one you pick to a snapshot of your own, and restore from the copy:
+
+```bash
+aws rds copy-db-snapshot --source-db-snapshot-identifier rds:<instance>-<date> --target-db-snapshot-identifier coworker-restore-<date>
+```
+
+The stack builds the new database with 20 GiB of storage. A snapshot whose `AllocatedStorage` is larger can't be restored this way: the deploy fails and rolls back, and the current database stays.
 
 To restore a time between two backups, make a snapshot at that time:
 
@@ -52,7 +62,7 @@ To restore a time between two backups, make a snapshot at that time:
    aws rds delete-db-instance --db-instance-identifier coworker-restore-source --skip-final-snapshot
    ```
 
-A snapshot you make never expires: delete it after step 6 (see [After the restore](#after-the-restore)).
+A snapshot you copy or make never expires: delete it after step 6 (see [After the restore](#after-the-restore)).
 
 ## 4. Let CloudFormation delete the current database
 
@@ -62,7 +72,13 @@ The database has deletion protection. Turn it off, or CloudFormation can't delet
 aws rds modify-db-instance --db-instance-identifier <instance> --no-deletion-protection --apply-immediately
 ```
 
-The new database has deletion protection from the start.
+The new database has deletion protection from the start. If the deploy fails, CloudFormation rolls back and keeps the current database: turn its deletion protection back on.
+
+```bash
+aws rds modify-db-instance --db-instance-identifier <instance> --deletion-protection --apply-immediately
+```
+
+If the rollback itself fails because it can't delete the new database, turn off the new database's deletion protection, then run `aws cloudformation continue-update-rollback --stack-name Lgtmoose-Coworker`.
 
 ## 5. Deploy with the snapshot
 
@@ -71,7 +87,7 @@ Set the snapshot's identifier, or its ARN, in `lgtmoose.config.ts`:
 ```ts
 coworker: {
   // ...
-  restoreFromSnapshot: "rds:<instance>-<date>",
+  restoreFromSnapshot: "coworker-restore-<date>",
 },
 ```
 
@@ -82,22 +98,24 @@ Run `lgtmoose deploy`. CloudFormation then:
 3. moves every function to the new database's secret and address;
 4. deletes the old database, keeping a final snapshot of it.
 
-Keep `restoreFromSnapshot` set. Changing it to another snapshot restores again. Removing it replaces the database with an empty one. Either way, turn off deletion protection first, as in step 4.
+Keep `restoreFromSnapshot` set, exactly as written: the stack names the database after the text, so the same snapshot written as an ARN restores again. Changing it to another snapshot restores again. Removing it replaces the database with an empty one. Either way, turn off deletion protection first, as in step 4.
 
 ## 6. Check and resume
 
-1. An admin runs `/coworker spend`. The month's spend should match the snapshot's time.
-2. The admin runs `/coworker resume` and asks the coworker one question. An answer means the worker reads the new database.
-3. Check that the coworker's alarms are quiet: its functions' error alarms and the dead-letter alarm.
+1. An admin runs `/coworker pause` again, so no turn starts before the checks are done.
+2. The admin runs `/coworker spend`. The month's spend should match the snapshot's time.
+3. The admin runs `/coworker resume` and asks the coworker one question. An answer means the worker reads the new database.
+4. Check that the coworker's alarms are quiet: its functions' error alarms and the dead-letter alarm.
 
 ## After the restore
 
 - **Forgets.** The snapshot holds everything deleted after it was taken. Rows `/coworker forget` deleted after that time are back, and so are rows the daily prune deleted, until its next run. Run each forget made since the snapshot's time again.
+- **Settings.** Channel settings, such as which channels the coworker answers in and their pauses, are as they were at the snapshot's time. Make each change since then again.
 - **Turns.** Turns queued after the snapshot's time aren't in the new database. Slack has their messages; ask the people to ask again.
 - **Old copies.** These stay until you delete them:
   - the old database's final snapshot, which `aws rds describe-db-snapshots --db-instance-identifier <instance> --snapshot-type manual` lists;
   - the old database's secret, which the final snapshot's `lgtmoose:credentials-secret` tag names;
-  - a snapshot you made in step 3.
+  - the snapshot you copied or made in step 3.
 
   Each holds the rows as they were, so forgets don't reach them. Delete them once the restore checks out.
 
