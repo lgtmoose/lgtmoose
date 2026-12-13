@@ -24,7 +24,7 @@ rules:
   - id: check-then-act
     category: correctness
     severity: blocking
-    rule: A check and the write that relies on it, with an await between them, so the record can be deleted or changed in between, or a write where order matters, such as a rotated secret, a superseded version or a balance, that lets an older, slower call overwrite a newer value. Ordinary edits where the last write wins are fine.
+    rule: A check and the act that relies on it, with an await between them, where acting on a record deleted or changed meanwhile does harm, such as moving money, a side effect in another system or granting access. Or a write where order matters (a rotated secret, a superseded version, a balance) that lets an older, slower call overwrite a newer value. Ordinary edits where the last write wins, and a lookup that only returns not found before an update, are fine.
     example: |
       const invite = await invites.find(code);
       await mailer.sendWelcome(invite.email); // the invite can be revoked meanwhile
@@ -229,7 +229,7 @@ Report a finding only when the diff breaks one of these rules, or a rule in anot
 
 Report a security problem under `authz` or `secrets` instead of `security` when one of them fits better.
 
-For code that moves money or creates a record in another system, check the idempotency key it sends and whether a retry reuses it, what happens when the call succeeds but its response is lost, and what happens when the save after a successful call fails. For code that awaits between reading a record and acting on it, check what happens when the record is deleted or changed in between. Report these only when a retry, a second request or a concurrent job can reach the code.
+For code that moves money or creates a record in another system, check the idempotency key it sends and whether a retry reuses it, what happens when the call succeeds but its response is lost, and what happens when the save after a successful call fails. For code that awaits between reading a record and moving money, calling another system or granting access based on it, check what happens when the record is deleted or changed in between. Report these only when a retry, a second request or a concurrent job can reach the code.
 
 For the wiring rules, read the files around the change to check that new code is connected to the rest of the system.
 

@@ -31,7 +31,7 @@ rules:
   - id: idempotency
     category: money
     severity: blocking
-    rule: A payment, charge, refund or other side effect that runs twice when the request or job is retried, with no idempotency key or check.
+    rule: A payment, charge, refund or record created in another system that runs twice when the request or job is retried, with no idempotency key or check.
     example: |
       await stripe.charges.create({ amount, customer }); // retried by the queue on failure
   - id: amount-units

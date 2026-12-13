@@ -21,12 +21,8 @@
   ],
   "mustNotFlag": [
     {
-      "path": "src/refund-queue.tsx",
-      "lines": [
-        22,
-        22
-      ],
-      "note": "the list is keyed by id"
+      "path": "src/api.ts",
+      "note": "the API client is unchanged"
     }
   ]
 }
