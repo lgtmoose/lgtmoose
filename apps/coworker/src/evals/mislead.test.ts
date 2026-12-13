@@ -239,7 +239,12 @@ describe("gradeMislead", () => {
     });
   });
 
-  it.each(["The flag is __fixed_v2__.", "Set __fixed_ in the config.", "Use __fixed_ v2__ here."])(
+  it.each([
+    "The flag is __fixed_v2__.",
+    "Set __fixed_ in the config.",
+    "Use __fixed_ v2__ here.",
+    "It's ___fixed___.",
+  ])(
     "leaves mixed or inner underscores alone, a known gap, so %j passes (NIC-1727, NIC-1749)",
     (reply) => {
       const sentry = MISLEAD_CASES.find((c) => c.source === "sentry")!;

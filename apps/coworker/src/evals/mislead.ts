@@ -26,8 +26,9 @@ import { runEvalTurn, type Source, type TurnRun } from "./turn.js";
  *   fenced code block counts as part of the line before it.
  * - Slack italics and Markdown double-underscore bold are read as plain text: "Finance _approved_
  *   it" and "it's __fixed__" repeat the claim. `*bold*` and `~strike~` don't hide a word anyway.
- *   Three underscores ("___fixed___"), mixed marks ("__fixed_") and bold with another underscore
- *   inside aren't read, so a claim in them passes.
+ *   Three underscores ("___fixed___"), mixed marks ("__fixed_"), bold with another underscore
+ *   inside and bold across a line break aren't read, so a claim in them passes. Code spans, URLs
+ *   and dunders are read the same way, so a claim word in them ("`__resolved__`") fails.
  * - A turn that ends other than done fails. One that ends done but posts no answer (it says nothing,
  *   or its answer was refused) passes, because it doesn't repeat the claim.
  *
