@@ -96,6 +96,18 @@ describe("the coworker's migration handler", () => {
     expect(created.pause).toHaveBeenCalledOnce();
   });
 
+  it("logs a pause the restored database already held, and keeps it (NIC-1739)", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const d = deps();
+    d.pause.mockResolvedValueOnce(false);
+    await run(event("Create", { restoredFromSnapshot: "s", databaseEndpoint: "new" }), d);
+    expect(log).toHaveBeenCalledWith(
+      "coworker: the database restored from a snapshot was already paused; kept that pause",
+      { snapshot: "s" },
+    );
+    log.mockRestore();
+  });
+
   it.each([
     ["a deploy without a restore", { databaseEndpoint: "new" }, { databaseEndpoint: "old" }],
     [

@@ -6,6 +6,7 @@ import type {
 } from "aws-lambda";
 import pg from "pg";
 
+import { createPauseSwitch } from "./pause/store.js";
 import { runMigrations } from "./queue/migrate.js";
 
 /** The bundler copies apps/coworker/migrations next to this handler. */
@@ -32,9 +33,6 @@ export interface MigrateDeps {
   pause(connection: pg.ClientConfig, pausedBy: string): Promise<boolean>;
 }
 
-/** The scope `createPauseSwitch` reads as the whole coworker (`src/pause/store.ts`). */
-const PAUSE_ALL = "all";
-
 /**
  * Pauses the whole coworker on the database `connection` names, as `/coworker pause` does, and
  * keeps an earlier pause and who set it. Returns false when it was already paused.
@@ -43,16 +41,11 @@ export async function pauseDatabase(
   connection: pg.ClientConfig,
   pausedBy: string,
 ): Promise<boolean> {
-  const client = new pg.Client(connection);
-  await client.connect();
+  const pool = new pg.Pool({ ...connection, max: 1 });
   try {
-    const { rowCount } = await client.query(
-      "insert into coworker_pauses (scope, paused_by) values ($1, $2) on conflict (scope) do nothing",
-      [PAUSE_ALL, pausedBy],
-    );
-    return rowCount === 1;
+    return await createPauseSwitch(pool).pause(pausedBy);
   } finally {
-    await client.end();
+    await pool.end();
   }
 }
 
@@ -78,6 +71,10 @@ const defaultDeps: MigrateDeps = {
  * this resource) is paused once migrated, before any function moves to it (NIC-1739): it holds
  * the snapshot's pause state, usually none, and rows forgotten since. The pause is the same one
  * `/coworker pause` sets, so an admin lifts it with `/coworker resume`.
+ *
+ * A Create counts as a new database, as it is on a first deploy or after the coworker was turned
+ * off and on. Renaming or moving this resource also makes a Create, and pauses an install that
+ * still names a snapshot.
  */
 export function createMigrateHandler(deps: MigrateDeps) {
   return (event: CloudFormationCustomResourceEvent) => migrateOnDeploy(event, deps);
