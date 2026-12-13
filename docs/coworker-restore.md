@@ -21,7 +21,7 @@ The coworker's logs keep a week on the lean profile and a month otherwise, whate
 
 ## 2. Find the database
 
-On top of what `lgtmoose deploy` needs, the AWS profile and region need `cloudformation:ListStackResources`, `cloudformation:DescribeStackEvents`, `logs:FilterLogEvents`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots`, `rds:ModifyDBInstance`, `rds:CreateDBSnapshot`, `rds:CopyDBSnapshot`, `rds:RestoreDBInstanceToPointInTime`, `rds:DeleteDBInstance`, `rds:DeleteDBSnapshot` and `secretsmanager:DeleteSecret`.
+On top of what `lgtmoose deploy` needs, the AWS profile and region need `cloudformation:ListStackResources`, `cloudformation:DescribeStackEvents`, `logs:FilterLogEvents`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots`, `rds:ModifyDBInstance`, `rds:CreateDBSnapshot`, `rds:CopyDBSnapshot`, `rds:RestoreDBInstanceToPointInTime`, `rds:DeleteDBInstance`, `rds:DeleteDBSnapshot`, `rds:DeleteDBSubnetGroup` and `secretsmanager:DeleteSecret`.
 
 ```bash
 aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query "StackResourceSummaries[?ResourceType=='AWS::RDS::DBInstance'].PhysicalResourceId" --output text
@@ -70,7 +70,10 @@ To restore a time between two backups, make a snapshot at that time:
 
    ```bash
    aws rds delete-db-instance --db-instance-identifier coworker-restore-source --skip-final-snapshot
+   aws rds wait db-instance-deleted --db-instance-identifier coworker-restore-source
    ```
+
+   Wait until it's gone before step 5: while it uses the database's subnet group, the deploy can't delete that group, and leaves it outside the stack.
 
 A snapshot you copy or make never expires: delete it after step 6 (see [After the restore](#after-the-restore)).
 
@@ -102,6 +105,8 @@ aws rds describe-db-instances --db-instance-identifier <leftover> --query "DBIns
 
 Turn off the leftover's deletion protection as above, delete it with `aws rds delete-db-instance --db-instance-identifier <leftover> --skip-final-snapshot`, and then delete that secret.
 
+A deploy that fails before the new database exists, for example on a mistyped snapshot name, leaves only its secret: one whose name starts with `RestoredDatabase` that no database's `lgtmoose:credentials-secret` tag names. Delete it.
+
 ## 5. Deploy with the snapshot
 
 Set the snapshot's identifier, or its ARN, in `lgtmoose.config.ts`:
@@ -125,8 +130,8 @@ Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it nam
 ## 6. Check and resume
 
 1. An admin runs `/coworker pause` again, so no turn starts before the checks are done.
-2. Check that the old database is gone: `aws rds describe-db-instances --db-instance-identifier <instance>` should say it isn't found. If it still runs, its deletion protection was on, and the deploy left it outside the stack: turn the protection off as in step 4, delete it with `aws rds delete-db-instance --db-instance-identifier <instance> --final-db-snapshot-identifier coworker-old-<date>`, and treat that snapshot as its final snapshot below.
-3. The admin runs `/coworker spend`. The month's spend should match the snapshot's time.
+2. Check that the old database is gone: `aws rds describe-db-instances --db-instance-identifier <instance>` should say it isn't found. If it still runs, its deletion protection was on, and the deploy left it outside the stack: turn the protection off as in step 4, delete it with `aws rds delete-db-instance --db-instance-identifier <instance> --final-db-snapshot-identifier coworker-old-<date>`, and treat that snapshot as its final snapshot below. Once it's gone, delete the subnet group it used, which the deploy couldn't: `aws rds delete-db-subnet-group --db-subnet-group-name <subnet group>`.
+3. The admin runs `/coworker spend`. The month's spend should match the snapshot's time, plus any turns the coworker answered between the deploy and the pause.
 4. While paused, the admin runs again each forget, and each channel setting change, made since the snapshot's time (see [After the restore](#after-the-restore)).
 5. The admin runs `/coworker resume` and asks the coworker one question. An answer means the worker reads the new database.
 6. Check that the coworker's alarms are quiet: its functions' error alarms and the dead-letter alarm. While the deploy moves the functions, one that starts in between can fail to read the old secret, so an alarm raised during the deploy can be from that; one raised after it is not.
@@ -137,7 +142,7 @@ Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it nam
 - **Settings.** Channel settings, such as which channels the coworker answers in and their pauses, are as they were at the snapshot's time. Make each change since then again, in step 6, from the lines saved in step 1 and any the logs gained since. A channel the snapshot recorded as private pauses on its next question once it's public. One the snapshot has no record of, such as a channel turned on after it, doesn't: replaying `/coworker on` there forgets it was private. Ask who made channels public since the snapshot's time. In each one the coworker answers in, run `/coworker off`, and turn it back on (`/coworker on`, then `/coworker allow`) only once an admin decides it may answer there.
 - **Turns.** Turns queued after the snapshot's time aren't in the new database. Slack has their messages; ask the people to ask again. Turns that were waiting or running at the snapshot's time are back, though most were answered after it: the coworker answers them again, late, and records their spend again, or posts its paused notice in their threads while paused.
 - **Notices and alerts.** People who got the privacy notice after the snapshot's time get it again with their next answer, and spend alerts sent since then can be sent again.
-- **Spend.** Spend recorded after the snapshot's time is gone, so the month's spend that `coworker.monthlyCapUsd` checks is too low by that much. Lower the cap by it for the rest of the month.
+- **Spend.** Spend recorded after the snapshot's time is gone, so the month's spend that `coworker.monthlyCapUsd` checks is too low by that much. Lower the cap by it for the rest of the month, and raise it back with a deploy when the next month starts. If the snapshot is from an earlier month, the amount lost is everything spent this month before the restore.
 - **Old copies.** These stay until you delete them:
   - the old database's final snapshot: of the snapshots this lists, the one created during the deploy, which isn't the one `restoreFromSnapshot` names:
 
