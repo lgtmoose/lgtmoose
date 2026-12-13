@@ -357,7 +357,7 @@ export function drizzleReconcileStore(
         // a row is recorded (deferred by the pooled queue, or refused as `blocked` behind a
         // review running at the head), the head is still listed and queued again each sweep.
         // The execution is named after the head's delivery ID, under the state machine's ARN.
-        const started = await tx
+        const recorded = await tx
           .select({ executionArn: dispatchedExecutions.executionArn })
           .from(dispatchedExecutions)
           .where(
@@ -381,7 +381,7 @@ export function drizzleReconcileStore(
             row.headSha,
             fullForApprovalDeliveryId(repo, row.number, row.headSha),
           );
-          return started.some((execution) => execution.executionArn.endsWith(`:${name}`));
+          return recorded.some((execution) => execution.executionArn.endsWith(`:${name}`));
         };
         return new Map(
           unread.filter((row) => !queued(row)).map((row) => [row.number, row.headSha]),

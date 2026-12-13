@@ -35,8 +35,9 @@ import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
  *   `full_review_required` (a large PR whose head no full review has read, NIC-1643), with no
  *   first or full run at that head, of any status, and no execution recorded for the full review
  *   queued for that head before (NIC-1685): a full review of the head is queued
- *   (`fullForApproval`, NIC-1659), once per head, at most `MAX_FULL_REVIEWS_QUEUED` per
- *   reconcile, and only for a PR updated within the lookback window. Not on a paused PR. It
+ *   (`fullForApproval`, NIC-1659), each sweep until the dispatcher records its execution, at
+ *   most `MAX_FULL_REVIEWS_QUEUED` per reconcile, and only for a PR updated within the lookback
+ *   window. Not on a paused PR. It
  *   isn't anyone asking: it lifts no spend cap and doesn't start the automatic-review count
  *   over. One that waits for CI, is turned away or fails isn't resumed or queued again for that
  *   head: a person comments `full review`.
