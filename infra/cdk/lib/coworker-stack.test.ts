@@ -396,8 +396,9 @@ describe("the coworker stack", () => {
         MasterUserPassword: expect.anything(),
       },
     });
-    // The snapshot holds the database's name; a restore can't set it.
+    // The snapshot holds the database's name and its encryption; a restore sets neither.
     expect(instances[id]!.Properties.DBName).toBeUndefined();
+    expect(instances[id]!.Properties.StorageEncrypted).toBeUndefined();
     // A new password, in a new secret, which the functions and the migrations read.
     expect(JSON.stringify(instances[id]!.Properties.MasterUserPassword)).toContain(
       "RestoredDatabase",
