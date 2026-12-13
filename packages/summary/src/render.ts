@@ -7,6 +7,7 @@ import {
   type Finding,
   type FindingBlocker,
   type FindingCounts,
+  type HoldReason,
   type Severity,
   type VerifyPlan,
   type Walkthrough,
@@ -245,6 +246,33 @@ function fullReviewWaitText(slug: string | undefined): string {
       ? `comment \`@${slug} full review\`.`
       : "ask for a full review.";
   return `Approval waits for a full review: a large PR is approved only after a full review of its head. LGTMoose queues one automatically unless reviews are paused; if none starts, ${command}`;
+}
+
+/** What each hold says in the review body (`renderHeld`). */
+const HELD_TEXT: Record<HoldReason, string> = {
+  incomplete: "the review of this commit is incomplete",
+  prompt_injection: "a prompt-injection attempt was flagged",
+  approve_disabled: "approvals are turned off (`gate.approve: false`)",
+  full_review_required: "a large PR is approved only after a full review of its head",
+};
+
+/**
+ * Why a review didn't approve, apart from its findings, for the review body (NIC-1715): one
+ * sentence naming each hold, and for a full-review hold, the command that starts one. The
+ * summary is edited in place, so the review carries its own reason. Undefined with no hold.
+ */
+export function renderHeld(
+  holds: readonly HoldReason[],
+  slug: string | undefined,
+): string | undefined {
+  if (holds.length === 0) return undefined;
+  const sentence = `Approval is held: ${holds.map((hold) => HELD_TEXT[hold]).join("; ")}.`;
+  if (!holds.includes("full_review_required")) return sentence;
+  const command =
+    slug !== undefined && SLUG.test(slug)
+      ? `comment \`@${slug} full review\``
+      : "ask for a full review";
+  return `${sentence} LGTMoose queues one automatically unless reviews are paused; if none starts, ${command}.`;
 }
 
 /** The most learning IDs listed in the summary; the rest are counted. */

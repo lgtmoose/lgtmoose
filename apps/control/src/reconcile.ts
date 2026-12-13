@@ -33,12 +33,15 @@ import { startBootstraps, type BootstrapStarter } from "./bootstrap-start.js";
  *   starting from a random author each time, so none waits behind the same first ones forever.
  * - Its head's newest run is a succeeded one whose only hold (`approve_disabled` aside) is
  *   `full_review_required` (a large PR whose head no full review has read, NIC-1643), with no
- *   first or full run at that head, of any status: a full review of the head is queued (`fullForApproval`, NIC-1659), once per head, at
+ *   first or full run at that head, of any status, and no execution recorded for the full review
+ *   queued for that head before (NIC-1685): a full review of the head is queued
+ *   (`fullForApproval`, NIC-1659), each sweep until the dispatcher records its execution, at
  *   most `MAX_FULL_REVIEWS_QUEUED` per reconcile, and only for a PR updated within the lookback
- *   window. Not on a paused PR. It isn't anyone asking: it lifts no spend cap and doesn't start
- *   the automatic-review count over. One that waits for CI runs when a check suite or commit
- *   status webhook says CI passed (NIC-1684); the reconciler doesn't check that wait again. One
- *   turned away or failed isn't queued again for that head: a person comments `full review`.
+ *   window. Not on a paused PR. It
+ *   isn't anyone asking: it lifts no spend cap and doesn't start the automatic-review count
+ *   over. One that waits for CI runs when a check suite or commit status webhook says CI passed
+ *   (NIC-1684); the reconciler doesn't check that wait again. One turned away or failed isn't
+ *   queued again for that head: a person comments `full review`.
  * - A human comment newer than the comments the PR's record has been through (`commentsThrough`)
  *   is queued as a comment job. Until comment handling arrives (M5) nothing records that time,
  *   so nothing is queued for comments.
@@ -184,8 +187,10 @@ export interface ReconcileStore {
    * head (NIC-1659), by number: that head. A PR is one when its newest run, of any status, is a
    * succeeded one whose decision's holds are exactly `full_review_required` (`approve_disabled`
    * aside, which `gate.approve: false` adds to every decision), no run at that head is a first or
-   * full review (of any status: one that failed or a spend cap stopped counts), and automatic
-   * reviews aren't paused on it. Optional: without it, none is queued.
+   * full review (of any status: one that failed or a spend cap stopped counts), the dispatcher
+   * recorded no execution for the full review queued for that head (`fullForApprovalDeliveryId`,
+   * whatever became of it: one turned away or failed before it planned still counts, NIC-1685),
+   * and automatic reviews aren't paused on it. Optional: without it, none is queued.
    */
   heldForFullReview?(repo: string, numbers: readonly number[]): Promise<Map<number, string>>;
   /**
@@ -394,6 +399,15 @@ const sameLabel = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
  */
 export function reconcileDeliveryId(key: string): string {
   return `reconcile-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
+}
+
+/**
+ * The delivery ID of the full review the reconciler queues for a head the approval gate holds
+ * (`fullForApproval`, NIC-1659): the same for every sweep, so the dispatcher names its execution
+ * after the head, and the reconciler finds it there (`heldForFullReview`).
+ */
+export function fullForApprovalDeliveryId(repo: string, number: number, headSha: string): string {
+  return reconcileDeliveryId(`${repo.toLowerCase()}#${number}@${headSha}:full_for_approval`);
 }
 
 /** Whether the PR's status labels are anything but exactly `target` (by name, ignoring case). */
@@ -864,8 +878,13 @@ async function queueReview(
  * or failed, it isn't queued again. Its
  * delivery ID names the head, so the queue drops a copy within its window and the dispatcher
  * names its execution after it: one full review per head, whatever becomes of it. Once
- * its run starts, it's the head's newest run, so the head is held no more. Not when the repo's
- * setting is 0 now (at the PR's base), and only within the lookback window, like a missed head.
+ * the dispatcher records its execution, the head isn't queued one again, even when its run ends
+ * before it plans (turned away, or failed while cloning) and a later run at the head is held
+ * (NIC-1685). Until then (deferred by the pooled queue, or `blocked` behind a review running at
+ * the head) it's queued again each sweep, and each copy starts no second review: the queued entry
+ * absorbs it; or it's admitted and starts the one review itself, and the queued entry then starts
+ * nothing; or the dispatcher drops it as a duplicate (`blocked`). Not when the repo's setting is
+ * 0 now (at the PR's base), and only within the lookback window, like a missed head.
  * At most `MAX_FULL_REVIEWS_QUEUED` per reconcile; the rest wait for the next.
  */
 async function queueFullForApproval(context: RepoContext, pull: OpenPull): Promise<void> {
@@ -877,9 +896,7 @@ async function queueFullForApproval(context: RepoContext, pull: OpenPull): Promi
     const settings = await github.reviewSettings(repo, pull.baseSha);
     if ((settings.full_before_approval_lines ?? 0) === 0) return;
   }
-  const deliveryId = reconcileDeliveryId(
-    `${repo.toLowerCase()}#${pull.number}@${pull.headSha}:full_for_approval`,
-  );
+  const deliveryId = fullForApprovalDeliveryId(repo, pull.number, pull.headSha);
   await deps.queue.send(
     {
       ...jobBase(context, pull),

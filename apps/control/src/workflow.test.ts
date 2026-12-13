@@ -5082,9 +5082,10 @@ describe("later runs", { timeout: 30_000 }, () => {
       open = 1;
       const failed = await prepare(h.deps, decide(), exec(2), SETTINGS);
       expect(failed).toMatchObject({ superseded: false, batches: [] });
+      // Its event isn't the PR's last review's (NIC-1715): it posts the request for changes.
       expect(await post(h.deps, failed.runId)).toMatchObject({
         event: "REQUEST_CHANGES",
-        reviewed: false,
+        reviewed: true,
       });
       expect(checks(h)).toEqual(["success", "failure"]);
       expect(h.runs.pr.statusLabel).toBeDefined();
@@ -5097,10 +5098,15 @@ describe("later runs", { timeout: 30_000 }, () => {
       open = 0;
       const passed = await prepare(h.deps, decide(), exec(3), SETTINGS);
       expect(passed).toMatchObject({ superseded: false, batches: [] });
-      expect(await post(h.deps, passed.runId)).toMatchObject({ event: "APPROVE" });
+      expect(await post(h.deps, passed.runId)).toMatchObject({ event: "APPROVE", findings: 0 });
       expect(checks(h)).toEqual(["success", "failure", "success"]);
-      // The check run, the summary and the label change; no review is posted after the first.
-      expect(shadowRecords(h.objects, "review")).toHaveLength(1);
+      // Each decision whose event changed posts a review (NIC-1715), so the PR's latest review
+      // isn't the request for changes the closed finding made.
+      expect(shadowRecords(h.objects, "review").map((review) => review.event)).toEqual([
+        "APPROVE",
+        "REQUEST_CHANGES",
+        "APPROVE",
+      ]);
       expect(h.runs.pr.lastReviewEvent).toBe("APPROVE");
       expect(h.runs.pr.statusLabel).toBe(approved);
       // Nobody asked for a review: the count isn't started over, and neither decision run takes
@@ -8661,10 +8667,31 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(summary(h)).toMatch(
         /LGTMoose queues one automatically unless reviews are paused; if none starts, (comment `@[a-z0-9-]+ full review`|ask for a full review)\./,
       );
+      // The run only closed the finding, and still posts a review: the PR's latest one isn't
+      // the request for changes (NIC-1715). It states its own reason: the summary is edited in
+      // place.
+      expect(shadowRecords(h.objects, "review").map((review) => review.event)).toEqual([
+        "REQUEST_CHANGES",
+        "COMMENT",
+      ]);
+      const held = String(shadowRecords(h.objects, "review").at(-1)?.body);
+      expect(held).toContain(
+        "LGTMoose reviewed this pull request and didn't approve it. Approval is held: a large PR is approved only after a full review of its head.",
+      );
+      expect(held).toMatch(
+        /LGTMoose queues one automatically unless reviews are paused; if none starts, (comment `@[a-z0-9-]+ full review`|ask for a full review)\./,
+      );
+      expect(held).not.toContain("the summary comment says why");
+      const reviewsBefore = shadowRecords(h.objects, "review").length;
 
-      // A claims-only run on that head reviewed no code: it doesn't approve either.
+      // A claims-only run on that head reviewed no code: it doesn't approve either. Its event is
+      // the PR's last review's, so it posts no other review.
       const decided = await prepare(h.deps, settled, exec(3), SETTINGS);
-      expect(await post(h.deps, decided.runId)).toMatchObject({ event: "COMMENT" });
+      expect(await post(h.deps, decided.runId)).toMatchObject({
+        event: "COMMENT",
+        reviewed: false,
+      });
+      expect(shadowRecords(h.objects, "review")).toHaveLength(reviewsBefore);
 
       // The full review someone asks for reads everything again, nothing reused, and approves.
       const { manifest: full, posted: approved } = await run(h, 4, [], undefined, FULL_REVIEW);

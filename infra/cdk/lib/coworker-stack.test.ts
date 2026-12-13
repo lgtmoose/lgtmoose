@@ -2,6 +2,7 @@ import { Match, Template } from "aws-cdk-lib/assertions";
 import { STACK_NAMES, parseDeployConfig } from "@lgtmoose/config";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp, type LgtmooseStacks } from "./app.js";
+import { restoredDatabaseId } from "./coworker-stack.js";
 import { EXAMPLE_CONFIG } from "./load-config.js";
 import { appWithoutBundling } from "./test-utils.js";
 
@@ -86,6 +87,10 @@ describe("the coworker stack", () => {
     template.resourceCountIs("AWS::EC2::VPC", 1);
     template.hasResourceProperties("AWS::EC2::VPC", { CidrBlock: "10.1.0.0/16" });
     template.resourceCountIs("AWS::RDS::DBInstance", 1);
+    // Its id never changes without a restore: a new id would replace the database with an empty one.
+    expect(Object.keys(template.findResources("AWS::RDS::DBInstance"))[0]).toMatch(
+      /^Database[0-9A-F]{8}$/,
+    );
     template.hasResourceProperties("AWS::RDS::DBInstance", {
       Engine: "postgres",
       DBInstanceClass: "db.t4g.micro",
@@ -371,6 +376,77 @@ describe("the coworker stack", () => {
         Tags: Match.arrayWith([{ Key: "lgtmoose:stack", Value: "Lgtmoose-Coworker" }]),
       }),
     });
+  }, 120_000);
+
+  it("restores the database from a snapshot under a new id, keeping the old one's final snapshot (NIC-1665)", () => {
+    const restore = (snapshot: string) =>
+      Template.fromStack(
+        build({ enabled: true, model: MODEL, restoreFromSnapshot: snapshot }).coworker!,
+      );
+    const template = restore("coworker-before-incident");
+    const instances = template.findResources("AWS::RDS::DBInstance");
+    const ids = Object.keys(instances);
+    expect(ids).toHaveLength(1);
+    const [id] = ids as [string];
+    const construct = restoredDatabaseId("coworker-before-incident");
+    // Pinned: a new id for the same text restores again on every install that restored.
+    expect(construct).toBe("RestoredDatabasef0ede82a");
+    expect(construct).toMatch(/^RestoredDatabase[0-9a-f]{8}$/);
+    expect(id.startsWith(construct)).toBe(true);
+    expect(instances[id]).toMatchObject({
+      DeletionPolicy: "Snapshot",
+      Properties: {
+        DBSnapshotIdentifier: "coworker-before-incident",
+        BackupRetentionPeriod: 7,
+        DeletionProtection: true,
+        MasterUserPassword: expect.anything(),
+      },
+    });
+    // The snapshot holds the database's name and its encryption; a restore sets neither.
+    expect(instances[id]!.Properties.DBName).toBeUndefined();
+    expect(instances[id]!.Properties.StorageEncrypted).toBeUndefined();
+    // A new password, in a new secret, which the functions and the migrations read.
+    expect(JSON.stringify(instances[id]!.Properties.MasterUserPassword)).toContain(
+      "RestoredDatabase",
+    );
+    const migrations = Object.values(
+      template.findResources("AWS::CloudFormation::CustomResource"),
+    ).find((resource) => resource.Properties.migrationsHash !== undefined) as {
+      Properties: { databaseEndpoint: unknown };
+    };
+    expect(JSON.stringify(migrations.Properties.databaseEndpoint)).toContain(id);
+    // The new database's secret is kept with it, and the database's tag names it, as the runbook
+    // finds it.
+    const secrets = template.findResources("AWS::SecretsManager::Secret");
+    const secretIds = Object.keys(secrets).filter((key) => key.includes("RestoredDatabase"));
+    expect(secretIds).toHaveLength(1);
+    const [secretId] = secretIds as [string];
+    expect(secrets[secretId]).toMatchObject({
+      DeletionPolicy: "Retain",
+      Properties: {
+        Tags: expect.arrayContaining([expect.objectContaining({ Key: "lgtmoose:stack" })]),
+      },
+    });
+    expect(instances[id]!.Properties.Tags).toEqual(
+      expect.arrayContaining([{ Key: "lgtmoose:credentials-secret", Value: { Ref: secretId } }]),
+    );
+    // Every function that reads the database reads the new one's secret.
+    const readers = Object.values(template.findResources("AWS::Lambda::Function")).filter(
+      (fn) => fn.Properties.Environment?.Variables?.COWORKER_DATABASE_SECRET_ARN !== undefined,
+    );
+    expect(readers.length).toBeGreaterThan(1);
+    for (const fn of readers) {
+      expect(JSON.stringify(fn.Properties.Environment.Variables)).not.toContain(
+        "restoreFromSnapshot",
+      );
+      expect(fn.Properties.Environment.Variables.COWORKER_DATABASE_SECRET_ARN).toEqual({
+        Ref: expect.stringMatching(new RegExp(`^${construct}SecretAttachment`)),
+      });
+    }
+    // Another snapshot restores again: a new id, so CloudFormation replaces the database.
+    const [again] = Object.keys(restore("coworker-later").findResources("AWS::RDS::DBInstance"));
+    expect(again?.startsWith(restoredDatabaseId("coworker-later"))).toBe(true);
+    expect(restoredDatabaseId("coworker-later")).not.toBe(construct);
   }, 120_000);
 
   it("runs its own migrations at deploy, before the worker changes", () => {

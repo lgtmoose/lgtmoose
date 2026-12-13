@@ -7,6 +7,7 @@ import {
   VERIFY_PLAN_SECTION_LIMIT,
   openFindingsText,
   renderHeadline,
+  renderHeld,
   renderSummary,
   type SummaryInput,
 } from "./render.js";
@@ -1010,5 +1011,23 @@ describe("renderSummary", () => {
     expect(text).toContain("\\<b\\>");
     expect(text).toContain("`@lgtmoose override`");
     expect(text).toContain("Inconclusive never counts as a pass");
+  });
+});
+
+describe("renderHeld (NIC-1715)", () => {
+  it("names each hold in one sentence, or none without a hold", () => {
+    expect(renderHeld([], "lgtmoose")).toBeUndefined();
+    expect(renderHeld(["incomplete", "approve_disabled"], "lgtmoose")).toBe(
+      "Approval is held: the review of this commit is incomplete; approvals are turned off (`gate.approve: false`).",
+    );
+  });
+
+  it("gives the full review command for a full-review hold, with the handle when it's valid", () => {
+    expect(renderHeld(["full_review_required"], "lgtmoose")).toBe(
+      "Approval is held: a large PR is approved only after a full review of its head. LGTMoose queues one automatically unless reviews are paused; if none starts, comment `@lgtmoose full review`.",
+    );
+    expect(renderHeld(["full_review_required"], "not a slug")).toContain(
+      "if none starts, ask for a full review.",
+    );
   });
 });
