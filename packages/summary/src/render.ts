@@ -488,7 +488,8 @@ function filesOf(read: number, total: number | undefined): string {
 
 /**
  * What the run covered, for the first line: the whole PR, the changes since a commit, or none.
- * With files it didn't read (`notReviewed`, NIC-1733), it says what it planned, not reviewed.
+ * With files it didn't read (`notReviewed`, NIC-1733), it says what it planned, not reviewed,
+ * and claims no re-read of related functions.
  */
 function coverageText(
   coverage: SummaryCoverage,
@@ -501,7 +502,7 @@ function coverageText(
   if (coverage.kind === "full") return `${verb} the whole PR (${count(files.length, "file")})`;
   const since = coverage.since === undefined ? "the last review" : shortSha(coverage.since);
   const related =
-    (coverage.relatedFunctions ?? 0) > 0
+    notReviewed === 0 && (coverage.relatedFunctions ?? 0) > 0
       ? ` and re-read ${count(coverage.relatedFunctions ?? 0, "related function")}`
       : "";
   return `${verb} the changes since ${since} (${filesOf(files.length, coverage.prFiles)})${related}`;
@@ -523,13 +524,7 @@ export function renderHeadline(
   if (input.coverage !== undefined) {
     parts.push(coverageText(input.coverage, input.files, notReviewed));
   }
-  if (notReviewed > 0) {
-    parts.push(
-      input.coverage === undefined || input.coverage.kind === "recheck"
-        ? `${count(notReviewed, "file")} not reviewed`
-        : `${notReviewed} of them not reviewed`,
-    );
-  }
+  if (notReviewed > 0) parts.push(`${count(notReviewed, "file")} not reviewed`);
   return parts.join(" · ");
 }
 

@@ -686,7 +686,7 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(none.decision.holds).toContain("incomplete");
     expect(none.reviewedFiles.filter((file) => file.blobSha !== "not-changed")).toEqual([]);
     expect(fullRows(none.summary)).toEqual([]);
-    expect(none.headline).toContain(`· ${planned} of them not reviewed`);
+    expect(none.headline).toContain(`· ${planned} files not reviewed`);
     expect(none.headline).toContain("· planned the whole PR (");
     expect(none.headline).not.toContain("reviewed the whole PR");
     expect(none.summary).toContain(
@@ -711,7 +711,9 @@ describe("prepareReview and finishReview with earlier runs", () => {
         ? "1 batch failed: its file wasn't reviewed"
         : `1 batch failed: the ${lost.files.length} files in it weren't reviewed`,
     );
-    expect(one.headline).toContain(`· ${lost.files.length} of them not reviewed`);
+    expect(one.headline).toContain(
+      `· ${lost.files.length} ${lost.files.length === 1 ? "file" : "files"} not reviewed`,
+    );
     const rowOf = (path: string) =>
       one.summary.split("\n").find((line) => line.startsWith(`| \`${path}\` |`));
     for (const path of lost.files) expect(rowOf(path)).toMatch(/\| not reviewed \|$/);

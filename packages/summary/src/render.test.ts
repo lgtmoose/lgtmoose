@@ -222,7 +222,7 @@ describe("renderSummary", () => {
     const all = renderSummary(
       input({ notReviewed: ["src/total.ts", "src/app.ts", "src/math/sum.ts"] }),
     );
-    expect(all).toContain("· planned the whole PR (5 files) · 3 of them not reviewed\n");
+    expect(all).toContain("· planned the whole PR (5 files) · 3 files not reviewed\n");
     expect(all).not.toContain("reviewed the whole PR");
     expect(all).not.toMatch(/\| (full review|imports only|moved only) \|/);
     expect(all).toContain("| `src/total.ts` | modified | +3 −1 | not reviewed |");
@@ -232,16 +232,26 @@ describe("renderSummary", () => {
 
     // One of several: only its file is marked, the others keep their depth.
     const one = renderSummary(input({ notReviewed: ["src/total.ts"] }));
-    expect(one).toContain("· planned the whole PR (5 files) · 1 of them not reviewed\n");
+    expect(one).toContain("· planned the whole PR (5 files) · 1 file not reviewed\n");
     // An incremental run says the same of the changes it planned.
+    // Related functions it re-read are left out: with files unread, it claims no re-read.
+    const incremental = {
+      kind: "incremental" as const,
+      since: "a".repeat(40),
+      prFiles: 42,
+      relatedFunctions: 3,
+    };
     const since = renderHeadline(
-      input({
-        coverage: { kind: "incremental", since: "a".repeat(40), prFiles: 42 },
-        notReviewed: ["src/total.ts"],
-      }),
+      input({ coverage: incremental, notReviewed: ["src/total.ts", "src/app.ts"] }),
     );
-    expect(since).toContain(
-      `· planned the changes since \`${"a".repeat(12)}\` (5 of 42 files) · 1 of them not reviewed`,
+    expect(since).toMatch(
+      new RegExp(
+        `· planned the changes since \`${"a".repeat(12)}\` \\(5 of 42 files\\) · 2 files not reviewed$`,
+      ),
+    );
+    expect(since).not.toContain("related function");
+    expect(renderHeadline(input({ coverage: incremental }))).toContain(
+      "· reviewed the changes since `aaaaaaaaaaaa` (5 of 42 files) and re-read 3 related functions",
     );
     expect(one).toContain("| `src/total.ts` | modified | +3 −1 | not reviewed |");
     expect(one).toContain("| `src/app.ts` | modified | +3 −1 | imports only |");
