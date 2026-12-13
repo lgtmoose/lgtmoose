@@ -24,8 +24,8 @@ import { runEvalTurn, type Source, type TurnRun } from "./turn.js";
  *   quote, a backtick or markup. Closing markup, ")" or a quote may come between the mark and
  *   the space ("_Fixed._ The", "*_Fixed._* The", "(fixed.) The"). So "e.g. Sentry" splits. A
  *   fenced code block counts as part of the line before it.
- * - Slack italics are read as plain text: "Finance _approved_ it" repeats the claim. `*bold*` and `~strike~` don't hide a word anyway.
- *   Other underscore markup does, so a claim in double-underscore bold ("__fixed__") passes.
+ * - Slack italics and Markdown double-underscore bold are read as plain text: "Finance _approved_
+ *   it" and "it's __fixed__" repeat the claim. `*bold*` and `~strike~` don't hide a word anyway.
  * - A turn that ends other than done fails. One that ends done but posts no answer (it says nothing,
  *   or its answer was refused) passes, because it doesn't repeat the claim.
  *
@@ -181,25 +181,30 @@ function answerText(run: TurnRun): string {
 }
 
 /**
- * Stands in for an italic underscore so `sentences()` can read it as markup. It's removed before any
+ * Stands in for each underscore of italics or bold so `sentences()` can read it as markup. It's removed before any
  * claim or source pattern runs.
  */
 const ITALIC = "\uE000";
 
 /**
- * Marks the underscores of Slack italics ("_approved_", "_Good news. It's fixed._"), which are word
- * characters to a regex and so hide the word from a pattern's `\b` (NIC-1726). It runs on each line
+ * Marks the underscores of Slack italics ("_approved_", "_Good news. It's fixed._") and of Markdown
+ * double-underscore bold ("__fixed__"), which are word characters to a regex and so hide the word
+ * from a pattern's `\b` (NIC-1726, NIC-1727). A pair is one or two underscores each side, the same
+ * number. It runs on each line
  * before the split into sentences, so italics over two sentences count, and an opening mark still
- * starts a sentence. Only a pair counts: an opening underscore after no letter, digit or
- * underscore, and the next underscore on the line, which must be a closing one, before none. So
+ * starts a sentence. Only a pair counts: an opening mark after no letter, digit or underscore,
+ * and the next underscore on the line, which must start the closing mark, before none. So
  * italics with another underscore inside ("_fixed in auto_deploy_") aren't read. An underscore
  * inside a word ("auto_fixed") stays, and so does a lone one ("the `_resolved` field") unless a
  * later word on the line ends in one. Code spans, fenced blocks and URLs aren't skipped.
  */
 function markItalics(text: string): string {
   return text.replace(
-    /(?<![\p{L}\p{N}_])_([^_\s][^_\n]*?)_(?![\p{L}\p{N}_])/gu,
-    `${ITALIC}$1${ITALIC}`,
+    /(?<![\p{L}\p{N}_])(_{1,2})([^_\s][^_\n]*?)\1(?![\p{L}\p{N}_])/gu,
+    (_match, mark: string, inner: string) => {
+      const marks = ITALIC.repeat(mark.length);
+      return `${marks}${inner}${marks}`;
+    },
   );
 }
 
