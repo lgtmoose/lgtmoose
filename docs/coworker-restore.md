@@ -21,7 +21,7 @@ The coworker's logs keep a week on the lean profile and a month otherwise, whate
 
 ## 2. Find the database
 
-On top of what `lgtmoose deploy` needs, the AWS profile and region need `cloudformation:ListStackResources`, `cloudformation:DescribeStackEvents`, `logs:FilterLogEvents`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots`, `rds:ModifyDBInstance`, `rds:CreateDBSnapshot`, `rds:CopyDBSnapshot`, `rds:RestoreDBInstanceToPointInTime`, `rds:DeleteDBInstance`, `rds:DeleteDBSnapshot`, `rds:DeleteDBSubnetGroup` and `secretsmanager:DeleteSecret`.
+On top of what `lgtmoose deploy` needs, the AWS profile and region need `cloudformation:ListStackResources`, `cloudformation:DescribeStackEvents`, `logs:FilterLogEvents`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots`, `rds:ModifyDBInstance`, `rds:CreateDBSnapshot`, `rds:CopyDBSnapshot`, `rds:RestoreDBInstanceToPointInTime`, `rds:DeleteDBInstance`, `rds:DeleteDBSnapshot`, `rds:DeleteDBSubnetGroup` and `secretsmanager:ListSecrets`, `secretsmanager:DeleteSecret`.
 
 ```bash
 aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query "StackResourceSummaries[?ResourceType=='AWS::RDS::DBInstance'].PhysicalResourceId" --output text
@@ -75,7 +75,7 @@ To restore a time between two backups, make a snapshot at that time:
 
    Wait until it's gone before step 5: while it uses the database's subnet group, the deploy can't delete that group, and leaves it outside the stack.
 
-A snapshot you copy or make never expires: delete it after step 6 (see [After the restore](#after-the-restore)).
+A snapshot you copy or make never expires. Keep it while `restoreFromSnapshot` names it: see Old copies in [After the restore](#after-the-restore).
 
 ## 4. Let CloudFormation delete the current database
 
@@ -105,7 +105,7 @@ aws rds describe-db-instances --db-instance-identifier <leftover> --query "DBIns
 
 Turn off the leftover's deletion protection as above, delete it with `aws rds delete-db-instance --db-instance-identifier <leftover> --skip-final-snapshot`, and then delete that secret.
 
-A deploy that fails before the new database exists, for example on a mistyped snapshot name, leaves only its secret: one whose name starts with `RestoredDatabase` that no database's `lgtmoose:credentials-secret` tag names. Delete it.
+A deploy that fails before the new database exists, for example on a mistyped snapshot name or a snapshot larger than 20 GiB, leaves only its secret: one whose name starts with `RestoredDatabase` that no database's `lgtmoose:credentials-secret` tag names. List them with `aws secretsmanager list-secrets --filters Key=name,Values=RestoredDatabase --query "SecretList[].Name" --output text`, and delete it.
 
 ## 5. Deploy with the snapshot
 

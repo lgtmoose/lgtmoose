@@ -415,6 +415,9 @@ describe("the coworker stack", () => {
     );
     expect(readers.length).toBeGreaterThan(1);
     for (const fn of readers) {
+      expect(JSON.stringify(fn.Properties.Environment.Variables)).not.toContain(
+        "restoreFromSnapshot",
+      );
       expect(fn.Properties.Environment.Variables.COWORKER_DATABASE_SECRET_ARN).toEqual({
         Ref: expect.stringMatching(new RegExp(`^${construct}SecretAttachment`)),
       });

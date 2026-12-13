@@ -275,6 +275,8 @@ export class CoworkerStack extends Stack {
     // and then deletes the current one, keeping a final snapshot of it. The snapshot holds the
     // database name; the new secret's password replaces the one it holds.
     const snapshot = props.config.restoreFromSnapshot;
+    // The functions don't use the snapshot, and Lambda caps a function's environment at 4 KB.
+    const functionConfig = JSON.stringify({ ...props.config, restoreFromSnapshot: undefined });
     this.database =
       snapshot === undefined
         ? new DatabaseInstance(this, "Database", {
@@ -366,7 +368,7 @@ export class CoworkerStack extends Stack {
         COWORKER_DATABASE_HOST: this.database.instanceEndpoint.hostname,
         ...databaseEnvironment,
         COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
-        COWORKER_CONFIG: JSON.stringify(props.config),
+        COWORKER_CONFIG: functionConfig,
         // Where a worker short of time sends a fresh wake-up (NIC-1676).
         COWORKER_TURN_QUEUE_URL: this.turnQueue.queueUrl,
       },
@@ -408,7 +410,7 @@ export class CoworkerStack extends Stack {
       environment: {
         ...databaseEnvironment,
         COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
-        COWORKER_CONFIG: JSON.stringify(props.config),
+        COWORKER_CONFIG: functionConfig,
       },
       logGroup: new LogGroup(this, "ExportLogs", {
         retention: props.logRetention,
@@ -436,7 +438,7 @@ export class CoworkerStack extends Stack {
         ...databaseEnvironment,
         COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
         COWORKER_TURN_QUEUE_URL: this.turnQueue.queueUrl,
-        COWORKER_CONFIG: JSON.stringify(props.config),
+        COWORKER_CONFIG: functionConfig,
         COWORKER_EXPORT_QUEUE_URL: exportQueue.queueUrl,
       },
       logGroup: new LogGroup(this, "ChatEndpointLogs", {
@@ -462,7 +464,7 @@ export class CoworkerStack extends Stack {
       securityGroups: [workerSecurityGroup],
       environment: {
         ...databaseEnvironment,
-        COWORKER_CONFIG: JSON.stringify(props.config),
+        COWORKER_CONFIG: functionConfig,
       },
       logGroup: new LogGroup(this, "PruneLogs", {
         retention: props.logRetention,
@@ -492,7 +494,7 @@ export class CoworkerStack extends Stack {
       environment: {
         ...databaseEnvironment,
         COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
-        COWORKER_CONFIG: JSON.stringify(props.config),
+        COWORKER_CONFIG: functionConfig,
       },
       logGroup: new LogGroup(this, "SummaryLogs", {
         retention: props.logRetention,
