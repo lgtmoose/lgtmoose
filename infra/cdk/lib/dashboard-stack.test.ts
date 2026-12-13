@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AssetHashType, Stack } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
-import { Certificate } from "aws-cdk-lib/aws-certificatemanager";
+import { Certificate, CertificateValidation } from "aws-cdk-lib/aws-certificatemanager";
 import { Code } from "aws-cdk-lib/aws-lambda";
 import { RetentionDays } from "aws-cdk-lib/aws-logs";
 import {
@@ -524,6 +524,74 @@ describe("DashboardStack", () => {
             certificate,
           }),
       ).toThrow(/at least one domainName/);
+    } finally {
+      await rm(siteDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("auto-enables crossRegionReferences on DashboardStack so us-east-2 consumes a us-east-1 ACM cert cleanly (NIC-1545)", async () => {
+    const siteDir = await mkdtemp(join(tmpdir(), "lgtmoose-xregion-site-"));
+    try {
+      await writeFile(join(siteDir, "index.html"), "<!doctype html><html></html>");
+      const app = appWithoutBundling();
+      const edgeEnv = { account: "111111111111", region: "us-east-1" };
+      const cloudEnv = { account: "111111111111", region: "us-east-2" };
+      const edgeStack = new Stack(app, "CloudEdgeCert", {
+        env: edgeEnv,
+        crossRegionReferences: true,
+      });
+      const certificate = new Certificate(edgeStack, "DashboardCert", {
+        domainName: "app.lgtmoose.dev",
+        validation: CertificateValidation.fromDns(),
+      });
+      const stacks = buildApp(
+        parseDeployConfig({
+          profile: "cloud",
+          region: "us-east-1",
+          providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+        }),
+        app,
+        {
+          env: cloudEnv,
+          dashboardDomain: { domainNames: ["app.lgtmoose.dev"], certificate },
+          assets: {
+            dashboardHandler: {
+              code: Code.fromInline("export const handler = async () => ({ statusCode: 200 });"),
+              handler: "index.handler",
+            },
+            dashboardSiteDir: siteDir,
+          },
+        },
+      );
+      expect(stacks.dashboard).toBeDefined();
+      expect(stacks.dashboard!.account).toBe("111111111111");
+      expect(stacks.dashboard!.region).toBe("us-east-2");
+      expect(stacks.network.region).toBe("us-east-2");
+
+      const assembly = app.synth();
+      const dashTemplate = assembly.getStackByName(stacks.dashboard!.stackName).template as {
+        Resources?: Record<string, { Type?: string }>;
+      };
+      expect(
+        Object.values(dashTemplate.Resources ?? {}).some(
+          (resource) => resource.Type === "Custom::CrossRegionExportReader",
+        ),
+      ).toBe(true);
+
+      const edgeTemplate = assembly.getStackByName(edgeStack.stackName).template as {
+        Resources?: Record<string, { Type?: string }>;
+      };
+      expect(
+        Object.values(edgeTemplate.Resources ?? {}).some(
+          (resource) => resource.Type === "Custom::CrossRegionExportWriter",
+        ),
+      ).toBe(true);
+
+      Template.fromStack(stacks.dashboard!).hasResourceProperties("AWS::CloudFront::Distribution", {
+        DistributionConfig: Match.objectLike({
+          Aliases: ["app.lgtmoose.dev"],
+        }),
+      });
     } finally {
       await rm(siteDir, { recursive: true, force: true });
     }

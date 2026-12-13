@@ -54,6 +54,7 @@ export interface LgtmooseAssetOverrides {
   dispatchHandler?: LambdaEntry;
   conversationHandler?: LambdaEntry;
   reconcileHandler?: LambdaEntry;
+  queueRefreshHandler?: LambdaEntry;
   learningsSyncHandler?: LambdaEntry;
   credentialHealthHandler?: LambdaEntry;
   presignHandler?: LambdaEntry;
@@ -66,6 +67,13 @@ export interface LgtmooseAssetOverrides {
 
 export interface BuildAppOptions {
   multiTenant?: boolean;
+  /** Optional AWS environment (account/region) for all stacks created by `buildApp`. */
+  env?: Environment;
+  /**
+   * Enable CDK cross-region stack references on all stacks. Automatically enabled on
+   * `DashboardStack` when `dashboardDomain` is set unless explicitly `false`.
+   */
+  crossRegionReferences?: boolean;
   /** Optional custom domain + us-east-1 ACM certificate for CloudFront on DashboardStack. */
   dashboardDomain?: {
     domainNames: readonly string[];
@@ -87,6 +95,19 @@ export interface LgtmooseStacks {
   dashboard: DashboardStack | undefined;
   /** Undefined unless `coworker.enabled`. */
   coworker: CoworkerStack | undefined;
+}
+
+function resolveEnv(config: DeployConfig, override?: Environment): Environment {
+  if (override === undefined) {
+    return {
+      region: config.region,
+      ...(process.env.CDK_DEFAULT_ACCOUNT ? { account: process.env.CDK_DEFAULT_ACCOUNT } : {}),
+    };
+  }
+  return {
+    region: override.region ?? config.region,
+    ...(override.account === undefined ? {} : { account: override.account }),
+  };
 }
 
 /**
@@ -113,10 +134,12 @@ export function buildApp(
   const multiTenant = options.multiTenant === true || config.profile === "cloud";
   const assets = options.assets;
   Tags.of(app).add("project", "lgtmoose");
-  const env: Environment = {
-    region: config.region,
-    ...(process.env.CDK_DEFAULT_ACCOUNT ? { account: process.env.CDK_DEFAULT_ACCOUNT } : {}),
-  };
+  const env = resolveEnv(config, options.env);
+  const crossRegion = options.crossRegionReferences === true;
+  const crossRegionProp = crossRegion ? { crossRegionReferences: true } : {};
+  const dashboardCrossRegion =
+    options.crossRegionReferences ?? options.dashboardDomain !== undefined;
+  const dashboardCrossRegionProp = dashboardCrossRegion ? { crossRegionReferences: true } : {};
 
   // Any personal provider, the deprecated personal Claude one too (NIC-1230).
   const personal = personalProviders(config).length > 0;
@@ -126,17 +149,20 @@ export function buildApp(
   const verifyEgress = verifyRuns !== undefined && verifyRuns.hosts.length > 0;
   const meta = new MetaStack(app, STACK_NAMES.meta, {
     env,
+    ...crossRegionProp,
     version: LGTMOOSE_VERSION,
     alarms: config.alarms,
   });
   const network = new NetworkStack(app, STACK_NAMES.network, {
     env,
+    ...crossRegionProp,
     profile: config.profile,
     kmsEndpoint: personal || multiTenant,
     ...(verifyRuns === undefined ? {} : { verifyRuns: { egress: verifyEgress } }),
   });
   const data = new DataStack(app, STACK_NAMES.data, {
     env,
+    ...crossRegionProp,
     profile: config.profile,
     // Personal providers have no deployment secret: each person stores their own.
     providers: sharedProviders(config),
@@ -152,6 +178,7 @@ export function buildApp(
 
   const api = new ApiStack(app, STACK_NAMES.api, {
     env,
+    ...crossRegionProp,
     version: LGTMOOSE_VERSION,
     allowedOrgs: config.allowedOrgs,
     ...(multiTenant ? { multiTenant: true } : {}),
@@ -165,6 +192,7 @@ export function buildApp(
 
   const proxy = new ProxyStack(app, STACK_NAMES.proxy, {
     env,
+    ...crossRegionProp,
     profile: config.profile,
     vpc: network.vpc,
     proxySecurityGroup: network.proxySecurityGroup,
@@ -192,6 +220,7 @@ export function buildApp(
   const sharedVerifier = providerChain(config, "verifier")[0];
   const workflow = new WorkflowStack(app, STACK_NAMES.workflow, {
     env,
+    ...crossRegionProp,
     profile: config.profile,
     providers: sharedProviders(config),
     ...(sharedReviewer === undefined ? {} : { reviewerProviderId: sharedReviewer.id }),
@@ -260,6 +289,9 @@ export function buildApp(
     ...(assets?.reconcileHandler === undefined
       ? {}
       : { reconcileHandler: assets.reconcileHandler }),
+    ...(assets?.queueRefreshHandler === undefined
+      ? {}
+      : { queueRefreshHandler: assets.queueRefreshHandler }),
     ...(assets?.learningsSyncHandler === undefined
       ? {}
       : { learningsSyncHandler: assets.learningsSyncHandler }),
@@ -277,6 +309,7 @@ export function buildApp(
   if (config.dashboard) {
     dashboard = new DashboardStack(app, STACK_NAMES.dashboard, {
       env,
+      ...dashboardCrossRegionProp,
       vpc: network.vpc,
       apiSubnets: { subnetGroupName: "app" },
       apiSecurityGroup: network.controlSecurityGroup,
@@ -327,6 +360,7 @@ export function buildApp(
   const coworker = config.coworker.enabled
     ? new CoworkerStack(app, STACK_NAMES.coworker, {
         env,
+        ...crossRegionProp,
         config: config.coworker,
         alarms: config.alarms,
         logRetention: config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
