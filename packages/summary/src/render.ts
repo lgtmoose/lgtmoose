@@ -250,14 +250,16 @@ function fullReviewWaitText(slug: string | undefined): string {
 
 /**
  * An approval's note on the CI checks that failed on its head (NIC-1716), for the review body:
- * LGTMoose approves anyway, as a test can be flaky, and names them. Names come from the
+ * LGTMoose approves anyway, as a test can be flaky, and names them, the first `CI_SHOWN` and
+ * then how many more, so the sentence stays whole under the body's clip. Names come from the
  * repository, so each is a code span. Undefined with none.
  */
 export function renderFailedChecks(names: readonly string[]): string | undefined {
   if (names.length === 0) return undefined;
   const noun = names.length === 1 ? "check" : "checks";
-  const listed = names.map((name) => codeSpan(clip(name, 80))).join(", ");
-  return `Note: CI ${noun} ${listed} failed on this head.`;
+  const shown = names.slice(0, CI_SHOWN).map((name) => codeSpan(clip(name, 80)));
+  if (names.length > CI_SHOWN) shown.push(`and ${names.length - CI_SHOWN} more`);
+  return `Note: CI ${noun} ${shown.join(", ")} failed on this head.`;
 }
 
 /** What each hold says in the review body (`renderHeld`). */
@@ -788,7 +790,7 @@ function renderChanges(input: SummaryInput, ctx: Context, detail: Detail): strin
   const files = [...input.files].sort((a, b) => byPath(a.path, b.path));
   const totals = sumCounts(files, ctx);
   const lines = ["### Changes", "", changesLine(input, files.length, totals)];
-  const table = detail.fileTable ? fileTable(files, ctx, detail) : [];
+  const table = detail.fileTable && files.length > 0 ? fileTable(files, ctx, detail) : [];
   if (table.length === 0) return lines.join("\n");
   // Collapsed, so the open findings below come first however many files changed. The HTML holds
   // only fixed text; the table follows a blank line, so it's Markdown and its escapes apply.

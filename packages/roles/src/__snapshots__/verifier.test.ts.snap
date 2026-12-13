@@ -117,7 +117,7 @@ Return only a JSON object that matches this JSON Schema, with no other text:
 
 # Rule packs
 
-Review criteria. Each rule names its category, which is the rule_category of a finding under it, and its default severity, which such a finding starts from. An input-validation mismatch with no security impact is correctness, not security.
+Review criteria. Each rule names its category, which is the rule_category of a finding under it, and its default severity, which such a finding starts from. An input-validation mismatch with no security impact (it can't be used to read, change or reach anything the caller shouldn't) is correctness, even under a rule such as unvalidated-input.
 
 ## Rule pack: generic
 

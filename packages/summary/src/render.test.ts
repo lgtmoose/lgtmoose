@@ -954,6 +954,12 @@ describe("renderSummary", () => {
   });
 
   // NIC-1716: one folder's row would only repeat the totals line above the table.
+  it("shows no file table when the run has no files", () => {
+    const text = renderSummary(input({ files: [], plan: { files: [], skipped: [] } }));
+    expect(text).not.toContain("<summary>Files</summary>");
+    expect(text).not.toContain("| File | Status |");
+  });
+
   it("lists files in a single folder without a folder table, however many there are", () => {
     const files = Array.from({ length: 12 }, (_, i) => file(`packages/core/src/f${i}.ts`));
     const many = input({
@@ -1086,6 +1092,15 @@ describe("renderFailedChecks (NIC-1716)", () => {
   it("names each failed check as code, or says nothing without one", () => {
     expect(renderFailedChecks([])).toBeUndefined();
     expect(renderFailedChecks(["test"])).toBe("Note: CI check `test` failed on this head.");
+    // Many long names: the first 8, then how many more, whole and under the body's clip (1000).
+    const many = Array.from(
+      { length: 20 },
+      (_, i) => `${String(i).padStart(2, "0")}${"x".repeat(98)}`,
+    );
+    const note = renderFailedChecks(many) ?? "";
+    expect(note.length).toBeLessThan(1_000);
+    expect(note).toMatch(/^Note: CI checks `00x+…`, .*`07x+…`, and 12 more failed on this head\.$/);
+    expect(note).not.toContain("`08");
     expect(renderFailedChecks(["test", "a`b @x"])).toBe(
       "Note: CI checks `test`, a\\`b \\@\u2060x failed on this head.",
     );
