@@ -20,7 +20,15 @@ import {
   type PullReader,
   type PullRequest,
 } from "@lgtmoose/pipeline";
-import { GitHubError, ShadowPoster, type MarkedReview, type Poster } from "@lgtmoose/poster";
+import {
+  GitHubClient,
+  GitHubError,
+  GitHubPoster,
+  ShadowPoster,
+  queuedCheckExternalId,
+  type MarkedReview,
+  type Poster,
+} from "@lgtmoose/poster";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tarArchive } from "./aws.js";
 import type { WorkflowJob } from "./job.js";
@@ -348,11 +356,13 @@ function memoryRuns(): RunStore & {
       });
     },
     async failRun(executionArn, error) {
-      for (const run of runs.values()) {
-        if (run.executionArn === executionArn && run.status === "running") {
-          Object.assign(run, { status: "failed", error });
-        }
+      let found: string | undefined;
+      for (const [id, run] of runs) {
+        if (run.executionArn !== executionArn) continue;
+        found = id;
+        if (run.status === "running") Object.assign(run, { status: "failed", error });
       }
+      return found;
     },
     async automaticReviews() {
       return pause.reviews;
@@ -1507,7 +1517,18 @@ describe("post", () => {
     Object.assign(setup, change);
     const result = await post(h.deps, RUN_ID, { running: async () => running });
     expect(result).toMatchObject({ posted: false });
-    expect(shadowed(h)).toEqual([]);
+    // Only the check run it showed in progress, closed (NIC-1755): skipped only when the head
+    // moved on. Stopped on the PR's head, or on a PR closed there (it can be reopened as it is),
+    // it doesn't pass a required check.
+    expect(shadowed(h).map((key) => key.replace(/^.*\/\d{3}-/, ""))).toEqual([
+      "check-run-start.json",
+      "check-run-close.json",
+    ]);
+    expect(shadowRecords(h.objects, "check-run-close")).toMatchObject([
+      "head" in change
+        ? { conclusion: "skipped", title: "Superseded", external_id: RUN_ID }
+        : { conclusion: "action_required", title: "Stopped", external_id: RUN_ID },
+    ]);
     // Superseded, with nothing recorded for the PR.
     expect(h.runs.runs.get(RUN_ID)?.status).toBe("superseded");
     expect(h.runs.runs.get(RUN_ID)).not.toHaveProperty("result");
@@ -2501,7 +2522,8 @@ describe("post", () => {
       findings: 1,
       reviewed: true,
     });
-    expect(h.installations).toEqual([99, 99]);
+    // Prepare, post, and the check run's close after it (NIC-1755).
+    expect(h.installations).toEqual([99, 99, 99]);
     const [review] = shadowRecords(h.objects, "review");
     expect(review).toMatchObject({ commit_id: headSha });
     expect(JSON.stringify(review)).toContain("Loop skips the last item");
@@ -5298,6 +5320,11 @@ describe("runCommand", () => {
     };
     await runCommand(h.deps, prepareCommand, { ...SETTINGS, shadow: true });
     expect(h.runs.runs.get(RUN_ID)?.status).toBe("superseded");
+    // Its check run, shown in progress, is closed as stopped (NIC-1755): the head may still be
+    // the PR's, so not skipped, which would pass a required check.
+    expect(shadowRecords(h.objects, "check-run-close")).toMatchObject([
+      { conclusion: "action_required", title: "Stopped", external_id: RUN_ID },
+    ]);
 
     // Any other error is the task's to fail with.
     h.deps.tokens.succeed = async () => {
@@ -5330,6 +5357,10 @@ describe("runCommand", () => {
     };
     await runCommand(h.deps, { ...prepareCommand, job: "{}" }, { ...SETTINGS, shadow: true });
     expect(h.runs.runs.get(RUN_ID)).toMatchObject({ status: "failed", error: PREPARE_FAILED });
+    // Stopped, not failed for itself: its check run is closed as stopped (NIC-1755).
+    expect(shadowRecords(h.objects, "check-run-close")).toMatchObject([
+      { conclusion: "action_required", title: "Stopped", external_id: RUN_ID },
+    ]);
   });
 
   it("beats at once, keeps beating after a failed beat, and stops on a dead token", async () => {
@@ -5547,7 +5578,16 @@ describe("runCommand", () => {
       { ...SETTINGS, shadow: true },
     );
     expect(h.runs.runs.get(RUN_ID)).toMatchObject({ status: "failed", error: "States.TaskFailed" });
-    expect([...h.objects.keys()].filter((key) => key.startsWith("shadow/"))).toEqual([]);
+    // Nothing but the check run it showed in progress, completed as failed (NIC-1755): with no
+    // earlier result on the head, one that doesn't pass a required check.
+    expect(
+      [...h.objects.keys()]
+        .filter((key) => key.startsWith("shadow/"))
+        .map((key) => key.replace(/^.*\/\d{3}-/, "")),
+    ).toEqual(["check-run-start.json", "check-run-close.json"]);
+    expect(shadowRecords(h.objects, "check-run-close")).toMatchObject([
+      { conclusion: "action_required", title: "Review failed", external_id: RUN_ID },
+    ]);
   });
 
   it("frees what the run took when its execution fails, whatever its status (NIC-1210)", async () => {
@@ -9419,6 +9459,287 @@ describe("batch & tenant artifact isolation (NIC-1567)", () => {
       }
     } finally {
       await rm(cleanRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+/** A check run on the fake GitHub below. */
+interface LiveCheckRun {
+  id: number;
+  head_sha: string;
+  external_id: string | null;
+  status: string;
+  conclusion: string | null;
+  output: {
+    title?: string | undefined;
+    summary?: string | undefined;
+    text?: string | undefined;
+    annotations_count: number;
+  };
+}
+
+/**
+ * The PR's check runs on a fake GitHub (NIC-1755): the run's poster writes its check runs there
+ * through `GitHubPoster`, and everything else as the harness's shadow poster does.
+ */
+function liveCheckRuns(h: ReturnType<typeof harness>) {
+  const runs: LiveCheckRun[] = [];
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
+    const parsed = new URL(url instanceof Request ? url.url : url);
+    const body = (typeof init?.body === "string" ? JSON.parse(init.body) : {}) as {
+      head_sha?: string;
+      external_id?: string;
+      status?: string;
+      conclusion?: string;
+      output?: { title?: string; summary?: string; text?: string; annotations?: unknown[] };
+    };
+    const apply = (run: LiveCheckRun) => {
+      if (body.status !== undefined) run.status = body.status;
+      if (body.conclusion !== undefined) run.conclusion = body.conclusion;
+      if (body.external_id !== undefined) run.external_id = body.external_id;
+      if (body.output !== undefined) {
+        run.output = {
+          title: body.output.title ?? run.output.title,
+          summary: body.output.summary ?? run.output.summary,
+          text: body.output.text ?? run.output.text,
+          annotations_count: run.output.annotations_count + (body.output.annotations?.length ?? 0),
+        };
+      }
+      return run;
+    };
+    const listed = /\/commits\/([^/]+)\/check-runs$/.exec(parsed.pathname);
+    if (listed !== null) {
+      const page = parsed.searchParams.get("page");
+      return json({ check_runs: page === "1" ? runs.filter((r) => r.head_sha === listed[1]) : [] });
+    }
+    if (init?.method === "POST") {
+      const run = apply({
+        id: runs.length + 1,
+        head_sha: body.head_sha ?? "",
+        external_id: null,
+        status: "queued",
+        conclusion: null,
+        output: { annotations_count: 0 },
+      });
+      runs.push(run);
+      return json(run, 201);
+    }
+    const id = Number(/\/check-runs\/(\d+)$/.exec(parsed.pathname)?.[1]);
+    const run = runs.find((candidate) => candidate.id === id);
+    return run === undefined ? json({ message: "Not Found" }, 404) : json(apply(run));
+  }) as typeof fetch;
+  const live = new GitHubPoster(new GitHubClient({ token: async () => "", fetch: fetchFn }));
+  const github = h.deps.github.bind(h.deps);
+  h.deps.github = async (installationId) => {
+    const real = await github(installationId);
+    return {
+      ...real,
+      poster: (runId, pull) =>
+        Object.assign(real.poster(runId, pull), {
+          startCheckRun: live.startCheckRun.bind(live),
+          upsertQueuedCheckRun: live.upsertQueuedCheckRun.bind(live),
+          completeCheckRun: live.completeCheckRun.bind(live),
+          closeCheckRun: live.closeCheckRun.bind(live),
+          checkRunsOn: live.checkRunsOn.bind(live),
+        }),
+    };
+  };
+  return { runs, live };
+}
+
+describe("the check run while a review runs (NIC-1755)", () => {
+  const PULL = { owner: "acme", repo: "shop", pull: 7 };
+  const exec = (n: number) => `${EXECUTION}-${n}`;
+  const push: WorkflowJob = { ...JOB, kind: "pr_updated", actor: "dev" };
+  const onHead = (runs: LiveCheckRun[], sha = headSha) => runs.filter((r) => r.head_sha === sha);
+
+  it("shows in progress while the run goes, and its decision completes that one check run", async () => {
+    const h = harness();
+    const { runs } = liveCheckRuns(h);
+    const prepared = await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    expect(runs).toMatchObject([
+      { status: "in_progress", external_id: prepared.runId, output: { title: "Reviewing" } },
+    ]);
+    h.objects.set(runKeys(prepared.runId).batchOutput(0), JSON.stringify(output()));
+    await post(h.deps, prepared.runId);
+    expect(runs).toMatchObject([
+      { status: "completed", conclusion: "failure", external_id: prepared.runId },
+    ]);
+  });
+
+  it("takes over the queue's run: the head shows a single LGTMoose check", async () => {
+    const h = harness();
+    const { runs, live } = liveCheckRuns(h);
+    await live.upsertQueuedCheckRun(PULL, {
+      headSha,
+      status: "in_progress",
+      title: "Review starting",
+      summary: "Dequeued.",
+    });
+    const prepared = await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    expect(runs).toMatchObject([{ status: "in_progress", external_id: prepared.runId }]);
+    h.objects.set(runKeys(prepared.runId).batchOutput(0), JSON.stringify(output()));
+    await post(h.deps, prepared.runId);
+    expect(onHead(runs)).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ status: "completed", conclusion: "failure" });
+    expect(runs.some((run) => run.external_id === queuedCheckExternalId(headSha))).toBe(false);
+  });
+
+  it("leaves no path's check run in progress", async () => {
+    const ends: Record<string, LiveCheckRun[]> = {};
+
+    // Superseded: the PR moved on before post.
+    {
+      const setup: Setup = {};
+      const h = harness(setup);
+      const { runs } = liveCheckRuns(h);
+      const prepared = await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      h.objects.set(runKeys(prepared.runId).batchOutput(0), JSON.stringify(output()));
+      setup.head = "f".repeat(40);
+      expect(await post(h.deps, prepared.runId)).toMatchObject({ posted: false });
+      expect(runs).toMatchObject([{ conclusion: "skipped", output: { title: "Superseded" } }]);
+      ends.superseded = runs;
+    }
+
+    // The PR closed during post on an unchanged head: it can be reopened as it is, so the check
+    // run doesn't pass, on a head with no earlier result.
+    {
+      const setup: Setup = {};
+      const h = harness(setup);
+      const { runs } = liveCheckRuns(h);
+      const prepared = await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      h.objects.set(runKeys(prepared.runId).batchOutput(0), JSON.stringify(output()));
+      setup.state = "closed";
+      expect(await post(h.deps, prepared.runId)).toMatchObject({ posted: false });
+      expect(runs).toMatchObject([{ conclusion: "action_required", output: { title: "Stopped" } }]);
+      ends.closed = runs;
+    }
+
+    // Failed: the failure path completes it, short of passing a required check.
+    {
+      const h = harness();
+      const { runs } = liveCheckRuns(h);
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      await runCommand(
+        h.deps,
+        { command: "fail", executionArn: EXECUTION, error: "States.TaskFailed" },
+        { ...SETTINGS, shadow: false },
+      );
+      expect(runs).toMatchObject([
+        { conclusion: "action_required", output: { title: "Review failed" } },
+      ]);
+      ends.failed = runs;
+    }
+
+    // Only answering after it started (a quiet spend cap with replies to answer): its post is no
+    // decision, so the stand-in, never a skipped check that passes on unreviewed code.
+    {
+      const h = harness();
+      const { runs } = liveCheckRuns(h);
+      h.deps.spend = {
+        store: memorySpend({ monthUsd: 9.5 }, "monthly").store,
+        budgets: budgetsSchema.parse({ monthlyUsd: 10 }),
+      };
+      h.deps.runs.carriesConversation = async () => true;
+      const answering = await prepare(h.deps, push, EXECUTION, SETTINGS);
+      expect(runs).toMatchObject([{ status: "in_progress", external_id: answering.runId }]);
+      expect(await post(h.deps, answering.runId)).toMatchObject({ posted: false });
+      expect(runs).toMatchObject([
+        { conclusion: "action_required", output: { title: "No new decision" } },
+      ]);
+      ends.conversationOnly = runs;
+    }
+
+    // Failed after post recorded its run: the run has ended, and its check run is still closed.
+    {
+      const h = harness();
+      const { runs, live } = liveCheckRuns(h);
+      await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      Object.assign(h.runs.runs.get(RUN_ID) ?? {}, { status: "succeeded" });
+      await runCommand(
+        h.deps,
+        { command: "fail", executionArn: EXECUTION, error: "Lgtmoose.PostFailed" },
+        { ...SETTINGS, shadow: false },
+      );
+      expect(runs).toMatchObject([
+        { conclusion: "action_required", output: { title: "Review failed" } },
+      ]);
+      // Closed with no decision, it isn't a run that finished the head: a later run there isn't
+      // covered by it.
+      expect(await live.checkRunsOn(PULL, headSha)).toEqual([]);
+      ends.failedAfterRecord = runs;
+    }
+
+    // Turned away after it started: a spend cap.
+    {
+      const h = harness();
+      const { runs } = liveCheckRuns(h);
+      h.deps.spend = {
+        store: memorySpend({ monthUsd: 10 }, "monthly").store,
+        budgets: budgetsSchema.parse({ monthlyUsd: 10 }),
+      };
+      const capped = await prepare(h.deps, push, EXECUTION, SETTINGS);
+      expect(h.runs.runs.get(capped.runId)).toMatchObject({ turnedAway: "spend_cap" });
+      expect(runs).toMatchObject([
+        { conclusion: "action_required", output: { title: "Not reviewed" } },
+      ]);
+      ends.turnedAway = runs;
+    }
+
+    // Waiting for CI: no check run in progress, only the wait's own, once, however often a run
+    // finds the same wait.
+    {
+      const h = harness({
+        config: "review:\n  wait_for_checks: [build]\n  wait_timeout_minutes: 30\n",
+        checks: () => ({
+          runs: [{ name: "build", status: "in_progress", conclusion: undefined }],
+          statuses: [],
+        }),
+      });
+      h.deps.checksWaits = memoryChecksWaits().store;
+      const { runs } = liveCheckRuns(h);
+      const first = await prepare(h.deps, push, exec(1), SETTINGS);
+      const second = await prepare(h.deps, push, exec(2), SETTINGS);
+      expect(h.runs.runs.get(second.runId)).toMatchObject({ turnedAway: "checks" });
+      expect(runs).toMatchObject([
+        {
+          external_id: first.runId,
+          conclusion: "action_required",
+          output: { title: "Waiting for CI" },
+        },
+      ]);
+      ends.waitingForCi = runs;
+    }
+
+    // A claims-only recheck with nothing to recheck shows the head's review's result again.
+    {
+      const h = harness();
+      const { runs } = liveCheckRuns(h);
+      const reviewed = await prepare(h.deps, JOB, exec(1), SETTINGS);
+      h.objects.set(runKeys(reviewed.runId).batchOutput(0), JSON.stringify(output()));
+      await post(h.deps, reviewed.runId);
+      const recheck = await prepare(
+        h.deps,
+        { ...push, requested: "review", claimsOnly: true },
+        exec(2),
+        SETTINGS,
+      );
+      expect(h.runs.runs.get(recheck.runId)).toMatchObject({ turnedAway: "nothing_to_recheck" });
+      expect(runs[1]).toMatchObject({
+        external_id: recheck.runId,
+        conclusion: "failure",
+        output: { title: runs[0]?.output.title },
+      });
+      ends.claimsOnly = runs;
+    }
+
+    for (const [end, runs] of Object.entries(ends)) {
+      expect(runs.length, end).toBeGreaterThan(0);
+      expect(
+        runs.filter((run) => run.status !== "completed"),
+        end,
+      ).toEqual([]);
     }
   });
 });

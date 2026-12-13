@@ -689,12 +689,15 @@ describe("drizzleRunStore", () => {
 
   it("fails only an unfinished run of the execution", async () => {
     const run = await start("arn:exec:4", 4);
-    await store.failRun("arn:exec:4", "States.TaskFailed");
+    // The run it failed, for the failure path to close its check run (NIC-1755).
+    expect(await store.failRun("arn:exec:4", "States.TaskFailed")).toBe(run.runId);
     expect(await runRow(run.runId)).toMatchObject({ status: "failed", error: "States.TaskFailed" });
 
     const superseded = await start("arn:exec:5", 5);
     await store.supersedeRun(superseded.runId);
-    await store.failRun("arn:exec:5", "States.Timeout");
+    // Ended already: kept as it is, and still named, for its check run.
+    expect(await store.failRun("arn:exec:5", "States.Timeout")).toBe(superseded.runId);
+    expect(await store.failRun("arn:exec:none", "States.Timeout")).toBeUndefined();
     expect(await runRow(superseded.runId)).toMatchObject({ status: "superseded", error: null });
   });
 

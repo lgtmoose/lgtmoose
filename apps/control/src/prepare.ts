@@ -114,6 +114,7 @@ import { z } from "zod";
 import { readOutcome } from "./outcomes.js";
 import { firstSharedFor } from "./env.js";
 import type { ControlDeps, FindingRecord } from "./ports.js";
+import { endCheckRun, startCheckRun } from "./check-run-lifecycle.js";
 import { inline } from "@lgtmoose/summary";
 import { JUDGE_REPLY_MARKER, type PendingReply } from "./replies.js";
 import {
@@ -1273,6 +1274,11 @@ async function triggered(
   pr: PullRequest,
   run: { runId: string; executionArn: string },
   reviewedBefore: boolean,
+  /**
+   * Shows the run's check run in progress, once its trigger and the wait for CI let it review
+   * (NIC-1755).
+   */
+  showInProgress?: (gate: RepoConfig["gate"]) => Promise<void>,
 ): Promise<{
   mode: "review" | "conversation" | "skip";
   notices?: string[];
@@ -1303,7 +1309,10 @@ async function triggered(
     deps.log("not triggered", { runId, reason: "answering beside a run on the head" });
     return { mode: "conversation", gate: repoGate };
   }
-  if (github.reader.fileAt === undefined) return { mode: "review", gate: repoGate };
+  if (github.reader.fileAt === undefined) {
+    await showInProgress?.(repoGate);
+    return { mode: "review", gate: repoGate };
+  }
   const conversation = job.requested === "replies" || job.requested === "explain";
   const pull = { owner: target.owner, repo: target.repo, pull: target.number };
   // A finished check is about the head, not a PR event: on a PR that isn't open, is a draft or
@@ -1387,6 +1396,9 @@ async function triggered(
     ? await waitForChecks(deps, github, job, target, pr, runId, config)
     : undefined;
   if (gate.review && ci?.wait !== true) {
+    // Its check run shows in progress from here (NIC-1755). A run that waits for CI writes the
+    // wait's check run instead, as before.
+    await showInProgress?.(repoGate);
     const fulfillsRequest =
       ((job.requested === "review" || job.requested === "full_review") &&
         job.verifySettled !== true) ||
@@ -1656,8 +1668,20 @@ export function settledClaims(
 /**
  * The prepare step: records the run, clones the PR, plans it and writes each batch's input, the
  * checkout archive and the prepared review to the artifact bucket. It runs once per execution.
+ * A run it ends (superseded or turned away) closes the check run it started (NIC-1755).
  */
 export async function prepare(
+  deps: ControlDeps,
+  job: WorkflowJob,
+  executionArn: string,
+  settings: PrepareSettings,
+): Promise<PrepareOutput> {
+  const output = await prepareRun(deps, job, executionArn, settings);
+  if (output.superseded) await endCheckRun(deps, output.runId, "not_reviewed");
+  return output;
+}
+
+async function prepareRun(
   deps: ControlDeps,
   job: WorkflowJob,
   executionArn: string,
@@ -1734,6 +1758,16 @@ export async function prepare(
     deps.log("not reviewed: a bot's or a fork's PR", { runId: run.runId });
     return { runId: run.runId, superseded: true, batches: [] };
   }
+  // A run that will write a decision for the head shows its check run in progress once it may
+  // review (NIC-1755): not one that only answers, on a head already reviewed.
+  const answersReviewedHead =
+    (job.requested === "replies" || job.requested === "explain") && lastReviewed === pr.headSha;
+  const checkPull = { owner: target.owner, repo: target.repo, pull: target.number };
+  const showInProgress =
+    planAsked || answersReviewedHead
+      ? undefined
+      : (gate: RepoConfig["gate"]) =>
+          startCheckRun(deps, github, run.runId, job.installationId, checkPull, pr.headSha, gate);
   const {
     mode,
     notices,
@@ -1748,6 +1782,7 @@ export async function prepare(
     pr,
     { runId: run.runId, executionArn },
     lastReviewed !== undefined,
+    showInProgress,
   );
   if (mode === "skip") return { runId: run.runId, superseded: true, batches: [] };
   let conversationOnly = mode === "conversation";

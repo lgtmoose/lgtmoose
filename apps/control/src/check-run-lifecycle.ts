@@ -1,0 +1,145 @@
+import type { RepoConfig } from "@lgtmoose/config";
+import type { CheckConclusion } from "@lgtmoose/core";
+import { runKeys } from "@lgtmoose/pipeline";
+import type { PullRef } from "@lgtmoose/poster";
+import { z } from "zod";
+import type { ControlDeps } from "./ports.js";
+
+/**
+ * The LGTMoose check run while a review runs (NIC-1755). Once its trigger and the wait for CI let
+ * a run review the head, the run shows its check run in progress there, under its own ID. Writing
+ * its decision completes it, and so does the access gate when it writes its check run. Every
+ * other way the run ends closes it with `endCheckRun`: turned away, superseded, posting no
+ * decision of its own, or failed.
+ */
+
+const IN_PROGRESS_TITLE = "Reviewing";
+const IN_PROGRESS_SUMMARY =
+  "LGTMoose is reviewing this commit. The result shows here when it's done.";
+
+/**
+ * How a run ended without writing its decision to its check run. Only `superseded`, for a PR
+ * whose head moved on, may end it `skipped`: a run stopped on a head that's still the PR's, or on
+ * a PR closed there (`stopped`), never passes a required check.
+ */
+export type CheckRunEnd = "superseded" | "stopped" | "not_reviewed" | "no_decision" | "failed";
+
+const ENDS: Record<CheckRunEnd, { title: string; summary: string; reason: string }> = {
+  superseded: {
+    title: "Superseded",
+    summary: "The pull request moved on to a newer commit before this review finished.",
+    reason: "it was superseded",
+  },
+  stopped: {
+    title: "Stopped",
+    summary:
+      "The run was stopped before this review finished. A newer run, or a push or a review command, reviews the commit.",
+    reason: "it was stopped",
+  },
+  not_reviewed: {
+    title: "Not reviewed",
+    summary:
+      "This run stopped before it reviewed the code, such as at a spend cap. The pull request's comments say why when there's something to do. A push or a review command starts another review.",
+    reason: "it was turned away",
+  },
+  no_decision: {
+    title: "No new decision",
+    summary: "This run posted no decision of its own for this commit.",
+    reason: "it posted no decision of its own",
+  },
+  failed: {
+    title: "Review failed",
+    summary:
+      "The review run failed before it posted its decision. A push or a review command starts another review.",
+    reason: "it failed",
+  },
+};
+
+/** What a run that started its check run saved, for whichever step ends the run. */
+const startedSchema = z.object({
+  installationId: z.number(),
+  owner: z.string(),
+  repo: z.string(),
+  pull: z.number(),
+  headSha: z.string(),
+  /** The conclusion for a run that ends without a decision, on a head with no earlier result. */
+  standIn: z.enum(["action_required", "neutral"]),
+});
+
+/**
+ * Shows the run's check run in progress on the head, unless `gate.check_run` is `off`. Saved
+ * first, so a run that dies after starting it can still be closed. Best effort: a failure is
+ * logged and the review goes on.
+ */
+export async function startCheckRun(
+  deps: ControlDeps,
+  github: Pick<Awaited<ReturnType<ControlDeps["github"]>>, "poster">,
+  runId: string,
+  installationId: number,
+  pull: PullRef,
+  headSha: string,
+  gate: RepoConfig["gate"],
+): Promise<void> {
+  if (gate.check_run === "off") return;
+  // As a wait's check run: a required check mustn't pass on code nobody reviewed.
+  const standIn = gate.check_run === "required" ? "action_required" : "neutral";
+  const started: z.infer<typeof startedSchema> = {
+    installationId,
+    owner: pull.owner,
+    repo: pull.repo,
+    pull: pull.pull,
+    headSha,
+    standIn,
+  };
+  try {
+    await deps.store.putText(runKeys(runId).checkRun, JSON.stringify(started));
+    await github.poster(runId, pull).startCheckRun(pull, {
+      headSha,
+      externalId: runId,
+      title: IN_PROGRESS_TITLE,
+      summary: IN_PROGRESS_SUMMARY,
+    });
+  } catch (error) {
+    deps.log("check run not started", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * Completes the run's check run if it's still in progress: for a run that ends any way but by
+ * writing its decision. It shows the head's earlier result again when there is one (see
+ * `Poster.closeCheckRun`); otherwise `skipped` for a superseded run, and for any other a
+ * result that doesn't pass a required check. Nothing for a run that never started one. Best
+ * effort: a failure is logged, never thrown, so it can't fail the step that ends the run.
+ */
+export async function endCheckRun(
+  deps: ControlDeps,
+  runId: string,
+  end: CheckRunEnd,
+): Promise<void> {
+  try {
+    const text = await deps.store.getText(runKeys(runId).checkRun);
+    if (text === undefined) return;
+    const started = startedSchema.parse(JSON.parse(text));
+    const pull = { owner: started.owner, repo: started.repo, pull: started.pull };
+    const github = await deps.github(started.installationId);
+    const { title, summary, reason } = ENDS[end];
+    const conclusion: CheckConclusion = end === "superseded" ? "skipped" : started.standIn;
+    await github.poster(runId, pull).closeCheckRun(pull, {
+      headSha: started.headSha,
+      externalId: runId,
+      conclusion,
+      title,
+      summary,
+      note: `A later run on this commit ended without a new decision: ${reason}. This is the commit's earlier result.`,
+    });
+  } catch (error) {
+    deps.log("check run not closed", {
+      runId,
+      end,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}

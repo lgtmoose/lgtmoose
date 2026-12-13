@@ -67,6 +67,34 @@ export interface QueuedCheckRunInput {
   externalId?: string;
 }
 
+/**
+ * Ends the text of a check run `closeCheckRun` completed (NIC-1755), hidden: it holds no decision
+ * of its run's, so `checkRunsOn` never lists it as one that finished the head.
+ */
+export const CLOSED_CHECK_MARKER = "<!-- lgtmoose:closed-without-decision -->";
+
+/** The in-progress check run a review run shows while it runs (NIC-1755). */
+export interface StartCheckRunInput {
+  headSha: string;
+  /** The run's own ID, which every later write to its check run names (`CheckRunInput`). */
+  externalId: string;
+  title: string;
+  summary: string;
+}
+
+/** How a run that ended without writing its decision closes its in-progress check run. */
+export interface CloseCheckRunInput {
+  headSha: string;
+  /** The run's ID, as `StartCheckRunInput.externalId`. */
+  externalId: string;
+  /** Used when the head has no earlier completed check run of ours to show again. */
+  conclusion: CheckConclusion;
+  title: string;
+  summary: string;
+  /** Why the run ended without a decision, shown under the earlier result it shows again. */
+  note: string;
+}
+
 export interface CheckRunInput {
   headSha: string;
   conclusion: CheckConclusion;
@@ -82,14 +110,15 @@ export interface CheckRunInput {
    */
   detailsUrl?: string;
   /**
-   * The in-progress run from `startCheckRun`, to complete instead of creating a new one. Updates
-   * add to a run's annotations, so don't pass a run that already has them.
+   * A run to complete instead of creating a new one, such as a queued one. Updates add to a
+   * run's annotations, so don't pass a run that already has them.
    */
   existingId?: number;
   /**
    * Makes creating the run idempotent: GitHub keeps it as the run's `external_id`, and a run
    * of this check on the head with this ID is reused instead of creating another (say, the
-   * post step's run ID, so a retry doesn't add a second check run).
+   * post step's run ID, so a retry doesn't add a second check run). The in-progress run
+   * `startCheckRun` started under this ID is completed.
    */
   externalId?: string;
 }

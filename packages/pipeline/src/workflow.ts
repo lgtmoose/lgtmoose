@@ -93,6 +93,12 @@ export function runKeys(runId: string, tenantId?: string) {
      * attempts themselves (the workflow's retry count also counts tasks that never started).
      */
     postAttempts: `${root}post-attempts.json`,
+    /**
+     * Where the run's in-progress check run is (NIC-1755): the PR, the head and the conclusion
+     * to close it with. Written before the run starts it, so every step that ends the run, the
+     * failure path included, can complete it.
+     */
+    checkRun: `${root}check-run.json`,
     batchInput: (index: number) => `${batch(index)}input.json`,
     batchUrls: (index: number) => `${batch(index)}urls.json`,
     batchOutput: (index: number) => `${batch(index)}output.json`,

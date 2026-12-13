@@ -142,7 +142,7 @@ export const repoConfigSchema = z
           .enum(["required", "optional", "off"])
           .default("required")
           .describe(
-            "The LGTMoose check run. required: it fails on open blocking findings. optional: failing and held results are posted as neutral. off: no check run.",
+            "The LGTMoose check run, in progress while a review runs. required: it fails on open blocking findings. optional: failing and held results are posted as neutral. off: no check run.",
           ),
         approve: z
           .boolean()

@@ -104,6 +104,7 @@ import { namedCheckReview, recordNamedCheckDecision } from "./named-checks.js";
 import { ticketReview } from "./tickets.js";
 import { verifyPlanFor, verifyPlanReply } from "./verify-plan.js";
 import type { ControlDeps, FindingRecord, RunRecord } from "./ports.js";
+import { endCheckRun, type CheckRunEnd } from "./check-run-lifecycle.js";
 import {
   commandHandle,
   readManifest,
@@ -348,6 +349,13 @@ export interface PostOutput {
    * nothing recorded; only the replies it settled were answered.
    */
   posted: boolean;
+  /**
+   * Why `posted` is false, for a run that no longer counts (NIC-1755): the PR's head moved on
+   * (`head_moved`), or the run stopped counting on the PR's head: its execution was stopped or
+   * the PR closed (`stopped`). Left out
+   * for a run that only answered.
+   */
+  stale?: "head_moved" | "stopped";
   /**
    * The marker of another run's review that already covers this head, when this run posted
    * nothing because of it. Then it wrote nothing to the PR, and left the PR's record alone.
@@ -2068,6 +2076,13 @@ export async function post(
   options: PostOptions = {},
 ): Promise<PostOutput> {
   const output = await postRun(deps, runId, options);
+  // The run's check run, if this run didn't write its decision there (NIC-1755): stale, stopped,
+  // covered by another run's review, or one that posts no decision (it only answered). Skipped
+  // only when the PR's head moved on: a PR closed on this head may be reopened as it is.
+  let end: CheckRunEnd = "no_decision";
+  if (output.stale === "head_moved") end = "superseded";
+  else if (output.stale === "stopped") end = "stopped";
+  await endCheckRun(deps, runId, end);
   // Ended, after every write: what this run took and left unanswered is free for the next run
   // (NIC-1210). Until now a retry of this step could still answer it. Best effort: left held,
   // the claim lapses (`CLAIM_LAPSES_AFTER_MS`).
@@ -2803,6 +2818,7 @@ async function postRun(
     return {
       runId,
       posted: false,
+      stale: latest.headSha === pr.headSha ? "stopped" : "head_moved",
       event: report.decision.event,
       complete: false,
       findings,
