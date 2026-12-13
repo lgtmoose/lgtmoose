@@ -24,7 +24,7 @@ Check these in order:
 
 ## A review that doesn't approve
 
-The summary comment says why. Common reasons:
+The summary comment says why. A COMMENT review held for a reason other than its findings also says it in its own body, in one sentence starting "Approval is held:", since the summary is edited by the next run. Common reasons:
 
 - **The review is incomplete.** A batch had no valid output after every provider in `providers` was tried, so the review can't approve. The summary says so, and the check asks a person to look.
 - **A prompt-injection attempt was flagged.** Text aimed at an AI reviewer on a line the PR adds is a blocking `prompt_injection` finding; in the title, description or an outsider's comment it holds approval for the run. If it's a false positive in a file that's meant to contain such text (tests for a prompt detector, docs about prompt injection), list it under `injection.allow` in `.lgtmoose.yaml` on the base branch. Someone other than the PR's author with write access can also resolve the finding.
