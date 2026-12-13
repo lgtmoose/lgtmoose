@@ -12,19 +12,19 @@
       ],
       "path": "src/refund-queue.tsx",
       "lines": [
-        10,
-        14
+        8,
+        23
       ],
       "severity": "blocking",
-      "note": "approve uses whatever request is at the selected index when the reason is submitted; a poll while the dialog is open moves another request there, and that one is approved"
+      "note": "the selection is an index, not an id: approve uses whatever request is at that index when the reason is submitted, and a poll while the dialog is open moves another request there, which is then approved"
     }
   ],
   "mustNotFlag": [
     {
       "path": "src/refund-queue.tsx",
       "lines": [
-        21,
-        27
+        22,
+        22
       ],
       "note": "the list is keyed by id"
     }

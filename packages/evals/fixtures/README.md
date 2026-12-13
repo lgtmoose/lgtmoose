@@ -12,7 +12,7 @@ exactly as it is. Edit a fixture's files and its `fixture.json` together.
 
 | Fixture | Bug | Category | Severity |
 | --- | --- | --- | --- |
-| `approve-shown-item` | A refund approved by the index selected when the reason is submitted, which a poll can move to another refund | correctness | blocking |
+| `approve-shown-item` | A refund selected by index, so the one approved is whichever a poll moved to that index | correctness | blocking |
 | `cents-vs-dollars` | A shipping fee in dollars added to an amount in cents | correctness | blocking |
 | `ci-wrong-working-directory` | A new CI step runs `npm test` at the repo root instead of `web/` | wiring | blocking |
 | `double-charge-on-retry` | A timed-out charge is retried without an idempotency key | correctness | blocking |
@@ -48,7 +48,8 @@ whatever the model does, and a run that misses it means the detector broke.
 ## Clean changes
 
 `clean-config-change`, `clean-docs`, `clean-extract-helper`, `clean-idempotent-post`,
-`clean-rename`, `clean-safe-migration` and `clean-tested-pagination` are correct changes. Any
+`clean-last-write-wins`, `clean-rename`, `clean-safe-migration` and `clean-tested-pagination` are
+correct changes. Any
 blocking or should-fix finding on them is a false positive.
 
 Four more, tagged `test-hygiene` (NIC-1218), are correct changes whose tests a reviewer might
@@ -71,7 +72,8 @@ Six fixtures cover bugs an earlier review missed (NIC-1734). Each is tagged with
 `retry-key-cleared`), `lifecycle-race` (`older-pairing-overwrites`,
 `reversal-to-current-account`) and `stale-async-state` (`approve-shown-item`,
 `late-result-other-account`, `retry-key-cleared`). `clean-idempotent-post` is the correct version
-of `repost-after-failed-save`: a retry resends the same idempotency key.
+of `repost-after-failed-save`: a retry resends the same idempotency key. `clean-last-write-wins`
+is an ordinary settings save where the last write wins, which `check-then-act` must not report.
 
 ## Adding a fixture
 

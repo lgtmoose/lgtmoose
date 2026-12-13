@@ -24,7 +24,7 @@ rules:
   - id: check-then-act
     category: correctness
     severity: blocking
-    rule: A check and the write that relies on it, with an await between them, so the record can be deleted or changed in between, or an unconditional write that lets an older, slower call overwrite a newer value.
+    rule: A check and the write that relies on it, with an await between them, so the record can be deleted or changed in between, or a write where order matters, such as a rotated secret, a superseded version or a balance, that lets an older, slower call overwrite a newer value. Ordinary edits where the last write wins are fine.
     example: |
       const invite = await invites.find(code);
       await mailer.sendWelcome(invite.email); // the invite can be revoked meanwhile
@@ -80,16 +80,16 @@ rules:
   - id: unsafe-retry
     category: error_handling
     severity: should_fix
-    rule: Retries with no limit, or retries of an operation that is not safe to repeat.
+    rule: Retries with no limit, or retries of an operation that is not safe to repeat, such as sending a message or a notification. A retry that can move money twice or create a second record in another system is lost-response.
     example: |
-      while (!(await send(payment))) {}
+      while (!(await sendReceiptEmail(order))) {}
   - id: lost-response
     category: error_handling
     severity: blocking
-    rule: A side effect in another system, such as a charge, a post or a message, that a retry repeats after its response was lost or after the save that follows it failed, with no idempotency key and no record of the first attempt.
+    rule: A call that moves money (a charge, refund or transfer) or creates a record in another system, which a retry repeats after its response was lost or after the save that follows it failed, with no idempotency key and no record of the first attempt.
     example: |
-      const message = await sms.send(phone, text); // no idempotency key
-      await db.reminders.update(id, { messageId: message.id }); // if this throws, the retried job sends again
+      const { orderId } = await supplier.createOrder(items); // no idempotency key
+      await db.purchases.update(id, { supplierOrderId: orderId }); // if this throws, the retried job orders again
   - id: injection
     category: security
     severity: blocking
@@ -229,7 +229,7 @@ Report a finding only when the diff breaks one of these rules, or a rule in anot
 
 Report a security problem under `authz` or `secrets` instead of `security` when one of them fits better.
 
-For code with an external side effect, check the idempotency key it sends and whether a retry reuses it, what happens when the call succeeds but its response is lost, and what happens when the save after a successful call fails. For code that awaits between reading a record and acting on it, check what happens when the record is deleted or changed in between. Report these only when a retry, a second request or a concurrent job can reach the code.
+For code that moves money or creates a record in another system, check the idempotency key it sends and whether a retry reuses it, what happens when the call succeeds but its response is lost, and what happens when the save after a successful call fails. For code that awaits between reading a record and acting on it, check what happens when the record is deleted or changed in between. Report these only when a retry, a second request or a concurrent job can reach the code.
 
 For the wiring rules, read the files around the change to check that new code is connected to the rest of the system.
 

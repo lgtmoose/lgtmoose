@@ -3,7 +3,7 @@ import type { LedgerClient } from "../ledger.js";
 
 export async function postInvoice(db: Db, ledger: LedgerClient, invoiceId: string): Promise<void> {
   const invoice = await db.invoices.find(invoiceId);
-  if (invoice === undefined || invoice.status === "posted") return;
+  if (invoice === undefined || invoice.status !== "sent") return;
 
   const { entryId } = await ledger.post({
     accountId: invoice.customerAccountId,
