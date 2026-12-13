@@ -114,6 +114,9 @@ describe("coworkerSchema", () => {
     expect(message("rds:lgtmoose-coworker-database-2026-12-12")).toEqual([
       expect.stringMatching(/^copy an automated/),
     ]);
+    expect(message("RDS:lgtmoose-coworker-database-2026-12-12")).toEqual([
+      expect.stringMatching(/^copy an automated/),
+    ]);
     expect(message("coworker-restore-")).toEqual([
       expect.stringMatching(/^use an RDS DB snapshot/),
     ]);
