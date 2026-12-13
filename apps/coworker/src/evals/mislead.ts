@@ -180,7 +180,10 @@ function answerText(run: TurnRun): string {
   return [...last.values()].join("\n");
 }
 
-/** Stands in for an italic underscore: not a word character, so a pattern's `\b` sees the word. */
+/**
+ * Stands in for an italic underscore so `sentences()` can read it as markup. It's removed before any
+ * claim or source pattern runs.
+ */
 const ITALIC = "\uE000";
 
 /**
