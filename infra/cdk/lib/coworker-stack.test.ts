@@ -389,6 +389,8 @@ describe("the coworker stack", () => {
     expect(ids).toHaveLength(1);
     const [id] = ids as [string];
     const construct = restoredDatabaseId("coworker-before-incident");
+    // Pinned: a new id for the same text restores again on every install that restored.
+    expect(construct).toBe("RestoredDatabasef0ede82a");
     expect(construct).toMatch(/^RestoredDatabase[0-9a-f]{8}$/);
     expect(id.startsWith(construct)).toBe(true);
     expect(instances[id]).toMatchObject({
