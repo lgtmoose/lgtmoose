@@ -37,15 +37,20 @@ describe.skipIf(adminUrl === undefined)("the kill switch on Postgres (NIC-1661)"
     const url = new URL(adminUrl ?? "");
     url.pathname = `/${database}`;
     const pause = createPauseSwitch(pool);
-    await pauseDatabase(
-      { connectionString: url.toString() },
-      "restore:coworker-restore-2026-12-12-0930",
-    );
-    expect(await pause.state()).toMatchObject({
-      pausedBy: "restore:coworker-restore-2026-12-12-0930",
-    });
-    expect(await pause.resume("U-admin")).toBe(true);
-    expect(await pause.state()).toBeUndefined();
+    try {
+      await pauseDatabase(
+        { connectionString: url.toString() },
+        "restore:coworker-restore-2026-12-12-0930",
+      );
+      expect(await pause.state()).toMatchObject({
+        pausedBy: "restore:coworker-restore-2026-12-12-0930",
+      });
+      expect(await pause.resume("U-admin")).toBe(true);
+      expect(await pause.state()).toBeUndefined();
+    } finally {
+      // The next test expects the coworker unpaused.
+      await pause.resume("U-admin");
+    }
   });
 
   it("pauses and resumes, keeps who paused first, and every switch on the database agrees", async () => {

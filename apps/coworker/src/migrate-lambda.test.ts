@@ -20,7 +20,10 @@ function event(
   return {
     RequestType: type,
     ResourceProperties: { ServiceToken: "token", migrationsHash: "abc", ...props },
-    OldResourceProperties: { ServiceToken: "token", migrationsHash: "abc", ...oldProps },
+    // CloudFormation sends old properties only on an update.
+    ...(type === "Update"
+      ? { OldResourceProperties: { ServiceToken: "token", migrationsHash: "abc", ...oldProps } }
+      : {}),
   } as unknown as CloudFormationCustomResourceEvent;
 }
 

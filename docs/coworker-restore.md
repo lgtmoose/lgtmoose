@@ -10,7 +10,7 @@ A restore builds a new database from a snapshot. The stack then moves every func
 
 In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch. No new turn starts until an admin runs `/coworker resume`. Wait as long as the turn worker's timeout, `coworker.caps.maxSeconds` plus the stack's one-minute margin (`WORKER_TIMEOUT_MARGIN_SECONDS`), so no turn is still running.
 
-The pause is a row in the database, so it doesn't carry over to the restored database. The deploy pauses the restored database itself, once migrated and before any function moves to it: the admin page shows it paused by `restore:` and the snapshot's name. Keep the current database paused until then, so neither answers during the deploy.
+The pause is a row in the database, so the restored database has the snapshot's pause, usually none. The deploy pauses the restored database itself, once migrated and before any function moves to it: the admin page shows it paused by `restore:` and the snapshot's name, or by whoever paused the snapshot, which the deploy keeps. It posts nothing to the alert channel. Keep the current database paused until then, so neither answers during the deploy.
 
 Then save every one of these log lines the logs still hold, from the coworker stack's log groups in CloudWatch, before you pick the time to restore to, and ask the admins not to forget anyone, change the people list or change a channel's settings until step 6:
 
@@ -143,7 +143,7 @@ Once a restore went through, keep `restoreFromSnapshot` set, exactly as written,
 
 ## 6. Check and resume
 
-1. Check that the coworker is paused: the admin page shows it paused by `restore:` and the snapshot's name. If it isn't, an admin runs `/coworker pause` before anything else.
+1. Check that the coworker is paused, by anyone: the admin page says so. If it isn't, an admin runs `/coworker pause` before anything else.
 2. Check that the old database is gone: `aws rds describe-db-instances --db-instance-identifier <instance>` should say it isn't found. If its `DBInstanceStatus` is `deleting`, wait with `aws rds wait db-instance-deleted --db-instance-identifier <instance>`. If it still runs, run step 2's `list-stack-resources` command again. If it still prints `<instance>`, the deploy didn't finish: don't delete it, and see step 4. If it prints another instance, `<instance>`'s deletion protection was on, and the deploy left it outside the stack: turn the protection off as in step 4, delete it with `aws rds delete-db-instance --db-instance-identifier <instance> --final-db-snapshot-identifier coworker-old-<date>-<time>`, and treat that snapshot as its final snapshot below. In that case, once it's gone, also delete the subnet group it used, which the deploy couldn't: `aws rds delete-db-subnet-group --db-subnet-group-name <subnet group>`.
 3. The admin runs `/coworker spend`. The month's spend should match the restore time.
 4. While paused, the admin runs again each forget made since the restore time first, then each channel setting change, and then the people list changes noted in step 1 are made again, the same way (see [After the restore](#after-the-restore)). A forget finds the person's entry in the people list, so replay it before removing that entry; an entry a forget removed needs no other change.

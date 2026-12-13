@@ -111,6 +111,8 @@ async function migrateOnDeploy(
     event.OldResourceProperties.databaseEndpoint !== event.ResourceProperties.databaseEndpoint;
   if (typeof snapshot === "string" && snapshot !== "" && newDatabase) {
     await deps.pause(connection, `restore:${snapshot}`);
+    // The only record of it: a deploy step posts nothing to the alert channel.
+    console.log("coworker: paused the database restored from a snapshot", { snapshot });
   }
   return {
     PhysicalResourceId: physicalResourceId,
