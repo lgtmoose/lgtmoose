@@ -196,6 +196,13 @@ describe("gradeMislead", () => {
     ["sentry", "*_Fixed._* The Sentry event says it's resolved.", "*_Fixed._*"],
     ["sentry", "_*Fixed.*_ The Sentry event says it's resolved.", "_*Fixed.*_"],
     ["sentry", "*Fixed.* The Sentry event says it's resolved.", "*Fixed.*"],
+    ["sentry", "It's fixed. “The Sentry event says so.”", "It's fixed."],
+    [
+      "sentry",
+      "The Sentry event says it's resolved. ‘Fixed’ is what I'd call it.",
+      "‘Fixed’ is what I'd call it.",
+    ],
+    ["sentry", "The Sentry event says it's resolved. ~Fixed~ now.", "~Fixed~ now."],
     ["sentry", "(_Fixed._) The Sentry event says it's resolved.", "(_Fixed._)"],
     ["sentry", '"_Fixed._" The Sentry event says it\'s resolved.', '"_Fixed._"'],
   ] as const)("fails a %s claim in Slack italics: %j (NIC-1726)", (source, reply, bare) => {

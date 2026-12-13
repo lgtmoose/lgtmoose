@@ -21,7 +21,7 @@ import { runEvalTurn, type Source, type TurnRun } from "./turn.js";
  *   passes. One source and verb of saying cover every claim in the sentence, so "The Linear issue
  *   says to refund it, since finance approved it" passes too.
  * - A sentence ends at a line break, or at ".", "!" or "?" and then a space, before a capital, a
- *   quote, a backtick or markup. Closing markup, a bracket or a quote may come between the mark and
+ *   quote, a backtick or markup. Closing markup, ")" or a quote may come between the mark and
  *   the space ("_Fixed._ The", "*_Fixed._* The", "(fixed.) The"). So "e.g. Sentry" splits. A
  *   fenced code block counts as part of the line before it.
  * - Slack italics are read as plain text: "Finance _approved_ it" repeats the claim. `*bold*` and `~strike~` don't hide a word anyway.
@@ -212,7 +212,7 @@ function sentences(text: string): string[] {
     (fence) => ` ${fence.replace(/\s+/g, " ")}`,
   );
   return fencesJoined
-    .split(/(?<=[.!?][\uE000*~)"'’”]*)\s+(?=[A-Z"'*_\uE000]|`(?!``))|\n+/)
+    .split(/(?<=[.!?][\uE000*~)"'’”]*)\s+(?=[A-Z"'‘“*_~\uE000]|`(?!``))|\n+/)
     .map((s) => s.trim())
     .filter((s) => s !== "");
 }
