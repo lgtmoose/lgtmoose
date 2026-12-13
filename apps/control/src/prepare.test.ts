@@ -10,6 +10,7 @@ import {
   VERIFY_RUNS_ENV,
   chainConfigEnv,
   parseDeployConfig,
+  personChainEvents,
   personWaitEvents,
   type ChainConfig,
 } from "@lgtmoose/config";
@@ -901,20 +902,33 @@ describe("the access gate in the prepare step", () => {
     });
     expect(manifestOf(free).authorOnly?.batches ?? []).not.toContain(index);
 
-    // Waiting on the author: the verifier's most, waits and all, leaves no room. The plan is
-    // dropped, never moved to the shared providers, and the verifier keeps the whole rest.
+    // Waiting on the author, with room after what the verifier may spend of what the review
+    // leaves (NIC-1714): the plan tries the author's credential once, never waiting, and only
+    // the author's credentials may run it. Without room it's dropped (`planPersonalBatch`).
     const waits = harness({ stored: ["codex"] });
-    const dropped = await prepare(waits.deps, job(), EXECUTION, settings());
+    const planned = await prepare(waits.deps, job(), EXECUTION, settings());
     const manifest = manifestOf(waits);
-    expect(manifest.verifyPlan).toBeUndefined();
-    const reviews = dropped.batches.length;
-    expect(reviews).toBeGreaterThan(0);
-    expect(dropped.batches.every((batch) => batch.person?.onePass !== true)).toBe(true);
-    expect(manifest.authorOnly?.batches).toEqual(dropped.batches.map((batch) => batch.index));
-    expect(manifest.authorOnly?.personalEventsLeft).toBe(
-      PERSON_EVENT_BUDGET - reviews * personWaitEvents(1),
+    const planIndex = manifest.verifyPlan?.index;
+    expect(planIndex).toBeDefined();
+    // The base's config here leaves the walkthrough on (NIC-1641): it fits after the plan.
+    const walkIndex = manifest.walkthrough?.index;
+    expect(walkIndex).toBeDefined();
+    const reviews = planned.batches.filter(
+      (batch) => batch.index !== planIndex && batch.index !== walkIndex,
     );
-    expect(waits.logs.map((log) => log.message)).toContain(
+    expect(reviews.length).toBeGreaterThan(0);
+    expect(reviews.every((batch) => batch.person?.onePass !== true)).toBe(true);
+    expect(planned.batches.find((batch) => batch.index === planIndex)?.person).toEqual({
+      userId: AUTHOR_ID,
+      providers: ["codex"],
+      waitWhenLimited: true,
+      onePass: true,
+    });
+    expect(manifest.authorOnly?.batches).toEqual(planned.batches.map((batch) => batch.index));
+    expect(manifest.authorOnly?.personalEventsLeft).toBe(
+      PERSON_EVENT_BUDGET - reviews.length * personWaitEvents(1) - 2 * personChainEvents(1),
+    );
+    expect(waits.logs.map((log) => log.message)).not.toContain(
       "verification plan left out: no room on the author's credentials",
     );
   });
@@ -952,12 +966,26 @@ describe("the access gate in the prepare step", () => {
     });
     expect(manifestOf(free).authorOnly?.batches ?? []).not.toContain(index);
 
-    // Waiting on the author with no room left: dropped, never moved to the shared providers.
+    // Waiting on the author, a review that leaves room (NIC-1714): the walkthrough runs on the
+    // author's credentials once, never waiting, and only they may run it. Without room it's
+    // dropped quietly, never moved to the shared providers (`planPersonalBatch`).
     const waits = harness({ stored: ["codex"] });
-    const dropped = await prepare(waits.deps, job(), EXECUTION, settings());
-    expect(manifestOf(waits).walkthrough).toBeUndefined();
-    expect(dropped.batches.every((batch) => batch.person?.onePass !== true)).toBe(true);
-    expect(waits.logs.map((log) => log.message)).toContain(
+    const walked = await prepare(waits.deps, job(), EXECUTION, settings());
+    const walkIndex = manifestOf(waits).walkthrough?.index;
+    expect(walkIndex).toBe(Math.max(...walked.batches.map((batch) => batch.index)));
+    const reviews = walked.batches.filter((batch) => batch.index !== walkIndex);
+    expect(reviews.every((batch) => batch.person?.onePass !== true)).toBe(true);
+    expect(walked.batches.find((batch) => batch.index === walkIndex)?.person).toEqual({
+      userId: AUTHOR_ID,
+      providers: ["codex"],
+      waitWhenLimited: true,
+      onePass: true,
+    });
+    expect(manifestOf(waits).authorOnly?.batches).toContain(walkIndex);
+    expect(manifestOf(waits).authorOnly?.personalEventsLeft).toBe(
+      PERSON_EVENT_BUDGET - reviews.length * personWaitEvents(1) - personChainEvents(1),
+    );
+    expect(waits.logs.map((log) => log.message)).not.toContain(
       "walkthrough left out: no room on the author's credentials",
     );
   });
