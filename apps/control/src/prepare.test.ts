@@ -1653,3 +1653,114 @@ describe("activeContributors manifest attribution in prepare (NIC-1553)", () => 
     expect(convoManifest.activeContributors).toBeUndefined();
   });
 });
+
+describe("free-tier repo and PR size limits in prepare (NIC-1072)", () => {
+  it("turns away Cloud trial/open_source PRs exceeding maxChangedFiles, maxChangedLines, or maxRepoSizeKb before cloning, dedupes PR comment, and emits FreeTierSizeLimitBlocked EMF", async () => {
+    const h = harness({
+      stored: ["codex"],
+      pr: { changedFiles: 251, changedLines: 1200, repoSizeKb: 40_000 },
+    });
+    let cloned = false;
+    h.deps.clone = async () => {
+      cloned = true;
+      throw new Error("unexpected clone");
+    };
+    h.deps.multiTenant = true;
+    h.deps.runs.tenantPlan = async () => ({ plan: "trial", limits: {} });
+
+    const first = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(first).toEqual({ runId: runId(1), superseded: true, batches: [] });
+    expect(cloned).toBe(false);
+    expect(h.turnedAway).toEqual(["size_limit"]);
+    expect([...h.comments.values()]).toHaveLength(1);
+    expect([...h.comments.values()][0]?.body).toContain("250 changed files");
+    expect([...h.comments.values()][0]?.body).toContain("251");
+    expect([...h.comments.values()][0]?.body).toContain("upgrade to a paid plan");
+    expect(h.logs.some((entry) => entry.fields?.FreeTierSizeLimitBlocked === 1)).toBe(true);
+    const emf = h.logs.find((entry) => entry.fields?.FreeTierSizeLimitBlocked === 1)?.fields;
+    expect(emf).toMatchObject({
+      Scope: "abuse_guard",
+      FreeTierSizeLimitBlocked: 1,
+      plan: "trial",
+      capKind: "changed_files",
+      actual: 251,
+      limit: 250,
+      _aws: {
+        CloudWatchMetrics: [
+          {
+            Namespace: "LGTMoose",
+            Dimensions: [["Scope"]],
+            Metrics: [{ Name: "FreeTierSizeLimitBlocked", Unit: "Count" }],
+          },
+        ],
+      },
+    });
+
+    // Redelivery with same violation uses S3 cache -> zero extra GitHub comment writes.
+    const second = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(second).toEqual({ runId: runId(2), superseded: true, batches: [] });
+    expect(h.commentWrites).toHaveLength(1);
+
+    // open_source plan enforces maxChangedLines and maxRepoSizeKb too; updating PR edits single marked comment in place.
+    h.deps.runs.tenantPlan = async () => ({ plan: "open_source", limits: {} });
+    const origGithub = h.deps.github.bind(h.deps);
+    h.deps.github = async (id) => {
+      const gh = await origGithub(id);
+      return {
+        ...gh,
+        reader: {
+          ...gh.reader,
+          pull: async (target) => ({
+            ...(await gh.reader.pull(target)),
+            changedFiles: 10,
+            changedLines: 25_001,
+            repoSizeKb: 10_000,
+          }),
+        },
+      };
+    };
+    const third = await prepare(h.deps, job(), EXECUTION, settings());
+    expect(third).toEqual({ runId: runId(3), superseded: true, batches: [] });
+    expect([...h.comments.values()]).toHaveLength(1);
+    expect([...h.comments.values()][0]?.body).toContain("25,000 changed lines");
+    expect([...h.comments.values()][0]?.body).toContain("`open-source` plan");
+  });
+
+  it("honors tenants.limits overrides and leaves pro and self_hosted plans unlimited", async () => {
+    // Raising maxChangedFiles via tenants.limits allows a 300-file PR on trial.
+    const raised = harness({
+      stored: ["codex"],
+      pr: { changedFiles: 300, changedLines: 5_000, repoSizeKb: 10_000 },
+    });
+    raised.deps.multiTenant = true;
+    raised.deps.runs.tenantPlan = async () => ({
+      plan: "trial",
+      limits: { maxChangedFiles: 400 },
+    });
+    const raisedOut = await prepare(raised.deps, job(), EXECUTION, settings());
+    expect(raisedOut.superseded).toBe(false);
+    expect(raised.turnedAway).toEqual([]);
+
+    // Paid pro plan allows > 250 changed files and > 512 MB repo size without blocking.
+    const pro = harness({
+      stored: ["codex"],
+      pr: { changedFiles: 400, changedLines: 40_000, repoSizeKb: 1_000_000 },
+    });
+    pro.deps.multiTenant = true;
+    pro.deps.runs.tenantPlan = async () => ({ plan: "pro", limits: {} });
+    const proOut = await prepare(pro.deps, job(), EXECUTION, settings());
+    expect(proOut.superseded).toBe(false);
+    expect(pro.turnedAway).toEqual([]);
+
+    // Self-hosted mode never invokes free-tier caps even if PR size is huge.
+    const selfHosted = harness({
+      stored: ["codex"],
+      pr: { changedFiles: 1_000, changedLines: 100_000, repoSizeKb: 5_000_000 },
+    });
+    selfHosted.deps.multiTenant = false;
+    selfHosted.deps.runs.tenantPlan = async () => ({ plan: "trial", limits: {} });
+    const shOut = await prepare(selfHosted.deps, job(), EXECUTION, settings());
+    expect(shOut.superseded).toBe(false);
+    expect(selfHosted.turnedAway).toEqual([]);
+  });
+});

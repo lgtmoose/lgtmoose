@@ -169,18 +169,22 @@ describe("githubPullReader", () => {
     expect(pull.repoPrivate).toBeUndefined();
   });
 
-  it("keeps whether the repository is private", async () => {
+  it("keeps whether the repository is private and reads repo size and changed files when provided", async () => {
     const { get } = fakeGet({
       "/repos/acme/shop/pulls/7": {
         title: "Fix",
         body: "",
         state: "open",
         user: { login: "dev" },
+        changed_files: 42,
         head: { sha: SHA_A, ref: "feature" },
-        base: { sha: SHA_B, ref: "main", repo: { private: true } },
+        base: { sha: SHA_B, ref: "main", repo: { private: true, size: 12_345 } },
       },
     });
-    expect((await githubPullReader(get).pull(target)).repoPrivate).toBe(true);
+    const pull = await githubPullReader(get).pull(target);
+    expect(pull.repoPrivate).toBe(true);
+    expect(pull.changedFiles).toBe(42);
+    expect(pull.repoSizeKb).toBe(12_345);
   });
 
   it("encodes the owner and repo in the path", async () => {

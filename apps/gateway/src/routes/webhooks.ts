@@ -7,6 +7,14 @@ import {
   toInstallationJob,
   toReviewJob,
 } from "@lgtmoose/core";
+import {
+  buildGatewayRateLimitedEmf,
+  buildGatewaySpamBlockedEmf,
+  createCloudAbuseGuard,
+  extractWebhookAbuseContext,
+  readCloudAbuseGuardConfig,
+  type GatewayAbuseGuard,
+} from "../abuse-guard.js";
 import { MAX_WEBHOOK_BYTES } from "../paths.js";
 import type { JobQueue, WebhookSecretSource } from "../ports.js";
 import { parseSignature, signatureMatches } from "../signature.js";
@@ -21,6 +29,8 @@ export interface WebhookDeps {
    * active-tenant database gating instead of filtering by `allowedOrgs`.
    */
   cloudInstallations?: boolean;
+  /** Optional Cloud webhook abuse guard override (defaults to env config when `cloudInstallations === true`). */
+  abuseGuard?: GatewayAbuseGuard;
   /** Optional structured logger for ignored/dropped webhook diagnostics (never logs secrets/PII). */
   log?: (message: string, fields?: Record<string, unknown>) => void;
   /** Injectable clock for tests. */
@@ -57,6 +67,8 @@ const DELIVERY_ID = /^[\w.:-]{1,128}$/;
  * Responses:
  * - 400 empty body, missing headers or an unparseable payload
  * - 401 missing or bad signature, deliberately without saying which
+ * - 403 `{ error, ignored }` for Cloud spam/blocked installations or excessive repo counts
+ * - 429 `{ error, retryAfterSeconds }` with `Retry-After` when a Cloud installation exceeds its rate limit
  * - 200 `{ ok: true }` for ping, `{ ignored: reason }` for deliveries that aren't jobs
  * - 202 `{ queued: true }` once the job is on the queue
  * - 500 (via the error handler) when the secret or queue fails, so GitHub marks the delivery
@@ -64,6 +76,10 @@ const DELIVERY_ID = /^[\w.:-]{1,128}$/;
  */
 export function githubWebhookHandler(deps: WebhookDeps): RequestHandler {
   const now = deps.now ?? (() => new Date());
+  const abuseGuard =
+    deps.cloudInstallations === true
+      ? (deps.abuseGuard ?? createCloudAbuseGuard(readCloudAbuseGuardConfig(process.env)))
+      : undefined;
   const logIgnored = (event: string, deliveryId: string, reason: string) => {
     deps.log?.("webhook ignored", {
       event,
@@ -124,6 +140,54 @@ export function githubWebhookHandler(deps: WebhookDeps): RequestHandler {
     if (event === "ping") {
       res.status(200).json({ ok: true });
       return;
+    }
+
+    if (abuseGuard !== undefined) {
+      const ctx = extractWebhookAbuseContext(event, parsed.payload);
+      const decision = abuseGuard.check({
+        event,
+        installationId: ctx.installationId,
+        accountLogin: ctx.accountLogin,
+        repoCount: ctx.repoCount,
+        now: now(),
+      });
+      if (!decision.allowed) {
+        if (decision.kind === "spam") {
+          deps.log?.(
+            "webhook blocked by spam guard",
+            buildGatewaySpamBlockedEmf({
+              event,
+              deliveryId,
+              reason: decision.reason,
+              installationId: decision.installationId,
+              repoCount: decision.repoCount,
+              now: now(),
+            }),
+          );
+          res.status(403).json({
+            error: "Webhook delivery blocked",
+            ignored: decision.reason,
+          });
+          return;
+        }
+        deps.log?.(
+          "webhook rate limited",
+          buildGatewayRateLimitedEmf({
+            event,
+            deliveryId,
+            installationId: decision.installationId,
+            retryAfterSeconds: decision.retryAfterSeconds,
+            limitPerMin: decision.limitPerMin,
+            now: now(),
+          }),
+        );
+        res.set("Retry-After", String(decision.retryAfterSeconds));
+        res.status(429).json({
+          error: "Too many webhook deliveries for installation",
+          retryAfterSeconds: decision.retryAfterSeconds,
+        });
+        return;
+      }
     }
 
     if (event === "installation" || event === "installation_repositories") {

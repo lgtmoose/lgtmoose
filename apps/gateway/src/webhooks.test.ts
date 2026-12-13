@@ -703,4 +703,123 @@ describe("POST /webhooks/github: installation lifecycle", () => {
       Component: "gateway",
     });
   });
+
+  it("enforces Cloud rate limit (429 + Retry-After + EMF) and spam-install guard (403 + EMF) while bypassing self-hosted", async () => {
+    const { createCloudAbuseGuard } = await import("./abuse-guard.js");
+    const sentCloud: unknown[] = [];
+    const loggedCloud: { message: string; fields?: Record<string, unknown> }[] = [];
+    let currentTime = new Date("2026-12-13T10:00:00.000Z");
+
+    const cloudApp = createApp(
+      { version: "1.0.0", trustProxyHops: 0 },
+      {
+        secrets: { get: async () => SECRET },
+        queue: { send: async (job) => void sentCloud.push(job) },
+        allowedOrgs: [],
+        cloudInstallations: true,
+        abuseGuard: createCloudAbuseGuard({
+          ratePerMin: 2,
+          blockedInstallationIds: [777],
+          blockedAccountLogins: ["spam-actor"],
+          maxInstallReposPerEvent: 2,
+        }),
+        log: (message, fields) => {
+          loggedCloud.push({ message, ...(fields === undefined ? {} : { fields }) });
+        },
+        now: () => currentTime,
+      },
+    );
+
+    const prFor = (installationId: number, login: string) =>
+      JSON.stringify({
+        action: "opened",
+        installation: { id: installationId },
+        repository: { full_name: `${login}/repo`, owner: { login } },
+        pull_request: {
+          number: 1,
+          head: { sha: "6dcb09b5b57875f334f61aebed695e2e4193db5e" },
+          updated_at: "2026-12-13T10:00:00Z",
+          draft: false,
+          labels: [],
+        },
+        sender: { login: "human-dev", id: 1, type: "User" },
+      });
+
+    // Blocked installation ID -> 403 + GatewaySpamInstallBlocked EMF, never enqueued.
+    const blockedIdRes = await deliver(cloudApp, prFor(777, "legit-org"), {
+      delivery: "d-blocked-id",
+    });
+    expect(blockedIdRes.status).toBe(403);
+    expect(blockedIdRes.body).toMatchObject({ ignored: "blocked_installation" });
+
+    // Blocked account login (case-insensitive) -> 403 + GatewaySpamInstallBlocked EMF.
+    const blockedLoginRes = await deliver(cloudApp, prFor(100, "Spam-Actor"), {
+      delivery: "d-blocked-login",
+    });
+    expect(blockedLoginRes.status).toBe(403);
+    expect(blockedLoginRes.body).toMatchObject({ ignored: "blocked_account" });
+
+    // Excessive installation repo count -> 403 + GatewaySpamInstallBlocked EMF.
+    const oversizedInstall = JSON.stringify({
+      action: "created",
+      installation: { id: 101, account: { id: 5, login: "huge-spam", type: "Organization" } },
+      repositories: [
+        { id: 1, full_name: "huge-spam/r1" },
+        { id: 2, full_name: "huge-spam/r2" },
+        { id: 3, full_name: "huge-spam/r3" },
+      ],
+    });
+    const oversizedRes = await deliver(cloudApp, oversizedInstall, {
+      event: "installation",
+      delivery: "d-oversized",
+    });
+    expect(oversizedRes.status).toBe(403);
+    expect(oversizedRes.body).toMatchObject({ ignored: "excessive_installation_repos" });
+
+    // Rate limit: 2 allowed per minute for installation 200, 3rd returns 429 with Retry-After.
+    expect((await deliver(cloudApp, prFor(200, "ok-org"), { delivery: "d-1" })).status).toBe(202);
+    expect((await deliver(cloudApp, prFor(200, "ok-org"), { delivery: "d-2" })).status).toBe(202);
+    currentTime = new Date("2026-12-13T10:00:15.000Z");
+    const rateLimitedRes = await deliver(cloudApp, prFor(200, "ok-org"), { delivery: "d-3" });
+    expect(rateLimitedRes.status).toBe(429);
+    expect(rateLimitedRes.headers["retry-after"]).toBe("45");
+    expect(rateLimitedRes.body).toMatchObject({ retryAfterSeconds: 45 });
+
+    expect(sentCloud).toHaveLength(2);
+    expect(
+      loggedCloud.filter(
+        (entry) =>
+          entry.fields?.GatewaySpamInstallBlocked === 1 && entry.fields?.Scope === "abuse_guard",
+      ),
+    ).toHaveLength(3);
+    expect(
+      loggedCloud.filter(
+        (entry) =>
+          entry.fields?.GatewayInstallationRateLimited === 1 &&
+          entry.fields?.Scope === "abuse_guard",
+      ),
+    ).toHaveLength(1);
+
+    // Self-hosted (cloudInstallations omitted/false) ignores Cloud abuse guard completely.
+    const sentSelfHosted: unknown[] = [];
+    const selfHostedApp = createApp(
+      { version: "1.0.0", trustProxyHops: 0 },
+      {
+        secrets: { get: async () => SECRET },
+        queue: { send: async (job) => void sentSelfHosted.push(job) },
+        allowedOrgs: ["ok-org"],
+        abuseGuard: createCloudAbuseGuard({
+          ratePerMin: 1,
+          blockedAccountLogins: ["ok-org"],
+        }),
+      },
+    );
+    expect((await deliver(selfHostedApp, prFor(200, "ok-org"), { delivery: "sh-1" })).status).toBe(
+      202,
+    );
+    expect((await deliver(selfHostedApp, prFor(200, "ok-org"), { delivery: "sh-2" })).status).toBe(
+      202,
+    );
+    expect(sentSelfHosted).toHaveLength(2);
+  });
 });

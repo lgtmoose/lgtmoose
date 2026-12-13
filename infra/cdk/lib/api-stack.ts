@@ -59,6 +59,8 @@ export class ApiStack extends Stack {
   readonly jobQueue: Queue;
   readonly deadLetterQueue: Queue;
   readonly gatewayFunction: LambdaFunction;
+  /** Multi-tenant Cloud gateway API availability alarm (`NIC-1072`), empty in self-hosted mode. */
+  readonly apiAlarms: readonly Alarm[];
 
   constructor(scope: Construct, id: string, props: ApiStackProps) {
     super(scope, id, props);
@@ -123,6 +125,23 @@ export class ApiStack extends Stack {
     // Least privilege: send jobs and read the webhook secret. Nothing else, not even the App key.
     this.jobQueue.grantSendMessages(this.gatewayFunction);
     webhookSecret.grantRead(this.gatewayFunction);
+
+    this.apiAlarms = multiTenant
+      ? [
+          new Alarm(this, "GatewayApiAvailabilityAlarm", {
+            alarmDescription:
+              "Multi-tenant Cloud webhook gateway Lambda invocation errors exceeded the 5-minute availability threshold.",
+            metric: this.gatewayFunction.metricErrors({
+              period: Duration.minutes(5),
+              statistic: "Sum",
+            }),
+            threshold: 5,
+            comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+            evaluationPeriods: 1,
+            treatMissingData: TreatMissingData.NOT_BREACHING,
+          }),
+        ]
+      : [];
 
     // No CORS: GitHub and the CLI don't need it. The dashboard (NIC-840) adds it, limited to the
     // dashboard's own origin, when it starts calling the API from the browser.

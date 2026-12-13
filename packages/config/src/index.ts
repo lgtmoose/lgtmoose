@@ -299,3 +299,19 @@ export {
   type RetentionPlan,
   type SupportedLogRetentionDays,
 } from "./retention.js";
+export {
+  ABUSE_GUARD_NAMESPACE,
+  ABUSE_GUARD_SCOPE,
+  DEFAULT_REPO_SIZE_LIMITS,
+  FREE_TIER_MAX_CHANGED_FILES,
+  FREE_TIER_MAX_CHANGED_LINES,
+  FREE_TIER_MAX_REPO_SIZE_KB,
+  FREE_TIER_SIZE_LIMITS,
+  checkRepoSizeLimits,
+  isFreeTierPlan,
+  resolveRepoSizeLimits,
+  type RepoSizeLimits,
+  type RepoSizeMetrics,
+  type RepoSizeViolation,
+  type RepoSizeViolationKind,
+} from "./abuse.js";
