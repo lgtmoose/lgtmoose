@@ -54,6 +54,8 @@ aws rds copy-db-snapshot --source-db-snapshot-identifier rds:<instance>-<date> -
 aws rds wait db-snapshot-available --db-snapshot-identifier coworker-restore-<date>-<time>
 ```
 
+The wait gives up after about 30 minutes; if it does, run it again until it returns. Don't go on while the copy's `Status` isn't `available`.
+
 The stack builds the new database with 20 GiB of storage. A snapshot whose `AllocatedStorage` is larger can't be restored this way: the deploy fails and rolls back, and the current database stays.
 
 To restore a time between two backups, make a snapshot at that time:
@@ -93,14 +95,11 @@ aws rds modify-db-instance --db-instance-identifier <instance> --no-deletion-pro
 
 The new database has deletion protection from the start. A deploy that fails, or whose approval prompt you decline, may or may not have restored: the prompt can be another stack's, after the coworker stack's update. Check as below before you change anything. Stopping `lgtmoose deploy` once it runs doesn't stop CloudFormation's update, so check as below.
 
-```bash
-aws rds modify-db-instance --db-instance-identifier <instance> --deletion-protection --apply-immediately
-```
-
 When `lgtmoose deploy` reports an error, you stopped it, or you declined a prompt, first wait until the coworker stack's status doesn't end in `_IN_PROGRESS` (`aws cloudformation describe-stacks --stack-name Lgtmoose-Coworker --query "Stacks[0].StackStatus" --output text`). If it's `UPDATE_ROLLBACK_FAILED`, the rollback stopped and the stack can hold both databases: keep the coworker paused, run `aws cloudformation continue-update-rollback --stack-name Lgtmoose-Coworker`, and wait again. If it stops on the migrations again (the `AWS::CloudFormation::CustomResource` whose logical id starts with `Migrations`), run it once more with `--resources-to-skip <its logical id>`. Then check which database it holds: run step 2's `list-stack-resources` command again. The deploy can fail on another stack, before the coworker stack is touched, or after its update finished.
 
+- **Both `<instance>` and another.** The rollback is still stuck. Keep the coworker paused, change nothing, and run `continue-update-rollback` again as above; if it keeps failing, get help before you delete anything.
 - **One instance, not `<instance>`.** The restore went through: go on to step 6. Never delete that database, or the secret its tag names.
-- **`<instance>` alone.** Nothing was restored. Turn its deletion protection back on, as above, and take `restoreFromSnapshot` out of the config again before any other deploy: the stack still holds the current database, so that's safe, and left in, the next deploy restores while nobody watches. If you aren't trying again, an admin runs `/coworker resume`. After a rollback, the new database can be left behind, outside the stack, because of its deletion protection. It holds the snapshot's rows. List the databases:
+- **`<instance>` alone.** Nothing was restored. Turn its deletion protection back on (`aws rds modify-db-instance --db-instance-identifier <instance> --deletion-protection --apply-immediately`), and take `restoreFromSnapshot` out of the config again before any other deploy: the stack still holds the current database, so that's safe, and left in, the next deploy restores while nobody watches. If you aren't trying again, an admin runs `/coworker resume`. After a rollback, the new database can be left behind, outside the stack, because of its deletion protection. It holds the snapshot's rows. List the databases:
 
   ```bash
   aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier" --output text
