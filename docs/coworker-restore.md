@@ -138,7 +138,7 @@ Run `lgtmoose deploy`. CloudFormation then:
 3. moves every function to the new database's secret and address;
 4. deletes the old database, keeping a final snapshot of it.
 
-Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it names: the stack names the database after the text, so the same snapshot written as an ARN or in another case restores again, and a later deploy that has to rebuild the database needs the snapshot. Writing the same text again changes nothing: turn deletion protection back on if you turned it off. Changing it to another snapshot restores again. Removing it replaces the database with an empty one. Either way, turn off deletion protection first, as in step 4.
+Keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it names: the stack names the database after the text, so the same snapshot written as an ARN or in another case restores again, and a later deploy that has to rebuild the database needs the snapshot. Writing the same text again changes nothing: turn deletion protection back on if you turned it off. Changing it to another snapshot restores again. Removing it replaces the database with an empty one, even with deletion protection on, so never remove it. To restore again, turn off deletion protection first, as in step 4.
 
 ## 6. Check and resume
 

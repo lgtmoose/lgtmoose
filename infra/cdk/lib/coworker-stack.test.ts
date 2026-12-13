@@ -87,6 +87,10 @@ describe("the coworker stack", () => {
     template.resourceCountIs("AWS::EC2::VPC", 1);
     template.hasResourceProperties("AWS::EC2::VPC", { CidrBlock: "10.1.0.0/16" });
     template.resourceCountIs("AWS::RDS::DBInstance", 1);
+    // Its id never changes without a restore: a new id would replace the database with an empty one.
+    expect(Object.keys(template.findResources("AWS::RDS::DBInstance"))[0]).toMatch(
+      /^Database[0-9A-F]{8}$/,
+    );
     template.hasResourceProperties("AWS::RDS::DBInstance", {
       Engine: "postgres",
       DBInstanceClass: "db.t4g.micro",
