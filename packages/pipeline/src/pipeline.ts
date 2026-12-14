@@ -937,16 +937,57 @@ async function baseScriptOutputs(repo: Repo, baseSha: string): Promise<ScriptOut
   }
 }
 
-/** Reads file contents from git blobs (never the working tree, where a path can be a symlink). */
-function lineReader(repo: Repo): (blob: string | undefined) => Promise<string[]> {
+/** What the planner reads from the base to tell generated files (NIC-1201). */
+interface BaseClassifiers {
+  generatedAttribute: GeneratedAttribute;
+  scriptOutput: ScriptOutput;
+}
+
+/** Each clone's classifier inputs by base SHA, read once in a process that runs every stage. */
+const classifiersByRepo = new WeakMap<Repo, Map<string, Promise<BaseClassifiers>>>();
+
+/**
+ * `linguist-generated` from the base's `.gitattributes` and what the base's package.json scripts
+ * write, both from the base so a PR can't hide its own files by marking them generated. Read
+ * once per clone and base: `finishReview` reuses what `prepareReview` read on the same `repo`.
+ */
+function baseClassifiers(repo: Repo, baseSha: string): Promise<BaseClassifiers> {
+  let byBase = classifiersByRepo.get(repo);
+  if (byBase === undefined) {
+    byBase = new Map();
+    classifiersByRepo.set(repo, byBase);
+  }
+  let classifiers = byBase.get(baseSha);
+  if (classifiers === undefined) {
+    classifiers = Promise.all([
+      baseGitattributes(repo, baseSha),
+      baseScriptOutputs(repo, baseSha),
+    ]).then(([generatedAttribute, scriptOutput]) => ({ generatedAttribute, scriptOutput }));
+    byBase.set(baseSha, classifiers);
+  }
+  return classifiers;
+}
+
+/**
+ * Reads file contents from git blobs (never the working tree, where a path can be a symlink).
+ * Blobs in `known` were read already and aren't read again.
+ */
+function lineReader(
+  repo: Repo,
+  known: ReadonlyMap<string, Buffer> = new Map(),
+): (blob: string | undefined) => Promise<string[]> {
   const cache = new Map<string, Promise<string[]>>();
   return (blob) => {
     if (blob === undefined) return Promise.resolve([]);
     let lines = cache.get(blob);
     if (lines === undefined) {
-      lines = repo
-        .readBlobs([blob])
-        .then((blobs) => (blobs.get(blob)?.toString("utf8") ?? "").split("\n"));
+      const content = known.get(blob);
+      lines =
+        content === undefined
+          ? repo
+              .readBlobs([blob])
+              .then((blobs) => (blobs.get(blob)?.toString("utf8") ?? "").split("\n"))
+          : Promise.resolve(content.toString("utf8").split("\n"));
       cache.set(blob, lines);
     }
     return lines;
@@ -1188,6 +1229,31 @@ function lineCount(text: string): number {
 }
 
 /**
+ * Whether a finding may be a broken use of a generated file the PR changes, in a hand-written
+ * file the PR doesn't change (NIC-1767): it's on the new side of a path written as the diff
+ * writes one, the PR doesn't change that path, and its title or body names one of those
+ * generated files by its path (or old path). `generatedUsesOutsideDiff` decides which of these
+ * go in the body; the verifier gets an excerpt of the file at head for each (NIC-1777).
+ */
+export function outsideDiffCandidate(
+  prepared: Pick<PreparedReview, "plan" | "prFiles" | "files">,
+): (finding: Finding) => boolean {
+  const names = generatedChanges(prepared.plan).flatMap((file) =>
+    file.oldPath === undefined ? [file.path] : [file.path, file.oldPath],
+  );
+  const changed = new Set(
+    (prepared.prFiles ?? prepared.files).flatMap((file) =>
+      file.oldPath === undefined ? [file.path] : [file.path, file.oldPath],
+    ),
+  );
+  return (finding) =>
+    finding.side === "RIGHT" &&
+    isCanonicalPath(finding.path) &&
+    !changed.has(finding.path) &&
+    names.some((name) => namesPath(finding.title, name) || namesPath(finding.body, name));
+}
+
+/**
  * The findings, of those no batch could place, that are a broken use of a generated file the PR
  * changes in a hand-written file the PR doesn't change (NIC-1767), with the blob each is on at
  * head. They go in the review body. One qualifies when it's on the new side of a regular text
@@ -1200,29 +1266,18 @@ async function generatedUsesOutsideDiff(
   repo: Repo,
   prepared: PreparedReview,
   unplaced: readonly Finding[],
-): Promise<{ findings: Finding[]; duplicates: Finding[]; blobs: Map<string, string> }> {
+): Promise<{
+  findings: Finding[];
+  duplicates: Finding[];
+  blobs: Map<string, string>;
+  /** What was read of each blob, so it isn't read again. */
+  contents: Map<string, Buffer>;
+}> {
   const blobs = new Map<string, string>();
-  const names = generatedChanges(prepared.plan).flatMap((file) =>
-    file.oldPath === undefined ? [file.path] : [file.path, file.oldPath],
-  );
-  const changed = new Set(
-    (prepared.prFiles ?? prepared.files).flatMap((file) =>
-      file.oldPath === undefined ? [file.path] : [file.path, file.oldPath],
-    ),
-  );
-  const candidates = unplaced.filter(
-    (finding) =>
-      finding.side === "RIGHT" &&
-      isCanonicalPath(finding.path) &&
-      !changed.has(finding.path) &&
-      names.some((name) => namesPath(finding.title, name) || namesPath(finding.body, name)),
-  );
-  if (candidates.length === 0) return { findings: [], duplicates: [], blobs };
+  const candidates = unplaced.filter(outsideDiffCandidate(prepared));
+  if (candidates.length === 0) return { findings: [], duplicates: [], blobs, contents: new Map() };
   const { baseSha, headSha } = prepared.pr;
-  const [generatedAttribute, scriptOutput] = await Promise.all([
-    baseGitattributes(repo, baseSha),
-    baseScriptOutputs(repo, baseSha),
-  ]);
+  const { generatedAttribute, scriptOutput } = await baseClassifiers(repo, baseSha);
   const paths = [...new Set(candidates.map((finding) => finding.path))];
   const shas = await Promise.all(paths.map((path) => exactBlobAt(repo, headSha, path)));
   const contents = await repo.readBlobs(shas.filter((sha) => sha !== undefined));
@@ -1269,7 +1324,7 @@ async function generatedUsesOutsideDiff(
       duplicates.push(finding);
     }
   }
-  return { findings: [...byLine.values()], duplicates, blobs };
+  return { findings: [...byLine.values()], duplicates, blobs, contents };
 }
 
 /**
@@ -1306,11 +1361,10 @@ export async function prepareReview(
       depth: reviewed.get(path)?.depth ?? ("move" as const),
     };
   });
-  // `linguist-generated` from the base's `.gitattributes` (NIC-1201), as with the config: a PR
-  // can't hide its own files by marking them generated.
-  const generatedAttribute = await baseGitattributes(repo, pr.baseSha);
-  // What the base's package.json scripts write (NIC-1201), from the base for the same reason.
-  const scriptOutput = await baseScriptOutputs(repo, pr.baseSha);
+  // `linguist-generated` from the base's `.gitattributes` and what the base's package.json
+  // scripts write (NIC-1201), as with the config: a PR can't hide its own files by marking them
+  // generated.
+  const { generatedAttribute, scriptOutput } = await baseClassifiers(repo, pr.baseSha);
   const headers = await readHeaders(repo, files, {
     skip: config.skip,
     include: config.include,
@@ -2211,7 +2265,7 @@ export async function finishReview(
 
   // Duplicates: anything already raised on the PR, or twice in this run.
   const byPath = new Map(prepared.files.map((file) => [file.path, file]));
-  const readLines = lineReader(repo);
+  const readLines = lineReader(repo, outside.contents);
   const partsOf = async (finding: Finding) => {
     const file = byPath.get(finding.path);
     const newBlob = file?.newBlob ?? outside.blobs.get(finding.path);
@@ -2706,11 +2760,18 @@ async function verifyPrepared(
 
   const byPath = new Map(prepared.files.map((file) => [file.path, file]));
   const read = lineReader(repo);
+  const outside = outsideDiffCandidate(prepared);
+  const blobOf = async (finding: Finding) => {
+    const file = byPath.get(finding.path);
+    // A finding on a file outside the diff (NIC-1767) is read from that file at head.
+    if (file === undefined && outside(finding)) {
+      return exactBlobAt(repo, prepared.pr.headSha, finding.path);
+    }
+    return finding.side === "LEFT" ? file?.oldBlob : file?.newBlob;
+  };
   const excerpts = await Promise.all(
     collected.map(async (finding) => {
-      const file = byPath.get(finding.path);
-      const blob = finding.side === "LEFT" ? file?.oldBlob : file?.newBlob;
-      const lines = await read(blob);
+      const lines = await read(await blobOf(finding));
       return lines.length === 0 ? undefined : codeExcerpt(lines, finding);
     }),
   );

@@ -8,6 +8,7 @@ export {
   SPEND_CAP_ERROR,
   AUTHOR_CREDENTIALS_ERROR,
   finishReview,
+  outsideDiffCandidate,
   prepareReview,
   mustReadOf,
   namesPath,

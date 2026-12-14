@@ -2470,6 +2470,81 @@ describe("generated files (NIC-1201)", () => {
     expect(report.body).toEqual([broken]);
   });
 
+  it("gives the verifier the code at head for a finding outside the diff, and reads it and the base's classifiers once (NIC-1777)", async () => {
+    const GENERATED = "packages/api-types/src/generated.d.ts";
+    const PAGE = "packages/web/src/page.ts";
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit(
+      {
+        [GENERATED]: `${TYPES_HEADER}export type DayPart = { startTime: string };\n`,
+        [PAGE]:
+          'import type { DayPart } from "../../api-types/src/generated";\nexport const start = (part: DayPart) => part.startTime;\n',
+        "packages/web/src/other.ts": "export const other = 1;\n",
+      },
+      "generated base",
+    );
+    await git(work, "checkout", "--quiet", "-b", "regenerate");
+    headSha = await commit(
+      {
+        [GENERATED]: `${TYPES_HEADER}export type DayPart = { start: string };\n`,
+        "packages/web/src/other.ts": "export const other = 2;\n",
+      },
+      "regenerate",
+    );
+    const broken = finding({
+      path: PAGE,
+      line: 2,
+      title: "startTime is gone from DayPart",
+      body: `${GENERATED} renamed startTime to start, so this no longer type-checks.`,
+      evidence: "export const start = (part: DayPart) => part.startTime;",
+    });
+    const pageBlob = await git(work, "rev-parse", `${headSha}:${PAGE}`);
+    const { deps: d } = deps({ findings: [broken] });
+    // Counts what the clone reads: the page's blob and the base's tree listing, which the
+    // package scripts are read from.
+    let pageReads = 0;
+    let treeListings = 0;
+    d.clone = async (options) => {
+      const repo = await cloneAtSha(options);
+      return {
+        ...repo,
+        readBlobs: async (blobs) => {
+          for (const blob of blobs) if (blob === pageBlob) pageReads += 1;
+          return repo.readBlobs(blobs);
+        },
+        git: async (args) => {
+          if (args.join(" ") === `ls-tree -r -z ${baseSha}`) treeListings += 1;
+          return repo.git(args);
+        },
+      };
+    };
+    const verifierPrompts: string[] = [];
+    const verifier: Harness = {
+      id: "fake-verifier",
+      run: async <T>(options: HarnessRunOptions<T>) => {
+        verifierPrompts.push(options.prompt);
+        const output = options.schema.parse({
+          verdicts: [{ id: "F1", confirmed: true, reason: "page.ts reads startTime." }],
+        });
+        return { output, transcriptKey: "transcripts/x/2.jsonl" };
+      },
+    };
+    const report = await runReview(d, {
+      ...OPTIONS,
+      verifier: { harness: verifier, model: "opus" },
+    });
+    expect(report.body.map((item) => item.title)).toEqual([broken.title]);
+    const [prompt] = verifierPrompts;
+    expect(verifierPrompts).toHaveLength(1);
+    expect(prompt).toContain("The code around it:");
+    expect(prompt).toContain(`path="${PAGE}"`);
+    expect(prompt).toContain("R2   export const start = (part: DayPart) => part.startTime;");
+    // Once for the verifier's excerpt, once in finish for placing it and its fingerprint.
+    expect(pageReads).toBe(2);
+    // The base's package scripts are listed once, in prepare, and reused in finish.
+    expect(treeListings).toBe(1);
+  });
+
   it("drops a finding outside the diff whose path isn't written as the diff writes one (NIC-1767)", async () => {
     const GENERATED = "packages/api-types/src/generated.d.ts";
     await git(work, "checkout", "--quiet", "main");
