@@ -468,6 +468,11 @@ describe("the coworker stack", () => {
     expect(guard.Properties.restoredFromSnapshot).toBe("coworker-before-incident");
     expect(guard.Properties.replaceRestoredDatabase).toBeUndefined();
     expect(instances[id]!.DependsOn).toContain(guardKey);
+    // So do the database's secret and subnet group: a refused deploy builds none of them.
+    expect(secrets[secretId]!.DependsOn).toContain(guardKey);
+    for (const group of Object.values(template.findResources("AWS::RDS::DBSubnetGroup"))) {
+      expect(group.DependsOn).toContain(guardKey);
+    }
     // It is told which database this deploy wants, and may only list the stack's resources.
     expect(guard.Properties.databaseId).toBe(id);
     const guardPolicies = Object.values(template.findResources("AWS::IAM::Policy")).filter((p) =>

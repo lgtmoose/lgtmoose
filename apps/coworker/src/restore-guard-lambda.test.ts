@@ -176,3 +176,13 @@ describe("the restore guard's view of the stack (NIC-1730)", () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("the restore guard with two restored databases (NIC-1730)", () => {
+  it("refuses any replacement and points to the checks for both databases", async () => {
+    const update = guard([FROM_A, FROM_B]).run(
+      event("Update", { databaseId: EMPTY, replaceRestoredDatabase: A }),
+    );
+    await expect(update).rejects.toThrow("holds two databases restored from snapshots");
+    await expect(update).rejects.not.toThrow("set coworker.replaceRestoredDatabase");
+  });
+});

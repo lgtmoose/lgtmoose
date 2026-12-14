@@ -41,16 +41,21 @@ export function refusal(
   if (wanted === undefined || databases.includes(wanted)) return undefined;
   const restored = databases.filter((id) => id.startsWith(RESTORED_PREFIX));
   if (restored.length === 0) return undefined;
-  const confirmed = text(props.replaceRestoredDatabase);
-  if (confirmed !== undefined && restored.every((id) => id.startsWith(restoredId(confirmed)))) {
-    return undefined;
+  if (restored.length > 1) {
+    // One confirmation can't name two snapshots: a rollback left both in the stack.
+    return (
+      `The coworker stack holds two databases restored from snapshots (${restored.join(" and ")}), ` +
+      "so this deploy can't replace them. Follow the checks for both databases in step 4 of docs/coworker-restore.md before you deploy again."
+    );
   }
+  const confirmed = text(props.replaceRestoredDatabase);
+  if (confirmed !== undefined && restored[0]!.startsWith(restoredId(confirmed))) return undefined;
   // Where to find the text it needs: the snapshot the restored database's template names.
   const findIt = `The text is the DBSnapshotIdentifier of ${restored.join(" and ")} in \`aws cloudformation get-template --stack-name ${stackName}\`.`;
   const mismatch =
     confirmed === undefined
       ? ""
-      : ` coworker.replaceRestoredDatabase is "${confirmed}", which isn't the snapshot that database was restored from: it names the one being replaced, not the new one.`;
+      : ` coworker.replaceRestoredDatabase is "${confirmed}", but it must name the snapshot the current database was restored from (the one being replaced), not a new one.`;
   const snapshot = text(props.restoredFromSnapshot);
   const replacement =
     snapshot === undefined
