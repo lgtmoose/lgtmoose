@@ -419,6 +419,68 @@ describe("planVerification", () => {
     ]);
   });
 
+  it("gives a finding outside the diff the code at head around its line (NIC-1777)", async () => {
+    const GENERATED = "packages/api-types/src/generated.d.ts";
+    const HEAD = "b".repeat(40);
+    const outside = finding({
+      path: "packages/web/src/page.ts",
+      line: 2,
+      title: "startTime is gone from DayPart",
+      body: `${GENERATED} renamed startTime to start.`,
+    });
+    // On a path the PR changes: the diff has it, so it's never read from head.
+    const inDiff = finding({ body: `${GENERATED} renamed startTime to start.` });
+    const review = JSON.parse(prepared).review;
+    const objects = new Map<string, string>([
+      [
+        runKeys(RUN).prepared,
+        JSON.stringify({
+          ...JSON.parse(prepared),
+          review: {
+            ...review,
+            pr: { ...review.pr, headSha: HEAD },
+            plan: {
+              files: [],
+              skipped: [{ file: { path: GENERATED, status: "modified" }, reason: "generated" }],
+            },
+          },
+        }),
+      ],
+      [
+        runKeys(RUN).batchOutput(0),
+        JSON.stringify({ version: 1, index: 0, transcriptKeys: [], findings: [outside, inDiff] }),
+      ],
+    ]);
+    const reads: string[] = [];
+    const reader = {
+      fileAt: async (_target: unknown, sha: string, path: string) => {
+        reads.push(`${sha}:${path}`);
+        return 'import type { DayPart } from "../../api-types/src/generated";\nexport const start = (part: DayPart) => part.startTime;\n';
+      },
+    };
+    await planVerification(
+      {
+        store: {
+          getText: async (key: string) => objects.get(key),
+          putText: async (key: string, body: string) => {
+            objects.set(key, body);
+          },
+        },
+        github: async () => ({ reader }),
+        log: () => undefined,
+      } as unknown as ControlDeps,
+      RUN,
+      { model: "sonnet", batchTimeoutMs: 1000 },
+    );
+    expect(reads).toEqual([`${HEAD}:packages/web/src/page.ts`]);
+    const prompts = [1, 2].map(
+      (index) => JSON.parse(objects.get(runKeys(RUN).batchInput(index)) ?? "{}").prompt as string,
+    );
+    expect(prompts[0]).toContain('path="packages/web/src/page.ts"');
+    expect(prompts[0]).toContain("R2   export const start = (part: DayPart) => part.startTime;");
+    expect(prompts[1]).not.toContain("The code around it:");
+  });
+
   it("plans the verifier's batches out of what the review batches left of the personal budget", async () => {
     const snapshot: SpendSnapshot = {
       prDayRuns: 1,
