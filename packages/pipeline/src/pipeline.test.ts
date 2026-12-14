@@ -2169,6 +2169,36 @@ describe("generated files (NIC-1201)", () => {
     expect(report.dropped).toEqual([{ finding: onGenerated, reason: "misplaced" }]);
   });
 
+  it("tells the reviewer which generated files changed, but not lockfiles (NIC-1765)", async () => {
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit(
+      {
+        "packages/api-types/src/generated.d.ts": `${TYPES_HEADER}export type DayPart = { startTime: string };\n`,
+        "packages/web/src/day-part.ts":
+          'import type { DayPart } from "../../api-types/src/generated";\nexport const start = (part: DayPart) => part.startTime;\n',
+        "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      },
+      "generated base",
+    );
+    await git(work, "checkout", "--quiet", "-b", "regenerate");
+    headSha = await commit(
+      {
+        "packages/api-types/src/generated.d.ts": `${TYPES_HEADER}export type DayPart = { start: string };\n`,
+        "packages/web/src/day-part.ts":
+          'import type { DayPart } from "../../api-types/src/generated";\nexport const start = (part: DayPart) => part.startTime ?? "";\n',
+        "pnpm-lock.yaml": "lockfileVersion: '9.0'\nsettings: {}\n",
+      },
+      "regenerate",
+    );
+    const { deps: d, prompts } = deps({ findings: [] });
+    const report = await runReview(d, OPTIONS);
+    const prompt = prompts.join("\n");
+    expect(report.plan.skipped).toBe(2);
+    expect(prompt).toContain("# Generated files this PR changes");
+    expect(prompt).toContain("packages/api-types/src/generated.d.ts: modified");
+    expect(prompt).not.toContain("pnpm-lock.yaml");
+  });
+
   it("skips what the base's package scripts write, as in a private repository (NIC-1201, no .gitattributes)", async () => {
     // That repository's layout: @repo/api-types writes openapi.json (fetched) and
     // src/generated.d.ts (openapi-typescript); generated.d.ts imports nothing.

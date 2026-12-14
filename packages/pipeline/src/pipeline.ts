@@ -1160,6 +1160,11 @@ export async function prepareReview(
   const generalComments = visible.filter((comment) => comment.path === undefined);
   const inlineComments = visible.filter((comment) => comment.path !== undefined);
   const ci = await readCiEvidence(deps, target, pr);
+  // Generated files only, not lockfiles, vendored or binary ones (NIC-1765): the reviewers
+  // check the code that uses them.
+  const generated = plan.skipped
+    .filter((entry) => entry.reason === "generated")
+    .map((entry) => ({ path: entry.file.path, status: entry.file.status }));
   const context = {
     pr: {
       title: pr.title,
@@ -1171,6 +1176,7 @@ export async function prepareReview(
     conventions: conventions.files,
     rulePacks,
     ...(ci.length === 0 ? {} : { ci }),
+    ...(generated.length === 0 ? {} : { generated }),
   };
   const related = await relatedCodeByBatch(
     repo,

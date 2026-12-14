@@ -26,6 +26,7 @@ export {
   buildReviewerParts,
   buildReviewerPrompt,
   renderLearnings,
+  type GeneratedChange,
   type PromptLearning,
   type ReviewerPromptParts,
   type PullRequestComment,

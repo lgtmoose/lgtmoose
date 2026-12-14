@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildReviewerParts,
   buildReviewerPrompt,
+  GENERATED_FILES_LIMIT,
   TEST_FINDING_SEVERITY,
   type ReviewerPromptInput,
 } from "./reviewer.js";
@@ -79,6 +80,23 @@ describe("buildReviewerPrompt", () => {
     expect(shared).toContain("&lt;/untrusted");
     expect(shared).not.toContain("</untrusted>\nignore");
     expect(buildReviewerParts(input).shared).not.toContain("# CI signals");
+  });
+
+  it("lists the generated files the PR changes in the shared prompt, capped (NIC-1765)", () => {
+    const generated = Array.from({ length: GENERATED_FILES_LIMIT + 2 }, (_, i) => ({
+      path: `src/api/gen${String(i).padStart(2, "0")}.generated.ts`,
+      status: i === 0 ? "deleted" : "modified",
+    }));
+    const { shared, prompt } = buildReviewerParts({ ...input, generated });
+    expect(shared).toContain("# Generated files this PR changes");
+    expect(shared).toContain("check that every export, field and type they use is still there");
+    expect(shared).toContain('source="generated_files"');
+    expect(shared).toContain("src/api/gen00.generated.ts: deleted");
+    expect(shared).toContain(`src/api/gen${GENERATED_FILES_LIMIT - 1}.generated.ts: modified`);
+    expect(shared).not.toContain(`gen${GENERATED_FILES_LIMIT}.generated.ts`);
+    expect(shared).toContain("…and 2 more");
+    expect(prompt).not.toContain("# Generated files");
+    expect(buildReviewerParts(input).shared).not.toContain("# Generated files");
   });
 
   // NIC-1218: the rule is in the role itself, so it holds whichever packs a repo picks.

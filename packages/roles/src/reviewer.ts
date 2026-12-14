@@ -43,7 +43,22 @@ export interface ReviewerPromptInput {
    * batch, so it goes in the shared part. Left out when there are none.
    */
   ci?: readonly CiPromptSignal[];
+  /**
+   * Generated files the PR changes that the planner skipped (NIC-1765), so the reviewer checks
+   * their uses. The same on every batch, so it goes in the shared part. Left out when none.
+   */
+  generated?: readonly GeneratedChange[];
 }
+
+/** A generated file the PR changes and nobody reviews, as the reviewer sees it. */
+export interface GeneratedChange {
+  path: string;
+  /** `added`, `modified`, `deleted` or `renamed`, as in the diff. */
+  status: string;
+}
+
+/** Most generated files listed in the prompt; the rest are counted. */
+export const GENERATED_FILES_LIMIT = 30;
 
 /** A CI signal as the reviewer sees it. Check output is untrusted, including on a fork. */
 export interface CiPromptSignal {
@@ -281,6 +296,21 @@ export function renderCiSignals(signals: readonly CiPromptSignal[]): string | un
   return ["# CI signals", CI_INTRO, ...blocks].join("\n\n");
 }
 
+const GENERATED_INTRO =
+  "The PR also changes these generated files. They are skipped: they aren't in any batch, and you don't review them. A regenerated file can remove or rename an export, a field or a type that hand-written code still uses, which then fails to build or type-check. Where this batch's files import one of them, directly or through a re-export, read the generated file in the checkout, which is at the PR's head (a deleted one is gone, so any import of it breaks), and check that every export, field and type they use is still there, with a type that fits. Report a broken use in this batch on its line. Also search for other code that imports them: a broken use in a file outside this batch can't be posted, so add a note naming its file and line.";
+
+/** The generated files the PR changes, capped. Undefined when there are none. */
+function renderGenerated(files: readonly GeneratedChange[]): string | undefined {
+  if (files.length === 0) return undefined;
+  const shown = files.slice(0, GENERATED_FILES_LIMIT).map((file) => `${file.path}: ${file.status}`);
+  if (files.length > shown.length) shown.push(`…and ${files.length - shown.length} more`);
+  return [
+    "# Generated files this PR changes",
+    GENERATED_INTRO,
+    wrapUntrusted("generated_files", shown.join("\n")),
+  ].join("\n\n");
+}
+
 /** Inline comments already on this batch's files. Undefined when it has none. */
 function renderInlineComments(comments: readonly PullRequestComment[]): string | undefined {
   if (comments.length === 0) return undefined;
@@ -336,10 +366,10 @@ export interface ReviewerPromptParts {
    */
   system: string;
   /**
-   * The repository's own rule packs, its conventions, the PR with its general comments, and CI
-   * signals when this commit has any. Untrusted, and byte-identical on every batch of a run, so
-   * a harness can send it once and reuse the cache. Inline comments are not here: they differ
-   * per batch.
+   * The repository's own rule packs, its conventions, the PR with its general comments, CI
+   * signals when this commit has any, and the generated files it changes. Untrusted, and
+   * byte-identical on every batch of a run, so a harness can send it once and reuse the cache.
+   * Inline comments are not here: they differ per batch.
    */
   shared: string;
   /**
@@ -362,6 +392,7 @@ export function buildReviewerParts(input: ReviewerPromptInput): ReviewerPromptPa
   const learnings = renderLearnings(input.learnings ?? []);
   const inlineComments = renderInlineComments(inline);
   const ci = renderCiSignals(input.ci ?? []);
+  const generated = renderGenerated(input.generated ?? []);
   return {
     system: [ROLE, renderTrustedRulePacks(input.rulePacks)].join("\n\n"),
     shared: [
@@ -369,6 +400,7 @@ export function buildReviewerParts(input: ReviewerPromptInput): ReviewerPromptPa
       renderConventions(input.conventions),
       renderPullRequest(input.pr, general),
       ...(ci === undefined ? [] : [ci]),
+      ...(generated === undefined ? [] : [generated]),
     ].join("\n\n"),
     prompt: `${[
       ...(learnings === undefined ? [] : [learnings]),
