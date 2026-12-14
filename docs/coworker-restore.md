@@ -56,7 +56,7 @@ aws rds wait db-snapshot-available --db-snapshot-identifier coworker-restore-<da
 
 The wait gives up after about 30 minutes; if it does, run it again until it returns. Don't go on while the copy's `Status` isn't `available`.
 
-The new database takes its storage size from the snapshot (`AllocatedStorage` above), and grows on its own up to 50 GiB, as the current one does. A snapshot near or past 50 GiB can fail the deploy, which rolls back, and the current database stays.
+The new database takes its storage size from the snapshot you restore, and grows on its own up to 50 GiB, as the current one does. A snapshot near or past 50 GiB can fail the deploy, which rolls back, and the current database stays.
 
 To restore a time between two backups, make a snapshot at that time:
 
@@ -113,7 +113,7 @@ When `lgtmoose deploy` reports an error, you stopped it, or you declined a promp
 
   Note its subnet group (`DBSubnetGroup.DBSubnetGroupName` in the same output), which the rollback couldn't delete either. Turn off the leftover's deletion protection as above, delete it with `aws rds delete-db-instance --db-instance-identifier <leftover> --final-db-snapshot-identifier coworker-leftover-<date>-<time>`, naming the snapshot with today's date and time. The functions may have used it before the rollback and written audit rows there, so keep that snapshot and its secret as the old database's final snapshot is kept in [After the restore](#after-the-restore). When `aws rds wait db-instance-deleted --db-instance-identifier <leftover>` returns, delete the subnet group with `aws rds delete-db-subnet-group --db-subnet-group-name <its subnet group>`.
 
-  A deploy the restore guard refused (its reason says the database was restored from a snapshot, NIC-1730) built nothing, not even a secret: put the config back as the reason says. Any other deploy that fails before the new database exists, for example on a mistyped snapshot name or a snapshot near or past 50 GiB, leaves only its secret: one of the coworker stack's secrets whose name contains `RestoredDatabase`, created during the failed deploy. List them with their creation times, and delete only that one. Never delete an older one: it can be the running database's secret, which every function reads (the `lgtmoose:credentials-secret` tag on the database `list-stack-resources` prints names it), or an earlier restore's, which its final snapshot needs:
+  A deploy the restore guard refused (its reason says the database was restored from a snapshot, NIC-1730) built nothing, not even a secret: put the config back as the reason says. Any other deploy that fails before the new database exists, for example on a mistyped snapshot name, leaves only its secret: one of the coworker stack's secrets whose name contains `RestoredDatabase`, created during the failed deploy. List them with their creation times, and delete only that one. Never delete an older one: it can be the running database's secret, which every function reads (the `lgtmoose:credentials-secret` tag on the database `list-stack-resources` prints names it), or an earlier restore's, which its final snapshot needs:
 
   ```bash
   aws secretsmanager list-secrets --filters Key=tag-key,Values=lgtmoose:stack Key=tag-value,Values=Lgtmoose-Coworker --query "SecretList[?contains(Name, 'RestoredDatabase')].[Name,CreatedDate]" --output table
