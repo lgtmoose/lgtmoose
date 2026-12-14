@@ -57,6 +57,7 @@ import {
   readHeaders,
   readingDepth,
   scriptOutputMatcher,
+  skipClassifier,
   type Batch,
   type GeneratedAttribute,
   type Plan,
@@ -89,6 +90,7 @@ import {
   relatedCodeIn,
   readConventionFilesAt,
   verifyPlanAnswerSchema,
+  type GeneratedChange,
   type PromptLearning,
   type PullRequestComment,
 } from "@lgtmoose/roles";
@@ -1100,6 +1102,105 @@ export interface PrepareDeps {
 }
 
 /**
+ * The skipped generated files the PR changes, not lockfiles, vendored or binary ones (NIC-1765):
+ * the reviewers check the code that uses them.
+ */
+function generatedChanges(plan: Plan): GeneratedChange[] {
+  return plan.skipped
+    .filter((entry) => entry.reason === "generated")
+    .map((entry) => ({
+      path: entry.file.path,
+      ...(entry.file.oldPath === undefined ? {} : { oldPath: entry.file.oldPath }),
+      status: entry.file.status,
+    }));
+}
+
+/** Bytes looked at for a NUL, as git does, to tell a binary file. */
+const BINARY_PROBE_BYTES = 8000;
+
+/** How much of a file's start is kept for the generated-header check (as `readHeaders`). */
+const HEADER_BYTES = 2048;
+
+/**
+ * The findings, of those no batch could place, that are a broken use of a generated file the PR
+ * changes in a hand-written file the PR doesn't change (NIC-1767), with the blob each is on at
+ * head. They go in the review body. One qualifies when it's on the new side of a regular text
+ * file at head that the PR doesn't change and the planner wouldn't skip, its title or body
+ * names one of those generated files by its path (or old path), and its line is in the file.
+ * Of several on the same line, from different batches say, the most severe is kept.
+ */
+async function generatedUsesOutsideDiff(
+  repo: Repo,
+  prepared: PreparedReview,
+  unplaced: readonly Finding[],
+): Promise<{ findings: Finding[]; blobs: Map<string, string> }> {
+  const blobs = new Map<string, string>();
+  const names = generatedChanges(prepared.plan).flatMap((file) =>
+    file.oldPath === undefined ? [file.path] : [file.path, file.oldPath],
+  );
+  const changed = new Set(
+    (prepared.prFiles ?? prepared.files).flatMap((file) =>
+      file.oldPath === undefined ? [file.path] : [file.path, file.oldPath],
+    ),
+  );
+  const candidates = unplaced.filter(
+    (finding) =>
+      finding.side === "RIGHT" &&
+      !changed.has(finding.path) &&
+      names.some((name) => finding.title.includes(name) || finding.body.includes(name)),
+  );
+  if (candidates.length === 0) return { findings: [], blobs };
+  const { baseSha, headSha } = prepared.pr;
+  const [generatedAttribute, scriptOutput] = await Promise.all([
+    baseGitattributes(repo, baseSha),
+    baseScriptOutputs(repo, baseSha),
+  ]);
+  const paths = [...new Set(candidates.map((finding) => finding.path))];
+  const shas = await Promise.all(paths.map((path) => blobAt(repo, headSha, path)));
+  const contents = await repo.readBlobs(shas.filter((sha) => sha !== undefined));
+  const headers = new Map<string, string>();
+  for (const [sha, content] of contents) {
+    headers.set(sha, content.subarray(0, HEADER_BYTES).toString("utf8"));
+  }
+  const skipOf = skipClassifier(prepared.config.skip, {
+    include: prepared.config.include,
+    headers,
+    generatedAttribute,
+    scriptOutput,
+  });
+  const lineCounts = new Map<string, number>();
+  paths.forEach((path, i) => {
+    const sha = shas[i];
+    const content = sha === undefined ? undefined : contents.get(sha);
+    if (sha === undefined || content === undefined) return;
+    const file: FileDiff = {
+      path,
+      status: "modified",
+      oldBlob: sha,
+      newBlob: sha,
+      submodule: false,
+      moved: false,
+      mechanical: false,
+      binary: content.subarray(0, BINARY_PROBE_BYTES).includes(0),
+      hunks: [],
+    };
+    if (skipOf(file) !== undefined) return;
+    blobs.set(path, sha);
+    lineCounts.set(path, content.toString("utf8").split("\n").length);
+  });
+  const byLine = new Map<string, Finding>();
+  for (const finding of candidates) {
+    if (finding.line > (lineCounts.get(finding.path) ?? 0)) continue;
+    const key = `${finding.path}:${finding.line}`;
+    const kept = byLine.get(key);
+    if (kept === undefined || severityRank(finding.severity) < severityRank(kept.severity)) {
+      byLine.set(key, finding);
+    }
+  }
+  return { findings: [...byLine.values()], blobs };
+}
+
+/**
  * Reads the PR's comments, config and conventions, plans it and builds each batch's prompt.
  * `repo` is the PR's head, cloned with the base SHA (see `runReview`); it isn't cloned here.
  */
@@ -1176,15 +1277,7 @@ export async function prepareReview(
   const generalComments = visible.filter((comment) => comment.path === undefined);
   const inlineComments = visible.filter((comment) => comment.path !== undefined);
   const ci = await readCiEvidence(deps, target, pr);
-  // Generated files only, not lockfiles, vendored or binary ones (NIC-1765): the reviewers
-  // check the code that uses them.
-  const generated = plan.skipped
-    .filter((entry) => entry.reason === "generated")
-    .map((entry) => ({
-      path: entry.file.path,
-      ...(entry.file.oldPath === undefined ? {} : { oldPath: entry.file.oldPath }),
-      status: entry.file.status,
-    }));
+  const generated = generatedChanges(plan);
   const context = {
     pr: {
       title: pr.title,
@@ -2008,6 +2101,13 @@ export async function finishReview(
     batches.push(outcome.notes === undefined ? report : { ...report, notes: outcome.notes });
   }
 
+  // A broken use of a generated file the PR changes, in a file the PR doesn't change, goes in
+  // the body (NIC-1767): no batch has that file, so none could place it.
+  const outside = await generatedUsesOutsideDiff(repo, prepared, misplaced);
+  const moved = new Set(outside.findings);
+  misplaced.splice(0, misplaced.length, ...misplaced.filter((finding) => !moved.has(finding)));
+  body.push(...outside.findings);
+
   // The prompt-injection detector, in plain code over what the reviewer read: a hit on an added
   // line is a blocking finding there; one in the title, body or a comment holds approval.
   const injection = detectInjection(prepared, {
@@ -2023,7 +2123,8 @@ export async function finishReview(
   const readLines = lineReader(repo);
   const partsOf = async (finding: Finding) => {
     const file = byPath.get(finding.path);
-    const lines = await readLines(finding.side === "LEFT" ? file?.oldBlob : file?.newBlob);
+    const newBlob = file?.newBlob ?? outside.blobs.get(finding.path);
+    const lines = await readLines(finding.side === "LEFT" ? file?.oldBlob : newBlob);
     const start = finding.start_line ?? finding.line;
     return fingerprintParts({
       ruleCategory: finding.rule_category,

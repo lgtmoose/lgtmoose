@@ -2266,6 +2266,64 @@ describe("generated files (NIC-1201)", () => {
     expect(prompt).not.toContain("pnpm-lock.yaml");
   });
 
+  it("puts a broken use of a regenerated file, in a file the PR doesn't change, in the body (NIC-1767)", async () => {
+    const GENERATED = "packages/api-types/src/generated.d.ts";
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit(
+      {
+        [GENERATED]: `${TYPES_HEADER}export type DayPart = { startTime: string };\n`,
+        "packages/api-types/src/legacy.d.ts": `${TYPES_HEADER}export type Legacy = { id: string };\n`,
+        "packages/web/src/page.ts":
+          'import type { DayPart } from "../../api-types/src/generated";\nexport const start = (part: DayPart) => part.startTime;\n',
+        "packages/web/src/other.ts": "export const other = 1;\n",
+      },
+      "generated base",
+    );
+    await git(work, "checkout", "--quiet", "-b", "regenerate");
+    headSha = await commit(
+      {
+        [GENERATED]: `${TYPES_HEADER}export type DayPart = { start: string };\n`,
+        "packages/web/src/other.ts": "export const other = 2;\n",
+      },
+      "regenerate",
+    );
+    const outside = {
+      path: "packages/web/src/page.ts",
+      line: 2,
+      title: "startTime is gone from DayPart",
+      body: `${GENERATED} renamed startTime to start, so this no longer type-checks.`,
+      evidence: "export const start = (part: DayPart) => part.startTime;",
+    };
+    const broken = finding(outside);
+    // Another batch's report of the same use: only the most severe of them is kept.
+    const again = finding({
+      ...outside,
+      severity: "should_fix",
+      title: "DayPart has no startTime",
+    });
+    const unnamed = finding({ ...outside, line: 1, body: "This import looks wrong." });
+    const pastEnd = finding({ ...outside, line: 40 });
+    const onGenerated = finding({
+      ...outside,
+      path: "packages/api-types/src/legacy.d.ts",
+      line: 5,
+      evidence: "export type Legacy = { id: string };",
+    });
+    // The regenerated file itself is in the PR: nobody reviews it.
+    const onChanged = finding({ ...outside, path: GENERATED, line: 5 });
+    const findings = [broken, again, unnamed, pastEnd, onGenerated, onChanged];
+    const { deps: d } = deps({ findings });
+    const report = await runReview(d, OPTIONS);
+    expect(report.inline).toEqual([]);
+    expect(report.body).toEqual([broken]);
+    expect(report.dropped).toEqual(
+      [again, unnamed, pastEnd, onGenerated, onChanged].map((dropped) => ({
+        finding: dropped,
+        reason: "misplaced",
+      })),
+    );
+  });
+
   it("skips what the base's package scripts write, as in a private repository (NIC-1201, no .gitattributes)", async () => {
     // That repository's layout: @repo/api-types writes openapi.json (fetched) and
     // src/generated.d.ts (openapi-typescript); generated.d.ts imports nothing.
