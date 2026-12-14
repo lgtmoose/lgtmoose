@@ -58,6 +58,8 @@ function harness(
     failUnprotect?: boolean;
     /** Coworker stack status; unset for no stack. */
     coworkerStatus?: string;
+    /** The coworker stack's database ids; one by default. */
+    coworkerDatabases?: string[];
     /** The coworker stack update fails. */
     failCoworkerDeploy?: boolean;
     /** `cdk destroy` deleted the Data stack before it failed. */
@@ -186,7 +188,9 @@ function harness(
       physicalIds: (name, type) => {
         if (type !== "AWS::RDS::DBInstance") return Promise.resolve([]);
         if (name === STACK_NAMES.data) return Promise.resolve(["lgtmoose-db-1"]);
-        if (name === STACK_NAMES.coworker) return Promise.resolve(["coworker-db-1"]);
+        if (name === STACK_NAMES.coworker) {
+          return Promise.resolve(options.coworkerDatabases ?? ["coworker-db-1"]);
+        }
         return Promise.resolve([]);
       },
     }),
@@ -696,7 +700,9 @@ describe("lgtmoose destroy", () => {
     const h = harness({ failDataDeploy: true });
     const result = await run(runDestroy, ["--purge", "--yes"], h);
     expect(result.exitCode).toBe(1);
-    expect(h.calls).toEqual(["unprotect", "deploy", "protect"]);
+    // The failed update may still have finished in CloudFormation, so it's switched back too.
+    expect(h.calls).toEqual(["unprotect", "deploy", "deploy", "protect"]);
+    expect(result.stderr).toContain(`${STACK_NAMES.data} may still be set to delete its data`);
     expect(result.stderr).toContain(
       "Turned deletion protection back on for database lgtmoose-db-1",
     );
@@ -865,6 +871,7 @@ describe("lgtmoose destroy", () => {
         "deploy",
         "deploy",
         "deploy",
+        "deploy",
         "protect",
         "protect",
       ]);
@@ -875,6 +882,22 @@ describe("lgtmoose destroy", () => {
       });
       expect(h.protection.slice(2)).toEqual(["lgtmoose-db-1:true", "coworker-db-1:true"]);
       expect(result.stderr).toContain("Switched the Data stack back to keeping its data");
+      expect(result.stderr).toContain(
+        `${STACK_NAMES.coworker} may still be set to delete its data`,
+      );
+    });
+
+    it("has nothing to switch or list for a coworker stack with no database", async () => {
+      const h = harness({
+        config: withCoworker,
+        coworkerStatus: "ROLLBACK_COMPLETE",
+        coworkerDatabases: [],
+      });
+      const result = await run(runDestroy, ["--purge", "--yes"], h);
+      expect(result.exitCode).toBe(0);
+      expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "webhook"]);
+      expect(result.all).not.toContain("couldn't be switched");
+      expect(result.all).not.toContain("the coworker's database may be kept");
     });
 
     it("says what --purge couldn't switch when the coworker's stack can't be updated", async () => {
@@ -904,7 +927,9 @@ describe("lgtmoose destroy", () => {
     const result = await run(runDestroy, ["--purge", "--yes"], h);
     expect(result.exitCode).toBe(1);
     expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "protect"]);
-    expect(result.stderr).toContain(`${STACK_NAMES.data} was already deleted`);
+    expect(result.stderr).toContain(
+      `${STACK_NAMES.data} was already deleted, and its database may have gone`,
+    );
     expect(result.stderr).not.toContain("Switched");
   });
 

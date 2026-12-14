@@ -416,7 +416,8 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   const purgeTargets: (PurgeTarget & { status: string })[] = [];
   if (data !== undefined)
     purgeTargets.push({ stack: STACK_NAMES.data, label: "the Data stack", status: data.status });
-  if (coworker !== undefined) {
+  // A coworker stack with no database (a first create that rolled back) has no data to switch.
+  if (coworker !== undefined && coworkerDatabaseIds.length > 0) {
     purgeTargets.push({
       stack: STACK_NAMES.coworker,
       label: `${STACK_NAMES.coworker}`,
@@ -444,15 +445,17 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
           );
           continue;
         }
-        // Changing what deletion keeps needs a stack update.
+        // Changing what deletion keeps needs a stack update. Record first: the update can finish
+        // in CloudFormation while cdk still fails (an expired token while it waits), and the
+        // failure path must still switch the stack back.
         deps.out(`Switching ${target.label} to delete its data…\n`);
+        purgeDeployed.push(target);
         await cdk.deploy({
           stacks: [target.stack],
           exclusively: true,
           askToApprove: false,
           context,
         });
-        purgeDeployed.push(target);
       }
     }
     await cdk.destroyAll(context);
@@ -470,7 +473,9 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
         now = "unknown";
       }
       if (now === undefined) {
-        notes.push(`${target.stack} was already deleted.`);
+        notes.push(
+          `${target.stack} was already deleted, and its database may have gone with it, with no final snapshot.`,
+        );
         continue;
       }
       if (now === "unknown") {
@@ -489,7 +494,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
         await cdk.deploy({ stacks: [target.stack], exclusively: true, askToApprove: false }).then(
           () => `Switched ${target.label} back to keeping its data.`,
           (restoreError: unknown) =>
-            `${target.stack} is still set to delete its data, with no snapshot (${errorMessage(restoreError)}). Run ${CLI} deploy before anything deletes it.`,
+            `${target.stack} may still be set to delete its data, with no snapshot (${errorMessage(restoreError)}). Run ${CLI} deploy before anything deletes it.`,
         ),
       );
     }
@@ -538,7 +543,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   if (keptData && bucket) keptLines.push(`  artifact bucket: ${bucket}`);
   // Destroy can't tell what a stack it didn't switch kept: an earlier run may have deleted the
   // database already, or switched the stack to delete its data. So it only says where to look.
-  if (coworker !== undefined && keptCoworker) {
+  if (coworkerDatabaseIds.length > 0 && keptCoworker) {
     keptLines.push(
       "  the coworker's database may be kept as a final snapshot, with the secret that unlocks it: check the RDS console's Snapshots and Secrets Manager",
     );
