@@ -291,7 +291,7 @@ export function forgetText(
     const matched =
       result.toolCallsDeleted > 0 || result.spendRowsBlanked > 0 || result.privacyNoticeDeleted;
     if (!matched) {
-      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows or privacy notice under it, so nothing changed. Check the id. I couldn't check the people list: if they have an entry, remove it on the admin page.`;
+      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows or privacy notice under it, so nothing changed: check the id, or an earlier forget already deleted them. I couldn't check the people list: if they have an entry, remove it on the admin page. Channels they turned me on in, and a pause they made, still name them.`;
     }
   }
   return [

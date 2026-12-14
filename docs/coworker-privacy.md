@@ -72,7 +72,7 @@ Not covered:
 - backups, which keep deleted rows for up to about 8 days, and the copies a restore keeps (below);
 - what Slack and the model provider keep.
 
-A forget that runs again, because the queue delivered it twice or an admin ran it again, doesn't find what an earlier run deleted. Its summary counts only what was left or written since, such as by a turn of theirs that was running (above), so it often counts nothing. That doesn't mean the earlier run did nothing.
+A forget that runs again, because the queue delivered it twice or an admin ran it again, doesn't find what an earlier run deleted. Its summary counts only what was left or written since, such as by a turn of theirs that was running (above), so it often counts nothing. That doesn't mean the earlier run did nothing. For a user id Slack doesn't know, such a run says nothing changed and asks the admin to check the id, or that an earlier forget already deleted them.
 
 ## Copies
 

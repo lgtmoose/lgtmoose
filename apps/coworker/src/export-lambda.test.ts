@@ -160,7 +160,7 @@ function personDeps(
     fail?: boolean;
     failSummary?: boolean;
     unknown?: boolean;
-    /** Rows kept under the user id: 3 tool calls, 2 spend rows and a privacy notice. */
+    /** Rows kept under the user id: 2 spend rows and a privacy notice. */
     kept?: boolean;
   } = {},
 ) {
@@ -179,7 +179,6 @@ function personDeps(
       };
     }
     if (options.kept === true) {
-      if (text.startsWith("delete from coworker_tool_audit")) return { rows: [], rowCount: 3 };
       if (text.startsWith("update coworker_spend")) return { rows: [], rowCount: 2 };
       if (text.startsWith("delete from coworker_privacy_notices")) return { rows: [], rowCount: 1 };
     }
@@ -331,7 +330,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           "U0GONE",
           {
             personRemoved: false,
-            toolCallsDeleted: 3,
+            toolCallsDeleted: 0,
             spendRowsBlanked: 2,
             privacyNoticeDeleted: true,
           },
@@ -348,7 +347,10 @@ describe("a person's export and forget (NIC-1698)", () => {
       createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0TYPO"))),
     ).resolves.toEqual(["sent"]);
     const text = String(calls.at(-1)?.body.text);
-    expect(text).toContain("nothing changed. Check the id");
+    expect(text).toContain(
+      "nothing changed: check the id, or an earlier forget already deleted them",
+    );
+    expect(text).toContain("still name them");
     expect(text).toContain("if they have an entry, remove it on the admin page");
     expect(text).not.toContain("tool calls under their entry");
     expect(text).not.toContain("I've forgotten");
