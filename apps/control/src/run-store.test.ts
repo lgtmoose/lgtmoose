@@ -182,7 +182,7 @@ describe("drizzleRunStore", () => {
       headSha: "a".repeat(40),
       statusLabel: "lgtmoose: changes requested",
       summaryCommentId: 77,
-      review: { event: "REQUEST_CHANGES", id: 501 },
+      review: { event: "REQUEST_CHANGES", id: 501, held: "Approval is held: a reason." },
     });
     expect(await runRow(run.runId)).toMatchObject({
       status: "succeeded",
@@ -200,6 +200,7 @@ describe("drizzleRunStore", () => {
       lastReviewedSha: "a".repeat(40),
       statusLabel: "lgtmoose: changes requested",
       lastReviewEvent: "REQUEST_CHANGES",
+      lastReviewHeld: "Approval is held: a reason.",
     });
     expect(await runRow(next.runId)).toMatchObject({ kind: "incremental" });
     await store.setPlan(next.runId, { filesTotal: 1, kind: "full", fromSha: undefined });
@@ -218,6 +219,7 @@ describe("drizzleRunStore", () => {
       lastReviewedSha: "c".repeat(40),
       lastReviewEvent: "REQUEST_CHANGES",
       lastReviewId: 501,
+      lastReviewHeld: "Approval is held: a reason.",
     });
   });
 
