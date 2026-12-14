@@ -350,6 +350,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       createExportHandler(forgot.all)(event(person("person-forget", "U0ADMIN", "U0GONE"))),
     ).resolves.toEqual(["sent"]);
     expect(forgot.statements.at(-1)?.text.trim()).toBe("commit");
+    expect(vi.mocked(console.warn).mock.calls.at(-1)?.[1]).toMatchObject({ lookup: "unknown" });
     expect(forgot.calls.at(-1)?.body.text).toBe(
       forgetText(
         "U0GONE",
