@@ -855,13 +855,13 @@ describe("lgtmoose destroy", () => {
           "coworker.restoreFromSnapshot is still set, so the next deploy with the coworker on rebuilds its database from snapshot coworker-before-incident, back to the time its data is from: rows written after that time aren't in it, and forgotten people's rows and removed people are back.",
         );
         expect(result.all).toContain(
-          "The coworker's logs went with its stack, so the records for making those changes again may be gone.",
+          "The coworker's function logs are deleted with its stack, so the forget and channel lines for making changes since that time again may be gone, and people list changes were never logged.",
         );
         expect(result.all).toContain(
           "It pauses the coworker until an admin runs /coworker resume.",
         );
         expect(result.all).toContain(
-          "Unless you mean to restore, remove restoreFromSnapshot and replaceRestoredDatabase before that deploy for an empty database. To restore, follow docs/coworker-restore.md and keep the snapshot while the key names it.",
+          "Unless you mean to restore, remove restoreFromSnapshot and replaceRestoredDatabase before that deploy for an empty database. To restore, after that deploy follow Check and resume (step 6) and After the restore in docs/coworker-restore.md, and keep the snapshot while the key names it.",
         );
         expect(result.all).toContain(
           "deploy starts the reviewer again with a new, empty database.",
