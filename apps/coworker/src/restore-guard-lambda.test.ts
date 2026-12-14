@@ -3,18 +3,32 @@ import { describe, expect, it, vi } from "vitest";
 
 import { CloudFormationClient, ListStackResourcesCommand } from "@aws-sdk/client-cloudformation";
 
-import {
-  createRestoreGuardHandler,
-  GUARD_ID,
-  restoredDatabaseId,
-  stackDatabases,
-} from "./restore-guard-lambda.js";
+import { createRestoreGuardHandler, GUARD_ID, stackDatabases } from "./restore-guard-lambda.js";
 
 type Props = {
   databaseId?: string;
   restoredFromSnapshot?: string;
   replaceRestoredDatabase?: string;
 };
+
+const A = "coworker-restore-a";
+const B = "coworker-restore-b";
+// The construct ids the coworker stack gives databases restored from A and B.
+const RESTORED: Record<string, string> = {
+  [A]: "RestoredDatabase1111aaaa",
+  [B]: "RestoredDatabase2222bbbb",
+  [A.toUpperCase()]: "RestoredDatabase3333cccc",
+};
+
+/** The properties as the coworker stack sends them: it adds the ids the guard compares. */
+function sent(props: Props): Record<string, string> {
+  const confirmed = props.replaceRestoredDatabase;
+  return {
+    ...props,
+    restoredPrefix: "RestoredDatabase",
+    ...(confirmed === undefined ? {} : { replaceRestoredId: RESTORED[confirmed]! }),
+  } as Record<string, string>;
+}
 
 function event(
   type: "Create" | "Update" | "Delete",
@@ -23,33 +37,26 @@ function event(
   return {
     RequestType: type,
     StackId: "arn:aws:cloudformation:eu-west-1:123456789012:stack/Lgtmoose-Coworker/abc",
-    ResourceProperties: { ServiceToken: "token", ...props },
+    ResourceProperties: { ServiceToken: "token", ...sent(props) },
     ...(type === "Create" ? {} : { PhysicalResourceId: GUARD_ID }),
     ...(type === "Update" ? { OldResourceProperties: { ServiceToken: "token" } } : {}),
   } as unknown as CloudFormationCustomResourceEvent;
 }
 
-const A = "coworker-restore-a";
-const B = "coworker-restore-b";
 // Logical ids as CloudFormation shows them: the construct id and CDK's hash suffix.
 const EMPTY = "Database5A1B2C3D";
-const FROM_A = `${restoredDatabaseId(A)}9F8E7D6C`;
-const FROM_B = `${restoredDatabaseId(B)}1A2B3C4D`;
+const FROM_A = `${RESTORED[A]}9F8E7D6C`;
+const FROM_B = `${RESTORED[B]}1A2B3C4D`;
 
 function guard(held: string[]) {
   const databases = vi.fn(async () => held);
   return {
-    run: createRestoreGuardHandler({ databases, restoredId: restoredDatabaseId }),
+    run: createRestoreGuardHandler({ databases }),
     databases,
   };
 }
 
 describe("the coworker's restore guard (NIC-1730)", () => {
-  it("names a restored database as the coworker stack does", () => {
-    // Pinned in infra/cdk/lib/coworker-stack.test.ts too: the two must agree.
-    expect(restoredDatabaseId("coworker-before-incident")).toBe("RestoredDatabasef0ede82a");
-  });
-
   it.each([
     ["a deploy that never restored", [EMPTY], { databaseId: EMPTY }],
     ["the first restore", [EMPTY], { databaseId: FROM_A, restoredFromSnapshot: A }],
@@ -90,7 +97,7 @@ describe("the coworker's restore guard (NIC-1730)", () => {
     [
       "writes the same snapshot another way",
       {
-        databaseId: `${restoredDatabaseId(A.toUpperCase())}00000000`,
+        databaseId: `${RESTORED[A.toUpperCase()]}00000000`,
         restoredFromSnapshot: A.toUpperCase(),
       },
       "restored from the snapshot",
@@ -126,7 +133,6 @@ describe("the coworker's restore guard (NIC-1730)", () => {
       databases: async () => {
         throw new Error("AccessDenied");
       },
-      restoredId: restoredDatabaseId,
     });
     await expect(run(event("Update", { databaseId: EMPTY }))).rejects.toThrow("AccessDenied");
   });
@@ -183,11 +189,23 @@ describe("the restore guard's view of the stack (NIC-1730)", () => {
 });
 
 describe("the restore guard with two restored databases (NIC-1730)", () => {
-  it("refuses any replacement and points to the checks for both databases", async () => {
+  it("refuses any replacement and says to get help", async () => {
     const update = guard([FROM_A, FROM_B]).run(
       event("Update", { databaseId: EMPTY, replaceRestoredDatabase: A }),
     );
     await expect(update).rejects.toThrow("holds more than one database restored from a snapshot");
+    await expect(update).rejects.toThrow("get help");
     await expect(update).rejects.not.toThrow("set coworker.replaceRestoredDatabase");
+  });
+
+  it("refuses when the stack didn't say how it names a restored database", async () => {
+    const run = createRestoreGuardHandler({ databases: async () => [FROM_A] });
+    const bare = {
+      RequestType: "Update",
+      StackId: "arn:aws:cloudformation:eu-west-1:123456789012:stack/Lgtmoose-Coworker/abc",
+      PhysicalResourceId: GUARD_ID,
+      ResourceProperties: { ServiceToken: "token", databaseId: EMPTY },
+    } as unknown as CloudFormationCustomResourceEvent;
+    await expect(run(bare)).rejects.toThrow("no restoredPrefix");
   });
 });

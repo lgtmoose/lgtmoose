@@ -121,14 +121,16 @@ export const COWORKER_DATABASE_NAME = "coworker";
 /** Apart from the reviewer's VPC (10.0.0.0/16), so the two could be peered later. */
 export const COWORKER_VPC_CIDR = "10.1.0.0/16";
 
+/** The start of every restored database's construct id. The restore guard gets it as a property. */
+export const RESTORED_DATABASE_PREFIX = "RestoredDatabase";
+
 /**
  * The construct id of a database restored from `snapshot`: a new one for each snapshot. The
- * restore guard copies it (`restoredDatabaseId` in apps/coworker/src/restore-guard-lambda.ts) to
- * find a restored database. Both tests pin the id of one snapshot to the same value: change both
- * together.
+ * restore guard gets the one `replaceRestoredDatabase` names as a property, so it never works
+ * the id out itself.
  */
 export function restoredDatabaseId(snapshot: string): string {
-  return `RestoredDatabase${createHash("sha256").update(snapshot).digest("hex").slice(0, 8)}`;
+  return `${RESTORED_DATABASE_PREFIX}${createHash("sha256").update(snapshot).digest("hex").slice(0, 8)}`;
 }
 
 export interface CoworkerStackProps extends StackProps {
@@ -337,8 +339,14 @@ export class CoworkerStack extends Stack {
       }).serviceToken,
       properties: {
         databaseId: this.getLogicalId(databaseResource),
+        restoredPrefix: RESTORED_DATABASE_PREFIX,
         ...(snapshot === undefined ? {} : { restoredFromSnapshot: snapshot }),
-        ...(replaceRestored === undefined ? {} : { replaceRestoredDatabase: replaceRestored }),
+        ...(replaceRestored === undefined
+          ? {}
+          : {
+              replaceRestoredDatabase: replaceRestored,
+              replaceRestoredId: restoredDatabaseId(replaceRestored),
+            }),
       },
     });
     this.database.node.addDependency(restoreGuard);

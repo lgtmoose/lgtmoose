@@ -389,8 +389,7 @@ describe("the coworker stack", () => {
     expect(ids).toHaveLength(1);
     const [id] = ids as [string];
     const construct = restoredDatabaseId("coworker-before-incident");
-    // Pinned: a new id for the same text restores again on every install that restored. The restore
-    // guard pins the same value (apps/coworker/src/restore-guard-lambda.test.ts, NIC-1730).
+    // Pinned: a new id for the same text restores again on every install that restored.
     expect(construct).toBe("RestoredDatabasef0ede82a");
     expect(construct).toMatch(/^RestoredDatabase[0-9a-f]{8}$/);
     expect(id.startsWith(construct)).toBe(true);
@@ -467,6 +466,10 @@ describe("the coworker stack", () => {
     const [[guardKey, guard]] = guards as [[string, { Properties: Record<string, unknown> }]];
     expect(guard.Properties.restoredFromSnapshot).toBe("coworker-before-incident");
     expect(guard.Properties.replaceRestoredDatabase).toBeUndefined();
+    expect(guard.Properties.replaceRestoredId).toBeUndefined();
+    // The stack tells the guard how it names a restored database, so the two can't drift apart.
+    expect(guard.Properties.restoredPrefix).toBe("RestoredDatabase");
+    expect(id.startsWith(guard.Properties.restoredPrefix as string)).toBe(true);
     expect(instances[id]!.DependsOn).toContain(guardKey);
     // So do the database's secret and subnet group: a refused deploy builds none of them.
     expect(secrets[secretId]!.DependsOn).toContain(guardKey);
@@ -497,6 +500,8 @@ describe("the coworker stack", () => {
     expect(confirmedGuard.Properties).toMatchObject({
       restoredFromSnapshot: "coworker-later",
       replaceRestoredDatabase: "coworker-before-incident",
+      // The id the database restored from that snapshot has: the one this deploy may replace.
+      replaceRestoredId: construct,
     });
     for (const fn of Object.values(confirmed.findResources("AWS::Lambda::Function"))) {
       expect(JSON.stringify(fn.Properties.Environment?.Variables ?? {})).not.toContain(

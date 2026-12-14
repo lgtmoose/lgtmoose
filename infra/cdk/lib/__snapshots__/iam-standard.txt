@@ -397,6 +397,7 @@ Lgtmoose-Coworker/RestoreGuard DeletionPolicy "Delete"
 Lgtmoose-Coworker/RestoreGuard ServiceToken "⟪GetAtt:RestoreGuardProviderframeworkonEvent14902D47.Arn⟫"
 Lgtmoose-Coworker/RestoreGuard UpdateReplacePolicy "Delete"
 Lgtmoose-Coworker/RestoreGuard databaseId "DatabaseB269D8BB"
+Lgtmoose-Coworker/RestoreGuard restoredPrefix "RestoredDatabase"
 Lgtmoose-Coworker/RestoreGuardFunction3F0A0512 Architectures ["arm64"]
 Lgtmoose-Coworker/RestoreGuardFunction3F0A0512 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/RestoreGuardFunction/Code⟫.zip"}
 Lgtmoose-Coworker/RestoreGuardFunction3F0A0512 Handler "index.handler"

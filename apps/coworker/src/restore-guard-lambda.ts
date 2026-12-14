@@ -1,20 +1,11 @@
-import { createHash } from "node:crypto";
-
 import { CloudFormationClient, paginateListStackResources } from "@aws-sdk/client-cloudformation";
 import type { CloudFormationCustomResourceEvent } from "aws-lambda";
 
 /** The guard records nothing: it reads the stack each time, so its physical id never changes. */
 export const GUARD_ID = "coworker-restore-guard";
-/** The start of a restored database's logical id (`restoredDatabaseId` in the coworker stack). */
-const RESTORED_PREFIX = "RestoredDatabase";
-
-/** The logical id prefix of a database restored from `snapshot`, as the coworker stack names it. */
-export type RestoredId = (snapshot: string) => string;
-
 export interface RestoreGuardDeps {
   /** The logical ids of the database instances the stack holds now. */
   databases(stackId: string): Promise<string[]>;
-  restoredId: RestoredId;
 }
 
 function text(value: unknown): string | undefined {
@@ -24,6 +15,9 @@ function text(value: unknown): string | undefined {
 /**
  * Why a deploy must not go ahead (NIC-1730), or undefined when it may. `databases` are the logical
  * ids of the database instances the stack holds now, and `databaseId` the one this deploy wants.
+ * The stack names its databases and sends the guard the names it needs: `restoredPrefix`, which
+ * starts every restored database's id, and `replaceRestoredId`, which starts the id of a database
+ * restored from the snapshot `replaceRestoredDatabase` names.
  *
  * A deploy that wants a database the stack holds builds nothing: a later deploy of the same
  * restore, or a rollback, which goes back to the database it still holds. One that wants a new
@@ -34,22 +28,26 @@ function text(value: unknown): string | undefined {
 export function refusal(
   props: Record<string, unknown>,
   databases: readonly string[],
-  restoredId: RestoredId,
   stackName = "<the coworker stack>",
 ): string | undefined {
   const wanted = text(props.databaseId);
   if (wanted === undefined || databases.includes(wanted)) return undefined;
-  const restored = databases.filter((id) => id.startsWith(RESTORED_PREFIX));
+  const prefix = text(props.restoredPrefix);
+  if (prefix === undefined)
+    return "The restore guard got no restoredPrefix from the coworker stack.";
+  const restored = databases.filter((id) => id.startsWith(prefix));
   if (restored.length === 0) return undefined;
   if (restored.length > 1) {
-    // One confirmation can't name two snapshots: a rollback left both in the stack.
+    // One confirmation can't name two snapshots. The coworker stack never holds two at rest.
     return (
       `The coworker stack holds more than one database restored from a snapshot (${restored.join(", ")}), ` +
-      "so this deploy can't replace them. Follow the checks for both databases in step 4 of docs/coworker-restore.md before you deploy again."
+      "so this deploy can't replace them. Don't deploy again until you know which one holds the coworker's data: " +
+      "list them with the command in step 2 of docs/coworker-restore.md and get help."
     );
   }
   const confirmed = text(props.replaceRestoredDatabase);
-  if (confirmed !== undefined && restored[0]!.startsWith(restoredId(confirmed))) return undefined;
+  const confirmedId = text(props.replaceRestoredId);
+  if (confirmedId !== undefined && restored[0]!.startsWith(confirmedId)) return undefined;
   // Where to find the text it needs: the snapshot the restored database's template names.
   const findIt = `The text is the DBSnapshotIdentifier of ${restored.join(" and ")} in \`aws cloudformation get-template --stack-name ${stackName}\`.`;
   const mismatch =
@@ -84,7 +82,6 @@ export function createRestoreGuardHandler(deps: RestoreGuardDeps) {
     const reason = refusal(
       event.ResourceProperties,
       await deps.databases(event.StackId),
-      deps.restoredId,
       stackNameOf(event.StackId),
     );
     if (reason !== undefined) throw new Error(reason);
@@ -112,14 +109,6 @@ export async function stackDatabases(
   return ids;
 }
 
-/**
- * The start of the logical id the coworker stack gives a database restored from `snapshot`; it
- * copies `restoredDatabaseId` in infra/cdk/lib/coworker-stack.ts, and both tests pin one value.
- */
-export function restoredDatabaseId(snapshot: string): string {
-  return `${RESTORED_PREFIX}${createHash("sha256").update(snapshot).digest("hex").slice(0, 8)}`;
-}
-
 /** The stack's name, from its id (`arn:aws:cloudformation:<region>:<account>:stack/<name>/<uuid>`). */
 export function stackNameOf(stackId: string): string | undefined {
   return /:stack\/([^/]+)\//.exec(stackId)?.[1];
@@ -128,5 +117,4 @@ export function stackNameOf(stackId: string): string | undefined {
 /** The Lambda entry point. */
 export const handler = createRestoreGuardHandler({
   databases: (stackId) => stackDatabases(new CloudFormationClient({}), stackId),
-  restoredId: restoredDatabaseId,
 });
