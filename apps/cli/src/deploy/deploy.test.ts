@@ -855,13 +855,13 @@ describe("lgtmoose destroy", () => {
           "coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot coworker-before-incident, back to the time its data is from: rows written after that time aren't in the new database, and the rows of people forgotten after it are back.",
         );
         expect(result.all).toContain(
-          "redo the forgets and other changes made since that time, as docs/coworker-restore.md, After the restore, says, and keep the snapshot while the key names it.",
+          "Before that, redo the forgets and other changes made since that time, as docs/coworker-restore.md, After the restore, says, but only from lines saved before this destroy: the coworker's logs were deleted with its stack. Without them, start empty instead. Keep the snapshot while the key names it.",
         );
         expect(result.all).toContain(
-          "It pauses the coworker until an admin runs /coworker resume:",
+          "It pauses the coworker until an admin runs /coworker resume.",
         );
         expect(result.all).toContain(
-          "For an empty database instead, remove restoreFromSnapshot and replaceRestoredDatabase before the next deploy.",
+          "For an empty database, remove restoreFromSnapshot and replaceRestoredDatabase before that deploy.",
         );
         expect(result.all).toContain(
           "deploy starts the reviewer again with a new, empty database.",
@@ -890,10 +890,16 @@ describe("lgtmoose destroy", () => {
       const h = harness({ config: off });
       const result = await run(runDestroy, ["--yes"], h);
       expect(result.all).toContain(
-        "coworker.restoreFromSnapshot is still set, so the deploy that turns the coworker on rebuilds its database from snapshot coworker-before-incident, not an empty one.",
+        "coworker.restoreFromSnapshot is still set, so the deploy that turns the coworker on rebuilds its database from snapshot coworker-before-incident, back to the time its data is from",
+      );
+      expect(result.all).toContain("the rows of people forgotten after it are back.");
+      expect(result.all).toContain("It pauses the coworker until an admin runs /coworker resume.");
+      expect(result.all).toContain("the coworker's logs were deleted with its stack.");
+      expect(result.all).toContain(
+        "For an empty database, remove restoreFromSnapshot and replaceRestoredDatabase before that deploy.",
       );
       expect(result.all).not.toContain("the next deploy rebuilds the coworker's database");
-      expect(result.all).toContain("deploy starts again with a new, empty database.");
+      expect(result.all).toContain("deploy starts the reviewer again with a new, empty database.");
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {

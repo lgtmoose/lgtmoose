@@ -571,8 +571,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   // A coworker deploy with restoreFromSnapshot set builds its database from that snapshot, rows and
   // all, so the next deploy doesn't start the coworker empty (NIC-1790). With the coworker off, the
   // deploy that turns it on does (NIC-1807).
-  const restoreKey = config.coworker.restoreFromSnapshot;
-  const snapshot = config.coworker.enabled ? restoreKey : undefined;
+  const snapshot = config.coworker.restoreFromSnapshot;
   lines.push(
     `The GitHub App, ${SECRET_NAMES.githubApp} and ${SECRET_NAMES.githubWebhook} are kept. ${webhookNote}`,
     snapshot === undefined
@@ -580,12 +579,11 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
       : `${CLI} deploy starts the reviewer again with a new, empty database.`,
   );
   if (snapshot !== undefined) {
+    const which = config.coworker.enabled
+      ? "the next deploy rebuilds the coworker's database"
+      : "the deploy that turns the coworker on rebuilds its database";
     lines.push(
-      `coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot ${snapshot}, back to the time its data is from: rows written after that time aren't in the new database, and the rows of people forgotten after it are back. It pauses the coworker until an admin runs /coworker resume: before that, redo the forgets and other changes made since that time, as docs/coworker-restore.md, After the restore, says, and keep the snapshot while the key names it. For an empty database instead, remove restoreFromSnapshot and replaceRestoredDatabase before the next deploy.`,
-    );
-  } else if (restoreKey !== undefined) {
-    lines.push(
-      `coworker.restoreFromSnapshot is still set, so the deploy that turns the coworker on rebuilds its database from snapshot ${restoreKey}, not an empty one. Remove restoreFromSnapshot and replaceRestoredDatabase first for an empty one.`,
+      `coworker.restoreFromSnapshot is still set, so ${which} from snapshot ${snapshot}, back to the time its data is from: rows written after that time aren't in the new database, and the rows of people forgotten after it are back. It pauses the coworker until an admin runs /coworker resume. Before that, redo the forgets and other changes made since that time, as docs/coworker-restore.md, After the restore, says, but only from lines saved before this destroy: the coworker's logs were deleted with its stack. Without them, start empty instead. Keep the snapshot while the key names it. For an empty database, remove restoreFromSnapshot and replaceRestoredDatabase before that deploy.`,
     );
   }
   const purgeNote =
