@@ -6,6 +6,7 @@ import { SlackApiError, type SlackCall } from "./chat/slack/index.js";
 import {
   createExportHandler,
   forgetText,
+  PERSON_EXPORT_FAILED_TEXT,
   PERSON_FORGET_FAILED_TEXT,
   SPEND_EXPORT_FAILED_TEXT,
   unknownPersonText,
@@ -160,6 +161,8 @@ function personDeps(
     fail?: boolean;
     failSummary?: boolean;
     unknown?: boolean;
+    /** The error `users.info` gives for an unknown user. */
+    unknownCode?: string;
     /** Rows kept under the user id: 2 spend rows and a privacy notice. */
     kept?: boolean;
   } = {},
@@ -194,7 +197,7 @@ function personDeps(
       throw new Error("slack is busy");
     }
     if (method === "users.info" && options.unknown === true) {
-      throw new SlackApiError("users.info", "user_not_found");
+      throw new SlackApiError("users.info", options.unknownCode ?? "user_not_found");
     }
     if (method === "users.info") {
       return {
@@ -339,6 +342,59 @@ describe("a person's export and forget (NIC-1698)", () => {
       },
     });
     expect(vi.mocked(console.warn).mock.calls.at(-1)?.[1]).toMatchObject({ lookup: "unknown" });
+  });
+
+  it("forgets a user id Slack won't show (user_not_visible) as one it doesn't know, but doesn't export it (NIC-1762)", async () => {
+    const forgot = personDeps({ unknown: true, unknownCode: "user_not_visible", kept: true });
+    await expect(
+      createExportHandler(forgot.all)(event(person("person-forget", "U0ADMIN", "U0GONE"))),
+    ).resolves.toEqual(["sent"]);
+    expect(forgot.statements.at(-1)?.text.trim()).toBe("commit");
+    expect(vi.mocked(console.warn).mock.calls.at(-1)?.[1]).toMatchObject({ lookup: "unknown" });
+    expect(forgot.calls.at(-1)?.body.text).toBe(
+      forgetText(
+        "U0GONE",
+        {
+          personRemoved: false,
+          toolCallsDeleted: 0,
+          spendRowsBlanked: 2,
+          privacyNoticeDeleted: true,
+        },
+        "unknown",
+      ),
+    );
+    // With nothing kept under the id, it says nothing changed and to check the id.
+    const empty = personDeps({ unknown: true, unknownCode: "user_not_visible" });
+    await expect(
+      createExportHandler(empty.all)(event(person("person-forget", "U0ADMIN", "U0GONE"))),
+    ).resolves.toEqual(["sent"]);
+    expect(empty.calls.at(-1)?.body.text).toBe(
+      forgetText(
+        "U0GONE",
+        {
+          personRemoved: false,
+          toolCallsDeleted: 0,
+          spendRowsBlanked: 0,
+          privacyNoticeDeleted: false,
+        },
+        "unknown",
+      ),
+    );
+    const exported = personDeps({ unknown: true, unknownCode: "user_not_visible" });
+    await expect(
+      createExportHandler(exported.all)(event(person("person-export", "U0ADMIN", "U0GONE"))),
+    ).resolves.toEqual(["failed"]);
+    expect(exported.statements).toEqual([]);
+    expect(exported.calls.at(-1)?.body.text).toBe(PERSON_EXPORT_FAILED_TEXT);
+  });
+
+  it("still fails a forget on any other Slack error, changing nothing", async () => {
+    const { all, calls, statements } = personDeps({ unknown: true, unknownCode: "ratelimited" });
+    await expect(
+      createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0GONE"))),
+    ).resolves.toEqual(["failed"]);
+    expect(statements).toEqual([]);
+    expect(calls.at(-1)?.body.text).toBe(PERSON_FORGET_FAILED_TEXT);
   });
 
   it("says nothing changed, and to check the id, when a user id Slack doesn't know matches nothing", async () => {

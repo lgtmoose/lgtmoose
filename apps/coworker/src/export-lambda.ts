@@ -7,8 +7,10 @@ import {
   createSlackUpload,
   createSlackUsers,
   sendFileByDm,
+  SlackApiError,
   type SlackCall,
   type SlackUpload,
+  type SlackUser,
 } from "./chat/slack/index.js";
 import {
   awsDeps,
@@ -79,9 +81,9 @@ export type ExportOutcome = "sent" | "refused" | "invalid" | "failed";
  * (`PersonData.collect`) and sends it to the admin as JSON by DM; a forget deletes it
  * (`PersonData.forget`) and tells the admin what changed. Both find the person's people-list entry
  * by the confirmed email Slack shows for them now, as the identity check does. A forget of a user
- * id Slack doesn't know (`user_not_found`) still deletes the rows kept under the user id, and
- * leaves the people list to the admin (NIC-1741). Each is logged with the
- * admin's and the person's ids and the counts, never the data.
+ * id Slack doesn't know (`user_not_found`, or `user_not_visible`, NIC-1762) still deletes the rows
+ * kept under the user id, and leaves the people list to the admin (NIC-1741). Each is logged with
+ * the admin's and the person's ids and the counts, never the data.
  *
  * It never throws for one request, so the queue never sends it again: a failure is logged and,
  * when it can, the person gets a DM saying so and can ask again. A run that passes the function's
@@ -182,7 +184,16 @@ async function personJob(
 ): Promise<ExportOutcome> {
   const forget = request.kind === "person-forget";
   try {
-    const user = await createSlackUsers(call, { maxAgeMs: 0 }).get(request.subject);
+    let user: SlackUser | undefined;
+    try {
+      user = await createSlackUsers(call, { maxAgeMs: 0 }).get(request.subject);
+    } catch (error) {
+      // Slack documents `user_not_visible` for a user it won't show this app, as it may for a
+      // Slack Connect user whose organization disconnected (NIC-1762). A forget treats it as an id
+      // Slack doesn't know; an export still fails, and the admin is asked to try again.
+      const notVisible = error instanceof SlackApiError && error.code === "user_not_visible";
+      if (!forget || !notVisible) throw error;
+    }
     // A forget goes on for a user id Slack doesn't return (NIC-1741): the account may have been
     // removed (a deactivated one is still returned), or the id mistyped, and the admin has
     // confirmed. When nothing matched, the summary asks them to check the id.
