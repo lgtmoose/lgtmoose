@@ -10,15 +10,19 @@ import {
 import type { Finding, Verdict } from "@lgtmoose/core";
 import {
   batchInputSchema,
+  outsideDiffCandidate,
   runKeys,
   type BatchInput,
   type BatchOutcome,
   type PreparedReview,
+  type PullReader,
 } from "@lgtmoose/pipeline";
 import {
   VERIFIER_TIER,
   buildVerifierPrompt,
+  codeExcerpt,
   hunkExcerpt,
+  type CodeExcerpt,
   selectRulePacks,
   settleFindings,
   verifierRuns,
@@ -220,6 +224,41 @@ function outputOf(
 }
 
 /**
+ * The code around each finding that may be a broken use of a regenerated file in a file the PR
+ * doesn't change (NIC-1767), from that file at head: the diff has no hunk for it (NIC-1777). A
+ * file that can't be read gives no excerpt.
+ */
+async function outsideDiffExcerpts(
+  deps: ControlDeps,
+  manifest: RunManifest,
+  findings: readonly Finding[],
+): Promise<Map<Finding, CodeExcerpt>> {
+  const excerpts = new Map<Finding, CodeExcerpt>();
+  const prepared = manifest.review;
+  const candidates = findings.filter(outsideDiffCandidate(prepared));
+  if (candidates.length === 0) return excerpts;
+  let reader: PullReader;
+  try {
+    reader = (await deps.github(manifest.installationId)).reader;
+  } catch {
+    return excerpts;
+  }
+  const texts = new Map<string, Promise<string | undefined>>();
+  for (const finding of candidates) {
+    let text = texts.get(finding.path);
+    if (text === undefined) {
+      text = Promise.resolve(
+        reader.fileAt?.(prepared.target, prepared.pr.headSha, finding.path),
+      ).catch(() => undefined);
+      texts.set(finding.path, text);
+    }
+    const content = await text;
+    if (content !== undefined) excerpts.set(finding, codeExcerpt(content.split("\n"), finding));
+  }
+  return excerpts;
+}
+
+/**
  * Plans the run's verifier batches and writes them. Repeating it (a retried step) returns the
  * plan it already wrote and reserves nothing more. No new findings: nothing to run.
  */
@@ -318,6 +357,7 @@ export async function planVerification(
   }
 
   const byPath = new Map(prepared.plan.files.map((planned) => [planned.file.path, planned.file]));
+  const outside = await outsideDiffExcerpts(deps, manifest, findings);
   const selected = await selectRulePacks(prepared.config.rulepacks);
   const pr = {
     title: prepared.pr.title,
@@ -351,7 +391,8 @@ export async function planVerification(
       files,
       targets: targets.map((target) => {
         const file = byPath.get(target.finding.path);
-        const excerpt = file === undefined ? undefined : hunkExcerpt(file, target.finding);
+        const excerpt =
+          file === undefined ? outside.get(target.finding) : hunkExcerpt(file, target.finding);
         return excerpt === undefined ? target : { ...target, excerpt };
       }),
     });
