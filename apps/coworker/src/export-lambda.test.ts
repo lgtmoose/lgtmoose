@@ -286,21 +286,47 @@ describe("a person's export and forget (NIC-1698)", () => {
     });
   });
 
-  it("reads and changes nothing for a user id Slack doesn't know, and says so", async () => {
+  it("exports nothing for a user id Slack doesn't know, and says so", async () => {
     const { all, calls, statements } = personDeps({ unknown: true });
     await expect(
-      createExportHandler(all)(
-        event(
-          person("person-forget", "U0ADMIN", "U0TYPO"),
-          person("person-export", "U0ADMIN", "U0TYPO"),
-        ),
-      ),
-    ).resolves.toEqual(["failed", "failed"]);
+      createExportHandler(all)(event(person("person-export", "U0ADMIN", "U0TYPO"))),
+    ).resolves.toEqual(["failed"]);
     expect(statements).toEqual([]);
     expect(calls.filter((c) => c.method === "chat.postMessage").map((c) => c.body)).toEqual([
       { channel: "U0ADMIN", text: unknownPersonText("U0TYPO") },
-      { channel: "U0ADMIN", text: unknownPersonText("U0TYPO") },
     ]);
+  });
+
+  it("forgets a user id Slack doesn't know by the id alone, and says the people list wasn't checked (NIC-1741)", async () => {
+    const { all, calls, statements } = personDeps({ unknown: true });
+    await expect(
+      createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0GONE"))),
+    ).resolves.toEqual(["sent"]);
+    const texts = statements.map((s) => s.text.trim());
+    expect(texts[0]).toBe("begin");
+    expect(texts.at(-1)).toBe("commit");
+    // No email, so no people-list entry is looked up or removed.
+    expect(texts.join("\n")).not.toContain("select id, email");
+    expect(texts.join("\n")).not.toContain("delete from coworker_people");
+    expect(statements.find((s) => s.text.includes("update coworker_spend"))?.values).toEqual([
+      "U0GONE",
+    ]);
+    expect(calls.at(-1)).toEqual({
+      method: "chat.postMessage",
+      body: {
+        channel: "U0ADMIN",
+        text: forgetText(
+          "U0GONE",
+          {
+            personRemoved: false,
+            toolCallsDeleted: 0,
+            spendRowsBlanked: 0,
+            privacyNoticeDeleted: false,
+          },
+          "unknown",
+        ),
+      },
+    });
   });
 
   it("doesn't say nothing changed when only the summary after a forget fails", async () => {
@@ -347,9 +373,23 @@ describe("a person's export and forget (NIC-1698)", () => {
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
         },
-        false,
+        "no-email",
       ),
     ).toContain("Slack shows no confirmed email for them, so I couldn't check the people list");
+    expect(
+      forgetText(
+        "U0GONE",
+        {
+          personRemoved: false,
+          toolCallsDeleted: 0,
+          spendRowsBlanked: 0,
+          privacyNoticeDeleted: false,
+        },
+        "unknown",
+      ),
+    ).toContain(
+      "Slack doesn't know the user id U0GONE, so I couldn't check the people list: if they have an entry, remove it on the admin page. The counts below are what I kept under that id, so check it is the one you meant;",
+    );
     expect(text).toContain("deleted 1 tool call from");
     expect(text).toContain("on 2 spend rows");
     expect(text).toContain(
