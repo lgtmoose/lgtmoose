@@ -224,6 +224,30 @@ describe("applyVerdicts", () => {
     ]);
   });
 
+  it("lowers a security finding no further than should-fix", () => {
+    const result = applyVerdicts(
+      [
+        { id: "F1", finding: finding({ rule_category: "security" }) },
+        { id: "F2", finding: finding({ rule_category: "security", severity: "should_fix" }) },
+        { id: "F3", finding: finding({ rule_category: "security" }) },
+        { id: "F4", finding: finding({ rule_category: "security", severity: "nit" }) },
+      ],
+      [
+        { id: "F1", confirmed: true, reason: "Minor.", adjusted_severity: "nit", trace },
+        { id: "F2", confirmed: true, reason: "Minor.", adjusted_severity: "nit" },
+        { id: "F3", confirmed: true, reason: "Not breaking.", adjusted_severity: "should_fix" },
+        { id: "F4", confirmed: true, reason: "As reported." },
+      ],
+    );
+    expect(result.kept.map((k) => [k.id, k.finding.severity])).toEqual([
+      ["F1", "should_fix"],
+      ["F2", "should_fix"],
+      ["F3", "should_fix"],
+      ["F4", "nit"],
+    ]);
+    expect(result.protectedDowngrades).toEqual([]);
+  });
+
   it("keeps a finding whose verdict never arrived, and marks it unverified", () => {
     const settled = settleFindings(
       [finding(), finding({ severity: "nit", title: "Name" })],
