@@ -88,9 +88,9 @@ const defaultDeps: MigrateDeps = {
  * database endpoint differs from the one in this resource's previous properties) is paused once
  * migrated, before any function moves to it (NIC-1739): it holds the snapshot's pause state,
  * usually none, and rows forgotten since. The pause is the same one `/coworker pause` sets, so an
- * admin lifts it with `/coworker resume`. A rollback deploys the earlier properties again, so it also pauses the
- * earlier, live database when those name a snapshot and its endpoint differs from the failed
- * deploy's.
+ * admin lifts it with `/coworker resume`. A rollback deploys the earlier properties again, so it
+ * also pauses the earlier, live database when those name a snapshot and its endpoint differs from
+ * the failed deploy's.
  *
  * A Create counts as a new database, as it is on a first deploy or after the coworker's stack was
  * deleted, by `lgtmoose destroy` or by hand. Renaming or moving this resource also makes a
