@@ -310,6 +310,9 @@ export class CoworkerStack extends Stack {
     // CloudFormation builds the new one; a rollback goes back to a database the stack holds.
     const databaseResource = this.database.node.defaultChild;
     if (!(databaseResource instanceof CfnResource)) throw new Error("database resource not found");
+    // A restored database takes its storage size from the snapshot when the template sets none
+    // (NIC-1740). The live one can grow past 20 GiB, and a smaller size fails the restore.
+    if (snapshot !== undefined) databaseResource.addPropertyDeletionOverride("AllocatedStorage");
     const restoreGuardFunction = lgtmooseFunction(this, "RestoreGuardFunction", {
       entry: RESTORE_GUARD_HANDLER,
       memorySize: 128,
