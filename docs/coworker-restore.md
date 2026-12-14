@@ -2,7 +2,7 @@
 
 Restore the LGTMoose coworker's database from a backup: pick a snapshot, set `coworker.restoreFromSnapshot`, deploy, then redo the forgets the snapshot predates.
 
-The database holds the people list, the turn queue, the tool gateway's runs and audit log, spend, channel settings and who has had the privacy notice. [What the coworker keeps](coworker-privacy.md) lists it all. RDS backs it up daily and keeps each backup 7 days, so you can restore to any time in about the last 7 days.
+The database holds the people list, the turn queue, the tool gateway's runs and audit log, spend, channel settings and who has had the privacy notice. [What the coworker keeps](coworker-privacy.md) lists it all. RDS backs it up daily and keeps each backup 7 days, so you can restore to any time in about the last 7 days, and no further back than the coworker's logs reach (step 3).
 
 A restore builds a new database from a snapshot. The stack then moves every function to it and deletes the current database, keeping a final snapshot of it. Nothing is copied into the current database.
 
@@ -17,7 +17,7 @@ Then save every one of these log lines the logs still hold, from the coworker st
 - `coworker: an admin forgot a person`, in the export function's log (`ExportLogs`);
 - `coworker: an admin turned the coworker on in a channel`, `... off in a channel` and `coworker: an admin ran /coworker allow in a channel`, in the chat endpoint's log (`ChatEndpointLogs`).
 
-The coworker's logs keep a week on the lean profile and a month otherwise, whatever `logRetentionDays` says, so save them now. A change older than the logs can't be found again. An automatic pause, which the coworker sets when a channel it answers in is made public, writes no line at all; step 6 deals with it.
+The coworker's function logs keep `logRetentionDays` when it is set, else a week on the lean profile and a month otherwise, so save them now. A change older than the logs can't be found again. An automatic pause, which the coworker sets when a channel it answers in is made public, writes no line at all; step 6 deals with it.
 
 The people list's changes write no line either, and the coworker has no command that lists the people. Note who was added to it or removed from it since the restore time you'll pick in step 3, from whoever changed it.
 
@@ -45,7 +45,7 @@ Each daily backup is a snapshot named `rds:<instance>-<date>`:
 aws rds describe-db-snapshots --db-instance-identifier <instance> --snapshot-type automated --query "DBSnapshots[].[DBSnapshotIdentifier,SnapshotCreateTime,AllocatedStorage]" --output table
 ```
 
-The time the data is from is the restore time, which step 6 and After the restore count from. Write it down: a daily backup's `SnapshotCreateTime` as the list above shows it, or the `--restore-time` you give below. A copy, or a snapshot you make, has its own later creation time; don't count from that. Pick a time no older than the logs reach back: now less the coworker's log retention (a week on the lean profile, a month otherwise), whether or not step 1 found any lines. Before that, the logs no longer say who was forgotten, so an older snapshot can bring back a forgotten person's rows with no line to forget them again.
+The time the data is from is the restore time, which step 6 and After the restore count from. Write it down: a daily backup's `SnapshotCreateTime` as the list above shows it, or the `--restore-time` you give below. A copy, or a snapshot you make, has its own later creation time; don't count from that. Pick a time no older than the logs reach back: now less the coworker's function log retention (`logRetentionDays`, else a week on the lean profile and a month otherwise), whether or not step 1 found any lines. Before that, the logs no longer say who was forgotten, so an older snapshot can bring back a forgotten person's rows with no line to forget them again. If that retention went up in that time, as with a larger `logRetentionDays`, lines that expired before the change don't come back: the logs reach back to the later of now less the current retention and the change less the retention before it.
 
 The deploy deletes the current database and, with it, these daily backups. Copy the one you pick to a snapshot of your own, and restore from the copy. Name it, as any snapshot you make here, with the restore time's date and time in letters, digits and hyphens only, such as `coworker-restore-2026-12-12-0930`, and pick a name no snapshot has. Never delete an older one to reuse its name, because it can be the one `restoreFromSnapshot` names:
 

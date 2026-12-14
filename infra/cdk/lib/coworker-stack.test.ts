@@ -578,7 +578,7 @@ describe("the coworker stack", () => {
     }
   });
 
-  it("keeps the providers' framework logs a month on the standard profile (NIC-1773)", () => {
+  it("keeps the providers' framework logs a month and the database's a week on the standard profile (NIC-1773, NIC-1809)", () => {
     const config = parseDeployConfig({
       ...EXAMPLE_CONFIG,
       profile: "standard",
@@ -591,6 +591,26 @@ describe("the coworker stack", () => {
       const group = Object.entries(groups).find(([key]) => key.startsWith(name));
       expect(group?.[1].Properties.RetentionInDays, name).toBe(30);
     }
+    // The database's log export keeps a week without logRetentionDays, here on standard (NIC-1809).
+    const databaseLogs = Object.values(template.findResources("Custom::LogRetention"));
+    expect(databaseLogs).toHaveLength(1);
+    expect(databaseLogs[0]?.Properties.RetentionInDays).toBe(7);
+  }, 120_000);
+
+  it("keeps every log group it defines, and the database's logs, for logRetentionDays when it is set (NIC-1809)", () => {
+    const config = parseDeployConfig({
+      ...EXAMPLE_CONFIG,
+      logRetentionDays: 90,
+      alarms: { email: "alarms@example.com" },
+      coworker: { enabled: true, model: MODEL },
+    });
+    const template = Template.fromStack(buildApp(config, appWithoutBundling()).coworker!);
+    const groups = Object.entries(template.findResources("AWS::Logs::LogGroup"));
+    expect(groups.length).toBeGreaterThan(0);
+    for (const [key, group] of groups) expect(group.Properties.RetentionInDays, key).toBe(90);
+    const databaseLogs = Object.values(template.findResources("Custom::LogRetention"));
+    expect(databaseLogs).toHaveLength(1);
+    expect(databaseLogs[0]?.Properties.RetentionInDays).toBe(90);
   }, 120_000);
 
   it("alarms on errors, 5xx answers and a backlog of wake-ups (NIC-1663)", () => {

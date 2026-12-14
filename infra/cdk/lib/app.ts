@@ -363,7 +363,12 @@ export function buildApp(
         ...crossRegionProp,
         config: config.coworker,
         alarms: config.alarms,
-        logRetention: config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
+        // The coworker's logs follow logRetentionDays like the reviewer's stacks (NIC-1809).
+        logRetention: resolveLogRetention(
+          config.logRetentionDays,
+          config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
+        ),
+        databaseLogRetention: resolveLogRetention(config.logRetentionDays, RetentionDays.ONE_WEEK),
         allowDatabaseDeletion: isTrue(app.node.tryGetContext(ALLOW_DATABASE_DELETION)),
         purge: isTrue(app.node.tryGetContext(PURGE_DATA)),
       })

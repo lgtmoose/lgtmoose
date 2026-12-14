@@ -34,7 +34,7 @@ import { HttpApi, HttpMethod, HttpStage } from "aws-cdk-lib/aws-apigatewayv2";
 import { HttpLambdaIntegration } from "aws-cdk-lib/aws-apigatewayv2-integrations";
 import { PolicyStatement } from "aws-cdk-lib/aws-iam";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
-import { LogGroup, RetentionDays } from "aws-cdk-lib/aws-logs";
+import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
 import {
   Credentials,
   DatabaseInstance,
@@ -139,7 +139,13 @@ export interface CoworkerStackProps extends StackProps {
    * `restoreFromSnapshot` and `replaceRestoredDatabase`, which only the stack reads.
    */
   config: CoworkerConfig;
+  /** How long the functions' log groups keep logs. */
   logRetention: RetentionDays;
+  /**
+   * How long the database's postgresql log export keeps logs: a week unless `logRetentionDays` is
+   * set.
+   */
+  databaseLogRetention: RetentionDays;
   /**
    * Where the coworker's alarms notify (`alarms` in the deploy config, NIC-1663): the topic ARN
    * itself, or, for an email, the coworker's own topic subscribed to it.
@@ -274,7 +280,7 @@ export class CoworkerStack extends Stack {
       deletionProtection: !(props.allowDatabaseDeletion || purge),
       removalPolicy: purge ? RemovalPolicy.DESTROY : RemovalPolicy.SNAPSHOT,
       cloudwatchLogsExports: ["postgresql"],
-      cloudwatchLogsRetention: RetentionDays.ONE_WEEK,
+      cloudwatchLogsRetention: props.databaseLogRetention,
       parameterGroup: new ParameterGroup(this, "DatabaseParams", {
         engine,
         parameters: { "rds.force_ssl": "1" },
