@@ -2,4 +2,4 @@
 "lgtmoose": patch
 ---
 
-`lgtmoose destroy`'s restore note now says to redo the forgets and other changes made since the snapshot's time before `/coworker resume`, only from lines saved before the destroy, since the coworker's logs are deleted with its stack, and to keep the snapshot while `restoreFromSnapshot` names it. With the coworker off and `restoreFromSnapshot` set, it gives the same note for the deploy that turns the coworker on.
+`lgtmoose destroy`'s restore note now also prints while the coworker is off, for the next deploy with it on. It says removed people come back too, that the records for redoing those changes may have gone with the coworker's logs, and recommends an empty database unless you mean to restore.

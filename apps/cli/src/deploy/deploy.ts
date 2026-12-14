@@ -579,11 +579,8 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
       : `${CLI} deploy starts the reviewer again with a new, empty database.`,
   );
   if (snapshot !== undefined) {
-    const which = config.coworker.enabled
-      ? "the next deploy rebuilds the coworker's database"
-      : "the deploy that turns the coworker on rebuilds its database";
     lines.push(
-      `coworker.restoreFromSnapshot is still set, so ${which} from snapshot ${snapshot}, back to the time its data is from: rows written after that time aren't in the new database, and the rows of people forgotten after it are back. It pauses the coworker until an admin runs /coworker resume. Before that, redo the forgets and other changes made since that time, as docs/coworker-restore.md, After the restore, says, but only from lines saved before this destroy: the coworker's logs were deleted with its stack. Without them, start empty instead. Keep the snapshot while the key names it. For an empty database, remove restoreFromSnapshot and replaceRestoredDatabase before that deploy.`,
+      `coworker.restoreFromSnapshot is still set, so the next deploy with the coworker on rebuilds its database from snapshot ${snapshot}, back to the time its data is from: rows written after that time aren't in it, and forgotten people's rows and removed people are back. It pauses the coworker until an admin runs /coworker resume. The coworker's logs went with its stack, so the records for making those changes again may be gone. Unless you mean to restore, remove restoreFromSnapshot and replaceRestoredDatabase before that deploy for an empty database. To restore, follow docs/coworker-restore.md and keep the snapshot while the key names it.`,
     );
   }
   const purgeNote =
