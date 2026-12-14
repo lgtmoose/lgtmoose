@@ -129,7 +129,7 @@ export function restoredDatabaseId(snapshot: string): string {
 export interface CoworkerStackProps extends StackProps {
   /**
    * The deploy config's `coworker` section. The functions get it as `COWORKER_CONFIG`, without
-   * `restoreFromSnapshot`, which only the stack reads.
+   * `restoreFromSnapshot` and `replaceRestoredDatabase`, which only the stack reads.
    */
   config: CoworkerConfig;
   logRetention: RetentionDays;

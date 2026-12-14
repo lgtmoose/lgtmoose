@@ -44,6 +44,12 @@ export function refusal(
   if (confirmed !== undefined && restored.every((id) => id.startsWith(restoredId(confirmed)))) {
     return undefined;
   }
+  // Where to find the text it needs: the snapshot the restored database's template names.
+  const findIt = `The text is the DBSnapshotIdentifier of ${restored.join(" and ")} in \`aws cloudformation get-template --stack-name <the coworker stack>\`.`;
+  const mismatch =
+    confirmed === undefined
+      ? ""
+      : ` coworker.replaceRestoredDatabase is "${confirmed}", which isn't the snapshot that database was restored from: it names the one being replaced, not the new one.`;
   const snapshot = text(props.restoredFromSnapshot);
   const replacement =
     snapshot === undefined
@@ -53,7 +59,9 @@ export function refusal(
     `The coworker's database was restored from a snapshot, and this deploy would replace it with ${replacement}, ` +
     "losing every row written since that restore (see docs/coworker-restore.md). " +
     "Put coworker.restoreFromSnapshot back exactly as it was at that restore, or, to replace that database, " +
-    "set coworker.replaceRestoredDatabase to that text and deploy again."
+    "set coworker.replaceRestoredDatabase to that text and deploy again." +
+    mismatch +
+    ` ${findIt}`
   );
 }
 
@@ -81,7 +89,10 @@ export function createRestoreGuardHandler(deps: RestoreGuardDeps) {
  * The database instances in the stack now, whatever state they are in, except deleted ones. It
  * lists every page: DescribeStackResources would stop at 100 resources.
  */
-async function stackDatabases(client: CloudFormationClient, stackId: string): Promise<string[]> {
+export async function stackDatabases(
+  client: CloudFormationClient,
+  stackId: string,
+): Promise<string[]> {
   const ids: string[] = [];
   for await (const page of paginateListStackResources({ client }, { StackName: stackId })) {
     for (const r of page.StackResourceSummaries ?? []) {

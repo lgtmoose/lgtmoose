@@ -1,7 +1,14 @@
 import type { CloudFormationCustomResourceEvent } from "aws-lambda";
 import { describe, expect, it, vi } from "vitest";
 
-import { createRestoreGuardHandler, GUARD_ID, restoredDatabaseId } from "./restore-guard-lambda.js";
+import { CloudFormationClient, ListStackResourcesCommand } from "@aws-sdk/client-cloudformation";
+
+import {
+  createRestoreGuardHandler,
+  GUARD_ID,
+  restoredDatabaseId,
+  stackDatabases,
+} from "./restore-guard-lambda.js";
 
 type Props = {
   databaseId?: string;
@@ -122,5 +129,48 @@ describe("the coworker's restore guard (NIC-1730)", () => {
       restoredId: restoredDatabaseId,
     });
     await expect(run(event("Update", { databaseId: EMPTY }))).rejects.toThrow("AccessDenied");
+  });
+
+  it("says when the confirmation names the wrong snapshot, and where to find the right one", async () => {
+    const update = guard([FROM_A]).run(
+      event("Update", { databaseId: FROM_B, restoredFromSnapshot: B, replaceRestoredDatabase: B }),
+    );
+    await expect(update).rejects.toThrow(`coworker.replaceRestoredDatabase is "${B}"`);
+    await expect(update).rejects.toThrow(`The text is the DBSnapshotIdentifier of ${FROM_A}`);
+  });
+});
+
+describe("the restore guard's view of the stack (NIC-1730)", () => {
+  it("lists every page and keeps database instances that aren't deleted", async () => {
+    const client = new CloudFormationClient({ region: "eu-west-1" });
+    const pages = [
+      {
+        StackResourceSummaries: [
+          { LogicalResourceId: "TurnWorker1", ResourceType: "AWS::Lambda::Function" },
+          {
+            LogicalResourceId: "Database5A1B2C3D",
+            ResourceType: "AWS::RDS::DBInstance",
+            ResourceStatus: "DELETE_COMPLETE",
+          },
+        ],
+        NextToken: "page-2",
+      },
+      {
+        StackResourceSummaries: [
+          {
+            LogicalResourceId: FROM_A,
+            ResourceType: "AWS::RDS::DBInstance",
+            ResourceStatus: "UPDATE_COMPLETE",
+          },
+          { LogicalResourceId: "DatabaseParams1", ResourceType: "AWS::RDS::DBParameterGroup" },
+        ],
+      },
+    ];
+    const send = vi.spyOn(client, "send").mockImplementation((async (command: unknown) => {
+      if (!(command instanceof ListStackResourcesCommand)) throw new Error("unexpected command");
+      return command.input.NextToken === "page-2" ? pages[1] : pages[0];
+    }) as never);
+    await expect(stackDatabases(client, "arn:stack")).resolves.toEqual([FROM_A]);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 });
