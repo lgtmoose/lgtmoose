@@ -1164,7 +1164,11 @@ export async function prepareReview(
   // check the code that uses them.
   const generated = plan.skipped
     .filter((entry) => entry.reason === "generated")
-    .map((entry) => ({ path: entry.file.path, status: entry.file.status }));
+    .map((entry) => ({
+      path: entry.file.path,
+      ...(entry.file.oldPath === undefined ? {} : { oldPath: entry.file.oldPath }),
+      status: entry.file.status,
+    }));
   const context = {
     pr: {
       title: pr.title,

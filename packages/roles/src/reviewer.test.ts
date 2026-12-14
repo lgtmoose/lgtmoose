@@ -99,6 +99,15 @@ describe("buildReviewerPrompt", () => {
     expect(buildReviewerParts(input).shared).not.toContain("# Generated files");
   });
 
+  it("names a renamed generated file's old path, so its importers can be found (NIC-1765)", () => {
+    const { shared } = buildReviewerParts({
+      ...input,
+      generated: [{ path: "src/api/types.gen.ts", oldPath: "src/api/types.ts", status: "renamed" }],
+    });
+    expect(shared).toContain("src/api/types.gen.ts (from src/api/types.ts): renamed");
+    expect(shared).toContain("a renamed one breaks any import of its old path");
+  });
+
   // NIC-1218: the rule is in the role itself, so it holds whichever packs a repo picks.
   it("caps findings about how a test is written at nit, in the trusted part", () => {
     const { system } = buildReviewerParts({ ...input, rulePacks: [] });

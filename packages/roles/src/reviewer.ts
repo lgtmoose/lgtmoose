@@ -53,7 +53,9 @@ export interface ReviewerPromptInput {
 /** A generated file the PR changes and nobody reviews, as the reviewer sees it. */
 export interface GeneratedChange {
   path: string;
-  /** `added`, `modified`, `deleted` or `renamed`, as in the diff. */
+  /** The path before a rename. */
+  oldPath?: string;
+  /** `added`, `modified`, `deleted`, `renamed` or `type-changed`, as in the diff. */
   status: string;
 }
 
@@ -297,12 +299,15 @@ export function renderCiSignals(signals: readonly CiPromptSignal[]): string | un
 }
 
 const GENERATED_INTRO =
-  "The PR also changes these generated files. They are skipped: they aren't in any batch, and you don't review them. A regenerated file can remove or rename an export, a field or a type that hand-written code still uses, which then fails to build or type-check. Where this batch's files import one of them, directly or through a re-export, read the generated file in the checkout, which is at the PR's head (a deleted one is gone, so any import of it breaks), and check that every export, field and type they use is still there, with a type that fits. Report a broken use in this batch on its line. Also search for other code that imports them: a broken use in a file outside this batch can't be posted, so add a note naming its file and line.";
+  "The PR also changes these generated files. They are skipped: they aren't in any batch, and you don't review them. A regenerated file can remove or rename an export, a field or a type that hand-written code still uses, which then fails to build or type-check. Where this batch's files import one of them, directly or through a re-export, read the generated file in the checkout, which is at the PR's head (a deleted one is gone, so any import of it breaks; a renamed one breaks any import of its old path), and check that every export, field and type they use is still there, with a type that fits. Report a broken use in this batch on its line. Also search for other code that imports them: a broken use in a file outside this batch can't be posted, so add a note naming its file and line.";
 
 /** The generated files the PR changes, capped. Undefined when there are none. */
 function renderGenerated(files: readonly GeneratedChange[]): string | undefined {
   if (files.length === 0) return undefined;
-  const shown = files.slice(0, GENERATED_FILES_LIMIT).map((file) => `${file.path}: ${file.status}`);
+  const shown = files.slice(0, GENERATED_FILES_LIMIT).map((file) => {
+    const from = file.oldPath === undefined ? "" : ` (from ${file.oldPath})`;
+    return `${file.path}${from}: ${file.status}`;
+  });
   if (files.length > shown.length) shown.push(`…and ${files.length - shown.length} more`);
   return [
     "# Generated files this PR changes",
