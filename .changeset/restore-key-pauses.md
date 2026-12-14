@@ -2,4 +2,4 @@
 "lgtmoose": patch
 ---
 
-The `coworker.restoreFromSnapshot` description and the restore runbook say that a later deploy that builds the coworker's database from the snapshot again, such as turning the coworker back on with the key still set, leaves it paused until an admin runs `/coworker resume`.
+The `coworker.restoreFromSnapshot` description and the restore runbook say which later deploys leave the coworker paused while the key is set, such as a rebuild from the snapshot or a deploy after `lgtmoose destroy`, until an admin runs `/coworker resume`.

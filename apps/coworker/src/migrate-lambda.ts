@@ -89,9 +89,9 @@ const defaultDeps: MigrateDeps = {
  * the snapshot's pause state, usually none, and rows forgotten since. The pause is the same one
  * `/coworker pause` sets, so an admin lifts it with `/coworker resume`.
  *
- * A Create counts as a new database, as it is on a first deploy or after the coworker was turned
- * off and on. Renaming or moving this resource also makes a Create, and pauses an install that
- * still names a snapshot.
+ * A Create counts as a new database, as it is on a first deploy or after `lgtmoose destroy`.
+ * Renaming or moving this resource also makes a Create, and pauses an install that still names
+ * a snapshot.
  */
 export function createMigrateHandler(deps: MigrateDeps) {
   return (event: CloudFormationCustomResourceEvent) => migrateOnDeploy(event, deps);
