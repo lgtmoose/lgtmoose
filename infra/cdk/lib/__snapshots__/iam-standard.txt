@@ -337,7 +337,7 @@ Lgtmoose-Coworker/MigrateFunctionServiceRole09E2C13E {"Action":["secretsmanager:
 Lgtmoose-Coworker/MigrateFunctionServiceRoleDefaultPolicyDA7D4EFF Roles ["⟪Ref:MigrateFunctionServiceRole09E2C13E⟫"]
 Lgtmoose-Coworker/MigrateLogs5B280EF4 DeletionPolicy "Delete"
 Lgtmoose-Coworker/MigrateLogs5B280EF4 UpdateReplacePolicy "Delete"
-Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/MigrateProvider/framework-onEvent/Code⟫.zip"}
+Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/RestoreGuardProvider/framework-onEvent/Code⟫.zip"}
 Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 Environment {"Variables":{"USER_ON_EVENT_FUNCTION_ARN":"⟪GetAtt:MigrateFunction86058513.Arn⟫"}}
 Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 Handler "framework.onEvent"
 Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 LoggingConfig {"ApplicationLogLevel":"FATAL","LogFormat":"JSON"}
@@ -393,6 +393,30 @@ Lgtmoose-Coworker/ReplyTimeAlarm06EA68F5 Namespace "LGTMoose/Coworker"
 Lgtmoose-Coworker/ReplyTimeAlarm06EA68F5 Period 300
 Lgtmoose-Coworker/ReplyTimeAlarm06EA68F5 Threshold 180
 Lgtmoose-Coworker/ReplyTimeAlarm06EA68F5 TreatMissingData "notBreaching"
+Lgtmoose-Coworker/RestoreGuard DeletionPolicy "Delete"
+Lgtmoose-Coworker/RestoreGuard ServiceToken "⟪GetAtt:RestoreGuardProviderframeworkonEvent14902D47.Arn⟫"
+Lgtmoose-Coworker/RestoreGuard UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/RestoreGuardFunction3F0A0512 Architectures ["arm64"]
+Lgtmoose-Coworker/RestoreGuardFunction3F0A0512 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/RestoreGuardFunction/Code⟫.zip"}
+Lgtmoose-Coworker/RestoreGuardFunction3F0A0512 Handler "index.handler"
+Lgtmoose-Coworker/RestoreGuardFunction3F0A0512 LoggingConfig {"LogGroup":"⟪Ref:RestoreGuardLogs511AB9B8⟫"}
+Lgtmoose-Coworker/RestoreGuardFunction3F0A0512 Role "⟪GetAtt:RestoreGuardFunctionServiceRoleDB5CC9A2.Arn⟫"
+Lgtmoose-Coworker/RestoreGuardFunction3F0A0512 Runtime "nodejs24.x"
+Lgtmoose-Coworker/RestoreGuardFunctionServiceRoleDB5CC9A2 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
+Lgtmoose-Coworker/RestoreGuardFunctionServiceRoleDB5CC9A2 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
+Lgtmoose-Coworker/RestoreGuardLogs511AB9B8 DeletionPolicy "Delete"
+Lgtmoose-Coworker/RestoreGuardLogs511AB9B8 UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/RestoreGuardProviderframeworkonEvent14902D47 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/RestoreGuardProvider/framework-onEvent/Code⟫.zip"}
+Lgtmoose-Coworker/RestoreGuardProviderframeworkonEvent14902D47 Environment {"Variables":{"USER_ON_EVENT_FUNCTION_ARN":"⟪GetAtt:RestoreGuardFunction3F0A0512.Arn⟫"}}
+Lgtmoose-Coworker/RestoreGuardProviderframeworkonEvent14902D47 Handler "framework.onEvent"
+Lgtmoose-Coworker/RestoreGuardProviderframeworkonEvent14902D47 LoggingConfig {"ApplicationLogLevel":"FATAL","LogFormat":"JSON"}
+Lgtmoose-Coworker/RestoreGuardProviderframeworkonEvent14902D47 Role "⟪GetAtt:RestoreGuardProviderframeworkonEventServiceRoleDE597F4C.Arn⟫"
+Lgtmoose-Coworker/RestoreGuardProviderframeworkonEvent14902D47 Runtime "nodejs24.x"
+Lgtmoose-Coworker/RestoreGuardProviderframeworkonEventServiceRoleDE597F4C ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
+Lgtmoose-Coworker/RestoreGuardProviderframeworkonEventServiceRoleDE597F4C trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
+Lgtmoose-Coworker/RestoreGuardProviderframeworkonEventServiceRoleDE597F4C {"Action":"lambda:GetFunction","Effect":"Allow","Resource":"⟪GetAtt:RestoreGuardFunction3F0A0512.Arn⟫"}
+Lgtmoose-Coworker/RestoreGuardProviderframeworkonEventServiceRoleDE597F4C {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:RestoreGuardFunction3F0A0512.Arn⟫","⟪GetAtt:RestoreGuardFunction3F0A0512.Arn⟫:*"]}
+Lgtmoose-Coworker/RestoreGuardProviderframeworkonEventServiceRoleDefaultPolicy3BF50AF6 Roles ["⟪Ref:RestoreGuardProviderframeworkonEventServiceRoleDE597F4C⟫"]
 Lgtmoose-Coworker/SchedulerRoleForTarget7906dcDefaultPolicy5E2A938D Roles ["⟪Ref:SchedulerRoleForTarget7906dcF014C732⟫"]
 Lgtmoose-Coworker/SchedulerRoleForTarget7906dcF014C732 trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
 Lgtmoose-Coworker/SchedulerRoleForTarget7906dcF014C732 {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:PruneFunctionF1224C8C.Arn⟫","⟪GetAtt:PruneFunctionF1224C8C.Arn⟫:*"]}
@@ -843,7 +867,7 @@ Lgtmoose-Data/MigrateFunctionServiceRole09E2C13E ManagedPolicyArns ["arn:⟪Part
 Lgtmoose-Data/MigrateFunctionServiceRole09E2C13E trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Data/MigrateFunctionServiceRole09E2C13E {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}
 Lgtmoose-Data/MigrateFunctionServiceRoleDefaultPolicyDA7D4EFF Roles ["⟪Ref:MigrateFunctionServiceRole09E2C13E⟫"]
-Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/MigrateProvider/framework-onEvent/Code⟫.zip"}
+Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/RestoreGuardProvider/framework-onEvent/Code⟫.zip"}
 Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Environment {"Variables":{"USER_ON_EVENT_FUNCTION_ARN":"⟪GetAtt:MigrateFunction86058513.Arn⟫"}}
 Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 Handler "framework.onEvent"
 Lgtmoose-Data/MigrateProviderframeworkonEvent252E0912 LoggingConfig {"ApplicationLogLevel":"FATAL","LogFormat":"JSON"}

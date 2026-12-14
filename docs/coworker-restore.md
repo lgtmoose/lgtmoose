@@ -130,6 +130,16 @@ coworker: {
 },
 ```
 
+If an earlier restore went through, `restoreFromSnapshot` already names its snapshot, and the deploy refuses to replace the database it restored unless you confirm it (NIC-1730). Set `replaceRestoredDatabase` to the text `restoreFromSnapshot` held, exactly as written:
+
+```ts
+coworker: {
+  // ...
+  restoreFromSnapshot: "coworker-restore-<date>-<time>",
+  replaceRestoredDatabase: "<the text restoreFromSnapshot held>",
+},
+```
+
 Run `lgtmoose deploy`. CloudFormation then:
 
 1. creates a new database from the snapshot, with a new password in a new secret;
@@ -139,7 +149,7 @@ Run `lgtmoose deploy`. CloudFormation then:
 
 If the deploy reports an error, you stop it, or you decline a prompt, follow the checks in step 4 before you change anything.
 
-Once a restore went through, keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it names: the stack names the database after the text, so the same snapshot written as an ARN or in another case restores again. Keeping it isn't a backup: a later change that has to replace the database rebuilds it from that snapshot, back to the restore time's rows, losing everything since, and fails if the snapshot is gone. If you turned off deletion protection to restore again but deploy the same text, nothing is restored: turn the current database's protection back on. Changing it to another snapshot restores again. Removing it replaces the database with an empty one, even with deletion protection on, so never remove it. To restore again, turn off deletion protection first, as in step 4.
+Once a restore went through, keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it names: the stack names the database after the text, so the same snapshot written as an ARN or in another case restores again. Keeping it isn't a backup: a later change that has to replace the database rebuilds it from that snapshot, back to the restore time's rows, losing everything since, and fails if the snapshot is gone. If you turned off deletion protection to restore again but deploy the same text, nothing is restored: turn the current database's protection back on. Changing it to another snapshot, or writing it another way, restores again, and removing it replaces the database with an empty one, even with deletion protection on. After a restore the deploy refuses either, before it builds a new database, unless `replaceRestoredDatabase` names the text `restoreFromSnapshot` held (NIC-1730). So set that only to restore again, as in step 5, or to start over empty, and never to undo an edit you didn't mean. The first deploy of a coworker version with this check records the restore without checking, so keep the key as it is for that deploy. To restore again, turn off deletion protection first, as in step 4.
 
 ## 6. Check and resume
 

@@ -60,6 +60,7 @@ import { lgtmooseFunction } from "./lambda.js";
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const WORKER_HANDLER = join(REPO_ROOT, "apps/coworker/src/worker-lambda.ts");
 const MIGRATE_HANDLER = join(REPO_ROOT, "apps/coworker/src/migrate-lambda.ts");
+const RESTORE_GUARD_HANDLER = join(REPO_ROOT, "apps/coworker/src/restore-guard-lambda.ts");
 const CHAT_HANDLER = join(REPO_ROOT, "apps/coworker/src/chat-lambda.ts");
 const PRUNE_HANDLER = join(REPO_ROOT, "apps/coworker/src/prune-lambda.ts");
 const SUMMARY_HANDLER = join(REPO_ROOT, "apps/coworker/src/summary-lambda.ts");
@@ -278,7 +279,33 @@ export class CoworkerStack extends Stack {
     // database name and its encryption; the new secret's password replaces the one it holds.
     const snapshot = props.config.restoreFromSnapshot;
     // The functions don't use the snapshot, and Lambda caps a function's environment at 4 KB.
-    const functionConfig = JSON.stringify({ ...props.config, restoreFromSnapshot: undefined });
+    const functionConfig = JSON.stringify({
+      ...props.config,
+      restoreFromSnapshot: undefined,
+      replaceRestoredDatabase: undefined,
+    });
+    // The restore guard (NIC-1730) fails a deploy that would replace a restored database with an
+    // empty one or another restore, unless `replaceRestoredDatabase` confirms it. The database
+    // depends on it, so the deploy fails before CloudFormation builds the new one.
+    const restoreGuardFunction = lgtmooseFunction(this, "RestoreGuardFunction", {
+      entry: RESTORE_GUARD_HANDLER,
+      memorySize: 128,
+      timeout: Duration.seconds(30),
+      logGroup: new LogGroup(this, "RestoreGuardLogs", {
+        retention: props.logRetention,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }),
+    });
+    const replaceRestored = props.config.replaceRestoredDatabase;
+    const restoreGuard = new CustomResource(this, "RestoreGuard", {
+      serviceToken: new Provider(this, "RestoreGuardProvider", {
+        onEventHandler: restoreGuardFunction,
+      }).serviceToken,
+      properties: {
+        ...(snapshot === undefined ? {} : { restoredFromSnapshot: snapshot }),
+        ...(replaceRestored === undefined ? {} : { replaceRestoredDatabase: replaceRestored }),
+      },
+    });
     this.database =
       snapshot === undefined
         ? new DatabaseInstance(this, "Database", {
@@ -292,6 +319,7 @@ export class CoworkerStack extends Stack {
             snapshotIdentifier: snapshot,
             credentials: SnapshotCredentials.fromGeneratedSecret("coworker"),
           });
+    this.database.node.addDependency(restoreGuard);
     const databaseSecret = this.database.secret;
     if (databaseSecret === undefined) throw new Error("the coworker database has no secret");
     // The database outlives the stack as a snapshot, so its credential must too, as the

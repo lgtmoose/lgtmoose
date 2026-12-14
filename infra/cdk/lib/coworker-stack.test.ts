@@ -457,6 +457,36 @@ describe("the coworker stack", () => {
     );
     expect(waiting.length).toBeGreaterThan(1);
     for (const [, fn] of waiting) expect(fn.DependsOn).toContain(migrationsId);
+    // The restore guard names the snapshot, and the database waits for it, so a deploy that would
+    // replace the restored database fails before the new one is built (NIC-1730).
+    const guards = Object.entries(
+      template.findResources("AWS::CloudFormation::CustomResource"),
+    ).filter(([key]) => key.startsWith("RestoreGuard"));
+    expect(guards).toHaveLength(1);
+    const [[guardKey, guard]] = guards as [[string, { Properties: Record<string, unknown> }]];
+    expect(guard.Properties.restoredFromSnapshot).toBe("coworker-before-incident");
+    expect(guard.Properties.replaceRestoredDatabase).toBeUndefined();
+    expect(instances[id]!.DependsOn).toContain(guardKey);
+    const confirmed = Template.fromStack(
+      build({
+        enabled: true,
+        model: MODEL,
+        restoreFromSnapshot: "coworker-later",
+        replaceRestoredDatabase: "coworker-before-incident",
+      }).coworker!,
+    );
+    const confirmedGuard = Object.entries(
+      confirmed.findResources("AWS::CloudFormation::CustomResource"),
+    ).find(([key]) => key.startsWith("RestoreGuard"))![1];
+    expect(confirmedGuard.Properties).toMatchObject({
+      restoredFromSnapshot: "coworker-later",
+      replaceRestoredDatabase: "coworker-before-incident",
+    });
+    for (const fn of Object.values(confirmed.findResources("AWS::Lambda::Function"))) {
+      expect(JSON.stringify(fn.Properties.Environment?.Variables ?? {})).not.toContain(
+        "replaceRestoredDatabase",
+      );
+    }
     // Another snapshot restores again: a new id, so CloudFormation replaces the database.
     const [again] = Object.keys(restore("coworker-later").findResources("AWS::RDS::DBInstance"));
     expect(again?.startsWith(restoredDatabaseId("coworker-later"))).toBe(true);
@@ -465,13 +495,24 @@ describe("the coworker stack", () => {
 
   it("runs its own migrations at deploy, before the worker changes", () => {
     const template = Template.fromStack(on.coworker!);
-    const migrations = template.findResources("AWS::CloudFormation::CustomResource");
+    const migrations = Object.fromEntries(
+      Object.entries(template.findResources("AWS::CloudFormation::CustomResource")).filter(
+        ([key]) => key.startsWith("Migrations"),
+      ),
+    );
     expect(Object.keys(migrations)).toHaveLength(1);
     const [id, resource] = Object.entries(migrations)[0]!;
     expect(id).toMatch(/^Migrations/);
     expect(resource.Properties.migrationsHash).toMatch(/^[0-9a-f]{64}$/);
     // Without a restore it names no snapshot, so it pauses nothing (NIC-1739).
     expect(resource.Properties.restoredFromSnapshot).toBeUndefined();
+    // Nor does the restore guard, so the first restore goes through it (NIC-1730).
+    const guard = Object.entries(
+      template.findResources("AWS::CloudFormation::CustomResource"),
+    ).find(([key]) => key.startsWith("RestoreGuard"));
+    expect(guard?.[1].Properties.restoredFromSnapshot).toBeUndefined();
+    const [database] = Object.values(template.findResources("AWS::RDS::DBInstance"));
+    expect(database?.DependsOn).toContain(guard?.[0]);
     // Not the reviewer's migrations.
     const reviewer = Template.fromStack(on.data);
     const reviewerHash = Object.values(
