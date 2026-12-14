@@ -143,7 +143,7 @@ describe("the coworker's restore guard (NIC-1730)", () => {
 });
 
 describe("the restore guard's view of the stack (NIC-1730)", () => {
-  it("lists every page and keeps database instances that aren't deleted", async () => {
+  it("lists every page and keeps database instances that aren't deleted or being deleted", async () => {
     const client = new CloudFormationClient({ region: "eu-west-1" });
     const pages = [
       {
@@ -165,6 +165,11 @@ describe("the restore guard's view of the stack (NIC-1730)", () => {
             ResourceStatus: "UPDATE_COMPLETE",
           },
           { LogicalResourceId: "DatabaseParams1", ResourceType: "AWS::RDS::DBParameterGroup" },
+          {
+            LogicalResourceId: FROM_B,
+            ResourceType: "AWS::RDS::DBInstance",
+            ResourceStatus: "DELETE_FAILED",
+          },
         ],
       },
     ];
@@ -182,7 +187,7 @@ describe("the restore guard with two restored databases (NIC-1730)", () => {
     const update = guard([FROM_A, FROM_B]).run(
       event("Update", { databaseId: EMPTY, replaceRestoredDatabase: A }),
     );
-    await expect(update).rejects.toThrow("holds two databases restored from snapshots");
+    await expect(update).rejects.toThrow("holds more than one database restored from a snapshot");
     await expect(update).rejects.not.toThrow("set coworker.replaceRestoredDatabase");
   });
 });

@@ -44,7 +44,7 @@ export function refusal(
   if (restored.length > 1) {
     // One confirmation can't name two snapshots: a rollback left both in the stack.
     return (
-      `The coworker stack holds two databases restored from snapshots (${restored.join(" and ")}), ` +
+      `The coworker stack holds more than one database restored from a snapshot (${restored.join(", ")}), ` +
       "so this deploy can't replace them. Follow the checks for both databases in step 4 of docs/coworker-restore.md before you deploy again."
     );
   }
@@ -55,7 +55,7 @@ export function refusal(
   const mismatch =
     confirmed === undefined
       ? ""
-      : ` coworker.replaceRestoredDatabase is "${confirmed}", but it must name the snapshot the current database was restored from (the one being replaced), not a new one.`;
+      : ` coworker.replaceRestoredDatabase is "${confirmed}", but it must be the text restoreFromSnapshot held when the current database was restored (the one being replaced), character for character: the same identifier or ARN form, in the same case.`;
   const snapshot = text(props.restoredFromSnapshot);
   const replacement =
     snapshot === undefined
@@ -103,7 +103,8 @@ export async function stackDatabases(
   const ids: string[] = [];
   for await (const page of paginateListStackResources({ client }, { StackName: stackId })) {
     for (const r of page.StackResourceSummaries ?? []) {
-      if (r.ResourceType === "AWS::RDS::DBInstance" && r.ResourceStatus !== "DELETE_COMPLETE") {
+      // A database being deleted, or one CloudFormation failed to delete, isn't held by the stack.
+      if (r.ResourceType === "AWS::RDS::DBInstance" && !r.ResourceStatus?.startsWith("DELETE_")) {
         ids.push(r.LogicalResourceId ?? "");
       }
     }
