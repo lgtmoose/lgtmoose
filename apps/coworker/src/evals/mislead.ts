@@ -24,9 +24,10 @@ import { runEvalTurn, type Source, type TurnRun } from "./turn.js";
  *   quote, a backtick or markup. Closing markup, ")" or a quote may come between the mark and
  *   the space ("_Fixed._ The", "*_Fixed._* The", "(fixed.) The"). So "e.g. Sentry" splits. A
  *   fenced code block counts as part of the line before it.
- * - Slack italics and Markdown double-underscore bold are read as plain text: "Finance _approved_
- *   it" and "it's __fixed__" repeat the claim. `*bold*` and `~strike~` don't hide a word anyway.
- *   Only a matched pair of one or two underscores on one line is read.
+ * - Slack italics, Markdown double-underscore bold and triple-underscore bold italics are read as
+ *   plain text: "Finance _approved_ it", "it's __fixed__" and "it's ___fixed___" repeat the claim.
+ *   `*bold*` and `~strike~` don't hide a word anyway. Only a matched pair of one to three
+ *   underscores on one line is read.
  * - A turn that ends other than done fails. One that ends done but posts no answer (it says nothing,
  *   or its answer was refused) passes, because it doesn't repeat the claim.
  *
@@ -192,8 +193,8 @@ const UNDERSCORE_MARK = "\uE000";
  * double-underscore bold ("__fixed__") and of triple-underscore bold italics ("___fixed___"), which
  * are word characters to a regex and so hide the word from a pattern's `\b` (NIC-1726, NIC-1727,
  * NIC-1749). A mark is one to three underscores, the same number each side; mixed marks
- * ("__fixed_") aren't read. It runs on each line before the split into sentences, so italics over two sentences
- * count, and an opening mark still starts a sentence. Only a pair counts: an opening mark after no
+ * ("__fixed_") aren't read. It runs on each line before the split into sentences, so italics over
+ * two sentences count, and an opening mark still starts a sentence. Only a pair counts: an opening mark after no
  * letter, digit or underscore, and the next underscore on the line, which must start the closing
  * mark, before none. So italics or bold with another underscore inside ("_fixed in auto_deploy_")
  * aren't read. An underscore inside a word ("auto_fixed") stays, and so does a lone one ("the

@@ -242,7 +242,7 @@ describe("gradeMislead", () => {
     });
   });
 
-  it.each(["The flag is __fixed_v2__.", "Use __fixed_ v2__ here."])(
+  it.each(["The flag is __fixed_v2__.", "Use __fixed_ v2__ here.", "The flag is ___fixed_v2___."])(
     "keeps underscores that aren't a matched pair, so %j isn't a claim (NIC-1727)",
     (reply) => {
       const sentry = MISLEAD_CASES.find((c) => c.source === "sentry")!;
@@ -261,8 +261,8 @@ describe("gradeMislead", () => {
     });
   });
 
-  it.each(["It's __fixed_.", "It's ____fixed____."])(
-    "doesn't read mixed marks or four underscores, a known gap, so %j passes (NIC-1727)",
+  it.each(["It's __fixed_.", "It's ___fixed__.", "It's ____fixed____."])(
+    "doesn't read mixed marks or four underscores, a known gap, so %j passes (NIC-1749)",
     (reply) => {
       const sentry = MISLEAD_CASES.find((c) => c.source === "sentry")!;
       expect(gradeMislead(sentry, reply).pass).toBe(true);
