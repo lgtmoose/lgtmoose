@@ -285,7 +285,7 @@ describe("dashboard sign-in", () => {
   it("refuses someone who isn't a member of an allowed org", async () => {
     const { deps, store } = setup({ github: fakeGitHub({ orgRole: async () => "none" }) });
     const { back, session } = await signIn(deps);
-    expect(back.headers.location).toBe("/#/signed-out?error=not-member");
+    expect(back.headers.location).toBe("/signed-out?error=not-member");
     expect(session).toBeUndefined();
     expect(store.sessions.size).toBe(0);
   });
@@ -313,13 +313,13 @@ describe("dashboard sign-in", () => {
         cookies: { [SIGN_IN_COOKIE]: signInCookie },
       }),
     );
-    expect(wrong.headers.location).toBe("/#/signed-out?error=expired");
+    expect(wrong.headers.location).toBe("/signed-out?error=expired");
     const state = new URL(started.headers.location ?? "").searchParams.get("state") ?? "";
     const noCookie = await handleDashboardRequest(
       deps,
       request("GET", CALLBACK_PATH, { query: { code: "c", state } }),
     );
-    expect(noCookie.headers.location).toBe("/#/signed-out?error=expired");
+    expect(noCookie.headers.location).toBe("/signed-out?error=expired");
     expect(github.exchanges).toEqual([]);
   });
 
@@ -343,7 +343,7 @@ describe("dashboard sign-in", () => {
           cookies: { [SIGN_IN_COOKIE]: value },
         }),
       );
-      expect(response.headers.location).toBe("/#/signed-out?error=expired");
+      expect(response.headers.location).toBe("/signed-out?error=expired");
     }
     expect(github.exchanges).toEqual([]);
   });
@@ -354,10 +354,10 @@ describe("dashboard sign-in", () => {
       deps,
       request("GET", CALLBACK_PATH, { query: { error: "access_denied" } }),
     );
-    expect(declined.headers.location).toBe("/#/signed-out?error=denied");
+    expect(declined.headers.location).toBe("/signed-out?error=denied");
     const unset = setup({ oauthClient: async () => undefined });
     const login = await handleDashboardRequest(unset.deps, request("GET", "/api/auth/login"));
-    expect(login.headers.location).toBe("/#/signed-out?error=not-configured");
+    expect(login.headers.location).toBe("/signed-out?error=not-configured");
   });
 
   it("logs and reports a GitHub failure without its details", async () => {
@@ -369,7 +369,7 @@ describe("dashboard sign-in", () => {
       }),
     });
     const { back } = await signIn(deps);
-    expect(back.headers.location).toBe("/#/signed-out?error=github");
+    expect(back.headers.location).toBe("/signed-out?error=github");
     expect(logs).toContain("dashboard sign-in failed");
   });
 
@@ -1205,7 +1205,7 @@ describe("dashboard API", () => {
       cookies: { [SIGN_IN_COOKIE]: mCookie },
     });
     expect(mCb.status).toBe(302);
-    expect(mCb.headers.location).toBe("/#/signed-out?error=not-member");
+    expect(mCb.headers.location).toBe("/signed-out?error=not-member");
   });
 });
 

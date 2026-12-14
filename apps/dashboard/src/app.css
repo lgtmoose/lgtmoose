@@ -293,11 +293,19 @@ code {
 
 .account {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: stretch;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-2) 0;
   border-top: 1px solid var(--line);
+}
+
+.account__user {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
 }
 
 .account:empty {
@@ -328,6 +336,36 @@ code {
   font: 700 12px/1 var(--font-mono);
 }
 
+.account__org-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+}
+
+.account__org-label {
+  font: 600 11px/14px var(--font-sans);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.account__org-select {
+  width: 100%;
+  padding: 6px var(--space-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font: 600 13px/18px var(--font-sans);
+}
+
+.account__org {
+  display: inline-block;
+  font: 600 12px/16px var(--font-sans);
+  color: var(--ink-muted);
+}
+
 main {
   min-width: 0;
   padding: var(--space-6) var(--space-7) var(--space-8);
@@ -343,7 +381,7 @@ main {
     position: static;
     height: auto;
     display: grid;
-    grid-template-columns: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--space-2) var(--space-3);
     padding: var(--space-3) var(--space-4);
     border-right: 0;
@@ -373,8 +411,24 @@ main {
   .account {
     grid-column: 2;
     grid-row: 1;
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    min-width: 0;
     border-top: 0;
     padding: 0;
+  }
+
+  .account__org-wrap {
+    width: auto;
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .account__org-select {
+    width: auto;
+    max-width: 180px;
   }
 
   .account__login {
@@ -383,6 +437,22 @@ main {
 
   main {
     padding: var(--space-5) var(--space-4) var(--space-7);
+  }
+}
+
+@media (max-width: 640px) {
+  .sidebar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .account {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-content: space-between;
+  }
+
+  .nav {
+    grid-row: 3;
   }
 }
 
@@ -2279,38 +2349,6 @@ td .badge {
   .facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-}
-
-.account__org-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  width: 100%;
-  margin-bottom: var(--space-2);
-}
-
-.account__org-label {
-  font: 600 11px/14px var(--font-sans);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-}
-
-.account__org-select {
-  width: 100%;
-  padding: 6px var(--space-2);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--ink);
-  font: 600 13px/18px var(--font-sans);
-}
-
-.account__org {
-  display: inline-block;
-  margin-bottom: var(--space-2);
-  font: 600 12px/16px var(--font-sans);
-  color: var(--ink-muted);
 }
 
 /* BYO Model Keys & alerts (NIC-1564) */

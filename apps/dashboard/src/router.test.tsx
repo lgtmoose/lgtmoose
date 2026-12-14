@@ -21,20 +21,21 @@ function start() {
   return render(<App nav={nav} account={account} />, { container: main });
 }
 
-function go(hash: string) {
+function go(location: string) {
   act(() => {
-    window.location.hash = hash;
-    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    window.history.pushState(null, "", location);
+    window.dispatchEvent(new PopStateEvent("popstate"));
   });
 }
 
 beforeAll(stubRadixDom);
 
 beforeEach(() => {
-  window.location.hash = "";
+  window.history.replaceState(null, "", "/");
 });
 
 afterEach(() => {
+  window.history.replaceState(null, "", "/");
   cleanup();
   document.body.replaceChildren();
   vi.unstubAllGlobals();
@@ -42,24 +43,24 @@ afterEach(() => {
 });
 
 describe("the router", () => {
-  it("shows Loading until the first page is loaded, then the page the hash names", async () => {
+  it("shows Loading until the first page is loaded, then the page the pathname names", async () => {
     stubApi({ "GET /api/me": { body: ME }, "GET /api/repos": { body: REPOS } });
-    window.location.hash = "#/repos";
+    window.history.replaceState(null, "", "/repos");
     start();
     expect(screen.getByText("Loading…")).toBeTruthy();
     expect(await screen.findByRole("heading", { name: "Repositories" })).toBeTruthy();
     expect(screen.getByText("acme/api")).toBeTruthy();
     // The navigation and account, in the header's own elements.
     expect([...nav.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual([
-      "#/",
-      "#/repos",
-      "#/findings",
-      "#/runs",
-      "#/learnings",
-      "#/bootstrap",
-      "#/usage",
-      "#/acceptance",
-      "#/contributors",
+      "/",
+      "/repos",
+      "/findings",
+      "/runs",
+      "/learnings",
+      "/bootstrap",
+      "/usage",
+      "/acceptance",
+      "/contributors",
     ]);
     expect(account.textContent).toBe("ada Sign out");
     // The page shown is the current one.
@@ -67,7 +68,7 @@ describe("the router", () => {
     expect([...current].map((link) => link.textContent)).toEqual(["Repositories"]);
   });
 
-  it("lands on the Overview with no hash, and first in the navigation", async () => {
+  it("lands on the Overview at /, and first in the navigation", async () => {
     stubApi({
       "GET /api/me": { body: ME },
       "GET /api/learnings?status=pending": { body: { learnings: [] } },
@@ -84,7 +85,7 @@ describe("the router", () => {
   });
 
   it("keeps an unknown path on Repositories, as before the Overview", async () => {
-    window.location.hash = "#/whatever";
+    window.history.replaceState(null, "", "/whatever");
     stubApi({ "GET /api/me": { body: ME }, "GET /api/repos": { body: REPOS } });
     start();
     expect(await screen.findByRole("heading", { name: "Repositories" })).toBeTruthy();
@@ -92,31 +93,64 @@ describe("the router", () => {
     expect([...current].map((link) => link.textContent)).toEqual(["Repositories"]);
   });
 
-  it("marks the page a hash change names as current", async () => {
+  it("marks the page a navigation names as current", async () => {
     stubApi({
       "GET /api/me": { body: ME },
       "GET /api/repos": { body: REPOS },
       "GET /api/usage": { status: 500 },
     });
-    window.location.hash = "#/repos";
+    window.history.replaceState(null, "", "/repos");
     start();
     await screen.findByRole("heading", { name: "Repositories" });
-    go("#/usage");
+    go("/usage");
     await screen.findByRole("alert");
     const current = nav.querySelectorAll("[aria-current='page']");
     expect([...current].map((link) => link.textContent)).toEqual(["Usage"]);
   });
 
-  it("loads the page a hash change names", async () => {
+  it("navigates cleanly on link click via pushState without a full reload", async () => {
+    stubApi({
+      "GET /api/me": { body: ME },
+      "GET /api/repos": { body: REPOS },
+      "GET /api/runs": { body: { runs: [] } },
+    });
+    window.history.replaceState(null, "", "/repos");
+    start();
+    await screen.findByRole("heading", { name: "Repositories" });
+    const runsLink = nav.querySelector('a[href="/runs"]') as HTMLAnchorElement;
+    fireEvent.click(runsLink);
+    expect(await screen.findByRole("heading", { name: "Review runs" })).toBeTruthy();
+    expect(window.location.pathname).toBe("/runs");
+  });
+
+  it("normalizes legacy #/... links via replaceState and ignores in-page #anchors", async () => {
+    const sent = stubApi({
+      "GET /api/me": { body: ME },
+      "GET /api/repos": { body: REPOS },
+    });
+    window.history.replaceState(null, "", "/#/repos");
+    start();
+    expect(await screen.findByRole("heading", { name: "Repositories" })).toBeTruthy();
+    expect(window.location.pathname).toBe("/repos");
+    expect(window.location.hash).toBe("");
+    const callsBefore = sent.length;
+    act(() => {
+      window.location.hash = "#settings-byo";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(sent).toHaveLength(callsBefore);
+  });
+
+  it("loads the page a popstate navigation names", async () => {
     const sent = stubApi({
       "GET /api/me": { body: ME },
       "GET /api/repos": { body: REPOS },
       "GET /api/runs?repo=acme%2Fapi&pr=7": { body: { runs: [] } },
     });
-    window.location.hash = "#/repos";
+    window.history.replaceState(null, "", "/repos");
     start();
     await screen.findByRole("heading", { name: "Repositories" });
-    go("#/runs?repo=acme/api&pr=7");
+    go("/runs?repo=acme/api&pr=7");
     expect(await screen.findByRole("heading", { name: "Review runs on acme/api#7" })).toBeTruthy();
     expect(sent.map((request) => request.path)).toContain("/api/runs?repo=acme%2Fapi&pr=7");
   });
@@ -129,9 +163,9 @@ describe("the router", () => {
     expect(account.childElementCount).toBe(0);
   });
 
-  it("shows the sign-in's error on #/signed-out without asking the API", async () => {
+  it("shows the sign-in's error on /signed-out without asking the API", async () => {
     const sent = stubApi({});
-    window.location.hash = "#/signed-out?error=not-member";
+    window.history.replaceState(null, "", "/signed-out?error=not-member");
     start();
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Your GitHub account isn't a member of an organization this LGTMoose reviews for.",
@@ -141,7 +175,7 @@ describe("the router", () => {
 
   it("says what went wrong when a page can't load, and keeps the navigation", async () => {
     stubApi({ "GET /api/me": { body: ME }, "GET /api/usage": { status: 500 } });
-    window.location.hash = "#/usage";
+    window.history.replaceState(null, "", "/usage");
     start();
     expect((await screen.findByRole("alert")).textContent).toBe("The dashboard API answered 500.");
     expect(nav.childElementCount).toBe(9);
@@ -156,14 +190,14 @@ describe("the router", () => {
       "GET /api/usage": { body: { days: 30, providers: [], cooldowns: [] } },
       "GET /api/repos": { body: REPOS },
     });
-    window.location.hash = "#/usage";
+    window.history.replaceState(null, "", "/usage");
     start();
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Cannot destructure property 'caps' of 'spend' as it is undefined.",
     );
     expect(nav.childElementCount).toBe(9);
     expect(account.textContent).toBe("ada Sign out");
-    go("#/repos");
+    go("/repos");
     expect(await screen.findByRole("heading", { name: "Repositories" })).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -176,10 +210,10 @@ describe("the router", () => {
       return Promise.resolve(Response.json({ report: null }));
     });
     vi.stubGlobal("fetch", fetch);
-    window.location.hash = "#/repos";
+    window.history.replaceState(null, "", "/repos");
     start();
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/repos", expect.anything()));
-    go("#/acceptance");
+    go("/acceptance");
     await screen.findByRole("heading", { name: "Acceptance by rule category" });
     await act(async () => answerRepos(Response.json(REPOS)));
     expect(screen.queryByRole("heading", { name: "Repositories" })).toBeNull();
@@ -195,18 +229,18 @@ describe("the router", () => {
       "GET /api/me": { body: { ...ME, ownerOrgs: ["acme"] } },
       "GET /api/repos": { body: REPOS },
     });
-    window.location.hash = "#/repos";
+    window.history.replaceState(null, "", "/repos");
     start();
     await screen.findByRole("heading", { name: "Repositories" });
-    expect(nav.querySelector('a[href="#/settings"]')?.textContent).toBe("Settings");
+    expect(nav.querySelector('a[href="/settings"]')?.textContent).toBe("Settings");
     cleanup();
     document.body.replaceChildren();
     // A member who isn't an owner, at the page's address.
     stubApi({ "GET /api/me": { body: ME }, "GET /api/settings": { body: SETTINGS } });
-    window.location.hash = "#/settings";
+    window.history.replaceState(null, "", "/settings");
     start();
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeTruthy();
-    expect(nav.querySelector('a[href="#/settings"]')).toBeNull();
+    expect(nav.querySelector('a[href="/settings"]')).toBeNull();
     expect(screen.getByRole("note").textContent).toBe("Only org owners can change settings.");
     expect(screen.getByText("budgets.monthlyUsd")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
@@ -219,21 +253,28 @@ describe("the router", () => {
       "POST /api/auth/logout": { body: {} },
     });
     const reload = vi.fn();
+    const replaceState = vi.spyOn(window.history, "replaceState");
     // A stand-in location: jsdom can't reload the page.
-    vi.stubGlobal("location", { hash: "#/repos", reload });
+    vi.stubGlobal("location", {
+      origin: window.location.origin,
+      pathname: "/repos",
+      search: "",
+      hash: "",
+      reload,
+    });
     start();
     fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
     await waitFor(() => expect(reload).toHaveBeenCalled());
     expect(sent.at(-1)).toMatchObject({ method: "POST", path: "/api/auth/logout" });
-    expect(window.location.hash).toBe("#/signed-out");
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/signed-out");
   });
 
   it("renders extension nav items with requiresOwner gating and isolates extension page errors in PageBoundary", async () => {
     const extension = {
       id: "workspace-insights",
       navItems: [
-        { id: "summary", label: "Summary", href: "#/insights", requiresOwner: false },
-        { id: "admin", label: "Org Admin", href: "#/insights/admin", requiresOwner: true },
+        { id: "summary", label: "Summary", href: "/insights", requiresOwner: false },
+        { id: "admin", label: "Org Admin", href: "/insights/admin", requiresOwner: true },
       ],
       matchesRoute: (pathname: string) =>
         pathname === "/insights" || pathname.startsWith("/insights/"),
@@ -253,9 +294,9 @@ describe("the router", () => {
       },
     };
 
-    // Non-owner sees only requiresOwner: false nav item, and visiting its hash renders the extension page.
+    // Non-owner sees only requiresOwner: false nav item, and visiting its path renders the extension page.
     stubApi({ "GET /api/me": { body: ME }, "GET /api/repos": { body: REPOS } });
-    window.location.hash = "#/insights";
+    window.history.replaceState(null, "", "/insights");
     nav = document.createElement("nav");
     account = document.createElement("div");
     const main = document.createElement("main");
@@ -263,17 +304,17 @@ describe("the router", () => {
     render(<App nav={nav} account={account} extensions={[extension]} />, { container: main });
 
     expect(await screen.findByRole("heading", { name: "Extension View" })).toBeTruthy();
-    expect(nav.querySelector('a[href="#/insights"]')?.getAttribute("aria-current")).toBe("page");
-    expect(nav.querySelector('a[href="#/insights/admin"]')).toBeNull();
+    expect(nav.querySelector('a[href="/insights"]')?.getAttribute("aria-current")).toBe("page");
+    expect(nav.querySelector('a[href="/insights/admin"]')).toBeNull();
 
     // Render error in an extension page stays contained inside PageBoundary without removing nav.
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    go("#/insights/crash");
+    go("/insights/crash");
     expect((await screen.findByRole("alert")).textContent).toBe("extension boom");
-    expect(nav.querySelector('a[href="#/insights"]')).toBeTruthy();
+    expect(nav.querySelector('a[href="/insights"]')).toBeTruthy();
 
     // Recovers cleanly when navigating back to a built-in route.
-    go("#/repos");
+    go("/repos");
     expect(await screen.findByRole("heading", { name: "Repositories" })).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
 
@@ -284,15 +325,54 @@ describe("the router", () => {
       "GET /api/me": { body: { ...ME, ownerOrgs: ["acme"] } },
       "GET /api/repos": { body: REPOS },
     });
-    window.location.hash = "#/repos";
+    window.history.replaceState(null, "", "/repos");
     nav = document.createElement("nav");
     account = document.createElement("div");
     const ownerMain = document.createElement("main");
     document.body.append(nav, account, ownerMain);
     render(<App nav={nav} account={account} extensions={[extension]} />, { container: ownerMain });
     await screen.findByRole("heading", { name: "Repositories" });
-    expect(nav.querySelector('a[href="#/insights"]')?.textContent).toBe("Summary");
-    expect(nav.querySelector('a[href="#/insights/admin"]')?.textContent).toBe("Org Admin");
+    expect(nav.querySelector('a[href="/insights"]')?.textContent).toBe("Summary");
+    expect(nav.querySelector('a[href="/insights/admin"]')?.textContent).toBe("Org Admin");
+
+    // Unsafe extension nav links fall back to "/" instead of emitting protocol-relative or backslash hrefs.
+    cleanup();
+    document.body.replaceChildren();
+    nav = document.createElement("nav");
+    account = document.createElement("div");
+    const unsafeMain = document.createElement("main");
+    document.body.append(nav, account, unsafeMain);
+    render(
+      <App
+        nav={nav}
+        account={account}
+        extensions={[
+          {
+            id: "ext-unsafe",
+            navItems: [
+              { id: "bad-hash", label: "BadHash", href: "#//evil.com", requiresOwner: false },
+              { id: "bad-slash", label: "BadSlash", href: "///", requiresOwner: false },
+            ],
+            matchesRoute: () => false,
+            loadPage: async () => <p>noop</p>,
+          },
+        ]}
+      />,
+      { container: unsafeMain },
+    );
+    await screen.findByRole("heading", { name: "Repositories" });
+    expect(nav.querySelector('a[href="//evil.com"]')).toBeNull();
+    expect(nav.querySelector('a[href="///"]')).toBeNull();
+    expect(
+      Array.from(nav.querySelectorAll("a"))
+        .filter((a) => a.textContent === "BadHash")[0]
+        ?.getAttribute("href"),
+    ).toBe("/");
+    expect(
+      Array.from(nav.querySelectorAll("a"))
+        .filter((a) => a.textContent === "BadSlash")[0]
+        ?.getAttribute("href"),
+    ).toBe("/");
   });
 
   it("renders Organization switcher for multi-tenant users and reloads active tenant role and data on switch (NIC-1556)", async () => {
@@ -338,7 +418,7 @@ describe("the router", () => {
       }),
     );
 
-    window.location.hash = "#/repos";
+    window.history.replaceState(null, "", "/repos");
     nav = document.createElement("nav");
     account = document.createElement("div");
     const main = document.createElement("main");
@@ -347,7 +427,7 @@ describe("the router", () => {
 
     expect(await screen.findByText("acme/api")).toBeTruthy();
     // Tenant A is owner -> Settings link visible; Organization switcher present.
-    expect(nav.querySelector('a[href="#/settings"]')).toBeTruthy();
+    expect(nav.querySelector('a[href="/settings"]')).toBeTruthy();
     const switcher = account.querySelector("#tenant-switcher") as HTMLSelectElement;
     expect(switcher).toBeTruthy();
     expect(switcher.value).toBe("tenant-a");
@@ -357,7 +437,7 @@ describe("the router", () => {
     expect(await screen.findByText("beta/docs")).toBeTruthy();
     expect(seenSwitches).toEqual(["tenant-b"]);
     expect(switcher.value).toBe("tenant-b");
-    expect(nav.querySelector('a[href="#/settings"]')).toBeNull();
+    expect(nav.querySelector('a[href="/settings"]')).toBeNull();
   });
 });
 
@@ -397,7 +477,7 @@ describe("a change's message on the contributors page", () => {
   const confirmBox = () => screen.getByRole("checkbox") as HTMLInputElement;
 
   beforeEach(() => {
-    window.location.hash = "#/contributors";
+    window.history.replaceState(null, "", "/contributors");
   });
 
   async function store() {
@@ -445,10 +525,7 @@ describe("a change's message on the contributors page", () => {
     );
     start();
     await store();
-    act(() => {
-      window.location.hash = "#/usage";
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
-    });
+    go("/usage");
     await screen.findByRole("heading", { name: "Provider usage" });
     await act(async () => answer());
     await waitFor(() =>
@@ -531,7 +608,7 @@ describe("a change's message on the contributors page", () => {
         },
       },
     });
-    window.location.hash = "#/repos";
+    window.history.replaceState(null, "", "/repos");
     start();
 
     expect(await screen.findByRole("heading", { name: "Repositories" })).toBeTruthy();
@@ -540,10 +617,10 @@ describe("a change's message on the contributors page", () => {
       "paused reviews (pool fallback is off)",
     );
     const link = screen.getByRole("link", { name: "Review model keys in Settings" });
-    expect(link.getAttribute("href")).toBe("#/settings");
+    expect(link.getAttribute("href")).toBe("/settings");
 
     // Navigate to Settings and verify -> banner disappears live.
-    go("#/settings");
+    go("/settings");
     expect(await screen.findByRole("heading", { name: "Model keys (BYO)" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
     await waitFor(() => expect(screen.queryByText(/Model credential alert/)).toBeNull());
@@ -572,7 +649,7 @@ describe("a change's message on the contributors page", () => {
       },
       "GET /api/settings": { body: { settings: [], priceWarnings: [] } },
     });
-    window.location.hash = "#/settings";
+    window.history.replaceState(null, "", "/settings");
     start();
 
     expect(await screen.findByText("Only org owners can change settings.")).toBeTruthy();
@@ -580,18 +657,18 @@ describe("a change's message on the contributors page", () => {
       screen.getByText("Ask an organization owner to update the model key in Settings."),
     ).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Review model keys in Settings" })).toBeNull();
-    expect(nav.querySelector('a[href="#/settings"]')).toBeNull();
+    expect(nav.querySelector('a[href="/settings"]')).toBeNull();
     expect(sent.map((req) => req.path)).not.toContain("/api/byo-credentials");
   });
 
-  it("normalizes /welcome to #/welcome, keeps OAuth next continuity when signed out, and renders Welcome in multiTenant mode", async () => {
+  it("keeps OAuth next continuity on /welcome when signed out and renders Welcome in multiTenant mode", async () => {
     window.history.replaceState(null, "", "/welcome");
     stubApi({ "GET /api/me": { status: 401 } });
     start();
 
     const signInButton = await screen.findByRole("link", { name: "Sign in with GitHub" });
-    expect(signInButton.getAttribute("href")).toBe("/api/auth/login?next=%23%2Fwelcome");
-    expect(window.location.hash).toBe("#/welcome");
+    expect(signInButton.getAttribute("href")).toBe("/api/auth/login?next=%2Fwelcome");
+    expect(window.location.pathname).toBe("/welcome");
 
     cleanup();
     document.body.replaceChildren();
@@ -634,7 +711,6 @@ describe("a change's message on the contributors page", () => {
     });
     start();
     expect(await screen.findByRole("heading", { name: "Welcome to LGTMoose Cloud" })).toBeTruthy();
-    expect(nav.querySelector('a[href="#/welcome"]')?.textContent).toBe("Welcome");
-    window.history.replaceState(null, "", "/");
+    expect(nav.querySelector('a[href="/welcome"]')?.textContent).toBe("Welcome");
   });
 });

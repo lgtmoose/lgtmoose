@@ -112,7 +112,12 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
 
     render(
       <PageProvider
-        value={{ reload: async () => undefined, renders: () => 1, notify: () => undefined }}
+        value={{
+          navigate: () => undefined,
+          reload: async () => undefined,
+          renders: () => 1,
+          notify: () => undefined,
+        }}
       >
         <SettingsPage settings={[]} owner={true} login="alice" org={initial} />
       </PageProvider>,
@@ -175,7 +180,12 @@ describe("Cloud Organization Settings UI (NIC-1566)", () => {
   it("never renders org settings sections for non-owners", () => {
     render(
       <PageProvider
-        value={{ reload: async () => undefined, renders: () => 1, notify: () => undefined }}
+        value={{
+          navigate: () => undefined,
+          reload: async () => undefined,
+          renders: () => 1,
+          notify: () => undefined,
+        }}
       >
         <SettingsPage settings={[]} owner={false} login="bob" org={makeOrg()} />
       </PageProvider>,

@@ -5,6 +5,8 @@ import { createContext, useContext } from "react";
  * page's own state (a reason being typed, a disabled button) lasts until the next load.
  */
 export interface PageControls {
+  /** Navigates to another dashboard path via History pushState without a full reload. */
+  navigate: (to: string) => void;
   /** Loads the current location again, as a navigation would; resolves once it's done. */
   reload: () => Promise<void>;
   /** How many loads have started: a page's own load tells whether another ran meanwhile. */
@@ -14,6 +16,7 @@ export interface PageControls {
 }
 
 const PageContext = createContext<PageControls>({
+  navigate: () => undefined,
   reload: () => Promise.resolve(),
   renders: () => 0,
   notify: () => undefined,

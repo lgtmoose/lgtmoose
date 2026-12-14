@@ -87,7 +87,21 @@ describe("the compose dashboard server", () => {
     );
   });
 
-  it("serves nothing else, with the headers on refusals too", async () => {
+  it("serves index.html for allowlisted dashboard SPA routes and leaves unknown paths 404", async () => {
+    for (const path of [
+      "/welcome",
+      "/welcome/",
+      "/findings",
+      "/runs",
+      "/settings",
+      "/signed-out",
+    ]) {
+      const response = await fetch(`${base}${path}`);
+      expect(response.status, path).toBe(200);
+      expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(await response.text()).toContain("<title>LGTMoose</title>");
+      expectSecurityHeaders(response);
+    }
     for (const path of [
       "/secret.txt",
       "/../secret.txt",
@@ -95,6 +109,7 @@ describe("the compose dashboard server", () => {
       "/app.js.map",
       "/fonts/inter-OFL.txt",
       "/fonts/",
+      "/unknown-route",
     ]) {
       const response = await fetch(`${base}${path}`);
       expect(response.status, path).toBe(404);

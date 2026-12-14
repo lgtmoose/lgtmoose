@@ -546,7 +546,7 @@ describe("the access gate in the prepare step", () => {
     expect(comment?.body).toContain("@dev hasn't added any");
     expect(comment?.body).toContain("then push or comment `@moose-bot review`:");
     expect(comment?.body).toContain(
-      "| `claude` | Claude plan token or Anthropic API key | [Contributors page](https://dash.example.com/#/contributors), or `pnpm lgtmoose auth claude --mine --id claude` (Claude plan token), `pnpm lgtmoose auth api-key --provider anthropic --mine --id claude` (Anthropic API key) |",
+      "| `claude` | Claude plan token or Anthropic API key | [Contributors page](https://dash.example.com/contributors), or `pnpm lgtmoose auth claude --mine --id claude` (Claude plan token), `pnpm lgtmoose auth api-key --provider anthropic --mine --id claude` (Anthropic API key) |",
     );
     expect(comment?.body).toContain("| `codex` | ChatGPT sign-in or OpenAI API key |");
     expect(comment?.body).not.toContain("bedrock");

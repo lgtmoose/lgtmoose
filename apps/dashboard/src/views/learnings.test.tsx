@@ -26,7 +26,7 @@ describe("the learnings page", () => {
       within(tabs)
         .getAllByRole("link")
         .map((link) => link.getAttribute("href")),
-    ).toEqual(["#/learnings", "#/learnings?status=retired"]);
+    ).toEqual(["/learnings", "/learnings?status=retired"]);
   });
 
   it("approves a pending learning, then loads the page again", async () => {

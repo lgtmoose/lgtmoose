@@ -230,7 +230,7 @@ export function credentialsNotice(input: {
   const contributors =
     input.dashboardUrl === undefined
       ? undefined
-      : `[Contributors page](${input.dashboardUrl.replace(/\/+$/, "")}/#/contributors)`;
+      : `[Contributors page](${input.dashboardUrl.replace(/\/+$/, "")}/contributors)`;
   const rows = input.personal.map((provider) => {
     const cli = addCommands(provider);
     const add = contributors === undefined ? cli : `${contributors}, or ${cli}`;

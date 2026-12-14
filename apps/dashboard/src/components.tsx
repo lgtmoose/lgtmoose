@@ -3,24 +3,27 @@
  * so finding titles and bodies (model output and PR text) can't inject markup or script. Nothing
  * in src/ builds HTML from a string; a test checks.
  */
-import type { InputHTMLAttributes, ReactNode } from "react";
-import { pullRequestUrl, routeHash, type Route } from "./format.js";
+import type { InputHTMLAttributes, MouseEventHandler, ReactNode } from "react";
+import { pullRequestUrl, routePath, type Route } from "./format.js";
+import { usePage } from "./page.js";
 import type { PriceWarning } from "./types.js";
 
 /** Only https: or same-page links; nothing that could run script. */
-const SAFE_HREF = /^(https:\/\/|#|\/)/;
+const SAFE_HREF = /^(https:\/\/|#|\/(?![\s/\\]))/;
 
 /** A link, without its `href` when that isn't an https: or same-page one. */
 export function A({
   href,
   rel,
   current,
+  onClick,
   children,
 }: {
   href: string;
   rel?: string;
   /** The link to the page now shown (`aria-current="page"`). */
   current?: boolean;
+  onClick?: MouseEventHandler<HTMLAnchorElement>;
   children: ReactNode;
 }): ReactNode {
   return (
@@ -28,6 +31,7 @@ export function A({
       href={SAFE_HREF.test(href) ? href : undefined}
       rel={rel}
       aria-current={current === true ? "page" : undefined}
+      onClick={onClick}
     >
       {children}
     </a>
@@ -42,10 +46,29 @@ export function RouteLink({
 }: {
   route: Route;
   current?: boolean;
-  children: string;
+  children: ReactNode;
 }): ReactNode {
+  const { navigate } = usePage();
+  const href = routePath(route);
   return (
-    <A href={routeHash(route)} {...(current === undefined ? {} : { current })}>
+    <A
+      href={href}
+      {...(current === undefined ? {} : { current })}
+      onClick={(event) => {
+        if (
+          event.button !== 0 ||
+          event.defaultPrevented ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey
+        ) {
+          return;
+        }
+        event.preventDefault();
+        navigate(href);
+      }}
+    >
       {children}
     </A>
   );

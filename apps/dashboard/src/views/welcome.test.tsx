@@ -60,7 +60,12 @@ function makeState(overrides: Partial<OnboardingState> = {}): OnboardingState {
 function renderWizard(state: OnboardingState) {
   return render(
     <PageProvider
-      value={{ reload: async () => undefined, renders: () => 1, notify: () => undefined }}
+      value={{
+        navigate: () => undefined,
+        reload: async () => undefined,
+        renders: () => 1,
+        notify: () => undefined,
+      }}
     >
       <WelcomePage state={state} />
     </PageProvider>,
