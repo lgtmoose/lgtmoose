@@ -34,7 +34,7 @@ In its database:
 | Spend rows         | Their Slack user id, the channel, and what each turn cost                                        | The user id is blanked after 13 months; the cost and channel stay, so totals still add up |
 | The turn queue     | Slack ids of the asker, the channel, the thread and the message                                  | About a week from the question, once the turn has ended                                   |
 | Channel switches   | Who turned the coworker on in a channel, and who paused it everywhere                            | While it is on in that channel, and while it is paused                                    |
-| Privacy notices    | Their Slack user and workspace ids, and when the notice was claimed for them, just before the DM | While the deployment runs, so the notice goes out once                                    |
+| Privacy notices    | Their Slack user and workspace ids, and when the notice was claimed for them, just before the DM | While the database exists, so the notice goes out once                                    |
 
 A daily job deletes and blanks rows as they age.
 
@@ -78,7 +78,7 @@ A forget that runs again, because the queue delivered it twice or an admin ran i
 
 - **Backups.** The database is backed up daily, and can be restored to any time in about the last 7 days. To restore the start of that window, AWS also keeps the daily backup taken just before the window starts. So a row deleted or blanked today can stay in a backup for up to about 8 days. A restore brings back what the backup held, so [Restoring the coworker's database](coworker-restore.md#after-the-restore) says to run again each forget made since the backup's time.
 - **After a restore.** A restore keeps the old database's final snapshot and its secret until an operator deletes them, and these don't expire. It also keeps the snapshot it restored from, which the operator must keep until a newer restore, so forgotten people's rows in it stay until then. A failed restore can also leave a database and its secret behind ([Restoring the coworker's database](coworker-restore.md#4-let-cloudformation-delete-the-current-database) says how to find and delete them; [After the restore](coworker-restore.md#after-the-restore) lists the rest).
-- **Removing the coworker.** `lgtmoose destroy` keeps a final snapshot of the database until you delete it. `lgtmoose destroy --purge` doesn't keep one.
+- **Removing the coworker.** `lgtmoose destroy` doesn't remove the coworker yet, with or without `--purge` (NIC-1788). What it can leave includes the coworker's stack, which may keep running, answering and storing data; its database and the database's secret; and a restore's copies, such as final snapshots. [After the restore](coworker-restore.md#after-the-restore) and [step 4](coworker-restore.md#4-let-cloudformation-delete-the-current-database) list a restore's copies. A database left this way may no longer be pruned, so the limits above may not hold for it. After a destroy, find what's left in your AWS account and delete it yourself.
 - **In Slack.** These stay in Slack under your workspace's retention settings, after the coworker's own copy is gone:
   - the coworker's replies;
   - the spend CSV files it sends admins;
