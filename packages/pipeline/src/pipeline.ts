@@ -329,6 +329,9 @@ export interface FinishOptions {
    * (`isMoneyOrSecurity`, NIC-1769) does, at its own severity, and is listed, until the recheck
    * closes it or a person resolves or declines it. They're only counted: a new finding is never
    * matched to one, and one raised again (the same fingerprint) is counted once, as the new one.
+   * One raised again under a new fingerprint (its code moved or changed, NIC-1775) isn't matched,
+   * so it's listed and counted twice, as the new one and as the outdated one, until the outdated
+   * one closes. The decision is the same, since both hold approval.
    */
   outdated?: readonly EarlierFinding[];
   /**
