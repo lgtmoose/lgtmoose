@@ -467,6 +467,16 @@ describe("the coworker stack", () => {
     expect(guard.Properties.restoredFromSnapshot).toBe("coworker-before-incident");
     expect(guard.Properties.replaceRestoredDatabase).toBeUndefined();
     expect(instances[id]!.DependsOn).toContain(guardKey);
+    // It is told which database this deploy wants, and may only list the stack's resources.
+    expect(guard.Properties.databaseId).toBe(id);
+    const guardPolicies = Object.values(template.findResources("AWS::IAM::Policy")).filter((p) =>
+      JSON.stringify(p).includes("cloudformation:"),
+    );
+    expect(guardPolicies).toHaveLength(1);
+    expect(JSON.stringify(guardPolicies[0])).toContain(
+      '"Action":"cloudformation:ListStackResources"',
+    );
+    expect(JSON.stringify(guardPolicies[0])).toContain(":stack/Lgtmoose-Coworker/*");
     const confirmed = Template.fromStack(
       build({
         enabled: true,
@@ -513,6 +523,7 @@ describe("the coworker stack", () => {
     expect(guard?.[1].Properties.restoredFromSnapshot).toBeUndefined();
     const [database] = Object.values(template.findResources("AWS::RDS::DBInstance"));
     expect(database?.DependsOn).toContain(guard?.[0]);
+    expect(guard?.[1].Properties.databaseId).toMatch(/^Database[0-9A-F]{8}$/);
     // Not the reviewer's migrations.
     const reviewer = Template.fromStack(on.data);
     const reviewerHash = Object.values(

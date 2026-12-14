@@ -284,28 +284,6 @@ export class CoworkerStack extends Stack {
       restoreFromSnapshot: undefined,
       replaceRestoredDatabase: undefined,
     });
-    // The restore guard (NIC-1730) fails a deploy that would replace a restored database with an
-    // empty one or another restore, unless `replaceRestoredDatabase` confirms it. The database
-    // depends on it, so the deploy fails before CloudFormation builds the new one.
-    const restoreGuardFunction = lgtmooseFunction(this, "RestoreGuardFunction", {
-      entry: RESTORE_GUARD_HANDLER,
-      memorySize: 128,
-      timeout: Duration.seconds(30),
-      logGroup: new LogGroup(this, "RestoreGuardLogs", {
-        retention: props.logRetention,
-        removalPolicy: RemovalPolicy.DESTROY,
-      }),
-    });
-    const replaceRestored = props.config.replaceRestoredDatabase;
-    const restoreGuard = new CustomResource(this, "RestoreGuard", {
-      serviceToken: new Provider(this, "RestoreGuardProvider", {
-        onEventHandler: restoreGuardFunction,
-      }).serviceToken,
-      properties: {
-        ...(snapshot === undefined ? {} : { restoredFromSnapshot: snapshot }),
-        ...(replaceRestored === undefined ? {} : { replaceRestoredDatabase: replaceRestored }),
-      },
-    });
     this.database =
       snapshot === undefined
         ? new DatabaseInstance(this, "Database", {
@@ -319,6 +297,45 @@ export class CoworkerStack extends Stack {
             snapshotIdentifier: snapshot,
             credentials: SnapshotCredentials.fromGeneratedSecret("coworker"),
           });
+    // The restore guard (NIC-1730) reads which database instances the stack holds, and fails a
+    // deploy that would replace a restored one, with an empty database or another restore, unless
+    // `replaceRestoredDatabase` confirms it. The database depends on it, so the deploy fails before
+    // CloudFormation builds the new one; a rollback goes back to a database the stack holds.
+    const databaseResource = this.database.node.defaultChild;
+    if (!(databaseResource instanceof CfnResource)) throw new Error("database resource not found");
+    const restoreGuardFunction = lgtmooseFunction(this, "RestoreGuardFunction", {
+      entry: RESTORE_GUARD_HANDLER,
+      memorySize: 128,
+      timeout: Duration.seconds(30),
+      logGroup: new LogGroup(this, "RestoreGuardLogs", {
+        retention: props.logRetention,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }),
+    });
+    restoreGuardFunction.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["cloudformation:ListStackResources"],
+        // This stack by name, in any of its incarnations.
+        resources: [
+          this.formatArn({
+            service: "cloudformation",
+            resource: "stack",
+            resourceName: `${this.stackName}/*`,
+          }),
+        ],
+      }),
+    );
+    const replaceRestored = props.config.replaceRestoredDatabase;
+    const restoreGuard = new CustomResource(this, "RestoreGuard", {
+      serviceToken: new Provider(this, "RestoreGuardProvider", {
+        onEventHandler: restoreGuardFunction,
+      }).serviceToken,
+      properties: {
+        databaseId: this.getLogicalId(databaseResource),
+        ...(snapshot === undefined ? {} : { restoredFromSnapshot: snapshot }),
+        ...(replaceRestored === undefined ? {} : { replaceRestoredDatabase: replaceRestored }),
+      },
+    });
     this.database.node.addDependency(restoreGuard);
     const databaseSecret = this.database.secret;
     if (databaseSecret === undefined) throw new Error("the coworker database has no secret");
@@ -331,10 +348,7 @@ export class CoworkerStack extends Stack {
     Tags.of(generatedSecret).add("lgtmoose:stack", this.stackName);
     // Pair the database, and through copied tags its final snapshot, with the secret that
     // unlocks it, by the secret's own ARN (the attachment's would make a dependency cycle).
-    const databaseResource = this.database.node.defaultChild;
-    if (databaseResource instanceof CfnResource) {
-      Tags.of(databaseResource).add("lgtmoose:credentials-secret", generatedSecret.ref);
-    }
+    Tags.of(databaseResource).add("lgtmoose:credentials-secret", generatedSecret.ref);
     new Alarm(this, "DatabaseStorageAlarm", {
       alarmDescription:
         "The coworker's database has under 2 GiB of free storage. Storage grows on its own up to 50 GiB; past that, raise maxAllocatedStorage.",

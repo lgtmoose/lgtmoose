@@ -396,6 +396,7 @@ Lgtmoose-Coworker/ReplyTimeAlarm06EA68F5 TreatMissingData "notBreaching"
 Lgtmoose-Coworker/RestoreGuard DeletionPolicy "Delete"
 Lgtmoose-Coworker/RestoreGuard ServiceToken "⟪GetAtt:RestoreGuardProviderframeworkonEvent14902D47.Arn⟫"
 Lgtmoose-Coworker/RestoreGuard UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/RestoreGuard databaseId "DatabaseB269D8BB"
 Lgtmoose-Coworker/RestoreGuardFunction3F0A0512 Architectures ["arm64"]
 Lgtmoose-Coworker/RestoreGuardFunction3F0A0512 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/RestoreGuardFunction/Code⟫.zip"}
 Lgtmoose-Coworker/RestoreGuardFunction3F0A0512 Handler "index.handler"
@@ -404,6 +405,8 @@ Lgtmoose-Coworker/RestoreGuardFunction3F0A0512 Role "⟪GetAtt:RestoreGuardFunct
 Lgtmoose-Coworker/RestoreGuardFunction3F0A0512 Runtime "nodejs24.x"
 Lgtmoose-Coworker/RestoreGuardFunctionServiceRoleDB5CC9A2 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
 Lgtmoose-Coworker/RestoreGuardFunctionServiceRoleDB5CC9A2 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
+Lgtmoose-Coworker/RestoreGuardFunctionServiceRoleDB5CC9A2 {"Action":"cloudformation:ListStackResources","Effect":"Allow","Resource":"arn:⟪Partition⟫:cloudformation:⟪Region⟫:⟪Account⟫:stack/Lgtmoose-Coworker/*"}
+Lgtmoose-Coworker/RestoreGuardFunctionServiceRoleDefaultPolicyFF4C672C Roles ["⟪Ref:RestoreGuardFunctionServiceRoleDB5CC9A2⟫"]
 Lgtmoose-Coworker/RestoreGuardLogs511AB9B8 DeletionPolicy "Delete"
 Lgtmoose-Coworker/RestoreGuardLogs511AB9B8 UpdateReplacePolicy "Delete"
 Lgtmoose-Coworker/RestoreGuardProviderframeworkonEvent14902D47 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/RestoreGuardProvider/framework-onEvent/Code⟫.zip"}

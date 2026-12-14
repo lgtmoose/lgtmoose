@@ -1,12 +1,20 @@
+import { createHash } from "node:crypto";
+
+import { CloudFormationClient, paginateListStackResources } from "@aws-sdk/client-cloudformation";
 import type { CloudFormationCustomResourceEvent } from "aws-lambda";
 
-/** The prefix of the guard's physical id; the rest is the snapshot it accepted, or `none`. */
-const ID_PREFIX = "coworker-restore-guard:";
-const NONE = "none";
+/** The guard records nothing: it reads the stack each time, so its physical id never changes. */
+export const GUARD_ID = "coworker-restore-guard";
+/** The start of a restored database's logical id (`restoredDatabaseId` in the coworker stack). */
+const RESTORED_PREFIX = "RestoredDatabase";
 
-/** The physical id that records `snapshot` as the one the stack's database was restored from. */
-export function guardId(snapshot: string | undefined): string {
-  return `${ID_PREFIX}${snapshot === undefined || snapshot === "" ? NONE : snapshot}`;
+/** The logical id prefix of a database restored from `snapshot`, as the coworker stack names it. */
+export type RestoredId = (snapshot: string) => string;
+
+export interface RestoreGuardDeps {
+  /** The logical ids of the database instances the stack holds now. */
+  databases(stackId: string): Promise<string[]>;
+  restoredId: RestoredId;
 }
 
 function text(value: unknown): string | undefined {
@@ -14,50 +22,87 @@ function text(value: unknown): string | undefined {
 }
 
 /**
- * Why a deploy must not go ahead (NIC-1730), or undefined when it may. The stack's database was
- * restored from the snapshot the guard last accepted, which its physical id records. A deploy that
- * names another snapshot, or none, would replace that database with another restore or an empty
- * one, losing every row written since the restore. It goes ahead only when
- * `replaceRestoredDatabase` names the snapshot being replaced.
+ * Why a deploy must not go ahead (NIC-1730), or undefined when it may. `databases` are the logical
+ * ids of the database instances the stack holds now, and `databaseId` the one this deploy wants.
  *
- * A rollback sends the guard the properties it had before, so going back to the snapshot the
- * previous properties confirmed replacing is allowed: the database it names is the one the
- * rollback keeps. A failed update leaves the physical id as it was, so its rollback matches it.
+ * A deploy that wants a database the stack holds builds nothing: a later deploy of the same
+ * restore, or a rollback, which goes back to the database it still holds. One that wants a new
+ * database while the stack holds a restored one would replace it, with an empty database or
+ * another restore, losing every row written since that restore. It goes ahead only when
+ * `replaceRestoredDatabase` names the snapshot that database was restored from, exactly as written.
  */
-export function refusal(event: CloudFormationCustomResourceEvent): string | undefined {
-  if (event.RequestType !== "Update") return undefined;
-  const accepted = event.PhysicalResourceId.startsWith(ID_PREFIX)
-    ? event.PhysicalResourceId.slice(ID_PREFIX.length)
-    : NONE;
-  const wanted = text(event.ResourceProperties.restoredFromSnapshot);
-  if (accepted === NONE || wanted === accepted) return undefined;
-  if (text(event.ResourceProperties.replaceRestoredDatabase) === accepted) return undefined;
-  if (
-    wanted !== undefined &&
-    text(event.OldResourceProperties.replaceRestoredDatabase) === wanted
-  ) {
+export function refusal(
+  props: Record<string, unknown>,
+  databases: readonly string[],
+  restoredId: RestoredId,
+): string | undefined {
+  const wanted = text(props.databaseId);
+  if (wanted === undefined || databases.includes(wanted)) return undefined;
+  const restored = databases.filter((id) => id.startsWith(RESTORED_PREFIX));
+  if (restored.length === 0) return undefined;
+  const confirmed = text(props.replaceRestoredDatabase);
+  if (confirmed !== undefined && restored.every((id) => id.startsWith(restoredId(confirmed)))) {
     return undefined;
   }
+  const snapshot = text(props.restoredFromSnapshot);
   const replacement =
-    wanted === undefined
+    snapshot === undefined
       ? "an empty database"
-      : `the database restored from the snapshot "${wanted}"`;
+      : `a database restored from the snapshot "${snapshot}"`;
   return (
-    `The coworker's database was restored from the snapshot "${accepted}", and this deploy would replace it with ${replacement}, ` +
+    `The coworker's database was restored from a snapshot, and this deploy would replace it with ${replacement}, ` +
     "losing every row written since that restore (see docs/coworker-restore.md). " +
-    `Put coworker.restoreFromSnapshot back to "${accepted}", or, to replace that database, set coworker.replaceRestoredDatabase to "${accepted}" and deploy again.`
+    "Put coworker.restoreFromSnapshot back exactly as it was at that restore, or, to replace that database, " +
+    "set coworker.replaceRestoredDatabase to that text and deploy again."
   );
 }
 
 /**
- * The restore guard (NIC-1730), a custom resource the coworker's database depends on. It fails a
- * deploy that would replace a restored database, before CloudFormation builds the new one.
+ * The restore guard (NIC-1730), a custom resource the coworker's database depends on. Before a
+ * deploy builds a database, it reads which database instances the stack holds, and fails a deploy
+ * that would replace a restored one unless `replaceRestoredDatabase` confirms it.
  */
-export async function handler(
-  event: CloudFormationCustomResourceEvent,
-): Promise<{ PhysicalResourceId: string }> {
-  if (event.RequestType === "Delete") return { PhysicalResourceId: event.PhysicalResourceId };
-  const reason = refusal(event);
-  if (reason !== undefined) throw new Error(reason);
-  return { PhysicalResourceId: guardId(text(event.ResourceProperties.restoredFromSnapshot)) };
+export function createRestoreGuardHandler(deps: RestoreGuardDeps) {
+  return async (
+    event: CloudFormationCustomResourceEvent,
+  ): Promise<{ PhysicalResourceId: string }> => {
+    if (event.RequestType === "Delete") return { PhysicalResourceId: event.PhysicalResourceId };
+    const reason = refusal(
+      event.ResourceProperties,
+      await deps.databases(event.StackId),
+      deps.restoredId,
+    );
+    if (reason !== undefined) throw new Error(reason);
+    return { PhysicalResourceId: GUARD_ID };
+  };
 }
+
+/**
+ * The database instances in the stack now, whatever state they are in, except deleted ones. It
+ * lists every page: DescribeStackResources would stop at 100 resources.
+ */
+async function stackDatabases(client: CloudFormationClient, stackId: string): Promise<string[]> {
+  const ids: string[] = [];
+  for await (const page of paginateListStackResources({ client }, { StackName: stackId })) {
+    for (const r of page.StackResourceSummaries ?? []) {
+      if (r.ResourceType === "AWS::RDS::DBInstance" && r.ResourceStatus !== "DELETE_COMPLETE") {
+        ids.push(r.LogicalResourceId ?? "");
+      }
+    }
+  }
+  return ids;
+}
+
+/**
+ * The start of the logical id the coworker stack gives a database restored from `snapshot`; it
+ * copies `restoredDatabaseId` in infra/cdk/lib/coworker-stack.ts, and both tests pin one value.
+ */
+export function restoredDatabaseId(snapshot: string): string {
+  return `${RESTORED_PREFIX}${createHash("sha256").update(snapshot).digest("hex").slice(0, 8)}`;
+}
+
+/** The Lambda entry point. */
+export const handler = createRestoreGuardHandler({
+  databases: (stackId) => stackDatabases(new CloudFormationClient({}), stackId),
+  restoredId: restoredDatabaseId,
+});

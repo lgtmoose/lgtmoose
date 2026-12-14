@@ -156,7 +156,7 @@ export const coworkerSchema = z
       .min(1)
       .optional()
       .describe(
-        "Confirm replacing a database restored from a snapshot (NIC-1730): the text `restoreFromSnapshot` held at the last restore that went through, exactly as written. After a restore, a deploy that removes `restoreFromSnapshot` or changes it, even its case, would replace the restored database, losing every row written since; it refuses unless this names the snapshot being replaced. Set it to restore again from another snapshot or to start over empty, and leave it set or remove it afterwards. See docs/coworker-restore.md.",
+        "Confirm replacing a database restored from a snapshot (NIC-1730): the text `restoreFromSnapshot` held when the stack's current database was restored, exactly as written. After a restore, a deploy that removes `restoreFromSnapshot` or changes it, even its case, would replace the restored database, losing every row written since; it fails before building a new database unless this names the snapshot being replaced. Set it only to restore again from another snapshot or to start over empty, and remove it once that deploy has gone through. See docs/coworker-restore.md.",
       ),
   })
   .strict()
