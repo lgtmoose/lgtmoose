@@ -572,6 +572,14 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     `The GitHub App, ${SECRET_NAMES.githubApp} and ${SECRET_NAMES.githubWebhook} are kept. ${webhookNote}`,
     `${CLI} deploy starts again with a new, empty database.`,
   );
+  // A coworker deploy with restoreFromSnapshot set builds its database from that snapshot, rows and
+  // all, so the next deploy doesn't start the coworker empty (NIC-1790).
+  const snapshot = config.coworker.enabled ? config.coworker.restoreFromSnapshot : undefined;
+  if (snapshot !== undefined) {
+    lines.push(
+      `coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot ${snapshot}, with its rows, including those of people forgotten since it was taken, and pauses the coworker until an admin runs /coworker resume. For an empty one, remove restoreFromSnapshot and replaceRestoredDatabase first.`,
+    );
+  }
   const purgeNote =
     notSwitched.length === 0
       ? ""

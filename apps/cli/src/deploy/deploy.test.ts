@@ -842,6 +842,26 @@ describe("lgtmoose destroy", () => {
       expect(result.all).toContain("A restore's copies of the coworker's database are kept");
     });
 
+    it("says the next deploy restores the coworker while restoreFromSnapshot is set (NIC-1790)", async () => {
+      const restoring = {
+        ...bedrockConfig,
+        coworker: { ...coworker, restoreFromSnapshot: "coworker-before-incident" },
+      };
+      const h = harness({ config: restoring, coworkerStatus: "UPDATE_COMPLETE" });
+      const result = await run(runDestroy, ["--purge", "--yes"], h);
+      expect(result.exitCode).toBe(0);
+      expect(result.all).toContain(
+        "coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot coworker-before-incident",
+      );
+      expect(result.all).toContain("remove restoreFromSnapshot and replaceRestoredDatabase first");
+    });
+
+    it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
+      const h = harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" });
+      const result = await run(runDestroy, ["--yes"], h);
+      expect(result.all).not.toContain("restoreFromSnapshot is still set");
+    });
+
     it("switches both stacks to delete their data with --purge", async () => {
       const h = harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" });
       const result = await run(runDestroy, ["--purge", "--yes"], h);
