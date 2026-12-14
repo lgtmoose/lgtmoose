@@ -2339,6 +2339,8 @@ async function postRun(
     let closed: EarlierFinding[] = closedRecords.map((record) =>
       recordToEarlier(record, undefined, false),
     );
+    // The files the PR changes that head has (deleted ones left out), as the recheck reads them.
+    let changedAtHead: ReadonlySet<string> = new Set();
     if (records.length + closedRecords.length > 0) {
       // Which files the PR changes: names only, no patches or contents.
       const prDiff = await rawDiff(repo, prepared.mergeBase, pr.headSha);
@@ -2353,6 +2355,7 @@ async function postRun(
       // in the PR under some name nor at head under that name was renamed (by the PR since, or
       // by the base) or is gone: its commit's history says which.
       const paths = prPaths(changes);
+      changedAtHead = paths.atHead;
       const { changedBase } = paths;
       const known = prNames(changes);
       const prOnly = prOnlyNames(changes);
@@ -2397,7 +2400,9 @@ async function postRun(
     ({ outdated, reopened } = earlier);
     // Those whose cited line is gone (NIC-1124): outdated now, or by an earlier run and not
     // reopened. The decision gets them too: a money or security one at should-fix or above
-    // still counts there (NIC-1769), at the place it was raised.
+    // still counts there (NIC-1769), at the place it was raised. Not a new-side one on a file
+    // the PR no longer changes (reverted to the base, or deleted): the change it was about is
+    // gone, and the recheck never picks it, so nothing could close it but a person.
     const reopenedIds = new Set(reopened);
     const outdatedIds = new Set([
       ...outdated,
@@ -2406,7 +2411,10 @@ async function postRun(
       ),
     ]);
     const outdatedEntries = records
-      .filter((record) => outdatedIds.has(record.id))
+      .filter(
+        (record) =>
+          outdatedIds.has(record.id) && (record.side === "LEFT" || changedAtHead.has(record.path)),
+      )
       .map((record) => ({ ...recordToEarlier(record, undefined, false), id: record.id }));
     latest = await github.reader.pull(target);
     // Other reviewers' unresolved Critical, Major and bug comments on the files this review

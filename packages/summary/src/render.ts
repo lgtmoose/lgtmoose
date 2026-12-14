@@ -300,7 +300,7 @@ export function renderGuardedHeld(
       ? `The open money or security finding at ${shown.join(", ")} also holds approval until it's fixed or declined.`
       : `The open money or security findings at ${shown.join(", ")} also hold approval until they're fixed or declined.`;
   if (!findings.some((finding) => finding.outdated === true)) return sentence;
-  return `${sentence} An outdated one closes when a later review finds it fixed, or when someone resolves or declines its thread.`;
+  return `${sentence} An outdated one closes when a later review finds it fixed, or when someone resolves or declines it.`;
 }
 
 /** What each hold says in the review body (`renderHeld`). */

@@ -1200,7 +1200,7 @@ describe("renderGuardedHeld (NIC-1766)", () => {
 describe("renderGuardedHeld (NIC-1769)", () => {
   it("names an outdated finding as outdated, at the line it was raised on, and how it closes", () => {
     const closes =
-      " An outdated one closes when a later review finds it fixed, or when someone resolves or declines its thread.";
+      " An outdated one closes when a later review finds it fixed, or when someone resolves or declines it.";
     expect(
       renderGuardedHeld([{ path: "src/pay.ts", line: 12, side: "RIGHT", outdated: true }]),
     ).toBe(

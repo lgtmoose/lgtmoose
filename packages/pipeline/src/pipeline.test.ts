@@ -1787,7 +1787,7 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(report.decision.counts).toMatchObject({ should_fix: 1 });
     expect(report.summary).toContain("Loop skips the last item");
     expect(report.held).toBe(
-      "The open money or security finding at `src/total.ts:3` (outdated) also holds approval until it's fixed or declined. An outdated one closes when a later review finds it fixed, or when someone resolves or declines its thread.",
+      "The open money or security finding at `src/total.ts:3` (outdated) also holds approval until it's fixed or declined. An outdated one closes when a later review finds it fixed, or when someone resolves or declines it.",
     );
     // Its row says why it's still open, as an open one's does.
     const why = await finish([], {

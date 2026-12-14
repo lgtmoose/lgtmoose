@@ -9070,6 +9070,22 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect((await run(h, 3)).posted).toMatchObject({ event: "APPROVE" });
   });
 
+  it("stops holding approval for an outdated money finding once its file leaves the PR", async () => {
+    const { h, writes } = rechecking();
+    await run(h, 1, [finding({ rule_category: "money", severity: "should_fix" })]);
+    // The author puts the file back as the base has it: the PR no longer changes it, so the
+    // recheck never picks the finding, and nothing but a person could close it.
+    headSha = await commit(
+      { "src/total.ts": TOTAL, "src/other.ts": "export const rate = 6;\n" },
+      "revert the total",
+    );
+    const { manifest, posted } = await run(h, 2, [], []);
+    expect(manifest.recheck?.targets ?? []).toEqual([]);
+    expect(h.findings.rows).toMatchObject([{ status: "outdated" }]);
+    expect(posted).toMatchObject({ event: "APPROVE" });
+    expect(writes).toEqual([]);
+  });
+
   it("doesn't hold approval for an outdated should-fix finding in another category", async () => {
     const { h } = rechecking();
     const second = await outdatedBy(
