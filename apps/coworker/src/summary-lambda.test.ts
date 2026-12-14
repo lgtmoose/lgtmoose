@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 
+import { restorePausedBy } from "./pause/index.js";
 import {
   createSummaryHandler,
   WEEKLY_SUMMARY_HEADING,
@@ -19,7 +20,16 @@ const env = {
  * A pool that answers the spend report: this month $30 settled, with one channel and one person;
  * the month before (its query has `interval '1 day'`) $60 settled and $1.50 open, with one channel.
  */
-function deps(config: unknown, options: { post?: "fail"; chat?: string; asOf?: Date } = {}) {
+function deps(
+  config: unknown,
+  options: {
+    post?: "fail";
+    chat?: string;
+    asOf?: Date;
+    pausedBy?: string;
+    pauseRead?: "fail";
+  } = {},
+) {
   const queries: string[] = [];
   const posts: { token: string; method: string; body: Record<string, unknown> }[] = [];
   const reads: string[] = [];
@@ -37,6 +47,16 @@ function deps(config: unknown, options: { post?: "fail"; chat?: string; asOf?: D
       ({
         on: () => undefined,
         query: async (text: string) => {
+          // The pause check, which isn't a spend query.
+          if (text.includes("coworker_pauses")) {
+            if (options.pauseRead === "fail") throw new Error("connection terminated");
+            return {
+              rows:
+                options.pausedBy === undefined
+                  ? []
+                  : [{ paused_by: options.pausedBy, paused_at: now }],
+            };
+          }
           if (!text.includes("count(*)")) throw new Error(`unexpected query: ${text}`);
           queries.push(text);
           if (text.includes("interval '1 day'")) {
@@ -180,5 +200,46 @@ describe("createSummaryHandler in a month's first week (NIC-1645)", () => {
     expect(queries).toHaveLength(1);
     expect(posts[0]!.body.text as string).not.toContain("final spend");
     log.mockRestore();
+  });
+});
+
+describe("createSummaryHandler while the coworker is paused (NIC-1754)", () => {
+  it("posts nothing after a restore paused it, and never reads the spend or the chat secret", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { all, posts, reads, queries, ended } = deps(
+      { monthlyCapUsd: 100, alertChannel: "C0ALERTS" },
+      { pausedBy: restorePausedBy("coworker-before-incident") },
+    );
+    await expect(createSummaryHandler(all)()).resolves.toEqual({ posted: false });
+    expect(posts).toEqual([]);
+    expect(reads).toEqual(["arn:db"]);
+    expect(queries).toEqual([]);
+    expect(ended()).toBe(true);
+    expect(log).toHaveBeenCalledWith(
+      "coworker: skipped the weekly spend summary: a restore paused the coworker",
+      { pausedBy: "restore:coworker-before-incident" },
+    );
+    log.mockRestore();
+  });
+
+  it("still posts while a person paused it", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { all, posts } = deps(
+      { monthlyCapUsd: 100, alertChannel: "C0ALERTS" },
+      { pausedBy: "U-admin" },
+    );
+    await expect(createSummaryHandler(all)()).resolves.toEqual({ posted: true });
+    expect(posts).toHaveLength(1);
+    log.mockRestore();
+  });
+
+  it("fails the run, and closes its pool, when it can't read the pause", async () => {
+    const { all, posts, ended } = deps(
+      { monthlyCapUsd: 100, alertChannel: "C0ALERTS" },
+      { pauseRead: "fail" },
+    );
+    await expect(createSummaryHandler(all)()).rejects.toThrow("connection terminated");
+    expect(posts).toEqual([]);
+    expect(ended()).toBe(true);
   });
 });

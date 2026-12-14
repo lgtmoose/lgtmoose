@@ -14,4 +14,10 @@ export {
   type ChannelSeen,
   type ChannelVisibility,
 } from "./channels.js";
-export { createPauseSwitch, type PauseState, type PauseSwitch } from "./store.js";
+export {
+  createPauseSwitch,
+  isRestorePause,
+  restorePausedBy,
+  type PauseState,
+  type PauseSwitch,
+} from "./store.js";

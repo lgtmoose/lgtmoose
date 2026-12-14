@@ -3,6 +3,19 @@ import type pg from "pg";
 /** The scope that pauses the whole coworker. */
 const ALL = "all";
 
+/** The start of `pausedBy` when a restore deploy paused the coworker (NIC-1739). */
+const RESTORE_PAUSED_BY = "restore:";
+
+/** The `pausedBy` a restore deploy writes for the database restored from `snapshot`. */
+export function restorePausedBy(snapshot: string): string {
+  return `${RESTORE_PAUSED_BY}${snapshot}`;
+}
+
+/** Whether a restore deploy, not a person, paused the coworker. */
+export function isRestorePause(pausedBy: string): boolean {
+  return pausedBy.startsWith(RESTORE_PAUSED_BY);
+}
+
 /** Who paused the coworker, and when. */
 export interface PauseState {
   /** A Slack user id, or `restore:<snapshot>` after a restore (see `pauses.pausedBy`). */
