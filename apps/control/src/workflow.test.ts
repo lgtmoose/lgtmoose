@@ -9194,6 +9194,35 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(posted).toMatchObject({ event: "APPROVE" });
     });
 
+    // NIC-1785: a full review reads none of the outside file, as an incremental one doesn't.
+    it("lets a full review's recheck close it once the generated file is fixed", async () => {
+      const { h } = rechecking();
+      await raised(h);
+      await fixTypes();
+      const { manifest, posted } = await run(h, 2, [], fixedVerdict, FULL_REVIEW);
+      expect(manifest.recheck).toMatchObject({
+        mode: "full",
+        targets: [{ id: "F1", findingId: "f0" }],
+      });
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("keeps it open when a full review's recheck still finds it", async () => {
+      const { h } = rechecking();
+      await raised(h);
+      await fixTypes();
+      const { posted } = await run(
+        h,
+        2,
+        [],
+        [{ id: "F1", confirmed: true, reason: `${CLIENT} line 2 still uses Price.` }],
+        FULL_REVIEW,
+      );
+      expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+    });
+
     it("closes a claimed one when the generated file is fixed", async () => {
       const { h } = rechecking();
       await raised(h);

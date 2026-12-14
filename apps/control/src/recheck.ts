@@ -1682,6 +1682,9 @@ export function fixedByRecheck(
  * - `outdated`: the findings whose cited line head doesn't have (NIC-1124).
  * - `reviewed`: the files this review read; `unreviewed`: those it changed and didn't read (its
  *   batch failed, timed out or was capped, or the planner skipped the file).
+ * - `outside`: the findings outside the diff (NIC-1774, `isOutsideDiff`), by ID. No review reads
+ *   their file, so a full review counts them as an incremental one does (NIC-1785): the recheck
+ *   read their line at head and the diff of the file they name.
  */
 export function verdictCounts(context: {
   mode: RecheckMode;
@@ -1689,8 +1692,9 @@ export function verdictCounts(context: {
   outdated: ReadonlySet<string>;
   reviewed: ReadonlySet<string>;
   unreviewed: ReadonlySet<string>;
+  outside?: ReadonlySet<string>;
 }): (entry: RecheckEntry) => boolean {
-  const { mode, pathNow, outdated, reviewed, unreviewed } = context;
+  const { mode, pathNow, outdated, reviewed, unreviewed, outside } = context;
   return (entry) => {
     // A merged finding (NIC-1220): "not raised again" says nothing about a place whose file
     // changed and wasn't read.
@@ -1703,8 +1707,9 @@ export function verdictCounts(context: {
       return entry.outdated === true && outdated.has(entry.findingId) && reviewed.has(entry.path);
     }
     // A full review (NIC-1123) read every file it could: one it didn't read (skipped, failed,
-    // or not in the PR's change any more) says nothing about the finding.
-    if (mode === "full") return reviewed.has(path);
+    // or not in the PR's change any more) says nothing about the finding. One outside the diff
+    // is on a file no review reads (NIC-1785): it counts as on an incremental one.
+    if (mode === "full" && outside?.has(entry.findingId) !== true) return reviewed.has(path);
     // Changed and not read: "not raised again" says nothing there.
     if (unreviewed.has(path)) return false;
     // Moved since it was raised: the recheck read it by its old name, which head doesn't have,
