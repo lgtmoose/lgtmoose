@@ -96,7 +96,14 @@ To replace it, set a new password on the RDS instance, then write it into the da
    aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query "StackResourceSummaries[?ResourceType=='AWS::RDS::DBInstance' && !starts_with(ResourceStatus, 'DELETE_')].PhysicalResourceId" --output text
    ```
 
-   In the RDS console, modify that instance and set a new master password. Apply it immediately.
+   It should print one identifier, `<instance>` below. If it prints more than one, or `None`, a restore hasn't settled: settle it first, as [step 4 of the restore runbook](coworker-restore.md#4-let-cloudformation-delete-the-current-database) says. In the RDS console, modify `<instance>` and set a new master password. Apply it immediately.
 
-2. In Secrets Manager, open the secret that instance's `lgtmoose:credentials-secret` tag names, and change `password` to the new one. Leave the other keys as they are.
+2. Find the secret its `lgtmoose:credentials-secret` tag names:
+
+   ```bash
+   aws rds describe-db-instances --db-instance-identifier <instance> --query "DBInstances[0].TagList[?Key=='lgtmoose:credentials-secret'].Value" --output text
+   ```
+
+   In Secrets Manager, open that secret and change `password` to the new one. Leave the other keys as they are.
+
 3. Run step 4 for every function. Until then, a warm container can't open new connections.
