@@ -1,6 +1,7 @@
 import {
   FINDING_LIMITS,
   INJECTION_CATEGORY,
+  isMoneyOrSecurity,
   isProtectedCategory,
   severityRank,
   MAX_FINDINGS_PER_VERIFIER_RUN,
@@ -365,7 +366,8 @@ export function hunkExcerpt(
  * Applies verdicts to the findings they're for. Confirmed findings are kept. A lower
  * `adjusted_severity` is applied; a higher one is ignored. A blocking finding with no trace
  * (input, path, wrong result) is posted as should-fix. A protected finding, including
- * prompt_injection, is never dropped or lowered. A finding with no verdict is unverified.
+ * prompt_injection, is never dropped or lowered. A security finding is lowered no further than
+ * should-fix. A finding with no verdict is unverified.
  * The first verdict for an id counts; later ones and unknown ids are ignored.
  */
 export function applyVerdicts(
@@ -415,6 +417,9 @@ export function applyVerdicts(
           to: adjusted,
           reason: verdict.reason,
         });
+      } else if (adjusted === "nit" && isMoneyOrSecurity(finding.rule_category)) {
+        // A security finding goes no lower than should-fix: as a nit, the review could approve.
+        severity = "should_fix";
       } else {
         severity = adjusted;
       }
