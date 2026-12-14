@@ -334,6 +334,45 @@ describe("the router", () => {
     await screen.findByRole("heading", { name: "Repositories" });
     expect(nav.querySelector('a[href="/insights"]')?.textContent).toBe("Summary");
     expect(nav.querySelector('a[href="/insights/admin"]')?.textContent).toBe("Org Admin");
+
+    // Unsafe extension nav links fall back to "/" instead of emitting protocol-relative or backslash hrefs.
+    cleanup();
+    document.body.replaceChildren();
+    nav = document.createElement("nav");
+    account = document.createElement("div");
+    const unsafeMain = document.createElement("main");
+    document.body.append(nav, account, unsafeMain);
+    render(
+      <App
+        nav={nav}
+        account={account}
+        extensions={[
+          {
+            id: "ext-unsafe",
+            navItems: [
+              { id: "bad-hash", label: "BadHash", href: "#//evil.com", requiresOwner: false },
+              { id: "bad-slash", label: "BadSlash", href: "///", requiresOwner: false },
+            ],
+            matchesRoute: () => false,
+            loadPage: async () => <p>noop</p>,
+          },
+        ]}
+      />,
+      { container: unsafeMain },
+    );
+    await screen.findByRole("heading", { name: "Repositories" });
+    expect(nav.querySelector('a[href="//evil.com"]')).toBeNull();
+    expect(nav.querySelector('a[href="///"]')).toBeNull();
+    expect(
+      Array.from(nav.querySelectorAll("a"))
+        .filter((a) => a.textContent === "BadHash")[0]
+        ?.getAttribute("href"),
+    ).toBe("/");
+    expect(
+      Array.from(nav.querySelectorAll("a"))
+        .filter((a) => a.textContent === "BadSlash")[0]
+        ?.getAttribute("href"),
+    ).toBe("/");
   });
 
   it("renders Organization switcher for multi-tenant users and reloads active tenant role and data on switch (NIC-1556)", async () => {

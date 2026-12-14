@@ -46,25 +46,32 @@ function pullNumber(value: string | null): number | undefined {
   return number <= MAX_PR_NUMBER ? number : undefined;
 }
 
-export const DASHBOARD_SPA_ROUTES = [
-  "/welcome",
-  "/repos",
-  "/findings",
-  "/runs",
-  "/learnings",
-  "/bootstrap",
-  "/usage",
-  "/acceptance",
-  "/contributors",
-  "/settings",
-  "/signed-out",
-] as const;
+function hasControlOrUnsafeLead(path: string): boolean {
+  if (!path.startsWith("/") || path.startsWith("//") || path.startsWith("/\\")) return true;
+  if (path.length > 1 && path.charCodeAt(1) <= 32) return true;
+  for (let i = 0; i < path.length; i += 1) {
+    const code = path.charCodeAt(i);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+/** Validates a root-relative path without protocol-relative (`//`), backslash, or control prefixes. */
+export function safeRootPath(candidate: string): string | undefined {
+  if (hasControlOrUnsafeLead(candidate)) return undefined;
+  try {
+    return new URL(candidate, "https://dashboard.invalid").origin === "https://dashboard.invalid"
+      ? candidate
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Extracts a root-relative path from a legacy `#/...` dashboard hash, leaving fragment anchors untouched. */
 export function legacyHashToPath(hash: string): string | undefined {
   if (!hash.startsWith("#/")) return undefined;
-  const path = hash.slice(1);
-  return path.startsWith("//") || path.startsWith("/\\") ? undefined : path;
+  return safeRootPath(hash.slice(1));
 }
 
 /** GitHub OAuth sign-in URL preserving `/welcome` continuity when starting from the onboarding route. */

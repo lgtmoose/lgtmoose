@@ -17,7 +17,7 @@ import {
   type DashboardExtensionRoute,
   type DashboardNavItem,
 } from "./extensions.js";
-import { legacyHashToPath, parseRoute, signInHref, type Route } from "./format.js";
+import { legacyHashToPath, parseRoute, safeRootPath, signInHref, type Route } from "./format.js";
 import { PageProvider, type PageControls } from "./page.js";
 import type { ByoAlert, Me } from "./types.js";
 import { Button } from "./ui/kit.js";
@@ -115,12 +115,9 @@ async function loadPage(
 }
 
 function extensionNavHref(rawHref: string, fallbackPathname: string): string {
-  const legacy = legacyHashToPath(rawHref);
-  if (legacy !== undefined) return legacy;
-  if (rawHref.startsWith("/") && !rawHref.startsWith("//") && !rawHref.startsWith("/\\")) {
-    return rawHref;
-  }
-  return fallbackPathname;
+  return (
+    legacyHashToPath(rawHref) ?? safeRootPath(rawHref) ?? safeRootPath(fallbackPathname) ?? "/"
+  );
 }
 
 /**

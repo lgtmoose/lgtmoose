@@ -40,6 +40,7 @@ import {
   reviewCommentUrl,
   routePath,
   runProvidersLabel,
+  safeRootPath,
   listValue,
   settingSource,
   settingValue,
@@ -70,6 +71,14 @@ describe("routes", () => {
     expect(legacyHashToPath("")).toBeUndefined();
     expect(legacyHashToPath("#//evil.com")).toBeUndefined();
     expect(legacyHashToPath("#/\\evil.com")).toBeUndefined();
+    expect(legacyHashToPath("#///evil.com")).toBeUndefined();
+    expect(legacyHashToPath("#/\t/evil.com")).toBeUndefined();
+    expect(safeRootPath("/welcome?x=1")).toBe("/welcome?x=1");
+    expect(safeRootPath("//evil.com")).toBeUndefined();
+    expect(safeRootPath("///")).toBeUndefined();
+    expect(safeRootPath("/\\evil.com")).toBeUndefined();
+    expect(safeRootPath("/\t/evil.com")).toBeUndefined();
+    expect(safeRootPath("https://evil.com")).toBeUndefined();
     expect(signInHref("/welcome")).toBe("/api/auth/login?next=%2Fwelcome");
     expect(signInHref("#/welcome")).toBe("/api/auth/login?next=%2Fwelcome");
     expect(signInHref("/")).toBe("/api/auth/login");

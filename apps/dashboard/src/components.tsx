@@ -9,7 +9,7 @@ import { usePage } from "./page.js";
 import type { PriceWarning } from "./types.js";
 
 /** Only https: or same-page links; nothing that could run script. */
-const SAFE_HREF = /^(https:\/\/|#|\/)/;
+const SAFE_HREF = /^(https:\/\/|#|\/(?![\s/\\]))/;
 
 /** A link, without its `href` when that isn't an https: or same-page one. */
 export function A({
