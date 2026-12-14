@@ -84,10 +84,11 @@ const defaultDeps: MigrateDeps = {
  * database is replaced. Deleting the resource leaves the database alone. A failure fails the
  * deploy, before the worker that needs the tables changes.
  *
- * A database restored from a snapshot (`restoredFromSnapshot` is set and the database isn't the
- * one this resource's last run used) is paused once migrated, before any function moves to it
- * (NIC-1739): it holds the snapshot's pause state, usually none, and rows forgotten since. The
- * pause is the same one `/coworker pause` sets, so an admin lifts it with `/coworker resume`.
+ * A database restored from a snapshot (`restoredFromSnapshot` is set and the database endpoint
+ * differs from the one in this resource's previous properties) is paused once migrated, before
+ * any function moves to it (NIC-1739): it holds the snapshot's pause state, usually none, and rows
+ * forgotten since. The pause is the same one `/coworker pause` sets, so an admin lifts it with
+ * `/coworker resume`.
  *
  * A Create counts as a new database, as it is on a first deploy or after the coworker's stack was
  * deleted, by `lgtmoose destroy` or by hand. Renaming or moving this resource also makes a
