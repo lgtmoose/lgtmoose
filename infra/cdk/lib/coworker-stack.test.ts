@@ -578,6 +578,21 @@ describe("the coworker stack", () => {
     }
   });
 
+  it("keeps the providers' framework logs a month outside the lean profile (NIC-1773)", () => {
+    const config = parseDeployConfig({
+      ...EXAMPLE_CONFIG,
+      profile: "standard",
+      alarms: { email: "alarms@example.com" },
+      coworker: { enabled: true, model: MODEL },
+    });
+    const template = Template.fromStack(buildApp(config, appWithoutBundling()).coworker!);
+    const groups = template.findResources("AWS::Logs::LogGroup");
+    for (const name of ["MigrateProviderLogs", "RestoreGuardProviderLogs"]) {
+      const group = Object.entries(groups).find(([key]) => key.startsWith(name));
+      expect(group?.[1].Properties.RetentionInDays, name).toBe(30);
+    }
+  }, 120_000);
+
   it("alarms on errors, 5xx answers and a backlog of wake-ups (NIC-1663)", () => {
     const template = Template.fromStack(on.coworker!);
     const alarms = Object.values(template.findResources("AWS::CloudWatch::Alarm")).map(
