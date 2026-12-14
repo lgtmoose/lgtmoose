@@ -1,4 +1,4 @@
 ---
 ---
 
-The coworker's privacy page says `destroy --purge` leaves a restore's copies.
+The coworker's privacy page says `lgtmoose destroy` doesn't remove the coworker's database yet, and that a restore's copies stay.
