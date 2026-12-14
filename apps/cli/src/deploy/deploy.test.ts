@@ -832,7 +832,7 @@ describe("lgtmoose destroy", () => {
       expect(h.calls).toEqual(["unprotect", "unprotect", "destroy", "webhook"]);
       expect(h.protection).toEqual(["lgtmoose-db-1:false", "coworker-db-1:false"]);
       expect(result.all).toContain("the coworker's) are kept as final snapshots");
-      expect(result.all).toContain("final snapshot of the coworker's database coworker-db-1");
+      expect(result.all).toContain("the coworker's database may be kept as a final snapshot");
       expect(result.all).toContain("A restore's copies of the coworker's database are kept");
     });
 
@@ -883,7 +883,7 @@ describe("lgtmoose destroy", () => {
       expect(result.exitCode).toBe(0);
       expect(h.calls).toEqual(["unprotect", "unprotect", "deploy", "destroy", "webhook"]);
       expect(result.all).toContain(`${STACK_NAMES.coworker} is DELETE_FAILED`);
-      expect(result.all).toContain("final snapshot of the coworker's database coworker-db-1");
+      expect(result.all).toContain("the coworker's database may be kept as a final snapshot");
       expect(result.all).not.toContain("final snapshot of database lgtmoose-db-1");
     });
 
@@ -908,12 +908,12 @@ describe("lgtmoose destroy", () => {
     expect(result.stderr).not.toContain("Switched");
   });
 
-  it("still switches a stack back when it can't read it after a failure", async () => {
+  it("doesn't redeploy a stack it can't read after a failure, and says it may delete its data", async () => {
     const h = harness({ failDestroy: true, describeFailsAfterDestroy: true });
     const result = await run(runDestroy, ["--purge", "--yes"], h);
     expect(result.exitCode).toBe(1);
-    expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "deploy", "protect"]);
-    expect(result.stderr).toContain("Switched the Data stack back to keeping its data");
+    expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "protect"]);
+    expect(result.stderr).toContain(`Couldn't read ${STACK_NAMES.data} to switch it back`);
   });
 
   it("says a stack it can't update after a failure may still delete its data", async () => {

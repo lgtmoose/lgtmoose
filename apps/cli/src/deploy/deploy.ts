@@ -375,7 +375,8 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     kept =
       `${databases}, ${withCoworker ? "their secrets" : "its secret"} and the artifact bucket ` +
       `will be deleted for good. First ${switched} redeployed from this checkout, to change ` +
-      "what deletion keeps. Postgres logs in CloudWatch expire on their own retention schedule.";
+      "what deletion keeps; a stack CloudFormation can't update keeps its data, and destroy " +
+      "says so at the end. Postgres logs in CloudWatch expire on their own retention schedule.";
   } else {
     kept = `${databases} ${withCoworker ? "are kept as final snapshots" : "is kept as a final snapshot"}, and the artifact bucket is kept.`;
   }
@@ -472,7 +473,13 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
         notes.push(`${target.stack} was already deleted.`);
         continue;
       }
-      if (now !== "unknown" && !isUpdatable(now.status)) {
+      if (now === "unknown") {
+        notes.push(
+          `Couldn't read ${target.stack} to switch it back: if it still exists, it may be set to delete its data, with no snapshot. Run ${CLI} deploy before anything deletes it.`,
+        );
+        continue;
+      }
+      if (!isUpdatable(now.status)) {
         notes.push(
           `${target.stack} is ${now.status}, so it couldn't be switched back: it may still be set to delete its data, with no snapshot.`,
         );
@@ -529,12 +536,12 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   }
   const bucket = outputs[STACK_OUTPUTS.data.artifactBucketName];
   if (keptData && bucket) keptLines.push(`  artifact bucket: ${bucket}`);
-  if (keptCoworker) {
-    for (const id of coworkerDatabaseIds.filter((id) => found.has(id))) {
-      keptLines.push(
-        `  final snapshot of the coworker's database ${id}, and the secret that unlocks it`,
-      );
-    }
+  // Destroy can't tell what a stack it didn't switch kept: an earlier run may have deleted the
+  // database already, or switched the stack to delete its data. So it only says where to look.
+  if (coworker !== undefined && keptCoworker) {
+    keptLines.push(
+      "  the coworker's database may be kept as a final snapshot, with the secret that unlocks it: check the RDS console's Snapshots and Secrets Manager",
+    );
   }
   if (keptLines.length > 0) lines.push("Kept:", ...keptLines);
   if (coworker !== undefined) {
