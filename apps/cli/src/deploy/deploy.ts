@@ -86,12 +86,14 @@ Options:
 
 export const DESTROY_HELP = `Usage: lgtmoose destroy [--purge] [--yes]
 
-Deletes the LGTMoose stacks. By default the database is kept as a final snapshot, with the
-secret that unlocks it, and the artifact bucket is kept. The GitHub App and its secrets stay.
+Deletes the LGTMoose stacks, the coworker's too. By default each database is kept as a final
+snapshot, with the secret that unlocks it, and the artifact bucket is kept. The GitHub App and
+its secrets stay, and so do a restore's copies of the coworker's database.
 
 Options:
-  --purge  Also delete the database without a snapshot, its secret and the bucket. Redeploys
-           the Data stack from this checkout first; CloudWatch logs expire on their own
+  --purge  Also delete the databases without a snapshot, their secrets and the bucket. Redeploys
+           the Data and coworker stacks from this checkout first; CloudWatch logs expire on
+           their own
   --yes    Don't ask for confirmation
   -h, --help
 `;
@@ -340,13 +342,44 @@ To upgrade later: git pull && ${CLI} deploy
 `;
 }
 
+/** A stack destroy switches to deleting its data before `cdk destroy --all`. */
+interface PurgeTarget {
+  stack: string;
+  /** What the stack is called in messages. */
+  label: string;
+}
+
 async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps): Promise<string> {
   const config = await loadConfig(deps);
-  const kept = flags.purge
-    ? "The database, its secret and the artifact bucket will be deleted for good. First the " +
-      "Data stack is redeployed from this checkout, to change what deletion keeps. Postgres " +
-      "logs in CloudWatch expire on their own retention schedule."
-    : "The database is kept as a final snapshot, and the artifact bucket is kept.";
+  const stacks = deps.stacks(config.region);
+  // The coworker's stack depends on no other stack, so `cdk destroy --all` can reach it after the
+  // Data stack is gone. Its database must be unprotected (and, with --purge, switched) first, and
+  // that needs the stack in the app: one left from before `coworker.enabled` was turned off isn't.
+  const coworker = await stacks.describe(STACK_NAMES.coworker);
+  if (coworker !== undefined && !config.coworker.enabled) {
+    throw new Error(
+      `${STACK_NAMES.coworker} is still deployed in ${config.region}, but coworker.enabled is off, ` +
+        `so ${CLI} destroy can't delete it and would leave its database. Turn coworker.enabled ` +
+        `back on and run ${CLI} destroy again, or delete ${STACK_NAMES.coworker} and its database ` +
+        `yourself first. Nothing was deleted.`,
+    );
+  }
+  const withCoworker = coworker !== undefined;
+  const databases = withCoworker
+    ? "The databases (the reviewer's and the coworker's)"
+    : "The database";
+  let kept: string;
+  if (flags.purge) {
+    const switched = withCoworker
+      ? `the Data and ${STACK_NAMES.coworker} stacks are`
+      : "the Data stack is";
+    kept =
+      `${databases}, ${withCoworker ? "their secrets" : "its secret"} and the artifact bucket ` +
+      `will be deleted for good. First ${switched} redeployed from this checkout, to change ` +
+      "what deletion keeps. Postgres logs in CloudWatch expire on their own retention schedule.";
+  } else {
+    kept = `${databases} ${withCoworker ? "are kept as final snapshots" : "is kept as a final snapshot"}, and the artifact bucket is kept.`;
+  }
   deps.out(`This deletes the LGTMoose stacks in ${config.region}. ${kept}\n`);
   if (!flags.yes) {
     const go = await deps.prompter.confirm({
@@ -360,10 +393,9 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   const context: Record<string, string> = { [CDK_CONTEXT.allowDatabaseDeletion]: "true" };
   if (flags.purge) context[CDK_CONTEXT.purge] = "true";
 
-  // RDS refuses to delete a protected database, which would leave the Data stack in
-  // DELETE_FAILED. Turn protection off straight through RDS: it works whatever state the stack
-  // is in (DELETE_FAILED after an earlier attempt, say) and applies nothing from this checkout.
-  const stacks = deps.stacks(config.region);
+  // RDS refuses to delete a protected database, which would leave the stack in DELETE_FAILED.
+  // Turn protection off straight through RDS: it works whatever state the stack is in
+  // (DELETE_FAILED after an earlier attempt, say) and applies nothing from this checkout.
   const data = await stacks.describe(STACK_NAMES.data);
   const outputs = data?.outputs ?? {};
   // A create that failed and couldn't roll back (the protected database blocks it) leaves the
@@ -373,58 +405,85 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     (data === undefined
       ? undefined
       : (await stacks.physicalIds(STACK_NAMES.data, "AWS::RDS::DBInstance"))[0]);
+  const coworkerDatabaseIds =
+    coworker === undefined
+      ? []
+      : await stacks.physicalIds(STACK_NAMES.coworker, "AWS::RDS::DBInstance");
+  const databaseIds = [
+    ...(data !== undefined && databaseId !== undefined ? [databaseId] : []),
+    ...coworkerDatabaseIds,
+  ];
+  const purgeTargets: (PurgeTarget & { status: string })[] = [];
+  if (data !== undefined)
+    purgeTargets.push({ stack: STACK_NAMES.data, label: "the Data stack", status: data.status });
+  if (coworker !== undefined) {
+    purgeTargets.push({
+      stack: STACK_NAMES.coworker,
+      label: `${STACK_NAMES.coworker}`,
+      status: coworker.status,
+    });
+  }
+
   const database = deps.database(config.region);
-  let databaseFound = false;
-  let protectionTouched = false;
-  let purgeDeployed = false;
-  let purgeNote = "";
+  const found = new Set<string>();
+  const protectionTouched: string[] = [];
+  const purgeDeployed: PurgeTarget[] = [];
+  const notSwitched: string[] = [];
   try {
-    if (data !== undefined && databaseId !== undefined) {
-      deps.out("Turning off the database's deletion protection…\n");
-      // Set first: a failure partway through (after the modify) must still be undone.
-      protectionTouched = true;
-      databaseFound = (await database.setDeletionProtection(databaseId, false)) === "done";
+    for (const id of databaseIds) {
+      deps.out(`Turning off deletion protection on database ${id}…\n`);
+      // Record first: a failure partway through (after the modify) must still be undone.
+      protectionTouched.push(id);
+      if ((await database.setDeletionProtection(id, false)) === "done") found.add(id);
     }
-    if (flags.purge && data !== undefined) {
-      if (isUpdatable(data.status)) {
+    if (flags.purge) {
+      for (const target of purgeTargets) {
+        if (!isUpdatable(target.status)) {
+          notSwitched.push(
+            `${target.stack} is ${target.status}, so it couldn't be switched to delete its data.`,
+          );
+          continue;
+        }
         // Changing what deletion keeps needs a stack update.
-        deps.out("Switching the Data stack to delete its data…\n");
+        deps.out(`Switching ${target.label} to delete its data…\n`);
         await cdk.deploy({
-          stacks: [STACK_NAMES.data],
+          stacks: [target.stack],
           exclusively: true,
           askToApprove: false,
           context,
         });
-        purgeDeployed = true;
-      } else {
-        purgeNote = `\n${STACK_NAMES.data} is ${data.status}, so it couldn't be switched to delete its data. Anything listed as kept must be deleted by hand.\n`;
+        purgeDeployed.push(target);
       }
     }
     await cdk.destroyAll(context);
   } catch (error) {
-    // Leave what's still there as it was: a stack that keeps its data, a protected database.
+    // Leave what's still there as it was: stacks that keep their data, protected databases.
     const message = errorMessage(error);
     const notes: string[] = [];
-    if (purgeDeployed) {
+    for (const target of purgeDeployed) {
+      // Redeploying a stack that destroy already deleted would create a new, empty one.
+      const now = await stacks.describe(target.stack).catch(() => undefined);
+      if (now === undefined || now.status === "DELETE_COMPLETE") {
+        notes.push(`${target.stack} was already deleted.`);
+        continue;
+      }
       notes.push(
-        await cdk
-          .deploy({ stacks: [STACK_NAMES.data], exclusively: true, askToApprove: false })
-          .then(
-            () => "Switched the Data stack back to keeping its data.",
-            (restoreError: unknown) =>
-              `The Data stack is still set to delete its data, with no snapshot (${errorMessage(restoreError)}). Run ${CLI} deploy before anything deletes it.`,
-          ),
+        await cdk.deploy({ stacks: [target.stack], exclusively: true, askToApprove: false }).then(
+          () => `Switched ${target.label} back to keeping its data.`,
+          (restoreError: unknown) =>
+            `${target.stack} is still set to delete its data, with no snapshot (${errorMessage(restoreError)}). Run ${CLI} deploy before anything deletes it.`,
+        ),
       );
     }
-    if (protectionTouched && databaseId !== undefined) {
+    for (const id of protectionTouched) {
       notes.push(
-        await database.setDeletionProtection(databaseId, true).then(
+        await database.setDeletionProtection(id, true).then(
           (result) =>
             result === "done"
-              ? "Turned the database's deletion protection back on."
-              : `Database ${databaseId} is already gone or being deleted.`,
+              ? `Turned deletion protection back on for database ${id}.`
+              : `Database ${id} is already gone or being deleted.`,
           (restoreError: unknown) =>
-            `Deletion protection is still off on ${databaseId} (${errorMessage(restoreError)}); run ${CLI} deploy or turn it on in the RDS console.`,
+            `Deletion protection is still off on ${id} (${errorMessage(restoreError)}); run ${CLI} deploy or turn it on in the RDS console.`,
         ),
       );
     }
@@ -443,22 +502,43 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     webhookNote = `Couldn't reset the App's webhook URL (${message}). GitHub will keep trying the old one until the next deploy.`;
   }
 
+  const switched = new Set(purgeDeployed.map((target) => target.stack));
+  const keptData = !switched.has(STACK_NAMES.data);
+  const keptCoworker = !switched.has(STACK_NAMES.coworker);
   const lines = ["", `Deleted the LGTMoose stacks in ${config.region}.`];
-  if (!flags.purge || purgeNote) {
-    const kept: string[] = [];
-    if (databaseFound && databaseId !== undefined) {
-      kept.push(`  final snapshot of database ${databaseId} (in the RDS console under Snapshots)`);
+  const keptLines: string[] = [];
+  if (keptData) {
+    if (databaseId !== undefined && found.has(databaseId)) {
+      keptLines.push(
+        `  final snapshot of database ${databaseId} (in the RDS console under Snapshots)`,
+      );
     }
     const secretArn = outputs[STACK_OUTPUTS.data.databaseSecretArn];
-    const bucket = outputs[STACK_OUTPUTS.data.artifactBucketName];
-    if (secretArn) kept.push(`  database credentials: ${secretArn}`);
-    if (bucket) kept.push(`  artifact bucket: ${bucket}`);
-    if (kept.length > 0) lines.push("Kept:", ...kept);
+    if (secretArn) keptLines.push(`  database credentials: ${secretArn}`);
+  }
+  const bucket = outputs[STACK_OUTPUTS.data.artifactBucketName];
+  if (keptData && bucket) keptLines.push(`  artifact bucket: ${bucket}`);
+  if (keptCoworker) {
+    for (const id of coworkerDatabaseIds.filter((id) => found.has(id))) {
+      keptLines.push(
+        `  final snapshot of the coworker's database ${id}, and the secret that unlocks it`,
+      );
+    }
+  }
+  if (keptLines.length > 0) lines.push("Kept:", ...keptLines);
+  if (coworker !== undefined) {
+    lines.push(
+      "A restore's copies of the coworker's database are kept: see docs/coworker-restore.md, After the restore.",
+    );
   }
   lines.push(
     `The GitHub App, ${SECRET_NAMES.githubApp} and ${SECRET_NAMES.githubWebhook} are kept. ${webhookNote}`,
     `${CLI} deploy starts again with a new, empty database.`,
   );
+  const purgeNote =
+    notSwitched.length === 0
+      ? ""
+      : `\n${notSwitched.join(" ")} Anything listed as kept must be deleted by hand.\n`;
   return `${lines.join("\n")}\n${purgeNote}`;
 }
 
