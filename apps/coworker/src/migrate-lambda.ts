@@ -6,7 +6,12 @@ import type {
 } from "aws-lambda";
 import pg from "pg";
 
-import { DATABASE_CONNECT_TIMEOUT_MS, DATABASE_QUERY_TIMEOUT_MS } from "./deployed.js";
+import {
+  CLIENT_QUERY_GRACE_MS,
+  DATABASE_CONNECT_TIMEOUT_MS,
+  DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS,
+  DATABASE_QUERY_TIMEOUT_MS,
+} from "./deployed.js";
 import { createPauseSwitch } from "./pause/store.js";
 import { runMigrations } from "./queue/migrate.js";
 
@@ -49,7 +54,8 @@ export async function pauseDatabase(
     max: 1,
     connectionTimeoutMillis: DATABASE_CONNECT_TIMEOUT_MS,
     statement_timeout: DATABASE_QUERY_TIMEOUT_MS,
-    query_timeout: DATABASE_QUERY_TIMEOUT_MS + 1000,
+    query_timeout: DATABASE_QUERY_TIMEOUT_MS + CLIENT_QUERY_GRACE_MS,
+    idle_in_transaction_session_timeout: DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS,
   });
   // An idle client that drops would otherwise crash the function after the pause is written.
   pool.on("error", (error) => console.warn("coworker: pause connection error", error.message));

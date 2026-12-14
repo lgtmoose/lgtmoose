@@ -35,7 +35,7 @@ export const DATABASE_QUERY_TIMEOUT_MS = 5000;
  * How much longer the client waits than the server's statement limit before it gives up on its
  * own, for a server that stopped answering.
  */
-const CLIENT_QUERY_GRACE_MS = 1000;
+export const CLIENT_QUERY_GRACE_MS = 1000;
 /**
  * How long a connection may sit idle inside a transaction before the server ends it (NIC-1656).
  * The coworker's transactions send their statements back to back, so only a client that is gone
