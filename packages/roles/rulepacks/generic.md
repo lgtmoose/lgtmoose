@@ -93,7 +93,7 @@ rules:
   - id: unchecked-vendor-call
     category: correctness
     severity: nit
-    rule: A new or changed call to a third-party API, such as a payment provider or a partner's REST API, when the repository has nothing for that API to check it against (no docs, spec, SDK types or fixtures). The finding lists what the call assumes, such as the endpoint, method, field names, formats and units, auth and how the vendor's errors come back, and asks the author to confirm them against the vendor's docs or add a fixture. One finding per API, not per call. Calls to the repository's own services and packages are not third-party.
+    rule: A new or changed call to a third-party API, such as a payment provider or a partner's REST API, when the repository has nothing for that API to check it against (no docs, spec, SDK types or fixtures). The finding lists what the call assumes, such as the endpoint, method, field names, formats and units, auth and how the vendor's errors come back, and asks the author to confirm them against the vendor's docs or add a fixture. A call through an SDK package the repository depends on (listed in package.json or another manifest) counts as having SDK types; the rule targets raw HTTP calls and untyped calls. One finding per API, not per call. Calls to the repository's own services and packages are not third-party.
     example: |
       await fetch(`${carrierUrl}/v2/shipments`, { method: "POST", body: JSON.stringify({ weight: grams }) }); // nothing in the repo shows the carrier's API
   - id: injection
