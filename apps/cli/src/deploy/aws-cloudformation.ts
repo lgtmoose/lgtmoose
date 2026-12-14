@@ -1,7 +1,7 @@
 import {
   CloudFormationClient,
-  DescribeStackResourcesCommand,
   DescribeStacksCommand,
+  ListStackResourcesCommand,
 } from "@aws-sdk/client-cloudformation";
 import { awsError } from "../aws-errors.js";
 
@@ -23,7 +23,7 @@ export interface StackLookup {
 }
 
 export interface CloudFormationSender {
-  send(command: DescribeStacksCommand | DescribeStackResourcesCommand): Promise<{
+  send(command: DescribeStacksCommand | ListStackResourcesCommand): Promise<{
     Stacks?:
       | {
           StackStatus?: string | undefined;
@@ -31,8 +31,14 @@ export interface CloudFormationSender {
             { OutputKey?: string | undefined; OutputValue?: string | undefined }[] | undefined;
         }[]
       | undefined;
-    StackResources?:
-      { ResourceType?: string | undefined; PhysicalResourceId?: string | undefined }[] | undefined;
+    StackResourceSummaries?:
+      | {
+          ResourceType?: string | undefined;
+          PhysicalResourceId?: string | undefined;
+          ResourceStatus?: string | undefined;
+        }[]
+      | undefined;
+    NextToken?: string | undefined;
   }>;
 }
 
@@ -56,13 +62,28 @@ export function cloudFormationLookup(client: CloudFormationSender, region: strin
       }
     },
     async physicalIds(stackName, resourceType) {
+      // ListStackResources pages; DescribeStackResources stops at 100 resources, and the
+      // coworker's stack has more.
+      const ids: string[] = [];
       try {
-        const output = await client.send(
-          new DescribeStackResourcesCommand({ StackName: stackName }),
-        );
-        return (output.StackResources ?? [])
-          .filter((resource) => resource.ResourceType === resourceType)
-          .flatMap((resource) => resource.PhysicalResourceId ?? []);
+        let token: string | undefined;
+        do {
+          const output = await client.send(
+            new ListStackResourcesCommand({ StackName: stackName, NextToken: token }),
+          );
+          for (const resource of output.StackResourceSummaries ?? []) {
+            // One the stack already deleted is gone. One that failed to delete is still there.
+            if (
+              resource.ResourceType === resourceType &&
+              resource.ResourceStatus !== "DELETE_COMPLETE" &&
+              resource.PhysicalResourceId !== undefined
+            ) {
+              ids.push(resource.PhysicalResourceId);
+            }
+          }
+          token = output.NextToken;
+        } while (token !== undefined);
+        return ids;
       } catch (error) {
         if (error instanceof Error && /does not exist/.test(error.message)) return [];
         throw awsError("CloudFormation", region, stackName, error);

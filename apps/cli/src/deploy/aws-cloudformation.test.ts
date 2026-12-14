@@ -38,23 +38,47 @@ describe("cloudFormationLookup", () => {
 });
 
 describe("physicalIds", () => {
-  it("returns the ids of one resource type, and nothing for a missing stack", async () => {
+  it("returns the ids of one resource type across pages, and nothing for a missing stack", async () => {
+    const tokens: (string | undefined)[] = [];
     const lookup = cloudFormationLookup(
       {
-        send: () =>
-          Promise.resolve({
-            StackResources: [
-              { ResourceType: "AWS::RDS::DBInstance", PhysicalResourceId: "db-1" },
-              { ResourceType: "AWS::S3::Bucket", PhysicalResourceId: "bucket-1" },
-              { ResourceType: "AWS::RDS::DBInstance" },
-            ],
-          }),
+        send: (command) => {
+          const token = (command.input as { NextToken?: string }).NextToken;
+          tokens.push(token);
+          return Promise.resolve(
+            token === undefined
+              ? {
+                  StackResourceSummaries: [
+                    { ResourceType: "AWS::RDS::DBInstance", PhysicalResourceId: "db-1" },
+                    { ResourceType: "AWS::S3::Bucket", PhysicalResourceId: "bucket-1" },
+                    { ResourceType: "AWS::RDS::DBInstance" },
+                  ],
+                  NextToken: "page-2",
+                }
+              : {
+                  StackResourceSummaries: [
+                    {
+                      ResourceType: "AWS::RDS::DBInstance",
+                      PhysicalResourceId: "db-old",
+                      ResourceStatus: "DELETE_COMPLETE",
+                    },
+                    {
+                      ResourceType: "AWS::RDS::DBInstance",
+                      PhysicalResourceId: "db-2",
+                      ResourceStatus: "DELETE_FAILED",
+                    },
+                  ],
+                },
+          );
+        },
       },
       "us-east-1",
     );
     await expect(lookup.physicalIds("Lgtmoose-Data", "AWS::RDS::DBInstance")).resolves.toEqual([
       "db-1",
+      "db-2",
     ]);
+    expect(tokens).toEqual([undefined, "page-2"]);
     const missing = cloudFormationLookup(
       { send: () => Promise.reject(new Error("Stack with id Lgtmoose-Data does not exist")) },
       "us-east-1",

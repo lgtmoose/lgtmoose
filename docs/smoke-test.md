@@ -86,7 +86,7 @@ pnpm lgtmoose deploy
 You can stop that deploy once bootstrapping is done. Then give the role only these:
 
 - `sts:AssumeRole` on `arn:aws:iam::ACCOUNT_ID:role/cdk-*`, the bootstrap's deploy, publishing and lookup roles;
-- `cloudformation:DescribeStacks`, `DescribeStackResources`, `ListStacks` and `DescribeStackEvents`;
+- `cloudformation:DescribeStacks`, `ListStackResources`, `ListStacks` and `DescribeStackEvents`;
 - `secretsmanager:GetSecretValue`, `DescribeSecret` and `ListSecrets` on `lgtmoose/*`, plus `DeleteSecret` for `--purge`;
 - `rds:DescribeDBInstances` and `ModifyDBInstance`, to switch deletion protection off and on;
 - `logs:FilterLogEvents` on the `Lgtmoose-Workflow-*` log groups;

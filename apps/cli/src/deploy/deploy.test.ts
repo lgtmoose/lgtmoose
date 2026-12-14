@@ -62,6 +62,10 @@ function harness(
     failCoworkerDeploy?: boolean;
     /** `cdk destroy` deleted the Data stack before it failed. */
     dataGoneAfterDestroy?: boolean;
+    /** The Data stack's status once `cdk destroy` has run. */
+    dataStatusAfterDestroy?: string;
+    /** Reading a stack fails once `cdk destroy` has run. */
+    describeFailsAfterDestroy?: boolean;
   } = {},
 ) {
   const secrets = new Map(Object.entries(options.secrets ?? goodSecrets));
@@ -84,6 +88,7 @@ function harness(
   };
   const calls: string[] = [];
   let dataGone = false;
+  let destroyRan = false;
   const deployed: DeployOptions[] = [];
   const destroyed: (Readonly<Record<string, string>> | undefined)[] = [];
   const cdk: Cdk = {
@@ -113,6 +118,7 @@ function harness(
     },
     destroyAll: (context) => {
       calls.push("destroy");
+      destroyRan = true;
       if (options.dataGoneAfterDestroy) dataGone = true;
       destroyed.push(context);
       return options.failDestroy
@@ -158,6 +164,9 @@ function harness(
     },
     stacks: () => ({
       describe: (name) => {
+        if (destroyRan && options.describeFailsAfterDestroy) {
+          return Promise.reject(new Error("ExpiredToken"));
+        }
         if (name === STACK_NAMES.coworker) {
           return Promise.resolve(
             options.coworkerStatus === undefined
@@ -167,7 +176,10 @@ function harness(
         }
         return Promise.resolve(
           name === STACK_NAMES.data && dataStatus !== "" && !dataGone
-            ? { status: dataStatus, outputs: options.noDataOutputs ? {} : dataOutputs }
+            ? {
+                status: (destroyRan && options.dataStatusAfterDestroy) || dataStatus,
+                outputs: options.noDataOutputs ? {} : dataOutputs,
+              }
             : undefined,
         );
       },
@@ -894,6 +906,24 @@ describe("lgtmoose destroy", () => {
     expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "protect"]);
     expect(result.stderr).toContain(`${STACK_NAMES.data} was already deleted`);
     expect(result.stderr).not.toContain("Switched");
+  });
+
+  it("still switches a stack back when it can't read it after a failure", async () => {
+    const h = harness({ failDestroy: true, describeFailsAfterDestroy: true });
+    const result = await run(runDestroy, ["--purge", "--yes"], h);
+    expect(result.exitCode).toBe(1);
+    expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "deploy", "protect"]);
+    expect(result.stderr).toContain("Switched the Data stack back to keeping its data");
+  });
+
+  it("says a stack it can't update after a failure may still delete its data", async () => {
+    const h = harness({ failDestroy: true, dataStatusAfterDestroy: "DELETE_FAILED" });
+    const result = await run(runDestroy, ["--purge", "--yes"], h);
+    expect(result.exitCode).toBe(1);
+    expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "protect"]);
+    expect(result.stderr).toContain(
+      `${STACK_NAMES.data} is DELETE_FAILED, so it couldn't be switched back`,
+    );
   });
 
   it("still succeeds when the webhook can't be reset", async () => {

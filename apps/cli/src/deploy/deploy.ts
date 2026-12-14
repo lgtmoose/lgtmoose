@@ -27,7 +27,7 @@ import {
   type SetupSecretStore,
 } from "../setup/secret-store.js";
 import type { SetupFiles } from "../setup/setup.js";
-import { isUpdatable, type StackLookup } from "./aws-cloudformation.js";
+import { isUpdatable, type StackInfo, type StackLookup } from "./aws-cloudformation.js";
 import type { DatabaseControl } from "./aws-rds.js";
 import type { Cdk } from "./cdk.js";
 import { coworkerQuotaNotes, type QuotaLister } from "./coworker-quotas.js";
@@ -359,9 +359,8 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   if (coworker !== undefined && !config.coworker.enabled) {
     throw new Error(
       `${STACK_NAMES.coworker} is still deployed in ${config.region}, but coworker.enabled is off, ` +
-        `so ${CLI} destroy can't delete it and would leave its database. Turn coworker.enabled ` +
-        `back on and run ${CLI} destroy again, or delete ${STACK_NAMES.coworker} and its database ` +
-        `yourself first. Nothing was deleted.`,
+        `so ${CLI} destroy can't delete it. Turn coworker.enabled back on and run ${CLI} destroy ` +
+        `again, or delete ${STACK_NAMES.coworker} yourself first. Nothing was deleted.`,
     );
   }
   const withCoworker = coworker !== undefined;
@@ -461,10 +460,22 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     const message = errorMessage(error);
     const notes: string[] = [];
     for (const target of purgeDeployed) {
-      // Redeploying a stack that destroy already deleted would create a new, empty one.
-      const now = await stacks.describe(target.stack).catch(() => undefined);
-      if (now === undefined || now.status === "DELETE_COMPLETE") {
+      // Redeploying a stack that destroy already deleted would create a new, empty one, and
+      // CloudFormation can't update one it's deleting or failed to delete.
+      let now: StackInfo | undefined | "unknown";
+      try {
+        now = await stacks.describe(target.stack);
+      } catch {
+        now = "unknown";
+      }
+      if (now === undefined) {
         notes.push(`${target.stack} was already deleted.`);
+        continue;
+      }
+      if (now !== "unknown" && !isUpdatable(now.status)) {
+        notes.push(
+          `${target.stack} is ${now.status}, so it couldn't be switched back: it may still be set to delete its data, with no snapshot.`,
+        );
         continue;
       }
       notes.push(
