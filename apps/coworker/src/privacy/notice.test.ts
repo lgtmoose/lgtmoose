@@ -14,7 +14,7 @@ describe("the privacy notice's text (NIC-1697)", () => {
     expect(text).toContain("for 13 months");
     // Backups and a restore's copies outlive those periods (NIC-1742).
     expect(text).toContain(
-      "Backups, and the copies kept when the database is restored, can keep these longer.",
+      "Backups, and the copies kept when the database is restored, can keep all of these longer.",
     );
     expect(text).toContain("ask a workspace admin");
     expect(text).toContain(`<${PRIVACY_PAGE_URL}|`);
