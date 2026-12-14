@@ -9095,6 +9095,169 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(second.posted).toMatchObject({ event: "APPROVE" });
   });
 
+  describe("a finding on a file outside the diff (NIC-1774)", () => {
+    const TYPES = "src/api/types.generated.ts";
+    const CLIENT = "src/api/client.ts";
+    const CLIENT_TEXT =
+      'import type { Price } from "./types.generated.js";\nexport const zero: Price = 0;\n';
+    /** A broken use of the generated file in a file the PR doesn't change (NIC-1767). */
+    const outsideUse = finding({
+      path: CLIENT,
+      line: 2,
+      title: "Uses a type the regenerated file removed",
+      body: `\`${TYPES}\` no longer exports \`Price\`, which this line uses.`,
+      evidence: "export const zero: Price = 0;",
+    });
+
+    /** Another user, in another folder, by a path alias: no import or folder relates the two. */
+    const ALIASED = "web/prices.ts";
+    const ALIASED_TEXT =
+      'import type { Price } from "@api/types.generated";\nexport const shown: Price = 1;\n';
+    /** The fix: regenerated with `Price` back. */
+    const fixTypes = async () => {
+      headSha = await commit(
+        { [TYPES]: "export type Cost = number;\nexport type Price = number;\n" },
+        "regenerate with Price",
+      );
+    };
+    const fixedVerdict = [{ id: "F1", confirmed: false, reason: `${TYPES} exports Price again.` }];
+
+    /** The base has the generated file and its users; the PR regenerates it without `Price`. */
+    beforeEach(async () => {
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit(
+        {
+          [TYPES]: "export type Price = number;\n",
+          [CLIENT]: CLIENT_TEXT,
+          [ALIASED]: ALIASED_TEXT,
+        },
+        "api types",
+      );
+      await git(work, "checkout", "--quiet", "feature");
+      await git(work, "rebase", "--quiet", "main");
+      headSha = await commit({ [TYPES]: "export type Cost = number;\n" }, "regenerate");
+    });
+
+    /** Run 1 posts the finding in the review body: open, with no inline comment. */
+    const raised = async (h: ReturnType<typeof rechecking>["h"]) => {
+      const { posted } = await run(h, 1, [outsideUse]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(h.findings.rows).toMatchObject([
+        { path: CLIENT, status: "open", githubCommentId: undefined },
+      ]);
+    };
+
+    it("keeps it standing on a push that doesn't touch the generated file", async () => {
+      const { h } = rechecking();
+      await raised(h);
+      headSha = await commit({ "lib/other.ts": "export const rate = 6;\n" }, "unrelated");
+      const { manifest, posted } = await run(h, 2);
+      expect(manifest.recheck?.targets ?? []).toEqual([]);
+      expect(h.findings.rows).toMatchObject([{ path: CLIENT, status: "open" }]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+    });
+
+    it("lets the recheck close it once the generated file is fixed", async () => {
+      const { h } = rechecking();
+      await raised(h);
+      await fixTypes();
+      const { manifest, posted } = await run(h, 2, [], fixedVerdict);
+      expect(manifest.recheck?.targets).toMatchObject([{ id: "F1", findingId: "f0" }]);
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("closes a claimed one when the generated file is fixed", async () => {
+      const { h } = rechecking();
+      await raised(h);
+      const row = h.findings.rows[0];
+      if (row === undefined) throw new Error("no finding");
+      row.fixClaimedAt = new Date().toISOString();
+      await fixTypes();
+      const { manifest, posted } = await run(h, 2, [], fixedVerdict);
+      expect(manifest.recheck?.targets).toMatchObject([
+        { id: "F1", findingId: "f0", fixClaimedAt: row.fixClaimedAt },
+      ]);
+      expect(row.status).toBe("fixed");
+      expect(posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("picks and closes one in another folder, imported by a path alias", async () => {
+      const { h } = rechecking();
+      await run(h, 1, [
+        { ...outsideUse, path: ALIASED, evidence: "export const shown: Price = 1;" },
+      ]);
+      expect(h.findings.rows).toMatchObject([{ path: ALIASED, status: "open" }]);
+      await fixTypes();
+      const { manifest, posted } = await run(h, 2, [], fixedVerdict);
+      expect(manifest.recheck?.targets).toMatchObject([{ id: "F1", findingId: "f0" }]);
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("closes a money one through the recheck, which names the generated file", async () => {
+      const { h } = rechecking();
+      const { posted: first } = await run(h, 1, [{ ...outsideUse, rule_category: "money" }]);
+      expect(first).toMatchObject({ event: "REQUEST_CHANGES" });
+      await fixTypes();
+      const { posted } = await run(h, 2, [], fixedVerdict);
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("goes outdated once its file is deleted", async () => {
+      const { h } = rechecking();
+      await raised(h);
+      await git(work, "rm", "--quiet", CLIENT);
+      headSha = await commit({}, "drop the client");
+      const { posted } = await run(h, 2);
+      expect(h.findings.rows).toMatchObject([{ status: "outdated" }]);
+      expect(posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("goes outdated once the PR no longer changes the generated file", async () => {
+      const { h } = rechecking();
+      await raised(h);
+      headSha = await commit({ [TYPES]: "export type Price = number;\n" }, "undo the regenerate");
+      const { posted } = await run(h, 2);
+      expect(h.findings.rows).toMatchObject([{ status: "outdated" }]);
+      expect(posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    /** Prepares run `n` and writes its batches' outputs, finding `found`, without posting. */
+    const unposted = async (h: ReturnType<typeof rechecking>["h"], n: number, found: Finding[]) => {
+      const prepared = await prepare(h.deps, JOB, exec(n), SETTINGS);
+      for (const batch of prepared.batches) {
+        h.objects.set(
+          runKeys(prepared.runId).batchOutput(batch.index),
+          JSON.stringify(output({ index: batch.index, findings: found })),
+        );
+      }
+    };
+
+    it("survives a resumed run", async () => {
+      const { h } = rechecking();
+      // Run 1 finds it and never posts: a push stops it.
+      await unposted(h, 1, [outsideUse]);
+      headSha = await commit({ "lib/other.ts": "export const rate = 6;\n" }, "unrelated");
+      const { posted } = await run(h, 2);
+      expect(h.findings.rows).toMatchObject([{ path: CLIENT, status: "open" }]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
+    });
+
+    it("isn't carried when the generated file was regenerated since", async () => {
+      const { h } = rechecking();
+      await unposted(h, 1, [outsideUse]);
+      headSha = await commit(
+        { [TYPES]: "export type Cost = number;\nexport type Price = number;\n" },
+        "regenerate with Price",
+      );
+      const { posted } = await run(h, 2);
+      expect(h.findings.rows).toEqual([]);
+      expect(posted).toMatchObject({ event: "APPROVE" });
+    });
+  });
+
   it("rechecks one whose cited line is back as open, without the edited-line note", async () => {
     const { h } = rechecking();
     await run(h, 1, [finding()]);

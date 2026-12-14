@@ -6,7 +6,7 @@ import {
   type Verdict,
 } from "@lgtmoose/core";
 import { type LineRef, type Repo, trackLines } from "@lgtmoose/git";
-import { batchOutputSchema, runKeys } from "@lgtmoose/pipeline";
+import { batchOutputSchema, namesPath, runKeys } from "@lgtmoose/pipeline";
 import {
   MAX_RECHECK_FINDINGS,
   buildRecheckPrompt,
@@ -314,6 +314,22 @@ function waited(record: FindingRecord): boolean {
   return record.fixClaimedAt === undefined && record.blocker?.reason === "recheck_limit";
 }
 
+/**
+ * Whether a finding is one the review body carries on a file the PR doesn't change (NIC-1767, a
+ * broken use of a generated file the PR changes): new side, no inline comment, its file none of
+ * `changed` (the PR's files by either name, deleted ones too), and its title or body names one of
+ * them by its whole path. It stands while its line is at head (NIC-1774); once the PR no longer
+ * changes the file it names, it's on a file the PR doesn't change, as any other.
+ */
+export function isOutsideDiff(
+  record: Pick<FindingRecord, "side" | "path" | "title" | "body" | "githubCommentId">,
+  changed: ReadonlySet<string>,
+): boolean {
+  if (record.side !== "RIGHT" || record.githubCommentId !== undefined) return false;
+  if (changed.has(record.path)) return false;
+  return [...changed].some((path) => namesPath(record.title, path) || namesPath(record.body, path));
+}
+
 /** Whether a finding's cited line is at head (`there`) or not (`gone`), by finding ID. */
 export type LineStates = ReadonlyMap<string, "there" | "gone">;
 
@@ -339,6 +355,11 @@ async function lineStates(
    * outdated and never closes it. It gets no entry. Undefined: not read, every file counts.
    */
   prFiles: ReadonlySet<string> | undefined,
+  /**
+   * Every file the PR changes, by either name, deleted ones too: one outside the diff
+   * (`isOutsideDiff`, NIC-1774) whose line is at head gets an entry, as post keeps it standing.
+   */
+  changed: ReadonlySet<string> | undefined,
   log: (message: string, fields?: Record<string, unknown>) => void,
   /** Filled in with the commits whose lines couldn't be followed. */
   unfollowed?: Set<string>,
@@ -373,7 +394,13 @@ async function lineStates(
     }
     for (const [i, record] of group.entries()) {
       const place = moved[i];
-      if (!inPr(place?.path ?? record.path)) continue;
+      // An open one outside the diff whose line is there (NIC-1774); post follows no outdated one.
+      const outside =
+        place !== undefined &&
+        record.status === "open" &&
+        changed !== undefined &&
+        isOutsideDiff(record, changed);
+      if (!outside && !inPr(place?.path ?? record.path)) continue;
       states.set(record.id, place === undefined ? "gone" : "there");
     }
   }
@@ -428,6 +455,11 @@ export function selectRechecks(
      * since it was raised. Any of them picks it, whatever changed since the last review.
      */
     waitedFiles?: (record: FindingRecord) => readonly string[];
+    /**
+     * A changed file a finding outside the diff names (NIC-1774, `recheckJob`'s `namesFix`): it's
+     * related to that file, whatever the imports say.
+     */
+    namesFix?: (record: FindingRecord, path: string) => boolean;
   } = {},
 ): FindingRecord[] {
   if (limit <= 0) return [];
@@ -446,8 +478,10 @@ export function selectRechecks(
       );
     }
     if (lineGone(record, lines)) return placesOf(record).some((at) => changed.includes(at));
-    return changed.some((path) =>
-      placesOf(record).some((at) => isRelated(at, path, imports, layout)),
+    return changed.some(
+      (path) =>
+        placesOf(record).some((at) => isRelated(at, path, imports, layout)) ||
+        options.namesFix?.(record, path) === true,
     );
   });
   return rankRechecks(affected, limit, raisedAt, lines);
@@ -814,6 +848,7 @@ async function checkedRecheckJob(input: {
     tracked,
     headSha,
     prFiles,
+    theirs,
     (message, fields) => input.log(message, fields),
     unfollowed,
   );
@@ -985,9 +1020,16 @@ async function checkedRecheckJob(input: {
   };
   const related = (path: string, changedPath: string) =>
     isRelated(path, changedPath, imports, layout);
+  // An open finding outside the diff (NIC-1774) is related to each changed file it names, the
+  // regenerated file it's about among them, even when the review skips that file: that's its fix.
+  const namesFix = (record: FindingRecord, changedPath: string) =>
+    record.status === "open" &&
+    theirs !== undefined &&
+    isOutsideDiff(record, theirs) &&
+    (namesPath(record.title, changedPath) || namesPath(record.body, changedPath));
   // A merged finding (NIC-1220) is related to a change at any of its places.
   const relatedTo = (record: FindingRecord, changedPath: string) =>
-    placesOf(record).some((path) => related(path, changedPath));
+    placesOf(record).some((path) => related(path, changedPath)) || namesFix(record, changedPath);
   // What changed since each finding was raised, by that commit: on a full review for every
   // finding, and for a claimed one (NIC-1201) on any review, since its fix may predate the last.
   // One the limit kept out last run (NIC-1202) is measured the same way when its commit is in
@@ -1078,14 +1120,16 @@ async function checkedRecheckJob(input: {
   await readImports(waitedAt.flatMap(placesOf));
   await readImports([...new Set(waitedAt.flatMap(waitedSince))].slice(0, MAX_IMPORT_FILES));
   const waitedFiles = (record: FindingRecord) =>
-    waitedSince(record).filter((path) => relatedTo(record, path) && shown(path));
+    waitedSince(record).filter(
+      (path) => relatedTo(record, path) && (shown(path) || namesFix(record, path)),
+    );
   // A protected or prompt-injection one whose commit isn't in head's history gets none: against
   // the merge base, a file that already had the fix would look like one, as for an unclaimed one.
   const claimFiles = (record: FindingRecord) => {
     // A backstop: such a claim is judged as unclaimed above (`held`), so none reaches here.
     if (strict(record) && inHistory.get(record.raisedAtSha) !== true) return [];
     return claimCandidates(record, claimSince(record), (path) => relatedTo(record, path)).filter(
-      shown,
+      (path) => shown(path) || namesFix(record, path),
     );
   };
   // A full review (NIC-1123) picks with no related-file filter, but only findings with a change
@@ -1168,6 +1212,7 @@ async function checkedRecheckJob(input: {
       layout,
       claimFiles,
       waitedFiles,
+      namesFix,
     });
     selected = eligible.slice(0, Math.max(0, limit));
     // Past the limit (NIC-1202): taken first next run.
@@ -1272,7 +1317,9 @@ async function checkedRecheckJob(input: {
       });
       return [];
     }
-    return from.filter((path) => relatedTo(record, path) && shown(path));
+    return from.filter(
+      (path) => relatedTo(record, path) && (shown(path) || namesFix(record, path)),
+    );
   };
   // The diffs in the prompt, in an order the budget can't turn against a fix (NIC-1124,
   // NIC-1201). A file the review skips (`skipped`: generated, a lockfile, vendored) is never
@@ -1686,10 +1733,16 @@ export function claimFixCounts(context: {
    * it, naming nothing, as it would unclaimed.
    */
   counts?: (entry: RecheckEntry) => boolean;
+  /**
+   * A skipped file that counts as read for a finding outside the diff (NIC-1774): the generated
+   * file it names, which is its fix. Left out: none does.
+   */
+  namedFix?: (entry: RecheckEntry, path: string) => boolean;
 }): (entry: RecheckEntry, reason: string) => boolean {
-  const { mode, reviewed, unreviewed, counts } = context;
+  const { mode, reviewed, unreviewed, counts, namedFix } = context;
   const read = (entry: RecheckEntry, path: string) =>
     reviewed.has(path) ||
+    namedFix?.(entry, path) === true ||
     (mode === "incremental" &&
       !unreviewed.has(path) &&
       (entry.reviewedBefore ?? []).includes(path));
@@ -1777,6 +1830,20 @@ export function checkedFixClaims(
 }
 
 /**
+ * An entry with the files its fix may be named in: `related` without the files the plan skipped,
+ * except for a finding outside the diff (`outside`, NIC-1774), whose skipped ones are the
+ * generated files it names (prepare's `namesFix`).
+ */
+function withFixFiles(
+  entry: RecheckEntry,
+  skipped: ReadonlySet<string>,
+  outside: ReadonlySet<string> | undefined,
+): RecheckEntry {
+  if (entry.related === undefined || outside?.has(entry.findingId) === true) return entry;
+  return { ...entry, related: entry.related.filter((path) => !skipped.has(path)) };
+}
+
+/**
  * What the post step makes of the recheck's verdicts (NIC-1120, NIC-1140, NIC-1201): the
  * findings to close, the claims settled, and those checked and kept. Pure. A file the plan
  * skipped (generated, a lockfile, vendored) is out of every entry's candidates, so naming one
@@ -1796,18 +1863,27 @@ export function recheckOutcome(
     unreviewed: ReadonlySet<string>;
     /** The files the plan skipped. */
     skipped: ReadonlySet<string>;
+    /**
+     * Findings outside the diff (NIC-1774, `isOutsideDiff`), by ID: the skipped files prepare
+     * put in their `related` are the generated ones they name, and count as their fix.
+     */
+    outside?: ReadonlySet<string>;
   },
 ): { fixes: RecheckFix[]; settledClaims: string[]; checkedClaims: string[] } {
   const mode = job.mode ?? "incremental";
   const { reraised, counts, reviewed, skipped } = context;
   const unreviewed = new Set([...context.unreviewed].filter((path) => !skipped.has(path)));
-  const targets = job.targets.map((entry) =>
-    entry.related === undefined
-      ? entry
-      : { ...entry, related: entry.related.filter((path) => !skipped.has(path)) },
-  );
+  const targets = job.targets.map((entry) => withFixFiles(entry, skipped, context.outside));
+  const namedFix = (entry: RecheckEntry, path: string) =>
+    context.outside?.has(entry.findingId) === true && skipped.has(path);
   // A claimed finding goes by the file its verdict names as the fix, not by its own.
-  const claimCounts = claimFixCounts({ mode, reviewed, unreviewed: context.unreviewed, counts });
+  const claimCounts = claimFixCounts({
+    mode,
+    reviewed,
+    unreviewed: context.unreviewed,
+    counts,
+    namedFix,
+  });
   const fixes = fixedByRecheck({ targets }, verdicts, { reraised, open: context.open }).filter(
     (fix) =>
       fix.entry.fixClaimedAt === undefined ? counts(fix.entry) : claimCounts(fix.entry, fix.reason),
@@ -1860,6 +1936,8 @@ export function recheckBlockers(
      * closed may count, so it says its fix wasn't applied. Left out: true.
      */
     decided?: boolean;
+    /** Findings outside the diff (NIC-1774), by ID, as `recheckOutcome` takes them. */
+    outside?: ReadonlySet<string>;
   },
 ): Map<string, FindingBlocker> {
   const { reraised, closed, skipped } = context;
@@ -1868,11 +1946,9 @@ export function recheckBlockers(
   const blockers = new Map<string, FindingBlocker>();
   for (const target of job.targets) {
     if (closed.has(target.findingId)) continue;
-    // As `recheckOutcome` reads it: a skipped file is never where a fix is named.
-    const entry =
-      target.related === undefined
-        ? target
-        : { ...target, related: target.related.filter((path) => !skipped.has(path)) };
+    // As `recheckOutcome` reads it: a skipped file is never where a fix is named, but for the
+    // generated file a finding outside the diff names (NIC-1774).
+    const entry = withFixFiles(target, skipped, context.outside);
     const verdict = byId.get(entry.id);
     const set = (blocker: FindingBlocker) => blockers.set(entry.findingId, blocker);
     if (reraised.has(entry.fingerprint)) set({ reason: "still_present", detail: "reraised" });

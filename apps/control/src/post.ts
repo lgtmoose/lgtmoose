@@ -92,6 +92,7 @@ import {
 import { learningIdsFor } from "./outcome-learning.js";
 import { readJudgement, readOutcome, readWalkthrough } from "./outcomes.js";
 import {
+  isOutsideDiff,
   readVerdicts,
   recheckBlockers,
   recheckOutcome,
@@ -674,6 +675,8 @@ async function planRecheck(
   report: Pick<ReviewReport, "reraised" | "reviewedNow">,
   open: readonly { id: string; finding: { path: string } }[],
   outdated: ReadonlySet<string> = new Set(),
+  /** Findings outside the diff (NIC-1774), by ID: their named generated file is their fix. */
+  outside: ReadonlySet<string> = new Set(),
 ): Promise<RecheckPlan | undefined> {
   const job = manifest.recheck;
   if (job === undefined || deps.findings.closeFixed === undefined) return undefined;
@@ -708,6 +711,7 @@ async function planRecheck(
     reviewed,
     unreviewed,
     skipped: new Set(manifest.review.plan.skipped.map((entry) => entry.file.path)),
+    outside,
   });
   return {
     writes: {
@@ -1847,6 +1851,10 @@ const FOLLOW_AT_ONCE = 4;
  * away) or shares no history with the base, its lines can't be followed exactly, so it doesn't
  * stand: an open one goes outdated. Only open ones go `outdated` and only outdated ones are
  * `reopened`; a record with no status (a closed one) just stands or not.
+ *
+ * An open one in the review body on a file the PR doesn't change (`outside`, NIC-1767) stands
+ * while its line is at head, as followed from its commit (NIC-1774): the PR not changing its
+ * file is what it's about.
  */
 async function standing(
   repo: Repo,
@@ -1856,6 +1864,7 @@ async function standing(
   history: History,
   { atHead }: PrPaths,
   prDiff: RawDiff,
+  outside: (record: TrackedRecord) => boolean = () => false,
 ): Promise<{ open: (EarlierFinding & { id: string })[]; outdated: string[]; reopened: string[] }> {
   if (records.length === 0) return { open: [], outdated: [], reopened: [] };
   // A base-side file's name at head (a deleted one keeps its own).
@@ -2000,7 +2009,9 @@ async function standing(
     const isLeft = record.side === "LEFT";
     // Not in `at`: it can't be followed exactly, so it doesn't stand.
     let place = at.get(record);
-    if (place !== undefined && !isLeft && !atHead.has(place.path)) place = undefined;
+    if (place !== undefined && !isLeft && !atHead.has(place.path)) {
+      if (record.status !== "open" || !outside(record)) place = undefined;
+    }
     // A merged finding (NIC-1220) stands while any of its places does: a fix at one place
     // leaves the issue open at the others, at the first of them.
     // An old-side place stands while the PR deletes its line, as the finding's own does.
@@ -2341,6 +2352,8 @@ async function postRun(
     );
     // The files the PR changes that head has (deleted ones left out), as the recheck reads them.
     let changedAtHead: ReadonlySet<string> = new Set();
+    // The open findings outside the diff (NIC-1774), by ID, as the recheck tells them apart.
+    let outsideIds: ReadonlySet<string> = new Set();
     if (records.length + closedRecords.length > 0) {
       // Which files the PR changes: names only, no patches or contents.
       const prDiff = await rawDiff(repo, prepared.mergeBase, pr.headSha);
@@ -2375,6 +2388,18 @@ async function postRun(
       await repo.fetchCommits(read.map((record) => record.raisedAtSha));
       const history = await readHistory(repo, read, changes, prepared.mergeBase, pr.headSha);
       const tracked = toTrack(read, paths, followAll, history);
+      // The PR's files by either name, deleted ones too: a finding outside them that names one
+      // is in the review body (NIC-1767) and stands while its line does (NIC-1774).
+      const changedNames = new Set(
+        changes.flatMap((file) =>
+          file.oldPath === undefined ? [file.path] : [file.path, file.oldPath],
+        ),
+      );
+      outsideIds = new Set(
+        records.flatMap((record) =>
+          record.status === "open" && isOutsideDiff(record, changedNames) ? [record.id] : [],
+        ),
+      );
       const all = await standing(
         repo,
         tracked,
@@ -2383,6 +2408,7 @@ async function postRun(
         history,
         paths,
         prDiff,
+        (record) => isOutsideDiff(record, changedNames),
       );
       const followed = new Map(
         all.open.filter((entry) => closedIds.has(entry.id)).map((entry) => [entry.id, entry]),
@@ -2581,7 +2607,15 @@ async function postRun(
     // The outdated ones the reply judge didn't close: the recheck can close them too, and
     // resolve their threads.
     outdatedNow = new Set([...outdatedIds].filter((id) => !judgedFixed.has(id)));
-    recheckPlan = await planRecheck(deps, runId, manifest, report, stillOpen, outdatedNow);
+    recheckPlan = await planRecheck(
+      deps,
+      runId,
+      manifest,
+      report,
+      stillOpen,
+      outdatedNow,
+      outsideIds,
+    );
     const recheckClosed = new Set(recheckPlan?.writes.fixed.map((fixed) => fixed.findingId));
     // Why each one left open can't close yet (NIC-1202), from what this run saw: the summary
     // shows it, and it's saved with the findings.
@@ -2604,6 +2638,7 @@ async function postRun(
               skipped: new Set(manifest.review.plan.skipped.map((entry) => entry.file.path)),
               // No plan: nothing decided what closes, so a "gone" one says it wasn't applied.
               decided: recheckPlan !== undefined,
+              outside: outsideIds,
             },
           );
     const reportAt = report;

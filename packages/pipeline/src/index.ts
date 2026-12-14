@@ -11,6 +11,7 @@ export {
   outsideDiffCandidate,
   prepareReview,
   mustReadOf,
+  namesPath,
   runBatch,
   runBootstrap,
   runExplain,
