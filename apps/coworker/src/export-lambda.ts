@@ -79,8 +79,8 @@ export type ExportOutcome = "sent" | "refused" | "invalid" | "failed";
  * (`PersonData.collect`) and sends it to the admin as JSON by DM; a forget deletes it
  * (`PersonData.forget`) and tells the admin what changed. Both find the person's people-list entry
  * by the confirmed email Slack shows for them now, as the identity check does. A forget of a user
- * id Slack doesn't know, such as a Slack Connect user whose org disconnected, still deletes what is
- * kept under the id, and leaves the people list to the admin (NIC-1741). Each is logged with the
+ * id Slack doesn't know (`user_not_found`) still deletes the rows kept under the user id, and
+ * leaves the people list to the admin (NIC-1741). Each is logged with the
  * admin's and the person's ids and the counts, never the data.
  *
  * It never throws for one request, so the queue never sends it again: a failure is logged and,
@@ -184,7 +184,7 @@ async function personJob(
   try {
     const user = await createSlackUsers(call, { maxAgeMs: 0 }).get(request.subject);
     // A forget goes on for a user id Slack doesn't know (NIC-1741): the person may be gone from
-    // Slack, and the admin has confirmed. A mistyped id matches no rows, and the summary says so.
+    // Slack, and the admin has confirmed. When nothing matched, the summary asks them to check the id.
     if (user === undefined && !forget) {
       // A mistyped id: don't send an empty export for someone who isn't there.
       console.warn("coworker: an admin named a user id Slack doesn't know", {
@@ -204,9 +204,12 @@ async function personJob(
       if (user === undefined) lookup = "unknown";
       else if (email === undefined) lookup = "no-email";
       const result = await people.forget(request.subject, email);
+      // `lookup` says whether the people list was checked, for whoever replays forgets after a
+      // restore from these lines.
       console.warn("coworker: an admin forgot a person", {
         by: request.userId,
         subject: request.subject,
+        lookup,
         ...result,
       });
       // The forget has committed: a failed summary must not reach the "nothing was changed" notice.
@@ -262,7 +265,10 @@ async function personJob(
  */
 export type ForgetLookup = "email" | "no-email" | "unknown";
 
-/** What the admin is told after `/coworker forget` (NIC-1698). */
+/**
+ * What the admin is told after `/coworker forget` (NIC-1698). For a user id Slack doesn't know
+ * that matched nothing, it says nothing was kept under the id, rather than that it forgot them.
+ */
 export function forgetText(
   subject: string,
   result: ForgetResult,
@@ -275,13 +281,22 @@ export function forgetText(
     peopleLine =
       "• removed them from the people list, so I won't answer them until an admin adds them again;";
   } else if (lookup === "unknown") {
-    peopleLine = `• Slack doesn't know the user id ${subject}, so I couldn't check the people list: if they have an entry, remove it on the admin page. The counts below are what I kept under that id, so check it is the one you meant;`;
+    peopleLine =
+      "• Slack doesn't know this user id, so I couldn't check the people list or find tool calls under their entry: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls;";
   } else if (lookup === "email") {
     peopleLine =
       "• there's no people-list entry under the email Slack shows for them now: if they have one under another email, remove it on the admin page;";
   }
+  if (lookup === "unknown") {
+    const matched =
+      result.toolCallsDeleted > 0 || result.spendRowsBlanked > 0 || result.privacyNoticeDeleted;
+    if (!matched) {
+      return `Slack doesn't know the user id ${subject}, and I keep nothing under it, so nothing changed. Check the id: if it's right, I had nothing left about them.`;
+    }
+  }
   return [
-    `I've forgotten <@${subject}>:`,
+    // Slack can't show a mention of a user id it doesn't know, so name the id itself.
+    lookup === "unknown" ? `I've forgotten user id ${subject}:` : `I've forgotten <@${subject}>:`,
     peopleLine,
     `• deleted ${plural(result.toolCallsDeleted, "tool call")} from the audit log;`,
     `• blanked their user id on ${plural(result.spendRowsBlanked, "spend row")} (the cost stays in the totals);`,

@@ -1,4 +1,4 @@
 ---
 ---
 
-`/coworker forget <id> confirm` now forgets a user id Slack no longer knows, such as a Slack Connect user whose org disconnected: it deletes what the coworker keeps under the id and says the people list wasn't checked.
+`/coworker forget <id> confirm` now forgets a user id Slack no longer knows (`users.info` answers `user_not_found`): it deletes the rows kept under the user id and says the people list wasn't checked.

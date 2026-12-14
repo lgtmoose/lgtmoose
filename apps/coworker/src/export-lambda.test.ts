@@ -155,7 +155,14 @@ describe("createExportHandler (NIC-1635)", () => {
  * `unconfirmed`. `fail` makes the database fail; `failSummary` makes the forget's summary DM fail.
  */
 function personDeps(
-  options: { unconfirmed?: boolean; fail?: boolean; failSummary?: boolean; unknown?: boolean } = {},
+  options: {
+    unconfirmed?: boolean;
+    fail?: boolean;
+    failSummary?: boolean;
+    unknown?: boolean;
+    /** Rows kept under the user id: 3 tool calls, 2 spend rows and a privacy notice. */
+    kept?: boolean;
+  } = {},
 ) {
   const calls: { method: string; body: Record<string, unknown> }[] = [];
   const uploads: string[] = [];
@@ -170,6 +177,11 @@ function personDeps(
         rows: [{ id: "p-1", email: "ana@example.com", name: "Ana", created_at: now }],
         rowCount: 1,
       };
+    }
+    if (options.kept === true) {
+      if (text.startsWith("delete from coworker_tool_audit")) return { rows: [], rowCount: 3 };
+      if (text.startsWith("update coworker_spend")) return { rows: [], rowCount: 2 };
+      if (text.startsWith("delete from coworker_privacy_notices")) return { rows: [], rowCount: 1 };
     }
     return { rows: [], rowCount: text.startsWith("delete from coworker_people") ? 1 : 0 };
   };
@@ -298,7 +310,7 @@ describe("a person's export and forget (NIC-1698)", () => {
   });
 
   it("forgets a user id Slack doesn't know by the id alone, and says the people list wasn't checked (NIC-1741)", async () => {
-    const { all, calls, statements } = personDeps({ unknown: true });
+    const { all, calls, statements } = personDeps({ unknown: true, kept: true });
     await expect(
       createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0GONE"))),
     ).resolves.toEqual(["sent"]);
@@ -319,14 +331,25 @@ describe("a person's export and forget (NIC-1698)", () => {
           "U0GONE",
           {
             personRemoved: false,
-            toolCallsDeleted: 0,
-            spendRowsBlanked: 0,
-            privacyNoticeDeleted: false,
+            toolCallsDeleted: 3,
+            spendRowsBlanked: 2,
+            privacyNoticeDeleted: true,
           },
           "unknown",
         ),
       },
     });
+    expect(vi.mocked(console.warn).mock.calls.at(-1)?.[1]).toMatchObject({ lookup: "unknown" });
+  });
+
+  it("says nothing changed, and to check the id, when a user id Slack doesn't know matches nothing", async () => {
+    const { all, calls } = personDeps({ unknown: true });
+    await expect(
+      createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0TYPO"))),
+    ).resolves.toEqual(["sent"]);
+    const text = String(calls.at(-1)?.body.text);
+    expect(text).toContain("nothing changed. Check the id");
+    expect(text).not.toContain("I've forgotten");
   });
 
   it("doesn't say nothing changed when only the summary after a forget fails", async () => {
@@ -381,14 +404,14 @@ describe("a person's export and forget (NIC-1698)", () => {
         "U0GONE",
         {
           personRemoved: false,
-          toolCallsDeleted: 0,
+          toolCallsDeleted: 1,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
         },
         "unknown",
       ),
     ).toContain(
-      "Slack doesn't know the user id U0GONE, so I couldn't check the people list: if they have an entry, remove it on the admin page. The counts below are what I kept under that id, so check it is the one you meant;",
+      "Slack doesn't know this user id, so I couldn't check the people list or find tool calls under their entry",
     );
     expect(text).toContain("deleted 1 tool call from");
     expect(text).toContain("on 2 spend rows");
