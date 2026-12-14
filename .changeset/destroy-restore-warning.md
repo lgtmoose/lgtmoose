@@ -2,4 +2,4 @@
 "lgtmoose": patch
 ---
 
-`lgtmoose destroy` now says, when the coworker is on and `coworker.restoreFromSnapshot` is set, that the next deploy rebuilds the coworker's database from that snapshot rather than starting it empty: without rows written since the snapshot was taken, with people forgotten since, and paused until an admin runs `/coworker resume`. For an empty one, remove `restoreFromSnapshot` and `replaceRestoredDatabase` before deploying.
+`lgtmoose destroy` now says, when the coworker is on and `coworker.restoreFromSnapshot` is set, that the next deploy rebuilds the coworker's database from that snapshot rather than starting it empty: without rows written since the snapshot was taken, with the rows of people forgotten since back, and paused until an admin runs `/coworker resume`. For an empty one, remove `restoreFromSnapshot` and `replaceRestoredDatabase` before deploying.
