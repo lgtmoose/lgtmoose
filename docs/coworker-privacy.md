@@ -58,9 +58,9 @@ An admin (`coworker.admins`) answers a person's request with two commands. Slack
   - blanks their user id on spend rows (the cost and channel stay in the totals);
   - deletes the record of their privacy notice.
 
-  The admin gets a DM saying what changed. Afterwards an export finds nothing left about them, except channel switches and a pause they made as an admin, which record that admin action while it stands.
+  The admin gets a DM saying what changed. Afterwards, for a person Slack shows with a confirmed email, an export finds nothing left about them, except channel switches and a pause they made as an admin, which record that admin action while it stands.
 
-Both find a person's people-list entry by the confirmed email Slack shows for them now. Their tool calls are found by that entry's id, and by the person ids in their user id's run records, which last a day. So for someone whose Slack account no longer shows a confirmed email, neither command finds their entry or the tool calls under it; an admin removes the entry on the admin page, and the audit log's retention deletes the calls. Forget's summary says when it couldn't check the people list, or found no entry under the email Slack shows now.
+Both find a person's people-list entry by the confirmed email Slack shows for them now. Their tool calls are found by that entry's id, and by the person ids in their user id's run records, which last a day. So for someone whose Slack account no longer shows a confirmed email, neither command finds their entry or the tool calls under it; an admin removes the entry on the admin page, and the audit log's retention deletes the calls. Forget's summary says when it couldn't check the people list, or found no entry under the email Slack shows now. For a user id Slack doesn't know at all (`users.info` answers `user_not_found`), an export sends nothing and says so, while a forget still deletes the rows kept under the user id, as for someone with no confirmed email, and says it couldn't check the people list. When nothing is kept under the id, it says nothing changed and asks the admin to check the id (NIC-1741).
 
 Each command is logged with the admin's and the person's user ids and the counts, never the data. A mention needs the app's `/coworker` command to escape mentions, as the current manifest does ([the Slack app](coworker-slack-app.md)); otherwise give the person's Slack user id.
 
@@ -72,7 +72,7 @@ Not covered:
 - backups, which keep deleted rows for up to about 8 days, and the copies a restore keeps (below);
 - what Slack and the model provider keep.
 
-A forget that runs again, because the queue delivered it twice or an admin ran it again, doesn't find what an earlier run deleted. Its summary counts only what was left or written since, such as by a turn of theirs that was running (above), so it often counts nothing. That doesn't mean the earlier run did nothing.
+A forget that runs again, because the queue delivered it twice or an admin ran it again, doesn't find what an earlier run deleted. Its summary counts only what was left or written since, such as by a turn of theirs that was running (above), so it often counts nothing. That doesn't mean the earlier run did nothing. For a user id Slack doesn't know, such a run says nothing changed and asks the admin to check the id, or that an earlier forget already deleted them.
 
 ## Copies
 

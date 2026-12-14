@@ -56,9 +56,12 @@ export interface ExportDeps extends DeployedDeps {
 export const SPEND_EXPORT_FAILED_TEXT =
   "I couldn't make this month's spend CSV. Try `/coworker spend csv` again in a minute.";
 
-/** Sent when Slack doesn't know the user id an admin gave (NIC-1698): nothing is read or changed. */
+/**
+ * Sent when an export names a user id Slack doesn't know (NIC-1698): nothing is read. A forget of
+ * such an id still runs (NIC-1741).
+ */
 export function unknownPersonText(subject: string): string {
-  return `Slack doesn't know the user id ${subject}, so I didn't export or forget anything. Check the id and try again.`;
+  return `Slack doesn't know the user id ${subject}, so I didn't export anything. Check the id and try again.`;
 }
 
 export const PERSON_EXPORT_FAILED_TEXT =
@@ -75,8 +78,10 @@ export type ExportOutcome = "sent" | "refused" | "invalid" | "failed";
  * CSV by DM (`sendFileByDm`). A person's export reads what the coworker keeps about them
  * (`PersonData.collect`) and sends it to the admin as JSON by DM; a forget deletes it
  * (`PersonData.forget`) and tells the admin what changed. Both find the person's people-list entry
- * by the confirmed email Slack shows for them now, as the identity check does. Each is logged with the admin's and the person's ids and
- * the counts, never the data.
+ * by the confirmed email Slack shows for them now, as the identity check does. A forget of a user
+ * id Slack doesn't know (`user_not_found`) still deletes the rows kept under the user id, and
+ * leaves the people list to the admin (NIC-1741). Each is logged with the
+ * admin's and the person's ids and the counts, never the data.
  *
  * It never throws for one request, so the queue never sends it again: a failure is logged and,
  * when it can, the person gets a DM saying so and can ask again. A run that passes the function's
@@ -178,8 +183,11 @@ async function personJob(
   const forget = request.kind === "person-forget";
   try {
     const user = await createSlackUsers(call, { maxAgeMs: 0 }).get(request.subject);
-    if (user === undefined) {
-      // A mistyped id: don't report a forget or send an empty export for someone who isn't there.
+    // A forget goes on for a user id Slack doesn't return (NIC-1741): the account may have been
+    // removed (a deactivated one is still returned), or the id mistyped, and the admin has
+    // confirmed. When nothing matched, the summary asks them to check the id.
+    if (user === undefined && !forget) {
+      // A mistyped id: don't send an empty export for someone who isn't there.
       console.warn("coworker: an admin named a user id Slack doesn't know", {
         by: request.userId,
         subject: request.subject,
@@ -191,19 +199,25 @@ async function personJob(
       return "failed";
     }
     // As the identity check reads it: an unconfirmed email could name someone else's entry.
-    const email = !user.isBot && user.emailConfirmed ? user.email : undefined;
+    const email = user !== undefined && !user.isBot && user.emailConfirmed ? user.email : undefined;
     if (forget) {
+      let lookup: ForgetLookup = "email";
+      if (user === undefined) lookup = "unknown";
+      else if (email === undefined) lookup = "no-email";
       const result = await people.forget(request.subject, email);
+      // `lookup` says whether the people list was checked, for whoever replays forgets after a
+      // restore from these lines.
       console.warn("coworker: an admin forgot a person", {
         by: request.userId,
         subject: request.subject,
+        lookup,
         ...result,
       });
       // The forget has committed: a failed summary must not reach the "nothing was changed" notice.
       try {
         await call("chat.postMessage", {
           channel: request.userId,
-          text: forgetText(request.subject, result, email !== undefined),
+          text: forgetText(request.subject, result, lookup),
         });
       } catch (error) {
         console.error(
@@ -246,29 +260,54 @@ async function personJob(
 }
 
 /**
- * What the admin is told after `/coworker forget` (NIC-1698). `emailKnown` is false when Slack
- * showed no confirmed email for the person, so the people list wasn't checked.
+ * How a forget found the person in Slack: by a confirmed `email`, with `no-email` (Slack showed
+ * none confirmed), or not at all, because Slack doesn't know the user id (`unknown`, NIC-1741).
+ * Only `email` checks the people list.
  */
-export function forgetText(subject: string, result: ForgetResult, emailKnown = true): string {
+export type ForgetLookup = "email" | "no-email" | "unknown";
+
+/**
+ * What the admin is told after `/coworker forget` (NIC-1698). For a user id Slack doesn't know
+ * that matched nothing, it says nothing was kept under the id, rather than that it forgot them.
+ */
+export function forgetText(
+  subject: string,
+  result: ForgetResult,
+  lookup: ForgetLookup = "email",
+): string {
   const plural = (n: number, one: string) => `${String(n)} ${n === 1 ? one : `${one}s`}`;
   let peopleLine =
     "• Slack shows no confirmed email for them, so I couldn't check the people list: if they have an entry, remove it on the admin page;";
   if (result.personRemoved) {
     peopleLine =
       "• removed them from the people list, so I won't answer them until an admin adds them again;";
-  } else if (emailKnown) {
+  } else if (lookup === "unknown") {
+    peopleLine =
+      "• Slack doesn't know this user id, so I couldn't check the people list, or tool calls under their entry older than a day: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls;";
+  } else if (lookup === "email") {
     peopleLine =
       "• there's no people-list entry under the email Slack shows for them now: if they have one under another email, remove it on the admin page;";
   }
+  if (lookup === "unknown") {
+    const matched =
+      result.toolCallsDeleted > 0 || result.spendRowsBlanked > 0 || result.privacyNoticeDeleted;
+    if (!matched) {
+      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows or privacy notice under it, so nothing changed: check the id, or an earlier forget already deleted them. I couldn't check the people list, or tool calls under their entry older than a day: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches or a pause: if this id made any, they still name it.`;
+    }
+  }
   return [
-    `I've forgotten <@${subject}>:`,
+    // Slack can't show a mention of a user id it doesn't know, so name the id itself.
+    lookup === "unknown" ? `I've forgotten user id ${subject}:` : `I've forgotten <@${subject}>:`,
     peopleLine,
     `• deleted ${plural(result.toolCallsDeleted, "tool call")} from the audit log;`,
     `• blanked their user id on ${plural(result.spendRowsBlanked, "spend row")} (the cost stays in the totals);`,
     result.privacyNoticeDeleted
       ? "• deleted the record of their privacy notice."
       : "• they had no privacy notice record.",
-    "Channels they turned me on in, and a pause they made, still name them. Backups can keep the old rows for up to about 8 days, and a database restore can keep copies longer (see “What the coworker keeps” in the LGTMoose docs).",
+    lookup === "unknown"
+      ? "If this id turned me on in channels or paused me, those records still name it."
+      : "Channels they turned me on in, and a pause they made, still name them.",
+    "Backups can keep the old rows for up to about 8 days, and a database restore can keep copies longer (see “What the coworker keeps” in the LGTMoose docs).",
   ].join("\n");
 }
 
