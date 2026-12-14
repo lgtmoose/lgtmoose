@@ -337,10 +337,12 @@ Lgtmoose-Coworker/MigrateFunctionServiceRole09E2C13E {"Action":["secretsmanager:
 Lgtmoose-Coworker/MigrateFunctionServiceRoleDefaultPolicyDA7D4EFF Roles ["⟪Ref:MigrateFunctionServiceRole09E2C13E⟫"]
 Lgtmoose-Coworker/MigrateLogs5B280EF4 DeletionPolicy "Delete"
 Lgtmoose-Coworker/MigrateLogs5B280EF4 UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/MigrateProviderLogs1942A468 DeletionPolicy "Delete"
+Lgtmoose-Coworker/MigrateProviderLogs1942A468 UpdateReplacePolicy "Delete"
 Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/RestoreGuardProvider/framework-onEvent/Code⟫.zip"}
 Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 Environment {"Variables":{"USER_ON_EVENT_FUNCTION_ARN":"⟪GetAtt:MigrateFunction86058513.Arn⟫"}}
 Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 Handler "framework.onEvent"
-Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 LoggingConfig {"ApplicationLogLevel":"FATAL","LogFormat":"JSON"}
+Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 LoggingConfig {"ApplicationLogLevel":"FATAL","LogFormat":"JSON","LogGroup":"⟪Ref:MigrateProviderLogs1942A468⟫"}
 Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 Role "⟪GetAtt:MigrateProviderframeworkonEventServiceRoleF2E658E5.Arn⟫"
 Lgtmoose-Coworker/MigrateProviderframeworkonEvent252E0912 Runtime "nodejs24.x"
 Lgtmoose-Coworker/MigrateProviderframeworkonEventServiceRoleDefaultPolicy42DDFCC7 Roles ["⟪Ref:MigrateProviderframeworkonEventServiceRoleF2E658E5⟫"]
@@ -410,10 +412,12 @@ Lgtmoose-Coworker/RestoreGuardFunctionServiceRoleDB5CC9A2 {"Action":"cloudformat
 Lgtmoose-Coworker/RestoreGuardFunctionServiceRoleDefaultPolicyFF4C672C Roles ["⟪Ref:RestoreGuardFunctionServiceRoleDB5CC9A2⟫"]
 Lgtmoose-Coworker/RestoreGuardLogs511AB9B8 DeletionPolicy "Delete"
 Lgtmoose-Coworker/RestoreGuardLogs511AB9B8 UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/RestoreGuardProviderLogs0E6A2C29 DeletionPolicy "Delete"
+Lgtmoose-Coworker/RestoreGuardProviderLogs0E6A2C29 UpdateReplacePolicy "Delete"
 Lgtmoose-Coworker/RestoreGuardProviderframeworkonEvent14902D47 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/RestoreGuardProvider/framework-onEvent/Code⟫.zip"}
 Lgtmoose-Coworker/RestoreGuardProviderframeworkonEvent14902D47 Environment {"Variables":{"USER_ON_EVENT_FUNCTION_ARN":"⟪GetAtt:RestoreGuardFunction3F0A0512.Arn⟫"}}
 Lgtmoose-Coworker/RestoreGuardProviderframeworkonEvent14902D47 Handler "framework.onEvent"
-Lgtmoose-Coworker/RestoreGuardProviderframeworkonEvent14902D47 LoggingConfig {"ApplicationLogLevel":"FATAL","LogFormat":"JSON"}
+Lgtmoose-Coworker/RestoreGuardProviderframeworkonEvent14902D47 LoggingConfig {"ApplicationLogLevel":"FATAL","LogFormat":"JSON","LogGroup":"⟪Ref:RestoreGuardProviderLogs0E6A2C29⟫"}
 Lgtmoose-Coworker/RestoreGuardProviderframeworkonEvent14902D47 Role "⟪GetAtt:RestoreGuardProviderframeworkonEventServiceRoleDE597F4C.Arn⟫"
 Lgtmoose-Coworker/RestoreGuardProviderframeworkonEvent14902D47 Runtime "nodejs24.x"
 Lgtmoose-Coworker/RestoreGuardProviderframeworkonEventServiceRoleDE597F4C ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]

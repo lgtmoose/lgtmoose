@@ -339,6 +339,12 @@ export class CoworkerStack extends Stack {
     const restoreGuard = new CustomResource(this, "RestoreGuard", {
       serviceToken: new Provider(this, "RestoreGuardProvider", {
         onEventHandler: restoreGuardFunction,
+        // The framework's own function logs here, not to a log group Lambda would make on first
+        // invoke, which keeps its logs forever and outlives the stack (NIC-1773).
+        logGroup: new LogGroup(this, "RestoreGuardProviderLogs", {
+          retention: props.logRetention,
+          removalPolicy: RemovalPolicy.DESTROY,
+        }),
       }).serviceToken,
       properties: {
         databaseId: this.getLogicalId(databaseResource),
@@ -410,7 +416,13 @@ export class CoworkerStack extends Stack {
     });
     databaseSecret.grantRead(migrate);
     this.migrations = new CustomResource(this, "Migrations", {
-      serviceToken: new Provider(this, "MigrateProvider", { onEventHandler: migrate }).serviceToken,
+      serviceToken: new Provider(this, "MigrateProvider", {
+        onEventHandler: migrate,
+        logGroup: new LogGroup(this, "MigrateProviderLogs", {
+          retention: props.logRetention,
+          removalPolicy: RemovalPolicy.DESTROY,
+        }),
+      }).serviceToken,
       properties: {
         migrationsHash: hashDirectory(COWORKER_MIGRATIONS_DIR),
         databaseEndpoint: this.database.instanceEndpoint.hostname,

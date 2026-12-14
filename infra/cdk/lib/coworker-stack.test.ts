@@ -556,6 +556,43 @@ describe("the coworker stack", () => {
     expect(worker?.DependsOn).toEqual(expect.arrayContaining([id]));
   });
 
+  it("logs every function, the providers' framework functions too, to a log group with the coworker's retention, deleted with the stack (NIC-1773)", () => {
+    const template = Template.fromStack(on.coworker!);
+    const logGroups = template.findResources("AWS::Logs::LogGroup");
+    const functions = Object.entries(template.findResources("AWS::Lambda::Function"));
+    expect(functions.some(([key]) => key.startsWith("MigrateProviderframeworkonEvent"))).toBe(true);
+    expect(functions.some(([key]) => key.startsWith("RestoreGuardProviderframeworkonEvent"))).toBe(
+      true,
+    );
+    for (const [key, fn] of functions) {
+      // CDK's LogRetention function, which sets the database's log retention, logs to a group
+      // Lambda makes (NIC-1808).
+      if (key.startsWith("LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8a")) continue;
+      const ref = fn.Properties.LoggingConfig?.LogGroup?.Ref as string | undefined;
+      expect(ref, key).toBeDefined();
+      const group = logGroups[ref!];
+      // The coworker's retention on the example config's lean profile: a week.
+      expect(group?.Properties.RetentionInDays, key).toBe(7);
+      expect(group?.DeletionPolicy, key).toBe("Delete");
+      expect(group?.UpdateReplacePolicy, key).toBe("Delete");
+    }
+  });
+
+  it("keeps the providers' framework logs a month on the standard profile (NIC-1773)", () => {
+    const config = parseDeployConfig({
+      ...EXAMPLE_CONFIG,
+      profile: "standard",
+      alarms: { email: "alarms@example.com" },
+      coworker: { enabled: true, model: MODEL },
+    });
+    const template = Template.fromStack(buildApp(config, appWithoutBundling()).coworker!);
+    const groups = template.findResources("AWS::Logs::LogGroup");
+    for (const name of ["MigrateProviderLogs", "RestoreGuardProviderLogs"]) {
+      const group = Object.entries(groups).find(([key]) => key.startsWith(name));
+      expect(group?.[1].Properties.RetentionInDays, name).toBe(30);
+    }
+  }, 120_000);
+
   it("alarms on errors, 5xx answers and a backlog of wake-ups (NIC-1663)", () => {
     const template = Template.fromStack(on.coworker!);
     const alarms = Object.values(template.findResources("AWS::CloudWatch::Alarm")).map(
