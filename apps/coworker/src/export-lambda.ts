@@ -193,7 +193,6 @@ async function personJob(
       // Slack doesn't know; an export still fails, and the admin is asked to try again.
       const notVisible = error instanceof SlackApiError && error.code === "user_not_visible";
       if (!forget || !notVisible) throw error;
-      user = undefined;
     }
     // A forget goes on for a user id Slack doesn't return (NIC-1741): the account may have been
     // removed (a deactivated one is still returned), or the id mistyped, and the admin has

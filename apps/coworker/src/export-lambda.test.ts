@@ -362,6 +362,23 @@ describe("a person's export and forget (NIC-1698)", () => {
         "unknown",
       ),
     );
+    // With nothing kept under the id, it says nothing changed and to check the id.
+    const empty = personDeps({ unknown: true, unknownCode: "user_not_visible" });
+    await expect(
+      createExportHandler(empty.all)(event(person("person-forget", "U0ADMIN", "U0GONE"))),
+    ).resolves.toEqual(["sent"]);
+    expect(empty.calls.at(-1)?.body.text).toBe(
+      forgetText(
+        "U0GONE",
+        {
+          personRemoved: false,
+          toolCallsDeleted: 0,
+          spendRowsBlanked: 0,
+          privacyNoticeDeleted: false,
+        },
+        "unknown",
+      ),
+    );
     const exported = personDeps({ unknown: true, unknownCode: "user_not_visible" });
     await expect(
       createExportHandler(exported.all)(event(person("person-export", "U0ADMIN", "U0GONE"))),
