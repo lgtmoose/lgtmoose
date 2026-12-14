@@ -703,6 +703,7 @@ async function planRecheck(
     outdated,
     reviewed,
     unreviewed,
+    outside,
   });
   const { fixes, settledClaims, checkedClaims } = recheckOutcome(job, verdicts, {
     reraised: new Set(report.reraised),
