@@ -60,6 +60,7 @@ import { lgtmooseFunction } from "./lambda.js";
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const WORKER_HANDLER = join(REPO_ROOT, "apps/coworker/src/worker-lambda.ts");
 const MIGRATE_HANDLER = join(REPO_ROOT, "apps/coworker/src/migrate-lambda.ts");
+const RESTORE_GUARD_HANDLER = join(REPO_ROOT, "apps/coworker/src/restore-guard-lambda.ts");
 const CHAT_HANDLER = join(REPO_ROOT, "apps/coworker/src/chat-lambda.ts");
 const PRUNE_HANDLER = join(REPO_ROOT, "apps/coworker/src/prune-lambda.ts");
 const SUMMARY_HANDLER = join(REPO_ROOT, "apps/coworker/src/summary-lambda.ts");
@@ -120,15 +121,22 @@ export const COWORKER_DATABASE_NAME = "coworker";
 /** Apart from the reviewer's VPC (10.0.0.0/16), so the two could be peered later. */
 export const COWORKER_VPC_CIDR = "10.1.0.0/16";
 
-/** The construct id of a database restored from `snapshot`: a new one for each snapshot. */
+/** The start of every restored database's construct id. The restore guard gets it as a property. */
+export const RESTORED_DATABASE_PREFIX = "RestoredDatabase";
+
+/**
+ * The construct id of a database restored from `snapshot`: a new one for each snapshot. The
+ * restore guard gets the one `replaceRestoredDatabase` names as a property, so it never works
+ * the id out itself.
+ */
 export function restoredDatabaseId(snapshot: string): string {
-  return `RestoredDatabase${createHash("sha256").update(snapshot).digest("hex").slice(0, 8)}`;
+  return `${RESTORED_DATABASE_PREFIX}${createHash("sha256").update(snapshot).digest("hex").slice(0, 8)}`;
 }
 
 export interface CoworkerStackProps extends StackProps {
   /**
    * The deploy config's `coworker` section. The functions get it as `COWORKER_CONFIG`, without
-   * `restoreFromSnapshot`, which only the stack reads.
+   * `restoreFromSnapshot` and `replaceRestoredDatabase`, which only the stack reads.
    */
   config: CoworkerConfig;
   logRetention: RetentionDays;
@@ -278,7 +286,11 @@ export class CoworkerStack extends Stack {
     // database name and its encryption; the new secret's password replaces the one it holds.
     const snapshot = props.config.restoreFromSnapshot;
     // The functions don't use the snapshot, and Lambda caps a function's environment at 4 KB.
-    const functionConfig = JSON.stringify({ ...props.config, restoreFromSnapshot: undefined });
+    const functionConfig = JSON.stringify({
+      ...props.config,
+      restoreFromSnapshot: undefined,
+      replaceRestoredDatabase: undefined,
+    });
     this.database =
       snapshot === undefined
         ? new DatabaseInstance(this, "Database", {
@@ -292,6 +304,52 @@ export class CoworkerStack extends Stack {
             snapshotIdentifier: snapshot,
             credentials: SnapshotCredentials.fromGeneratedSecret("coworker"),
           });
+    // The restore guard (NIC-1730) reads which database instances the stack holds, and fails a
+    // deploy that would replace a restored one, with an empty database or another restore, unless
+    // `replaceRestoredDatabase` confirms it. The database depends on it, so the deploy fails before
+    // CloudFormation builds the new one; a rollback goes back to a database the stack holds.
+    const databaseResource = this.database.node.defaultChild;
+    if (!(databaseResource instanceof CfnResource)) throw new Error("database resource not found");
+    const restoreGuardFunction = lgtmooseFunction(this, "RestoreGuardFunction", {
+      entry: RESTORE_GUARD_HANDLER,
+      memorySize: 128,
+      timeout: Duration.seconds(30),
+      logGroup: new LogGroup(this, "RestoreGuardLogs", {
+        retention: props.logRetention,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }),
+    });
+    restoreGuardFunction.addToRolePolicy(
+      new PolicyStatement({
+        actions: ["cloudformation:ListStackResources"],
+        // This stack by name, in any of its incarnations.
+        resources: [
+          this.formatArn({
+            service: "cloudformation",
+            resource: "stack",
+            resourceName: `${this.stackName}/*`,
+          }),
+        ],
+      }),
+    );
+    const replaceRestored = props.config.replaceRestoredDatabase;
+    const restoreGuard = new CustomResource(this, "RestoreGuard", {
+      serviceToken: new Provider(this, "RestoreGuardProvider", {
+        onEventHandler: restoreGuardFunction,
+      }).serviceToken,
+      properties: {
+        databaseId: this.getLogicalId(databaseResource),
+        restoredPrefix: RESTORED_DATABASE_PREFIX,
+        ...(snapshot === undefined ? {} : { restoredFromSnapshot: snapshot }),
+        ...(replaceRestored === undefined
+          ? {}
+          : {
+              replaceRestoredDatabase: replaceRestored,
+              replaceRestoredId: restoredDatabaseId(replaceRestored),
+            }),
+      },
+    });
+    this.database.node.addDependency(restoreGuard);
     const databaseSecret = this.database.secret;
     if (databaseSecret === undefined) throw new Error("the coworker database has no secret");
     // The database outlives the stack as a snapshot, so its credential must too, as the
@@ -303,10 +361,7 @@ export class CoworkerStack extends Stack {
     Tags.of(generatedSecret).add("lgtmoose:stack", this.stackName);
     // Pair the database, and through copied tags its final snapshot, with the secret that
     // unlocks it, by the secret's own ARN (the attachment's would make a dependency cycle).
-    const databaseResource = this.database.node.defaultChild;
-    if (databaseResource instanceof CfnResource) {
-      Tags.of(databaseResource).add("lgtmoose:credentials-secret", generatedSecret.ref);
-    }
+    Tags.of(databaseResource).add("lgtmoose:credentials-secret", generatedSecret.ref);
     new Alarm(this, "DatabaseStorageAlarm", {
       alarmDescription:
         "The coworker's database has under 2 GiB of free storage. Storage grows on its own up to 50 GiB; past that, raise maxAllocatedStorage.",

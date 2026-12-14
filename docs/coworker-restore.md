@@ -25,10 +25,10 @@ An admin also runs `/coworker spend` now and keeps the month's spend: the deploy
 
 ## 2. Find the database
 
-On top of what `lgtmoose deploy` needs, the AWS profile and region need `cloudformation:ListStackResources`, `cloudformation:DescribeStackEvents`, `cloudformation:DescribeStacks`, `cloudformation:ContinueUpdateRollback`, `logs:DescribeLogGroups`, `logs:FilterLogEvents`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots`, `rds:ModifyDBInstance`, `rds:CreateDBSnapshot`, `rds:CopyDBSnapshot`, `rds:RestoreDBInstanceToPointInTime`, `rds:DeleteDBInstance`, `rds:DeleteDBSnapshot`, `rds:DeleteDBSubnetGroup` and `kms:CreateGrant` and `kms:DescribeKey` on the database's key, `secretsmanager:ListSecrets`, `secretsmanager:DeleteSecret`.
+On top of what `lgtmoose deploy` needs, the AWS profile and region need `cloudformation:ListStackResources`, `cloudformation:GetTemplate`, `cloudformation:DescribeStackEvents`, `cloudformation:DescribeStacks`, `cloudformation:ContinueUpdateRollback`, `logs:DescribeLogGroups`, `logs:FilterLogEvents`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots`, `rds:ModifyDBInstance`, `rds:CreateDBSnapshot`, `rds:CopyDBSnapshot`, `rds:RestoreDBInstanceToPointInTime`, `rds:DeleteDBInstance`, `rds:DeleteDBSnapshot`, `rds:DeleteDBSubnetGroup` and `kms:CreateGrant` and `kms:DescribeKey` on the database's key, `secretsmanager:ListSecrets`, `secretsmanager:DeleteSecret`.
 
 ```bash
-aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query "StackResourceSummaries[?ResourceType=='AWS::RDS::DBInstance'].PhysicalResourceId" --output text
+aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query "StackResourceSummaries[?ResourceType=='AWS::RDS::DBInstance' && !starts_with(ResourceStatus, 'DELETE_')].PhysicalResourceId" --output text
 ```
 
 That prints the instance's identifier. Later steps call it `<instance>`. Also note every database in the region now, so step 4 can tell a new one apart: `aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier" --output text`. Its subnet group, which later steps call `<subnet group>`:
@@ -99,7 +99,7 @@ When `lgtmoose deploy` reports an error, you stopped it, or you declined a promp
 
 - **Both `<instance>` and another.** The rollback is still stuck. Keep the coworker paused (an admin runs `/coworker pause` again), change nothing, and run `continue-update-rollback` again as above; if it keeps failing, get help before you delete anything.
 - **One instance, not `<instance>`.** The restore went through: go on to step 6. Never delete that database, or the secret its tag names.
-- **`<instance>` alone.** Nothing was restored. Turn its deletion protection back on (`aws rds modify-db-instance --db-instance-identifier <instance> --deletion-protection --apply-immediately`), and put `restoreFromSnapshot` back as it was before this restore before any other deploy: take it out if no restore ever went through, else set it to the last restore's text. Left as it is, the next deploy restores while nobody watches; taken out after an earlier restore, it replaces the database with an empty one. If you aren't trying again, an admin runs `/coworker resume`. After a rollback, the new database can be left behind, outside the stack, because of its deletion protection. It holds the snapshot's rows. List the databases:
+- **`<instance>` alone.** Nothing was restored. Turn its deletion protection back on (`aws rds modify-db-instance --db-instance-identifier <instance> --deletion-protection --apply-immediately`), and put `restoreFromSnapshot` back as it was before this restore before any other deploy: take it out if no restore ever went through, else set it to the last restore's text. Remove `replaceRestoredDatabase` too, unless you try again now: left set, it lets a later deploy replace the restored database unasked. Left as it is, the next deploy restores while nobody watches; taken out after an earlier restore, the next deploy is refused (NIC-1730), or, with `replaceRestoredDatabase` left set, replaces the database with an empty one. If you aren't trying again, an admin runs `/coworker resume`. After a rollback, the new database can be left behind, outside the stack, because of its deletion protection. It holds the snapshot's rows. List the databases:
 
   ```bash
   aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier" --output text
@@ -113,7 +113,7 @@ When `lgtmoose deploy` reports an error, you stopped it, or you declined a promp
 
   Note its subnet group (`DBSubnetGroup.DBSubnetGroupName` in the same output), which the rollback couldn't delete either. Turn off the leftover's deletion protection as above, delete it with `aws rds delete-db-instance --db-instance-identifier <leftover> --final-db-snapshot-identifier coworker-leftover-<date>-<time>`, naming the snapshot with today's date and time. The functions may have used it before the rollback and written audit rows there, so keep that snapshot and its secret as the old database's final snapshot is kept in [After the restore](#after-the-restore). When `aws rds wait db-instance-deleted --db-instance-identifier <leftover>` returns, delete the subnet group with `aws rds delete-db-subnet-group --db-subnet-group-name <its subnet group>`.
 
-  A deploy that fails before the new database exists, for example on a mistyped snapshot name or a snapshot larger than 20 GiB, leaves only its secret: one of the coworker stack's secrets whose name contains `RestoredDatabase`, created during the failed deploy. List them with their creation times, and delete only that one. Never delete an older one: it can be the running database's secret, which every function reads (the `lgtmoose:credentials-secret` tag on the database `list-stack-resources` prints names it), or an earlier restore's, which its final snapshot needs:
+  A deploy the restore guard refused (its reason says the database was restored from a snapshot, NIC-1730) built nothing, not even a secret: put the config back as the reason says. Any other deploy that fails before the new database exists, for example on a mistyped snapshot name or a snapshot larger than 20 GiB, leaves only its secret: one of the coworker stack's secrets whose name contains `RestoredDatabase`, created during the failed deploy. List them with their creation times, and delete only that one. Never delete an older one: it can be the running database's secret, which every function reads (the `lgtmoose:credentials-secret` tag on the database `list-stack-resources` prints names it), or an earlier restore's, which its final snapshot needs:
 
   ```bash
   aws secretsmanager list-secrets --filters Key=tag-key,Values=lgtmoose:stack Key=tag-value,Values=Lgtmoose-Coworker --query "SecretList[?contains(Name, 'RestoredDatabase')].[Name,CreatedDate]" --output table
@@ -130,6 +130,16 @@ coworker: {
 },
 ```
 
+If an earlier restore went through, `restoreFromSnapshot` already names its snapshot, and the deploy refuses to replace the database it restored unless you confirm it (NIC-1730). Set `replaceRestoredDatabase` to the text `restoreFromSnapshot` held, exactly as written:
+
+```ts
+coworker: {
+  // ...
+  restoreFromSnapshot: "coworker-restore-<date>-<time>",
+  replaceRestoredDatabase: "<the text restoreFromSnapshot held>",
+},
+```
+
 Run `lgtmoose deploy`. CloudFormation then:
 
 1. creates a new database from the snapshot, with a new password in a new secret;
@@ -139,7 +149,7 @@ Run `lgtmoose deploy`. CloudFormation then:
 
 If the deploy reports an error, you stop it, or you decline a prompt, follow the checks in step 4 before you change anything.
 
-Once a restore went through, keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it names: the stack names the database after the text, so the same snapshot written as an ARN or in another case restores again. Keeping it isn't a backup: a later change that has to replace the database rebuilds it from that snapshot, back to the restore time's rows, losing everything since, and fails if the snapshot is gone. If you turned off deletion protection to restore again but deploy the same text, nothing is restored: turn the current database's protection back on. Changing it to another snapshot restores again. Removing it replaces the database with an empty one, even with deletion protection on, so never remove it. To restore again, turn off deletion protection first, as in step 4.
+Once a restore went through, keep `restoreFromSnapshot` set, exactly as written, and keep the snapshot it names: the stack names the database after the text, so the same snapshot written as an ARN or in another case restores again. Keeping it isn't a backup: a later change that has to replace the database rebuilds it from that snapshot, back to the restore time's rows, losing everything since, and fails if the snapshot is gone. If you turned off deletion protection to restore again but deploy the same text, nothing is restored: turn the current database's protection back on. Changing it to another snapshot, or writing it another way, restores again, and removing it replaces the database with an empty one, even with deletion protection on. After a restore the deploy refuses either, before it builds a new database, unless `replaceRestoredDatabase` names the text `restoreFromSnapshot` held (NIC-1730). The check reads which database the stack holds, so it also covers the first deploy of a coworker version that has it, and a rollback goes back to the database the stack still holds. It doesn't cover a deploy of an older coworker version without it, which removes the check before that deploy replaces anything. Set `replaceRestoredDatabase` only to restore again, as in step 5, or to start over empty, never to undo an edit you didn't mean, and remove it once that deploy has gone through. To restore again, turn off deletion protection first, as in step 4.
 
 ## 6. Check and resume
 
