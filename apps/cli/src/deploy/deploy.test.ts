@@ -842,6 +842,61 @@ describe("lgtmoose destroy", () => {
       expect(result.all).toContain("A restore's copies of the coworker's database are kept");
     });
 
+    it("says the next deploy restores the coworker while restoreFromSnapshot is set (NIC-1790)", async () => {
+      const restoring = {
+        ...bedrockConfig,
+        coworker: { ...coworker, restoreFromSnapshot: "coworker-before-incident" },
+      };
+      for (const args of [["--yes"], ["--purge", "--yes"]]) {
+        const h = harness({ config: restoring, coworkerStatus: "UPDATE_COMPLETE" });
+        const result = await run(runDestroy, args, h);
+        expect(result.exitCode).toBe(0);
+        expect(result.all).toContain(
+          "coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot coworker-before-incident, back to the time its data is from: rows written after that time aren't in the new database, and the rows of people forgotten after it are back.",
+        );
+        expect(result.all).toContain(
+          "It pauses the coworker until an admin runs /coworker resume.",
+        );
+        expect(result.all).toContain(
+          "For an empty database instead, remove restoreFromSnapshot and replaceRestoredDatabase before the next deploy.",
+        );
+        expect(result.all).toContain(
+          "deploy starts the reviewer again with a new, empty database.",
+        );
+        expect(result.all).not.toContain("deploy starts again with a new, empty database.");
+      }
+    });
+
+    it("prints the restore line for a snapshot ARN, and when --purge can't switch the coworker", async () => {
+      const arn = "arn:aws:rds:us-east-1:123456789012:snapshot:coworker-before-incident";
+      const restoring = { ...bedrockConfig, coworker: { ...coworker, restoreFromSnapshot: arn } };
+      const h = harness({ config: restoring, coworkerStatus: "DELETE_FAILED" });
+      const result = await run(runDestroy, ["--purge", "--yes"], h);
+      expect(result.exitCode).toBe(0);
+      expect(result.all).toContain(`${STACK_NAMES.coworker} is DELETE_FAILED`);
+      expect(result.all).toContain(
+        `the next deploy rebuilds the coworker's database from snapshot ${arn}, back to the time its data is from`,
+      );
+    });
+
+    it("doesn't mention a restore while the coworker is off", async () => {
+      const off = {
+        ...bedrockConfig,
+        coworker: { ...coworker, enabled: false, restoreFromSnapshot: "coworker-before-incident" },
+      };
+      const h = harness({ config: off });
+      const result = await run(runDestroy, ["--yes"], h);
+      expect(result.all).not.toContain("restoreFromSnapshot is still set");
+      expect(result.all).toContain("deploy starts again with a new, empty database.");
+    });
+
+    it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
+      const h = harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" });
+      const result = await run(runDestroy, ["--yes"], h);
+      expect(result.all).not.toContain("restoreFromSnapshot is still set");
+      expect(result.all).toContain("deploy starts again with a new, empty database.");
+    });
+
     it("switches both stacks to delete their data with --purge", async () => {
       const h = harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" });
       const result = await run(runDestroy, ["--purge", "--yes"], h);

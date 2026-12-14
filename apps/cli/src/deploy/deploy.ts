@@ -568,10 +568,20 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
       "A restore's copies of the coworker's database are kept: see docs/coworker-restore.md, After the restore.",
     );
   }
+  // A coworker deploy with restoreFromSnapshot set builds its database from that snapshot, rows and
+  // all, so the next deploy doesn't start the coworker empty (NIC-1790).
+  const snapshot = config.coworker.enabled ? config.coworker.restoreFromSnapshot : undefined;
   lines.push(
     `The GitHub App, ${SECRET_NAMES.githubApp} and ${SECRET_NAMES.githubWebhook} are kept. ${webhookNote}`,
-    `${CLI} deploy starts again with a new, empty database.`,
+    snapshot === undefined
+      ? `${CLI} deploy starts again with a new, empty database.`
+      : `${CLI} deploy starts the reviewer again with a new, empty database.`,
   );
+  if (snapshot !== undefined) {
+    lines.push(
+      `coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot ${snapshot}, back to the time its data is from: rows written after that time aren't in the new database, and the rows of people forgotten after it are back. It pauses the coworker until an admin runs /coworker resume. For an empty database instead, remove restoreFromSnapshot and replaceRestoredDatabase before the next deploy.`,
+    );
+  }
   const purgeNote =
     notSwitched.length === 0
       ? ""
