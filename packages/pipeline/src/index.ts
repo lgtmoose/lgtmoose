@@ -10,6 +10,7 @@ export {
   finishReview,
   prepareReview,
   mustReadOf,
+  namesPath,
   runBatch,
   runBootstrap,
   runExplain,

@@ -6,7 +6,7 @@ import {
   type Verdict,
 } from "@lgtmoose/core";
 import { type LineRef, type Repo, trackLines } from "@lgtmoose/git";
-import { batchOutputSchema, runKeys } from "@lgtmoose/pipeline";
+import { batchOutputSchema, namesPath, runKeys } from "@lgtmoose/pipeline";
 import {
   MAX_RECHECK_FINDINGS,
   buildRecheckPrompt,
@@ -314,6 +314,22 @@ function waited(record: FindingRecord): boolean {
   return record.fixClaimedAt === undefined && record.blocker?.reason === "recheck_limit";
 }
 
+/**
+ * Whether a finding is one the review body carries on a file the PR doesn't change (NIC-1767, a
+ * broken use of a generated file the PR changes): new side, no inline comment, its file none of
+ * `changed` (the PR's files by either name, deleted ones too), and its title or body names one of
+ * them by its whole path. It stands while its line is at head (NIC-1774); once the PR no longer
+ * changes the file it names, it's on a file the PR doesn't change, as any other.
+ */
+export function isOutsideDiff(
+  record: Pick<FindingRecord, "side" | "path" | "title" | "body" | "githubCommentId">,
+  changed: ReadonlySet<string>,
+): boolean {
+  if (record.side !== "RIGHT" || record.githubCommentId !== undefined) return false;
+  if (changed.has(record.path)) return false;
+  return [...changed].some((path) => namesPath(record.title, path) || namesPath(record.body, path));
+}
+
 /** Whether a finding's cited line is at head (`there`) or not (`gone`), by finding ID. */
 export type LineStates = ReadonlyMap<string, "there" | "gone">;
 
@@ -339,6 +355,11 @@ async function lineStates(
    * outdated and never closes it. It gets no entry. Undefined: not read, every file counts.
    */
   prFiles: ReadonlySet<string> | undefined,
+  /**
+   * Every file the PR changes, by either name, deleted ones too: one outside the diff
+   * (`isOutsideDiff`, NIC-1774) whose line is at head gets an entry, as post keeps it standing.
+   */
+  changed: ReadonlySet<string> | undefined,
   log: (message: string, fields?: Record<string, unknown>) => void,
   /** Filled in with the commits whose lines couldn't be followed. */
   unfollowed?: Set<string>,
@@ -373,7 +394,13 @@ async function lineStates(
     }
     for (const [i, record] of group.entries()) {
       const place = moved[i];
-      if (!inPr(place?.path ?? record.path)) continue;
+      // An open one outside the diff whose line is there (NIC-1774); post follows no outdated one.
+      const outside =
+        place !== undefined &&
+        record.status === "open" &&
+        changed !== undefined &&
+        isOutsideDiff(record, changed);
+      if (!outside && !inPr(place?.path ?? record.path)) continue;
       states.set(record.id, place === undefined ? "gone" : "there");
     }
   }
@@ -814,6 +841,7 @@ async function checkedRecheckJob(input: {
     tracked,
     headSha,
     prFiles,
+    theirs,
     (message, fields) => input.log(message, fields),
     unfollowed,
   );

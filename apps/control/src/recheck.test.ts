@@ -8,6 +8,7 @@ import {
   fixedByRecheck,
   fullReviewSince,
   importsOf,
+  isOutsideDiff,
   isRelated,
   namesRelatedFile,
   placesOf,
@@ -75,6 +76,30 @@ describe("relativeImports", () => {
 
   it("ignores an import that climbs out of the repository", () => {
     expect([...relativeImports("a.ts", 'import x from "../../outside";')]).toEqual([]);
+  });
+});
+
+describe("isOutsideDiff (NIC-1774)", () => {
+  const changed = new Set(["src/api/types.generated.ts", "src/total.ts"]);
+  const record = {
+    side: "RIGHT" as const,
+    path: "src/api/client.ts",
+    title: "Uses a removed type",
+    body: "`src/api/types.generated.ts` no longer exports `Price`.",
+    githubCommentId: undefined,
+  };
+
+  it("is a body finding on a file the PR doesn't change that names one it does", () => {
+    expect(isOutsideDiff(record, changed)).toBe(true);
+  });
+
+  it("isn't one with an inline comment, on the old side, on a changed file, or naming none", () => {
+    expect(isOutsideDiff({ ...record, githubCommentId: 1000 }, changed)).toBe(false);
+    expect(isOutsideDiff({ ...record, side: "LEFT" }, changed)).toBe(false);
+    expect(isOutsideDiff({ ...record, path: "src/total.ts" }, changed)).toBe(false);
+    expect(isOutsideDiff({ ...record, body: "`types.generated.ts` changed." }, changed)).toBe(
+      false,
+    );
   });
 });
 

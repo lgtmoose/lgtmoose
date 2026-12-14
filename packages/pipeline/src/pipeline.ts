@@ -745,6 +745,12 @@ export interface ResumedWork {
     depth: ReadingDepth;
   }[];
   findings: Finding[];
+  /**
+   * Its findings on files the PR didn't change (a broken use of a generated file, NIC-1767), with
+   * the generated files that run's plan skipped, at their blobs: carried only while each of those
+   * is the same here (NIC-1774), so one about an older regeneration isn't posted.
+   */
+  outside?: { findings: Finding[]; generated: { path: string; newBlob: string | undefined }[] };
 }
 
 export interface PrepareOptions {
@@ -1147,7 +1153,7 @@ function isCanonicalPath(path: string): boolean {
  * closing `.` or emphasis's closing `_` is fine). So `types.ts` isn't named by `src/types.ts`,
  * nor `gen.ts` by `gen.tsx`.
  */
-function namesPath(text: string, path: string): boolean {
+export function namesPath(text: string, path: string): boolean {
   for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
     const before = at === 0 ? "" : text.charAt(at - 1);
     // `*` or `_` only where it opens emphasis, so `api_types.ts` doesn't name `types.ts`.
@@ -1570,6 +1576,12 @@ function doneFiles(
     if (known === undefined || DEPTH_RANK[depth] > DEPTH_RANK[known]) done.set(path, depth);
   };
   const carried: CarriedBatch[] = [];
+  // The generated files this plan skips, at their blobs (NIC-1774).
+  const generatedBlob = new Map(
+    plan.skipped
+      .filter((entry) => entry.reason === "generated")
+      .map((entry) => [entry.file.path, entry.file.newBlob]),
+  );
   for (const { file, depth } of candidates) {
     const earlier = reviewed.get(file.path);
     if (earlier !== undefined && covers(earlier, file, depth)) mark(file.path, earlier.depth);
@@ -1591,6 +1603,19 @@ function doneFiles(
       const match = same.get(finding.path);
       return match !== undefined && (finding.side === "RIGHT" || match.oldSide);
     });
+    // Its findings outside the diff (NIC-1774), while the generated files it was told about are
+    // the same here: `finishReview` keeps them as it keeps a batch's own (NIC-1767).
+    const outside = work.outside;
+    if (
+      outside !== undefined &&
+      same.size > 0 &&
+      outside.generated.length > 0 &&
+      outside.generated.every(
+        (file) => generatedBlob.has(file.path) && generatedBlob.get(file.path) === file.newBlob,
+      )
+    ) {
+      findings.push(...outside.findings);
+    }
     if (findings.length > 0) carried.push({ files: [...same.keys()], findings });
   }
   return { done, carried };

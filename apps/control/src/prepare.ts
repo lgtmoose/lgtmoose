@@ -771,6 +771,17 @@ async function resumableBatches(deps: ControlDeps, earlierId: string): Promise<R
   const byPath = new Map(review.files.map((file) => [file.path, file]));
   const depthOf = new Map(review.plan.files.map((planned) => [planned.file.path, planned.depth]));
   const alreadyDone = new Set(review.done.map((entry) => entry.path));
+  // The files that run's PR changed, by either name, and the generated ones its plan skipped: a
+  // finding on another file is one outside the diff (NIC-1767), carried while those generated
+  // files are the same here (NIC-1774).
+  const prPaths = new Set(
+    (review.prFiles ?? review.files).flatMap((file) =>
+      file.oldPath === undefined ? [file.path] : [file.path, file.oldPath],
+    ),
+  );
+  const generated = review.plan.skipped
+    .filter((entry) => entry.reason === "generated")
+    .map((entry) => ({ path: entry.file.path, newBlob: entry.file.newBlob }));
   const jobs = review.jobs.filter((job) => job.prompt !== undefined);
   const outcomes = await Promise.all(
     jobs.map((job) => readOutcome(deps.store, earlierId, job.index)),
@@ -787,10 +798,14 @@ async function resumableBatches(deps: ControlDeps, earlierId: string): Promise<R
         ? []
         : [{ path, oldBlob: file.oldBlob, newBlob: file.newBlob, depth }];
     });
+    const outside = findings.filter(
+      (finding) => finding.side === "RIGHT" && !prPaths.has(finding.path),
+    );
     return [
       {
         files,
         findings: findings.filter((finding) => paths.has(finding.path)),
+        ...(outside.length === 0 ? {} : { outside: { findings: outside, generated } }),
         from: {
           runId: earlierId,
           index: job.index,
