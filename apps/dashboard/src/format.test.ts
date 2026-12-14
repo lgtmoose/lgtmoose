@@ -68,6 +68,8 @@ describe("routes", () => {
     expect(legacyHashToPath("#/welcome?x=1")).toBe("/welcome?x=1");
     expect(legacyHashToPath("#settings-byo")).toBeUndefined();
     expect(legacyHashToPath("")).toBeUndefined();
+    expect(legacyHashToPath("#//evil.com")).toBeUndefined();
+    expect(legacyHashToPath("#/\\evil.com")).toBeUndefined();
     expect(signInHref("/welcome")).toBe("/api/auth/login?next=%2Fwelcome");
     expect(signInHref("#/welcome")).toBe("/api/auth/login?next=%2Fwelcome");
     expect(signInHref("/")).toBe("/api/auth/login");

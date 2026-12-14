@@ -114,6 +114,15 @@ async function loadPage(
   }
 }
 
+function extensionNavHref(rawHref: string, fallbackPathname: string): string {
+  const legacy = legacyHashToPath(rawHref);
+  if (legacy !== undefined) return legacy;
+  if (rawHref.startsWith("/") && !rawHref.startsWith("//") && !rawHref.startsWith("/\\")) {
+    return rawHref;
+  }
+  return fallbackPathname;
+}
+
 /**
  * The navigation, the Overview first; Settings only for an owner of an allowed org, who can
  * change them.
@@ -150,7 +159,7 @@ function Nav({
       {link({ page: "acceptance" }, "Acceptance")}
       {link({ page: "contributors" }, "Contributors")}
       {extLinks.map(({ extensionId, item, pathname }) => {
-        const href = item.href.startsWith("#/") ? item.href.slice(1) : pathname;
+        const href = extensionNavHref(item.href, pathname);
         return (
           <A
             key={`${extensionId}:${item.id}`}

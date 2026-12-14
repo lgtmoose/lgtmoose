@@ -62,7 +62,9 @@ export const DASHBOARD_SPA_ROUTES = [
 
 /** Extracts a root-relative path from a legacy `#/...` dashboard hash, leaving fragment anchors untouched. */
 export function legacyHashToPath(hash: string): string | undefined {
-  return hash.startsWith("#/") ? hash.slice(1) : undefined;
+  if (!hash.startsWith("#/")) return undefined;
+  const path = hash.slice(1);
+  return path.startsWith("//") || path.startsWith("/\\") ? undefined : path;
 }
 
 /** GitHub OAuth sign-in URL preserving `/welcome` continuity when starting from the onboarding route. */
