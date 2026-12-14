@@ -591,8 +591,9 @@ describe("the coworker stack", () => {
       const group = Object.entries(groups).find(([key]) => key.startsWith(name));
       expect(group?.[1].Properties.RetentionInDays, name).toBe(30);
     }
-    // The database's log export keeps a week without logRetentionDays, on every profile (NIC-1809).
+    // The database's log export keeps a week without logRetentionDays, here on standard (NIC-1809).
     const databaseLogs = Object.values(template.findResources("Custom::LogRetention"));
+    expect(databaseLogs).toHaveLength(1);
     expect(databaseLogs[0]?.Properties.RetentionInDays).toBe(7);
   }, 120_000);
 
