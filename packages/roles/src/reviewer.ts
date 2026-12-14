@@ -354,7 +354,12 @@ export function renderLearnings(learnings: readonly PromptLearning[]): string | 
   ].join("\n\n");
 }
 
+/** The diff section of a batch with no files: the PR changes only skipped files (NIC-1768). */
+const GENERATED_USES_INTRO =
+  "This batch has no files: every file the PR changes is skipped. Search the checkout for the hand-written code that imports the generated files listed above, check each use as that section says, and report a broken one as a finding on that file.";
+
 function renderDiff(batch: ReviewBatch): string {
+  if (batch.files.length === 0) return ["# Diff", GENERATED_USES_INTRO].join("\n\n");
   const intro = `This batch has ${batch.files.length} file${batch.files.length === 1 ? "" : "s"}. Report findings only on these files.`;
   const related = renderRelated(batch.related ?? []);
   return ["# Diff", intro, renderBatch(batch), ...(related === undefined ? [] : [related])].join(

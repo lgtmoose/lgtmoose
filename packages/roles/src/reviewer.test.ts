@@ -109,6 +109,17 @@ describe("buildReviewerPrompt", () => {
     expect(shared).toContain("a renamed one breaks any import of its old path");
   });
 
+  it("asks a batch with no files to search for the generated files' users (NIC-1768)", () => {
+    const { prompt } = buildReviewerParts({
+      ...input,
+      generated: [{ path: "src/api/types.gen.ts", status: "modified" }],
+      batch: { files: [] },
+    });
+    expect(prompt).toContain("This batch has no files: every file the PR changes is skipped.");
+    expect(prompt).toContain("Search the checkout for the hand-written code that imports");
+    expect(prompt).not.toContain("Report findings only on these files.");
+  });
+
   // NIC-1218: the rule is in the role itself, so it holds whichever packs a repo picks.
   it("caps findings about how a test is written at nit, in the trusted part", () => {
     const { system } = buildReviewerParts({ ...input, rulePacks: [] });

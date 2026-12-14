@@ -1175,6 +1175,14 @@ function generatedChanges(plan: Plan): GeneratedChange[] {
     }));
 }
 
+/**
+ * The batch, with no files, that checks the code using the generated files when the PR changes
+ * only skipped files (NIC-1768). It isn't in the plan: `finishReview` places its findings on it.
+ */
+function generatedUsesBatch(index: number): Batch {
+  return { index, files: [], changedLines: 0 };
+}
+
 /** Bytes looked at for a NUL, as git does, to tell a binary file. */
 const BINARY_PROBE_BYTES = 8000;
 
@@ -1471,6 +1479,26 @@ export async function prepareReview(
       ...(learningIds.length === 0 ? {} : { learningIds }),
       ...(mustRead.length === 0 ? {} : { mustRead }),
     });
+  }
+  // Every file the PR changes is skipped, and some are generated (NIC-1768): one batch with no
+  // files searches for the code that uses those, which no batch would check otherwise. Its
+  // findings are on files outside the diff, so they go in the body (`generatedUsesOutsideDiff`).
+  // Every file of the PR, not of this run: on an incremental run, files reviewed before are left
+  // out of the plan, while skipped ones are planned again.
+  const skippedPaths = new Set(plan.skipped.map((entry) => entry.file.path));
+  const onlySkipped = diff.prFiles.every((file) => skippedPaths.has(file.path));
+  if (onlySkipped && generated.length > 0) {
+    const { system, shared, prompt } = buildReviewerParts({
+      ...context,
+      comments: generalComments,
+      batch: generatedUsesBatch(0),
+    });
+    reviewerSystem = system;
+    reviewerShared = shared;
+    jobs.push({ index: 0, files: [], prompt });
+    deps.progress(
+      `Only skipped files changed: one batch checks the code that uses ${count(generated.length, "generated file")}.`,
+    );
   }
   // With one batch, no later batch reads the shared turn's cache, so the turn only adds cost.
   const reviewing = jobs.filter((job) => job.prompt !== undefined);
@@ -2237,7 +2265,10 @@ export async function finishReview(
       transcriptKeys: outcome?.transcriptKeys ?? [],
       ...(outcome?.usage === undefined ? {} : { usage: outcome.usage }),
     };
-    const batch = plan.batches.find((candidate) => candidate.index === job.index);
+    const batch =
+      job.files.length === 0
+        ? generatedUsesBatch(job.index)
+        : plan.batches.find((candidate) => candidate.index === job.index);
     if (outcome?.findings === undefined || batch === undefined) {
       const error = waitedOnAuthor.has(job.index)
         ? AUTHOR_CREDENTIALS_ERROR
