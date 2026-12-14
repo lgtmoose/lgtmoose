@@ -1775,6 +1775,66 @@ describe("prepareReview and finishReview with earlier runs", () => {
     );
   });
 
+  // NIC-1769: an outdated money or security finding at should-fix or above still holds approval.
+  it("holds approval for an outdated money should-fix finding, named as outdated", async () => {
+    const { posts, finish } = await reviewedThenPushed({
+      "src/total.ts": TOTAL.replace("sum += items[i].price;", "sum += items[i].price ?? 0;"),
+    });
+    const posted = await posts(finding({ rule_category: "money", severity: "should_fix" }));
+    const outdated = { ...posted, followed: false };
+    const report = await finish([], { outdated: [outdated] });
+    expect(report.decision.event).toBe("COMMENT");
+    expect(report.decision.counts).toMatchObject({ should_fix: 1 });
+    expect(report.summary).toContain("Loop skips the last item");
+    expect(report.held).toBe(
+      "The open money or security finding at `src/total.ts:3` (outdated) also holds approval until it's fixed or declined. An outdated one closes when a later review finds it fixed, or when someone resolves or declines it.",
+    );
+    // Its row says why it's still open, as an open one's does.
+    const why = await finish([], {
+      outdated: [outdated],
+      blockers: new Map([[posted.fingerprint, { reason: "still_present", detail: "recheck" }]]),
+    });
+    expect(why.summary).toContain("The recheck says the problem is still there.");
+    // Raised again under its stored fingerprint: counted once, as the new finding, which is
+    // posted (and stored on the same record).
+    const raised = finding({ rule_category: "money", severity: "should_fix" });
+    const [now] = (await finish([raised], {})).posted;
+    if (now === undefined) throw new Error("expected a posted finding");
+    const again = await finish([raised], {
+      outdated: [{ ...outdated, fingerprint: now.fingerprint }],
+    });
+    expect(again.posted).toHaveLength(1);
+    expect(again.decision.counts).toMatchObject({ should_fix: 1 });
+    // Closed (left out by the caller): nothing holds.
+    expect((await finish([], {})).decision.event).toBe("APPROVE");
+  });
+
+  it("requests changes for an outdated blocking security finding", async () => {
+    const { posts, finish } = await reviewedThenPushed({
+      "src/total.ts": TOTAL.replace("sum += items[i].price;", "sum += items[i].price ?? 0;"),
+    });
+    const posted = await posts(finding({ rule_category: "authz" }));
+    const report = await finish([], { outdated: [{ ...posted, followed: false }] });
+    expect(report.decision.event).toBe("REQUEST_CHANGES");
+    expect(report.held).toBeUndefined();
+  });
+
+  it("doesn't count an outdated finding in another category, or an outdated money nit", async () => {
+    const { posts, finish } = await reviewedThenPushed({
+      "src/total.ts": TOTAL.replace("sum += items[i].price;", "sum += items[i].price ?? 0;"),
+    });
+    for (const raised of [
+      finding({ rule_category: "correctness", severity: "should_fix" }),
+      finding({ rule_category: "correctness" }),
+      finding({ rule_category: "money", severity: "nit" }),
+    ]) {
+      const posted = await posts(raised);
+      const report = await finish([], { outdated: [{ ...posted, followed: false }] });
+      expect(report.decision.event).toBe("APPROVE");
+      expect(report.held).toBeUndefined();
+    }
+  });
+
   it("counts an earlier finding raised again more severely at the higher severity", async () => {
     const { repo, prepare } = await setUp();
     const prepared = await prepare({});

@@ -1197,6 +1197,27 @@ describe("renderGuardedHeld (NIC-1766)", () => {
   });
 });
 
+describe("renderGuardedHeld (NIC-1769)", () => {
+  it("names an outdated finding as outdated, at the line it was raised on, and how it closes", () => {
+    const closes =
+      " An outdated one closes when a later review finds it fixed, or when someone resolves or declines it.";
+    expect(
+      renderGuardedHeld([{ path: "src/pay.ts", line: 12, side: "RIGHT", outdated: true }]),
+    ).toBe(
+      `The open money or security finding at \`src/pay.ts:12\` (outdated) also holds approval until it's fixed or declined.${closes}`,
+    );
+    // On the base side too: outdated, not the old version.
+    expect(
+      renderGuardedHeld([
+        { path: "src/pay.ts", line: 12, side: "LEFT", outdated: true },
+        { path: "src/auth.ts", line: 3, side: "RIGHT" },
+      ]),
+    ).toBe(
+      `The open money or security findings at \`src/pay.ts:12\` (outdated), \`src/auth.ts:3\` also hold approval until they're fixed or declined.${closes}`,
+    );
+  });
+});
+
 describe("renderHeld (NIC-1715)", () => {
   it("names each hold in one sentence, or none without a hold", () => {
     expect(renderHeld([], "lgtmoose")).toBeUndefined();

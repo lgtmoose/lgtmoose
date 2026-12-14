@@ -9022,6 +9022,79 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     ]);
   });
 
+  // NIC-1769: an outdated money or security finding at should-fix or above keeps holding
+  // approval until the recheck closes it, or a person resolves or declines it.
+  /** Run 1 raises `raised`; run 2 rewords its cited line without the fix, and the recheck agrees. */
+  const outdatedBy = async (h: ReturnType<typeof rechecking>["h"], raised: Finding) => {
+    await run(h, 1, [raised]);
+    headSha = await commit({ "src/total.ts": HEAD_TOTAL.replace("i++", "i += 1") }, "reword");
+    const second = await run(h, 2, [], [{ id: "F1", confirmed: true, reason: "Still short." }]);
+    expect(h.findings.rows).toMatchObject([{ status: "outdated" }]);
+    return { ...second, summary: h.objects.get(runKeys(second.prepared.runId).posted) ?? "" };
+  };
+
+  it("keeps an outdated money should-fix finding holding approval until the recheck closes it", async () => {
+    const { h, writes } = rechecking();
+    const second = await outdatedBy(h, finding({ rule_category: "money", severity: "should_fix" }));
+    expect(second.posted).toMatchObject({ event: "COMMENT" });
+    expect(second.summary).toContain("Loop skips the last item");
+    expect(writes).toEqual([]);
+
+    // Fixed: the recheck closes it, and the PR is approved.
+    headSha = await commit(
+      {
+        "src/total.ts": HEAD_TOTAL.replace(
+          "i < items.length - 1; i++",
+          "i <= items.length - 1; i += 1",
+        ),
+      },
+      "fix the bound",
+    );
+    const fixed = await run(
+      h,
+      3,
+      [],
+      [{ id: "F1", confirmed: false, reason: "src/total.ts line 3 now counts every item." }],
+    );
+    expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+    expect(fixed.posted).toMatchObject({ event: "APPROVE" });
+  });
+
+  it("stops holding approval once a person declines an outdated money finding", async () => {
+    const { h } = rechecking();
+    const second = await outdatedBy(h, finding({ rule_category: "authz", severity: "should_fix" }));
+    expect(second.posted).toMatchObject({ event: "COMMENT" });
+    const [row] = h.findings.rows;
+    if (row !== undefined) row.status = "declined";
+    headSha = await commit({ "src/other.ts": "export const rate = 6;\n" }, "unrelated");
+    expect((await run(h, 3)).posted).toMatchObject({ event: "APPROVE" });
+  });
+
+  it("stops holding approval for an outdated money finding once its file leaves the PR", async () => {
+    const { h, writes } = rechecking();
+    await run(h, 1, [finding({ rule_category: "money", severity: "should_fix" })]);
+    // The author puts the file back as the base has it: the PR no longer changes it, so the
+    // recheck never picks the finding, and nothing but a person could close it.
+    headSha = await commit(
+      { "src/total.ts": TOTAL, "src/other.ts": "export const rate = 6;\n" },
+      "revert the total",
+    );
+    const { manifest, posted } = await run(h, 2, [], []);
+    expect(manifest.recheck?.targets ?? []).toEqual([]);
+    expect(h.findings.rows).toMatchObject([{ status: "outdated" }]);
+    expect(posted).toMatchObject({ event: "APPROVE" });
+    expect(writes).toEqual([]);
+  });
+
+  it("doesn't hold approval for an outdated should-fix finding in another category", async () => {
+    const { h } = rechecking();
+    const second = await outdatedBy(
+      h,
+      finding({ rule_category: "correctness", severity: "should_fix" }),
+    );
+    expect(second.posted).toMatchObject({ event: "APPROVE" });
+  });
+
   it("rechecks one whose cited line is back as open, without the edited-line note", async () => {
     const { h } = rechecking();
     await run(h, 1, [finding()]);
