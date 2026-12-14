@@ -556,6 +556,26 @@ describe("the coworker stack", () => {
     expect(worker?.DependsOn).toEqual(expect.arrayContaining([id]));
   });
 
+  it("logs every function, the providers' framework functions too, to a log group that expires with the stack (NIC-1773)", () => {
+    const template = Template.fromStack(on.coworker!);
+    const logGroups = template.findResources("AWS::Logs::LogGroup");
+    const functions = Object.entries(template.findResources("AWS::Lambda::Function"));
+    expect(functions.some(([key]) => key.startsWith("MigrateProviderframeworkonEvent"))).toBe(true);
+    expect(functions.some(([key]) => key.startsWith("RestoreGuardProviderframeworkonEvent"))).toBe(
+      true,
+    );
+    for (const [key, fn] of functions) {
+      // CDK's LogRetention function, which sets the database's log retention, logs to a group
+      // Lambda makes (NIC-1808).
+      if (key.startsWith("LogRetention")) continue;
+      const ref = fn.Properties.LoggingConfig?.LogGroup?.Ref as string | undefined;
+      expect(ref, key).toBeDefined();
+      const group = logGroups[ref!];
+      expect(group?.Properties.RetentionInDays, key).toBeGreaterThan(0);
+      expect(group?.DeletionPolicy, key).toBe("Delete");
+    }
+  });
+
   it("alarms on errors, 5xx answers and a backlog of wake-ups (NIC-1663)", () => {
     const template = Template.fromStack(on.coworker!);
     const alarms = Object.values(template.findResources("AWS::CloudWatch::Alarm")).map(
