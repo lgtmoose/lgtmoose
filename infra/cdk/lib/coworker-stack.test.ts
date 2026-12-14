@@ -556,7 +556,7 @@ describe("the coworker stack", () => {
     expect(worker?.DependsOn).toEqual(expect.arrayContaining([id]));
   });
 
-  it("logs every function, the providers' framework functions too, to a log group that expires with the stack (NIC-1773)", () => {
+  it("logs every function, the providers' framework functions too, to a log group with the coworker's retention, deleted with the stack (NIC-1773)", () => {
     const template = Template.fromStack(on.coworker!);
     const logGroups = template.findResources("AWS::Logs::LogGroup");
     const functions = Object.entries(template.findResources("AWS::Lambda::Function"));
@@ -578,7 +578,7 @@ describe("the coworker stack", () => {
     }
   });
 
-  it("keeps the providers' framework logs a month outside the lean profile (NIC-1773)", () => {
+  it("keeps the providers' framework logs a month on the standard profile (NIC-1773)", () => {
     const config = parseDeployConfig({
       ...EXAMPLE_CONFIG,
       profile: "standard",
