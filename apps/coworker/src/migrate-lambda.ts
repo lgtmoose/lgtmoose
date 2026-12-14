@@ -12,7 +12,7 @@ import {
   DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS,
   DATABASE_QUERY_TIMEOUT_MS,
 } from "./deployed.js";
-import { createPauseSwitch } from "./pause/store.js";
+import { createPauseSwitch, restorePausedBy } from "./pause/store.js";
 import { runMigrations } from "./queue/migrate.js";
 
 /** The bundler copies apps/coworker/migrations next to this handler. */
@@ -131,7 +131,7 @@ async function migrateOnDeploy(
     event.RequestType === "Create" ||
     event.OldResourceProperties.databaseEndpoint !== event.ResourceProperties.databaseEndpoint;
   if (typeof snapshot === "string" && snapshot !== "" && newDatabase) {
-    const paused = await deps.pause(connection, `restore:${snapshot}`);
+    const paused = await deps.pause(connection, restorePausedBy(snapshot));
     // The only record of whether the deploy paused or kept a pause: it posts nothing to the
     // alert channel.
     console.log(

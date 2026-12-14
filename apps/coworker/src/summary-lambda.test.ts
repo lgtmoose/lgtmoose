@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 
+import { restorePausedBy } from "./pause/index.js";
 import {
   createSummaryHandler,
   WEEKLY_SUMMARY_HEADING,
@@ -21,7 +22,7 @@ const env = {
  */
 function deps(
   config: unknown,
-  options: { post?: "fail"; chat?: string; asOf?: Date; pausedBy?: string } = {},
+  options: { post?: "fail"; chat?: string; asOf?: Date; pausedBy?: string | "fail" } = {},
 ) {
   const queries: string[] = [];
   const posts: { token: string; method: string; body: Record<string, unknown> }[] = [];
@@ -42,6 +43,7 @@ function deps(
         query: async (text: string) => {
           // The pause check, which isn't a spend query.
           if (text.includes("coworker_pauses")) {
+            if (options.pausedBy === "fail") throw new Error("connection terminated");
             return {
               rows:
                 options.pausedBy === undefined
@@ -200,7 +202,7 @@ describe("createSummaryHandler while the coworker is paused (NIC-1754)", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const { all, posts, reads, queries, ended } = deps(
       { monthlyCapUsd: 100, alertChannel: "C0ALERTS" },
-      { pausedBy: "restore:coworker-before-incident" },
+      { pausedBy: restorePausedBy("coworker-before-incident") },
     );
     await expect(createSummaryHandler(all)()).resolves.toEqual({ posted: false });
     expect(posts).toEqual([]);
@@ -223,5 +225,15 @@ describe("createSummaryHandler while the coworker is paused (NIC-1754)", () => {
     await expect(createSummaryHandler(all)()).resolves.toEqual({ posted: true });
     expect(posts).toHaveLength(1);
     log.mockRestore();
+  });
+
+  it("fails the run, and closes its pool, when it can't read the pause", async () => {
+    const { all, posts, ended } = deps(
+      { monthlyCapUsd: 100, alertChannel: "C0ALERTS" },
+      { pausedBy: "fail" },
+    );
+    await expect(createSummaryHandler(all)()).rejects.toThrow("connection terminated");
+    expect(posts).toEqual([]);
+    expect(ended()).toBe(true);
   });
 });
