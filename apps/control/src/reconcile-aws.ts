@@ -134,6 +134,8 @@ export function drizzleReconcileStore(
             // run then posts one rather than trust a review of another head.
             lastReviewEvent: run.reviewEvent ?? null,
             lastReviewId: run.reviewId ?? null,
+            // Its held sentence isn't kept per run (NIC-1771): counted as none.
+            lastReviewHeld: null,
             // Whether that record was on GitHub (NIC-1141): not known, not trusted.
             reviewShadow: run.shadow ?? null,
             updatedAt: now(),

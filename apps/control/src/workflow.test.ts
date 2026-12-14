@@ -236,6 +236,7 @@ function memoryRuns(): RunStore & {
       statusLabel: pr.statusLabel,
       lastReviewEvent: pr.lastReviewEvent,
       lastReviewId: pr.lastReviewId,
+      lastReviewHeld: pr.lastReviewHeld,
       reviewLive: pr.reviewLive,
     });
   return {
@@ -350,7 +351,11 @@ function memoryRuns(): RunStore & {
         lastReviewedSha: result.headSha,
         ...(result.review === undefined
           ? {}
-          : { lastReviewEvent: result.review.event, lastReviewId: result.review.id }),
+          : {
+              lastReviewEvent: result.review.event,
+              lastReviewId: result.review.id,
+              lastReviewHeld: result.review.held,
+            }),
         statusLabel: result.statusLabel,
         summaryCommentId: result.summaryCommentId,
       });
@@ -9060,6 +9065,28 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(fixed.posted).toMatchObject({ event: "APPROVE" });
   });
 
+  it("posts a review when only the held sentence changed since the last one (NIC-1771)", async () => {
+    const { h } = rechecking();
+    await run(h, 1, [finding({ rule_category: "money", severity: "should_fix" })]);
+    const [first] = shadowRecords(h.objects, "review");
+    expect(String(first?.body)).toContain("also holds approval");
+    expect(String(first?.body)).not.toContain("(outdated)");
+    headSha = await commit({ "src/total.ts": HEAD_TOTAL.replace("i++", "i += 1") }, "reword");
+
+    // Nothing new, the same COMMENT and label: only the held sentence differs, so it's posted.
+    const second = await run(h, 2, [], [{ id: "F1", confirmed: true, reason: "Still short." }]);
+    expect(second.posted).toMatchObject({ event: "COMMENT", findings: 0, reviewed: true });
+    const posted = shadowRecords(h.objects, "review");
+    expect(posted).toHaveLength(2);
+    expect(String(posted[1]?.body)).toContain("(outdated)");
+
+    // Said once: the next run with the same sentence posts none.
+    headSha = await commit({ "src/other.ts": "export const rate = 6;\n" }, "unrelated");
+    const third = await run(h, 3, [], [{ id: "F1", confirmed: true, reason: "Still short." }]);
+    expect(third.posted).toMatchObject({ event: "COMMENT", reviewed: false });
+    expect(shadowRecords(h.objects, "review")).toHaveLength(2);
+  });
+
   it("stops holding approval once a person declines an outdated money finding", async () => {
     const { h } = rechecking();
     const second = await outdatedBy(h, finding({ rule_category: "authz", severity: "should_fix" }));
@@ -9165,6 +9192,35 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       expect(manifest.recheck?.targets).toMatchObject([{ id: "F1", findingId: "f0" }]);
       expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
       expect(posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    // NIC-1785: a full review reads none of the outside file, as an incremental one doesn't.
+    it("lets a full review's recheck close it once the generated file is fixed", async () => {
+      const { h } = rechecking();
+      await raised(h);
+      await fixTypes();
+      const { manifest, posted } = await run(h, 2, [], fixedVerdict, FULL_REVIEW);
+      expect(manifest.recheck).toMatchObject({
+        mode: "full",
+        targets: [{ id: "F1", findingId: "f0" }],
+      });
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("keeps it open when a full review's recheck still finds it", async () => {
+      const { h } = rechecking();
+      await raised(h);
+      await fixTypes();
+      const { posted } = await run(
+        h,
+        2,
+        [],
+        [{ id: "F1", confirmed: true, reason: `${CLIENT} line 2 still uses Price.` }],
+        FULL_REVIEW,
+      );
+      expect(h.findings.rows).toMatchObject([{ status: "open" }]);
+      expect(posted).toMatchObject({ event: "REQUEST_CHANGES" });
     });
 
     it("closes a claimed one when the generated file is fixed", async () => {

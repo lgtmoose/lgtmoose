@@ -191,6 +191,31 @@ describe("verdictCounts for a merged finding (NIC-1220)", () => {
   });
 });
 
+describe("verdictCounts for a finding outside the diff on a full review (NIC-1785)", () => {
+  const context = {
+    mode: "full" as const,
+    pathNow: new Map([["f1", "src/api/client.ts"]]),
+    outdated: new Set<string>(),
+    reviewed: new Set(["src/total.ts"]),
+    unreviewed: new Set(["src/api/types.generated.ts"]),
+  };
+  const base = entry({ path: "src/api/client.ts" });
+
+  it("counts its verdict though the review didn't read its file", () => {
+    expect(verdictCounts({ ...context, outside: new Set(["f1"]) })(base)).toBe(true);
+  });
+
+  it("doesn't count one that isn't outside the diff, or one that moved", () => {
+    expect(verdictCounts(context)(base)).toBe(false);
+    const moved = verdictCounts({
+      ...context,
+      pathNow: new Map([["f1", "src/api/renamed.ts"]]),
+      outside: new Set(["f1"]),
+    });
+    expect(moved(base)).toBe(false);
+  });
+});
+
 describe("namesRelatedFile", () => {
   it("matches a related file's full path standing on its own", () => {
     expect(namesRelatedFile("src/pay/Section.tsx line 4 maps it.", ["src/pay/Section.tsx"])).toBe(

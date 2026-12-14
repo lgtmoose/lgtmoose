@@ -75,6 +75,8 @@ export interface RunRecord {
   lastReviewEvent: ReviewEvent | undefined;
   /** That review's GitHub ID; undefined in shadow mode. */
   lastReviewId: number | undefined;
+  /** That review's held sentence (`ReviewReport.held`, NIC-1771); undefined with none. */
+  lastReviewHeld?: string | undefined;
   /**
    * The review and label above came from a live run, so they're on GitHub (NIC-1141). Left out
    * when they came from a shadow run, or it isn't known: a live run doesn't go by them then.
@@ -393,8 +395,11 @@ export interface RunStore {
       /** The label it set or set out to; undefined leaves the PR's recorded one alone. */
       statusLabel: string | undefined;
       summaryCommentId: number | undefined;
-      /** The review this run posted: its event and ID. Undefined when it posted none. */
-      review?: { event: ReviewEvent; id: number | undefined } | undefined;
+      /**
+       * The review this run posted: its event, ID and held sentence. Undefined when it posted
+       * none.
+       */
+      review?: { event: ReviewEvent; id: number | undefined; held?: string } | undefined;
       /**
        * It reviewed everything it set out to (NIC-1141): no failed or spend-capped batch, no
        * file left unreviewed, no spend cap from the prepare step.
