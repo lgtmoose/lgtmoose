@@ -852,19 +852,31 @@ describe("lgtmoose destroy", () => {
         const result = await run(runDestroy, args, h);
         expect(result.exitCode).toBe(0);
         expect(result.all).toContain(
-          "coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot coworker-before-incident, back to the time its data is from: rows written after that time aren't in the new database, and people forgotten after it are back.",
+          "coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot coworker-before-incident, back to the time its data is from: rows written after that time aren't in the new database, and the rows of people forgotten after it are back.",
         );
         expect(result.all).toContain(
           "It pauses the coworker until an admin runs /coworker resume.",
         );
         expect(result.all).toContain(
-          "remove restoreFromSnapshot and replaceRestoredDatabase first",
+          "For an empty database instead, remove restoreFromSnapshot and replaceRestoredDatabase before the next deploy.",
         );
         expect(result.all).toContain(
           "deploy starts the reviewer again with a new, empty database.",
         );
         expect(result.all).not.toContain("deploy starts again with a new, empty database.");
       }
+    });
+
+    it("prints the restore line for a snapshot ARN, and when --purge can't switch the coworker", async () => {
+      const arn = "arn:aws:rds:us-east-1:123456789012:snapshot:coworker-before-incident";
+      const restoring = { ...bedrockConfig, coworker: { ...coworker, restoreFromSnapshot: arn } };
+      const h = harness({ config: restoring, coworkerStatus: "DELETE_FAILED" });
+      const result = await run(runDestroy, ["--purge", "--yes"], h);
+      expect(result.exitCode).toBe(0);
+      expect(result.all).toContain(`${STACK_NAMES.coworker} is DELETE_FAILED`);
+      expect(result.all).toContain(
+        `the next deploy rebuilds the coworker's database from snapshot ${arn}, back to the time its data is from`,
+      );
     });
 
     it("doesn't mention a restore while the coworker is off", async () => {
