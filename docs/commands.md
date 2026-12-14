@@ -105,7 +105,7 @@ Related code is found by a fixed text heuristic, the same for every language: a 
 
 ### Money and security findings hold approval
 
-A review never approves while one of LGTMoose's own open findings is should-fix or blocking. When one of them is about money or security (its category is `money`, `authz`, `tenant_scoping`, `secrets` or `security`), a COMMENT review names it in its body: "Approval is held until the open money or security finding at `src/pay.ts:12` is fixed or declined." It lists the first five and counts the rest. A blocking one requests changes, as any blocking finding does. A finding whose cited line is gone at head (`outdated`) doesn't count, nor do other reviewers' threads.
+A review never approves while one of LGTMoose's own open findings is should-fix or blocking. When one of them is about money or security (its category is `money`, `authz`, `tenant_scoping`, `secrets` or `security`), a COMMENT review names it in its body: "The open money or security finding at `src/pay.ts:12` also holds approval until it's fixed or declined." A finding on removed code says "(old version)" after its place. It lists the first five and counts the rest. A blocking one requests changes, as any blocking finding does. A finding whose cited line is gone at head (`outdated`) doesn't count, nor do other reviewers' threads.
 
 ### A large PR's approval waits for a full review
 

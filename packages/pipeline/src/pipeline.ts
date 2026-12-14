@@ -230,8 +230,9 @@ export interface ReviewReport {
   /**
    * The review body's sentence after the one that says what the review means. On a COMMENT
    * review, why it didn't approve (NIC-1715): the holds (`renderHeld`), then our open money or
-   * security findings at should-fix or above (NIC-1766, `renderGuardedHeld`). On an approval, the CI checks prepare read as failed on the head
-   * (NIC-1716, `renderFailedChecks`). Undefined for another event, or with nothing to say.
+   * security findings at should-fix or above (NIC-1766, `renderGuardedHeld`). On an approval,
+   * the CI checks prepare read as failed on the head (NIC-1716, `renderFailedChecks`).
+   * Undefined for another event, or with nothing to say.
    */
   held?: string;
   /** The open findings `summary` lists, by severity, for the check run's title. */
@@ -809,7 +810,8 @@ function injectionReason(hit: TextInjection): string {
 
 /**
  * The review body's sentence after its meaning (`ReviewReport.held`): a COMMENT review's holds
- * and the money or security findings that hold it, or an approval's failed CI checks. The approval stands either way (NIC-1716).
+ * and the money or security findings that hold it, or an approval's failed CI checks. The
+ * approval stands either way (NIC-1716).
  */
 function heldOf(
   decision: ReviewDecision,

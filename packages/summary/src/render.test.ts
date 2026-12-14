@@ -1177,12 +1177,22 @@ describe("renderFailedChecks (NIC-1716)", () => {
 describe("renderGuardedHeld (NIC-1766)", () => {
   it("names each finding as path:line code, the first 5 and then how many more", () => {
     expect(renderGuardedHeld([])).toBeUndefined();
-    expect(renderGuardedHeld([{ path: "src/pay.ts", line: 12 }])).toBe(
-      "Approval is held until the open money or security finding at `src/pay.ts:12` is fixed or declined.",
+    expect(renderGuardedHeld([{ path: "src/pay.ts", line: 12, side: "RIGHT" }])).toBe(
+      "The open money or security finding at `src/pay.ts:12` also holds approval until it's fixed or declined.",
     );
-    const many = Array.from({ length: 7 }, (_, i) => ({ path: `src/f${i}.ts`, line: i + 1 }));
+    const many = Array.from({ length: 7 }, (_, i) => ({
+      path: `src/f${i}.ts`,
+      line: i + 1,
+      side: "RIGHT" as const,
+    }));
     expect(renderGuardedHeld(many)).toBe(
-      "Approval is held until the open money or security findings at `src/f0.ts:1`, `src/f1.ts:2`, `src/f2.ts:3`, `src/f3.ts:4`, `src/f4.ts:5`, and 2 more are fixed or declined.",
+      "The open money or security findings at `src/f0.ts:1`, `src/f1.ts:2`, `src/f2.ts:3`, `src/f3.ts:4`, `src/f4.ts:5`, and 2 more also hold approval until they're fixed or declined.",
+    );
+  });
+
+  it("marks a line of the base side as the old version", () => {
+    expect(renderGuardedHeld([{ path: "src/pay.ts", line: 12, side: "LEFT" }])).toBe(
+      "The open money or security finding at `src/pay.ts:12` (old version) also holds approval until it's fixed or declined.",
     );
   });
 });
