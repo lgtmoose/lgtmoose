@@ -1122,18 +1122,65 @@ const BINARY_PROBE_BYTES = 8000;
 const HEADER_BYTES = 2048;
 
 /**
+ * Whether a path is written as the diff writes one: relative, `/`-separated, with no empty, `.`
+ * or `..` segment and no backslash. `ls-tree` would read `./a.ts` or `a/../a.ts` as `a.ts`, so
+ * another spelling of a file the PR changes could pass for an unchanged one.
+ */
+function isCanonicalPath(path: string): boolean {
+  if (path.includes("\\")) return false;
+  return path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+
+/**
+ * Whether `text` names `path` as a whole path: after its start, whitespace, a backtick, a quote
+ * or `(`, and not followed by more of a path (a sentence's closing `.` is fine). So `types.ts`
+ * isn't named by `src/types.ts`, nor `gen.ts` by `gen.tsx`.
+ */
+function namesPath(text: string, path: string): boolean {
+  for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
+    const before = at === 0 ? "" : text.charAt(at - 1);
+    const after = text.slice(at + path.length);
+    if (
+      (before === "" || /[\s`'"(]/.test(before)) &&
+      /^(?:$|[^\w./-]|\.(?:$|[^\w/-]))/.test(after)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** The blob of a regular file at exactly `path` at `sha`, or undefined (missing, or an error). */
+async function exactBlobAt(repo: Repo, sha: string, path: string): Promise<string | undefined> {
+  try {
+    const entry = await repo.git(["ls-tree", "-z", "--full-tree", sha, "--", `:(literal)${path}`]);
+    const match = /^(?:100644|100755) blob ([0-9a-f]{40,64})\t([^\0]*)\0?$/.exec(entry);
+    return match?.[2] === path ? match[1] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A text's line count: a final newline ends the last line rather than starting another. */
+function lineCount(text: string): number {
+  if (text === "") return 0;
+  return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+}
+
+/**
  * The findings, of those no batch could place, that are a broken use of a generated file the PR
  * changes in a hand-written file the PR doesn't change (NIC-1767), with the blob each is on at
  * head. They go in the review body. One qualifies when it's on the new side of a regular text
  * file at head that the PR doesn't change and the planner wouldn't skip, its title or body
  * names one of those generated files by its path (or old path), and its line is in the file.
- * Of several on the same line, from different batches say, the most severe is kept.
+ * Of several on the same line, from different batches say, the most severe is kept and the
+ * others are `duplicates`.
  */
 async function generatedUsesOutsideDiff(
   repo: Repo,
   prepared: PreparedReview,
   unplaced: readonly Finding[],
-): Promise<{ findings: Finding[]; blobs: Map<string, string> }> {
+): Promise<{ findings: Finding[]; duplicates: Finding[]; blobs: Map<string, string> }> {
   const blobs = new Map<string, string>();
   const names = generatedChanges(prepared.plan).flatMap((file) =>
     file.oldPath === undefined ? [file.path] : [file.path, file.oldPath],
@@ -1146,17 +1193,18 @@ async function generatedUsesOutsideDiff(
   const candidates = unplaced.filter(
     (finding) =>
       finding.side === "RIGHT" &&
+      isCanonicalPath(finding.path) &&
       !changed.has(finding.path) &&
-      names.some((name) => finding.title.includes(name) || finding.body.includes(name)),
+      names.some((name) => namesPath(finding.title, name) || namesPath(finding.body, name)),
   );
-  if (candidates.length === 0) return { findings: [], blobs };
+  if (candidates.length === 0) return { findings: [], duplicates: [], blobs };
   const { baseSha, headSha } = prepared.pr;
   const [generatedAttribute, scriptOutput] = await Promise.all([
     baseGitattributes(repo, baseSha),
     baseScriptOutputs(repo, baseSha),
   ]);
   const paths = [...new Set(candidates.map((finding) => finding.path))];
-  const shas = await Promise.all(paths.map((path) => blobAt(repo, headSha, path)));
+  const shas = await Promise.all(paths.map((path) => exactBlobAt(repo, headSha, path)));
   const contents = await repo.readBlobs(shas.filter((sha) => sha !== undefined));
   const headers = new Map<string, string>();
   for (const [sha, content] of contents) {
@@ -1186,18 +1234,22 @@ async function generatedUsesOutsideDiff(
     };
     if (skipOf(file) !== undefined) return;
     blobs.set(path, sha);
-    lineCounts.set(path, content.toString("utf8").split("\n").length);
+    lineCounts.set(path, lineCount(content.toString("utf8")));
   });
   const byLine = new Map<string, Finding>();
+  const duplicates: Finding[] = [];
   for (const finding of candidates) {
     if (finding.line > (lineCounts.get(finding.path) ?? 0)) continue;
     const key = `${finding.path}:${finding.line}`;
     const kept = byLine.get(key);
     if (kept === undefined || severityRank(finding.severity) < severityRank(kept.severity)) {
       byLine.set(key, finding);
+      if (kept !== undefined) duplicates.push(kept);
+    } else {
+      duplicates.push(finding);
     }
   }
-  return { findings: [...byLine.values()], blobs };
+  return { findings: [...byLine.values()], duplicates, blobs };
 }
 
 /**
@@ -2104,7 +2156,7 @@ export async function finishReview(
   // A broken use of a generated file the PR changes, in a file the PR doesn't change, goes in
   // the body (NIC-1767): no batch has that file, so none could place it.
   const outside = await generatedUsesOutsideDiff(repo, prepared, misplaced);
-  const moved = new Set(outside.findings);
+  const moved = new Set([...outside.findings, ...outside.duplicates]);
   misplaced.splice(0, misplaced.length, ...misplaced.filter((finding) => !moved.has(finding)));
   body.push(...outside.findings);
 
@@ -2437,6 +2489,7 @@ export async function finishReview(
     body: keptOf(body),
     dropped: [
       ...misplaced.map((finding) => ({ finding, reason: "misplaced" as const })),
+      ...outside.duplicates.map((finding) => ({ finding, reason: "duplicate" as const })),
       ...mergedAway.map((finding) => ({ finding, reason: "merged" as const })),
       ...deduped.dropped.map(({ finding }) => ({
         finding,

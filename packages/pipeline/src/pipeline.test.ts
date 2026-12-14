@@ -2302,7 +2302,9 @@ describe("generated files (NIC-1201)", () => {
       title: "DayPart has no startTime",
     });
     const unnamed = finding({ ...outside, line: 1, body: "This import looks wrong." });
-    const pastEnd = finding({ ...outside, line: 40 });
+    // page.ts has two lines and ends in a newline: line 3 isn't in it.
+    const pastEnd = finding({ ...outside, line: 3 });
+    const oldSide = finding({ ...outside, side: "LEFT" });
     const onGenerated = finding({
       ...outside,
       path: "packages/api-types/src/legacy.d.ts",
@@ -2311,16 +2313,102 @@ describe("generated files (NIC-1201)", () => {
     });
     // The regenerated file itself is in the PR: nobody reviews it.
     const onChanged = finding({ ...outside, path: GENERATED, line: 5 });
-    const findings = [broken, again, unnamed, pastEnd, onGenerated, onChanged];
+    // Names that only contain the generated file's path don't name it.
+    const longer = finding({ ...outside, body: `${GENERATED}x no longer has startTime.` });
+    const prefixed = finding({ ...outside, body: `my${GENERATED} no longer has startTime.` });
+    const findings = [
+      broken,
+      again,
+      unnamed,
+      pastEnd,
+      oldSide,
+      onGenerated,
+      onChanged,
+      longer,
+      prefixed,
+    ];
     const { deps: d } = deps({ findings });
     const report = await runReview(d, OPTIONS);
     expect(report.inline).toEqual([]);
     expect(report.body).toEqual([broken]);
-    expect(report.dropped).toEqual(
-      [again, unnamed, pastEnd, onGenerated, onChanged].map((dropped) => ({
+    expect(report.dropped).toEqual([
+      ...[unnamed, pastEnd, oldSide, onGenerated, onChanged, longer, prefixed].map((dropped) => ({
         finding: dropped,
         reason: "misplaced",
       })),
+      { finding: again, reason: "duplicate" },
+    ]);
+  });
+
+  it("keeps a finding outside the diff that names a renamed generated file by its old path (NIC-1767)", async () => {
+    const OLD = "packages/api-types/src/generated.d.ts";
+    const types = `${TYPES_HEADER}export type DayPart = { startTime: string };\nexport type Other = { a: number };\nexport type More = { b: number };\n`;
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit(
+      {
+        [OLD]: types,
+        "packages/web/src/page.ts": `import type { DayPart } from "../../api-types/src/generated";\n`,
+        "packages/web/src/other.ts": "export const other = 1;\n",
+      },
+      "generated base",
+    );
+    await git(work, "checkout", "--quiet", "-b", "regenerate");
+    await git(work, "mv", OLD, "packages/api-types/src/types.d.ts");
+    headSha = await commit({ "packages/web/src/other.ts": "export const other = 2;\n" }, "move");
+    const broken = finding({
+      path: "packages/web/src/page.ts",
+      line: 1,
+      title: "This imports a file that moved",
+      body: `${OLD} moved, so this import breaks.`,
+      evidence: 'import type { DayPart } from "../../api-types/src/generated";',
+    });
+    const { deps: d } = deps({ findings: [broken] });
+    const report = await runReview(d, OPTIONS);
+    expect(report.body).toEqual([broken]);
+  });
+
+  it("drops a finding outside the diff whose path isn't written as the diff writes one (NIC-1767)", async () => {
+    const GENERATED = "packages/api-types/src/generated.d.ts";
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit(
+      {
+        [GENERATED]: `${TYPES_HEADER}export type DayPart = { startTime: string };\n`,
+        "packages/web/src/page.ts": "export const start = (part: DayPart) => part.startTime;\n",
+        "packages/web/src/other.ts": "export const other = 1;\n",
+      },
+      "generated base",
+    );
+    await git(work, "checkout", "--quiet", "-b", "regenerate");
+    headSha = await commit(
+      {
+        [GENERATED]: `${TYPES_HEADER}export type DayPart = { start: string };\n`,
+        "packages/web/src/other.ts": "export const other = 2;\n",
+      },
+      "regenerate",
+    );
+    const at = (path: string) =>
+      finding({
+        path,
+        line: 1,
+        title: "startTime is gone from DayPart",
+        body: `\`${GENERATED}\` renamed startTime to start.`,
+        evidence: "export const start = (part: DayPart) => part.startTime;",
+      });
+    // `ls-tree` fails on some of these and reads others as packages/web/src/page.ts.
+    const findings = [
+      "/packages/web/src/page.ts",
+      "../packages/web/src/page.ts",
+      "./packages/web/src/page.ts",
+      "packages/web/../web/src/page.ts",
+      "packages/web/src/",
+      "packages\\web\\src\\page.ts",
+      "packages/web/src",
+    ].map(at);
+    const { deps: d } = deps({ findings });
+    const report = await runReview(d, OPTIONS);
+    expect(report.body).toEqual([]);
+    expect(report.dropped).toEqual(
+      findings.map((dropped) => ({ finding: dropped, reason: "misplaced" })),
     );
   });
 
