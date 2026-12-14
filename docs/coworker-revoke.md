@@ -88,7 +88,7 @@ If a check fails, pause again and compare each value in the secret with its sour
 
 ## The database password
 
-To replace it, set a new password on the RDS instance, then write it into the database secret. This also needs `cloudformation:ListStackResources`, `cloudformation:DescribeStacks`, `rds:DescribeDBInstances`, `rds:ModifyDBInstance` and `secretsmanager:DescribeSecret`.
+To replace it, set a new password on the RDS instance, then write it into the database secret. Run the commands with the deploy's AWS profile and region, as in [step 2](#2-find-the-secret-and-the-functions); an error means stop. This also needs `cloudformation:ListStackResources`, `cloudformation:DescribeStacks`, `rds:DescribeDBInstances`, `rds:ModifyDBInstance` and `secretsmanager:DescribeSecret`.
 
 1. Check that the coworker's stack isn't changing. This must print a status ending in `_COMPLETE`; if it ends in `_IN_PROGRESS`, wait and run it again, and for any other status stop and get help:
 
@@ -102,7 +102,7 @@ To replace it, set a new password on the RDS instance, then write it into the da
    aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query 'StackResourceSummaries[?ResourceType==`"AWS::RDS::DBInstance"` && !starts_with(ResourceStatus, `"DELETE_"`)].PhysicalResourceId' --output text
    ```
 
-   It should print one identifier, `<instance>` below. If it prints nothing, or two separated by a tab, stop and get help. Note the secret its tag names, by its full ARN:
+   It should print one identifier, `<instance>` below. If it prints nothing, or more than one identifier, on one line or several, stop and get help. Note the secret its tag names, by its full ARN; if this prints nothing, stop and get help:
 
    ```bash
    aws rds describe-db-instances --db-instance-identifier <instance> --query "DBInstances[0].TagList[?Key=='lgtmoose:credentials-secret'].Value" --output text
@@ -110,4 +110,4 @@ To replace it, set a new password on the RDS instance, then write it into the da
 
 2. In the RDS console, modify `<instance>` and set a new master password. Apply it immediately.
 3. In Secrets Manager, open the secret with exactly that ARN, not one with a similar name, and change `password` to the new one. Leave the other keys as they are.
-4. Do [Make every function read the new secret](#4-make-every-function-read-the-new-secret) for every function. Until then, a warm container can't open new connections.
+4. Do [Make every function read the new secret](#4-make-every-function-read-the-new-secret) for every function that [step 2](#2-find-the-secret-and-the-functions) lists. Until then, a warm container can't open new connections.
