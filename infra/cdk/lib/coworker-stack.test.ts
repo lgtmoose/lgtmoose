@@ -578,7 +578,7 @@ describe("the coworker stack", () => {
     }
   });
 
-  it("keeps the providers' framework logs a month on the standard profile (NIC-1773)", () => {
+  it("keeps the providers' framework logs a month and the database's a week on the standard profile (NIC-1773, NIC-1809)", () => {
     const config = parseDeployConfig({
       ...EXAMPLE_CONFIG,
       profile: "standard",
