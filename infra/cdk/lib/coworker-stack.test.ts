@@ -412,9 +412,11 @@ describe("the coworker stack", () => {
     const migrations = Object.values(
       template.findResources("AWS::CloudFormation::CustomResource"),
     ).find((resource) => resource.Properties.migrationsHash !== undefined) as {
-      Properties: { databaseEndpoint: unknown };
+      Properties: { databaseEndpoint: unknown; restoredFromSnapshot?: unknown };
     };
     expect(JSON.stringify(migrations.Properties.databaseEndpoint)).toContain(id);
+    // The migrations step pauses the restored database before any function moves (NIC-1739).
+    expect(migrations.Properties.restoredFromSnapshot).toBe("coworker-before-incident");
     // The new database's secret is kept with it, and the database's tag names it, as the runbook
     // finds it.
     const secrets = template.findResources("AWS::SecretsManager::Secret");
@@ -443,6 +445,18 @@ describe("the coworker stack", () => {
         Ref: expect.stringMatching(new RegExp(`^${construct}SecretAttachment`)),
       });
     }
+    // Every one but the migrations' own waits for the migrations step, which pauses the restored
+    // database before any function moves to it (NIC-1739).
+    const migrationsId = Object.keys(
+      template.findResources("AWS::CloudFormation::CustomResource"),
+    ).find((key) => key.startsWith("Migrations"))!;
+    const waiting = Object.entries(template.findResources("AWS::Lambda::Function")).filter(
+      ([key, fn]) =>
+        !key.startsWith("MigrateFunction") &&
+        fn.Properties.Environment?.Variables?.COWORKER_DATABASE_SECRET_ARN !== undefined,
+    );
+    expect(waiting.length).toBeGreaterThan(1);
+    for (const [, fn] of waiting) expect(fn.DependsOn).toContain(migrationsId);
     // Another snapshot restores again: a new id, so CloudFormation replaces the database.
     const [again] = Object.keys(restore("coworker-later").findResources("AWS::RDS::DBInstance"));
     expect(again?.startsWith(restoredDatabaseId("coworker-later"))).toBe(true);
@@ -456,6 +470,8 @@ describe("the coworker stack", () => {
     const [id, resource] = Object.entries(migrations)[0]!;
     expect(id).toMatch(/^Migrations/);
     expect(resource.Properties.migrationsHash).toMatch(/^[0-9a-f]{64}$/);
+    // Without a restore it names no snapshot, so it pauses nothing (NIC-1739).
+    expect(resource.Properties.restoredFromSnapshot).toBeUndefined();
     // Not the reviewer's migrations.
     const reviewer = Template.fromStack(on.data);
     const reviewerHash = Object.values(

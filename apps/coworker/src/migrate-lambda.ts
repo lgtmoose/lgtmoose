@@ -4,6 +4,15 @@ import type {
   CloudFormationCustomResourceEvent,
   CloudFormationCustomResourceResponse,
 } from "aws-lambda";
+import pg from "pg";
+
+import {
+  CLIENT_QUERY_GRACE_MS,
+  DATABASE_CONNECT_TIMEOUT_MS,
+  DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS,
+  DATABASE_QUERY_TIMEOUT_MS,
+} from "./deployed.js";
+import { createPauseSwitch } from "./pause/store.js";
 import { runMigrations } from "./queue/migrate.js";
 
 /** The bundler copies apps/coworker/migrations next to this handler. */
@@ -23,6 +32,38 @@ export interface MigrateDeps {
   readSecret(arn: string): Promise<string | undefined>;
   migrate: typeof runMigrations;
   migrationsFolder: string;
+  /**
+   * Pauses the whole coworker on this database, keeping an earlier pause (NIC-1739). Returns
+   * false when it was already paused.
+   */
+  pause(connection: pg.ClientConfig, pausedBy: string): Promise<boolean>;
+}
+
+/**
+ * Pauses the whole coworker on the database `connection` names, as `/coworker pause` does, and
+ * keeps an earlier pause and who set it. Returns false when it was already paused.
+ */
+export async function pauseDatabase(
+  connection: pg.ClientConfig,
+  pausedBy: string,
+): Promise<boolean> {
+  // The same limits as the coworker's other pools (`openDatabase`), so a database that stalls
+  // fails the deploy with an error, not the function's timeout.
+  const pool = new pg.Pool({
+    ...connection,
+    max: 1,
+    connectionTimeoutMillis: DATABASE_CONNECT_TIMEOUT_MS,
+    statement_timeout: DATABASE_QUERY_TIMEOUT_MS,
+    query_timeout: DATABASE_QUERY_TIMEOUT_MS + CLIENT_QUERY_GRACE_MS,
+    idle_in_transaction_session_timeout: DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS,
+  });
+  // An idle client that drops would otherwise crash the function after the pause is written.
+  pool.on("error", (error) => console.warn("coworker: pause connection error", error.message));
+  try {
+    return await createPauseSwitch(pool).pause(pausedBy);
+  } finally {
+    await pool.end();
+  }
 }
 
 const defaultDeps: MigrateDeps = {
@@ -33,6 +74,7 @@ const defaultDeps: MigrateDeps = {
   },
   migrate: runMigrations,
   migrationsFolder: MIGRATIONS_FOLDER,
+  pause: pauseDatabase,
 };
 
 /**
@@ -41,6 +83,15 @@ const defaultDeps: MigrateDeps = {
  * every create and update. CloudFormation sends an update when a migration file changes or the
  * database is replaced. Deleting the resource leaves the database alone. A failure fails the
  * deploy, before the worker that needs the tables changes.
+ *
+ * A database restored from a snapshot (`restoredFromSnapshot` is set and the database is new to
+ * this resource) is paused once migrated, before any function moves to it (NIC-1739): it holds
+ * the snapshot's pause state, usually none, and rows forgotten since. The pause is the same one
+ * `/coworker pause` sets, so an admin lifts it with `/coworker resume`.
+ *
+ * A Create counts as a new database, as it is on a first deploy or after the coworker was turned
+ * off and on. Renaming or moving this resource also makes a Create, and pauses an install that
+ * still names a snapshot.
  */
 export function createMigrateHandler(deps: MigrateDeps) {
   return (event: CloudFormationCustomResourceEvent) => migrateOnDeploy(event, deps);
@@ -65,18 +116,31 @@ async function migrateOnDeploy(
   if (!value) throw new Error("the coworker database secret has no value");
   const secret = JSON.parse(value) as DatabaseSecret;
 
-  await deps.migrate(
-    {
-      host: secret.host,
-      port: secret.port,
-      user: secret.username,
-      password: secret.password,
-      database,
-      // RDS forces TLS; NODE_EXTRA_CA_CERTS lets Node check its certificate.
-      ssl: { rejectUnauthorized: true },
-    },
-    deps.migrationsFolder,
-  );
+  const connection: pg.ClientConfig = {
+    host: secret.host,
+    port: secret.port,
+    user: secret.username,
+    password: secret.password,
+    database,
+    // RDS forces TLS; NODE_EXTRA_CA_CERTS lets Node check its certificate.
+    ssl: { rejectUnauthorized: true },
+  };
+  await deps.migrate(connection, deps.migrationsFolder);
+  const snapshot = event.ResourceProperties.restoredFromSnapshot;
+  const newDatabase =
+    event.RequestType === "Create" ||
+    event.OldResourceProperties.databaseEndpoint !== event.ResourceProperties.databaseEndpoint;
+  if (typeof snapshot === "string" && snapshot !== "" && newDatabase) {
+    const paused = await deps.pause(connection, `restore:${snapshot}`);
+    // The only record of whether the deploy paused or kept a pause: it posts nothing to the
+    // alert channel.
+    console.log(
+      paused
+        ? "coworker: paused the database restored from a snapshot"
+        : "coworker: the database restored from a snapshot was already paused, by the snapshot or an earlier run; kept that pause (the admin page says whose)",
+      { snapshot },
+    );
+  }
   return {
     PhysicalResourceId: physicalResourceId,
     Data: { MigrationsHash: String(event.ResourceProperties.migrationsHash ?? "") },

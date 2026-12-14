@@ -356,6 +356,9 @@ export class CoworkerStack extends Stack {
       properties: {
         migrationsHash: hashDirectory(COWORKER_MIGRATIONS_DIR),
         databaseEndpoint: this.database.instanceEndpoint.hostname,
+        // Only on a restore, so other installs' resource is unchanged: the handler pauses a new
+        // database restored from this snapshot (NIC-1739).
+        ...(snapshot === undefined ? {} : { restoredFromSnapshot: snapshot }),
       },
     });
     this.migrations.node.addDependency(this.database);
