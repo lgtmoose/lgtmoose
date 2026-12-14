@@ -485,6 +485,12 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
         );
         continue;
       }
+      if (now.status === "DELETE_IN_PROGRESS") {
+        notes.push(
+          `${target.stack} is being deleted, and its database may go with it, with no final snapshot.`,
+        );
+        continue;
+      }
       if (now.status.endsWith("_IN_PROGRESS")) {
         // Its update may still turn deletion protection off after the loop below turns it on.
         notes.push(
@@ -557,7 +563,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     );
   }
   if (keptLines.length > 0) lines.push("Kept:", ...keptLines);
-  if (coworker !== undefined) {
+  if (coworkerDatabaseIds.length > 0) {
     lines.push(
       "A restore's copies of the coworker's database are kept: see docs/coworker-restore.md, After the restore.",
     );
