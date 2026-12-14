@@ -854,12 +854,15 @@ describe("lgtmoose destroy", () => {
         "coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot coworker-before-incident",
       );
       expect(result.all).toContain("remove restoreFromSnapshot and replaceRestoredDatabase first");
+      expect(result.all).toContain("deploy starts the reviewer again with a new, empty database.");
+      expect(result.all).not.toContain("deploy starts again with a new, empty database.");
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
       const h = harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" });
       const result = await run(runDestroy, ["--yes"], h);
       expect(result.all).not.toContain("restoreFromSnapshot is still set");
+      expect(result.all).toContain("deploy starts again with a new, empty database.");
     });
 
     it("switches both stacks to delete their data with --purge", async () => {
