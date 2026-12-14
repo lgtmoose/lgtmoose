@@ -56,6 +56,18 @@ function harness(
     failDataDeploy?: boolean;
     failProtect?: boolean;
     failUnprotect?: boolean;
+    /** Coworker stack status; unset for no stack. */
+    coworkerStatus?: string;
+    /** The coworker stack's database ids; one by default. */
+    coworkerDatabases?: string[];
+    /** The coworker stack update fails. */
+    failCoworkerDeploy?: boolean;
+    /** `cdk destroy` deleted the Data stack before it failed. */
+    dataGoneAfterDestroy?: boolean;
+    /** The Data stack's status once `cdk destroy` has run. */
+    dataStatusAfterDestroy?: string;
+    /** Reading a stack fails once `cdk destroy` has run. */
+    describeFailsAfterDestroy?: boolean;
   } = {},
 ) {
   const secrets = new Map(Object.entries(options.secrets ?? goodSecrets));
@@ -77,6 +89,8 @@ function harness(
     },
   };
   const calls: string[] = [];
+  let dataGone = false;
+  let destroyRan = false;
   const deployed: DeployOptions[] = [];
   const destroyed: (Readonly<Record<string, string>> | undefined)[] = [];
   const cdk: Cdk = {
@@ -87,6 +101,9 @@ function harness(
     deploy: (deployOptions) => {
       calls.push("deploy");
       deployed.push(deployOptions);
+      if (options.failCoworkerDeploy && deployOptions.stacks.includes(STACK_NAMES.coworker)) {
+        return Promise.reject(new Error("Coworker stack update failed"));
+      }
       if (options.failDataDeploy && deployOptions.stacks !== "all") {
         return Promise.reject(new Error("Data stack update failed"));
       }
@@ -103,6 +120,8 @@ function harness(
     },
     destroyAll: (context) => {
       calls.push("destroy");
+      destroyRan = true;
+      if (options.dataGoneAfterDestroy) dataGone = true;
       destroyed.push(context);
       return options.failDestroy
         ? Promise.reject(new Error("cdk destroy failed"))
@@ -146,16 +165,34 @@ function harness(
       return store;
     },
     stacks: () => ({
-      describe: (name) =>
-        Promise.resolve(
-          name === STACK_NAMES.data && dataStatus !== ""
-            ? { status: dataStatus, outputs: options.noDataOutputs ? {} : dataOutputs }
+      describe: (name) => {
+        if (destroyRan && options.describeFailsAfterDestroy) {
+          return Promise.reject(new Error("ExpiredToken"));
+        }
+        if (name === STACK_NAMES.coworker) {
+          return Promise.resolve(
+            options.coworkerStatus === undefined
+              ? undefined
+              : { status: options.coworkerStatus, outputs: {} },
+          );
+        }
+        return Promise.resolve(
+          name === STACK_NAMES.data && dataStatus !== "" && !dataGone
+            ? {
+                status: (destroyRan && options.dataStatusAfterDestroy) || dataStatus,
+                outputs: options.noDataOutputs ? {} : dataOutputs,
+              }
             : undefined,
-        ),
-      physicalIds: (name, type) =>
-        Promise.resolve(
-          name === STACK_NAMES.data && type === "AWS::RDS::DBInstance" ? ["lgtmoose-db-1"] : [],
-        ),
+        );
+      },
+      physicalIds: (name, type) => {
+        if (type !== "AWS::RDS::DBInstance") return Promise.resolve([]);
+        if (name === STACK_NAMES.data) return Promise.resolve(["lgtmoose-db-1"]);
+        if (name === STACK_NAMES.coworker) {
+          return Promise.resolve(options.coworkerDatabases ?? ["coworker-db-1"]);
+        }
+        return Promise.resolve([]);
+      },
     }),
     database: () => ({
       setDeletionProtection: (id, enabled) => {
@@ -663,8 +700,12 @@ describe("lgtmoose destroy", () => {
     const h = harness({ failDataDeploy: true });
     const result = await run(runDestroy, ["--purge", "--yes"], h);
     expect(result.exitCode).toBe(1);
-    expect(h.calls).toEqual(["unprotect", "deploy", "protect"]);
-    expect(result.stderr).toContain("Turned the database's deletion protection back on");
+    // The failed update may still have finished in CloudFormation, so it's switched back too.
+    expect(h.calls).toEqual(["unprotect", "deploy", "deploy", "protect"]);
+    expect(result.stderr).toContain(`${STACK_NAMES.data} may still be set to delete its data`);
+    expect(result.stderr).toContain(
+      "Turned deletion protection back on for database lgtmoose-db-1",
+    );
   });
 
   it("switches the Data stack back to keeping its data when destroy --purge fails later", async () => {
@@ -685,7 +726,9 @@ describe("lgtmoose destroy", () => {
     const result = await run(runDestroy, ["--yes"], h);
     expect(result.exitCode).toBe(1);
     expect(h.calls).toEqual(["unprotect", "protect"]);
-    expect(result.stderr).toContain("Turned the database's deletion protection back on");
+    expect(result.stderr).toContain(
+      "Turned deletion protection back on for database lgtmoose-db-1",
+    );
   });
 
   it("doesn't claim protection is back on for a database that's gone", async () => {
@@ -769,6 +812,164 @@ describe("lgtmoose destroy", () => {
     const h = harness({ dataStatus: "" });
     await run(runDestroy, ["--purge", "--yes"], h);
     expect(h.calls).toEqual(["destroy", "webhook"]);
+  });
+
+  describe("with the coworker deployed", () => {
+    const coworker = {
+      enabled: true,
+      model: {
+        provider: "bedrock",
+        id: "anthropic.claude-sonnet-4-5",
+        maxTokens: 16_000,
+        pricing: {
+          inputPerMTok: 3,
+          outputPerMTok: 15,
+          cacheWritePerMTok: 3.75,
+          cacheReadPerMTok: 0.3,
+        },
+      },
+    };
+    const withCoworker = { ...bedrockConfig, coworker };
+
+    it("turns off protection on the coworker's database too and says what it kept", async () => {
+      const h = harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" });
+      const result = await run(runDestroy, ["--yes"], h);
+      expect(result.exitCode).toBe(0);
+      expect(h.calls).toEqual(["unprotect", "unprotect", "destroy", "webhook"]);
+      expect(h.protection).toEqual(["lgtmoose-db-1:false", "coworker-db-1:false"]);
+      expect(result.all).toContain("the coworker's) are kept as final snapshots");
+      expect(result.all).toContain("the coworker's database may be kept as a final snapshot");
+      expect(result.all).toContain("A restore's copies of the coworker's database are kept");
+    });
+
+    it("switches both stacks to delete their data with --purge", async () => {
+      const h = harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" });
+      const result = await run(runDestroy, ["--purge", "--yes"], h);
+      expect(result.exitCode).toBe(0);
+      expect(h.calls).toEqual(["unprotect", "unprotect", "deploy", "deploy", "destroy", "webhook"]);
+      const context = { [CDK_CONTEXT.allowDatabaseDeletion]: "true", [CDK_CONTEXT.purge]: "true" };
+      expect(h.deployed).toEqual([
+        { stacks: [STACK_NAMES.data], exclusively: true, askToApprove: false, context },
+        { stacks: [STACK_NAMES.coworker], exclusively: true, askToApprove: false, context },
+      ]);
+      expect(result.all).toContain(`the Data and ${STACK_NAMES.coworker} stacks are redeployed`);
+      expect(result.all).not.toContain("Kept:");
+      expect(result.all).toContain("A restore's copies of the coworker's database are kept");
+    });
+
+    it("switches the Data stack back and protects both databases when the coworker's update fails", async () => {
+      const h = harness({
+        config: withCoworker,
+        coworkerStatus: "UPDATE_COMPLETE",
+        failCoworkerDeploy: true,
+      });
+      const result = await run(runDestroy, ["--purge", "--yes"], h);
+      expect(result.exitCode).toBe(1);
+      expect(h.calls).toEqual([
+        "unprotect",
+        "unprotect",
+        "deploy",
+        "deploy",
+        "deploy",
+        "deploy",
+        "protect",
+        "protect",
+      ]);
+      expect(h.deployed[2]).toEqual({
+        stacks: [STACK_NAMES.data],
+        exclusively: true,
+        askToApprove: false,
+      });
+      expect(h.protection.slice(2)).toEqual(["lgtmoose-db-1:true", "coworker-db-1:true"]);
+      expect(result.stderr).toContain("Switched the Data stack back to keeping its data");
+      expect(result.stderr).toContain(
+        `${STACK_NAMES.coworker} may still be set to delete its data`,
+      );
+    });
+
+    it("has nothing to switch or list for a coworker stack with no database", async () => {
+      const h = harness({
+        config: withCoworker,
+        coworkerStatus: "ROLLBACK_COMPLETE",
+        coworkerDatabases: [],
+      });
+      const result = await run(runDestroy, ["--purge", "--yes"], h);
+      expect(result.exitCode).toBe(0);
+      expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "webhook"]);
+      expect(result.all).not.toContain("couldn't be switched");
+      expect(result.all).not.toContain("the coworker's database may be kept");
+      expect(result.all).toContain("First the Data stack is redeployed");
+      expect(result.all).not.toContain("A restore's copies");
+    });
+
+    it("says what --purge couldn't switch when the coworker's stack can't be updated", async () => {
+      const h = harness({ config: withCoworker, coworkerStatus: "DELETE_FAILED" });
+      const result = await run(runDestroy, ["--purge", "--yes"], h);
+      expect(result.exitCode).toBe(0);
+      expect(h.calls).toEqual(["unprotect", "unprotect", "deploy", "destroy", "webhook"]);
+      expect(result.all).toContain(`${STACK_NAMES.coworker} is DELETE_FAILED`);
+      expect(result.all).toContain("the coworker's database may be kept as a final snapshot");
+      expect(result.all).not.toContain("final snapshot of database lgtmoose-db-1");
+    });
+
+    it("refuses before deleting anything when the coworker is off but its stack is left", async () => {
+      const confirm = vi.fn(() => Promise.resolve(true));
+      const h = harness({ coworkerStatus: "UPDATE_COMPLETE", prompter: { confirm } });
+      const result = await run(runDestroy, [], h);
+      expect(result.exitCode).toBe(1);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(h.calls).toEqual([]);
+      expect(result.stderr).toContain("coworker.enabled is off");
+      expect(result.stderr).toContain("after turning off its database's deletion protection");
+      expect(result.stderr).toContain("Nothing was deleted");
+    });
+  });
+
+  it("doesn't recreate a stack destroy already deleted when it switches stacks back", async () => {
+    const h = harness({ failDestroy: true, dataGoneAfterDestroy: true });
+    const result = await run(runDestroy, ["--purge", "--yes"], h);
+    expect(result.exitCode).toBe(1);
+    expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "protect"]);
+    expect(result.stderr).toContain(
+      `${STACK_NAMES.data} was already deleted, and its database may have gone`,
+    );
+    expect(result.stderr).not.toContain("Switched");
+  });
+
+  it("doesn't redeploy a stack it can't read after a failure, and says it may delete its data", async () => {
+    const h = harness({ failDestroy: true, describeFailsAfterDestroy: true });
+    const result = await run(runDestroy, ["--purge", "--yes"], h);
+    expect(result.exitCode).toBe(1);
+    expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "protect"]);
+    expect(result.stderr).toContain(`Couldn't read ${STACK_NAMES.data} to switch it back`);
+  });
+
+  it("says a stack being deleted after a failure may take its data with it", async () => {
+    const h = harness({ failDestroy: true, dataStatusAfterDestroy: "DELETE_IN_PROGRESS" });
+    const result = await run(runDestroy, ["--purge", "--yes"], h);
+    expect(result.exitCode).toBe(1);
+    expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "protect"]);
+    expect(result.stderr).toContain(`${STACK_NAMES.data} is being deleted`);
+    expect(result.stderr).not.toContain("wait for it");
+  });
+
+  it("says to wait for a stack still updating after a failure", async () => {
+    const h = harness({ failDestroy: true, dataStatusAfterDestroy: "UPDATE_IN_PROGRESS" });
+    const result = await run(runDestroy, ["--purge", "--yes"], h);
+    expect(result.exitCode).toBe(1);
+    expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "protect"]);
+    expect(result.stderr).toContain(`${STACK_NAMES.data} is UPDATE_IN_PROGRESS: wait for it`);
+    expect(result.stderr).toContain("deletion protection may go off again");
+  });
+
+  it("says a stack it can't update after a failure may still delete its data", async () => {
+    const h = harness({ failDestroy: true, dataStatusAfterDestroy: "DELETE_FAILED" });
+    const result = await run(runDestroy, ["--purge", "--yes"], h);
+    expect(result.exitCode).toBe(1);
+    expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "protect"]);
+    expect(result.stderr).toContain(
+      `${STACK_NAMES.data} is DELETE_FAILED, so it couldn't be switched back`,
+    );
   });
 
   it("still succeeds when the webhook can't be reset", async () => {

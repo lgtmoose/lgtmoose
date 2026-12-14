@@ -16,7 +16,7 @@ export const COMMANDS = {
   setup: "Create the GitHub App and write lgtmoose.config.ts",
   auth: "Store a model provider's credential: claude, codex, grok-build, bedrock, api-key, linear, list, remove",
   deploy: "Deploy every CDK stack and point the App's webhook at it",
-  destroy: "Remove the stacks; keeps the database snapshot and bucket unless --purge",
+  destroy: "Remove the stacks; keeps the database snapshots and bucket unless --purge",
   review: "Review one PR on this machine and print the result: review owner/repo#123 --dry-run",
   feedback: "Acceptance of findings per rule category: report, export-declined",
   findings: "A PR's open findings for an agent, and answers: owner/repo#123, ack <id> fixed",
