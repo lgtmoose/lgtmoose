@@ -852,7 +852,7 @@ describe("lgtmoose destroy", () => {
         const result = await run(runDestroy, args, h);
         expect(result.exitCode).toBe(0);
         expect(result.all).toContain(
-          "coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot coworker-before-incident, back to the rows it holds: rows written since it was taken aren't in it, and people forgotten since are back.",
+          "coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot coworker-before-incident, back to the rows it holds: rows written since it was taken aren't in it, and people forgotten since it was taken are back.",
         );
         expect(result.all).toContain(
           "It pauses the coworker until an admin runs /coworker resume.",
