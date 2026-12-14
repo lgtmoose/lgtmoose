@@ -3590,6 +3590,52 @@ describe("later runs", { timeout: 30_000 }, () => {
       expect(r.marked).toMatchObject({ judged: ["r1"] });
     });
 
+    // NIC-1780: an outdated money finding that still holds approval leaves the decision once
+    // the judge confirms a fix, or a person declines it in a reply.
+    describe("an outdated money finding (NIC-1769)", () => {
+      /** Run 1 raises it; run 2 rewords its cited line without the fix: it's outdated, and held. */
+      const outdated = async (h: ReturnType<typeof harness>) => {
+        await review(h, 1, [finding({ rule_category: "money", severity: "should_fix" })]);
+        headSha = await commit({ "src/total.ts": HEAD_TOTAL.replace("i++", "i += 1") }, "reword");
+        const { posted } = await review(h, 2);
+        expect(h.findings.rows).toMatchObject([{ status: "outdated" }]);
+        expect(posted).toMatchObject({ event: "COMMENT" });
+      };
+      const withThread = () =>
+        harness({
+          commentIds: true,
+          threads: () => [{ resolved: false, firstCommentId: 1000, id: "PRRT_1" }],
+        });
+
+      it("stops holding approval once the judge confirms the fix", async () => {
+        const h = withThread();
+        await outdated(h);
+        withReplies(h, { body: "Fixed now.", author: "dev" });
+        headSha = await commit(
+          {
+            "src/total.ts": HEAD_TOTAL.replace(
+              "i < items.length - 1; i++",
+              "i <= items.length - 1; i += 1",
+            ),
+          },
+          "fix the bound",
+        );
+        const { posted } = await judgedRun(h, 3, { kind: "fixed", fixed_at_head: true });
+        expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+        expect(posted).toMatchObject({ event: "APPROVE" });
+      });
+
+      it("stops holding approval once a maintainer declines it in a reply", async () => {
+        const h = withThread();
+        await outdated(h);
+        withReplies(h, { body: "We keep it: the caller drops the last item.", author: "lead" });
+        headSha = await commit({ "src/other.ts": "export const rate = 6;\n" }, "unrelated");
+        const { posted } = await judgedRun(h, 3, { kind: "declined" });
+        expect(h.findings.rows).toMatchObject([{ status: "declined" }]);
+        expect(posted).toMatchObject({ event: "APPROVE" });
+      });
+    });
+
     it("drops the verdict on a reply another run took since, and frees what it left (NIC-1210)", async () => {
       const h = harness({
         commentIds: true,
@@ -4186,6 +4232,32 @@ describe("later runs", { timeout: 30_000 }, () => {
     headSha = await commit({ "src/other.ts": "export const rate = 6;\n" }, "unrelated");
     await review(h, 2);
     expect(h.findings.rows).toMatchObject([{ status: "resolved_by_human" }]);
+  });
+
+  // NIC-1780: an outdated money finding that still holds approval leaves the decision when a
+  // person resolves its thread, but not when only the PR's author does.
+  it("holds approval for an outdated money finding until someone other than the author resolves it", async () => {
+    let threads: ReviewThread[] = [];
+    const h = harness({ commentIds: true, threads: () => threads });
+    await review(h, 1, [finding({ rule_category: "money", severity: "should_fix" })]);
+    headSha = await commit({ "src/total.ts": HEAD_TOTAL.replace("i++", "i += 1") }, "reword");
+    const outdated = await review(h, 2);
+    expect(h.findings.rows).toMatchObject([{ status: "outdated" }]);
+    expect(outdated.posted).toMatchObject({ event: "COMMENT" });
+
+    // The author resolves it: held, so it still counts.
+    threads = [{ resolved: true, firstCommentId: 1000, resolvedBy: "dev" }];
+    headSha = await commit({ "src/other.ts": "export const rate = 6;\n" }, "unrelated");
+    const byAuthor = await review(h, 3);
+    expect(h.findings.rows).toMatchObject([{ status: "outdated" }]);
+    expect(byAuthor.posted).toMatchObject({ event: "COMMENT" });
+
+    // A maintainer resolves it: it's out of the decision.
+    threads = [{ resolved: true, firstCommentId: 1000, resolvedBy: "lead" }];
+    headSha = await commit({ "src/other.ts": "export const rate = 7;\n" }, "unrelated, again");
+    const byLead = await review(h, 4);
+    expect(h.findings.rows).toMatchObject([{ status: "resolved_by_human" }]);
+    expect(byLead.posted).toMatchObject({ event: "APPROVE" });
   });
 
   it("follows our comment's thread: resolved takes the finding out, unresolved puts it back", async () => {
@@ -9087,14 +9159,66 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     expect(shadowRecords(h.objects, "review")).toHaveLength(2);
   });
 
-  it("stops holding approval once a person declines an outdated money finding", async () => {
+  it("decides again without an outdated money finding the recheck another attempt saved closed", async () => {
     const { h } = rechecking();
-    const second = await outdatedBy(h, finding({ rule_category: "authz", severity: "should_fix" }));
-    expect(second.posted).toMatchObject({ event: "COMMENT" });
-    const [row] = h.findings.rows;
-    if (row !== undefined) row.status = "declined";
-    headSha = await commit({ "src/other.ts": "export const rate = 6;\n" }, "unrelated");
-    expect((await run(h, 3)).posted).toMatchObject({ event: "APPROVE" });
+    await outdatedBy(h, finding({ rule_category: "money", severity: "should_fix" }));
+    headSha = await commit(
+      {
+        "src/total.ts": HEAD_TOTAL.replace(
+          "i < items.length - 1; i++",
+          "i <= items.length - 1; i += 1",
+        ),
+      },
+      "fix the bound",
+    );
+    const prepared = await prepare(h.deps, JOB, exec(3), SETTINGS);
+    const manifest = readManifest(h.objects.get(runKeys(prepared.runId).prepared) ?? "");
+    expect(manifest.recheck?.targets).toMatchObject([{ findingId: "f0", outdated: true }]);
+    // This attempt's recheck says it's still there.
+    for (const batch of prepared.batches) {
+      h.objects.set(
+        runKeys(prepared.runId).batchOutput(batch.index),
+        JSON.stringify(
+          batch.index === manifest.recheck?.index
+            ? {
+                version: 1,
+                index: batch.index,
+                verdicts: [{ id: "F1", confirmed: true, reason: "Still short." }],
+                transcriptKeys: [],
+              }
+            : output({ index: batch.index, findings: [] }),
+        ),
+      );
+    }
+    // Another attempt saved a recheck that closes it, while this one waited for the claim.
+    const key = runKeys(prepared.runId).rechecks;
+    const getText = h.deps.store.getText.bind(h.deps.store);
+    let reads = 0;
+    h.deps.store.getText = async (name) => {
+      if (name === key) {
+        reads += 1;
+        if (reads === 2) {
+          await h.deps.store.createText(
+            key,
+            JSON.stringify({
+              version: 1,
+              fixed: [
+                {
+                  findingId: "f0",
+                  githubCommentId: 1000,
+                  reason: "src/total.ts line 3 now counts every item.",
+                },
+              ],
+            }),
+          );
+        }
+      }
+      return getText(name);
+    };
+    const posted = await post(h.deps, prepared.runId, offEcs("a1"));
+    expect(h.logs).toContain("recheck saved by another attempt differs; deciding again from it");
+    expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+    expect(posted).toMatchObject({ event: "APPROVE" });
   });
 
   it("stops holding approval for an outdated money finding once its file leaves the PR", async () => {

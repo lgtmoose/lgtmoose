@@ -209,6 +209,11 @@ export interface SummaryInput {
    */
   blockers?: ReadonlyMap<Finding, FindingBlocker>;
   /**
+   * Those of `findings` whose cited line is gone at head (NIC-1769, NIC-1780): listed at the line
+   * they were raised on, with " (outdated)" after it, as the review body names them.
+   */
+  outdated?: ReadonlySet<Finding>;
+  /**
    * Failing checks at this commit (NIC-1240): the name, the state, and where the first
    * annotation points. Names come from the repository, so they're escaped.
    */
@@ -750,6 +755,7 @@ function renderFindings(
   findings: readonly Finding[],
   rows: number,
   blockers: ReadonlyMap<Finding, FindingBlocker> | undefined,
+  outdated: ReadonlySet<Finding> | undefined,
 ): string | undefined {
   if (findings.length === 0 || rows === 0) return undefined;
   const sorted = [...findings].sort(
@@ -777,7 +783,7 @@ function renderFindings(
       finding.start_line === undefined || finding.start_line === finding.line
         ? `${finding.line}`
         : `${finding.start_line}-${finding.line}`;
-    const where = `${pathCell(finding.path)}:${range}`;
+    const where = `${pathCell(finding.path)}:${range}${outdated?.has(finding) === true ? " (outdated)" : ""}`;
     lines.push(
       `| ${severityLabel(finding.severity)} | ${where} | ${codeSpan(finding.rule_category, { table: true })} · ${inlineWithCode(clip(finding.title, 200))} |${why ? ` ${cells[i]} |` : ""}`,
     );
@@ -1207,7 +1213,12 @@ function renderAt(
   if (ci !== undefined) sections.push(ci);
   const retired = renderShadowRetired(input.shadowRetired, input.commandHandle);
   if (retired !== undefined) sections.push(retired);
-  const findings = renderFindings(input.findings, detail.findingRows, input.blockers);
+  const findings = renderFindings(
+    input.findings,
+    detail.findingRows,
+    input.blockers,
+    input.outdated,
+  );
   if (findings !== undefined) sections.push(findings);
   if (input.tickets !== undefined) sections.push(renderTickets(input.tickets));
   if (input.checks !== undefined && input.checks.rows.length > 0) {
