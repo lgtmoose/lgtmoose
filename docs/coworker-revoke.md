@@ -88,8 +88,15 @@ If a check fails, pause again and compare each value in the secret with its sour
 
 ## The database password
 
-To replace it, set a new password on the RDS instance, then write it into the database secret. This also needs `rds:DescribeDBInstances`, `rds:ModifyDBInstance` and `secretsmanager:DescribeSecret`.
+To replace it, set a new password on the RDS instance, then write it into the database secret. This also needs `cloudformation:ListStackResources`, `rds:DescribeDBInstances`, `rds:ModifyDBInstance` and `secretsmanager:DescribeSecret`.
 
-1. In the RDS console, modify the coworker's instance (tagged `lgtmoose:credentials-secret`) and set a new master password. Apply it immediately.
-2. In Secrets Manager, open the secret that tag names, and change `password` to the new one. Leave the other keys as they are.
+1. Find the instance the coworker's stack holds. A restore can leave another instance tagged `lgtmoose:credentials-secret` running outside the stack, so don't go by that tag:
+
+   ```bash
+   aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query "StackResourceSummaries[?ResourceType=='AWS::RDS::DBInstance' && !starts_with(ResourceStatus, 'DELETE_')].PhysicalResourceId" --output text
+   ```
+
+   In the RDS console, modify that instance and set a new master password. Apply it immediately.
+
+2. In Secrets Manager, open the secret that instance's `lgtmoose:credentials-secret` tag names, and change `password` to the new one. Leave the other keys as they are.
 3. Run step 4 for every function. Until then, a warm container can't open new connections.
