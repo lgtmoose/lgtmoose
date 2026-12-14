@@ -38,8 +38,9 @@ export type SummaryResult = { readonly posted: true } | { readonly posted: false
  * The summary runs every Monday, so that is the month's first Monday.
  *
  * While a restore deploy's own pause holds (`pausedBy` starts with `restore:`, NIC-1739), it posts
- * nothing and only logs that it skipped (NIC-1754): a restored database's spend stops at the
- * snapshot until an admin has checked it and replayed changes. That pause also holds after a
+ * nothing and only logs that it skipped (NIC-1754): a restored database's spend is the snapshot's,
+ * and nobody has checked it yet. Spend recorded after the snapshot stays lost, so the summaries
+ * after `/coworker resume` stay low for the rest of that month. That pause also holds after a
  * rollback onto a database restored earlier, so the summary is skipped then too. Any other pause,
  * including one by a person that the restore kept from the snapshot, doesn't stop it.
  *
