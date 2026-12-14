@@ -349,6 +349,7 @@ describe("a person's export and forget (NIC-1698)", () => {
     ).resolves.toEqual(["sent"]);
     const text = String(calls.at(-1)?.body.text);
     expect(text).toContain("nothing changed. Check the id");
+    expect(text).toContain("if they have an entry, remove it on the admin page");
     expect(text).not.toContain("I've forgotten");
   });
 
@@ -411,7 +412,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         "unknown",
       ),
     ).toContain(
-      "Slack doesn't know this user id, so I couldn't check the people list or find tool calls under their entry",
+      "Slack doesn't know this user id, so I couldn't check the people list, and found only tool calls from their runs in the last day",
     );
     expect(text).toContain("deleted 1 tool call from");
     expect(text).toContain("on 2 spend rows");
