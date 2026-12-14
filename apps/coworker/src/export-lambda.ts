@@ -282,7 +282,7 @@ export function forgetText(
       "• removed them from the people list, so I won't answer them until an admin adds them again;";
   } else if (lookup === "unknown") {
     peopleLine =
-      "• Slack doesn't know this user id, so I couldn't check the people list, and found only tool calls from their runs in the last day: if they have an entry, remove it on the admin page, and the audit log's retention deletes their older calls;";
+      "• Slack doesn't know this user id, so I couldn't check the people list, or tool calls under their entry older than a day: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls;";
   } else if (lookup === "email") {
     peopleLine =
       "• there's no people-list entry under the email Slack shows for them now: if they have one under another email, remove it on the admin page;";
@@ -291,7 +291,7 @@ export function forgetText(
     const matched =
       result.toolCallsDeleted > 0 || result.spendRowsBlanked > 0 || result.privacyNoticeDeleted;
     if (!matched) {
-      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows or privacy notice under it, so nothing changed. Check the id. Slack doesn't know this user id, so I couldn't check the people list, and found only tool calls from their runs in the last day: if they have an entry, remove it on the admin page, and the audit log's retention deletes their older calls.`;
+      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows or privacy notice under it, so nothing changed. Check the id. I couldn't check the people list: if they have an entry, remove it on the admin page.`;
     }
   }
   return [

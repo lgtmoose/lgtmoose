@@ -101,7 +101,7 @@ Each control names the tests that check it, or the ticket that adds them. Test p
 
 ### 15. An admin's export or forget reaches the wrong person's data
 
-- **Control:** a person's entry is found only by the confirmed email Slack shows for them now, and an export of a user id Slack doesn't know reads nothing. A forget of such an id deletes the rows kept under that user id, for someone who has left Slack, and leaves the people list to the admin (NIC-1741). A forget runs in one transaction, so a failure changes nothing.
+- **Control:** a person's entry is found only by the confirmed email Slack shows for them now, and an export of a user id Slack doesn't know reads nothing. A forget of such an id deletes the rows kept under that user id, for someone who has left Slack, and leaves the people list to the admin (NIC-1741). A forget runs in one transaction, so a failure changes nothing. Not covered: a confirmed forget of a mistyped id that is another departed person's id deletes that person's rows; the summary names the id and the counts.
 - **Tests:** `export-lambda.test.ts`, "doesn't match a people-list entry by an email Slack hasn't confirmed", "exports nothing for a user id Slack doesn't know, and says so", "forgets a user id Slack doesn't know by the id alone, and says the people list wasn't checked (NIC-1741)" and "says nothing changed, and to check the id, when a user id Slack doesn't know matches nothing". `privacy/person-data.integration.test.ts`, which checks another person is untouched and a failed forget rolls back.
 
 ## Planned, with the features they guard
