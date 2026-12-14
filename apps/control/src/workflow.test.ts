@@ -9109,11 +9109,28 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
       evidence: "export const zero: Price = 0;",
     });
 
-    /** The base has the generated file and its user; the PR regenerates it without `Price`. */
+    /** Another user, in another folder, by a path alias: no import or folder relates the two. */
+    const ALIASED = "web/prices.ts";
+    const ALIASED_TEXT =
+      'import type { Price } from "@api/types.generated";\nexport const shown: Price = 1;\n';
+    /** The fix: regenerated with `Price` back. */
+    const fixTypes = async () => {
+      headSha = await commit(
+        { [TYPES]: "export type Cost = number;\nexport type Price = number;\n" },
+        "regenerate with Price",
+      );
+    };
+    const fixedVerdict = [{ id: "F1", confirmed: false, reason: `${TYPES} exports Price again.` }];
+
+    /** The base has the generated file and its users; the PR regenerates it without `Price`. */
     beforeEach(async () => {
       await git(work, "checkout", "--quiet", "main");
       baseSha = await commit(
-        { [TYPES]: "export type Price = number;\n", [CLIENT]: CLIENT_TEXT },
+        {
+          [TYPES]: "export type Price = number;\n",
+          [CLIENT]: CLIENT_TEXT,
+          [ALIASED]: ALIASED_TEXT,
+        },
         "api types",
       );
       await git(work, "checkout", "--quiet", "feature");
@@ -9143,17 +9160,47 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     it("lets the recheck close it once the generated file is fixed", async () => {
       const { h } = rechecking();
       await raised(h);
-      headSha = await commit(
-        { [TYPES]: "export type Cost = number;\nexport type Price = number;\n" },
-        "regenerate with Price",
-      );
-      const { manifest, posted } = await run(
-        h,
-        2,
-        [],
-        [{ id: "F1", confirmed: false, reason: `${TYPES} exports Price again.` }],
-      );
+      await fixTypes();
+      const { manifest, posted } = await run(h, 2, [], fixedVerdict);
       expect(manifest.recheck?.targets).toMatchObject([{ id: "F1", findingId: "f0" }]);
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("closes a claimed one when the generated file is fixed", async () => {
+      const { h } = rechecking();
+      await raised(h);
+      const row = h.findings.rows[0];
+      if (row === undefined) throw new Error("no finding");
+      row.fixClaimedAt = new Date().toISOString();
+      await fixTypes();
+      const { manifest, posted } = await run(h, 2, [], fixedVerdict);
+      expect(manifest.recheck?.targets).toMatchObject([
+        { id: "F1", findingId: "f0", fixClaimedAt: row.fixClaimedAt },
+      ]);
+      expect(row.status).toBe("fixed");
+      expect(posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("picks and closes one in another folder, imported by a path alias", async () => {
+      const { h } = rechecking();
+      await run(h, 1, [
+        { ...outsideUse, path: ALIASED, evidence: "export const shown: Price = 1;" },
+      ]);
+      expect(h.findings.rows).toMatchObject([{ path: ALIASED, status: "open" }]);
+      await fixTypes();
+      const { manifest, posted } = await run(h, 2, [], fixedVerdict);
+      expect(manifest.recheck?.targets).toMatchObject([{ id: "F1", findingId: "f0" }]);
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(posted).toMatchObject({ event: "APPROVE" });
+    });
+
+    it("closes a money one through the recheck, which names the generated file", async () => {
+      const { h } = rechecking();
+      const { posted: first } = await run(h, 1, [{ ...outsideUse, rule_category: "money" }]);
+      expect(first).toMatchObject({ event: "REQUEST_CHANGES" });
+      await fixTypes();
+      const { posted } = await run(h, 2, [], fixedVerdict);
       expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
       expect(posted).toMatchObject({ event: "APPROVE" });
     });

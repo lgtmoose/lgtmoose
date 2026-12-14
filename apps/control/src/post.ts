@@ -675,6 +675,8 @@ async function planRecheck(
   report: Pick<ReviewReport, "reraised" | "reviewedNow">,
   open: readonly { id: string; finding: { path: string } }[],
   outdated: ReadonlySet<string> = new Set(),
+  /** Findings outside the diff (NIC-1774), by ID: their named generated file is their fix. */
+  outside: ReadonlySet<string> = new Set(),
 ): Promise<RecheckPlan | undefined> {
   const job = manifest.recheck;
   if (job === undefined || deps.findings.closeFixed === undefined) return undefined;
@@ -709,6 +711,7 @@ async function planRecheck(
     reviewed,
     unreviewed,
     skipped: new Set(manifest.review.plan.skipped.map((entry) => entry.file.path)),
+    outside,
   });
   return {
     writes: {
@@ -2349,6 +2352,8 @@ async function postRun(
     );
     // The files the PR changes that head has (deleted ones left out), as the recheck reads them.
     let changedAtHead: ReadonlySet<string> = new Set();
+    // The open findings outside the diff (NIC-1774), by ID, as the recheck tells them apart.
+    let outsideIds: ReadonlySet<string> = new Set();
     if (records.length + closedRecords.length > 0) {
       // Which files the PR changes: names only, no patches or contents.
       const prDiff = await rawDiff(repo, prepared.mergeBase, pr.headSha);
@@ -2388,6 +2393,11 @@ async function postRun(
       const changedNames = new Set(
         changes.flatMap((file) =>
           file.oldPath === undefined ? [file.path] : [file.path, file.oldPath],
+        ),
+      );
+      outsideIds = new Set(
+        records.flatMap((record) =>
+          record.status === "open" && isOutsideDiff(record, changedNames) ? [record.id] : [],
         ),
       );
       const all = await standing(
@@ -2597,7 +2607,15 @@ async function postRun(
     // The outdated ones the reply judge didn't close: the recheck can close them too, and
     // resolve their threads.
     outdatedNow = new Set([...outdatedIds].filter((id) => !judgedFixed.has(id)));
-    recheckPlan = await planRecheck(deps, runId, manifest, report, stillOpen, outdatedNow);
+    recheckPlan = await planRecheck(
+      deps,
+      runId,
+      manifest,
+      report,
+      stillOpen,
+      outdatedNow,
+      outsideIds,
+    );
     const recheckClosed = new Set(recheckPlan?.writes.fixed.map((fixed) => fixed.findingId));
     // Why each one left open can't close yet (NIC-1202), from what this run saw: the summary
     // shows it, and it's saved with the findings.
@@ -2620,6 +2638,7 @@ async function postRun(
               skipped: new Set(manifest.review.plan.skipped.map((entry) => entry.file.path)),
               // No plan: nothing decided what closes, so a "gone" one says it wasn't applied.
               decided: recheckPlan !== undefined,
+              outside: outsideIds,
             },
           );
     const reportAt = report;
