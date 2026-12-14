@@ -149,7 +149,14 @@ export const coworkerSchema = z
       )
       .optional()
       .describe(
-        "Restore the coworker's database from this manual RDS DB snapshot (NIC-1665): its identifier (a letter, then letters, digits and single hyphens, not ending in one) or ARN, never an automated `rds:` backup's, which must be copied first. The next deploy builds a new database from it, pauses it until an admin runs `/coworker resume`, and moves every function to it, then deletes the current one, keeping a final snapshot of it; with the current one's deletion protection on, it is left running outside the stack instead. Keep the key exactly as written, and keep the snapshot it names: changing the text, even its case, restores again, and removing it replaces the database with an empty one. See docs/coworker-restore.md.",
+        "Restore the coworker's database from this manual RDS DB snapshot (NIC-1665): its identifier (a letter, then letters, digits and single hyphens, not ending in one) or ARN, never an automated `rds:` backup's, which must be copied first. The next deploy builds a new database from it, pauses it until an admin runs `/coworker resume`, and moves every function to it, then deletes the current one, keeping a final snapshot of it; with the current one's deletion protection on, it is left running outside the stack instead. Keep the key exactly as written, and keep the snapshot it names: changing the text, even its case, restores again, and removing it replaces the database with an empty one, so after a restore the deploy refuses either unless `replaceRestoredDatabase` confirms it. See docs/coworker-restore.md.",
+      ),
+    replaceRestoredDatabase: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "Confirm replacing a database restored from a snapshot (NIC-1730): the text `restoreFromSnapshot` held when the stack's current database was restored, exactly as written. After a restore, a deploy that removes `restoreFromSnapshot` or changes it, even its case, would replace the restored database, losing every row written since; it fails before building a new database unless this names the snapshot being replaced, and always while the stack holds more than one restored database. Set it only to restore again from another snapshot or to start over empty, and remove it once that deploy has gone through. See docs/coworker-restore.md.",
       ),
   })
   .strict()
