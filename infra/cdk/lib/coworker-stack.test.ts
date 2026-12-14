@@ -597,7 +597,7 @@ describe("the coworker stack", () => {
     expect(databaseLogs[0]?.Properties.RetentionInDays).toBe(7);
   }, 120_000);
 
-  it("keeps every log, the database's too, for logRetentionDays when it is set (NIC-1809)", () => {
+  it("keeps every log group it defines, and the database's logs, for logRetentionDays when it is set (NIC-1809)", () => {
     const config = parseDeployConfig({
       ...EXAMPLE_CONFIG,
       logRetentionDays: 90,
