@@ -35,6 +35,7 @@ export function refusal(
   props: Record<string, unknown>,
   databases: readonly string[],
   restoredId: RestoredId,
+  stackName = "<the coworker stack>",
 ): string | undefined {
   const wanted = text(props.databaseId);
   if (wanted === undefined || databases.includes(wanted)) return undefined;
@@ -45,7 +46,7 @@ export function refusal(
     return undefined;
   }
   // Where to find the text it needs: the snapshot the restored database's template names.
-  const findIt = `The text is the DBSnapshotIdentifier of ${restored.join(" and ")} in \`aws cloudformation get-template --stack-name <the coworker stack>\`.`;
+  const findIt = `The text is the DBSnapshotIdentifier of ${restored.join(" and ")} in \`aws cloudformation get-template --stack-name ${stackName}\`.`;
   const mismatch =
     confirmed === undefined
       ? ""
@@ -79,6 +80,7 @@ export function createRestoreGuardHandler(deps: RestoreGuardDeps) {
       event.ResourceProperties,
       await deps.databases(event.StackId),
       deps.restoredId,
+      stackNameOf(event.StackId),
     );
     if (reason !== undefined) throw new Error(reason);
     return { PhysicalResourceId: GUARD_ID };
@@ -110,6 +112,11 @@ export async function stackDatabases(
  */
 export function restoredDatabaseId(snapshot: string): string {
   return `${RESTORED_PREFIX}${createHash("sha256").update(snapshot).digest("hex").slice(0, 8)}`;
+}
+
+/** The stack's name, from its id (`arn:aws:cloudformation:<region>:<account>:stack/<name>/<uuid>`). */
+export function stackNameOf(stackId: string): string | undefined {
+  return /:stack\/([^/]+)\//.exec(stackId)?.[1];
 }
 
 /** The Lambda entry point. */

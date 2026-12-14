@@ -121,7 +121,12 @@ export const COWORKER_DATABASE_NAME = "coworker";
 /** Apart from the reviewer's VPC (10.0.0.0/16), so the two could be peered later. */
 export const COWORKER_VPC_CIDR = "10.1.0.0/16";
 
-/** The construct id of a database restored from `snapshot`: a new one for each snapshot. */
+/**
+ * The construct id of a database restored from `snapshot`: a new one for each snapshot. The
+ * restore guard copies it (`restoredDatabaseId` in apps/coworker/src/restore-guard-lambda.ts) to
+ * find a restored database. Both tests pin the id of one snapshot to the same value: change both
+ * together.
+ */
 export function restoredDatabaseId(snapshot: string): string {
   return `RestoredDatabase${createHash("sha256").update(snapshot).digest("hex").slice(0, 8)}`;
 }

@@ -389,7 +389,8 @@ describe("the coworker stack", () => {
     expect(ids).toHaveLength(1);
     const [id] = ids as [string];
     const construct = restoredDatabaseId("coworker-before-incident");
-    // Pinned: a new id for the same text restores again on every install that restored.
+    // Pinned: a new id for the same text restores again on every install that restored. The restore
+    // guard pins the same value (apps/coworker/src/restore-guard-lambda.test.ts, NIC-1730).
     expect(construct).toBe("RestoredDatabasef0ede82a");
     expect(construct).toMatch(/^RestoredDatabase[0-9a-f]{8}$/);
     expect(id.startsWith(construct)).toBe(true);

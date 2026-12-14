@@ -136,7 +136,9 @@ describe("the coworker's restore guard (NIC-1730)", () => {
       event("Update", { databaseId: FROM_B, restoredFromSnapshot: B, replaceRestoredDatabase: B }),
     );
     await expect(update).rejects.toThrow(`coworker.replaceRestoredDatabase is "${B}"`);
-    await expect(update).rejects.toThrow(`The text is the DBSnapshotIdentifier of ${FROM_A}`);
+    await expect(update).rejects.toThrow(
+      `The text is the DBSnapshotIdentifier of ${FROM_A} in \`aws cloudformation get-template --stack-name Lgtmoose-Coworker\`.`,
+    );
   });
 });
 
