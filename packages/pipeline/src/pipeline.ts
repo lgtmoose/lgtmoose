@@ -322,6 +322,14 @@ export interface FinishOptions {
    */
   stored?: readonly StoredSeverity[];
   /**
+   * Our findings whose cited line is gone at head (`outdated`, NIC-1124), still unresolved. Most
+   * don't count towards the decision. A money or security one at should-fix or above
+   * (`isMoneyOrSecurity`, NIC-1769) does, at its own severity, and is listed, until the recheck
+   * closes it or a person resolves or declines it. They're only counted: a new finding is never
+   * matched to one, and one raised again (the same fingerprint) is counted once, as the new one.
+   */
+  outdated?: readonly EarlierFinding[];
+  /**
    * Other reviewers' open findings (`otherReviewerFindings`): they count towards the decision
    * and are listed in the summary, but aren't posted or recorded as ours. Our duplicates of
    * them are already dropped, since their comments are among the PR's.
@@ -818,16 +826,18 @@ function heldOf(
   slug: string | undefined,
   ci: readonly CiSignal[] | undefined,
   ownOpen: readonly Finding[],
+  /** Those of `ownOpen` whose cited line is gone at head (NIC-1769). */
+  outdated: ReadonlySet<Finding>,
 ): { held?: string } {
   if (decision.outcome === "skipped") return {};
   let held: string | undefined;
   if (decision.event === "COMMENT") {
     // Our open money or security findings at should-fix or above (NIC-1766): each holds approval
-    // as any should-fix does, and the review names them.
+    // as any should-fix does, and the review names them, outdated ones too (NIC-1769).
     const guarded = renderGuardedHeld(
-      ownOpen.filter(
-        (finding) => finding.severity !== "nit" && isMoneyOrSecurity(finding.rule_category),
-      ),
+      ownOpen
+        .filter((finding) => finding.severity !== "nit" && isMoneyOrSecurity(finding.rule_category))
+        .map((finding) => (outdated.has(finding) ? { ...finding, outdated: true } : finding)),
     );
     const parts = [renderHeld(decision.holds, slug), guarded].filter(
       (part): part is string => part !== undefined,
@@ -2145,7 +2155,17 @@ export async function finishReview(
   // The earlier ones count once, as themselves; other reviewers' ones count too, but are ours
   // to neither post nor record.
   const others = options.others ?? [];
-  const ownOpen = [...keptOf(inline), ...keptOf(body), ...earlier];
+  // Outdated money or security ones at should-fix or above still count (NIC-1769), unless this
+  // run raised the same one again.
+  const keptPrints = new Set(deduped.kept.map((entry) => entry.fingerprint));
+  const heldOutdated = (options.outdated ?? []).filter(
+    (entry) =>
+      entry.finding.severity !== "nit" &&
+      isMoneyOrSecurity(entry.finding.rule_category) &&
+      !keptPrints.has(entry.fingerprint),
+  );
+  const outdatedHeld = heldOutdated.map((entry) => entry.finding);
+  const ownOpen = [...keptOf(inline), ...keptOf(body), ...earlier, ...outdatedHeld];
   const open = [...ownOpen, ...others.map((entry) => entry.finding)];
   // Why each of ours can't close yet (NIC-1202), by the finding the summary lists.
   const blockerOf = new Map<Finding, FindingBlocker>();
@@ -2157,6 +2177,7 @@ export async function finishReview(
     };
     for (const entry of posted) add(entry.finding, entry.fingerprint);
     ours.forEach((entry, i) => add(earlier[i], entry.fingerprint));
+    for (const entry of heldOutdated) add(entry.finding, entry.fingerprint);
   }
 
   const unreviewed = unreviewedReasons(plan.skipped);
@@ -2349,7 +2370,7 @@ export async function finishReview(
     plan: { reviewed: plan.files.length, skipped: plan.skipped.length },
     summary,
     headline: renderHeadline(summaryInput),
-    ...heldOf(decision, options.commandHandle, prepared.ci, ownOpen),
+    ...heldOf(decision, options.commandHandle, prepared.ci, ownOpen, new Set(outdatedHeld)),
     openCounts: countFindings(open),
     kind: prepared.kind,
     posted,

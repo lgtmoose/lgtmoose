@@ -9,13 +9,14 @@ import {
   statusLabels,
   type Budgets,
 } from "@lgtmoose/config";
-import type {
-  Finding,
-  FindingBlocker,
-  FindingPlace,
-  ReviewEvent,
-  SettledCheck,
-  Verdict,
+import {
+  isMoneyOrSecurity,
+  type Finding,
+  type FindingBlocker,
+  type FindingPlace,
+  type ReviewEvent,
+  type SettledCheck,
+  type Verdict,
 } from "@lgtmoose/core";
 import { DEFAULT_TENANT_ID } from "@lgtmoose/db";
 import { computeTimeToFirstReviewMs, emitOnboardingFunnelEvent } from "./onboarding-telemetry.js";
@@ -618,11 +619,12 @@ async function logStillOpen(
   const verdicts: readonly Verdict[] = (await readVerdicts(deps.store, runId, job.index)) ?? [];
   const closed = new Set(fixed.map((fix) => fix.findingId));
   for (const entry of job.targets) {
-    // An outdated one doesn't count towards the decision: it holds nothing up.
+    // An outdated one doesn't count towards the decision, so it holds nothing up, unless it's
+    // about money or security (NIC-1769).
+    const isOutdated = entry.outdated === true || outdated.has(entry.findingId);
     if (
       entry.severity !== "blocking" ||
-      entry.outdated === true ||
-      outdated.has(entry.findingId) ||
+      (isOutdated && !isMoneyOrSecurity(entry.ruleCategory)) ||
       closed.has(entry.findingId)
     ) {
       continue;
@@ -2302,7 +2304,8 @@ async function postRun(
   let outdated: string[];
   let reopened: string[];
   let recheckPlan: RecheckPlan | undefined;
-  // Findings whose cited line is gone at head (NIC-1124): they don't count towards the decision.
+  // Findings whose cited line is gone at head (NIC-1124): only money or security ones at
+  // should-fix or above count towards the decision (NIC-1769).
   let outdatedNow = new Set<string>();
   // The report before the recheck's fixes were counted closed: for a run that won't close them.
   let reportOpen: ReviewReport | undefined;
@@ -2312,7 +2315,11 @@ async function postRun(
   // The named checks the decision settled (NIC-1241), recorded once it's posted.
   let settledChecks: SettledCheck[] | undefined;
   let finishWith:
-    ((open: (EarlierFinding & { id: string })[]) => Promise<ReviewReport>) | undefined;
+    | ((
+        open: (EarlierFinding & { id: string })[],
+        closing: ReadonlySet<string>,
+      ) => Promise<ReviewReport>)
+    | undefined;
   try {
     // Blobs only, for the cited code: no checkout.
     const repo = await deps.clone({
@@ -2388,6 +2395,19 @@ async function postRun(
       };
     }
     ({ outdated, reopened } = earlier);
+    // Those whose cited line is gone (NIC-1124): outdated now, or by an earlier run and not
+    // reopened. The decision gets them too: a money or security one at should-fix or above
+    // still counts there (NIC-1769), at the place it was raised.
+    const reopenedIds = new Set(reopened);
+    const outdatedIds = new Set([
+      ...outdated,
+      ...records.flatMap((record) =>
+        record.status === "outdated" && !reopenedIds.has(record.id) ? [record.id] : [],
+      ),
+    ]);
+    const outdatedEntries = records
+      .filter((record) => outdatedIds.has(record.id))
+      .map((record) => ({ ...recordToEarlier(record, undefined, false), id: record.id }));
     latest = await github.reader.pull(target);
     // Other reviewers' unresolved Critical, Major and bug comments on the files this review
     // covers: open findings of theirs, counted and listed, never posted. Their text is untrusted
@@ -2470,7 +2490,8 @@ async function postRun(
           ? undefined
           : await deps.runs.fullReviewAt?.(run.pullRequestId, prepared.pr.headSha),
     });
-    const finish = (open: typeof earlier.open) =>
+    // `closing`: those this run closes, outdated ones among them, left out of the decision.
+    const finish = (open: typeof earlier.open, closing: ReadonlySet<string> = new Set()) =>
       finishReview(repo, reviewed, outcomes, latest.headSha, {
         ...(waitsForFull ? { fullReviewRequired: true } : {}),
         ...(tickets === undefined ? {} : { tickets }),
@@ -2505,6 +2526,7 @@ async function postRun(
         ...(handle === undefined ? {} : { commandHandle: handle }),
         ...(usage.length === 0 ? {} : { usage }),
         earlier: open.map(withoutId),
+        outdated: outdatedEntries.filter((entry) => !closing.has(entry.id)).map(withoutId),
         closed,
         stored: records.map((record) => ({
           fingerprint: record.fingerprint,
@@ -2538,23 +2560,19 @@ async function postRun(
         reviewed: report.reviewedNow.length,
       });
       if (fixed.size > 0)
-        report = await finish(earlier.open.filter((entry) => !fixed.has(entry.id)));
+        report = await finish(
+          earlier.open.filter((entry) => !fixed.has(entry.id)),
+          fixed,
+        );
     }
     // Carried findings the recheck showed are fixed elsewhere (NIC-1120): the decision is made
     // again without them. They're closed once the claims are held and the run still counts.
     stillOpen = earlier.open.filter((entry) => !judgedFixed.has(entry.id));
-    finishWith = finish;
-    // Those whose cited line is gone (NIC-1124): outdated now, or by an earlier run and not
-    // reopened. The recheck can close them too, and resolve their threads.
-    const reopenedIds = new Set(reopened);
-    outdatedNow = new Set(
-      [
-        ...outdated,
-        ...records.flatMap((record) =>
-          record.status === "outdated" && !reopenedIds.has(record.id) ? [record.id] : [],
-        ),
-      ].filter((id) => !judgedFixed.has(id)),
-    );
+    // The outdated ones the reply judge closed stay out of it as well.
+    finishWith = (open, closing) => finish(open, new Set([...judgedFixed, ...closing]));
+    // The outdated ones the reply judge didn't close: the recheck can close them too, and
+    // resolve their threads.
+    outdatedNow = new Set([...outdatedIds].filter((id) => !judgedFixed.has(id)));
     recheckPlan = await planRecheck(deps, runId, manifest, report, stillOpen, outdatedNow);
     const recheckClosed = new Set(recheckPlan?.writes.fixed.map((fixed) => fixed.findingId));
     // Why each one left open can't close yet (NIC-1202), from what this run saw: the summary
@@ -2615,11 +2633,14 @@ async function postRun(
     // Made again with the reasons in the summary; as it was when there are none. The one that
     // counts the recheck's fixes open says theirs weren't applied.
     blockers = blockersFor(new Set());
-    reportOpen = blockers.length === 0 ? report : await finish(stillOpen);
+    reportOpen = blockers.length === 0 ? report : await finish(stillOpen, judgedFixed);
     blockers = blockersFor(recheckClosed);
     report =
       recheckClosed.size > 0
-        ? await finish(stillOpen.filter((entry) => !recheckClosed.has(entry.id)))
+        ? await finish(
+            stillOpen.filter((entry) => !recheckClosed.has(entry.id)),
+            new Set([...judgedFixed, ...recheckClosed]),
+          )
         : reportOpen;
     if (report.others > 0 || report.misses.length > 0) {
       deps.log("other reviewers' findings", {
@@ -2683,7 +2704,10 @@ async function postRun(
     if (!same && finishWith !== undefined) {
       deps.log("recheck saved by another attempt differs; deciding again from it", { runId });
       blockers = blockersFor(savedIds);
-      report = await finishWith(stillOpen.filter((entry) => !savedIds.has(entry.id)));
+      report = await finishWith(
+        stillOpen.filter((entry) => !savedIds.has(entry.id)),
+        savedIds,
+      );
     }
   });
   await removeWork();

@@ -280,19 +280,27 @@ const GUARDED_SHOWN = 5;
  * line of the base side, the first `GUARDED_SHOWN` and then how many more, so the sentence
  * stays whole under the body's clip. Other findings or holds may hold approval too, so it says
  * "also". Paths come from the repository, so each is a code span. Undefined with none.
+ *
+ * An outdated one (NIC-1769), whose cited line is gone at head, is named at the line it was
+ * raised on with " (outdated)", and the sentence says how one closes: the recheck may not reach
+ * it, so a person may have to resolve or decline it.
  */
 export function renderGuardedHeld(
-  findings: readonly { path: string; line: number; side: "LEFT" | "RIGHT" }[],
+  findings: readonly { path: string; line: number; side: "LEFT" | "RIGHT"; outdated?: boolean }[],
 ): string | undefined {
   if (findings.length === 0) return undefined;
   const shown = findings.slice(0, GUARDED_SHOWN).map((finding) => {
     const place = codeSpan(`${clip(finding.path, 120)}:${finding.line}`);
+    if (finding.outdated === true) return `${place} (outdated)`;
     return finding.side === "LEFT" ? `${place} (old version)` : place;
   });
   if (findings.length > GUARDED_SHOWN) shown.push(`and ${findings.length - GUARDED_SHOWN} more`);
-  return findings.length === 1
-    ? `The open money or security finding at ${shown.join(", ")} also holds approval until it's fixed or declined.`
-    : `The open money or security findings at ${shown.join(", ")} also hold approval until they're fixed or declined.`;
+  const sentence =
+    findings.length === 1
+      ? `The open money or security finding at ${shown.join(", ")} also holds approval until it's fixed or declined.`
+      : `The open money or security findings at ${shown.join(", ")} also hold approval until they're fixed or declined.`;
+  if (!findings.some((finding) => finding.outdated === true)) return sentence;
+  return `${sentence} An outdated one closes when a later review finds it fixed, or when someone resolves or declines its thread.`;
 }
 
 /** What each hold says in the review body (`renderHeld`). */
