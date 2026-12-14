@@ -95,6 +95,8 @@ describe("the coworker stack", () => {
       Engine: "postgres",
       DBInstanceClass: "db.t4g.micro",
       DBName: "coworker",
+      AllocatedStorage: "20",
+      MaxAllocatedStorage: 50,
       PubliclyAccessible: false,
       StorageEncrypted: true,
       MultiAZ: false,
@@ -405,6 +407,10 @@ describe("the coworker stack", () => {
     // The snapshot holds the database's name and its encryption; a restore sets neither.
     expect(instances[id]!.Properties.DBName).toBeUndefined();
     expect(instances[id]!.Properties.StorageEncrypted).toBeUndefined();
+    // It takes its storage size from the snapshot, which can be past 20 GiB (NIC-1740), and keeps
+    // the 50 GiB maximum.
+    expect(instances[id]!.Properties.AllocatedStorage).toBeUndefined();
+    expect(instances[id]!.Properties.MaxAllocatedStorage).toBe(50);
     // A new password, in a new secret, which the functions and the migrations read.
     expect(JSON.stringify(instances[id]!.Properties.MasterUserPassword)).toContain(
       "RestoredDatabase",
