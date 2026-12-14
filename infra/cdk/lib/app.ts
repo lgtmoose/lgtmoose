@@ -368,6 +368,7 @@ export function buildApp(
           config.logRetentionDays,
           config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
         ),
+        databaseLogRetention: resolveLogRetention(config.logRetentionDays, RetentionDays.ONE_WEEK),
         allowDatabaseDeletion: isTrue(app.node.tryGetContext(ALLOW_DATABASE_DELETION)),
         purge: isTrue(app.node.tryGetContext(PURGE_DATA)),
       })
