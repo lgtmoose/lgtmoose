@@ -292,7 +292,7 @@ export function forgetText(
     const matched =
       result.toolCallsDeleted > 0 || result.spendRowsBlanked > 0 || result.privacyNoticeDeleted;
     if (!matched) {
-      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows or privacy notice under it, so nothing changed: check the id, or an earlier forget already deleted them. I couldn't check the people list: if they have an entry, remove it on the admin page. I didn't check channel switches or a pause: if this id made any, they still name it.`;
+      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows or privacy notice under it, so nothing changed: check the id, or an earlier forget already deleted them. I couldn't check the people list, or tool calls under their entry older than a day: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches or a pause: if this id made any, they still name it.`;
     }
   }
   return [
@@ -304,7 +304,10 @@ export function forgetText(
     result.privacyNoticeDeleted
       ? "• deleted the record of their privacy notice."
       : "• they had no privacy notice record.",
-    "Channels they turned me on in, and a pause they made, still name them. Backups can keep the old rows for up to about 8 days, and a database restore can keep copies longer (see “What the coworker keeps” in the LGTMoose docs).",
+    lookup === "unknown"
+      ? "If this id turned me on in channels or paused me, those records still name it."
+      : "Channels they turned me on in, and a pause they made, still name them.",
+    "Backups can keep the old rows for up to about 8 days, and a database restore can keep copies longer (see “What the coworker keeps” in the LGTMoose docs).",
   ].join("\n");
 }
 

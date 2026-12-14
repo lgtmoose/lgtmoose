@@ -189,7 +189,7 @@ function personDeps(
     if (
       options.failSummary === true &&
       method === "chat.postMessage" &&
-      String(body.text).startsWith("I've forgotten")
+      /^(I've forgotten|Slack doesn't know the user id)/.test(String(body.text))
     ) {
       throw new Error("slack is busy");
     }
@@ -352,8 +352,16 @@ describe("a person's export and forget (NIC-1698)", () => {
     );
     expect(text).toContain("if this id made any, they still name it");
     expect(text).toContain("if they have an entry, remove it on the admin page");
-    expect(text).not.toContain("tool calls under their entry");
+    expect(text).toContain("tool calls under their entry older than a day");
     expect(text).not.toContain("I've forgotten");
+  });
+
+  it("doesn't say nothing changed when only the summary after an unknown id's forget fails", async () => {
+    const { all, calls } = personDeps({ unknown: true, failSummary: true });
+    await expect(
+      createExportHandler(all)(event(person("person-forget", "U0ADMIN", "U0TYPO"))),
+    ).resolves.toEqual(["failed"]);
+    expect(calls.map((c) => c.body.text)).not.toContain(PERSON_FORGET_FAILED_TEXT);
   });
 
   it("doesn't say nothing changed when only the summary after a forget fails", async () => {
