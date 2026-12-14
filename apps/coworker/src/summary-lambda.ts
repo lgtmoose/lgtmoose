@@ -9,6 +9,7 @@ import {
 } from "./chat/slack/index.js";
 import { awsDeps, openDatabase, readRequiredSecret, type DeployedDeps } from "./deployed.js";
 import { createSpendBudget } from "./model/index.js";
+import { createPauseSwitch } from "./pause/index.js";
 
 /** The part of the chat secret the summary reads: the bot token it posts with. */
 const SummarySecretSchema = z.object({ slack: z.object({ botToken: z.string().min(1) }) });
@@ -21,6 +22,9 @@ export interface SummaryDeps extends DeployedDeps {
 /** The line above the weekly summary's report. */
 export const WEEKLY_SUMMARY_HEADING =
   "_The coworker's weekly spend summary. Type `/coworker spend` for the latest at any time._";
+
+/** The start of `pausedBy` when a restore deploy paused the coworker (migrate-lambda.ts). */
+const RESTORE_PAUSE_PREFIX = "restore:";
 
 /** Days into a month under which the summary also gives the month before's final figures. */
 export const PREVIOUS_MONTH_DAYS = 7;
@@ -35,6 +39,11 @@ export type SummaryResult = { readonly posted: true } | { readonly posted: false
  * In a month's first week (under `PREVIOUS_MONTH_DAYS` days in, UTC) it also gives the month
  * before's final figures first (NIC-1645), so the days after the last weekly run are summarised.
  * The summary runs every Monday, so that is the month's first Monday.
+ *
+ * While a restore has paused the coworker (`pausedBy` starts with `restore:`, NIC-1739), it posts
+ * nothing and only logs that it skipped (NIC-1754): the restored database's spend stops at the
+ * snapshot, and an admin hasn't yet checked it and replayed changes. A pause by a person doesn't
+ * stop it, since that spend is current.
  *
  * It runs on a schedule. A failure throws, so Lambda retries the run and its error metric counts
  * it; a failed post is retried too. Each run opens and closes its own pool. It reads the chat
@@ -60,6 +69,13 @@ export function createSummaryHandler(deps: SummaryDeps) {
     );
     let text: string;
     try {
+      const pause = await createPauseSwitch(pool).state();
+      if (pause?.pausedBy.startsWith(RESTORE_PAUSE_PREFIX)) {
+        console.log("coworker: skipped the weekly spend summary: a restore paused the coworker", {
+          pausedBy: pause.pausedBy,
+        });
+        return { posted: false };
+      }
       const budget = createSpendBudget(pool, { capUsd: config.monthlyCapUsd });
       const report = await budget.report();
       const reports: string[] = [];
