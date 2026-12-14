@@ -12,6 +12,7 @@ import {
   explanationSchema,
   fingerprint,
   fingerprintParts,
+  isMoneyOrSecurity,
   judgementSchema,
   mergeSameIssue,
   recheckOutputSchema,
@@ -97,6 +98,7 @@ import {
   SUMMARY_MARKER_ROOM,
   renderHeadline,
   renderFailedChecks,
+  renderGuardedHeld,
   renderHeld,
   renderSummary,
   type MoneyReason,
@@ -227,8 +229,8 @@ export interface ReviewReport {
   headline: string;
   /**
    * The review body's sentence after the one that says what the review means. On a COMMENT
-   * review, why it didn't approve, apart from its findings (NIC-1715): the holds
-   * (`renderHeld`). On an approval, the CI checks prepare read as failed on the head
+   * review, why it didn't approve (NIC-1715): the holds (`renderHeld`), then our open money or
+   * security findings at should-fix or above (NIC-1766, `renderGuardedHeld`). On an approval, the CI checks prepare read as failed on the head
    * (NIC-1716, `renderFailedChecks`). Undefined for another event, or with nothing to say.
    */
   held?: string;
@@ -806,18 +808,30 @@ function injectionReason(hit: TextInjection): string {
 }
 
 /**
- * The review body's sentence after its meaning (`ReviewReport.held`): a COMMENT review's holds,
- * or an approval's failed CI checks. The approval stands either way (NIC-1716).
+ * The review body's sentence after its meaning (`ReviewReport.held`): a COMMENT review's holds
+ * and the money or security findings that hold it, or an approval's failed CI checks. The approval stands either way (NIC-1716).
  */
 function heldOf(
   decision: ReviewDecision,
   slug: string | undefined,
   ci: readonly CiSignal[] | undefined,
+  ownOpen: readonly Finding[],
 ): { held?: string } {
   if (decision.outcome === "skipped") return {};
   let held: string | undefined;
-  if (decision.event === "COMMENT") held = renderHeld(decision.holds, slug);
-  else if (decision.event === "APPROVE") held = renderFailedChecks(failedCheckNames(ci ?? []));
+  if (decision.event === "COMMENT") {
+    // Our open money or security findings at should-fix or above (NIC-1766): each holds approval
+    // as any should-fix does, and the review names them.
+    const guarded = renderGuardedHeld(
+      ownOpen.filter(
+        (finding) => finding.severity !== "nit" && isMoneyOrSecurity(finding.rule_category),
+      ),
+    );
+    const parts = [renderHeld(decision.holds, slug), guarded].filter(
+      (part): part is string => part !== undefined,
+    );
+    held = parts.length === 0 ? undefined : parts.join(" ");
+  } else if (decision.event === "APPROVE") held = renderFailedChecks(failedCheckNames(ci ?? []));
   return held === undefined ? {} : { held };
 }
 
@@ -2323,7 +2337,7 @@ export async function finishReview(
     plan: { reviewed: plan.files.length, skipped: plan.skipped.length },
     summary,
     headline: renderHeadline(summaryInput),
-    ...heldOf(decision, options.commandHandle, prepared.ci),
+    ...heldOf(decision, options.commandHandle, prepared.ci, ownOpen),
     openCounts: countFindings(open),
     kind: prepared.kind,
     posted,

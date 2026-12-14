@@ -8,6 +8,7 @@ import {
   openFindingsText,
   renderHeadline,
   renderFailedChecks,
+  renderGuardedHeld,
   renderHeld,
   renderSummary,
   type SummaryInput,
@@ -1169,6 +1170,19 @@ describe("renderFailedChecks (NIC-1716)", () => {
     expect(note).not.toContain("`08");
     expect(renderFailedChecks(["test", "a`b @x"])).toBe(
       "Note: CI checks `test`, a\\`b \\@\u2060x failed on this head.",
+    );
+  });
+});
+
+describe("renderGuardedHeld (NIC-1766)", () => {
+  it("names each finding as path:line code, the first 5 and then how many more", () => {
+    expect(renderGuardedHeld([])).toBeUndefined();
+    expect(renderGuardedHeld([{ path: "src/pay.ts", line: 12 }])).toBe(
+      "Approval is held until the open money or security finding at `src/pay.ts:12` is fixed or declined.",
+    );
+    const many = Array.from({ length: 7 }, (_, i) => ({ path: `src/f${i}.ts`, line: i + 1 }));
+    expect(renderGuardedHeld(many)).toBe(
+      "Approval is held until the open money or security findings at `src/f0.ts:1`, `src/f1.ts:2`, `src/f2.ts:3`, `src/f3.ts:4`, `src/f4.ts:5`, and 2 more are fixed or declined.",
     );
   });
 });

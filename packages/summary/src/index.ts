@@ -10,6 +10,7 @@ export {
   VERIFY_PLAN_SECTION_LIMIT,
   openFindingsText,
   renderFailedChecks,
+  renderGuardedHeld,
   renderHeadline,
   renderHeld,
   renderSummary,

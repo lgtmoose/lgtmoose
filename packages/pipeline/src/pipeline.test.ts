@@ -343,6 +343,31 @@ describe("runReview", () => {
     expect((await runReview(passed, OPTIONS)).held).toBeUndefined();
   });
 
+  // NIC-1766: an open money or security finding at should-fix or above holds approval, named.
+  it("doesn't approve with an open money or security should-fix finding, and names it", async () => {
+    for (const category of ["money", "security"]) {
+      const { deps: d } = deps({
+        findings: [finding({ rule_category: category, severity: "should_fix" })],
+      });
+      const report = await runReview(d, OPTIONS);
+      expect(report.decision.event).toBe("COMMENT");
+      expect(report.held).toBe(
+        "Approval is held until the open money or security finding at `src/total.ts:3` is fixed or declined.",
+      );
+    }
+    // Another category, or a nit, holds nothing named.
+    const { deps: other } = deps({
+      findings: [finding({ rule_category: "correctness", severity: "should_fix" })],
+    });
+    expect((await runReview(other, OPTIONS)).held).toBeUndefined();
+    const { deps: nit } = deps({
+      findings: [finding({ rule_category: "money", severity: "nit" })],
+    });
+    const nitReport = await runReview(nit, OPTIONS);
+    expect(nitReport.decision.event).toBe("APPROVE");
+    expect(nitReport.held).toBeUndefined();
+  });
+
   it("sorts findings into inline, review body and dropped", async () => {
     // Line 3 is in the diff, but this quotes another line, so it goes in the body.
     const outside = finding({ evidence: "return sum;", title: "Return is unchecked" });

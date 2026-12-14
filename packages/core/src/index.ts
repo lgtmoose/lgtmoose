@@ -65,6 +65,7 @@ export {
   type FingerprintSubject,
   type KnownFinding,
 } from "./fingerprint.js";
+export { MONEY_OR_SECURITY_CATEGORIES, isMoneyOrSecurity } from "./categories.js";
 export {
   MAX_LISTED_PLACES,
   NEAR_BODY,
