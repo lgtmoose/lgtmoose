@@ -28,7 +28,7 @@ An admin also runs `/coworker spend` now and keeps the month's spend: the deploy
 On top of what `lgtmoose deploy` needs, the AWS profile and region need `cloudformation:ListStackResources`, `cloudformation:GetTemplate`, `cloudformation:DescribeStackEvents`, `cloudformation:DescribeStacks`, `cloudformation:ContinueUpdateRollback`, `cloudwatch:DescribeAlarmHistory`, `logs:DescribeLogGroups`, `logs:FilterLogEvents`, `rds:DescribeDBInstances`, `rds:DescribeDBSnapshots`, `rds:ModifyDBInstance`, `rds:CreateDBSnapshot`, `rds:CopyDBSnapshot`, `rds:RestoreDBInstanceToPointInTime`, `rds:DeleteDBInstance`, `rds:DeleteDBSnapshot`, `rds:DeleteDBSubnetGroup` and `kms:CreateGrant` and `kms:DescribeKey` on the database's key, `secretsmanager:ListSecrets`, `secretsmanager:DeleteSecret`.
 
 ```bash
-aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query "StackResourceSummaries[?ResourceType=='AWS::RDS::DBInstance' && !starts_with(ResourceStatus, 'DELETE_')].PhysicalResourceId" --output text
+aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query 'StackResourceSummaries[?ResourceType==`"AWS::RDS::DBInstance"` && !starts_with(ResourceStatus, `"DELETE_"`)].PhysicalResourceId' --output text
 ```
 
 That prints the instance's identifier. Later steps call it `<instance>`. Also note every database in the region now, so step 4 can tell a new one apart: `aws rds describe-db-instances --query "DBInstances[].DBInstanceIdentifier" --output text`. Its subnet group, which later steps call `<subnet group>`:
