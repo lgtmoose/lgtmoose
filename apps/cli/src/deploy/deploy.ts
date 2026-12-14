@@ -579,7 +579,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   );
   if (snapshot !== undefined) {
     lines.push(
-      `coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot ${snapshot}, back to the rows it holds: rows written since it was taken aren't in it, and people forgotten since it was taken are back. It pauses the coworker until an admin runs /coworker resume. For an empty one, remove restoreFromSnapshot and replaceRestoredDatabase first.`,
+      `coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot ${snapshot}, back to the time its data is from: rows written after that time aren't in the new database, and people forgotten after it are back. It pauses the coworker until an admin runs /coworker resume. For an empty one, remove restoreFromSnapshot and replaceRestoredDatabase first.`,
     );
   }
   const purgeNote =
