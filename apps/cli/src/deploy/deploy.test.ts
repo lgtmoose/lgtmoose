@@ -847,15 +847,24 @@ describe("lgtmoose destroy", () => {
         ...bedrockConfig,
         coworker: { ...coworker, restoreFromSnapshot: "coworker-before-incident" },
       };
-      const h = harness({ config: restoring, coworkerStatus: "UPDATE_COMPLETE" });
-      const result = await run(runDestroy, ["--purge", "--yes"], h);
-      expect(result.exitCode).toBe(0);
-      expect(result.all).toContain(
-        "coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot coworker-before-incident",
-      );
-      expect(result.all).toContain("remove restoreFromSnapshot and replaceRestoredDatabase first");
-      expect(result.all).toContain("deploy starts the reviewer again with a new, empty database.");
-      expect(result.all).not.toContain("deploy starts again with a new, empty database.");
+      for (const args of [["--yes"], ["--purge", "--yes"]]) {
+        const h = harness({ config: restoring, coworkerStatus: "UPDATE_COMPLETE" });
+        const result = await run(runDestroy, args, h);
+        expect(result.exitCode).toBe(0);
+        expect(result.all).toContain(
+          "coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot coworker-before-incident, back to the rows it holds: rows written since it was taken are lost, and people forgotten since are back.",
+        );
+        expect(result.all).toContain(
+          "It pauses the coworker until an admin runs /coworker resume.",
+        );
+        expect(result.all).toContain(
+          "remove restoreFromSnapshot and replaceRestoredDatabase first",
+        );
+        expect(result.all).toContain(
+          "deploy starts the reviewer again with a new, empty database.",
+        );
+        expect(result.all).not.toContain("deploy starts again with a new, empty database.");
+      }
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
