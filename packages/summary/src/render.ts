@@ -271,6 +271,30 @@ export function renderFailedChecks(names: readonly string[]): string | undefined
   return `Note: CI ${noun} ${shown.join(", ")} failed on this head.`;
 }
 
+/** The most findings `renderGuardedHeld` names; the rest are counted. */
+const GUARDED_SHOWN = 5;
+
+/**
+ * Names the open money or security findings at should-fix or above that hold approval
+ * (NIC-1766), for a COMMENT review's body: each as `path:line`, with " (old version)" for a
+ * line of the base side, the first `GUARDED_SHOWN` and then how many more, so the sentence
+ * stays whole under the body's clip. Other findings or holds may hold approval too, so it says
+ * "also". Paths come from the repository, so each is a code span. Undefined with none.
+ */
+export function renderGuardedHeld(
+  findings: readonly { path: string; line: number; side: "LEFT" | "RIGHT" }[],
+): string | undefined {
+  if (findings.length === 0) return undefined;
+  const shown = findings.slice(0, GUARDED_SHOWN).map((finding) => {
+    const place = codeSpan(`${clip(finding.path, 120)}:${finding.line}`);
+    return finding.side === "LEFT" ? `${place} (old version)` : place;
+  });
+  if (findings.length > GUARDED_SHOWN) shown.push(`and ${findings.length - GUARDED_SHOWN} more`);
+  return findings.length === 1
+    ? `The open money or security finding at ${shown.join(", ")} also holds approval until it's fixed or declined.`
+    : `The open money or security findings at ${shown.join(", ")} also hold approval until they're fixed or declined.`;
+}
+
 /** What each hold says in the review body (`renderHeld`). */
 const HELD_TEXT: Record<HoldReason, string> = {
   incomplete: "the review of this commit is incomplete",

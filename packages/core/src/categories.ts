@@ -17,3 +17,16 @@ export const PROTECTED_CATEGORIES: readonly string[] = [
 export function isProtectedCategory(category: string): boolean {
   return PROTECTED_CATEGORIES.includes(category);
 }
+
+/**
+ * Categories about money or security (NIC-1766): the protected ones, and security. An open
+ * finding of ours in one, at should-fix or above, is named as what holds approval.
+ */
+export const MONEY_OR_SECURITY_CATEGORIES: readonly string[] = [
+  ...PROTECTED_CATEGORIES,
+  "security",
+];
+
+export function isMoneyOrSecurity(category: string): boolean {
+  return MONEY_OR_SECURITY_CATEGORIES.includes(category);
+}
