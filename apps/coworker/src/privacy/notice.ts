@@ -18,7 +18,7 @@ export function privacyNoticeText(auditRetentionDays: number): string {
   return [
     "*How I handle what you ask me*",
     "• *What I read:* your question and its thread, your Slack profile, and who is in the channel, to decide where my answer may go. Your question and its thread go to the AI model provider to answer it.",
-    `• *What I keep:* never the text of your messages. Among what I do keep: your email and name, if an admin added you to the people list; which tools I used for you and when, but not what they returned, for ${days}; what each answer cost, with your Slack user id, for ${String(SPEND_ASKER_MONTHS)} months; and the Slack ids of each question, for about a week after it.`,
+    `• *What I keep:* never the text of your messages. Among what I do keep: your email and name, if an admin added you to the people list; which tools I used for you and when, but not what they returned, for ${days}; what each answer cost, with your Slack user id, for ${String(SPEND_ASKER_MONTHS)} months; and the Slack ids of each question, for about a week after it. Backups, and the copies kept when the database is restored, can keep these longer.`,
     "• *Export or delete:* ask a workspace admin.",
     `More: <${PRIVACY_PAGE_URL}|how the coworker handles your data>`,
   ].join("\n");
