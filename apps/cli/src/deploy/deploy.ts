@@ -360,10 +360,15 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     throw new Error(
       `${STACK_NAMES.coworker} is still deployed in ${config.region}, but coworker.enabled is off, ` +
         `so ${CLI} destroy can't delete it. Turn coworker.enabled back on and run ${CLI} destroy ` +
-        `again, or delete ${STACK_NAMES.coworker} yourself first. Nothing was deleted.`,
+        `again. Or delete ${STACK_NAMES.coworker} yourself first, after turning off its ` +
+        `database's deletion protection, or the delete fails. Nothing was deleted.`,
     );
   }
-  const withCoworker = coworker !== undefined;
+  const coworkerDatabaseIds =
+    coworker === undefined
+      ? []
+      : await stacks.physicalIds(STACK_NAMES.coworker, "AWS::RDS::DBInstance");
+  const withCoworker = coworkerDatabaseIds.length > 0;
   const databases = withCoworker
     ? "The databases (the reviewer's and the coworker's)"
     : "The database";
@@ -405,10 +410,6 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     (data === undefined
       ? undefined
       : (await stacks.physicalIds(STACK_NAMES.data, "AWS::RDS::DBInstance"))[0]);
-  const coworkerDatabaseIds =
-    coworker === undefined
-      ? []
-      : await stacks.physicalIds(STACK_NAMES.coworker, "AWS::RDS::DBInstance");
   const databaseIds = [
     ...(data !== undefined && databaseId !== undefined ? [databaseId] : []),
     ...coworkerDatabaseIds,
@@ -481,6 +482,13 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
       if (now === "unknown") {
         notes.push(
           `Couldn't read ${target.stack} to switch it back: if it still exists, it may be set to delete its data, with no snapshot. Run ${CLI} deploy before anything deletes it.`,
+        );
+        continue;
+      }
+      if (now.status.endsWith("_IN_PROGRESS")) {
+        // Its update may still turn deletion protection off after the loop below turns it on.
+        notes.push(
+          `${target.stack} is ${now.status}: wait for it to finish, then run ${CLI} deploy. Until then it may be set to delete its data with no snapshot, and its database's deletion protection may go off again.`,
         );
         continue;
       }

@@ -898,6 +898,7 @@ describe("lgtmoose destroy", () => {
       expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "webhook"]);
       expect(result.all).not.toContain("couldn't be switched");
       expect(result.all).not.toContain("the coworker's database may be kept");
+      expect(result.all).toContain("First the Data stack is redeployed");
     });
 
     it("says what --purge couldn't switch when the coworker's stack can't be updated", async () => {
@@ -918,6 +919,7 @@ describe("lgtmoose destroy", () => {
       expect(confirm).not.toHaveBeenCalled();
       expect(h.calls).toEqual([]);
       expect(result.stderr).toContain("coworker.enabled is off");
+      expect(result.stderr).toContain("after turning off its database's deletion protection");
       expect(result.stderr).toContain("Nothing was deleted");
     });
   });
@@ -939,6 +941,15 @@ describe("lgtmoose destroy", () => {
     expect(result.exitCode).toBe(1);
     expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "protect"]);
     expect(result.stderr).toContain(`Couldn't read ${STACK_NAMES.data} to switch it back`);
+  });
+
+  it("says to wait for a stack still updating after a failure", async () => {
+    const h = harness({ failDestroy: true, dataStatusAfterDestroy: "UPDATE_IN_PROGRESS" });
+    const result = await run(runDestroy, ["--purge", "--yes"], h);
+    expect(result.exitCode).toBe(1);
+    expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "protect"]);
+    expect(result.stderr).toContain(`${STACK_NAMES.data} is UPDATE_IN_PROGRESS: wait for it`);
+    expect(result.stderr).toContain("deletion protection may go off again");
   });
 
   it("says a stack it can't update after a failure may still delete its data", async () => {
