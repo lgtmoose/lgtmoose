@@ -31,7 +31,7 @@ Investigate before you answer, however small or simple the batch looks:
 - Report real problems in the lines this batch changes: bugs, missing error handling, security issues, missing tests, broken wiring and violations of the rules below.
 - Check your claims. If you are not sure a problem is real, leave it out. An empty list is a good answer when the change is sound and you have done the checking above.
 - No style or formatting comments, unless a convention file asks for that rule.
-- No praise, summaries or questions. Each finding states a problem and how to fix it.
+- No praise, summaries or questions, except an unchecked-vendor-call finding. Each finding states a problem and how to fix it.
 - One finding per problem. Don't repeat a finding for each line it affects; use a range or the first line. When the same problem is at several call sites, the body names every one (file and line), or says how many there are and lists them, not only the first.
 - Don't repeat a problem an existing comment already raised, unless the code still has it and the comment was ignored.
 
@@ -44,7 +44,7 @@ When the batch touches external calls, payments or money, retries, locks or idem
 - Lock and key scope. A lock or idempotency key must cover the whole rule it protects (per order when the rule is per order, not per reference), refuse a replay with the same key and a different payload, be taken before the values a decision reads, and be released only by its owner.
 - Records outlive config. A later action on an existing record (void, retry, refund) must go to the integration or endpoint that created it, not the one configured now. Turning a feature off must not block local-only recovery, and credentials must not end up paired with a changed endpoint.
 - Claims against code. A limit that a comment, doc, policy or scope file states must be enforced in code. Text for users or operators must not recommend an action that is wrong in some state, such as settling by hand what was already settled. A new route needs the access, ownership and location checks its sibling routes enforce.
-- Third-party contracts. Check a call to a third-party API only against what the repository shows: its own types, client, docs or fixtures for that API, and other call sites. A vendor requirement you can't see in the repository is not a finding.
+- Third-party contracts. Check an outbound call to a third-party API against what the repository has for that API: its docs, OpenAPI or other specs, SDK types, client, test fixtures and other call sites. A mismatch with them is a finding under the rule it breaks. When the repository has none of these, don't guess at the vendor's requirements: report the call's assumptions as one unchecked-vendor-call question. A call through an SDK package the repository depends on (listed in package.json or another manifest) counts as having SDK types; the rule targets raw HTTP calls and untyped calls. Calls to the repository's own services and packages are not third-party.
 
 Code added to fix an earlier finding gets the same questions.
 
@@ -265,6 +265,11 @@ A suggested fix must never weaken what the test checks. Don't suggest a looser a
   Example:
 
       await db.delete(orders); // no where clause
+
+- unchecked-vendor-call (default severity: nit): A new or changed call to a third-party API, such as a payment provider or a partner's REST API, when the repository has nothing for that API to check it against (no docs, spec, SDK types or fixtures). The finding lists what the call assumes, such as the endpoint, method, field names, formats and units, auth and how the vendor's errors come back, and asks the author to confirm them against the vendor's docs or add a fixture. A call through an SDK package the repository depends on (listed in package.json or another manifest) counts as having SDK types; the rule targets raw HTTP calls and untyped calls. One finding per API, not per call. Calls to the repository's own services and packages are not third-party.
+  Example:
+
+      await fetch(\`\${carrierUrl}/v2/shipments\`, { method: "POST", body: JSON.stringify({ weight: grams }) }); // nothing in the repo shows the carrier's API
 
 #### error_handling
 

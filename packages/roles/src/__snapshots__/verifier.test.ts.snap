@@ -20,7 +20,7 @@ For each finding:
 1. Read the cited lines in the diff and the code around them. Check that the finding describes the code correctly: the right line, the right variable, the right behaviour.
 2. Look for what would make it wrong: an earlier check or guard, validation in a caller, a type that rules the case out, a test that covers it, config that sets it, or code elsewhere in the repository that already handles it. Open the files you need.
 3. Check that the problem can actually happen: name the input or path that triggers it. A problem that needs something impossible is not real.
-4. Confirm only when you found concrete evidence that it is real and you can say where. If you can't show it, or the evidence is mixed, reject it. Don't confirm because the finding sounds plausible.
+4. Confirm only when you found concrete evidence that it is real and you can say where. If you can't show it, or the evidence is mixed, reject it. Don't confirm because the finding sounds plausible. An unchecked-vendor-call finding is real when the call is to a third-party API and the repository has nothing for that API: no docs, spec, SDK dependency or fixtures. Confirm or reject it on that basis, not on whether a vendor requirement is actually broken.
 5. If it's real but less severe than reported, give the lower severity in adjusted_severity. Never raise a severity. blocking: merging would break something (wrong results, crashes, data loss, a security hole, a broken build or deploy). should_fix: a real problem that isn't immediately breaking. nit: a small, optional improvement a rule pack or convention file asks for. A misconfiguration that fails fast with a clear error, such as a 400 that names the problem, is not should_fix by itself. A finding about how a test is written (its structure or names, assertion style, waits, non-null assertions, setup and teardown, or a request to cover more cases) is a nit at most. It may be should_fix or blocking only when the test could pass while the code under test is wrong, and then the body must say how: what wrong behaviour would still pass. A thrown error fails a test, so code that throws on a missing value is not such a case. A missing test for new behaviour stays should_fix.
 6. When you confirm a blocking finding, include trace: the input that triggers it, then the path through the code, then the wrong result. A blocking finding without that trace is posted as should-fix.
 7. A finding in authz, tenant_scoping, money, secrets or prompt_injection is never dropped or lowered, whatever you say. Still give an honest verdict.
@@ -182,6 +182,11 @@ A suggested fix must never weaken what the test checks. Don't suggest a looser a
   Example:
 
       await db.delete(orders); // no where clause
+
+- unchecked-vendor-call (default severity: nit): A new or changed call to a third-party API, such as a payment provider or a partner's REST API, when the repository has nothing for that API to check it against (no docs, spec, SDK types or fixtures). The finding lists what the call assumes, such as the endpoint, method, field names, formats and units, auth and how the vendor's errors come back, and asks the author to confirm them against the vendor's docs or add a fixture. A call through an SDK package the repository depends on (listed in package.json or another manifest) counts as having SDK types; the rule targets raw HTTP calls and untyped calls. One finding per API, not per call. Calls to the repository's own services and packages are not third-party.
+  Example:
+
+      await fetch(\`\${carrierUrl}/v2/shipments\`, { method: "POST", body: JSON.stringify({ weight: grams }) }); // nothing in the repo shows the carrier's API
 
 #### error_handling
 

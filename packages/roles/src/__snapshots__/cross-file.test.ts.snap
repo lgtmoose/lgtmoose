@@ -222,6 +222,11 @@ A suggested fix must never weaken what the test checks. Don't suggest a looser a
 
       await db.delete(orders); // no where clause
 
+- unchecked-vendor-call (default severity: nit): A new or changed call to a third-party API, such as a payment provider or a partner's REST API, when the repository has nothing for that API to check it against (no docs, spec, SDK types or fixtures). The finding lists what the call assumes, such as the endpoint, method, field names, formats and units, auth and how the vendor's errors come back, and asks the author to confirm them against the vendor's docs or add a fixture. A call through an SDK package the repository depends on (listed in package.json or another manifest) counts as having SDK types; the rule targets raw HTTP calls and untyped calls. One finding per API, not per call. Calls to the repository's own services and packages are not third-party.
+  Example:
+
+      await fetch(\`\${carrierUrl}/v2/shipments\`, { method: "POST", body: JSON.stringify({ weight: grams }) }); // nothing in the repo shows the carrier's API
+
 #### error_handling
 
 - swallowed-error (default severity: should_fix): An error that is caught and ignored, or logged and then treated as success.
