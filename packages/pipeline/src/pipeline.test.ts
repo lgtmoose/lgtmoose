@@ -2273,6 +2273,7 @@ describe("generated files (NIC-1201)", () => {
       {
         [GENERATED]: `${TYPES_HEADER}export type DayPart = { startTime: string };\n`,
         "packages/api-types/src/legacy.d.ts": `${TYPES_HEADER}export type Legacy = { id: string };\n`,
+        "types.ts": `${TYPES_HEADER}export type Root = { id: string };\n`,
         "packages/web/src/page.ts":
           'import type { DayPart } from "../../api-types/src/generated";\nexport const start = (part: DayPart) => part.startTime;\n',
         "packages/web/src/other.ts": "export const other = 1;\n",
@@ -2289,6 +2290,7 @@ describe("generated files (NIC-1201)", () => {
     headSha = await commit(
       {
         [GENERATED]: `${TYPES_HEADER}export type DayPart = { start: string };\n`,
+        "types.ts": `${TYPES_HEADER}export type Root = { id: number };\n`,
         "packages/web/src/other.ts": "export const other = 2;\n",
       },
       "regenerate",
@@ -2322,6 +2324,8 @@ describe("generated files (NIC-1201)", () => {
     // Names that only contain the generated file's path don't name it.
     const longer = finding({ ...outside, body: `${GENERATED}x no longer has startTime.` });
     const prefixed = finding({ ...outside, body: `my${GENERATED} no longer has startTime.` });
+    // A snake_case name that ends in a generated file's name (the root types.ts) doesn't name it.
+    const snake = finding({ ...outside, body: "src/api_types.ts no longer has startTime." });
     // Markdown around the path, or a line after it, still names it. Other titles, so the
     // same issue in other files isn't merged into one finding.
     const bold = finding({
@@ -2358,6 +2362,7 @@ describe("generated files (NIC-1201)", () => {
       onChanged,
       longer,
       prefixed,
+      snake,
       bold,
       linked,
       emphasis,
@@ -2368,10 +2373,12 @@ describe("generated files (NIC-1201)", () => {
     expect(report.inline).toEqual([]);
     expect(report.body).toEqual([broken, bold, linked, emphasis, lined]);
     expect(report.dropped).toEqual([
-      ...[unnamed, pastEnd, oldSide, onGenerated, onChanged, longer, prefixed].map((dropped) => ({
-        finding: dropped,
-        reason: "misplaced",
-      })),
+      ...[unnamed, pastEnd, oldSide, onGenerated, onChanged, longer, prefixed, snake].map(
+        (dropped) => ({
+          finding: dropped,
+          reason: "misplaced",
+        }),
+      ),
       { finding: again, reason: "duplicate" },
     ]);
   });
