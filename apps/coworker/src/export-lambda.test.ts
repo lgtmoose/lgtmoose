@@ -350,7 +350,7 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(text).toContain(
       "nothing changed: check the id, or an earlier forget already deleted them",
     );
-    expect(text).toContain("still name them");
+    expect(text).toContain("if this id made any, they still name it");
     expect(text).toContain("if they have an entry, remove it on the admin page");
     expect(text).not.toContain("tool calls under their entry");
     expect(text).not.toContain("I've forgotten");

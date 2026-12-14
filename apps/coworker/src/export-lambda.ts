@@ -183,8 +183,9 @@ async function personJob(
   const forget = request.kind === "person-forget";
   try {
     const user = await createSlackUsers(call, { maxAgeMs: 0 }).get(request.subject);
-    // A forget goes on for a user id Slack doesn't know (NIC-1741): the person may be gone from
-    // Slack, and the admin has confirmed. When nothing matched, the summary asks them to check the id.
+    // A forget goes on for a user id Slack doesn't return (NIC-1741): the account may have been
+    // removed (a deactivated one is still returned), or the id mistyped, and the admin has
+    // confirmed. When nothing matched, the summary asks them to check the id.
     if (user === undefined && !forget) {
       // A mistyped id: don't send an empty export for someone who isn't there.
       console.warn("coworker: an admin named a user id Slack doesn't know", {
@@ -291,7 +292,7 @@ export function forgetText(
     const matched =
       result.toolCallsDeleted > 0 || result.spendRowsBlanked > 0 || result.privacyNoticeDeleted;
     if (!matched) {
-      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows or privacy notice under it, so nothing changed: check the id, or an earlier forget already deleted them. I couldn't check the people list: if they have an entry, remove it on the admin page. Channels they turned me on in, and a pause they made, still name them.`;
+      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows or privacy notice under it, so nothing changed: check the id, or an earlier forget already deleted them. I couldn't check the people list: if they have an entry, remove it on the admin page. I didn't check channel switches or a pause: if this id made any, they still name it.`;
     }
   }
   return [
