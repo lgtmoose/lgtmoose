@@ -91,6 +91,7 @@ describe("buildReviewerPrompt", () => {
     expect(shared).toContain("# Generated files this PR changes");
     expect(shared).toContain("check that every export, field and type they use is still there");
     expect(shared).toContain('source="generated_files"');
+    expect(shared).toContain("it goes in the review body");
     expect(shared).toContain("src/api/gen00.generated.ts: deleted");
     expect(shared).toContain(`src/api/gen${GENERATED_FILES_LIMIT - 1}.generated.ts: modified`);
     expect(shared).not.toContain(`gen${GENERATED_FILES_LIMIT}.generated.ts`);
