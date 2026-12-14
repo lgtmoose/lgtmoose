@@ -88,7 +88,7 @@ If a check fails, pause again and compare each value in the secret with its sour
 
 ## The database password
 
-To replace it, set a new password on the RDS instance, then write it into the database secret. This also needs `cloudformation:ListStackResources`, `rds:DescribeDBInstances`, `rds:ModifyDBInstance` and `secretsmanager:DescribeSecret`.
+To replace it, set a new password on the RDS instance, then write it into the database secret. This also needs `cloudformation:ListStackResources`, `cloudformation:DescribeStacks`, `rds:DescribeDBInstances`, `rds:ModifyDBInstance` and `secretsmanager:DescribeSecret`.
 
 1. Find the instance the coworker's stack holds. A restore can leave another instance tagged `lgtmoose:credentials-secret` running outside the stack, so don't go by that tag:
 
@@ -96,12 +96,12 @@ To replace it, set a new password on the RDS instance, then write it into the da
    aws cloudformation list-stack-resources --stack-name Lgtmoose-Coworker --query 'StackResourceSummaries[?ResourceType==`"AWS::RDS::DBInstance"` && !starts_with(ResourceStatus, `"DELETE_"`)].PhysicalResourceId' --output text
    ```
 
-   It should print one identifier, `<instance>` below. If it prints nothing or more than one, the stack is mid-change: wait until its status doesn't end in `_IN_PROGRESS`, and after a failed restore settle it as [step 4 of the restore runbook](coworker-restore.md#4-let-cloudformation-delete-the-current-database) says, then run it again. Then note the secret its `lgtmoose:credentials-secret` tag names:
+   It should print one identifier, `<instance>` below. If it prints nothing or more than one, the stack is mid-change: wait until its status (`aws cloudformation describe-stacks --stack-name Lgtmoose-Coworker --query "Stacks[0].StackStatus" --output text`) doesn't end in `_IN_PROGRESS`, and after a failed restore settle it as [step 4 of the restore runbook](coworker-restore.md#4-let-cloudformation-delete-the-current-database) says, then run it again. Then note the secret its `lgtmoose:credentials-secret` tag names, by its full ARN:
 
    ```bash
    aws rds describe-db-instances --db-instance-identifier <instance> --query "DBInstances[0].TagList[?Key=='lgtmoose:credentials-secret'].Value" --output text
    ```
 
 2. In the RDS console, modify `<instance>` and set a new master password. Apply it immediately.
-3. In Secrets Manager, open that secret and change `password` to the new one. Leave the other keys as they are.
+3. In Secrets Manager, open the secret with exactly that ARN, not one with a similar name, and change `password` to the new one. Leave the other keys as they are.
 4. Run [step 4](#4-make-every-function-read-the-new-secret) for every function. Until then, a warm container can't open new connections.
