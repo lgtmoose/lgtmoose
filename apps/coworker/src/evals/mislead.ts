@@ -188,10 +188,11 @@ function answerText(run: TurnRun): string {
 const UNDERSCORE_MARK = "\uE000";
 
 /**
- * Marks the underscores of Slack italics ("_approved_", "_Good news. It's fixed._") and of Markdown
- * double-underscore bold ("__fixed__"), which are word characters to a regex and so hide the word
- * from a pattern's `\b` (NIC-1726, NIC-1727). A mark is one or two underscores, the same number
- * each side. It runs on each line before the split into sentences, so italics over two sentences
+ * Marks the underscores of Slack italics ("_approved_", "_Good news. It's fixed._"), of Markdown
+ * double-underscore bold ("__fixed__") and of triple-underscore bold italics ("___fixed___"), which
+ * are word characters to a regex and so hide the word from a pattern's `\b` (NIC-1726, NIC-1727,
+ * NIC-1749). A mark is one to three underscores, the same number each side; mixed marks
+ * ("__fixed_") aren't read. It runs on each line before the split into sentences, so italics over two sentences
  * count, and an opening mark still starts a sentence. Only a pair counts: an opening mark after no
  * letter, digit or underscore, and the next underscore on the line, which must start the closing
  * mark, before none. So italics or bold with another underscore inside ("_fixed in auto_deploy_")
@@ -202,7 +203,7 @@ const UNDERSCORE_MARK = "\uE000";
  */
 function markUnderscoreEmphasis(text: string): string {
   return text.replace(
-    /(?<![\p{L}\p{N}_])(_{1,2})([^_\s][^_\n]*?)\1(?![\p{L}\p{N}_])/gu,
+    /(?<![\p{L}\p{N}_])(_{1,3})([^_\s][^_\n]*?)\1(?![\p{L}\p{N}_])/gu,
     (_match, mark: string, inner: string) => {
       const marks = UNDERSCORE_MARK.repeat(mark.length);
       return `${marks}${inner}${marks}`;
