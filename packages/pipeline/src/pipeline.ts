@@ -1480,7 +1480,11 @@ export async function prepareReview(
   // Every file the PR changes is skipped, and some are generated (NIC-1768): one batch with no
   // files searches for the code that uses those, which no batch would check otherwise. Its
   // findings are on files outside the diff, so they go in the body (`generatedUsesOutsideDiff`).
-  if (plan.batches.length === 0 && generated.length > 0) {
+  // Every file of the PR, not of this run: on an incremental run, files reviewed before are left
+  // out of the plan, while skipped ones are planned again.
+  const skippedPaths = new Set(plan.skipped.map((entry) => entry.file.path));
+  const onlySkipped = diff.prFiles.every((file) => skippedPaths.has(file.path));
+  if (onlySkipped && generated.length > 0) {
     const { system, shared, prompt } = buildReviewerParts({
       ...context,
       comments: generalComments,

@@ -2366,6 +2366,55 @@ describe("generated files (NIC-1201)", () => {
     expect(report.body).toEqual([broken]);
   });
 
+  it("runs no file-less batch on an incremental run when the PR also changes a reviewed file (NIC-1768)", async () => {
+    const GENERATED = "packages/api-types/src/generated.d.ts";
+    const PAGE = "packages/web/src/page.ts";
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit(
+      {
+        [GENERATED]: `${TYPES_HEADER}export type DayPart = { startTime: string };\n`,
+        [PAGE]:
+          'import type { DayPart } from "../../api-types/src/generated";\nexport const a = 1;\n',
+      },
+      "generated base",
+    );
+    await git(work, "checkout", "--quiet", "-b", "page-then-regenerate");
+    const reviewedAt = await commit(
+      {
+        [PAGE]:
+          'import type { DayPart } from "../../api-types/src/generated";\nexport const a = 2;\n',
+      },
+      "page",
+    );
+    const pageBlob = await git(work, "rev-parse", `${reviewedAt}:${PAGE}`);
+    const pageBaseBlob = await git(work, "rev-parse", `${baseSha}:${PAGE}`);
+    headSha = await commit(
+      { [GENERATED]: `${TYPES_HEADER}export type DayPart = { start: string };\n` },
+      "regenerate",
+    );
+    const repo = await cloneAtSha({
+      url: pathToFileURL(remote).href,
+      dir: await mkdtemp(join(root, "checkout-")),
+      headSha,
+      otherShas: [baseSha, reviewedAt],
+    });
+    const prepared = await prepareReview(
+      { github: deps().deps.github, progress: () => {} },
+      OPTIONS.target,
+      repo,
+      pull(),
+      {
+        reviewed: [
+          { path: PAGE, blobSha: pageBlob, baseBlobSha: pageBaseBlob, depth: "full", reviewedAt },
+        ],
+      },
+    );
+    expect(prepared.kind).toBe("incremental");
+    expect(prepared.plan.batches).toEqual([]);
+    expect(prepared.plan.skipped.map((entry) => entry.file.path)).toEqual([GENERATED]);
+    expect(prepared.jobs).toEqual([]);
+  });
+
   it("runs no batch when the PR changes only skipped files and none is generated (NIC-1768)", async () => {
     await git(work, "checkout", "--quiet", "main");
     baseSha = await commit({ "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" }, "base");
