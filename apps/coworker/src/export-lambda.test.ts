@@ -466,7 +466,9 @@ describe("a person's export and forget (NIC-1698)", () => {
         },
         "no-email",
       ),
-    ).toContain("Slack shows no confirmed email for them, so I couldn't check the people list");
+    ).toContain(
+      "Slack shows no confirmed email for them, so I couldn't check the people list, or tool calls under their entry older than a day: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls;",
+    );
     expect(
       forgetText(
         "U0GONE",

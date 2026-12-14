@@ -288,7 +288,7 @@ export function forgetText(
 ): string {
   const plural = (n: number, one: string) => `${String(n)} ${n === 1 ? one : `${one}s`}`;
   let peopleLine =
-    "• Slack shows no confirmed email for them, so I couldn't check the people list: if they have an entry, remove it on the admin page;";
+    "• Slack shows no confirmed email for them, so I couldn't check the people list, or tool calls under their entry older than a day: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls;";
   if (result.personRemoved) {
     peopleLine =
       "• removed them from the people list, so I won't answer them until an admin adds them again;";
