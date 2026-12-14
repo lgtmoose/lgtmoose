@@ -2079,8 +2079,8 @@ async function approvalStands(
  *
  * Our findings from earlier runs that are still open count towards the decision; those whose
  * lines are gone are marked outdated, and outdated ones whose lines are back are reopened. An
- * incremental run that found nothing new, and whose decision is the review event and label
- * already on the PR (for an approval, one that still stands), posts no review, but still
+ * incremental run that found nothing new, and whose decision is the review event, label and
+ * held sentence already on the PR (for an approval, one that still stands), posts no review, but still
  * updates the check run, the summary and the label, and records the head as reviewed.
  */
 export async function post(
@@ -2918,15 +2918,17 @@ async function postRun(
   }
   const { decision } = report;
   const fresh = report.inline.length + report.body.length;
-  // Nothing to say when the review on GitHub already says it: same event, same label, and for
-  // an approval, one that still stands (a push can dismiss it as stale). Decided once: a retry
-  // after the review was posted (or skipped) goes by what was done.
+  // Nothing to say when the review on GitHub already says it: same event, same label, the same
+  // reason approval is held (NIC-1771), and for an approval, one that still stands (a push can
+  // dismiss it as stale). Decided once: a retry after the review was posted (or skipped) goes
+  // by what was done.
   // A verify run's decision (NIC-1396) posts one only when its event isn't the PR's last
   // review's (NIC-1715): a run that closed the findings a request for changes listed posts the
   // approval or comment it decided, so the PR's latest review states the current decision. A
   // comment doesn't replace GitHub's "changes requested" state for LGTMoose; an approval does.
   const sameEvent = async () =>
     decision.event === run.lastReviewEvent &&
+    report.held === run.lastReviewHeld &&
     (decision.event !== "APPROVE" ||
       (await approvalStands(github.reader, target, run, pr.headSha)));
   const alreadySaid = async () => {
@@ -2968,7 +2970,13 @@ async function postRun(
       statusLabel: decision.label,
       summaryCommentId: progress.summaryCommentId ?? run.summaryCommentId,
       // The review it posted; a quiet run leaves the PR's last review as it is.
-      review: quiet ? undefined : { event: decision.event, id: progress.reviewId },
+      review: quiet
+        ? undefined
+        : {
+            event: decision.event,
+            id: progress.reviewId,
+            ...(report.held === undefined ? {} : { held: report.held }),
+          },
       // Whether it reviewed everything (NIC-1141): a complete full review clears the summary's
       // note on findings retired from shadow mode, by the same test `finishReview` uses.
       complete: report.complete && manifest.spendCap === undefined,

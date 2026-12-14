@@ -206,7 +206,7 @@ async function recordOnPr(
     statusLabel: string | undefined;
     summaryCommentId: number | undefined;
     /** The review the run posted; undefined leaves the PR's last review as it is. */
-    review?: { event: ReviewEvent; id: number | undefined } | undefined;
+    review?: { event: ReviewEvent; id: number | undefined; held?: string } | undefined;
   },
   now: () => Date,
   tenantId: string,
@@ -233,7 +233,11 @@ async function recordOnPr(
       ...(mode === undefined ? {} : { reviewShadow: mode.shadow }),
       ...(pr.review === undefined
         ? {}
-        : { lastReviewEvent: pr.review.event, lastReviewId: pr.review.id ?? null }),
+        : {
+            lastReviewEvent: pr.review.event,
+            lastReviewId: pr.review.id ?? null,
+            lastReviewHeld: pr.review.held ?? null,
+          }),
       ...(pr.statusLabel === undefined ? {} : { statusLabel: pr.statusLabel }),
       summaryCommentId: pr.summaryCommentId ?? null,
       updatedAt: now(),
@@ -258,6 +262,7 @@ export function drizzleRunStore(
         statusLabel: pullRequests.statusLabel,
         lastReviewEvent: pullRequests.lastReviewEvent,
         lastReviewId: pullRequests.lastReviewId,
+        lastReviewHeld: pullRequests.lastReviewHeld,
         reviewShadow: pullRequests.reviewShadow,
         headSha: reviewRuns.headSha,
         executionArn: reviewRuns.executionArn,
@@ -284,6 +289,7 @@ export function drizzleRunStore(
           statusLabel: row.statusLabel ?? undefined,
           lastReviewEvent: REVIEW_EVENTS.find((event) => event === row.lastReviewEvent),
           lastReviewId: row.lastReviewId ?? undefined,
+          ...(row.lastReviewHeld === null ? {} : { lastReviewHeld: row.lastReviewHeld }),
           ...(row.reviewShadow === false ? { reviewLive: true } : {}),
           headSha: row.headSha,
           executionArn: row.executionArn ?? undefined,

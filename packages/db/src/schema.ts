@@ -193,6 +193,11 @@ export const pullRequests = pgTable(
     lastReviewEvent: text("last_review_event"),
     /** That review's GitHub ID, to tell whether an approval was dismissed since. */
     lastReviewId: bigint("last_review_id", { mode: "number" }),
+    /**
+     * Why that review said approval is held (NIC-1771): its body's held sentence, or null with
+     * none. A run with nothing new posts again when its own differs.
+     */
+    lastReviewHeld: text("last_review_held"),
     paused: boolean("paused").notNull().default(false),
     /**
      * Whether the review and label recorded above came from a run in shadow mode (NIC-1141):
