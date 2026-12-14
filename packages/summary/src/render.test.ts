@@ -990,6 +990,16 @@ describe("renderSummary", () => {
     expect(renderSummary(input())).toContain("| Severity | Where | Finding |\n");
   });
 
+  // NIC-1780: an outdated one that still holds approval is marked as the review body marks it.
+  it("marks an outdated finding's place in the findings table", () => {
+    const gone = finding({ rule_category: "money", severity: "should_fix", title: "Gone" });
+    const here = finding({ severity: "should_fix", title: "Here" });
+    const text = renderSummary(input({ findings: [gone, here], outdated: new Set([gone]) }));
+    const rowOf = (title: string) => text.split("\n").find((line) => line.includes(title)) ?? "";
+    expect(rowOf("Gone")).toMatch(/\| `src\/total\.ts`:\d+ \(outdated\) \|/);
+    expect(rowOf("Here")).not.toContain("(outdated)");
+  });
+
   // NIC-1530: a reason two or more open findings all share is said once, not in every row.
   it("states a reason every open finding shares once, above the table", () => {
     const last = finding({ severity: "should_fix", title: "No test" });

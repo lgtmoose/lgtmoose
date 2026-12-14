@@ -1786,6 +1786,8 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(report.decision.event).toBe("COMMENT");
     expect(report.decision.counts).toMatchObject({ should_fix: 1 });
     expect(report.summary).toContain("Loop skips the last item");
+    // The summary's table marks it as the review body does (NIC-1780).
+    expect(report.summary).toContain("| `src/total.ts`:3 (outdated) |");
     expect(report.held).toBe(
       "The open money or security finding at `src/total.ts:3` (outdated) also holds approval until it's fixed or declined. An outdated one closes when a later review finds it fixed, or when someone resolves or declines it.",
     );
@@ -1805,6 +1807,7 @@ describe("prepareReview and finishReview with earlier runs", () => {
     });
     expect(again.posted).toHaveLength(1);
     expect(again.decision.counts).toMatchObject({ should_fix: 1 });
+    expect(again.summary).not.toContain("(outdated)");
     // Closed (left out by the caller): nothing holds.
     expect((await finish([], {})).decision.event).toBe("APPROVE");
   });

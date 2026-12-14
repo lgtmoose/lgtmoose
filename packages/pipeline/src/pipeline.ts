@@ -2577,6 +2577,7 @@ export async function finishReview(
     ...(options.usage === undefined ? {} : { usage: options.usage }),
     ...(shadowRetired > 0 ? { shadowRetired } : {}),
     ...(blockerOf.size === 0 ? {} : { blockers: blockerOf }),
+    ...(outdatedHeld.length === 0 ? {} : { outdated: new Set(outdatedHeld) }),
   };
   const summary = renderSummary(summaryInput, {
     maxLength: GITHUB_COMMENT_LIMIT - SUMMARY_MARKER_ROOM,
