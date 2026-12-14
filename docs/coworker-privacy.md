@@ -40,7 +40,7 @@ A daily job deletes and blanks rows as they age.
 
 Outside the database, the export queue holds the Slack user id of an admin who asked for a spend CSV, an export or a forget, and for an export or a forget the person's user id, until it runs, and at most an hour.
 
-Its logs in CloudWatch name Slack user and channel ids in some lines, never message text. They expire after a week on the `lean` profile and after a month otherwise.
+Its logs in CloudWatch name Slack user and channel ids in some lines, never message text. They expire after `logRetentionDays` when it is set, else after a week on the `lean` profile and a month otherwise. A longer `logRetentionDays` keeps these ids longer, and `/coworker forget` doesn't delete them.
 
 ## Export and delete
 
@@ -67,7 +67,7 @@ Each command is logged with the admin's and the person's user ids and the counts
 Not covered:
 
 - run records and turn jobs, which hold only Slack ids and expire within a day and a week;
-- the export queue and the logs, which hold only Slack ids and expire within an hour and within a week or a month (above); these commands add log lines with the person's user id;
+- the export queue and the logs, which hold only Slack ids and expire within an hour and after the log retention (above); these commands add log lines with the person's user id;
 - a turn of theirs that is running during a forget, which can still write its own rows;
 - backups, which keep deleted rows for up to about 8 days, and the copies a restore keeps (below);
 - what Slack and the model provider keep.

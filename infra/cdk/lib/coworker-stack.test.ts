@@ -593,6 +593,22 @@ describe("the coworker stack", () => {
     }
   }, 120_000);
 
+  it("keeps every log, the database's too, for logRetentionDays when it is set (NIC-1809)", () => {
+    const config = parseDeployConfig({
+      ...EXAMPLE_CONFIG,
+      logRetentionDays: 90,
+      alarms: { email: "alarms@example.com" },
+      coworker: { enabled: true, model: MODEL },
+    });
+    const template = Template.fromStack(buildApp(config, appWithoutBundling()).coworker!);
+    const groups = Object.entries(template.findResources("AWS::Logs::LogGroup"));
+    expect(groups.length).toBeGreaterThan(0);
+    for (const [key, group] of groups) expect(group.Properties.RetentionInDays, key).toBe(90);
+    const databaseLogs = Object.values(template.findResources("Custom::LogRetention"));
+    expect(databaseLogs).toHaveLength(1);
+    expect(databaseLogs[0]?.Properties.RetentionInDays).toBe(90);
+  }, 120_000);
+
   it("alarms on errors, 5xx answers and a backlog of wake-ups (NIC-1663)", () => {
     const template = Template.fromStack(on.coworker!);
     const alarms = Object.values(template.findResources("AWS::CloudWatch::Alarm")).map(

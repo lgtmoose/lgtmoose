@@ -34,7 +34,7 @@ import { HttpApi, HttpMethod, HttpStage } from "aws-cdk-lib/aws-apigatewayv2";
 import { HttpLambdaIntegration } from "aws-cdk-lib/aws-apigatewayv2-integrations";
 import { PolicyStatement } from "aws-cdk-lib/aws-iam";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
-import { LogGroup, RetentionDays } from "aws-cdk-lib/aws-logs";
+import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
 import {
   Credentials,
   DatabaseInstance,
@@ -274,7 +274,7 @@ export class CoworkerStack extends Stack {
       deletionProtection: !(props.allowDatabaseDeletion || purge),
       removalPolicy: purge ? RemovalPolicy.DESTROY : RemovalPolicy.SNAPSHOT,
       cloudwatchLogsExports: ["postgresql"],
-      cloudwatchLogsRetention: RetentionDays.ONE_WEEK,
+      cloudwatchLogsRetention: props.logRetention,
       parameterGroup: new ParameterGroup(this, "DatabaseParams", {
         engine,
         parameters: { "rds.force_ssl": "1" },
