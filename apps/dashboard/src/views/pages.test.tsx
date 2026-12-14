@@ -48,7 +48,7 @@ describe("the simpler pages", () => {
     );
     expect(screen.getByText("2").className).toBe("sev-blocking");
     expect(screen.getByRole("link", { name: "Runs" }).getAttribute("href")).toBe(
-      "#/runs?repo=acme%2Fapi",
+      "/runs?repo=acme%2Fapi",
     );
   });
 

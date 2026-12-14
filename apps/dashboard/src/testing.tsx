@@ -45,11 +45,20 @@ export function stubApi(replies: Record<string, Reply>): Sent[] {
 }
 
 /** A page's controls, recording what it asked for. */
-export function fakeControls(): PageControls & { reloads: number; notices: string[] } {
+export function fakeControls(): PageControls & {
+  reloads: number;
+  notices: string[];
+  navigations: string[];
+} {
   const controls = {
     reloads: 0,
     loads: 1,
     notices: [] as string[],
+    navigations: [] as string[],
+    navigate(to: string) {
+      controls.navigations.push(to);
+      controls.loads += 1;
+    },
     reload() {
       controls.reloads += 1;
       controls.loads += 1;

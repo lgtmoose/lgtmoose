@@ -46,29 +46,47 @@ function pullNumber(value: string | null): number | undefined {
   return number <= MAX_PR_NUMBER ? number : undefined;
 }
 
-/** Normalizes `/welcome` or `/welcome/` path entries into `#/welcome` so Cloud redirects preserve the wizard route. */
-export function normalizeOnboardingPath(pathname: string, hash: string): string | undefined {
-  if (pathname !== "/welcome" && pathname !== "/welcome/") return undefined;
-  if (hash !== "" && hash !== "#" && hash !== "#/") return undefined;
-  return "#/welcome";
+export const DASHBOARD_SPA_ROUTES = [
+  "/welcome",
+  "/repos",
+  "/findings",
+  "/runs",
+  "/learnings",
+  "/bootstrap",
+  "/usage",
+  "/acceptance",
+  "/contributors",
+  "/settings",
+  "/signed-out",
+] as const;
+
+/** Extracts a root-relative path from a legacy `#/...` dashboard hash, leaving fragment anchors untouched. */
+export function legacyHashToPath(hash: string): string | undefined {
+  return hash.startsWith("#/") ? hash.slice(1) : undefined;
 }
 
-/** GitHub OAuth sign-in URL preserving `#/welcome` continuity when starting from the onboarding route. */
-export function signInHref(hash: string, pathname = ""): string {
-  const normalized = normalizeOnboardingPath(pathname, hash) ?? hash;
-  return parseRoute(normalized).page === "welcome"
-    ? "/api/auth/login?next=%23%2Fwelcome"
+/** GitHub OAuth sign-in URL preserving `/welcome` continuity when starting from the onboarding route. */
+export function signInHref(location: string): string {
+  return parseRoute(location).page === "welcome"
+    ? "/api/auth/login?next=%2Fwelcome"
     : "/api/auth/login";
 }
 
 /**
- * The page a location hash names, such as `#/findings?repo=acme/api`. No path, or `/`, is the
- * Overview; any other path it doesn't know (unless matched by a registered extension) is
- * Repositories, as it was before the Overview.
+ * The page a dashboard location names, such as `/findings?repo=acme/api` (or a legacy `#/findings`).
+ * Root (`/` or `""`) is the Overview; any unknown path defaults to Repositories.
  */
-export function parseRoute(hash: string, extensions: readonly RouteExtensionMatcher[] = []): Route {
-  const [rawPath = "", search = ""] = hash.replace(/^#/, "").split("?", 2);
-  const path = rawPath !== "" && !rawPath.startsWith("/") ? `/${rawPath}` : rawPath;
+export function parseRoute(
+  location: string,
+  extensions: readonly RouteExtensionMatcher[] = [],
+): Route {
+  const withoutHash = location.startsWith("#") ? location.slice(1) : location;
+  const [rawPath = "", search = ""] = withoutHash.split("?", 2);
+  let normalized = rawPath;
+  if (normalized.length > 1 && normalized.endsWith("/")) {
+    normalized = normalized.slice(0, -1);
+  }
+  const path = normalized === "" || normalized.startsWith("/") ? normalized : `/${normalized}`;
   const params = new URLSearchParams(search);
   const repoParam = params.get("repo") ?? undefined;
   const repo = repoParam !== undefined && REPO.test(repoParam) ? repoParam : undefined;
@@ -112,12 +130,12 @@ export function parseRoute(hash: string, extensions: readonly RouteExtensionMatc
   }
 }
 
-export function routeHash(route: Route): string {
-  if (route.page === "overview") return "#/";
-  if (route.page === "signed-out") return "#/signed-out";
+export function routePath(route: Route): string {
+  if (route.page === "overview") return "/";
+  if (route.page === "signed-out") return "/signed-out";
   if (route.page === "extension") {
     const normalized = route.path.startsWith("/") ? route.path : `/${route.path}`;
-    return route.search === "" ? `#${normalized}` : `#${normalized}?${route.search}`;
+    return route.search === "" ? normalized : `${normalized}?${route.search}`;
   }
   if (
     route.page === "welcome" ||
@@ -128,13 +146,13 @@ export function routeHash(route: Route): string {
     route.page === "contributors" ||
     route.page === "settings"
   ) {
-    return `#/${route.page}`;
+    return `/${route.page}`;
   }
   if (route.page === "learnings") {
-    return route.status === "pending" ? "#/learnings" : `#/learnings?status=${route.status}`;
+    return route.status === "pending" ? "/learnings" : `/learnings?status=${route.status}`;
   }
-  if (route.repo === undefined) return `#/${route.page}`;
-  const repo = `#/${route.page}?repo=${encodeURIComponent(route.repo)}`;
+  if (route.repo === undefined) return `/${route.page}`;
+  const repo = `/${route.page}?repo=${encodeURIComponent(route.repo)}`;
   return route.pr !== undefined ? `${repo}&pr=${route.pr}` : repo;
 }
 
@@ -371,10 +389,10 @@ const CLI_REMOVE = "pnpm lgtmoose auth remove --mine";
  * about the change would land on another page.
  */
 export function sameView(
-  sent: { renders: number; hash: string },
-  now: { renders: number; hash: string },
+  sent: { renders: number; location: string },
+  now: { renders: number; location: string },
 ): boolean {
-  return now.renders === sent.renders + 1 && now.hash === sent.hash;
+  return now.renders === sent.renders + 1 && now.location === sent.location;
 }
 
 /**

@@ -156,17 +156,17 @@ describe("the Overview", () => {
     renderPage(<Overview loads={loadOverview()} owner />);
 
     const findings = await card("Open findings");
-    expect(moreLink(findings)).toBe("#/findings");
+    expect(moreLink(findings)).toBe("/findings");
     const tiles = [...findings.querySelectorAll(".severity-tiles a")];
     expect(tiles.map((tile) => tile.textContent)).toEqual(["2Blocking", "1Should fix", "0Nit"]);
     expect(tiles.map((tile) => tile.getAttribute("href"))).toEqual([
-      "#/findings",
-      "#/findings",
-      "#/findings",
+      "/findings",
+      "/findings",
+      "/findings",
     ]);
 
     const runs = await card("Latest review runs");
-    expect(moreLink(runs)).toBe("#/runs");
+    expect(moreLink(runs)).toBe("/runs");
     const runLinks = within(runs).getAllByRole("link", { name: /^acme\/api#/ });
     // The latest five, each to its pull request's runs.
     expect(runLinks.map((link) => link.textContent)).toEqual([
@@ -176,11 +176,11 @@ describe("the Overview", () => {
       "acme/api#4",
       "acme/api#5",
     ]);
-    expect(runLinks[0]?.getAttribute("href")).toBe("#/runs?repo=acme%2Fapi&pr=1");
+    expect(runLinks[0]?.getAttribute("href")).toBe("/runs?repo=acme%2Fapi&pr=1");
     expect(within(runs).getAllByText("succeeded")).toHaveLength(5);
 
     const spend = await card("Spend this month");
-    expect(moreLink(spend)).toBe("#/usage");
+    expect(moreLink(spend)).toBe("/usage");
     expect(within(spend).getByText("$25.00")).toBeTruthy();
     expect(within(spend).getByRole("meter", { name: "25% of the monthly cap" })).toBeTruthy();
     // Most spent first.
@@ -190,16 +190,16 @@ describe("the Overview", () => {
     ]);
 
     const cooldowns = await card("Sitting out now");
-    expect(moreLink(cooldowns)).toBe("#/usage");
+    expect(moreLink(cooldowns)).toBe("/usage");
     expect(within(cooldowns).getByText("claude")).toBeTruthy();
     expect(within(cooldowns).getByText("rate limit")).toBeTruthy();
 
     const learnings = await card("Learnings waiting for approval");
-    expect(moreLink(learnings)).toBe("#/learnings");
+    expect(moreLink(learnings)).toBe("/learnings");
     expect(learnings.querySelector(".stat__value")?.textContent).toBe("2");
 
     const credentials = await card("Credentials needing attention");
-    expect(moreLink(credentials)).toBe("#/contributors");
+    expect(moreLink(credentials)).toBe("/contributors");
     expect(within(credentials).getByText("1 pull request waiting on credentials")).toBeTruthy();
     // Bob's expiring token; not Ada's, which is fine.
     expect(within(credentials).getByText("bob")).toBeTruthy();

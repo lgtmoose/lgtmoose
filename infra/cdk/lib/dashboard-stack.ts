@@ -490,23 +490,38 @@ export class DashboardStack extends Stack {
       },
     });
 
-    const welcomePathFn = multiTenant
-      ? new CloudFrontFunction(this, "WelcomePathRewrite", {
-          comment: "Rewrites /welcome to /index.html for self-serve Cloud onboarding SPA entry.",
-          runtime: FunctionRuntime.JS_2_0,
-          code: FunctionCode.fromInline(
-            [
-              "function handler(event) {",
-              "  var req = event.request;",
-              '  if (req.uri === "/welcome" || req.uri === "/welcome/") {',
-              '    req.uri = "/index.html";',
-              "  }",
-              "  return req;",
-              "}",
-            ].join("\n"),
-          ),
-        })
-      : undefined;
+    const spaPathFn = new CloudFrontFunction(this, "SpaPathRewrite", {
+      comment: "Rewrites allowlisted dashboard SPA routes to /index.html for History API routing.",
+      runtime: FunctionRuntime.JS_2_0,
+      code: FunctionCode.fromInline(
+        [
+          "var SPA_ROUTES = {",
+          '  "/welcome": true,',
+          '  "/repos": true,',
+          '  "/findings": true,',
+          '  "/runs": true,',
+          '  "/learnings": true,',
+          '  "/bootstrap": true,',
+          '  "/usage": true,',
+          '  "/acceptance": true,',
+          '  "/contributors": true,',
+          '  "/settings": true,',
+          '  "/signed-out": true',
+          "};",
+          "function handler(event) {",
+          "  var req = event.request;",
+          "  var uri = req.uri;",
+          '  if (uri.length > 1 && uri.endsWith("/")) {',
+          "    uri = uri.slice(0, -1);",
+          "  }",
+          "  if (SPA_ROUTES[uri]) {",
+          '    req.uri = "/index.html";',
+          "  }",
+          "  return req;",
+          "}",
+        ].join("\n"),
+      ),
+    });
 
     this.distribution = new Distribution(this, "Distribution", {
       comment: "LGTMoose dashboard",
@@ -521,16 +536,12 @@ export class DashboardStack extends Stack {
         allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
         cachePolicy: CachePolicy.CACHING_OPTIMIZED,
         responseHeadersPolicy: headers,
-        ...(welcomePathFn === undefined
-          ? {}
-          : {
-              functionAssociations: [
-                {
-                  eventType: FunctionEventType.VIEWER_REQUEST,
-                  function: welcomePathFn,
-                },
-              ],
-            }),
+        functionAssociations: [
+          {
+            eventType: FunctionEventType.VIEWER_REQUEST,
+            function: spaPathFn,
+          },
+        ],
       },
       additionalBehaviors: {
         "/api/*": {

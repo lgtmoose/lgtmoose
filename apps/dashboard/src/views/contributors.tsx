@@ -56,13 +56,12 @@ async function change(
   payload: Record<string, unknown>,
   message: (body: Record<string, unknown>) => string,
 ): Promise<{ done: true } | { done: false; code: number; body: Record<string, unknown> }> {
-  // Where the person is as the change goes out: a navigation while it's pending loads another
-  // page, and the message isn't shown there.
-  const sent = { renders: page.renders(), hash: window.location.hash };
+  const currentLocation = () => `${window.location.pathname ?? "/"}${window.location.search ?? ""}`;
+  const sent = { renders: page.renders(), location: currentLocation() };
   const { status: code, body } = await post(path, payload);
   if (code !== 200) return { done: false, code, body };
   await page.reload();
-  if (sameView(sent, { renders: page.renders(), hash: window.location.hash })) {
+  if (sameView(sent, { renders: page.renders(), location: currentLocation() })) {
     page.notify(message(body));
   }
   return { done: true };

@@ -473,10 +473,19 @@ describe("DashboardStack", () => {
       expect(apiRolePolicies()).not.toContain("lgtmoose/cloud/tenants/*/tickets/*");
       expect(apiRolePolicies()).not.toContain("sts:AssumeRole");
       expect(apiRolePolicies()).not.toContain("kms:Encrypt");
-      customTemplate.hasResourceProperties("AWS::CloudFront::Function", {
-        FunctionConfig: { Runtime: "cloudfront-js-2.0" },
-        FunctionCode: Match.stringLikeRegexp("/welcome"),
-      });
+      for (const tpl of [template, customTemplate]) {
+        for (const route of [
+          '"/welcome": true',
+          '"/findings": true',
+          '"/settings": true',
+          '"/signed-out": true',
+        ]) {
+          tpl.hasResourceProperties("AWS::CloudFront::Function", {
+            FunctionConfig: { Runtime: "cloudfront-js-2.0" },
+            FunctionCode: Match.stringLikeRegexp(route),
+          });
+        }
+      }
       customTemplate.hasResourceProperties("AWS::CloudFront::Distribution", {
         DistributionConfig: Match.objectLike({
           Aliases: ["app.lgtmoose.dev"],

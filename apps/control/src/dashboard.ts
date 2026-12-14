@@ -367,7 +367,7 @@ const RUNS_LIMIT = 100;
 /** How far back provider usage is summed. */
 export const USAGE_DAYS = 30;
 
-/** Why sign-in didn't finish, as the page is told in `#/signed-out?error=…`: codes only. */
+/** Why sign-in didn't finish, as the page is told in `/signed-out?error=…`: codes only. */
 export type SignInError = "denied" | "expired" | "github" | "not-configured" | "not-member";
 
 export const CALLBACK_PATH = "/api/auth/callback";
@@ -379,19 +379,29 @@ const signInSchema = z.object({
   next: z.string().optional(),
 });
 
-const SAFE_NEXT_HASH = /^#\/[A-Za-z0-9/?=&_%-]{0,200}$/;
+const SAFE_NEXT_PATH = /^\/[A-Za-z0-9/?=&_%-]{0,200}$/;
 
 function safeDashboardNext(raw: string | undefined): string | undefined {
   if (raw === undefined) return undefined;
-  const trimmed = raw.trim();
-  if (!SAFE_NEXT_HASH.test(trimmed) || trimmed.includes("//")) return undefined;
+  let trimmed = raw.trim();
+  if (trimmed.startsWith("#/")) trimmed = trimmed.slice(1);
+  if (
+    !SAFE_NEXT_PATH.test(trimmed) ||
+    trimmed.includes("//") ||
+    trimmed.includes("\\") ||
+    trimmed === "/api" ||
+    trimmed.startsWith("/api/") ||
+    trimmed.startsWith("/api?")
+  ) {
+    return undefined;
+  }
   return trimmed;
 }
 
 const REPO_PARAM = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/;
 
 function signedOut(error: SignInError, cookies: string[] = []): DashboardResponse {
-  return redirect(`/#/signed-out?error=${error}`, cookies);
+  return redirect(`/signed-out?error=${error}`, cookies);
 }
 
 /** Whether a request that changes state came from the dashboard's own pages. */
@@ -941,7 +951,7 @@ async function callback(
       });
     }
     const next = safeDashboardNext(signIn.data.next);
-    return redirect(next === undefined ? "/" : `/${next}`, responseCookies);
+    return redirect(next ?? "/", responseCookies);
   } catch (error) {
     deps.log("dashboard sign-in failed", {
       error: error instanceof Error ? error.message : String(error),

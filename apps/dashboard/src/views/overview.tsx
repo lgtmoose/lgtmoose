@@ -1,13 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, SignedOut, api, errorText } from "../api.js";
-import { A, RouteLink } from "../components.js";
+import { RouteLink } from "../components.js";
 import {
   count,
   expiryLabel,
   lastUseLabel,
   money,
   percent,
-  routeHash,
   severityLabel,
   when,
   type Route,
@@ -142,19 +141,19 @@ function FindingsBody({ reply }: { reply: FindingsReply }): ReactNode {
   for (const finding of reply.findings) {
     counts.set(finding.severity, (counts.get(finding.severity) ?? 0) + 1);
   }
-  const href = routeHash({ page: "findings", repo: undefined });
+  const findingsRoute: Route = { page: "findings", repo: undefined };
   return (
     <ul className="severity-tiles">
       {SEVERITIES.map((severity) => {
         const value = counts.get(severity) ?? 0;
         return (
           <li key={severity}>
-            <A href={href}>
+            <RouteLink route={findingsRoute}>
               <span className={`severity-tile severity-tile--${severityTone(severity)}`}>
                 <span className="severity-tile__value">{count(value)}</span>
                 <span className="severity-tile__label">{severityLabel(severity)}</span>
               </span>
-            </A>
+            </RouteLink>
           </li>
         );
       })}

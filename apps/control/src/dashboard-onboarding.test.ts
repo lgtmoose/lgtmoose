@@ -399,7 +399,7 @@ describe("Cloud onboarding wizard API & OAuth continuity (NIC-1557)", () => {
     });
   });
 
-  it("preserves safe same-origin #/welcome across GitHub OAuth sign-in and rejects unsafe next URLs", async () => {
+  it("preserves safe same-origin /welcome and legacy #/welcome across GitHub OAuth sign-in and rejects unsafe next URLs", async () => {
     const deps: DashboardDeps = {
       store: drizzleDashboardStore(db, { tenantId: TENANT_A }),
       learnings: {} as DashboardDeps["learnings"],
@@ -421,30 +421,32 @@ describe("Cloud onboarding wizard API & OAuth continuity (NIC-1557)", () => {
       log: () => undefined,
     };
 
-    const loginRes = await handleDashboardRequest(deps, {
-      method: "GET",
-      path: "/api/auth/login",
-      query: { next: "#/welcome" },
-      headers: {},
-      cookies: {},
-    });
-    expect(loginRes.status).toBe(302);
-    const signInCookiePair = loginRes.cookies.find((c) => c.startsWith(`${SIGN_IN_COOKIE}=`));
-    expect(signInCookiePair).toBeDefined();
-    const rawCookie = decodeURIComponent(
-      (signInCookiePair ?? "").split(";")[0]?.slice(`${SIGN_IN_COOKIE}=`.length) ?? "",
-    );
-    const state = new URL(loginRes.headers.location ?? "").searchParams.get("state") ?? "";
+    for (const next of ["/welcome", "#/welcome"]) {
+      const loginRes = await handleDashboardRequest(deps, {
+        method: "GET",
+        path: "/api/auth/login",
+        query: { next },
+        headers: {},
+        cookies: {},
+      });
+      expect(loginRes.status).toBe(302);
+      const signInCookiePair = loginRes.cookies.find((c) => c.startsWith(`${SIGN_IN_COOKIE}=`));
+      expect(signInCookiePair).toBeDefined();
+      const rawCookie = decodeURIComponent(
+        (signInCookiePair ?? "").split(";")[0]?.slice(`${SIGN_IN_COOKIE}=`.length) ?? "",
+      );
+      const state = new URL(loginRes.headers.location ?? "").searchParams.get("state") ?? "";
 
-    const cbRes = await handleDashboardRequest(deps, {
-      method: "GET",
-      path: "/api/auth/callback",
-      query: { code: "oauth-code", state },
-      headers: {},
-      cookies: { [SIGN_IN_COOKIE]: rawCookie },
-    });
-    expect(cbRes.status).toBe(302);
-    expect(cbRes.headers.location).toBe("/#/welcome");
+      const cbRes = await handleDashboardRequest(deps, {
+        method: "GET",
+        path: "/api/auth/callback",
+        query: { code: "oauth-code", state },
+        headers: {},
+        cookies: { [SIGN_IN_COOKIE]: rawCookie },
+      });
+      expect(cbRes.status).toBe(302);
+      expect(cbRes.headers.location).toBe("/welcome");
+    }
 
     // Open redirect / protocol-relative URLs fall back cleanly to /.
     const evilLogin = await handleDashboardRequest(deps, {

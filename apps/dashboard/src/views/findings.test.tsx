@@ -61,7 +61,7 @@ describe("the findings page", () => {
     expect(screen.getByRole("heading").textContent).toBe("Open findings");
     const own = within(rowOf("Token logged"));
     expect(own.getByRole("link", { name: "Just this PR" }).getAttribute("href")).toBe(
-      "#/findings?repo=acme%2Fapi&pr=7",
+      "/findings?repo=acme%2Fapi&pr=7",
     );
     expect(own.getByText("LGTMoose")).toBeTruthy();
     expect(own.getByText("src/auth.ts:12")).toBeTruthy();
@@ -103,7 +103,7 @@ describe("the findings page", () => {
     expect(card.getByText(/Raised by LGTMoose/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "All of acme/api" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "All runs" }).getAttribute("href")).toBe(
-      "#/runs?repo=acme%2Fapi&pr=7",
+      "/runs?repo=acme%2Fapi&pr=7",
     );
   });
 

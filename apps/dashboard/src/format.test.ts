@@ -20,6 +20,7 @@ import {
   expiryLabel,
   findingsQuery,
   lastUseLabel,
+  legacyHashToPath,
   NOT_HERE,
   runsOnLabel,
   refillAfter,
@@ -33,12 +34,11 @@ import {
   tokenSubmission,
   learningRefusal,
   money,
-  normalizeOnboardingPath,
   percent,
   parseRoute,
   pullRequestUrl,
   reviewCommentUrl,
-  routeHash,
+  routePath,
   runProvidersLabel,
   listValue,
   settingSource,
@@ -49,30 +49,33 @@ import {
 } from "./format.js";
 
 describe("routes", () => {
-  it("reads the page and repository from the hash", () => {
+  it("reads the page and repository from clean paths and legacy hashes", () => {
+    expect(parseRoute("/findings?repo=acme/api")).toEqual({ page: "findings", repo: "acme/api" });
     expect(parseRoute("#/findings?repo=acme/api")).toEqual({ page: "findings", repo: "acme/api" });
-    expect(parseRoute("#/runs")).toEqual({ page: "runs", repo: undefined });
-    expect(parseRoute("#/welcome")).toEqual({ page: "welcome" });
-    expect(parseRoute("#/signed-out?error=not-member")).toEqual({
+    expect(parseRoute("/runs")).toEqual({ page: "runs", repo: undefined });
+    expect(parseRoute("/welcome")).toEqual({ page: "welcome" });
+    expect(parseRoute("/welcome/")).toEqual({ page: "welcome" });
+    expect(parseRoute("/signed-out?error=not-member")).toEqual({
       page: "signed-out",
       error: "not-member",
     });
-    // No path is the Overview (NIC-1502); a path it doesn't know is still Repositories.
+    // Root path is the Overview (NIC-1502); an unknown path defaults to Repositories.
     expect(parseRoute("")).toEqual({ page: "overview" });
+    expect(parseRoute("/")).toEqual({ page: "overview" });
     expect(parseRoute("#/")).toEqual({ page: "overview" });
-    expect(parseRoute("#/repos")).toEqual({ page: "repos" });
-    expect(parseRoute("#/whatever")).toEqual({ page: "repos" });
-    expect(normalizeOnboardingPath("/welcome", "")).toBe("#/welcome");
-    expect(normalizeOnboardingPath("/welcome/", "#/")).toBe("#/welcome");
-    expect(normalizeOnboardingPath("/", "")).toBeUndefined();
-    expect(signInHref("#/welcome", "/")).toBe("/api/auth/login?next=%23%2Fwelcome");
-    expect(signInHref("", "/welcome")).toBe("/api/auth/login?next=%23%2Fwelcome");
-    expect(signInHref("#/", "/")).toBe("/api/auth/login");
+    expect(parseRoute("/repos")).toEqual({ page: "repos" });
+    expect(parseRoute("/whatever")).toEqual({ page: "repos" });
+    expect(legacyHashToPath("#/welcome?x=1")).toBe("/welcome?x=1");
+    expect(legacyHashToPath("#settings-byo")).toBeUndefined();
+    expect(legacyHashToPath("")).toBeUndefined();
+    expect(signInHref("/welcome")).toBe("/api/auth/login?next=%2Fwelcome");
+    expect(signInHref("#/welcome")).toBe("/api/auth/login?next=%2Fwelcome");
+    expect(signInHref("/")).toBe("/api/auth/login");
   });
 
   it("reads the bootstrap page, and links to a source comment it builds itself", () => {
-    expect(parseRoute("#/bootstrap")).toEqual({ page: "bootstrap" });
-    expect(routeHash({ page: "bootstrap" })).toBe("#/bootstrap");
+    expect(parseRoute("/bootstrap")).toEqual({ page: "bootstrap" });
+    expect(routePath({ page: "bootstrap" })).toBe("/bootstrap");
     expect(reviewCommentUrl("acme/api", 7, 42, true)).toBe(
       "https://github.com/acme/api/pull/7#discussion_r42",
     );
@@ -84,72 +87,72 @@ describe("routes", () => {
   });
 
   it("drops a repository that isn't owner/name", () => {
-    expect(parseRoute("#/findings?repo=javascript:alert(1)")).toEqual({
+    expect(parseRoute("/findings?repo=javascript:alert(1)")).toEqual({
       page: "findings",
       repo: undefined,
     });
-    expect(parseRoute("#/runs?repo=a/b/c")).toEqual({ page: "runs", repo: undefined });
+    expect(parseRoute("/runs?repo=a/b/c")).toEqual({ page: "runs", repo: undefined });
   });
 
   it("reads the learnings status, usage and acceptance pages", () => {
-    expect(parseRoute("#/learnings")).toEqual({ page: "learnings", status: "pending" });
-    expect(parseRoute("#/learnings?status=retired")).toEqual({
+    expect(parseRoute("/learnings")).toEqual({ page: "learnings", status: "pending" });
+    expect(parseRoute("/learnings?status=retired")).toEqual({
       page: "learnings",
       status: "retired",
     });
-    expect(parseRoute("#/learnings?status=<x>")).toEqual({ page: "learnings", status: "pending" });
-    expect(parseRoute("#/usage")).toEqual({ page: "usage" });
-    expect(parseRoute("#/acceptance")).toEqual({ page: "acceptance" });
-    expect(routeHash({ page: "learnings", status: "pending" })).toBe("#/learnings");
-    expect(routeHash({ page: "learnings", status: "active" })).toBe("#/learnings?status=active");
-    expect(routeHash({ page: "usage" })).toBe("#/usage");
+    expect(parseRoute("/learnings?status=<x>")).toEqual({ page: "learnings", status: "pending" });
+    expect(parseRoute("/usage")).toEqual({ page: "usage" });
+    expect(parseRoute("/acceptance")).toEqual({ page: "acceptance" });
+    expect(routePath({ page: "learnings", status: "pending" })).toBe("/learnings");
+    expect(routePath({ page: "learnings", status: "active" })).toBe("/learnings?status=active");
+    expect(routePath({ page: "usage" })).toBe("/usage");
   });
 
-  it("writes routes back as hashes", () => {
-    expect(routeHash({ page: "findings", repo: "acme/api" })).toBe("#/findings?repo=acme%2Fapi");
-    expect(routeHash({ page: "overview" })).toBe("#/");
-    expect(routeHash({ page: "welcome" })).toBe("#/welcome");
-    expect(routeHash({ page: "repos" })).toBe("#/repos");
+  it("writes routes back as clean root-relative paths", () => {
+    expect(routePath({ page: "findings", repo: "acme/api" })).toBe("/findings?repo=acme%2Fapi");
+    expect(routePath({ page: "overview" })).toBe("/");
+    expect(routePath({ page: "welcome" })).toBe("/welcome");
+    expect(routePath({ page: "repos" })).toBe("/repos");
   });
 
   it("reads one pull request's findings, only with a repository and a plain number", () => {
-    expect(parseRoute("#/findings?repo=acme/api&pr=12")).toEqual({
+    expect(parseRoute("/findings?repo=acme/api&pr=12")).toEqual({
       page: "findings",
       repo: "acme/api",
       pr: 12,
     });
-    expect(routeHash({ page: "findings", repo: "acme/api", pr: 12 })).toBe(
-      "#/findings?repo=acme%2Fapi&pr=12",
+    expect(routePath({ page: "findings", repo: "acme/api", pr: 12 })).toBe(
+      "/findings?repo=acme%2Fapi&pr=12",
     );
-    expect(parseRoute("#/findings?repo=acme/api&pr=2147483647")).toMatchObject({
+    expect(parseRoute("/findings?repo=acme/api&pr=2147483647")).toMatchObject({
       pr: MAX_PR_NUMBER,
     });
     for (const pr of ["0", "-1", "1.5", "12abc", "1e3", "2147483648", "99999999999"]) {
-      expect(parseRoute(`#/findings?repo=acme/api&pr=${pr}`)).toEqual({
+      expect(parseRoute(`/findings?repo=acme/api&pr=${pr}`)).toEqual({
         page: "findings",
         repo: "acme/api",
       });
     }
-    expect(parseRoute("#/findings?pr=12")).toEqual({ page: "findings", repo: undefined });
+    expect(parseRoute("/findings?pr=12")).toEqual({ page: "findings", repo: undefined });
     expect(findingsQuery(undefined, undefined)).toBe("");
     expect(findingsQuery("acme/api", undefined)).toBe("?repo=acme%2Fapi");
     expect(findingsQuery("acme/api", 12)).toBe("?repo=acme%2Fapi&pr=12");
   });
 
   it("reads one pull request's runs the same way (NIC-1145)", () => {
-    expect(parseRoute("#/runs?repo=acme/api&pr=12")).toEqual({
+    expect(parseRoute("/runs?repo=acme/api&pr=12")).toEqual({
       page: "runs",
       repo: "acme/api",
       pr: 12,
     });
-    expect(routeHash({ page: "runs", repo: "acme/api", pr: 12 })).toBe(
-      "#/runs?repo=acme%2Fapi&pr=12",
+    expect(routePath({ page: "runs", repo: "acme/api", pr: 12 })).toBe(
+      "/runs?repo=acme%2Fapi&pr=12",
     );
-    expect(parseRoute("#/runs?repo=acme/api&pr=2147483648")).toEqual({
+    expect(parseRoute("/runs?repo=acme/api&pr=2147483648")).toEqual({
       page: "runs",
       repo: "acme/api",
     });
-    expect(parseRoute("#/runs?pr=12")).toEqual({ page: "runs", repo: undefined });
+    expect(parseRoute("/runs?pr=12")).toEqual({ page: "runs", repo: undefined });
   });
 });
 
@@ -224,8 +227,8 @@ describe("labels", () => {
 
 describe("the Settings page (NIC-1408)", () => {
   it("has its own route", () => {
-    expect(parseRoute("#/settings")).toEqual({ page: "settings" });
-    expect(routeHash({ page: "settings" })).toBe("#/settings");
+    expect(parseRoute("/settings")).toEqual({ page: "settings" });
+    expect(routePath({ page: "settings" })).toBe("/settings");
   });
 
   it("reads a list setting's values from typed text, comma-separated", () => {
@@ -252,8 +255,8 @@ describe("the Settings page (NIC-1408)", () => {
 
 describe("the Contributors page (NIC-1231)", () => {
   it("has its own route", () => {
-    expect(parseRoute("#/contributors")).toEqual({ page: "contributors" });
-    expect(routeHash({ page: "contributors" })).toBe("#/contributors");
+    expect(parseRoute("/contributors")).toEqual({ page: "contributors" });
+    expect(routePath({ page: "contributors" })).toBe("/contributors");
   });
 
   it("says how a token's last use went", () => {
@@ -415,17 +418,17 @@ describe("the Contributors page (NIC-1231)", () => {
   });
 
   it("shows a change's message only on the page it was sent from", () => {
-    const sent = { renders: 4, hash: "#/contributors" };
+    const sent = { renders: 4, location: "/contributors" };
     // Only its own re-render ran since, on the same page: shown.
-    expect(sameView(sent, { renders: 5, hash: "#/contributors" })).toBe(true);
+    expect(sameView(sent, { renders: 5, location: "/contributors" })).toBe(true);
     // The person went elsewhere meanwhile (another render), or is on another page: not shown.
-    expect(sameView(sent, { renders: 6, hash: "#/contributors" })).toBe(false);
-    expect(sameView(sent, { renders: 5, hash: "#/usage" })).toBe(false);
+    expect(sameView(sent, { renders: 6, location: "/contributors" })).toBe(false);
+    expect(sameView(sent, { renders: 5, location: "/usage" })).toBe(false);
     // Captured before the POST goes out: navigating while it's pending runs another render, so
     // `sameView` says no when the answer comes (the page itself: views/contributors.test.tsx).
-    const navigatedDuringPost = { renders: 4 + 1, hash: "#/usage" };
+    const navigatedDuringPost = { renders: 4 + 1, location: "/usage" };
     expect(
-      sameView({ renders: 4, hash: "#/contributors" }, { ...navigatedDuringPost, renders: 7 }),
+      sameView({ renders: 4, location: "/contributors" }, { ...navigatedDuringPost, renders: 7 }),
     ).toBe(false);
   });
 
@@ -686,7 +689,13 @@ describe("numbers and refusals", () => {
       matchesRoute: (pathname: string) =>
         pathname === "/insights" || pathname.startsWith("/insights/"),
     };
-    expect(parseRoute("#/insights")).toEqual({ page: "repos" });
+    expect(parseRoute("/insights")).toEqual({ page: "repos" });
+    expect(parseRoute("/insights?tab=monthly", [ext])).toEqual({
+      page: "extension",
+      extensionId: "ext-insights",
+      path: "/insights",
+      search: "tab=monthly",
+    });
     expect(parseRoute("#/insights?tab=monthly", [ext])).toEqual({
       page: "extension",
       extensionId: "ext-insights",
@@ -700,13 +709,16 @@ describe("numbers and refusals", () => {
       search: "",
     });
     expect(
-      routeHash({
+      routePath({
         page: "extension",
         extensionId: "ext-insights",
         path: "/insights",
         search: "tab=monthly",
       }),
-    ).toBe("#/insights?tab=monthly");
+    ).toBe("/insights?tab=monthly");
+    expect(parseRoute("/settings", [{ id: "greedy", matchesRoute: () => true }])).toEqual({
+      page: "settings",
+    });
     expect(parseRoute("#/settings", [{ id: "greedy", matchesRoute: () => true }])).toEqual({
       page: "settings",
     });
