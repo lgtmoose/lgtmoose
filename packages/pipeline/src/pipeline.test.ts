@@ -2276,6 +2276,12 @@ describe("generated files (NIC-1201)", () => {
         "packages/web/src/page.ts":
           'import type { DayPart } from "../../api-types/src/generated";\nexport const start = (part: DayPart) => part.startTime;\n',
         "packages/web/src/other.ts": "export const other = 1;\n",
+        ...Object.fromEntries(
+          ["other-page", "third-page", "fourth-page"].map((name) => [
+            `packages/web/src/${name}.ts`,
+            'import type { DayPart } from "../../api-types/src/generated";\nexport const start = (part: DayPart) => part.startTime;\n',
+          ]),
+        ),
       },
       "generated base",
     );
@@ -2316,6 +2322,32 @@ describe("generated files (NIC-1201)", () => {
     // Names that only contain the generated file's path don't name it.
     const longer = finding({ ...outside, body: `${GENERATED}x no longer has startTime.` });
     const prefixed = finding({ ...outside, body: `my${GENERATED} no longer has startTime.` });
+    // Markdown around the path, or a line after it, still names it. Other titles, so the
+    // same issue in other files isn't merged into one finding.
+    const bold = finding({
+      ...outside,
+      line: 1,
+      title: "Bold",
+      body: `**${GENERATED}** has no startTime.`,
+    });
+    const linked = finding({
+      ...outside,
+      path: "packages/web/src/other-page.ts",
+      title: "Linked",
+      body: `[${GENERATED}](https://example.com) has no startTime.`,
+    });
+    const emphasis = finding({
+      ...outside,
+      path: "packages/web/src/third-page.ts",
+      title: "Emphasis",
+      body: `_${GENERATED}_ has no startTime.`,
+    });
+    const lined = finding({
+      ...outside,
+      path: "packages/web/src/fourth-page.ts",
+      title: "With a line",
+      body: `See ${GENERATED}:1 for DayPart.`,
+    });
     const findings = [
       broken,
       again,
@@ -2326,11 +2358,15 @@ describe("generated files (NIC-1201)", () => {
       onChanged,
       longer,
       prefixed,
+      bold,
+      linked,
+      emphasis,
+      lined,
     ];
     const { deps: d } = deps({ findings });
     const report = await runReview(d, OPTIONS);
     expect(report.inline).toEqual([]);
-    expect(report.body).toEqual([broken]);
+    expect(report.body).toEqual([broken, bold, linked, emphasis, lined]);
     expect(report.dropped).toEqual([
       ...[unnamed, pastEnd, oldSide, onGenerated, onChanged, longer, prefixed].map((dropped) => ({
         finding: dropped,

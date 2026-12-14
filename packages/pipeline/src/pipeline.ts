@@ -1132,17 +1132,18 @@ function isCanonicalPath(path: string): boolean {
 }
 
 /**
- * Whether `text` names `path` as a whole path: after its start, whitespace, a backtick, a quote
- * or `(`, and not followed by more of a path (a sentence's closing `.` is fine). So `types.ts`
- * isn't named by `src/types.ts`, nor `gen.ts` by `gen.tsx`.
+ * Whether `text` names `path` as a whole path: after its start, whitespace, a backtick, a quote,
+ * `(`, `[`, `<` or Markdown's `*` or `_`, and not followed by more of a path (a sentence's
+ * closing `.` or emphasis's closing `_` is fine). So `types.ts` isn't named by `src/types.ts`,
+ * nor `gen.ts` by `gen.tsx`.
  */
 function namesPath(text: string, path: string): boolean {
   for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
     const before = at === 0 ? "" : text.charAt(at - 1);
     const after = text.slice(at + path.length);
     if (
-      (before === "" || /[\s`'"(]/.test(before)) &&
-      /^(?:$|[^\w./-]|\.(?:$|[^\w/-]))/.test(after)
+      (before === "" || /[\s`'"(*_[<]/.test(before)) &&
+      /^(?:$|[^\w./-]|[._](?:$|[^\w/-]))/.test(after)
     ) {
       return true;
     }
