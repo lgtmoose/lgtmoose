@@ -567,12 +567,14 @@ describe("the coworker stack", () => {
     for (const [key, fn] of functions) {
       // CDK's LogRetention function, which sets the database's log retention, logs to a group
       // Lambda makes (NIC-1808).
-      if (key.startsWith("LogRetention")) continue;
+      if (key.startsWith("LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8a")) continue;
       const ref = fn.Properties.LoggingConfig?.LogGroup?.Ref as string | undefined;
       expect(ref, key).toBeDefined();
       const group = logGroups[ref!];
-      expect(group?.Properties.RetentionInDays, key).toBeGreaterThan(0);
+      // The coworker's retention on the example config's lean profile: a week.
+      expect(group?.Properties.RetentionInDays, key).toBe(7);
       expect(group?.DeletionPolicy, key).toBe("Delete");
+      expect(group?.UpdateReplacePolicy, key).toBe("Delete");
     }
   });
 
