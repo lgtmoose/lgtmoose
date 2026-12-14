@@ -22,7 +22,13 @@ const env = {
  */
 function deps(
   config: unknown,
-  options: { post?: "fail"; chat?: string; asOf?: Date; pausedBy?: string | "fail" } = {},
+  options: {
+    post?: "fail";
+    chat?: string;
+    asOf?: Date;
+    pausedBy?: string;
+    pauseRead?: "fail";
+  } = {},
 ) {
   const queries: string[] = [];
   const posts: { token: string; method: string; body: Record<string, unknown> }[] = [];
@@ -43,7 +49,7 @@ function deps(
         query: async (text: string) => {
           // The pause check, which isn't a spend query.
           if (text.includes("coworker_pauses")) {
-            if (options.pausedBy === "fail") throw new Error("connection terminated");
+            if (options.pauseRead === "fail") throw new Error("connection terminated");
             return {
               rows:
                 options.pausedBy === undefined
@@ -230,7 +236,7 @@ describe("createSummaryHandler while the coworker is paused (NIC-1754)", () => {
   it("fails the run, and closes its pool, when it can't read the pause", async () => {
     const { all, posts, ended } = deps(
       { monthlyCapUsd: 100, alertChannel: "C0ALERTS" },
-      { pausedBy: "fail" },
+      { pauseRead: "fail" },
     );
     await expect(createSummaryHandler(all)()).rejects.toThrow("connection terminated");
     expect(posts).toEqual([]);
