@@ -124,7 +124,7 @@ describe("buildReviewerPrompt", () => {
       expect(system).toContain(check);
     }
     expect(system).toContain(
-      "A vendor requirement you can't see in the repository is not a finding.",
+      "When the repository has none of these, don't guess at the vendor's requirements: report the call's assumptions as one unchecked-vendor-call question.",
     );
     expect(system).toContain("Code added to fix an earlier finding gets the same questions.");
     expect(`${shared}${prompt}`).not.toContain("# Failure paths");
