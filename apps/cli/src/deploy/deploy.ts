@@ -29,6 +29,7 @@ import {
 import type { SetupFiles } from "../setup/setup.js";
 import { isUpdatable, type StackInfo, type StackLookup } from "./aws-cloudformation.js";
 import type { DatabaseControl } from "./aws-rds.js";
+import { databaseMismatch } from "./restored-database.js";
 import type { Cdk } from "./cdk.js";
 import { coworkerQuotaNotes, type QuotaLister } from "./coworker-quotas.js";
 import { appJwt, appSettingsUrl, type GitHubAppApi } from "./github-app.js";
@@ -451,6 +452,25 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
           includeDeleted: true,
         });
   const withCoworker = coworkerDatabaseIds.length > 0;
+  // --purge switches the coworker's stack by redeploying it from this config. With
+  // restoreFromSnapshot changed since the stack was last deployed, that deploy would restore or
+  // replace its database partway through destroy, so refuse before anything changes (NIC-1860).
+  // A stack CloudFormation can't update isn't switched.
+  if (flags.purge && coworker !== undefined && withCoworker && isUpdatable(coworker.status)) {
+    const mismatch = databaseMismatch(
+      await stacks.logicalIds(STACK_NAMES.coworker, "AWS::RDS::DBInstance"),
+      config.coworker.restoreFromSnapshot,
+    );
+    if (mismatch !== undefined) {
+      throw new Error(
+        `${CLI} destroy --purge first redeploys ${STACK_NAMES.coworker} from this config to ` +
+          `delete its data, but ${mismatch}, so that deploy would restore or replace the ` +
+          "coworker's database partway through destroy. Set coworker.restoreFromSnapshot back to " +
+          "what the stack was last deployed with (unset, if it was never restored), or run " +
+          `${CLI} destroy without --purge. Nothing was deleted.`,
+      );
+    }
+  }
   // A set restoreFromSnapshot means a restore may have run, so its copies can outlive a coworker
   // stack deleted earlier, when destroy finds no coworker database (NIC-1811, NIC-1825).
   const restoreCopiesMayExist = withCoworker || config.coworker.restoreFromSnapshot !== undefined;

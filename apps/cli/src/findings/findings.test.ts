@@ -35,6 +35,7 @@ function deps(
         }),
       stacks: () => ({
         physicalIds: async () => [],
+        logicalIds: async () => [],
         describe: async (name) =>
           name === STACK_NAMES.dashboard && options.deployed !== false
             ? {

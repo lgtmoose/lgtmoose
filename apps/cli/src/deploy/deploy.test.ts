@@ -10,6 +10,7 @@ import {
 } from "../setup/secret-store.js";
 import type { Cdk, DeployOptions, StackOutputs } from "./cdk.js";
 import { runDeploy, runDestroy, type DeployDeps } from "./deploy.js";
+import { restoredDatabaseId } from "./restored-database.js";
 import type { GitHubAppApi, WebhookConfig } from "./github-app.js";
 
 const CONFIG_PATH = "/repo/lgtmoose.config.ts";
@@ -60,6 +61,8 @@ function harness(
     coworkerStatus?: string;
     /** The coworker stack's database ids; one by default. */
     coworkerDatabases?: string[];
+    /** Logical ids of the coworker's databases; by default, the one the config builds. */
+    coworkerLogicalIds?: string[];
     /** Coworker databases the stack lists as already deleted (DELETE_COMPLETE). */
     coworkerDeletedDatabases?: string[];
     /** The coworker stack update fails. */
@@ -185,6 +188,19 @@ function harness(
                 outputs: options.noDataOutputs ? {} : dataOutputs,
               }
             : undefined,
+        );
+      },
+      logicalIds: (name, type) => {
+        if (name !== STACK_NAMES.coworker || type !== "AWS::RDS::DBInstance") {
+          return Promise.resolve([]);
+        }
+        const config = options.config as
+          { coworker?: { restoreFromSnapshot?: string } } | undefined;
+        const snapshot = config?.coworker?.restoreFromSnapshot;
+        return Promise.resolve(
+          options.coworkerLogicalIds ?? [
+            snapshot === undefined ? "DatabaseB269D8BB" : `${restoredDatabaseId(snapshot)}0A1B2C3D`,
+          ],
         );
       },
       physicalIds: (name, type, lookupOptions) => {
@@ -1181,6 +1197,54 @@ describe("lgtmoose destroy", () => {
         expect(before(shown.all)).not.toContain("function logs");
         expect(before(shown.all)).not.toContain("first do step 1");
       }
+    });
+
+    it("refuses --purge when its redeploy would restore or replace the coworker's database (NIC-1860)", async () => {
+      const restoring = (snapshot: string) => ({
+        ...bedrockConfig,
+        coworker: { ...coworker, restoreFromSnapshot: snapshot },
+      });
+      const restoredA = `${restoredDatabaseId("snap-a")}0A1B2C3D`;
+      for (const [config, held, reason] of [
+        [restoring("snap-b"), [restoredA], "restored from a snapshot other than"],
+        [withCoworker, [restoredA], "but coworker.restoreFromSnapshot is unset"],
+        [restoring("snap-a"), ["DatabaseB269D8BB"], "wasn't restored from it"],
+      ] as const) {
+        const h = harness({
+          config,
+          coworkerStatus: "UPDATE_COMPLETE",
+          coworkerLogicalIds: [...held],
+        });
+        const result = await run(runDestroy, ["--purge", "--yes"], h);
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toContain(reason);
+        expect(result.stderr).toContain(
+          "so that deploy would restore or replace the coworker's database partway through destroy.",
+        );
+        expect(result.stderr).toContain("Nothing was deleted.");
+        expect(h.calls).toEqual([]);
+        // Without --purge nothing is redeployed, so nothing is refused.
+        const plain = harness({
+          config,
+          coworkerStatus: "UPDATE_COMPLETE",
+          coworkerLogicalIds: [...held],
+        });
+        expect((await run(runDestroy, ["--yes"], plain)).exitCode).toBe(0);
+      }
+      // The config builds the database the stack holds, so --purge goes ahead.
+      const same = harness({
+        config: restoring("snap-a"),
+        coworkerStatus: "UPDATE_COMPLETE",
+        coworkerLogicalIds: [restoredA],
+      });
+      expect((await run(runDestroy, ["--purge", "--yes"], same)).exitCode).toBe(0);
+      // A stack CloudFormation can't update isn't redeployed, so it isn't checked.
+      const stuck = harness({
+        config: restoring("snap-b"),
+        coworkerStatus: "UPDATE_ROLLBACK_FAILED",
+        coworkerLogicalIds: [restoredA],
+      });
+      expect((await run(runDestroy, ["--purge", "--yes"], stuck)).exitCode).toBe(0);
     });
 
     it("names a coworker database an earlier destroy already deleted as a restore point (NIC-1863)", async () => {
