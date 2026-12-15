@@ -1029,7 +1029,7 @@ describe("lgtmoose destroy", () => {
         });
         await run(runDestroy, args, h);
         expect(before(shown)).toContain(
-          "Deleting the coworker's stack deletes its function logs and its commands: if the next deploy will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md: pause the coworker, save their forget and channel lines, note the people list's changes, and keep the month's spend from /coworker spend.",
+          "Deleting the coworker's stack deletes its function logs and its commands: if the next deploy will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md, which includes: pause the coworker, save the forget and channel lines from its function logs, note the people list's changes, and keep the month's spend from /coworker spend.",
         );
       }
       // With --yes there is no pause to save them in, so it says they are gone unless saved.
@@ -1083,8 +1083,8 @@ describe("lgtmoose destroy", () => {
         harness({ config: restoring, coworkerStatus: "UPDATE_ROLLBACK_FAILED" }),
       );
       expect(notSwitched.all).toContain(hint);
-      // A database an earlier deletion already took is named too, without claiming this run kept
-      // its snapshot: that deletion failed before it could say so (NIC-1837).
+      // The stack can still list a database this run didn't find, as while RDS is deleting it. It is
+      // named too, without claiming this run kept its snapshot (NIC-1837).
       const gone = await run(
         runDestroy,
         ["--yes"],
@@ -1203,7 +1203,7 @@ describe("lgtmoose destroy", () => {
       expect(result.exitCode).toBe(1);
       expect(h.calls).toEqual([]);
       expect(result.stderr).toContain(
-        "Deleting the coworker's stack deletes its function logs and its commands: if the next deploy with the coworker on will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md: pause the coworker, save their forget and channel lines, note the people list's changes, and keep the month's spend from /coworker spend. Turn coworker.enabled back on and run pnpm lgtmoose destroy again. Or, instead of turning it back on, delete ",
+        "Deleting the coworker's stack deletes its function logs and its commands: if the next deploy with the coworker on will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md, which includes: pause the coworker, save the forget and channel lines from its function logs, note the people list's changes, and keep the month's spend from /coworker spend. Turn coworker.enabled back on and run pnpm lgtmoose destroy again. Or, instead of turning it back on, delete ",
       );
     });
   });
