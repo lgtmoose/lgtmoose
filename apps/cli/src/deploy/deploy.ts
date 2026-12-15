@@ -563,7 +563,9 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     );
   }
   if (keptLines.length > 0) lines.push("Kept:", ...keptLines);
-  if (coworkerDatabaseIds.length > 0) {
+  // A set restoreFromSnapshot means a restore may have run, so its copies can outlive a coworker
+  // stack deleted earlier, when destroy finds no coworker database (NIC-1811).
+  if (coworkerDatabaseIds.length > 0 || config.coworker.restoreFromSnapshot !== undefined) {
     lines.push(
       "A restore's copies of the coworker's database are kept: see docs/coworker-restore.md, After the restore.",
     );
