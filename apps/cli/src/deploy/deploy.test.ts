@@ -1175,7 +1175,7 @@ describe("lgtmoose destroy", () => {
       expect(result.exitCode).toBe(1);
       expect(h.calls).toEqual([]);
       expect(result.stderr).toContain(
-        "The coworker's function logs are deleted with its stack: if the next deploy will restore from coworker.restoreFromSnapshot, save their forget and channel lines first, as step 1 of docs/coworker-restore.md says. Nothing was deleted.",
+        "The coworker's function logs are deleted with its stack: if the next deploy with the coworker on will restore from coworker.restoreFromSnapshot, save their forget and channel lines first, as step 1 of docs/coworker-restore.md says. Nothing was deleted.",
       );
     });
   });

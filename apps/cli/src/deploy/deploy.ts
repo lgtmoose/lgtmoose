@@ -342,6 +342,19 @@ To upgrade later: git pull && ${CLI} deploy
 `;
 }
 
+/**
+ * What destroy says, before deleting anything, about the coworker's function logs going with its
+ * stack, while coworker.restoreFromSnapshot is set (NIC-1810, NIC-1834). `nextDeploy` names the
+ * deploy that would restore.
+ */
+function saveCoworkerLogsLine(nextDeploy: string): string {
+  return (
+    `The coworker's function logs are deleted with its stack: if ${nextDeploy} will restore ` +
+    "from coworker.restoreFromSnapshot, save their forget and channel lines first, as step 1 of " +
+    "docs/coworker-restore.md says."
+  );
+}
+
 /** A stack destroy switches to deleting its data before `cdk destroy --all`. */
 interface PurgeTarget {
   stack: string;
@@ -359,12 +372,11 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   if (coworker !== undefined && !config.coworker.enabled) {
     // Deleting the stack by hand deletes the function logs too, as destroy says before its prompt
     // (NIC-1810, NIC-1834).
+    // This refusal needs the coworker off, and a deploy with it off restores nothing.
     const logs =
       config.coworker.restoreFromSnapshot === undefined
         ? ""
-        : "The coworker's function logs are deleted with its stack: if the next deploy will " +
-          "restore from coworker.restoreFromSnapshot, save their forget and channel lines first, " +
-          "as step 1 of docs/coworker-restore.md says. ";
+        : `${saveCoworkerLogsLine("the next deploy with the coworker on")} `;
     throw new Error(
       `${STACK_NAMES.coworker} is still deployed in ${config.region}, but coworker.enabled is off, ` +
         `so ${CLI} destroy can't delete it. Turn coworker.enabled back on and run ${CLI} destroy ` +
@@ -411,9 +423,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
       ? " The coworker's function logs are deleted with its stack: if the next deploy will " +
         "restore from coworker.restoreFromSnapshot, the forget and channel lines that step 1 of " +
         "docs/coworker-restore.md saves are gone unless someone saved them before."
-      : " The coworker's function logs are deleted with its stack: if the next deploy will " +
-        "restore from coworker.restoreFromSnapshot, save their forget and channel lines first, " +
-        "as step 1 of docs/coworker-restore.md says.";
+      : ` ${saveCoworkerLogsLine("the next deploy")}`;
   }
   deps.out(`This deletes the LGTMoose stacks in ${config.region}. ${kept}\n`);
   if (!flags.yes) {
