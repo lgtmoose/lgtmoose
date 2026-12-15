@@ -376,13 +376,13 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     // Deleting the stack by hand deletes the function logs too, as destroy says before its prompt
     // (NIC-1810, NIC-1834), so the restore line comes before both ways out.
     // This refusal needs the coworker off, and a deploy with it off restores nothing.
-    const logs =
+    const stepOne =
       config.coworker.restoreFromSnapshot === undefined
         ? ""
         : `${restoreStepOneLine("the next deploy with the coworker on")} `;
     throw new Error(
       `${STACK_NAMES.coworker} is still deployed in ${config.region}, but coworker.enabled is off, ` +
-        `so ${CLI} destroy can't delete it. ${logs}Turn coworker.enabled back on and run ` +
+        `so ${CLI} destroy can't delete it. ${stepOne}Turn coworker.enabled back on and run ` +
         `${CLI} destroy again. Or, instead of turning it back on, delete ${STACK_NAMES.coworker} yourself, ` +
         `after turning off its database's deletion protection, or the delete fails. Once deleted, ` +
         `the stack keeps its database, if it has one, as a final snapshot, with the secret that ` +
@@ -421,7 +421,9 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   }
   // The coworker's function logs and commands go with its stack. A restore later needs step 1 of
   // its runbook, so say so while it can still be done (NIC-1810, NIC-1838).
-  if (coworker !== undefined && config.coworker.restoreFromSnapshot !== undefined) {
+  // A coworker stack with no database (a first create that rolled back) has no functions or
+  // commands to act on.
+  if (coworkerDatabaseIds.length > 0 && config.coworker.restoreFromSnapshot !== undefined) {
     // With --yes there is no pause in which to save them, so don't ask for one.
     kept += flags.yes
       ? " The coworker's function logs are deleted with its stack: if the next deploy will " +

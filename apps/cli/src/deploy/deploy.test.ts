@@ -1009,7 +1009,7 @@ describe("lgtmoose destroy", () => {
       expect(askedPlain).toBe("Delete the stacks and their data?");
     });
 
-    it("says before the prompt to save the function logs while a restore is set up (NIC-1810)", async () => {
+    it("asks before the prompt for restore step 1 while a restore is set up (NIC-1810, NIC-1838)", async () => {
       const restoring = {
         ...bedrockConfig,
         coworker: { ...coworker, restoreFromSnapshot: "coworker-before-incident" },
@@ -1042,9 +1042,22 @@ describe("lgtmoose destroy", () => {
       const plain = harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" });
       const result = await run(runDestroy, ["--yes"], plain);
       expect(before(result.all)).not.toContain("function logs are deleted with its stack");
+      // A coworker stack with no database (a first create that rolled back) has no functions or
+      // commands, so there is no step 1 to do.
+      for (const args of [["--yes"], []]) {
+        const empty = harness({
+          config: restoring,
+          coworkerStatus: "ROLLBACK_COMPLETE",
+          coworkerDatabases: [],
+          prompter: { confirm: () => Promise.resolve(false) },
+        });
+        const shown = await run(runDestroy, args, empty);
+        expect(before(shown.all)).not.toContain("function logs");
+        expect(before(shown.all)).not.toContain("first do step 1");
+      }
     });
 
-    it("names destroy's final snapshot as a newer restore point, unless --purge switched its stack (NIC-1813)", async () => {
+    it("names the coworker database's final snapshot, if one was kept, as a newer restore point, unless --purge switched its stack (NIC-1813, NIC-1837)", async () => {
       const restoring = {
         ...bedrockConfig,
         coworker: { ...coworker, restoreFromSnapshot: "coworker-before-incident" },
