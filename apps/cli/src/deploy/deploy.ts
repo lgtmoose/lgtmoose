@@ -361,7 +361,9 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
       `${STACK_NAMES.coworker} is still deployed in ${config.region}, but coworker.enabled is off, ` +
         `so ${CLI} destroy can't delete it. Turn coworker.enabled back on and run ${CLI} destroy ` +
         `again. Or delete ${STACK_NAMES.coworker} yourself first, after turning off its ` +
-        `database's deletion protection, or the delete fails. Nothing was deleted.`,
+        `database's deletion protection, or the delete fails; it then keeps the database as a ` +
+        `final snapshot, with the secret that unlocks it, until you delete them in the RDS ` +
+        `console's Snapshots and Secrets Manager. Nothing was deleted.`,
     );
   }
   const coworkerDatabaseIds =
@@ -373,7 +375,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   // stack deleted earlier, when destroy finds no coworker database (NIC-1811, NIC-1825).
   const restoreCopiesMayExist = withCoworker || config.coworker.restoreFromSnapshot !== undefined;
   const restoreCopiesLine =
-    "A restore's copies of the coworker's database are kept: see docs/coworker-restore.md, After the restore.";
+    "Copies a restore made of the coworker's database, if any, are kept: see docs/coworker-restore.md, After the restore, and step 4 for a failed restore's leftovers.";
   const databases = withCoworker
     ? "The databases (the reviewer's and the coworker's)"
     : "The database";
@@ -392,6 +394,14 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     if (restoreCopiesMayExist) kept += ` ${restoreCopiesLine}`;
   } else {
     kept = `${databases} ${withCoworker ? "are kept as final snapshots" : "is kept as a final snapshot"}, and the artifact bucket is kept.`;
+  }
+  // The coworker's function logs go with its stack. A restore later needs their forget and channel
+  // lines, so say so while they can still be saved (NIC-1810).
+  if (coworker !== undefined && config.coworker.restoreFromSnapshot !== undefined) {
+    kept +=
+      " The coworker's function logs are deleted with its stack: if the next deploy will restore " +
+      "from coworker.restoreFromSnapshot, save their forget and channel lines first, as step 1 " +
+      "of docs/coworker-restore.md says.";
   }
   deps.out(`This deletes the LGTMoose stacks in ${config.region}. ${kept}\n`);
   if (!flags.yes) {
@@ -588,6 +598,12 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     lines.push(
       `coworker.restoreFromSnapshot is still set, so the next deploy with the coworker on rebuilds the coworker's database from snapshot ${snapshot}, back to the time the snapshot's data is from: rows written after that time aren't in it, and the rows of people forgotten since then are back, as are people removed from the people list since then. It pauses the coworker until an admin runs /coworker resume. The coworker's function logs are deleted whenever its stack is, so the forget and channel lines needed to redo the changes made since that time are gone unless someone saved them, and people list changes were never logged. Unless you mean to restore, remove restoreFromSnapshot and replaceRestoredDatabase before that deploy for an empty database. To restore, read After the restore in docs/coworker-restore.md for what the rebuild changes before anyone runs /coworker resume, and keep the snapshot while the key names it.`,
     );
+    // The final snapshot this destroy kept is newer than the one the key names (NIC-1813).
+    if (coworkerDatabaseIds.length > 0 && keptCoworker) {
+      lines.push(
+        "If destroy kept a final snapshot of the coworker's database (Kept, above), naming it in restoreFromSnapshot instead restores the data as of this destroy.",
+      );
+    }
   }
   const purgeNote =
     notSwitched.length === 0
