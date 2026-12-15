@@ -917,7 +917,9 @@ describe("lgtmoose destroy", () => {
           };
           const result = await run(runDestroy, args, harness({ config }));
           expect(result.exitCode).toBe(0);
-          expect(result.all).toContain("A restore's copies of the coworker's database are kept");
+          // --purge also prints the line before its prompt; check the summary at the end.
+          const summary = result.all.slice(result.all.indexOf("Deleted the LGTMoose stacks"));
+          expect(summary).toContain("A restore's copies of the coworker's database are kept");
         }
       }
     });
@@ -927,6 +929,69 @@ describe("lgtmoose destroy", () => {
       const result = await run(runDestroy, ["--yes"], harness({ config: off }));
       expect(result.exitCode).toBe(0);
       expect(result.all).not.toContain("A restore's copies");
+    });
+
+    it("says before the --purge prompt that a restore's copies stay (NIC-1825)", async () => {
+      const prompted = (text: string) => text.split("\n").find((l) => l.startsWith("This deletes"));
+      const off = {
+        ...bedrockConfig,
+        coworker: { ...coworker, enabled: false, restoreFromSnapshot: "coworker-before-incident" },
+      };
+      for (const h of [
+        harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" }),
+        harness({ config: off }),
+      ]) {
+        const result = await run(runDestroy, ["--purge", "--yes"], h);
+        expect(prompted(result.all)).toContain(
+          "A restore's copies of the coworker's database are kept",
+        );
+      }
+      const plain = await run(runDestroy, ["--purge", "--yes"], harness({ config: bedrockConfig }));
+      expect(prompted(plain.all)).not.toContain("A restore's copies");
+    });
+
+    it("prints a restore's copies before asking, when the --purge prompt is declined (NIC-1825)", async () => {
+      const withKey = (enabled: boolean) => ({
+        ...bedrockConfig,
+        coworker: { ...coworker, enabled, restoreFromSnapshot: "coworker-before-incident" },
+      });
+      const cases = [
+        { config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" },
+        { config: withKey(false) },
+        { config: withKey(true) },
+      ];
+      for (const options of cases) {
+        let shownBeforeAsking = "";
+        let asked = "";
+        const h = harness({
+          ...options,
+          prompter: {
+            confirm: (o) => {
+              shownBeforeAsking = h.output();
+              asked = o.message;
+              return Promise.resolve(false);
+            },
+          },
+        });
+        const result = await run(runDestroy, ["--purge"], h);
+        expect(result.all).toContain("Nothing was deleted.");
+        expect(shownBeforeAsking).toContain(
+          "A restore's copies of the coworker's database are kept",
+        );
+        expect(asked).toBe("Delete the stacks and all their data?");
+      }
+      let askedPlain = "";
+      const plain = harness({
+        config: bedrockConfig,
+        prompter: {
+          confirm: (o) => {
+            askedPlain = o.message;
+            return Promise.resolve(false);
+          },
+        },
+      });
+      await run(runDestroy, ["--purge"], plain);
+      expect(askedPlain).toBe("Delete everything, including all review data?");
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
