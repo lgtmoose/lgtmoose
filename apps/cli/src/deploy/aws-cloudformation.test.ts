@@ -92,6 +92,10 @@ describe("physicalIds", () => {
       "db-2",
     ]);
     expect(tokens).toEqual([undefined, "page-2"]);
+    // A stack deletion that failed later lists what it already deleted (NIC-1863).
+    await expect(
+      lookup.physicalIds("Lgtmoose-Data", "AWS::RDS::DBInstance", { includeDeleted: true }),
+    ).resolves.toEqual(["db-1", "db-half", "db-old", "db-2"]);
     const missing = cloudFormationLookup(
       { send: () => Promise.reject(new Error("Stack with id Lgtmoose-Data does not exist")) },
       "us-east-1",

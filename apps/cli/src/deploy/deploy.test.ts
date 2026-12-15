@@ -60,6 +60,8 @@ function harness(
     coworkerStatus?: string;
     /** The coworker stack's database ids; one by default. */
     coworkerDatabases?: string[];
+    /** Coworker databases the stack lists as already deleted (DELETE_COMPLETE). */
+    coworkerDeletedDatabases?: string[];
     /** The coworker stack update fails. */
     failCoworkerDeploy?: boolean;
     /** `cdk destroy` deleted the Data stack before it failed. */
@@ -185,11 +187,16 @@ function harness(
             : undefined,
         );
       },
-      physicalIds: (name, type) => {
+      physicalIds: (name, type, lookupOptions) => {
         if (type !== "AWS::RDS::DBInstance") return Promise.resolve([]);
         if (name === STACK_NAMES.data) return Promise.resolve(["lgtmoose-db-1"]);
         if (name === STACK_NAMES.coworker) {
-          return Promise.resolve(options.coworkerDatabases ?? ["coworker-db-1"]);
+          return Promise.resolve([
+            ...(options.coworkerDatabases ?? ["coworker-db-1"]),
+            ...(lookupOptions?.includeDeleted === true
+              ? (options.coworkerDeletedDatabases ?? [])
+              : []),
+          ]);
         }
         return Promise.resolve([]);
       },
@@ -1174,6 +1181,28 @@ describe("lgtmoose destroy", () => {
         expect(before(shown.all)).not.toContain("function logs");
         expect(before(shown.all)).not.toContain("first do step 1");
       }
+    });
+
+    it("names a coworker database an earlier destroy already deleted as a restore point (NIC-1863)", async () => {
+      const restoring = {
+        ...bedrockConfig,
+        coworker: { ...coworker, restoreFromSnapshot: "coworker-before-incident" },
+      };
+      const h = harness({
+        config: restoring,
+        coworkerStatus: "DELETE_FAILED",
+        coworkerDatabases: [],
+        coworkerDeletedDatabases: ["coworker-db-1"],
+      });
+      const result = await run(runDestroy, ["--yes"], h);
+      expect(result.exitCode).toBe(0);
+      expect(result.all).toContain(
+        "If a final snapshot of the coworker's database coworker-db-1 was kept when it was deleted",
+      );
+      expect(result.all).toContain("the coworker's database may be kept as a final snapshot");
+      // It is gone, so nothing touches it, and the prompt doesn't name it.
+      expect(h.protection).toEqual(["lgtmoose-db-1:false"]);
+      expect(h.output().split("\n")[0]).toContain("The database is kept as a final snapshot");
     });
 
     it("names the coworker database's final snapshot, if one was kept, as a newer restore point, unless --purge switched its stack (NIC-1813, NIC-1837)", async () => {
