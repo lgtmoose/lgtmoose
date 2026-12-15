@@ -850,7 +850,7 @@ describe("lgtmoose destroy", () => {
     const result = await run(runDestroy, ["--purge", "--yes"], h);
     expect(h.calls).toEqual(["unprotect", "destroy", "webhook"]);
     expect(result.all).toContain("couldn't be switched to delete its data");
-    expect(result.all).toContain("Kept:");
+    expect(result.all).toContain("May be kept:");
   });
 
   it("deletes nothing unless the person confirms", async () => {
@@ -868,6 +868,38 @@ describe("lgtmoose destroy", () => {
     expect(result.exitCode).toBe(0);
     expect(result.all).toContain("Nothing was deleted");
     expect(h.calls).toEqual([]);
+  });
+
+  it("hedges what a Data stack it couldn't update at the start keeps (NIC-1793)", async () => {
+    const h = harness({ dataStatus: "DELETE_FAILED" });
+    const result = await run(runDestroy, ["--yes"], h);
+    expect(result.exitCode).toBe(0);
+    expect(result.all).toContain(
+      `${STACK_NAMES.data} is DELETE_FAILED: if an earlier pnpm lgtmoose destroy --purge set it to delete its data, its database, secret and artifact bucket may not be kept.`,
+    );
+    expect(result.all).toContain(
+      `May be kept: ${STACK_NAMES.data} was DELETE_FAILED when destroy started, so an earlier pnpm lgtmoose destroy --purge may have set it to delete these with no snapshot.`,
+    );
+    expect(result.all).toContain("  final snapshot of database lgtmoose-db-1");
+    expect(result.all).not.toContain("Kept:");
+    // A stack CloudFormation can update was switched back by the run that failed, or never switched.
+    const plain = await run(runDestroy, ["--yes"], harness());
+    expect(plain.all).toContain("Kept:\n  final snapshot of database lgtmoose-db-1");
+    expect(plain.all).not.toContain("May be kept");
+    expect(plain.all).not.toContain("may not be kept");
+  });
+
+  it("names nothing before the prompt when the Data stack is already gone (NIC-1793)", async () => {
+    for (const args of [["--yes"], ["--purge", "--yes"]]) {
+      const h = harness({ dataStatus: "" });
+      const result = await run(runDestroy, args, h);
+      expect(result.exitCode).toBe(0);
+      expect(h.output().split("\n")[0]).toBe(
+        args.includes("--purge")
+          ? "This deletes the LGTMoose stacks in eu-west-2. Postgres logs in CloudWatch expire on their own retention schedule."
+          : "This deletes the LGTMoose stacks in eu-west-2.",
+      );
+    }
   });
 
   it("never creates the Data stack just to delete it", async () => {
@@ -904,6 +936,32 @@ describe("lgtmoose destroy", () => {
       expect(result.all).toContain(
         "Copies a restore made of the coworker's database, if any, are kept",
       );
+    });
+
+    it("names only the coworker's database when the Data stack is already gone (NIC-1793)", async () => {
+      const plain = harness({
+        config: withCoworker,
+        coworkerStatus: "UPDATE_COMPLETE",
+        dataStatus: "",
+      });
+      const kept = await run(runDestroy, ["--yes"], plain);
+      expect(kept.exitCode).toBe(0);
+      expect(plain.output().split("\n")[0]).toBe(
+        "This deletes the LGTMoose stacks in eu-west-2. The coworker's database is kept as a final snapshot.",
+      );
+      expect(plain.protection).toEqual(["coworker-db-1:false"]);
+      const purge = harness({
+        config: withCoworker,
+        coworkerStatus: "UPDATE_COMPLETE",
+        dataStatus: "",
+      });
+      const purged = await run(runDestroy, ["--purge", "--yes"], purge);
+      expect(purged.exitCode).toBe(0);
+      expect(purge.output()).toContain(
+        `This deletes the LGTMoose stacks in eu-west-2. The coworker's database and its secret will be deleted for good. First ${STACK_NAMES.coworker} is redeployed from this checkout`,
+      );
+      expect(purge.output()).not.toContain("reviewer's");
+      expect(purge.output()).not.toContain("artifact bucket");
     });
 
     it("says the next deploy restores the coworker while restoreFromSnapshot is set (NIC-1790)", async () => {

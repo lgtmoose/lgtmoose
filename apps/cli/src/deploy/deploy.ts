@@ -382,6 +382,24 @@ interface PurgeTarget {
   label: string;
 }
 
+/** What the prompt calls the databases destroy found, or undefined for none (NIC-1793). */
+function databasesPhrase(withData: boolean, withCoworker: boolean): string | undefined {
+  if (withData && withCoworker) return "The databases (the reviewer's and the coworker's)";
+  if (withCoworker) return "The coworker's database";
+  if (withData) return "The database";
+  return undefined;
+}
+
+/** "a", "a and b", "a, b and c"; "" for none. */
+function joinList(items: readonly string[]): string {
+  if (items.length <= 1) return items[0] ?? "";
+  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+function capitalize(text: string): string {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+}
+
 async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps): Promise<string> {
   const config = await loadConfig(deps);
   const stacks = deps.stacks(config.region);
@@ -418,24 +436,78 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   const restoreCopiesMayExist = withCoworker || config.coworker.restoreFromSnapshot !== undefined;
   const restoreCopiesLine =
     "Copies a restore made of the coworker's database, if any, are kept: see docs/coworker-restore.md, After the restore, and step 4 for a failed restore's leftovers.";
-  const databases = withCoworker
-    ? "The databases (the reviewer's and the coworker's)"
-    : "The database";
+  // Describe both stacks before the prompt, so it names only what is still there: a rerun after a
+  // failed destroy can find the Data stack already gone (NIC-1793).
+  const data = await stacks.describe(STACK_NAMES.data);
+  const outputs = data?.outputs ?? {};
+  // A create that failed and couldn't roll back (the protected database blocks it) leaves the
+  // stack with a database but no outputs.
+  const databaseId =
+    outputs[STACK_OUTPUTS.data.databaseIdentifier] ??
+    (data === undefined
+      ? undefined
+      : (await stacks.physicalIds(STACK_NAMES.data, "AWS::RDS::DBInstance"))[0]);
+  const withData = data !== undefined && databaseId !== undefined;
+  const purgeTargets: (PurgeTarget & { status: string })[] = [];
+  if (data !== undefined)
+    purgeTargets.push({ stack: STACK_NAMES.data, label: "the Data stack", status: data.status });
+  // A coworker stack with no database (a first create that rolled back) has no data to switch.
+  if (coworker !== undefined && withCoworker) {
+    purgeTargets.push({
+      stack: STACK_NAMES.coworker,
+      label: `${STACK_NAMES.coworker}`,
+      status: coworker.status,
+    });
+  }
+  const bothDatabases = withData && withCoworker;
+  const databases = databasesPhrase(withData, withCoworker);
   let kept: string;
   if (flags.purge) {
-    const switched = withCoworker
-      ? `the Data and ${STACK_NAMES.coworker} stacks are`
-      : "the Data stack is";
+    const deleted = [
+      ...(databases === undefined
+        ? []
+        : [databases, bothDatabases ? "their secrets" : "its secret"]),
+      ...(data === undefined ? [] : ["the artifact bucket"]),
+    ];
+    const deletedList = joinList(deleted);
+    const deletedText =
+      deletedList === "" ? "" : `${capitalize(deletedList)} will be deleted for good. `;
+    let switched: string | undefined;
+    if (purgeTargets.length === 2) switched = `the Data and ${STACK_NAMES.coworker} stacks are`;
+    else if (purgeTargets[0] !== undefined) {
+      switched =
+        purgeTargets[0].stack === STACK_NAMES.data
+          ? "the Data stack is"
+          : `${STACK_NAMES.coworker} is`;
+    }
     kept =
-      `${databases}, ${withCoworker ? "their secrets" : "its secret"} and the artifact bucket ` +
-      `will be deleted for good. First ${switched} redeployed from this checkout, to change ` +
-      "what deletion keeps; a stack CloudFormation can't update keeps its data, and destroy " +
-      "says so at the end. Postgres logs in CloudWatch expire on their own retention schedule.";
+      deletedText +
+      (switched === undefined
+        ? ""
+        : `First ${switched} redeployed from this checkout, to change ` +
+          "what deletion keeps; a stack CloudFormation can't update keeps its data, and destroy " +
+          "says so at the end. ") +
+      "Postgres logs in CloudWatch expire on their own retention schedule.";
     // --purge deletes the stacks' data, not a restore's copies, which can hold forgotten people's
     // rows; say so before the prompt, as the line at the end does (NIC-1825).
     if (restoreCopiesMayExist) kept += ` ${restoreCopiesLine}`;
   } else {
-    kept = `${databases} ${withCoworker ? "are kept as final snapshots" : "is kept as a final snapshot"}, and the artifact bucket is kept.`;
+    const bucketKept = data === undefined ? "" : "the artifact bucket is kept";
+    const databasesKept =
+      databases === undefined
+        ? ""
+        : `${databases} ${bothDatabases ? "are kept as final snapshots" : "is kept as a final snapshot"}`;
+    const keptList = [databasesKept, bucketKept].filter((part) => part !== "").join(", and ");
+    kept = keptList === "" ? "" : `${capitalize(keptList)}.`;
+    // An earlier --purge that failed can leave a stack set to delete its data, and destroy can only
+    // switch a stack back while CloudFormation can update it (NIC-1793).
+    for (const target of purgeTargets) {
+      if (isUpdatable(target.status)) continue;
+      kept +=
+        ` ${target.stack} is ${target.status}: if an earlier ${CLI} destroy --purge set it to ` +
+        `delete its data, its database${target.stack === STACK_NAMES.data ? ", secret and artifact bucket" : " and secret"} may not be kept.`;
+    }
+    kept = kept.trim();
   }
   // The coworker's function logs and commands go with its stack. A restore later needs step 1 of
   // its runbook, so say so while it can still be done (NIC-1810, NIC-1838).
@@ -449,7 +521,9 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
         "docs/coworker-restore.md saves are gone unless someone saved them before."
       : ` ${restoreStepOneLine("the next deploy")}`;
   }
-  deps.out(`This deletes the LGTMoose stacks in ${config.region}. ${kept}\n`);
+  deps.out(
+    `This deletes the LGTMoose stacks in ${config.region}.${kept === "" ? "" : ` ${kept}`}\n`,
+  );
   if (!flags.yes) {
     // --purge doesn't delete everything: among others, the GitHub App, its secrets and a restore's
     // copies stay, and a stack CloudFormation can't update keeps its data (NIC-1825, NIC-1827).
@@ -467,30 +541,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   // RDS refuses to delete a protected database, which would leave the stack in DELETE_FAILED.
   // Turn protection off straight through RDS: it works whatever state the stack is in
   // (DELETE_FAILED after an earlier attempt, say) and applies nothing from this checkout.
-  const data = await stacks.describe(STACK_NAMES.data);
-  const outputs = data?.outputs ?? {};
-  // A create that failed and couldn't roll back (the protected database blocks it) leaves the
-  // stack with a database but no outputs.
-  const databaseId =
-    outputs[STACK_OUTPUTS.data.databaseIdentifier] ??
-    (data === undefined
-      ? undefined
-      : (await stacks.physicalIds(STACK_NAMES.data, "AWS::RDS::DBInstance"))[0]);
-  const databaseIds = [
-    ...(data !== undefined && databaseId !== undefined ? [databaseId] : []),
-    ...coworkerDatabaseIds,
-  ];
-  const purgeTargets: (PurgeTarget & { status: string })[] = [];
-  if (data !== undefined)
-    purgeTargets.push({ stack: STACK_NAMES.data, label: "the Data stack", status: data.status });
-  // A coworker stack with no database (a first create that rolled back) has no data to switch.
-  if (coworker !== undefined && coworkerDatabaseIds.length > 0) {
-    purgeTargets.push({
-      stack: STACK_NAMES.coworker,
-      label: `${STACK_NAMES.coworker}`,
-      status: coworker.status,
-    });
-  }
+  const databaseIds = [...(withData ? [databaseId] : []), ...coworkerDatabaseIds];
 
   const database = deps.database(config.region);
   const found = new Set<string>();
@@ -610,17 +661,23 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   const keptCoworker = !switched.has(STACK_NAMES.coworker);
   const lines = ["", `Deleted the LGTMoose stacks in ${config.region}.`];
   const keptLines: string[] = [];
+  const dataLines: string[] = [];
   if (keptData) {
     if (databaseId !== undefined && found.has(databaseId)) {
-      keptLines.push(
+      dataLines.push(
         `  final snapshot of database ${databaseId} (in the RDS console under Snapshots)`,
       );
     }
     const secretArn = outputs[STACK_OUTPUTS.data.databaseSecretArn];
-    if (secretArn) keptLines.push(`  database credentials: ${secretArn}`);
+    if (secretArn) dataLines.push(`  database credentials: ${secretArn}`);
+    const bucket = outputs[STACK_OUTPUTS.data.artifactBucketName];
+    if (bucket) dataLines.push(`  artifact bucket: ${bucket}`);
   }
-  const bucket = outputs[STACK_OUTPUTS.data.artifactBucketName];
-  if (keptData && bucket) keptLines.push(`  artifact bucket: ${bucket}`);
+  // A Data stack CloudFormation couldn't update at the start may still hold an earlier failed
+  // --purge's template, which deletes its data with no snapshot, so its lines are hedged, as the
+  // coworker's are (NIC-1793).
+  const dataMayBeGone = data !== undefined && !isUpdatable(data.status);
+  if (!dataMayBeGone) keptLines.push(...dataLines);
   // Destroy can't tell what a stack it didn't switch kept: an earlier run may have deleted the
   // database already, or switched the stack to delete its data. So it only says where to look.
   if (coworkerDatabaseIds.length > 0 && keptCoworker) {
@@ -629,6 +686,12 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     );
   }
   if (keptLines.length > 0) lines.push("Kept:", ...keptLines);
+  if (dataMayBeGone && dataLines.length > 0) {
+    lines.push(
+      `May be kept: ${STACK_NAMES.data} was ${data.status} when destroy started, so an earlier ${CLI} destroy --purge may have set it to delete these with no snapshot. Check the RDS console's Snapshots, Secrets Manager and S3:`,
+      ...dataLines,
+    );
+  }
   if (restoreCopiesMayExist) lines.push(restoreCopiesLine);
   // A coworker deploy with restoreFromSnapshot set builds its database from that snapshot, rows and
   // all, so the next deploy doesn't start the coworker empty (NIC-1790). With the coworker off, the
