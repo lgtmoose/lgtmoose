@@ -2,4 +2,4 @@
 "lgtmoose": patch
 ---
 
-When the coworker can't send the reason an export of a user Slack doesn't know, or won't show it, read nothing, it now logs that instead of telling you to try `/coworker export` again, which can't help.
+When `/coworker export` names a user Slack doesn't know or won't show the coworker, and the DM saying why nothing was exported can't be sent, the coworker now logs it instead of telling you to try `/coworker export` again, which can't help.

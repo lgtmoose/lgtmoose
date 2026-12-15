@@ -154,7 +154,8 @@ describe("createExportHandler (NIC-1635)", () => {
 
 /**
  * The person jobs against a pool that records its statements: Ana has a confirmed email unless
- * `unconfirmed`. `fail` makes the database fail; `failSummary` makes the forget's summary DM fail.
+ * `unconfirmed`. `fail` makes the database fail; `failSummary` makes the forget's summary DM fail, and the
+ * export's unknown and not-visible notices.
  */
 function personDeps(
   options: {
@@ -419,7 +420,10 @@ describe("a person's export and forget (NIC-1698)", () => {
   });
 
   it("doesn't tell the admin to try again when the export's unknown or not-visible notice fails (NIC-1841)", async () => {
-    for (const unknownCode of ["user_not_found", "user_not_visible"]) {
+    for (const [unknownCode, notice] of [
+      ["user_not_found", unknownPersonText("U0GONE")],
+      ["user_not_visible", notVisiblePersonText("U0GONE")],
+    ] as const) {
       vi.mocked(console.error).mockClear();
       const { all, calls, statements } = personDeps({
         unknown: true,
@@ -432,7 +436,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       expect(statements).toEqual([]);
       const posted = calls.filter((c) => c.method === "chat.postMessage");
       expect(posted).toHaveLength(1);
-      expect(posted[0]?.body.text).not.toBe(PERSON_EXPORT_FAILED_TEXT);
+      expect(posted[0]?.body.text).toBe(notice);
       expect(vi.mocked(console.error).mock.calls.at(-1)?.[0]).toBe(
         "coworker: couldn't tell the admin why nothing was exported",
       );
@@ -445,7 +449,8 @@ describe("a person's export and forget (NIC-1698)", () => {
       createExportHandler(all)(event(person("person-export", "U0ADMIN", "U0GONE"))),
     ).resolves.toEqual(["failed"]);
     expect(statements).toEqual([]);
-    expect(calls.at(-1)?.body.text).toBe(PERSON_EXPORT_FAILED_TEXT);
+    const posted = calls.filter((c) => c.method === "chat.postMessage");
+    expect(posted.map((c) => c.body.text)).toEqual([PERSON_EXPORT_FAILED_TEXT]);
   });
 
   it("still fails a forget on any other Slack error, changing nothing", async () => {
