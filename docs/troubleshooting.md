@@ -63,7 +63,13 @@ If reviews on a Claude token or API key approve almost every time, finish in a f
 
 ## Replies on LGTMoose's threads
 
-**The unlinked thread alarm fired.** `UnlinkedFindingThreadAlarm` in `Lgtmoose-Workflow` fires when someone replies on a review thread LGTMoose started and no finding is linked to that thread, even after LGTMoose tries to link findings saved without their comment's ID. Such replies can't be acted on, so a break in how findings record their comments shows up here. The conversation Lambda's `reply on our thread with no finding linked` warning names the repo, PR, comment and thread. An occasional one can come from a finding that was deleted; several mean findings aren't being linked to their comments.
+**The unlinked thread alarm fired.** `UnlinkedFindingThreadAlarm` in `Lgtmoose-Workflow` fires when someone replies on a review thread LGTMoose started and no finding is linked to that thread, even after LGTMoose tries to link findings saved without their comment's ID. Such replies can't be acted on, so a break in how findings record their comments shows up here. The conversation Lambda's `reply on our thread with no finding linked` warning names the repo, PR, comment and thread. Some causes are harmless and need nothing done:
+
+- a finding that was deleted;
+- a finding saved without its comment's ID before that was fixed, and closed since: only open or outdated findings are linked again, so replies on old closed threads keep counting;
+- a place two findings share, which LGTMoose leaves unlinked on purpose rather than guess.
+
+Look for a break in linking only when replies on threads of new, still-open findings are counted. The answer LGTMoose posts names the dashboard and `lgtmoose findings`; on a deployment with `dashboard: false` neither is there, so that answer gives no way to decline the finding.
 
 ## Trying a review locally
 
