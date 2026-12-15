@@ -48,11 +48,16 @@ export {
 export {
   GitHubLabelClient,
   GitHubPoster,
+  matchReviewComments,
+  pullReviewComments,
+  reviewCommentPlace,
   type GitHubPosterOptions,
+  type ListedReviewComment,
   type MarkedReview,
   type OurCheckRun,
   type PostedReview,
   type Poster,
+  type ReviewCommentPlace,
   type SummaryCommentResult,
 } from "./poster.js";
 export {

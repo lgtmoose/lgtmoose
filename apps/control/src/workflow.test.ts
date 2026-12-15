@@ -4297,6 +4297,67 @@ describe("later runs", { timeout: 30_000 }, () => {
     expect(reopened.posted).toMatchObject({ event: "REQUEST_CHANGES" });
   });
 
+  // NIC-1815: a finding saved before NIC-1814 has no comment ID; the post step links it first.
+  it("links a finding saved without its comment ID, then follows its thread", async () => {
+    let threads: ReviewThread[] = [];
+    const h = harness({ threads: () => threads });
+    await review(h, 1, [finding()]);
+    const [row] = h.findings.rows;
+    if (row === undefined) throw new Error("expected a finding");
+    expect(row.githubCommentId).toBeUndefined();
+    h.findings.unlinkedFindings = async () =>
+      h.findings.rows.flatMap((known) =>
+        known.githubCommentId === undefined
+          ? [
+              {
+                id: known.id,
+                tracked: known.status === "open",
+                reviewId: 77,
+                path: known.path,
+                side: known.side,
+                line: known.line,
+              },
+            ]
+          : [],
+      );
+    h.findings.linkComments = async (links) => {
+      for (const link of links) {
+        const known = h.findings.rows.find((candidate) => candidate.id === link.findingId);
+        if (known !== undefined) known.githubCommentId = link.commentId;
+      }
+      return links.length;
+    };
+    const github = h.deps.github.bind(h.deps);
+    h.deps.github = async (installationId) => ({
+      ...(await github(installationId)),
+      reviewComments: async () => [
+        // Another reviewer's comment at the same place, in another review.
+        {
+          id: 999,
+          pull_request_review_id: 78,
+          path: row.path,
+          side: row.side,
+          line: row.line,
+          user: { login: "dev", type: "User" },
+        },
+        {
+          id: 1000,
+          pull_request_review_id: 77,
+          path: row.path,
+          side: row.side,
+          line: row.line,
+          user: { type: "Bot", login: "lgtmoose[bot]" },
+        },
+      ],
+    });
+
+    threads = [{ resolved: true, firstCommentId: 1000, resolvedBy: "lead" }];
+    headSha = await commit({ "src/other.ts": "export const rate = 6;\n" }, "unrelated");
+    const resolved = await review(h, 2);
+    expect(h.findings.rows).toMatchObject([{ status: "resolved_by_human", githubCommentId: 1000 }]);
+    expect(resolved.posted).toMatchObject({ event: "APPROVE" });
+  });
+
   it("leaves findings as they are when the review threads can't be read", async () => {
     const h = harness({
       commentIds: true,

@@ -54,6 +54,7 @@ import {
   GitHubPoster,
   ShadowPoster,
   installationTokenProvider,
+  pullReviewComments,
   appJwt,
   repoPath,
 } from "@lgtmoose/poster";
@@ -78,6 +79,7 @@ import pg from "pg";
 import { z } from "zod";
 import { drizzleLearningStore, proposeLearning } from "@lgtmoose/learnings";
 import { drizzleReplyStore } from "./replies-aws.js";
+import { linkFindingComments, unlinkedFindings } from "./relink-aws.js";
 import { carriedSchema } from "./job.js";
 import { BOOTSTRAP_DEFAULTS } from "./bootstrap.js";
 import { githubBootstrap } from "./bootstrap-github.js";
@@ -1216,6 +1218,8 @@ export function drizzleFindingStore(
         return rows.map((row) => row.fingerprint);
       });
     },
+    unlinkedFindings: (pullRequestId) => unlinkedFindings(db, tenantId, { id: pullRequestId }),
+    linkComments: (links) => linkFindingComments(db, tenantId, links),
     markOutdated: (ids, sha) => moveStatus(ids, "open", "outdated", "outdated", sha),
     reopen: (ids, sha) => moveStatus(ids, "outdated", "open", "raised", sha),
     async syncThreads(pullRequestId, threads, sha) {
@@ -1795,6 +1799,12 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
           (query, variables) => client.graphql(query, variables),
           (errors) => log("review threads partly unread", { errors }),
         ),
+        reviewComments: (target) =>
+          pullReviewComments(client, {
+            owner: target.owner,
+            repo: target.repo,
+            pull: target.number,
+          }),
         conversation: options.shadow
           ? {
               async reply(target, commentId, body) {

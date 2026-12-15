@@ -17,6 +17,7 @@ import {
   type Permission,
 } from "@lgtmoose/learnings";
 import { headKeys } from "@lgtmoose/pipeline";
+import type { ListedReviewComment } from "@lgtmoose/poster";
 import { inline } from "@lgtmoose/summary";
 import {
   addressesDocsHandle,
@@ -32,6 +33,7 @@ import { VERIFY_PLAN_OFF, parseStoredPlan, verifyPlanReply } from "./verify-plan
 import { verifyRunCommand, type VerifyRunRecord } from "./verify-run.js";
 import { patternKey, rememberText } from "./outcome-learning.js";
 import { JUDGE_REPLY_MARKER, isTrivialReply, type ReplyStore } from "./replies.js";
+import { relinkFindings, type CommentLink, type UnlinkedFinding } from "./relink.js";
 import {
   authorMayDeclineBlocking,
   declineRefusal,
@@ -163,6 +165,11 @@ export interface ConversationGitHub {
   verifyRunsBlockAt?(repo: string, sha: string): Promise<VerifyRunsBlock | undefined>;
   /** The files the PR changes: each one's path at head, and its path before for a rename. */
   files(repo: string, number: number): Promise<ChangedFile[]>;
+  /**
+   * The PR's review comments (`pullReviewComments`), to link findings saved without their
+   * comment's ID (NIC-1815). Optional: without it, none are.
+   */
+  reviewComments?(repo: string, number: number): Promise<ListedReviewComment[]>;
   /** The collaborators API: a login's permission on the repository; `none` when unread. */
   permission(repo: string, login: string): Promise<Permission>;
   /** The org memberships API: an owner is `admin`. For a user account, only that user. */
@@ -230,6 +237,13 @@ export interface ConversationStore {
     number: number,
     commentId: number,
   ): Promise<StoredFinding | undefined>;
+  /**
+   * The PR's findings with no review comment ID whose run posted a review (NIC-1815), for
+   * `relinkFindings`. Optional, with `linkComments`: without them, none are linked again.
+   */
+  unlinkedFindings?(repo: string, number: number): Promise<UnlinkedFinding[]>;
+  /** Stores findings' review comment IDs, as `RelinkPorts.link` says. */
+  linkComments?(links: readonly CommentLink[]): Promise<number>;
   /** Our findings on `path` at `line` (within their span). */
   findingsAt(repo: string, number: number, path: string, line: number): Promise<StoredFinding[]>;
   /**
@@ -1394,6 +1408,53 @@ async function handleBotComment(
   return { action: "commands", commands: ["review"], ok: true, replied: false };
 }
 
+/**
+ * The store, with `findingByComment` linking the PR's findings saved without their review
+ * comment's ID (NIC-1815) when it finds none for a thread whose root comment is the App's own,
+ * then looking again: replies, `ignore`, `remember` and `explain` then reach such a finding. Links
+ * at most once per job; a failed read or write is logged and leaves the lookup's miss.
+ */
+function relinkingStore(
+  deps: ConversationDeps,
+  github: ConversationGitHub,
+  job: ReviewJob,
+): ConversationStore {
+  const { store } = deps;
+  if (store.unlinkedFindings === undefined || store.linkComments === undefined) return store;
+  if (github.reviewComments === undefined) return store;
+  let tried = false;
+  const findingByComment: ConversationStore["findingByComment"] = async (repo, number, root) => {
+    const found = await store.findingByComment(repo, number, root);
+    if (found !== undefined || tried || repo !== job.repo || number !== job.prNumber) return found;
+    tried = true;
+    try {
+      // The database first: most PRs have none left, and then GitHub isn't asked.
+      const unlinked = (await store.unlinkedFindings?.(repo, number)) ?? [];
+      if (!unlinked.some((finding) => finding.tracked)) return undefined;
+      const bot = `${await github.slug()}[bot]`;
+      const rootComment = await github.comment("review_comment", repo, root);
+      if (rootComment?.author !== bot) return undefined;
+      const linked = await relinkFindings({
+        unlinked: async () => unlinked,
+        comments: async () => (await github.reviewComments?.(repo, number)) ?? [],
+        bot: async () => bot,
+        link: async (links) => (await store.linkComments?.(links)) ?? 0,
+      });
+      if (linked === 0) return undefined;
+      deps.log("findings linked to their review comments", { repo, prNumber: number, linked });
+    } catch (error) {
+      deps.log("findings not linked to their review comments", {
+        repo,
+        prNumber: number,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    }
+    return store.findingByComment(repo, number, root);
+  };
+  return Object.assign(Object.create(store) as ConversationStore, { findingByComment });
+}
+
 /** Handles one forwarded comment job. Throws when it should be retried. */
 export async function handleConversation(
   deps: ConversationDeps,
@@ -1413,6 +1474,7 @@ export async function handleConversation(
     return { action: "ignored", reason: "a bot's comment" };
   }
   if (comment.authorIsBot) return handleBotComment(deps, github, { ...job, commentId }, comment);
+  deps = { ...deps, store: relinkingStore(deps, github, job) };
   // Handled one way or another from here: the reconciler needn't queue it again.
   const handled = async () => {
     if (comment.createdAt === undefined || deps.store.commentsThrough === undefined) return;

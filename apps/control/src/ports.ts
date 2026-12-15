@@ -11,7 +11,8 @@ import type {
 } from "@lgtmoose/core";
 import type { CloneOptions, Repo } from "@lgtmoose/git";
 import type { BatchAttempt, LearningsForBatch, PullReader, PullTarget } from "@lgtmoose/pipeline";
-import type { Poster, PullRef } from "@lgtmoose/poster";
+import type { ListedReviewComment, Poster, PullRef } from "@lgtmoose/poster";
+import type { CommentLink, UnlinkedFinding } from "./relink.js";
 import type { TicketProvider } from "@lgtmoose/tickets";
 import type { ReviewThread, ReviewThreadReader } from "./threads.js";
 import type { Permission } from "./thread-policy.js";
@@ -229,6 +230,13 @@ export interface FindingStore {
     threads: readonly ReviewThread[],
     sha: string,
   ): Promise<{ resolved: number; unresolved: number }>;
+  /**
+   * The PR's findings with no review comment ID whose run posted a review (NIC-1815), for
+   * `relinkFindings`. Optional, with `linkComments`: without them, none are linked again.
+   */
+  unlinkedFindings?(pullRequestId: string): Promise<UnlinkedFinding[]>;
+  /** Stores findings' review comment IDs, as `RelinkPorts.link` says. */
+  linkComments?(links: readonly CommentLink[]): Promise<number>;
   /** Marks open findings outdated at `sha`: the lines they're on no longer exist. */
   markOutdated(ids: readonly string[], sha: string): Promise<void>;
   /** Reopens outdated findings at `sha`: the lines they're on exist again. */
@@ -580,6 +588,11 @@ export interface ControlDeps {
     permission?: (target: PullTarget, login: string) => Promise<Permission>;
     /** The PR's review threads, through GraphQL, to follow resolved ones. */
     threads: ReviewThreadReader;
+    /**
+     * The PR's review comments (`pullReviewComments`), to link findings saved without their
+     * comment's ID (NIC-1815). Without it, none are.
+     */
+    reviewComments?: (target: PullTarget) => Promise<ListedReviewComment[]>;
     /**
      * Writes for the reply judge: a reply in a finding's review thread, and resolving that
      * thread. In shadow mode, logged instead. Without them, judgements aren't acted on.

@@ -12,7 +12,7 @@ import {
   verifyRuns,
   withTenant,
 } from "@lgtmoose/db";
-import { GitHubError, repoPath, type GitHubClient } from "@lgtmoose/poster";
+import { GitHubError, pullReviewComments, repoPath, type GitHubClient } from "@lgtmoose/poster";
 import {
   and,
   desc,
@@ -42,6 +42,7 @@ import { collaboratorPermission, orgRole } from "./github-access.js";
 import { declineListCache } from "./author-decline.js";
 import { unpostedShadow } from "./shadow-findings.js";
 import { repoConfigAt, repoConfigTextAt } from "./repo-config.js";
+import { linkFindingComments, unlinkedFindings } from "./relink-aws.js";
 
 type Log = (message: string, fields?: Record<string, unknown>) => void;
 
@@ -192,6 +193,7 @@ export function githubConversation(
           : { path: row.filename, previousPath: row.previous_filename },
       );
     },
+    reviewComments: (repo, number) => pullReviewComments(client, { ...split(repo), pull: number }),
     permission: (repo, login) => collaboratorPermission(client, split(repo), login, log),
     orgRole: (org, login) => orgRole(client, org, login, log),
     async react(kind, repo, commentId, content) {
@@ -365,6 +367,8 @@ export function drizzleConversationStore(
         return row === undefined ? undefined : toStored(row);
       });
     },
+    unlinkedFindings: (repo, number) => unlinkedFindings(db, tenantId, { repo, number }),
+    linkComments: (links) => linkFindingComments(db, tenantId, links),
     async findingsAt(repo, number, path, line) {
       return withTenant(db, tenantId, async (tx) => {
         const rows = await tx
