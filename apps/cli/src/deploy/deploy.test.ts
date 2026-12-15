@@ -855,7 +855,7 @@ describe("lgtmoose destroy", () => {
           "coworker.restoreFromSnapshot is still set, so the next deploy with the coworker on rebuilds its database from snapshot coworker-before-incident, back to the time its data is from: rows written after that time aren't in it, and the rows of people forgotten since then are back, as are people removed from the people list since then.",
         );
         expect(result.all).toContain(
-          "The coworker's function logs are deleted with its stack, so the forget and channel lines for making changes since that time again may be gone, and people list changes were never logged.",
+          "The coworker's function logs are deleted whenever its stack is, so the forget and channel lines for making changes since that time again are gone unless someone saved them, and people list changes were never logged.",
         );
         expect(result.all).toContain(
           "It pauses the coworker until an admin runs /coworker resume.",
