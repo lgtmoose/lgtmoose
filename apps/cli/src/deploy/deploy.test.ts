@@ -1026,7 +1026,9 @@ describe("lgtmoose destroy", () => {
           },
         });
         await run(runDestroy, args, h);
-        expect(before(shown)).toContain("save their forget and channel lines first");
+        expect(before(shown)).toContain(
+          "The coworker's function logs are deleted with its stack: if the next deploy will restore from coworker.restoreFromSnapshot, save their forget and channel lines first, as step 1 of docs/coworker-restore.md says.",
+        );
       }
       // With --yes there is no pause to save them in, so it says they are gone unless saved.
       for (const args of [["--yes"], ["--purge", "--yes"]]) {
