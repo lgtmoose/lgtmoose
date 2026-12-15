@@ -19,7 +19,13 @@ import {
 } from "./learning.js";
 import { renderLearningMarkdown } from "./learning-report.js";
 import { runScenarios } from "./learning.js";
-import { checkLearningBaseline } from "./report.js";
+import {
+  MIN_LEARNING_REPEAT_CHANCES,
+  baselineFrom,
+  buildReport,
+  checkLearningBaseline,
+  type Baseline,
+} from "./report.js";
 
 const SCENARIOS = fileURLToPath(new URL("../learning", import.meta.url));
 
@@ -262,6 +268,54 @@ describe("learning eval pieces", () => {
     // Collateral fails whatever the baseline.
     const harmed = { ...learning, totals: { ...learning.totals, repeatRate: 0, collateral: 1 } };
     expect(checkLearningBaseline(harmed, undefined).ok).toBe(false);
+  });
+
+  describe("the learning fields of an updated baseline", () => {
+    const noRate: Baseline = {
+      recall: 0.8,
+      falsePositiveRate: 0,
+      model: "sonnet",
+      fixtures: 1,
+      measuredAt: "then",
+    };
+    const previous: Baseline = { ...noRate, learningRepeatRate: 1, learningModel: "haiku" };
+    const run = (repeats: number, repeatChances: number) => ({
+      ...buildReport([], "sonnet", new Date(0)),
+      learning: {
+        model: "opus",
+        totals: {
+          ...learningTotals([]),
+          repeats,
+          repeatChances,
+          repeatRate: repeats / repeatChances,
+        },
+        scenarios: [],
+      },
+    });
+
+    it("keeps the previous rate and model when the run had too few repeat chances", () => {
+      const next = baselineFrom(run(1, MIN_LEARNING_REPEAT_CHANCES - 1), previous);
+      expect(next).toMatchObject({ learningRepeatRate: 1, learningModel: "haiku" });
+      expect(next.measuredAt).toBe(new Date(0).toISOString());
+    });
+
+    it("takes the run's rate and model when it had enough repeat chances", () => {
+      const next = baselineFrom(run(1, MIN_LEARNING_REPEAT_CHANCES), previous);
+      expect(next).toMatchObject({
+        learningRepeatRate: 1 / MIN_LEARNING_REPEAT_CHANCES,
+        learningModel: "opus",
+      });
+    });
+
+    it("works without a previous baseline or a previous rate", () => {
+      const few = run(1, 2);
+      expect(baselineFrom(few)).not.toHaveProperty("learningRepeatRate");
+      expect(baselineFrom(few, noRate)).not.toHaveProperty("learningRepeatRate");
+      expect(baselineFrom(run(2, 10))).toMatchObject({ learningRepeatRate: 0.2 });
+      expect(baselineFrom(buildReport([], "sonnet", new Date(0)))).not.toHaveProperty(
+        "learningRepeatRate",
+      );
+    });
   });
 
   it("checks that a scenario's findings are on lines its PRs have", () => {

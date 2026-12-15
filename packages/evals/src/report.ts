@@ -123,20 +123,46 @@ export function checkBaseline(report: EvalReport, baseline: Baseline | undefined
   };
 }
 
-/** A new baseline from a run, to commit when a change is meant to move the numbers. */
-export function baselineFrom(report: EvalReport): Baseline {
+/**
+ * The fewest repeat chances a run needs before `--update-baseline` takes its repeat rate. With
+ * fewer, one repeat moves the rate by more than 20 points, twice the gate's tolerance, so the
+ * rate says more about how many scenarios applied than about learning: a run with 1 repeat in 2
+ * chances would tighten the gate from 100% to 50%. 5 is a floor against that, not a confidence
+ * level.
+ */
+export const MIN_LEARNING_REPEAT_CHANCES = 5;
+
+/** Whether a run had too few repeat chances to replace the baseline's repeat rate. */
+export function tooFewRepeatChances(learning: LearningReport | undefined): boolean {
+  return learning !== undefined && learning.totals.repeatChances < MIN_LEARNING_REPEAT_CHANCES;
+}
+
+/**
+ * A new baseline from a run, to commit when a change is meant to move the numbers. When the run
+ * had too few repeat chances, the learning fields are `previous`'s, or left out without them.
+ */
+export function baselineFrom(report: EvalReport, previous?: Baseline): Baseline {
+  let learning: Pick<Baseline, "learningRepeatRate" | "learningModel"> = {};
+  if (tooFewRepeatChances(report.learning)) {
+    if (previous?.learningRepeatRate !== undefined) {
+      learning = {
+        learningRepeatRate: previous.learningRepeatRate,
+        ...(previous.learningModel === undefined ? {} : { learningModel: previous.learningModel }),
+      };
+    }
+  } else if (report.learning !== undefined) {
+    learning = {
+      learningRepeatRate: report.learning.totals.repeatRate,
+      learningModel: report.learning.model,
+    };
+  }
   return {
     recall: report.totals.recall,
     falsePositiveRate: report.totals.falsePositiveRate,
     model: report.model,
     fixtures: report.fixtures.length,
     measuredAt: report.startedAt,
-    ...(report.learning === undefined
-      ? {}
-      : {
-          learningRepeatRate: report.learning.totals.repeatRate,
-          learningModel: report.learning.model,
-        }),
+    ...learning,
   };
 }
 

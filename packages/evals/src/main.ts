@@ -38,8 +38,10 @@ import {
   buildReport,
   checkBaseline,
   checkLearningBaseline,
+  MIN_LEARNING_REPEAT_CHANCES,
   readBaseline,
   renderMarkdown,
+  tooFewRepeatChances,
   type Baseline,
   type EvalReport,
   type GateResult,
@@ -422,7 +424,16 @@ async function main(argv: readonly string[]): Promise<number> {
     // A run with collateral never becomes the baseline.
     const extrasOk = recheckFalseCloses === 0 && planOff === 0;
     if (values["update-baseline"] && learningGate?.ok !== false && extrasOk) {
-      await writeFile(baselinePath, `${JSON.stringify(baselineFrom(report), null, 2)}\n`);
+      const next = baselineFrom(report, baseline);
+      await writeFile(baselinePath, `${JSON.stringify(next, null, 2)}\n`);
+      if (learning !== undefined && tooFewRepeatChances(learning)) {
+        const chances = `${learning.totals.repeatChances} repeat chance${learning.totals.repeatChances === 1 ? "" : "s"}, fewer than ${MIN_LEARNING_REPEAT_CHANCES}`;
+        process.stderr.write(
+          next.learningRepeatRate === undefined
+            ? `Left learningRepeatRate out of the baseline: this run had ${chances}.\n`
+            : `Kept the baseline's learningRepeatRate: this run had ${chances}.\n`,
+        );
+      }
     }
     return gate.ok && learningGate?.ok !== false && extrasOk ? 0 : 1;
   } finally {
