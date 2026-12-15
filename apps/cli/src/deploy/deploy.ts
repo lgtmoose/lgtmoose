@@ -394,9 +394,16 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     kept = `${databases} ${withCoworker ? "are kept as final snapshots" : "is kept as a final snapshot"}, and the artifact bucket is kept.`;
   }
   deps.out(`This deletes the LGTMoose stacks in ${config.region}. ${kept}\n`);
+  let confirmMessage = "Delete the stacks?";
+  if (flags.purge) {
+    // A restore's copies stay, so --purge doesn't ask to delete "everything" then (NIC-1825).
+    confirmMessage = restoreCopiesMayExist
+      ? "Delete the stacks and all their data?"
+      : "Delete everything, including all review data?";
+  }
   if (!flags.yes) {
     const go = await deps.prompter.confirm({
-      message: flags.purge ? "Delete everything, including all review data?" : "Delete the stacks?",
+      message: confirmMessage,
       default: false,
     });
     if (!go) return "Nothing was deleted.\n";
