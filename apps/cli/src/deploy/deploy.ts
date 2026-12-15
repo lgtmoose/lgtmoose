@@ -382,6 +382,13 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
       `will be deleted for good. First ${switched} redeployed from this checkout, to change ` +
       "what deletion keeps; a stack CloudFormation can't update keeps its data, and destroy " +
       "says so at the end. Postgres logs in CloudWatch expire on their own retention schedule.";
+    // --purge deletes the stacks' data, not a restore's copies, which can hold forgotten people's
+    // rows; say so before the prompt, on the same condition as the line at the end (NIC-1825).
+    if (withCoworker || config.coworker.restoreFromSnapshot !== undefined) {
+      kept +=
+        " A restore's copies of the coworker's database stay: see docs/coworker-restore.md, " +
+        "After the restore.";
+    }
   } else {
     kept = `${databases} ${withCoworker ? "are kept as final snapshots" : "is kept as a final snapshot"}, and the artifact bucket is kept.`;
   }

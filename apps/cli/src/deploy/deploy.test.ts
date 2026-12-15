@@ -929,6 +929,25 @@ describe("lgtmoose destroy", () => {
       expect(result.all).not.toContain("A restore's copies");
     });
 
+    it("says before the --purge prompt that a restore's copies stay (NIC-1825)", async () => {
+      const prompted = (text: string) => text.split("\n").find((l) => l.startsWith("This deletes"));
+      const off = {
+        ...bedrockConfig,
+        coworker: { ...coworker, enabled: false, restoreFromSnapshot: "coworker-before-incident" },
+      };
+      for (const h of [
+        harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" }),
+        harness({ config: off }),
+      ]) {
+        const result = await run(runDestroy, ["--purge", "--yes"], h);
+        expect(prompted(result.all)).toContain(
+          "A restore's copies of the coworker's database stay",
+        );
+      }
+      const plain = await run(runDestroy, ["--purge", "--yes"], harness({ config: bedrockConfig }));
+      expect(prompted(plain.all)).not.toContain("A restore's copies");
+    });
+
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
       const h = harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" });
       const result = await run(runDestroy, ["--yes"], h);
