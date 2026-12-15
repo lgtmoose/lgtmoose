@@ -52,6 +52,18 @@ describe("physicalIds", () => {
                     { ResourceType: "AWS::RDS::DBInstance", PhysicalResourceId: "db-1" },
                     { ResourceType: "AWS::S3::Bucket", PhysicalResourceId: "bucket-1" },
                     { ResourceType: "AWS::RDS::DBInstance" },
+                    // A create that failed before the database existed (NIC-1792).
+                    {
+                      ResourceType: "AWS::RDS::DBInstance",
+                      PhysicalResourceId: "",
+                      ResourceStatus: "CREATE_FAILED",
+                    },
+                    // One that failed after it existed is still there.
+                    {
+                      ResourceType: "AWS::RDS::DBInstance",
+                      PhysicalResourceId: "db-half",
+                      ResourceStatus: "CREATE_FAILED",
+                    },
                   ],
                   NextToken: "page-2",
                 }
@@ -76,6 +88,7 @@ describe("physicalIds", () => {
     );
     await expect(lookup.physicalIds("Lgtmoose-Data", "AWS::RDS::DBInstance")).resolves.toEqual([
       "db-1",
+      "db-half",
       "db-2",
     ]);
     expect(tokens).toEqual([undefined, "page-2"]);

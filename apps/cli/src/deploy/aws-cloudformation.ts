@@ -72,11 +72,14 @@ export function cloudFormationLookup(client: CloudFormationSender, region: strin
             new ListStackResourcesCommand({ StackName: stackName, NextToken: token }),
           );
           for (const resource of output.StackResourceSummaries ?? []) {
-            // One the stack already deleted is gone. One that failed to delete is still there.
+            // One the stack already deleted is gone. One that failed to delete is still there. One
+            // whose create failed before it existed can have an empty id, which no service accepts
+            // (NIC-1792); one that failed after it existed has its id, and is still there.
             if (
               resource.ResourceType === resourceType &&
               resource.ResourceStatus !== "DELETE_COMPLETE" &&
-              resource.PhysicalResourceId !== undefined
+              resource.PhysicalResourceId !== undefined &&
+              resource.PhysicalResourceId !== ""
             ) {
               ids.push(resource.PhysicalResourceId);
             }
