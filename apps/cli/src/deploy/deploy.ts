@@ -343,17 +343,17 @@ To upgrade later: git pull && ${CLI} deploy
 }
 
 /**
- * What destroy says, before deleting anything, about what a restore needs that goes with the
- * coworker's stack, while coworker.restoreFromSnapshot is set (NIC-1810, NIC-1834, NIC-1838): its
- * function logs, and the month's spend, which only the database's own commands show. `nextDeploy`
- * names the deploy that would restore.
+ * What destroy says, before deleting anything, while coworker.restoreFromSnapshot is set: the
+ * coworker's function logs go with its stack, so step 1 of the restore runbook (the pause, the log
+ * lines, the people list's changes and the month's spend from /coworker spend) is done first
+ * (NIC-1810, NIC-1834, NIC-1838). `nextDeploy` names the deploy that would restore.
  */
-function saveCoworkerLogsLine(nextDeploy: string): string {
+function restoreStepOneLine(nextDeploy: string): string {
   return (
     `The coworker's function logs are deleted with its stack: if ${nextDeploy} will restore ` +
-    "from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md: save their " +
-    "forget and channel lines, note the people list's changes, and keep the month's spend from " +
-    "/coworker spend."
+    "from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md: pause the " +
+    "coworker, save their forget and channel lines, note the people list's changes, and keep the " +
+    "month's spend from /coworker spend."
   );
 }
 
@@ -378,7 +378,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     const logs =
       config.coworker.restoreFromSnapshot === undefined
         ? ""
-        : `${saveCoworkerLogsLine("the next deploy with the coworker on")} `;
+        : `${restoreStepOneLine("the next deploy with the coworker on")} `;
     throw new Error(
       `${STACK_NAMES.coworker} is still deployed in ${config.region}, but coworker.enabled is off, ` +
         `so ${CLI} destroy can't delete it. Turn coworker.enabled back on and run ${CLI} destroy ` +
@@ -425,9 +425,8 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     kept += flags.yes
       ? " The coworker's function logs are deleted with its stack: if the next deploy will " +
         "restore from coworker.restoreFromSnapshot, the forget and channel lines that step 1 of " +
-        "docs/coworker-restore.md saves are gone unless someone saved them before, and so is " +
-        "the month's spend /coworker spend shows."
-      : ` ${saveCoworkerLogsLine("the next deploy")}`;
+        "docs/coworker-restore.md saves are gone unless someone saved them before."
+      : ` ${restoreStepOneLine("the next deploy")}`;
   }
   deps.out(`This deletes the LGTMoose stacks in ${config.region}. ${kept}\n`);
   if (!flags.yes) {
@@ -625,14 +624,22 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
       `coworker.restoreFromSnapshot is still set, so the next deploy with the coworker on rebuilds the coworker's database from snapshot ${snapshot}, back to the time the snapshot's data is from: rows written after that time aren't in it, and the rows of people forgotten since then are back, as are people removed from the people list since then. It pauses the coworker until an admin runs /coworker resume. The coworker's function logs are deleted whenever its stack is, so the forget and channel lines needed to redo the changes made since that time are gone unless someone saved them, and people list changes were never logged. Unless you mean to restore, remove restoreFromSnapshot and replaceRestoredDatabase before that deploy for an empty database. To restore, read After the restore in docs/coworker-restore.md for what the rebuild changes before anyone runs /coworker resume, and keep the snapshot while the key names it.`,
     );
     // The final snapshot this destroy kept is newer than the one the key names (NIC-1813). A
-    // coworker stack --purge switched keeps none; one it couldn't switch still keeps it. Only a
-    // database this run found makes one: a missing one's newest snapshot is an earlier run's
-    // (NIC-1837).
-    const snapshotted = coworkerDatabaseIds.filter((id) => found.has(id));
-    if (snapshotted.length > 0 && keptCoworker) {
-      lines.push(
-        `If destroy kept a final snapshot of the coworker's database ${snapshotted.join(", ")} (the newest manual snapshot of that instance in the RDS console), naming it in restoreFromSnapshot instead restores the data as of this destroy.`,
-      );
+    // coworker stack --purge switched keeps none; one it couldn't switch still keeps it. A database
+    // this run didn't find was deleted by an earlier destroy, which never got this far to name its
+    // snapshot, so name it here, as that destroy's (NIC-1837).
+    if (keptCoworker) {
+      const thisRun = coworkerDatabaseIds.filter((id) => found.has(id));
+      const earlier = coworkerDatabaseIds.filter((id) => !found.has(id));
+      if (thisRun.length > 0) {
+        lines.push(
+          `If destroy kept a final snapshot of the coworker's database ${thisRun.join(", ")} (the newest manual snapshot of that instance in the RDS console), naming it in restoreFromSnapshot instead restores the data as of this destroy.`,
+        );
+      }
+      if (earlier.length > 0) {
+        lines.push(
+          `If an earlier destroy kept a final snapshot of the coworker's database ${earlier.join(", ")} (the newest manual snapshot of that instance in the RDS console), naming it in restoreFromSnapshot instead restores the data as of the destroy that deleted it.`,
+        );
+      }
     }
   }
   const purgeNote =

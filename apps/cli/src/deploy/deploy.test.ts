@@ -50,8 +50,8 @@ function harness(
     outputs?: StackOutputs;
     prompter?: Partial<Prompter>;
     failWebhook?: boolean;
-    /** What RDS says about the database: "done" (it exists) or "missing". */
-    database?: "done" | "missing";
+    /** What RDS says about the database: "done" (it exists) or "missing"; or which ids are missing. */
+    database?: "done" | "missing" | { missing: string[] };
     failDestroy?: boolean;
     failDataDeploy?: boolean;
     failProtect?: boolean;
@@ -202,7 +202,9 @@ function harness(
         if (!enabled && options.failUnprotect) {
           return Promise.reject(new Error("still modifying after 30 minutes"));
         }
-        return Promise.resolve(options.database ?? "done");
+        const db = options.database ?? "done";
+        if (typeof db === "string") return Promise.resolve(db);
+        return Promise.resolve(db.missing.includes(id) ? "missing" : "done");
       },
     }),
     account: () => Promise.resolve("123456789012"),
@@ -1027,16 +1029,14 @@ describe("lgtmoose destroy", () => {
         });
         await run(runDestroy, args, h);
         expect(before(shown)).toContain(
-          "The coworker's function logs are deleted with its stack: if the next deploy will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md: save their forget and channel lines, note the people list's changes, and keep the month's spend from /coworker spend.",
+          "The coworker's function logs are deleted with its stack: if the next deploy will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md: pause the coworker, save their forget and channel lines, note the people list's changes, and keep the month's spend from /coworker spend.",
         );
       }
       // With --yes there is no pause to save them in, so it says they are gone unless saved.
       for (const args of [["--yes"], ["--purge", "--yes"]]) {
         const h = harness({ config: restoring, coworkerStatus: "UPDATE_COMPLETE" });
         const result = await run(runDestroy, args, h);
-        expect(before(result.all)).toContain(
-          "are gone unless someone saved them before, and so is the month's spend /coworker spend shows.",
-        );
+        expect(before(result.all)).toContain("are gone unless someone saved them before.");
         expect(before(result.all)).not.toContain("first do step 1");
       }
       const plain = harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" });
@@ -1072,13 +1072,29 @@ describe("lgtmoose destroy", () => {
       );
       expect(notSwitched.all).toContain(hint);
       // A database an earlier destroy already deleted makes no new snapshot: its newest one is that
-      // run's, not this one's (NIC-1837).
+      // destroy's, not this one's, and that destroy failed before naming it (NIC-1837).
+      const earlierHint =
+        "If an earlier destroy kept a final snapshot of the coworker's database coworker-db-1 (the newest manual snapshot of that instance in the RDS console), naming it in restoreFromSnapshot instead restores the data as of the destroy that deleted it.";
       const gone = await run(
         runDestroy,
         ["--yes"],
         harness({ config: restoring, coworkerStatus: "DELETE_FAILED", database: "missing" }),
       );
       expect(gone.all).not.toContain(hint);
+      expect(gone.all).toContain(earlierHint);
+      // Each database is judged on its own: the reviewer's is found, the coworker's isn't.
+      const coworkerGone = await run(
+        runDestroy,
+        ["--yes"],
+        harness({
+          config: restoring,
+          coworkerStatus: "DELETE_FAILED",
+          database: { missing: ["coworker-db-1"] },
+        }),
+      );
+      expect(coworkerGone.all).not.toContain(hint);
+      expect(coworkerGone.all).toContain(earlierHint);
+      expect(kept.all).not.toContain("If an earlier destroy");
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
@@ -1187,7 +1203,7 @@ describe("lgtmoose destroy", () => {
       expect(result.exitCode).toBe(1);
       expect(h.calls).toEqual([]);
       expect(result.stderr).toContain(
-        "The coworker's function logs are deleted with its stack: if the next deploy with the coworker on will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md: save their forget and channel lines, note the people list's changes, and keep the month's spend from /coworker spend. Or, instead of turning it back on, delete ",
+        "The coworker's function logs are deleted with its stack: if the next deploy with the coworker on will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md: pause the coworker, save their forget and channel lines, note the people list's changes, and keep the month's spend from /coworker spend. Or, instead of turning it back on, delete ",
       );
     });
   });
