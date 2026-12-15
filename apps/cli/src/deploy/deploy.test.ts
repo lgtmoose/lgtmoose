@@ -941,11 +941,24 @@ describe("lgtmoose destroy", () => {
       ]) {
         const result = await run(runDestroy, ["--purge", "--yes"], h);
         expect(prompted(result.all)).toContain(
-          "A restore's copies of the coworker's database stay",
+          "A restore's copies of the coworker's database are kept",
         );
       }
       const plain = await run(runDestroy, ["--purge", "--yes"], harness({ config: bedrockConfig }));
       expect(prompted(plain.all)).not.toContain("A restore's copies");
+    });
+
+    it("prints a restore's copies before asking, when the --purge prompt is declined (NIC-1825)", async () => {
+      const confirm = vi.fn(() => Promise.resolve(false));
+      const h = harness({
+        config: withCoworker,
+        coworkerStatus: "UPDATE_COMPLETE",
+        prompter: { confirm },
+      });
+      const result = await run(runDestroy, ["--purge"], h);
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(result.all).toContain("Nothing was deleted.");
+      expect(result.all).toContain("A restore's copies of the coworker's database are kept");
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {

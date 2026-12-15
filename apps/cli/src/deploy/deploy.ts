@@ -369,6 +369,11 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
       ? []
       : await stacks.physicalIds(STACK_NAMES.coworker, "AWS::RDS::DBInstance");
   const withCoworker = coworkerDatabaseIds.length > 0;
+  // A set restoreFromSnapshot means a restore may have run, so its copies can outlive a coworker
+  // stack deleted earlier, when destroy finds no coworker database (NIC-1811, NIC-1825).
+  const restoreCopiesMayExist = withCoworker || config.coworker.restoreFromSnapshot !== undefined;
+  const restoreCopiesLine =
+    "A restore's copies of the coworker's database are kept: see docs/coworker-restore.md, After the restore.";
   const databases = withCoworker
     ? "The databases (the reviewer's and the coworker's)"
     : "The database";
@@ -383,12 +388,8 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
       "what deletion keeps; a stack CloudFormation can't update keeps its data, and destroy " +
       "says so at the end. Postgres logs in CloudWatch expire on their own retention schedule.";
     // --purge deletes the stacks' data, not a restore's copies, which can hold forgotten people's
-    // rows; say so before the prompt, on the same condition as the line at the end (NIC-1825).
-    if (withCoworker || config.coworker.restoreFromSnapshot !== undefined) {
-      kept +=
-        " A restore's copies of the coworker's database stay: see docs/coworker-restore.md, " +
-        "After the restore.";
-    }
+    // rows; say so before the prompt, as the line at the end does (NIC-1825).
+    if (restoreCopiesMayExist) kept += ` ${restoreCopiesLine}`;
   } else {
     kept = `${databases} ${withCoworker ? "are kept as final snapshots" : "is kept as a final snapshot"}, and the artifact bucket is kept.`;
   }
@@ -570,13 +571,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     );
   }
   if (keptLines.length > 0) lines.push("Kept:", ...keptLines);
-  // A set restoreFromSnapshot means a restore may have run, so its copies can outlive a coworker
-  // stack deleted earlier, when destroy finds no coworker database (NIC-1811).
-  if (coworkerDatabaseIds.length > 0 || config.coworker.restoreFromSnapshot !== undefined) {
-    lines.push(
-      "A restore's copies of the coworker's database are kept: see docs/coworker-restore.md, After the restore.",
-    );
-  }
+  if (restoreCopiesMayExist) lines.push(restoreCopiesLine);
   // A coworker deploy with restoreFromSnapshot set builds its database from that snapshot, rows and
   // all, so the next deploy doesn't start the coworker empty (NIC-1790). With the coworker off, the
   // deploy that turns it on does (NIC-1807).
