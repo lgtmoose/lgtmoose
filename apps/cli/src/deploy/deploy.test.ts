@@ -917,7 +917,9 @@ describe("lgtmoose destroy", () => {
           };
           const result = await run(runDestroy, args, harness({ config }));
           expect(result.exitCode).toBe(0);
-          expect(result.all).toContain("A restore's copies of the coworker's database are kept");
+          // --purge also prints the line before its prompt; check the summary at the end.
+          const summary = result.all.slice(result.all.indexOf("Deleted the LGTMoose stacks"));
+          expect(summary).toContain("A restore's copies of the coworker's database are kept");
         }
       }
     });
@@ -949,16 +951,20 @@ describe("lgtmoose destroy", () => {
     });
 
     it("prints a restore's copies before asking, when the --purge prompt is declined (NIC-1825)", async () => {
-      const confirm = vi.fn(() => Promise.resolve(false));
+      let shownBeforeAsking = "";
       const h = harness({
         config: withCoworker,
         coworkerStatus: "UPDATE_COMPLETE",
-        prompter: { confirm },
+        prompter: {
+          confirm: () => {
+            shownBeforeAsking = h.output();
+            return Promise.resolve(false);
+          },
+        },
       });
       const result = await run(runDestroy, ["--purge"], h);
-      expect(confirm).toHaveBeenCalledOnce();
       expect(result.all).toContain("Nothing was deleted.");
-      expect(result.all).toContain("A restore's copies of the coworker's database are kept");
+      expect(shownBeforeAsking).toContain("A restore's copies of the coworker's database are kept");
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
