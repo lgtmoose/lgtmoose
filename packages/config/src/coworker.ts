@@ -98,7 +98,7 @@ export const coworkerSchema = z
       .regex(/^[CG][A-Z0-9]{2,}$/, "use a Slack channel id, such as C0123456789")
       .optional()
       .describe(
-        "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd, its weekly spend summary, each Monday at 09:00 UTC except while a restore holds the coworker paused, and each time an admin pauses or resumes it. The summary names the top channels and people, so pick a channel only admins are in. Invite the coworker's bot to the channel. Unset, the alerts, the summary and the pauses are only logged.",
+        "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd, its weekly spend summary, each Monday at 09:00 UTC except while the pause a restoreFromSnapshot deploy sets holds (an admin's pause it keeps doesn't stop the summary), and each time an admin pauses or resumes it. The summary names the top channels and people, so pick a channel only admins are in. Invite the coworker's bot to the channel. Unset, the alerts, the summary and the pauses are only logged.",
       ),
     admins: z
       .array(z.string().regex(/^[UW][A-Z0-9]{2,}$/, "use a Slack user id, such as U0123456789"))
