@@ -33,7 +33,7 @@ export interface SandboxEnv {
   /** `LGTMOOSE_FAST_THINKING_TOKENS`: the fast tier's thinking cap. Undefined when unset. */
   fastThinkingTokens?: number;
   /**
-   * Claude Code's `--effort` per tier, from `LGTMOOSE_FAST_EFFORT`, `LGTMOOSE_EFFORT` (standard)
+   * Effort per tier (Claude Code's `--effort`, Codex's reasoning effort), from `LGTMOOSE_FAST_EFFORT`, `LGTMOOSE_EFFORT` (standard)
    * and `LGTMOOSE_DEEP_EFFORT`. Undefined when none is set to a level: the harness's defaults.
    */
   effort?: Partial<Record<ModelTier, EffortLevel>>;

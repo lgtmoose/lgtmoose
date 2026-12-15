@@ -93,7 +93,7 @@ export interface SandboxProvider {
   thinkingTokens?: number;
   /** The fast tier's thinking cap. Undefined keeps the model's own thinking. */
   fastThinkingTokens?: number;
-  /** Claude Code's `--effort` per tier. Undefined: the harness's defaults. */
+  /** Effort per tier (Claude Code's `--effort`, Codex's reasoning effort). Undefined: the harness's defaults. */
   effort?: ProviderConfig["effort"];
   /** The stored credential, with how many sandboxes may hold it at once. Undefined: none. */
   credential?: { secretId: string; limit: number };
