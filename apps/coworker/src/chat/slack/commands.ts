@@ -86,7 +86,7 @@ export const PERSON_FORGET_QUEUED_TEXT =
 /** `/coworker forget @person` without `confirm`: what it would do, and how to go ahead (NIC-1698). */
 export function forgetConfirmText(subject: string): string {
   return (
-    `This deletes what I keep about <@${subject}> (${subject}): their people-list entry when Slack shows a confirmed email for them (so I stop answering them), their tool calls in the audit log and their privacy notice record, and it blanks their user id on spend rows. It can't be undone. ` +
+    `This deletes what I keep about <@${subject}> (${subject}): their people-list entry when Slack shows a confirmed email for them (so I stop answering them), their tool calls in the audit log and their privacy notice record, and it blanks their user id on spend rows. Tool calls under an earlier entry, or under any entry when Slack shows no confirmed email for them, I find only through run records the daily prune hasn't deleted yet; the audit log's retention deletes the rest. It can't be undone. ` +
     `To go ahead, run \`/coworker forget ${subject} confirm\`.`
   );
 }

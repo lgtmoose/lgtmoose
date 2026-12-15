@@ -159,6 +159,10 @@ describe("handleSlackCommands (NIC-1633)", () => {
     // Forget says what it deletes, and runs only with confirm.
     expect(await say("U-admin", "forget <@U0ANA|ana>")).toBe(forgetConfirmText("U0ANA"));
     expect(forgetConfirmText("U0ANA")).toContain("`/coworker forget U0ANA confirm`");
+    // It says up front which tool calls a forget may miss (NIC-1839).
+    expect(forgetConfirmText("U0ANA")).toContain(
+      "Tool calls under an earlier entry, or under any entry when Slack shows no confirmed email for them, I find only through run records the daily prune hasn't deleted yet",
+    );
     expect(personJobs).toEqual(["export U0ANA by U-admin", "export W0BEN by U-admin"]);
     expect(await say("U-admin", "forget U0ANA CONFIRM")).toBe(PERSON_FORGET_QUEUED_TEXT);
     expect(personJobs.at(-1)).toBe("forget U0ANA by U-admin");
