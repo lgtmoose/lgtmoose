@@ -36,7 +36,7 @@ export interface ProxyOptions {
   resolve?: Resolver;
   dial?: Dialer;
   log?: (entry: LogEntry) => void;
-  /** A tunnel with no traffic either way for this long is closed. Default 2 minutes. */
+  /** A tunnel with no traffic either way for this long is closed. Default 10 minutes. */
   idleTimeoutMs?: number;
   /** A tunnel is closed after this long, busy or not. Default 30 minutes. */
   maxConnectionMs?: number;
@@ -187,6 +187,19 @@ export function readClientHello(data: Buffer): ClientHello {
   return { kind: "hello", serverName: undefined };
 }
 
+/**
+ * How long a tunnel may go without traffic either way. Grok Build's network docs ask proxies to
+ * allow at least 10 minutes: an agent stream can stay quiet that long, and cutting it fails the
+ * batch.
+ */
+export const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000;
+/**
+ * How long a tunnel may stay open, busy or not. It must stay above the longest batch: the
+ * model's limit on one batch is 20 minutes (`BATCH_TIMEOUT` in infra/cdk, `BATCH_TIMEOUT_MS` for
+ * Compose).
+ */
+export const DEFAULT_MAX_CONNECTION_MS = 30 * 60_000;
+
 const FORBIDDEN = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const BAD_GATEWAY = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const ESTABLISHED = "HTTP/1.1 200 Connection Established\r\n\r\n";
@@ -198,8 +211,8 @@ export function createProxy(options: ProxyOptions): Server {
   const resolve = options.resolve ?? systemResolver;
   const dial = options.dial ?? systemDialer;
   const log = options.log ?? defaultLog;
-  const idleTimeoutMs = options.idleTimeoutMs ?? 120_000;
-  const maxConnectionMs = options.maxConnectionMs ?? 30 * 60_000;
+  const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  const maxConnectionMs = options.maxConnectionMs ?? DEFAULT_MAX_CONNECTION_MS;
   const connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
 
   const server = createServer((req, res) => {

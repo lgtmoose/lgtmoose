@@ -4,6 +4,8 @@ import { connect as tlsConnect } from "node:tls";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   createProxy,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  DEFAULT_MAX_CONNECTION_MS,
   isPublicAddress,
   parseTarget,
   readClientHello,
@@ -291,6 +293,15 @@ describe("egress proxy", () => {
     const { status, socket } = await connectThrough("api.anthropic.com:443");
     expect(status).toBe(200);
     await new Promise((resolve) => socket.once("close", resolve));
+  });
+
+  it("keeps a quiet tunnel open for at least 10 minutes, as Grok Build's network docs ask", () => {
+    expect(DEFAULT_IDLE_TIMEOUT_MS).toBeGreaterThanOrEqual(10 * 60_000);
+  });
+
+  it("caps a tunnel above the longest batch, 20 minutes", () => {
+    // `BATCH_TIMEOUT` in infra/cdk and `BATCH_TIMEOUT_MS` for Compose.
+    expect(DEFAULT_MAX_CONNECTION_MS).toBeGreaterThan(20 * 60_000);
   });
 });
 
