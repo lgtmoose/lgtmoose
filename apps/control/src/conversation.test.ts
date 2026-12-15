@@ -850,7 +850,7 @@ describe("handleConversation", () => {
       const body = f.replies[0]?.body ?? "";
       expect(body).toContain("is active.");
       expect(body).toContain(
-        ' It stops findings like this being raised again, but doesn\'t close the 2 open findings on paths it covers here: decline each in its thread with `@lgtmoose ignore`, or by ID with Decline on the dashboard or `lgtmoose findings ack <id> declined --reason "…"`.',
+        ' This learning doesn\'t close the 2 open findings on paths it covers here: decline each in its thread with `@lgtmoose ignore`, or by ID with Decline on the dashboard or `lgtmoose findings ack <id> declined --reason "…"`.',
       );
       expect(f.asked).toContain("open findings");
       // It closes nothing.
@@ -880,7 +880,7 @@ describe("handleConversation", () => {
       );
       await handleConversation(f.deps, job({ kind: "review_comment", commentId: 950 }));
       expect(f.replies[0]?.body).toContain(
-        ' It stops findings like this being raised again, but doesn\'t close this one: decline it here with `@lgtmoose ignore`, or by ID with Decline on the dashboard or `lgtmoose findings ack f-1 declined --reason "…"`.',
+        ' This learning doesn\'t close this finding: decline it here with `@lgtmoose ignore`, or by ID with Decline on the dashboard or `lgtmoose findings ack f-1 declined --reason "…"`.',
       );
       expect(f.declined).toEqual([]);
     });

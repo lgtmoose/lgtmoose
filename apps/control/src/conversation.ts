@@ -1124,8 +1124,8 @@ async function learnCommand(context: Context, text: string): Promise<Outcome> {
 
 /**
  * What an active `learn:` adds when the PR has open findings on paths the learning covers
- * (`appliesTo`), NIC-1817: a learning stops findings being raised, but never closes an open one
- * (the recheck reads no learnings), so each still holds approval until someone declines it. In
+ * (`appliesTo`), NIC-1817: a learning never closes an open finding (the recheck reads no
+ * learnings), so each still holds approval until it's fixed or someone declines it. In
  * the thread of a finding it covers, that finding; otherwise how many. Empty when none is covered,
  * or the store can't list them; a failed read is logged, as the learning is already stored.
  */
@@ -1148,7 +1148,7 @@ async function openFindingsNote(context: Context, learning: Learning): Promise<s
     if (context.kind === "review_comment" && root !== undefined) {
       const thread = await store.findingByComment(repo, prNumber, root);
       if (thread !== undefined && covers(thread)) {
-        return ` It stops findings like this being raised again, but doesn't close this one: decline it here with ${ignore}, ${byId(thread.id)}`;
+        return ` This learning doesn't close this finding: decline it here with ${ignore}, ${byId(thread.id)}`;
       }
     }
     const count = (await store.openFindings(repo, prNumber, context.deps.shadow)).filter(
@@ -1157,7 +1157,7 @@ async function openFindingsNote(context: Context, learning: Learning): Promise<s
     if (count === 0) return "";
     const [open, each] =
       count === 1 ? ["the open finding", "it"] : [`the ${count} open findings`, "each"];
-    return ` It stops findings like this being raised again, but doesn't close ${open} on paths it covers here: decline ${each} in its thread with ${ignore}, ${byId("<id>")}`;
+    return ` This learning doesn't close ${open} on paths it covers here: decline ${each} in its thread with ${ignore}, ${byId("<id>")}`;
   } catch (error) {
     context.deps.log("open findings not listed for a learning", {
       repo,
