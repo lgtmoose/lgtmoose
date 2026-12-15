@@ -104,75 +104,140 @@ describe("GitHubPoster", () => {
     });
   });
 
-  it("reads back each inline comment's ID, matched by place", async () => {
+  /**
+   * A fake GitHub for `submitReview` that answers by URL, as GitHub does: the review's own
+   * comments endpoint gives no line or side (only a diff position), and the PR's comments
+   * endpoint gives them with each comment's review ID, a page of up to 100 at a time.
+   */
+  function reviewApi(
+    reviewId: number,
+    pages: readonly unknown[][] | "fail",
+  ): { poster: GitHubPoster; urls: string[] } {
     const [comment] = review.comments;
     if (comment === undefined) throw new Error("expected a comment");
-    const { poster: p, calls } = poster([
-      { status: 200, body: { id: 11 } },
-      {
-        status: 200,
-        body: [
-          { id: 900, path: "other.ts", side: "RIGHT", line: comment.line },
-          { id: 901, path: comment.path, side: comment.side, line: comment.line },
-        ],
-      },
+    const urls: string[] = [];
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    const fetchFn = (async (url: string | URL, init?: RequestInit) => {
+      const href = String(url);
+      urls.push(href);
+      const { pathname, searchParams } = new URL(href);
+      if (init?.method === "POST" && pathname === "/repos/acme/app/pulls/7/reviews") {
+        return json(200, { id: reviewId });
+      }
+      if (pathname === `/repos/acme/app/pulls/7/reviews/${reviewId}/comments`) {
+        const placeless = { line: null, side: null, original_line: null, original_side: null };
+        return json(200, [
+          {
+            id: 999,
+            pull_request_review_id: reviewId,
+            path: comment.path,
+            position: 3,
+            ...placeless,
+          },
+        ]);
+      }
+      if (pathname === "/repos/acme/app/pulls/7/comments") {
+        if (pages === "fail") return json(500, { message: "Server Error" });
+        return json(200, pages[Number(searchParams.get("page")) - 1] ?? []);
+      }
+      return json(404, { message: "Not Found" });
+    }) as typeof fetch;
+    const github = new GitHubClient({ token: async () => TOKEN, fetch: fetchFn });
+    return { poster: new GitHubPoster(github), urls };
+  }
+
+  it("reads back each inline comment's ID from the PR's comments, matched by place", async () => {
+    const [comment] = review.comments;
+    if (comment === undefined) throw new Error("expected a comment");
+    const at = { path: comment.path, side: comment.side, line: comment.line };
+
+    // Another review's comment at the same place comes first: only this review's is taken.
+    const { poster: p, urls } = reviewApi(11, [
+      [
+        { id: 800, pull_request_review_id: 10, ...at, original_line: comment.line },
+        { id: 900, pull_request_review_id: 11, ...at, path: "other.ts" },
+        { id: 901, pull_request_review_id: 11, ...at, original_line: comment.line },
+      ],
     ]);
     const posted = await p.submitReview(PULL, "abc", review);
     expect(posted.commentIds).toEqual([901]);
+    expect(urls).toContain(
+      "https://api.github.com/repos/acme/app/pulls/7/comments?per_page=100&page=1",
+    );
 
     // Outdated already (the PR moved on): no line, only the original one.
-    const { poster: o } = poster([
-      { status: 200, body: { id: 13 } },
-      {
-        status: 200,
-        body: [
-          {
-            id: 902,
-            path: comment.path,
-            side: null,
-            line: null,
-            original_side: comment.side,
-            original_line: comment.line,
-          },
-        ],
-      },
+    const { poster: o } = reviewApi(13, [
+      [
+        {
+          id: 902,
+          pull_request_review_id: 13,
+          path: comment.path,
+          side: null,
+          line: null,
+          original_side: comment.side,
+          original_line: comment.line,
+        },
+      ],
     ]);
     expect((await o.submitReview(PULL, "abc", review)).commentIds).toEqual([902]);
 
     // Moved by a push meanwhile: the original line is the posted one.
-    const { poster: m } = poster([
-      { status: 200, body: { id: 14 } },
-      {
-        status: 200,
-        body: [
-          {
-            id: 903,
-            path: comment.path,
-            side: comment.side,
-            line: comment.line + 5,
-            original_side: comment.side,
-            original_line: comment.line,
-          },
-          {
-            id: 904,
-            path: comment.path,
-            side: comment.side,
-            line: comment.line,
-            original_side: comment.side,
-            original_line: comment.line - 2,
-          },
-        ],
-      },
+    const { poster: m } = reviewApi(14, [
+      [
+        {
+          id: 903,
+          pull_request_review_id: 14,
+          ...at,
+          line: comment.line + 5,
+          original_side: comment.side,
+          original_line: comment.line,
+        },
+        {
+          id: 904,
+          pull_request_review_id: 14,
+          ...at,
+          original_side: comment.side,
+          original_line: comment.line - 2,
+        },
+      ],
     ]);
     expect((await m.submitReview(PULL, "abc", review)).commentIds).toEqual([903]);
-    expect(calls[1]).toMatchObject({
-      method: "GET",
-      url: "https://api.github.com/repos/acme/app/pulls/7/reviews/11/comments?per_page=100&page=1",
-    });
 
     // The review is posted either way: an ID that can't be read is left out.
-    const { poster: q } = poster([{ status: 200, body: { id: 12 } }, { status: 500 }]);
+    const { poster: q } = reviewApi(12, "fail");
     expect((await q.submitReview(PULL, "abc", review)).commentIds).toEqual([undefined]);
+  });
+
+  it("finds the review's comment on a later page of the PR's comments", async () => {
+    const [comment] = review.comments;
+    if (comment === undefined) throw new Error("expected a comment");
+    const others = Array.from({ length: 100 }, (_, i) => ({
+      id: 700 + i,
+      pull_request_review_id: 10,
+      path: comment.path,
+      side: comment.side,
+      line: comment.line,
+    }));
+    const { poster: p, urls } = reviewApi(11, [
+      others,
+      [
+        {
+          id: 905,
+          pull_request_review_id: 11,
+          path: comment.path,
+          side: comment.side,
+          line: comment.line,
+        },
+      ],
+    ]);
+    expect((await p.submitReview(PULL, "abc", review)).commentIds).toEqual([905]);
+    expect(urls).toContain(
+      "https://api.github.com/repos/acme/app/pulls/7/comments?per_page=100&page=2",
+    );
   });
 
   it("moves comments into the body and retries once when GitHub refuses a position", async () => {
