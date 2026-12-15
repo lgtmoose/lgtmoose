@@ -411,8 +411,6 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(text).toContain(
       "tool calls under their entry from before the last daily prune of run records",
     );
-    // Slack doesn't know the id, so it never shows an email to forget by again.
-    expect(text).not.toContain("run forget again once it does");
     expect(text).not.toContain("I've forgotten");
   });
 
@@ -471,7 +469,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         "no-email",
       ),
     ).toContain(
-      "Slack shows no confirmed email for them, so I couldn't check the people list, and could find tool calls under their entry, or an earlier one, only through run records the daily prune hasn't deleted yet: if they have an entry, remove it on the admin page, and the audit log's retention (`coworker.auditRetentionDays`) deletes any calls left under either. If Slack may show their email again, run forget again once it does, before you remove the entry: once it's removed, no forget finds the calls under it;",
+      "Slack shows no confirmed email for them, so I couldn't check the people list, and could find tool calls under their entry, or an earlier one, only through run records the daily prune hasn't deleted yet: if they have an entry, remove it on the admin page, and the audit log's retention (`coworker.auditRetentionDays`) deletes any calls left under either;",
     );
     expect(
       forgetText(
