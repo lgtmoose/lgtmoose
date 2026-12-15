@@ -161,7 +161,7 @@ describe("handleSlackCommands (NIC-1633)", () => {
     expect(forgetConfirmText("U0ANA")).toContain("`/coworker forget U0ANA confirm`");
     // It says up front which tool calls a forget may miss (NIC-1839).
     expect(forgetConfirmText("U0ANA")).toContain(
-      "Tool calls under an earlier entry, or under any entry when Slack shows no confirmed email for them, I find only through run records the daily prune hasn't deleted yet",
+      "the tool calls in the audit log I can link to them and their privacy notice record, and it blanks their user id on spend rows. Some calls I can link only through run records the daily prune deletes, for example every call when Slack shows no confirmed email for this person; calls I can't link stay until `coworker.auditRetentionDays` have passed. It can't be undone.",
     );
     expect(personJobs).toEqual(["export U0ANA by U-admin", "export W0BEN by U-admin"]);
     expect(await say("U-admin", "forget U0ANA CONFIRM")).toBe(PERSON_FORGET_QUEUED_TEXT);
