@@ -801,8 +801,17 @@ describe("lgtmoose destroy", () => {
   });
 
   it("deletes nothing unless the person confirms", async () => {
-    const h = harness({ prompter: { confirm: () => Promise.resolve(false) } });
+    let asked = "";
+    const h = harness({
+      prompter: {
+        confirm: (o) => {
+          asked = o.message;
+          return Promise.resolve(false);
+        },
+      },
+    });
     const result = await run(runDestroy, [], h);
+    expect(asked).toBe("Delete the stacks?");
     expect(result.exitCode).toBe(0);
     expect(result.all).toContain("Nothing was deleted");
     expect(h.calls).toEqual([]);
@@ -839,7 +848,9 @@ describe("lgtmoose destroy", () => {
       expect(h.protection).toEqual(["lgtmoose-db-1:false", "coworker-db-1:false"]);
       expect(result.all).toContain("the coworker's) are kept as final snapshots");
       expect(result.all).toContain("the coworker's database may be kept as a final snapshot");
-      expect(result.all).toContain("A restore's copies of the coworker's database are kept");
+      expect(result.all).toContain(
+        "Copies a restore made of the coworker's database, if any, are kept",
+      );
     });
 
     it("says the next deploy restores the coworker while restoreFromSnapshot is set (NIC-1790)", async () => {
@@ -919,7 +930,9 @@ describe("lgtmoose destroy", () => {
           expect(result.exitCode).toBe(0);
           // --purge also prints the line before its prompt; check the summary at the end.
           const summary = result.all.slice(result.all.indexOf("Deleted the LGTMoose stacks"));
-          expect(summary).toContain("A restore's copies of the coworker's database are kept");
+          expect(summary).toContain(
+            "Copies a restore made of the coworker's database, if any, are kept",
+          );
         }
       }
     });
@@ -928,7 +941,7 @@ describe("lgtmoose destroy", () => {
       const off = { ...bedrockConfig, coworker: { ...coworker, enabled: false } };
       const result = await run(runDestroy, ["--yes"], harness({ config: off }));
       expect(result.exitCode).toBe(0);
-      expect(result.all).not.toContain("A restore's copies");
+      expect(result.all).not.toContain("Copies a restore made");
     });
 
     it("says before the --purge prompt that a restore's copies stay (NIC-1825)", async () => {
@@ -943,11 +956,11 @@ describe("lgtmoose destroy", () => {
       ]) {
         const result = await run(runDestroy, ["--purge", "--yes"], h);
         expect(prompted(result.all)).toContain(
-          "A restore's copies of the coworker's database are kept",
+          "Copies a restore made of the coworker's database, if any, are kept",
         );
       }
       const plain = await run(runDestroy, ["--purge", "--yes"], harness({ config: bedrockConfig }));
-      expect(prompted(plain.all)).not.toContain("A restore's copies");
+      expect(prompted(plain.all)).not.toContain("Copies a restore made");
     });
 
     it('prints a restore\'s copies before asking, and asks "Delete the stacks and their data?" (NIC-1825, NIC-1827)', async () => {
@@ -976,7 +989,7 @@ describe("lgtmoose destroy", () => {
         const result = await run(runDestroy, ["--purge"], h);
         expect(result.all).toContain("Nothing was deleted.");
         expect(shownBeforeAsking).toContain(
-          "A restore's copies of the coworker's database are kept",
+          "Copies a restore made of the coworker's database, if any, are kept",
         );
         expect(asked).toBe("Delete the stacks and their data?");
       }
@@ -992,6 +1005,68 @@ describe("lgtmoose destroy", () => {
       });
       await run(runDestroy, ["--purge"], plain);
       expect(askedPlain).toBe("Delete the stacks and their data?");
+    });
+
+    it("says before the prompt to save the function logs while a restore is set up (NIC-1810)", async () => {
+      const restoring = {
+        ...bedrockConfig,
+        coworker: { ...coworker, restoreFromSnapshot: "coworker-before-incident" },
+      };
+      const before = (text: string) => text.split("\n").find((l) => l.startsWith("This deletes"));
+      for (const args of [[], ["--purge"]]) {
+        let shown = "";
+        const h = harness({
+          config: restoring,
+          coworkerStatus: "UPDATE_COMPLETE",
+          prompter: {
+            confirm: () => {
+              shown = h.output();
+              return Promise.resolve(false);
+            },
+          },
+        });
+        await run(runDestroy, args, h);
+        expect(before(shown)).toContain("save their forget and channel lines first");
+      }
+      // With --yes there is no pause to save them in, so it says they are gone unless saved.
+      for (const args of [["--yes"], ["--purge", "--yes"]]) {
+        const h = harness({ config: restoring, coworkerStatus: "UPDATE_COMPLETE" });
+        const result = await run(runDestroy, args, h);
+        expect(before(result.all)).toContain("are gone unless someone saved them before");
+        expect(before(result.all)).not.toContain("save their forget and channel lines first");
+      }
+      const plain = harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" });
+      const result = await run(runDestroy, ["--yes"], plain);
+      expect(before(result.all)).not.toContain("function logs are deleted with its stack");
+    });
+
+    it("names destroy's final snapshot as a newer restore point, unless --purge switched its stack (NIC-1813)", async () => {
+      const restoring = {
+        ...bedrockConfig,
+        coworker: { ...coworker, restoreFromSnapshot: "coworker-before-incident" },
+      };
+      const hint = "naming it in restoreFromSnapshot instead restores the data as of this destroy";
+      const kept = await run(
+        runDestroy,
+        ["--yes"],
+        harness({ config: restoring, coworkerStatus: "UPDATE_COMPLETE" }),
+      );
+      expect(kept.all).toContain(hint);
+      // It names the instance, so the operator can tell destroy's snapshot from a restore's copies.
+      expect(kept.all).toContain("final snapshot of the coworker's database coworker-db-1");
+      const purged = await run(
+        runDestroy,
+        ["--purge", "--yes"],
+        harness({ config: restoring, coworkerStatus: "UPDATE_COMPLETE" }),
+      );
+      expect(purged.all).not.toContain(hint);
+      // A coworker stack --purge couldn't switch still keeps its final snapshot.
+      const notSwitched = await run(
+        runDestroy,
+        ["--purge", "--yes"],
+        harness({ config: restoring, coworkerStatus: "UPDATE_ROLLBACK_FAILED" }),
+      );
+      expect(notSwitched.all).toContain(hint);
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
@@ -1013,7 +1088,9 @@ describe("lgtmoose destroy", () => {
       ]);
       expect(result.all).toContain(`the Data and ${STACK_NAMES.coworker} stacks are redeployed`);
       expect(result.all).not.toContain("Kept:");
-      expect(result.all).toContain("A restore's copies of the coworker's database are kept");
+      expect(result.all).toContain(
+        "Copies a restore made of the coworker's database, if any, are kept",
+      );
     });
 
     it("switches the Data stack back and protects both databases when the coworker's update fails", async () => {
@@ -1058,7 +1135,7 @@ describe("lgtmoose destroy", () => {
       expect(result.all).not.toContain("couldn't be switched");
       expect(result.all).not.toContain("the coworker's database may be kept");
       expect(result.all).toContain("First the Data stack is redeployed");
-      expect(result.all).not.toContain("A restore's copies");
+      expect(result.all).not.toContain("Copies a restore made");
     });
 
     it("says what --purge couldn't switch when the coworker's stack can't be updated", async () => {
@@ -1080,6 +1157,10 @@ describe("lgtmoose destroy", () => {
       expect(h.calls).toEqual([]);
       expect(result.stderr).toContain("coworker.enabled is off");
       expect(result.stderr).toContain("after turning off its database's deletion protection");
+      // Deleting it by hand keeps the database's final snapshot, which destroy can't name later.
+      expect(result.stderr).toContain(
+        "Once deleted, the stack keeps its database, if it has one, as a final snapshot",
+      ); // NIC-1824
       expect(result.stderr).toContain("Nothing was deleted");
     });
   });
