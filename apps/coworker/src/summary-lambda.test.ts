@@ -222,6 +222,25 @@ describe("createSummaryHandler while the coworker is paused (NIC-1754)", () => {
     log.mockRestore();
   });
 
+  it("logs only the skip, not the report, after a restore paused it with no alertChannel set", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { all, posts, reads, queries } = deps(
+      { monthlyCapUsd: 100 },
+      { pausedBy: restorePausedBy("coworker-before-incident") },
+    );
+    await expect(createSummaryHandler(all)()).resolves.toEqual({ posted: false });
+    expect(posts).toEqual([]);
+    expect(reads).toEqual(["arn:db"]);
+    expect(queries).toEqual([]);
+    expect(log.mock.calls).toEqual([
+      [
+        "coworker: skipped the weekly spend summary: a restore paused the coworker",
+        { pausedBy: "restore:coworker-before-incident" },
+      ],
+    ]);
+    log.mockRestore();
+  });
+
   it("still posts while a person paused it", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const { all, posts } = deps(

@@ -31,7 +31,8 @@ export type SummaryResult = { readonly posted: true } | { readonly posted: false
 /**
  * The weekly spend summary (NIC-1634). It reads the month so far (`SpendBudget.report`) and
  * posts the report that admins see from `/coworker spend`, with the top channels and people, to
- * `coworker.alertChannel`. With no channel set, it only logs the report.
+ * `coworker.alertChannel`. With no channel set, it only logs the report, unless a restore's pause
+ * skips it (below).
  *
  * In a month's first week (under `PREVIOUS_MONTH_DAYS` days in, UTC) it also gives the month
  * before's final figures first (NIC-1645), so the days after the last weekly run are summarised.
