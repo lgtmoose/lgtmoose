@@ -592,6 +592,57 @@ describe("lgtmoose deploy", () => {
     expect(h.deployed[0]?.askToApprove).toBe(false);
   });
 
+  it("refuses a replaceRestoredDatabase left the same as restoreFromSnapshot (NIC-1779)", async () => {
+    const coworker = {
+      enabled: true,
+      model: {
+        provider: "bedrock",
+        id: "anthropic.claude-sonnet-4-5",
+        maxTokens: 16_000,
+        pricing: {
+          inputPerMTok: 3,
+          outputPerMTok: 15,
+          cacheWritePerMTok: 3.75,
+          cacheReadPerMTok: 0.3,
+        },
+      },
+    };
+    const leftover = harness({
+      config: {
+        ...bedrockConfig,
+        coworker: { ...coworker, restoreFromSnapshot: "snap-a", replaceRestoredDatabase: "snap-a" },
+      },
+    });
+    const refused = await run(runDeploy, ["--yes"], leftover);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toContain(
+      'coworker.replaceRestoredDatabase is the same as coworker.restoreFromSnapshot ("snap-a"), so this deploy replaces nothing. Remove replaceRestoredDatabase and deploy again',
+    );
+    expect(leftover.calls).toEqual([]);
+    // Restoring another snapshot, or starting over empty, is what the key confirms.
+    for (const restoreFromSnapshot of ["snap-b", "SNAP-A", undefined]) {
+      const h = harness({
+        config: {
+          ...bedrockConfig,
+          coworker: { ...coworker, restoreFromSnapshot, replaceRestoredDatabase: "snap-a" },
+        },
+      });
+      expect((await run(runDeploy, ["--yes"], h)).exitCode).toBe(0);
+    }
+    // With the coworker off, neither key is used.
+    const off = harness({
+      config: {
+        ...bedrockConfig,
+        coworker: {
+          enabled: false,
+          restoreFromSnapshot: "snap-a",
+          replaceRestoredDatabase: "snap-a",
+        },
+      },
+    });
+    expect((await run(runDeploy, ["--yes"], off)).exitCode).toBe(0);
+  });
+
   it("stops before CloudFormation when setup hasn't run", async () => {
     const noConfig = harness({ config: null });
     const result = await run(runDeploy, [], noConfig);
