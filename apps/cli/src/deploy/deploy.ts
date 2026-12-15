@@ -442,10 +442,11 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
       : await stacks.physicalIds(STACK_NAMES.coworker, "AWS::RDS::DBInstance");
   // A destroy that deleted the coworker's database, keeping a final snapshot, and then failed
   // leaves it listed as deleted: the end of this run names it, though there's nothing to delete
-  // (NIC-1863).
+  // (NIC-1863). A create that rolled back lists the database it deleted too, which never held the
+  // coworker's data, so only a stack a deletion has started on counts them.
   const coworkerDatabasesNamed =
-    coworker === undefined
-      ? []
+    coworker === undefined || !coworker.status.startsWith("DELETE_")
+      ? coworkerDatabaseIds
       : await stacks.physicalIds(STACK_NAMES.coworker, "AWS::RDS::DBInstance", {
           includeDeleted: true,
         });

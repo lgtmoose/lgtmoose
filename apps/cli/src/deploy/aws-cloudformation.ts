@@ -18,7 +18,8 @@ export interface StackLookup {
   /**
    * Physical ids of the stack's resources of one type. Works when the stack has no outputs, as
    * after a create that failed and couldn't roll back. With `includeDeleted`, it also lists the
-   * ones a stack deletion that later failed already deleted (DELETE_COMPLETE), which are gone.
+   * ones the stack already deleted (DELETE_COMPLETE), which are gone: by a stack deletion that
+   * then failed, or by a rollback.
    */
   physicalIds(
     stackName: string,

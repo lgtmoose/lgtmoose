@@ -1304,12 +1304,15 @@ describe("lgtmoose destroy", () => {
         config: withCoworker,
         coworkerStatus: "ROLLBACK_COMPLETE",
         coworkerDatabases: [],
+        // The rollback deleted the database it created, which never held the coworker's data.
+        coworkerDeletedDatabases: ["coworker-db-rolled-back"],
       });
       const result = await run(runDestroy, ["--purge", "--yes"], h);
       expect(result.exitCode).toBe(0);
       expect(h.calls).toEqual(["unprotect", "deploy", "destroy", "webhook"]);
       expect(result.all).not.toContain("couldn't be switched");
       expect(result.all).not.toContain("the coworker's database may be kept");
+      expect(result.all).not.toContain("coworker-db-rolled-back");
       expect(result.all).toContain("First the Data stack is redeployed");
       expect(result.all).not.toContain("Copies a restore made");
     });
