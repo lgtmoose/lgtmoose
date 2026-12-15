@@ -380,10 +380,11 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     throw new Error(
       `${STACK_NAMES.coworker} is still deployed in ${config.region}, but coworker.enabled is off, ` +
         `so ${CLI} destroy can't delete it. Turn coworker.enabled back on and run ${CLI} destroy ` +
-        `again. ${logs}Or delete ${STACK_NAMES.coworker} yourself first, after turning off its ` +
-        `database's deletion protection, or the delete fails. Once deleted, the stack keeps its ` +
-        `database, if it has one, as a final snapshot, with the secret that unlocks it, until you ` +
-        `delete them in the RDS console's Snapshots and Secrets Manager. Nothing was deleted.`,
+        `again. ${logs}Or, instead of turning it back on, delete ${STACK_NAMES.coworker} yourself, ` +
+        `after turning off its database's deletion protection, or the delete fails. Once deleted, ` +
+        `the stack keeps its database, if it has one, as a final snapshot, with the secret that ` +
+        `unlocks it, until you delete them in the RDS console's Snapshots and Secrets Manager. ` +
+        `Nothing was deleted.`,
     );
   }
   const coworkerDatabaseIds =
