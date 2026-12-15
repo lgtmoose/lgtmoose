@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { restorePausedBy } from "./pause/index.js";
 import {
@@ -106,9 +106,15 @@ function deps(
   return { all, posts, reads, queries, ended: () => ended };
 }
 
+// Restore every console spy after each test, so one that fails doesn't keep console.log mocked
+// for the rest of the file (NIC-1846).
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe("createSummaryHandler (NIC-1634)", () => {
   it("posts the month's report, with the top channels and people, to the alert channel", async () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
     const { all, posts, ended } = deps({ monthlyCapUsd: 100, alertChannel: "C0ALERTS" });
     await expect(createSummaryHandler(all)()).resolves.toEqual({ posted: true });
     expect(posts).toHaveLength(1);
@@ -125,7 +131,6 @@ describe("createSummaryHandler (NIC-1634)", () => {
     expect(text).toContain("<#C-general> $30.00");
     expect(text).toContain("<@U-ana> $30.00");
     expect(ended()).toBe(true);
-    log.mockRestore();
   });
 
   it("only logs the report when no alert channel is set, and never reads the chat secret", async () => {
@@ -138,7 +143,6 @@ describe("createSummaryHandler (NIC-1634)", () => {
       "coworker: weekly spend summary (no alertChannel set)",
       expect.objectContaining({ text: expect.stringContaining("Used $30.00") }),
     );
-    log.mockRestore();
   });
 
   it("throws when the post fails, so Lambda retries the run", async () => {
@@ -168,7 +172,7 @@ describe("createSummaryHandler (NIC-1634)", () => {
 
 describe("createSummaryHandler in a month's first week (NIC-1645)", () => {
   it("gives last month's final figures first on the month's first Monday", async () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
     const firstMonday = new Date("2026-12-07T09:00:00.000Z");
     const { all, posts, queries } = deps(
       { monthlyCapUsd: 100, alertChannel: "C0ALERTS" },
@@ -186,11 +190,10 @@ describe("createSummaryHandler in a month's first week (NIC-1645)", () => {
     expect(text.indexOf(final)).toBeLessThan(
       text.indexOf("*The coworker's spend for December 2026*"),
     );
-    log.mockRestore();
   });
 
   it("gives only this month from the second Monday on", async () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
     const secondMonday = new Date("2026-12-14T09:00:00.000Z");
     const { all, posts, queries } = deps(
       { monthlyCapUsd: 100, alertChannel: "C0ALERTS" },
@@ -199,7 +202,6 @@ describe("createSummaryHandler in a month's first week (NIC-1645)", () => {
     await createSummaryHandler(all)();
     expect(queries).toHaveLength(1);
     expect(posts[0]!.body.text as string).not.toContain("final spend");
-    log.mockRestore();
   });
 });
 
@@ -219,11 +221,14 @@ describe("createSummaryHandler while the coworker is paused (NIC-1754)", () => {
       "coworker: skipped the weekly spend summary: a restore paused the coworker",
       { pausedBy: "restore:coworker-before-incident" },
     );
-    log.mockRestore();
   });
 
   it("logs only the skip, not the report, after a restore paused it with no alertChannel set", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    // The report must not go out through another console method either (NIC-1846).
+    const others = (["info", "warn", "error"] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {}),
+    );
     const { all, posts, reads, queries } = deps(
       { monthlyCapUsd: 100 },
       { pausedBy: restorePausedBy("coworker-before-incident") },
@@ -238,18 +243,17 @@ describe("createSummaryHandler while the coworker is paused (NIC-1754)", () => {
         { pausedBy: "restore:coworker-before-incident" },
       ],
     ]);
-    log.mockRestore();
+    for (const spy of others) expect(spy).not.toHaveBeenCalled();
   });
 
   it("still posts while a person paused it", async () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
     const { all, posts } = deps(
       { monthlyCapUsd: 100, alertChannel: "C0ALERTS" },
       { pausedBy: "U-admin" },
     );
     await expect(createSummaryHandler(all)()).resolves.toEqual({ posted: true });
     expect(posts).toHaveLength(1);
-    log.mockRestore();
   });
 
   it("fails the run, and closes its pool, when it can't read the pause", async () => {
