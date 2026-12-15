@@ -6,11 +6,13 @@ import {
 } from "@lgtmoose/config";
 import type { FindingBlocker, ReviewJob, Severity } from "@lgtmoose/core";
 import {
+  appliesTo,
   approveLearning,
   forgetLearning,
   learningsForPullRequest,
   proposeLearning,
   summarizeLearning,
+  type Learning,
   type LearningDeps,
   type LearningStore,
   type OrgRole,
@@ -245,6 +247,12 @@ export interface ConversationStore {
   unlinkedFindings?(repo: string, number: number): Promise<UnlinkedFinding[]>;
   /** Stores findings' review comment IDs, as `RelinkPorts.link` says. */
   linkComments?(links: readonly CommentLink[]): Promise<number>;
+  /**
+   * Our open or outdated findings on the PR (NIC-1817), for the `learn:` reply. Out of shadow mode
+   * (`shadow` false), an unposted shadow finding isn't one: nobody can see it. Optional: without
+   * it, the reply doesn't mention them.
+   */
+  openFindings?(repo: string, number: number, shadow: boolean): Promise<StoredFinding[]>;
   /** Our findings on `path` at `line` (within their span). */
   findingsAt(repo: string, number: number, path: string, line: number): Promise<StoredFinding[]>;
   /**
@@ -1107,10 +1115,57 @@ async function learnCommand(context: Context, text: string): Promise<Outcome> {
     result.outcome === "active"
       ? "is active"
       : `is pending: it applies once someone with ${learning.repo === undefined ? "the org's owner role" : "write access"} approves it`;
+  const open = result.outcome === "active" ? await openFindingsNote(context, learning) : "";
   return {
     ok: true,
-    reply: `Learning \`${learning.id}\` (${learning.kind}, ${inline(summarizeLearning(learning).scope)}) ${state}.${redacted}`,
+    reply: `Learning \`${learning.id}\` (${learning.kind}, ${inline(summarizeLearning(learning).scope)}) ${state}.${redacted}${open}`,
   };
+}
+
+/**
+ * What an active `learn:` adds when the PR has open findings on paths the learning covers
+ * (`appliesTo`), NIC-1817: a learning stops findings being raised, but never closes an open one
+ * (the recheck reads no learnings), so each still holds approval until someone declines it. In
+ * the thread of a finding it covers, that finding; otherwise how many. Empty when none is covered,
+ * or the store can't list them; a failed read is logged, as the learning is already stored.
+ */
+async function openFindingsNote(context: Context, learning: Learning): Promise<string> {
+  const { store } = context.deps;
+  if (store.openFindings === undefined) return "";
+  const { repo, prNumber } = context.job;
+  const covers = (finding: StoredFinding) =>
+    (finding.status === "open" || finding.status === "outdated") &&
+    appliesTo(learning, {
+      org: context.owner,
+      repo,
+      paths: finding.path === undefined ? [] : [finding.path],
+    });
+  const ignore = `\`@${context.slug} ignore\``;
+  const ack = (id: string) => `\`lgtmoose findings ack ${id} declined --reason "…"\``;
+  const byId = (id: string) => `or by ID with Decline on the dashboard or ${ack(id)}.`;
+  try {
+    const root = context.comment.threadRootId;
+    if (context.kind === "review_comment" && root !== undefined) {
+      const thread = await store.findingByComment(repo, prNumber, root);
+      if (thread !== undefined && covers(thread)) {
+        return ` It stops findings like this being raised again, but doesn't close this one: decline it here with ${ignore}, ${byId(thread.id)}`;
+      }
+    }
+    const count = (await store.openFindings(repo, prNumber, context.deps.shadow)).filter(
+      covers,
+    ).length;
+    if (count === 0) return "";
+    const [open, each] =
+      count === 1 ? ["the open finding", "it"] : [`the ${count} open findings`, "each"];
+    return ` It stops findings like this being raised again, but doesn't close ${open} on paths it covers here: decline ${each} in its thread with ${ignore}, ${byId("<id>")}`;
+  } catch (error) {
+    context.deps.log("open findings not listed for a learning", {
+      repo,
+      prNumber,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return "";
+  }
 }
 
 async function forgetCommand(context: Context, id: string): Promise<Outcome> {

@@ -15,6 +15,8 @@ Memory writes are the main way an attacker could steer a reviewer, so who may wr
 
 Kinds are `accepted_pattern`, `correction`, `convention` and `scoping`. A `learn:` comment is a repo-wide `convention` unless its tags say otherwise.
 
+A learning only stops findings being raised. It never closes an open one: the recheck reads no learnings, so a finding stays open until it's fixed or declined. When a `learn:` is active at once on a PR with open findings on the paths it covers, the reply says so and how to decline them: in the thread of a finding it covers, that finding; elsewhere, how many. A learning made active later, with `approve`, doesn't get this note.
+
 ## The write policy
 
 `@lgtmoose/learnings` enforces it:
