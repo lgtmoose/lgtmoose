@@ -69,6 +69,7 @@ Not covered:
 - run records and turn jobs, which hold only Slack ids and expire within a day and a week;
 - the export queue and the logs, which hold only Slack ids and expire within an hour and after the log retention (above); these commands add log lines with the person's user id;
 - a turn of theirs that is running during a forget, which can still write its own rows;
+- an export's notice that it read nothing, for a user Slack doesn't know or won't show the coworker, when the post fails: the coworker logs that and sends the admin nothing else (NIC-1841);
 - backups, which keep deleted rows for up to about 8 days, and the copies a restore keeps (below);
 - what Slack and the model provider keep.
 
