@@ -1013,17 +1013,34 @@ describe("lgtmoose destroy", () => {
         coworker: { ...coworker, restoreFromSnapshot: "coworker-before-incident" },
       };
       const before = (text: string) => text.split("\n").find((l) => l.startsWith("This deletes"));
+      for (const args of [[], ["--purge"]]) {
+        let shown = "";
+        const h = harness({
+          config: restoring,
+          coworkerStatus: "UPDATE_COMPLETE",
+          prompter: {
+            confirm: () => {
+              shown = h.output();
+              return Promise.resolve(false);
+            },
+          },
+        });
+        await run(runDestroy, args, h);
+        expect(before(shown)).toContain("save their forget and channel lines first");
+      }
+      // With --yes there is no pause to save them in, so it says they are gone unless saved.
       for (const args of [["--yes"], ["--purge", "--yes"]]) {
         const h = harness({ config: restoring, coworkerStatus: "UPDATE_COMPLETE" });
         const result = await run(runDestroy, args, h);
-        expect(before(result.all)).toContain("save their forget and channel lines first");
+        expect(before(result.all)).toContain("are gone unless someone saved them before");
+        expect(before(result.all)).not.toContain("save their forget and channel lines first");
       }
       const plain = harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" });
       const result = await run(runDestroy, ["--yes"], plain);
-      expect(before(result.all)).not.toContain("save their forget and channel lines");
+      expect(before(result.all)).not.toContain("function logs are deleted with its stack");
     });
 
-    it("names destroy's final snapshot as a newer restore point, unless --purge deleted it (NIC-1813)", async () => {
+    it("names destroy's final snapshot as a newer restore point, unless --purge switched its stack (NIC-1813)", async () => {
       const restoring = {
         ...bedrockConfig,
         coworker: { ...coworker, restoreFromSnapshot: "coworker-before-incident" },
@@ -1043,6 +1060,13 @@ describe("lgtmoose destroy", () => {
         harness({ config: restoring, coworkerStatus: "UPDATE_COMPLETE" }),
       );
       expect(purged.all).not.toContain(hint);
+      // A coworker stack --purge couldn't switch still keeps its final snapshot.
+      const notSwitched = await run(
+        runDestroy,
+        ["--purge", "--yes"],
+        harness({ config: restoring, coworkerStatus: "UPDATE_ROLLBACK_FAILED" }),
+      );
+      expect(notSwitched.all).toContain(hint);
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
@@ -1135,7 +1159,7 @@ describe("lgtmoose destroy", () => {
       expect(result.stderr).toContain("after turning off its database's deletion protection");
       // Deleting it by hand keeps the database's final snapshot, which destroy can't name later.
       expect(result.stderr).toContain(
-        "it then keeps its database, if it has one, as a final snapshot",
+        "Once deleted, the stack keeps its database, if it has one, as a final snapshot",
       ); // NIC-1824
       expect(result.stderr).toContain("Nothing was deleted");
     });
