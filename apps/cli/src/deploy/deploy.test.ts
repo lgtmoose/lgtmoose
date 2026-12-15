@@ -1027,15 +1027,17 @@ describe("lgtmoose destroy", () => {
         });
         await run(runDestroy, args, h);
         expect(before(shown)).toContain(
-          "The coworker's function logs are deleted with its stack: if the next deploy will restore from coworker.restoreFromSnapshot, save their forget and channel lines first, as step 1 of docs/coworker-restore.md says.",
+          "The coworker's function logs are deleted with its stack: if the next deploy will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md: save their forget and channel lines, note the people list's changes, and keep the month's spend from /coworker spend.",
         );
       }
       // With --yes there is no pause to save them in, so it says they are gone unless saved.
       for (const args of [["--yes"], ["--purge", "--yes"]]) {
         const h = harness({ config: restoring, coworkerStatus: "UPDATE_COMPLETE" });
         const result = await run(runDestroy, args, h);
-        expect(before(result.all)).toContain("are gone unless someone saved them before");
-        expect(before(result.all)).not.toContain("save their forget and channel lines first");
+        expect(before(result.all)).toContain(
+          "are gone unless someone saved them before, and so is the month's spend /coworker spend shows.",
+        );
+        expect(before(result.all)).not.toContain("first do step 1");
       }
       const plain = harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" });
       const result = await run(runDestroy, ["--yes"], plain);
@@ -1069,6 +1071,14 @@ describe("lgtmoose destroy", () => {
         harness({ config: restoring, coworkerStatus: "UPDATE_ROLLBACK_FAILED" }),
       );
       expect(notSwitched.all).toContain(hint);
+      // A database an earlier destroy already deleted makes no new snapshot: its newest one is that
+      // run's, not this one's (NIC-1837).
+      const gone = await run(
+        runDestroy,
+        ["--yes"],
+        harness({ config: restoring, coworkerStatus: "DELETE_FAILED", database: "missing" }),
+      );
+      expect(gone.all).not.toContain(hint);
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
@@ -1177,7 +1187,7 @@ describe("lgtmoose destroy", () => {
       expect(result.exitCode).toBe(1);
       expect(h.calls).toEqual([]);
       expect(result.stderr).toContain(
-        "The coworker's function logs are deleted with its stack: if the next deploy with the coworker on will restore from coworker.restoreFromSnapshot, save their forget and channel lines first, as step 1 of docs/coworker-restore.md says. Or, instead of turning it back on, delete ",
+        "The coworker's function logs are deleted with its stack: if the next deploy with the coworker on will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md: save their forget and channel lines, note the people list's changes, and keep the month's spend from /coworker spend. Or, instead of turning it back on, delete ",
       );
     });
   });
