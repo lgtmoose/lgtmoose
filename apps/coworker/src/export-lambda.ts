@@ -193,7 +193,7 @@ async function personJob(
   request: PersonRequest,
 ): Promise<ExportOutcome> {
   const forget = request.kind === "person-forget";
-  // Why an export read nothing. A retry can't help, so a failed post of it must not reach the
+  // Why an export read nothing. The same request fails the same way again, so a failed post of it must not reach the
   // "try again" notice below (NIC-1841).
   const nothingExported = async (text: string): Promise<ExportOutcome> => {
     try {
