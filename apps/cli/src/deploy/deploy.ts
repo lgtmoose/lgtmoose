@@ -395,8 +395,8 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   }
   deps.out(`This deletes the LGTMoose stacks in ${config.region}. ${kept}\n`);
   if (!flags.yes) {
-    // --purge doesn't delete everything: the GitHub App, its secrets and a restore's copies stay,
-    // and a stack CloudFormation can't update keeps its data (NIC-1825, NIC-1827).
+    // --purge doesn't delete everything: among others, the GitHub App, its secrets and a restore's
+    // copies stay, and a stack CloudFormation can't update keeps its data (NIC-1825, NIC-1827).
     const go = await deps.prompter.confirm({
       message: flags.purge ? "Delete the stacks and their data?" : "Delete the stacks?",
       default: false,

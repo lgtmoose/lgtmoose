@@ -950,7 +950,7 @@ describe("lgtmoose destroy", () => {
       expect(prompted(plain.all)).not.toContain("A restore's copies");
     });
 
-    it("prints a restore's copies before asking, when the --purge prompt is declined (NIC-1825)", async () => {
+    it('prints a restore\'s copies before asking, and asks "Delete the stacks and their data?" (NIC-1825, NIC-1827)', async () => {
       const withKey = (enabled: boolean) => ({
         ...bedrockConfig,
         coworker: { ...coworker, enabled, restoreFromSnapshot: "coworker-before-incident" },
