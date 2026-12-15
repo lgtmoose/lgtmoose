@@ -980,6 +980,18 @@ describe("lgtmoose destroy", () => {
         );
         expect(asked).toBe("Delete the stacks and all their data?");
       }
+      let askedPlain = "";
+      const plain = harness({
+        config: bedrockConfig,
+        prompter: {
+          confirm: (o) => {
+            askedPlain = o.message;
+            return Promise.resolve(false);
+          },
+        },
+      });
+      await run(runDestroy, ["--purge"], plain);
+      expect(askedPlain).toBe("Delete everything, including all review data?");
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
