@@ -61,7 +61,7 @@ A `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` uses your Claude plan inst
 
 `--repeat <n>` runs each fixture n times. Recall stays the first run, so the baseline compares one run. A later run that fails is reported, each failure on its own line, and is not a miss. The report adds how often each expected finding was hit, and its cost and time are the sum of the runs.
 
-After a change that's meant to move the numbers, run it with `--update-baseline` and commit `baseline.json`. The committed baseline is a full run on 15 December 2026: recall 100% (25 of 25) and a false-positive rate of 0 (no finding on the 12 clean fixtures), with sonnet on 37 fixtures. Its `learningRepeatRate` is still the 1 December run's, because the later run had only 2 repeat chances, too few to tighten the learning gate. At 25 seeded bugs, one miss is 4 points, under the gate's 5, and two misses fail a full run: rerun it, or use `--repeat`, before treating them as a real drop.
+After a change that's meant to move the numbers, run it with `--update-baseline` and commit `baseline.json`. The committed baseline is a full run on 15 December 2026: recall 100% (25 of 25) and a false-positive rate of 0 (no finding on the 12 clean fixtures), with sonnet on 37 fixtures. Its `learningRepeatRate` is still the 1 December run's, because the later run had only 2 repeat chances: from a run with fewer than 5, `--update-baseline` keeps the previous baseline's learning fields. At 25 seeded bugs, one miss is 4 points, under the gate's 5, and two misses fail a full run: rerun it, or use `--repeat`, before treating them as a real drop.
 
 ## Provider matrix
 
@@ -144,7 +144,7 @@ The test fails on any repeat, collateral, quieted kept finding or untrusted lear
 
 `pnpm --filter @lgtmoose/evals run eval` runs the scenarios after the fixtures, on the fast tier (`--learning-model`, `haiku` by default), four scenarios at a time. With a model, a scenario whose first review doesn't raise the finding is "not applicable" and leaves the repeat rate alone. A review that fails doesn't count either way.
 
-The learning gate fails the run on any collateral or untrusted learning in a prompt. It also fails when the repeat rate is more than 10 points above `baseline.json`'s `learningRepeatRate` for the same `learningModel`. `--update-baseline` records both fields, but never from a run with collateral. `--only <scenario>` runs one scenario, and `--no-learning` leaves them out.
+The learning gate fails the run on any collateral or untrusted learning in a prompt. It also fails when the repeat rate is more than 10 points above `baseline.json`'s `learningRepeatRate` for the same `learningModel`. `--update-baseline` records both fields, but never from a run with collateral. From a run with fewer than 5 repeat chances it keeps the previous baseline's fields, or leaves them out when there are none, and says so: one repeat in so few chances would move the rate too far. `--only <scenario>` runs one scenario, and `--no-learning` leaves them out.
 
 ### Adding a scenario
 
