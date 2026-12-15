@@ -408,7 +408,9 @@ describe("a person's export and forget (NIC-1698)", () => {
     );
     expect(text).toContain("if this id made any, they still name it");
     expect(text).toContain("if they have an entry, remove it on the admin page");
-    expect(text).toContain("tool calls under their entry older than a day");
+    expect(text).toContain(
+      "tool calls under their entry from before the last daily prune of run records",
+    );
     expect(text).not.toContain("I've forgotten");
   });
 
@@ -481,7 +483,7 @@ describe("a person's export and forget (NIC-1698)", () => {
         "unknown",
       ),
     ).toContain(
-      "Slack doesn't know this user id, so I couldn't check the people list, or tool calls under their entry older than a day",
+      "Slack doesn't know this user id, so I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records",
     );
     expect(text).toContain("deleted 1 tool call from");
     expect(text).toContain("on 2 spend rows");
