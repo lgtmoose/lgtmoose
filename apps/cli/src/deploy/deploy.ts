@@ -357,13 +357,21 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   // that needs the stack in the app: one left from before `coworker.enabled` was turned off isn't.
   const coworker = await stacks.describe(STACK_NAMES.coworker);
   if (coworker !== undefined && !config.coworker.enabled) {
+    // Deleting the stack by hand deletes the function logs too, as destroy says before its prompt
+    // (NIC-1810, NIC-1834).
+    const logs =
+      config.coworker.restoreFromSnapshot === undefined
+        ? ""
+        : "The coworker's function logs are deleted with its stack: if the next deploy will " +
+          "restore from coworker.restoreFromSnapshot, save their forget and channel lines first, " +
+          "as step 1 of docs/coworker-restore.md says. ";
     throw new Error(
       `${STACK_NAMES.coworker} is still deployed in ${config.region}, but coworker.enabled is off, ` +
         `so ${CLI} destroy can't delete it. Turn coworker.enabled back on and run ${CLI} destroy ` +
         `again. Or delete ${STACK_NAMES.coworker} yourself first, after turning off its ` +
         `database's deletion protection, or the delete fails. Once deleted, the stack keeps its ` +
         `database, if it has one, as a final snapshot, with the secret that unlocks it, until you ` +
-        `delete them in the RDS console's Snapshots and Secrets Manager. Nothing was deleted.`,
+        `delete them in the RDS console's Snapshots and Secrets Manager. ${logs}Nothing was deleted.`,
     );
   }
   const coworkerDatabaseIds =
