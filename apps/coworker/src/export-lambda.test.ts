@@ -6,7 +6,7 @@ import { SlackApiError, type SlackCall } from "./chat/slack/index.js";
 import {
   createExportHandler,
   forgetText,
-  PERSON_EXPORT_FAILED_TEXT,
+  notVisiblePersonText,
   PERSON_FORGET_FAILED_TEXT,
   SPEND_EXPORT_FAILED_TEXT,
   unknownPersonText,
@@ -344,13 +344,13 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(vi.mocked(console.warn).mock.calls.at(-1)?.[1]).toMatchObject({ lookup: "unknown" });
   });
 
-  it("forgets a user id Slack won't show (user_not_visible) as one it doesn't know, but doesn't export it (NIC-1762)", async () => {
+  it("forgets a user id Slack won't show (user_not_visible) by the id alone, and says Slack won't show them, but doesn't export it (NIC-1762, NIC-1805)", async () => {
     const forgot = personDeps({ unknown: true, unknownCode: "user_not_visible", kept: true });
     await expect(
       createExportHandler(forgot.all)(event(person("person-forget", "U0ADMIN", "U0GONE"))),
     ).resolves.toEqual(["sent"]);
     expect(forgot.statements.at(-1)?.text.trim()).toBe("commit");
-    expect(vi.mocked(console.warn).mock.calls.at(-1)?.[1]).toMatchObject({ lookup: "unknown" });
+    expect(vi.mocked(console.warn).mock.calls.at(-1)?.[1]).toMatchObject({ lookup: "not-visible" });
     expect(forgot.calls.at(-1)?.body.text).toBe(
       forgetText(
         "U0GONE",
@@ -360,10 +360,11 @@ describe("a person's export and forget (NIC-1698)", () => {
           spendRowsBlanked: 2,
           privacyNoticeDeleted: true,
         },
-        "unknown",
+        "not-visible",
       ),
     );
-    // With nothing kept under the id, it says nothing changed and to check the id.
+    // With nothing kept under the id, it says nothing changed; Slack knows the id, so it doesn't
+    // ask the admin to check it.
     const empty = personDeps({ unknown: true, unknownCode: "user_not_visible" });
     await expect(
       createExportHandler(empty.all)(event(person("person-forget", "U0ADMIN", "U0GONE"))),
@@ -377,7 +378,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
         },
-        "unknown",
+        "not-visible",
       ),
     );
     const exported = personDeps({ unknown: true, unknownCode: "user_not_visible" });
@@ -385,7 +386,33 @@ describe("a person's export and forget (NIC-1698)", () => {
       createExportHandler(exported.all)(event(person("person-export", "U0ADMIN", "U0GONE"))),
     ).resolves.toEqual(["failed"]);
     expect(exported.statements).toEqual([]);
-    expect(exported.calls.at(-1)?.body.text).toBe(PERSON_EXPORT_FAILED_TEXT);
+    // A retry fails the same way, so it says why instead of asking for one (NIC-1805).
+    expect(exported.calls.at(-1)?.body.text).toBe(notVisiblePersonText("U0GONE"));
+    expect(exported.calls.filter((c) => c.method === "chat.postMessage")).toHaveLength(1);
+    expect(vi.mocked(console.warn).mock.calls.at(-1)).toEqual([
+      "coworker: an admin named a user id Slack won't show",
+      { by: "U0ADMIN", subject: "U0GONE" },
+    ]);
+  });
+
+  it("says Slack won't show the user, not that it doesn't know the id (NIC-1805)", () => {
+    const kept = {
+      personRemoved: false,
+      toolCallsDeleted: 1,
+      spendRowsBlanked: 0,
+      privacyNoticeDeleted: false,
+    };
+    const text = forgetText("U0GONE", kept, "not-visible");
+    expect(text).toContain("I've forgotten user id U0GONE:");
+    expect(text).toContain("Slack won't show me this user, so I couldn't check the people list");
+    expect(text).not.toContain("doesn't know");
+    const none = forgetText("U0GONE", { ...kept, toolCallsDeleted: 0 }, "not-visible");
+    expect(none).toContain("Slack won't show me the user U0GONE");
+    expect(none).toContain(
+      "so nothing changed: they may never have used me, or an earlier forget deleted them",
+    );
+    expect(none).not.toContain("check the id");
+    expect(none).not.toContain("doesn't know");
   });
 
   it("still fails a forget on any other Slack error, changing nothing", async () => {
