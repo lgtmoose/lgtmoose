@@ -183,7 +183,8 @@ export function createExportHandler(deps: ExportDeps) {
 /**
  * Runs `/coworker export` or `/coworker forget` for one person (NIC-1698). Never throws: a failure
  * is logged, and the admin is told when it can. A forget runs in one transaction, so a failure
- * before it commits changes nothing; a failed summary after it is only logged.
+ * before it commits changes nothing; a failed summary after it is only logged, as is a failed
+ * notice of why an export read nothing (NIC-1841).
  */
 async function personJob(
   call: SlackCall,
@@ -192,6 +193,20 @@ async function personJob(
   request: PersonRequest,
 ): Promise<ExportOutcome> {
   const forget = request.kind === "person-forget";
+  // Why an export read nothing. The same request fails the same way again, so a failed post of
+  // it must not reach the "try again" notice below (NIC-1841).
+  const nothingExported = async (text: string): Promise<ExportOutcome> => {
+    try {
+      await call("chat.postMessage", { channel: request.userId, text });
+    } catch (error) {
+      console.error("coworker: couldn't tell the admin why nothing was exported", {
+        by: request.userId,
+        subject: request.subject,
+        error: errorText(error),
+      });
+    }
+    return "failed";
+  };
   try {
     let user: SlackUser | undefined;
     let notVisible = false;
@@ -208,11 +223,7 @@ async function personJob(
           by: request.userId,
           subject: request.subject,
         });
-        await call("chat.postMessage", {
-          channel: request.userId,
-          text: notVisiblePersonText(request.subject),
-        });
-        return "failed";
+        return await nothingExported(notVisiblePersonText(request.subject));
       }
     }
     // A forget goes on for a user id Slack doesn't return (NIC-1741): the account may have been
@@ -225,11 +236,7 @@ async function personJob(
         by: request.userId,
         subject: request.subject,
       });
-      await call("chat.postMessage", {
-        channel: request.userId,
-        text: unknownPersonText(request.subject),
-      });
-      return "failed";
+      return await nothingExported(unknownPersonText(request.subject));
     }
     // As the identity check reads it: an unconfirmed email could name someone else's entry.
     const email = user !== undefined && !user.isBot && user.emailConfirmed ? user.email : undefined;

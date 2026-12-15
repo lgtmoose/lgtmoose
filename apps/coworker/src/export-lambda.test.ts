@@ -7,6 +7,7 @@ import {
   createExportHandler,
   forgetText,
   notVisiblePersonText,
+  PERSON_EXPORT_FAILED_TEXT,
   PERSON_FORGET_FAILED_TEXT,
   SPEND_EXPORT_FAILED_TEXT,
   unknownPersonText,
@@ -153,7 +154,8 @@ describe("createExportHandler (NIC-1635)", () => {
 
 /**
  * The person jobs against a pool that records its statements: Ana has a confirmed email unless
- * `unconfirmed`. `fail` makes the database fail; `failSummary` makes the forget's summary DM fail.
+ * `unconfirmed`. `fail` makes the database fail; `failSummary` makes the forget's summary DM fail, and the
+ * export's unknown and not-visible notices.
  */
 function personDeps(
   options: {
@@ -192,7 +194,9 @@ function personDeps(
     if (
       options.failSummary === true &&
       method === "chat.postMessage" &&
-      /^(I've forgotten|Slack doesn't know the user id)/.test(String(body.text))
+      /^(I've forgotten|Slack doesn't know the user id|Slack won't show me the user)/.test(
+        String(body.text),
+      )
     ) {
       throw new Error("slack is busy");
     }
@@ -413,6 +417,41 @@ describe("a person's export and forget (NIC-1698)", () => {
     );
     expect(none).not.toContain("check the id");
     expect(none).not.toContain("doesn't know");
+  });
+
+  it("doesn't tell the admin to try again when the export's unknown or not-visible notice fails (NIC-1841)", async () => {
+    for (const [unknownCode, notice] of [
+      ["user_not_found", unknownPersonText("U0GONE")],
+      ["user_not_visible", notVisiblePersonText("U0GONE")],
+    ] as const) {
+      vi.mocked(console.error).mockClear();
+      const { all, calls, statements } = personDeps({
+        unknown: true,
+        unknownCode,
+        failSummary: true,
+      });
+      await expect(
+        createExportHandler(all)(event(person("person-export", "U0ADMIN", "U0GONE"))),
+      ).resolves.toEqual(["failed"]);
+      expect(statements).toEqual([]);
+      const posted = calls.filter((c) => c.method === "chat.postMessage");
+      expect(posted).toHaveLength(1);
+      expect(posted[0]?.body.text).toBe(notice);
+      expect(vi.mocked(console.error).mock.calls.at(-1)).toEqual([
+        "coworker: couldn't tell the admin why nothing was exported",
+        { by: "U0ADMIN", subject: "U0GONE", error: expect.any(String) },
+      ]);
+    }
+  });
+
+  it("fails an export on any other Slack error, reading nothing, and says to try again", async () => {
+    const { all, calls, statements } = personDeps({ unknown: true, unknownCode: "ratelimited" });
+    await expect(
+      createExportHandler(all)(event(person("person-export", "U0ADMIN", "U0GONE"))),
+    ).resolves.toEqual(["failed"]);
+    expect(statements).toEqual([]);
+    const posted = calls.filter((c) => c.method === "chat.postMessage");
+    expect(posted.map((c) => c.body.text)).toEqual([PERSON_EXPORT_FAILED_TEXT]);
   });
 
   it("still fails a forget on any other Slack error, changing nothing", async () => {
