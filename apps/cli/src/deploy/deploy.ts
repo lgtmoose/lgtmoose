@@ -393,7 +393,8 @@ function databasesPhrase(withData: boolean, withCoworker: boolean): string | und
 /**
  * Whether a stack may still hold the template an earlier `destroy --purge` switched it to: it was
  * updated or deleted since it was created, and CloudFormation can't update it now, so destroy
- * can't switch it back. A stack whose create failed was never switched (NIC-1793).
+ * can't switch it back. A stack whose create failed was never switched, but once a delete has
+ * failed on it too, its status no longer shows that, so it is hedged as well (NIC-1793).
  */
 function mayHoldPurgeTemplate(status: string): boolean {
   return !isUpdatable(status) && (status.startsWith("UPDATE_") || status.startsWith("DELETE_"));
