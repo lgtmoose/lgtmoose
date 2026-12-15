@@ -193,7 +193,10 @@ export const CONTROL_STEP_TIMEOUT = Duration.minutes(30);
  * (pulling the image, starting the container).
  */
 export const TASK_HEARTBEAT = Duration.minutes(5);
-/** The model's own limit on one batch, which the control task passes to the sandbox. */
+/**
+ * The model's own limit on one batch, which the control task passes to the sandbox. Keep it below
+ * the egress proxy's 30-minute cap on a tunnel (`DEFAULT_MAX_CONNECTION_MS`).
+ */
 export const BATCH_TIMEOUT = Duration.minutes(20);
 /** Image pull, checkout download and extraction on top of the model's limit. */
 const SANDBOX_OVERHEAD = Duration.minutes(10);
