@@ -223,6 +223,17 @@ interface ListedReview {
   user?: { login?: string; type?: string } | null;
 }
 
+/** A review comment as `GET /pulls/{n}/comments` lists it (the fields read here). */
+interface ListedReviewComment {
+  id: number;
+  pull_request_review_id?: number | null;
+  path: string;
+  side?: string | null;
+  line?: number | null;
+  original_side?: string | null;
+  original_line?: number | null;
+}
+
 /** Posts to GitHub with an installation token. */
 export class GitHubPoster implements Poster {
   constructor(
@@ -290,29 +301,29 @@ export class GitHubPoster implements Poster {
       id: review.id,
       movedToBody: posted !== payload,
       payload: posted,
-      commentIds: await this.commentIds(`${path}/${review.id}/comments`, posted),
+      commentIds: await this.commentIds(pull, review.id, posted),
     };
   }
 
   /**
    * The review's comment IDs, matched to the payload's comments by place (path, side, line), in
-   * order. The original line and side are the posted commit's, which is what the payload gave;
-   * the current ones are GitHub's move of them to the PR's head (none once outdated), used only
-   * when there's no original. The review is already posted: if they can't be read, they're left
-   * undefined.
+   * order. They're read from the PR's review comments, kept to this review's: the review's own
+   * comments endpoint gives no line or side, only a diff position (NIC-1814). The original line
+   * and side are the posted commit's, which is what the payload gave; the current ones are
+   * GitHub's move of them to the PR's head (none once outdated), used only when there's no
+   * original. The review is already posted: if they can't be read, they're left undefined.
    */
-  private async commentIds(path: string, payload: ReviewPayload): Promise<(number | undefined)[]> {
+  private async commentIds(
+    pull: PullRef,
+    reviewId: number,
+    payload: ReviewPayload,
+  ): Promise<(number | undefined)[]> {
     if (payload.comments.length === 0) return [];
-    let listed: {
-      id: number;
-      path: string;
-      side?: string | null;
-      line?: number | null;
-      original_side?: string | null;
-      original_line?: number | null;
-    }[];
+    let listed: ListedReviewComment[];
     try {
-      listed = await this.github.list(path);
+      listed = (
+        await this.github.list<ListedReviewComment>(`${repoPath(pull)}/pulls/${pull.pull}/comments`)
+      ).filter((item) => item.pull_request_review_id === reviewId);
     } catch {
       return payload.comments.map(() => undefined);
     }
