@@ -409,7 +409,7 @@ describe("a person's export and forget (NIC-1698)", () => {
     const none = forgetText("U0GONE", { ...kept, toolCallsDeleted: 0 }, "not-visible");
     expect(none).toContain("Slack won't show me the user U0GONE");
     expect(none).toContain(
-      "so nothing changed: nothing is kept under the id, as they may never have used me, or an earlier forget deleted them",
+      "so nothing changed: they may never have used me, or an earlier forget deleted them",
     );
     expect(none).not.toContain("check the id");
     expect(none).not.toContain("doesn't know");

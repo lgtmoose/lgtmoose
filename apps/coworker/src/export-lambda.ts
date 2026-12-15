@@ -302,7 +302,9 @@ export type ForgetLookup = "email" | "no-email" | "unknown" | "not-visible";
 
 /**
  * What the admin is told after `/coworker forget` (NIC-1698). For a user id Slack doesn't know
- * that matched nothing, it says nothing was kept under the id, rather than that it forgot them.
+ * that matched nothing, it says nothing was kept under the id, rather than that it forgot them. A
+ * user Slack won't show (`not-visible`, NIC-1805) is also named by id, with its own wording: it
+ * says Slack won't show them, and never asks the admin to check the id.
  */
 export function forgetText(
   subject: string,
@@ -330,7 +332,7 @@ export function forgetText(
   const matched =
     result.toolCallsDeleted > 0 || result.spendRowsBlanked > 0 || result.privacyNoticeDeleted;
   if (lookup === "not-visible" && !matched) {
-    return `Slack won't show me the user ${subject}, and I found no tool calls, spend rows or privacy notice under the id, so nothing changed: nothing is kept under the id, as they may never have used me, or an earlier forget deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches or a pause: if this id made any, they still name it.`;
+    return `Slack won't show me the user ${subject}, and I found no tool calls, spend rows or privacy notice under the id, so nothing changed: they may never have used me, or an earlier forget deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches or a pause: if this id made any, they still name it.`;
   }
   if (lookup === "unknown") {
     if (!matched) {
