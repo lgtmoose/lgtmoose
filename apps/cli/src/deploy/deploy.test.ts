@@ -1193,7 +1193,7 @@ describe("lgtmoose destroy", () => {
       expect(result.stderr).not.toContain("function logs");
     });
 
-    it("warns that deleting the left stack by hand deletes its function logs while restoreFromSnapshot is set (NIC-1834)", async () => {
+    it("asks for restore step 1 before both ways out of the coworker-off refusal (NIC-1834, NIC-1838)", async () => {
       const config = {
         ...bedrockConfig,
         coworker: { enabled: false, restoreFromSnapshot: "coworker-before-incident" },

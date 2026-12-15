@@ -373,8 +373,9 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   // that needs the stack in the app: one left from before `coworker.enabled` was turned off isn't.
   const coworker = await stacks.describe(STACK_NAMES.coworker);
   if (coworker !== undefined && !config.coworker.enabled) {
-    // Deleting the stack by hand deletes the function logs too, as destroy says before its prompt
-    // (NIC-1810, NIC-1834), so the restore line comes before both ways out.
+    // Deleting the stack by hand loses what step 1 of the restore runbook saves, as turning the
+    // coworker back on and destroying does (NIC-1810, NIC-1834), so the line comes before both ways
+    // out. It is printed here even for a stack with no database: its ids aren't read yet.
     // This refusal needs the coworker off, and a deploy with it off restores nothing.
     const stepOne =
       config.coworker.restoreFromSnapshot === undefined
