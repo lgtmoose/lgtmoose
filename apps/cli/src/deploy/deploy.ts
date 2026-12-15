@@ -433,8 +433,11 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
         `${CLI} destroy again. Or, instead of turning it back on, delete ${STACK_NAMES.coworker} yourself, ` +
         `after turning off its database's deletion protection, or the delete fails. Once deleted, ` +
         `the stack keeps its database, if it has one, as a final snapshot, with the secret that ` +
-        `unlocks it, until you delete them in the RDS console's Snapshots and Secrets Manager. ` +
-        `Nothing was deleted.`,
+        `unlocks it, until you delete them in the RDS console's Snapshots and Secrets Manager, ` +
+        // A --purge that failed and couldn't switch the stack back leaves it set to delete its
+        // database and secret, as destroy's end and docs/coworker-privacy.md say (NIC-1851).
+        `unless an earlier ${CLI} destroy --purge that failed left the stack set to delete its ` +
+        `data: then it keeps neither. Nothing was deleted.`,
     );
   }
   const coworkerDatabaseIds =
