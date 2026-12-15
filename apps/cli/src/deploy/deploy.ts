@@ -394,16 +394,11 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     kept = `${databases} ${withCoworker ? "are kept as final snapshots" : "is kept as a final snapshot"}, and the artifact bucket is kept.`;
   }
   deps.out(`This deletes the LGTMoose stacks in ${config.region}. ${kept}\n`);
-  let confirmMessage = "Delete the stacks?";
-  if (flags.purge) {
-    // A restore's copies stay, so --purge doesn't ask to delete "everything" then (NIC-1825).
-    confirmMessage = restoreCopiesMayExist
-      ? "Delete the stacks and all their data?"
-      : "Delete everything, including all review data?";
-  }
   if (!flags.yes) {
+    // --purge doesn't delete everything: the GitHub App, its secrets and a restore's copies stay,
+    // and a stack CloudFormation can't update keeps its data (NIC-1825, NIC-1827).
     const go = await deps.prompter.confirm({
-      message: confirmMessage,
+      message: flags.purge ? "Delete the stacks and their data?" : "Delete the stacks?",
       default: false,
     });
     if (!go) return "Nothing was deleted.\n";

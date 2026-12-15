@@ -978,7 +978,7 @@ describe("lgtmoose destroy", () => {
         expect(shownBeforeAsking).toContain(
           "A restore's copies of the coworker's database are kept",
         );
-        expect(asked).toBe("Delete the stacks and all their data?");
+        expect(asked).toBe("Delete the stacks and their data?");
       }
       let askedPlain = "";
       const plain = harness({
@@ -991,7 +991,7 @@ describe("lgtmoose destroy", () => {
         },
       });
       await run(runDestroy, ["--purge"], plain);
-      expect(askedPlain).toBe("Delete everything, including all review data?");
+      expect(askedPlain).toBe("Delete the stacks and their data?");
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
