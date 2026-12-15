@@ -950,7 +950,7 @@ describe("lgtmoose destroy", () => {
       expect(prompted(plain.all)).not.toContain("A restore's copies");
     });
 
-    it("prints a restore's copies before asking, when the --purge prompt is declined (NIC-1825)", async () => {
+    it('prints a restore\'s copies before asking, and asks "Delete the stacks and their data?" (NIC-1825, NIC-1827)', async () => {
       const withKey = (enabled: boolean) => ({
         ...bedrockConfig,
         coworker: { ...coworker, enabled, restoreFromSnapshot: "coworker-before-incident" },
@@ -978,7 +978,7 @@ describe("lgtmoose destroy", () => {
         expect(shownBeforeAsking).toContain(
           "A restore's copies of the coworker's database are kept",
         );
-        expect(asked).toBe("Delete the stacks and all their data?");
+        expect(asked).toBe("Delete the stacks and their data?");
       }
       let askedPlain = "";
       const plain = harness({
@@ -991,7 +991,7 @@ describe("lgtmoose destroy", () => {
         },
       });
       await run(runDestroy, ["--purge"], plain);
-      expect(askedPlain).toBe("Delete everything, including all review data?");
+      expect(askedPlain).toBe("Delete the stacks and their data?");
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
