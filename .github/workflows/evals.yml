@@ -156,5 +156,5 @@ jobs:
       - name: Fail when recall dropped or the evals couldn't run
         if: env.HAS_CREDENTIAL == 'true' && steps.run.outputs.code != '0'
         run: |
-          echo "The evals exited with ${{ steps.run.outputs.code }}: 1 means recall fell below the baseline or the learning gate failed, 2 that some fixture runs (or every learning scenario) failed (see the report) so nothing was compared."
+          echo "The evals exited with ${{ steps.run.outputs.code }}: 1 means recall fell below the baseline, the learning gate failed, a recheck closed a finding that still holds, or a verification plan had an off-topic step, 2 that some fixture runs (or every learning scenario) failed (see the report) so nothing was compared."
           exit 1

@@ -125,4 +125,23 @@ describe("the verification plan scenarios", () => {
     );
     expect(score.offTopic).toEqual(["Restart the server"]);
   });
+
+  it("reads a generic step under its scenario's goal", () => {
+    const score = scorePlan(
+      { name: "x", changed: ["total"], unrelated: ["profile"] },
+      {
+        scenarios: [
+          {
+            goal: "The cart total rounds to cents",
+            steps: ["Confirm the return value.", "Open the profile page."],
+            expected: "e",
+          },
+          { goal: "The server restarts", steps: ["Confirm the return value."], expected: "e" },
+        ],
+      },
+    );
+    // On topic under the totals goal; off topic when the goal is off topic too, or the step
+    // names behaviour the PR left alone.
+    expect(score.offTopic).toEqual(["Open the profile page.", "Confirm the return value."]);
+  });
 });
