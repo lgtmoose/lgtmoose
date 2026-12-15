@@ -889,6 +889,16 @@ describe("lgtmoose destroy", () => {
     expect(plain.all).not.toContain("may not be kept");
   });
 
+  it("doesn't hedge a Data stack whose first create failed (NIC-1793)", async () => {
+    for (const dataStatus of ["ROLLBACK_FAILED", "CREATE_FAILED"]) {
+      const result = await run(runDestroy, ["--yes"], harness({ dataStatus }));
+      expect(result.exitCode).toBe(0);
+      expect(result.all).toContain("Kept:\n  final snapshot of database lgtmoose-db-1");
+      expect(result.all).not.toContain("May be kept");
+      expect(result.all).not.toContain("may not be kept");
+    }
+  });
+
   it("names nothing before the prompt when the Data stack is already gone (NIC-1793)", async () => {
     for (const args of [["--yes"], ["--purge", "--yes"]]) {
       const h = harness({ dataStatus: "" });

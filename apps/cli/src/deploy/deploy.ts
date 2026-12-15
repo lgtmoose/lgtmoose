@@ -390,6 +390,15 @@ function databasesPhrase(withData: boolean, withCoworker: boolean): string | und
   return undefined;
 }
 
+/**
+ * Whether a stack may still hold the template an earlier `destroy --purge` switched it to: it was
+ * updated or deleted since it was created, and CloudFormation can't update it now, so destroy
+ * can't switch it back. A stack whose create failed was never switched (NIC-1793).
+ */
+function mayHoldPurgeTemplate(status: string): boolean {
+  return !isUpdatable(status) && (status.startsWith("UPDATE_") || status.startsWith("DELETE_"));
+}
+
 /** "a", "a and b", "a, b and c"; "" for none. */
 function joinList(items: readonly string[]): string {
   if (items.length <= 1) return items[0] ?? "";
@@ -502,7 +511,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     // An earlier --purge that failed can leave a stack set to delete its data, and destroy can only
     // switch a stack back while CloudFormation can update it (NIC-1793).
     for (const target of purgeTargets) {
-      if (isUpdatable(target.status)) continue;
+      if (!mayHoldPurgeTemplate(target.status)) continue;
       kept +=
         ` ${target.stack} is ${target.status}: if an earlier ${CLI} destroy --purge set it to ` +
         `delete its data, its database${target.stack === STACK_NAMES.data ? ", secret and artifact bucket" : " and secret"} may not be kept.`;
@@ -676,7 +685,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   // A Data stack CloudFormation couldn't update at the start may still hold an earlier failed
   // --purge's template, which deletes its data with no snapshot, so its lines are hedged, as the
   // coworker's are (NIC-1793).
-  const dataMayBeGone = data !== undefined && !isUpdatable(data.status);
+  const dataMayBeGone = data !== undefined && mayHoldPurgeTemplate(data.status);
   if (!dataMayBeGone) keptLines.push(...dataLines);
   // Destroy can't tell what a stack it didn't switch kept: an earlier run may have deleted the
   // database already, or switched the stack to delete its data. So it only says where to look.
