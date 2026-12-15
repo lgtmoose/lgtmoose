@@ -194,7 +194,7 @@ export const providerModelsSchema = z
   .partialRecord(z.enum(TIERS), modelName)
   .optional()
   .describe(
-    "Model per tier (fast, standard, deep). Tiers left out use the harness default: haiku, sonnet and opus for Claude Code and the Agent SDK, the CLI's own model for Codex and Cursor.",
+    "Model per tier (fast, standard, deep). Tiers left out use the harness default: haiku, sonnet and opus for Claude Code and the Agent SDK, the CLI's own model for Codex and Cursor. If you set `fast` to a model with effort support, see `effort`.",
   );
 
 /**
@@ -218,7 +218,7 @@ export const providerEffortSchema = z
   .partialRecord(z.enum(TIERS), z.enum(EFFORT_LEVELS))
   .optional()
   .describe(
-    "Claude Code's --effort per tier (fast, standard, deep): low, medium, high, xhigh or max. Tiers left out use low, high and xhigh. Claude Code skips it for a model without effort support. Claude Code and the Agent SDK honor it; Codex and Grok Build ignore it.",
+    "Claude Code's --effort per tier (fast, standard, deep): low, medium, high, xhigh or max. Tiers left out use low, high and xhigh. Claude Code skips it for a model without effort support. Claude Code and the Agent SDK honor it; Codex and Grok Build ignore it. The fast tier runs recheck, the reply judge, the ticket checker, named checks, verify-plan, the explainer, the walkthrough and the bootstrapper. Its default model, `haiku` (Haiku 4.5 today), has no effort support, so low changes nothing there. If you set `models.fast` to a model that has effort, such as `sonnet`, consider raising `fast` to `medium`: at low effort, recheck may close findings that weren't fixed.",
   );
 
 const providerSchema = z
