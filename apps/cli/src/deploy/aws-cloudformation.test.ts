@@ -104,6 +104,40 @@ describe("physicalIds", () => {
   });
 });
 
+describe("logicalIds", () => {
+  it("returns the logical ids of one type that aren't deleted or being deleted (NIC-1860)", async () => {
+    const lookup = cloudFormationLookup(
+      {
+        send: () =>
+          Promise.resolve({
+            StackResourceSummaries: [
+              {
+                ResourceType: "AWS::RDS::DBInstance",
+                LogicalResourceId: "RestoredDatabasef0ede82a0A1B2C3D",
+                ResourceStatus: "UPDATE_COMPLETE",
+              },
+              {
+                ResourceType: "AWS::RDS::DBInstance",
+                LogicalResourceId: "DatabaseB269D8BB",
+                ResourceStatus: "DELETE_COMPLETE",
+              },
+              {
+                ResourceType: "AWS::RDS::DBInstance",
+                LogicalResourceId: "DatabaseOld",
+                ResourceStatus: "DELETE_FAILED",
+              },
+              { ResourceType: "AWS::S3::Bucket", LogicalResourceId: "Bucket" },
+            ],
+          }),
+      },
+      "us-east-1",
+    );
+    await expect(lookup.logicalIds("Lgtmoose-Coworker", "AWS::RDS::DBInstance")).resolves.toEqual([
+      "RestoredDatabasef0ede82a0A1B2C3D",
+    ]);
+  });
+});
+
 describe("isUpdatable", () => {
   it("accepts only stacks that finished and still have resources", () => {
     for (const status of ["CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"]) {

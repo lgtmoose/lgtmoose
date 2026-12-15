@@ -80,6 +80,7 @@ function fakeDeps(options: {
       }),
     stacks: () => ({
       physicalIds: async () => [],
+      logicalIds: async () => [],
       describe: async (name) =>
         name === STACK_NAMES.data && options.deployed !== false
           ? {

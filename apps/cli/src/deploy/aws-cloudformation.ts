@@ -26,6 +26,11 @@ export interface StackLookup {
     resourceType: string,
     options?: { includeDeleted?: boolean },
   ): Promise<string[]>;
+  /**
+   * Logical ids of the stack's resources of one type that aren't deleted or being deleted
+   * (DELETE_*), as the coworker's restore guard reads them (NIC-1860).
+   */
+  logicalIds(stackName: string, resourceType: string): Promise<string[]>;
 }
 
 export interface CloudFormationSender {
@@ -40,6 +45,7 @@ export interface CloudFormationSender {
     StackResourceSummaries?:
       | {
           ResourceType?: string | undefined;
+          LogicalResourceId?: string | undefined;
           PhysicalResourceId?: string | undefined;
           ResourceStatus?: string | undefined;
         }[]
@@ -68,38 +74,58 @@ export function cloudFormationLookup(client: CloudFormationSender, region: strin
       }
     },
     async physicalIds(stackName, resourceType, options) {
-      // ListStackResources pages; DescribeStackResources stops at 100 resources, and the
-      // coworker's stack has more.
       const ids: string[] = [];
-      try {
-        let token: string | undefined;
-        do {
-          const output = await client.send(
-            new ListStackResourcesCommand({ StackName: stackName, NextToken: token }),
-          );
-          for (const resource of output.StackResourceSummaries ?? []) {
-            // One the stack already deleted is gone, and listed only when asked for. One that failed
-            // to delete is still there. One
-            // whose create failed before it existed can have an empty id, which no service accepts
-            // (NIC-1792); one that failed after it existed has its id, and is still there.
-            if (
-              resource.ResourceType === resourceType &&
-              (options?.includeDeleted === true || resource.ResourceStatus !== "DELETE_COMPLETE") &&
-              resource.PhysicalResourceId !== undefined &&
-              resource.PhysicalResourceId !== ""
-            ) {
-              ids.push(resource.PhysicalResourceId);
-            }
-          }
-          token = output.NextToken;
-        } while (token !== undefined);
-        return ids;
-      } catch (error) {
-        if (error instanceof Error && /does not exist/.test(error.message)) return [];
-        throw awsError("CloudFormation", region, stackName, error);
+      for (const resource of await listResources(stackName)) {
+        // One the stack already deleted is gone, and listed only when asked for. One that failed
+        // to delete is still there. One whose create failed before it existed can have an empty
+        // id, which no service accepts (NIC-1792); one that failed after it existed has its id,
+        // and is still there.
+        if (
+          resource.ResourceType === resourceType &&
+          (options?.includeDeleted === true || resource.ResourceStatus !== "DELETE_COMPLETE") &&
+          resource.PhysicalResourceId !== undefined &&
+          resource.PhysicalResourceId !== ""
+        ) {
+          ids.push(resource.PhysicalResourceId);
+        }
       }
+      return ids;
+    },
+    async logicalIds(stackName, resourceType) {
+      const ids: string[] = [];
+      for (const resource of await listResources(stackName)) {
+        if (
+          resource.ResourceType === resourceType &&
+          resource.ResourceStatus?.startsWith("DELETE_") !== true &&
+          resource.LogicalResourceId !== undefined
+        ) {
+          ids.push(resource.LogicalResourceId);
+        }
+      }
+      return ids;
     },
   };
+
+  /** Every resource the stack lists, or none for a missing stack. */
+  async function listResources(stackName: string) {
+    // ListStackResources pages; DescribeStackResources stops at 100 resources, and the
+    // coworker's stack has more.
+    const resources = [];
+    try {
+      let token: string | undefined;
+      do {
+        const output = await client.send(
+          new ListStackResourcesCommand({ StackName: stackName, NextToken: token }),
+        );
+        resources.push(...(output.StackResourceSummaries ?? []));
+        token = output.NextToken;
+      } while (token !== undefined);
+      return resources;
+    } catch (error) {
+      if (error instanceof Error && /does not exist/.test(error.message)) return [];
+      throw awsError("CloudFormation", region, stackName, error);
+    }
+  }
 }
 
 export function createStackLookup(region: string): StackLookup {

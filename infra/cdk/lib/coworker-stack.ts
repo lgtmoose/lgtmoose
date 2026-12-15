@@ -121,13 +121,17 @@ export const COWORKER_DATABASE_NAME = "coworker";
 /** Apart from the reviewer's VPC (10.0.0.0/16), so the two could be peered later. */
 export const COWORKER_VPC_CIDR = "10.1.0.0/16";
 
-/** The start of every restored database's construct id. The restore guard gets it as a property. */
+/**
+ * The start of every restored database's construct id. The restore guard gets it as a property.
+ * `lgtmoose destroy --purge` keeps a copy (apps/cli/src/deploy/restored-database.ts).
+ */
 export const RESTORED_DATABASE_PREFIX = "RestoredDatabase";
 
 /**
  * The construct id of a database restored from `snapshot`: a new one for each snapshot. The
  * restore guard gets the one `replaceRestoredDatabase` names as a property, so it never works
- * the id out itself.
+ * the id out itself. `lgtmoose destroy --purge` keeps a copy, to tell whether its redeploy would
+ * change the database (apps/cli/src/deploy/restored-database.ts); both tests pin the same id.
  */
 export function restoredDatabaseId(snapshot: string): string {
   return `${RESTORED_DATABASE_PREFIX}${createHash("sha256").update(snapshot).digest("hex").slice(0, 8)}`;
