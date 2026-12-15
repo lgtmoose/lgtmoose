@@ -1404,6 +1404,10 @@ describe("lgtmoose destroy", () => {
       expect(result.stderr).toContain(
         "Once deleted, the stack keeps its database, if it has one, as a final snapshot",
       ); // NIC-1824
+      // Unless a failed --purge left the stack set to delete its data (NIC-1851).
+      expect(result.stderr).toContain(
+        "Secrets Manager, unless an earlier pnpm lgtmoose destroy --purge that failed left the stack set to delete its data: then it keeps neither. Nothing was deleted.",
+      );
       expect(result.stderr).toContain("Nothing was deleted");
       expect(result.stderr).not.toContain("function logs");
     });
