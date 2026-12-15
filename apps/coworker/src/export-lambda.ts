@@ -183,7 +183,8 @@ export function createExportHandler(deps: ExportDeps) {
 /**
  * Runs `/coworker export` or `/coworker forget` for one person (NIC-1698). Never throws: a failure
  * is logged, and the admin is told when it can. A forget runs in one transaction, so a failure
- * before it commits changes nothing; a failed summary after it is only logged.
+ * before it commits changes nothing; a failed summary after it is only logged, as is a failed
+ * notice of why an export read nothing (NIC-1841).
  */
 async function personJob(
   call: SlackCall,
@@ -198,7 +199,11 @@ async function personJob(
     try {
       await call("chat.postMessage", { channel: request.userId, text });
     } catch (error) {
-      console.error("coworker: couldn't tell the admin why nothing was exported", errorText(error));
+      console.error("coworker: couldn't tell the admin why nothing was exported", {
+        by: request.userId,
+        subject: request.subject,
+        error: errorText(error),
+      });
     }
     return "failed";
   };

@@ -437,9 +437,10 @@ describe("a person's export and forget (NIC-1698)", () => {
       const posted = calls.filter((c) => c.method === "chat.postMessage");
       expect(posted).toHaveLength(1);
       expect(posted[0]?.body.text).toBe(notice);
-      expect(vi.mocked(console.error).mock.calls.at(-1)?.[0]).toBe(
+      expect(vi.mocked(console.error).mock.calls.at(-1)).toEqual([
         "coworker: couldn't tell the admin why nothing was exported",
-      );
+        { by: "U0ADMIN", subject: "U0GONE", error: expect.any(String) },
+      ]);
     }
   });
 
