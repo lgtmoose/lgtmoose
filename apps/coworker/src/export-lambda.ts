@@ -193,8 +193,8 @@ async function personJob(
   request: PersonRequest,
 ): Promise<ExportOutcome> {
   const forget = request.kind === "person-forget";
-  // Why an export read nothing. The same request fails the same way again, so a failed post of it must not reach the
-  // "try again" notice below (NIC-1841).
+  // Why an export read nothing. The same request fails the same way again, so a failed post of
+  // it must not reach the "try again" notice below (NIC-1841).
   const nothingExported = async (text: string): Promise<ExportOutcome> => {
     try {
       await call("chat.postMessage", { channel: request.userId, text });
