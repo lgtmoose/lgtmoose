@@ -134,7 +134,10 @@ export type Role = (typeof ROLES)[number];
 export const TIERS = ["fast", "standard", "deep"] as const;
 export type Tier = (typeof TIERS)[number];
 
-/** Claude Code's `--effort` levels, from least to most thinking. */
+/**
+ * Effort levels, from least to most thinking: Claude Code's `--effort`, which the Codex harness
+ * maps onto its reasoning effort.
+ */
 export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 
@@ -210,15 +213,16 @@ export const providerThinkingTokensSchema = z
   );
 
 /**
- * Claude Code's `--effort` per tier, overriding `DEFAULT_TIER_EFFORT`. The CLI drops it for a
- * model without effort support and lowers a level the model doesn't have. Codex and Grok Build
- * ignore it.
+ * Effort per tier. Claude Code takes it as `--effort`, overriding `DEFAULT_TIER_EFFORT`, and
+ * drops it for a model without effort support and lowers a level the model doesn't have. Codex
+ * takes it as `model_reasoning_effort` (the harness's `CODEX_EFFORT_LEVELS`), overriding its own
+ * defaults. Grok Build ignores it.
  */
 export const providerEffortSchema = z
   .partialRecord(z.enum(TIERS), z.enum(EFFORT_LEVELS))
   .optional()
   .describe(
-    "Claude Code's --effort per tier (fast, standard, deep): low, medium, high, xhigh or max. Tiers left out use low, high and xhigh. Claude Code skips it for a model without effort support. Claude Code and the Agent SDK honor it; Codex and Grok Build ignore it. The fast tier runs recheck, the reply judge, the ticket checker, named checks, verify-plan, the explainer, the walkthrough and the bootstrapper. Its default model, `haiku` (Haiku 4.5 today), has no effort support, so low changes nothing there. If you set `models.fast` to a model that has effort, such as `sonnet`, consider raising `fast` to `medium`: at low effort, recheck may close findings that weren't fixed.",
+    "Effort per tier (fast, standard, deep): low, medium, high, xhigh or max. Claude Code and the Agent SDK pass it as --effort; tiers left out use low, high and xhigh, and Claude Code skips it for a model without effort support. Codex passes it as its reasoning effort, running xhigh and max as high; tiers left out use low, medium and high. Grok Build ignores it. The fast tier runs recheck, the reply judge, the ticket checker, named checks, verify-plan, the explainer, the walkthrough and the bootstrapper. On Claude Code its default model, `haiku` (Haiku 4.5 today), has no effort support, so low changes nothing there. Codex's default model does use it, so on Codex the fast tier runs at low unless you raise it. If the fast tier runs a model that has effort, such as `sonnet` or Codex's default, consider raising `fast` to `medium`: at low effort, recheck may close findings that weren't fixed.",
   );
 
 const providerSchema = z
@@ -1366,7 +1370,7 @@ export function resolveRoles(config: DeployConfig): Record<Role, ProviderConfig>
   ) as Record<Role, ProviderConfig>;
 }
 
-/** The sandbox variable that sets each tier's `--effort`, read by apps/sandbox `readSandboxEnv`. */
+/** The sandbox variable that sets each tier's effort, read by apps/sandbox `readSandboxEnv`. */
 export const EFFORT_ENV: Readonly<Record<Tier, string>> = {
   fast: "LGTMOOSE_FAST_EFFORT",
   standard: "LGTMOOSE_EFFORT",

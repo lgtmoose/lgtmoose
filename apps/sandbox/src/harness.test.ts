@@ -5,8 +5,8 @@ import type * as HarnessModule from "@lgtmoose/harness";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildHarness, withTuning } from "./harness.js";
 
-// The harnesses keep their options private, so this records what each Claude harness was built
-// with and still builds the real one.
+// The harnesses keep their options private, so this records what each harness that takes effort
+// was built with and still builds the real one.
 const built = vi.hoisted(() => [] as { id: string; options: { effort?: unknown } }[]);
 vi.mock("@lgtmoose/harness", async (importOriginal) => {
   const real = await importOriginal<typeof HarnessModule>();
@@ -22,7 +22,13 @@ vi.mock("@lgtmoose/harness", async (importOriginal) => {
       built.push({ id: this.id, options });
     }
   }
-  return { ...real, ClaudeCodeHarness, AgentSdkHarness };
+  class CodexHarness extends real.CodexHarness {
+    constructor(options: ConstructorParameters<typeof real.CodexHarness>[0]) {
+      super(options);
+      built.push({ id: this.id, options });
+    }
+  }
+  return { ...real, ClaudeCodeHarness, AgentSdkHarness, CodexHarness };
 });
 
 const transcripts: HarnessModule.TranscriptStore = { put: () => Promise.resolve() };
@@ -51,6 +57,20 @@ describe("buildHarness", () => {
     const result = buildHarness({ harness, effort }, {}, transcripts, noRefresh, tmpdir());
     expect(result.id).toBe(harness);
     expect(built).toEqual([{ id: harness, options: expect.objectContaining({ effort }) }]);
+  });
+
+  it("passes the provider's effort to codex (NIC-1853)", () => {
+    const effort = { fast: "medium" } as const;
+    const result = buildHarness({ harness: "codex", effort }, {}, transcripts, noRefresh, tmpdir());
+    expect(result.id).toBe("codex");
+    expect(built).toEqual([{ id: "codex", options: expect.objectContaining({ effort }) }]);
+  });
+
+  it("builds codex without effort when the provider sets none", () => {
+    buildHarness({ harness: "codex" }, {}, transcripts, noRefresh, tmpdir());
+    expect(built).toEqual([
+      { id: "codex", options: expect.not.objectContaining({ effort: expect.anything() }) },
+    ]);
   });
 });
 

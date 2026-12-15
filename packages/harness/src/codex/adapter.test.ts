@@ -13,6 +13,9 @@ import { codexTurn, FakeCodex, type FakeCodexResponse } from "../testing/fake-co
 import { MemoryTranscriptStore } from "../transcript.js";
 import {
   CODEX_DISABLED_FEATURES,
+  CODEX_EFFORT_LEVELS,
+  CODEX_REASONING_EFFORT,
+  codexReasoningEffort,
   CodexHarness,
   codexArgs,
   type CodexHarnessOptions,
@@ -147,6 +150,16 @@ describe("CodexHarness", () => {
     expect(result.usage).toEqual({ inputTokens: 60, outputTokens: 20, cacheReadTokens: 40 });
     expect(result.transcriptKey).toBe("transcripts/run-1/1.jsonl");
     expect(store.objects.get("transcripts/run-1/1.jsonl")).toContain("turn.completed");
+  });
+
+  it("runs at the provider's effort for the tier (NIC-1853)", async () => {
+    const harness = await harnessFor([{ lines: codexTurn(ANSWER), lastMessage: ANSWER }], {
+      effort: { fast: "medium" },
+    });
+    await run(harness, { tier: "fast" });
+    const [call] = (await fake?.calls()) ?? [];
+    expect(call?.argv).toContain('model_reasoning_effort="medium"');
+    expect(call?.argv).not.toContain('model_reasoning_effort="low"');
   });
 
   it("runs codex exec read-only with the prompt on stdin and only its own credential", async () => {
@@ -448,6 +461,33 @@ describe("CodexHarness", () => {
       expect(error.kind).toBe("invalid_output");
       expect(error.authHandBackError).toEqual(new Error("broker unavailable"));
     });
+  });
+});
+
+describe("codexReasoningEffort (NIC-1853)", () => {
+  it("keeps low, medium and high per tier when the provider sets no effort", () => {
+    expect(CODEX_REASONING_EFFORT).toEqual({ fast: "low", standard: "medium", deep: "high" });
+    for (const tier of ["fast", "standard", "deep"] as const) {
+      expect(codexReasoningEffort(tier, undefined)).toBe(CODEX_REASONING_EFFORT[tier]);
+      expect(codexReasoningEffort(tier, {})).toBe(CODEX_REASONING_EFFORT[tier]);
+    }
+  });
+
+  it("maps the provider's level for the tier onto Codex's, capped at high", () => {
+    expect(CODEX_EFFORT_LEVELS).toEqual({
+      low: "low",
+      medium: "medium",
+      high: "high",
+      xhigh: "high",
+      max: "high",
+    });
+    expect(codexReasoningEffort("fast", { fast: "medium" })).toBe("medium");
+    expect(codexReasoningEffort("fast", { fast: "max" })).toBe("high");
+    expect(codexReasoningEffort("deep", { deep: "low" })).toBe("low");
+  });
+
+  it("uses the default for a tier the provider leaves out", () => {
+    expect(codexReasoningEffort("standard", { fast: "high" })).toBe("medium");
   });
 });
 

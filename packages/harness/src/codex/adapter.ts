@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import type { EffortLevel } from "@lgtmoose/config";
 import {
   HarnessError,
   fullPrompt,
@@ -46,14 +47,40 @@ export interface CodexHarnessOptions {
   killGraceMs?: number;
   /** Parent of each run's temporary home directory. Defaults to the OS temp directory. */
   tmpRoot?: string;
+  /**
+   * Effort per tier, from the provider's `effort`, mapped by `CODEX_EFFORT_LEVELS`. A tier left
+   * out uses `CODEX_REASONING_EFFORT`.
+   */
+  effort?: Partial<Record<ModelTier, EffortLevel>>;
 }
 
-/** Reasoning effort per tier (Codex's `model_reasoning_effort`). */
+/** Reasoning effort per tier (Codex's `model_reasoning_effort`) when the provider sets none. */
 export const CODEX_REASONING_EFFORT: Readonly<Record<ModelTier, string>> = {
   fast: "low",
   standard: "medium",
   deep: "high",
 };
+
+/**
+ * A provider's effort level as Codex's `model_reasoning_effort`. Not every Codex model takes
+ * `xhigh`, and Codex has no `max`, so both run at `high`.
+ */
+export const CODEX_EFFORT_LEVELS: Readonly<Record<EffortLevel, string>> = {
+  low: "low",
+  medium: "medium",
+  high: "high",
+  xhigh: "high",
+  max: "high",
+};
+
+/** The run's reasoning effort: the provider's for the tier, else `CODEX_REASONING_EFFORT`. */
+export function codexReasoningEffort(
+  tier: ModelTier,
+  effort: Partial<Record<ModelTier, EffortLevel>> | undefined,
+): string {
+  const level = effort?.[tier];
+  return level === undefined ? CODEX_REASONING_EFFORT[tier] : CODEX_EFFORT_LEVELS[level];
+}
 
 /** Stop a run whose JSONL passes this size. */
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
@@ -241,7 +268,7 @@ export class CodexHarness implements Harness {
           command: this.options.binaryPath ?? "codex",
           args: codexArgs({
             ...(model === undefined ? {} : { model }),
-            reasoningEffort: CODEX_REASONING_EFFORT[tier],
+            reasoningEffort: codexReasoningEffort(tier, this.options.effort),
             ...(schema.strict === undefined ? {} : { outputSchemaPath: schemaPath }),
             lastMessagePath,
             ...(n > 1 && threadId !== undefined ? { resumeThreadId: threadId } : {}),

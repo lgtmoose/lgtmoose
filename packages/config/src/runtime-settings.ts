@@ -445,7 +445,7 @@ function providerSettingInfo(
     }
     case "effort":
       return {
-        description: `${providerId}'s Claude Code --effort for the ${tier} tier: low, medium, high, xhigh or max. Codex and Grok Build ignore it.`,
+        description: `${providerId}'s effort for the ${tier} tier: low, medium, high, xhigh or max. Claude Code takes it as --effort. Codex takes it as its reasoning effort, running xhigh and max as high; not set, it uses low, medium and high for fast, standard and deep. Grok Build ignores it.`,
         ...(claude ? { default: DEFAULT_TIER_EFFORT[tier] } : {}),
       };
     case "thinkingTokens":

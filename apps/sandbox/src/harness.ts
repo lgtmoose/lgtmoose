@@ -46,7 +46,7 @@ export function withTuning(
 
 /**
  * The harness for `env.harness`, running its CLI with `harnessVars` as its whole environment.
- * Claude Code and the Agent SDK get the provider's `env.effort`.
+ * Claude Code, the Agent SDK and Codex get the provider's `env.effort`.
  */
 export function buildHarness(
   env: Pick<SandboxEnv, "harness" | "effort">,
@@ -56,9 +56,11 @@ export function buildHarness(
   tmpRoot: string,
 ): Harness {
   const options = { transcripts, env: harnessVars, tmpRoot };
-  // Claude Code's and the Agent SDK's `--effort` per tier; the other harnesses have none.
+  // Effort per tier: Claude Code's `--effort`, Codex's reasoning effort. Grok Build has none.
   const effort = env.effort === undefined ? {} : { effort: env.effort };
-  if (env.harness === "codex") return new CodexHarness({ ...options, onAuthRefreshed });
+  if (env.harness === "codex") {
+    return new CodexHarness({ ...options, ...effort, onAuthRefreshed });
+  }
   if (env.harness === "grok-build") return new GrokBuildHarness(options);
   if (env.harness === "agent-sdk") {
     // The image's pinned claude (CLAUDE_CODE_VERSION), which the SDK version tracks.
