@@ -1035,6 +1035,8 @@ describe("lgtmoose destroy", () => {
         harness({ config: restoring, coworkerStatus: "UPDATE_COMPLETE" }),
       );
       expect(kept.all).toContain(hint);
+      // It names the instance, so the operator can tell destroy's snapshot from a restore's copies.
+      expect(kept.all).toContain("final snapshot of the coworker's database coworker-db-1");
       const purged = await run(
         runDestroy,
         ["--purge", "--yes"],
@@ -1132,7 +1134,9 @@ describe("lgtmoose destroy", () => {
       expect(result.stderr).toContain("coworker.enabled is off");
       expect(result.stderr).toContain("after turning off its database's deletion protection");
       // Deleting it by hand keeps the database's final snapshot, which destroy can't name later.
-      expect(result.stderr).toContain("it then keeps the database as a final snapshot"); // NIC-1824
+      expect(result.stderr).toContain(
+        "it then keeps its database, if it has one, as a final snapshot",
+      ); // NIC-1824
       expect(result.stderr).toContain("Nothing was deleted");
     });
   });
