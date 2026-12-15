@@ -852,13 +852,16 @@ describe("lgtmoose destroy", () => {
         const result = await run(runDestroy, args, h);
         expect(result.exitCode).toBe(0);
         expect(result.all).toContain(
-          "coworker.restoreFromSnapshot is still set, so the next deploy rebuilds the coworker's database from snapshot coworker-before-incident, back to the time its data is from: rows written after that time aren't in the new database, and the rows of people forgotten after it are back.",
+          "coworker.restoreFromSnapshot is still set, so the next deploy with the coworker on rebuilds the coworker's database from snapshot coworker-before-incident, back to the time the snapshot's data is from: rows written after that time aren't in it, and the rows of people forgotten since then are back, as are people removed from the people list since then.",
+        );
+        expect(result.all).toContain(
+          "The coworker's function logs are deleted whenever its stack is, so the forget and channel lines needed to redo the changes made since that time are gone unless someone saved them, and people list changes were never logged.",
         );
         expect(result.all).toContain(
           "It pauses the coworker until an admin runs /coworker resume.",
         );
         expect(result.all).toContain(
-          "For an empty database instead, remove restoreFromSnapshot and replaceRestoredDatabase before the next deploy.",
+          "Unless you mean to restore, remove restoreFromSnapshot and replaceRestoredDatabase before that deploy for an empty database. To restore, read After the restore in docs/coworker-restore.md for what the rebuild changes before anyone runs /coworker resume, and keep the snapshot while the key names it.",
         );
         expect(result.all).toContain(
           "deploy starts the reviewer again with a new, empty database.",
@@ -875,19 +878,34 @@ describe("lgtmoose destroy", () => {
       expect(result.exitCode).toBe(0);
       expect(result.all).toContain(`${STACK_NAMES.coworker} is DELETE_FAILED`);
       expect(result.all).toContain(
-        `the next deploy rebuilds the coworker's database from snapshot ${arn}, back to the time its data is from`,
+        `the next deploy with the coworker on rebuilds the coworker's database from snapshot ${arn}, back to the time the snapshot's data is from`,
       );
     });
 
-    it("doesn't mention a restore while the coworker is off", async () => {
+    it("gives the same restore note while the coworker is off with restoreFromSnapshot set (NIC-1807)", async () => {
       const off = {
         ...bedrockConfig,
         coworker: { ...coworker, enabled: false, restoreFromSnapshot: "coworker-before-incident" },
       };
-      const h = harness({ config: off });
-      const result = await run(runDestroy, ["--yes"], h);
-      expect(result.all).not.toContain("restoreFromSnapshot is still set");
-      expect(result.all).toContain("deploy starts again with a new, empty database.");
+      const on = {
+        ...bedrockConfig,
+        coworker: { ...coworker, restoreFromSnapshot: "coworker-before-incident" },
+      };
+      const offResult = await run(runDestroy, ["--yes"], harness({ config: off }));
+      const onResult = await run(
+        runDestroy,
+        ["--yes"],
+        harness({ config: on, coworkerStatus: "UPDATE_COMPLETE" }),
+      );
+      const note = (text: string) =>
+        text
+          .split("\n")
+          .find((line) => line.startsWith("coworker.restoreFromSnapshot is still set"));
+      expect(note(offResult.all)).toBeDefined();
+      expect(note(offResult.all)).toBe(note(onResult.all));
+      expect(offResult.all).toContain(
+        "deploy starts the reviewer again with a new, empty database.",
+      );
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
