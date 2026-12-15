@@ -355,6 +355,32 @@ describe("drizzleConversationStore", () => {
     expect(await pending()).toBe(true);
   });
 
+  it("lists our open and outdated findings on a PR, an unposted shadow one only in shadow mode (NIC-1817)", async () => {
+    const id = await pull(1817);
+    const open = await finding(id, 851);
+    const outdated = await finding(id, 852);
+    await db.update(findings).set({ status: "outdated" }).where(eq(findings.id, outdated));
+    await finding(id, 853, { status: "declined" });
+    await finding(id, 854, { source: "bot" });
+    await finding(await pull(1818), 855);
+    const [shadowRun] = await db
+      .insert(reviewRuns)
+      .values({ pullRequestId: id, headSha: "h", kind: "first", status: "succeeded", shadow: true })
+      .returning({ id: reviewRuns.id });
+    const shadow = await finding(id, 856);
+    await db
+      .update(findings)
+      .set({ runId: shadowRun?.id ?? null, githubCommentId: null })
+      .where(eq(findings.id, shadow));
+    const ids = async (mode: boolean) =>
+      ((await store.openFindings?.("Acme/Shop", 1817, mode)) ?? []).map((row) => row.id).sort();
+    expect(await ids(false)).toEqual([open, outdated].sort());
+    expect(await ids(true)).toEqual([open, outdated, shadow].sort());
+    expect((await store.openFindings?.("acme/shop", 1817, false))?.[0]).toMatchObject({
+      path: "src/a.ts",
+    });
+  });
+
   it("claims a PR's handle hint once, also on one the dispatcher hasn't seen (NIC-1119)", async () => {
     const claim = (repo: string, number: number, claimant = "c1") => {
       if (store.claimHandleHint === undefined) throw new Error("no claimHandleHint");

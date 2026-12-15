@@ -199,6 +199,12 @@ function fakeDeps(
             },
           }),
       findingByComment: async (_repo, _number, id) => findings.get(id),
+      openFindings: async (_repo, _number, shadow) => {
+        asked.push(`open findings${shadow ? " shadow" : ""}`);
+        return [...findings.values()].filter(
+          (row) => row.status === "open" || row.status === "outdated",
+        );
+      },
       findingsAt: async (_repo, _number, path, line) =>
         [...findings.values()].filter((row) => row.path === path && row.line === line),
       async decline(id) {
@@ -822,6 +828,127 @@ describe("handleConversation", () => {
     expect(pending?.text).not.toContain("abcdefgh1234");
     expect(reader.replies[0]?.body).toContain("pending");
     expect(reader.replies[0]?.body).toContain("secret value");
+  });
+
+  describe("a learning and the PR's open findings (NIC-1817)", () => {
+    const openOnPr = () =>
+      new Map([
+        [900, finding({ id: "f-1", path: "src/a.ts" })],
+        [901, finding({ id: "f-2", path: "docs/b.md" })],
+        [902, finding({ id: "f-3", path: "src/c.ts", status: "declined" })],
+        [903, finding({ id: "f-4", path: "src/d.ts", status: "outdated" })],
+        [904, finding({ id: "f-5", path: undefined, line: undefined })],
+      ]);
+
+    it("says an active learning doesn't close the open findings on paths it covers", async () => {
+      const findings = openOnPr();
+      const f = fakeDeps(from("maint", "@lgtmoose learn: [path src/**] Off by one is fine."), {
+        permissions: { maint: "write" },
+        findings,
+      });
+      await handleConversation(f.deps, job());
+      const body = f.replies[0]?.body ?? "";
+      expect(body).toContain("is active.");
+      expect(body).toContain(
+        ' This learning doesn\'t close the 2 open findings on paths it covers here: decline each in its thread with `@lgtmoose ignore`, or by ID with Decline on the dashboard or `lgtmoose findings ack <id> declined --reason "…"`.',
+      );
+      expect(f.asked).toContain("open findings");
+      // It closes nothing.
+      expect(f.declined).toEqual([]);
+      expect([...findings.values()].map((row) => row.status)).toEqual([
+        "open",
+        "open",
+        "declined",
+        "outdated",
+        "open",
+      ]);
+    });
+
+    it("counts every open finding for a repo-wide learning, one without a path too", async () => {
+      const f = fakeDeps(from("maint", "@lgtmoose learn: Off by one is fine."), {
+        permissions: { maint: "write" },
+        findings: openOnPr(),
+      });
+      await handleConversation(f.deps, job());
+      expect(f.replies[0]?.body).toContain("doesn't close the 4 open findings on paths it covers");
+    });
+
+    it("names the thread's finding when the learning covers it", async () => {
+      const f = fakeDeps(
+        from("maint", "@lgtmoose learn: [path src/**] Off by one is fine.", { threadRootId: 900 }),
+        { permissions: { maint: "write" }, findings: openOnPr() },
+      );
+      await handleConversation(f.deps, job({ kind: "review_comment", commentId: 950 }));
+      expect(f.replies[0]?.body).toContain(
+        ' This learning doesn\'t close this finding: decline it here with `@lgtmoose ignore`, or by ID with Decline on the dashboard or `lgtmoose findings ack f-1 declined --reason "…"`.',
+      );
+      expect(f.declined).toEqual([]);
+    });
+
+    it("counts the PR's findings in the thread of a finding the learning doesn't cover", async () => {
+      const f = fakeDeps(
+        from("maint", "@lgtmoose learn: [path src/**] Off by one is fine.", { threadRootId: 901 }),
+        { permissions: { maint: "write" }, findings: openOnPr() },
+      );
+      await handleConversation(f.deps, job({ kind: "review_comment", commentId: 950 }));
+      expect(f.replies[0]?.body).toContain(
+        "doesn't close the 2 open findings on paths it covers here: decline each in its thread",
+      );
+    });
+
+    it("says one open finding in the singular", async () => {
+      const f = fakeDeps(from("maint", "@lgtmoose learn: [path docs/**] Prose is fine."), {
+        permissions: { maint: "write" },
+        findings: openOnPr(),
+      });
+      await handleConversation(f.deps, job());
+      expect(f.replies[0]?.body).toContain(
+        "doesn't close the open finding on paths it covers here: decline it in its thread",
+      );
+    });
+
+    it("adds nothing for a pending learning, or when no open finding is covered", async () => {
+      const pending = fakeDeps(from("visitor", "@lgtmoose learn: Off by one is fine."), {
+        findings: openOnPr(),
+      });
+      await handleConversation(pending.deps, job());
+      expect(pending.replies[0]?.body).toContain("is pending");
+      expect(pending.replies[0]?.body).not.toContain("doesn't close");
+      expect(pending.asked).not.toContain("open findings");
+      const elsewhere = fakeDeps(from("maint", "@lgtmoose learn: [path lib/**] Fine."), {
+        permissions: { maint: "write" },
+        findings: openOnPr(),
+      });
+      await handleConversation(elsewhere.deps, job());
+      expect(elsewhere.replies[0]?.body).toMatch(/is active\.\n/);
+    });
+
+    it("logs the note with the reply in shadow mode, counting shadow findings", async () => {
+      const f = fakeDeps(from("maint", "@lgtmoose learn: [path src/**] Off by one is fine."), {
+        permissions: { maint: "write" },
+        findings: openOnPr(),
+        shadow: true,
+      });
+      await handleConversation(f.deps, job());
+      expect(f.replies).toEqual([]);
+      expect(f.asked).toContain("open findings shadow");
+      const logged = f.logs.find((log) => log.message === "shadow: command reply not posted");
+      expect(String(logged?.fields?.reply)).toContain("doesn't close the 2 open findings");
+    });
+
+    it("leaves the note off, logged, when the open findings can't be read", async () => {
+      const f = fakeDeps(from("maint", "@lgtmoose learn: Off by one is fine."), {
+        permissions: { maint: "write" },
+        findings: openOnPr(),
+      });
+      f.deps.store.openFindings = async () => {
+        throw new Error("connection reset");
+      };
+      await handleConversation(f.deps, job());
+      expect(f.replies[0]?.body).toMatch(/is active\.\n/);
+      expect(f.learnings.all()[0]?.status).toBe("active");
+      expect(f.logs.map((log) => log.message)).toContain("open findings not listed for a learning");
+    });
   });
 
   it("needs an org owner for an org-wide learning", async () => {

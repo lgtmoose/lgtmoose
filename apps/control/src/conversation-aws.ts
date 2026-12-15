@@ -367,6 +367,25 @@ export function drizzleConversationStore(
         return row === undefined ? undefined : toStored(row);
       });
     },
+    async openFindings(repo, number, shadow) {
+      return withTenant(db, tenantId, async (tx) => {
+        const rows = await tx
+          .select(findingColumns)
+          .from(findings)
+          .innerJoin(pullRequests, eq(findings.pullRequestId, pullRequests.id))
+          .where(
+            and(
+              eq(findings.tenantId, tenantId),
+              ofPull(repo, number),
+              eq(findings.source, "self"),
+              inArray(findings.status, ["open", "outdated"]),
+              // Out of shadow mode nobody can see an unposted shadow finding, to decline it.
+              ...(shadow ? [] : [not(unpostedShadow())]),
+            ),
+          );
+        return rows.map(toStored);
+      });
+    },
     unlinkedFindings: (repo, number) => unlinkedFindings(db, tenantId, { repo, number }),
     linkComments: (links) => linkFindingComments(db, tenantId, links),
     async findingsAt(repo, number, path, line) {
