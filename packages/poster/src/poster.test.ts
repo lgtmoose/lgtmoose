@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { CLOSED_CHECK_MARKER, annotationsFor, queuedCheckExternalId } from "./check-run.js";
 import { MAX_MARKER_LENGTH, SUMMARY_MARKER_ROOM } from "@lgtmoose/summary";
 import { GitHubClient, GitHubError } from "./github.js";
-import { GitHubPoster } from "./poster.js";
+import { GitHubPoster, changesRequestedBefore, dismissalMessage } from "./poster.js";
 import { buildReview, reviewMarkerComment } from "./review.js";
 import { ShadowPoster } from "./shadow.js";
 import { fakeCheckRunsApi, fakeFetch, fileDiff, finding } from "./testing/fixtures.js";
@@ -753,6 +753,72 @@ describe("GitHubPoster", () => {
     expect(await p.markersAt(PULL, "c9", "lgtmoose-run:")).toEqual([]);
   });
 
+  describe("dismissing our earlier request for changes (NIC-1744)", () => {
+    const ours = { login: "lgtmoose[bot]", type: "Bot" };
+    const NEW_URL = "https://github.com/acme/app/pull/7#pullrequestreview-9";
+    const reviewsOf = () => [
+      { id: 1, state: "CHANGES_REQUESTED", user: ours },
+      { id: 2, state: "APPROVED", user: ours },
+      { id: 3, state: "CHANGES_REQUESTED", user: { login: "dev", type: "User" } },
+      { id: 4, state: "CHANGES_REQUESTED", user: { login: "other[bot]", type: "Bot" } },
+      { id: 5, state: "CHANGES_REQUESTED", user: ours },
+      { id: 6, state: "COMMENTED", user: ours },
+      { id: 7, state: "CHANGES_REQUESTED", user: ours },
+      { id: 9, state: "COMMENTED", user: ours, html_url: NEW_URL },
+      // A newer run's review, posted after ours: it may stand, so it's left alone.
+      { id: 10, state: "CHANGES_REQUESTED", user: ours },
+    ];
+
+    it("picks ours that request changes before the new review, back to our last approval", () => {
+      expect(changesRequestedBefore(reviewsOf(), "lgtmoose[bot]", 9)).toEqual([5, 7]);
+      // Already dismissed: nothing older is touched again.
+      const dismissed = reviewsOf().map((review) =>
+        review.id === 7 ? { ...review, state: "DISMISSED" } : review,
+      );
+      expect(changesRequestedBefore(dismissed, "lgtmoose[bot]", 9)).toEqual([]);
+      // The new review isn't listed: nothing, since a later one may be a newer run's.
+      expect(changesRequestedBefore(reviewsOf(), "lgtmoose[bot]", 99)).toEqual([]);
+    });
+
+    it("dismisses each with a message that points to the new review", async () => {
+      const fake = fakeFetch([
+        { status: 200, body: reviewsOf() },
+        { status: 200, body: {} },
+        { status: 200, body: {} },
+      ]);
+      const github = new GitHubClient({ token: async () => TOKEN, fetch: fake.fetch });
+      const p = new GitHubPoster(github, { appSlug: async () => "lgtmoose" });
+      expect(await p.dismissChangesRequested(PULL, 9)).toEqual([5, 7]);
+      expect(fake.calls.slice(1).map((call) => [call.method, call.url, call.body])).toEqual(
+        [5, 7].map((id) => [
+          "PUT",
+          `https://api.github.com/repos/acme/app/pulls/7/reviews/${id}/dismissals`,
+          { message: dismissalMessage(NEW_URL), event: "DISMISS" },
+        ]),
+      );
+      expect(dismissalMessage(NEW_URL)).toBe(
+        `Superseded: LGTMoose's latest review (${NEW_URL}) has no open blocking findings, so it no longer requests changes.`,
+      );
+    });
+
+    it("throws when GitHub refuses one, for the caller to log", async () => {
+      const fake = fakeFetch([
+        { status: 200, body: reviewsOf() },
+        { status: 403, body: { message: "Resource not accessible by integration" } },
+      ]);
+      const github = new GitHubClient({ token: async () => TOKEN, fetch: fake.fetch });
+      const p = new GitHubPoster(github, { appSlug: async () => "lgtmoose" });
+      await expect(p.dismissChangesRequested(PULL, 9)).rejects.toThrow("HTTP 403");
+    });
+
+    it("dismisses nothing without the new review's ID or the App's slug", async () => {
+      const { poster: p, calls } = poster([]);
+      expect(await p.dismissChangesRequested(PULL, undefined)).toEqual([]);
+      await expect(p.dismissChangesRequested(PULL, 9)).rejects.toThrow("slug");
+      expect(calls).toEqual([]);
+    });
+  });
+
   it("leaves room in the summary for the longest marker", async () => {
     const longest = "m".repeat(MAX_MARKER_LENGTH);
     const { poster: p, calls } = poster([{ status: 200, body: { id: 1 } }]);
@@ -874,5 +940,15 @@ describe("ShadowPoster", () => {
       commit_id: "abc",
     });
     expect(logs).toHaveLength(4);
+  });
+
+  it("records a dismissal and dismisses nothing", async () => {
+    const puts = new Map<string, string>();
+    const shadow = new ShadowPoster({
+      store: { put: async (key, body) => void puts.set(key, body) },
+      runId: "run-1",
+    });
+    expect(await shadow.dismissChangesRequested(PULL, undefined)).toEqual([]);
+    expect([...puts.keys()]).toEqual(["shadow/acme/app/7/run-1/001-review-dismissal.json"]);
   });
 });

@@ -100,6 +100,15 @@ export interface Poster {
    * Always none in shadow mode.
    */
   checkRunsOn(pull: PullRef, headSha: string): Promise<OurCheckRun[]>;
+  /**
+   * Dismisses our standing request for changes (NIC-1744), for a run whose new review,
+   * `supersededBy`, requests none: a COMMENT review never replaces it on GitHub. It's the App's
+   * own reviews in CHANGES_REQUESTED state posted before `supersededBy`, newer than its last
+   * approval or dismissal. A person's or another bot's review is never touched. Returns the
+   * dismissed reviews' IDs. Throws when GitHub refuses one; the caller logs it. In shadow mode,
+   * recorded, never sent: none are dismissed.
+   */
+  dismissChangesRequested(pull: PullRef, supersededBy: number | undefined): Promise<number[]>;
 }
 
 function rateLimited(error: unknown): boolean {
@@ -215,12 +224,49 @@ export interface MarkedReview {
   state: string;
 }
 
-/** A review as the reviews endpoint lists it. */
-interface ListedReview {
+/** A review as the reviews endpoint lists it (the fields read here). */
+export interface ListedReview {
+  id?: number;
+  html_url?: string | null;
   state?: string | null;
   body?: string | null;
   commit_id?: string | null;
   user?: { login?: string; type?: string } | null;
+}
+
+/**
+ * The message on our dismissed request for changes (NIC-1744), pointing to the review that
+ * superseded it when its link is known. That review has no open blocking finding, but may
+ * still hold approval (should-fix findings, an incomplete review, a large PR's full review), so
+ * it says no more than that.
+ */
+export function dismissalMessage(url: string | undefined): string {
+  const latest =
+    url === undefined ? "LGTMoose's latest review" : `LGTMoose's latest review (${url})`;
+  return `Superseded: ${latest} has no open blocking findings, so it no longer requests changes.`;
+}
+
+/**
+ * The IDs of our reviews to dismiss for `supersededBy` (see `Poster.dismissChangesRequested`), from the
+ * PR's reviews oldest first: those by `bot` before it, back to its last approval or dismissal,
+ * that request changes. None when `supersededBy` isn't listed: a review posted after it (by a
+ * run at a newer head) may be a request for changes that stands.
+ */
+export function changesRequestedBefore(
+  reviews: readonly ListedReview[],
+  bot: string,
+  supersededBy: number,
+): number[] {
+  const at = reviews.findIndex((review) => review.id === supersededBy);
+  const found: number[] = [];
+  for (let i = at - 1; i >= 0; i -= 1) {
+    const review = reviews[i];
+    if (review === undefined || review.user?.type !== "Bot" || review.user.login !== bot) continue;
+    if (review.state === "APPROVED" || review.state === "DISMISSED") break;
+    if (review.state === "CHANGES_REQUESTED" && typeof review.id === "number")
+      found.push(review.id);
+  }
+  return found.reverse();
 }
 
 /** A review comment as `GET /pulls/{n}/comments` lists it (the fields read here). */
@@ -328,6 +374,30 @@ export class GitHubPoster implements Poster {
       }
     }
     return markers;
+  }
+
+  async dismissChangesRequested(
+    pull: PullRef,
+    supersededBy: number | undefined,
+  ): Promise<number[]> {
+    if (supersededBy === undefined) return [];
+    // Only the App's own bot: without its slug, another bot's review can't be told from ours.
+    if (this.options.appSlug === undefined) {
+      throw new Error("The App's slug isn't known, so its own reviews can't be told apart.");
+    }
+    const bot = `${await this.options.appSlug()}[bot]`;
+    const path = `${repoPath(pull)}/pulls/${pull.pull}/reviews`;
+    const reviews = await this.github.list<ListedReview>(path);
+    const url = reviews.find((review) => review.id === supersededBy)?.html_url ?? undefined;
+    const dismissed: number[] = [];
+    for (const id of changesRequestedBefore(reviews, bot, supersededBy)) {
+      await this.github.request("PUT", `${path}/${id}/dismissals`, {
+        message: dismissalMessage(url),
+        event: "DISMISS",
+      });
+      dismissed.push(id);
+    }
+    return dismissed;
   }
 
   async submitReview(
