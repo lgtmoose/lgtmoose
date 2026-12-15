@@ -229,6 +229,23 @@ function jwtFor(app: AppCredentials, deps: DeployDeps): string {
 
 async function deploy(flags: { yes: boolean }, deps: DeployDeps): Promise<string> {
   const config = await loadConfig(deps);
+  // A restore of the snapshot replaceRestoredDatabase names builds the database the stack already
+  // holds, so the key replaces nothing: it is left over from an earlier restore or attempt. Left
+  // set, it lets a later deploy that drops or changes restoreFromSnapshot replace that database
+  // without asking (NIC-1779).
+  const replaced = config.coworker.replaceRestoredDatabase;
+  if (
+    config.coworker.enabled &&
+    replaced !== undefined &&
+    replaced === config.coworker.restoreFromSnapshot
+  ) {
+    throw new Error(
+      `coworker.replaceRestoredDatabase is the same as coworker.restoreFromSnapshot ("${replaced}"), ` +
+        "so this deploy replaces nothing. Remove replaceRestoredDatabase and deploy again: left " +
+        "set, it lets a later deploy that removes or changes restoreFromSnapshot replace the " +
+        "restored database without asking (docs/coworker-restore.md). Nothing was deployed.",
+    );
+  }
   const store = deps.secrets(config.region);
   const { app, webhookSecret, credentials } = await checkSecrets(config, store);
   if (config.dashboard) {
