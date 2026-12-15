@@ -1,4 +1,4 @@
 ---
 ---
 
-The privacy and upgrading docs now describe deleting a leftover coworker stack by hand: its database is kept as a final snapshot with its secret, and its function logs are deleted.
+The privacy and upgrading docs now say to turn the coworker back on when destroy refuses to start over a leftover coworker stack, and that deleting that stack by hand also deletes the coworker's function logs and may not keep its database.
