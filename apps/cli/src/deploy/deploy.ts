@@ -344,14 +344,15 @@ To upgrade later: git pull && ${CLI} deploy
 
 /**
  * What destroy says, before deleting anything, while coworker.restoreFromSnapshot is set: the
- * coworker's function logs go with its stack, so step 1 of the restore runbook (the pause, the log
- * lines, the people list's changes and the month's spend from /coworker spend) is done first
- * (NIC-1810, NIC-1834, NIC-1838). `nextDeploy` names the deploy that would restore.
+ * coworker's function logs and commands go with its stack, so step 1 of the restore runbook (the
+ * pause, the log lines, the people list's changes and the month's spend from /coworker spend) is
+ * done first (NIC-1810, NIC-1834, NIC-1838). `nextDeploy` names the deploy that would restore.
  */
 function restoreStepOneLine(nextDeploy: string): string {
   return (
-    `The coworker's function logs are deleted with its stack: if ${nextDeploy} will restore ` +
-    "from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md: pause the " +
+    "Deleting the coworker's stack deletes its function logs and its commands: if " +
+    `${nextDeploy} will restore from coworker.restoreFromSnapshot, first do step 1 of ` +
+    "docs/coworker-restore.md: pause the " +
     "coworker, save their forget and channel lines, note the people list's changes, and keep the " +
     "month's spend from /coworker spend."
   );
@@ -373,7 +374,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   const coworker = await stacks.describe(STACK_NAMES.coworker);
   if (coworker !== undefined && !config.coworker.enabled) {
     // Deleting the stack by hand deletes the function logs too, as destroy says before its prompt
-    // (NIC-1810, NIC-1834).
+    // (NIC-1810, NIC-1834), so the restore line comes before both ways out.
     // This refusal needs the coworker off, and a deploy with it off restores nothing.
     const logs =
       config.coworker.restoreFromSnapshot === undefined
@@ -381,8 +382,8 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
         : `${restoreStepOneLine("the next deploy with the coworker on")} `;
     throw new Error(
       `${STACK_NAMES.coworker} is still deployed in ${config.region}, but coworker.enabled is off, ` +
-        `so ${CLI} destroy can't delete it. Turn coworker.enabled back on and run ${CLI} destroy ` +
-        `again. ${logs}Or, instead of turning it back on, delete ${STACK_NAMES.coworker} yourself, ` +
+        `so ${CLI} destroy can't delete it. ${logs}Turn coworker.enabled back on and run ` +
+        `${CLI} destroy again. Or, instead of turning it back on, delete ${STACK_NAMES.coworker} yourself, ` +
         `after turning off its database's deletion protection, or the delete fails. Once deleted, ` +
         `the stack keeps its database, if it has one, as a final snapshot, with the secret that ` +
         `unlocks it, until you delete them in the RDS console's Snapshots and Secrets Manager. ` +
@@ -418,8 +419,8 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   } else {
     kept = `${databases} ${withCoworker ? "are kept as final snapshots" : "is kept as a final snapshot"}, and the artifact bucket is kept.`;
   }
-  // The coworker's function logs go with its stack. A restore later needs their forget and channel
-  // lines, so say so while they can still be saved (NIC-1810).
+  // The coworker's function logs and commands go with its stack. A restore later needs step 1 of
+  // its runbook, so say so while it can still be done (NIC-1810, NIC-1838).
   if (coworker !== undefined && config.coworker.restoreFromSnapshot !== undefined) {
     // With --yes there is no pause in which to save them, so don't ask for one.
     kept += flags.yes
@@ -623,23 +624,14 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     lines.push(
       `coworker.restoreFromSnapshot is still set, so the next deploy with the coworker on rebuilds the coworker's database from snapshot ${snapshot}, back to the time the snapshot's data is from: rows written after that time aren't in it, and the rows of people forgotten since then are back, as are people removed from the people list since then. It pauses the coworker until an admin runs /coworker resume. The coworker's function logs are deleted whenever its stack is, so the forget and channel lines needed to redo the changes made since that time are gone unless someone saved them, and people list changes were never logged. Unless you mean to restore, remove restoreFromSnapshot and replaceRestoredDatabase before that deploy for an empty database. To restore, read After the restore in docs/coworker-restore.md for what the rebuild changes before anyone runs /coworker resume, and keep the snapshot while the key names it.`,
     );
-    // The final snapshot this destroy kept is newer than the one the key names (NIC-1813). A
-    // coworker stack --purge switched keeps none; one it couldn't switch still keeps it. A database
-    // this run didn't find was deleted by an earlier destroy, which never got this far to name its
-    // snapshot, so name it here, as that destroy's (NIC-1837).
-    if (keptCoworker) {
-      const thisRun = coworkerDatabaseIds.filter((id) => found.has(id));
-      const earlier = coworkerDatabaseIds.filter((id) => !found.has(id));
-      if (thisRun.length > 0) {
-        lines.push(
-          `If destroy kept a final snapshot of the coworker's database ${thisRun.join(", ")} (the newest manual snapshot of that instance in the RDS console), naming it in restoreFromSnapshot instead restores the data as of this destroy.`,
-        );
-      }
-      if (earlier.length > 0) {
-        lines.push(
-          `If an earlier destroy kept a final snapshot of the coworker's database ${earlier.join(", ")} (the newest manual snapshot of that instance in the RDS console), naming it in restoreFromSnapshot instead restores the data as of the destroy that deleted it.`,
-        );
-      }
+    // The final snapshot a deletion kept is newer than the one the key names (NIC-1813). A
+    // coworker stack --purge switched keeps none; one it couldn't switch still keeps it. This run
+    // may not be the one that deleted the database, or the deletion may have kept none, so the
+    // line names neither the run nor the snapshot (NIC-1837).
+    if (coworkerDatabaseIds.length > 0 && keptCoworker) {
+      lines.push(
+        `If a final snapshot of the coworker's database ${coworkerDatabaseIds.join(", ")} was kept when it was deleted (the newest manual snapshot of that instance in the RDS console), naming it in restoreFromSnapshot, unless the key already names it, restores the data as of that deletion.`,
+      );
     }
   }
   const purgeNote =

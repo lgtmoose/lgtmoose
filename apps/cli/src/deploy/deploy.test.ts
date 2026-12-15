@@ -1029,7 +1029,7 @@ describe("lgtmoose destroy", () => {
         });
         await run(runDestroy, args, h);
         expect(before(shown)).toContain(
-          "The coworker's function logs are deleted with its stack: if the next deploy will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md: pause the coworker, save their forget and channel lines, note the people list's changes, and keep the month's spend from /coworker spend.",
+          "Deleting the coworker's stack deletes its function logs and its commands: if the next deploy will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md: pause the coworker, save their forget and channel lines, note the people list's changes, and keep the month's spend from /coworker spend.",
         );
       }
       // With --yes there is no pause to save them in, so it says they are gone unless saved.
@@ -1049,15 +1049,14 @@ describe("lgtmoose destroy", () => {
         ...bedrockConfig,
         coworker: { ...coworker, restoreFromSnapshot: "coworker-before-incident" },
       };
-      const hint = "naming it in restoreFromSnapshot instead restores the data as of this destroy";
+      const hint =
+        "If a final snapshot of the coworker's database coworker-db-1 was kept when it was deleted (the newest manual snapshot of that instance in the RDS console), naming it in restoreFromSnapshot, unless the key already names it, restores the data as of that deletion.";
       const kept = await run(
         runDestroy,
         ["--yes"],
         harness({ config: restoring, coworkerStatus: "UPDATE_COMPLETE" }),
       );
       expect(kept.all).toContain(hint);
-      // It names the instance, so the operator can tell destroy's snapshot from a restore's copies.
-      expect(kept.all).toContain("final snapshot of the coworker's database coworker-db-1");
       const purged = await run(
         runDestroy,
         ["--purge", "--yes"],
@@ -1071,19 +1070,9 @@ describe("lgtmoose destroy", () => {
         harness({ config: restoring, coworkerStatus: "UPDATE_ROLLBACK_FAILED" }),
       );
       expect(notSwitched.all).toContain(hint);
-      // A database an earlier destroy already deleted makes no new snapshot: its newest one is that
-      // destroy's, not this one's, and that destroy failed before naming it (NIC-1837).
-      const earlierHint =
-        "If an earlier destroy kept a final snapshot of the coworker's database coworker-db-1 (the newest manual snapshot of that instance in the RDS console), naming it in restoreFromSnapshot instead restores the data as of the destroy that deleted it.";
+      // A database an earlier deletion already took is named too, without claiming this run kept
+      // its snapshot: that deletion failed before it could say so (NIC-1837).
       const gone = await run(
-        runDestroy,
-        ["--yes"],
-        harness({ config: restoring, coworkerStatus: "DELETE_FAILED", database: "missing" }),
-      );
-      expect(gone.all).not.toContain(hint);
-      expect(gone.all).toContain(earlierHint);
-      // Each database is judged on its own: the reviewer's is found, the coworker's isn't.
-      const coworkerGone = await run(
         runDestroy,
         ["--yes"],
         harness({
@@ -1092,9 +1081,7 @@ describe("lgtmoose destroy", () => {
           database: { missing: ["coworker-db-1"] },
         }),
       );
-      expect(coworkerGone.all).not.toContain(hint);
-      expect(coworkerGone.all).toContain(earlierHint);
-      expect(kept.all).not.toContain("If an earlier destroy");
+      expect(gone.all).toContain(hint);
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
@@ -1203,7 +1190,7 @@ describe("lgtmoose destroy", () => {
       expect(result.exitCode).toBe(1);
       expect(h.calls).toEqual([]);
       expect(result.stderr).toContain(
-        "The coworker's function logs are deleted with its stack: if the next deploy with the coworker on will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md: pause the coworker, save their forget and channel lines, note the people list's changes, and keep the month's spend from /coworker spend. Or, instead of turning it back on, delete ",
+        "Deleting the coworker's stack deletes its function logs and its commands: if the next deploy with the coworker on will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md: pause the coworker, save their forget and channel lines, note the people list's changes, and keep the month's spend from /coworker spend. Turn coworker.enabled back on and run pnpm lgtmoose destroy again. Or, instead of turning it back on, delete ",
       );
     });
   });
