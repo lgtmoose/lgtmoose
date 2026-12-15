@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { budgetsSchema } from "@lgtmoose/config";
-import { blockerText, severityRank, type Finding } from "@lgtmoose/core";
+import { blockerText, severityRank, type Finding, type ReviewDecision } from "@lgtmoose/core";
 import { cloneAtSha } from "@lgtmoose/git";
 import {
   headKeys,
@@ -47,6 +47,7 @@ import type {
 import {
   OFF_ECS_CLAIM_TTL_MS,
   SUMMARY_MARKER,
+  clearsChangesRequested,
   countAttempt,
   coveringReviews,
   markerRun,
@@ -1503,6 +1504,92 @@ describe("waiting for CI (NIC-1078)", () => {
       turnedAway: "not_a_trigger",
     });
     expect(h.clones.count).toBe(0);
+  });
+});
+
+describe("dismissing our earlier request for changes (NIC-1744)", () => {
+  /** Posts a run with `findings`, its review ID 77; `dismiss` stands in for GitHub. */
+  async function postWith(
+    findings: Finding[],
+    dismiss: Poster["dismissChangesRequested"] = async () => [],
+  ) {
+    const h = harness();
+    await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    h.objects.set(runKeys(RUN_ID).batchOutput(0), JSON.stringify(output({ findings })));
+    const calls: string[] = [];
+    const asked: (number | undefined)[] = [];
+    const github = h.deps.github.bind(h.deps);
+    h.deps.github = async (installationId) => {
+      const real = await github(installationId);
+      return {
+        ...real,
+        poster: (runId, pull) => {
+          const poster = real.poster(runId, pull);
+          const submit = poster.submitReview.bind(poster);
+          poster.submitReview = async (...args) => {
+            calls.push("submitReview");
+            return { ...(await submit(...args)), id: 77 };
+          };
+          poster.dismissChangesRequested = async (ref, supersededBy) => {
+            calls.push("dismissChangesRequested");
+            asked.push(supersededBy);
+            return dismiss(ref, supersededBy);
+          };
+          return poster;
+        },
+      };
+    };
+    const result = await post(h.deps, RUN_ID, { attempt: { id: "a1", taskArn: undefined } });
+    return { h, result, calls, asked };
+  }
+
+  it("dismisses it after posting a COMMENT review with no blocking finding open", async () => {
+    const { h, result, calls, asked } = await postWith(
+      [finding({ severity: "should_fix" })],
+      async () => [5],
+    );
+    expect(result).toMatchObject({ posted: true, event: "COMMENT" });
+    // The new review first, so the PR never has neither.
+    expect(calls).toEqual(["submitReview", "dismissChangesRequested"]);
+    expect(asked).toEqual([77]);
+    expect(h.logs).toContain("dismissed our earlier request for changes");
+  });
+
+  it("leaves it while a blocking finding is open: the review requests changes itself", async () => {
+    const { result, calls } = await postWith([finding()]);
+    expect(result).toMatchObject({ posted: true, event: "REQUEST_CHANGES" });
+    expect(calls).toEqual(["submitReview"]);
+  });
+
+  it("logs a dismissal GitHub refuses, and the run still succeeds", async () => {
+    const { h, result } = await postWith([finding({ severity: "should_fix" })], async () => {
+      throw new Error("HTTP 403: dismissals are restricted");
+    });
+    expect(result).toMatchObject({ posted: true, event: "COMMENT" });
+    expect(h.logs).toContain("our earlier request for changes not dismissed");
+    expect(h.runs.runs.get(RUN_ID)?.status).toBe("succeeded");
+  });
+
+  it("clears it only for a COMMENT decision that counts no blocking finding", () => {
+    const decision = (
+      outcome: ReviewDecision["outcome"],
+      event: ReviewDecision["event"],
+      blocking: number,
+    ): ReviewDecision => ({
+      outcome,
+      event,
+      label: undefined,
+      conclusion: undefined,
+      holds: [],
+      counts: { blocking, should_fix: 0, nit: 0 },
+    });
+    expect(clearsChangesRequested(decision("comment", "COMMENT", 0))).toBe(true);
+    expect(clearsChangesRequested(decision("approve", "COMMENT", 0))).toBe(true);
+    expect(clearsChangesRequested(decision("request_changes", "REQUEST_CHANGES", 1))).toBe(false);
+    expect(clearsChangesRequested(decision("approve", "APPROVE", 0))).toBe(false);
+    // The head moved: posted as a comment whatever it found.
+    expect(clearsChangesRequested(decision("skipped", "COMMENT", 1))).toBe(false);
+    expect(clearsChangesRequested(decision("skipped", "COMMENT", 0))).toBe(false);
   });
 });
 

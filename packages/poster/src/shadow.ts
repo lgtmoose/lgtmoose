@@ -146,6 +146,12 @@ export class ShadowPoster implements Poster {
     return [];
   }
 
+  /** Recorded, never sent: a shadow run's review has no ID, and nothing is dismissed. */
+  async dismissChangesRequested(pull: PullRef, _supersededBy: number | undefined): Promise<[]> {
+    await this.record(pull, "review-dismissal", {});
+    return [];
+  }
+
   async checkRunsOn(_pull: PullRef, _headSha: string): Promise<OurCheckRun[]> {
     return [];
   }

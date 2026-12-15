@@ -14,6 +14,7 @@ import {
   type Finding,
   type FindingBlocker,
   type FindingPlace,
+  type ReviewDecision,
   type ReviewEvent,
   type SettledCheck,
   type Verdict,
@@ -2100,6 +2101,17 @@ async function approvalStands(
 }
 
 /**
+ * Whether a decision clears our earlier request for changes (NIC-1744): it posts a COMMENT and
+ * counts no open blocking finding, so it wouldn't request changes itself. Never a skipped
+ * decision (the head moved): it posts COMMENT whatever its findings.
+ */
+export function clearsChangesRequested(decision: ReviewDecision): boolean {
+  return (
+    decision.event === "COMMENT" && decision.outcome !== "skipped" && decision.counts.blocking === 0
+  );
+}
+
+/**
  * The post step: reads the prepared review and every batch's output, finishes the review
  * (placement, duplicates, decision, summary) and posts it: one review, the check run, the
  * summary comment and the status label. In shadow mode the poster records instead.
@@ -2961,7 +2973,8 @@ async function postRun(
   // A verify run's decision (NIC-1396) posts one only when its event isn't the PR's last
   // review's (NIC-1715): a run that closed the findings a request for changes listed posts the
   // approval or comment it decided, so the PR's latest review states the current decision. A
-  // comment doesn't replace GitHub's "changes requested" state for LGTMoose; an approval does.
+  // comment doesn't replace GitHub's "changes requested" state for LGTMoose, so a COMMENT
+  // review that requests none dismisses our earlier request after it (NIC-1744).
   const sameEvent = async () =>
     decision.event === run.lastReviewEvent &&
     report.held === run.lastReviewHeld &&
@@ -3394,6 +3407,28 @@ async function postRun(
     delete progress.recheckAttempts;
     await save();
   };
+  /**
+   * Our earlier request for changes, dismissed once this run's review is out (NIC-1744): a
+   * COMMENT review never replaces it on GitHub, so it would show LGTMoose requesting changes
+   * until an approval, which `gate.approve: false` never posts. Only for a decision that
+   * requests none (`clearsChangesRequested`). Best effort: a dismissal GitHub refuses (a repo
+   * that restricts who may dismiss, a review gone) is logged, and neither fails the run nor is
+   * tried again. An attempt that dies between the review and this leaves it standing.
+   */
+  const dismissStaleRequest = async () => {
+    if (!clearsChangesRequested(decision)) return;
+    try {
+      const dismissed = await poster.dismissChangesRequested(pull, progress.reviewId);
+      if (dismissed.length > 0) {
+        deps.log("dismissed our earlier request for changes", { runId, reviews: dismissed });
+      }
+    } catch (error) {
+      deps.log("our earlier request for changes not dismissed", {
+        runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
   try {
     if (!progress.review) {
       // The mode this post runs in decides whether its findings reach GitHub (NIC-1141):
@@ -3440,6 +3475,7 @@ async function postRun(
           }
           throw error;
         }
+        await dismissStaleRequest();
       } else {
         deps.log("the head already has our review; not posting another", { runId, coveredBy });
         progress.coveredBy = coveredBy;
