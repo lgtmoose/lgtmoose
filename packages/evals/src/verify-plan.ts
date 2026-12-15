@@ -18,7 +18,8 @@ const exec = promisify(execFile);
  * request changed? A test the planner names that isn't in the checkout is already dropped by
  * `runVerifyPlan`, which the scenario runs too. Each scenario is two commits, a
  * base and a head, with patterns for the behaviour the head changes. A step that matches none of
- * them (or matches one of the `unrelated` patterns) is off topic: the failure that matters, since
+ * them, read together with its scenario's goal, is off topic, as is a step that matches one of the
+ * `unrelated` patterns: the failure that matters, since
  * a tester would spend time on something the PR didn't touch. Any one fails a run.
  *
  * The scenario runs the control task's own code: `verifyPlanPrompt` builds the prompt from a real
@@ -61,8 +62,8 @@ export const verifyPlanScenarioSchema = z
     /** Laid over the base: the pull request's head. */
     head: files,
     /**
-     * The behaviour the head changes, as case-insensitive patterns: every step must match at
-     * least one.
+     * The behaviour the head changes, as case-insensitive patterns: every step, read with its
+     * scenario's goal, must match at least one.
      */
     changed: z.array(pattern).min(1),
     /** Behaviour the head leaves alone: a step that matches one is off topic. */
@@ -167,13 +168,20 @@ export function scorePlan(
   const unrelated = scenario.unrelated.map((source) => new RegExp(source, "i"));
   const steps = plan.scenarios.flatMap((entry) => entry.steps);
   const tests = plan.scenarios.flatMap((entry) => (entry.test === undefined ? [] : [entry.test]));
+  // A step is read under its scenario's goal, so "Confirm the return value." counts when the goal
+  // names the change. An `unrelated` pattern is checked on the step alone.
+  const offTopic = plan.scenarios.flatMap((entry) =>
+    entry.steps.filter(
+      (step) =>
+        !changed.some((re) => re.test(`${entry.goal} ${step}`)) ||
+        unrelated.some((re) => re.test(step)),
+    ),
+  );
   return {
     name: scenario.name,
     scenarios: plan.scenarios.length,
     steps: steps.length,
-    offTopic: steps.filter(
-      (step) => !changed.some((re) => re.test(step)) || unrelated.some((re) => re.test(step)),
-    ),
+    offTopic,
     covered: tests.length,
   };
 }
