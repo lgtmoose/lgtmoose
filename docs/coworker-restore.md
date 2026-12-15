@@ -143,7 +143,7 @@ coworker: {
 Run `lgtmoose deploy`. CloudFormation then:
 
 1. creates a new database from the snapshot, with a new password in a new secret;
-2. runs the coworker's migrations on it, which add any tables newer than the snapshot, and pauses it until an admin runs `/coworker resume`, keeping a pause the snapshot held. While the deploy's own pause holds, the weekly spend summary isn't posted, since the spend stops at the snapshot; a person's pause the snapshot held doesn't stop it, so the next Monday's summary can show the snapshot's spend;
+2. runs the coworker's migrations on it, which add any tables newer than the snapshot, and pauses it until an admin runs `/coworker resume`, keeping a pause the snapshot held. While the deploy's own pause holds, the weekly spend summary isn't posted, since the spend stops at the snapshot; a person's pause the snapshot held doesn't stop it, so the next Monday's summary can show the snapshot's spend. A skipped week isn't made up later: if the deploy's pause holds over a month's first Monday, the month before's final figures are never posted, because only that week's summary gives them;
 3. moves every function to the new database's secret and address;
 4. deletes the old database, keeping a final snapshot of it.
 
