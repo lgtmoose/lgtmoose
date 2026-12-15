@@ -89,8 +89,9 @@ export type ExportOutcome = "sent" | "refused" | "invalid" | "failed";
  * (`PersonData.collect`) and sends it to the admin as JSON by DM; a forget deletes it
  * (`PersonData.forget`) and tells the admin what changed. Both find the person's people-list entry
  * by the confirmed email Slack shows for them now, as the identity check does. A forget of a user
- * id Slack doesn't know (`user_not_found`, or `user_not_visible`, NIC-1762) still deletes the rows
- * kept under the user id, and leaves the people list to the admin (NIC-1741). Each is logged with
+ * id Slack doesn't know (`user_not_found`) or of a user it won't show the app (`user_not_visible`,
+ * NIC-1762, NIC-1805) still deletes the rows kept under the user id, and leaves the people list to
+ * the admin (NIC-1741). Each is logged with
  * the admin's and the person's ids and the counts, never the data.
  *
  * It never throws for one request, so the queue never sends it again: a failure is logged and,
@@ -216,7 +217,8 @@ async function personJob(
     }
     // A forget goes on for a user id Slack doesn't return (NIC-1741): the account may have been
     // removed (a deactivated one is still returned), or the id mistyped, and the admin has
-    // confirmed. When nothing matched, the summary asks them to check the id.
+    // confirmed. When nothing matched, the summary asks them to check the id (not for a user Slack
+    // won't show, whose id Slack knows).
     if (user === undefined && !forget) {
       // A mistyped id: don't send an empty export for someone who isn't there.
       console.warn("coworker: an admin named a user id Slack doesn't know", {
@@ -328,7 +330,7 @@ export function forgetText(
   const matched =
     result.toolCallsDeleted > 0 || result.spendRowsBlanked > 0 || result.privacyNoticeDeleted;
   if (lookup === "not-visible" && !matched) {
-    return `Slack won't show me the user ${subject}, and I found no tool calls, spend rows or privacy notice under the id, so nothing changed: an earlier forget may already have deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches or a pause: if this id made any, they still name it.`;
+    return `Slack won't show me the user ${subject}, and I found no tool calls, spend rows or privacy notice under the id, so nothing changed: nothing is kept under the id, as they may never have used me, or an earlier forget deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches or a pause: if this id made any, they still name it.`;
   }
   if (lookup === "unknown") {
     if (!matched) {

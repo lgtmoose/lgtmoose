@@ -388,6 +388,11 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(exported.statements).toEqual([]);
     // A retry fails the same way, so it says why instead of asking for one (NIC-1805).
     expect(exported.calls.at(-1)?.body.text).toBe(notVisiblePersonText("U0GONE"));
+    expect(exported.calls.filter((c) => c.method === "chat.postMessage")).toHaveLength(1);
+    expect(vi.mocked(console.warn).mock.calls.at(-1)).toEqual([
+      "coworker: an admin named a user id Slack won't show",
+      { by: "U0ADMIN", subject: "U0GONE" },
+    ]);
   });
 
   it("says Slack won't show the user, not that it doesn't know the id (NIC-1805)", () => {
@@ -403,7 +408,9 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(text).not.toContain("doesn't know");
     const none = forgetText("U0GONE", { ...kept, toolCallsDeleted: 0 }, "not-visible");
     expect(none).toContain("Slack won't show me the user U0GONE");
-    expect(none).toContain("so nothing changed: an earlier forget may already have deleted them");
+    expect(none).toContain(
+      "so nothing changed: nothing is kept under the id, as they may never have used me, or an earlier forget deleted them",
+    );
     expect(none).not.toContain("check the id");
     expect(none).not.toContain("doesn't know");
   });
