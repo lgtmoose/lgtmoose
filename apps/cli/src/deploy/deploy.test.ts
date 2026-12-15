@@ -50,8 +50,8 @@ function harness(
     outputs?: StackOutputs;
     prompter?: Partial<Prompter>;
     failWebhook?: boolean;
-    /** What RDS says about the database: "done" (it exists) or "missing". */
-    database?: "done" | "missing";
+    /** What RDS says about the database: "done" (it exists) or "missing"; or which ids are missing. */
+    database?: "done" | "missing" | { missing: string[] };
     failDestroy?: boolean;
     failDataDeploy?: boolean;
     failProtect?: boolean;
@@ -202,7 +202,9 @@ function harness(
         if (!enabled && options.failUnprotect) {
           return Promise.reject(new Error("still modifying after 30 minutes"));
         }
-        return Promise.resolve(options.database ?? "done");
+        const db = options.database ?? "done";
+        if (typeof db === "string") return Promise.resolve(db);
+        return Promise.resolve(db.missing.includes(id) ? "missing" : "done");
       },
     }),
     account: () => Promise.resolve("123456789012"),
@@ -1007,7 +1009,7 @@ describe("lgtmoose destroy", () => {
       expect(askedPlain).toBe("Delete the stacks and their data?");
     });
 
-    it("says before the prompt to save the function logs while a restore is set up (NIC-1810)", async () => {
+    it("asks before the prompt for restore step 1 while a restore is set up (NIC-1810, NIC-1838)", async () => {
       const restoring = {
         ...bedrockConfig,
         coworker: { ...coworker, restoreFromSnapshot: "coworker-before-incident" },
@@ -1027,35 +1029,47 @@ describe("lgtmoose destroy", () => {
         });
         await run(runDestroy, args, h);
         expect(before(shown)).toContain(
-          "The coworker's function logs are deleted with its stack: if the next deploy will restore from coworker.restoreFromSnapshot, save their forget and channel lines first, as step 1 of docs/coworker-restore.md says.",
+          "Deleting the coworker's stack deletes its function logs and its commands: if the next deploy will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md, which includes: pause the coworker, save the forget and channel lines from its function logs, note the people list's changes, and keep the month's spend from /coworker spend.",
         );
       }
       // With --yes there is no pause to save them in, so it says they are gone unless saved.
       for (const args of [["--yes"], ["--purge", "--yes"]]) {
         const h = harness({ config: restoring, coworkerStatus: "UPDATE_COMPLETE" });
         const result = await run(runDestroy, args, h);
-        expect(before(result.all)).toContain("are gone unless someone saved them before");
-        expect(before(result.all)).not.toContain("save their forget and channel lines first");
+        expect(before(result.all)).toContain("are gone unless someone saved them before.");
+        expect(before(result.all)).not.toContain("first do step 1");
       }
       const plain = harness({ config: withCoworker, coworkerStatus: "UPDATE_COMPLETE" });
       const result = await run(runDestroy, ["--yes"], plain);
       expect(before(result.all)).not.toContain("function logs are deleted with its stack");
+      // A coworker stack with no database (a first create that rolled back) has no functions or
+      // commands, so there is no step 1 to do.
+      for (const args of [["--yes"], []]) {
+        const empty = harness({
+          config: restoring,
+          coworkerStatus: "ROLLBACK_COMPLETE",
+          coworkerDatabases: [],
+          prompter: { confirm: () => Promise.resolve(false) },
+        });
+        const shown = await run(runDestroy, args, empty);
+        expect(before(shown.all)).not.toContain("function logs");
+        expect(before(shown.all)).not.toContain("first do step 1");
+      }
     });
 
-    it("names destroy's final snapshot as a newer restore point, unless --purge switched its stack (NIC-1813)", async () => {
+    it("names the coworker database's final snapshot, if one was kept, as a newer restore point, unless --purge switched its stack (NIC-1813, NIC-1837)", async () => {
       const restoring = {
         ...bedrockConfig,
         coworker: { ...coworker, restoreFromSnapshot: "coworker-before-incident" },
       };
-      const hint = "naming it in restoreFromSnapshot instead restores the data as of this destroy";
+      const hint =
+        "If a final snapshot of the coworker's database coworker-db-1 was kept when it was deleted (the newest manual snapshot of that instance in the RDS console), naming it in restoreFromSnapshot, unless the key already names it, restores the data as of that deletion.";
       const kept = await run(
         runDestroy,
         ["--yes"],
         harness({ config: restoring, coworkerStatus: "UPDATE_COMPLETE" }),
       );
       expect(kept.all).toContain(hint);
-      // It names the instance, so the operator can tell destroy's snapshot from a restore's copies.
-      expect(kept.all).toContain("final snapshot of the coworker's database coworker-db-1");
       const purged = await run(
         runDestroy,
         ["--purge", "--yes"],
@@ -1069,6 +1083,18 @@ describe("lgtmoose destroy", () => {
         harness({ config: restoring, coworkerStatus: "UPDATE_ROLLBACK_FAILED" }),
       );
       expect(notSwitched.all).toContain(hint);
+      // The stack can still list a database this run didn't find, as while RDS is deleting it. It is
+      // named too, without claiming this run kept its snapshot (NIC-1837).
+      const gone = await run(
+        runDestroy,
+        ["--yes"],
+        harness({
+          config: restoring,
+          coworkerStatus: "DELETE_FAILED",
+          database: { missing: ["coworker-db-1"] },
+        }),
+      );
+      expect(gone.all).toContain(hint);
     });
 
     it("doesn't mention a restore while restoreFromSnapshot is unset", async () => {
@@ -1167,7 +1193,7 @@ describe("lgtmoose destroy", () => {
       expect(result.stderr).not.toContain("function logs");
     });
 
-    it("warns that deleting the left stack by hand deletes its function logs while restoreFromSnapshot is set (NIC-1834)", async () => {
+    it("asks for restore step 1 before both ways out of the coworker-off refusal (NIC-1834, NIC-1838)", async () => {
       const config = {
         ...bedrockConfig,
         coworker: { enabled: false, restoreFromSnapshot: "coworker-before-incident" },
@@ -1177,7 +1203,7 @@ describe("lgtmoose destroy", () => {
       expect(result.exitCode).toBe(1);
       expect(h.calls).toEqual([]);
       expect(result.stderr).toContain(
-        "The coworker's function logs are deleted with its stack: if the next deploy with the coworker on will restore from coworker.restoreFromSnapshot, save their forget and channel lines first, as step 1 of docs/coworker-restore.md says. Or, instead of turning it back on, delete ",
+        "Deleting the coworker's stack deletes its function logs and its commands: if the next deploy with the coworker on will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md, which includes: pause the coworker, save the forget and channel lines from its function logs, note the people list's changes, and keep the month's spend from /coworker spend. Turn coworker.enabled back on and run pnpm lgtmoose destroy again. Or, instead of turning it back on, delete ",
       );
     });
   });
