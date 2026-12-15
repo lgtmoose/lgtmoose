@@ -840,3 +840,13 @@ Lgtmoose-Workflow/SchedulerRoleForTarget55debfE07298B4 {"Action":"lambda:InvokeF
 Lgtmoose-Workflow/SchedulerRoleForTargetdad7bbDefaultPolicyEF789570 Roles ["⟪Ref:SchedulerRoleForTargetdad7bbE7FDE99A⟫"]
 Lgtmoose-Workflow/SchedulerRoleForTargetdad7bbE7FDE99A trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
 Lgtmoose-Workflow/SchedulerRoleForTargetdad7bbE7FDE99A {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:LearningsSyncFunction65E7C305.Arn⟫","⟪GetAtt:LearningsSyncFunction65E7C305.Arn⟫:*"]}
+Lgtmoose-Workflow/UnlinkedFindingThreadAlarmC9242604 AlarmDescription "A reply landed on a review thread LGTMoose started that no finding is linked to. The conversation log's `reply on our thread with no finding linked` warning names the repo, PR and comment."
+Lgtmoose-Workflow/UnlinkedFindingThreadAlarmC9242604 ComparisonOperator "GreaterThanOrEqualToThreshold"
+Lgtmoose-Workflow/UnlinkedFindingThreadAlarmC9242604 Dimensions [{"Name":"Component","Value":"conversation"}]
+Lgtmoose-Workflow/UnlinkedFindingThreadAlarmC9242604 EvaluationPeriods 1
+Lgtmoose-Workflow/UnlinkedFindingThreadAlarmC9242604 MetricName "UnlinkedFindingThread"
+Lgtmoose-Workflow/UnlinkedFindingThreadAlarmC9242604 Namespace "LGTMoose"
+Lgtmoose-Workflow/UnlinkedFindingThreadAlarmC9242604 Period 3600
+Lgtmoose-Workflow/UnlinkedFindingThreadAlarmC9242604 Statistic "Sum"
+Lgtmoose-Workflow/UnlinkedFindingThreadAlarmC9242604 Threshold 1
+Lgtmoose-Workflow/UnlinkedFindingThreadAlarmC9242604 TreatMissingData "notBreaching"

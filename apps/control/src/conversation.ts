@@ -34,6 +34,7 @@ import { verifyRunCommand, type VerifyRunRecord } from "./verify-run.js";
 import { patternKey, rememberText } from "./outcome-learning.js";
 import { JUDGE_REPLY_MARKER, isTrivialReply, type ReplyStore } from "./replies.js";
 import { relinkFindings, type CommentLink, type UnlinkedFinding } from "./relink.js";
+import { logUnlinkedFindingThread } from "./log.js";
 import {
   authorMayDeclineBlocking,
   declineRefusal,
@@ -370,6 +371,11 @@ export type ConversationResult =
   | { action: "commands"; commands: string[]; ok: boolean; replied: boolean }
   /** A reply on one of our findings' threads, recorded for the judge (`queued`: a run asked). */
   | { action: "reply"; queued: boolean }
+  /**
+   * A reply on a thread the App started with no finding linked to it (NIC-1816), answered with
+   * how to decline the finding by its ID (`replied`: false in shadow mode, where it's logged).
+   */
+  | { action: "unlinked"; replied: boolean }
   | { action: "deferred"; reason: string }
   | { action: "ignored"; reason: string };
 
@@ -390,6 +396,46 @@ const RANK: Record<Permission, number> = {
 
 const short = (sha: string) => sha.slice(0, 7);
 const sameLogin = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** What a command in a thread says when the thread isn't one of our findings'. */
+const NOT_OUR_THREAD = "This thread isn't one of my findings.";
+
+/**
+ * The answer on a thread the App started that no finding is linked to, even after the re-link
+ * (NIC-1816). The finding can't be named here, so it says where to find its ID and how to
+ * decline it by that.
+ */
+export function unlinkedThreadReply(repo: string, prNumber: number): string {
+  return [
+    "I can't link this thread to one of my findings, so I can't act on replies here.",
+    `To decline the finding, find its ID on this pull request's page on the dashboard, or with \`lgtmoose findings ${repo}#${prNumber}\`.`,
+    `Then use Decline on the dashboard, or \`lgtmoose findings ack <id> declined --reason "…"\`.`,
+  ].join(" ");
+}
+
+/**
+ * Whether the thread `root` starts is the App's own: its first comment is `<slug>[bot]`'s. Asked
+ * only once no finding is linked to it, even after the re-link (`relinkingStore`). When it is,
+ * that's logged as a warning with its metric (NIC-1816): a break in linking shows up there.
+ */
+async function unlinkedAppThread(
+  deps: ConversationDeps,
+  github: ConversationGitHub,
+  job: ReviewJob,
+  commentId: number,
+  root: number,
+): Promise<boolean> {
+  const bot = `${await github.slug()}[bot]`;
+  const rootComment = await github.comment("review_comment", job.repo, root);
+  if (rootComment === undefined || !sameLogin(rootComment.author, bot)) return false;
+  logUnlinkedFindingThread((message, fields) => deps.log(message, fields), {
+    repo: job.repo,
+    prNumber: job.prNumber,
+    commentId,
+    threadRootId: root,
+  });
+  return true;
+}
 
 /** The handles commands may use here: the App's own, then the deployment's aliases. */
 const handles = (deps: Pick<ConversationDeps, "commandAliases">, slug: string): string[] => [
@@ -525,6 +571,21 @@ interface Context {
    * can't see it.
    */
   permissionOn: (repo: string, login: string) => Promise<Permission>;
+  /**
+   * Whether the comment's thread is one the App started, asked once per job after a miss on its
+   * root (`unlinkedAppThread`). False outside a review comment's thread.
+   */
+  unlinkedThread: () => Promise<boolean>;
+}
+
+/**
+ * What a thread command says when no finding is linked to the thread: how to decline it by its
+ * ID on a thread the App started (NIC-1816), `NOT_OUR_THREAD` on anyone else's.
+ */
+async function threadMissReply(context: Context): Promise<string> {
+  return (await context.unlinkedThread())
+    ? unlinkedThreadReply(context.job.repo, context.job.prNumber)
+    : NOT_OUR_THREAD;
 }
 
 function memo<T>(read: (key: string) => Promise<T>): (key: string) => Promise<T> {
@@ -733,6 +794,10 @@ async function explainCommand(
     found = await store.findingsAt(repo, prNumber, at.path, at.line);
   } else if (context.comment.threadRootId !== undefined) {
     const finding = await store.findingByComment(repo, prNumber, context.comment.threadRootId);
+    // The App's own thread with no finding linked: how to decline it, not "no finding there".
+    if (finding === undefined && (await context.unlinkedThread())) {
+      return { ok: false, reply: unlinkedThreadReply(repo, prNumber) };
+    }
     found = finding === undefined ? [] : [finding];
   } else {
     return {
@@ -895,7 +960,7 @@ async function ignoreCommand(context: Context): Promise<Outcome> {
     context.job.prNumber,
     root,
   );
-  if (finding === undefined) return { ok: false, reply: "This thread isn't one of my findings." };
+  if (finding === undefined) return { ok: false, reply: await threadMissReply(context) };
   if (finding.status !== "open" && finding.status !== "outdated") {
     return { ok: true, reply: `This finding is already ${finding.status.replaceAll("_", " ")}.` };
   }
@@ -974,7 +1039,7 @@ async function rememberCommand(context: Context): Promise<Outcome> {
   }
   const { store } = context.deps;
   const finding = await store.findingByComment(context.job.repo, context.job.prNumber, root);
-  if (finding === undefined) return { ok: false, reply: "This thread isn't one of my findings." };
+  if (finding === undefined) return { ok: false, reply: await threadMissReply(context) };
   if (finding.status !== "declined" && finding.status !== "disputed") {
     return {
       ok: false,
@@ -1556,6 +1621,8 @@ async function runCommands(
     const [repo = "", login = ""] = key.split("\n");
     return github.permission(repo, login);
   });
+  let unlinked: Promise<boolean> | undefined;
+  const root = comment.threadRootId;
   const context: Context = {
     deps,
     github,
@@ -1570,6 +1637,14 @@ async function runCommands(
       repo.toLowerCase() === job.repo.toLowerCase()
         ? permission(login)
         : otherPermission(`${repo}\n${login}`),
+    unlinkedThread: () => {
+      const commentId = source.commentId;
+      if (source.kind !== "review_comment" || root === undefined || commentId === undefined) {
+        return Promise.resolve(false);
+      }
+      unlinked ??= unlinkedAppThread(deps, github, job, commentId, root);
+      return unlinked;
+    },
   };
   const outcomes: Outcome[] = [];
   for (const command of commands) outcomes.push(await run(context, command));
@@ -1646,7 +1721,9 @@ async function handleReview(deps: ConversationDeps, job: ReviewJob): Promise<Con
  * recorded for the reply judge, and a run is asked for so it's judged without waiting for a
  * push (`requested: "replies"`; the dispatcher leaves it alone on a paused PR). Thanks, emoji
  * and other replies with nothing to judge are left alone, and so is everything else: top-level
- * comments and other reviewers' threads.
+ * comments and other reviewers' threads. A reply on a thread the App started that no finding is
+ * linked to, even after the re-link, is answered with how to decline the finding by its ID
+ * (NIC-1816).
  */
 async function recordReply(
   deps: ConversationDeps,
@@ -1661,8 +1738,26 @@ async function recordReply(
   }
   if (deps.replies === undefined) return { action: "deferred", reason: "no reply judge" };
   const finding = await deps.store.findingByComment(job.repo, job.prNumber, root);
-  if (finding === undefined)
-    return { action: "ignored", reason: "not one of our findings' threads" };
+  if (finding === undefined) {
+    // A person's or another bot's thread: left alone, as ever.
+    if (!(await unlinkedAppThread(deps, github, job, job.commentId, root))) {
+      return { action: "ignored", reason: "not one of our findings' threads" };
+    }
+    // The App's own, with no finding linked even after the re-link (NIC-1816): one answer per
+    // reply, made once by the delivery's dedupe, as a command's reply is.
+    const body = `${unlinkedThreadReply(job.repo, job.prNumber)}\n\n${REPLY_MARKER}`;
+    if (deps.shadow) {
+      deps.log("shadow: unlinked thread reply not posted", {
+        repo: job.repo,
+        prNumber: job.prNumber,
+        commentId: job.commentId,
+        reply: body,
+      });
+      return { action: "unlinked", replied: false };
+    }
+    await github.reply(kind, job.repo, job.prNumber, job.commentId, body);
+    return { action: "unlinked", replied: true };
+  }
   if (finding.status !== "open" && finding.status !== "outdated") {
     return { action: "ignored", reason: `the finding is ${finding.status}` };
   }

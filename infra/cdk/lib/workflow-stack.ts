@@ -1206,6 +1206,23 @@ export class WorkflowStack extends Stack {
         ? "Fewer commandAliases in lgtmoose.config.ts bring it under."
         : "Fewer or shorter verify.repos and verify.hosts, or fewer commandAliases, in lgtmoose.config.ts bring it under.",
     );
+    // A reply on the App's own thread that no finding is linked to, even after the re-link
+    // (NIC-1816): findings saved without their comment's ID once went unnoticed for weeks.
+    new Alarm(this, "UnlinkedFindingThreadAlarm", {
+      alarmDescription:
+        "A reply landed on a review thread LGTMoose started that no finding is linked to. The conversation log's `reply on our thread with no finding linked` warning names the repo, PR and comment.",
+      metric: new Metric({
+        namespace: "LGTMoose",
+        metricName: "UnlinkedFindingThread",
+        dimensionsMap: { Component: "conversation" },
+        statistic: "Sum",
+        period: Duration.hours(1),
+      }),
+      threshold: 1,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      evaluationPeriods: 1,
+      treatMissingData: TreatMissingData.NOT_BREACHING,
+    });
     props.databaseSecret.grantRead(fn);
     props.githubAppSecret.grantRead(fn);
     props.jobQueue.grantSendMessages(fn);

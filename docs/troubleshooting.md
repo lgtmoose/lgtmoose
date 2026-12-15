@@ -61,6 +61,16 @@ If reviews on a Claude token or API key approve almost every time, finish in a f
 
 **The sandbox can't reach a host.** Sandbox tasks reach only their providers' model APIs and `extraEgressHosts`, through the egress proxy. A refused request counts in the `EgressBlocked` metric, and the proxy's log names the host. Add a regional endpoint or gateway to `extraEgressHosts` if you need one; GitHub's hosts are always refused. On AWS, requests through the egress proxy to a same-region S3 bucket fail with 403 AccessDenied, because the proxy reaches S3 through the VPC's gateway endpoint, which allows only the deployment's artifact bucket and reads of ECR's image-layer bucket; the config doesn't reject such a host.
 
+## Replies on LGTMoose's threads
+
+**The unlinked thread alarm fired.** `UnlinkedFindingThreadAlarm` in `Lgtmoose-Workflow` fires when someone replies on a review thread LGTMoose started and no finding is linked to that thread, even after LGTMoose tries to link findings saved without their comment's ID. Such replies can't be acted on, so a break in how findings record their comments shows up here. The conversation Lambda's `reply on our thread with no finding linked` warning names the repo, PR, comment and thread. Some causes are harmless and need nothing done:
+
+- a finding that was deleted;
+- a finding saved without its comment's ID before that was fixed, and closed since: only open or outdated findings are linked again, so replies on old closed threads keep counting;
+- a place two findings share, which LGTMoose leaves unlinked on purpose rather than guess.
+
+Look for a break in linking only when replies on threads of new, still-open findings are counted. The answer LGTMoose posts names the dashboard and `lgtmoose findings`; on a deployment with `dashboard: false` neither is there, so that answer gives no way to decline the finding.
+
 ## Trying a review locally
 
 `pnpm lgtmoose review owner/repo#123 --dry-run` reviews one PR on your machine and prints what LGTMoose would post, without posting anything. It needs a GitHub token (`GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`) and a Claude Code credential in the environment. Behind an HTTPS proxy, set `NODE_USE_ENV_PROXY=1`.

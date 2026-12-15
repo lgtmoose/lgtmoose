@@ -191,6 +191,8 @@ The judge only classifies (fixed, declined, disputed, question or other) and wri
 
 At most one reply per finding per run, never a thank-you, and each with a marker so it's never read as a command or judged. A person unresolving a thread LGTMoose resolved reopens the finding. Top-level PR comments aren't judged.
 
+A reply on a thread LGTMoose started where no finding is linked to the thread, even after LGTMoose links findings saved without their comment's ID, can't be judged. LGTMoose answers it in the thread with how to decline the finding by its ID: find the ID on the pull request's page on the dashboard or with `lgtmoose findings <owner/repo>#<n>`, then use the dashboard's Decline or `lgtmoose findings ack <id> declined --reason "…"`. `ignore`, `remember` and `explain` there get the same answer. Each reply gets one answer, so a person who replies several times gets one each. It also logs a warning that the `UnlinkedFindingThreadAlarm` counts (see [Troubleshooting](troubleshooting.md)). Replies on threads someone else started stay unanswered. On a deployment with `dashboard: false` ([configuration](configuration.md)) the answer still names the dashboard and `lgtmoose findings`, which reads through the dashboard's API, so neither way to decline works there.
+
 ## Who may clear a finding that holds the merge
 
 A blocking finding, or one in a protected category (`authz`, `tenant_scoping`, `money`, `secrets`), isn't self-service: resolving its thread, `ignore`, a reply that declines or disputes it, and `lgtmoose findings ack <id> declined` (or the dashboard's Decline) count only from someone other than the PR's author with write access. A fix is different: a review that checks the finding again and sees it gone closes it, whoever wrote the PR.
