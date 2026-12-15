@@ -125,6 +125,7 @@ import { GraphQlError } from "./threads.js";
 import { assignReviewUnits } from "./review-units.js";
 import { fullReviewRequired, isLargePr } from "./full-before-approval.js";
 import { emitRunTimingMetrics } from "./scheduler-metrics.js";
+import { relinkFindings } from "./relink.js";
 
 /** The App's slug, for the `remember` offer; none when it can't be read (no offer then). */
 async function slugOf(github: { slug?: () => Promise<string> }): Promise<{ slug?: string }> {
@@ -133,6 +134,38 @@ async function slugOf(github: { slug?: () => Promise<string> }): Promise<{ slug?
     return slug === undefined ? {} : { slug };
   } catch {
     return {};
+  }
+}
+
+/**
+ * Links the PR's open and outdated findings saved without their review comment's ID (before
+ * NIC-1814) to that comment (`relinkFindings`, NIC-1815), before anything goes by the IDs: thread
+ * sync, replies, closing threads. A failed read or write leaves them as they were.
+ */
+async function relinkOwnFindings(
+  deps: ControlDeps,
+  github: Awaited<ReturnType<ControlDeps["github"]>>,
+  target: PullTarget,
+  pullRequestId: string,
+  runId: string,
+): Promise<void> {
+  const { findings } = deps;
+  const { reviewComments } = github;
+  if (findings.unlinkedFindings === undefined || findings.linkComments === undefined) return;
+  if (reviewComments === undefined) return;
+  try {
+    const linked = await relinkFindings({
+      unlinked: async () => (await findings.unlinkedFindings?.(pullRequestId)) ?? [],
+      comments: () => reviewComments(target),
+      bot: async () => (github.slug === undefined ? undefined : `${await github.slug()}[bot]`),
+      link: async (links) => (await findings.linkComments?.(links)) ?? 0,
+    });
+    if (linked > 0) deps.log("findings linked to their review comments", { runId, linked });
+  } catch (error) {
+    deps.log("findings not linked to their review comments", {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 }
 
@@ -188,6 +221,7 @@ async function postConversation(
   const keys = runKeys(runId);
   const { target, pr } = manifest.review;
   const github = await deps.github(manifest.installationId);
+  await relinkOwnFindings(deps, github, target, run.pullRequestId, runId);
   const permission = memo(async (login: string) =>
     github.permission === undefined ? "none" : github.permission(target, login),
   );
@@ -2212,6 +2246,7 @@ async function postRun(
   const pull: PullRef = { owner: target.owner, repo: target.repo, pull: target.number };
   const github = await deps.github(manifest.installationId);
   const poster = github.poster(runId, pull);
+  await relinkOwnFindings(deps, github, target, run.pullRequestId, runId);
   // What people did to our comments' threads first: a resolved one takes its finding out of the
   // decision, and one unresolved again puts it back. If the threads can't be read, findings
   // stay as they are.

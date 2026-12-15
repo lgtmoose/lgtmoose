@@ -224,7 +224,7 @@ interface ListedReview {
 }
 
 /** A review comment as `GET /pulls/{n}/comments` lists it (the fields read here). */
-interface ListedReviewComment {
+export interface ListedReviewComment {
   id: number;
   pull_request_review_id?: number | null;
   path: string;
@@ -232,6 +232,63 @@ interface ListedReviewComment {
   line?: number | null;
   original_side?: string | null;
   original_line?: number | null;
+  user?: { login?: string; type?: string } | null;
+}
+
+/** A place in one review: the inline comment wanted there. */
+export interface ReviewCommentPlace {
+  reviewId: number;
+  path: string;
+  side: string;
+  line: number;
+}
+
+/** The PR's review comments, every review's, oldest first. */
+export function pullReviewComments(
+  github: Pick<GitHubClient, "list">,
+  pull: PullRef,
+): Promise<ListedReviewComment[]> {
+  return github.list<ListedReviewComment>(`${repoPath(pull)}/pulls/${pull.pull}/comments`);
+}
+
+/**
+ * Where a listed comment was posted: its review, path, and the posted commit's side and line.
+ * The original line and side are that commit's, which is what the review gave; the current ones
+ * are GitHub's move of them to the PR's head (none once outdated), used only when there's no
+ * original. Undefined without a review or a line.
+ */
+export function reviewCommentPlace(item: ListedReviewComment): ReviewCommentPlace | undefined {
+  const line = item.original_line ?? item.line;
+  const reviewId = item.pull_request_review_id;
+  if (typeof reviewId !== "number" || typeof line !== "number") return undefined;
+  return { reviewId, path: item.path, side: item.original_side ?? item.side ?? "RIGHT", line };
+}
+
+/**
+ * Each place's comment ID among `listed`, in order: a comment of that review at that place
+ * (`reviewCommentPlace`), none given twice. Undefined where none matches.
+ */
+export function matchReviewComments(
+  listed: readonly ListedReviewComment[],
+  places: readonly ReviewCommentPlace[],
+): (number | undefined)[] {
+  const used = new Set<number>();
+  return places.map((place) => {
+    const match = listed.find((item) => {
+      const at = reviewCommentPlace(item);
+      return (
+        !used.has(item.id) &&
+        at !== undefined &&
+        at.reviewId === place.reviewId &&
+        at.path === place.path &&
+        at.side === place.side &&
+        at.line === place.line
+      );
+    });
+    if (match === undefined) return undefined;
+    used.add(match.id);
+    return match.id;
+  });
 }
 
 /** Posts to GitHub with an installation token. */
@@ -306,12 +363,10 @@ export class GitHubPoster implements Poster {
   }
 
   /**
-   * The review's comment IDs, matched to the payload's comments by place (path, side, line), in
-   * order. They're read from the PR's review comments, kept to this review's: the review's own
-   * comments endpoint gives no line or side, only a diff position (NIC-1814). The original line
-   * and side are the posted commit's, which is what the payload gave; the current ones are
-   * GitHub's move of them to the PR's head (none once outdated), used only when there's no
-   * original. The review is already posted: if they can't be read, they're left undefined.
+   * The review's comment IDs, matched to the payload's comments by place (`matchReviewComments`),
+   * in order. They're read from the PR's review comments: the review's own comments endpoint
+   * gives no line or side, only a diff position (NIC-1814). The review is already posted: if
+   * they can't be read, they're left undefined.
    */
   private async commentIds(
     pull: PullRef,
@@ -321,25 +376,14 @@ export class GitHubPoster implements Poster {
     if (payload.comments.length === 0) return [];
     let listed: ListedReviewComment[];
     try {
-      listed = (
-        await this.github.list<ListedReviewComment>(`${repoPath(pull)}/pulls/${pull.pull}/comments`)
-      ).filter((item) => item.pull_request_review_id === reviewId);
+      listed = await pullReviewComments(this.github, pull);
     } catch {
       return payload.comments.map(() => undefined);
     }
-    const used = new Set<number>();
-    return payload.comments.map((comment) => {
-      const match = listed.find(
-        (item) =>
-          !used.has(item.id) &&
-          item.path === comment.path &&
-          (item.original_side ?? item.side ?? "RIGHT") === comment.side &&
-          (item.original_line ?? item.line) === comment.line,
-      );
-      if (match === undefined) return undefined;
-      used.add(match.id);
-      return match.id;
-    });
+    return matchReviewComments(
+      listed,
+      payload.comments.map(({ path, side, line }) => ({ reviewId, path, side, line })),
+    );
   }
 
   async startCheckRun(pull: PullRef, input: StartCheckRunInput): Promise<number> {

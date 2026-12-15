@@ -126,6 +126,94 @@ describe("drizzleConversationStore", () => {
     expect(await store.findingsAt("acme/shop", 41, "src/a.ts", 30)).toEqual([]);
   });
 
+  // NIC-1815: findings saved before NIC-1814 have no comment ID; their run's review links them.
+  it("lists unlinked findings with their run's review, and links each to a comment once", async () => {
+    const id = await pull(46);
+    const other = await pull(47);
+    const run = async (pullRequestId: string, reviewId: number | null) => {
+      const [row] = await db
+        .insert(reviewRuns)
+        .values({ pullRequestId, headSha: "h", kind: "first", status: "succeeded", reviewId })
+        .returning({ id: reviewRuns.id });
+      if (row === undefined) throw new Error("no run");
+      return row.id;
+    };
+    const posted = await run(id, 55);
+    const shadow = await run(id, null);
+    const unlinked = async (
+      pullRequestId: string,
+      fingerprint: string,
+      runId: string | null,
+      status: "open" | "outdated" | "fixed" = "open",
+    ) => {
+      const [row] = await db
+        .insert(findings)
+        .values({
+          pullRequestId,
+          runId,
+          fingerprint,
+          ruleCategory: "correctness",
+          severity: "should_fix",
+          path: "src/a.ts",
+          line: 12,
+          side: "LEFT",
+          title: "Off by one",
+          body: "The loop skips the last item.",
+          raisedAtSha: "h",
+          status,
+        })
+        .returning({ id: findings.id });
+      if (row === undefined) throw new Error("no finding");
+      return row.id;
+    };
+    const open = await unlinked(id, "u1", posted);
+    const outdated = await unlinked(id, "u2", posted, "outdated");
+    const fixed = await unlinked(id, "u3", posted, "fixed");
+    await unlinked(id, "u4", shadow);
+    await unlinked(id, "u5", null);
+    const elsewhere = await unlinked(other, "u6", await run(other, 56));
+    await finding(id, 700);
+
+    const listed = await store.unlinkedFindings?.("acme/shop", 46);
+    expect(listed?.toSorted((a, b) => a.id.localeCompare(b.id))).toEqual(
+      [
+        { id: open, tracked: true },
+        { id: outdated, tracked: true },
+        { id: fixed, tracked: false },
+      ]
+        .map((entry) => ({ ...entry, reviewId: 55, path: "src/a.ts", side: "LEFT", line: 12 }))
+        .toSorted((a, b) => a.id.localeCompare(b.id)),
+    );
+
+    // Never a closed finding, a comment another finding on the PR has, or two for one comment.
+    expect(
+      await store.linkComments?.([
+        { findingId: fixed, commentId: 901 },
+        { findingId: open, commentId: 700 },
+        { findingId: outdated, commentId: 902 },
+        { findingId: open, commentId: 902 },
+        { findingId: elsewhere, commentId: 700 },
+      ]),
+    ).toBe(2);
+    const ids = async () =>
+      new Map(
+        (
+          await db.select({ id: findings.id, commentId: findings.githubCommentId }).from(findings)
+        ).map((row) => [row.id, row.commentId]),
+      );
+    let stored = await ids();
+    expect([
+      stored.get(fixed),
+      stored.get(open),
+      stored.get(outdated),
+      stored.get(elsewhere),
+    ]).toEqual([null, null, 902, 700]);
+    // One already linked is never overwritten.
+    expect(await store.linkComments?.([{ findingId: outdated, commentId: 903 }])).toBe(0);
+    stored = await ids();
+    expect(stored.get(outdated)).toBe(902);
+  });
+
   it("declines an open finding once, with the person's event", async () => {
     const id = await pull(43);
     const open = await finding(id, 811);

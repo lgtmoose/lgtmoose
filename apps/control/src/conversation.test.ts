@@ -10,6 +10,7 @@ import {
   type StoredFinding,
 } from "./conversation.js";
 import { memoryNamedCheckStore } from "./named-checks.js";
+import type { ListedReviewComment } from "@lgtmoose/poster";
 
 const HEAD = "c".repeat(40);
 /** Where the fake resolves the default branch, `main`, as a branch (NIC-1203). */
@@ -2271,5 +2272,97 @@ describe("conversationBatch multi-tenant gating and tenantId propagation (NIC-15
     // Tenant A kept shadow: true (no reply written), while Tenant B got shadow: false (replied).
     expect(repliesByTenant.get(TENANT_A)).toHaveLength(0);
     expect(repliesByTenant.get(TENANT_B)).toHaveLength(1);
+  });
+});
+
+describe("findings saved without their review comment ID (NIC-1815)", () => {
+  /**
+   * `ignore` in the thread of comment 900, whose finding was saved with no comment ID. The
+   * thread's root is written by `rootAuthor`; the PR's review comments are `listed`.
+   */
+  function unlinkedThread(
+    rootAuthor: string,
+    listed: ListedReviewComment[] | "fail" = [ours(900)],
+  ) {
+    const findings = new Map<number, StoredFinding>();
+    const reply = from("author", "@lgtmoose ignore", { threadRootId: 900 });
+    const f = fakeDeps(reply, { findings });
+    const github = f.deps.github.bind(f.deps);
+    const reads: string[] = [];
+    const links: { findingId: string; commentId: number }[] = [];
+    f.deps.github = async (installationId) => ({
+      ...(await github(installationId)),
+      comment: async (_kind, _repo, id) => {
+        reads.push(`comment ${id}`);
+        return id === 900 ? from(rootAuthor, "Off by one", { authorIsBot: true }) : reply;
+      },
+      reviewComments: async () => {
+        reads.push("review comments");
+        if (listed === "fail") throw new Error("GitHub answered 502");
+        return listed;
+      },
+    });
+    f.deps.store.unlinkedFindings = async () => {
+      reads.push("unlinked");
+      return [
+        { id: "f-1", tracked: true, reviewId: 55, path: "src/a.ts", side: "RIGHT", line: 10 },
+      ];
+    };
+    f.deps.store.linkComments = async (linked) => {
+      for (const link of linked) {
+        links.push(link);
+        findings.set(link.commentId, finding());
+      }
+      return linked.length;
+    };
+    return { ...f, reads, links };
+  }
+  const ours = (id: number): ListedReviewComment => ({
+    id,
+    pull_request_review_id: 55,
+    path: "src/a.ts",
+    side: "RIGHT",
+    line: 10,
+    user: { login: "lgtmoose[bot]", type: "Bot" },
+  });
+  const inThread = job({ kind: "review_comment", commentId: 901 });
+
+  it("links the finding to our thread's root, then acts on it", async () => {
+    const f = unlinkedThread("lgtmoose[bot]");
+    expect(await handleConversation(f.deps, inThread)).toMatchObject({ ok: true });
+    expect(f.links).toEqual([{ findingId: "f-1", commentId: 900 }]);
+    expect(f.declined).toEqual(["f-1"]);
+  });
+
+  it("links nothing in a thread someone else started", async () => {
+    for (const author of ["dev", "other[bot]"]) {
+      const f = unlinkedThread(author);
+      expect(await handleConversation(f.deps, inThread)).toMatchObject({ ok: false });
+      expect(f.reads).not.toContain("review comments");
+      expect(f.links).toEqual([]);
+      expect(f.declined).toEqual([]);
+    }
+  });
+
+  it("links nothing to another review's comment, or when the comments can't be read", async () => {
+    const other = unlinkedThread("lgtmoose[bot]", [{ ...ours(900), pull_request_review_id: 54 }]);
+    expect(await handleConversation(other.deps, inThread)).toMatchObject({ ok: false });
+    expect(other.links).toEqual([]);
+    const failed = unlinkedThread("lgtmoose[bot]", "fail");
+    expect(await handleConversation(failed.deps, inThread)).toMatchObject({ ok: false });
+    expect(failed.links).toEqual([]);
+    expect(failed.logs.map((entry) => entry.message)).toContain(
+      "findings not linked to their review comments",
+    );
+  });
+
+  it("asks GitHub nothing when the PR has no unlinked finding", async () => {
+    const f = unlinkedThread("lgtmoose[bot]");
+    f.deps.store.unlinkedFindings = async () => {
+      f.reads.push("unlinked");
+      return [];
+    };
+    await handleConversation(f.deps, inThread);
+    expect(f.reads).toEqual(["comment 901", "unlinked"]);
   });
 });
