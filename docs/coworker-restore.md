@@ -143,7 +143,7 @@ coworker: {
 Run `lgtmoose deploy`. CloudFormation then:
 
 1. creates a new database from the snapshot, with a new password in a new secret;
-2. runs the coworker's migrations on it, which add any tables newer than the snapshot, and pauses it until an admin runs `/coworker resume`, keeping a pause the snapshot held. While the deploy's own pause holds, the weekly spend summary isn't posted, since the spend stops at the snapshot; a person's pause the snapshot held doesn't stop it, so the next Monday's summary can show the snapshot's spend. A skipped run isn't repeated: if the summary that runs at 09:00 UTC on a month's first Monday (in UTC) finds the deploy's pause, the month before's final figures aren't posted, or logged when no alert channel is set, and no later scheduled run gives them;
+2. runs the coworker's migrations on it, which add any tables newer than the snapshot, and pauses it until an admin runs `/coworker resume`, keeping a pause the snapshot held. While the deploy's own pause holds, the weekly spend summary isn't posted, since the spend stops at the snapshot; a person's pause the snapshot held doesn't stop it, so the next Monday's summary can show the snapshot's spend. A skipped run isn't repeated: if the summary that runs at 09:00 UTC on a month's first Monday (in UTC) finds the deploy's pause, the month before's final figures aren't posted (or, with no alert channel set, logged), and no later scheduled run gives them;
 3. moves every function to the new database's secret and address;
 4. deletes the old database, keeping a final snapshot of it.
 
