@@ -42,3 +42,41 @@ export function logTenantGateDrop(
     ...(fields.status === undefined ? {} : { tenantStatus: fields.status }),
   });
 }
+
+export const UNLINKED_FINDING_THREAD_METRIC = "UnlinkedFindingThread";
+
+/**
+ * Warns, with a CloudWatch embedded metric, that a person replied on a review thread the App
+ * started and no finding could be linked to it, even after the re-link (NIC-1816). Findings
+ * saved without their comment's ID once went unnoticed for weeks; the metric's alarm catches
+ * that within hours. The comment's text is never logged.
+ */
+export function logUnlinkedFindingThread(
+  emit: (message: string, fields?: Record<string, unknown>) => void,
+  fields: {
+    repo: string;
+    prNumber: number;
+    commentId: number;
+    threadRootId: number;
+    timestamp?: number;
+  },
+): void {
+  emit("warning: reply on our thread with no finding linked", {
+    _aws: {
+      Timestamp: fields.timestamp ?? Date.now(),
+      CloudWatchMetrics: [
+        {
+          Namespace: "LGTMoose",
+          Dimensions: [["Component"]],
+          Metrics: [{ Name: UNLINKED_FINDING_THREAD_METRIC, Unit: "Count" }],
+        },
+      ],
+    },
+    Component: "conversation",
+    [UNLINKED_FINDING_THREAD_METRIC]: 1,
+    repo: fields.repo,
+    prNumber: fields.prNumber,
+    commentId: fields.commentId,
+    threadRootId: fields.threadRootId,
+  });
+}

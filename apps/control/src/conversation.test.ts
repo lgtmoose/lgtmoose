@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   handleConversation,
   REPLY_MARKER,
+  unlinkedThreadReply,
   type CommentInfo,
   type ConversationDeps,
   type StoredFinding,
@@ -2363,6 +2364,175 @@ describe("findings saved without their review comment ID (NIC-1815)", () => {
       return [];
     };
     await handleConversation(f.deps, inThread);
-    expect(f.reads).toEqual(["comment 901", "unlinked"]);
+    // The root is read once the lookup misses, to answer on our own thread (NIC-1816).
+    expect(f.reads).toEqual(["comment 901", "unlinked", "comment 900"]);
+  });
+});
+
+describe("our threads with no finding linked (NIC-1816)", () => {
+  /**
+   * `body` in the thread of comment 900, written by `rootAuthor`, which no finding is linked to.
+   * With `relink`, the PR has an unlinked finding the re-link can't match to comment 900.
+   */
+  function ourThread(
+    body: string,
+    rootAuthor = "lgtmoose[bot]",
+    options: { shadow?: boolean; relink?: boolean } = {},
+  ) {
+    const reply = from("dev", body, { threadRootId: 900 });
+    const f = fakeDeps(reply, { shadow: options.shadow === true });
+    const github = f.deps.github.bind(f.deps);
+    const reads: string[] = [];
+    f.deps.github = async (installationId) => ({
+      ...(await github(installationId)),
+      comment: async (_kind, _repo, id) => {
+        reads.push(`comment ${id}`);
+        return id === 900
+          ? from(rootAuthor, "Off by one", { authorIsBot: rootAuthor.endsWith("[bot]") })
+          : reply;
+      },
+      reviewComments: async () => {
+        reads.push("review comments");
+        return [];
+      },
+    });
+    const added: unknown[] = [];
+    f.deps.replies = {
+      add: async (input) => {
+        added.push(input);
+        return true;
+      },
+      take: async () => [],
+      finish: async () => {},
+      failed: async () => {},
+    };
+    if (options.relink === true) {
+      f.deps.store.unlinkedFindings = async () => [
+        { id: "f-9", tracked: true, reviewId: 55, path: "src/a.ts", side: "RIGHT", line: 10 },
+      ];
+      f.deps.store.linkComments = async () => 0;
+    }
+    const warnings = () =>
+      f.logs.filter(
+        (entry) => entry.message === "warning: reply on our thread with no finding linked",
+      );
+    return { ...f, reads, added, warnings };
+  }
+  const inThread = job({ kind: "review_comment", commentId: 901 });
+  const answer = unlinkedThreadReply("acme/shop", 12);
+
+  it("answers a reply on our thread with how to decline the finding, and warns", async () => {
+    for (const relink of [false, true]) {
+      const f = ourThread("Is this still a problem?", "lgtmoose[bot]", { relink });
+      expect(await handleConversation(f.deps, inThread)).toEqual({
+        action: "unlinked",
+        replied: true,
+      });
+      expect(f.replies).toEqual([
+        { kind: "review_comment", commentId: 901, body: `${answer}\n\n${REPLY_MARKER}` },
+      ]);
+      expect(f.added).toEqual([]);
+      expect(f.queued).toEqual([]);
+      expect(f.warnings()).toHaveLength(1);
+      expect(f.warnings()[0]?.fields).toMatchObject({
+        Component: "conversation",
+        UnlinkedFindingThread: 1,
+        repo: "acme/shop",
+        prNumber: 12,
+        commentId: 901,
+        threadRootId: 900,
+        _aws: {
+          CloudWatchMetrics: [
+            {
+              Namespace: "LGTMoose",
+              Dimensions: [["Component"]],
+              Metrics: [{ Name: "UnlinkedFindingThread", Unit: "Count" }],
+            },
+          ],
+        },
+      });
+      // The re-link was tried first, and found nothing to link.
+      if (relink) expect(f.reads).toContain("review comments");
+    }
+  });
+
+  it("says where to find the finding's ID and how to decline it", () => {
+    expect(answer).toBe(
+      "I can't link this thread to one of my findings, so I can't act on replies here. " +
+        "To decline the finding, find its ID on this pull request's page on the dashboard, " +
+        "or with `lgtmoose findings acme/shop#12`. Then use Decline on the dashboard, or " +
+        '`lgtmoose findings ack <id> declined --reason "…"`.',
+    );
+  });
+
+  it("stays silent on a thread a person or another bot started", async () => {
+    for (const author of ["dev", "other[bot]"]) {
+      const f = ourThread("Is this still a problem?", author);
+      expect(await handleConversation(f.deps, inThread)).toEqual({
+        action: "ignored",
+        reason: "not one of our findings' threads",
+      });
+      expect(f.replies).toEqual([]);
+      expect(f.reactions).toEqual([]);
+      expect(f.warnings()).toEqual([]);
+    }
+  });
+
+  it("only logs the answer in shadow mode", async () => {
+    const f = ourThread("Is this still a problem?", "lgtmoose[bot]", { shadow: true });
+    expect(await handleConversation(f.deps, inThread)).toEqual({
+      action: "unlinked",
+      replied: false,
+    });
+    expect(f.replies).toEqual([]);
+    expect(f.warnings()).toHaveLength(1);
+    expect(f.logs.map((entry) => entry.message)).toContain(
+      "shadow: unlinked thread reply not posted",
+    );
+  });
+
+  it("answers ignore, remember and explain there once, instead of 'not my finding'", async () => {
+    for (const body of [
+      "@lgtmoose ignore",
+      "@lgtmoose remember",
+      "@lgtmoose explain",
+      "@lgtmoose ignore\n@lgtmoose remember\n@lgtmoose explain",
+    ]) {
+      const f = ourThread(body);
+      expect(await handleConversation(f.deps, inThread)).toMatchObject({
+        action: "commands",
+        ok: false,
+        replied: true,
+      });
+      expect(f.reactions).toEqual(["901:confused"]);
+      expect(f.replies).toEqual([
+        { kind: "review_comment", commentId: 901, body: `${answer}\n\n${REPLY_MARKER}` },
+      ]);
+      expect(f.warnings()).toHaveLength(1);
+    }
+  });
+
+  it("keeps the old answers to commands on a thread someone else started", async () => {
+    const ignore = ourThread("@lgtmoose ignore", "dev");
+    await handleConversation(ignore.deps, inThread);
+    expect(ignore.replies.map((entry) => entry.body)).toEqual([
+      `This thread isn't one of my findings.\n\n${REPLY_MARKER}`,
+    ]);
+    const explain = ourThread("@lgtmoose explain", "dev");
+    await handleConversation(explain.deps, inThread);
+    expect(explain.replies.map((entry) => entry.body)).toEqual([
+      `I have no finding there.\n\n${REPLY_MARKER}`,
+    ]);
+    expect([...ignore.warnings(), ...explain.warnings()]).toEqual([]);
+  });
+
+  it("acts on a linked finding as before, without reading the thread's root", async () => {
+    const f = ourThread("Is this still a problem?");
+    f.deps.store.findingByComment = async (_repo, _number, id) =>
+      id === 900 ? finding() : undefined;
+    expect(await handleConversation(f.deps, inThread)).toEqual({ action: "reply", queued: true });
+    expect(f.reads).toEqual(["comment 901"]);
+    expect(f.replies).toEqual([]);
+    expect(f.warnings()).toEqual([]);
   });
 });
