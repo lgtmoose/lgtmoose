@@ -440,6 +440,16 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     coworker === undefined
       ? []
       : await stacks.physicalIds(STACK_NAMES.coworker, "AWS::RDS::DBInstance");
+  // A destroy that deleted the coworker's database, keeping a final snapshot, and then failed
+  // leaves it listed as deleted: the end of this run names it, though there's nothing to delete
+  // (NIC-1863). A create that rolled back lists the database it deleted too, which never held the
+  // coworker's data, so only a stack a deletion has started on counts them.
+  const coworkerDatabasesNamed =
+    coworker === undefined || !coworker.status.startsWith("DELETE_")
+      ? coworkerDatabaseIds
+      : await stacks.physicalIds(STACK_NAMES.coworker, "AWS::RDS::DBInstance", {
+          includeDeleted: true,
+        });
   const withCoworker = coworkerDatabaseIds.length > 0;
   // A set restoreFromSnapshot means a restore may have run, so its copies can outlive a coworker
   // stack deleted earlier, when destroy finds no coworker database (NIC-1811, NIC-1825).
@@ -690,7 +700,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   if (!dataMayBeGone) keptLines.push(...dataLines);
   // Destroy can't tell what a stack it didn't switch kept: an earlier run may have deleted the
   // database already, or switched the stack to delete its data. So it only says where to look.
-  if (coworkerDatabaseIds.length > 0 && keptCoworker) {
+  if (coworkerDatabasesNamed.length > 0 && keptCoworker) {
     keptLines.push(
       "  the coworker's database may be kept as a final snapshot, with the secret that unlocks it: check the RDS console's Snapshots and Secrets Manager",
     );
@@ -721,9 +731,9 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     // coworker stack --purge switched keeps none; one it couldn't switch still keeps it. The stack
     // can list a database this run didn't find (RDS still deleting it), and a deletion may keep no
     // snapshot, so the line names neither the run nor a snapshot (NIC-1837).
-    if (coworkerDatabaseIds.length > 0 && keptCoworker) {
+    if (coworkerDatabasesNamed.length > 0 && keptCoworker) {
       lines.push(
-        `If a final snapshot of the coworker's database ${coworkerDatabaseIds.join(", ")} was kept when it was deleted (the newest manual snapshot of that instance in the RDS console), naming it in restoreFromSnapshot, unless the key already names it, restores the data as of that deletion.`,
+        `If a final snapshot of the coworker's database ${coworkerDatabasesNamed.join(", ")} was kept when it was deleted (the newest manual snapshot of that instance in the RDS console), naming it in restoreFromSnapshot, unless the key already names it, restores the data as of that deletion.`,
       );
     }
   }

@@ -17,9 +17,15 @@ export interface StackLookup {
   describe(stackName: string): Promise<StackInfo | undefined>;
   /**
    * Physical ids of the stack's resources of one type. Works when the stack has no outputs, as
-   * after a create that failed and couldn't roll back.
+   * after a create that failed and couldn't roll back. With `includeDeleted`, it also lists the
+   * ones the stack already deleted (DELETE_COMPLETE), which are gone: by a stack deletion that
+   * then failed, or by a rollback.
    */
-  physicalIds(stackName: string, resourceType: string): Promise<string[]>;
+  physicalIds(
+    stackName: string,
+    resourceType: string,
+    options?: { includeDeleted?: boolean },
+  ): Promise<string[]>;
 }
 
 export interface CloudFormationSender {
@@ -61,7 +67,7 @@ export function cloudFormationLookup(client: CloudFormationSender, region: strin
         throw awsError("CloudFormation", region, stackName, error);
       }
     },
-    async physicalIds(stackName, resourceType) {
+    async physicalIds(stackName, resourceType, options) {
       // ListStackResources pages; DescribeStackResources stops at 100 resources, and the
       // coworker's stack has more.
       const ids: string[] = [];
@@ -72,12 +78,13 @@ export function cloudFormationLookup(client: CloudFormationSender, region: strin
             new ListStackResourcesCommand({ StackName: stackName, NextToken: token }),
           );
           for (const resource of output.StackResourceSummaries ?? []) {
-            // One the stack already deleted is gone. One that failed to delete is still there. One
+            // One the stack already deleted is gone, and listed only when asked for. One that failed
+            // to delete is still there. One
             // whose create failed before it existed can have an empty id, which no service accepts
             // (NIC-1792); one that failed after it existed has its id, and is still there.
             if (
               resource.ResourceType === resourceType &&
-              resource.ResourceStatus !== "DELETE_COMPLETE" &&
+              (options?.includeDeleted === true || resource.ResourceStatus !== "DELETE_COMPLETE") &&
               resource.PhysicalResourceId !== undefined &&
               resource.PhysicalResourceId !== ""
             ) {
