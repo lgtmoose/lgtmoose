@@ -852,10 +852,10 @@ describe("lgtmoose destroy", () => {
         const result = await run(runDestroy, args, h);
         expect(result.exitCode).toBe(0);
         expect(result.all).toContain(
-          "coworker.restoreFromSnapshot is still set, so the next deploy with the coworker on rebuilds its database from snapshot coworker-before-incident, back to the time its data is from: rows written after that time aren't in it, and the rows of people forgotten since then are back, as are people removed from the people list since then.",
+          "coworker.restoreFromSnapshot is still set, so the next deploy with the coworker on rebuilds the coworker's database from snapshot coworker-before-incident, back to the time the snapshot's data is from: rows written after that time aren't in it, and the rows of people forgotten since then are back, as are people removed from the people list since then.",
         );
         expect(result.all).toContain(
-          "The coworker's function logs are deleted whenever its stack is, so the forget and channel lines for making changes since that time again are gone unless someone saved them, and people list changes were never logged.",
+          "The coworker's function logs are deleted whenever its stack is, so the forget and channel lines needed to redo the changes made since that time are gone unless someone saved them, and people list changes were never logged.",
         );
         expect(result.all).toContain(
           "It pauses the coworker until an admin runs /coworker resume.",
@@ -878,7 +878,7 @@ describe("lgtmoose destroy", () => {
       expect(result.exitCode).toBe(0);
       expect(result.all).toContain(`${STACK_NAMES.coworker} is DELETE_FAILED`);
       expect(result.all).toContain(
-        `the next deploy with the coworker on rebuilds its database from snapshot ${arn}, back to the time its data is from`,
+        `the next deploy with the coworker on rebuilds the coworker's database from snapshot ${arn}, back to the time the snapshot's data is from`,
       );
     });
 
