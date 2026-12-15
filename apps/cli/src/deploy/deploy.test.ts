@@ -908,14 +908,18 @@ describe("lgtmoose destroy", () => {
       );
     });
 
-    it("says a restore's copies are kept while the coworker is off with restoreFromSnapshot set (NIC-1811)", async () => {
-      const off = {
-        ...bedrockConfig,
-        coworker: { ...coworker, enabled: false, restoreFromSnapshot: "coworker-before-incident" },
-      };
-      const result = await run(runDestroy, ["--yes"], harness({ config: off }));
-      expect(result.exitCode).toBe(0);
-      expect(result.all).toContain("A restore's copies of the coworker's database are kept");
+    it("says a restore's copies are kept while restoreFromSnapshot is set and no coworker stack is left (NIC-1811)", async () => {
+      for (const enabled of [false, true]) {
+        for (const args of [["--yes"], ["--purge", "--yes"]]) {
+          const config = {
+            ...bedrockConfig,
+            coworker: { ...coworker, enabled, restoreFromSnapshot: "coworker-before-incident" },
+          };
+          const result = await run(runDestroy, args, harness({ config }));
+          expect(result.exitCode).toBe(0);
+          expect(result.all).toContain("A restore's copies of the coworker's database are kept");
+        }
+      }
     });
 
     it("doesn't mention a restore's copies while the coworker is off and restoreFromSnapshot is unset", async () => {
