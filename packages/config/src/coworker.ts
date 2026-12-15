@@ -98,7 +98,7 @@ export const coworkerSchema = z
       .regex(/^[CG][A-Z0-9]{2,}$/, "use a Slack channel id, such as C0123456789")
       .optional()
       .describe(
-        "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd, its weekly spend summary, each Monday at 09:00 UTC, and each time an admin pauses or resumes it. The summary is skipped while a deploy's `restore:` pause holds (docs/coworker-restore.md says when a deploy sets one), and only the skip is logged; a person's pause doesn't stop it. The summary names the top channels and people, so pick a channel only admins are in. Invite the coworker's bot to the channel. Unset, the alerts, the summary and the pauses are only logged.",
+        "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd, its weekly spend summary, each Monday at 09:00 UTC, and each time an admin pauses or resumes it. The summary is skipped while a deploy's `restore:` pause holds (docs/coworker-restore.md says when a deploy sets one), and only the skip is logged; a person's pause doesn't stop it. The summary names the top channels and people, so pick a channel only admins are in. Invite the coworker's bot to the channel. Unset, the alerts, the summary (unless skipped) and the pauses are only logged.",
       ),
     admins: z
       .array(z.string().regex(/^[UW][A-Z0-9]{2,}$/, "use a Slack user id, such as U0123456789"))
