@@ -2,8 +2,8 @@
   "recall": 1,
   "falsePositiveRate": 0,
   "model": "sonnet",
-  "fixtures": 29,
-  "measuredAt": "2026-12-01T14:27:56.719Z",
+  "fixtures": 37,
+  "measuredAt": "2026-12-15T19:57:48.158Z",
   "learningRepeatRate": 1,
   "learningModel": "haiku"
 }
