@@ -1026,7 +1026,9 @@ describe("lgtmoose destroy", () => {
           },
         });
         await run(runDestroy, args, h);
-        expect(before(shown)).toContain("save their forget and channel lines first");
+        expect(before(shown)).toContain(
+          "The coworker's function logs are deleted with its stack: if the next deploy will restore from coworker.restoreFromSnapshot, save their forget and channel lines first, as step 1 of docs/coworker-restore.md says.",
+        );
       }
       // With --yes there is no pause to save them in, so it says they are gone unless saved.
       for (const args of [["--yes"], ["--purge", "--yes"]]) {
@@ -1162,6 +1164,21 @@ describe("lgtmoose destroy", () => {
         "Once deleted, the stack keeps its database, if it has one, as a final snapshot",
       ); // NIC-1824
       expect(result.stderr).toContain("Nothing was deleted");
+      expect(result.stderr).not.toContain("function logs");
+    });
+
+    it("warns that deleting the left stack by hand deletes its function logs while restoreFromSnapshot is set (NIC-1834)", async () => {
+      const config = {
+        ...bedrockConfig,
+        coworker: { enabled: false, restoreFromSnapshot: "coworker-before-incident" },
+      };
+      const h = harness({ config, coworkerStatus: "UPDATE_COMPLETE" });
+      const result = await run(runDestroy, ["--yes"], h);
+      expect(result.exitCode).toBe(1);
+      expect(h.calls).toEqual([]);
+      expect(result.stderr).toContain(
+        "The coworker's function logs are deleted with its stack: if the next deploy with the coworker on will restore from coworker.restoreFromSnapshot, save their forget and channel lines first, as step 1 of docs/coworker-restore.md says. Or, instead of turning it back on, delete ",
+      );
     });
   });
 
