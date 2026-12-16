@@ -84,9 +84,17 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
   it("deletes a grant on disconnect", async () => {
     const ana = await people.add({ email: "ana@example.com" });
     await grants.put(ana.id, "crm", { accessToken: "at-ana" });
-    expect(await grants.remove(ana.id, "crm")).toBe(true);
+    expect(await grants.take(ana.id, "crm")).toEqual({
+      removed: true,
+      grant: { accessToken: "at-ana" },
+    });
     expect(await grants.get(ana.id, "crm")).toBeUndefined();
-    expect(await grants.remove(ana.id, "crm")).toBe(false);
+    expect(await grants.take(ana.id, "crm")).toEqual({ removed: false });
+    // One that doesn't open is still deleted, with nothing to revoke.
+    await grants.put(ana.id, "crm", { accessToken: "at-ana" });
+    await pool.query("update coworker_source_grants set sealed = '\\x00'");
+    expect(await grants.take(ana.id, "crm")).toEqual({ removed: true, grant: undefined });
+    expect((await pool.query("select 1 from coworker_source_grants")).rowCount).toBe(0);
   });
 
   it("deletes a person's grants when the person is removed", async () => {
@@ -100,7 +108,7 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
   it("answers nothing for an id that isn't a person id", async () => {
     expect(await grants.get("not-a-uuid", "crm")).toBeUndefined();
     expect(await grants.sources("not-a-uuid")).toEqual([]);
-    expect(await grants.remove("not-a-uuid", "crm")).toBe(false);
+    expect(await grants.take("not-a-uuid", "crm")).toEqual({ removed: false });
     await expect(grants.put("not-a-uuid", "crm", { accessToken: "x" })).rejects.toThrow(RangeError);
   });
 
@@ -157,7 +165,7 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     expect(await grants.replace(ana.id, "crm", old, { accessToken: "at-late" })).toBe(false);
     expect(await grants.get(ana.id, "crm")).toEqual({ accessToken: "at-new" });
     // A grant deleted meanwhile (a disconnect) isn't created again.
-    await grants.remove(ana.id, "crm");
+    await grants.take(ana.id, "crm");
     expect(await grants.replace(ana.id, "crm", { accessToken: "at-new" }, old)).toBe(false);
     expect(await grants.get(ana.id, "crm")).toBeUndefined();
   });

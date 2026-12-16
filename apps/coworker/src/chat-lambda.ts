@@ -48,6 +48,8 @@ import {
   finishSignIn,
   grantKeyFrom,
   registerSource,
+  revokeGrant,
+  type Grant,
 } from "./grants/index.js";
 import { createPersonStore } from "./identity/index.js";
 import { createSpendBudget } from "./model/index.js";
@@ -476,6 +478,7 @@ async function connectSettings(
   );
   const key = connectKey(client.clientSecret);
   const grants = createGrantStore(pool, grantKey);
+  const clients = createSourceClientStore(pool, grantKey);
   const people = createPersonStore(pool);
   const users = createSlackUsers(
     createSlackCall({
@@ -487,6 +490,23 @@ async function connectSettings(
   );
   const person = (userId: string) =>
     connectingPerson(users, (email) => people.personByEmail(email), settings.botUserId, userId);
+  // Asks the source to revoke a deleted grant. Best effort: the grant is already gone, so a source
+  // that can't be reached only means the person is told to remove the access themselves.
+  const revoked = async (source: string, grant: Grant | undefined): Promise<boolean> => {
+    const server = settings.customSources.get(source);
+    if (grant === undefined || server === undefined) return false;
+    try {
+      const sourceClient = await clients.get(source, server.href);
+      return sourceClient !== undefined && (await revokeGrant(sourceClient, grant, deps.fetch));
+    } catch (error) {
+      // The error's kind only: its message could quote the source's answer.
+      console.warn("coworker: couldn't revoke a sign-in at its source", {
+        source,
+        error: error instanceof Error ? error.name : typeof error,
+      });
+      return false;
+    }
+  };
   return {
     connect: {
       client,
@@ -495,7 +515,7 @@ async function connectSettings(
       exchange: (code, redirectUri, nonce) =>
         exchangeCode(client, code, redirectUri, nonce, deps.now(), deps.fetch),
       sources: settings.customSources,
-      clients: createSourceClientStore(pool, grantKey),
+      clients,
       grants,
       register: (serverUrl, redirectUri) => registerSource(serverUrl, redirectUri, deps.fetch),
       finish: (source, code, verifier, redirectUri, now) =>
@@ -512,7 +532,9 @@ async function connectSettings(
       async disconnect(userId, source) {
         const found = await person(userId);
         if (!found.ok) return found;
-        return { ok: true, removed: await grants.remove(found.personId, source) };
+        const taken = await grants.take(found.personId, source);
+        if (!taken.removed) return { ok: true, removed: false, revoked: false };
+        return { ok: true, removed: true, revoked: await revoked(source, taken.grant) };
       },
     }),
   };

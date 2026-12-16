@@ -50,12 +50,15 @@ export interface SourceConnections {
   ): Promise<
     { readonly ok: true; readonly url: string } | { readonly ok: false; readonly reply: string }
   >;
-  /** Deletes this Slack user's grant for the source. `removed` is false when there was none. */
+  /**
+   * Deletes this Slack user's grant for the source, and asks the source to revoke it. `removed` is
+   * false when there was none; `revoked` is true only when the source confirmed it.
+   */
   disconnect(
     userId: string,
     source: string,
   ): Promise<
-    | { readonly ok: true; readonly removed: boolean }
+    | { readonly ok: true; readonly removed: boolean; readonly revoked: boolean }
     | { readonly ok: false; readonly reply: string }
   >;
 }
@@ -76,10 +79,11 @@ export function connectLinkText(source: string, url: string, minutes: number): s
   return `<${url}|Connect ${source}> within ${minutes} minutes. The link asks you to sign in with Slack, then with ${source}, and works only for you. After that, I read ${source} as you when you ask me something.`;
 }
 
-export function disconnectedText(source: string, removed: boolean): string {
-  return removed
-    ? `Disconnected ${source}. I no longer read it as you. To end the sign-in at ${source} too, remove my access in your ${source} account's settings.`
-    : `You weren't connected to ${source}, so nothing changed.`;
+export function disconnectedText(source: string, removed: boolean, revoked: boolean): string {
+  if (!removed) return `You weren't connected to ${source}, so nothing changed.`;
+  return revoked
+    ? `Disconnected ${source}. I no longer read it as you, and ${source} has ended my sign-in.`
+    : `Disconnected ${source}. I no longer read it as you. ${source} didn't confirm it ended my sign-in, so to be sure, remove my access in your ${source} account's settings.`;
 }
 
 export const HELP_TEXT =
@@ -225,7 +229,9 @@ export async function handleSlackCommands(
       return ephemeral(link.ok ? connectLinkText(source, link.url, LINK_MINUTES) : link.reply);
     }
     const result = await connections.disconnect(userId, source);
-    return ephemeral(result.ok ? disconnectedText(source, result.removed) : result.reply);
+    return ephemeral(
+      result.ok ? disconnectedText(source, result.removed, result.revoked) : result.reply,
+    );
   }
   if (text === "spend csv") {
     if (!admin) return ephemeral(SPEND_EXPORT_REFUSED_TEXT);

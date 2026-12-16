@@ -56,14 +56,26 @@ export function createGrantStore(pool: pg.Pool, key: Buffer) {
       return result.rowCount === 1;
     },
 
-    /** Deletes this person's grant for this source. True when they had one. */
-    async remove(personId: string, source: string): Promise<boolean> {
-      if (!UUID.test(personId)) return false;
-      const result = await pool.query(
-        "delete from coworker_source_grants where person_id = $1::uuid and source = $2",
+    /**
+     * Deletes this person's grant for this source and returns it, so it can be revoked at the
+     * source. `removed` is false when they had none; `grant` is undefined when the stored one
+     * didn't open.
+     */
+    async take(
+      personId: string,
+      source: string,
+    ): Promise<
+      { readonly removed: false } | { readonly removed: true; readonly grant: Grant | undefined }
+    > {
+      if (!UUID.test(personId)) return { removed: false };
+      const result = await pool.query<{ sealed: Buffer }>(
+        `delete from coworker_source_grants where person_id = $1::uuid and source = $2
+         returning sealed`,
         [personId, source],
       );
-      return result.rowCount === 1;
+      const row = result.rows[0];
+      if (row === undefined) return { removed: false };
+      return { removed: true, grant: openGrant(key, personId, source, row.sealed) };
     },
 
     /** The sources this person has connected, by name. */
