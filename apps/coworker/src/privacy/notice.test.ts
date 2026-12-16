@@ -18,9 +18,9 @@ describe("the privacy notice's text (NIC-1697)", () => {
       "Backups, logs, other copies, and messages and files I post in Slack can keep these longer, and some last until an operator deletes them.",
     );
     expect(text).toContain("ask a workspace admin");
-    // A forget doesn't reach those copies (NIC-1783).
+    // A forget doesn't reach those copies or the question ids (NIC-1783).
     expect(text).toContain(
-      "A delete doesn't reach those copies; the page below says which they are.",
+      "A delete doesn't reach those copies or the question ids, which expire on their own; the page below says what it leaves.",
     );
     expect(text).toContain(`<${PRIVACY_PAGE_URL}|`);
     expect(PRIVACY_PAGE_URL).toBe("https://lgtmoose.dev/docs/coworker-privacy.md");
