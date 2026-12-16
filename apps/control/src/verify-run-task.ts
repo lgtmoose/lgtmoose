@@ -267,9 +267,9 @@ async function readEnvironment(
 export const VERIFY_BUDGET_REACHED = "verify budget reached for this repository";
 
 /**
- * `app` is the run's app in `verify.apps` (NIC-1873), "" for a single-app block: the run takes
- * that app's scenarios from the head's plan, and is blocked when there are none. Every run is ""
- * until runs record their app; the `verify <app>` command passes the recorded one.
+ * The run's row says its app in `verify.apps` (NIC-1873), "" for a single-app block: the run
+ * takes that app's scenarios from the head's plan, and is blocked when there are none. Its setup
+ * (image, start, ready, environment, hosts) is the app's, recorded when the request was accepted.
  */
 export async function prepareVerifyRun(
   deps: ControlDeps & {
@@ -279,10 +279,10 @@ export async function prepareVerifyRun(
     readVerifyEnvironment: (secretName: string) => Promise<string>;
   },
   job: VerifyRunJob,
-  app = "",
 ): Promise<VerifyRunPrepared> {
   const row = await deps.verifyRuns.get(job.verifyRunId);
   if (row === undefined) throw new Error("No such verify run.");
+  const { app } = row;
   if (row.status !== "queued" && row.status !== "running") return { run: false };
   const blocked = async (reason: string): Promise<VerifyRunPrepared> => {
     const settled = await deps.verifyRuns.settle(row.id, "blocked", reason);

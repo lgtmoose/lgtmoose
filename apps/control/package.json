@@ -54,6 +54,7 @@
     "@lgtmoose/learnings": "workspace:*",
     "@lgtmoose/person-credentials": "workspace:*",
     "@lgtmoose/pipeline": "workspace:*",
+    "@lgtmoose/planner": "workspace:*",
     "@lgtmoose/poster": "workspace:*",
     "@lgtmoose/roles": "workspace:*",
     "@lgtmoose/summary": "workspace:*",

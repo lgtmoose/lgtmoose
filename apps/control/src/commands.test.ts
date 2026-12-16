@@ -214,10 +214,25 @@ describe("parseCommand", () => {
     expect(parseCommand("verify")).toEqual({ name: "verify_run" });
     expect(parseCommand("Verify!")).toEqual({ name: "verify_run" });
     expect(isWholeCommand("verify this please")).toBe(false);
-    // Trailing words aren't a run: `verify plan` is likely verify-plan mistyped.
-    for (const text of ["verify plan", "verify plan.", "verify staging", "verify now please"]) {
+    // Trailing words aren't a run: `verify plan` is likely verify-plan mistyped. One app's name
+    // is (NIC-1873), but `plan` and `all`, which no app may be called, aren't names.
+    for (const text of [
+      "verify plan",
+      "verify plan.",
+      "verify all",
+      "verify now please",
+      "verify web api",
+      "verify Web_App",
+      "verify 1web",
+    ]) {
       expect(parseCommand(text)).toEqual({ name: "unknown", word: "verify" });
     }
+    // `verify <app>` (NIC-1873): one app's name, lowercased, with one `.`, `!` or `?` after it.
+    expect(parseCommand("verify web")).toEqual({ name: "verify_run", app: "web" });
+    expect(parseCommand("Verify Admin-2.")).toEqual({ name: "verify_run", app: "admin-2" });
+    expect(parseCommand("verify staging")).toEqual({ name: "verify_run", app: "staging" });
+    expect(isWholeCommand("verify web")).toBe(true);
+    expect(isWholeCommand("verify web please")).toBe(false);
     expect(parseCommand("explain")).toEqual({ name: "explain" });
     expect(parseCommand("explain ./src/a.ts:12")).toEqual({
       name: "explain",
@@ -292,6 +307,15 @@ describe("parseCommand", () => {
     ]) {
       expect(parseCommands(body, "lgtmoose"), body).toEqual([{ name: "verify_run" }]);
     }
+    // An app's name on the raw line too (NIC-1873), never in a code span.
+    expect(parseCommands("@lgtmoose verify web.", "lgtmoose")).toEqual([
+      { name: "verify_run", app: "web" },
+    ]);
+    expect(parseCommands("@lgtmoose verify `web`", "lgtmoose")).toEqual([
+      { name: "unknown", word: "verify" },
+    ]);
+    expect(hasWholeCommand("@lgtmoose verify web", "lgtmoose")).toBe(true);
+    expect(hasWholeCommand("@lgtmoose verify `web`", "lgtmoose")).toBe(false);
     // hasWholeCommand agrees with parseCommands on verify: a run is a whole command, help isn't.
     for (const [body, whole] of [
       ["@lgtmoose verify", true],

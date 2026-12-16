@@ -177,6 +177,9 @@ importers:
       '@lgtmoose/pipeline':
         specifier: workspace:*
         version: link:../../packages/pipeline
+      '@lgtmoose/planner':
+        specifier: workspace:*
+        version: link:../../packages/planner
       '@lgtmoose/poster':
         specifier: workspace:*
         version: link:../../packages/poster

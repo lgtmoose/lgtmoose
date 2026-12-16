@@ -419,12 +419,12 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
   it("blocks a run whose app has no scenarios at its head, naming the app (NIC-1873)", async () => {
     const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
     const f = fakeDeps(objects);
-    const runs = fakeStore(ROW);
+    // The app is the run row's, recorded when the request was accepted.
+    const runs = fakeStore({ ...ROW, app: "api" });
     await expect(
       prepareVerifyRun(
         { ...f.deps, verifyRuns: runs.store },
         { verifyRunId: ID, installationId: 7 },
-        "api",
       ),
     ).resolves.toEqual({ run: false });
     const reason =
@@ -446,14 +446,61 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
     });
     const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, plan]]);
     const f = fakeDeps(objects);
-    const runs = fakeStore(ROW);
+    const runs = fakeStore({ ...ROW, app: "api" });
     const prepared = await prepareVerifyRun(
       { ...f.deps, verifyRuns: runs.store },
       { verifyRunId: ID, installationId: 7 },
-      "api",
     );
     expect(prepared).toMatchObject({ run: true });
     expect(JSON.parse(objects.get(verifyRunKeys(ID).input) ?? "{}").scenarios).toEqual(api);
+  });
+
+  it("gives an app's run its own setup, environment and scenarios, from its row (NIC-1873)", async () => {
+    const web = { ...DOCUMENT, scenarios: [{ ...DOCUMENT.scenarios[0], id: "web-home" }] };
+    const api = { ...DOCUMENT, scenarios: [{ ...DOCUMENT.scenarios[0], id: "api-home" }] };
+    const plan = JSON.stringify({
+      version: 1,
+      plan: {},
+      scenarios: { document: DOCUMENT, reasons: { home: "r" }, notes: [] },
+      scenariosByApp: {
+        web: { document: web, reasons: { "web-home": "r" }, notes: [] },
+        api: { document: api, reasons: { "api-home": "r" }, notes: [] },
+      },
+    });
+    const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, plan]]);
+    const f = fakeDeps(objects);
+    const runs = fakeStore({
+      ...ROW,
+      app: "api",
+      setup: {
+        image: "python312",
+        setup: { commands: ["pip install -r apps/api/requirements.txt"] },
+        start: { commands: ["python -m api"] },
+        ready: { port: 8080 },
+        readyTimeoutMinutes: 5,
+        environment: "qa",
+        hosts: ["api.qa.example.com"],
+      },
+    });
+    const prepared = await prepareVerifyRun(
+      { ...f.deps, verifyRuns: runs.store },
+      { verifyRunId: ID, installationId: 7 },
+    );
+    expect(prepared).toMatchObject({ run: true, image: "python312", setup: true });
+    // The app's environment's secret, not another app's.
+    expect(f.secretsRead).toEqual(["lgtmoose/verify/acme/web/qa"]);
+    const input = JSON.parse(objects.get(verifyRunKeys(ID).input) ?? "{}");
+    expect(input.app).toEqual({
+      setup: [],
+      start: "python -m api",
+      baseUrl: "http://127.0.0.1:8080",
+    });
+    expect(input.ready).toEqual({ port: 8080, timeoutMs: 5 * 60_000 });
+    expect(input.scenarios).toEqual(api);
+    expect(JSON.parse(objects.get(verifyRunKeys(ID).setup) ?? "{}")).toEqual({
+      version: 1,
+      commands: ["pip install -r apps/api/requirements.txt"],
+    });
   });
 
   it("starts nothing for a run that's already settled", async () => {
