@@ -587,7 +587,8 @@ describe("createChatHandler", () => {
 
     /** Slack's `users.info`: the bot and U0ANA are in T1, with Ana's email confirmed. */
     const slackUsers = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-      const id = new URLSearchParams(String(init?.body)).get("user");
+      // The Slack client sends a form body (`formBody` in chat/slack/web.ts).
+      const id = init?.body instanceof URLSearchParams ? init.body.get("user") : null;
       const user =
         id === "UBOT"
           ? { id, team_id: "T1", is_bot: true }

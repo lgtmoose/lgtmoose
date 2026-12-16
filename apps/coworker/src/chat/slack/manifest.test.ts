@@ -114,10 +114,11 @@ describe("the Slack app manifest (NIC-1690)", () => {
       adminCallback: ADMIN_ROUTES.callback,
       connectCallback: CONNECT_ROUTES.slack,
     });
-    expect(slackAppManifest(DOC_API_URL).oauth_config.redirect_urls).toEqual([
-      `${DOC_API_URL}/admin/callback`,
-      `${DOC_API_URL}/connect/slack`,
-    ]);
+    expect(slackAppManifest(DOC_API_URL)).toMatchObject({
+      oauth_config: {
+        redirect_urls: [`${DOC_API_URL}/admin/callback`, `${DOC_API_URL}/connect/slack`],
+      },
+    });
   });
 
   it("is the manifest the docs page shows", () => {
