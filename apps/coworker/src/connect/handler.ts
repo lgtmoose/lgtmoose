@@ -1,0 +1,386 @@
+import { createHash, hkdfSync } from "node:crypto";
+
+import { z } from "zod";
+
+import type { AdminRequest, AdminResponse } from "../admin/handler.js";
+import {
+  clearCookie,
+  escapeHtml,
+  randomToken,
+  safeEqual,
+  setCookie,
+  sign,
+  verify,
+} from "../admin/http.js";
+import {
+  authorizeUrl,
+  SignInError,
+  type SignedInPerson,
+  type SlackClient,
+} from "../admin/slack-sign-in.js";
+import { errorText } from "../deployed.js";
+import {
+  beginSignIn,
+  openValue,
+  sealValue,
+  SourceAuthError,
+  type Grant,
+  type GrantStore,
+  type SourceClient,
+  type SourceClientStore,
+} from "../grants/index.js";
+
+/** The connect pages' paths. */
+export const CONNECT_ROUTES = {
+  /** Where a link from `/coworker connect` opens. */
+  start: "/connect",
+  /** Where Slack sends the browser back after Sign in with Slack. */
+  slack: "/connect/slack",
+  /** Where the source sends the browser back after its own sign-in. */
+  callback: "/connect/callback",
+} as const;
+
+/** How long a link from `/coworker connect` works. */
+export const LINK_MINUTES = 10;
+/** How long the browser has for each sign-in, Slack's and then the source's. */
+export const SIGN_IN_MINUTES = 10;
+
+/** The start of each connect cookie's name; one cookie per sign-in, named by its state. */
+export const CONNECT_COOKIE = "__Host-coworker_connect";
+
+/** A connect link's own key, derived from the Slack app's client secret like the admin cookies'. */
+export function connectKey(clientSecret: string): Buffer {
+  return Buffer.from(hkdfSync("sha256", clientSecret, "", "lgtmoose coworker connect", 32));
+}
+
+/** The cookie for the sign-in with this state. */
+export function connectCookieName(state: string): string {
+  return `${CONNECT_COOKIE}_${createHash("sha256").update(state).digest("hex").slice(0, 16)}`;
+}
+
+/** Who a connect link is for: the person `/coworker connect` resolved, and their Slack account. */
+export interface ConnectTarget {
+  readonly personId: string;
+  readonly slackUserId: string;
+  readonly source: string;
+}
+
+/**
+ * The link `/coworker connect` gives a person: signed, so nobody can change whom or which source
+ * it is for, and good for `LINK_MINUTES`.
+ */
+export function connectLink(origin: string, key: Buffer, target: ConnectTarget, now: Date): string {
+  const token = sign(key, {
+    kind: "link",
+    personId: target.personId,
+    slackUserId: target.slackUserId,
+    source: target.source,
+    exp: now.getTime() + LINK_MINUTES * 60_000,
+  });
+  return `${origin}${CONNECT_ROUTES.start}?${new URLSearchParams({ link: token }).toString()}`;
+}
+
+export interface ConnectDeps {
+  readonly client: SlackClient;
+  /** Signs the links and the connect cookies (`connectKey`). */
+  readonly key: Buffer;
+  /** The grant key, which seals the PKCE verifier in the browser's cookie. */
+  readonly grantKey: Buffer;
+  now(): Date;
+  /** Trades Slack's code for who signed in (`exchangeCode`). */
+  readonly exchange: (code: string, redirectUri: string, nonce: string) => Promise<SignedInPerson>;
+  /** The custom sources people sign in to, by name: each one's MCP server URL. */
+  readonly sources: ReadonlyMap<string, URL>;
+  /** The coworker's registration at each source. */
+  readonly clients: Pick<SourceClientStore, "get" | "put">;
+  /** Where a person's grant is kept. */
+  readonly grants: Pick<GrantStore, "put">;
+  /** Registers the coworker at a source (`registerSource`). */
+  readonly register: (serverUrl: URL, redirectUri: string) => Promise<SourceClient>;
+  /** Trades the source's code for the person's grant (`finishSignIn`). */
+  readonly finish: (
+    source: SourceClient,
+    code: string,
+    codeVerifier: string,
+    redirectUri: string,
+    now: Date,
+  ) => Promise<Grant>;
+}
+
+const TargetSchema = z.object({
+  personId: z.string().min(1),
+  slackUserId: z.string().min(1),
+  source: z.string().min(1),
+});
+const LinkSchema = TargetSchema.extend({ kind: z.literal("link"), exp: z.number() });
+const SlackStepSchema = z.object({
+  kind: z.literal("slack"),
+  state: z.string(),
+  nonce: z.string(),
+  exp: z.number(),
+  target: TargetSchema,
+});
+const SourceStepSchema = TargetSchema.extend({
+  kind: z.literal("source"),
+  state: z.string(),
+  clientId: z.string(),
+  verifier: z.string(),
+  exp: z.number(),
+});
+
+const START_AGAIN = "Run <code>/coworker connect</code> in Slack again for a new link.";
+const EXPIRED = "This sign-in expired or was started in another browser.";
+
+/**
+ * Connects a person to a custom MCP source (NIC-1871), so the coworker reads that source as them.
+ *
+ * 1. `/coworker connect <source>` gives the person a signed link naming them, their Slack account
+ *    and the source (`connectLink`).
+ * 2. The link sends the browser to Sign in with Slack. The grant is stored only if the Slack
+ *    account that signs in is the one the link was made for. Without this check, someone could
+ *    send a colleague their own link, and the colleague's sign-in to the source would be stored
+ *    as the sender's, letting the sender read the source as the colleague.
+ * 3. The browser then signs in at the source, with PKCE. Its verifier waits in a cookie, sealed
+ *    with the grant key and bound to the sign-in's state. When the source sends the browser back,
+ *    the coworker trades the code for the person's grant and stores it.
+ *
+ * Each step's state is in its own HttpOnly, SameSite=Lax, `__Host-` cookie, signed and good for
+ * `SIGN_IN_MINUTES`, so a sign-in finishes only in the browser that started it. The pages show
+ * fixed messages; what a source or Slack answered is only logged.
+ */
+export async function handleConnect(
+  request: AdminRequest,
+  deps: ConnectDeps,
+): Promise<AdminResponse> {
+  if (request.method !== "GET") return page(404, "Not found", "<p>There's no page here.</p>");
+  switch (request.path) {
+    case CONNECT_ROUTES.start:
+      return start(request, deps);
+    case CONNECT_ROUTES.slack:
+      return afterSlack(request, deps);
+    case CONNECT_ROUTES.callback:
+      return afterSource(request, deps);
+    default:
+      return page(404, "Not found", "<p>There's no page here.</p>");
+  }
+}
+
+function start(request: AdminRequest, deps: ConnectDeps): AdminResponse {
+  const link = LinkSchema.safeParse(verify(deps.key, request.query.get("link") ?? undefined));
+  if (!link.success || link.data.exp <= deps.now().getTime()) {
+    return failed(`This link has expired or isn't one the coworker made. ${START_AGAIN}`);
+  }
+  const target = link.data;
+  if (!deps.sources.has(target.source)) {
+    return failed("That source isn't set up for the coworker any more.");
+  }
+  const state = randomToken();
+  const nonce = randomToken();
+  const value = sign(deps.key, {
+    kind: "slack",
+    state,
+    nonce,
+    exp: deps.now().getTime() + SIGN_IN_MINUTES * 60_000,
+    target: {
+      personId: target.personId,
+      slackUserId: target.slackUserId,
+      source: target.source,
+    },
+  });
+  return redirect(authorizeUrl(deps.client, url(request, CONNECT_ROUTES.slack), state, nonce), [
+    setCookie(connectCookieName(state), value, SIGN_IN_MINUTES * 60),
+  ]);
+}
+
+async function afterSlack(request: AdminRequest, deps: ConnectDeps): Promise<AdminResponse> {
+  const state = request.query.get("state");
+  if (state === null || state === "") return failed(`${EXPIRED} ${START_AGAIN}`);
+  const name = connectCookieName(state);
+  const clear = [clearCookie(name)];
+  const step = SlackStepSchema.safeParse(verify(deps.key, request.cookies[name]));
+  if (
+    !step.success ||
+    step.data.exp <= deps.now().getTime() ||
+    !safeEqual(state, step.data.state)
+  ) {
+    return failed(`${EXPIRED} ${START_AGAIN}`, clear);
+  }
+  const code = request.query.get("code");
+  if (code === null || code === "") return failed("Slack didn't sign you in.", clear);
+  let person: SignedInPerson;
+  try {
+    person = await deps.exchange(code, url(request, CONNECT_ROUTES.slack), step.data.nonce);
+  } catch (error) {
+    if (!(error instanceof SignInError)) throw error;
+    console.error("coworker: a connect sign-in with Slack failed:", error.message);
+    return failed("Slack didn't confirm who you are.", clear);
+  }
+  const target = step.data.target;
+  if (!safeEqual(person.userId, target.slackUserId)) {
+    return page(
+      403,
+      "Not your link",
+      `<p>This link was made for another Slack account, so nothing was connected. ${START_AGAIN}</p>`,
+      clear,
+    );
+  }
+  const serverUrl = deps.sources.get(target.source);
+  if (serverUrl === undefined) {
+    return failed("That source isn't set up for the coworker any more.", clear);
+  }
+
+  const redirectUri = url(request, CONNECT_ROUTES.callback);
+  let source: SourceClient;
+  let signIn: { readonly url: string; readonly codeVerifier: string };
+  const sourceState = randomToken();
+  try {
+    source = await sourceClient(deps, target.source, serverUrl, redirectUri);
+    signIn = await beginSignIn(source, redirectUri, sourceState);
+  } catch (error) {
+    if (!(error instanceof SourceAuthError)) throw error;
+    console.error(`coworker: couldn't start a sign-in to ${target.source}:`, error.message);
+    return page(
+      502,
+      "Couldn't connect",
+      `<p>The coworker couldn't start a sign-in to ${escapeHtml(target.source)}. Try again later, or ask an admin to check the source.</p>`,
+      clear,
+    );
+  }
+  const verifier = sealValue(deps.grantKey, verifierBinding(sourceState), signIn.codeVerifier);
+  const value = sign(deps.key, {
+    kind: "source",
+    state: sourceState,
+    personId: target.personId,
+    slackUserId: target.slackUserId,
+    source: target.source,
+    clientId: source.client.client_id,
+    verifier: verifier.toString("base64url"),
+    exp: deps.now().getTime() + SIGN_IN_MINUTES * 60_000,
+  });
+  return redirect(signIn.url, [
+    ...clear,
+    setCookie(connectCookieName(sourceState), value, SIGN_IN_MINUTES * 60),
+  ]);
+}
+
+async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<AdminResponse> {
+  const state = request.query.get("state");
+  if (state === null || state === "") return failed(`${EXPIRED} ${START_AGAIN}`);
+  const name = connectCookieName(state);
+  const clear = [clearCookie(name)];
+  const step = SourceStepSchema.safeParse(verify(deps.key, request.cookies[name]));
+  if (
+    !step.success ||
+    step.data.exp <= deps.now().getTime() ||
+    !safeEqual(state, step.data.state)
+  ) {
+    return failed(`${EXPIRED} ${START_AGAIN}`, clear);
+  }
+  const target = step.data;
+  const label = escapeHtml(target.source);
+  if (request.query.has("error")) {
+    return failed(`${label} didn't give the coworker access, so nothing was connected.`, clear);
+  }
+  const code = request.query.get("code");
+  if (code === null || code === "") return failed(`${label} didn't sign you in.`, clear);
+  const serverUrl = deps.sources.get(target.source);
+  if (serverUrl === undefined) {
+    return failed("That source isn't set up for the coworker any more.", clear);
+  }
+  const source = await deps.clients.get(target.source, serverUrl.href);
+  if (source === undefined || source.client.client_id !== target.clientId) {
+    return failed(`${label}'s sign-in settings changed while you signed in. ${START_AGAIN}`, clear);
+  }
+  const verifier = openValue(
+    deps.grantKey,
+    verifierBinding(state),
+    Buffer.from(target.verifier, "base64url"),
+  );
+  if (typeof verifier !== "string") return failed(`${EXPIRED} ${START_AGAIN}`, clear);
+
+  let grant: Grant;
+  try {
+    grant = await deps.finish(
+      source,
+      code,
+      verifier,
+      url(request, CONNECT_ROUTES.callback),
+      deps.now(),
+    );
+  } catch (error) {
+    if (!(error instanceof SourceAuthError)) throw error;
+    console.error(`coworker: a sign-in to ${target.source} failed:`, error.message);
+    return failed(`${label} refused the sign-in, so nothing was connected.`, clear);
+  }
+  try {
+    await deps.grants.put(target.personId, target.source, grant);
+  } catch (error) {
+    console.error(`coworker: couldn't store a grant for ${target.source}`, errorText(error));
+    return page(
+      500,
+      "Couldn't connect",
+      `<p>The coworker couldn't save the sign-in. ${START_AGAIN}</p>`,
+      clear,
+    );
+  }
+  return page(
+    200,
+    "Connected",
+    `<p>You're connected to ${label}. The coworker reads it as you from now on. You can close this tab.</p>`,
+    clear,
+  );
+}
+
+/**
+ * The source's registration, made once and reused. A registration for another redirect URI, from
+ * before the coworker moved, is replaced, or the source would refuse every sign-in.
+ */
+async function sourceClient(
+  deps: ConnectDeps,
+  name: string,
+  serverUrl: URL,
+  redirectUri: string,
+): Promise<SourceClient> {
+  const stored = await deps.clients.get(name, serverUrl.href);
+  if (stored?.client.redirect_uris.includes(redirectUri) === true) return stored;
+  const registered = await deps.register(serverUrl, redirectUri);
+  await deps.clients.put(name, serverUrl.href, registered);
+  return registered;
+}
+
+/** What the sealed verifier is bound to: its own sign-in's state. */
+function verifierBinding(state: string): string {
+  return `connect\n${state}`;
+}
+
+function url(request: AdminRequest, path: string): string {
+  return `${request.origin}${path}`;
+}
+
+/** Pages are never cached, never framed, run no script and send no referrer to the source. */
+const PAGE_HEADERS = {
+  "cache-control": "no-store",
+  "content-security-policy":
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+} as const;
+
+function failed(message: string, cookies: string[] = []): AdminResponse {
+  return page(400, "Couldn't connect", `<p>${message}</p>`, cookies);
+}
+
+/** A page. `body` is HTML: callers escape what they put in it. */
+function page(status: number, title: string, body: string, cookies: string[] = []): AdminResponse {
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem}</style></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`;
+  return {
+    status,
+    headers: { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8" },
+    cookies,
+    body: html,
+  };
+}
+
+function redirect(location: string, cookies: string[]): AdminResponse {
+  return { status: 302, headers: { ...PAGE_HEADERS, location }, cookies, body: "" };
+}

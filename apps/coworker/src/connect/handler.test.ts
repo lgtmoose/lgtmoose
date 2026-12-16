@@ -1,0 +1,431 @@
+import { describe, expect, it, vi } from "vitest";
+
+import type { AdminRequest, AdminResponse } from "../admin/handler.js";
+import { sign } from "../admin/http.js";
+import { SignInError, type SignedInPerson } from "../admin/slack-sign-in.js";
+import {
+  GRANT_KEY_BYTES,
+  SourceAuthError,
+  type Grant,
+  type SourceClient,
+} from "../grants/index.js";
+import {
+  CONNECT_ROUTES,
+  connectCookieName,
+  connectKey,
+  connectLink,
+  handleConnect,
+  type ConnectDeps,
+  type ConnectTarget,
+} from "./handler.js";
+
+const ORIGIN = "https://chat.example.com";
+const NOW = new Date("2026-12-16T12:00:00Z");
+const KEY = connectKey("client-secret");
+const GRANT_KEY = Buffer.alloc(GRANT_KEY_BYTES, 7);
+const SERVER = new URL("https://mcp.acme.example/mcp");
+const PERSON = "6f1f8f5e-3a52-4d0e-9b8e-6f0a8b7c1d2e";
+const TARGET: ConnectTarget = { personId: PERSON, slackUserId: "U0ANA", source: "acme" };
+const CALLBACK = `${ORIGIN}${CONNECT_ROUTES.callback}`;
+
+function client(clientId: string, redirectUri = CALLBACK): SourceClient {
+  return {
+    authorizationServerUrl: "https://auth.acme.example",
+    metadata: {
+      issuer: "https://auth.acme.example",
+      authorization_endpoint: "https://auth.acme.example/authorize",
+      token_endpoint: "https://auth.acme.example/token",
+      registration_endpoint: "https://auth.acme.example/register",
+      response_types_supported: ["code"],
+      code_challenge_methods_supported: ["S256"],
+    },
+    client: { client_id: clientId, redirect_uris: [redirectUri] },
+    resource: SERVER.href,
+    scope: "read",
+  };
+}
+
+const GRANT: Grant = { accessToken: "access", refreshToken: "refresh" };
+
+/** A source client store in memory. */
+function clientStore(initial?: SourceClient) {
+  const rows = new Map<string, { serverUrl: string; client: SourceClient }>();
+  if (initial !== undefined) rows.set("acme", { serverUrl: SERVER.href, client: initial });
+  return {
+    rows,
+    get: vi.fn(async (source: string, serverUrl: string) => {
+      const row = rows.get(source);
+      return row?.serverUrl === serverUrl ? row.client : undefined;
+    }),
+    put: vi.fn(async (source: string, serverUrl: string, value: SourceClient) => {
+      rows.set(source, { serverUrl, client: value });
+    }),
+  };
+}
+
+function deps(overrides: Partial<ConnectDeps> = {}) {
+  const clients = clientStore(client("client-1"));
+  const stored: [string, string, Grant][] = [];
+  const base: ConnectDeps = {
+    client: { clientId: "slack-client", clientSecret: "client-secret" },
+    key: KEY,
+    grantKey: GRANT_KEY,
+    now: () => NOW,
+    exchange: vi.fn(async (): Promise<SignedInPerson> => ({ userId: "U0ANA" })),
+    sources: new Map([["acme", SERVER]]),
+    clients,
+    grants: {
+      put: vi.fn(async (personId: string, source: string, grant: Grant) => {
+        stored.push([personId, source, grant]);
+      }),
+    },
+    register: vi.fn(async () => client("client-2")),
+    finish: vi.fn(async () => GRANT),
+  };
+  return { deps: { ...base, ...overrides }, clients, stored };
+}
+
+function request(path: string, query: string, cookies: Record<string, string> = {}): AdminRequest {
+  return { method: "GET", path, query: new URLSearchParams(query), cookies, origin: ORIGIN };
+}
+
+function cookieValue(response: AdminResponse, name: string): string | undefined {
+  const set = response.cookies.find((cookie) => cookie.startsWith(`${name}=`));
+  return set?.slice(name.length + 1).split(";")[0];
+}
+
+function linkQuery(target = TARGET, now = NOW): string {
+  return new URL(connectLink(ORIGIN, KEY, target, now)).search;
+}
+
+/** Opens the link and comes back from Slack: the response that sends the browser to the source. */
+async function throughSlack(connect: ConnectDeps, target = TARGET) {
+  const opened = await handleConnect(request(CONNECT_ROUTES.start, linkQuery(target)), connect);
+  const toSlack = new URL(opened.headers.location!);
+  const slackState = toSlack.searchParams.get("state")!;
+  const slackCookie = connectCookieName(slackState);
+  const back = await handleConnect(
+    request(CONNECT_ROUTES.slack, `state=${slackState}&code=slack-code`, {
+      [slackCookie]: cookieValue(opened, slackCookie)!,
+    }),
+    connect,
+  );
+  return { opened, toSlack, slackState, slackCookie, back };
+}
+
+/** Goes all the way to the source and returns what its callback needs. */
+async function toSource(connect: ConnectDeps) {
+  const { back } = await throughSlack(connect);
+  const location = new URL(back.headers.location!);
+  const state = location.searchParams.get("state")!;
+  const name = connectCookieName(state);
+  return { back, location, state, cookies: { [name]: cookieValue(back, name)! } };
+}
+
+describe("connectLink", () => {
+  it("is a link to the connect page, signed and naming its person, account and source", async () => {
+    const link = new URL(connectLink(ORIGIN, KEY, TARGET, NOW));
+    expect(link.origin + link.pathname).toBe(`${ORIGIN}${CONNECT_ROUTES.start}`);
+    const { deps: connect } = deps();
+    const opened = await handleConnect(request(CONNECT_ROUTES.start, link.search), connect);
+    expect(opened.status).toBe(302);
+  });
+});
+
+describe("handleConnect", () => {
+  it("sends a valid link to Sign in with Slack, back to the connect page", async () => {
+    const { deps: connect } = deps();
+    const { opened, toSlack, slackCookie } = await throughSlack(connect);
+    expect(toSlack.origin + toSlack.pathname).toBe("https://slack.com/openid/connect/authorize");
+    expect(toSlack.searchParams.get("redirect_uri")).toBe(`${ORIGIN}${CONNECT_ROUTES.slack}`);
+    expect(toSlack.searchParams.get("client_id")).toBe("slack-client");
+    const set = opened.cookies.find((cookie) => cookie.startsWith(`${slackCookie}=`))!;
+    expect(set).toContain("HttpOnly");
+    expect(set).toContain("Secure");
+    expect(set).toContain("SameSite=Lax");
+    expect(slackCookie.startsWith("__Host-")).toBe(true);
+    expect(opened.headers["referrer-policy"]).toBe("no-referrer");
+  });
+
+  it("refuses a link that was changed, expired, or signed with another key", async () => {
+    const { deps: connect } = deps();
+    const good = new URLSearchParams(linkQuery()).get("link")!;
+    const [payload, signature] = good.split(".");
+    const other = { ...TARGET, personId: "00000000-0000-4000-8000-000000000000" };
+    const forged = `${Buffer.from(JSON.stringify({ kind: "link", ...other, exp: NOW.getTime() + 60_000 })).toString("base64url")}.${signature}`;
+    const expired = linkQuery(TARGET, new Date(NOW.getTime() - 11 * 60_000));
+    const otherKey = new URL(connectLink(ORIGIN, connectKey("another"), TARGET, NOW)).search;
+    for (const query of [`link=${forged}`, expired, otherKey, `link=${payload}`, ""]) {
+      const response = await handleConnect(request(CONNECT_ROUTES.start, query), connect);
+      expect(response.status).toBe(400);
+      expect(response.headers.location).toBeUndefined();
+    }
+  });
+
+  it("refuses a signed value that isn't a link", async () => {
+    const { deps: connect } = deps();
+    const notLink = sign(KEY, { ...TARGET, exp: NOW.getTime() + 60_000 });
+    const response = await handleConnect(request(CONNECT_ROUTES.start, `link=${notLink}`), connect);
+    expect(response.status).toBe(400);
+  });
+
+  it("refuses a link to a source that isn't set up", async () => {
+    const { deps: connect } = deps({ sources: new Map() });
+    const response = await handleConnect(request(CONNECT_ROUTES.start, linkQuery()), connect);
+    expect(response.status).toBe(400);
+  });
+
+  it("connects nothing when another Slack account signs in than the link was made for", async () => {
+    const { deps: connect, stored } = deps({
+      exchange: vi.fn(async () => ({ userId: "U0MALLORY" })),
+    });
+    const { back } = await throughSlack(connect);
+    expect(back.status).toBe(403);
+    expect(back.headers.location).toBeUndefined();
+    expect(connect.register).not.toHaveBeenCalled();
+    expect(stored).toEqual([]);
+  });
+
+  it("trades Slack's code with the connect page as the redirect and the cookie's nonce", async () => {
+    const { deps: connect } = deps();
+    const { toSlack } = await throughSlack(connect);
+    expect(connect.exchange).toHaveBeenCalledWith(
+      "slack-code",
+      `${ORIGIN}${CONNECT_ROUTES.slack}`,
+      toSlack.searchParams.get("nonce"),
+    );
+  });
+
+  it("refuses Slack's answer without the sign-in's cookie, or with another state", async () => {
+    const { deps: connect } = deps();
+    const { slackState, slackCookie, opened } = await throughSlack(connect);
+    const value = cookieValue(opened, slackCookie)!;
+    const noCookie = await handleConnect(
+      request(CONNECT_ROUTES.slack, `state=${slackState}&code=c`),
+      connect,
+    );
+    expect(noCookie.status).toBe(400);
+    const otherState = await handleConnect(
+      request(CONNECT_ROUTES.slack, "state=other&code=c", { [connectCookieName("other")]: value }),
+      connect,
+    );
+    expect(otherState.status).toBe(400);
+    const late = await handleConnect(
+      request(CONNECT_ROUTES.slack, `state=${slackState}&code=c`, { [slackCookie]: value }),
+      { ...connect, now: () => new Date(NOW.getTime() + 11 * 60_000) },
+    );
+    expect(late.status).toBe(400);
+    expect(connect.exchange).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a fixed message when Slack doesn't confirm who signed in", async () => {
+    const { deps: connect } = deps({
+      exchange: vi.fn(async () => {
+        throw new SignInError("the ID token's nonce doesn't match <b>");
+      }),
+    });
+    const { back } = await throughSlack(connect);
+    expect(back.status).toBe(400);
+    expect(back.body).not.toContain("nonce");
+  });
+
+  it("sends the right person to the source's sign-in with PKCE, its own state and the callback", async () => {
+    const { deps: connect } = deps();
+    const { location, state } = await toSource(connect);
+    expect(location.origin + location.pathname).toBe("https://auth.acme.example/authorize");
+    expect(location.searchParams.get("client_id")).toBe("client-1");
+    expect(location.searchParams.get("redirect_uri")).toBe(CALLBACK);
+    expect(location.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(location.searchParams.get("scope")).toBe("read");
+    expect(location.searchParams.get("resource")).toBe(SERVER.href);
+    expect(state.length).toBeGreaterThan(20);
+    expect(connect.register).not.toHaveBeenCalled();
+  });
+
+  it("registers the coworker at a source the first time, and keeps the registration", async () => {
+    const clients = clientStore();
+    const { deps: connect } = deps({ clients });
+    const { location } = await toSource(connect);
+    expect(connect.register).toHaveBeenCalledWith(SERVER, CALLBACK);
+    expect(clients.rows.get("acme")?.client.client.client_id).toBe("client-2");
+    expect(location.searchParams.get("client_id")).toBe("client-2");
+  });
+
+  it("registers again when the stored registration is for another redirect URI", async () => {
+    const clients = clientStore(client("client-1", "https://old.example.com/connect/callback"));
+    const { deps: connect } = deps({ clients });
+    const { location } = await toSource(connect);
+    expect(connect.register).toHaveBeenCalledTimes(1);
+    expect(location.searchParams.get("client_id")).toBe("client-2");
+  });
+
+  it("shows a fixed message when the source can't be registered", async () => {
+    const { deps: connect } = deps({
+      clients: clientStore(),
+      register: vi.fn(async () => {
+        throw new SourceAuthError("The source refused to register the coworker as a client.");
+      }),
+    });
+    const { back } = await throughSlack(connect);
+    expect(back.status).toBe(502);
+    expect(back.headers.location).toBeUndefined();
+  });
+
+  it("stores the grant for the link's person and source when the source sends the browser back", async () => {
+    const { deps: connect, stored } = deps();
+    const { location, state, cookies } = await toSource(connect);
+    const done = await handleConnect(
+      request(CONNECT_ROUTES.callback, `state=${state}&code=source-code`, cookies),
+      connect,
+    );
+    expect(done.status).toBe(200);
+    expect(done.body).toContain("connected to acme");
+    expect(stored).toEqual([[PERSON, "acme", GRANT]]);
+    const [source, code, verifier, redirectUri] = vi.mocked(connect.finish).mock.calls[0]!;
+    expect(source.client.client_id).toBe("client-1");
+    expect(code).toBe("source-code");
+    expect(redirectUri).toBe(CALLBACK);
+    // The verifier is the one whose challenge went to the source.
+    const { createHash } = await import("node:crypto");
+    expect(createHash("sha256").update(verifier).digest("base64url")).toBe(
+      location.searchParams.get("code_challenge"),
+    );
+    expect(done.cookies.some((cookie) => cookie.includes("Max-Age=0"))).toBe(true);
+  });
+
+  it("keeps the verifier out of the cookie's readable payload", async () => {
+    const { deps: connect } = deps();
+    const { back, state, cookies } = await toSource(connect);
+    const finish = vi.mocked(connect.finish);
+    await handleConnect(
+      request(CONNECT_ROUTES.callback, `state=${state}&code=c`, cookies),
+      connect,
+    );
+    const verifier = finish.mock.calls[0]![2];
+    const value = cookieValue(back, connectCookieName(state))!;
+    const payload = Buffer.from(value.split(".")[0]!, "base64url").toString("utf8");
+    expect(payload).not.toContain(verifier);
+  });
+
+  it("refuses the source's answer without the sign-in's cookie, with another state, or late", async () => {
+    const { deps: connect, stored } = deps();
+    const { state, cookies } = await toSource(connect);
+    const value = Object.values(cookies)[0]!;
+    const cases: [string, Record<string, string>, ConnectDeps][] = [
+      [`state=${state}&code=c`, {}, connect],
+      ["state=other&code=c", { [connectCookieName("other")]: value }, connect],
+      [
+        `state=${state}&code=c`,
+        cookies,
+        { ...connect, now: () => new Date(NOW.getTime() + 11 * 60_000) },
+      ],
+    ];
+    for (const [query, jar, use] of cases) {
+      const response = await handleConnect(request(CONNECT_ROUTES.callback, query, jar), use);
+      expect(response.status).toBe(400);
+    }
+    expect(connect.finish).not.toHaveBeenCalled();
+    expect(stored).toEqual([]);
+  });
+
+  it("refuses a Slack step's cookie at the source's callback", async () => {
+    const { deps: connect, stored } = deps();
+    const { opened, slackState, slackCookie } = await throughSlack(connect);
+    const response = await handleConnect(
+      request(CONNECT_ROUTES.callback, `state=${slackState}&code=c`, {
+        [slackCookie]: cookieValue(opened, slackCookie)!,
+      }),
+      connect,
+    );
+    expect(response.status).toBe(400);
+    expect(stored).toEqual([]);
+  });
+
+  it("connects nothing when the person refuses access at the source", async () => {
+    const { deps: connect, stored } = deps();
+    const { state, cookies } = await toSource(connect);
+    const response = await handleConnect(
+      request(CONNECT_ROUTES.callback, `state=${state}&error=access_denied&code=c`, cookies),
+      connect,
+    );
+    expect(response.status).toBe(400);
+    expect(connect.finish).not.toHaveBeenCalled();
+    expect(stored).toEqual([]);
+  });
+
+  it("connects nothing when the source's registration changed during the sign-in", async () => {
+    const clients = clientStore(client("client-1"));
+    const { deps: connect, stored } = deps({ clients });
+    const { state, cookies } = await toSource(connect);
+    clients.rows.set("acme", { serverUrl: SERVER.href, client: client("client-9") });
+    const response = await handleConnect(
+      request(CONNECT_ROUTES.callback, `state=${state}&code=c`, cookies),
+      connect,
+    );
+    expect(response.status).toBe(400);
+    expect(connect.finish).not.toHaveBeenCalled();
+    expect(stored).toEqual([]);
+  });
+
+  it("shows a fixed message when the source refuses the code", async () => {
+    const { deps: connect, stored } = deps({
+      finish: vi.fn(async () => {
+        throw new SourceAuthError("The source refused the sign-in.");
+      }),
+    });
+    const { state, cookies } = await toSource(connect);
+    const response = await handleConnect(
+      request(CONNECT_ROUTES.callback, `state=${state}&code=c`, cookies),
+      connect,
+    );
+    expect(response.status).toBe(400);
+    expect(stored).toEqual([]);
+  });
+
+  it("says the sign-in wasn't saved when the grant can't be stored", async () => {
+    const { deps: connect } = deps({
+      grants: {
+        put: vi.fn(async () => {
+          throw new Error("violates foreign key constraint");
+        }),
+      },
+    });
+    const { state, cookies } = await toSource(connect);
+    const response = await handleConnect(
+      request(CONNECT_ROUTES.callback, `state=${state}&code=c`, cookies),
+      connect,
+    );
+    expect(response.status).toBe(500);
+    expect(response.body).not.toContain("foreign key");
+  });
+
+  it("escapes the source's name on its pages", async () => {
+    const name = "<b>acme</b>";
+    const { deps: connect } = deps({ sources: new Map([[name, SERVER]]) });
+    const clients = connect.clients as ReturnType<typeof clientStore>;
+    clients.rows.set(name, { serverUrl: SERVER.href, client: client("client-1") });
+    const { back } = await throughSlack(connect, { ...TARGET, source: name });
+    const location = new URL(back.headers.location!);
+    const state = location.searchParams.get("state")!;
+    const cookieName = connectCookieName(state);
+    const response = await handleConnect(
+      request(CONNECT_ROUTES.callback, `state=${state}&code=c`, {
+        [cookieName]: cookieValue(back, cookieName)!,
+      }),
+      connect,
+    );
+    expect(response.body).toContain("&lt;b&gt;acme&lt;/b&gt;");
+    expect(response.body).not.toContain("<b>acme");
+  });
+
+  it("answers only GETs on its own paths", async () => {
+    const { deps: connect } = deps();
+    const post = await handleConnect(
+      { ...request(CONNECT_ROUTES.start, linkQuery()), method: "POST" },
+      connect,
+    );
+    expect(post.status).toBe(404);
+    const other = await handleConnect(request("/connect/elsewhere", ""), connect);
+    expect(other.status).toBe(404);
+  });
+});
