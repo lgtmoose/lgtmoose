@@ -434,9 +434,23 @@ describe("the coworker stack", () => {
     expect(instances[id]!.Properties.DBName).toBeUndefined();
     expect(instances[id]!.Properties.StorageEncrypted).toBeUndefined();
     // It takes its storage size from the snapshot, which can be past 20 GiB (NIC-1740), and keeps
-    // the 50 GiB maximum.
+    // the configured maximum, 50 GiB by default.
     expect(instances[id]!.Properties.AllocatedStorage).toBeUndefined();
     expect(instances[id]!.Properties.MaxAllocatedStorage).toBe(50);
+    // A snapshot near that maximum restores once it is raised (NIC-1797).
+    const raised = Template.fromStack(
+      build({
+        enabled: true,
+        model: MODEL,
+        restoreFromSnapshot: "coworker-before-incident",
+        databaseMaxStorageGiB: 120,
+      }).coworker!,
+    );
+    raised.hasResourceProperties("AWS::RDS::DBInstance", {
+      DBSnapshotIdentifier: "coworker-before-incident",
+      AllocatedStorage: Match.absent(),
+      MaxAllocatedStorage: 120,
+    });
     // A new password, in a new secret, which the functions and the migrations read.
     expect(JSON.stringify(instances[id]!.Properties.MasterUserPassword)).toContain(
       "RestoredDatabase",

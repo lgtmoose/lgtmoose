@@ -124,6 +124,15 @@ describe("coworkerSchema", () => {
     expect(coworkerSchema.safeParse({ allowedTools: ["github__get_issue"] }).success).toBe(true);
     expect(coworkerSchema.safeParse({ allowedTools: ["get_issue"] }).success).toBe(false);
   });
+  it("takes the database's storage maximum in whole GiB, 50 by default (NIC-1797)", () => {
+    expect(coworkerSchema.parse({}).databaseMaxStorageGiB).toBe(50);
+    expect(coworkerSchema.parse({ databaseMaxStorageGiB: 120 }).databaseMaxStorageGiB).toBe(120);
+    // RDS needs it 10% above the 20 GiB a new database starts at, and caps gp3 at 64 TiB.
+    for (const value of [21, 22.5, 0, -50, 65537, "100"]) {
+      expect(coworkerSchema.safeParse({ databaseMaxStorageGiB: value }).success).toBe(false);
+    }
+  });
+
   it("takes an RDS DB snapshot identifier or ARN to restore from (NIC-1665)", () => {
     expect(coworkerSchema.parse({}).restoreFromSnapshot).toBeUndefined();
     for (const snapshot of [

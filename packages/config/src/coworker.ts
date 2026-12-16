@@ -168,6 +168,15 @@ export const coworkerSchema = z
       .array(hostname)
       .default([])
       .describe("Hosts a reply may link to, such as `github.com`. Other links go out as text."),
+    databaseMaxStorageGiB: z
+      .number()
+      .int()
+      .min(22)
+      .max(65536)
+      .default(50)
+      .describe(
+        "The most storage, in GiB, the coworker's database grows to on its own (NIC-1797). It starts at 20 GiB, or a restored snapshot's size. RDS refuses a maximum less than 10% above the database's current storage, so a deploy that sets one fails and rolls back. Before restoring a snapshot of more than 45 GiB, raise this to at least its size times 1.1, rounded up. Storage the database hasn't grown into costs nothing. See docs/coworker-restore.md.",
+      ),
     restoreFromSnapshot: z
       .string()
       .regex(

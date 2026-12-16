@@ -866,7 +866,8 @@
         },
         "sources": [],
         "allowedTools": [],
-        "linkHosts": []
+        "linkHosts": [],
+        "databaseMaxStorageGiB": 50
       },
       "description": "The coworker, which answers people in chat. Its own stack; the reviewer's stacks don't change when it's on. Its alarms notify `alarms.topicArn`, or, for `alarms.email`, a topic of its own, whose confirmation link AWS emails separately. It refuses guests, people from other workspaces, and channels shared with another workspace (Slack Connect); to tell, it reads each question's channel, which needs the Slack app's `channels:read`, `groups:read`, `im:read` and `mpim:read` scopes. Install the Slack app in one workspace: an Enterprise Grid org-wide install isn't supported, and each question there gets a reply that says an admin must install it in one workspace, while the worker logs why. Turning it off later leaves the stack deployed: delete Lgtmoose-Coworker in CloudFormation.",
       "type": "object",
@@ -1087,6 +1088,13 @@
             "type": "string",
             "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}$"
           }
+        },
+        "databaseMaxStorageGiB": {
+          "default": 50,
+          "description": "The most storage, in GiB, the coworker's database grows to on its own (NIC-1797). It starts at 20 GiB, or a restored snapshot's size. RDS refuses a maximum less than 10% above the database's current storage, so a deploy that sets one fails and rolls back. Before restoring a snapshot of more than 45 GiB, raise this to at least its size times 1.1, rounded up. Storage the database hasn't grown into costs nothing. See docs/coworker-restore.md.",
+          "type": "integer",
+          "minimum": 22,
+          "maximum": 65536
         },
         "restoreFromSnapshot": {
           "description": "Restore the coworker's database from this manual RDS DB snapshot (NIC-1665): its identifier (a letter, then letters, digits and single hyphens, not ending in one) or ARN, never an automated `rds:` backup's, which must be copied first. The next deploy builds a new database from it, pauses it until an admin runs `/coworker resume`, and moves every function to it, then deletes the current one, keeping a final snapshot of it; with the current one's deletion protection on, it is left running outside the stack instead. Keep the key exactly as written, and keep the snapshot it names: changing the text, even its case, restores again, and removing it replaces the database with an empty one, so after a restore the deploy refuses either unless `replaceRestoredDatabase` confirms it. While it is set, or when a rollback goes back to a deploy that had it set, a deploy can pause the coworker the same way: when the migrations step is created (as after the stack was deleted) or the database endpoint it is given changes (as when the database is replaced). A deleted stack or a replaced database is rebuilt from the snapshot, back to the restore time's rows; a rollback can instead pause the earlier, live database, rows intact. It keeps a pause the database already has and posts nothing to the alert channel. See docs/coworker-restore.md.",
