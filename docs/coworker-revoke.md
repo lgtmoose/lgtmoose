@@ -6,24 +6,27 @@ Follow it when a credential may have leaked, when someone who could read one lea
 
 ## What the coworker holds
 
-Everything the coworker holds from outside AWS is in one secret: the chat secret. Its description is "LGTMoose coworker: the chat app's credentials". It is JSON:
+The team credentials the coworker holds from outside AWS are in one secret: the chat secret. Its description is "LGTMoose coworker: the chat app's credentials". It is JSON:
 
-| Key                   | What it is                                                                  | Where it comes from                                     |
-| --------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `slack.botToken`      | The Slack app's bot token (`xoxb-`)                                         | The Slack app's OAuth & Permissions page                |
-| `slack.botUserId`     | The bot's user id. Not a secret                                             | The app's install                                       |
-| `slack.signingSecret` | Checks that a request comes from Slack                                      | The Slack app's Basic Information page, App Credentials |
-| `slack.clientId`      | The Slack app's OAuth client id, for the admin page. Not a secret           | The Slack app's Basic Information page, App Credentials |
-| `slack.clientSecret`  | The Slack app's OAuth client secret, for the admin page                     | The Slack app's Basic Information page, App Credentials |
-| `anthropicApiKey`     | The team's Anthropic API key, when `coworker.model.provider` is `anthropic` | The Claude Console                                      |
-| `sources.<name>`      | Each tool source's token, one for each `coworker.sources` entry             | The service that runs that MCP server                   |
+| Key                   | What it is                                                                      | Where it comes from                                     |
+| --------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `slack.botToken`      | The Slack app's bot token (`xoxb-`)                                             | The Slack app's OAuth & Permissions page                |
+| `slack.botUserId`     | The bot's user id. Not a secret                                                 | The app's install                                       |
+| `slack.signingSecret` | Checks that a request comes from Slack                                          | The Slack app's Basic Information page, App Credentials |
+| `slack.clientId`      | The Slack app's OAuth client id, for the admin page. Not a secret               | The Slack app's Basic Information page, App Credentials |
+| `slack.clientSecret`  | The Slack app's OAuth client secret, for the admin page                         | The Slack app's Basic Information page, App Credentials |
+| `anthropicApiKey`     | The team's Anthropic API key, when `coworker.model.provider` is `anthropic`     | The Claude Console                                      |
+| `sources.<name>`      | The team's token for each GitHub, Linear or Sentry source in `coworker.sources` | The service that runs that MCP server                   |
+
+A custom source has no entry: each person signs in to it ([custom sources](coworker-custom-sources.md)).
 
 The coworker uses no Slack app-level token (`xapp-`) and holds no plan credential.
 
-Two credentials are not in the chat secret:
+Three credentials are not in the chat secret:
 
 - **Bedrock.** With `coworker.model.provider` set to `bedrock`, the worker calls the model through its IAM role. There is no key to revoke. To cut it off, set the provider to `anthropic` or turn the coworker off.
 - **The database password.** RDS generated it, in its own Secrets Manager secret. The coworker's functions read it, and so can anyone in the account allowed `secretsmanager:GetSecretValue` on it. The database has no public address. Replace it when such a person leaves: see [The database password](#the-database-password).
+- **People's sign-ins to custom sources.** They live in the coworker's database, each encrypted with the grant key: a secret the stack generates, described "LGTMoose coworker: the key that seals people's sign-ins to custom sources". The coworker's registration at each source is stored the same way. To stop the coworker using every stored sign-in at once, put a new value of 64 random letters and digits in the grant key secret in step 3, as you do for the chat secret. Every stored sign-in and registration then fails to open: the coworker registers again, and each person connects again with `/coworker connect`. A new key doesn't end the tokens at the sources, and the coworker can't revoke them afterwards: a leaked token works until it expires or the person removes the coworker's access in the source's own settings.
 
 The tool gateway's run tokens live in the coworker's database. Each expires with its turn, so there is nothing to revoke.
 
@@ -38,8 +41,10 @@ The pause is stored in the database, so it holds while the credentials change. S
 The deploy's AWS profile and region need `secretsmanager:ListSecrets`, `secretsmanager:GetSecretValue`, `secretsmanager:PutSecretValue`, `lambda:ListFunctions` and `lambda:UpdateFunctionConfiguration`.
 
 ```bash
-aws secretsmanager list-secrets --filter Key=description,Values="LGTMoose coworker" --query "SecretList[].ARN"
+aws secretsmanager list-secrets --filter Key=description,Values="LGTMoose coworker" --query "SecretList[].[Description,ARN]" --output text
 ```
+
+It prints each secret's description and ARN: the chat secret, and the grant key secret.
 
 ```bash
 aws lambda list-functions --query "Functions[?starts_with(FunctionName, 'Lgtmoose-Coworker-')].FunctionName"
@@ -54,6 +59,7 @@ Revoke each credential at its source first, so a leaked copy stops working, then
 - **Client secret.** On the same page, choose **Regenerate** next to Client Secret, and copy the new one. Everyone signed in to the admin page is signed out: its cookies are keyed from the client secret.
 - **Anthropic API key.** In the Claude Console, under API keys, disable or delete the key, then create a new one in the same workspace.
 - **Each tool token.** Revoke it in the service that issued it, and create a new one with the same access.
+- **People's sign-ins to custom sources**, if one may have leaked. Ask each person who connected a source to remove the coworker's access in that source's own settings: only that ends a leaked token. Then put a new value in the grant key secret, so the coworker stops using the stored copies.
 
 Write the new values into a file outside any repository, with every key the secret had, then store it and delete the file:
 
@@ -79,7 +85,7 @@ Run it for each function from step 2. The worker and the chat endpoint need it; 
 
 1. In Slack, run `/coworker spend`. An answer means the signing secret works.
 2. Sign in to the admin page. Getting in means the client secret works.
-3. An admin runs `/coworker resume`, then asks the coworker one question for each tool source, about something only that source can tell. An answer with that source's data means the bot token, the model key and that source's token work. An answer without it doesn't: the coworker answers anyway when a source fails.
+3. An admin runs `/coworker resume`, then asks the coworker one question for each tool source, about something only that source can tell. For a custom source, ask as someone who has connected it; after a new grant key, connect it again first. An answer with that source's data means the bot token, the model key and that source's token work. An answer without it doesn't: the coworker answers anyway when a source fails.
 4. Check that the coworker's alarms are quiet: its functions' error alarms, the chat endpoint's 5xx alarm and the dead-letter alarm.
 
 Before you revoke, wait `coworker.caps.maxSeconds` plus a minute after pausing, so no turn is still running: a turn still running when the bot token is revoked loses its reply without an error. A message sent to the coworker between revoking the bot token and step 4 can fail until the worker reads the new token. If it fails every try, it goes to the dead-letter queue, which can be after check 4, and the dead-letter alarm stays on until that queue is emptied. Check 4 then fails for that reason alone.

@@ -25,6 +25,7 @@ You deploy it to your own AWS account as a GitHub App, and it reviews every pull
 - [Costs](costs.md): what you pay AWS and your model vendors for
 - [Security](security.md): the threat model and how to report a vulnerability
 - [The coworker's Slack app](coworker-slack-app.md): creating the coworker's Slack app from its manifest
+- [The coworker's custom sources](coworker-custom-sources.md): letting the coworker read any MCP server, with each person signing in to it with their own account
 - [Revoking the coworker's credentials](coworker-revoke.md): the runbook for revoking and replacing every credential the coworker holds
 - [Restoring the coworker's database](coworker-restore.md): the runbook for restoring the coworker's database from a daily backup or a point in time
 - [What the coworker keeps](coworker-privacy.md): what the coworker reads, what it keeps about each person, and for how long
