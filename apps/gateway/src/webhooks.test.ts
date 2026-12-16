@@ -701,6 +701,7 @@ describe("POST /webhooks/github: installation lifecycle", () => {
     expect(logged[0]?.fields).toMatchObject({
       event: "status",
       Component: "gateway",
+      GatewayWebhookIgnored: 1,
     });
   });
 

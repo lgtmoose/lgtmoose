@@ -76,6 +76,8 @@ describe("onboarding funnel telemetry (NIC-1569)", () => {
       },
       Stage: "first_review",
       Source: "post.review",
+      OnboardingFunnelEvent: 1,
+      TimeToFirstReviewMs: 720_000,
       stage: "first_review",
       tenantId: TENANT_ID,
       occurredAt: "2026-12-12T00:02:00.000Z",

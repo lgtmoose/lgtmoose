@@ -2781,6 +2781,7 @@ describe("dispatch multi-tenant gating and scoping (NIC-1561)", () => {
           fields: expect.objectContaining({
             Component: "dispatcher",
             Reason: "unknown_installation",
+            TenantGateDropped: 1,
             installationId: 1001,
           }),
         }),
@@ -2789,6 +2790,7 @@ describe("dispatch multi-tenant gating and scoping (NIC-1561)", () => {
           fields: expect.objectContaining({
             Component: "dispatcher",
             Reason: "inactive_tenant",
+            TenantGateDropped: 1,
             installationId: 1002,
             tenantId: TENANT_A,
             tenantStatus: "suspended",
@@ -2799,6 +2801,7 @@ describe("dispatch multi-tenant gating and scoping (NIC-1561)", () => {
           fields: expect.objectContaining({
             Component: "dispatcher",
             Reason: "repository_disabled",
+            TenantGateDropped: 1,
             installationId: 1003,
             repo: "acme/disabled",
             tenantId: TENANT_A,
