@@ -1,11 +1,15 @@
 import { z } from "zod";
 import {
   SCENARIO_FORMAT_VERSION,
+  SCENARIO_FORMAT_VERSIONS,
   SCENARIO_LIMITS,
   ScenarioDocumentSchema,
-  ScenarioSchema,
+  VERSION_ERROR,
+  scenarioSchemaFor,
   type Scenario,
   type ScenarioDocument,
+  type ScenarioFormatVersion,
+  type ScenarioV1,
   stripControl,
 } from "./schema.js";
 
@@ -18,6 +22,12 @@ export interface ParseOptions {
    * Without it, only paths (`/cart`) are accepted.
    */
   origin?: string;
+  /**
+   * The format version of the document the scenario came from (`readScenarioEnvelope`), for
+   * `parseScenario`: version 1 has no `fromEnv`. The current version by default.
+   * `parseScenarioDocument` reads the version from the document itself.
+   */
+  version?: ScenarioFormatVersion;
 }
 
 /** At most this many errors are reported for one parse, so a huge bad input stays small. */
@@ -47,17 +57,20 @@ export function parseScenarioDocument(
 }
 
 /** Parses one scenario, as the runner does for each item, so one bad item blocks only itself. */
+export function parseScenario(
+  input: unknown,
+  options: ParseOptions & { version: 1 },
+): ParseResult<ScenarioV1>;
+export function parseScenario(input: unknown, options?: ParseOptions): ParseResult<Scenario>;
 export function parseScenario(input: unknown, options: ParseOptions = {}): ParseResult<Scenario> {
-  const parsed = ScenarioSchema.safeParse(input);
+  const parsed = scenarioSchemaFor(options.version ?? SCENARIO_FORMAT_VERSION).safeParse(input);
   if (!parsed.success) return { ok: false, errors: formatIssues(parsed.error.issues, "scenario") };
   const errors = originErrors(parsed.data, options, "");
   return errors.length > 0 ? { ok: false, errors: cap(errors) } : { ok: true, value: parsed.data };
 }
 
 const EnvelopeSchema = z.strictObject({
-  version: z.literal(SCENARIO_FORMAT_VERSION, {
-    error: `must be ${SCENARIO_FORMAT_VERSION}, the scenario format this parser reads`,
-  }),
+  version: z.literal(SCENARIO_FORMAT_VERSIONS, { error: VERSION_ERROR }),
   scenarios: z
     .array(z.unknown())
     .min(1, "needs at least one scenario")
@@ -67,11 +80,11 @@ const EnvelopeSchema = z.strictObject({
 /**
  * Checks a document's envelope (its version, and a list of at most the allowed number of
  * scenarios) without parsing the scenarios themselves, so a runner can parse and report each one
- * on its own with `parseScenario`.
+ * on its own with `parseScenario`, passing it the document's version.
  */
 export function readScenarioEnvelope(
   input: unknown,
-): ParseResult<{ version: typeof SCENARIO_FORMAT_VERSION; scenarios: unknown[] }> {
+): ParseResult<{ version: ScenarioFormatVersion; scenarios: unknown[] }> {
   const json = fromJson(input);
   if (!json.ok) return json;
   const parsed = EnvelopeSchema.safeParse(json.value);

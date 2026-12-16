@@ -250,7 +250,7 @@ describe("runs that block before a browser opens", () => {
   it("blocks a scenario document with the wrong version", async () => {
     const port = await freePort();
     const input = { ...inputFor({ fixture: "working", port, scenarios: [cartScenario] }) };
-    input.scenarios = { version: 2, scenarios: [cartScenario] };
+    input.scenarios = { version: 3, scenarios: [cartScenario] };
     const result = await runVerify(input, { outputDir });
     expect(result.blocked?.reason).toBe("scenarios_invalid");
   });
@@ -417,6 +417,105 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
     expect(urls.some((url) => url.includes("/api/form?k=[REDACTED]"))).toBe(true);
     expect(result.appOutput.text).toContain('"SHOP_API_KEY":"[REDACTED]"');
     expect(result.appOutput.text).toContain("key forms: [REDACTED] [REDACTED] [REDACTED]");
+    expectNoEnvValues(result, env);
+  }, 60_000);
+
+  it("types a fill's value from the env, and redacts it from everything the run reports", async () => {
+    const port = await freePort();
+    // A space and a slash, so the page's request percent-encodes it.
+    const password = "moose pass/2026";
+    const env = { VERIFY_LOGIN_PASSWORD: password, VERIFY_LOGIN_PIN: "1234567" };
+    const fill = (name: string) => ({
+      action: "fill",
+      target: { label: "Password" },
+      fromEnv: name,
+    });
+    const signIn = [
+      { action: "navigate", url: "/" },
+      fill("VERIFY_LOGIN_PASSWORD"),
+      { action: "click", target: { role: "button", name: "Sign in" } },
+    ];
+    const result = await runVerify(
+      inputFor({
+        fixture: "login",
+        port,
+        scenarioVersion: 2,
+        env: { ...env, VERIFY_LOGIN_EMPTY: "" },
+        scenarios: [
+          {
+            id: "signed-in-shown",
+            title: "Signing in shows a welcome",
+            steps: [
+              ...signIn,
+              { action: "screenshot", name: "signed-in" },
+              { action: "expect_text", target: { testId: "who" }, text: "Welcome" },
+            ],
+          },
+          {
+            id: "signed-in-twice",
+            title: "The signed-in line is clickable",
+            // Two paragraphs match: Playwright's error lists both, with their text.
+            steps: [...signIn, { action: "click", target: { text: "Signed in as" } }],
+          },
+          {
+            id: "absent",
+            title: "A missing variable",
+            steps: [{ action: "navigate", url: "/" }, fill("VERIFY_LOGIN_ABSENT")],
+          },
+          {
+            id: "empty",
+            title: "An empty variable",
+            steps: [{ action: "navigate", url: "/" }, fill("VERIFY_LOGIN_EMPTY")],
+          },
+          {
+            id: "short",
+            title: "A short variable",
+            steps: [{ action: "navigate", url: "/" }, fill("VERIFY_LOGIN_PIN")],
+          },
+        ],
+      }),
+      { outputDir },
+    );
+    const [shown, twice, absent, empty, short] = result.scenarios;
+
+    // The step echo names the variable, never its value.
+    expect(shown!.steps[1]).toMatchObject({
+      action: "fill",
+      status: "pass",
+      step: fill("VERIFY_LOGIN_PASSWORD"),
+    });
+    expect(shown!.verdict).toBe("fail");
+    expect(shown!.screenshots).toHaveLength(1);
+    expect(shown!.steps[4]!.detail).toBe('It showed: "Signed in as [REDACTED]"');
+    expect(shown!.evidence.consoleErrors.map((e) => e.text)).toContain(
+      "sign-in failed for [REDACTED]",
+    );
+    expect(shown!.evidence.failedRequests).toContainEqual({
+      method: "GET",
+      url: `http://127.0.0.1:${port}/api/sign-in?password=[REDACTED]`,
+      status: 401,
+    });
+    expect(result.appOutput.text).toContain("sign-in attempt with [REDACTED]\n");
+
+    expect(twice!.verdict).toBe("fail");
+    expect(twice!.steps[3]!.detail).toMatch(/strict mode violation/);
+    expect(twice!.steps[3]!.detail).toContain("Signed in as [REDACTED]");
+
+    expect(absent).toMatchObject({
+      verdict: "blocked",
+      reason: "env_missing",
+      message:
+        "Step 2 fills VERIFY_LOGIN_ABSENT, which is missing or empty in the run's environment.",
+      steps: [],
+    });
+    expect(empty).toMatchObject({ verdict: "blocked", reason: "env_missing", steps: [] });
+    expect(short).toMatchObject({
+      verdict: "blocked",
+      reason: "env_value_short",
+      message: "Step 2 fills VERIFY_LOGIN_PIN, whose value is shorter than 8 characters.",
+      steps: [],
+    });
+    expect(result.summary).toEqual({ pass: 0, fail: 2, blocked: 3 });
     expectNoEnvValues(result, env);
   }, 60_000);
 

@@ -5,6 +5,7 @@ import type { Scenario, Selector, Step } from "@lgtmoose/verify-scenarios";
 import { abortPromise, delay, withTimeout } from "./process.js";
 import { OutOfTime, type Redactor } from "./redact.js";
 import {
+  blockedScenario,
   emptyEvidence,
   type BlockedReason,
   type ScenarioResult,
@@ -121,7 +122,52 @@ export interface ScenarioRunOptions {
   maxConsoleErrors: number;
   maxFailedRequests: number;
   redactor: Redactor;
+  /** The run input's `env`, which a `fill` step's `fromEnv` reads. */
+  env: Readonly<Record<string, string>>;
   signal?: AbortSignal;
+}
+
+/**
+ * The fewest characters (leading and trailing whitespace aside) of a value a `fill` step types
+ * from the run's environment. Every env value is redacted, but one this short is too easily
+ * ordinary text: the redactor matches a value under 6 characters only as a whole word.
+ */
+export const MIN_FILL_ENV_LENGTH = 8;
+
+/**
+ * Why a scenario can't run for the values its `fill` steps type from the run's environment
+ * (`fromEnv`): the first such step whose variable is missing or empty (`env_missing`), or whose
+ * value is shorter than MIN_FILL_ENV_LENGTH (`env_value_short`). Undefined when it can run. The
+ * message names the variable, never its value.
+ */
+export function fillEnvProblem(
+  scenario: Scenario,
+  env: Readonly<Record<string, string>>,
+  redactor: Redactor,
+): { reason: BlockedReason; message: string } | undefined {
+  const r = redactor.tag;
+  for (const [index, step] of scenario.steps.entries()) {
+    if (step.action !== "fill" || step.fromEnv === undefined) continue;
+    const value = envValue(env, step.fromEnv);
+    if (value === undefined || value === "") {
+      return {
+        reason: "env_missing",
+        message: r`Step ${index + 1} fills ${step.fromEnv}, which is missing or empty in the run's environment.`,
+      };
+    }
+    if (value.trim().length < MIN_FILL_ENV_LENGTH) {
+      return {
+        reason: "env_value_short",
+        message: r`Step ${index + 1} fills ${step.fromEnv}, whose value is shorter than ${MIN_FILL_ENV_LENGTH} characters.`,
+      };
+    }
+  }
+  return undefined;
+}
+
+/** A variable's value, from the env's own properties only. */
+function envValue(env: Readonly<Record<string, string>>, name: string): string | undefined {
+  return Object.hasOwn(env, name) ? env[name] : undefined;
 }
 
 /** Runs one parsed scenario in a fresh browser context, so scenarios share no cookies or storage. */
@@ -131,6 +177,9 @@ export async function runScenario(
   options: ScenarioRunOptions,
 ): Promise<ScenarioResult> {
   const r = options.redactor.tag;
+  // Checked before the browser opens anything: a scenario that can't type its values never runs.
+  const problem = fillEnvProblem(scenario, options.env, options.redactor);
+  if (problem) return blockedScenario(scenario.id, scenario.title, problem.reason, problem.message);
   const started = Date.now();
   const origin = new URL(options.baseUrl).origin;
   const evidence = emptyEvidence();
@@ -139,6 +188,8 @@ export async function runScenario(
   const steps: StepResult[] = [];
   const stepStarts: number[] = [];
   const screenshots: Screenshot[] = [];
+  /** The fields a step filled from the run's environment, masked in later screenshots. */
+  const masks: Locator[] = [];
   const result: ScenarioResult = {
     id: scenario.id,
     title: scenario.title,
@@ -198,9 +249,13 @@ export async function runScenario(
       const aborted = abortPromise(options.signal);
       const outcome = await withTimeout(
         Promise.race([
-          runStep(page, step, { ...options, timeout, stepIndex: index, taken: screenshots }).catch(
-            (error: unknown) => failure(step, error, timeout, options.redactor),
-          ),
+          runStep(page, step, {
+            ...options,
+            timeout,
+            stepIndex: index,
+            taken: screenshots,
+            masks,
+          }).catch((error: unknown) => failure(step, error, timeout, options.redactor)),
           aborted.promise,
         ]),
         timeout + HARD_TIMEOUT_GRACE_MS,
@@ -297,6 +352,7 @@ interface StepContext extends ScenarioRunOptions {
   timeout: number;
   stepIndex: number;
   taken: Screenshot[];
+  masks: Locator[];
 }
 
 type StepOutcome = { ok: boolean; fields: Partial<Pick<StepResult, "message" | "detail">> };
@@ -327,9 +383,19 @@ async function runStep(page: Page, step: Step, ctx: StepContext): Promise<StepOu
     case "click":
       await locate(page, step.target).click({ timeout });
       return pass();
-    case "fill":
-      await locate(page, step.target).fill(step.value, { timeout });
+    case "fill": {
+      const locator = locate(page, step.target);
+      if (step.fromEnv === undefined) {
+        await locator.fill(step.value ?? "", { timeout });
+        return pass();
+      }
+      // `fillEnvProblem` checked the value before the scenario ran.
+      const value = envValue(ctx.env, step.fromEnv) ?? "";
+      // Masked before it's filled, so a screenshot is masked even after a fill that timed out.
+      ctx.masks.push(locator);
+      await locator.fill(value, { timeout });
       return pass();
+    }
     case "select":
       await locate(page, step.target).selectOption(step.option, { timeout });
       return pass();
@@ -378,7 +444,12 @@ async function runStep(page: Page, step: Step, ctx: StepContext): Promise<StepOu
       const name = redactor.text(step.name);
       const file = `${pad(ctx.scenarioIndex + 1)}-${pad(ctx.stepIndex + 1)}-${name === step.name ? name : "redacted"}.png`;
       const path = join("screenshots", file);
-      const image = await page.screenshot({ fullPage: step.fullPage ?? false, timeout });
+      // Fields filled from the run's environment are masked, beside the text redaction.
+      const image = await page.screenshot({
+        fullPage: step.fullPage ?? false,
+        timeout,
+        ...(ctx.masks.length > 0 ? { mask: ctx.masks } : {}),
+      });
       // It may show an env value, so it's as private as the result. The file's mode is set
       // outright: an existing file keeps its own otherwise. A folder the runner creates is 0700;
       // one that was already there is someone else's, and keeps its mode.
@@ -722,7 +793,10 @@ export function describeStep(step: Step): string {
     case "click":
       return `Clicking ${describeSelector(step.target)}`;
     case "fill":
-      return `Filling ${describeSelector(step.target)}`;
+      // The variable's name, never its value.
+      return step.fromEnv === undefined
+        ? `Filling ${describeSelector(step.target)}`
+        : `Filling ${describeSelector(step.target)} from ${step.fromEnv}`;
     case "select":
       return `Selecting "${step.option}" in ${describeSelector(step.target)}`;
     case "press":

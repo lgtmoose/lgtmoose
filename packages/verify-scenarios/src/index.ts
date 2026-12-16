@@ -10,6 +10,7 @@ export {
   urlProblem,
   type Scenario,
   type ScenarioDocument,
+  type ScenarioFormatVersion,
   type Selector,
   type Step,
   type StepAction,
@@ -23,7 +24,9 @@ export {
 } from "./parse.js";
 export {
   PLANNED_SCENARIO_LIMITS,
+  PLANNER_SCENARIO_FORMAT_VERSION,
   plannedScenariosSchema,
+  plannerScenarioSchema,
   plannerScenariosSchema,
   screenPlannedScenarios,
   type PlannedScenarios,

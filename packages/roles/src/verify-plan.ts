@@ -1,7 +1,7 @@
 import { verifyPlanSchema } from "@lgtmoose/core";
 import {
   PLANNED_SCENARIO_LIMITS,
-  ScenarioSchema,
+  plannerScenarioSchema,
   plannerScenariosSchema,
 } from "@lgtmoose/verify-scenarios";
 import { z } from "zod";
@@ -66,7 +66,12 @@ const OUTPUT_SCHEMA_WITH_SCENARIOS = JSON.stringify(
   null,
   2,
 );
-const SCENARIO_SCHEMA = JSON.stringify(z.toJSONSchema(ScenarioSchema, { io: "input" }), null, 2);
+// The format the planner writes (`PLANNER_SCENARIO_FORMAT_VERSION`), which has no `fromEnv`.
+const SCENARIO_SCHEMA = JSON.stringify(
+  z.toJSONSchema(plannerScenarioSchema, { io: "input" }),
+  null,
+  2,
+);
 
 const ROLE = `# Role
 

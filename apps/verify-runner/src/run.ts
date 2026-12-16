@@ -5,6 +5,7 @@ import {
   parseScenario,
   readScenarioEnvelope,
   type Scenario,
+  type ScenarioFormatVersion,
   type Step,
 } from "@lgtmoose/verify-scenarios";
 import type { AppContainer } from "./app-container.js";
@@ -149,7 +150,7 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
       output,
     });
   }
-  const items = parseItems(envelope.value.scenarios, input.app.baseUrl);
+  const items = parseItems(envelope.value.scenarios, input.app.baseUrl, envelope.value.version);
   const runnable = items.flatMap((item) => ("scenario" in item ? [item.scenario] : []));
 
   // Ends the run blocked. Scenarios that already ran keep their results; the rest are blocked
@@ -287,6 +288,7 @@ async function run(rawInput: unknown, options: RunOptions, startedAt: Date): Pro
         maxConsoleErrors: input.limits.maxConsoleErrors,
         maxFailedRequests: input.limits.maxFailedRequests,
         redactor,
+        env: input.env,
         ...(options.signal ? { signal: options.signal } : {}),
       });
       if (options.signal?.aborted) return blockAll("aborted", stopped, ready.ms);
@@ -314,14 +316,15 @@ function how(exit: ExitInfo): string {
 }
 
 /**
- * Parses each scenario on its own. Ids in the result are unique and depend only on the input: the
- * first parsed scenario with an id keeps it, and a refused one keeps a well-formed id no parsed
- * scenario uses. Any other gets `<id>#<position>` (or `scenario#<position>`); `#` can't appear in
- * a valid id, so these never collide with one.
+ * Parses each scenario on its own, by the rules of the document's format version. Ids in the
+ * result are unique and depend only on the input: the first parsed scenario with an id keeps it,
+ * and a refused one keeps a well-formed id no parsed scenario uses. Any other gets
+ * `<id>#<position>` (or `scenario#<position>`); `#` can't appear in a valid id, so these never
+ * collide with one.
  */
-function parseItems(raw: unknown[], baseUrl: string): Item[] {
+function parseItems(raw: unknown[], baseUrl: string, version: ScenarioFormatVersion): Item[] {
   const origin = new URL(baseUrl).origin;
-  const parsed = raw.map((value) => parseScenario(value, { origin }));
+  const parsed = raw.map((value) => parseScenario(value, { origin, version }));
   const validIds = new Set(parsed.flatMap((result) => (result.ok ? [result.value.id] : [])));
   const used = new Set<string>();
   return raw.map((value, index): Item => {

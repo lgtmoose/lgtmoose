@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   PLANNED_SCENARIO_LIMITS,
+  PLANNER_SCENARIO_FORMAT_VERSION,
   parseScenarioDocument,
   plannedScenariosSchema,
   screenPlannedScenarios,
@@ -110,6 +111,24 @@ describe("screenPlannedScenarios (NIC-1322)", () => {
     const none = screenPlannedScenarios({ scenarios: [planned({ id: "Bad Id" })] });
     expect(none.document).toBeUndefined();
     expect(none.notes).toHaveLength(1);
+  });
+
+  it("drops a scenario that fills from the environment: the planner can't name a variable yet", () => {
+    const login = {
+      ...cart,
+      id: "log-in",
+      steps: [
+        { action: "navigate", url: "/login" },
+        { action: "fill", target: { label: "Password" }, fromEnv: "VERIFY_LOGIN_PASSWORD" },
+      ],
+    };
+    const screened = screenPlannedScenarios({ scenarios: [planned(login), planned(cart)] });
+    expect(PLANNER_SCENARIO_FORMAT_VERSION).toBe(1);
+    expect(screened.document).toEqual({ version: 1, scenarios: [cart] });
+    expect(screened.notes).toEqual([
+      'Dropped scenario 1: it doesn\'t match the scenario schema: steps[1].value: Invalid input; steps[1]: unknown field "fromEnv"',
+    ]);
+    expect(plannedScenariosSchema.parse(screened)).toEqual(screened);
   });
 
   it("keeps a note short however many errors a scenario has", () => {

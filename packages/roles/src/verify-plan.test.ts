@@ -60,6 +60,9 @@ describe("buildVerifyPlanPrompt", () => {
     expect(section).toContain("Never CSS, XPath or code.");
     expect(section).toContain("Never a password, token or other secret");
     expect(section).toContain('"expect_text"');
+    // The planner writes scenario format 1, which can't fill from the environment (NIC-1874).
+    expect(prompt).not.toContain("fromEnv");
+    expect(prompt).not.toContain("VERIFY_LOGIN_");
     const output = prompt.slice(prompt.indexOf("# Output"), prompt.indexOf("# The pull request"));
     expect(output).toContain('"run_scenarios"');
     expect(output).toContain('"reason"');

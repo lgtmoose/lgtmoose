@@ -41,11 +41,11 @@ packs and stops at 4 GiB, exiting 11; a disk that fills first is its own failure
 ## Scenarios
 
 Scenarios use the format in [`@lgtmoose/verify-scenarios`](../../packages/verify-scenarios),
-version 1:
+version 2. Version 1 documents still run; they have no `fromEnv`.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "scenarios": [
     {
       "id": "cart-total",
@@ -66,7 +66,7 @@ version 1:
 | ---------------- | --------------------------------------------------------- |
 | `navigate`       | `url`                                                     |
 | `click`          | `target`                                                  |
-| `fill`           | `target`, `value`                                         |
+| `fill`           | `target`, and `value` or `fromEnv` (version 2)            |
 | `select`         | `target`, `option` (an option's value or label)           |
 | `press`          | `key` (`Enter`, `Tab`, `a`, `Control+A`...), `target?`    |
 | `wait_for`       | `target`, `state?` (`visible`, `hidden`, `attached`, ...) |
@@ -76,6 +76,14 @@ version 1:
 | `expect_status`  | `url`, `status`, `method?` (`GET` or `HEAD`)              |
 | `screenshot`     | `name`, `fullPage?`                                       |
 
+A `fill` step types `value` as written, or the value of the run's `env` variable that `fromEnv`
+names. `fromEnv` takes only a name that starts with `VERIFY_LOGIN_` and goes on with 1 to 64
+capital letters, digits or underscores (`VERIFY_LOGIN_PASSWORD`). The value is an `env` value, so
+it's redacted from the result like every other. Before the scenario starts, the runner blocks it as
+`env_missing` when the variable is missing or empty, and as `env_value_short` when its value has
+fewer than 8 characters, not counting leading and trailing whitespace. The step echo and messages
+name the variable, never its value. Every screenshot taken after the step masks the field.
+
 A `target` is one of `{ "role", "name"?, "exact"? }`, `{ "label", "exact"? }`,
 `{ "text", "exact"? }` or `{ "testId" }`. The runner builds Playwright's `getByRole`, `getByLabel`,
 `getByText` and `getByTestId` from it, which match their argument as plain text. Nothing in a
@@ -83,7 +91,9 @@ scenario is ever run as code.
 
 Parsing refuses:
 
-- unknown actions and unknown fields, at every level;
+- unknown actions and unknown fields, at every level, and `fromEnv` in a version 1 document;
+- a `fill` with both `value` and `fromEnv`, or neither, and a `fromEnv` name without the
+  `VERIFY_LOGIN_` prefix;
 - CSS and XPath selectors (a `css` or `xpath` field is an unknown field), a selector given as a
   string, a role that isn't an ARIA role, and a test id that isn't a plain identifier. Text that
   only looks like selector-engine syntax, such as `{ "text": "Next >>" }`, is fine: `getBy*`
@@ -233,7 +243,8 @@ carried out, so it says nothing about the app, and never counts as a pass. Its `
 | `input_invalid`       | The input doesn't match the contract (`blocked.errors` says where), or an argv setup or start command couldn't be started (not found, not executable). A string command runs under `sh`, so a missing program there exits 127: `setup_failed` for setup, `app_exited` for the start command. |
 | `scenarios_invalid`   | The scenario document, or every scenario in it, couldn't be parsed.                                                                                                                                                                                                                          |
 | `scenario_invalid`    | This scenario couldn't be parsed (`errors`).                                                                                                                                                                                                                                                 |
-| `env_missing`         | A variable in `app.requiredEnv` is missing or empty.                                                                                                                                                                                                                                         |
+| `env_missing`         | A variable in `app.requiredEnv`, or one a `fill` step's `fromEnv` names, is missing or empty.                                                                                                                                                                                                |
+| `env_value_short`     | A variable a `fill` step's `fromEnv` names has fewer than 8 characters, leading and trailing whitespace aside.                                                                                                                                                                               |
 | `checkout_missing`    | The checkout (or `app.cwd`) isn't a directory.                                                                                                                                                                                                                                               |
 | `setup_failed`        | A setup command exited with an error.                                                                                                                                                                                                                                                        |
 | `app_exited`          | The app exited before it was ready, or during an earlier scenario.                                                                                                                                                                                                                           |

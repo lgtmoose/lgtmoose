@@ -42,6 +42,8 @@ export interface InputOptions {
   fixture: string;
   port: number;
   scenarios: unknown[];
+  /** The scenario document's format version; 1 by default. */
+  scenarioVersion?: number;
   env?: Record<string, string>;
   requiredEnv?: string[];
   args?: string[];
@@ -68,7 +70,7 @@ export function inputFor(options: InputOptions) {
       timeoutMs: options.readyTimeoutMs ?? 10_000,
     },
     env: options.env ?? {},
-    scenarios: { version: 1, scenarios: options.scenarios },
+    scenarios: { version: options.scenarioVersion ?? 1, scenarios: options.scenarios },
     limits: { stepTimeoutMs: 3000, totalTimeoutMs: 60_000, ...options.limits },
   };
 }

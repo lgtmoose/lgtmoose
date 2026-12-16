@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   SCENARIO_ACTIONS,
+  SCENARIO_FORMAT_VERSION,
   SCENARIO_LIMITS,
   parseScenario,
   parseScenarioDocument,
@@ -55,9 +56,21 @@ describe("parseScenarioDocument", () => {
   });
 
   it("refuses another format version", () => {
-    expect(errorsOf(parseScenarioDocument({ ...valid, version: 2 }))).toMatch(
-      /^version: must be 1/,
-    );
+    for (const version of [0, 3, "2"]) {
+      expect(errorsOf(parseScenarioDocument({ ...valid, version }))).toBe(
+        "version: must be 1 or 2, a scenario format this parser reads",
+      );
+    }
+  });
+
+  it("reads version 1, as plans stored before version 2 are, and version 2", () => {
+    expect(SCENARIO_FORMAT_VERSION).toBe(2);
+    expect(parseScenarioDocument(valid, { origin: ORIGIN })).toEqual({ ok: true, value: valid });
+    const current = { ...valid, version: 2 };
+    expect(parseScenarioDocument(current, { origin: ORIGIN })).toEqual({
+      ok: true,
+      value: current,
+    });
   });
 
   it("refuses unknown top-level fields", () => {
@@ -400,13 +413,86 @@ describe("malicious scenarios are refused when parsed", () => {
 
 describe("readScenarioEnvelope", () => {
   it("checks the envelope and leaves the scenarios unparsed", () => {
-    const result = readScenarioEnvelope({ version: 1, scenarios: [{ anything: true }] });
-    expect(result).toEqual({ ok: true, value: { version: 1, scenarios: [{ anything: true }] } });
+    for (const version of [1, 2]) {
+      const result = readScenarioEnvelope({ version, scenarios: [{ anything: true }] });
+      expect(result).toEqual({ ok: true, value: { version, scenarios: [{ anything: true }] } });
+    }
   });
 
   it("refuses a wrong version, extra fields or no scenarios", () => {
-    expect(readScenarioEnvelope({ version: 2, scenarios: [{}] }).ok).toBe(false);
+    expect(errorsOf(readScenarioEnvelope({ version: 3, scenarios: [{}] }))).toBe(
+      "version: must be 1 or 2, a scenario format this parser reads",
+    );
     expect(readScenarioEnvelope({ version: 1, scenarios: [{}], x: 1 }).ok).toBe(false);
     expect(readScenarioEnvelope({ version: 1, scenarios: [] }).ok).toBe(false);
+  });
+});
+
+describe("fill from the environment (format 2)", () => {
+  const fromEnv = (name: unknown, extra: Record<string, unknown> = {}) =>
+    withStep({ action: "fill", target: { label: "Password" }, fromEnv: name, ...extra });
+
+  it("takes fromEnv in place of value, under version 2", () => {
+    const scenario = fromEnv("VERIFY_LOGIN_PASSWORD");
+    expect(parseScenario(scenario)).toEqual({ ok: true, value: scenario });
+    expect(parseScenario(scenario, { version: 2 })).toEqual({ ok: true, value: scenario });
+    const document = { version: 2, scenarios: [scenario] };
+    expect(parseScenarioDocument(document)).toEqual({ ok: true, value: document });
+    // A literal value, the empty one included, still parses.
+    expect(parseScenario(withStep({ action: "fill", target: { label: "A" }, value: "" })).ok).toBe(
+      true,
+    );
+  });
+
+  it("refuses both value and fromEnv, or neither", () => {
+    for (const value of ["x", ""]) {
+      expect(errorsOf(parseScenario(fromEnv("VERIFY_LOGIN_PASSWORD", { value })))).toBe(
+        "steps[0]: must have exactly one of value or fromEnv",
+      );
+    }
+    expect(
+      errorsOf(parseScenario(withStep({ action: "fill", target: { label: "Password" } }))),
+    ).toBe("steps[0]: must have exactly one of value or fromEnv");
+  });
+
+  it("takes only a VERIFY_LOGIN_ name, and never quotes a refused one", () => {
+    for (const name of ["VERIFY_LOGIN_A", "VERIFY_LOGIN_9", `VERIFY_LOGIN_${"A_1".repeat(21)}A`]) {
+      expect(parseScenario(fromEnv(name)).ok, name).toBe(true);
+    }
+    for (const name of [
+      "VERIFY_LOGIN_",
+      "DATABASE_URL",
+      "AWS_SECRET_ACCESS_KEY",
+      "verify_login_password",
+      "VERIFY_LOGIN_password",
+      "VERIFY_LOGIN_A-B",
+      " VERIFY_LOGIN_A",
+      "VERIFY_LOGIN_A\n",
+      "X_VERIFY_LOGIN_A",
+      `VERIFY_LOGIN_${"A".repeat(65)}`,
+      "",
+    ]) {
+      const errors = errorsOf(parseScenario(fromEnv(name)));
+      expect(errors, name).toMatch(/^steps\[0\]\.fromEnv: must be VERIFY_LOGIN_ followed/);
+      if (name.length > "VERIFY_LOGIN_".length) {
+        expect(errors).not.toContain(name.trim());
+      }
+    }
+  });
+
+  it("refuses fromEnv under version 1", () => {
+    const scenario = fromEnv("VERIFY_LOGIN_PASSWORD");
+    // Version 1's fill needs a value, and has no fromEnv.
+    expect(errorsOf(parseScenario(scenario, { version: 1 })).split("\n")).toEqual([
+      "steps[0].value: Invalid input",
+      'steps[0]: unknown field "fromEnv"',
+    ]);
+    const withValue = fromEnv("VERIFY_LOGIN_PASSWORD", { value: "x" });
+    expect(errorsOf(parseScenario(withValue, { version: 1 }))).toBe(
+      'steps[0]: unknown field "fromEnv"',
+    );
+    expect(errorsOf(parseScenarioDocument({ version: 1, scenarios: [withValue] }))).toBe(
+      'scenarios[0].steps[0]: unknown field "fromEnv"',
+    );
   });
 });
