@@ -3,13 +3,16 @@ import {
   unapprovedVerifyHosts,
   usesVerifyApps,
   VERIFY_GITHUB_HOST_ISSUE,
+  verifyApps,
   verifyRunSetup,
   verifyRunsAllowBranch,
   verifyRunsAllowRepo,
+  type VerifyApp,
   type VerifyRunSetup,
   type VerifyRunsBlock,
   type VerifyRunsPolicy,
 } from "@lgtmoose/config";
+import { globMatcher } from "@lgtmoose/planner";
 import { codeText, inline } from "@lgtmoose/summary";
 import type { PullInfo } from "./conversation.js";
 import { NotAFile } from "./repo-config.js";
@@ -30,10 +33,11 @@ import { NotAFile } from "./repo-config.js";
  * 7. that block lists the base branch (`verify.branches`);
  * 8. the tip of the repository's default branch has a valid `verify:` block that lists the base
  *    branch too (the same block when the base is the default branch);
- * 9. the base branch's block describes one app, not `verify.apps` (NIC-1873): runs for several
- *    apps land in a later release;
- * 10. the deployment approves every host the block needs (`verify.hosts`);
- * 11. the block's `image` names one of the deployment's base images (`verify.images`).
+ * 9. with `verify.apps` (NIC-1873), the apps to run are known (`appsToRun`): the one
+ *    `verify <app>` names, which must be one of the block's, or else each app whose `paths` match
+ *    a file the pull request changes. `verify <app>` on a single-app block is refused;
+ * 10. the deployment approves every host each app to run needs (`verify.hosts`);
+ * 11. each app's `image` names one of the deployment's base images (`verify.images`).
  *
  * The blocks are read from branch tips only, never the PR's head: a pull request can't turn
  * verify runs on, or change how its own run works, by editing `.lgtmoose.yaml`. The run's setup
@@ -43,8 +47,10 @@ import { NotAFile } from "./repo-config.js";
  * but a change to the default branch is the one that branch protection and review cover.
  *
  * An accepted request is recorded as `queued` and its verify workflow started (NIC-1357; see
- * verify-run-task.ts). Where there's no workflow to start (docker compose), it's recorded as
- * `blocked` with the reason `VERIFY_RUNNER_NOT_DEPLOYED`, and nothing runs.
+ * verify-run-task.ts): one run for each app to run, every one recorded before any starts, each
+ * with its app's setup and blocking, under the same request key. Where there's no workflow to
+ * start (docker compose), each is recorded as `blocked` with the reason
+ * `VERIFY_RUNNER_NOT_DEPLOYED`, and nothing runs.
  */
 
 /** The reason an accepted request's run is blocked where no runner can be started. */
@@ -85,6 +91,8 @@ export interface VerifyRunRequest {
   /** Who commented. */
   requester: string;
   requestKey: string;
+  /** The app `verify <app>` names (NIC-1873); undefined for a bare `verify`. */
+  app?: string;
   pull: () => Promise<PullInfo>;
   /** Whether the commenter has write access (the conversation handler's permission check). */
   hasWrite: () => Promise<boolean>;
@@ -96,8 +104,9 @@ export interface VerifyRunRequest {
    */
   blockAt?: (sha: string) => Promise<VerifyRunsBlock | undefined>;
   /**
-   * The files the pull request changes, to say when it edits `.lgtmoose.yaml`: each one's paths,
-   * and how many files GitHub listed (it lists `PULL_FILES_LISTED_MAX` at most).
+   * The files the pull request changes, to say when it edits `.lgtmoose.yaml` and, with
+   * `verify.apps`, which apps it changes: each one's paths, a rename's path before included, and
+   * how many files GitHub listed (it lists `PULL_FILES_LISTED_MAX` at most).
    */
   files?: () => Promise<{ paths: readonly string[]; listed: number }>;
   /**
@@ -170,7 +179,8 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     return cantRead();
   }
   const base = inline(baseRef);
-  const editsConfig = await changesRepoConfig(request);
+  const files = await changedFiles(request);
+  const editsConfig = changesRepoConfig(files);
   // Every refusal from here on, the block read or not, says the PR's own `.lgtmoose.yaml` doesn't count.
   const changes = editsConfig === "maybe" ? MAYBE_CHANGES : "This pull request changes";
   const editsNote =
@@ -232,67 +242,160 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
       );
     }
   }
-  if (usesVerifyApps(block)) {
-    return refuse(
-      `\`verify.apps\` on base branch ${base} isn't supported yet: runs for several apps land in a later release, so nothing was run.${editsNote}`,
-    );
+  const chosen = appsToRun(block, request.app, files, base);
+  if ("refused" in chosen) return refuse(chosen.refused + editsNote);
+  const { apps } = chosen;
+  for (const app of apps) {
+    // For a single-app block, as before `verify.apps`; else the reply names the app.
+    const of = app.name === "" ? "" : ` for app \`${app.name}\``;
+    const unapproved = unapprovedVerifyHosts(app, policy);
+    if (unapproved.length > 0) {
+      return refuse(
+        `\`verify.hosts\`${of} on base branch ${base} lists hosts the deployment hasn't approved (${unapproved
+          .map((host) => `\`${host}\``)
+          .join(", ")}), so nothing was run.${editsNote}`,
+      );
+    }
+    if (!policy.images.includes(app.image)) {
+      return refuse(
+        `\`verify.image\`${of} on base branch ${base} names a base image the deployment doesn't list in \`verify.images\` (\`${app.image}\`), so nothing was run.${editsNote}`,
+      );
+    }
   }
-  const unapproved = unapprovedVerifyHosts(block, policy);
-  if (unapproved.length > 0) {
-    return refuse(
-      `\`verify.hosts\` on base branch ${base} lists hosts the deployment hasn't approved (${unapproved
-        .map((host) => `\`${host}\``)
-        .join(", ")}), so nothing was run.${editsNote}`,
-    );
-  }
-  if (!policy.images.includes(block.image)) {
-    return refuse(
-      `\`verify.image\` on base branch ${base} names a base image the deployment doesn't list in \`verify.images\` (\`${block.image}\`), so nothing was run.${editsNote}`,
-    );
-  }
-  if (request.record === undefined) {
+  const { record } = request;
+  if (record === undefined) {
     return unavailable(
       "there's no store to record the run in",
       `This deployment can't record verify runs here, so nothing was run.${editsNote}`,
     );
   }
   const { start } = request;
-  const id = await request.record({
-    // As GitHub gave it: the store lowercases it, as it does every repository it keys on.
-    repo,
-    prNumber: request.prNumber,
-    headSha: pull.headSha,
-    baseRef,
-    configSha,
-    requestedBy: request.requester,
-    requestKey: request.requestKey,
-    environment: block.environment,
-    // The single app: runs per app in `verify.apps` aren't started yet (NIC-1873).
-    app: "",
-    setup: verifyRunSetup(block),
-    blocking: block.blocking,
-    ...(start === undefined
-      ? { status: "blocked", reason: VERIFY_RUNNER_NOT_DEPLOYED }
-      : { status: "queued" }),
-  });
+  // Every app's run is recorded before any starts, all under the comment's request key: a
+  // redelivery finds each one (the key includes the app) and starts any not started yet.
+  const ids: string[] = [];
+  for (const app of apps) {
+    ids.push(
+      await record({
+        // As GitHub gave it: the store lowercases it, as it does every repository it keys on.
+        repo,
+        prNumber: request.prNumber,
+        headSha: pull.headSha,
+        baseRef,
+        configSha,
+        requestedBy: request.requester,
+        requestKey: request.requestKey,
+        environment: app.environment,
+        app: app.name,
+        setup: verifyRunSetup(app),
+        blocking: app.blocking,
+        ...(start === undefined
+          ? { status: "blocked", reason: VERIFY_RUNNER_NOT_DEPLOYED }
+          : { status: "queued" }),
+      }),
+    );
+  }
+  const head = pull.headSha.slice(0, 7);
+  const note = usesNote(editsConfig, base);
   if (start !== undefined) {
-    // A failure throws, so the comment is handled again: the record is found, and the start is
-    // tried again.
-    await start(id);
+    // A failure throws, so the comment is handled again: the records are found, and the starts
+    // are tried again. Starting one that's already started does nothing.
+    for (const id of ids) await start(id);
+    const [only] = apps;
+    if (only !== undefined && only.name === "") {
+      return {
+        ok: true,
+        reply:
+          `Verify run started for ${head} with environment \`${only.environment}\`. ` +
+          "Its result isn't posted yet." +
+          note,
+      };
+    }
     return {
       ok: true,
       reply:
-        `Verify run started for ${pull.headSha.slice(0, 7)} with environment \`${block.environment}\`. ` +
-        "Its result isn't posted yet." +
-        usesNote(editsConfig, base),
+        `${apps.length === 1 ? "Verify run" : "Verify runs"} started for ${head}: ${appList(apps)}. ` +
+        `${apps.length === 1 ? "Its result isn't" : "Each run's result isn't"} posted yet.` +
+        note,
+    };
+  }
+  const [only] = apps;
+  if (only !== undefined && only.name === "") {
+    return {
+      ok: true,
+      reply:
+        `Verify run recorded for ${head} with environment \`${only.environment}\`, ` +
+        `but it's blocked: ${VERIFY_RUNNER_NOT_DEPLOYED}. Nothing was run.` +
+        note,
     };
   }
   return {
     ok: true,
     reply:
-      `Verify run recorded for ${pull.headSha.slice(0, 7)} with environment \`${block.environment}\`, ` +
-      `but it's blocked: ${VERIFY_RUNNER_NOT_DEPLOYED}. Nothing was run.` +
-      usesNote(editsConfig, base),
+      `${apps.length === 1 ? "Verify run" : "Verify runs"} recorded for ${head}: ${appList(apps)}, ` +
+      `but ${apps.length === 1 ? "it's" : "they're"} blocked: ${VERIFY_RUNNER_NOT_DEPLOYED}. Nothing was run.` +
+      note,
+  };
+}
+
+/**
+ * Each app by name with its environment, for a reply: "`web` with environment `staging`". Both
+ * are lowercase words, as the config allows them, so they're safe in a code span.
+ */
+function appList(apps: readonly VerifyApp[]): string {
+  return apps.map((app) => `\`${app.name}\` with environment \`${app.environment}\``).join(", ");
+}
+
+/** The block's app names, as code spans, for a reply: the config allows only lowercase words. */
+function appNames(apps: readonly VerifyApp[]): string {
+  return apps.map((app) => `\`${app.name}\``).join(", ");
+}
+
+/**
+ * Which of the base branch's apps a request runs (NIC-1873), or why it runs none. A single-app
+ * block runs its one app (""), as before `verify.apps`, and takes no app name. With `verify.apps`,
+ * `verify <app>` runs that app, whether or not the pull request changes its files; a bare `verify`
+ * runs each app with a `paths` glob that matches a file the pull request changes (a rename's path
+ * before included), in the block's order. When GitHub's file list stopped at its limit, or
+ * couldn't be read, it runs none and asks for the app by name.
+ */
+function appsToRun(
+  block: VerifyRunsBlock,
+  name: string | undefined,
+  files: ChangedFiles,
+  base: string,
+): { apps: VerifyApp[] } | { refused: string } {
+  const apps = verifyApps(block);
+  if (!usesVerifyApps(block)) {
+    if (name === undefined) return { apps };
+    return {
+      refused: `The \`verify:\` block on base branch ${base} describes one app, not \`verify.apps\`, so \`verify ${name}\` names no app. Comment \`verify\` alone to run it. Nothing was run.`,
+    };
+  }
+  if (name !== undefined) {
+    const named = apps.find((app) => app.name === name);
+    if (named !== undefined) return { apps: [named] };
+    return {
+      refused: `\`${name}\` isn't one of the apps in \`verify.apps\` on base branch ${base}: they're ${appNames(apps)}. Nothing was run.`,
+    };
+  }
+  const nameOne = `Comment \`verify <app>\` to run one of ${appNames(apps)}.`;
+  if (files === undefined) {
+    return {
+      refused: `The pull request's changed files couldn't be read, so LGTMoose can't tell which apps in \`verify.apps\` it changes. Nothing was run. ${nameOne}`,
+    };
+  }
+  if (files.listed >= PULL_FILES_LISTED_MAX) {
+    return {
+      refused: `This pull request changes more than ${PULL_FILES_LISTED_MAX.toLocaleString("en-US")} files, more than GitHub lists, so LGTMoose can't tell which apps in \`verify.apps\` it changes. Nothing was run. ${nameOne}`,
+    };
+  }
+  const touched = apps.filter((app) => {
+    const matches = globMatcher(app.paths);
+    return files.paths.some((path) => matches(path) !== undefined);
+  });
+  if (touched.length > 0) return { apps: touched };
+  return {
+    refused: `This pull request changes no file in the \`paths\` of any app in \`verify.apps\` on base branch ${base}, so nothing was run. ${nameOne}`,
   };
 }
 
@@ -375,22 +478,30 @@ export const PULL_FILES_LISTED_MAX = 3000;
 /** The note's start when the file list was cut off, so a change can't be ruled out. */
 const MAYBE_CHANGES = `This pull request changes more than ${PULL_FILES_LISTED_MAX.toLocaleString("en-US")} files, more than GitHub lists, so it may change`;
 
-/**
- * Whether the pull request changes `.lgtmoose.yaml`: "maybe" when GitHub's list stopped at its
- * limit without it. "no" when the files can't be read.
- */
-async function changesRepoConfig(request: VerifyRunRequest): Promise<"yes" | "no" | "maybe"> {
-  if (request.files === undefined) return "no";
+/** The pull request's changed files (`VerifyRunRequest.files`); undefined when they can't be read. */
+type ChangedFiles = { paths: readonly string[]; listed: number } | undefined;
+
+/** The pull request's changed files, read once; undefined, and logged, when they can't be. */
+async function changedFiles(request: VerifyRunRequest): Promise<ChangedFiles> {
+  if (request.files === undefined) return undefined;
   try {
-    const { paths, listed } = await request.files();
-    if (paths.includes(".lgtmoose.yaml")) return "yes";
-    return listed >= PULL_FILES_LISTED_MAX ? "maybe" : "no";
+    return await request.files();
   } catch (error) {
     request.log("verify: the pull request's files couldn't be read", {
       repo: request.repo,
       prNumber: request.prNumber,
       error: errorText(error),
     });
-    return "no";
+    return undefined;
   }
+}
+
+/**
+ * Whether the pull request changes `.lgtmoose.yaml`: "maybe" when GitHub's list stopped at its
+ * limit without it. "no" when the files can't be read.
+ */
+function changesRepoConfig(files: ChangedFiles): "yes" | "no" | "maybe" {
+  if (files === undefined) return "no";
+  if (files.paths.includes(".lgtmoose.yaml")) return "yes";
+  return files.listed >= PULL_FILES_LISTED_MAX ? "maybe" : "no";
 }

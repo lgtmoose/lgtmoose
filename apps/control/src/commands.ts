@@ -1,4 +1,4 @@
-import { CHECK_NAME } from "@lgtmoose/config";
+import { CHECK_NAME, VERIFY_APP_RESERVED_NAMES } from "@lgtmoose/config";
 import { LEARNING_KINDS, type LearningKind, type LearningProposal } from "@lgtmoose/learnings";
 
 /**
@@ -43,8 +43,9 @@ export type Command =
   /**
    * `verify`: asks for a verify run (NIC-1319), which starts the PR's own app and tests it, where
    * the deployment and the base branch both opted in. Not `verify-plan`, which runs nothing.
+   * `verify <app>` names one app of `verify.apps` (NIC-1873), lowercased: only its run starts.
    */
-  | { name: "verify_run" }
+  | { name: "verify_run"; app?: string }
   /** Anything else: answered with the help text. */
   | { name: "unknown"; word: string };
 
@@ -163,8 +164,21 @@ const OVERRIDE_SPAN = /^[,:]?\s*override\s+(`+)([^`]*?)\1(.*)$/is;
 
 const notOverride: Command = { name: "unknown", word: "override" };
 
-/** `verify` on the raw line: nothing after it but whitespace and one `.`, `!` or `?`. */
-const VERIFY_ALONE = /^[,:]?\s*verify\s*[.!?]?\s*$/i;
+/**
+ * `verify` on the raw line: nothing after it but, optionally, one app's name (NIC-1873), then
+ * whitespace and one `.`, `!` or `?`. The name is as `verify.apps` allows one (`VERIFY_APP_NAME`),
+ * in any case; `plan` and `all`, which no app may be called, aren't names here.
+ */
+const VERIFY_ALONE = /^[,:]?\s*verify(?:\s+([a-z][a-z0-9-]{0,31}))?\s*[.!?]?\s*$/i;
+
+/** `verify`, or `verify <app>`, from a line `VERIFY_ALONE` matches; else undefined. */
+function verifyRunOf(line: string): Command | undefined {
+  const match = VERIFY_ALONE.exec(line);
+  if (match === null) return undefined;
+  const app = match[1]?.toLowerCase();
+  if (app === undefined) return { name: "verify_run" };
+  return VERIFY_APP_RESERVED_NAMES.includes(app) ? undefined : { name: "verify_run", app };
+}
 
 /**
  * The command after a mention, from its text with code blanked (`text`) and as the body has it
@@ -177,9 +191,13 @@ const VERIFY_ALONE = /^[,:]?\s*verify\s*[.!?]?\s*$/i;
  */
 function commandOf(text: string, raw: string): Command {
   const command = parseCommand(text);
-  // `verify` takes nothing after it, code spans included: "verify `plan`" gets help, not a run.
+  // `verify` takes nothing after it but an app's name, code spans included: "verify `plan`"
+  // gets help, not a run, and the raw line must name the same app as the blanked one.
   if (command.name === "verify_run") {
-    return VERIFY_ALONE.test(raw) ? command : { name: "unknown", word: "verify" };
+    const plain = verifyRunOf(raw);
+    return plain?.name === "verify_run" && plain.app === command.app
+      ? command
+      : { name: "unknown", word: "verify" };
   }
   if (command.name !== "override" && !(command.name === "unknown" && command.word === "override")) {
     return command;
@@ -235,9 +253,10 @@ export function parseCommand(text: string): Command {
     case "verify-plan":
       return { name: "verify_plan" };
     case "verify":
-      // Nothing after it but one `.`, `!` or `?`: `verify plan`, likely meant as verify-plan, gets
-      // help, not a run, and so does punctuation that would strip to nothing (`verify . plan`).
-      return VERIFY_ALONE.test(trimmed) ? { name: "verify_run" } : { name: "unknown", word: first };
+      // Nothing after it but an app's name and one `.`, `!` or `?`: `verify plan`, likely meant
+      // as verify-plan, gets help, not a run, and so does punctuation that would strip to nothing
+      // (`verify . plan`).
+      return verifyRunOf(trimmed) ?? { name: "unknown", word: first };
     case "forget":
     case "approve": {
       const id = words[1] ?? "";
@@ -333,6 +352,8 @@ export function isWholeCommand(text: string): boolean {
       return words.length === 2;
     case "explain":
       return words.length === (command.at === undefined ? 1 : 2);
+    case "verify_run":
+      return words.length === (command.app === undefined ? 1 : 2);
     default:
       return words.length === 1;
   }
@@ -402,7 +423,7 @@ export function helpText(slug: string, options: { verifyRuns?: boolean } = {}): 
     `| \`${at} verify-plan\` | Posts a suggested plan to confirm the latest commit works, where the repo turned on \`verify_plan\`. A plan, not a result: nothing in it was run. For the PR's author or someone with write access. |`,
     ...(options.verifyRuns === true
       ? [
-          `| \`${at} verify\` | Asks for a verify run: starts this PR's app with the named environment from \`verify:\` on the base branch and tests it. Needs write access, a branch from this repository, and a repository the deployment lists. Its result isn't posted yet. |`,
+          `| \`${at} verify\` | Asks for a verify run: starts this PR's app with the named environment from \`verify:\` on the base branch and tests it. With \`verify.apps\`, one run for each app the PR changes, or \`verify <app>\` for one app. Needs write access, a branch from this repository, and a repository the deployment lists. Its result isn't posted yet. |`,
         ]
       : []),
     `| \`${at} learnings\` | Lists the learnings that apply to this PR. |`,

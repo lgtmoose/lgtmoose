@@ -562,7 +562,7 @@ export const verifyAppsBlockSchema = z
       .min(1)
       .max(VERIFY_APPS_LIMITS.apps)
       .describe(
-        "Several apps in one repository, each verified in a run of its own: at most 10. Each has its own name, paths, start, ready, environment and hosts, and may override image, setup, timeout_minutes and blocking, which the top level sets for every app. With apps, the top level takes no start, ready, environment or hosts. Running them lands in a later release: until then @lgtmoose verify refuses a block with apps.",
+        "Several apps in one repository, each verified in a run of its own: at most 10. Each has its own name, paths, start, ready, environment and hosts, and may override image, setup, timeout_minutes and blocking, which the top level sets for every app. With apps, the top level takes no start, ready, environment or hosts. @lgtmoose verify starts a run for each app whose paths the pull request changes, and @lgtmoose verify <app> starts one app's run.",
       ),
     image: imageField.optional(),
     setup: setupField,

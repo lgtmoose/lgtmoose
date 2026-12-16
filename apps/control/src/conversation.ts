@@ -1300,8 +1300,11 @@ async function learningsCommand(context: Context): Promise<Outcome> {
 
 const helpOptions = (deps: ConversationDeps) => ({ verifyRuns: deps.verifyRuns !== undefined });
 
-/** `verify` (NIC-1319): see `verifyRunCommand` for who may start a verify run. */
-function verifyRun(context: Context): Promise<Outcome> {
+/**
+ * `verify` (NIC-1319), or `verify <app>` (NIC-1873): see `verifyRunCommand` for who may start a
+ * verify run, and which apps' runs start.
+ */
+function verifyRun(context: Context, app: string | undefined): Promise<Outcome> {
   const { deps, github, job } = context;
   const { store } = deps;
   const tip = github.branchTip?.bind(github);
@@ -1313,13 +1316,15 @@ function verifyRun(context: Context): Promise<Outcome> {
     prNumber: job.prNumber,
     requester: context.comment.author,
     requestKey: context.sourceKey,
+    ...(app === undefined ? {} : { app }),
     pull: context.pull,
     hasWrite: () => hasWrite(context),
     ...(tip === undefined ? {} : { branchTip: (branch: string) => tip(job.repo, branch) }),
     ...(github.verifyRunsBlockAt === undefined
       ? {}
       : { blockAt: async (sha: string) => github.verifyRunsBlockAt?.(job.repo, sha) }),
-    // A rename counts both paths: moving `.lgtmoose.yaml` away changes it too.
+    // A rename counts both paths: moving `.lgtmoose.yaml` away changes it too, and moving a file
+    // out of an app's paths changes that app.
     files: async () => {
       const files = await github.files(job.repo, job.prNumber);
       return {
@@ -1361,7 +1366,7 @@ async function run(context: Context, command: Command): Promise<Outcome> {
     case "verify_plan":
       return verifyPlanCommand(context);
     case "verify_run":
-      return verifyRun(context);
+      return verifyRun(context, command.app);
     case "ignore":
       return ignoreCommand(context);
     case "remember":

@@ -94,7 +94,7 @@ The full list of keys is in the [configuration reference](configuration.md).
 
 #### Several apps
 
-A repository with more than one app, such as a monorepo, can describe each in `verify.apps`, to verify each in a run of its own. **Running them lands in a later release**: until then, `@lgtmoose verify` on a pull request whose base branch's block uses `apps` replies that `verify.apps` isn't supported yet, and nothing runs. The verification planner already writes scenarios for each app the pull request changes ([Scenarios](#scenarios)), so a run for an app will pick up its own.
+A repository with more than one app, such as a monorepo, can describe each in `verify.apps`, to verify each in a run of its own.
 
 ```yaml
 verify:
@@ -126,6 +126,23 @@ verify:
 
 A block without `apps` reads as it always has.
 
+**Which apps run.**
+
+- **`@lgtmoose verify`** starts one run for each app with a `paths` glob that matches at least one file the pull request changes. A renamed file counts at its path before as well as after. Globs match as the other path globs in `.lgtmoose.yaml` do, dot files included, so `apps/web/**` matches `apps/web/.env.example`.
+- **`@lgtmoose verify <app>`** starts that app's run only, such as `@lgtmoose verify web`, whether or not the pull request changes its files. A name that isn't one of the base branch's apps gets a reply naming the apps it has, and nothing is recorded. So does an app name on a block without `apps`: comment `@lgtmoose verify` alone there.
+- **No app matches.** When the pull request changes no file in any app's `paths`, the reply says so and names the apps, and nothing is recorded. Name one with `@lgtmoose verify <app>` to run it anyway.
+- **Too many files.** When the pull request changes more files than GitHub lists (3,000), or its files can't be read, a bare `@lgtmoose verify` can't tell which apps it changes: it starts nothing and asks for an app by name.
+
+**Each app's run is its own.** The request records one run for each app to run, every one before any starts, each with its app's name, image, setup, start commands, ready check, environment, hosts and `blocking`, under the comment's request key. Only then does each start. A redelivered comment records nothing new: each app's run is found again, and starting one that's already started does nothing. The deployment must approve each app's hosts and image, for every app to run, before any is recorded. Each run reserves its own runner compute against the repository's verify budget ([Runner compute](#runner-compute)), and posts its own comment, which names the app ([Results](#results)). With `blocking: true`, at the top level or on the app, a failure of that app's run blocks the merge: the decision counts every open blocking verify finding, whichever app's run raised it.
+
+**Scenarios per app.** Each run takes its own app's scenarios from the head's plan ([Scenarios](#scenarios)). The planner writes scenarios only for the apps it judges the pull request changes, and may leave out one that a bare `verify` runs, or that `verify <app>` names: that app's run is then recorded as `blocked` (`no_app_scenarios`), and nothing starts for it. The other apps' runs go on.
+
+Not covered:
+
+- **Sign-in names per app.** The planner isn't told an app environment's `VERIFY_LOGIN_*` names yet ([Signing in](#signing-in)), so an app's scenarios can't sign in with them.
+- **Several apps in one run, and apps that talk to each other on loopback.** Each app starts alone in its own runner.
+- **Runs started any other way.** Only the `verify` comment starts runs; nothing starts them on a push.
+
 ### 3. The environment
 
 Store the environment's variables with the CLI, from a `.env` file or a hidden prompt:
@@ -155,7 +172,7 @@ The dashboard's API can set, list and remove them too, for an owner of the repos
 
 ## Who may start a run
 
-Comment `@lgtmoose verify` on the pull request, with nothing after it: `@lgtmoose verify plan` gets the help text, not a run (`verify-plan` is another command). It's accepted only when all of these hold, checked in this order:
+Comment `@lgtmoose verify` on the pull request, with nothing after it but, with [`verify.apps`](#several-apps), one app's name: `@lgtmoose verify plan` gets the help text, not a run (`verify-plan` is another command). It's accepted only when all of these hold, checked in this order:
 
 1. The deployment turned verify runs on.
 2. The pull request is open.
@@ -165,12 +182,13 @@ Comment `@lgtmoose verify` on the pull request, with nothing after it: `@lgtmoos
 6. The base branch's tip has a valid `verify:` block.
 7. That block lists the base branch in `branches`.
 8. When the base branch isn't the default branch: the default branch's tip has a valid `verify:` block that lists the base branch in `branches` too.
-9. The base branch's block describes one app, not `verify.apps` ([Several apps](#several-apps)), until runs for several apps land.
-10. The deployment approves every host the base branch's block lists.
+9. With `verify.apps`, the apps to run are known ([Several apps](#several-apps)): the one the comment names, which must be one of the block's, or else the apps whose `paths` the pull request changes. Without `apps`, the comment names no app.
+10. The deployment approves every host the base branch's block lists, for each app to run.
+11. The deployment lists the base image each app to run names in `verify.images`.
 
 Otherwise the reply says which one didn't hold, and nothing is recorded. In shadow mode, the reply and the reaction are logged instead of posted, as for other commands.
 
-An accepted request is recorded in the `verify_runs` table: the head commit, the base branch and the commit its block was read at, who asked, the environment's name (never its values), what the run is given (the base image and start commands, the ready check and its timeout, and the hosts), whether it's blocking, and the status. One comment records one run, and starts it once, even if it's delivered again.
+An accepted request is recorded in the `verify_runs` table: the head commit, the base branch and the commit its block was read at, who asked, the environment's name (never its values), what the run is given (the base image and start commands, the ready check and its timeout, and the hosts), whether it's blocking, the app ([Several apps](#several-apps); empty without `apps`), and the status. One comment records one run for each app it runs, and starts each once, even if it's delivered again.
 
 ### What a run does
 
@@ -294,7 +312,7 @@ The planner is a model reading the pull request, so its scenarios are untrusted:
 
 A scenario can sign in to the app with a test account. Store its details in the run's environment as variables whose names start with `VERIFY_LOGIN_` and go on with capital letters, digits or underscores, such as `VERIFY_LOGIN_EMAIL` and `VERIFY_LOGIN_PASSWORD`, each at least 8 characters.
 
-- **The planner gets the names only.** Prepare reads the names from the environment secret's `lgtmoose:login-keys` tag with DescribeSecret, never the secret's value; a secret stored before the tag existed gives the `VERIFY_LOGIN_` names in its `lgtmoose:keys` tag, which holds as many names as fit in 256 characters. The planner is told those names, and only when there are some: then a scenario's `fill` step may name one in `fromEnv` instead of typing a `value`, and the runner types its value. Without them, the planner's prompt and scenarios are as they were before. Under docker compose, where nothing starts the runner yet, the planner is told no names, nor for a block with `verify.apps` yet: its apps' scenarios are written without them.
+- **The planner gets the names only.** Prepare reads the names from the environment secret's `lgtmoose:login-keys` tag with DescribeSecret, never the secret's value; a secret stored before the tag existed gives the `VERIFY_LOGIN_` names in its `lgtmoose:keys` tag, which holds as many names as fit in 256 characters. The planner is told those names, and only when there are some: then a scenario's `fill` step may name one in `fromEnv` instead of typing a `value`, and the runner types its value. Without them, the planner's prompt and scenarios are as they were before. Under docker compose, where nothing starts the runner yet, the planner is told no names, nor for a block with `verify.apps` ([not covered yet](#several-apps)): its apps' scenarios are written without them.
 - **Screening drops any other name.** A scenario that fills from a name the planner wasn't given is dropped with a note that doesn't repeat the name. The runner blocks a scenario whose variable is missing or empty (`env_missing`), or has fewer than 8 characters (`env_value_short`).
 - **Values are redacted.** The value is one of the environment's values, so the runner redacts it from the result like every other; the step and its messages name only the variable ([Results](#results)).
 - **Use a test account with limited rights.** The app under test, and so the pull request's code, can read every value in the environment, these included. Give the account only what the scenarios need, never an administrator's, and change its password if it may have leaked.
