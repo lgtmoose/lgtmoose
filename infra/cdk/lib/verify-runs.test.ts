@@ -1521,14 +1521,14 @@ describe("verify runs in the stacks", () => {
         (statement.NotResource === undefined
           ? matches(statement.Resource, environment)
           : !matches(statement.NotResource, environment));
-      // Prepare reads the run's environment (NIC-1398); no runner role, task role or the
-      // dashboard does.
+      // Prepare reads the run's environment (NIC-1398), and the planner describes it for its
+      // sign-in names (NIC-1874); no runner role, task role or the dashboard reads one.
       const readers = statements.filter(
         ({ statement }) => statement.Effect === "Allow" && covers(statement, get),
       );
       expect(readers.map(({ role }) => role)).toEqual(["Lgtmoose-Workflow/ControlTaskTaskRole"]);
       expect(readers[0]?.statement).toEqual({
-        Action: get,
+        Action: ["secretsmanager:DescribeSecret", get],
         Effect: "Allow",
         Resource: secret("lgtmoose/verify/*"),
       });
@@ -1558,6 +1558,24 @@ describe("verify runs in the stacks", () => {
         "Lgtmoose-Dashboard/DashboardApiFunctionServiceRole",
         "Lgtmoose-Workflow/ControlTaskTaskRole",
       ]);
+      // The control task's statement (NIC-1398), which also describes them for the planner's
+      // sign-in names (NIC-1874), in the verify workflow's policy on the control task's role.
+      const reading = statementsIn(templates).filter(
+        ({ id, statement }) =>
+          id.startsWith("VerifyWorkflowControlPolicy") &&
+          JSON.stringify(statement.Resource ?? null).includes("lgtmoose/verify"),
+      );
+      expect(reading).toHaveLength(1);
+      const [{ statement } = { statement: undefined }] = reading;
+      expect(statement).toMatchObject({
+        Action: ["secretsmanager:DescribeSecret", get],
+        Effect: "Allow",
+      });
+      expect(JSON.stringify(statement?.Resource)).toMatch(
+        new RegExp(`:secretsmanager:[a-z0-9-]+:${ACCOUNT}:secret:lgtmoose/verify/\\*"\\]\\]\\}$`),
+      );
+      const policy = templates["Lgtmoose-Workflow"]?.Resources[reading[0]?.id ?? ""];
+      expect(JSON.stringify(policy?.Properties?.Roles)).toContain("ControlTaskTaskRole");
     },
   );
 

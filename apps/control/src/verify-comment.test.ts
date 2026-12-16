@@ -10,6 +10,7 @@ import { readVerifyResult, type VerifyRunResult } from "./verify-run-task.js";
 const RUN = {
   id: "11111111-2222-4333-8444-555555555555",
   headSha: "c".repeat(40),
+  app: "",
   blocking: false,
 };
 const SECRET = "sk_test_value_from_the_environment";
@@ -99,5 +100,21 @@ describe("verifyRunComment", () => {
     expect(body).not.toContain("| Passed |");
     expect(body).toContain("### LGTMoose verify run was blocked");
     expect(body).toContain("Why: the runner blocked the run (app_not_ready).");
+  });
+
+  it("names the run's app in the heading, with the marker as it is (NIC-1873)", () => {
+    const end = { status: "failed" as const, result: result([ran("cart", "fail")]) };
+    const body = verifyRunComment({ ...RUN, app: "web" }, end);
+    expect(body).toContain(`<!-- lgtmoose:verify-run:${RUN.id} -->\n`);
+    expect(body).toContain("### LGTMoose verify run for `web` failed\n");
+    expect(body).toContain("A later verify run for `web` that passes the scenario closes it.");
+    expect(verifyRunComment({ ...RUN, app: "web" }, { status: "passed" })).toContain(
+      "### LGTMoose verify run for `web` passed\n",
+    );
+    // The single app isn't named.
+    expect(verifyRunComment(RUN, end)).toContain("### LGTMoose verify run failed\n");
+    expect(verifyRunComment(RUN, end)).toContain(
+      "A later verify run that passes the scenario closes it.",
+    );
   });
 });

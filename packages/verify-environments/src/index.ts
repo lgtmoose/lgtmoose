@@ -10,6 +10,7 @@ export {
   VERIFY_RECOVERY_DAYS,
   awsVerifyEnvStore,
   keysTag,
+  loginNamesOf,
   secretsDirVerifyEnvStore,
   verifyEnvironmentTags,
   type AwsVerifyEnvStoreOptions,

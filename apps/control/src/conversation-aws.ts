@@ -585,6 +585,7 @@ export function drizzleConversationStore(
               verifyRuns.repo,
               verifyRuns.prNumber,
               verifyRuns.requestKey,
+              verifyRuns.app,
             ],
           })
           .returning({ id: verifyRuns.id });
@@ -598,6 +599,7 @@ export function drizzleConversationStore(
               eq(verifyRuns.repo, repo),
               eq(verifyRuns.prNumber, run.prNumber),
               eq(verifyRuns.requestKey, run.requestKey),
+              eq(verifyRuns.app, run.app),
             ),
           );
         if (held === undefined) throw new Error("The verify run was neither recorded nor found.");

@@ -98,6 +98,34 @@ describe("runVerifyPlan (NIC-1242)", () => {
     expect(outcome.scenarios?.notes[0]).not.toContain("evil");
   });
 
+  it("screens fills from the environment against the sign-in names it was given (NIC-1874)", async () => {
+    const login = (id: string, fromEnv: string) => ({
+      reason: "The PR changes signing in.",
+      scenario: {
+        id,
+        title: "Signing in shows the account",
+        steps: [
+          { action: "navigate", url: "/login" },
+          { action: "fill", target: { label: "Email" }, fromEnv },
+        ],
+      },
+    });
+    const outcome = await runVerifyPlan(
+      planner([undefined], {
+        scenarios: [login("given", "VERIFY_LOGIN_EMAIL"), login("made-up", "VERIFY_LOGIN_ROOT")],
+      }),
+      { index: 3, prompt: "plan", loginNames: ["VERIFY_LOGIN_EMAIL"] },
+      { cwd: dir, model: "", timeoutMs: 1_000, runId: "r" },
+    );
+    expect(outcome.scenarios?.document).toEqual({
+      version: 2,
+      scenarios: [login("given", "VERIFY_LOGIN_EMAIL").scenario],
+    });
+    expect(outcome.scenarios?.notes).toEqual([
+      "Dropped scenario 2: step 2 fills from a variable that isn't one of the environment's sign-in variables.",
+    ]);
+  });
+
   it("writes no scenarios when the planner wrote none", async () => {
     const outcome = await runVerifyPlan(
       planner([undefined]),

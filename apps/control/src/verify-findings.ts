@@ -14,14 +14,27 @@ import type { VerifyRunResult, VerifyRunRow } from "./verify-run-task.js";
  *
  * A renamed scenario has a new ID: its old finding stays open until a person closes it.
  *
+ * With `verify.apps` (NIC-1873), a finding is keyed by its run's app as well
+ * (`verifyFingerprint`): a run of one app never closes or raises again another app's finding.
+ *
  * Its severity is `should_fix`, which no decision counts; a run with `verify.blocking` raises it
  * `blocking` (NIC-1380), and only those count (`openVerifyBlocking`): at the PR's next review, or
  * when such a run settles for a reviewed head, at once (NIC-1396, `decideAfterVerifyRun`).
  */
 
+/**
+ * A verify finding's key on the PR: `verify:<scenarioId>` for the single app (app ""), as before
+ * `verify.apps`, else `verify:<app>:<scenarioId>`.
+ */
+export function verifyFingerprint(app: string, scenarioId: string): string {
+  return app === "" ? `verify:${scenarioId}` : `verify:${app}:${scenarioId}`;
+}
+
 /** One failed scenario, as a finding. */
 export interface VerifyFinding {
   scenarioId: string;
+  /** `verifyFingerprint` of the run's app and the scenario ID. */
+  fingerprint: string;
   title: string;
   body: string;
 }
@@ -33,6 +46,8 @@ export type VerifySeverity = "blocking" | "should_fix";
 export interface OpenVerifyFinding {
   id: string;
   scenarioId: string;
+  /** Its key (`verifyFingerprint`), which says which app's run raised it. */
+  fingerprint: string;
   /** The run that last raised it; null when that run's row is gone. */
   verifyRunId: string | null;
 }
@@ -45,7 +60,7 @@ export interface VerifyFindingStore {
     prNumber: number,
   ): Promise<{ pullRequestId: string; findings: OpenVerifyFinding[] } | undefined>;
   /**
-   * Raises each as an open finding of `verifyRunId` at `severity`, keyed by its scenario ID: one
+   * Raises each as an open finding of `verifyRunId` at `severity`, keyed by its fingerprint: one
    * already there and fixed, or open from another run, is raised again, at this run's severity;
    * one this run already left open (a retried Finish step) is skipped, with no second `raised`
    * event; one a person declined or resolved stays as it is.
@@ -74,9 +89,10 @@ const line = (text: string) => cut(text.replace(/\s+/g, " ").trim(), MAX_LINE);
 
 type Ran = Extract<VerifyRunResult["scenarios"][number], { verdict: "pass" | "fail" }>;
 
-function findingOf(scenario: Ran): VerifyFinding {
+function findingOf(scenario: Ran, app: string): VerifyFinding {
   const name = line(scenario.title ?? scenario.id);
-  const lines = [`Verify scenario \`${scenario.id}\` failed.`];
+  const inApp = app === "" ? "" : ` in app \`${app}\``;
+  const lines = [`Verify scenario \`${scenario.id}\` failed${inApp}.`];
   if (scenario.message !== undefined) lines.push("", line(scenario.message));
   lines.push("", "Steps:");
   for (const step of scenario.steps.slice(0, MAX_STEPS)) {
@@ -107,7 +123,11 @@ function findingOf(scenario: Ran): VerifyFinding {
   }
   return {
     scenarioId: scenario.id,
-    title: cut(`Verify scenario failed: ${name}`, MAX_TITLE),
+    fingerprint: verifyFingerprint(app, scenario.id),
+    title: cut(
+      app === "" ? `Verify scenario failed: ${name}` : `Verify scenario failed in ${app}: ${name}`,
+      MAX_TITLE,
+    ),
     body: cut(lines.join("\n"), MAX_BODY),
   };
 }
@@ -115,9 +135,13 @@ function findingOf(scenario: Ran): VerifyFinding {
 /**
  * What a completed result says about findings: one for each failed scenario, and the IDs of those
  * that passed. An ID that both fails and passes (a repeated ID) counts as failed. Blocked
- * scenarios say nothing either way.
+ * scenarios say nothing either way. `app`: the run's app, which its findings are keyed and titled
+ * by ("" for the single app).
  */
-export function verifyOutcome(result: VerifyRunResult): {
+export function verifyOutcome(
+  result: VerifyRunResult,
+  app = "",
+): {
   failed: VerifyFinding[];
   passed: Set<string>;
 } {
@@ -127,7 +151,7 @@ export function verifyOutcome(result: VerifyRunResult): {
   const failing = ran.filter((scenario) => scenario.verdict === "fail");
   const failedIds = new Set(failing.map((scenario) => scenario.id));
   const failed = [...new Map(failing.map((scenario) => [scenario.id, scenario])).values()].map(
-    findingOf,
+    (scenario) => findingOf(scenario, app),
   );
   const passed = new Set(
     ran.flatMap((scenario) =>
@@ -139,12 +163,13 @@ export function verifyOutcome(result: VerifyRunResult): {
 
 /**
  * Records a completed run's findings: raises one for each failed scenario, and closes the PR's
- * open verify findings, raised by an earlier run, whose scenario ID this run passed. The PR's
+ * open verify findings, raised by an earlier run of the same app, whose scenario ID this run
+ * passed: it matches the whole fingerprint, so another app's finding is never closed. The PR's
  * row ID, or undefined when nothing was recorded.
  */
 export async function recordVerifyFindings(
   deps: Pick<ControlDeps, "log"> & { verifyFindings: VerifyFindingStore },
-  run: Pick<VerifyRunRow, "id" | "repo" | "prNumber" | "headSha" | "blocking">,
+  run: Pick<VerifyRunRow, "id" | "repo" | "prNumber" | "headSha" | "app" | "blocking">,
   result: VerifyRunResult,
 ): Promise<string | undefined> {
   if (result.status !== "completed") return undefined;
@@ -153,9 +178,10 @@ export async function recordVerifyFindings(
     deps.log("verify findings not recorded: the pull request has no row", { verifyRunId: run.id });
     return undefined;
   }
-  const { failed, passed } = verifyOutcome(result);
+  const { failed, passed } = verifyOutcome(result, run.app);
+  const passedKeys = new Set([...passed].map((id) => verifyFingerprint(run.app, id)));
   const closing = open.findings.flatMap((finding) =>
-    passed.has(finding.scenarioId) && finding.verifyRunId !== run.id ? [finding.id] : [],
+    passedKeys.has(finding.fingerprint) && finding.verifyRunId !== run.id ? [finding.id] : [],
   );
   await deps.verifyFindings.raiseVerifyFindings(
     open.pullRequestId,

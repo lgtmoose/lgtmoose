@@ -62,12 +62,14 @@ function listed(items: readonly string[]): string[] {
 
 /** The comment's markdown. */
 export function verifyRunComment(
-  run: Pick<VerifyRunRow, "id" | "headSha" | "blocking">,
+  run: Pick<VerifyRunRow, "id" | "headSha" | "app" | "blocking">,
   end: VerifyRunEnd,
 ): string {
+  // The app in `verify.apps` (NIC-1873); the single app ("") isn't named.
+  const forApp = run.app === "" ? "" : ` for \`${run.app}\``;
   const lines = [
     `<!-- lgtmoose:verify-run:${run.id} -->`,
-    `### LGTMoose verify run ${HEADING[end.status]}`,
+    `### LGTMoose verify run${forApp} ${HEADING[end.status]}`,
     "",
     `On ${run.headSha.slice(0, 7)}.`,
   ];
@@ -93,7 +95,7 @@ export function verifyRunComment(
       "",
       ...listed(failed.map((id) => `\`${id}\``)),
       "",
-      "Each failed scenario is a finding, with its steps and the page's errors, in the dashboard and `lgtmoose findings`. A later verify run that passes the scenario closes it.",
+      `Each failed scenario is a finding, with its steps and the page's errors, in the dashboard and \`lgtmoose findings\`. A later verify run${forApp} that passes the scenario closes it.`,
     );
   }
   const blocked = scenarios.flatMap((scenario) =>
@@ -132,7 +134,10 @@ export function verifyRunComment(
  */
 export async function postVerifyRunComment(
   deps: Pick<ControlDeps, "github" | "log">,
-  run: Pick<VerifyRunRow, "id" | "repo" | "prNumber" | "headSha" | "blocking" | "installationId">,
+  run: Pick<
+    VerifyRunRow,
+    "id" | "repo" | "prNumber" | "headSha" | "app" | "blocking" | "installationId"
+  >,
   end: VerifyRunEnd,
 ): Promise<void> {
   if (run.installationId === undefined) {

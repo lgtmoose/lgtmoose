@@ -84,6 +84,11 @@ function memoryStore() {
           lastChanged: undefined,
         }));
     },
+    async loginNames(repo, env) {
+      return Object.keys(stored.get(`${repo}/${env}`) ?? {}).filter((key) =>
+        key.startsWith("VERIFY_LOGIN_"),
+      );
+    },
     async state(repo, env) {
       return stored.has(`${repo}/${env}`) ? "stored" : "missing";
     },

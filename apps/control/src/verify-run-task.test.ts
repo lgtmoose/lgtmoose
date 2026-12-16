@@ -209,6 +209,7 @@ const ROW: VerifyRunRow = {
   repo: "acme/web",
   prNumber: 12,
   headSha: HEAD,
+  app: "",
   setup: SETUP,
   status: "queued",
   blocking: false,
@@ -712,7 +713,9 @@ describe("finishVerifyRun: settles the run from its result", () => {
     const verifyFindings: VerifyFindingStore = {
       openVerifyFindings: async () => ({
         pullRequestId: "pull",
-        findings: [{ id: "f-old", scenarioId: "home", verifyRunId: "earlier" }],
+        findings: [
+          { id: "f-old", scenarioId: "home", fingerprint: "verify:home", verifyRunId: "earlier" },
+        ],
       }),
       raiseVerifyFindings: async (_pull, _run, _head, raised) => {
         recorded.push({ failed: raised.map((finding) => finding.scenarioId), passed: [] });
