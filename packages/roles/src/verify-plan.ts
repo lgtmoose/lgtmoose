@@ -53,10 +53,12 @@ export interface VerifyPlanInput {
   /**
    * With `scenarios`, the apps of a `verify.apps` block at the base (NIC-1873), each with its
    * name and the globs for its files: the planner then writes scenarios for each app the pull
-   * request changes (`run_scenarios_by_app`), in place of `run_scenarios`, without sign-in names
-   * for now. Left out or empty, it writes `run_scenarios` as for one app.
+   * request changes (`run_scenarios_by_app`), in place of `run_scenarios`. Left out or empty, it
+   * writes `run_scenarios` as for one app. Each app may carry the names of its own environment's
+   * sign-in variables (`loginNames`, NIC-1885), never their values; `loginNames` above is then
+   * not read. With none for any app, the prompt is as it was before them.
    */
-  apps?: readonly { name: string; paths: readonly string[] }[];
+  apps?: readonly { name: string; paths: readonly string[]; loginNames?: readonly string[] }[];
 }
 
 /**
@@ -144,15 +146,24 @@ ${schema}
 
 const scenariosSection = (schema: string) => SCENARIOS_INTRO + scenarioRules(schema);
 
+/** Every app's sign-in names (NIC-1885), in app order: empty when no app has any. */
+function allAppLoginNames(apps: NonNullable<VerifyPlanInput["apps"]>): string[] {
+  return apps.flatMap((app) => app.loginNames ?? []);
+}
+
 /**
  * The scenarios section for a `verify.apps` block (NIC-1873): the apps, by name with their globs
- * from the base, and scenarios for each app the pull request changes, in the format without
- * sign-in names.
+ * from the base and their sign-in variables' names when they have any (NIC-1885), and scenarios
+ * for each app the pull request changes. The scenario format is the one without sign-in names
+ * unless some app has them.
  */
 function appScenarios(apps: NonNullable<VerifyPlanInput["apps"]>): string {
-  const listed = apps.map(
-    (app) => `- \`${app.name}\`: ${app.paths.map((path) => JSON.stringify(path)).join(", ")}`,
-  );
+  const listed = apps.map((app) => {
+    const globs = app.paths.map((path) => JSON.stringify(path)).join(", ");
+    const names = app.loginNames ?? [];
+    if (names.length === 0) return `- \`${app.name}\`: ${globs}`;
+    return `- \`${app.name}\`: ${globs}; sign-in variables: ${names.map((name) => `\`${name}\``).join(", ")}`;
+  });
   return `# Scenarios for verify runs
 
 This repository has verify runs for several apps: another program starts each app at this commit, in a separate sandbox, and carries out that app's scenarios in a browser. It checks every scenario against a fixed schema and drops any that doesn't match. Besides the plan, write \`run_scenarios_by_app\`: for each app this pull request changes, under the app's name, the plan's scenarios that a browser can check in that app, as exact steps.
@@ -163,7 +174,7 @@ ${listed.join("\n")}
 
 - Write scenarios only for an app whose files the pull request changes, by its globs and the files listed below. Leave out an app it doesn't change, or one none of whose scenarios a browser can check. Leave \`run_scenarios_by_app\` out when no app has any.
 - For each app, write at most ${PLANNED_SCENARIO_LIMITS.scenarios} scenarios of at most ${PLANNED_SCENARIO_LIMITS.steps} steps each, most important first. Skip a plan scenario a browser can't check, such as one about a command-line tool, a background job or a library function.
-${scenarioRules(SCENARIO_SCHEMA)}`;
+${scenarioRules(scenarioSchema(allAppLoginNames(apps)))}`;
 }
 
 /** How to sign in, given the environment's sign-in variables' names (NIC-1874). */
@@ -175,6 +186,19 @@ The run's environment has these sign-in variables, for test accounts. You get th
 ${loginNames.map((name) => `- \`${name}\``).join("\n")}
 
 To sign in, fill each field with \`fromEnv\` naming one of these variables instead of \`value\`, as in \`{ "action": "fill", "target": { "label": "…" }, "fromEnv": "${loginNames[0] ?? ""}" }\`: the runner types its value. Use only the names listed here, exactly as written. Never invent a name, and never type a password, token or other credential in \`value\`. A scenario that names any other variable is dropped.`;
+}
+
+/**
+ * How to sign in to an app of `verify.apps` (NIC-1885), given that some app has sign-in names:
+ * as `signInSection`, but each app with its own environment's names, listed with the app.
+ */
+function appSignInSection(apps: NonNullable<VerifyPlanInput["apps"]>): string {
+  const example = allAppLoginNames(apps)[0] ?? "";
+  return `# Signing in
+
+Some apps' environments have sign-in variables, for test accounts, listed with the app above. You get their names only, never their values.
+
+To sign in to an app, fill each field with \`fromEnv\` naming one of that app's own variables instead of \`value\`, as in \`{ "action": "fill", "target": { "label": "…" }, "fromEnv": "${example}" }\`: the runner types its value. Use only the names listed for that app, exactly as written. Never invent a name, never use another app's variable, and never type a password, token or other credential in \`value\`. A scenario that names any other variable, another app's included, is dropped, and so is any \`fromEnv\` in an app listed without sign-in variables.`;
 }
 
 function outputSection(schema: string): string {
@@ -201,14 +225,18 @@ function scenarioSections(loginNames: readonly string[]): string[] {
 
 /**
  * The sections between the role and the pull request: the output's alone, or with scenarios for
- * one app (with sign-in names, NIC-1874) or for each app of `verify.apps` (NIC-1873).
+ * one app (with sign-in names, NIC-1874) or for each app of `verify.apps` (NIC-1873), with each
+ * app's sign-in names when some app has them (NIC-1885).
  */
 function promptSections(input: VerifyPlanInput): string[] {
   if (input.scenarios !== true) return [outputSection(OUTPUT_SCHEMA)];
-  if (input.apps === undefined || input.apps.length === 0) {
-    return scenarioSections(input.loginNames ?? []);
-  }
-  return [appScenarios(input.apps), outputSection(OUTPUT_SCHEMA_WITH_APP_SCENARIOS)];
+  const { apps } = input;
+  if (apps === undefined || apps.length === 0) return scenarioSections(input.loginNames ?? []);
+  return [
+    appScenarios(apps),
+    ...(allAppLoginNames(apps).length === 0 ? [] : [appSignInSection(apps)]),
+    outputSection(OUTPUT_SCHEMA_WITH_APP_SCENARIOS),
+  ];
 }
 
 function clipText(text: string): string {

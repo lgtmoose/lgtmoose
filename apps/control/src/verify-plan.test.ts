@@ -259,7 +259,7 @@ describe("prepareVerifyPlan", () => {
       ]);
     });
 
-    it("never reads them without scenarios: verify runs off, the repository not listed, verify.apps (NIC-1873), or no block", async () => {
+    it("never reads them without scenarios: verify runs off, the repository not listed, or no block", async () => {
       let reads = 0;
       const counting = {
         ...deps(store()),
@@ -280,7 +280,6 @@ describe("prepareVerifyPlan", () => {
       await prepareVerifyPlan(counting, repo, prepared(true, "apps"), {
         index: 4,
         answersOnly: false,
-        ...listed,
       });
       const result = await prepareVerifyPlan(counting, repo, prepared(true), {
         index: 4,
@@ -289,6 +288,157 @@ describe("prepareVerifyPlan", () => {
       });
       expect(reads).toBe(0);
       expect(result.batch?.loginNames).toBeUndefined();
+    });
+  });
+
+  describe("each app's sign-in names with verify.apps (NIC-1885)", () => {
+    const listed = { verifyRuns: { repos: ["acme/shop"], hosts: [], images: [] } };
+    /** A block of three apps: web and admin share staging, api has qa. */
+    function threeApps(): PreparedReview {
+      const base = prepared(true, "apps");
+      return {
+        ...base,
+        config: {
+          ...base.config,
+          verify: {
+            apps: [
+              { name: "web", paths: ["apps/web/**"], environment: "staging" },
+              { name: "api", paths: ["apps/api/**"], environment: "qa" },
+              { name: "admin", paths: ["apps/admin/**"], environment: "staging" },
+            ],
+          },
+        },
+      } as unknown as PreparedReview;
+    }
+
+    it("reads each environment once, with DescribeSecret only, and gives each app its own names", async () => {
+      const sent: string[] = [];
+      // By the environment, the last part of the secret's name.
+      const tags: Record<string, string> = {
+        staging: "VERIFY_LOGIN_EMAIL VERIFY_LOGIN_PASSWORD",
+        qa: "VERIFY_LOGIN_TOKEN",
+      };
+      const client: VerifySecretsSender = {
+        async send(command) {
+          sent.push(command.constructor.name);
+          if (command instanceof DescribeSecretCommand) {
+            const id = String(command.input.SecretId).split("/").at(-1) ?? "";
+            const value = Object.hasOwn(tags, id) ? tags[id] : undefined;
+            if (value === undefined) throw new Error(`unexpected secret ${id}`);
+            return {
+              Tags: [{ Key: "lgtmoose:login-keys", Value: value }],
+            } satisfies Partial<DescribeSecretCommandOutput>;
+          }
+          throw new Error(`unexpected ${command.constructor.name}`);
+        },
+      };
+      const result = await prepareVerifyPlan(
+        { ...deps(store()), verifyLoginNames: secretsManagerLoginNames(client, "us-east-1") },
+        repo,
+        threeApps(),
+        { index: 4, answersOnly: false, ...listed },
+      );
+      expect(sent).toEqual([DescribeSecretCommand.name, DescribeSecretCommand.name]);
+      expect(sent).not.toContain(GetSecretValueCommand.name);
+      expect(result.batch?.appLoginNames).toEqual({
+        web: ["VERIFY_LOGIN_EMAIL", "VERIFY_LOGIN_PASSWORD"],
+        api: ["VERIFY_LOGIN_TOKEN"],
+        admin: ["VERIFY_LOGIN_EMAIL", "VERIFY_LOGIN_PASSWORD"],
+      });
+      expect(result.batch?.loginNames).toBeUndefined();
+      const prompt = result.batch?.prompt ?? "";
+      expect(prompt).toContain(
+        '- `web`: "apps/web/**"; sign-in variables: `VERIFY_LOGIN_EMAIL`, `VERIFY_LOGIN_PASSWORD`\n- `api`: "apps/api/**"; sign-in variables: `VERIFY_LOGIN_TOKEN`\n',
+      );
+      expect(prompt).toContain("# Signing in");
+      expect(prompt).toContain('"fromEnv"');
+    });
+
+    it("asks for each app's environment, keeps only names a fill may type, and leaves out an app with none", async () => {
+      const asked: string[] = [];
+      const result = await prepareVerifyPlan(
+        {
+          ...deps(store()),
+          verifyLoginNames: async (repoName, environment) => {
+            asked.push(`${repoName} ${environment}`);
+            return environment === "staging"
+              ? ["VERIFY_LOGIN_EMAIL", "VERIFY_LOGIN_lower", "VERIFY_LOGIN_EMAIL", "OTHER"]
+              : ["DATABASE_URL"];
+          },
+        },
+        repo,
+        threeApps(),
+        { index: 4, answersOnly: false, ...listed },
+      );
+      expect(asked.toSorted()).toEqual(["acme/shop qa", "acme/shop staging"]);
+      expect(result.batch?.appLoginNames).toEqual({
+        web: ["VERIFY_LOGIN_EMAIL"],
+        admin: ["VERIFY_LOGIN_EMAIL"],
+      });
+      expect(result.batch?.prompt).toContain('- `api`: "apps/api/**"\n');
+    });
+
+    it("gives no names to an app whose environment can't be read, and the others theirs", async () => {
+      const logged: string[] = [];
+      const result = await prepareVerifyPlan(
+        {
+          store: store(),
+          log: (message) => logged.push(message),
+          verifyLoginNames: async (_repoName, environment) => {
+            if (environment === "qa") throw new Error("AccessDeniedException");
+            return ["VERIFY_LOGIN_EMAIL"];
+          },
+        },
+        repo,
+        threeApps(),
+        { index: 4, answersOnly: false, ...listed },
+      );
+      expect(logged).toEqual([
+        "verification plan: the environment's sign-in names couldn't be read",
+      ]);
+      expect(result.batch?.appLoginNames).toEqual({
+        web: ["VERIFY_LOGIN_EMAIL"],
+        admin: ["VERIFY_LOGIN_EMAIL"],
+      });
+    });
+
+    it("gives none, and the apps prompt as before, when no app has names or none can be read", async () => {
+      const plain = await prepareVerifyPlan(deps(store()), repo, prepared(true, "apps"), {
+        index: 4,
+        answersOnly: false,
+        ...listed,
+      });
+      expect(plain.batch?.prompt).toBe(
+        buildVerifyPlanPrompt({
+          prTitle: "Fix totals",
+          prBody: "Rounds totals.",
+          mergeBase: BASE,
+          headSha: HEAD,
+          files: [{ path: "src/total.ts", status: "modified" }],
+          conventions: [{ path: "AGENTS.md", text: "Run pnpm test.", truncated: false }],
+          scenarios: true,
+          apps: [
+            { name: "web", paths: ["apps/web/**", "packages/ui/**"] },
+            { name: "api", paths: ["apps/api/**"] },
+          ],
+        }),
+      );
+      for (const verifyLoginNames of [
+        async () => [],
+        async () => {
+          throw new Error("AccessDeniedException");
+        },
+      ]) {
+        const result = await prepareVerifyPlan(
+          { ...deps(store()), verifyLoginNames },
+          repo,
+          prepared(true, "apps"),
+          { index: 4, answersOnly: false, ...listed },
+        );
+        expect(result).toEqual(plain);
+        expect(result.batch?.appLoginNames).toBeUndefined();
+        expect(result.batch?.prompt).not.toContain("fromEnv");
+      }
     });
   });
 
@@ -394,6 +544,40 @@ describe("verifyPlanFor", () => {
     u.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenariosByApp }));
     await verifyPlanFor(u, RUN_ID, prepared(true, true), { index: 4 });
     expect(JSON.parse(u.objects.get(KEY) ?? "")).toEqual({ version: 1, plan });
+  });
+
+  it("keeps an app's scenarios that sign in, in format 2, beside the other app's in format 1 (NIC-1885)", async () => {
+    const scenariosByApp = {
+      web: {
+        document: {
+          version: 2,
+          scenarios: [
+            {
+              id: "sign-in",
+              title: "Signs in",
+              steps: [
+                { action: "navigate", url: "/login" },
+                { action: "fill", target: { label: "Email" }, fromEnv: "VERIFY_LOGIN_EMAIL" },
+              ],
+            },
+          ],
+        },
+        reasons: { "sign-in": "The PR changes signing in." },
+        notes: [],
+      },
+      api: {
+        document: {
+          version: 1,
+          scenarios: [{ id: "home", title: "Opens", steps: [{ action: "navigate", url: "/" }] }],
+        },
+        reasons: { home: "The PR changes it." },
+        notes: [],
+      },
+    };
+    const s = store();
+    s.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenariosByApp }));
+    expect(await verifyPlanFor(s, RUN_ID, prepared(true, "apps"), { index: 4 })).toEqual(plan);
+    expect(JSON.parse(s.objects.get(KEY) ?? "")).toEqual({ version: 1, plan, scenariosByApp });
   });
 
   it("shows the plan another run kept first, so the head's plan stays the same", async () => {

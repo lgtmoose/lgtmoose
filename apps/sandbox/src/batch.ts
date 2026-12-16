@@ -437,6 +437,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
         index: input.index,
         prompt: input.prompt,
         ...(input.loginNames === undefined ? {} : { loginNames: input.loginNames }),
+        ...(input.appLoginNames === undefined ? {} : { appLoginNames: input.appLoginNames }),
       },
       {
         cwd: checkout,

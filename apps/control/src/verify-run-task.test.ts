@@ -73,6 +73,29 @@ describe("storedScenarios: the run's app's scenarios from the head's plan (NIC-1
     const bad = JSON.stringify({ version: 1, plan: {}, scenariosByApp: { Web: screened("x") } });
     expect(storedScenarios(bad, "web")).toBeUndefined();
   });
+
+  it("takes an app's scenarios that sign in, in format 2, as they were kept (NIC-1885)", () => {
+    const signIn = {
+      version: 2,
+      scenarios: [
+        {
+          id: "sign-in",
+          title: "Signs in",
+          steps: [{ action: "fill", target: { label: "Email" }, fromEnv: "VERIFY_LOGIN_EMAIL" }],
+        },
+      ],
+    };
+    const text = JSON.stringify({
+      version: 1,
+      plan: {},
+      scenariosByApp: {
+        web: { document: signIn, reasons: { "sign-in": "r" }, notes: [] },
+        api: screened("api-home"),
+      },
+    });
+    expect(storedScenarios(text, "web")).toEqual(signIn);
+    expect(storedScenarios(text, "api")?.version).toBe(1);
+  });
 });
 
 describe("runnerInput: a run's setup as the runner's input", () => {

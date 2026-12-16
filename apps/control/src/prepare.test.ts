@@ -1034,6 +1034,7 @@ describe("the access gate in the prepare step", () => {
       return JSON.parse(h.objects.get(runKeys(runId(1)).batchInput(index ?? -1)) ?? "{}") as {
         prompt: string;
         loginNames?: string[];
+        appLoginNames?: Record<string, string[]>;
       };
     };
     const plannerPrompt = async (verifyRuns: PrepareSettings["verifyRuns"]) =>
@@ -1058,6 +1059,44 @@ describe("the access gate in the prepare step", () => {
     expect(signIn.loginNames).toEqual(["VERIFY_LOGIN_EMAIL"]);
     expect(signIn.prompt).toContain("# Signing in");
     expect((await plannerInput(listed)).loginNames).toBeUndefined();
+
+    // With verify.apps (NIC-1885): each app's environment's names, in the batch by app.
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit(
+      {
+        ".lgtmoose.yaml": [
+          "verify_plan:",
+          "  enabled: true",
+          "verify:",
+          "  image: node24",
+          "  branches: [main]",
+          "  apps:",
+          "    - name: web",
+          '      paths: ["apps/web/**"]',
+          "      start: [pnpm dev]",
+          "      ready: { port: 3000 }",
+          "      environment: staging",
+          "    - name: api",
+          '      paths: ["apps/api/**"]',
+          "      start: [pnpm api]",
+          "      ready: { port: 8080 }",
+          "      environment: qa",
+          "",
+        ].join("\n"),
+      },
+      "verify two apps",
+    );
+    await git(work, "checkout", "--quiet", "feature");
+    await git(work, "rebase", "--quiet", "main");
+    await git(work, "push", "--quiet", "--force", "--all", "origin");
+    headSha = await git(work, "rev-parse", "HEAD");
+    const byApp = await plannerInput(listed, async (_repoName, environment) =>
+      environment === "staging" ? ["VERIFY_LOGIN_EMAIL"] : [],
+    );
+    expect(byApp.appLoginNames).toEqual({ web: ["VERIFY_LOGIN_EMAIL"] });
+    expect(byApp.loginNames).toBeUndefined();
+    expect(byApp.prompt).toContain("sign-in variables: `VERIFY_LOGIN_EMAIL`");
+    expect((await plannerInput(listed)).appLoginNames).toBeUndefined();
   });
 
   it("under whenLimited wait, keeps the author's stored list so the verifier waits on its own", async () => {

@@ -2720,6 +2720,7 @@ async function prepareRun(
         role: "plan",
         tier: VERIFY_PLANNER_TIER,
         ...(keptPlan.loginNames === undefined ? {} : { loginNames: keptPlan.loginNames }),
+        ...(keptPlan.appLoginNames === undefined ? {} : { appLoginNames: keptPlan.appLoginNames }),
         ...batchModel(settings),
         timeoutMs: Math.min(settings.batchTimeoutMs, VERIFY_PLAN_TIMEOUT_MS),
       });

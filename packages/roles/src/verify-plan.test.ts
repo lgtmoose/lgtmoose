@@ -125,7 +125,7 @@ describe("buildVerifyPlanPrompt with verify.apps (NIC-1873)", () => {
     expect(section).toContain("Never a password, token or other secret");
     expect(section).toContain('"expect_text"');
     expect(section).not.toContain("`run_scenarios`");
-    // No sign-in names for verify.apps yet: format 1, even when names are given.
+    // The single app's names aren't read for verify.apps: format 1 without the apps' own names.
     const named = buildVerifyPlanPrompt({
       ...input,
       scenarios: true,
@@ -140,6 +140,60 @@ describe("buildVerifyPlanPrompt with verify.apps (NIC-1873)", () => {
     const output = prompt.slice(prompt.indexOf("# Output"), prompt.indexOf("# The pull request"));
     expect(output).toContain('"run_scenarios_by_app"');
     expect(output).not.toContain('"run_scenarios"');
+  });
+
+  it("without sign-in names for any app, is byte for byte the apps prompt it was before them (NIC-1885)", () => {
+    const prompt = buildVerifyPlanPrompt({ ...input, scenarios: true, apps });
+    // The apps prompt as it was before each app's sign-in names.
+    expect(createHash("sha256").update(prompt).digest("hex")).toBe(
+      "315921287c1924675fd971bc8fa5def8f05d2bb79aae254df03c8a9ab7137b18",
+    );
+    const empty = apps.map((app) => ({ ...app, loginNames: [] }));
+    expect(buildVerifyPlanPrompt({ ...input, scenarios: true, apps: empty })).toBe(prompt);
+  });
+
+  it("lists each app's own sign-in names with it, and shows the schema with fromEnv (NIC-1885)", () => {
+    const named = [
+      {
+        name: "web",
+        paths: ["apps/web/**", "packages/ui/**"],
+        loginNames: ["VERIFY_LOGIN_EMAIL", "VERIFY_LOGIN_PASSWORD"],
+      },
+      { name: "api", paths: ["apps/api/**"], loginNames: [] },
+    ];
+    const prompt = buildVerifyPlanPrompt({ ...input, scenarios: true, apps: named });
+    const section = prompt.slice(
+      prompt.indexOf("# Scenarios for verify runs"),
+      prompt.indexOf("# Signing in"),
+    );
+    expect(section).toContain(
+      '- `web`: "apps/web/**", "packages/ui/**"; sign-in variables: `VERIFY_LOGIN_EMAIL`, `VERIFY_LOGIN_PASSWORD`\n- `api`: "apps/api/**"\n',
+    );
+    // Format 2, since an app has names.
+    expect(section).toContain('"fromEnv"');
+    const signIn = prompt.slice(prompt.indexOf("# Signing in"), prompt.indexOf("# Output"));
+    expect(signIn).toContain("names only, never their values");
+    expect(signIn).toContain("naming one of that app's own variables");
+    expect(signIn).toContain('"fromEnv": "VERIFY_LOGIN_EMAIL"');
+    expect(signIn).toContain("never use another app's variable");
+    expect(signIn).toContain("Never invent a name");
+    expect(signIn).toContain("never type a password, token or other credential");
+    expect(signIn).toContain("another app's included, is dropped");
+    // After the scenarios' rules and schema, before the output and the untrusted PR text.
+    expect(prompt.indexOf("# Scenarios for verify runs")).toBeLessThan(prompt.indexOf(signIn));
+    expect(prompt.indexOf(signIn)).toBeLessThan(prompt.indexOf('source="pr_body"'));
+    const output = prompt.slice(prompt.indexOf("# Output"), prompt.indexOf("# The pull request"));
+    expect(output).toContain('"run_scenarios_by_app"');
+    // The single app's sign-in names, given alongside, change nothing.
+    expect(
+      buildVerifyPlanPrompt({
+        ...input,
+        scenarios: true,
+        apps: named,
+        loginNames: ["VERIFY_LOGIN_OTHER"],
+      }),
+    ).toBe(prompt);
+    expect(prompt).not.toContain("VERIFY_LOGIN_OTHER");
   });
 
   it("leaves a single-app prompt as it was: no apps, or an empty list, change nothing", () => {

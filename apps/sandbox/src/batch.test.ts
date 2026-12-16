@@ -541,6 +541,47 @@ describe("runSandboxBatch", () => {
     expect(JSON.parse(s.puts.get("/runs/output.json") ?? "")).toEqual(output);
   });
 
+  it("screens each app's scenarios with that app's own sign-in names from the input (NIC-1885)", async () => {
+    const plan = {
+      scenarios: [{ goal: "Signing in", steps: ["Sign in"], expected: "The account shows" }],
+    };
+    const signIn = (fromEnv: string) => ({
+      id: "sign-in",
+      title: "Signs in",
+      steps: [{ action: "fill", target: { label: "Email" }, fromEnv }],
+    });
+    const s = setup({
+      input: {
+        version: 1,
+        runId: RUN_ID,
+        index: 7,
+        prompt: "Plan how to verify this",
+        role: "plan",
+        tier: "fast",
+        model: "sonnet",
+        timeoutMs: 60_000,
+        appLoginNames: { web: ["VERIFY_LOGIN_EMAIL"] },
+      },
+      output: {
+        ...plan,
+        run_scenarios_by_app: {
+          web: { scenarios: [{ reason: "Signs in.", scenario: signIn("VERIFY_LOGIN_EMAIL") }] },
+          api: { scenarios: [{ reason: "Signs in.", scenario: signIn("VERIFY_LOGIN_EMAIL") }] },
+        },
+      },
+    });
+    const output = await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
+    expect(output.scenariosByApp?.web?.document).toEqual({
+      version: 2,
+      scenarios: [signIn("VERIFY_LOGIN_EMAIL")],
+    });
+    // api has no names of its own: web's is dropped there.
+    expect(output.scenariosByApp?.api?.document).toBeUndefined();
+    expect(output.scenariosByApp?.api?.notes).toEqual([
+      expect.stringMatching(/^Dropped scenario 1: /),
+    ]);
+  });
+
   it("runs a walkthrough batch on the fast model, and writes its walkthrough (NIC-1641)", async () => {
     const walkthrough = {
       summary: "Fixes the total.",
