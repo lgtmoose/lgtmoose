@@ -97,7 +97,9 @@ describe("verify environments", () => {
     // Values are password fields the browser won't fill in.
     const value = screen.getByLabelText("Variable 1 value") as HTMLInputElement;
     expect(value.type).toBe("password");
-    expect(value.getAttribute("autocomplete")).toBe("off");
+    expect(value.getAttribute("autocomplete")).toBe("new-password");
+    expect(value.getAttribute("data-1p-ignore")).toBe("true");
+    expect(value.getAttribute("data-lpignore")).toBe("true");
 
     type("Environment", "staging");
     type("Variable 1 name", "API_URL");
@@ -146,6 +148,18 @@ describe("verify environments", () => {
     section({ repo: "acme/web", environments: [] });
     type("Environment", "staging");
     fireEvent.click(screen.getByLabelText("Paste a .env file"));
+    const dotenv = screen.getByLabelText(".env file");
+    for (const [name, value] of [
+      ["autocomplete", "off"],
+      ["autocapitalize", "off"],
+      ["autocorrect", "off"],
+      ["spellcheck", "false"],
+      ["data-1p-ignore", "true"],
+      ["data-lpignore", "true"],
+      ["data-form-type", "other"],
+    ]) {
+      expect(dotenv.getAttribute(name as string)).toBe(value);
+    }
     type(".env file", "A=one\n");
     fireEvent.click(within(form()).getByRole("button", { name: "Save environment" }));
     await screen.findByRole("status");

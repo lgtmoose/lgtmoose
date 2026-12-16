@@ -242,8 +242,14 @@ function SaveEnvironmentForm({
                 type="password"
                 aria-label={`Variable ${index + 1} value`}
                 placeholder="value"
-                autoComplete="off"
+                // Not "off": browsers ignore that on a password field and offer to save it.
+                autoComplete="new-password"
                 spellCheck={false}
+                // Password-manager extensions that read these leave the field alone too, as
+                // the token field does (`tokenInputAttributes`).
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-form-type="other"
                 value={row.value}
                 disabled={busy}
                 onChange={(event) => setRow(index, { ...row, value: event.target.value })}
@@ -277,7 +283,14 @@ function SaveEnvironmentForm({
             aria-label=".env file"
             placeholder={"NAME=value\nOTHER=value"}
             autoComplete="off"
+            autoCapitalize="off"
+            autoCorrect="off"
             spellCheck={false}
+            // Password-manager extensions that read these leave the field alone too, as
+            // the token field does (`tokenInputAttributes`).
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-form-type="other"
             rows={6}
             value={dotenv}
             disabled={busy}
