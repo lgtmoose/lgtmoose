@@ -1,0 +1,30 @@
+{
+  "name": "@lgtmoose/verify-environments",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Verify runs' named environments (NIC-1319): the .env parser, the limits on what one holds, and storing, listing and removing them in Secrets Manager or the compose secrets directory, never reading a value back.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --type-aware --deny-warnings -c ../../.oxlintrc.json .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@aws-sdk/client-secrets-manager": "^3.1179.0",
+    "@lgtmoose/config": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "catalog:"
+  }
+}

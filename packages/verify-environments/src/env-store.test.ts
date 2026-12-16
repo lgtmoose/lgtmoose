@@ -1,0 +1,227 @@
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  CreateSecretCommand,
+  DeleteSecretCommand,
+  ListSecretsCommand,
+  PutSecretValueCommand,
+  RestoreSecretCommand,
+  TagResourceCommand,
+} from "@aws-sdk/client-secrets-manager";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  awsVerifyEnvStore,
+  keysTag,
+  secretsDirVerifyEnvStore,
+  type VerifySecretsSender,
+} from "./env-store.js";
+
+/** A value: no tag, description or error may contain it. The CLI's tests drive these stores too. */
+const SECRETS = ["hunter2-db-password"];
+
+describe("the AWS store", () => {
+  function sender(failures: Record<string, Error> = {}) {
+    const sent: { name: string; input: Record<string, unknown> }[] = [];
+    const client: VerifySecretsSender = {
+      async send(command) {
+        const name = command.constructor.name;
+        sent.push({ name, input: command.input as Record<string, unknown> });
+        const failure = failures[name];
+        if (failure !== undefined) {
+          delete failures[name];
+          throw failure;
+        }
+        if (command instanceof ListSecretsCommand) {
+          return {
+            SecretList: [
+              {
+                Name: "lgtmoose/verify/acme/web/staging",
+                Tags: [
+                  { Key: "lgtmoose:keys", Value: "A B" },
+                  { Key: "lgtmoose:key-count", Value: "3" },
+                ],
+                LastChangedDate: new Date("2026-12-01T00:00:00Z"),
+              },
+              // What the name filter can also return, as it isn't a strict prefix match: another
+              // case, the words further in, and a deeper name. None is this repository's.
+              { Name: "LGTMOOSE/verify/acme/web/qa" },
+              { Name: "backup/lgtmoose/verify/acme/web/qa" },
+              { Name: "lgtmoose/verify/acme/web/qa/old" },
+            ],
+          };
+        }
+        if (command instanceof DeleteSecretCommand) {
+          return { DeletionDate: new Date("2026-12-15T10:00:00Z") };
+        }
+        return {};
+      },
+    };
+    return { client, sent };
+  }
+
+  const named = (name: string, message = name) => Object.assign(new Error(message), { name });
+
+  it("creates the secret, tagged with names only, under the repository's lowercased prefix", async () => {
+    const { client, sent } = sender();
+    const store = awsVerifyEnvStore(client, "eu-west-1");
+    expect(await store.put("Acme/Web", "staging", { A: SECRETS[0] ?? "" })).toEqual({
+      outcome: "created",
+    });
+    expect(sent.map((s) => s.name)).toEqual([CreateSecretCommand.name]);
+    const input = sent[0]?.input ?? {};
+    expect(input.Name).toBe("lgtmoose/verify/acme/web/staging");
+    expect(JSON.stringify(input.Tags)).not.toContain(SECRETS[0]);
+    expect(String(input.Description)).not.toContain(SECRETS[0]);
+    expect(input.Tags).toContainEqual({ Key: "lgtmoose:keys", Value: "A" });
+  });
+
+  it("replaces an existing one, and restores one scheduled for deletion first", async () => {
+    const exists = sender({ CreateSecretCommand: named("ResourceExistsException") });
+    expect(
+      await awsVerifyEnvStore(exists.client, "us-east-1").put("acme/web", "qa", { A: "1" }),
+    ).toEqual({ outcome: "updated" });
+    expect(exists.sent.map((s) => s.name)).toEqual([
+      CreateSecretCommand.name,
+      PutSecretValueCommand.name,
+      TagResourceCommand.name,
+    ]);
+    const scheduled = sender({
+      CreateSecretCommand: named("InvalidRequestException", "It's scheduled for deletion."),
+    });
+    expect(
+      await awsVerifyEnvStore(scheduled.client, "us-east-1").put("acme/web", "qa", { A: "1" }),
+    ).toEqual({ outcome: "restored" });
+    expect(scheduled.sent.map((s) => s.name)).toEqual([
+      CreateSecretCommand.name,
+      RestoreSecretCommand.name,
+      PutSecretValueCommand.name,
+      TagResourceCommand.name,
+    ]);
+  });
+
+  it("lists from tags without reading a value, and only this repository's", async () => {
+    const { client, sent } = sender();
+    expect(await awsVerifyEnvStore(client, "us-east-1").list("acme/web")).toEqual([
+      {
+        environment: "staging",
+        keys: ["A", "B"],
+        keyCount: 3,
+        lastChanged: new Date("2026-12-01T00:00:00Z"),
+      },
+    ]);
+    expect(sent.map((s) => s.name)).toEqual([ListSecretsCommand.name]);
+  });
+
+  it("schedules a restored secret's deletion again when AWS refuses its new values", async () => {
+    const scheduled = () => named("InvalidRequestException", "It's scheduled for deletion.");
+    // Refused outright: the restore is undone.
+    const refused = sender({
+      CreateSecretCommand: scheduled(),
+      PutSecretValueCommand: named("AccessDeniedException", "not allowed"),
+    });
+    await expect(
+      awsVerifyEnvStore(refused.client, "us-east-1").put("acme/web", "qa", { A: SECRETS[0] ?? "" }),
+    ).rejects.toThrow(
+      /failed on storing lgtmoose\/verify\/acme\/web\/qa: .*It was restored first, so it's been scheduled for deletion again, on 2026-12-15 10:00 UTC: its OLD values aren't used\./,
+    );
+    expect(refused.sent.map((s) => s.name)).toEqual([
+      CreateSecretCommand.name,
+      RestoreSecretCommand.name,
+      PutSecretValueCommand.name,
+      DeleteSecretCommand.name,
+    ]);
+    expect(refused.sent.at(-1)?.input).toMatchObject({ RecoveryWindowInDays: 7 });
+    // The deletion fails too: says the OLD values are live.
+    const both = sender({
+      CreateSecretCommand: scheduled(),
+      PutSecretValueCommand: named("AccessDeniedException", "not allowed"),
+      DeleteSecretCommand: named("AccessDeniedException", "not allowed either"),
+    });
+    await expect(
+      awsVerifyEnvStore(both.client, "us-east-1").put("acme/web", "qa", { A: "1" }),
+    ).rejects.toThrow(/scheduling its deletion again failed too .*it holds its OLD values/);
+    // Maybe applied (a server error): never deleted, since the new values may be there.
+    const unsure = sender({
+      CreateSecretCommand: scheduled(),
+      PutSecretValueCommand: named("InternalServiceError", "try later"),
+    });
+    await expect(
+      awsVerifyEnvStore(unsure.client, "us-east-1").put("acme/web", "qa", { A: "1" }),
+    ).rejects.toThrow(/may hold its OLD values or the new ones/);
+    expect(unsure.sent.map((s) => s.name)).not.toContain(DeleteSecretCommand.name);
+  });
+
+  it("schedules a removal, and says when there's nothing to remove", async () => {
+    const { client } = sender();
+    expect(await awsVerifyEnvStore(client, "us-east-1").remove("acme/web", "qa", 7)).toEqual({
+      status: "scheduled",
+      deletionDate: new Date("2026-12-15T10:00:00Z"),
+    });
+    const missing = sender({ DeleteSecretCommand: named("ResourceNotFoundException") });
+    expect(
+      await awsVerifyEnvStore(missing.client, "us-east-1").remove("acme/web", "qa", 7),
+    ).toEqual({ status: "missing" });
+    const scheduled = sender({
+      DeleteSecretCommand: named("InvalidRequestException", "It's scheduled for deletion."),
+    });
+    expect(
+      await awsVerifyEnvStore(scheduled.client, "us-east-1").remove("acme/web", "qa", 7),
+    ).toEqual({ status: "already-scheduled" });
+  });
+
+  it("keeps as many whole names as fit in a tag", () => {
+    const keys = Array.from({ length: 40 }, (_, i) => `VARIABLE_${i}`);
+    const tag = keysTag(keys);
+    expect(tag.length).toBeLessThanOrEqual(256);
+    expect(tag.split(" ").every((key) => keys.includes(key))).toBe(true);
+  });
+});
+
+describe("the docker compose store", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "lgtmoose-verify-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("writes a private file per environment, lists names only, and deletes at once", async () => {
+    const secrets = join(dir, "verify");
+    const store = secretsDirVerifyEnvStore(secrets);
+    expect(await store.put("Acme/Web", "staging", { A: SECRETS[0] ?? "" })).toEqual({
+      outcome: "created",
+    });
+    expect(await store.put("acme/web", "staging", { A: "2", B: "3" })).toEqual({
+      outcome: "updated",
+    });
+    const file = join(secrets, "lgtmoose__verify__acme__web__staging");
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ A: "2", B: "3" });
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect((await stat(secrets)).mode & 0o777).toBe(0o700);
+    // Another repository whose name starts the same way isn't listed.
+    await writeFile(join(secrets, "lgtmoose__verify__acme__web__x__qa"), "{}");
+    expect(await store.list("acme/web")).toEqual([
+      { environment: "staging", keys: ["A", "B"], keyCount: 2, lastChanged: expect.any(Date) },
+    ]);
+    // A stored environment with a prototype's names reads back with them.
+    await store.put("acme/web", "odd", JSON.parse('{"__proto__":"1","constructor":"2"}'));
+    expect((await store.list("acme/web")).find((env) => env.environment === "odd")?.keys).toEqual([
+      "__proto__",
+      "constructor",
+    ]);
+    await store.remove("acme/web", "odd", 7);
+    expect(await store.remove("acme/web", "staging", 7)).toEqual({ status: "removed" });
+    expect(await store.remove("acme/web", "staging", 7)).toEqual({ status: "missing" });
+    expect(await secretsDirVerifyEnvStore(join(dir, "none")).list("acme/web")).toEqual([]);
+  });
+
+  it("holds a secrets directory that was already there to mode 0700", async () => {
+    const secrets = join(dir, "verify");
+    await mkdir(secrets, { mode: 0o755 });
+    await chmod(secrets, 0o755);
+    await secretsDirVerifyEnvStore(secrets).put("acme/web", "staging", { A: "1" });
+    expect((await stat(secrets)).mode & 0o777).toBe(0o700);
+  });
+});

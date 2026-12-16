@@ -26,7 +26,7 @@ import {
   awsReason,
   errorName,
   isScheduledForDeletion,
-} from "../aws-errors.js";
+} from "./aws-errors.js";
 
 /**
  * Where verify environments (NIC-1319) are stored: Secrets Manager in the deployment's region,
