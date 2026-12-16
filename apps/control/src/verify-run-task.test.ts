@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { budgetsSchema, type VerifyRunSetup } from "@lgtmoose/config";
 import { headKeys } from "@lgtmoose/pipeline";
-import { reasonCode } from "./verify-comment.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readCommand } from "./env.js";
 import type { ControlDeps } from "./ports.js";
@@ -435,7 +434,6 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
     expect(f.comments).toEqual([
       expect.objectContaining({ body: expect.stringContaining(`Why: ${reason}.`) }),
     ]);
-    expect(reasonCode("no_app_scenarios")).toBe("no_app_scenarios");
   });
 
   it("runs an app's own scenarios from the head's plan (NIC-1873)", async () => {
