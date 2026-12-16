@@ -226,6 +226,17 @@ afterAll(() => {
   rmSync(outdir, { recursive: true, force: true });
 }, 120_000);
 
+function dashboardEnv(templates: Templates): Record<string, unknown> {
+  const fn = Object.values(templates["Lgtmoose-Dashboard"]?.Resources ?? {}).find(
+    (resource) => resource.Type === "AWS::Lambda::Function" && resource.Properties?.Environment,
+  );
+  if (fn === undefined) throw new Error("no dashboard Lambda");
+  return (
+    (fn.Properties?.Environment as { Variables: Record<string, unknown> } | undefined)?.Variables ??
+    {}
+  );
+}
+
 function conversationEnv(templates: Templates): Record<string, unknown> {
   const fn = Object.values(templates["Lgtmoose-Workflow"]?.Resources ?? {}).find(
     (resource) =>
@@ -1390,10 +1401,11 @@ const imported = { "Fn::ImportValue": "SomeRoleArn" };
 const ALL = Object.keys(CONFIGS) as Shape[];
 
 describe("verify runs in the stacks", () => {
-  it("off: neither the conversation Lambda nor the control task has a policy", () => {
+  it("off: neither the conversation Lambda, the control task nor the dashboard has a policy", () => {
     // enabled: false gives no policy (packages/config), which is all the stacks read.
     expect(conversationEnv(off)).not.toHaveProperty(VERIFY_RUNS_ENV);
     expect(controlEnv(off)).not.toHaveProperty(VERIFY_RUNS_ENV);
+    expect(dashboardEnv(off)).not.toHaveProperty(VERIFY_RUNS_ENV);
   });
 
   it("on: the conversation Lambda gets the policy, the control task its repositories, the runner its own resources, and nothing else changes", () => {
@@ -1421,8 +1433,11 @@ describe("verify runs in the stacks", () => {
       hosts: [],
       images: [],
     });
-    // Apart from those variables and the runner's and its workflow's own resources and outputs,
-    // every stack is the same as with verify runs off.
+    // The dashboard manages these repositories' environments (NIC-1875): no hosts either.
+    const dashboard = dashboardEnv(on);
+    expect(dashboard[VERIFY_RUNS_ENV]).toBe(control[VERIFY_RUNS_ENV]);
+    // Apart from those variables, the runner's and its workflow's own resources and outputs, and
+    // the dashboard's verify environments policy, every stack is the same as with verify runs off.
     const withoutPolicy = text(withoutRunner(on))
       .replace(
         `,${JSON.stringify(VERIFY_RUNS_ENV)}:${JSON.stringify(String(env[VERIFY_RUNS_ENV]))}`,
@@ -1433,9 +1448,14 @@ describe("verify runs in the stacks", () => {
       .replace(
         `,${JSON.stringify({ Name: VERIFY_RUNS_ENV, Value: String(control[VERIFY_RUNS_ENV]) })}`,
         "",
+      )
+      .replace(
+        `,${JSON.stringify(VERIFY_RUNS_ENV)}:${JSON.stringify(String(dashboard[VERIFY_RUNS_ENV]))}`,
+        "",
       );
     expect(withoutPolicy).toBe(text(off));
     expect(runnerParts(on)).toEqual({
+      "Lgtmoose-Dashboard": ["VerifyEnvironmentsPolicy"],
       "Lgtmoose-Network": expect.arrayContaining([
         "VerifyRunnerSg",
         "VerifyProxySg",
@@ -1471,18 +1491,81 @@ describe("verify runs in the stacks", () => {
   });
 
   it.each(ALL)(
-    "%s: lets only the control task read verify environments, and only under their prefix",
+    "%s: lets only the control task read verify environments, and the dashboard only write them",
     (shape) => {
       const templates = shapes[shape];
-      // Prepare reads the run's environment (NIC-1398), and the planner its sign-in names from
-      // its tags (NIC-1874); no runner role or task role does either.
-      const reading = statementsIn(templates).filter(({ statement }) =>
-        JSON.stringify(statement.Resource ?? null).includes("lgtmoose/verify"),
+      // Every statement as the snapshot holds it, by its role (`stack/logical ID`).
+      const statements = scan(templates).keys.flatMap((key) => {
+        const [, holder, json] = /^(\S+) (\{".*)$/.exec(key) ?? [];
+        if (holder === undefined || json === undefined) return [];
+        const statement = JSON.parse(json) as Statement;
+        if (statement.Effect === undefined) return [];
+        return [{ role: holder.replace(/[0-9A-F]{8}$/, ""), statement }];
+      });
+      // A statement's patterns as IAM matches them: `*` any run of characters, `?` one.
+      const matches = (patterns: unknown, value: string, ignoreCase = false) =>
+        listed(patterns).some((pattern) =>
+          new RegExp(
+            `^${String(pattern)
+              .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+              .replace(/\*/g, ".*")
+              .replace(/\?/g, ".")}$`,
+            ignoreCase ? "i" : "",
+          ).test(value),
+        );
+      const environment = secret("lgtmoose/verify/acme/app/staging-AbCdEf");
+      const covers = (statement: Statement, action: string) =>
+        (statement.NotAction === undefined
+          ? matches(statement.Action, action, true)
+          : !matches(statement.NotAction, action, true)) &&
+        (statement.NotResource === undefined
+          ? matches(statement.Resource, environment)
+          : !matches(statement.NotResource, environment));
+      // Prepare reads the run's environment (NIC-1398), and the planner describes it for its
+      // sign-in names (NIC-1874); no runner role, task role or the dashboard reads one.
+      const readers = statements.filter(
+        ({ statement }) => statement.Effect === "Allow" && covers(statement, get),
       );
-      expect(text(templates).split("lgtmoose/verify").length - 1).toBe(1);
-      expect(reading.map(({ id }) => id.replace(/[0-9A-F]{8}$/, ""))).toEqual([
-        "VerifyWorkflowControlPolicy",
+      expect(readers.map(({ role }) => role)).toEqual(["Lgtmoose-Workflow/ControlTaskTaskRole"]);
+      expect(readers[0]?.statement).toEqual({
+        Action: ["secretsmanager:DescribeSecret", get],
+        Effect: "Allow",
+        Resource: secret("lgtmoose/verify/*"),
+      });
+      expect(
+        statements.filter(
+          ({ statement }) =>
+            statement.Effect === "Allow" && covers(statement, "secretsmanager:BatchGetSecretValue"),
+        ),
+      ).toEqual([]);
+      // The dashboard writes them (NIC-1875), and is denied reading them whatever else grants it.
+      const dashboard = statements
+        .filter(({ role }) => role === "Lgtmoose-Dashboard/DashboardApiFunctionServiceRole")
+        .map(({ statement }) => statement);
+      expect(
+        dashboard.filter((statement) => statement.Effect === "Deny" && covers(statement, get)),
+      ).toEqual([{ Action: get, Effect: "Deny", Resource: secret("lgtmoose/verify/*") }]);
+      // Nothing else holds a statement on verify environments.
+      expect(
+        [
+          ...new Set(
+            statements
+              .filter(({ statement }) => JSON.stringify(statement).includes("lgtmoose/verify"))
+              .map(({ role }) => role),
+          ),
+        ].sort(),
+      ).toEqual([
+        "Lgtmoose-Dashboard/DashboardApiFunctionServiceRole",
+        "Lgtmoose-Workflow/ControlTaskTaskRole",
       ]);
+      // The control task's statement (NIC-1398), which also describes them for the planner's
+      // sign-in names (NIC-1874), in the verify workflow's policy on the control task's role.
+      const reading = statementsIn(templates).filter(
+        ({ id, statement }) =>
+          id.startsWith("VerifyWorkflowControlPolicy") &&
+          JSON.stringify(statement.Resource ?? null).includes("lgtmoose/verify"),
+      );
+      expect(reading).toHaveLength(1);
       const [{ statement } = { statement: undefined }] = reading;
       expect(statement).toMatchObject({
         Action: ["secretsmanager:DescribeSecret", get],
@@ -2662,6 +2745,16 @@ describe("verify runs in the stacks", () => {
     // Synth would have failed past 4 KB (checkEnvironmentSize); this leaves room to spare too.
     expect(environmentBytes(conversationEnv(on))).toBeLessThan(4096 - 512);
   });
+
+  it.each(ALL)(
+    "%s: fits the dashboard Lambda's 4 KB with the most repositories and aliases (NIC-1875)",
+    (shape) => {
+      const env = dashboardEnv(shapes[shape]);
+      expect(env[VERIFY_RUNS_ENV]).toBe(verifyRunsEnv({ repos, hosts: [] }));
+      // Synth would have failed past 4 KB (checkEnvironmentSize); this leaves room to spare too.
+      expect(environmentBytes(env)).toBeLessThan(4096 - 512);
+    },
+  );
 
   it("fails synth when the conversation Lambda's environment would pass 4 KB", () => {
     // Past what the config allows, which only a config built by hand can reach.

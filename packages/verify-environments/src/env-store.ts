@@ -16,6 +16,7 @@ import {
   VERIFY_ENVIRONMENT_NAME,
   VERIFY_ENVIRONMENT_TAGS,
   VERIFY_LOGIN_PREFIX,
+  VERIFY_RECOVERY_DAYS,
   parseVerifyEnvironmentValue,
   verifyEnvironmentPrefix,
   verifySecretFile,
@@ -89,8 +90,8 @@ export interface VerifyEnvStore {
   remove(repo: string, environment: string, recoveryDays: number): Promise<VerifyRemoveResult>;
 }
 
-/** How long a removed environment can be restored on AWS, as for provider credentials. */
-export const VERIFY_RECOVERY_DAYS = 7;
+/** How long a removed environment can be restored on AWS (`VERIFY_RECOVERY_DAYS` in @lgtmoose/config). */
+export { VERIFY_RECOVERY_DAYS };
 
 /** A tag value's limit on Secrets Manager. */
 const TAG_VALUE_MAX = 256;
