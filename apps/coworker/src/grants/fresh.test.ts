@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { freshGrants, unconnectedSources, type FreshGrantDeps } from "./fresh.js";
 import { SourceAuthError, type SourceClient } from "./oauth.js";
@@ -180,5 +180,24 @@ describe("unconnectedSources (NIC-1871)", () => {
       throw new SourceAuthError("refused");
     });
     expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual(["crm"]);
+  });
+
+  it("leaves out a source whose grant can't be read now, and checks the rest", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const lookup = {
+        get: async (_personId: string, source: string) => {
+          if (source === "crm") throw new Error("token endpoint said: secret-ish body");
+          return undefined;
+        },
+      };
+      expect(await unconnectedSources(lookup, "p-ana", ["crm", "wiki"])).toEqual(["wiki"]);
+      expect(warn).toHaveBeenCalledWith("coworker: couldn't read a grant to check it", {
+        source: "crm",
+        error: "Error",
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
