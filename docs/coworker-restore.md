@@ -136,6 +136,8 @@ coworker: {
 },
 ```
 
+The deploy doesn't ask before it replaces a database the stack built empty, on its first deploy or after a start-over (`replaceRestoredDatabase` with no `restoreFromSnapshot`): only a restored database is guarded (NIC-1776). So restoring to undo a start-over replaces the database the coworker has used since, as a first restore does, and the rows written to it since are kept only in its final snapshot. Follow every step from step 1 for it, as for any restore.
+
 If an earlier restore went through, `restoreFromSnapshot` already names its snapshot, and the deploy refuses to replace the database it restored unless you confirm it (NIC-1730). Set `replaceRestoredDatabase` to the text `restoreFromSnapshot` held, exactly as written:
 
 ```ts
