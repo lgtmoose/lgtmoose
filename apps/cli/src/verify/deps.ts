@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
+import { awsVerifyEnvStore, secretsDirVerifyEnvStore } from "@lgtmoose/verify-environments";
 import { configPath, nodeFiles } from "../paths.js";
-import { awsVerifyEnvStore, secretsDirVerifyEnvStore } from "./env-store.js";
 import type { VerifyDeps, VerifyPrompter } from "./verify.js";
 
 async function inquirerVerifyPrompter(): Promise<VerifyPrompter> {

@@ -8,12 +8,17 @@ import {
   verifyRunsPolicy,
   type DeployConfig,
 } from "@lgtmoose/config";
+import {
+  DotEnvError,
+  VERIFY_RECOVERY_DAYS,
+  checkVerifyVariables,
+  parseDotEnv,
+  type VerifyEnvStore,
+} from "@lgtmoose/verify-environments";
 import { CLI, loadDeployConfig } from "../paths.js";
 import { isPromptCancel } from "../setup/prompter.js";
 import type { SetupFiles } from "../setup/setup.js";
 import { errorMessage } from "../errors.js";
-import { DotEnvError, parseDotEnv } from "./dotenv.js";
-import { VERIFY_RECOVERY_DAYS, type VerifyEnvStore } from "./env-store.js";
 
 /**
  * `lgtmoose verify env set|list|remove` (NIC-1319): the named environments verify runs get. A
@@ -250,18 +255,9 @@ async function envSet(
     if (!go) throw new VerifyError("Nothing stored.");
   }
   const variables = await readVariables(flags, deps);
+  const problem = checkVerifyVariables(variables);
+  if (problem !== undefined) throw new VerifyError(`${problem} Nothing stored.`);
   const names = Object.keys(variables);
-  if (names.length === 0) throw new VerifyError("No variables given. Nothing stored.");
-  if (names.length > VERIFY_ENVIRONMENT_LIMITS.variables) {
-    throw new VerifyError(
-      `An environment holds at most ${VERIFY_ENVIRONMENT_LIMITS.variables} variables. Nothing stored.`,
-    );
-  }
-  if (Buffer.byteLength(JSON.stringify(variables)) > VERIFY_ENVIRONMENT_LIMITS.bytes) {
-    throw new VerifyError(
-      `The values take more than ${VERIFY_ENVIRONMENT_LIMITS.bytes / 1024} KB. Nothing stored.`,
-    );
-  }
   const { outcome } = await store.put(repo, environment, variables);
   const verb = { created: "Stored", updated: "Replaced", restored: "Restored and replaced" }[
     outcome

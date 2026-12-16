@@ -81,6 +81,7 @@ packages/roles/  agent roles: reviewer and reply-judge prompts, rule packs, untr
 packages/poster/  posts a run: one review, inline comments, check run, summary, labels
 packages/summary/ the PR summary comment and status label sync
 packages/verify-scenarios/ the verify-run scenario format: versioned schema and parser
+packages/verify-environments/ verify environments: the .env parser, limits and stores (CLI, dashboard)
 infra/cdk/       AWS CDK app
 infra/sandbox/   the sandbox image: pinned agent CLIs
 deploy/compose/  docker compose deployment for hosts other than AWS

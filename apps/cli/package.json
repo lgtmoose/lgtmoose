@@ -36,6 +36,7 @@
     "@lgtmoose/pipeline": "workspace:*",
     "@lgtmoose/poster": "workspace:*",
     "@lgtmoose/summary": "workspace:*",
+    "@lgtmoose/verify-environments": "workspace:*",
     "zod": "^4.6.7"
   },
   "devDependencies": {
