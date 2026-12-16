@@ -12,11 +12,16 @@ describe("the privacy notice's text (NIC-1697)", () => {
     expect(text).toContain("your email and name");
     expect(text).toContain("for 90 days");
     expect(text).toContain("for 13 months");
-    // Backups and a restore's copies outlive those periods (NIC-1742).
+    // Backups, a restore's copies, logs, a destroy's final snapshot and what it posts in Slack
+    // outlive those periods (NIC-1742, NIC-1784), some with no end (NIC-1783).
     expect(text).toContain(
-      "Backups, and the copies kept when the database is restored, can keep all of these longer.",
+      "Backups, logs, other copies, and messages and files I post in Slack can keep these longer, and some last until an operator deletes them.",
     );
     expect(text).toContain("ask a workspace admin");
+    // A forget doesn't reach those copies (NIC-1783).
+    expect(text).toContain(
+      "A delete doesn't reach those copies; the page below says which they are.",
+    );
     expect(text).toContain(`<${PRIVACY_PAGE_URL}|`);
     expect(PRIVACY_PAGE_URL).toBe("https://lgtmoose.dev/docs/coworker-privacy.md");
   });
