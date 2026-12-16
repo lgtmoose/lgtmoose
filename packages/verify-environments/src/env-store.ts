@@ -20,6 +20,7 @@ import {
   verifySecretFile,
 } from "@lgtmoose/config";
 import {
+  CLI_CREDENTIALS_HINT,
   DEFINITE_CLIENT_ERRORS,
   awsError,
   awsMessage,
@@ -139,8 +140,22 @@ export interface VerifySecretsSender {
   }>;
 }
 
-export function awsVerifyEnvStore(client: VerifySecretsSender, region: string): VerifyEnvStore {
-  const failed = (what: string, error: unknown) => awsError("Secrets Manager", region, what, error);
+export interface AwsVerifyEnvStoreOptions {
+  /**
+   * What an error adds when AWS found no usable credentials. Left out, the CLI's: sign in to AWS
+   * (`CLI_CREDENTIALS_HINT`). The dashboard has no one to sign in, so it passes its own.
+   */
+  credentialsHint?: string;
+}
+
+export function awsVerifyEnvStore(
+  client: VerifySecretsSender,
+  region: string,
+  options: AwsVerifyEnvStoreOptions = {},
+): VerifyEnvStore {
+  const hint = options.credentialsHint ?? CLI_CREDENTIALS_HINT;
+  const failed = (what: string, error: unknown) =>
+    awsError("Secrets Manager", region, what, error, hint);
   return {
     where: (repo, environment) =>
       `${SECRET_NAMES.verifyEnvironment(repo, environment)} (${region})`,
@@ -152,7 +167,7 @@ export function awsVerifyEnvStore(client: VerifySecretsSender, region: string): 
        * outright: otherwise they may have landed, and deleting would remove them.
        */
       const undoRestore = async (secret: string, putError: unknown): Promise<Error> => {
-        const reason = `AWS Secrets Manager (${region}) failed on storing ${secret}: ${awsMessage(putError)}`;
+        const reason = `AWS Secrets Manager (${region}) failed on storing ${secret}: ${awsMessage(putError, hint)}`;
         if (!DEFINITE_CLIENT_ERRORS.has(errorName(putError) ?? "")) {
           return new Error(
             `${reason} It was restored first, so it may hold its OLD values or the new ones. ` +
@@ -179,7 +194,7 @@ export function awsVerifyEnvStore(client: VerifySecretsSender, region: string): 
         } catch (deleteError) {
           return new Error(
             `${reason} It was restored first, and scheduling its deletion again failed too ` +
-              `(${awsReason(deleteError)}): it holds its OLD values. Run this again, or remove it.`,
+              `(${awsReason(deleteError, hint)}): it holds its OLD values. Run this again, or remove it.`,
             { cause: putError },
           );
         }

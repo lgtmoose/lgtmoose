@@ -3,7 +3,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ListInferenceProfilesCommand } from "@aws-sdk/client-bedrock";
 import type { S3Client } from "@aws-sdk/client-s3";
-import { FEEDBACK_REPORT_KEY, chainConfigEnv, parseDeployConfig } from "@lgtmoose/config";
+import {
+  FEEDBACK_REPORT_KEY,
+  VERIFY_RUNS_ENV,
+  chainConfigEnv,
+  parseDeployConfig,
+  verifyRunsEnv,
+} from "@lgtmoose/config";
 import type { PersonCredentialStore } from "@lgtmoose/person-credentials";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DashboardDeps } from "./dashboard.js";
@@ -62,6 +68,19 @@ describe("the dashboard's environment", () => {
         { providerId: "codex", harness: "codex", authMethods: ["chatgpt-login", "api-key"] },
       ],
     });
+  });
+
+  it("reads verify.repos from the repositories-only LGTMOOSE_VERIFY_RUNS, and none when it's unset", () => {
+    expect(readDashboardEnv(env)).toMatchObject({ verifyRepos: [] });
+    expect(
+      readDashboardEnv({
+        ...env,
+        [VERIFY_RUNS_ENV]: verifyRunsEnv({ repos: ["Acme/Web", "acme/api"], hosts: [] }),
+      }),
+    ).toMatchObject({ verifyRepos: ["acme/web", "acme/api"] });
+    expect(() => readDashboardEnv({ ...env, [VERIFY_RUNS_ENV]: "not a policy" })).toThrow(
+      /LGTMOOSE_VERIFY_RUNS must be/,
+    );
   });
 
   it("allows empty or omitted ALLOWED_ORGS when MULTI_TENANT is true, and requires it otherwise", () => {

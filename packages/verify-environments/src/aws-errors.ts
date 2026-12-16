@@ -42,23 +42,41 @@ const CREDENTIAL_ERRORS = new Set([
   "TokenRefreshRequired",
 ]);
 
+/**
+ * What a message adds when AWS found no usable credentials: the CLI's, which a person signed in
+ * to AWS can act on. The dashboard passes its own (`awsVerifyEnvStore`'s `credentialsHint`).
+ */
+export const CLI_CREDENTIALS_HINT =
+  "Sign in to AWS first (for example `aws sso login`), then try again.";
+
 /** Wraps an AWS SDK error with the service, region and resource. */
-export function awsError(service: string, region: string, what: string, error: unknown): Error {
-  return new Error(`AWS ${service} (${region}) failed on ${what}: ${awsMessage(error)}`, {
-    cause: error,
-  });
+export function awsError(
+  service: string,
+  region: string,
+  what: string,
+  error: unknown,
+  credentialsHint: string = CLI_CREDENTIALS_HINT,
+): Error {
+  return new Error(
+    `AWS ${service} (${region}) failed on ${what}: ${awsMessage(error, credentialsHint)}`,
+    { cause: error },
+  );
 }
 
-/** An AWS SDK error's message as one sentence, with a sign-in hint when it applies. */
-export function awsMessage(error: unknown): string {
-  const hint = CREDENTIAL_ERRORS.has(errorName(error) ?? "")
-    ? " Sign in to AWS first (for example `aws sso login`), then try again."
-    : "";
+/**
+ * An AWS SDK error's message as one sentence, with `credentialsHint` after it when AWS found no
+ * usable credentials. An empty hint adds nothing.
+ */
+export function awsMessage(error: unknown, credentialsHint: string = CLI_CREDENTIALS_HINT): string {
+  const hint =
+    CREDENTIAL_ERRORS.has(errorName(error) ?? "") && credentialsHint !== ""
+      ? ` ${credentialsHint}`
+      : "";
   const message = error instanceof Error ? error.message : String(error);
   return `${message.replace(/\.$/, "")}.${hint}`;
 }
 
 /** `awsMessage` without its final full stop, for putting in parentheses. */
-export function awsReason(error: unknown): string {
-  return awsMessage(error).replace(/\.$/, "");
+export function awsReason(error: unknown, credentialsHint: string = CLI_CREDENTIALS_HINT): string {
+  return awsMessage(error, credentialsHint).replace(/\.$/, "");
 }
