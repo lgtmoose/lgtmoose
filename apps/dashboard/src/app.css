@@ -2582,3 +2582,69 @@ td .badge {
   justify-content: space-between;
   gap: var(--space-3);
 }
+
+/* Verify environments in Settings (NIC-1875). */
+.verify-env-repo,
+.verify-env-row,
+.verify-env-names,
+.verify-env-form__mode {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.verify-env-repo .field {
+  flex: 1 1 14rem;
+  max-width: 24rem;
+}
+
+.verify-env-refused {
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.verify-env-names code {
+  font: 500 12.5px/18px var(--font-mono);
+}
+
+.verify-env-form__replace {
+  margin: 0;
+  max-width: 64ch;
+}
+
+.verify-env-form__mode {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.verify-env-form__mode legend {
+  padding: 0;
+  margin-bottom: var(--space-1);
+}
+
+.verify-env-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: 38rem;
+}
+
+.verify-env-row .field {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+
+.verify-env-form__dotenv {
+  width: 100%;
+  font: 500 12.5px/18px var(--font-mono);
+  resize: vertical;
+}
+
+.verify-env-form__hint {
+  margin: 0;
+  font-size: 13px;
+  max-width: 64ch;
+}

@@ -84,7 +84,15 @@ The **Settings** page lists the [runtime settings](commands.md#runtime-settings-
 
 ### Verify environments
 
-The dashboard API can set, list and remove a repository's [verify environments](verify.md#3-the-environment), as `lgtmoose verify env` does. There's no page for them yet. On AWS it works once the deployment is deployed with verify runs on: the dashboard's role may then write them but never read one (see [Security](verify.md#security)). With verify runs off, the API refuses every request.
+The dashboard can set, list and remove a repository's [verify environments](verify.md#3-the-environment), as `lgtmoose verify env` does: in the **Verify environments** section of the **Settings** page, or through its API. On AWS it works once the deployment is deployed with verify runs on: the dashboard's role may then write them but never read one (see [Security](verify.md#security)). With verify runs off, the API refuses every request.
+
+The section is shown to org owners. It offers the repositories you can see in the orgs you own (you can type another as `owner/repo`) and shows the first one's environments: a row for each, with its variables' names and when it last changed. It never shows a value, and can't: the API doesn't return them.
+
+- **Create or replace** an environment by its name (lowercase letters, digits and hyphens, starting with a letter, as for the CLI), with its variables typed one by one or a `.env` file pasted. Value fields are password fields the browser doesn't fill in, and the pasted file is masked. Saving replaces the whole environment: a variable you don't enter again is removed, and since values can't be shown, changing one value means entering all of them again. The page asks before it replaces an environment that exists. Once saved, every field is emptied; values are sent once with the `PUT` and never kept in the URL or the browser's storage. If the API refuses, its message shows under the form (it names a line or a rule, never a value) and what you typed stays, so you can fix it.
+- **Remove** asks first, then schedules the environment's deletion. Saving an environment with the same name within 7 days restores it, with the values you enter then.
+- Variables whose names start with `VERIFY_LOGIN_` are the ones scenarios can type to sign in ([Signing in](verify.md#signing-in)); the form says so.
+
+Where the API refuses, the section shows its message instead of the list and the form: a repository that isn't in `verify.repos` (or verify runs are off), a repository in an org you don't own, a multi-tenant deployment, or docker compose, where the message gives the CLI command to use.
 
 - `GET /api/verify/environments?repo=<owner>/<repo>` lists the repository's environments with their variables' names, read from each secret's tags. It never reads a value.
 - `PUT /api/verify/environments/<owner>/<repo>/<env>` with `{"variables": {"NAME": "value"}}`, or with `{"dotenv": "NAME=value\n…"}` (a `.env` file's text, read on the server as the CLI reads one), replaces the whole environment. The same limits apply: at most 100 variables and 32 KB. The answer gives the variables' names and whether the environment was created, updated or restored from a removal, never a value. An error names a line number or a variable's name, never a value.

@@ -457,9 +457,10 @@ function dashboardDeps(): Promise<DashboardDeps> {
       }),
       allowedOrgs: env.allowedOrgs,
       ...(env.multiTenant === true ? { multiTenant: true } : {}),
-      // Verify environments (NIC-1875): self-hosted only. Until the stack grants this role
-      // write, list and delete on `lgtmoose/verify/*` (never a read), and passes verify.repos,
-      // every request is refused.
+      // Verify environments (NIC-1875): self-hosted only. With verify runs on, the stack grants
+      // this role write, list and delete on `lgtmoose/verify/*`, never a read
+      // (`DashboardStack.grantVerifyEnvironmentWrites` in infra/cdk), and passes verify.repos;
+      // with them off, `verifyRepos` is empty and every request is refused.
       ...(env.multiTenant === true
         ? {}
         : {

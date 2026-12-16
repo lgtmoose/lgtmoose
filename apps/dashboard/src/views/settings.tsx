@@ -36,6 +36,11 @@ import {
 import { ToastProvider, useToast } from "../ui/toast.js";
 import { ByoKeysSection } from "./byo-keys.js";
 import { ORG_SETTINGS_TOC, OrgSettingsSections } from "./org-settings.js";
+import {
+  loadVerifyEnvironments,
+  VerifyEnvironmentsSection,
+  type VerifyEnvironmentsData,
+} from "./verify-environments.js";
 
 /**
  * Runtime settings (NIC-1408): the deploy file's values with owners' overrides on top. Everyone
@@ -63,11 +68,18 @@ export interface SettingsData {
   /** Owner-only Cloud Organization Settings (`NIC-1566`), loaded in Cloud mode. */
   org?: OrgSettingsState;
   orgError?: string;
+  /**
+   * Verify environments (NIC-1875), loaded for an owner: the repositories in orgs they own, and
+   * the first one's environments or the API's reason it won't manage them.
+   */
+  verify?: VerifyEnvironmentsData;
 }
 
 export async function loadSettings(options?: {
   byo?: boolean;
   org?: boolean;
+  /** The orgs the person owns, to load verify environments for; left out, they aren't loaded. */
+  verifyOwnerOrgs?: readonly string[];
 }): Promise<SettingsData> {
   const fetchByo = async (): Promise<{ byo?: ByoCredentialsState; byoError?: string }> => {
     if (options?.byo !== true) return {};
@@ -93,19 +105,25 @@ export async function loadSettings(options?: {
       return { orgError: errorText(error) };
     }
   };
+  const fetchVerify = async (): Promise<{ verify?: VerifyEnvironmentsData }> => {
+    const ownerOrgs = options?.verifyOwnerOrgs;
+    return ownerOrgs === undefined ? {} : { verify: await loadVerifyEnvironments(ownerOrgs) };
+  };
   try {
-    const [data, byoState, orgState] = await Promise.all([
+    const [data, byoState, orgState, verifyState] = await Promise.all([
       api<SettingsData>("/api/settings"),
       fetchByo(),
       fetchOrg(),
+      fetchVerify(),
     ]);
-    return { ...data, ...byoState, ...orgState };
+    return { ...data, ...byoState, ...orgState, ...verifyState };
   } catch (error) {
     if (!(error instanceof ApiError) || typeof error.body.error !== "string") throw error;
     const stored = Array.isArray(error.body.stored) ? error.body.stored : [];
-    const [byoState, orgState] = await Promise.all([
+    const [byoState, orgState, verifyState] = await Promise.all([
       fetchByo().catch(() => ({})),
       fetchOrg().catch(() => ({})),
+      fetchVerify().catch(() => ({})),
     ]);
     return {
       settings: [],
@@ -115,6 +133,7 @@ export async function loadSettings(options?: {
       },
       ...byoState,
       ...orgState,
+      ...verifyState,
     };
   }
 }
@@ -833,6 +852,7 @@ export function SettingsPage({
   byoError,
   org,
   orgError,
+  verify,
   owner,
   login,
   onByoAlerts,
@@ -849,6 +869,7 @@ export function SettingsPage({
   };
   const showByo = owner && (byo !== undefined || byoError !== undefined);
   const showOrg = owner && (org !== undefined || orgError !== undefined);
+  const showVerify = owner && verify !== undefined;
   const refreshRuntimeSettings = async (): Promise<void> => {
     try {
       const fresh = await api<SettingsData>("/api/settings");
@@ -889,6 +910,7 @@ export function SettingsPage({
             onTicketsChanged={refreshRuntimeSettings}
           />
         ) : undefined}
+        {showVerify ? <VerifyEnvironmentsSection {...verify} /> : undefined}
         {showByo ? (
           <ByoKeysSection initial={byo} loadError={byoError} onAlertsChanged={onByoAlerts} />
         ) : undefined}
@@ -906,7 +928,7 @@ export function SettingsPage({
         description="Runtime settings: the deploy file's values, with any overrides on top. A change applies to work that starts after it. Reset to file removes the override, so the deploy file's value applies again."
       />
       {owner ? undefined : OWNERS_ONLY}
-      {sections.length === 0 && !showByo && !showOrg ? (
+      {sections.length === 0 && !showByo && !showOrg && !showVerify ? (
         <EmptyState title="No runtime settings">This deployment has none to show.</EmptyState>
       ) : (
         <div className="settings-layout">
@@ -941,6 +963,19 @@ export function SettingsPage({
                 {section.title}
               </button>
             ))}
+            {showVerify ? (
+              <button
+                type="button"
+                className="settings-toc__link"
+                onClick={() =>
+                  document
+                    .getElementById("settings-verify-envs")
+                    ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                }
+              >
+                Verify environments
+              </button>
+            ) : undefined}
             {showByo ? (
               <button
                 type="button"
@@ -979,6 +1014,7 @@ export function SettingsPage({
                 />
               </Card>
             ))}
+            {showVerify ? <VerifyEnvironmentsSection {...verify} /> : undefined}
             {showByo ? (
               <ByoKeysSection initial={byo} loadError={byoError} onAlertsChanged={onByoAlerts} />
             ) : undefined}
