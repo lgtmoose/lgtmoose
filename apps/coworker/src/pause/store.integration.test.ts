@@ -41,9 +41,9 @@ describe.skipIf(adminUrl === undefined)("the kill switch on Postgres (NIC-1661)"
       expect(
         await pauseDatabase(
           { connectionString: url.toString() },
-          "restore:coworker-restore-2026-12-12-0930",
+          "coworker-restore-2026-12-12-0930",
         ),
-      ).toBe(true);
+      ).toBe("paused");
       expect(await pause.state()).toMatchObject({
         pausedBy: "restore:coworker-restore-2026-12-12-0930",
       });
@@ -61,8 +61,44 @@ describe.skipIf(adminUrl === undefined)("the kill switch on Postgres (NIC-1661)"
     const pause = createPauseSwitch(pool);
     try {
       expect(await pause.pause("U-admin")).toBe(true);
-      expect(await pauseDatabase({ connectionString: url.toString() }, "restore:x")).toBe(false);
+      expect(await pauseDatabase({ connectionString: url.toString() }, "coworker-x")).toBe("kept");
       expect(await pause.state()).toMatchObject({ pausedBy: "U-admin" });
+    } finally {
+      await pause.resume("U-admin");
+    }
+  });
+
+  it("doesn't pause again a database it already paused for that snapshot, as a rollback reaches it (NIC-1803)", async () => {
+    const url = new URL(adminUrl ?? "");
+    url.pathname = `/${database}`;
+    const connection = { connectionString: url.toString() };
+    const pause = createPauseSwitch(pool);
+    try {
+      expect(await pauseDatabase(connection, "coworker-rollback-a")).toBe("paused");
+      // An admin checks the restored database and resumes; a later deploy fails and rolls back
+      // onto it, sending the same snapshot again.
+      expect(await pause.resume("U-admin")).toBe(true);
+      expect(await pauseDatabase(connection, "coworker-rollback-a")).toBe("handled");
+      expect(await pause.state()).toBeUndefined();
+      // Another snapshot is a new restore.
+      expect(await pauseDatabase(connection, "coworker-rollback-b")).toBe("paused");
+      expect(await pause.state()).toMatchObject({ pausedBy: "restore:coworker-rollback-b" });
+    } finally {
+      await pause.resume("U-admin");
+    }
+  });
+
+  it("records the snapshot when it keeps an admin's pause, so a rollback leaves it too (NIC-1803)", async () => {
+    const url = new URL(adminUrl ?? "");
+    url.pathname = `/${database}`;
+    const connection = { connectionString: url.toString() };
+    const pause = createPauseSwitch(pool);
+    try {
+      expect(await pause.pause("U-admin")).toBe(true);
+      expect(await pauseDatabase(connection, "coworker-kept-a")).toBe("kept");
+      expect(await pause.resume("U-admin")).toBe(true);
+      expect(await pauseDatabase(connection, "coworker-kept-a")).toBe("handled");
+      expect(await pause.state()).toBeUndefined();
     } finally {
       await pause.resume("U-admin");
     }

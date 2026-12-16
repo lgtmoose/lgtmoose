@@ -15,6 +15,17 @@ export const pauses = pgTable("coworker_pauses", {
 });
 
 /**
+ * Each snapshot a restore deploy has paused this database for (NIC-1803), written with that pause.
+ * A database built from a snapshot holds no row for it, since the snapshot was taken before. The
+ * live database a rollback returns to holds one, so the rollback doesn't pause it again.
+ */
+export const restorePauses = pgTable("coworker_restore_pauses", {
+  /** The snapshot's identifier or ARN, as `restoreFromSnapshot` names it. */
+  snapshot: text().primaryKey(),
+  pausedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+});
+
+/**
  * What the coworker last saw of each channel it was asked in (NIC-1673): whether it was private,
  * and whether it is paused there. A channel it was asked in while private and on, and later finds
  * public, is paused, because answers there may have been written for the people who were in it.

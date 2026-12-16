@@ -14,7 +14,7 @@ import {
   DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS,
   DATABASE_QUERY_TIMEOUT_MS,
 } from "./deployed.js";
-import { createPauseSwitch, restorePausedBy } from "./pause/store.js";
+import { pauseForRestore, type RestorePauseResult } from "./pause/store.js";
 import { runMigrations } from "./queue/migrate.js";
 
 /** The bundler copies apps/coworker/migrations next to this handler. */
@@ -35,16 +35,24 @@ export interface MigrateDeps {
   migrate: typeof runMigrations;
   migrationsFolder: string;
   /**
-   * Pauses the whole coworker on this database, keeping an earlier pause (NIC-1739). Returns
-   * false when it was already paused.
+   * Pauses the whole coworker on this database for a restore from `snapshot`, keeping an earlier
+   * pause (NIC-1739), unless the database was already paused for that snapshot (NIC-1803).
    */
-  pause(connection: pg.ClientConfig, pausedBy: string): Promise<boolean>;
+  pause(connection: pg.ClientConfig, snapshot: string): Promise<RestorePauseResult>;
   /**
    * Posts `text` to `coworker.alertChannel` with the chat secret's bot token (NIC-1798), or only
    * logs it when the stack gives no channel. The handler logs a failure and goes on.
    */
   announce(text: string): Promise<void>;
 }
+
+/** The log line for each outcome of a restore's pause. */
+const RESTORE_PAUSE_LOG: Readonly<Record<RestorePauseResult, string>> = {
+  paused: "coworker: paused the database restored from a snapshot",
+  kept: "coworker: the database restored from a snapshot was already paused, by the snapshot or an earlier run; kept that pause (the admin page says whose)",
+  handled:
+    "coworker: this database was already paused for this snapshot, so it isn't a new restore (a rollback onto it, or a rerun); left its pause as it is",
+};
 
 /** How long the deploy waits for Slack to take the restore notice. */
 export const ANNOUNCE_TIMEOUT_MS = 5_000;
@@ -92,13 +100,14 @@ export async function announceToAlertChannel(
 }
 
 /**
- * Pauses the whole coworker on the database `connection` names, as `/coworker pause` does, and
- * keeps an earlier pause and who set it. Returns false when it was already paused.
+ * Pauses the whole coworker on the database `connection` names for a restore from `snapshot`, as
+ * `/coworker pause` does, and keeps an earlier pause and who set it (`pauseForRestore`). Leaves a
+ * database it already paused for that snapshot alone (NIC-1803).
  */
 export async function pauseDatabase(
   connection: pg.ClientConfig,
-  pausedBy: string,
-): Promise<boolean> {
+  snapshot: string,
+): Promise<RestorePauseResult> {
   // The same limits as the coworker's other pools (`openDatabase`), so a database that stalls
   // fails the deploy with an error, not the function's timeout.
   const pool = new pg.Pool({
@@ -112,7 +121,7 @@ export async function pauseDatabase(
   // An idle client that drops would otherwise crash the function after the pause is written.
   pool.on("error", (error) => console.warn("coworker: pause connection error", error.message));
   try {
-    return await createPauseSwitch(pool).pause(pausedBy);
+    return await pauseForRestore(pool, snapshot);
   } finally {
     await pool.end();
   }
@@ -145,9 +154,14 @@ const defaultDeps: MigrateDeps = {
  * usually none, and rows forgotten since. The pause is the same one `/coworker pause` sets, so an
  * admin lifts it with `/coworker resume`. When the deploy paused it, rather than keeping a pause
  * the database held, it says so in the alert channel (NIC-1798); a post that fails is logged and
- * the deploy goes on, since the pause is already written. A rollback deploys the earlier
- * properties again, so it also pauses the earlier, live database when those name a snapshot and
- * its endpoint differs from the failed deploy's.
+ * the deploy goes on, since the pause is already written.
+ *
+ * A rollback deploys the earlier properties again, so it reaches the earlier, live database when
+ * those name a snapshot and its endpoint differs from the failed deploy's. The properties alone
+ * can't tell that from a restore, so the database says: each pause is recorded with its snapshot,
+ * and a database already paused for the snapshot is left as it is, unpaused if an admin resumed
+ * it (NIC-1803). A database restored before that record existed has none, so a rollback onto it
+ * still pauses it.
  *
  * A Create counts as a new database, as it is on a first deploy or after the coworker's stack was
  * deleted, by `lgtmoose destroy` or by hand. Renaming or moving this resource also makes a
@@ -191,15 +205,10 @@ async function migrateOnDeploy(
     event.RequestType === "Create" ||
     event.OldResourceProperties.databaseEndpoint !== event.ResourceProperties.databaseEndpoint;
   if (typeof snapshot === "string" && snapshot !== "" && newDatabase) {
-    const paused = await deps.pause(connection, restorePausedBy(snapshot));
-    // Whether the deploy paused or kept a pause is recorded here; only a new pause is posted.
-    console.log(
-      paused
-        ? "coworker: paused the database restored from a snapshot"
-        : "coworker: the database restored from a snapshot was already paused, by the snapshot or an earlier run; kept that pause (the admin page says whose)",
-      { snapshot },
-    );
-    if (paused) {
+    const result = await deps.pause(connection, snapshot);
+    // What the deploy did is recorded here; only a new pause is posted.
+    console.log(RESTORE_PAUSE_LOG[result], { snapshot });
+    if (result === "paused") {
       try {
         await deps.announce(restorePauseText(snapshot));
       } catch (error) {
