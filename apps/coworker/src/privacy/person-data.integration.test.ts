@@ -77,8 +77,8 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     // The sealed bytes are never opened by an export or a forget.
     for (const source of ["wiki", "crm"]) {
       await pool.query(
-        "insert into coworker_source_grants (person_id, source, sealed) values ($1, $2, '\\x00')",
-        [person.id, source],
+        "insert into coworker_source_grants (person_id, source, slack_user_id, sealed) values ($1, $2, $3, '\\x00')",
+        [person.id, source, userId],
       );
     }
     return person;
@@ -166,6 +166,22 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       sourceSignInsDeleted: 2,
     });
     expect((await data.collect("U0DAN", "dan@example.com")).sourceSignIns).toEqual([]);
+  });
+
+  it("forgets the sign-ins a Slack account connected, with no person or run records to find them (NIC-1871)", async () => {
+    const data = createPersonData(pool);
+    const eve = await createPersonStore(pool).add({ email: "eve@example.com", name: "eve" });
+    await pool.query(
+      "insert into coworker_source_grants (person_id, source, slack_user_id, sealed) values ($1, 'crm', 'U0EVE', '\\x00')",
+      [eve.id],
+    );
+    // Slack no longer shows Eve's email, so the forget finds no person: the account finds the row.
+    expect((await data.collect("U0EVE", undefined)).sourceSignIns).toHaveLength(1);
+    await expect(data.forget("U0EVE", undefined)).resolves.toMatchObject({
+      personRemoved: false,
+      sourceSignInsDeleted: 1,
+    });
+    expect((await data.collect("U0EVE", "eve@example.com")).sourceSignIns).toEqual([]);
   });
 
   it("lists an admin's channel switches and pause, which forget leaves", async () => {

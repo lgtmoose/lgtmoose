@@ -36,7 +36,7 @@ const chatSecret = JSON.stringify({
 /** Ana's person id, and her sign-in to notion as the grant store keeps it (NIC-1871). */
 const anaPersonId = "6f1c2a3e-1b2c-4d5e-8f90-123456789abc";
 const grantKey = grantKeyFrom("g".repeat(64));
-const anaNotionGrant = sealGrant(grantKey, anaPersonId, "notion", {
+const anaNotionGrant = sealGrant(grantKey, anaPersonId, "notion", "https://mcp.notion.test/mcp", {
   accessToken: "at-ana",
   refreshToken: "rt-ana",
 });
@@ -90,6 +90,8 @@ function deps(
   const wakes: string[] = [];
   const exports: { queueUrl: string; body: string }[] = [];
   const queries: string[] = [];
+  /** Statements run on the pool itself, outside the queue's transaction. */
+  const statements: string[] = [];
   const all: ChatEndpointDeps = {
     env,
     readSecret: async (arn) => {
@@ -106,6 +108,7 @@ function deps(
         // The spend report's reads (`/coworker spend`, NIC-1633) and the admin page's days.
         query: async (text: string) => {
           if (pool.down) throw new Error("no database in this test");
+          statements.push(text.replace(/\s+/g, " ").trim());
           // The kill switch: a pause inserts the row, a resume finds it gone.
           if (text.includes("insert into coworker_pauses")) return { rows: [], rowCount: 1 };
           // The person list, for `/coworker connect` (NIC-1871).
@@ -155,7 +158,7 @@ function deps(
     },
     now: () => now,
   };
-  return { all, reads, wakes, exports, queries };
+  return { all, reads, wakes, exports, queries, statements };
 }
 
 describe("createChatHandler", () => {
@@ -206,6 +209,20 @@ describe("createChatHandler", () => {
     const { all, wakes, queries } = deps();
     const response = await createChatHandler(all)(request(mention, { key: "other" }));
     expect(response).toMatchObject({ statusCode: 401 });
+    expect(queries).toEqual([]);
+    expect(wakes).toEqual([]);
+  });
+
+  it("deletes the sign-ins of an account Slack says was deactivated, and queues nothing (NIC-1871)", async () => {
+    const { all, wakes, queries, statements } = deps();
+    const deactivated = {
+      type: "event_callback",
+      team_id: "T1",
+      event_id: "Ev9",
+      event: { type: "user_change", user: { id: "U0ANA", deleted: true } },
+    };
+    expect(await createChatHandler(all)(request(deactivated))).toMatchObject({ statusCode: 200 });
+    expect(statements).toContain("delete from coworker_source_grants where slack_user_id = $1");
     expect(queries).toEqual([]);
     expect(wakes).toEqual([]);
   });

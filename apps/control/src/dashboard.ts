@@ -83,6 +83,11 @@ import {
 import { handleByoCredentialsRoute, type ByoCredentialsService } from "./dashboard-byo.js";
 import { handleOnboardingRoute, type OnboardingService } from "./dashboard-onboarding.js";
 import { handleOrgSettingsRoute, type OrgSettingsService } from "./dashboard-org-settings.js";
+import {
+  handleVerifyEnvironmentsRequest,
+  isVerifyEnvironmentsRequest,
+  type VerifyEnvironmentsDeps,
+} from "./dashboard-verify-envs.js";
 
 /**
  * The dashboard API (NIC-840), behind the dashboard's CloudFront distribution at `/api/*`, so the
@@ -103,6 +108,8 @@ import { handleOrgSettingsRoute, type OrgSettingsService } from "./dashboard-org
  *   session or, for the CLI, a GitHub token (`dashboard-findings.ts`).
  * - **Runtime settings (NIC-1408):** the deploy file's values with owners' overrides on top
  *   (`dashboard-settings.ts`), with the session or, for the CLI, a GitHub token.
+ * - **Verify environments (NIC-1875):** set, listed by name and removed by an owner of a listed
+ *   repository's org, with the session only (`dashboard-verify-envs.ts`).
  * - **Learnings:** approving and rejecting go through `approveLearning` and `forgetLearning`, with
  *   the session's login as the actor. Their permission checks read what GitHub said about the
  *   person at sign-in (write access per repository, owner per org), never the App's key, so a
@@ -207,6 +214,11 @@ export interface DashboardDeps {
    * Left out, the file's values apply and the settings routes answer 404.
    */
   settings?: SettingsStore;
+  /**
+   * Verify environments (NIC-1875): the store, the record of changes and `verify.repos`. Left
+   * out (docker compose), the routes answer with the CLI's command instead.
+   */
+  verifyEnvironments?: VerifyEnvironmentsDeps;
   /** Async tenant JSON data and Business audit-log export service (`NIC-1558`). */
   exports?: TenantExportService;
   /** DSAR tenant deletion lifecycle & 5-store purge service (`NIC-1559`). */
@@ -1406,6 +1418,10 @@ export async function handleDashboardRequest(
   // Runtime settings (NIC-1408): read by members, changed by owners, as GitHub said at sign-in.
   if (isSettingsRequest(request)) {
     return handleSettingsRequest(deps, sessionAsker(session), "session", request);
+  }
+  // Verify environments (NIC-1875): owners of a listed repository's org, as GitHub said at sign-in.
+  if (isVerifyEnvironmentsRequest(request)) {
+    return handleVerifyEnvironmentsRequest(deps, session, request);
   }
   const action = request.method === "POST" ? LEARNING_ACTION.exec(request.path) : null;
   if (action?.[1] !== undefined && (action[2] === "approve" || action[2] === "reject")) {

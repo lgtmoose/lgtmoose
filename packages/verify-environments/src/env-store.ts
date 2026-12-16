@@ -15,11 +15,13 @@ import {
   VERIFY_ENVIRONMENT_KIND,
   VERIFY_ENVIRONMENT_NAME,
   VERIFY_ENVIRONMENT_TAGS,
+  VERIFY_LOGIN_PREFIX,
   parseVerifyEnvironmentValue,
   verifyEnvironmentPrefix,
   verifySecretFile,
 } from "@lgtmoose/config";
 import {
+  CLI_CREDENTIALS_HINT,
   DEFINITE_CLIENT_ERRORS,
   awsError,
   awsMessage,
@@ -32,7 +34,8 @@ import {
  * Where verify environments (NIC-1319) are stored: Secrets Manager in the deployment's region,
  * or docker compose's `secrets/verify/` directory. Only `lgtmoose verify env` writes them.
  * Listing shows names only: on AWS from tags, never reading a secret's value; under compose each
- * file is parsed and its values dropped at once, keeping only the names.
+ * file is parsed and its values dropped at once, keeping only the names. `loginNames` reads the
+ * same way.
  */
 
 /** A stored verify environment: its name and its variables' names, never their values. */
@@ -71,6 +74,12 @@ export interface VerifyEnvStore {
   /** A repository's environments, by name. */
   list(repo: string): Promise<StoredVerifyEnvironment[]>;
   /**
+   * One environment's variables whose names start with `VERIFY_LOGIN_PREFIX` (NIC-1874), by name
+   * only, as `list` reads names: what a scenario may type. Empty when it isn't stored, or is
+   * scheduled for deletion.
+   */
+  loginNames(repo: string, environment: string): Promise<string[]>;
+  /**
    * Files an interrupted `set` left behind (docker compose): they may hold values, so `list`
    * names them. Optional: AWS writes no such file.
    */
@@ -97,6 +106,11 @@ export function keysTag(keys: readonly string[]): string {
   return out;
 }
 
+/** The names a scenario may type (`fromEnv`, NIC-1874): those with the login prefix. */
+export function loginNamesOf(keys: readonly string[]): string[] {
+  return keys.filter((key) => key.startsWith(VERIFY_LOGIN_PREFIX));
+}
+
 export function verifyEnvironmentTags(
   repo: string,
   environment: string,
@@ -109,6 +123,8 @@ export function verifyEnvironmentTags(
     { Key: VERIFY_ENVIRONMENT_TAGS.environment, Value: environment },
     { Key: VERIFY_ENVIRONMENT_TAGS.keys, Value: keysTag(keys) },
     { Key: VERIFY_ENVIRONMENT_TAGS.keyCount, Value: String(keys.length) },
+    // Always written, empty when there are none: a later `set` replaces an earlier one's.
+    { Key: VERIFY_ENVIRONMENT_TAGS.loginKeys, Value: keysTag(loginNamesOf(keys)) },
   ];
 }
 
@@ -133,14 +149,30 @@ interface SecretListEntry {
 export interface VerifySecretsSender {
   send(command: Command): Promise<{
     SecretList?: SecretListEntry[] | undefined;
+    /** DescribeSecret's: the secret's tags. */
+    Tags?: SecretListEntry["Tags"];
     NextToken?: string | undefined;
     DeletionDate?: Date | undefined;
     DeletedDate?: Date | undefined;
   }>;
 }
 
-export function awsVerifyEnvStore(client: VerifySecretsSender, region: string): VerifyEnvStore {
-  const failed = (what: string, error: unknown) => awsError("Secrets Manager", region, what, error);
+export interface AwsVerifyEnvStoreOptions {
+  /**
+   * What an error adds when AWS found no usable credentials. Left out, the CLI's: sign in to AWS
+   * (`CLI_CREDENTIALS_HINT`). The dashboard has no one to sign in, so it passes its own.
+   */
+  credentialsHint?: string;
+}
+
+export function awsVerifyEnvStore(
+  client: VerifySecretsSender,
+  region: string,
+  options: AwsVerifyEnvStoreOptions = {},
+): VerifyEnvStore {
+  const hint = options.credentialsHint ?? CLI_CREDENTIALS_HINT;
+  const failed = (what: string, error: unknown) =>
+    awsError("Secrets Manager", region, what, error, hint);
   return {
     where: (repo, environment) =>
       `${SECRET_NAMES.verifyEnvironment(repo, environment)} (${region})`,
@@ -152,7 +184,7 @@ export function awsVerifyEnvStore(client: VerifySecretsSender, region: string): 
        * outright: otherwise they may have landed, and deleting would remove them.
        */
       const undoRestore = async (secret: string, putError: unknown): Promise<Error> => {
-        const reason = `AWS Secrets Manager (${region}) failed on storing ${secret}: ${awsMessage(putError)}`;
+        const reason = `AWS Secrets Manager (${region}) failed on storing ${secret}: ${awsMessage(putError, hint)}`;
         if (!DEFINITE_CLIENT_ERRORS.has(errorName(putError) ?? "")) {
           return new Error(
             `${reason} It was restored first, so it may hold its OLD values or the new ones. ` +
@@ -179,7 +211,7 @@ export function awsVerifyEnvStore(client: VerifySecretsSender, region: string): 
         } catch (deleteError) {
           return new Error(
             `${reason} It was restored first, and scheduling its deletion again failed too ` +
-              `(${awsReason(deleteError)}): it holds its OLD values. Run this again, or remove it.`,
+              `(${awsReason(deleteError, hint)}): it holds its OLD values. Run this again, or remove it.`,
             { cause: putError },
           );
         }
@@ -276,6 +308,24 @@ export function awsVerifyEnvStore(client: VerifySecretsSender, region: string): 
         token = reply.NextToken;
       } while (token !== undefined);
       return found.sort((a, b) => a.environment.localeCompare(b.environment));
+    },
+    async loginNames(repo, environment) {
+      const name = SECRET_NAMES.verifyEnvironment(repo, environment);
+      let reply;
+      try {
+        // DescribeSecret only: its tags. The value is never read.
+        reply = await client.send(new DescribeSecretCommand({ SecretId: name }));
+      } catch (error) {
+        if (errorName(error) === "ResourceNotFoundException") return [];
+        throw failed(`describing ${name}`, error);
+      }
+      if (reply.DeletedDate !== undefined) return [];
+      const tag = (key: string) => reply.Tags?.find((t) => t.Key === key)?.Value;
+      const split = (value: string) => value.split(" ").filter(Boolean);
+      const login = tag(VERIFY_ENVIRONMENT_TAGS.loginKeys);
+      // Stored before the login tag: the names tag, which may have been cut, filtered.
+      if (login === undefined) return loginNamesOf(split(tag(VERIFY_ENVIRONMENT_TAGS.keys) ?? ""));
+      return loginNamesOf(split(login));
     },
     async state(repo, environment) {
       const name = SECRET_NAMES.verifyEnvironment(repo, environment);
@@ -383,6 +433,17 @@ export function secretsDirVerifyEnvStore(dir: string): VerifyEnvStore {
         });
       }
       return found.sort((a, b) => a.environment.localeCompare(b.environment));
+    },
+    async loginNames(repo, environment) {
+      let text: string;
+      try {
+        text = await readFile(fileOf(repo, environment), "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+        throw error;
+      }
+      // As `list`: only the names are kept, the values dropped as soon as they're parsed.
+      return loginNamesOf(Object.keys(parseVerifyEnvironmentValue(text)));
     },
     async leftovers(repo) {
       // `put`'s temporary file, `<file>.<uuid>.tmp`, left when it was interrupted before rename.

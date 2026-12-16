@@ -442,6 +442,20 @@
       "when": 1797430575922,
       "tag": "0063_comment-reply-claims",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1797443378271,
+      "tag": "0064_verify-environment-events",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1797446052481,
+      "tag": "0065_verify-run-app",
+      "breakpoints": true
     }
   ]
 }

@@ -83,6 +83,9 @@ function deps(options: { admins?: string[]; fail?: boolean } = {}) {
       enqueue: async () => {
         throw new Error("a command never enqueues");
       },
+      deactivated: async () => {
+        throw new Error("a command never deletes sign-ins");
+      },
       spendReport: async () => {
         reads += 1;
         if (options.fail) throw new Error("no database in this test");

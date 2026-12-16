@@ -7,10 +7,24 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Each person's sign-in to each custom MCP source, on Postgres (NIC-1871). Grants are sealed with
- * `key` and bound to their person and source; only the tool gateway and the sign-in flow hold the
- * key. A grant that doesn't open is treated as missing, so the person is asked to connect again.
+ * `key` and bound to their person, their source and the source's MCP server URL in `servers`;
+ * only the tool gateway and the sign-in flow hold the key. A grant that doesn't open is treated as
+ * missing, so the person is asked to connect again. That includes every grant for a source whose
+ * URL has changed since it was stored, so a token issued for one server is never sent to another,
+ * and a source no longer in `servers`.
  */
-export function createGrantStore(pool: pg.Pool, key: Buffer) {
+export function createGrantStore(pool: pg.Pool, key: Buffer, servers: ReadonlyMap<string, URL>) {
+  /** The opened grant, or undefined when it doesn't open or its source has no server now. */
+  const open = (personId: string, source: string, sealed: Buffer): Grant | undefined => {
+    const server = servers.get(source);
+    return server === undefined ? undefined : openGrant(key, personId, source, server.href, sealed);
+  };
+  /** The sealed grant, for the source's server now. Throws for a source with no server. */
+  const seal = (personId: string, source: string, grant: Grant): Buffer => {
+    const server = servers.get(source);
+    if (server === undefined) throw new RangeError(`No custom source is named ${source}.`);
+    return sealGrant(key, personId, source, server.href, grant);
+  };
   return {
     /** This person's grant for this source, or undefined when they haven't connected it. */
     async get(personId: string, source: string): Promise<Grant | undefined> {
@@ -20,16 +34,22 @@ export function createGrantStore(pool: pg.Pool, key: Buffer) {
         [personId, source],
       );
       const row = result.rows[0];
-      return row === undefined ? undefined : openGrant(key, personId, source, row.sealed);
+      return row === undefined ? undefined : open(personId, source, row.sealed);
     },
 
-    /** Stores this person's grant for this source, replacing the one they had. */
-    async put(personId: string, source: string, grant: Grant): Promise<void> {
+    /**
+     * Stores this person's grant for this source, replacing the one they had. `slackUserId` is the
+     * Slack account that connected it: deactivating that account deletes it (`deleteSlackUserGrants`).
+     */
+    async put(personId: string, source: string, slackUserId: string, grant: Grant): Promise<void> {
       if (!UUID.test(personId)) throw new RangeError("Not a person id");
+      if (slackUserId === "") throw new RangeError("No Slack account");
       await pool.query(
-        `insert into coworker_source_grants (person_id, source, sealed) values ($1::uuid, $2, $3)
-         on conflict (person_id, source) do update set sealed = excluded.sealed, updated_at = now()`,
-        [personId, source, sealGrant(key, personId, source, grant)],
+        `insert into coworker_source_grants (person_id, source, slack_user_id, sealed)
+         values ($1::uuid, $2, $3, $4)
+         on conflict (person_id, source) do update
+           set slack_user_id = excluded.slack_user_id, sealed = excluded.sealed, updated_at = now()`,
+        [personId, source, slackUserId, seal(personId, source, grant)],
       );
     },
 
@@ -46,12 +66,12 @@ export function createGrantStore(pool: pg.Pool, key: Buffer) {
       );
       const row = read.rows[0];
       if (row === undefined) return false;
-      const stored = openGrant(key, personId, source, row.sealed);
+      const stored = open(personId, source, row.sealed);
       if (stored === undefined || !sameGrant(stored, before)) return false;
       const result = await pool.query(
         `update coworker_source_grants set sealed = $3, updated_at = now()
          where person_id = $1::uuid and source = $2 and sealed = $4`,
-        [personId, source, sealGrant(key, personId, source, after), row.sealed],
+        [personId, source, seal(personId, source, after), row.sealed],
       );
       return result.rowCount === 1;
     },
@@ -59,7 +79,7 @@ export function createGrantStore(pool: pg.Pool, key: Buffer) {
     /**
      * Deletes this person's grant for this source and returns it, so it can be revoked at the
      * source. `removed` is false when they had none; `grant` is undefined when the stored one
-     * didn't open.
+     * didn't open, as for a source whose URL has changed, which must not be sent its tokens.
      */
     async take(
       personId: string,
@@ -75,7 +95,7 @@ export function createGrantStore(pool: pg.Pool, key: Buffer) {
       );
       const row = result.rows[0];
       if (row === undefined) return { removed: false };
-      return { removed: true, grant: openGrant(key, personId, source, row.sealed) };
+      return { removed: true, grant: open(personId, source, row.sealed) };
     },
 
     /** The sources this person has connected, by name. */
@@ -91,6 +111,19 @@ export function createGrantStore(pool: pg.Pool, key: Buffer) {
 }
 
 export type GrantStore = ReturnType<typeof createGrantStore>;
+
+/**
+ * Deletes every sign-in this Slack account connected, as when Slack says it was deactivated
+ * (NIC-1504, NIC-1871), and returns how many. Needs no grant key: nothing is opened, and the
+ * sources aren't told.
+ */
+export async function deleteSlackUserGrants(pool: pg.Pool, slackUserId: string): Promise<number> {
+  if (slackUserId === "") return 0;
+  const result = await pool.query("delete from coworker_source_grants where slack_user_id = $1", [
+    slackUserId,
+  ]);
+  return result.rowCount ?? 0;
+}
 
 function sameGrant(a: Grant, b: Grant): boolean {
   return (

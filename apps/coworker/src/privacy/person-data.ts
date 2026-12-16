@@ -125,8 +125,9 @@ export function createPersonData(pool: pg.Pool): PersonData {
         ),
         pool.query<{ source: string; updated_at: Date }>(
           `select source, updated_at from coworker_source_grants
-           where person_id::text = any($1::text[]) order by source, person_id`,
-          [ids],
+           where person_id::text = any($1::text[]) or slack_user_id = $2
+           order by source, person_id`,
+          [ids, userId],
         ),
       ]);
       const paused = pause.rows[0];
@@ -181,10 +182,11 @@ export function createPersonData(pool: pg.Pool): PersonData {
           [userId],
         );
         // Deleted here, not only by the people-list entry's cascade, so a sign-in under a person id
-        // found only through run records goes too, and the admin is told how many.
+        // found only through run records goes too, and one this Slack account connected, and the
+        // admin is told how many.
         const signIns = await client.query(
-          "delete from coworker_source_grants where person_id::text = any($1::text[])",
-          [ids],
+          "delete from coworker_source_grants where person_id::text = any($1::text[]) or slack_user_id = $2",
+          [ids, userId],
         );
         const removed =
           person === undefined

@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
+import type { Principal } from "../contracts/index.js";
+import type { HttpConnectionOptions } from "../gateway/index.js";
+import { personalSources } from "../gateway/index.js";
 import { freshGrants, unconnectedSources, type FreshGrantDeps } from "./fresh.js";
 import { SourceAuthError, type SourceClient } from "./oauth.js";
 import type { Grant } from "./seal.js";
@@ -126,10 +129,10 @@ describe("freshGrants (NIC-1871)", () => {
     await expect(grants.get("p-ana", "crm")).rejects.toThrow("database down");
   });
 
-  it("returns a grant with no refresh token as it is, and a missing one as missing", async () => {
-    const lasting: Grant = { accessToken: "at-1", expiresAt: grant("x", -5).expiresAt };
-    const { grants, refreshes } = setup(lasting, async () => grant("at-2", 60));
-    await expect(grants.get("p-ana", "crm")).resolves.toEqual(lasting);
+  it("returns an unexpired grant with no refresh token as it is, and a missing one as missing", async () => {
+    const held: Grant = { accessToken: "at-1", expiresAt: grant("x", 0.5).expiresAt };
+    const { grants, refreshes } = setup(held, async () => grant("at-2", 60));
+    await expect(grants.get("p-ana", "crm")).resolves.toEqual(held);
     await expect(grants.get("p-ben", "crm")).resolves.toBeUndefined();
     expect(refreshes).toEqual([]);
   });
@@ -154,6 +157,79 @@ describe("freshGrants (NIC-1871)", () => {
     });
     expect(setupResult.store.get("p-ana/crm")?.accessToken).toBe("at-reconnected");
     expect(setupResult.puts).toEqual([]);
+  });
+});
+
+/** Ana's grant with no refresh token, which expires in `minutes`, or never when that is unset. */
+function lasting(token: string, minutes?: number): Grant {
+  return {
+    accessToken: token,
+    ...(minutes === undefined
+      ? {}
+      : { expiresAt: new Date(now.getTime() + minutes * 60_000).toISOString() }),
+  };
+}
+
+describe("a grant with no refresh token (NIC-1879)", () => {
+  const noRefresh = async (): Promise<Grant> => {
+    throw new Error("nothing to refresh");
+  };
+
+  it("counts one whose access token has expired as not connected, keeping it", async () => {
+    const held = lasting("at-1", -5);
+    const { grants, store, puts, refreshes } = setup(held, noRefresh);
+    await expect(grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    expect(refreshes).toEqual([]);
+    expect(puts).toEqual([]);
+    expect(store.get("p-ana/crm")).toBe(held);
+  });
+
+  it("counts one expiring this instant, or with an expiry it can't read, as not connected", async () => {
+    await expect(setup(lasting("at-1", 0), noRefresh).grants.get("p-ana", "crm")).resolves.toBe(
+      undefined,
+    );
+    const odd = { accessToken: "at-1", expiresAt: "soon" };
+    await expect(setup(odd, noRefresh).grants.get("p-ana", "crm")).resolves.toBeUndefined();
+  });
+
+  it("uses one that hasn't expired, or has no expiry, as it is", async () => {
+    await expect(
+      setup(lasting("at-1", 0.5), noRefresh).grants.get("p-ana", "crm"),
+    ).resolves.toMatchObject({ accessToken: "at-1" });
+    await expect(
+      setup(lasting("at-1"), noRefresh).grants.get("p-ana", "crm"),
+    ).resolves.toMatchObject({ accessToken: "at-1" });
+  });
+
+  it("doesn't use an expired one stored while a refresh ran", async () => {
+    const { grants, store } = setup(grant("at-1", 0.5), async () => {
+      store.set("p-ana/crm", lasting("at-new", -1));
+      throw new SourceAuthError("refused");
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await expect(grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("tells the person to connect again, and offers them none of the source's tools", async () => {
+    const { grants } = setup(lasting("at-1", -5), noRefresh);
+    expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual(["crm"]);
+
+    const connections: HttpConnectionOptions[] = [];
+    const [crm] = personalSources([{ name: "crm", url }], grants, async (options) => {
+      connections.push(options);
+      throw new Error("nothing may reach the source");
+    });
+    const ana: Principal = {
+      personId: "p-ana",
+      chat: { platform: "slack", workspaceId: "T1", userId: "U-ana" },
+    };
+    await expect(crm?.listTools(ana)).resolves.toEqual([]);
+    await expect(crm?.call(ana, "find", {})).rejects.toMatchObject({ name: "NotConnectedError" });
+    expect(connections).toEqual([]);
   });
 });
 

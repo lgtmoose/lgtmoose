@@ -313,7 +313,7 @@ async function afterSource(request: AdminRequest, deps: ConnectDeps): Promise<Ad
     return failed(`${label} refused the sign-in, so nothing was connected.`, clear);
   }
   try {
-    await deps.grants.put(target.personId, target.source, grant);
+    await deps.grants.put(target.personId, target.source, target.slackUserId, grant);
   } catch (error) {
     console.error(`coworker: couldn't store a grant for ${target.source}`, errorText(error));
     return page(

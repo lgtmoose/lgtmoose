@@ -61,6 +61,11 @@ export {
   type SettingChanger,
   type StoredSetting,
 } from "./settings.js";
+export {
+  postgresVerifyEnvironmentEvents,
+  type PostgresVerifyEnvironmentEvents,
+  type VerifyEnvironmentEvent,
+} from "./verify-environment-events.js";
 export { TENANT_SETTING, assertTenantId, isTenantId, withTenant } from "./tenant.js";
 export {
   ACTIVE_TENANT_STATUSES,

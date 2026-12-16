@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   PLANNED_SCENARIO_LIMITS,
-  PLANNER_SCENARIO_FORMAT_VERSION,
   parseScenarioDocument,
   plannedScenariosSchema,
+  plannerScenarioFormatVersion,
   screenPlannedScenarios,
 } from "./index.js";
 
@@ -113,21 +113,61 @@ describe("screenPlannedScenarios (NIC-1322)", () => {
     expect(none.notes).toHaveLength(1);
   });
 
-  it("drops a scenario that fills from the environment: the planner can't name a variable yet", () => {
-    const login = {
-      ...cart,
-      id: "log-in",
-      steps: [
-        { action: "navigate", url: "/login" },
-        { action: "fill", target: { label: "Password" }, fromEnv: "VERIFY_LOGIN_PASSWORD" },
-      ],
-    };
+  const login = {
+    ...cart,
+    id: "log-in",
+    steps: [
+      { action: "navigate", url: "/login" },
+      { action: "fill", target: { label: "Email" }, fromEnv: "VERIFY_LOGIN_EMAIL" },
+      { action: "fill", target: { label: "Password" }, fromEnv: "VERIFY_LOGIN_PASSWORD" },
+    ],
+  };
+
+  it("without sign-in names, writes version 1 and drops a scenario that fills from the environment", () => {
     const screened = screenPlannedScenarios({ scenarios: [planned(login), planned(cart)] });
-    expect(PLANNER_SCENARIO_FORMAT_VERSION).toBe(1);
+    expect(plannerScenarioFormatVersion()).toBe(1);
+    expect(screenPlannedScenarios({ scenarios: [planned(login)] }, { loginNames: [] })).toEqual(
+      screenPlannedScenarios({ scenarios: [planned(login)] }),
+    );
     expect(screened.document).toEqual({ version: 1, scenarios: [cart] });
     expect(screened.notes).toEqual([
-      'Dropped scenario 1: it doesn\'t match the scenario schema: steps[1].value: Invalid input; steps[1]: unknown field "fromEnv"',
+      'Dropped scenario 1: it doesn\'t match the scenario schema: steps[1].value: Invalid input; steps[1]: unknown field "fromEnv"; steps[2].value: Invalid input; steps[2]: unknown field "fromEnv"',
     ]);
+    expect(plannedScenariosSchema.parse(screened)).toEqual(screened);
+  });
+
+  it("with sign-in names (NIC-1874), writes version 2 and keeps a fill from one of them", () => {
+    const loginNames = ["VERIFY_LOGIN_EMAIL", "VERIFY_LOGIN_PASSWORD"];
+    expect(plannerScenarioFormatVersion(loginNames)).toBe(2);
+    const screened = screenPlannedScenarios(
+      { scenarios: [planned(login), planned(cart)] },
+      { loginNames },
+    );
+    expect(screened.notes).toEqual([]);
+    expect(screened.document).toEqual({ version: 2, scenarios: [login, cart] });
+    expect(parseScenarioDocument(screened.document).ok).toBe(true);
+    expect(plannedScenariosSchema.parse(screened)).toEqual(screened);
+  });
+
+  it("drops a scenario that fills from a name it wasn't given, without quoting the name", () => {
+    const invented = {
+      ...login,
+      id: "invented",
+      steps: [
+        { action: "navigate", url: "/login" },
+        { action: "fill", target: { label: "Token" }, fromEnv: "VERIFY_LOGIN_ADMIN_TOKEN" },
+      ],
+    };
+    const screened = screenPlannedScenarios(
+      { scenarios: [planned(invented), planned(login), planned(cart)] },
+      { loginNames: ["VERIFY_LOGIN_EMAIL"] },
+    );
+    expect(screened.document).toEqual({ version: 2, scenarios: [cart] });
+    expect(screened.notes).toEqual([
+      "Dropped scenario 1: step 2 fills from a variable that isn't one of the environment's sign-in variables.",
+      "Dropped scenario 2: step 3 fills from a variable that isn't one of the environment's sign-in variables.",
+    ]);
+    expect(screened.notes.join("\n")).not.toMatch(/ADMIN_TOKEN|PASSWORD/);
     expect(plannedScenariosSchema.parse(screened)).toEqual(screened);
   });
 

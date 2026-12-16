@@ -15,7 +15,8 @@ import {
 } from "@lgtmoose/pipeline";
 import { buildVerifyPlanPrompt, readConventionFilesAt, type PlannedTicket } from "@lgtmoose/roles";
 import { inline, renderVerifyPlan } from "@lgtmoose/summary";
-import type { PlannedScenarios } from "@lgtmoose/verify-scenarios";
+import { awsVerifyEnvStore, type VerifySecretsSender } from "@lgtmoose/verify-environments";
+import { VERIFY_LOGIN_NAME, type PlannedScenarios } from "@lgtmoose/verify-scenarios";
 import { z } from "zod";
 import type { ArtifactStore } from "./ports.js";
 
@@ -32,8 +33,11 @@ import type { ArtifactStore } from "./ports.js";
  *   deployment lets run verify runs (`verify.repos`, NIC-1356), the planner also writes
  *   scenarios for verify runs from that plan (NIC-1322). The sandbox screens them
  *   (`screenPlannedScenarios`): one that fails the scenario schema or the caps is dropped with a
- *   note and never run. With `verify.apps` (NIC-1873), the prompt lists each app's name and globs,
- *   and the planner writes scenarios for each app the pull request changes, screened per app.
+ *   note and never run. The planner is told the names of the environment's sign-in variables
+ *   (`VERIFY_LOGIN_*`, NIC-1874), read from the secret's tags, never a value, and a scenario that
+ *   fills from any other name is dropped. With `verify.apps` (NIC-1873), the prompt lists each
+ *   app's name and globs, with no sign-in names yet, and the planner writes scenarios for each app
+ *   the pull request changes, screened per app.
  * - **Post** (`verifyPlanFor`) reads the plan, keeps the first one made at this head for every
  *   later run there, and hands it to `finishReview` for the summary. Nothing in the decision
  *   reads it. The scenarios, checked again, are kept with that plan for the head's verify runs:
@@ -125,11 +129,15 @@ function appsOf(verify: VerifyRunsBlock): { name: string; paths: string[] }[] | 
   return verify.apps.map((app) => ({ name: app.name, paths: [...app.paths] }));
 }
 
-/** What the planner's prompt asks for scenarios: none, one app's, or each listed app's. */
-function scenariosAsked(verify: VerifyRunsBlock | undefined) {
+/**
+ * What the planner's prompt asks for scenarios: none, one app's (with its sign-in names, when
+ * there are any), or each listed app's, without sign-in names for now.
+ */
+function scenariosAsked(verify: VerifyRunsBlock | undefined, loginNames: readonly string[]) {
   if (!asksForScenarios(verify)) return {};
   const apps = appsOf(verify);
-  return apps === undefined ? { scenarios: true } : { scenarios: true, apps };
+  if (apps !== undefined) return { scenarios: true, apps };
+  return loginNames.length > 0 ? { scenarios: true, loginNames } : { scenarios: true };
 }
 
 /**
@@ -145,6 +153,7 @@ export async function verifyPlanPrompt(
     config: Pick<PreparedReview["config"], "conventions" | "verify">;
   },
   tickets?: readonly PlannedTicket[],
+  loginNames: readonly string[] = [],
 ): Promise<string> {
   const conventions = await readConventionFilesAt(repo, prepared.pr.baseSha, {
     globs: prepared.config.conventions,
@@ -158,8 +167,46 @@ export async function verifyPlanPrompt(
     conventions: conventions.files,
     ...(tickets === undefined || tickets.length === 0 ? {} : { tickets }),
     // Read at the base, so a pull request can't ask for scenarios by editing its own config.
-    ...scenariosAsked(prepared.config.verify),
+    ...scenariosAsked(prepared.config.verify, loginNames),
   });
+}
+
+/**
+ * The sign-in variables' names in a verify environment (NIC-1874), from Secrets Manager: its
+ * tags, read with DescribeSecret (`VerifyEnvStore.loginNames`). Never GetSecretValue: the plan
+ * path never holds a value.
+ */
+export function secretsManagerLoginNames(
+  client: VerifySecretsSender,
+  region: string,
+): (repo: string, environment: string) => Promise<string[]> {
+  const store = awsVerifyEnvStore(client, region);
+  return (repo, environment) => store.loginNames(repo, environment);
+}
+
+/**
+ * The names the planner is given: the environment's sign-in variables that a scenario's `fill`
+ * may type (`VERIFY_LOGIN_NAME`), once each, in order, or none when they can't be read. The plan
+ * is advice: a failed read never fails the run.
+ */
+async function plannerLoginNames(
+  deps: {
+    log(message: string, fields?: Record<string, unknown>): void;
+    verifyLoginNames?: (repo: string, environment: string) => Promise<readonly string[]>;
+  },
+  repo: string,
+  environment: string,
+): Promise<string[]> {
+  if (deps.verifyLoginNames === undefined) return [];
+  try {
+    const names = await deps.verifyLoginNames(repo, environment);
+    return [...new Set(names.filter((name) => VERIFY_LOGIN_NAME.test(name)))];
+  } catch (error) {
+    deps.log("verification plan: the environment's sign-in names couldn't be read", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return [];
+  }
 }
 
 /**
@@ -167,10 +214,16 @@ export async function verifyPlanPrompt(
  * an earlier run made one, else a planner batch (index and prompt), unless `answersOnly`: a run
  * that only answers replies reuses a plan and never makes one. The planner is asked for
  * scenarios only when `verifyRuns`, the deployment's policy, lists the repository (NIC-1356):
- * with verify runs off, or the repository not listed, the base's `verify:` block is ignored.
+ * with verify runs off, or the repository not listed, the base's `verify:` block is ignored. With
+ * scenarios, the planner is given the names of the block's environment's sign-in variables
+ * (`verifyLoginNames`, NIC-1874), and the batch carries them for screening.
  */
 export async function prepareVerifyPlan(
-  deps: { store: ArtifactStore; log(message: string, fields?: Record<string, unknown>): void },
+  deps: {
+    store: ArtifactStore;
+    log(message: string, fields?: Record<string, unknown>): void;
+    verifyLoginNames?: (repo: string, environment: string) => Promise<readonly string[]>;
+  },
   repo: Repo,
   prepared: PreparedReview,
   options: {
@@ -179,7 +232,10 @@ export async function prepareVerifyPlan(
     tickets?: readonly PlannedTicket[];
     verifyRuns?: VerifyRunsPolicy;
   },
-): Promise<{ job?: VerifyPlanJob; batch?: { index: number; prompt: string } }> {
+): Promise<{
+  job?: VerifyPlanJob;
+  batch?: { index: number; prompt: string; loginNames?: string[] };
+}> {
   if (!prepared.config.verify_plan.enabled) return {};
   const { target, pr } = prepared;
   const key = headKeys(`${target.owner}/${target.repo}`, target.number, pr.headSha).verifyPlan;
@@ -193,8 +249,16 @@ export async function prepareVerifyPlan(
   const listed = runs !== undefined && verifyRunsAllowRepo(runs, `${target.owner}/${target.repo}`);
   const { conventions, verify } = prepared.config;
   const config = { conventions, ...(listed && verify !== undefined ? { verify } : {}) };
-  const prompt = await verifyPlanPrompt(repo, { ...prepared, config }, options.tickets);
-  return { job: { index: options.index }, batch: { index: options.index, prompt } };
+  // A single-app block's environment only: with `verify.apps` (NIC-1873) nothing is read.
+  const loginNames =
+    config.verify === undefined || usesVerifyApps(config.verify)
+      ? []
+      : await plannerLoginNames(deps, `${target.owner}/${target.repo}`, config.verify.environment);
+  const prompt = await verifyPlanPrompt(repo, { ...prepared, config }, options.tickets, loginNames);
+  return {
+    job: { index: options.index },
+    batch: { index: options.index, prompt, ...(loginNames.length === 0 ? {} : { loginNames }) },
+  };
 }
 
 /**

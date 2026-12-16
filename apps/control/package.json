@@ -58,6 +58,7 @@
     "@lgtmoose/roles": "workspace:*",
     "@lgtmoose/summary": "workspace:*",
     "@lgtmoose/tickets": "workspace:*",
+    "@lgtmoose/verify-environments": "workspace:*",
     "@lgtmoose/verify-scenarios": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "pg": "^8.23.1",

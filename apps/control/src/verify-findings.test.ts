@@ -17,6 +17,7 @@ import { drizzleFindingStore } from "./aws.js";
 import { drizzleConversationStore } from "./conversation-aws.js";
 import {
   recordVerifyFindings,
+  verifyFingerprint,
   verifyOutcome,
   type OpenVerifyFinding,
   type VerifyFinding,
@@ -155,10 +156,30 @@ describe("verifyOutcome", () => {
     expect(outcome.failed.map((finding) => finding.scenarioId)).toEqual(["checkout"]);
     expect(outcome.passed.size).toBe(0);
   });
+
+  it("keys and titles a finding by the run's app, and the single app as before (NIC-1873)", () => {
+    const [single] = verifyOutcome(read([failed("checkout")])).failed as [VerifyFinding];
+    expect(single.fingerprint).toBe("verify:checkout");
+    expect(single.title).toBe("Verify scenario failed: Scenario checkout");
+    expect(single.body).toMatch(/^Verify scenario `checkout` failed\.\n/);
+    const [web] = verifyOutcome(read([failed("checkout")]), "web").failed as [VerifyFinding];
+    expect(web.fingerprint).toBe("verify:web:checkout");
+    expect(web.title).toBe("Verify scenario failed in web: Scenario checkout");
+    expect(web.body).toMatch(/^Verify scenario `checkout` failed in app `web`\.\n/);
+    expect(verifyFingerprint("", "checkout")).toBe("verify:checkout");
+    expect(verifyFingerprint("api", "checkout")).toBe("verify:api:checkout");
+  });
 });
 
 describe("recordVerifyFindings with a fake store", () => {
-  const RUN = { id: "run-2", repo: "acme/web", prNumber: 4, headSha: LATER, blocking: false };
+  const RUN = {
+    id: "run-2",
+    repo: "acme/web",
+    prNumber: 4,
+    headSha: LATER,
+    app: "",
+    blocking: false,
+  };
 
   function fake(open: OpenVerifyFinding[] | undefined) {
     const calls: unknown[] = [];
@@ -184,11 +205,11 @@ describe("recordVerifyFindings with a fake store", () => {
 
   it("closes only findings an earlier run raised whose scenario ID this run passed", async () => {
     const { store, calls } = fake([
-      { id: "f-login", scenarioId: "login", verifyRunId: "run-1" },
-      { id: "f-cart", scenarioId: "cart", verifyRunId: "run-1" },
+      { id: "f-login", scenarioId: "login", fingerprint: "verify:login", verifyRunId: "run-1" },
+      { id: "f-cart", scenarioId: "cart", fingerprint: "verify:cart", verifyRunId: "run-1" },
       // Raised by this same run: never closed by it.
-      { id: "f-same", scenarioId: "search", verifyRunId: "run-2" },
-      { id: "f-gone", scenarioId: "renamed", verifyRunId: null },
+      { id: "f-same", scenarioId: "search", fingerprint: "verify:search", verifyRunId: "run-2" },
+      { id: "f-gone", scenarioId: "renamed", fingerprint: "verify:renamed", verifyRunId: null },
     ]);
     await recordVerifyFindings(
       { verifyFindings: store, log: () => undefined },
@@ -198,6 +219,23 @@ describe("recordVerifyFindings with a fake store", () => {
     expect(calls).toEqual([
       ["raise", "pr-1", "run-2", LATER, ["cart"], "should_fix"],
       ["close", ["f-login"], LATER],
+    ]);
+  });
+
+  it("closes only the same app's findings when a run of one app passes (NIC-1873)", async () => {
+    const { store, calls } = fake([
+      { id: "f-single", scenarioId: "login", fingerprint: "verify:login", verifyRunId: "run-1" },
+      { id: "f-api", scenarioId: "login", fingerprint: "verify:api:login", verifyRunId: "run-1" },
+      { id: "f-web", scenarioId: "login", fingerprint: "verify:web:login", verifyRunId: "run-1" },
+    ]);
+    await recordVerifyFindings(
+      { verifyFindings: store, log: () => undefined },
+      { ...RUN, app: "web" },
+      read([passed("login")]),
+    );
+    expect(calls).toEqual([
+      ["raise", "pr-1", "run-2", LATER, [], "should_fix"],
+      ["close", ["f-web"], LATER],
     ]);
   });
 
@@ -262,7 +300,7 @@ describe("verify findings in Postgres", () => {
     pullId = pull?.id ?? "";
   });
 
-  async function verifyRun(headSha: string, blocking = false) {
+  async function verifyRun(headSha: string, blocking = false, app = "") {
     const [row] = await db
       .insert(verifyRuns)
       .values({
@@ -274,12 +312,13 @@ describe("verify findings in Postgres", () => {
         requestedBy: "maint",
         requestKey: `k-${Math.random()}`,
         environment: "staging",
+        app,
         setup: {},
         blocking,
         status: "running",
       })
       .returning({ id: verifyRuns.id });
-    return { id: row?.id ?? "", repo: "acme/web", prNumber: 4, headSha, blocking };
+    return { id: row?.id ?? "", repo: "acme/web", prNumber: 4, headSha, app, blocking };
   }
 
   const rows = () =>
@@ -420,6 +459,57 @@ describe("verify findings in Postgres", () => {
     await recordVerifyFindings(deps, await verifyRun(LATER, true), read([passed("checkout")]));
     await recordVerifyFindings(deps, await verifyRun(LATER), read([failed("login")]));
     expect(await tracked.openVerifyBlocking?.(pullId)).toBe(0);
+  });
+
+  it("keeps each app's findings apart: a pass in one app never closes another's (NIC-1873)", async () => {
+    const tracked = drizzleFindingStore(db);
+    await recordVerifyFindings(
+      deps,
+      await verifyRun(HEAD, true, "web"),
+      read([failed("checkout")]),
+    );
+    await recordVerifyFindings(
+      deps,
+      await verifyRun(HEAD, true, "api"),
+      read([failed("checkout")]),
+    );
+    await recordVerifyFindings(deps, await verifyRun(HEAD, true), read([failed("checkout")]));
+    const keyed = async () =>
+      (await rows())
+        .map((row) => [row.fingerprint, row.status, row.title])
+        .sort(([a], [b]) => String(a).localeCompare(String(b)));
+    expect(await keyed()).toEqual([
+      ["verify:api:checkout", "open", "Verify scenario failed in api: Scenario checkout"],
+      ["verify:checkout", "open", "Verify scenario failed: Scenario checkout"],
+      ["verify:web:checkout", "open", "Verify scenario failed in web: Scenario checkout"],
+    ]);
+    // The decision counts every app's open blocking findings.
+    expect(await tracked.openVerifyBlocking?.(pullId)).toBe(3);
+    // A pass in web closes web's only; a fail in api leaves web's closed and doesn't touch it.
+    await recordVerifyFindings(
+      deps,
+      await verifyRun(LATER, true, "web"),
+      read([passed("checkout")]),
+    );
+    await recordVerifyFindings(
+      deps,
+      await verifyRun(LATER, true, "api"),
+      read([failed("checkout")]),
+    );
+    expect((await keyed()).map(([key, status]) => [key, status])).toEqual([
+      ["verify:api:checkout", "open"],
+      ["verify:checkout", "open"],
+      ["verify:web:checkout", "fixed"],
+    ]);
+    expect(await tracked.openVerifyBlocking?.(pullId)).toBe(2);
+    // The single app's pass closes the single app's only.
+    await recordVerifyFindings(deps, await verifyRun(LATER, true), read([passed("checkout")]));
+    expect((await keyed()).map(([key, status]) => [key, status])).toEqual([
+      ["verify:api:checkout", "open"],
+      ["verify:checkout", "fixed"],
+      ["verify:web:checkout", "fixed"],
+    ]);
+    expect(await tracked.openVerifyBlocking?.(pullId)).toBe(1);
   });
 
   it("records a completed run's findings when it finishes, settles the run, and posts once", async () => {

@@ -11,6 +11,12 @@ export interface SlackHandlerDeps {
    * It must return within Slack's three seconds.
    */
   readonly enqueue: (job: TurnJob, eventId: string) => Promise<void>;
+  /**
+   * Deletes what the coworker keeps for a Slack account that was deactivated: its sign-ins to
+   * custom sources (NIC-1504, NIC-1871). It must return within Slack's three seconds, and do
+   * nothing more when called again for the same account.
+   */
+  readonly deactivated: (userId: string) => Promise<void>;
 }
 
 export interface SlackResponse {
@@ -23,8 +29,9 @@ export interface SlackResponse {
 /**
  * The Slack Events API endpoint (NIC-1418): verify, then enqueue or answer, then acknowledge. A
  * request that fails verification gets 401 and nothing else happens. A retry of an event is
- * enqueued again; the queue drops it by its event id. If `enqueue` fails, the error is thrown: the
- * caller answers with a server error, and Slack retries the event.
+ * enqueued again; the queue drops it by its event id. An account Slack says was deactivated has
+ * its sign-ins deleted (`deactivated`). If `enqueue` or `deactivated` fails, the error is thrown:
+ * the caller answers with a server error, and Slack retries the event.
  */
 export async function handleSlackEvents(
   request: SignedRequest,
@@ -40,6 +47,9 @@ export async function handleSlackEvents(
       return { status: 200, body: action.challenge };
     case "turn":
       await deps.enqueue(action.job, action.eventId);
+      return { status: 200, body: "" };
+    case "deactivated":
+      await deps.deactivated(action.userId);
       return { status: 200, body: "" };
     case "ignore":
       return { status: 200, body: "" };

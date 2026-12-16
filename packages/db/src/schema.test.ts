@@ -113,6 +113,7 @@ describe("migrations", () => {
       "tenant_repositories",
       "tenant_ticket_credentials",
       "tenants",
+      "verify_environment_events",
       "verify_runs",
     ]);
   });
@@ -180,6 +181,7 @@ describe("schema", () => {
       "tenant_pool_sub_usage",
       "tenant_repositories",
       "tenant_ticket_credentials",
+      "verify_environment_events",
       "verify_runs",
     ]);
 
@@ -489,6 +491,38 @@ describe("schema", () => {
     expect(open[0]?.source).toBe("self");
   });
 
+  it("keeps one verify run per request and app, and defaults the app to the single one (NIC-1873)", async () => {
+    const run = {
+      repo: "lgtmoose/apps",
+      prNumber: 9,
+      headSha: "abc",
+      baseRef: "main",
+      configSha: "def",
+      requestedBy: "someone",
+      requestKey: "req-apps",
+      environment: "staging",
+      setup: {},
+      blocking: false,
+      status: "queued" as const,
+    };
+    const [single] = await db.insert(verifyRuns).values(run).returning();
+    expect(single?.app).toBe("");
+    await expectDbError(db.insert(verifyRuns).values(run), /verify_runs_request_idx/);
+    await db.insert(verifyRuns).values([
+      { ...run, app: "web" },
+      { ...run, app: "api" },
+    ]);
+    await expectDbError(
+      db.insert(verifyRuns).values({ ...run, app: "web" }),
+      /verify_runs_request_idx/,
+    );
+    const apps = await db
+      .select({ app: verifyRuns.app })
+      .from(verifyRuns)
+      .where(eq(verifyRuns.requestKey, "req-apps"));
+    expect(apps.map((row) => row.app).sort()).toEqual(["", "api", "web"]);
+  });
+
   it("stores GitHub comment IDs above 2^31", async () => {
     const [pr] = await db
       .insert(pullRequests)
@@ -553,7 +587,7 @@ describe("schema", () => {
     );
   });
 
-  it("enables and forces tenant_isolation RLS across all 37 tenant-owned tables only", async () => {
+  it("enables and forces tenant_isolation RLS across all 38 tenant-owned tables only", async () => {
     const rlsTables = await client.query<{
       relname: string;
       relrowsecurity: boolean;
@@ -605,6 +639,7 @@ describe("schema", () => {
       "tenant_pool_sub_usage",
       "tenant_repositories",
       "tenant_ticket_credentials",
+      "verify_environment_events",
       "verify_runs",
     ]);
 
@@ -616,7 +651,7 @@ describe("schema", () => {
     const policies = await client.query<{ tablename: string; policyname: string }>(
       `select tablename, policyname from pg_policies where schemaname = 'public' order by tablename`,
     );
-    expect(policies.rows).toHaveLength(37);
+    expect(policies.rows).toHaveLength(38);
     expect(policies.rows.every((row) => row.policyname === "tenant_isolation")).toBe(true);
 
     const unset = await client.query<{ id: string | null }>(

@@ -2033,13 +2033,14 @@ export async function keepExistingTests(plan: VerifyPlan, dir: string): Promise<
  * `buildVerifyPlanPrompt`), on the fast tier, in the checkout at head (`cwd`). A test it names
  * that isn't a file there is dropped (`keepExistingTests`). Scenarios for verify runs it wrote
  * with the plan (NIC-1322) are screened (`screenPlannedScenarios`), for each app on their own with
- * `verify.apps` (NIC-1873): one that fails the scenario schema or the caps is dropped with a note,
- * never run. A failed run is an outcome with `error`,
+ * `verify.apps` (NIC-1873): one that fails the scenario schema or the caps, or fills from a
+ * variable not in `job.loginNames` (NIC-1874), is dropped with a note, never run. Each app's are
+ * screened without sign-in names, in scenario format 1. A failed run is an outcome with `error`,
  * never a throw.
  */
 export async function runVerifyPlan(
   harness: Harness,
-  job: { index: number; prompt: string },
+  job: { index: number; prompt: string; loginNames?: readonly string[] },
   options: Omit<RunBatchOptions, "system">,
 ): Promise<VerifyPlanOutcome> {
   try {
@@ -2058,7 +2059,9 @@ export async function runVerifyPlan(
     return {
       index: job.index,
       plan: await keepExistingTests(plan, options.cwd),
-      ...(written === undefined ? {} : { scenarios: screenPlannedScenarios(written) }),
+      ...(written === undefined
+        ? {}
+        : { scenarios: screenPlannedScenarios(written, { loginNames: job.loginNames ?? [] }) }),
       ...(scenariosByApp === undefined ? {} : { scenariosByApp }),
       transcriptKeys: result.transcriptKeys ?? [result.transcriptKey],
       ...(result.usage === undefined ? {} : { usage: result.usage }),

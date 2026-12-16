@@ -21,15 +21,26 @@ function callback(event: Record<string, unknown>, eventId = "Ev1") {
 
 const mention = { type: "app_mention", channel: "C1", user: "U1", ts: "1700000000.000200" };
 
-function deps() {
+/** A Slack account change, as Slack sends it when an account is deactivated (`deleted`). */
+function userChange(deleted: boolean, id = "U0ANA") {
+  return callback({ type: "user_change", user: { id, deleted, profile: { real_name: "Ana" } } });
+}
+
+function deps(options: { failDeactivated?: boolean } = {}) {
   const enqueued: { job: TurnJob; eventId: string }[] = [];
+  const deactivated: string[] = [];
   return {
     enqueued,
+    deactivated,
     deps: {
       signingSecret: secret,
       now: () => now,
       enqueue: async (job: TurnJob, eventId: string) => {
         enqueued.push({ job, eventId });
+      },
+      deactivated: async (userId: string) => {
+        if (options.failDeactivated === true) throw new Error("no database in this test");
+        deactivated.push(userId);
       },
     },
   };
@@ -128,6 +139,18 @@ describe("readSlackEvent", () => {
     }
     expect(readSlackEvent("{not json", now)).toEqual({ kind: "ignore" });
   });
+
+  it("reads an account Slack marks deleted as deactivated, and ignores any other change (NIC-1871)", () => {
+    expect(readSlackEvent(JSON.stringify(userChange(true)), now)).toEqual({
+      kind: "deactivated",
+      userId: "U0ANA",
+    });
+    expect(readSlackEvent(JSON.stringify(userChange(false)), now)).toEqual({ kind: "ignore" });
+    const unmarked = callback({ type: "user_change", user: { id: "U0ANA" } });
+    expect(readSlackEvent(JSON.stringify(unmarked), now)).toEqual({ kind: "ignore" });
+    const noId = callback({ type: "user_change", user: { deleted: true } });
+    expect(readSlackEvent(JSON.stringify(noId), now)).toEqual({ kind: "ignore" });
+  });
 });
 
 describe("handleSlackEvents", () => {
@@ -156,6 +179,29 @@ describe("handleSlackEvents", () => {
     expect((await handleSlackEvents(forged, d)).status).toBe(401);
     expect((await handleSlackEvents(old, d)).status).toBe(401);
     expect(enqueued).toEqual([]);
+  });
+
+  it("deletes a deactivated account's sign-ins, and enqueues nothing (NIC-1871)", async () => {
+    const { enqueued, deactivated, deps: d } = deps();
+    expect(await handleSlackEvents(signed(userChange(true)), d)).toEqual({ status: 200, body: "" });
+    expect(await handleSlackEvents(signed(userChange(false, "U0BEN")), d)).toEqual({
+      status: 200,
+      body: "",
+    });
+    expect(deactivated).toEqual(["U0ANA"]);
+    expect(enqueued).toEqual([]);
+  });
+
+  it("deletes nothing for a deactivation it can't verify", async () => {
+    const { deactivated, deps: d } = deps();
+    const forged = { ...signed(userChange(true)), signature: "v0=00" };
+    expect((await handleSlackEvents(forged, d)).status).toBe(401);
+    expect(deactivated).toEqual([]);
+  });
+
+  it("throws when the sign-ins can't be deleted, so Slack sends the event again", async () => {
+    const { deps: d } = deps({ failDeactivated: true });
+    await expect(handleSlackEvents(signed(userChange(true)), d)).rejects.toThrow();
   });
 
   it("passes a retried event to the queue under the same event id, for it to drop", async () => {

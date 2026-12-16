@@ -198,10 +198,11 @@ export function composeWorker(
       throw new RangeError("custom sources need a grant key");
     }
     // A grant about to expire is refreshed with the client the connect pages registered.
+    const servers = new Map(settings.personalSources.map((source) => [source.name, source.url]));
     grants = freshGrants({
-      grants: createGrantStore(pool, settings.grantKey),
+      grants: createGrantStore(pool, settings.grantKey, servers),
       clients: createSourceClientStore(pool, settings.grantKey),
-      servers: new Map(settings.personalSources.map((source) => [source.name, source.url])),
+      servers,
       refresh: (client, grant, at) => refreshGrant(client, grant, at),
       now: () => new Date((overrides.now ?? Date.now)()),
     });

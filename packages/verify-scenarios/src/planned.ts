@@ -1,11 +1,13 @@
 import { z } from "zod";
 import { parseScenario } from "./parse.js";
 import {
+  SCENARIO_FORMAT_VERSION,
   ScenarioDocumentSchema,
-  ScenarioSchemaV1,
+  scenarioSchemaFor,
   scenarioText,
+  type Scenario,
   type ScenarioDocument,
-  type ScenarioV1,
+  type ScenarioFormatVersion,
 } from "./schema.js";
 
 /**
@@ -25,13 +27,21 @@ export const PLANNED_SCENARIO_LIMITS = {
 } as const;
 
 /**
- * The scenario format version the planner writes, and its screening parses: version 1, so a
- * planner's `fill` can't name a variable (`fromEnv`) yet. A scenario that does is dropped.
+ * The scenario format version the planner writes, and its screening parses, given the sign-in
+ * variables' names the run's environment has (NIC-1874): the current version, whose `fill` may
+ * type one of them (`fromEnv`), when there are any; else version 1, which has no `fromEnv`, so
+ * nothing changes for an environment without them.
  */
-export const PLANNER_SCENARIO_FORMAT_VERSION = 1;
+export function plannerScenarioFormatVersion(
+  loginNames: readonly string[] = [],
+): ScenarioFormatVersion {
+  return loginNames.length > 0 ? SCENARIO_FORMAT_VERSION : 1;
+}
 
-/** The scenario schema the planner's prompt shows, of `PLANNER_SCENARIO_FORMAT_VERSION`. */
-export const plannerScenarioSchema = ScenarioSchemaV1;
+/** The scenario schema the planner's prompt shows, of `plannerScenarioFormatVersion`. */
+export function plannerScenarioSchema(loginNames: readonly string[] = []) {
+  return scenarioSchemaFor(plannerScenarioFormatVersion(loginNames));
+}
 
 /** At most this many characters of one scenario's parse errors go in its note. */
 const MAX_NOTE = 1000;
@@ -82,10 +92,15 @@ const reasonSchema = scenarioText(PLANNED_SCENARIO_LIMITS.reason);
 
 /**
  * Keeps the planner's scenarios that pass the scenario schema and the planner's caps, and notes
- * each one it drops and why. Scenarios over the cap are dropped too. Pure: the model's text is
- * never run, and a note quotes none of it beyond the parser's own sanitised errors.
+ * each one it drops and why. Scenarios over the cap are dropped too, and so is one whose `fill`
+ * types a variable (`fromEnv`) that isn't in `loginNames`, the names the planner was given
+ * (NIC-1874). Pure: the model's text is never run, and a note quotes none of it beyond the
+ * parser's own sanitised errors.
  */
-export function screenPlannedScenarios(raw: unknown): PlannedScenarios {
+export function screenPlannedScenarios(
+  raw: unknown,
+  options: { loginNames?: readonly string[] } = {},
+): PlannedScenarios {
   const envelope = z.strictObject({ scenarios: z.array(z.unknown()) }).safeParse(raw);
   if (!envelope.success) {
     return {
@@ -93,12 +108,14 @@ export function screenPlannedScenarios(raw: unknown): PlannedScenarios {
       notes: ["Dropped the planner's scenarios: they weren't a list of { reason, scenario }."],
     };
   }
-  const kept: ScenarioV1[] = [];
+  const loginNames = options.loginNames ?? [];
+  const version = plannerScenarioFormatVersion(loginNames);
+  const kept: Scenario[] = [];
   const reasons: Record<string, string> = {};
   const notes: string[] = [];
   const items = envelope.data.scenarios;
   items.slice(0, PLANNED_SCENARIO_LIMITS.scenarios).forEach((item, index) => {
-    const screened = screenOne(item, kept);
+    const screened = screenOne(item, kept, version, loginNames);
     if (typeof screened === "string") {
       notes.push(clip(`Dropped scenario ${index + 1}: ${screened}`));
       return;
@@ -112,15 +129,18 @@ export function screenPlannedScenarios(raw: unknown): PlannedScenarios {
     );
   }
   if (kept.length === 0) return { reasons, notes };
-  const document: ScenarioDocument = { version: PLANNER_SCENARIO_FORMAT_VERSION, scenarios: kept };
+  // Each one was parsed at `version`: a version 1 document's have no `fromEnv`.
+  const document = { version, scenarios: kept } as ScenarioDocument;
   return { document, reasons, notes };
 }
 
 /** Why one item is dropped, or the scenario and the reason that are kept. */
 function screenOne(
   item: unknown,
-  kept: readonly ScenarioV1[],
-): string | { scenario: ScenarioV1; reason: string } {
+  kept: readonly Scenario[],
+  version: ScenarioFormatVersion,
+  loginNames: readonly string[],
+): string | { scenario: Scenario; reason: string } {
   if (typeof item !== "object" || item === null || Array.isArray(item)) {
     return "it isn't an object with a reason and a scenario.";
   }
@@ -130,8 +150,16 @@ function screenOne(
   if (!parsedReason.success) {
     return `its reason must be plain text of 1 to ${PLANNED_SCENARIO_LIMITS.reason} characters.`;
   }
-  const parsed = parseScenario(scenario, { version: PLANNER_SCENARIO_FORMAT_VERSION });
+  const parsed = parseScenario(scenario, { version });
   if (!parsed.ok) return `it doesn't match the scenario schema: ${parsed.errors.join("; ")}`;
+  // The name is the model's: the note never quotes it.
+  const unknown = parsed.value.steps.findIndex(
+    (step) =>
+      step.action === "fill" && step.fromEnv !== undefined && !loginNames.includes(step.fromEnv),
+  );
+  if (unknown !== -1) {
+    return `step ${unknown + 1} fills from a variable that isn't one of the environment's sign-in variables.`;
+  }
   if (parsed.value.steps.length > PLANNED_SCENARIO_LIMITS.steps) {
     return `it has more than ${PLANNED_SCENARIO_LIMITS.steps} steps.`;
   }

@@ -2719,6 +2719,7 @@ async function prepareRun(
         prompt: keptPlan.prompt,
         role: "plan",
         tier: VERIFY_PLANNER_TIER,
+        ...(keptPlan.loginNames === undefined ? {} : { loginNames: keptPlan.loginNames }),
         ...batchModel(settings),
         timeoutMs: Math.min(settings.batchTimeoutMs, VERIFY_PLAN_TIMEOUT_MS),
       });

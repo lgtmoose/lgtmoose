@@ -4,6 +4,7 @@ import { grantKeyFrom, MIN_GRANT_SECRET_CHARS } from "./key.js";
 import { GRANT_KEY_BYTES, openGrant, sealGrant } from "./seal.js";
 
 const SECRET = "a".repeat(64);
+const SERVER = "https://mcp.example.test/mcp";
 
 describe("grantKeyFrom", () => {
   it("gives the same key for the same secret, and another for another", () => {
@@ -14,9 +15,11 @@ describe("grantKeyFrom", () => {
 
   it("makes grants sealed under another secret fail to open", () => {
     const person = "6f1f8f5e-3a52-4d0e-9b8e-6f0a8b7c1d2e";
-    const sealed = sealGrant(grantKeyFrom(SECRET), person, "acme", { accessToken: "t" });
-    expect(openGrant(grantKeyFrom(SECRET), person, "acme", sealed)).toEqual({ accessToken: "t" });
-    expect(openGrant(grantKeyFrom("b".repeat(64)), person, "acme", sealed)).toBeUndefined();
+    const sealed = sealGrant(grantKeyFrom(SECRET), person, "acme", SERVER, { accessToken: "t" });
+    expect(openGrant(grantKeyFrom(SECRET), person, "acme", SERVER, sealed)).toEqual({
+      accessToken: "t",
+    });
+    expect(openGrant(grantKeyFrom("b".repeat(64)), person, "acme", SERVER, sealed)).toBeUndefined();
   });
 
   it("refuses a secret too short to be the generated one, without quoting it", () => {

@@ -66,6 +66,11 @@ export interface VerifyRunRecord {
   /** The comment's ID, or `review-<id>`: a redelivery records nothing new. */
   requestKey: string;
   environment: string;
+  /**
+   * The app in `verify.apps` the run is for (NIC-1873): one request records a run per app. ""
+   * for a single-app `verify:` block.
+   */
+  app: string;
   setup: VerifyRunSetup;
   blocking: boolean;
   status: "queued" | "blocked";
@@ -262,6 +267,8 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
     requestedBy: request.requester,
     requestKey: request.requestKey,
     environment: block.environment,
+    // The single app: runs per app in `verify.apps` aren't started yet (NIC-1873).
+    app: "",
     setup: verifyRunSetup(block),
     blocking: block.blocking,
     ...(start === undefined

@@ -98,6 +98,7 @@ import { assumeTenantRole, s3ArtifactStore } from "./s3-store.js";
 import { drizzleChecksWaits } from "./dispatch-aws.js";
 import { drizzleNamedCheckStore } from "./named-checks-aws.js";
 import { drizzleVerifyFindingStore, drizzleVerifyRunStore } from "./verify-runs-aws.js";
+import { secretsManagerLoginNames } from "./verify-plan.js";
 
 export { s3ArtifactStore };
 
@@ -1667,6 +1668,11 @@ export async function awsControlDeps(
       // `lgtmoose verify env set` stores a string; anything else isn't an environment.
       return SecretString ?? "";
     },
+    // The planner's sign-in names (NIC-1874): the secret's tags, never its value.
+    verifyLoginNames: secretsManagerLoginNames(
+      secrets,
+      process.env.AWS_REGION ?? "the deployment's region",
+    ),
     // The access gate describes people's secrets, never reads them.
     authorCredentials: awsAuthorCredentials((command) => secrets.send(command)),
     ...(options.dashboardOriginParameter === undefined

@@ -20,9 +20,13 @@ function bindingBytes(binding: string): Buffer {
   return Buffer.from(binding, "utf8");
 }
 
-/** What a person's grant for a source is bound to. A person id is a uuid, so never `client`. */
-function grantBinding(personId: string, source: string): string {
-  return `${personId}\n${source}`;
+/**
+ * What a person's grant for a source is bound to: the person, the source's name and its MCP
+ * server's URL, so a grant for one server never opens for a source pointed at another. A person
+ * id is a uuid, so never `client`.
+ */
+function grantBinding(personId: string, source: string, serverUrl: string): string {
+  return `${personId}\n${source}\n${serverUrl}`;
 }
 
 function checkKey(key: Buffer): void {
@@ -64,9 +68,15 @@ export function openValue(key: Buffer, binding: string, sealed: Buffer): unknown
   }
 }
 
-/** Seals a grant, bound to the person and the source. */
-export function sealGrant(key: Buffer, personId: string, source: string, grant: Grant): Buffer {
-  return sealValue(key, grantBinding(personId, source), grant);
+/** Seals a grant, bound to the person, the source and the source's server URL. */
+export function sealGrant(
+  key: Buffer,
+  personId: string,
+  source: string,
+  serverUrl: string,
+  grant: Grant,
+): Buffer {
+  return sealValue(key, grantBinding(personId, source, serverUrl), grant);
 }
 
 /**
@@ -76,9 +86,10 @@ export function openGrant(
   key: Buffer,
   personId: string,
   source: string,
+  serverUrl: string,
   sealed: Buffer,
 ): Grant | undefined {
-  return asGrant(openValue(key, grantBinding(personId, source), sealed));
+  return asGrant(openValue(key, grantBinding(personId, source, serverUrl), sealed));
 }
 
 function asGrant(value: unknown): Grant | undefined {
