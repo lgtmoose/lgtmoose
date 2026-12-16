@@ -8,8 +8,8 @@
 //   into /work/run.
 // - setup (the base image) runs the script with /bin/sh, its output in the task's log, and
 //   writes its exit status beside it (`VERIFY_SETUP_COMMAND` in infra/cdk).
-// - carrier (this image) starts once setup has stopped, so its presigned PUT never exists while
-//   setup's code runs. It packs /work/checkout and /work/home and uploads them (`SETUP_EXIT`).
+// - carrier (this image) starts once setup has stopped, so no process holds its presigned PUT
+//   while setup's code runs (the PUT is signed before the task starts and given only to it). It packs /work/checkout and /work/home and uploads them (`SETUP_EXIT`).
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 

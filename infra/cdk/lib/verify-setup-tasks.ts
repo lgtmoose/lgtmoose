@@ -91,7 +91,8 @@ export interface VerifySetupTasksProps {
  *   Its home and caches are under /work. It gets no URL and no environment value; its output
  *   goes to the task's log.
  * - **carrier** (the runner image, essential) starts once setup has stopped, so its presigned
- *   PUT never exists beside setup's code. It packs the checkout and home from /work (read-only
+ *   PUT (signed before the task starts, given only to it) is never in a process beside setup's
+ *   code. It packs the checkout and home from /work (read-only
  *   to it) and uploads them. Its end ends the task.
  *
  * The task has no task role: no container gets AWS credentials. Its own execution role pulls the
