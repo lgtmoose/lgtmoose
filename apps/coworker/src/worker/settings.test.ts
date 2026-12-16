@@ -1,6 +1,7 @@
 import pg from "pg";
 import { afterAll, describe, expect, it } from "vitest";
 
+import { grantKeyFrom } from "../grants/index.js";
 import { composeWorker, readWorkerSettings, SYSTEM_PROMPT } from "./index.js";
 
 const model = {
@@ -100,6 +101,52 @@ describe("readWorkerSettings", () => {
     } catch (error) {
       expect(String(error)).toBe("Error: the coworker's chat secret is not JSON");
     }
+  });
+
+  describe("custom sources (NIC-1871)", () => {
+    const acme = { name: "acme", url: "https://mcp.acme.example/mcp", auth: "per-person" };
+    const custom = { ...config, sources: [...config.sources, acme] };
+    const grantSecret = "g".repeat(64);
+    // `null` reads without a grant key secret.
+    const readCustom = (s: unknown = secret, grant: string | null = grantSecret) =>
+      readWorkerSettings(
+        JSON.stringify(custom),
+        JSON.stringify(s),
+        "eu-west-1",
+        grant ?? undefined,
+      );
+
+    it("reads a custom source per person, with no token, and the grant key from its secret", () => {
+      const settings = readCustom();
+      expect(settings.sources.map((source) => source.name)).toEqual(["github"]);
+      expect(settings.personalSources).toEqual([
+        { name: "acme", url: new URL("https://mcp.acme.example/mcp") },
+      ]);
+      expect(settings.grantKey?.equals(grantKeyFrom(grantSecret))).toBe(true);
+    });
+
+    it("never uses a team token from the secret for a custom source", () => {
+      const settings = readCustom({ ...secret, sources: { ...secret.sources, acme: "shared" } });
+      expect(settings.sources.map((source) => source.name)).toEqual(["github"]);
+      expect(JSON.stringify(settings.personalSources)).not.toContain("shared");
+    });
+
+    it("refuses a custom source without the grant key secret", () => {
+      expect(() => readCustom(secret, null)).toThrow("no grant key secret");
+    });
+
+    it("needs no grant key secret without custom sources", () => {
+      expect(read().grantKey).toBeUndefined();
+      expect(read().personalSources).toEqual([]);
+    });
+
+    it("makes settings composeWorker accepts, and composeWorker refuses them without a key", () => {
+      const settings = readCustom();
+      expect(composeWorker(pool, settings).drive.leaseMs).toBe(60_000);
+      expect(() => composeWorker(pool, { ...settings, grantKey: undefined })).toThrow(
+        "custom sources need a grant key",
+      );
+    });
   });
 
   it("makes settings composeWorker accepts", () => {

@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { coworkerSchema, type CoworkerConfig } from "@lgtmoose/config";
 
+import { grantKeyFrom } from "../grants/index.js";
 import type { ModelProvider } from "../model/index.js";
+import type { PersonalSourceConfig, TeamSourceConfig } from "../gateway/index.js";
 import type { WorkerSettings } from "./compose.js";
 
 /**
@@ -53,14 +55,18 @@ const FIXED = {
  * The worker's settings (NIC-1419, NIC-1423) from the deploy config's `coworker` section, as JSON,
  * and the chat secret, as JSON. `region` is the worker's AWS region, for Bedrock.
  *
+ * `grantSecret` is the grant key secret's value (`grantKeyFrom`), which seals each person's
+ * sign-ins to custom sources (NIC-1871).
+ *
  * Throws when the config is invalid or has no model, when the secret is invalid, when the model
- * runs on the team's key and the secret has none, or when a source has no token in the secret.
- * Nothing secret is put in an error.
+ * runs on the team's key and the secret has none, when a team source has no token in the secret,
+ * or when there is a custom source and no grant key secret. Nothing secret is put in an error.
  */
 export function readWorkerSettings(
   configJson: string,
   secretJson: string,
   region: string,
+  grantSecret?: string,
 ): WorkerSettings {
   const config: CoworkerConfig = coworkerSchema.parse(JSON.parse(configJson));
   const parsedSecret = ChatSecretSchema.safeParse(parseJson(secretJson));
@@ -85,13 +91,26 @@ export function readWorkerSettings(
     provider = { kind: "anthropic", apiKey: secret.anthropicApiKey };
   }
 
-  const sources = config.sources.map((source) => {
+  const sources: TeamSourceConfig[] = [];
+  const personalSources: PersonalSourceConfig[] = [];
+  for (const source of config.sources) {
+    if ("auth" in source) {
+      personalSources.push({ name: source.name, url: new URL(source.url) });
+      continue;
+    }
     const token = secret.sources[source.name];
     if (token === undefined) {
       throw new Error(`the coworker's chat secret has no token for the source ${source.name}`);
     }
-    return { name: source.name, url: new URL(source.url), token };
-  });
+    sources.push({ name: source.name, url: new URL(source.url), token });
+  }
+  let grantKey: Buffer | undefined;
+  if (personalSources.length > 0) {
+    if (grantSecret === undefined) {
+      throw new Error("the coworker has custom sources and no grant key secret");
+    }
+    grantKey = grantKeyFrom(grantSecret);
+  }
 
   return {
     slack: { botToken: secret.slack.botToken, botUserId: secret.slack.botUserId, ...FIXED.slack },
@@ -101,6 +120,8 @@ export function readWorkerSettings(
       pricing: model.pricing,
     },
     sources,
+    personalSources,
+    grantKey,
     allowedTools: config.allowedTools,
     linkHosts: config.linkHosts,
     monthlyCapUsd: config.monthlyCapUsd,

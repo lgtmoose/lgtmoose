@@ -59,16 +59,48 @@ const coworkerCapsSchema = z
     "Limits on one turn: tool calls, tokens across its model requests, seconds from its start, and its cost in US dollars. A turn that reaches one stops and says so.",
   );
 
-const coworkerSourceSchema = z
+const sourceUrl = z
+  .string()
+  .url()
+  .refine((value) => value.startsWith("https://"), "use an https:// URL")
+  .describe("The source's MCP endpoint.");
+
+/** The sources the coworker reads with the team's own token, from the chat secret. */
+const TEAM_SOURCES = ["github", "linear", "sentry"] as const;
+
+/** Names a custom source can't take: the team sources and the coworker's own chat source. */
+const RESERVED_SOURCE_NAMES: readonly string[] = [...TEAM_SOURCES, "chat"];
+
+const teamSourceSchema = z
   .object({
-    name: z.enum(["github", "linear", "sentry"]),
-    url: z
-      .string()
-      .url()
-      .refine((value) => value.startsWith("https://"), "use an https:// URL")
-      .describe("The source's MCP endpoint."),
+    name: z.enum(TEAM_SOURCES),
+    url: sourceUrl,
   })
   .strict();
+
+/**
+ * A custom MCP source (NIC-1871): any MCP server the team picks, which each person signs in to
+ * with their own account. There is no shared token for one.
+ */
+const customSourceSchema = z
+  .object({
+    name: z
+      .string()
+      .regex(/^[a-z]{2,32}$/, "use 2 to 32 lower-case letters")
+      .refine((name) => !RESERVED_SOURCE_NAMES.includes(name), "that name is taken")
+      .describe(
+        "The name the team picks. It starts the source's tool names in allowedTools, such as `acme__list_orders`.",
+      ),
+    url: sourceUrl,
+    auth: z
+      .literal("per-person")
+      .describe(
+        "Each person connects their own account with `/coworker connect <name>`, and the coworker reads the source as them. The server must support MCP's OAuth sign-in with dynamic client registration.",
+      ),
+  })
+  .strict();
+
+const coworkerSourceSchema = z.union([teamSourceSchema, customSourceSchema]);
 
 /**
  * The coworker (NIC-1490): its own stack, separate from the reviewer's. Off by default; turning
@@ -124,7 +156,7 @@ export const coworkerSchema = z
       .array(coworkerSourceSchema)
       .default([])
       .describe(
-        "The team's tool sources, each an MCP server. Each source's token goes in the coworker's chat secret, under `sources.<name>`.",
+        "The team's tool sources, each an MCP server. GitHub, Linear and Sentry (`name` alone) are read with the team's token, which goes in the coworker's chat secret, under `sources.<name>`. Any other MCP server is a custom source: `name`, 2 to 32 lower-case letters the team picks, `url`, its https MCP endpoint, and `auth: \"per-person\"`. The server must support MCP's OAuth sign-in with dynamic client registration; each person connects their own account, and the coworker never reads it for someone who hasn't.",
       ),
     allowedTools: z
       .array(z.string().regex(/^[a-z]+__[\w.-]{1,128}$/, "use `<source>__<tool>`"))

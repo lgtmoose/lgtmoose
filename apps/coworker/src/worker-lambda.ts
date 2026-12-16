@@ -120,11 +120,15 @@ async function loadRuntime(deps: DeployedDeps): Promise<WorkerRuntime> {
       "COWORKER_DATABASE_SECRET_ARN, COWORKER_DATABASE_NAME, COWORKER_CHAT_SECRET_ARN, COWORKER_CONFIG, COWORKER_TURN_QUEUE_URL and AWS_REGION must be set",
     );
   }
-  const [databaseValue, chatValue] = await Promise.all([
+  // The grant key secret seals people's sign-ins to custom sources (NIC-1871). A stack from before
+  // it has none; then a config with custom sources is refused (`readWorkerSettings`).
+  const grantArn = env.COWORKER_GRANT_KEY_SECRET_ARN;
+  const [databaseValue, chatValue, grantValue] = await Promise.all([
     readRequiredSecret(deps, databaseArn, "database secret"),
     readRequiredSecret(deps, chatArn, "chat secret"),
+    grantArn ? readRequiredSecret(deps, grantArn, "grant key secret") : undefined,
   ]);
-  const settings = readWorkerSettings(config, chatValue, region);
+  const settings = readWorkerSettings(config, chatValue, region, grantValue);
   return {
     pool: openDatabase(deps, databaseValue, database),
     settings,

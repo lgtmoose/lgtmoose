@@ -1014,30 +1014,60 @@
         },
         "sources": {
           "default": [],
-          "description": "The team's tool sources, each an MCP server. Each source's token goes in the coworker's chat secret, under `sources.<name>`.",
+          "description": "The team's tool sources, each an MCP server. GitHub, Linear and Sentry (`name` alone) are read with the team's token, which goes in the coworker's chat secret, under `sources.<name>`. Any other MCP server is a custom source: `name`, 2 to 32 lower-case letters the team picks, `url`, its https MCP endpoint, and `auth: \"per-person\"`. The server must support MCP's OAuth sign-in with dynamic client registration; each person connects their own account, and the coworker never reads it for someone who hasn't.",
           "type": "array",
           "items": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string",
-                "enum": [
-                  "github",
-                  "linear",
-                  "sentry"
-                ]
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "enum": [
+                      "github",
+                      "linear",
+                      "sentry"
+                    ]
+                  },
+                  "url": {
+                    "type": "string",
+                    "format": "uri",
+                    "description": "The source's MCP endpoint."
+                  }
+                },
+                "required": [
+                  "name",
+                  "url"
+                ],
+                "additionalProperties": false
               },
-              "url": {
-                "type": "string",
-                "format": "uri",
-                "description": "The source's MCP endpoint."
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z]{2,32}$",
+                    "description": "The name the team picks. It starts the source's tool names in allowedTools, such as `acme__list_orders`."
+                  },
+                  "url": {
+                    "type": "string",
+                    "format": "uri",
+                    "description": "The source's MCP endpoint."
+                  },
+                  "auth": {
+                    "type": "string",
+                    "const": "per-person",
+                    "description": "Each person connects their own account with `/coworker connect <name>`, and the coworker reads the source as them. The server must support MCP's OAuth sign-in with dynamic client registration."
+                  }
+                },
+                "required": [
+                  "name",
+                  "url",
+                  "auth"
+                ],
+                "additionalProperties": false
               }
-            },
-            "required": [
-              "name",
-              "url"
-            ],
-            "additionalProperties": false
+            ]
           }
         },
         "allowedTools": {
