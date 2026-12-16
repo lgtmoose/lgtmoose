@@ -12,7 +12,7 @@ The coworker connects to a custom source only when its MCP server supports all o
 - **MCP's OAuth sign-in.** The coworker finds the authorization server from the MCP server's protected resource metadata, when it publishes it, and reads that authorization server's OAuth or OpenID Connect metadata. Resource metadata that names another server is refused. The sign-in, token and registration endpoints must all be https.
 - **Dynamic client registration.** The coworker registers itself once, as "LGTMoose coworker", and keeps the registration. It asks only for the scopes the resource lists in `scopes_supported`, and none when it lists none.
 - **The authorization code flow with PKCE (S256).**
-- **Refresh tokens**, if sign-ins should last longer than one access token. Without one, the coworker keeps using the sign-in after its access token expires: the source refuses every call, and the coworker doesn't tell the person. They run `/coworker connect` again to get a new token.
+- **Refresh tokens**, if sign-ins should last longer than one access token. Without one, a sign-in ends when its access token expires. The person then counts as not connected, and the coworker tells them to run `/coworker connect` again.
 - **Read-only tools, marked so.** The coworker offers a tool only when the server marks it `readOnlyHint: true` and not `destructiveHint: true`, and it is listed in `coworker.allowedTools`. An unmarked tool is treated as a write and never offered.
 - **Token revocation (optional).** With a `revocation_endpoint` in its OAuth metadata, `/coworker disconnect` ends the sign-in at the source too. The coworker reads it only from the OAuth authorization server metadata, not from OpenID Connect discovery.
 
@@ -69,7 +69,7 @@ When Slack deactivates or deprovisions an account, it tells the coworker with a 
 - **The coworker's registration at each source**: its client id, and a client secret if the source gave one, encrypted the same way and bound to the source's name and URL.
 - **The grant key**: a secret the stack generates, described "LGTMoose coworker: the key that seals people's sign-ins to custom sources". Of the coworker's functions, only the worker and the chat endpoint read it. Anyone in the AWS account allowed `secretsmanager:GetSecretValue` on it can read it too. No one needs to set or read it.
 
-A sign-in is refreshed shortly before its access token expires. When the source refuses the refresh, the person counts as not connected until they connect again.
+A sign-in is refreshed shortly before its access token expires. When the source refuses the refresh, or the sign-in has no refresh token and has expired, the person counts as not connected until they connect again. A token the source revokes before it expires still counts as connected: calls to the source fail, and the coworker doesn't tell the person to connect again.
 
 ## Changing a source
 

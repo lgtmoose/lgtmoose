@@ -213,6 +213,17 @@ export function needsRefresh(grant: Grant, now: Date): boolean {
 }
 
 /**
+ * Whether the grant's access token has expired and it has no refresh token to get another (NIC-1879).
+ * The source refuses such a grant, so its person counts as not connected until they connect again.
+ * An expiry that can't be read counts as passed.
+ */
+export function hasLapsed(grant: Grant, now: Date): boolean {
+  if (grant.refreshToken !== undefined || grant.expiresAt === undefined) return false;
+  const expires = Date.parse(grant.expiresAt);
+  return Number.isNaN(expires) || expires <= now.getTime();
+}
+
+/**
  * Trades the grant's refresh token for a new access token. Keeps the old refresh token when the
  * server sends no new one. Throws `SourceAuthError` when the server refuses: the person must sign
  * in again.
