@@ -520,7 +520,8 @@ export function parseVerifyRunsBlock(
   const schema = verifyRunsBlockSchema(raw);
   const result = schema.safeParse(raw);
   if (!result.success) {
-    // With apps, a top-level key that goes on each app says so, rather than "unknown key".
+    // With apps, a top-level key that goes on each app gets its own message in this error, not
+    // "unknown key". The `@lgtmoose verify` reply names only the key's path, not the message.
     const perApp = (path: readonly PropertyKey[], key: string) =>
       schema === verifyAppsBlockSchema &&
       path.length === 0 &&

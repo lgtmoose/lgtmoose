@@ -360,7 +360,7 @@ const readySchema = z.union([
         .regex(/^https?:\/\/\S+$/, "use an http(s) URL")
         .refine((url) => URL.canParse(url), "use an http(s) URL")
         .describe(
-          "One form of ready: a health URL that answers 2xx once the app is up, such as http://localhost:3000/health. http or https. Its host must be localhost, 127.0.0.1, [::1] or one of verify.hosts: checked when .lgtmoose.yaml is read, not by this JSON Schema.",
+          "One form of ready: a health URL that answers 2xx once the app is up, such as http://localhost:3000/health. http or https. Its host must be localhost, 127.0.0.1, [::1] or one of the hosts beside it: verify.hosts, or with verify.apps the app's own hosts. Checked when .lgtmoose.yaml is read, not by this JSON Schema.",
         ),
     })
     .strict(),
