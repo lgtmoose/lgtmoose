@@ -1,7 +1,12 @@
 import type { CloudFormationCustomResourceEvent } from "aws-lambda";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createMigrateHandler, type MigrateDeps } from "./migrate-lambda.js";
+import {
+  announceToAlertChannel,
+  createMigrateHandler,
+  restorePauseText,
+  type MigrateDeps,
+} from "./migrate-lambda.js";
 
 const run = (e: CloudFormationCustomResourceEvent, d: MigrateDeps) => createMigrateHandler(d)(e);
 
@@ -30,11 +35,13 @@ function event(
 function deps(value: string | undefined = secret) {
   const migrate = vi.fn<MigrateDeps["migrate"]>(async () => undefined);
   const pause = vi.fn<MigrateDeps["pause"]>(async () => true);
+  const announce = vi.fn<MigrateDeps["announce"]>(async () => undefined);
   return {
     readSecret: async () => value,
     migrate,
     migrationsFolder: "/m",
     pause,
+    announce,
   } satisfies MigrateDeps;
 }
 
@@ -96,6 +103,52 @@ describe("the coworker's migration handler", () => {
     expect(created.pause).toHaveBeenCalledOnce();
   });
 
+  it("tells the alert channel once it paused a restored database, naming the snapshot (NIC-1798)", async () => {
+    const d = deps();
+    const restored = { restoredFromSnapshot: "coworker-restore-0930", databaseEndpoint: "new" };
+    await run(event("Update", restored, { databaseEndpoint: "old" }), d);
+    expect(d.announce).toHaveBeenCalledExactlyOnceWith(restorePauseText("coworker-restore-0930"));
+    expect(d.pause.mock.invocationCallOrder[0]).toBeLessThan(
+      d.announce.mock.invocationCallOrder[0]!,
+    );
+    expect(restorePauseText("coworker-restore-0930")).toContain("`coworker-restore-0930`");
+    expect(restorePauseText("coworker-restore-0930")).toContain("`/coworker resume`");
+  });
+
+  it("posts nothing when it kept a pause the database held, or paused nothing (NIC-1798)", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      const kept = deps();
+      kept.pause.mockResolvedValueOnce(false);
+      await run(event("Create", { restoredFromSnapshot: "s", databaseEndpoint: "new" }), kept);
+      expect(kept.announce).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+    const plain = deps();
+    await run(event("Update", { databaseEndpoint: "new" }, { databaseEndpoint: "old" }), plain);
+    expect(plain.announce).not.toHaveBeenCalled();
+  });
+
+  it("goes on with the deploy when the notice can't be posted, and logs why (NIC-1798)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const d = deps();
+      d.announce.mockRejectedValueOnce(new Error("channel_not_found"));
+      const result = await run(
+        event("Create", { restoredFromSnapshot: "s", databaseEndpoint: "new" }),
+        d,
+      );
+      expect(result).toMatchObject({ PhysicalResourceId: "lgtmoose-coworker-migrations" });
+      expect(warn).toHaveBeenCalledWith(
+        "coworker: couldn't post the restore pause to the alert channel",
+        { error: "Error: channel_not_found" },
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("logs a pause the restored database already held, and keeps it (NIC-1739)", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     try {
@@ -146,5 +199,79 @@ describe("the coworker's migration handler", () => {
     const d = deps();
     d.migrate.mockRejectedValueOnce(new Error("bad migration"));
     await expect(run(event("Update"), d)).rejects.toThrow("bad migration");
+  });
+});
+
+describe("announceToAlertChannel (NIC-1798)", () => {
+  const env = { COWORKER_ALERT_CHANNEL: "C0ALERTS", COWORKER_CHAT_SECRET_ARN: "arn:chat" };
+
+  function slack() {
+    const requests: { url: string; authorization: string | null; body: string }[] = [];
+    const doFetch = (async (url: string, init: RequestInit) => {
+      requests.push({
+        url,
+        authorization: new Headers(init.headers).get("authorization"),
+        body: init.body instanceof URLSearchParams ? init.body.toString() : "",
+      });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+    return { requests, doFetch };
+  }
+
+  it("posts the text to the alert channel with the chat secret's bot token", async () => {
+    const { requests, doFetch } = slack();
+    const reads: string[] = [];
+    const readSecret = async (arn: string) => {
+      reads.push(arn);
+      return JSON.stringify({ slack: { botToken: "xoxb-1" } });
+    };
+    await announceToAlertChannel("paused", readSecret, env, doFetch);
+    expect(reads).toEqual(["arn:chat"]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.url).toBe("https://slack.com/api/chat.postMessage");
+    expect(requests[0]!.authorization).toBe("Bearer xoxb-1");
+    expect(new URLSearchParams(requests[0]!.body).get("channel")).toBe("C0ALERTS");
+    expect(new URLSearchParams(requests[0]!.body).get("text")).toBe("paused");
+  });
+
+  it("only logs the text, reading no secret, without a channel or the chat secret", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      const { requests, doFetch } = slack();
+      const readSecret = vi.fn(async () => "{}");
+      await announceToAlertChannel("paused", readSecret, {}, doFetch);
+      await announceToAlertChannel(
+        "paused",
+        readSecret,
+        { COWORKER_ALERT_CHANNEL: "C0ALERTS" },
+        doFetch,
+      );
+      expect(readSecret).not.toHaveBeenCalled();
+      expect(requests).toEqual([]);
+      expect(log).toHaveBeenCalledWith(
+        "coworker: no alert channel to tell about the restore pause",
+        {
+          text: "paused",
+        },
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("throws without quoting the secret when it has no bot token or isn't JSON", async () => {
+    const { requests, doFetch } = slack();
+    await expect(
+      announceToAlertChannel(
+        "paused",
+        async () => '{"slack":{"signingSecret":"s3cret"}}',
+        env,
+        doFetch,
+      ),
+    ).rejects.toThrow(/^the coworker's chat secret has no slack.botToken$/);
+    await expect(
+      announceToAlertChannel("paused", async () => "s3cret", env, doFetch),
+    ).rejects.toThrow(/^the coworker's chat secret is not JSON$/);
+    expect(requests).toEqual([]);
   });
 });

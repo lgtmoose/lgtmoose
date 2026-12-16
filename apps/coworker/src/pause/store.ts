@@ -30,7 +30,7 @@ export interface PauseSwitch {
   /**
    * Pauses the coworker. Returns false when it was already paused, and keeps who paused it first.
    * `pausedBy` is a Slack user id, or `restore:<snapshot>` from a restore deploy (NIC-1739),
-   * which nothing announces.
+   * which the migrations step announces itself (NIC-1798).
    */
   pause(pausedBy: string): Promise<boolean>;
   /** Turns the coworker back on, for `userId`. Returns false when it wasn't paused. */

@@ -421,6 +421,7 @@ export class CoworkerStack extends Stack {
     // The migrations run as a custom resource, as the reviewer's do (data-stack.ts): on create
     // and whenever a migration file changes or the database is replaced. The worker depends on
     // it, so it never changes before the tables it needs exist.
+    const announceRestore = snapshot === undefined ? undefined : props.config.alertChannel;
     const migrate = lgtmooseFunction(this, "MigrateFunction", {
       entry: MIGRATE_HANDLER,
       memorySize: 512,
@@ -428,7 +429,17 @@ export class CoworkerStack extends Stack {
       vpc: this.vpc,
       vpcSubnets: { subnetGroupName: "app" },
       securityGroups: [workerSecurityGroup],
-      environment: databaseEnvironment,
+      // On a restore with an alert channel, it posts there when it pauses the restored database
+      // (NIC-1798), with the chat secret's bot token, through the NAT as the summary does. Other
+      // installs' migrations read no chat secret.
+      environment:
+        announceRestore === undefined
+          ? databaseEnvironment
+          : {
+              ...databaseEnvironment,
+              COWORKER_ALERT_CHANNEL: announceRestore,
+              COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
+            },
       bundling: {
         externalModules: ["pg-native"],
         commandHooks: {
@@ -445,6 +456,7 @@ export class CoworkerStack extends Stack {
       }),
     });
     databaseSecret.grantRead(migrate);
+    if (announceRestore !== undefined) this.chatSecret.grantRead(migrate);
     this.migrations = new CustomResource(this, "Migrations", {
       serviceToken: new Provider(this, "MigrateProvider", {
         onEventHandler: migrate,
