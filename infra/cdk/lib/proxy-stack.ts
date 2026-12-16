@@ -29,6 +29,11 @@ export const PROXY_URL = `http://${PROXY_SERVICE_NAME}.${SERVICE_NAMESPACE}:${PR
 export const VERIFY_PROXY_SERVICE_NAME = "verify-egress-proxy";
 /** What verify runner tasks set HTTPS_PROXY to. */
 export const VERIFY_PROXY_URL = `http://${VERIFY_PROXY_SERVICE_NAME}.${SERVICE_NAMESPACE}:${PROXY_PORT}`;
+/** The verify setup proxy's name in that namespace (NIC-1382). */
+export const VERIFY_SETUP_PROXY_SERVICE_NAME = "verify-setup-proxy";
+/** What verify setup tasks' package managers set their proxy to. */
+export const VERIFY_SETUP_PROXY_HOST = `${VERIFY_SETUP_PROXY_SERVICE_NAME}.${SERVICE_NAMESPACE}`;
+export const VERIFY_SETUP_PROXY_URL = `http://${VERIFY_SETUP_PROXY_HOST}:${PROXY_PORT}`;
 
 export interface ProxyStackProps extends StackProps {
   profile: Profile;
@@ -44,6 +49,11 @@ export interface ProxyStackProps extends StackProps {
    * Left out (verify runs off, or no hosts): no verify proxy.
    */
   verify?: { allowedHosts: readonly string[]; securityGroup: ISecurityGroup };
+  /**
+   * Verify setup tasks' own proxy (NIC-1382): the package registries and `verify.setupHosts`
+   * only, for the network's setup proxy group. Left out (verify runs off): no setup proxy.
+   */
+  verifySetup?: { allowedHosts: readonly string[]; securityGroup: ISecurityGroup };
   /** Override the egress-proxy Docker build context directory (defaults to `apps/egress-proxy/`). */
   proxyDir?: string;
   /** CloudWatch Logs retention for the proxy log groups (`RetentionDays.ONE_MONTH` by default). */
@@ -69,7 +79,8 @@ function exactHosts(allowedHosts: readonly string[]): string[] {
  *
  * lean runs one task; standard and cloud run two, in different AZs. With verify runs and
  * `verify.hosts`, a second service, the verify egress proxy, allows those hosts only, at
- * `VERIFY_PROXY_URL`.
+ * `VERIFY_PROXY_URL`. With verify runs, a third, the verify setup proxy, allows the package
+ * registries and `verify.setupHosts` only, at `VERIFY_SETUP_PROXY_URL`.
  */
 export class ProxyStack extends Stack {
   /** Set sandbox tasks' HTTPS_PROXY to this. */
@@ -81,6 +92,8 @@ export class ProxyStack extends Stack {
   readonly verifyService: FargateService | undefined;
   /** Set verify runner tasks' HTTPS_PROXY to this, when there's a verify proxy. */
   readonly verifyProxyUrl: string | undefined;
+  /** The verify setup proxy (NIC-1382), when verify runs are on. */
+  readonly verifySetupService: FargateService | undefined;
 
   constructor(scope: Construct, id: string, props: ProxyStackProps) {
     super(scope, id, props);
@@ -130,6 +143,27 @@ export class ProxyStack extends Stack {
       }).service;
       this.verifyProxyUrl = VERIFY_PROXY_URL;
       new CfnOutput(this, STACK_OUTPUTS.proxy.verifyProxyUrl, { value: VERIFY_PROXY_URL });
+    }
+
+    // Verify setup tasks (NIC-1382): the package registries only. It shares nothing with the
+    // other two but the image.
+    if (props.verifySetup === undefined) {
+      this.verifySetupService = undefined;
+    } else {
+      this.verifySetupService = this.proxyService(new Construct(this, "VerifySetup"), {
+        cluster,
+        allowedHosts: exactHosts(props.verifySetup.allowedHosts),
+        securityGroup: props.verifySetup.securityGroup,
+        serviceName: VERIFY_SETUP_PROXY_SERVICE_NAME,
+        metricName: "VerifySetupEgressBlocked",
+        desiredCount: 1,
+        images: props.images,
+        proxyDir,
+        logRetention,
+      }).service;
+      new CfnOutput(this, STACK_OUTPUTS.proxy.verifySetupProxyUrl, {
+        value: VERIFY_SETUP_PROXY_URL,
+      });
     }
 
     new CfnOutput(this, STACK_OUTPUTS.proxy.proxyUrl, { value: PROXY_URL });

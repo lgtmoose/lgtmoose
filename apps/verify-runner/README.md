@@ -30,6 +30,12 @@ sets the variables for the app; the app's container runs it in the deployment's 
 carries out the scenarios, and PUTs the result with the input's `nonce` copied into it. The app
 never mounts the input's volume, so it can't learn the nonce.
 
+The image also runs twice in each verify setup task (`src/setup-task.ts`, NIC-1382; see
+[setup tasks](../../docs/verify.md#setup-tasks)). `setup-fetch` GETs the checkout and the setup
+input (the setup commands only) and writes the setup script to `/work/run`
+(`src/setup-container.ts`). `carrier`, once the setup container has stopped, packs
+`/work/checkout` and `/work/home` when setup succeeded and PUTs them, up to 4 GiB.
+
 ## Scenarios
 
 Scenarios use the format in [`@lgtmoose/verify-scenarios`](../../packages/verify-scenarios),

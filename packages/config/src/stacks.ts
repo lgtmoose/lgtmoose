@@ -23,6 +23,8 @@ export const STACK_OUTPUTS = {
     proxyUrl: "ProxyUrl",
     /** The verify egress proxy's URL (NIC-1321). Only with verify runs on and `verify.hosts`. */
     verifyProxyUrl: "VerifyProxyUrl",
+    /** The verify setup proxy's URL (NIC-1382). Only with verify runs on. */
+    verifySetupProxyUrl: "VerifySetupProxyUrl",
   },
   data: {
     artifactBucketName: "ArtifactBucketName",
@@ -48,6 +50,12 @@ export const STACK_OUTPUTS = {
      */
     verifyRunTaskDefinitionArns: "VerifyRunTaskDefinitionArns",
     verifyRunnerSecurityGroupId: "VerifyRunnerSecurityGroupId",
+    /**
+     * The verify setup tasks' definitions, as JSON from base image name to ARN, and their
+     * security group (NIC-1382). Only with verify runs on.
+     */
+    verifySetupTaskDefinitionArns: "VerifySetupTaskDefinitionArns",
+    verifySetupSecurityGroupId: "VerifySetupSecurityGroupId",
   },
   dashboard: {
     /** https://<id>.cloudfront.net, where people open the dashboard. */

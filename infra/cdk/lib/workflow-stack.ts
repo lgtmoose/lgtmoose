@@ -91,6 +91,7 @@ import {
   tenantS3ObjectStatement,
 } from "./tenant-iam.js";
 import { VerifyRunTasks } from "./verify-run-tasks.js";
+import { VerifySetupTasks } from "./verify-setup-tasks.js";
 import { VerifyWorkflow } from "./verify-workflow.js";
 import { partialArnHidesName, secretArnPattern, secretId } from "./secret-ref.js";
 import { taskImage } from "./images.js";
@@ -230,6 +231,11 @@ export interface WorkflowStackProps extends StackProps {
     securityGroup: ISecurityGroup;
     proxyUrl?: string;
     images: readonly { name: string; ref: string }[];
+    /**
+     * The setup tasks' own security group and the verify setup proxy's URL (NIC-1382): one setup
+     * task per base image.
+     */
+    setup: { securityGroup: ISecurityGroup; proxyUrl: string };
   };
   /** How long a push's review waits for the next push (`reviewDebounceSeconds`). Left out: 60. */
   reviewDebounceSeconds?: number;
@@ -360,6 +366,8 @@ export class WorkflowStack extends Stack {
   readonly conversationFunction: LambdaFunction;
   /** The verify run tasks (NIC-1358), one per base image, only with verify runs on. */
   readonly verifyRunTasks: VerifyRunTasks | undefined;
+  /** The verify setup tasks (NIC-1382), one per base image, when verify runs are on. */
+  readonly verifySetupTasks: VerifySetupTasks | undefined;
   /** The verify workflow (NIC-1357), which starts the runner: only with verify runs on. */
   readonly verifyWorkflow: VerifyWorkflow | undefined;
 
@@ -893,6 +901,10 @@ export class WorkflowStack extends Stack {
         ? undefined
         : this.verifyRunner(props.verifyRunner, images, retention, repoRoot);
     this.verifyRunTasks = runner;
+    this.verifySetupTasks =
+      props.verifyRunner === undefined
+        ? undefined
+        : this.verifySetup(props.verifyRunner, images, retention, repoRoot);
     this.verifyWorkflow =
       runner === undefined || props.verifyRunner === undefined || props.verifyRuns === undefined
         ? undefined
@@ -951,6 +963,21 @@ export class WorkflowStack extends Stack {
         value: props.verifyRunner.securityGroup.securityGroupId,
       });
     }
+    if (this.verifySetupTasks !== undefined && props.verifyRunner !== undefined) {
+      new CfnOutput(this, out.verifySetupTaskDefinitionArns, {
+        value: this.toJsonString(
+          Object.fromEntries(
+            this.verifySetupTasks.tasks.map(({ image, taskDefinition }) => [
+              image,
+              taskDefinition.taskDefinitionArn,
+            ]),
+          ),
+        ),
+      });
+      new CfnOutput(this, out.verifySetupSecurityGroupId, {
+        value: props.verifyRunner.setup.securityGroup.securityGroupId,
+      });
+    }
   }
 
   /**
@@ -982,6 +1009,30 @@ export class WorkflowStack extends Stack {
         ...(runner.proxyUrl === undefined ? {} : { HTTPS_PROXY: runner.proxyUrl }),
         NO_PROXY: noProxy(this.region),
       },
+    });
+  }
+
+  /**
+   * The verify setup tasks (NIC-1382): one per base image (`VerifySetupTasks`), each with
+   * setup-fetch, setup in the base image and the carrier. Like the run tasks, they have no task
+   * role and their own execution role; their security group's only way out is the verify setup
+   * proxy, which allows the package registries. Nothing starts them yet: the outputs give their
+   * definitions and group.
+   */
+  private verifySetup(
+    runner: NonNullable<WorkflowStackProps["verifyRunner"]>,
+    images: DeployConfig["images"],
+    retention: RetentionDays,
+    repoRoot: string,
+  ): VerifySetupTasks {
+    return new VerifySetupTasks(this, "VerifySetup", {
+      images: runner.images,
+      runnerImage: taskImage(images, "verifyRunner", {
+        directory: repoRoot,
+        file: "apps/verify-runner/Dockerfile",
+      }),
+      proxyUrl: runner.setup.proxyUrl,
+      retention,
     });
   }
 

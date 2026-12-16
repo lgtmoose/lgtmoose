@@ -17,6 +17,7 @@ import {
   IMAGE_REFERENCE,
   VERIFY_RUNS_DEPLOY_LIMITS,
   VERIFY_RUNS_ENV_MAX_BYTES,
+  VERIFY_SETUP_REGISTRY_HOSTS,
   readVerifyRunsEnv,
   unapprovedVerifyHosts,
   verifyRunSetup,
@@ -25,6 +26,7 @@ import {
   verifyRunsEnv,
   verifyRunsPolicy,
   verifyRunsProp,
+  verifySetupHosts,
 } from "./verify-runs.js";
 
 const minimal = {
@@ -341,6 +343,70 @@ describe("verify in lgtmoose.config.ts", () => {
       ),
     ]);
     expect(issuesOf(long, hosts, false)).toEqual([]);
+  });
+});
+
+describe("verify.setupHosts in lgtmoose.config.ts (NIC-1382)", () => {
+  it("lists the package registries as exact hostnames, and no OS package mirror or GitHub host", () => {
+    expect(VERIFY_SETUP_REGISTRY_HOSTS).toEqual(
+      expect.arrayContaining([
+        "registry.npmjs.org",
+        "pypi.org",
+        "files.pythonhosted.org",
+        "index.crates.io",
+        "static.crates.io",
+        "proxy.golang.org",
+        "sum.golang.org",
+        "repo.maven.apache.org",
+        "rubygems.org",
+        "repo.packagist.org",
+        "api.nuget.org",
+      ]),
+    );
+    expect(new Set(VERIFY_SETUP_REGISTRY_HOSTS).size).toBe(VERIFY_SETUP_REGISTRY_HOSTS.length);
+    for (const host of VERIFY_SETUP_REGISTRY_HOSTS) {
+      expect(host).toMatch(/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/);
+      expect(host).not.toMatch(/github|debian|ubuntu|alpinelinux/);
+    }
+  });
+
+  it("is empty by default, and adds hosts to the registries, sorted, without repeats", () => {
+    const parsed = parseDeployConfig({
+      ...minimal,
+      verify: { enabled: true, repos: ["acme/web"], images: IMAGES },
+    });
+    expect(parsed.verify?.setupHosts).toEqual([]);
+    expect(verifySetupHosts({ setupHosts: [] })).toEqual([...VERIFY_SETUP_REGISTRY_HOSTS].sort());
+    expect(
+      verifySetupHosts({ setupHosts: ["npm.internal.example.com", "registry.npmjs.org"] }),
+    ).toEqual([...VERIFY_SETUP_REGISTRY_HOSTS, "npm.internal.example.com"].sort());
+  });
+
+  it("refuses GitHub's hosts, wildcards and more than 20, and never reaches the run's policy", () => {
+    const issuesOf = (setupHosts: string[]) =>
+      configIssues({
+        ...minimal,
+        verify: { enabled: true, repos: ["acme/web"], images: IMAGES, setupHosts },
+      }).map((issue) => issue.path);
+    expect(issuesOf(["codeload.github.com", "*.example.com", "Registry.Example.com"])).toEqual([
+      "verify.setupHosts[0]",
+      "verify.setupHosts[1]",
+      "verify.setupHosts[2]",
+    ]);
+    const many = Array.from({ length: 21 }, (_, i) => `r${i}.example.com`);
+    expect(issuesOf(many)).toEqual(["verify.setupHosts"]);
+    expect(issuesOf(many.slice(1))).toEqual([]);
+    // The run's hosts, and what the conversation Lambda gets, are as they were.
+    const config = parseDeployConfig({
+      ...minimal,
+      verify: {
+        enabled: true,
+        repos: ["acme/web"],
+        images: IMAGES,
+        setupHosts: ["npm.internal.example.com"],
+      },
+    });
+    expect(verifyRunsPolicy(config)?.hosts).toEqual([]);
   });
 });
 

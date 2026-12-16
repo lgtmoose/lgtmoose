@@ -50,6 +50,29 @@ export function pullThroughUri(stack: Stack, ref: string): string {
   return `${stack.account}.dkr.ecr.${stack.region}.${stack.urlSuffix}/${VERIFY_IMAGE_CACHE_PREFIX}/${repository}@${digest}`;
 }
 
+/**
+ * The runner image's containers' Linux settings: no init (tini is the entrypoint's), and every
+ * default capability dropped but those the entrypoint needs to become uid 10001 and clear its
+ * capabilities (SETUID, SETGID, SETPCAP), which it then drops (apps/verify-runner/entrypoint.sh).
+ */
+export function runnerLinuxParameters(scope: Construct, id: string): LinuxParameters {
+  const linux = new LinuxParameters(scope, id, { initProcessEnabled: false });
+  linux.dropCapabilities(
+    Capability.AUDIT_WRITE,
+    Capability.CHOWN,
+    Capability.DAC_OVERRIDE,
+    Capability.FOWNER,
+    Capability.FSETID,
+    Capability.KILL,
+    Capability.MKNOD,
+    Capability.NET_BIND_SERVICE,
+    Capability.NET_RAW,
+    Capability.SETFCAP,
+    Capability.SYS_CHROOT,
+  );
+  return linux;
+}
+
 export interface VerifyRunTasksProps {
   /** `verify.images`: one task definition each. */
   images: readonly { name: string; ref: string }[];
@@ -157,22 +180,7 @@ export class VerifyRunTasks extends Construct {
     // Fetch and the executor start as root, open their volumes and become uid 10001 with no
     // capabilities (apps/verify-runner/entrypoint.sh), as the other tasks' entrypoints do.
     const runner = (part: "fetch" | "executor", essential: boolean) => {
-      const linux = new LinuxParameters(this, `${name}-${part}-linux`, {
-        initProcessEnabled: false,
-      });
-      linux.dropCapabilities(
-        Capability.AUDIT_WRITE,
-        Capability.CHOWN,
-        Capability.DAC_OVERRIDE,
-        Capability.FOWNER,
-        Capability.FSETID,
-        Capability.KILL,
-        Capability.MKNOD,
-        Capability.NET_BIND_SERVICE,
-        Capability.NET_RAW,
-        Capability.SETFCAP,
-        Capability.SYS_CHROOT,
-      );
+      const linux = runnerLinuxParameters(this, `${name}-${part}-linux`);
       return definition.addContainer(VERIFY_CONTAINERS[part], {
         image: props.runnerImage,
         essential,

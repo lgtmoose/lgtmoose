@@ -12,6 +12,9 @@
 //   the app, copies the input's nonce into the result and uploads it.
 //
 // Neither clones. The task has no task role (NIC-1398): no container gets AWS credentials.
+//
+// A run's setup task (NIC-1382) has two more parts of this image, setup-fetch and carrier
+// (setup-task.ts); this file starts them too.
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -23,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { APP_DIR, APP_FILES, startScript } from "./app-container.js";
 import { RunnerInputSchema } from "./input.js";
+import { runCarrier, runSetupFetch, setupTaskDeps } from "./setup-task.js";
 
 const presigned = z.url({ protocol: /^https?$/ });
 
@@ -215,14 +219,19 @@ if (isMain) {
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => {});
   const log = (line: string) => process.stderr.write(`verify-runner ${part ?? "task"}: ${line}\n`);
   const deps: TaskDeps = { fetch, extract, runRunner, paths: TASK_PATHS, log };
-  const parts = {
+  const parts: Record<string, () => Promise<number>> = {
     fetch: () => runFetch(deps, urls),
     executor: () => runExecutor(deps, urls),
+    "setup-fetch": () => runSetupFetch(setupTaskDeps(extract, log), urls),
+    carrier: () => runCarrier(setupTaskDeps(extract, log), urls),
   };
+  const start = part !== undefined && Object.hasOwn(parts, part) ? parts[part] : undefined;
   const run =
-    part === "fetch" || part === "executor"
-      ? parts[part]()
-      : Promise.reject(new Error("LGTMOOSE_VERIFY_PART is fetch or executor."));
+    start === undefined
+      ? Promise.reject(
+          new Error("LGTMOOSE_VERIFY_PART is fetch, executor, setup-fetch or carrier."),
+        )
+      : start();
   run.then(
     (code) => process.exit(code),
     (error: unknown) => {

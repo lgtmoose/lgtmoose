@@ -12,6 +12,8 @@ import {
   VERIFY_IMAGES_ENV,
   VERIFY_RUNS_ENV,
   VERIFY_RUNS_ENV_MAX_BYTES,
+  VERIFY_SETUP_REGISTRY_HOSTS,
+  STACK_OUTPUTS,
   parseDeployConfig,
   readVerifyRunsEnv,
   verifyRunsEnv,
@@ -30,6 +32,8 @@ import {
   PROXY_URL,
   VERIFY_PROXY_SERVICE_NAME,
   VERIFY_PROXY_URL,
+  VERIFY_SETUP_PROXY_SERVICE_NAME,
+  VERIFY_SETUP_PROXY_URL,
 } from "./proxy-stack.js";
 
 /**
@@ -90,7 +94,9 @@ const images = [
   { name: "node24", ref: `public.ecr.aws/docker/library/node:24-slim@sha256:${"a".repeat(64)}` },
   { name: "python312", ref: `public.ecr.aws/docker/library/python@sha256:${"b".repeat(64)}` },
 ];
-const verify = { enabled: true, repos, hosts, images };
+/** A deployment's own registry, for the setup proxy only (NIC-1382). */
+const SETUP_HOST = "npm.internal.example.com";
+const verify = { enabled: true, repos, hosts, images, setupHosts: [SETUP_HOST] };
 
 /**
  * The config shapes the IAM scan runs on. Lean is the default; standard also has the coworker's
@@ -1425,8 +1431,20 @@ describe("verify runs in the stacks", () => {
       );
     expect(withoutPolicy).toBe(text(off));
     expect(runnerParts(on)).toEqual({
-      "Lgtmoose-Network": expect.arrayContaining(["VerifyRunnerSg", "VerifyProxySg"]),
-      "Lgtmoose-Proxy": expect.arrayContaining(["VerifyTask", "VerifyService", "VerifyProxyUrl"]),
+      "Lgtmoose-Network": expect.arrayContaining([
+        "VerifyRunnerSg",
+        "VerifyProxySg",
+        "VerifySetupSg",
+        "VerifySetupProxySg",
+      ]),
+      "Lgtmoose-Proxy": expect.arrayContaining([
+        "VerifyTask",
+        "VerifyService",
+        "VerifyProxyUrl",
+        "VerifySetupTask",
+        "VerifySetupService",
+        "VerifySetupProxyUrl",
+      ]),
       "Lgtmoose-Workflow": expect.arrayContaining([
         "VerifyRunImageCache",
         "VerifyRunTasknode24",
@@ -1434,6 +1452,11 @@ describe("verify runs in the stacks", () => {
         "VerifyRunExecutionRole",
         "VerifyRunTaskDefinitionArns",
         "VerifyRunnerSecurityGroupId",
+        "VerifySetupTasknode24",
+        "VerifySetupTaskpython312",
+        "VerifySetupExecutionRole",
+        "VerifySetupTaskDefinitionArns",
+        "VerifySetupSecurityGroupId",
         "VerifyWorkflowStartRunnerPolicy",
         "VerifyWorkflowStateMachine",
         "VerifyWorkflowControlPolicy",
@@ -2955,16 +2978,26 @@ describe("the verify runner (NIC-1321)", () => {
     expect(allowed).toEqual({
       Task: egressAllowlist(CONFIGS.lean).join(","),
       VerifyTask: [...hosts].sort().join(","),
+      VerifySetupTask: expect.any(String),
     });
-    for (const host of hosts) expect(allowed.Task?.split(",")).not.toContain(host);
+    for (const host of hosts) {
+      expect(allowed.Task?.split(",")).not.toContain(host);
+      expect(allowed.VerifySetupTask?.split(",")).not.toContain(host);
+    }
     // Its own name and its own group.
     const names = ofType(on, "Lgtmoose-Proxy", "AWS::ServiceDiscovery::Service").map(
       ([, service]) => service.Properties?.Name,
     );
-    expect(names).toHaveLength(2);
-    expect(names).toEqual(expect.arrayContaining([PROXY_SERVICE_NAME, VERIFY_PROXY_SERVICE_NAME]));
-    const [verifyService] = ofType(on, "Lgtmoose-Proxy", "AWS::ECS::Service").filter(([id]) =>
-      id.startsWith("Verify"),
+    expect(names).toHaveLength(3);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        PROXY_SERVICE_NAME,
+        VERIFY_PROXY_SERVICE_NAME,
+        VERIFY_SETUP_PROXY_SERVICE_NAME,
+      ]),
+    );
+    const [verifyService] = ofType(on, "Lgtmoose-Proxy", "AWS::ECS::Service").filter(
+      ([id]) => id.startsWith("Verify") && !id.startsWith("VerifySetup"),
     );
     expect(JSON.stringify(verifyService?.[1].Properties?.NetworkConfiguration)).toMatch(
       /ExportsOutputFnGetAttVerifyProxySg[0-9A-F]{8}GroupId/,
@@ -2972,7 +3005,10 @@ describe("the verify runner (NIC-1321)", () => {
   });
 
   it("with no verify.hosts: no verify proxy, and no way out but the endpoints and S3", () => {
-    expect(runnerParts(noHosts)["Lgtmoose-Proxy"]).toBeUndefined();
+    // Only the setup proxy (NIC-1382), which doesn't depend on verify.hosts.
+    for (const part of runnerParts(noHosts)["Lgtmoose-Proxy"] ?? []) {
+      expect(part).toMatch(/^VerifySetup/);
+    }
     expect(text(noHosts)).not.toContain(VERIFY_PROXY_SERVICE_NAME);
     for (const task of runTasks(noHosts)) {
       expect(Object.keys(envOf(task.containers.fetch))).toEqual([
@@ -2990,6 +3026,181 @@ describe("the verify runner (NIC-1321)", () => {
       "S3PrefixListLookup:443-443",
     ]);
     expect(() => groupId(noHosts, "VerifyProxySg")).toThrow("no VerifyProxySg");
+  });
+});
+
+/** The setup tasks' definitions in the Workflow stack (NIC-1382), one per base image. */
+function setupTasks(templates: Templates) {
+  return ofType(templates, "Lgtmoose-Workflow", "AWS::ECS::TaskDefinition")
+    .filter(([, resource]) => containerOf(resource)?.Name === "setup-fetch")
+    .map(([id, resource]) => ({
+      id,
+      resource,
+      containers: Object.fromEntries(
+        ((resource.Properties?.ContainerDefinitions ?? []) as Container[]).map((container) => [
+          container.Name,
+          container,
+        ]),
+      ),
+      executionRole: idOf(resource.Properties?.ExecutionRoleArn),
+    }));
+}
+
+describe("the verify setup tasks (NIC-1382)", () => {
+  it("off: no setup task, setup proxy or setup group", () => {
+    expect(text(off)).not.toContain(VERIFY_SETUP_PROXY_SERVICE_NAME);
+    expect(text(off)).not.toContain("VerifySetup");
+    expect(setupTasks(off)).toEqual([]);
+  });
+
+  it.each(ALL)(
+    "%s: a setup task per base image, with no task role and an execution role of its own that only pulls and logs",
+    (shape) => {
+      const templates = shapes[shape];
+      const tasks = setupTasks(templates);
+      expect(tasks.map(({ id }) => id.replace(/[0-9A-F]{8}$/, ""))).toEqual([
+        "VerifySetupTasknode24",
+        "VerifySetupTaskpython312",
+      ]);
+      const [first] = tasks;
+      expect(first?.executionRole).toMatch(/^VerifySetupExecutionRole[0-9A-F]{8}$/);
+      for (const task of tasks) {
+        expect(task.resource.Properties).not.toHaveProperty("TaskRoleArn");
+        expect(task.executionRole).toBe(first?.executionRole);
+      }
+      // No other task definition runs as it, the run tasks included.
+      const ids = new Set(tasks.map(({ id }) => id));
+      for (const { Resources: resources } of Object.values(templates)) {
+        for (const [id, other] of Object.entries(resources)) {
+          if (other.Type !== "AWS::ECS::TaskDefinition" || ids.has(id)) continue;
+          expect(idOf(other.Properties?.ExecutionRoleArn), id).not.toBe(first?.executionRole);
+        }
+      }
+      const role = first?.executionRole ?? "";
+      const actions = attachedStatements(templates, "Lgtmoose-Workflow", role).flatMap(
+        (statement) => listed(statement.Action),
+      );
+      expect(actions.length).toBeGreaterThan(0);
+      for (const action of actions) expect(action).toMatch(/^(ecr|logs):/);
+      expect(
+        Object.keys(templates["Lgtmoose-Workflow"]?.Resources[role]?.Properties ?? {}).sort(),
+      ).toEqual(["AssumeRolePolicyDocument", "Tags"]);
+    },
+  );
+
+  it("runs setup-fetch, setup in its base image and the carrier, with no URL or environment value in setup", () => {
+    const [node, python] = setupTasks(on);
+    const { "setup-fetch": fetch, setup, carrier } = node?.containers ?? {};
+    expect(Object.keys(node?.containers ?? {})).toEqual(["setup-fetch", "setup", "carrier"]);
+    expect(JSON.stringify(setup?.Image)).toContain(
+      `lgtmoose-verify/docker/library/node@sha256:${"a".repeat(64)}`,
+    );
+    expect(JSON.stringify(python?.containers.setup?.Image)).toContain(
+      `lgtmoose-verify/docker/library/python@sha256:${"b".repeat(64)}`,
+    );
+    // The runner's image, as the run task's fetch has it.
+    expect(fetch?.Image).toEqual(carrier?.Image);
+    expect(fetch?.Image).toEqual(runTasks(on)[0]?.containers.fetch?.Image);
+    // The carrier starts only once setup has stopped, and its end ends the task.
+    expect([fetch?.Essential, setup?.Essential, carrier?.Essential]).toEqual([false, false, true]);
+    expect(setup?.DependsOn).toEqual([{ ContainerName: "setup-fetch", Condition: "SUCCESS" }]);
+    expect(carrier?.DependsOn).toEqual([
+      { ContainerName: "setup-fetch", Condition: "SUCCESS" },
+      { ContainerName: "setup", Condition: "COMPLETE" },
+    ]);
+    // Setup: uid 10001, no capabilities, read-only, its script under /bin/sh, its log kept.
+    expect(setup?.User).toBe("10001:10001");
+    expect(setup?.LinuxParameters?.Capabilities?.Drop).toEqual(["ALL"]);
+    expect(setup?.LinuxParameters?.InitProcessEnabled).toBe(true);
+    expect(setup?.EntryPoint).toEqual(["/bin/sh", "-c"]);
+    expect(setup?.Command).toEqual([
+      "/bin/sh /work/run/setup.sh 2>&1; echo $? > /work/run/setup.exit",
+    ]);
+    expect(setup?.LogConfiguration).toBeDefined();
+    // Its home and caches under /work, and the setup proxy: nothing else.
+    expect(envOf(setup)).toEqual({
+      HOME: "/work/home",
+      XDG_CACHE_HOME: "/work/home/.cache",
+      GOPATH: "/work/home/go",
+      GOMODCACHE: "/work/home/go/pkg/mod",
+      CARGO_HOME: "/work/home/.cargo",
+      GRADLE_USER_HOME: "/work/home/.gradle",
+      HTTPS_PROXY: VERIFY_SETUP_PROXY_URL,
+      https_proxy: VERIFY_SETUP_PROXY_URL,
+      JAVA_TOOL_OPTIONS: `-Dhttps.proxyHost=${VERIFY_SETUP_PROXY_SERVICE_NAME}.lgtmoose.internal -Dhttps.proxyPort=${PROXY_PORT}`,
+    });
+    expect(VERIFY_SETUP_PROXY_URL).not.toBe(VERIFY_PROXY_URL);
+    // setup-fetch and the carrier: which part each is, and no proxy.
+    expect(envOf(fetch)).toEqual({ LGTMOOSE_VERIFY_PART: "setup-fetch" });
+    expect(envOf(carrier)).toEqual({ LGTMOOSE_VERIFY_PART: "carrier" });
+    for (const container of [fetch, setup, carrier]) {
+      expect(container?.ReadonlyRootFilesystem).toBe(true);
+      expect(container?.Secrets).toBeUndefined();
+    }
+    const mounts = (container: Container | undefined) =>
+      (container?.MountPoints ?? []).map(
+        (m) => `${m.SourceVolume}:${m.ContainerPath}${m.ReadOnly ? ":ro" : ""}`,
+      );
+    expect(mounts(fetch)).toEqual(["work:/work", "fetch-tmp:/tmp", "setup-tmp:/app-tmp"]);
+    expect(mounts(setup)).toEqual(["work:/work", "setup-tmp:/tmp"]);
+    expect(mounts(carrier)).toEqual(["work:/work:ro", "carrier-tmp:/tmp"]);
+  });
+
+  it("its network reaches only the setup proxy, the VPC endpoints and S3, and the runner's doesn't reach the setup proxy", () => {
+    const setup = groupId(on, "VerifySetupSg");
+    const proxy = groupId(on, "VerifySetupProxySg");
+    const group = on["Lgtmoose-Network"]?.Resources[setup];
+    expect(group?.Properties?.SecurityGroupEgress).toBeUndefined();
+    expect(group?.Properties?.SecurityGroupIngress).toBeUndefined();
+    expect(rulesOf(on, "AWS::EC2::SecurityGroupEgress", setup)).toEqual([
+      "EndpointSg:443-443",
+      "S3PrefixListLookup:443-443",
+      `VerifySetupProxySg:${PROXY_PORT}-${PROXY_PORT}`,
+    ]);
+    expect(rulesOf(on, "AWS::EC2::SecurityGroupIngress", setup)).toEqual([]);
+    expect(rulesOf(on, "AWS::EC2::SecurityGroupIngress", proxy)).toEqual([
+      `VerifySetupSg:${PROXY_PORT}-${PROXY_PORT}`,
+    ]);
+    expect(on["Lgtmoose-Network"]?.Resources[proxy]?.Properties?.SecurityGroupEgress).toEqual([
+      expect.objectContaining({ CidrIp: "0.0.0.0/0", FromPort: 443, ToPort: 443 }),
+    ]);
+    // The runner's group reaches neither the setup proxy nor the setup tasks.
+    const runner = groupId(on, "VerifyRunnerSg");
+    for (const rule of rulesOf(on, "AWS::EC2::SecurityGroupEgress", runner)) {
+      expect(rule).not.toMatch(/^VerifySetup/);
+    }
+    // In the outputs, for starting a setup task.
+    const outputs = on["Lgtmoose-Workflow"]?.Outputs ?? {};
+    expect(Object.keys(outputs)).toEqual(
+      expect.arrayContaining([
+        STACK_OUTPUTS.workflow.verifySetupTaskDefinitionArns,
+        STACK_OUTPUTS.workflow.verifySetupSecurityGroupId,
+      ]),
+    );
+  });
+
+  it("the setup proxy allows the package registries and verify.setupHosts, and no other proxy allows them", () => {
+    const allowed = Object.fromEntries(
+      ofType(on, "Lgtmoose-Proxy", "AWS::ECS::TaskDefinition").map(([id, task]) => [
+        id.replace(/[0-9A-F]{8}$/, ""),
+        String(envOf(containerOf(task)).ALLOWED_HOSTS).split(","),
+      ]),
+    );
+    expect(allowed.VerifySetupTask).toEqual([...VERIFY_SETUP_REGISTRY_HOSTS, SETUP_HOST].sort());
+    for (const host of [...VERIFY_SETUP_REGISTRY_HOSTS, SETUP_HOST]) {
+      expect(allowed.Task).not.toContain(host);
+      expect(allowed.VerifyTask).not.toContain(host);
+    }
+    const [service] = ofType(on, "Lgtmoose-Proxy", "AWS::ECS::Service").filter(([id]) =>
+      id.startsWith("VerifySetup"),
+    );
+    expect(service?.[1].Properties?.DesiredCount).toBe(1);
+    expect(JSON.stringify(service?.[1].Properties?.NetworkConfiguration)).toMatch(
+      /ExportsOutputFnGetAttVerifySetupProxySg[0-9A-F]{8}GroupId/,
+    );
+    expect(Object.keys(on["Lgtmoose-Proxy"]?.Outputs ?? {})).toContain(
+      STACK_OUTPUTS.proxy.verifySetupProxyUrl,
+    );
   });
 });
 

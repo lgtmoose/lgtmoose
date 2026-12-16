@@ -417,6 +417,35 @@ Lgtmoose-Network/VerifyRunnerSgtoLgtmooseNetworkVerifyProxySgC616392731280586CA6
 Lgtmoose-Network/VerifyRunnerSgtoLgtmooseNetworkVerifyProxySgC616392731280586CA64 GroupId "⟪GetAtt:VerifyRunnerSg7BFCE26D.GroupId⟫"
 Lgtmoose-Network/VerifyRunnerSgtoLgtmooseNetworkVerifyProxySgC616392731280586CA64 IpProtocol "tcp"
 Lgtmoose-Network/VerifyRunnerSgtoLgtmooseNetworkVerifyProxySgC616392731280586CA64 ToPort 3128
+Lgtmoose-Network/VerifySetupProxySgCAD24439 GroupDescription "LGTMoose verify setup proxy"
+Lgtmoose-Network/VerifySetupProxySgCAD24439 SecurityGroupEgress [{"CidrIp":"0.0.0.0/0","Description":"HTTPS to the package registries","FromPort":443,"IpProtocol":"tcp","ToPort":443}]
+Lgtmoose-Network/VerifySetupProxySgCAD24439 VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VerifySetupProxySgfromLgtmooseNetworkVerifySetupSgA57FF0393128D0EB4C96 Description "Package registries through the verify setup proxy"
+Lgtmoose-Network/VerifySetupProxySgfromLgtmooseNetworkVerifySetupSgA57FF0393128D0EB4C96 FromPort 3128
+Lgtmoose-Network/VerifySetupProxySgfromLgtmooseNetworkVerifySetupSgA57FF0393128D0EB4C96 GroupId "⟪GetAtt:VerifySetupProxySgCAD24439.GroupId⟫"
+Lgtmoose-Network/VerifySetupProxySgfromLgtmooseNetworkVerifySetupSgA57FF0393128D0EB4C96 IpProtocol "tcp"
+Lgtmoose-Network/VerifySetupProxySgfromLgtmooseNetworkVerifySetupSgA57FF0393128D0EB4C96 SourceSecurityGroupId "⟪GetAtt:VerifySetupSgFFD83F6A.GroupId⟫"
+Lgtmoose-Network/VerifySetupProxySgfromLgtmooseNetworkVerifySetupSgA57FF0393128D0EB4C96 ToPort 3128
+Lgtmoose-Network/VerifySetupSgFFD83F6A GroupDescription "LGTMoose verify setup tasks"
+Lgtmoose-Network/VerifySetupSgFFD83F6A VpcId "⟪Ref:Vpc8378EB38⟫"
+Lgtmoose-Network/VerifySetupSgtoIndirectPeer4437343BE22 Description "S3 through the gateway endpoint"
+Lgtmoose-Network/VerifySetupSgtoIndirectPeer4437343BE22 DestinationPrefixListId "⟪GetAtt:S3PrefixListLookup6B4A9235.PrefixLists.0.PrefixListId⟫"
+Lgtmoose-Network/VerifySetupSgtoIndirectPeer4437343BE22 FromPort 443
+Lgtmoose-Network/VerifySetupSgtoIndirectPeer4437343BE22 GroupId "⟪GetAtt:VerifySetupSgFFD83F6A.GroupId⟫"
+Lgtmoose-Network/VerifySetupSgtoIndirectPeer4437343BE22 IpProtocol "tcp"
+Lgtmoose-Network/VerifySetupSgtoIndirectPeer4437343BE22 ToPort 443
+Lgtmoose-Network/VerifySetupSgtoLgtmooseNetworkEndpointSgA6B44326443E26E8AEB Description "Image pulls and logs through VPC endpoints"
+Lgtmoose-Network/VerifySetupSgtoLgtmooseNetworkEndpointSgA6B44326443E26E8AEB DestinationSecurityGroupId "⟪GetAtt:EndpointSg9223A863.GroupId⟫"
+Lgtmoose-Network/VerifySetupSgtoLgtmooseNetworkEndpointSgA6B44326443E26E8AEB FromPort 443
+Lgtmoose-Network/VerifySetupSgtoLgtmooseNetworkEndpointSgA6B44326443E26E8AEB GroupId "⟪GetAtt:VerifySetupSgFFD83F6A.GroupId⟫"
+Lgtmoose-Network/VerifySetupSgtoLgtmooseNetworkEndpointSgA6B44326443E26E8AEB IpProtocol "tcp"
+Lgtmoose-Network/VerifySetupSgtoLgtmooseNetworkEndpointSgA6B44326443E26E8AEB ToPort 443
+Lgtmoose-Network/VerifySetupSgtoLgtmooseNetworkVerifySetupProxySg628096B931289B5C1DD4 Description "Package registries through the verify setup proxy"
+Lgtmoose-Network/VerifySetupSgtoLgtmooseNetworkVerifySetupProxySg628096B931289B5C1DD4 DestinationSecurityGroupId "⟪GetAtt:VerifySetupProxySgCAD24439.GroupId⟫"
+Lgtmoose-Network/VerifySetupSgtoLgtmooseNetworkVerifySetupProxySg628096B931289B5C1DD4 FromPort 3128
+Lgtmoose-Network/VerifySetupSgtoLgtmooseNetworkVerifySetupProxySg628096B931289B5C1DD4 GroupId "⟪GetAtt:VerifySetupSgFFD83F6A.GroupId⟫"
+Lgtmoose-Network/VerifySetupSgtoLgtmooseNetworkVerifySetupProxySg628096B931289B5C1DD4 IpProtocol "tcp"
+Lgtmoose-Network/VerifySetupSgtoLgtmooseNetworkVerifySetupProxySg628096B931289B5C1DD4 ToPort 3128
 Lgtmoose-Network/Vpc8378EB38 CidrBlock "10.0.0.0/16"
 Lgtmoose-Network/Vpc8378EB38 EnableDnsHostnames true
 Lgtmoose-Network/Vpc8378EB38 EnableDnsSupport true
@@ -577,6 +606,39 @@ Lgtmoose-Proxy/VerifyServiceCloudmapService827731AD DnsConfig {"DnsRecords":[{"T
 Lgtmoose-Proxy/VerifyServiceCloudmapService827731AD HealthCheckCustomConfig {"FailureThreshold":1}
 Lgtmoose-Proxy/VerifyServiceCloudmapService827731AD Name "verify-egress-proxy"
 Lgtmoose-Proxy/VerifyServiceCloudmapService827731AD NamespaceId "⟪GetAtt:Namespace9B63B8C8.Id⟫"
+Lgtmoose-Proxy/VerifySetupBlockedRequests3DE199CA FilterPattern "{ $.event = \"blocked\" }"
+Lgtmoose-Proxy/VerifySetupBlockedRequests3DE199CA LogGroupName "⟪Ref:VerifySetupLogs8845D9A9⟫"
+Lgtmoose-Proxy/VerifySetupBlockedRequests3DE199CA MetricTransformations [{"MetricName":"VerifySetupEgressBlocked","MetricNamespace":"LGTMoose","MetricValue":"1"}]
+Lgtmoose-Proxy/VerifySetupLogs8845D9A9 DeletionPolicy "Retain"
+Lgtmoose-Proxy/VerifySetupLogs8845D9A9 UpdateReplacePolicy "Retain"
+Lgtmoose-Proxy/VerifySetupService9F273E4B Cluster "⟪Ref:ClusterEB0386A7⟫"
+Lgtmoose-Proxy/VerifySetupService9F273E4B DeploymentConfiguration {"Alarms":{"AlarmNames":[],"Enable":false,"Rollback":false},"DeploymentCircuitBreaker":{"Enable":true,"Rollback":true},"MaximumPercent":200,"MinimumHealthyPercent":100}
+Lgtmoose-Proxy/VerifySetupService9F273E4B DeploymentController {"Type":"ECS"}
+Lgtmoose-Proxy/VerifySetupService9F273E4B DesiredCount 1
+Lgtmoose-Proxy/VerifySetupService9F273E4B EnableECSManagedTags false
+Lgtmoose-Proxy/VerifySetupService9F273E4B LaunchType "FARGATE"
+Lgtmoose-Proxy/VerifySetupService9F273E4B NetworkConfiguration {"AwsvpcConfiguration":{"AssignPublicIp":"DISABLED","SecurityGroups":["⟪GetAtt:Lgtmoose-Network/VerifySetupProxySgCAD24439.GroupId⟫"],"Subnets":["⟪Ref:Lgtmoose-Network/VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:Lgtmoose-Network/VpcappSubnet2Subnet2449FB56⟫"]}}
+Lgtmoose-Proxy/VerifySetupService9F273E4B ServiceRegistries [{"RegistryArn":"⟪GetAtt:VerifySetupServiceCloudmapServiceD70DAEB4.Arn⟫"}]
+Lgtmoose-Proxy/VerifySetupService9F273E4B TaskDefinition "⟪Ref:VerifySetupTaskF31106B7⟫"
+Lgtmoose-Proxy/VerifySetupServiceCloudmapServiceD70DAEB4 DnsConfig {"DnsRecords":[{"TTL":10,"Type":"A"}],"NamespaceId":"⟪GetAtt:Namespace9B63B8C8.Id⟫","RoutingPolicy":"MULTIVALUE"}
+Lgtmoose-Proxy/VerifySetupServiceCloudmapServiceD70DAEB4 HealthCheckCustomConfig {"FailureThreshold":1}
+Lgtmoose-Proxy/VerifySetupServiceCloudmapServiceD70DAEB4 Name "verify-setup-proxy"
+Lgtmoose-Proxy/VerifySetupServiceCloudmapServiceD70DAEB4 NamespaceId "⟪GetAtt:Namespace9B63B8C8.Id⟫"
+Lgtmoose-Proxy/VerifySetupTaskExecutionRoleD43030F6 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"}}
+Lgtmoose-Proxy/VerifySetupTaskExecutionRoleD43030F6 {"Action":"ecr:GetAuthorizationToken","Effect":"Allow","Resource":"*"}
+Lgtmoose-Proxy/VerifySetupTaskExecutionRoleD43030F6 {"Action":["ecr:BatchCheckLayerAvailability","ecr:BatchGetImage","ecr:GetDownloadUrlForLayer"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:ecr:⟪Region⟫:⟪Account⟫:repository/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫"}
+Lgtmoose-Proxy/VerifySetupTaskExecutionRoleD43030F6 {"Action":["logs:CreateLogStream","logs:PutLogEvents"],"Effect":"Allow","Resource":"⟪GetAtt:VerifySetupLogs8845D9A9.Arn⟫"}
+Lgtmoose-Proxy/VerifySetupTaskExecutionRoleDefaultPolicyB0E20B87 Roles ["⟪Ref:VerifySetupTaskExecutionRoleD43030F6⟫"]
+Lgtmoose-Proxy/VerifySetupTaskF31106B7 ContainerDefinitions [{"Environment":[{"Name":"ALLOWED_HOSTS","Value":"api.nuget.org,files.pythonhosted.org,index.crates.io,index.rubygems.org,npm.internal.example.com,proxy.golang.org,pypi.org,registry.npmjs.org,registry.yarnpkg.com,repo.maven.apache.org,repo.packagist.org,repo1.maven.org,rubygems.org,static.crates.io,sum.golang.org"},{"Name":"PORT","Value":"3128"}],"Essential":true,"HealthCheck":{"Command":["CMD","node","-e","fetch(\"http://127.0.0.1:3128/healthz\").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"],"Interval":30,"Retries":3,"StartPeriod":10,"Timeout":5},"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫:⟪Asset:Lgtmoose-Proxy/Task/Proxy/AssetImage⟫","LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:VerifySetupLogs8845D9A9⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"egress-proxy"}},"Name":"Proxy","PortMappings":[{"ContainerPort":3128,"Protocol":"tcp"}],"ReadonlyRootFilesystem":true,"User":"node"}]
+Lgtmoose-Proxy/VerifySetupTaskF31106B7 Cpu "256"
+Lgtmoose-Proxy/VerifySetupTaskF31106B7 ExecutionRoleArn "⟪GetAtt:VerifySetupTaskExecutionRoleD43030F6.Arn⟫"
+Lgtmoose-Proxy/VerifySetupTaskF31106B7 Family "LgtmooseProxyVerifySetupTask7FB09C46"
+Lgtmoose-Proxy/VerifySetupTaskF31106B7 Memory "512"
+Lgtmoose-Proxy/VerifySetupTaskF31106B7 NetworkMode "awsvpc"
+Lgtmoose-Proxy/VerifySetupTaskF31106B7 RequiresCompatibilities ["FARGATE"]
+Lgtmoose-Proxy/VerifySetupTaskF31106B7 RuntimePlatform {"CpuArchitecture":"ARM64","OperatingSystemFamily":"LINUX"}
+Lgtmoose-Proxy/VerifySetupTaskF31106B7 TaskRoleArn "⟪GetAtt:VerifySetupTaskTaskRole1733E1BD.Arn⟫"
+Lgtmoose-Proxy/VerifySetupTaskTaskRole1733E1BD trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"}}
 Lgtmoose-Proxy/VerifyTask661B8BD1 ContainerDefinitions [{"Environment":[{"Name":"ALLOWED_HOSTS","Value":"api.staging.example.com,h00.xxxxxxxxxx.example.com,h01.xxxxxxxxxx.example.com,h02.xxxxxxxxxx.example.com,h03.xxxxxxxxxx.example.com,h04.xxxxxxxxxx.example.com,h05.xxxxxxxxxx.example.com,h06.xxxxxxxxxx.example.com,h07.xxxxxxxxxx.example.com,h08.xxxxxxxxxx.example.com,h09.xxxxxxxxxx.example.com,h10.xxxxxxxxxx.example.com,h11.xxxxxxxxxx.example.com,h12.xxxxxxxxxx.example.com,h13.xxxxxxxxxx.example.com,h14.xxxxxxxxxx.example.com,h15.xxxxxxxxxx.example.com,h16.xxxxxxxxxx.example.com,h17.xxxxxxxxxx.example.com,h18.xxxxxxxxxx.example.com"},{"Name":"PORT","Value":"3128"}],"Essential":true,"HealthCheck":{"Command":["CMD","node","-e","fetch(\"http://127.0.0.1:3128/healthz\").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"],"Interval":30,"Retries":3,"StartPeriod":10,"Timeout":5},"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫:⟪Asset:Lgtmoose-Proxy/Task/Proxy/AssetImage⟫","LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:VerifyLogsB9ECA101⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"egress-proxy"}},"Name":"Proxy","PortMappings":[{"ContainerPort":3128,"Protocol":"tcp"}],"ReadonlyRootFilesystem":true,"User":"node"}]
 Lgtmoose-Proxy/VerifyTask661B8BD1 Cpu "256"
 Lgtmoose-Proxy/VerifyTask661B8BD1 ExecutionRoleArn "⟪GetAtt:VerifyTaskExecutionRoleDDC60112.Arn⟫"
@@ -1044,6 +1106,34 @@ Lgtmoose-Workflow/VerifyRunTaskpython3124FE66AC6 NetworkMode "awsvpc"
 Lgtmoose-Workflow/VerifyRunTaskpython3124FE66AC6 RequiresCompatibilities ["FARGATE"]
 Lgtmoose-Workflow/VerifyRunTaskpython3124FE66AC6 RuntimePlatform {"CpuArchitecture":"ARM64","OperatingSystemFamily":"LINUX"}
 Lgtmoose-Workflow/VerifyRunTaskpython3124FE66AC6 Volumes [{"Name":"work"},{"Name":"input"},{"Name":"fetch-tmp"},{"Name":"app-tmp"},{"Name":"executor-tmp"}]
+Lgtmoose-Workflow/VerifySetupExecutionRoleD0EE0C38 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"}}
+Lgtmoose-Workflow/VerifySetupExecutionRoleD0EE0C38 {"Action":"ecr:GetAuthorizationToken","Effect":"Allow","Resource":"*"}
+Lgtmoose-Workflow/VerifySetupExecutionRoleD0EE0C38 {"Action":["ecr:BatchCheckLayerAvailability","ecr:BatchGetImage","ecr:BatchImportUpstreamImage","ecr:CreateRepository","ecr:GetDownloadUrlForLayer"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:ecr:⟪Region⟫:⟪Account⟫:repository/lgtmoose-verify/*"}
+Lgtmoose-Workflow/VerifySetupExecutionRoleD0EE0C38 {"Action":["ecr:BatchCheckLayerAvailability","ecr:BatchGetImage","ecr:GetDownloadUrlForLayer"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:ecr:⟪Region⟫:⟪Account⟫:repository/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫"}
+Lgtmoose-Workflow/VerifySetupExecutionRoleD0EE0C38 {"Action":["logs:CreateLogStream","logs:PutLogEvents"],"Effect":"Allow","Resource":"⟪GetAtt:VerifySetupLogs8845D9A9.Arn⟫"}
+Lgtmoose-Workflow/VerifySetupExecutionRoleDefaultPolicyE65D090E Roles ["⟪Ref:VerifySetupExecutionRoleD0EE0C38⟫"]
+Lgtmoose-Workflow/VerifySetupLogs8845D9A9 DeletionPolicy "Delete"
+Lgtmoose-Workflow/VerifySetupLogs8845D9A9 UpdateReplacePolicy "Delete"
+Lgtmoose-Workflow/VerifySetupTasknode2414280A2E ContainerDefinitions [{"Environment":[{"Name":"LGTMOOSE_VERIFY_PART","Value":"setup-fetch"}],"Essential":false,"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫:⟪Asset:Lgtmoose-Workflow/VerifyRun/Task-node24/fetch/AssetImage⟫","LinuxParameters":{"Capabilities":{"Drop":["AUDIT_WRITE","CHOWN","DAC_OVERRIDE","FOWNER","FSETID","KILL","MKNOD","NET_BIND_SERVICE","NET_RAW","SETFCAP","SYS_CHROOT"]},"InitProcessEnabled":false},"LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:VerifySetupLogs8845D9A9⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"node24-fetch"}},"MountPoints":[{"ContainerPath":"/work","ReadOnly":false,"SourceVolume":"work"},{"ContainerPath":"/tmp","ReadOnly":false,"SourceVolume":"fetch-tmp"},{"ContainerPath":"/app-tmp","ReadOnly":false,"SourceVolume":"setup-tmp"}],"Name":"setup-fetch","ReadonlyRootFilesystem":true,"User":"0"},{"Command":["/bin/sh /work/run/setup.sh 2>&1; echo $? > /work/run/setup.exit"],"DependsOn":[{"Condition":"SUCCESS","ContainerName":"setup-fetch"}],"EntryPoint":["/bin/sh","-c"],"Environment":[{"Name":"HOME","Value":"/work/home"},{"Name":"XDG_CACHE_HOME","Value":"/work/home/.cache"},{"Name":"GOPATH","Value":"/work/home/go"},{"Name":"GOMODCACHE","Value":"/work/home/go/pkg/mod"},{"Name":"CARGO_HOME","Value":"/work/home/.cargo"},{"Name":"GRADLE_USER_HOME","Value":"/work/home/.gradle"},{"Name":"HTTPS_PROXY","Value":"http://verify-setup-proxy.lgtmoose.internal:3128"},{"Name":"https_proxy","Value":"http://verify-setup-proxy.lgtmoose.internal:3128"},{"Name":"JAVA_TOOL_OPTIONS","Value":"-Dhttps.proxyHost=verify-setup-proxy.lgtmoose.internal -Dhttps.proxyPort=3128"}],"Essential":false,"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/lgtmoose-verify/docker/library/node@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","LinuxParameters":{"Capabilities":{"Drop":["ALL"]},"InitProcessEnabled":true},"LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:VerifySetupLogs8845D9A9⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"node24-setup"}},"MountPoints":[{"ContainerPath":"/work","ReadOnly":false,"SourceVolume":"work"},{"ContainerPath":"/tmp","ReadOnly":false,"SourceVolume":"setup-tmp"}],"Name":"setup","ReadonlyRootFilesystem":true,"User":"10001:10001"},{"DependsOn":[{"Condition":"SUCCESS","ContainerName":"setup-fetch"},{"Condition":"COMPLETE","ContainerName":"setup"}],"Environment":[{"Name":"LGTMOOSE_VERIFY_PART","Value":"carrier"}],"Essential":true,"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫:⟪Asset:Lgtmoose-Workflow/VerifyRun/Task-node24/fetch/AssetImage⟫","LinuxParameters":{"Capabilities":{"Drop":["AUDIT_WRITE","CHOWN","DAC_OVERRIDE","FOWNER","FSETID","KILL","MKNOD","NET_BIND_SERVICE","NET_RAW","SETFCAP","SYS_CHROOT"]},"InitProcessEnabled":false},"LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:VerifySetupLogs8845D9A9⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"node24-carrier"}},"MountPoints":[{"ContainerPath":"/work","ReadOnly":true,"SourceVolume":"work"},{"ContainerPath":"/tmp","ReadOnly":false,"SourceVolume":"carrier-tmp"}],"Name":"carrier","ReadonlyRootFilesystem":true,"User":"0"}]
+Lgtmoose-Workflow/VerifySetupTasknode2414280A2E Cpu "2048"
+Lgtmoose-Workflow/VerifySetupTasknode2414280A2E EphemeralStorage {"SizeInGiB":30}
+Lgtmoose-Workflow/VerifySetupTasknode2414280A2E ExecutionRoleArn "⟪GetAtt:VerifySetupExecutionRoleD0EE0C38.Arn⟫"
+Lgtmoose-Workflow/VerifySetupTasknode2414280A2E Family "LgtmooseWorkflowVerifySetupTasknode246443559C"
+Lgtmoose-Workflow/VerifySetupTasknode2414280A2E Memory "4096"
+Lgtmoose-Workflow/VerifySetupTasknode2414280A2E NetworkMode "awsvpc"
+Lgtmoose-Workflow/VerifySetupTasknode2414280A2E RequiresCompatibilities ["FARGATE"]
+Lgtmoose-Workflow/VerifySetupTasknode2414280A2E RuntimePlatform {"CpuArchitecture":"ARM64","OperatingSystemFamily":"LINUX"}
+Lgtmoose-Workflow/VerifySetupTasknode2414280A2E Volumes [{"Name":"work"},{"Name":"fetch-tmp"},{"Name":"setup-tmp"},{"Name":"carrier-tmp"}]
+Lgtmoose-Workflow/VerifySetupTaskpython312046DC200 ContainerDefinitions [{"Environment":[{"Name":"LGTMOOSE_VERIFY_PART","Value":"setup-fetch"}],"Essential":false,"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫:⟪Asset:Lgtmoose-Workflow/VerifyRun/Task-node24/fetch/AssetImage⟫","LinuxParameters":{"Capabilities":{"Drop":["AUDIT_WRITE","CHOWN","DAC_OVERRIDE","FOWNER","FSETID","KILL","MKNOD","NET_BIND_SERVICE","NET_RAW","SETFCAP","SYS_CHROOT"]},"InitProcessEnabled":false},"LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:VerifySetupLogs8845D9A9⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"python312-fetch"}},"MountPoints":[{"ContainerPath":"/work","ReadOnly":false,"SourceVolume":"work"},{"ContainerPath":"/tmp","ReadOnly":false,"SourceVolume":"fetch-tmp"},{"ContainerPath":"/app-tmp","ReadOnly":false,"SourceVolume":"setup-tmp"}],"Name":"setup-fetch","ReadonlyRootFilesystem":true,"User":"0"},{"Command":["/bin/sh /work/run/setup.sh 2>&1; echo $? > /work/run/setup.exit"],"DependsOn":[{"Condition":"SUCCESS","ContainerName":"setup-fetch"}],"EntryPoint":["/bin/sh","-c"],"Environment":[{"Name":"HOME","Value":"/work/home"},{"Name":"XDG_CACHE_HOME","Value":"/work/home/.cache"},{"Name":"GOPATH","Value":"/work/home/go"},{"Name":"GOMODCACHE","Value":"/work/home/go/pkg/mod"},{"Name":"CARGO_HOME","Value":"/work/home/.cargo"},{"Name":"GRADLE_USER_HOME","Value":"/work/home/.gradle"},{"Name":"HTTPS_PROXY","Value":"http://verify-setup-proxy.lgtmoose.internal:3128"},{"Name":"https_proxy","Value":"http://verify-setup-proxy.lgtmoose.internal:3128"},{"Name":"JAVA_TOOL_OPTIONS","Value":"-Dhttps.proxyHost=verify-setup-proxy.lgtmoose.internal -Dhttps.proxyPort=3128"}],"Essential":false,"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/lgtmoose-verify/docker/library/python@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","LinuxParameters":{"Capabilities":{"Drop":["ALL"]},"InitProcessEnabled":true},"LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:VerifySetupLogs8845D9A9⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"python312-setup"}},"MountPoints":[{"ContainerPath":"/work","ReadOnly":false,"SourceVolume":"work"},{"ContainerPath":"/tmp","ReadOnly":false,"SourceVolume":"setup-tmp"}],"Name":"setup","ReadonlyRootFilesystem":true,"User":"10001:10001"},{"DependsOn":[{"Condition":"SUCCESS","ContainerName":"setup-fetch"},{"Condition":"COMPLETE","ContainerName":"setup"}],"Environment":[{"Name":"LGTMOOSE_VERIFY_PART","Value":"carrier"}],"Essential":true,"Image":"⟪Account⟫.dkr.ecr.⟪Region⟫.⟪URLSuffix⟫/cdk-hnb659fds-container-assets-⟪Account⟫-⟪Region⟫:⟪Asset:Lgtmoose-Workflow/VerifyRun/Task-node24/fetch/AssetImage⟫","LinuxParameters":{"Capabilities":{"Drop":["AUDIT_WRITE","CHOWN","DAC_OVERRIDE","FOWNER","FSETID","KILL","MKNOD","NET_BIND_SERVICE","NET_RAW","SETFCAP","SYS_CHROOT"]},"InitProcessEnabled":false},"LogConfiguration":{"LogDriver":"awslogs","Options":{"awslogs-group":"⟪Ref:VerifySetupLogs8845D9A9⟫","awslogs-region":"⟪Region⟫","awslogs-stream-prefix":"python312-carrier"}},"MountPoints":[{"ContainerPath":"/work","ReadOnly":true,"SourceVolume":"work"},{"ContainerPath":"/tmp","ReadOnly":false,"SourceVolume":"carrier-tmp"}],"Name":"carrier","ReadonlyRootFilesystem":true,"User":"0"}]
+Lgtmoose-Workflow/VerifySetupTaskpython312046DC200 Cpu "2048"
+Lgtmoose-Workflow/VerifySetupTaskpython312046DC200 EphemeralStorage {"SizeInGiB":30}
+Lgtmoose-Workflow/VerifySetupTaskpython312046DC200 ExecutionRoleArn "⟪GetAtt:VerifySetupExecutionRoleD0EE0C38.Arn⟫"
+Lgtmoose-Workflow/VerifySetupTaskpython312046DC200 Family "LgtmooseWorkflowVerifySetupTaskpython312983DEDD7"
+Lgtmoose-Workflow/VerifySetupTaskpython312046DC200 Memory "4096"
+Lgtmoose-Workflow/VerifySetupTaskpython312046DC200 NetworkMode "awsvpc"
+Lgtmoose-Workflow/VerifySetupTaskpython312046DC200 RequiresCompatibilities ["FARGATE"]
+Lgtmoose-Workflow/VerifySetupTaskpython312046DC200 RuntimePlatform {"CpuArchitecture":"ARM64","OperatingSystemFamily":"LINUX"}
+Lgtmoose-Workflow/VerifySetupTaskpython312046DC200 Volumes [{"Name":"work"},{"Name":"fetch-tmp"},{"Name":"setup-tmp"},{"Name":"carrier-tmp"}]
 Lgtmoose-Workflow/VerifyStartPolicyB346BDE9 Roles ["⟪Ref:ConversationFunctionServiceRoleBBAB46E1⟫"]
 Lgtmoose-Workflow/VerifyWorkflowControlPolicyD571B831 Roles ["⟪Ref:ControlTaskTaskRole9982E518⟫"]
 Lgtmoose-Workflow/VerifyWorkflowLogsB6A1B55F DeletionPolicy "Delete"
