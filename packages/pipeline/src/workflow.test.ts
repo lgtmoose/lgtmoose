@@ -221,6 +221,47 @@ describe("batchInputSchema", () => {
     expect(() => batchInputSchema.parse({ ...plan, loginNames: ["DATABASE_URL"] })).toThrow();
   });
 
+  it("carries a plan batch's sign-in names for each app, and only such names and apps (NIC-1885)", () => {
+    const input = { version: 1, runId: RUN, index: 4, prompt: "Plan", model: "", timeoutMs: 1 };
+    const plan = {
+      ...input,
+      role: "plan",
+      appLoginNames: { web: ["VERIFY_LOGIN_EMAIL"], api: ["VERIFY_LOGIN_TOKEN"] },
+    };
+    expect(batchInputSchema.parse(plan).appLoginNames).toEqual(plan.appLoginNames);
+    expect(batchInputSchema.parse({ ...input, role: "plan" }).appLoginNames).toBeUndefined();
+    const refused = [
+      { web: ["DATABASE_URL"] },
+      { Web: ["VERIFY_LOGIN_EMAIL"] },
+      { "": ["VERIFY_LOGIN_EMAIL"] },
+      { web: "VERIFY_LOGIN_EMAIL" },
+      { web: Array.from({ length: 101 }, (_, i) => `VERIFY_LOGIN_N${i}`) },
+      Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`app-${i}`, []])),
+      [["VERIFY_LOGIN_EMAIL"]],
+    ];
+    for (const appLoginNames of refused) {
+      expect(batchInputSchema.safeParse({ ...plan, appLoginNames }).success).toBe(false);
+    }
+    // As read from the input's JSON, __proto__ is a key of its own: it's never carried, and
+    // never sets the record's prototype.
+    const proto = JSON.parse(
+      JSON.stringify({ ...plan, appLoginNames: {} }).replace(
+        '"appLoginNames":{}',
+        '"appLoginNames":{"__proto__":["VERIFY_LOGIN_EMAIL"]}',
+      ),
+    ) as unknown;
+    const carried = batchInputSchema.parse(proto).appLoginNames ?? {};
+    expect(Object.keys(carried)).toEqual([]);
+    expect(Object.getPrototypeOf(carried)).toBe(Object.prototype);
+    const ten = Object.fromEntries(
+      Array.from({ length: 10 }, (_, i) => [
+        `app-${i}`,
+        Array.from({ length: 100 }, (_, j) => `VERIFY_LOGIN_N${j}`),
+      ]),
+    );
+    expect(batchInputSchema.safeParse({ ...plan, appLoginNames: ten }).success).toBe(true);
+  });
+
   it("names the walkthrough's role (NIC-1641)", () => {
     const input = { version: 1, runId: RUN, index: 4, prompt: "Walk", model: "", timeoutMs: 1 };
     expect(batchInputSchema.parse({ ...input, role: "walkthrough" }).role).toBe("walkthrough");

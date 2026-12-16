@@ -175,6 +175,87 @@ describe("runVerifyPlan with verify.apps (NIC-1873)", () => {
     expect(plannedScenariosByAppSchema.parse(byApp)).toEqual(byApp);
   });
 
+  it("screens each app's fills against that app's own sign-in names only (NIC-1885)", async () => {
+    const login = (id: string, fromEnv: string) => ({
+      reason: "The PR changes signing in.",
+      scenario: {
+        id,
+        title: "Signing in shows the account",
+        steps: [
+          { action: "navigate", url: "/login" },
+          { action: "fill", target: { label: "Email" }, fromEnv },
+        ],
+      },
+    });
+    const outcome = await runVerifyPlan(
+      planner([undefined], undefined, {
+        web: {
+          scenarios: [
+            login("own", "VERIFY_LOGIN_WEB_EMAIL"),
+            login("other-app", "VERIFY_LOGIN_API_TOKEN"),
+            written("web-home"),
+          ],
+        },
+        api: { scenarios: [login("own", "VERIFY_LOGIN_API_TOKEN")] },
+        docs: { scenarios: [written("docs-home"), login("none", "VERIFY_LOGIN_WEB_EMAIL")] },
+      }),
+      {
+        index: 3,
+        prompt: "plan",
+        appLoginNames: {
+          web: ["VERIFY_LOGIN_WEB_EMAIL"],
+          api: ["VERIFY_LOGIN_API_TOKEN"],
+        },
+      },
+      { cwd: dir, model: "", timeoutMs: 1_000, runId: "r" },
+    );
+    const byApp = outcome.scenariosByApp ?? {};
+    // Format 2 for an app with names: its own name is kept, another app's is dropped.
+    expect(byApp.web?.document).toEqual({
+      version: 2,
+      scenarios: [login("own", "VERIFY_LOGIN_WEB_EMAIL").scenario, written("web-home").scenario],
+    });
+    expect(byApp.web?.notes).toEqual([
+      "Dropped scenario 2: step 2 fills from a variable that isn't one of the environment's sign-in variables.",
+    ]);
+    expect(byApp.api?.document).toEqual({
+      version: 2,
+      scenarios: [login("own", "VERIFY_LOGIN_API_TOKEN").scenario],
+    });
+    // Format 1 for an app without names, so no fill from the environment passes.
+    expect(byApp.docs?.document).toEqual({
+      version: 1,
+      scenarios: [written("docs-home").scenario],
+    });
+    expect(byApp.docs?.notes).toEqual([expect.stringMatching(/^Dropped scenario 2: /)]);
+    // The sandbox's output, and control's read-back, take format 2 documents per app.
+    expect(plannedScenariosByAppSchema.parse(byApp)).toEqual(byApp);
+  });
+
+  it("reads an app's names as its own only: an inherited key gives none (NIC-1885)", () => {
+    const one = {
+      scenarios: [
+        {
+          reason: "r",
+          scenario: {
+            id: "x",
+            title: "x",
+            steps: [{ action: "fill", target: { label: "Email" }, fromEnv: "VERIFY_LOGIN_EMAIL" }],
+          },
+        },
+      ],
+    };
+    const inherited = Object.create({ constructor: ["VERIFY_LOGIN_EMAIL"] }) as Record<
+      string,
+      string[]
+    >;
+    const screened = screenScenariosByApp({ constructor: one }, inherited);
+    const own = new Map(Object.entries(screened ?? {}));
+    expect(own.has("constructor")).toBe(true);
+    expect(own.get("constructor")?.document).toBeUndefined();
+    expect(screenScenariosByApp({ web: one })?.web?.document).toBeUndefined();
+  });
+
   it("drops names that aren't app names, apps past the cap, and an answer that isn't an object", () => {
     const one = { scenarios: [written("home")] };
     // Parsed, as the model's answer is, so __proto__ is a key of its own.

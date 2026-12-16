@@ -1986,17 +1986,23 @@ export interface VerifyPlanOutcome {
 
 /**
  * The planner's `run_scenarios_by_app` (NIC-1873), each app's scenarios screened on their own
- * (`screenPlannedScenarios`, its caps per app). Model output: an answer that isn't an object
- * gives none, and a name that isn't an app name `verify.apps` allows is dropped, as are names
- * past its cap on apps.
+ * (`screenPlannedScenarios`, its caps per app), with that app's own sign-in names
+ * (`appLoginNames`, NIC-1885): an app with none is screened in scenario format 1, and a scenario
+ * that fills from a name not in its own app's list, another app's included, is dropped. Model
+ * output: an answer that isn't an object gives none, and a name that isn't an app name
+ * `verify.apps` allows is dropped, as are names past its cap on apps.
  */
-export function screenScenariosByApp(raw: unknown): Record<string, PlannedScenarios> | undefined {
+export function screenScenariosByApp(
+  raw: unknown,
+  appLoginNames: Readonly<Record<string, readonly string[]>> = {},
+): Record<string, PlannedScenarios> | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const named = Object.entries(raw).filter(([name]) => VERIFY_APP_NAME.test(name));
   return Object.fromEntries(
-    named
-      .slice(0, VERIFY_APPS_LIMITS.apps)
-      .map(([name, written]) => [name, screenPlannedScenarios(written)]),
+    named.slice(0, VERIFY_APPS_LIMITS.apps).map(([name, written]) => {
+      const loginNames = Object.hasOwn(appLoginNames, name) ? appLoginNames[name] : undefined;
+      return [name, screenPlannedScenarios(written, { loginNames: loginNames ?? [] })];
+    }),
   );
 }
 
@@ -2035,12 +2041,17 @@ export async function keepExistingTests(plan: VerifyPlan, dir: string): Promise<
  * with the plan (NIC-1322) are screened (`screenPlannedScenarios`), for each app on their own with
  * `verify.apps` (NIC-1873): one that fails the scenario schema or the caps, or fills from a
  * variable not in `job.loginNames` (NIC-1874), is dropped with a note, never run. Each app's are
- * screened without sign-in names, in scenario format 1. A failed run is an outcome with `error`,
- * never a throw.
+ * screened with its own names in `job.appLoginNames` (NIC-1885), in scenario format 1 when it has
+ * none. A failed run is an outcome with `error`, never a throw.
  */
 export async function runVerifyPlan(
   harness: Harness,
-  job: { index: number; prompt: string; loginNames?: readonly string[] },
+  job: {
+    index: number;
+    prompt: string;
+    loginNames?: readonly string[];
+    appLoginNames?: Readonly<Record<string, readonly string[]>>;
+  },
   options: Omit<RunBatchOptions, "system">,
 ): Promise<VerifyPlanOutcome> {
   try {
@@ -2055,7 +2066,8 @@ export async function runVerifyPlan(
       tier: VERIFY_PLANNER_TIER,
     });
     const { run_scenarios: written, run_scenarios_by_app: byApp, ...plan } = result.output;
-    const scenariosByApp = byApp === undefined ? undefined : screenScenariosByApp(byApp);
+    const scenariosByApp =
+      byApp === undefined ? undefined : screenScenariosByApp(byApp, job.appLoginNames);
     return {
       index: job.index,
       plan: await keepExistingTests(plan, options.cwd),

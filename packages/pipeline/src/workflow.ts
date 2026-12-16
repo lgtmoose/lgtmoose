@@ -224,6 +224,19 @@ export const providerTuningSchema = z
 
 export type ProviderTuning = z.infer<typeof providerTuningSchema>;
 
+/** The sign-in variables' names a planner is given (NIC-1874): names only, never values. */
+const verifyLoginNamesSchema = z
+  .array(z.string().regex(VERIFY_LOGIN_NAME))
+  .max(VERIFY_ENVIRONMENT_LIMITS.variables);
+
+/**
+ * Each app's sign-in variables' names (NIC-1885), by app name: names in the form `verify.apps`
+ * allows, at most as many as it allows, as `plannedScenariosByAppSchema`.
+ */
+const appLoginNamesSchema = z
+  .record(z.string().regex(VERIFY_APP_NAME), verifyLoginNamesSchema)
+  .refine((apps) => Object.keys(apps).length <= VERIFY_APPS_LIMITS.apps, "too many apps");
+
 /** What a sandbox task reviews: one batch's prompt and how to run it. */
 export const batchInputSchema = z
   .object({
@@ -307,10 +320,13 @@ export const batchInputSchema = z
      * Plan batches only: the sign-in variables' names the planner was given (NIC-1874), never
      * their values. Its screening drops a scenario that fills from any other name. Absent: none.
      */
-    loginNames: z
-      .array(z.string().regex(VERIFY_LOGIN_NAME))
-      .max(VERIFY_ENVIRONMENT_LIMITS.variables)
-      .optional(),
+    loginNames: verifyLoginNamesSchema.optional(),
+    /**
+     * Plan batches with `verify.apps` only (NIC-1885): each app's sign-in variables' names, from
+     * its own environment, by app name, never their values. Its screening drops a scenario of an
+     * app that fills from a name not in that app's list. Absent, or an app left out: none.
+     */
+    appLoginNames: appLoginNamesSchema.optional(),
   })
   .strict();
 

@@ -36,8 +36,9 @@ import type { ArtifactStore } from "./ports.js";
  *   note and never run. The planner is told the names of the environment's sign-in variables
  *   (`VERIFY_LOGIN_*`, NIC-1874), read from the secret's tags, never a value, and a scenario that
  *   fills from any other name is dropped. With `verify.apps` (NIC-1873), the prompt lists each
- *   app's name and globs, with no sign-in names yet, and the planner writes scenarios for each app
- *   the pull request changes, screened per app.
+ *   app's name and globs, with the names of its own environment's sign-in variables (NIC-1885),
+ *   and the planner writes scenarios for each app the pull request changes, screened per app with
+ *   that app's names only.
  * - **Post** (`verifyPlanFor`) reads the plan, keeps the first one made at this head for every
  *   later run there, and hands it to `finishReview` for the summary. Nothing in the decision
  *   reads it. The scenarios, checked again, are kept with that plan for the head's verify runs:
@@ -129,14 +130,28 @@ function appsOf(verify: VerifyRunsBlock): { name: string; paths: string[] }[] | 
   return verify.apps.map((app) => ({ name: app.name, paths: [...app.paths] }));
 }
 
+/** Each app's sign-in names (NIC-1885), by app name: an app with none is left out. */
+export type AppLoginNames = Readonly<Record<string, readonly string[]>>;
+
 /**
  * What the planner's prompt asks for scenarios: none, one app's (with its sign-in names, when
- * there are any), or each listed app's, without sign-in names for now.
+ * there are any), or each listed app's, each with its own environment's sign-in names when it
+ * has any (NIC-1885).
  */
-function scenariosAsked(verify: VerifyRunsBlock | undefined, loginNames: readonly string[]) {
+function scenariosAsked(
+  verify: VerifyRunsBlock | undefined,
+  loginNames: readonly string[],
+  appLoginNames: AppLoginNames,
+) {
   if (!asksForScenarios(verify)) return {};
   const apps = appsOf(verify);
-  if (apps !== undefined) return { scenarios: true, apps };
+  if (apps !== undefined) {
+    const named = apps.map((app) => {
+      const names = Object.hasOwn(appLoginNames, app.name) ? appLoginNames[app.name] : undefined;
+      return names === undefined || names.length === 0 ? app : { ...app, loginNames: names };
+    });
+    return { scenarios: true, apps: named };
+  }
   return loginNames.length > 0 ? { scenarios: true, loginNames } : { scenarios: true };
 }
 
@@ -154,6 +169,7 @@ export async function verifyPlanPrompt(
   },
   tickets?: readonly PlannedTicket[],
   loginNames: readonly string[] = [],
+  appLoginNames: AppLoginNames = {},
 ): Promise<string> {
   const conventions = await readConventionFilesAt(repo, prepared.pr.baseSha, {
     globs: prepared.config.conventions,
@@ -167,7 +183,7 @@ export async function verifyPlanPrompt(
     conventions: conventions.files,
     ...(tickets === undefined || tickets.length === 0 ? {} : { tickets }),
     // Read at the base, so a pull request can't ask for scenarios by editing its own config.
-    ...scenariosAsked(prepared.config.verify, loginNames),
+    ...scenariosAsked(prepared.config.verify, loginNames, appLoginNames),
   });
 }
 
@@ -210,13 +226,42 @@ async function plannerLoginNames(
 }
 
 /**
+ * Each app's sign-in names for a `verify.apps` block (NIC-1885), by app name, read as
+ * `plannerLoginNames` reads one environment's: each environment once, however many apps share it.
+ * A read that fails is logged, and its apps get none; the others keep theirs. An app with none is
+ * left out.
+ */
+async function plannerAppLoginNames(
+  deps: Parameters<typeof plannerLoginNames>[0],
+  repo: string,
+  apps: readonly { name: string; environment: string }[],
+): Promise<Record<string, string[]>> {
+  const environments = [...new Set(apps.map((app) => app.environment))];
+  const read = new Map(
+    await Promise.all(
+      environments.map(
+        async (environment) =>
+          [environment, await plannerLoginNames(deps, repo, environment)] as const,
+      ),
+    ),
+  );
+  return Object.fromEntries(
+    apps.flatMap((app) => {
+      const names = read.get(app.environment) ?? [];
+      return names.length === 0 ? [] : [[app.name, names] as const];
+    }),
+  );
+}
+
+/**
  * The run's verification plan: nothing when the repository didn't opt in, the head's plan when
  * an earlier run made one, else a planner batch (index and prompt), unless `answersOnly`: a run
  * that only answers replies reuses a plan and never makes one. The planner is asked for
  * scenarios only when `verifyRuns`, the deployment's policy, lists the repository (NIC-1356):
  * with verify runs off, or the repository not listed, the base's `verify:` block is ignored. With
  * scenarios, the planner is given the names of the block's environment's sign-in variables
- * (`verifyLoginNames`, NIC-1874), and the batch carries them for screening.
+ * (`verifyLoginNames`, NIC-1874), and the batch carries them for screening. With `verify.apps`,
+ * it is given each app's own environment's names (NIC-1885), and the batch carries them by app.
  */
 export async function prepareVerifyPlan(
   deps: {
@@ -234,7 +279,12 @@ export async function prepareVerifyPlan(
   },
 ): Promise<{
   job?: VerifyPlanJob;
-  batch?: { index: number; prompt: string; loginNames?: string[] };
+  batch?: {
+    index: number;
+    prompt: string;
+    loginNames?: string[];
+    appLoginNames?: Record<string, string[]>;
+  };
 }> {
   if (!prepared.config.verify_plan.enabled) return {};
   const { target, pr } = prepared;
@@ -249,15 +299,30 @@ export async function prepareVerifyPlan(
   const listed = runs !== undefined && verifyRunsAllowRepo(runs, `${target.owner}/${target.repo}`);
   const { conventions, verify } = prepared.config;
   const config = { conventions, ...(listed && verify !== undefined ? { verify } : {}) };
-  // A single-app block's environment only: with `verify.apps` (NIC-1873) nothing is read.
-  const loginNames =
-    config.verify === undefined || usesVerifyApps(config.verify)
-      ? []
-      : await plannerLoginNames(deps, `${target.owner}/${target.repo}`, config.verify.environment);
-  const prompt = await verifyPlanPrompt(repo, { ...prepared, config }, options.tickets, loginNames);
+  // A single-app block's environment, or with `verify.apps` each app's (NIC-1885).
+  const repoName = `${target.owner}/${target.repo}`;
+  let loginNames: string[] = [];
+  let appLoginNames: Record<string, string[]> = {};
+  if (config.verify !== undefined && usesVerifyApps(config.verify)) {
+    appLoginNames = await plannerAppLoginNames(deps, repoName, config.verify.apps);
+  } else if (config.verify !== undefined) {
+    loginNames = await plannerLoginNames(deps, repoName, config.verify.environment);
+  }
+  const prompt = await verifyPlanPrompt(
+    repo,
+    { ...prepared, config },
+    options.tickets,
+    loginNames,
+    appLoginNames,
+  );
   return {
     job: { index: options.index },
-    batch: { index: options.index, prompt, ...(loginNames.length === 0 ? {} : { loginNames }) },
+    batch: {
+      index: options.index,
+      prompt,
+      ...(loginNames.length === 0 ? {} : { loginNames }),
+      ...(Object.keys(appLoginNames).length === 0 ? {} : { appLoginNames }),
+    },
   };
 }
 
