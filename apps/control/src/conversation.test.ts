@@ -2723,27 +2723,51 @@ describe("each comment's reply posted once (NIC-1829)", () => {
     expect(f.replies).toHaveLength(2);
   });
 
-  it("logs a reply that failed after its claim, and never tries it again", async () => {
+  it("gives the claim back when the post fails, so the retry posts the reply once", async () => {
     const f = help();
-    claiming(f);
+    const claimed = claiming(f);
+    f.deps.store.releaseCommentReply = async (repo, number, key) => {
+      const at = claimed.indexOf(`${repo}#${number}#${key}`);
+      if (at >= 0) claimed.splice(at, 1);
+    };
     const github = f.deps.github.bind(f.deps);
     let posts = 0;
+    f.deps.github = async (installationId) => {
+      const real = await github(installationId);
+      return {
+        ...real,
+        reply: async (...args: Parameters<typeof real.reply>) => {
+          posts += 1;
+          if (posts === 1) throw new Error("GitHub answered 502");
+          await real.reply(...args);
+        },
+      };
+    };
+    await expect(handleConversation(f.deps, job())).rejects.toThrow("GitHub answered 502");
+    expect(claimed).toEqual([]);
+    expect(await handleConversation(f.deps, job())).toMatchObject({ replied: true });
+    expect(await handleConversation(f.deps, job())).toMatchObject({ replied: false });
+    expect(posts).toBe(2);
+    expect(f.replies).toHaveLength(1);
+  });
+
+  it("still throws the post's error when the claim can't be given back", async () => {
+    const f = help();
+    claiming(f);
+    f.deps.store.releaseCommentReply = async () => {
+      throw new Error("connection reset");
+    };
+    const github = f.deps.github.bind(f.deps);
     f.deps.github = async (installationId) => ({
       ...(await github(installationId)),
       reply: async () => {
-        posts += 1;
         throw new Error("GitHub answered 502");
       },
     });
-    expect(await handleConversation(f.deps, job())).toMatchObject({ replied: false });
-    expect(await handleConversation(f.deps, job())).toMatchObject({ replied: false });
-    expect(posts).toBe(1);
-    expect(f.logs.find((entry) => entry.message === "comment reply not posted")?.fields).toEqual({
-      repo: "acme/shop",
-      prNumber: 12,
-      commentId: 500,
-      error: "GitHub answered 502",
-    });
+    await expect(handleConversation(f.deps, job())).rejects.toThrow("GitHub answered 502");
+    expect(
+      f.logs.find((entry) => entry.message === "comment reply claim not released")?.fields,
+    ).toEqual({ repo: "acme/shop", prNumber: 12, commentId: 500, error: "connection reset" });
   });
 
   it("claims nothing in shadow mode or when a command has nothing to say", async () => {

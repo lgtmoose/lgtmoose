@@ -521,6 +521,28 @@ describe("drizzleConversationStore", () => {
     expect(await claim(93, "comment:1")).toBe(true);
   });
 
+  it("gives back only the released comment's reply claim (NIC-1829)", async () => {
+    const claim = (key: string) => {
+      if (store.claimCommentReply === undefined) throw new Error("no claimCommentReply");
+      return store.claimCommentReply("Acme/Shop", 94, key);
+    };
+    expect(await claim("comment:500")).toBe(true);
+    expect(await claim("comment:501")).toBe(true);
+    // The post of 500 failed: its retry may claim it again; 501's claim holds.
+    await store.releaseCommentReply?.("acme/shop", 94, "comment:500");
+    expect(await claim("comment:501")).toBe(false);
+    expect(await claim("comment:500")).toBe(true);
+    expect(await claim("comment:500")).toBe(false);
+    // A PR with no row, or a key it never claimed: nothing to give back.
+    await store.releaseCommentReply?.("Acme/Shop", 95, "comment:1");
+    await store.releaseCommentReply?.("Acme/Shop", 94, "comment:9");
+    const [row] = await db
+      .select()
+      .from(pullRequestDispatches)
+      .where(eq(pullRequestDispatches.number, 94));
+    expect(row?.repliedComments).toEqual(["comment:501", "comment:500"]);
+  });
+
   it("records an accepted verify run once per request, with its environment's name only (NIC-1319)", async () => {
     const run = {
       repo: "Acme/Web",

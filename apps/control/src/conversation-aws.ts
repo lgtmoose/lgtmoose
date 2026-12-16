@@ -660,6 +660,24 @@ export function drizzleConversationStore(
         return rows.length > 0;
       });
     },
+    async releaseCommentReply(repo, number, key) {
+      // Only this comment's key: no other job holds it while this one's claim stands.
+      await withTenant(db, tenantId, async (tx) => {
+        await tx
+          .update(pullRequestDispatches)
+          .set({
+            repliedComments: sql`array_remove(${pullRequestDispatches.repliedComments}, ${key}::text)`,
+            updatedAt: now(),
+          })
+          .where(
+            and(
+              eq(pullRequestDispatches.tenantId, tenantId),
+              eq(pullRequestDispatches.repo, lower(repo)),
+              eq(pullRequestDispatches.number, number),
+            ),
+          );
+      });
+    },
   };
 }
 

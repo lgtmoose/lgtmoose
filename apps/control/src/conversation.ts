@@ -297,10 +297,14 @@ export interface ConversationStore {
   /**
    * Claims the App's reply to one comment (NIC-1829), `<kind>:<id>`, before it's posted. True
    * when it may post: no job for that comment has claimed it. One statement, so two jobs for the
-   * same comment can't both claim it. A claim is never given back. Optional: without it, the
-   * reply is posted unclaimed.
+   * same comment can't both claim it. Optional: without it, the reply is posted unclaimed.
    */
   claimCommentReply?(repo: string, number: number, key: string): Promise<boolean>;
+  /**
+   * Gives the claim on `key` back after its post failed, so the job's retry can post the reply.
+   * Optional: without it, a claim whose post failed holds, and that reply isn't posted.
+   */
+  releaseCommentReply?(repo: string, number: number, key: string): Promise<void>;
   /**
    * Records an accepted verify run (NIC-1319), its repository lowercased here, as GitHub
    * compares names. A request already recorded (the same `requestKey` on the PR, a redelivery)
@@ -563,13 +567,14 @@ async function hintHandle(
 }
 
 /**
- * Posts the App's reply to a comment at most once (NIC-1829): a command's reply, or the answer on
- * a thread with no finding linked. The comment is claimed first (`claimCommentReply`), so a job
+ * Posts the App's reply to a comment once (NIC-1829): a command's reply, or the answer on a
+ * thread with no finding linked. The comment is claimed first (`claimCommentReply`), so a job
  * retried after the reply was posted, or a second job for the same comment (the reconciler's),
- * posts nothing. When the claim is taken and the post then fails, the failure is logged, not
- * thrown, and the reply isn't tried again: a GitHub error doesn't say whether the comment was
- * made, and a missing reply is better than two. Returns whether this job posted it. Without a
- * store that claims, the reply is posted as before, and a failure throws.
+ * posts nothing. When the post fails, the claim is given back and the error thrown, so the job's
+ * retry posts it, as before claims. A GitHub error that made the comment all the same posts a
+ * second copy then, as before. If the release fails too, the claim holds and that reply isn't
+ * posted; that's logged. Returns whether this job posted it. Without a store that claims, the
+ * reply is posted unclaimed.
  */
 async function replyOnce(
   deps: ConversationDeps,
@@ -578,24 +583,30 @@ async function replyOnce(
   kind: CommentKind,
   body: string,
 ): Promise<boolean> {
+  const { store } = deps;
   const post = () => github.reply(kind, job.repo, job.prNumber, job.commentId, body);
-  if (deps.store.claimCommentReply === undefined) {
+  if (store.claimCommentReply === undefined) {
     await post();
     return true;
   }
   const where = { repo: job.repo, prNumber: job.prNumber, commentId: job.commentId };
-  if (!(await deps.store.claimCommentReply(job.repo, job.prNumber, `${kind}:${job.commentId}`))) {
+  const key = `${kind}:${job.commentId}`;
+  if (!(await store.claimCommentReply(job.repo, job.prNumber, key))) {
     deps.log("comment reply already claimed", where);
     return false;
   }
   try {
     await post();
   } catch (error) {
-    deps.log("comment reply not posted", {
-      ...where,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return false;
+    try {
+      await store.releaseCommentReply?.(job.repo, job.prNumber, key);
+    } catch (released) {
+      deps.log("comment reply claim not released", {
+        ...where,
+        error: released instanceof Error ? released.message : String(released),
+      });
+    }
+    throw error;
   }
   return true;
 }
