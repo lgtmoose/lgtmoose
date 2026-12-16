@@ -433,7 +433,11 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
   if (input.role === "plan") {
     const planned = await runVerifyPlan(
       harness,
-      { index: input.index, prompt: input.prompt },
+      {
+        index: input.index,
+        prompt: input.prompt,
+        ...(input.loginNames === undefined ? {} : { loginNames: input.loginNames }),
+      },
       {
         cwd: checkout,
         model: modelOf(deps, input, tuning, handoffs.byo),

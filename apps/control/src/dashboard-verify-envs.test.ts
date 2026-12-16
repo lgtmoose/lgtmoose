@@ -69,6 +69,9 @@ function memoryStore() {
       }
       return found;
     },
+    async loginNames() {
+      return [];
+    },
     async state() {
       return "missing";
     },

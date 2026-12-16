@@ -214,6 +214,13 @@ describe("batchInputSchema", () => {
     expect(() => batchInputSchema.parse({ ...input, mustRead: [""] })).toThrow();
   });
 
+  it("carries a plan batch's sign-in variable names, and only such names (NIC-1874)", () => {
+    const input = { version: 1, runId: RUN, index: 4, prompt: "Plan", model: "", timeoutMs: 1 };
+    const plan = { ...input, role: "plan", loginNames: ["VERIFY_LOGIN_EMAIL"] };
+    expect(batchInputSchema.parse(plan).loginNames).toEqual(["VERIFY_LOGIN_EMAIL"]);
+    expect(() => batchInputSchema.parse({ ...plan, loginNames: ["DATABASE_URL"] })).toThrow();
+  });
+
   it("names the walkthrough's role (NIC-1641)", () => {
     const input = { version: 1, runId: RUN, index: 4, prompt: "Walk", model: "", timeoutMs: 1 };
     expect(batchInputSchema.parse({ ...input, role: "walkthrough" }).role).toBe("walkthrough");

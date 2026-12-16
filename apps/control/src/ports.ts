@@ -683,6 +683,11 @@ export interface ControlDeps {
    * the run's input. Left out, prepare fails.
    */
   readVerifyEnvironment?: (secretName: string) => Promise<string>;
+  /**
+   * A verify environment's sign-in variables' names (`VERIFY_LOGIN_*`, NIC-1874), never their
+   * values: the verification planner is told them. Left out, it's told none.
+   */
+  verifyLoginNames?: (repo: string, environment: string) => Promise<readonly string[]>;
   /** Verify findings (NIC-1323), recorded when a verify run completes. Left out, finish fails. */
   verifyFindings?: VerifyFindingStore;
   /**

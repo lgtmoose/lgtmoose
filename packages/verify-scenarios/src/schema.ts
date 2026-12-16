@@ -16,7 +16,7 @@ export type ScenarioFormatVersion = (typeof SCENARIO_FORMAT_VERSIONS)[number];
  * The variables a `fill` step may type from the run's environment (`fromEnv`, version 2): only
  * names with this prefix, so a scenario can't type any other value the app is given.
  */
-const FILL_ENV_NAME = /^VERIFY_LOGIN_[A-Z0-9_]{1,64}$/;
+export const VERIFY_LOGIN_NAME = /^VERIFY_LOGIN_[A-Z0-9_]{1,64}$/;
 
 /** Caps on a scenario document. Everything bigger is refused when it's parsed. */
 export const SCENARIO_LIMITS = {
@@ -317,7 +317,7 @@ const FillV2 = z
     fromEnv: z
       .string()
       .regex(
-        FILL_ENV_NAME,
+        VERIFY_LOGIN_NAME,
         "must be VERIFY_LOGIN_ followed by 1 to 64 capital letters, digits or underscores",
       )
       .optional(),

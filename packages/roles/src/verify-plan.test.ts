@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { buildVerifyPlanPrompt, verifyPlanAnswerSchema } from "./verify-plan.js";
 
@@ -60,12 +61,43 @@ describe("buildVerifyPlanPrompt", () => {
     expect(section).toContain("Never CSS, XPath or code.");
     expect(section).toContain("Never a password, token or other secret");
     expect(section).toContain('"expect_text"');
-    // The planner writes scenario format 1, which can't fill from the environment (NIC-1874).
+    // Without sign-in names, scenario format 1, which can't fill from the environment (NIC-1874).
     expect(prompt).not.toContain("fromEnv");
     expect(prompt).not.toContain("VERIFY_LOGIN_");
     const output = prompt.slice(prompt.indexOf("# Output"), prompt.indexOf("# The pull request"));
     expect(output).toContain('"run_scenarios"');
     expect(output).toContain('"reason"');
+  });
+
+  it("without sign-in names, is byte for byte the prompt it was before them (NIC-1874)", () => {
+    const prompt = buildVerifyPlanPrompt({ ...input, scenarios: true });
+    expect(buildVerifyPlanPrompt({ ...input, scenarios: true, loginNames: [] })).toBe(prompt);
+    // The prompt as it was before sign-in names.
+    expect(createHash("sha256").update(prompt).digest("hex")).toBe(
+      "e86a5faf6675c323635dbd5e2a12106f424394a0ece8cf1782aeec1d4f88ace2",
+    );
+    // Names without scenarios change nothing either.
+    expect(buildVerifyPlanPrompt({ ...input, loginNames: ["VERIFY_LOGIN_EMAIL"] })).toBe(
+      buildVerifyPlanPrompt(input),
+    );
+  });
+
+  it("with sign-in names, lists them and shows the schema with fromEnv (NIC-1874)", () => {
+    const loginNames = ["VERIFY_LOGIN_EMAIL", "VERIFY_LOGIN_PASSWORD"];
+    const prompt = buildVerifyPlanPrompt({ ...input, scenarios: true, loginNames });
+    const section = prompt.slice(prompt.indexOf("# Signing in"), prompt.indexOf("# Output"));
+    expect(section).toContain("- `VERIFY_LOGIN_EMAIL`\n- `VERIFY_LOGIN_PASSWORD`");
+    expect(section).toContain("names only, never their values");
+    expect(section).toContain("Never invent a name");
+    expect(section).toContain("never type a password, token or other credential");
+    // After the scenarios' rules and schema, before the output and the untrusted PR text.
+    expect(prompt.indexOf("# Scenarios for verify runs")).toBeLessThan(prompt.indexOf(section));
+    expect(prompt.indexOf(section)).toBeLessThan(prompt.indexOf('source="pr_body"'));
+    const schema = prompt.slice(
+      prompt.indexOf("# Scenarios for verify runs"),
+      prompt.indexOf("# Signing in"),
+    );
+    expect(schema).toContain('"fromEnv"');
   });
 });
 
