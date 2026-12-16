@@ -18,6 +18,7 @@ import {
   JsonPath,
   LogLevel,
   Pass,
+  Result,
   StateMachine,
   Succeed,
   TaskInput,
@@ -35,6 +36,7 @@ import {
 import { Construct } from "constructs";
 import { CONTROL_STEP_TIMEOUT, TASK_HEARTBEAT } from "./review-workflow.js";
 import { VERIFY_CONTAINERS, type VerifyRunTasks } from "./verify-run-tasks.js";
+import { VERIFY_SETUP_CONTAINERS, type VerifySetupTasks } from "./verify-setup-tasks.js";
 
 /** How often the workflow looks at the runner task (`RUNNER_POLL_SECONDS` in @lgtmoose/control). */
 export const RUNNER_POLL = Duration.seconds(30);
@@ -45,6 +47,23 @@ export const RUNNER_POLL = Duration.seconds(30);
  * runner's presigned URLs must outlive it; a CDK test checks they do.
  */
 export const VERIFY_RUNNER_DEADLINE = Duration.minutes(40 + 10);
+
+/**
+ * The longest a setup task may take before the outside stop (NIC-1382): its fixed 20 minutes and
+ * the start-up allowance (`SETUP_DEADLINE_MS` in @lgtmoose/control). Its URLs are signed before
+ * it starts, so they must outlive it; a CDK test checks they do.
+ */
+export const VERIFY_SETUP_DEADLINE = Duration.minutes(20 + 10);
+
+/** Why a run with `verify.setup` didn't start, as finish records it (NIC-1382). */
+export const SETUP_FAILURES = {
+  noTask: "no setup task for this base image",
+  notStarted: "the setup task didn't start",
+  failed: "a setup command failed",
+  tooLarge: "setup's /work is past 4 GiB packed",
+  timedOut: "setup outlived its 20-minute limit",
+  other: "the setup task failed",
+} as const;
 
 /** RunTask failing to start a task: no capacity, throttling. Safe to retry. */
 const ECS_START_ERRORS = ["ECS.AmazonECSException", "ECS.ServerException"];
@@ -60,7 +79,15 @@ export interface VerifyWorkflowProps {
   /** The sandbox subnets: no route out but the endpoints and the verify proxy. */
   runnerSubnets: SubnetSelection;
   runnerSecurityGroup: ISecurityGroup;
-  /** The review workflow's presign Lambda: its `verify-run` action signs the runner's URLs. */
+  /**
+   * The setup tasks (NIC-1382), one per base image, and their security group, whose only way out
+   * is the verify setup proxy. They run in the runner's subnets.
+   */
+  setup: { tasks: VerifySetupTasks; securityGroup: ISecurityGroup };
+  /**
+   * The review workflow's presign Lambda: its `verify-run` action signs the runner's URLs, its
+   * `verify-setup` action the setup task's (NIC-1382).
+   */
   presignFunction: LambdaFunction;
   /**
    * The gateway's job queue: finish asks for a pull request's decision again on it after a run
@@ -80,25 +107,35 @@ export interface VerifyWorkflowProps {
  *    the head, stores the checkout and the runner's input (the environment's values and the
  *    run's nonce in it) under the run's keys, and says whether to start the runner and how many
  *    looks (`polls`, every `RUNNER_POLL`) its time limit and start-up allow.
- * 2. Presign (the presign Lambda): a GET for the checkout and the input, a PUT for the result.
- * 3. Start the run task of the run's base image (NIC-1358), in the sandbox subnets with the
+ * 2. Setup, for a run with `verify.setup` (NIC-1382): presign the setup task's URLs (GETs for the
+ *    checkout and the setup input, a PUT for its packed `/work`), start the setup task of the
+ *    run's base image in the runner's subnets with the setup security group, look at it every
+ *    `RUNNER_POLL` until it stops or `setupPolls` run out, and stop it. Its carrier's exit code
+ *    says whether `/work` was uploaded (0); anything else runs finish with a reason
+ *    (`SETUP_FAILURES`). The run task is signed and started only after the setup task has
+ *    stopped.
+ * 3. Presign (the presign Lambda): a GET for the checkout, or for the packed `/work` after a
+ *    setup task, and the input, a PUT for the result.
+ * 4. Start the run task of the run's base image (NIC-1358), in the sandbox subnets with the
  *    runner's security group and no task role (NIC-1398): fetch gets the GETs, the executor the
  *    PUT, and the app nothing. A fixed map in the definition picks the task definition by the
  *    image name prepare gives; an image with none runs finish with the reason "no run task for
  *    this base image". It's started request-response, so the workflow has its task ARN to stop it
  *    by. A start that gives no task runs finish with the reason "the runner task didn't start".
- * 4. Look at the task every `RUNNER_POLL` until it has stopped, ECS no longer describes it, or the
+ * 5. Look at the task every `RUNNER_POLL` until it has stopped, ECS no longer describes it, or the
  *    polls run out.
- * 5. Stop the task, whether it has stopped or not: the outside stop when it outlived its limit,
+ * 6. Stop the task, whether it has stopped or not: the outside stop when it outlived its limit,
  *    and a no-op when it ended on its own.
- * 6. Finish (control task): deletes the run's input, settles the run's reserved runner compute
- *    at the task's time as ECS reports it, by the task's ARN (NIC-1381), then records the run
+ * 7. Finish (control task): deletes the run's input and setup objects, settles the run's reserved
+ *    runner compute at its tasks' time as ECS reports it, by the tasks' ARNs (NIC-1381; the
+ *    setup task's is "" until one started), then records the run
  *    from its result. After a run with `verify.blocking`, it queues the claims-only run that
  *    decides the pull request again on the job queue (NIC-1396).
  *
  * A step that fails for good runs finish with the error's name, then fails the execution. That
- * finish names no task, so the run's reservation settles at 0. A task ECS started anyway (a start
- * that timed out or was retried) isn't counted.
+ * finish names no run task, so the run's reservation settles at 0, or at a setup task's time
+ * once one started. A task ECS started anyway (a start that timed out or was retried) isn't
+ * counted.
  */
 export class VerifyWorkflow extends Construct {
   readonly stateMachine: StateMachine;
@@ -171,6 +208,8 @@ export class VerifyWorkflow extends Construct {
                 },
               ]
             : []),
+          // "" until a setup task started: finish counts its time too (NIC-1382).
+          { name: "LGTMOOSE_VERIFY_SETUP_TASK_ARN", value: JsonPath.stringAt("$.setupTask.Arn") },
           ...more,
         ],
         IntegrationPattern.RUN_JOB,
@@ -200,6 +239,8 @@ export class VerifyWorkflow extends Construct {
       payload: TaskInput.fromObject({
         action: "verify-run",
         verifyRunId: JsonPath.stringAt("$.verifyRunId"),
+        // After a setup task, the run's fetch gets its packed `/work` in place of the checkout.
+        setup: JsonPath.stringAt("$.prepared.setup"),
         ...(multiTenant ? { tenantId: JsonPath.stringAt("$$.Execution.Input.tenantId") } : {}),
       }),
       payloadResponseOnly: true,
@@ -215,39 +256,53 @@ export class VerifyWorkflow extends Construct {
       Name: name,
       Environment: [{ Name: "LGTMOOSE_VERIFY_URLS", "Value.$": path }],
     });
-    const start = new CustomState(this, "StartRunner", {
-      stateJson: {
-        Type: "Task",
-        // Request-response: the workflow keeps the task's ARN, to stop it by.
-        Resource: `arn:${Aws.PARTITION}:states:::ecs:runTask`,
-        Parameters: {
-          Cluster: props.cluster.clusterArn,
-          "TaskDefinition.$": "$.runTask.family",
-          LaunchType: "FARGATE",
-          NetworkConfiguration: {
-            AwsvpcConfiguration: {
-              Subnets: runnerSubnets,
-              SecurityGroups: [props.runnerSecurityGroup.securityGroupId],
-              // The sandbox subnets have no route out; never give the runner a public address.
-              AssignPublicIp: "DISABLED",
+    const runTask = (
+      name: string,
+      family: string,
+      securityGroup: ISecurityGroup,
+      overrides: ReturnType<typeof urls>[],
+      resultPath: string,
+    ) => {
+      const step = new CustomState(this, name, {
+        stateJson: {
+          Type: "Task",
+          // Request-response: the workflow keeps the task's ARN, to stop it by.
+          Resource: `arn:${Aws.PARTITION}:states:::ecs:runTask`,
+          Parameters: {
+            Cluster: props.cluster.clusterArn,
+            "TaskDefinition.$": family,
+            LaunchType: "FARGATE",
+            NetworkConfiguration: {
+              AwsvpcConfiguration: {
+                Subnets: runnerSubnets,
+                SecurityGroups: [securityGroup.securityGroupId],
+                // The sandbox subnets have no route out; never give a task a public address.
+                AssignPublicIp: "DISABLED",
+              },
             },
+            Overrides: { ContainerOverrides: overrides },
           },
-          // The app container gets no URL.
-          Overrides: {
-            ContainerOverrides: [
-              urls(VERIFY_CONTAINERS.fetch, "$.presigned.fetch"),
-              urls(VERIFY_CONTAINERS.executor, "$.presigned.executor"),
-            ],
-          },
+          // The whole response: a RunTask that started nothing answers with no task, only a
+          // failure, and a selector naming the first task would fail the execution where no
+          // catch reaches.
+          ResultPath: resultPath,
+          TimeoutSeconds: Duration.minutes(1).toSeconds(),
         },
-        // The whole response: a RunTask that started nothing answers with no task, only a
-        // failure, and a selector naming the first task would fail the execution where no catch
-        // reaches.
-        ResultPath: "$.runner",
-        TimeoutSeconds: Duration.minutes(1).toSeconds(),
-      },
-    });
-    start.addRetry({ errors: ECS_START_ERRORS, maxAttempts: 3, ...retry });
+      });
+      step.addRetry({ errors: ECS_START_ERRORS, maxAttempts: 3, ...retry });
+      return step;
+    };
+    // The app container gets no URL.
+    const start = runTask(
+      "StartRunner",
+      "$.runTask.family",
+      props.runnerSecurityGroup,
+      [
+        urls(VERIFY_CONTAINERS.fetch, "$.presigned.fetch"),
+        urls(VERIFY_CONTAINERS.executor, "$.presigned.executor"),
+      ],
+      "$.runner",
+    );
 
     // Only tasks in this cluster: what the looks and the stop may name.
     const tasks = Stack.of(this).formatArn({
@@ -311,10 +366,9 @@ export class VerifyWorkflow extends Construct {
           .otherwise(wait),
       );
 
-    for (const step of [prepare, presign]) {
+    for (const step of [prepare, presign, start]) {
       step.addCatch(finishFailed, { errors: [Errors.ALL], resultPath: "$.error" });
     }
-    start.addCatch(finishFailed, { errors: [Errors.ALL], resultPath: "$.error" });
     // The fixed map from base image to run task: a Choice on prepare's `image`, a Pass each. The
     // Pass names the task definition's family, with no revision, so RunTask starts its latest
     // revision: an execution keeps the definition it started with, and a deploy while it runs
@@ -345,13 +399,35 @@ export class VerifyWorkflow extends Construct {
       .when(Condition.isPresent(taskArn), firstLook.next(wait))
       .otherwise(notStarted);
     start.next(started);
-    const definition = prepare.next(
-      new Choice(this, "Run?")
-        .when(Condition.booleanEquals("$.prepared.run", true), presign.next(pickTask))
-        .otherwise(
-          new Succeed(this, "NotRun", { comment: "Prepare recorded the run as blocked." }),
-        ),
-    );
+    presign.next(pickTask);
+    const setup = this.setupSteps(props, {
+      runTask,
+      urls,
+      retry,
+      tasks,
+      finishFailed,
+      presign,
+    });
+
+    // Finish names the setup task's ARN on every path: "" until one started.
+    const begin = new Pass(this, "Begin", {
+      result: Result.fromObject({ Arn: "" }),
+      resultPath: "$.setupTask",
+    });
+    const definition = begin
+      .next(prepare)
+      .next(
+        new Choice(this, "Run?")
+          .when(
+            Condition.booleanEquals("$.prepared.run", true),
+            new Choice(this, "Setup?")
+              .when(Condition.booleanEquals("$.prepared.setup", true), setup)
+              .otherwise(presign),
+          )
+          .otherwise(
+            new Succeed(this, "NotRun", { comment: "Prepare recorded the run as blocked." }),
+          ),
+      );
 
     this.stateMachine = new StateMachine(this, "StateMachine", {
       definitionBody: DefinitionBody.fromChainable(definition),
@@ -366,8 +442,8 @@ export class VerifyWorkflow extends Construct {
         includeExecutionData: false,
       },
     });
-    // The start runs only the run tasks, any revision of their families (`:*`), and may pass only
-    // their execution role: they have no task role. A policy of its own, as the state machine's
+    // The starts run only the run and setup tasks, any revision of their families (`:*`), and may
+    // pass only their execution roles: they have no task role. A policy of its own, as the state machine's
     // default policy is already long.
     new Policy(this, "StartRunnerPolicy", {
       roles: [this.stateMachine.role],
@@ -375,7 +451,7 @@ export class VerifyWorkflow extends Construct {
         new PolicyStatement({
           effect: Effect.ALLOW,
           actions: ["ecs:RunTask"],
-          resources: props.runner.tasks.map(({ taskDefinition }) =>
+          resources: [...props.runner.tasks, ...props.setup.tasks.tasks].map(({ taskDefinition }) =>
             Stack.of(this).formatArn({
               service: "ecs",
               resource: "task-definition",
@@ -387,7 +463,7 @@ export class VerifyWorkflow extends Construct {
         new PolicyStatement({
           effect: Effect.ALLOW,
           actions: ["iam:PassRole"],
-          resources: [props.runner.executionRole.roleArn],
+          resources: [props.runner.executionRole.roleArn, props.setup.tasks.executionRole.roleArn],
         }),
       ],
     });
@@ -445,5 +521,175 @@ export class VerifyWorkflow extends Construct {
         }),
       ],
     });
+  }
+
+  /**
+   * The setup task before a run with `verify.setup` (NIC-1382): presign its URLs, start the setup
+   * task of the run's base image, look at it until it stops or `setupPolls` run out, stop it on
+   * every path once it started, and go on to `presign` only when its carrier uploaded `/work`
+   * (exit 0). Every other end runs finish with a reason from `SETUP_FAILURES`.
+   */
+  private setupSteps(
+    props: VerifyWorkflowProps,
+    steps: {
+      runTask: (
+        name: string,
+        family: string,
+        securityGroup: ISecurityGroup,
+        overrides: { Name: string; Environment: { Name: string; "Value.$": string }[] }[],
+        resultPath: string,
+      ) => CustomState;
+      urls: (
+        name: string,
+        path: string,
+      ) => { Name: string; Environment: { Name: string; "Value.$": string }[] };
+      retry: { interval: Duration; backoffRate: number; jitterStrategy: JitterType };
+      tasks: string;
+      finishFailed: EcsRunTask;
+      presign: LambdaInvoke;
+    },
+  ): LambdaInvoke {
+    const { runTask, urls, retry, tasks, finishFailed, presign } = steps;
+    const fail = (id: string, reason: string) =>
+      new Pass(this, id, { parameters: { Error: reason }, resultPath: "$.error" }).next(
+        finishFailed,
+      );
+
+    const presignSetup = new LambdaInvoke(this, "PresignSetup", {
+      lambdaFunction: props.presignFunction,
+      payload: TaskInput.fromObject({
+        action: "verify-setup",
+        verifyRunId: JsonPath.stringAt("$.verifyRunId"),
+        ...(props.multiTenant === true
+          ? { tenantId: JsonPath.stringAt("$$.Execution.Input.tenantId") }
+          : {}),
+      }),
+      payloadResponseOnly: true,
+      resultPath: "$.presignedSetup",
+      taskTimeout: Timeout.duration(Duration.minutes(1)),
+    });
+    presignSetup.addRetry({ errors: [Errors.ALL], maxAttempts: 3, ...retry });
+    // The setup container gets no URL: setup-fetch its GETs, the carrier its PUT.
+    const start = runTask(
+      "StartSetup",
+      "$.setupRunTask.family",
+      props.setup.securityGroup,
+      [
+        urls(VERIFY_SETUP_CONTAINERS.fetch, "$.presignedSetup.fetch"),
+        urls(VERIFY_SETUP_CONTAINERS.carrier, "$.presignedSetup.carrier"),
+      ],
+      "$.setupRunner",
+    );
+    for (const step of [presignSetup, start]) {
+      step.addCatch(finishFailed, { errors: [Errors.ALL], resultPath: "$.error" });
+    }
+
+    // The fixed map from base image to setup task, as for the run tasks.
+    const pickTask = new Choice(this, "SetupTask?");
+    props.setup.tasks.tasks.forEach(({ image, taskDefinition }, index) => {
+      pickTask.when(
+        Condition.stringEquals("$.prepared.image", image),
+        new Pass(this, `SetupTask${index + 1}`, {
+          comment: image,
+          parameters: { family: taskDefinition.family },
+          resultPath: "$.setupRunTask",
+        }).next(start),
+      );
+    });
+    pickTask.otherwise(fail("NoSetupTask", SETUP_FAILURES.noTask));
+
+    const taskArn = "$.setupTask.Arn";
+    const wait = new Wait(this, "WaitForSetup", { time: WaitTime.duration(RUNNER_POLL) });
+    const look = new CallAwsService(this, "LookAtSetup", {
+      service: "ecs",
+      action: "describeTasks",
+      parameters: {
+        Cluster: props.cluster.clusterArn,
+        Tasks: JsonPath.array(JsonPath.stringAt(taskArn)),
+      },
+      iamResources: [tasks],
+      resultPath: "$.setupLook",
+      taskTimeout: Timeout.duration(Duration.minutes(1)),
+    });
+    look.addRetry({ errors: [Errors.ALL], maxAttempts: 3, ...retry });
+    const stop = new CallAwsService(this, "StopSetup", {
+      service: "ecs",
+      action: "stopTask",
+      parameters: {
+        Cluster: props.cluster.clusterArn,
+        Task: JsonPath.stringAt(taskArn),
+        Reason: "The verify setup ended, or outlived its time limit.",
+      },
+      iamResources: [tasks],
+      resultPath: JsonPath.DISCARD,
+      taskTimeout: Timeout.duration(Duration.minutes(1)),
+    });
+    stop.addRetry({ errors: [Errors.ALL], maxAttempts: 3, ...retry });
+    // A look that fails for good leaves no task to read: "the setup task failed".
+    look.addCatch(stop, { errors: [Errors.ALL], resultPath: "$.setupLook" });
+
+    // The carrier's exit code says why there's no `/work` (`SETUP_EXIT` in
+    // apps/verify-runner/src/setup-container.ts). The filter always finds the carrier, which every
+    // setup task has; its ExitCode is missing when it never ran.
+    const exit = "$.carrier.containers[0].ExitCode";
+    const result = new Choice(this, "SetupResult?")
+      .when(Condition.isNotPresent(exit), fail("SetupNoCarrier", SETUP_FAILURES.other))
+      .when(Condition.numberEquals(exit, 0), presign)
+      .when(Condition.numberEquals(exit, 10), fail("SetupCommandFailed", SETUP_FAILURES.failed))
+      .when(Condition.numberEquals(exit, 11), fail("SetupTooLarge", SETUP_FAILURES.tooLarge))
+      .otherwise(fail("SetupCarrierFailed", SETUP_FAILURES.other));
+    const looked = new Choice(this, "SetupLooked?")
+      .when(Condition.isNotPresent("$.setupLook.Tasks[0]"), fail("SetupGone", SETUP_FAILURES.other))
+      // The polls ran out before it stopped: the outside stop ended it.
+      .when(
+        Condition.not(Condition.stringEquals("$.setupLook.Tasks[0].LastStatus", "STOPPED")),
+        fail("SetupTimedOut", SETUP_FAILURES.timedOut),
+      )
+      .otherwise(
+        new Pass(this, "ReadCarrier", {
+          parameters: {
+            "containers.$": `$.setupLook.Tasks[0].Containers[?(@.Name == '${VERIFY_SETUP_CONTAINERS.carrier}')]`,
+          },
+          resultPath: "$.carrier",
+        }).next(result),
+      );
+    // A stop that can't be made still reads what the last look saw; ECS ends the task at the
+    // carrier's end, and the run waits for neither.
+    stop.addCatch(looked, { errors: [Errors.ALL], resultPath: JsonPath.DISCARD });
+    stop.next(looked);
+
+    wait
+      .next(look)
+      .next(
+        new Pass(this, "SetupPollCount", {
+          parameters: { "n.$": "States.MathAdd($.poll.n, 1)" },
+          resultPath: "$.poll",
+        }),
+      )
+      .next(
+        new Choice(this, "SetupDone?")
+          .when(Condition.isNotPresent("$.setupLook.Tasks[0]"), stop)
+          .when(Condition.stringEquals("$.setupLook.Tasks[0].LastStatus", "STOPPED"), stop)
+          .when(
+            Condition.numberGreaterThanEqualsJsonPath("$.poll.n", "$.prepared.setupPolls"),
+            stop,
+          )
+          .otherwise(wait),
+      );
+    start.next(
+      new Choice(this, "SetupStarted?")
+        .when(
+          Condition.isPresent("$.setupRunner.Tasks[0].TaskArn"),
+          new Pass(this, "SetupRecorded", {
+            parameters: { "Arn.$": "$.setupRunner.Tasks[0].TaskArn" },
+            resultPath: "$.setupTask",
+          })
+            .next(new Pass(this, "SetupPollStart", { parameters: { n: 0 }, resultPath: "$.poll" }))
+            .next(wait),
+        )
+        .otherwise(fail("SetupNotStarted", SETUP_FAILURES.notStarted)),
+    );
+    presignSetup.next(pickTask);
+    return presignSetup;
   }
 }

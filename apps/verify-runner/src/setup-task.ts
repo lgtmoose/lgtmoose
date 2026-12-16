@@ -3,11 +3,12 @@
 // task definition) says which part a container is; task.ts starts it.
 import { spawn } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { dirname } from "node:path";
-import { Readable } from "node:stream";
+import { createGzip } from "node:zlib";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { z } from "zod";
@@ -62,8 +63,16 @@ export interface SetupTaskDeps {
   fetch: typeof fetch;
   /** Extracts a gzip tarball into `dir`, which it creates. */
   extract(archive: string, dir: string): Promise<void>;
-  /** Packs `entries` of `dir` into a gzip tarball at `archive`, never following a symlink. */
-  pack(dir: string, entries: readonly string[], archive: string): Promise<void>;
+  /**
+   * Packs `entries` of `dir` into a gzip tarball at `archive`, never following a symlink, and
+   * resolves with its size; or with undefined, writing no more, as soon as it passes `maxBytes`.
+   */
+  pack(
+    dir: string,
+    entries: readonly string[],
+    archive: string,
+    maxBytes: number,
+  ): Promise<number | undefined>;
   /** PUTs `bytes` bytes of `file` to `url`, with a Content-Length, as S3 wants for a PUT. */
   upload(url: string, file: string, bytes: number): Promise<void>;
   paths: SetupTaskPaths;
@@ -124,8 +133,10 @@ export async function runSetupFetch(deps: SetupTaskDeps, rawUrls: string): Promi
 
 /**
  * The carrier, once setup has stopped: when setup succeeded, packs the checkout and home from
- * /work, and uploads them with its presigned PUT unless they pass `maxSnapshotBytes`. Returns
- * one of `SETUP_EXIT`, which tells the workflow why there's no snapshot.
+ * /work, and uploads them with its presigned PUT unless they pass `maxSnapshotBytes`, which it
+ * counts as the pack is written and stops at (NIC-1870). Returns one of `SETUP_EXIT`, which tells
+ * the workflow why there's no snapshot; it throws (exit 1) on its own failure, a disk that fills
+ * before the cap included.
  */
 export async function runCarrier(deps: SetupTaskDeps, rawUrls: string): Promise<number> {
   const urls = carrierUrlsSchema.parse(JSON.parse(rawUrls));
@@ -137,10 +148,9 @@ export async function runCarrier(deps: SetupTaskDeps, rawUrls: string): Promise<
   }
   await mkdir(dirname(paths.snapshot), { recursive: true });
   try {
-    await deps.pack(paths.work, SETUP_PACKED, paths.snapshot);
-    const { size } = await stat(paths.snapshot);
-    if (size > deps.maxSnapshotBytes) {
-      deps.log(`/work packs to ${size} bytes, past ${deps.maxSnapshotBytes}: nothing uploaded`);
+    const size = await deps.pack(paths.work, SETUP_PACKED, paths.snapshot, deps.maxSnapshotBytes);
+    if (size === undefined) {
+      deps.log(`/work packs to more than ${deps.maxSnapshotBytes} bytes: nothing uploaded`);
       return SETUP_EXIT.tooLarge;
     }
     await deps.upload(urls.work, paths.snapshot, size);
@@ -151,17 +161,48 @@ export async function runCarrier(deps: SetupTaskDeps, rawUrls: string): Promise<
   }
 }
 
-function pack(dir: string, entries: readonly string[], archive: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    // No -h: a symlink setup left is packed as a link, never followed.
-    const child = spawn("tar", ["-czf", archive, "-C", dir, "--", ...entries], {
-      stdio: ["ignore", "ignore", "inherit"],
-    });
-    child.on("error", reject);
-    child.on("close", (code) =>
-      code === 0 ? resolve() : reject(new Error(`tar exited with ${code}.`)),
-    );
+/** The pack passed its cap: what's written so far is thrown away. */
+class PackTooLarge extends Error {}
+
+async function pack(
+  dir: string,
+  entries: readonly string[],
+  archive: string,
+  maxBytes: number,
+): Promise<number | undefined> {
+  // No -h: a symlink setup left is packed as a link, never followed. tar writes the archive to
+  // its stdout, and the bytes are counted as they're compressed and written.
+  const child = spawn("tar", ["-cf", "-", "-C", dir, "--", ...entries], {
+    stdio: ["ignore", "pipe", "inherit"],
   });
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", resolve);
+  });
+  let bytes = 0;
+  const counted = new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      bytes += chunk.length;
+      if (bytes > maxBytes) done(new PackTooLarge());
+      else done(null, chunk);
+    },
+  });
+  try {
+    await pipeline(
+      child.stdout,
+      createGzip(),
+      counted,
+      createWriteStream(archive, { mode: 0o600 }),
+    );
+  } catch (error) {
+    child.kill();
+    await exited.catch(() => undefined);
+    if (error instanceof PackTooLarge) return undefined;
+    throw error;
+  }
+  const code = await exited;
+  if (code !== 0) throw new Error(`tar exited with ${code}.`);
+  return bytes;
 }
 
 function upload(url: string, file: string, bytes: number): Promise<void> {

@@ -8,6 +8,7 @@ const URLS = {
   checkout: "https://bucket.s3.example/runs/r/checkout.tar.gz?X-Amz-Signature=a",
   input: "https://bucket.s3.example/runs/r/verify-input.json?X-Amz-Signature=b",
   result: "https://bucket.s3.example/runs/r/verify-result.json?X-Amz-Signature=c",
+  work: "https://bucket.s3.example/runs/r/verify-work.tar.gz?X-Amz-Signature=d",
 };
 const FETCH_URLS = JSON.stringify({ checkout: URLS.checkout, input: URLS.input });
 const EXECUTOR_URLS = JSON.stringify({ result: URLS.result });
@@ -40,9 +41,12 @@ function harness(
 ) {
   const requests: { method: string; url: string; body?: string }[] = [];
   const extracted: string[] = [];
+  const extractedTo: string[] = [];
   const ran: { input: string; appDir: string }[] = [];
   const paths = {
+    work: dir,
     checkout: join(dir, "checkout"),
+    home: join(dir, "home"),
     archive: join(dir, "checkout.tar.gz"),
     input: join(dir, "in", "input.json"),
     app: join(dir, "run"),
@@ -57,14 +61,14 @@ function harness(
         ...(typeof init?.body === "string" ? { body: init.body } : {}),
       });
       if (url === URLS.input) return new Response(options.input ?? JSON.stringify(INPUT));
-      if (url === URLS.checkout) {
+      if (url === URLS.checkout || url === URLS.work) {
         return new Response("archive bytes", { status: options.checkoutStatus ?? 200 });
       }
       return new Response(null, { status: 200 });
     }) as typeof fetch,
     extract: async (archive, to) => {
       extracted.push(await readFile(archive, "utf8"));
-      expect(to).toBe(paths.checkout);
+      extractedTo.push(to);
     },
     runRunner: async (input, result, appDir) => {
       ran.push({ input: await readFile(input, "utf8"), appDir });
@@ -74,7 +78,7 @@ function harness(
     paths,
     log: () => undefined,
   };
-  return { deps, requests, extracted, ran, paths };
+  return { deps, requests, extracted, extractedTo, ran, paths };
 }
 
 describe("runFetch: the input and checkout in, and the app's script", () => {
@@ -97,6 +101,38 @@ describe("runFetch: the input and checkout in, and the app's script", () => {
     expect((await stat(join(h.paths.app, "start.sh"))).mode & 0o777).toBe(0o600);
     // The archive doesn't stay beside the app.
     await expect(stat(h.paths.archive)).rejects.toThrow();
+    expect(h.extractedTo).toEqual([h.paths.checkout]);
+    // The app's home, which a run without setup has none of yet.
+    expect((await stat(h.paths.home)).mode & 0o777).toBe(0o700);
+  });
+
+  it("unpacks the setup task's /work in place of the checkout, then writes the script (NIC-1382)", async () => {
+    const h = harness();
+    const urls = JSON.stringify({ work: URLS.work, input: URLS.input });
+    await expect(runFetch(h.deps, urls)).resolves.toBe(0);
+    expect(h.requests).toEqual([
+      { method: "GET", url: URLS.input },
+      { method: "GET", url: URLS.work },
+    ]);
+    // Into /work: the packed /work holds checkout and home.
+    expect(h.extractedTo).toEqual([h.paths.work]);
+    await expect(stat(join(h.paths.app, "start.sh"))).resolves.toBeDefined();
+    await expect(stat(h.paths.archive)).rejects.toThrow();
+    // Not both, and never only one.
+    for (const bad of [
+      { checkout: URLS.checkout, work: URLS.work, input: URLS.input },
+      { work: URLS.work },
+    ]) {
+      await expect(runFetch(h.deps, JSON.stringify(bad))).rejects.toThrow();
+    }
+  });
+
+  it("removes the checkout when the setup task's /work can't be fetched: the executor blocks the run", async () => {
+    const h = harness({ checkoutStatus: 404 });
+    const urls = JSON.stringify({ work: URLS.work, input: URLS.input });
+    await expect(runFetch(h.deps, urls)).resolves.toBe(0);
+    expect(h.extracted).toEqual([]);
+    await expect(stat(h.paths.checkout)).rejects.toThrow();
   });
 
   it("still succeeds when the checkout can't be fetched: the executor blocks the run", async () => {

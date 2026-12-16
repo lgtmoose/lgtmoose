@@ -11,12 +11,14 @@ import {
   checkOutcome,
   presignBatch,
   verifyRunUrls,
+  verifySetupUrls,
   waitedOnAuthor,
   type OutcomeEvent,
   type WaitedOnAuthorEvent,
   type PresignEvent,
   type PresignResult,
   type VerifyRunUrlsEvent,
+  type VerifySetupUrlsEvent,
 } from "./presign.js";
 import { kmsPutEncryption } from "./s3-store.js";
 
@@ -170,13 +172,18 @@ function isMissing(error: unknown): boolean {
  * Two calls per batch attempt from the map: presign its URLs (`presignBatch`), and after the
  * attempt, check its output for whether to try the next provider (`checkOutcome`). A third once
  * a batch on its author's credentials only ran out of them (`waitedOnAuthor`), and one per verify
- * run for its run task (`verifyRunUrls`). All use the presigner role, which may read `runs/*`
+ * run for its run task (`verifyRunUrls`), with one before it for a setup task (`verifySetupUrls`). All use the presigner role, which may read `runs/*`
  * (or `tenants/<id>/*` in multi-tenant mode).
  */
 export async function handler(
-  event: PresignEvent | OutcomeEvent | WaitedOnAuthorEvent | VerifyRunUrlsEvent,
+  event:
+    PresignEvent | OutcomeEvent | WaitedOnAuthorEvent | VerifyRunUrlsEvent | VerifySetupUrlsEvent,
 ): Promise<
-  PresignResult | { fallback: boolean } | { recorded: true } | { fetch: string; executor: string }
+  | PresignResult
+  | { fallback: boolean }
+  | { recorded: true }
+  | { fetch: string; executor: string }
+  | { fetch: string; carrier: string }
 > {
   const bucket = process.env.ARTIFACT_BUCKET;
   const roleArn = process.env.LGTMOOSE_PRESIGNER_ROLE_ARN;
@@ -223,6 +230,10 @@ export async function handler(
   // The verify workflow's run task (NIC-1357, NIC-1358).
   if ("action" in event && event.action === "verify-run") {
     return verifyRunUrls({ presign }, event, ttl);
+  }
+  // Its setup task (NIC-1382).
+  if ("action" in event && event.action === "verify-setup") {
+    return verifySetupUrls({ presign }, event, ttl);
   }
   if ("action" in event && event.action === "waited-on-author") {
     return waitedOnAuthor({ putText, log }, event);

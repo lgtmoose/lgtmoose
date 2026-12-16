@@ -748,10 +748,18 @@ describe("sandbox non-reuse & batch isolation (NIC-1567)", () => {
         }
       ).AwsvpcConfiguration;
       expect(net.AssignPublicIp, name).not.toBe("ENABLED");
-      if (name === "StartRunner") expect(net.AssignPublicIp).toBe("DISABLED");
+      if (name === "StartRunner" || name === "StartSetup") {
+        expect(net.AssignPublicIp).toBe("DISABLED");
+      }
       expect(net.Subnets.every((s) => s.includes("sandboxSubnet"))).toBe(true);
       expect(
-        net.SecurityGroups.every((sg) => sg.includes("SandboxSg") || sg.includes("VerifyRunnerSg")),
+        net.SecurityGroups.every(
+          (sg) =>
+            sg.includes("SandboxSg") ||
+            sg.includes("VerifyRunnerSg") ||
+            // The setup task (NIC-1382): its group reaches only the verify setup proxy.
+            (name === "StartSetup" && sg.includes("VerifySetupSg")),
+        ),
       ).toBe(true);
       expect(JSON.stringify(net)).not.toContain("ControlSg");
       expect(JSON.stringify(net)).not.toContain("appSubnet");
@@ -771,6 +779,8 @@ describe("sandbox non-reuse & batch isolation (NIC-1567)", () => {
           entry["Value.$"] === "$.presigned.urls" ||
             entry["Value.$"] === "$.presigned.fetch" ||
             entry["Value.$"] === "$.presigned.executor" ||
+            entry["Value.$"] === "$.presignedSetup.fetch" ||
+            entry["Value.$"] === "$.presignedSetup.carrier" ||
             entry.Name === "LGTMOOSE_MODEL",
         ).toBe(true);
       }

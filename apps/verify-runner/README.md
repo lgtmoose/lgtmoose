@@ -22,7 +22,8 @@ Screenshots go in `screenshots/` next to the result.
 This package is the executor. Its image (`Dockerfile`, with Playwright's Chromium headless
 shell) runs twice in each verify runner task, beside the app's container, with no task role, its
 own security group and egress proxy: see [the runner](../../docs/verify.md#the-runner).
-`src/task.ts` picks the part from `LGTMOOSE_VERIFY_PART`. `fetch` GETs the checkout and the
+`src/task.ts` picks the part from `LGTMOOSE_VERIFY_PART`. `fetch` GETs the checkout, or after a
+setup task the `/work` it packed (unpacked into `/work`), and the
 input, which the control task wrote with the run's environment in its `env` (redacted like any
 other `env` value) and the run's `nonce`, and writes the app's start script to `/work/run`, which
 sets the variables for the app; the app's container runs it in the deployment's base image.
@@ -34,7 +35,8 @@ The image also runs twice in each verify setup task (`src/setup-task.ts`, NIC-13
 [setup tasks](../../docs/verify.md#setup-tasks)). `setup-fetch` GETs the checkout and the setup
 input (the setup commands only) and writes the setup script to `/work/run`
 (`src/setup-container.ts`). `carrier`, once the setup container has stopped, packs
-`/work/checkout` and `/work/home` when setup succeeded and PUTs them, up to 4 GiB.
+`/work/checkout` and `/work/home` when setup succeeded and PUTs them. It counts the bytes as it
+packs and stops at 4 GiB, exiting 11; a disk that fills first is its own failure, exit 1.
 
 ## Scenarios
 

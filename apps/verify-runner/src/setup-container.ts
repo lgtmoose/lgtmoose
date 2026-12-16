@@ -30,13 +30,14 @@ export const SETUP_PACKED = ["checkout", "home"] as const;
 
 /**
  * The most bytes the packed /work may take, compressed: under S3's 5 GiB for one PUT. The
- * carrier refuses more, before uploading.
+ * carrier counts them as it packs and stops past this, uploading nothing.
  */
 export const MAX_SNAPSHOT_BYTES = 4 * 1024 ** 3;
 
 /**
  * The carrier's exit codes, which the verify workflow reads to tell why there's no snapshot. Any
- * other code (1) is the carrier's own failure: a download, a pack or an upload.
+ * other code (1) is the carrier's own failure: a pack or an upload, or a disk that fills before
+ * the pack reaches `MAX_SNAPSHOT_BYTES` (when /work itself leaves less than that free).
  */
 export const SETUP_EXIT = { uploaded: 0, setupFailed: 10, tooLarge: 11 } as const;
 

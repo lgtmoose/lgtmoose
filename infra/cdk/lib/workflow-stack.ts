@@ -906,7 +906,10 @@ export class WorkflowStack extends Stack {
         ? undefined
         : this.verifySetup(props.verifyRunner, images, retention, repoRoot);
     this.verifyWorkflow =
-      runner === undefined || props.verifyRunner === undefined || props.verifyRuns === undefined
+      runner === undefined ||
+      this.verifySetupTasks === undefined ||
+      props.verifyRunner === undefined ||
+      props.verifyRuns === undefined
         ? undefined
         : new VerifyWorkflow(this, "VerifyWorkflow", {
             cluster: this.cluster,
@@ -917,6 +920,10 @@ export class WorkflowStack extends Stack {
             runner,
             runnerSubnets: props.sandboxSubnets,
             runnerSecurityGroup: props.verifyRunner.securityGroup,
+            setup: {
+              tasks: this.verifySetupTasks,
+              securityGroup: props.verifyRunner.setup.securityGroup,
+            },
             presignFunction: this.reviewWorkflow.presignFunction,
             jobQueue: props.jobQueue,
             ...(multiTenant ? { multiTenant: true } : {}),
@@ -1016,8 +1023,8 @@ export class WorkflowStack extends Stack {
    * The verify setup tasks (NIC-1382): one per base image (`VerifySetupTasks`), each with
    * setup-fetch, setup in the base image and the carrier. Like the run tasks, they have no task
    * role and their own execution role; their security group's only way out is the verify setup
-   * proxy, which allows the package registries. Nothing starts them yet: the outputs give their
-   * definitions and group.
+   * proxy, which allows the package registries. The verify workflow starts one before a run with
+   * `verify.setup`, in `sandboxSubnets` with their group; the outputs give both.
    */
   private verifySetup(
     runner: NonNullable<WorkflowStackProps["verifyRunner"]>,

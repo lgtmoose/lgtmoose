@@ -25,7 +25,12 @@ import { buildApp } from "./app.js";
 import { COWORKER_MIGRATIONS_DIR } from "./coworker-stack.js";
 import { MIGRATIONS_DIR, hashDirectory } from "./data-stack.js";
 import { environmentBytes } from "./lambda.js";
-import { RUNNER_POLL, VERIFY_RUNNER_DEADLINE } from "./verify-workflow.js";
+import {
+  RUNNER_POLL,
+  SETUP_FAILURES,
+  VERIFY_RUNNER_DEADLINE,
+  VERIFY_SETUP_DEADLINE,
+} from "./verify-workflow.js";
 import { PROXY_PORT } from "./network-stack.js";
 import {
   PROXY_SERVICE_NAME,
@@ -2867,8 +2872,16 @@ describe("the verify runner (NIC-1321)", () => {
     expect(app?.Command).toEqual([
       "/bin/sh /work/run/start.sh > /work/run/app.log 2>&1; echo $? > /work/run/app.exit",
     ]);
-    // No URL, secret, proxy setting or log driver: its output goes through the executor.
-    expect(envOf(app)).toEqual({ HOME: "/tmp" });
+    // No URL, secret, proxy setting or log driver: its output goes through the executor. Its home
+    // and caches are where the setup task left them (NIC-1382).
+    expect(envOf(app)).toEqual({
+      HOME: "/work/home",
+      XDG_CACHE_HOME: "/work/home/.cache",
+      GOPATH: "/work/home/go",
+      GOMODCACHE: "/work/home/go/pkg/mod",
+      CARGO_HOME: "/work/home/.cargo",
+      GRADLE_USER_HOME: "/work/home/.gradle",
+    });
     expect(app?.Secrets).toBeUndefined();
     expect(app?.LogConfiguration).toBeUndefined();
     // Only fetch and the executor get the proxy settings, and which part each is.
@@ -3127,6 +3140,8 @@ describe("the verify setup tasks (NIC-1382)", () => {
       GRADLE_USER_HOME: "/work/home/.gradle",
       HTTPS_PROXY: VERIFY_SETUP_PROXY_URL,
       https_proxy: VERIFY_SETUP_PROXY_URL,
+      // Yarn Berry reads no other (NIC-1870).
+      YARN_HTTPS_PROXY: VERIFY_SETUP_PROXY_URL,
       JAVA_TOOL_OPTIONS: `-Dhttps.proxyHost=${VERIFY_SETUP_PROXY_SERVICE_NAME}.lgtmoose.internal -Dhttps.proxyPort=${PROXY_PORT}`,
     });
     expect(VERIFY_SETUP_PROXY_URL).not.toBe(VERIFY_PROXY_URL);
@@ -3285,9 +3300,11 @@ describe("the verify workflow (NIC-1357)", () => {
       ResultPath: "$.error",
       Next: "FinishFailed",
     });
+    // After a setup task, the run's fetch gets the packed /work in place of the checkout.
     expect(states.Presign?.Parameters).toEqual({
       action: "verify-run",
       "verifyRunId.$": "$.verifyRunId",
+      "setup.$": "$.prepared.setup",
     });
     // Whether ECS no longer describes the task, it stopped on its own or it ran out its looks,
     // the next state is the stop.
@@ -3315,7 +3332,7 @@ describe("the verify workflow (NIC-1357)", () => {
     });
   });
 
-  it("picks the run task right after presigning, and may pass only the run tasks' execution role", () => {
+  it("picks the run task right after presigning, and may pass only the run and setup tasks' execution roles", () => {
     const { states } = workflow();
     expect(states.Presign?.Next).toBe("RunTask?");
     expect(Object.keys(states)).not.toContain("RunnerRole?");
@@ -3329,10 +3346,12 @@ describe("the verify workflow (NIC-1357)", () => {
     expect(passing.map(({ id }) => id.replace(/[0-9A-F]{8}$/, ""))).toEqual([
       "VerifyWorkflowStartRunnerPolicy",
     ]);
+    const [setup] = setupTasks(on);
     expect(listed(passing[0]?.statement.Resource).map((resource) => idOf(resource))).toEqual([
       executionRole,
+      setup?.executionRole,
     ]);
-    // It runs any revision of the run tasks' families, and nothing else (NIC-1400).
+    // It runs any revision of the run and setup tasks' families, and nothing else (NIC-1400).
     const running = statementsIn(on)
       .filter(({ id }) => id.startsWith("VerifyWorkflowStartRunnerPolicy"))
       .filter(({ statement }) => listed(statement.Action).includes("ecs:RunTask"));
@@ -3340,7 +3359,7 @@ describe("the verify workflow (NIC-1357)", () => {
     expect(
       listed(running[0]?.statement.Resource).map((resource) => canonical(resource, undefined)),
     ).toEqual(
-      runTasks(on).map(({ resource }) =>
+      [...runTasks(on), ...setupTasks(on)].map(({ resource }) =>
         expect.stringMatching(
           new RegExp(
             `^arn:⟪Partition⟫:ecs:[a-z0-9-]+:\\d{12}:task-definition/${String(resource.Properties?.Family)}:\\*$`,
@@ -3414,6 +3433,11 @@ describe("the verify workflow (NIC-1357)", () => {
     )?.Variables;
     const ttl = Number(variables?.LGTMOOSE_URL_TTL_SECONDS);
     expect(ttl).toBeGreaterThanOrEqual(VERIFY_RUNNER_DEADLINE.toSeconds());
+    // The setup task's URLs are signed before it starts, and its carrier's PUT is used last
+    // (NIC-1382): its 20 minutes and the start-up allowance (`SETUP_DEADLINE_MS` in
+    // @lgtmoose/control).
+    expect(VERIFY_SETUP_DEADLINE.toMinutes()).toBe(20 + 10);
+    expect(ttl).toBeGreaterThanOrEqual(VERIFY_SETUP_DEADLINE.toSeconds());
     const { id } = workflow();
     const starts = Object.entries(on).flatMap(([stack, template]) =>
       Object.entries(template.Resources)
@@ -3428,6 +3452,140 @@ describe("the verify workflow (NIC-1357)", () => {
         ),
     );
     expect(starts).toEqual(["Lgtmoose-Workflow/VerifyStartPolicy"]);
+  });
+
+  it("runs the setup task first for a run with verify.setup, stops it on every path, and starts the run only on the carrier's 0 (NIC-1382)", () => {
+    const { states } = workflow();
+    // The setup task's ARN is "" until one started, so both finishes can always name it.
+    expect(states.Begin).toEqual({
+      Type: "Pass",
+      Result: { Arn: "" },
+      ResultPath: "$.setupTask",
+      Next: "Prepare",
+    });
+    for (const step of ["Finish", "FinishFailed"]) {
+      expect(JSON.stringify(states[step]?.Parameters)).toContain(
+        '{"Name":"LGTMOOSE_VERIFY_SETUP_TASK_ARN","Value.$":"$.setupTask.Arn"}',
+      );
+    }
+    expect(states["Setup?"]).toEqual({
+      Type: "Choice",
+      Choices: [{ Variable: "$.prepared.setup", BooleanEquals: true, Next: "PresignSetup" }],
+      Default: "Presign",
+    });
+    expect(states.PresignSetup?.Parameters).toMatchObject({
+      action: "verify-setup",
+      "verifyRunId.$": "$.verifyRunId",
+    });
+    expect(states.PresignSetup?.Next).toBe("SetupTask?");
+    // The fixed map, as for the run tasks.
+    const families = setupTasks(on).map(({ resource }) => resource.Properties?.Family);
+    expect(states["SetupTask?"]).toEqual({
+      Type: "Choice",
+      Choices: [
+        { Variable: "$.prepared.image", StringEquals: "node24", Next: "SetupTask1" },
+        { Variable: "$.prepared.image", StringEquals: "python312", Next: "SetupTask2" },
+      ],
+      Default: "NoSetupTask",
+    });
+    expect(states.SetupTask1).toMatchObject({
+      Parameters: { family: families[0] },
+      ResultPath: "$.setupRunTask",
+      Next: "StartSetup",
+    });
+    // setup-fetch gets the GETs, the carrier the PUT, setup nothing; no public address (security
+    // test: the runner's subnets and the setup group).
+    const start = states.StartSetup ?? {};
+    expect(start.Resource).toMatch(/:states:::ecs:runTask$/);
+    expect(start.Parameters).toMatchObject({
+      "TaskDefinition.$": "$.setupRunTask.family",
+      NetworkConfiguration: { AwsvpcConfiguration: { AssignPublicIp: "DISABLED" } },
+    });
+    expect((start.Parameters as Record<string, unknown>).Overrides).toEqual({
+      ContainerOverrides: [
+        {
+          Name: "setup-fetch",
+          Environment: [{ Name: "LGTMOOSE_VERIFY_URLS", "Value.$": "$.presignedSetup.fetch" }],
+        },
+        {
+          Name: "carrier",
+          Environment: [{ Name: "LGTMOOSE_VERIFY_URLS", "Value.$": "$.presignedSetup.carrier" }],
+        },
+      ],
+    });
+    expect(states["SetupStarted?"]).toEqual({
+      Type: "Choice",
+      Choices: [
+        { Variable: "$.setupRunner.Tasks[0].TaskArn", IsPresent: true, Next: "SetupRecorded" },
+      ],
+      Default: "SetupNotStarted",
+    });
+    expect(states.SetupRecorded).toMatchObject({
+      Parameters: { "Arn.$": "$.setupRunner.Tasks[0].TaskArn" },
+      ResultPath: "$.setupTask",
+    });
+    // Every way out of the looks goes through the stop.
+    const done = states["SetupDone?"] as { Choices: { Next: string }[]; Default: string };
+    expect(done.Choices.map((choice) => choice.Next)).toEqual([
+      "StopSetup",
+      "StopSetup",
+      "StopSetup",
+    ]);
+    expect(JSON.stringify(done.Choices[2])).toContain("$.prepared.setupPolls");
+    expect(states.LookAtSetup?.Catch).toEqual([
+      { ErrorEquals: ["States.ALL"], Next: "StopSetup", ResultPath: "$.setupLook" },
+    ]);
+    for (const name of ["LookAtSetup", "StopSetup"]) {
+      expect(JSON.stringify(states[name]?.Parameters)).toContain("$.setupTask.Arn");
+    }
+    expect(states.StopSetup).toMatchObject({
+      Resource: expect.stringMatching(/:states:::aws-sdk:ecs:stopTask$/),
+      Next: "SetupLooked?",
+      Catch: [{ ErrorEquals: ["States.ALL"], Next: "SetupLooked?", ResultPath: null }],
+    });
+    // Only a stopped task's carrier exit code 0 goes on to the run; each other end has a reason.
+    expect(states.ReadCarrier?.Parameters).toEqual({
+      "containers.$": "$.setupLook.Tasks[0].Containers[?(@.Name == 'carrier')]",
+    });
+    expect(states["SetupResult?"]).toEqual({
+      Type: "Choice",
+      Choices: [
+        { Variable: "$.carrier.containers[0].ExitCode", IsPresent: false, Next: "SetupNoCarrier" },
+        { Variable: "$.carrier.containers[0].ExitCode", NumericEquals: 0, Next: "Presign" },
+        {
+          Variable: "$.carrier.containers[0].ExitCode",
+          NumericEquals: 10,
+          Next: "SetupCommandFailed",
+        },
+        { Variable: "$.carrier.containers[0].ExitCode", NumericEquals: 11, Next: "SetupTooLarge" },
+      ],
+      Default: "SetupCarrierFailed",
+    });
+    const reasons = {
+      NoSetupTask: SETUP_FAILURES.noTask,
+      SetupNotStarted: SETUP_FAILURES.notStarted,
+      SetupGone: SETUP_FAILURES.other,
+      SetupTimedOut: SETUP_FAILURES.timedOut,
+      SetupNoCarrier: SETUP_FAILURES.other,
+      SetupCommandFailed: SETUP_FAILURES.failed,
+      SetupTooLarge: SETUP_FAILURES.tooLarge,
+      SetupCarrierFailed: SETUP_FAILURES.other,
+    };
+    for (const [name, reason] of Object.entries(reasons)) {
+      expect(states[name], name).toEqual({
+        Type: "Pass",
+        Parameters: { Error: reason },
+        ResultPath: "$.error",
+        Next: "FinishFailed",
+      });
+      // Finish records it as "the run failed (<reason>) ...": within its 100 characters.
+      expect(reason.length).toBeLessThan(100);
+    }
+    for (const name of ["PresignSetup", "StartSetup"]) {
+      expect(states[name]?.Catch).toEqual([
+        { ErrorEquals: ["States.ALL"], Next: "FinishFailed", ResultPath: "$.error" },
+      ]);
+    }
   });
 
   it("threads tenantId and LGTMOOSE_JOB through Presign, Finish, and FinishFailed in multi-tenant Cloud mode", () => {
@@ -3445,6 +3603,10 @@ describe("the verify workflow (NIC-1357)", () => {
     const states = definitionOf(found?.[1]).States;
     expect(states.Presign?.Parameters).toMatchObject({
       action: "verify-run",
+      "tenantId.$": "$$.Execution.Input.tenantId",
+    });
+    expect(states.PresignSetup?.Parameters).toMatchObject({
+      action: "verify-setup",
       "tenantId.$": "$$.Execution.Input.tenantId",
     });
     for (const step of ["Finish", "FinishFailed"]) {

@@ -382,22 +382,31 @@ const readySchema = z.union([
  * run works. Its shape follows what a run is given (`verifyRunSetup`): the base image, the start
  * commands, a ready check and its timeout, an environment name and hosts.
  */
+/** A `start` or `setup` command: not blank, at most 2000 characters. */
+const commandSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2000)
+  // Also in the JSON Schema, which can't trim: not blank.
+  .regex(/\S/, "a command isn't blank");
+
 export const verifyRunsRepoSchema = z
   .object({
     start: z
-      .array(
-        z
-          .string()
-          .trim()
-          .min(1)
-          .max(2000)
-          // Also in the JSON Schema, which can't trim: not blank.
-          .regex(/\S/, "a command isn't blank"),
-      )
+      .array(commandSchema)
       .min(1)
       .max(20)
       .describe(
         "Commands that build and start the app, in order, each not blank. They run with /bin/sh in the base image that image names.",
+      ),
+    setup: z
+      .array(commandSchema)
+      .min(1)
+      .max(20)
+      .optional()
+      .describe(
+        "Commands that install the app's dependencies, in order, each not blank: at most 20. Before every run they run with /bin/sh in the base image, in a setup task of their own that reaches only the package registries and has no environment value. What they write to the checkout or the home directory reaches the run.",
       ),
     image: imageNameSchema.describe(
       "The base image the start commands run in: the name of one of the deployment's verify.images, such as node24.",
@@ -469,6 +478,8 @@ export type VerifyRunsBlock = z.output<typeof verifyRunsRepoSchema>;
 export interface VerifyRunSetup {
   /** The name of the base image the commands run in (one of `verify.images`). */
   image: string;
+  /** `verify.setup`: commands the setup task runs before the run (NIC-1382). Left out: none. */
+  setup?: { commands: string[] };
   start: { commands: string[] };
   ready: { url: string } | { port: number };
   readyTimeoutMinutes: number;
@@ -479,6 +490,7 @@ export interface VerifyRunSetup {
 export function verifyRunSetup(block: VerifyRunsBlock): VerifyRunSetup {
   return {
     image: block.image,
+    ...(block.setup === undefined ? {} : { setup: { commands: [...block.setup] } }),
     start: { commands: [...block.start] },
     ready: "url" in block.ready ? { url: block.ready.url } : { port: block.ready.port },
     readyTimeoutMinutes: block.timeout_minutes,

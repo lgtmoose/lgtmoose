@@ -26,20 +26,32 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { APP_DIR, APP_FILES, startScript } from "./app-container.js";
 import { RunnerInputSchema } from "./input.js";
+import { SETUP_PATHS } from "./setup-container.js";
 import { runCarrier, runSetupFetch, setupTaskDeps } from "./setup-task.js";
 
 const presigned = z.url({ protocol: /^https?$/ });
 
-/** Fetch's presigned URLs, as the presign Lambda's `verify-run` action writes them. */
-export const fetchUrlsSchema = z.strictObject({ checkout: presigned, input: presigned });
+/**
+ * Fetch's presigned URLs, as the presign Lambda's `verify-run` action writes them: the input, and
+ * either the checkout or, for a run whose setup task ran (NIC-1382), the `/work` it packed, which
+ * holds the checkout and the home directory.
+ */
+export const fetchUrlsSchema = z.union([
+  z.strictObject({ checkout: presigned, input: presigned }),
+  z.strictObject({ work: presigned, input: presigned }),
+]);
 
 /** The executor's presigned URL. */
 export const executorUrlsSchema = z.strictObject({ result: presigned });
 
 /** Where the parts put things: /work, /verify-input and each container's /tmp are volumes. */
 export interface TaskPaths {
+  /** Where the setup task's packed `/work` is unpacked: the checkout's and home's parent. */
+  work: string;
   /** The input's `checkoutDir`. */
   checkout: string;
+  /** The app's home, and its caches (`VERIFY_CACHE_ENV` in infra/cdk). */
+  home: string;
   archive: string;
   /** On a volume the app container doesn't mount. */
   input: string;
@@ -49,7 +61,9 @@ export interface TaskPaths {
 }
 
 export const TASK_PATHS: TaskPaths = {
-  checkout: "/work/checkout",
+  work: "/work",
+  checkout: SETUP_PATHS.checkout,
+  home: SETUP_PATHS.home,
   archive: "/work/checkout.tar.gz",
   input: "/verify-input/input.json",
   app: APP_DIR,
@@ -90,11 +104,13 @@ async function put(deps: TaskDeps, url: string, body: string): Promise<void> {
 }
 
 /**
- * Fetch: the input, the checkout and the app's start script. A checkout that can't be fetched or
- * unpacked isn't fatal, nor is an input the runner will refuse: the app container then fails to
- * start, and the executor writes a `blocked` result (`checkout_missing`, `input_invalid`), which
- * is uploaded like any other. Only an input that can't be fetched fails it, and then nothing else
- * in the task starts.
+ * Fetch: the input, the checkout and the app's start script. With a `work` URL, the checkout and
+ * the home directory come from the setup task's packed `/work` (NIC-1382). A checkout that can't
+ * be fetched or unpacked isn't fatal, nor is an input the runner will refuse: the app container
+ * then fails to start, and the executor writes a `blocked` result (`checkout_missing`,
+ * `input_invalid`), which is uploaded like any other. Only an input that can't be fetched fails
+ * it, and then nothing else in the task starts. The start script is written last, after anything
+ * unpacked.
  */
 export async function runFetch(deps: TaskDeps, rawUrls: string): Promise<number> {
   const urls = fetchUrlsSchema.parse(JSON.parse(rawUrls));
@@ -108,6 +124,25 @@ export async function runFetch(deps: TaskDeps, rawUrls: string): Promise<number>
   // It holds the environment's values and the nonce: only this volume, which the app never mounts.
   await writeFile(paths.input, text, { mode: 0o600 });
 
+  try {
+    const url = "work" in urls ? urls.work : urls.checkout;
+    const download = await get(deps, url);
+    if (download.body === null) throw new Error("The download has no body.");
+    await pipeline(
+      Readable.fromWeb(download.body as WebReadableStream<Uint8Array>),
+      createWriteStream(paths.archive, { mode: 0o600 }),
+    );
+    // The packed /work holds `checkout` and `home`, as the carrier packs them.
+    await deps.extract(paths.archive, "work" in urls ? paths.work : paths.checkout);
+  } catch (error) {
+    deps.log(`checkout not unpacked: ${error instanceof Error ? error.message : "unknown error"}`);
+    await rm(paths.checkout, { recursive: true, force: true });
+  } finally {
+    await rm(paths.archive, { force: true });
+  }
+  // The app's home, which a run without setup has none of yet.
+  await mkdir(paths.home, { recursive: true, mode: 0o700 });
+
   let parsed: ReturnType<typeof RunnerInputSchema.safeParse> | undefined;
   try {
     parsed = RunnerInputSchema.safeParse(JSON.parse(text));
@@ -118,21 +153,6 @@ export async function runFetch(deps: TaskDeps, rawUrls: string): Promise<number>
     // It holds the environment's values: for the app's user (the same uid) only.
     await writeFile(join(paths.app, APP_FILES.script), startScript(parsed.data), { mode: 0o600 });
   } else deps.log("the input isn't valid: the executor blocks the run");
-
-  try {
-    const download = await get(deps, urls.checkout);
-    if (download.body === null) throw new Error("The checkout download has no body.");
-    await pipeline(
-      Readable.fromWeb(download.body as WebReadableStream<Uint8Array>),
-      createWriteStream(paths.archive, { mode: 0o600 }),
-    );
-    await deps.extract(paths.archive, paths.checkout);
-  } catch (error) {
-    deps.log(`checkout not unpacked: ${error instanceof Error ? error.message : "unknown error"}`);
-    await rm(paths.checkout, { recursive: true, force: true });
-  } finally {
-    await rm(paths.archive, { force: true });
-  }
   return 0;
 }
 
