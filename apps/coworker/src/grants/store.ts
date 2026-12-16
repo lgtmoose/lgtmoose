@@ -33,6 +33,29 @@ export function createGrantStore(pool: pg.Pool, key: Buffer) {
       );
     },
 
+    /**
+     * Stores `after` only while the stored grant is still `before`, and says whether it did. The
+     * update matches the sealed bytes it read, so a grant deleted or replaced in between (a
+     * disconnect, or connecting again) stays as it is.
+     */
+    async replace(personId: string, source: string, before: Grant, after: Grant): Promise<boolean> {
+      if (!UUID.test(personId)) return false;
+      const read = await pool.query<{ sealed: Buffer }>(
+        "select sealed from coworker_source_grants where person_id = $1::uuid and source = $2",
+        [personId, source],
+      );
+      const row = read.rows[0];
+      if (row === undefined) return false;
+      const stored = openGrant(key, personId, source, row.sealed);
+      if (stored === undefined || !sameGrant(stored, before)) return false;
+      const result = await pool.query(
+        `update coworker_source_grants set sealed = $3, updated_at = now()
+         where person_id = $1::uuid and source = $2 and sealed = $4`,
+        [personId, source, sealGrant(key, personId, source, after), row.sealed],
+      );
+      return result.rowCount === 1;
+    },
+
     /** Deletes this person's grant for this source. True when they had one. */
     async remove(personId: string, source: string): Promise<boolean> {
       if (!UUID.test(personId)) return false;
@@ -56,6 +79,14 @@ export function createGrantStore(pool: pg.Pool, key: Buffer) {
 }
 
 export type GrantStore = ReturnType<typeof createGrantStore>;
+
+function sameGrant(a: Grant, b: Grant): boolean {
+  return (
+    a.accessToken === b.accessToken &&
+    a.refreshToken === b.refreshToken &&
+    a.expiresAt === b.expiresAt
+  );
+}
 
 /** What a source needs from the grant store: this person's grant, read at each call. */
 export type GrantLookup = Pick<GrantStore, "get">;

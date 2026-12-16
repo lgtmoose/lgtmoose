@@ -24,9 +24,12 @@ function setup(held: Grant | undefined, refresh: FreshGrantDeps["refresh"]) {
   const deps: FreshGrantDeps = {
     grants: {
       get: async (personId, source) => store.get(`${personId}/${source}`),
-      put: async (personId, source, value) => {
-        puts.push(`${personId}/${source} ${value.accessToken}`);
-        store.set(`${personId}/${source}`, value);
+      replace: async (personId, source, before, after) => {
+        const key = `${personId}/${source}`;
+        if (store.get(key) !== before) return false;
+        puts.push(`${key} ${after.accessToken}`);
+        store.set(key, after);
+        return true;
       },
     },
     clients: {
@@ -129,5 +132,27 @@ describe("freshGrants (NIC-1871)", () => {
     await expect(grants.get("p-ana", "crm")).resolves.toEqual(lasting);
     await expect(grants.get("p-ben", "crm")).resolves.toBeUndefined();
     expect(refreshes).toEqual([]);
+  });
+
+  it("keeps a grant deleted while the refresh ran deleted (a disconnect)", async () => {
+    const setupResult = setup(grant("at-1", -5), async () => {
+      setupResult.store.delete("p-ana/crm");
+      return grant("at-2", 60);
+    });
+    await expect(setupResult.grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    expect(setupResult.store.has("p-ana/crm")).toBe(false);
+    expect(setupResult.puts).toEqual([]);
+  });
+
+  it("keeps the grant from connecting again while the refresh ran, and uses it", async () => {
+    const setupResult = setup(grant("at-1", -5), async () => {
+      setupResult.store.set("p-ana/crm", grant("at-reconnected", 60));
+      return grant("at-2", 60);
+    });
+    await expect(setupResult.grants.get("p-ana", "crm")).resolves.toMatchObject({
+      accessToken: "at-reconnected",
+    });
+    expect(setupResult.store.get("p-ana/crm")?.accessToken).toBe("at-reconnected");
+    expect(setupResult.puts).toEqual([]);
   });
 });

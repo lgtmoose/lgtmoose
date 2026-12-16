@@ -146,4 +146,19 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     expect(await fresh.get(ana.id, "crm")).toMatchObject({ accessToken: "at-new" });
     expect(sent).toHaveLength(1);
   });
+
+  it("replaces a grant only while it is still the one read (NIC-1871)", async () => {
+    const ana = await people.add({ email: "ana@example.com" });
+    const old = { accessToken: "at-old", refreshToken: "rt-old" };
+    await grants.put(ana.id, "crm", old);
+    expect(await grants.replace(ana.id, "crm", old, { accessToken: "at-new" })).toBe(true);
+    expect(await grants.get(ana.id, "crm")).toEqual({ accessToken: "at-new" });
+    // The stored grant is no longer `old`, so a second refresh of it stores nothing.
+    expect(await grants.replace(ana.id, "crm", old, { accessToken: "at-late" })).toBe(false);
+    expect(await grants.get(ana.id, "crm")).toEqual({ accessToken: "at-new" });
+    // A grant deleted meanwhile (a disconnect) isn't created again.
+    await grants.remove(ana.id, "crm");
+    expect(await grants.replace(ana.id, "crm", { accessToken: "at-new" }, old)).toBe(false);
+    expect(await grants.get(ana.id, "crm")).toBeUndefined();
+  });
 });

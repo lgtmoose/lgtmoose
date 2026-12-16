@@ -4,7 +4,7 @@ import type { Grant } from "./seal.js";
 import type { GrantLookup, GrantStore } from "./store.js";
 
 export interface FreshGrantDeps {
-  readonly grants: Pick<GrantStore, "get" | "put">;
+  readonly grants: Pick<GrantStore, "get" | "replace">;
   /** The source's OAuth client, as the connect pages registered it. */
   readonly clients: Pick<SourceClientStore, "get">;
   /** Each custom source's MCP server URL, by name: the key its client is stored under. */
@@ -17,7 +17,9 @@ export interface FreshGrantDeps {
 /**
  * The grant store as the tool gateway reads it (NIC-1871): a grant whose access token is about to
  * expire (`needsRefresh`) is refreshed with the source's own OAuth client and stored before it is
- * used. Calls that need the same grant at once share one refresh.
+ * used. Calls that need the same grant at once share one refresh. The refreshed grant is stored
+ * only in place of the one refreshed (`replace`): a grant deleted meanwhile, by a disconnect or a
+ * forget, stays deleted, and one replaced by connecting again is kept.
  *
  * When the source refuses the refresh, or there is no client to refresh with, the person counts as
  * not connected: the gateway offers them none of the source's tools until they connect again,
@@ -64,19 +66,30 @@ async function refreshed(
   } catch (error) {
     if (!(error instanceof SourceAuthError)) throw error;
     // Another worker may have refreshed it first, which spends the refresh token this one sent.
-    const current = await deps.grants.get(personId, source);
-    if (
-      current !== undefined &&
-      current.accessToken !== grant.accessToken &&
-      !needsRefresh(current, deps.now())
-    ) {
-      return current;
+    const current = await usableReplacement(deps, personId, source, grant);
+    if (current === undefined) {
+      console.warn("coworker: a source refused to refresh a grant; its person must connect again", {
+        source,
+      });
     }
-    console.warn("coworker: a source refused to refresh a grant; its person must connect again", {
-      source,
-    });
-    return undefined;
+    return current;
   }
-  await deps.grants.put(personId, source, fresh);
-  return fresh;
+  if (await deps.grants.replace(personId, source, grant, fresh)) return fresh;
+  // Deleted or replaced while this refresh ran: use only what is stored now.
+  return usableReplacement(deps, personId, source, grant);
+}
+
+/** The grant stored now, if it took the refreshed one's place and isn't itself about to expire. */
+async function usableReplacement(
+  deps: FreshGrantDeps,
+  personId: string,
+  source: string,
+  grant: Grant,
+): Promise<Grant | undefined> {
+  const current = await deps.grants.get(personId, source);
+  return current !== undefined &&
+    current.accessToken !== grant.accessToken &&
+    !needsRefresh(current, deps.now())
+    ? current
+    : undefined;
 }
