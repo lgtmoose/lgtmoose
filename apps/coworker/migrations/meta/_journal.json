@@ -78,6 +78,13 @@
       "when": 1797436129993,
       "tag": "0010_source-grants",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797437430920,
+      "tag": "0011_source-clients",
+      "breakpoints": true
     }
   ]
 }

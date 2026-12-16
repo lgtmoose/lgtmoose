@@ -15,12 +15,14 @@ const VERSION = 1;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 
-/**
- * Binds a sealed grant to its person and source, so a row copied to another person or source
- * fails to open.
- */
-function boundTo(personId: string, source: string): Buffer {
-  return Buffer.from(`${personId}\n${source}`, "utf8");
+/** The bytes a sealed value is bound to: a row moved to another binding fails to open. */
+function bindingBytes(binding: string): Buffer {
+  return Buffer.from(binding, "utf8");
+}
+
+/** What a person's grant for a source is bound to. A person id is a uuid, so never `client`. */
+function grantBinding(personId: string, source: string): string {
+  return `${personId}\n${source}`;
 }
 
 function checkKey(key: Buffer): void {
@@ -30,28 +32,23 @@ function checkKey(key: Buffer): void {
 }
 
 /**
- * Seals a grant with AES-256-GCM, bound to the person and the source. The result is a version
- * byte, the IV, the tag and the ciphertext.
+ * Seals a JSON value with AES-256-GCM, bound to `binding`. The result is a version byte, the IV,
+ * the tag and the ciphertext.
  */
-export function sealGrant(key: Buffer, personId: string, source: string, grant: Grant): Buffer {
+export function sealValue(key: Buffer, binding: string, value: unknown): Buffer {
   checkKey(key);
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
-  cipher.setAAD(boundTo(personId, source));
-  const body = Buffer.concat([cipher.update(JSON.stringify(grant), "utf8"), cipher.final()]);
+  cipher.setAAD(bindingBytes(binding));
+  const body = Buffer.concat([cipher.update(JSON.stringify(value), "utf8"), cipher.final()]);
   return Buffer.concat([Buffer.from([VERSION]), iv, cipher.getAuthTag(), body]);
 }
 
 /**
- * Opens a sealed grant. Undefined when it doesn't open: another key, another person or source, a
- * changed byte, or a version this code doesn't know.
+ * Opens a sealed value. Undefined when it doesn't open: another key, another binding, a changed
+ * byte, or a version this code doesn't know.
  */
-export function openGrant(
-  key: Buffer,
-  personId: string,
-  source: string,
-  sealed: Buffer,
-): Grant | undefined {
+export function openValue(key: Buffer, binding: string, sealed: Buffer): unknown {
   checkKey(key);
   if (sealed.length < 1 + IV_BYTES + TAG_BYTES || sealed[0] !== VERSION) return undefined;
   const iv = sealed.subarray(1, 1 + IV_BYTES);
@@ -59,13 +56,29 @@ export function openGrant(
   const body = sealed.subarray(1 + IV_BYTES + TAG_BYTES);
   try {
     const decipher = createDecipheriv("aes-256-gcm", key, iv);
-    decipher.setAAD(boundTo(personId, source));
+    decipher.setAAD(bindingBytes(binding));
     decipher.setAuthTag(tag);
-    const text = Buffer.concat([decipher.update(body), decipher.final()]).toString("utf8");
-    return asGrant(JSON.parse(text));
+    return JSON.parse(Buffer.concat([decipher.update(body), decipher.final()]).toString("utf8"));
   } catch {
     return undefined;
   }
+}
+
+/** Seals a grant, bound to the person and the source. */
+export function sealGrant(key: Buffer, personId: string, source: string, grant: Grant): Buffer {
+  return sealValue(key, grantBinding(personId, source), grant);
+}
+
+/**
+ * Opens a sealed grant. Undefined when it doesn't open (`openValue`) or isn't a grant.
+ */
+export function openGrant(
+  key: Buffer,
+  personId: string,
+  source: string,
+  sealed: Buffer,
+): Grant | undefined {
+  return asGrant(openValue(key, grantBinding(personId, source), sealed));
 }
 
 function asGrant(value: unknown): Grant | undefined {

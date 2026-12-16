@@ -1,0 +1,278 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  beginSignIn,
+  finishSignIn,
+  needsRefresh,
+  refreshGrant,
+  registerSource,
+  SourceAuthError,
+  type SourceClient,
+} from "./index.js";
+
+const serverUrl = new URL("https://crm.example.test/mcp");
+const redirectUri = "https://coworker.example.test/connect/callback";
+const now = new Date("2026-12-16T12:00:00.000Z");
+
+interface FakeOptions {
+  /** The resource its protected resource metadata names; null serves a 404. */
+  readonly resource?: string | null;
+  /** Its authorization server metadata; null serves a 404. */
+  readonly metadata?: Record<string, unknown> | null;
+  readonly registration?: Record<string, unknown>;
+  readonly tokens?: Record<string, unknown>;
+  readonly tokenStatus?: number;
+}
+
+const authMetadata = {
+  issuer: "https://auth.example.test",
+  authorization_endpoint: "https://auth.example.test/authorize",
+  token_endpoint: "https://auth.example.test/token",
+  registration_endpoint: "https://auth.example.test/register",
+  response_types_supported: ["code"],
+  code_challenge_methods_supported: ["S256"],
+  token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
+};
+
+/** A request body as text: the SDK sends JSON as a string and forms as URLSearchParams. */
+function bodyText(body: RequestInit["body"]): string {
+  if (typeof body === "string") return body;
+  if (body instanceof URLSearchParams) return body.toString();
+  return "";
+}
+
+/** A fake MCP server and authorization server. Records each request it is sent. */
+function fakeServers(options: FakeOptions = {}) {
+  const requests: { url: string; body: string }[] = [];
+  const json = (status: number, body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  const doFetch: typeof fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const body = bodyText(init?.body);
+    requests.push({ url: url.href, body });
+    if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
+      if (options.resource === null) return json(404, {});
+      return json(200, {
+        resource: options.resource ?? serverUrl.href,
+        authorization_servers: ["https://auth.example.test"],
+      });
+    }
+    if (url.pathname.startsWith("/.well-known/")) {
+      return options.metadata === null
+        ? json(404, {})
+        : json(200, options.metadata ?? authMetadata);
+    }
+    if (url.pathname === "/register") {
+      return json(
+        201,
+        options.registration ?? { client_id: "cid-1", redirect_uris: [redirectUri] },
+      );
+    }
+    if (url.pathname === "/token") {
+      return json(
+        options.tokenStatus ?? 200,
+        options.tokens ?? {
+          access_token: "at-1",
+          token_type: "Bearer",
+          expires_in: 3600,
+          refresh_token: "rt-1",
+        },
+      );
+    }
+    return json(404, {});
+  };
+  return { requests, doFetch };
+}
+
+describe("registering the coworker at a source", () => {
+  it("finds the authorization server and registers as a public PKCE client", async () => {
+    const servers = fakeServers();
+    const source = await registerSource(serverUrl, redirectUri, servers.doFetch);
+    expect(source.authorizationServerUrl).toBe("https://auth.example.test");
+    expect(source.client.client_id).toBe("cid-1");
+    expect(source.resource).toBe(serverUrl.href);
+    const registration = servers.requests.find((r) => r.url.endsWith("/register"));
+    expect(JSON.parse(registration?.body ?? "{}")).toMatchObject({
+      redirect_uris: [redirectUri],
+      grant_types: ["authorization_code", "refresh_token"],
+      token_endpoint_auth_method: "none",
+    });
+  });
+
+  it("asks for no resource when the server publishes no resource metadata", async () => {
+    const servers = fakeServers({ resource: null });
+    const source = await registerSource(serverUrl, redirectUri, servers.doFetch);
+    expect(source.resource).toBeUndefined();
+    const started = await beginSignIn(source, redirectUri, "s");
+    expect(new URL(started.url).searchParams.has("resource")).toBe(false);
+  });
+
+  it("asks for no auth method when the server doesn't offer public clients", async () => {
+    const servers = fakeServers({
+      metadata: { ...authMetadata, token_endpoint_auth_methods_supported: ["client_secret_post"] },
+    });
+    await registerSource(serverUrl, redirectUri, servers.doFetch);
+    const registration = servers.requests.find((r) => r.url.endsWith("/register"));
+    expect(JSON.parse(registration?.body ?? "{}")).not.toHaveProperty("token_endpoint_auth_method");
+  });
+
+  it("refuses a source with no OAuth metadata", async () => {
+    const servers = fakeServers({ metadata: null });
+    await expect(registerSource(serverUrl, redirectUri, servers.doFetch)).rejects.toThrow(
+      SourceAuthError,
+    );
+  });
+
+  it("refuses endpoints that aren't https, or no registration endpoint", async () => {
+    for (const metadata of [
+      { ...authMetadata, token_endpoint: "http://auth.example.test/token" },
+      { ...authMetadata, authorization_endpoint: "http://auth.example.test/authorize" },
+      { ...authMetadata, registration_endpoint: undefined },
+    ]) {
+      const servers = fakeServers({ metadata });
+      await expect(registerSource(serverUrl, redirectUri, servers.doFetch)).rejects.toThrow(
+        SourceAuthError,
+      );
+      expect(servers.requests.some((r) => r.url.endsWith("/register"))).toBe(false);
+    }
+  });
+
+  it("refuses resource metadata that names another server", async () => {
+    const servers = fakeServers({ resource: "https://elsewhere.example.test/mcp" });
+    await expect(registerSource(serverUrl, redirectUri, servers.doFetch)).rejects.toThrow(
+      "another server",
+    );
+  });
+
+  it("reports a refused registration as a SourceAuthError", async () => {
+    const servers = fakeServers();
+    const refusing: typeof fetch = async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.endsWith("/register")) return new Response("{}", { status: 400 });
+      return servers.doFetch(input, init);
+    };
+    await expect(registerSource(serverUrl, redirectUri, refusing)).rejects.toThrow(SourceAuthError);
+  });
+});
+
+describe("signing a person in", () => {
+  async function registered(options: FakeOptions = {}) {
+    const servers = fakeServers(options);
+    const source = await registerSource(serverUrl, redirectUri, servers.doFetch);
+    return { servers, source };
+  }
+
+  it("sends the browser to the authorization endpoint with PKCE, state and resource", async () => {
+    const { source } = await registered();
+    const started = await beginSignIn(source, redirectUri, "state-1");
+    const url = new URL(started.url);
+    expect(url.origin + url.pathname).toBe("https://auth.example.test/authorize");
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      response_type: "code",
+      client_id: "cid-1",
+      redirect_uri: redirectUri,
+      state: "state-1",
+      code_challenge_method: "S256",
+      resource: serverUrl.href,
+    });
+    expect(started.codeVerifier.length).toBeGreaterThanOrEqual(43);
+    expect(url.searchParams.get("code_challenge")).not.toBe(started.codeVerifier);
+  });
+
+  it("trades the code and verifier for a grant with its expiry", async () => {
+    const { servers, source } = await registered();
+    const grant = await finishSignIn(
+      source,
+      "code-1",
+      "verifier-1",
+      redirectUri,
+      now,
+      servers.doFetch,
+    );
+    expect(grant).toEqual({
+      accessToken: "at-1",
+      refreshToken: "rt-1",
+      expiresAt: "2026-12-16T13:00:00.000Z",
+    });
+    const token = servers.requests.find((r) => r.url.endsWith("/token"));
+    expect(Object.fromEntries(new URLSearchParams(token?.body))).toMatchObject({
+      grant_type: "authorization_code",
+      code: "code-1",
+      code_verifier: "verifier-1",
+      redirect_uri: redirectUri,
+      resource: serverUrl.href,
+    });
+  });
+
+  it("keeps no expiry when the server sends none", async () => {
+    const { servers, source } = await registered({
+      tokens: { access_token: "at-2", token_type: "Bearer" },
+    });
+    expect(await finishSignIn(source, "c", "v", redirectUri, now, servers.doFetch)).toEqual({
+      accessToken: "at-2",
+    });
+  });
+
+  it("reports a refused code as a SourceAuthError", async () => {
+    const { servers, source } = await registered({
+      tokenStatus: 400,
+      tokens: { error: "invalid_grant" },
+    });
+    await expect(finishSignIn(source, "c", "v", redirectUri, now, servers.doFetch)).rejects.toThrow(
+      SourceAuthError,
+    );
+  });
+});
+
+describe("refreshing a grant", () => {
+  const source: SourceClient = {
+    authorizationServerUrl: "https://auth.example.test",
+    metadata: authMetadata as SourceClient["metadata"],
+    client: {
+      client_id: "cid-1",
+      redirect_uris: [redirectUri],
+      token_endpoint_auth_method: "none",
+    },
+  };
+
+  it("is due within a minute of expiry, and never without a refresh token", () => {
+    const soon = { accessToken: "a", refreshToken: "r", expiresAt: "2026-12-16T12:00:30.000Z" };
+    const later = { accessToken: "a", refreshToken: "r", expiresAt: "2026-12-16T12:05:00.000Z" };
+    expect(needsRefresh(soon, now)).toBe(true);
+    expect(needsRefresh(later, now)).toBe(false);
+    expect(needsRefresh({ accessToken: "a", expiresAt: soon.expiresAt }, now)).toBe(false);
+    expect(needsRefresh({ accessToken: "a", refreshToken: "r" }, now)).toBe(false);
+  });
+
+  it("keeps the old refresh token when the server sends no new one", async () => {
+    const servers = fakeServers({
+      tokens: { access_token: "at-new", token_type: "Bearer", expires_in: 60 },
+    });
+    const grant = await refreshGrant(
+      source,
+      { accessToken: "at-old", refreshToken: "rt-old" },
+      now,
+      servers.doFetch,
+    );
+    expect(grant).toEqual({
+      accessToken: "at-new",
+      refreshToken: "rt-old",
+      expiresAt: "2026-12-16T12:01:00.000Z",
+    });
+    const token = servers.requests.find((r) => r.url.endsWith("/token"));
+    expect(new URLSearchParams(token?.body).get("refresh_token")).toBe("rt-old");
+  });
+
+  it("reports a refused refresh, and a grant without a refresh token, as SourceAuthError", async () => {
+    const servers = fakeServers({ tokenStatus: 400, tokens: { error: "invalid_grant" } });
+    await expect(
+      refreshGrant(source, { accessToken: "a", refreshToken: "r" }, now, servers.doFetch),
+    ).rejects.toThrow(SourceAuthError);
+    await expect(refreshGrant(source, { accessToken: "a" }, now, servers.doFetch)).rejects.toThrow(
+      SourceAuthError,
+    );
+  });
+});
