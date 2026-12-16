@@ -467,16 +467,19 @@ function turnView(
   };
 }
 
-/** Outcomes the gateway records before it checks that the tool was offered to the run. */
-const UNCHECKED_TOOL_OUTCOMES = new Set(["tool-not-allowed", "token-invalid"]);
+/**
+ * The outcomes the gateway records only after it matched the name to a tool offered to the run.
+ * Every other outcome can be recorded before that, with the name the model sent.
+ */
+const MATCHED_TOOL_OUTCOMES = new Set(["ok", "invalid-arguments"]);
 
-/** The label for a call to a tool the run wasn't offered: its name is the model's own text. */
-export const UNOFFERED_TOOL = "(a tool not offered to this run)";
+/** The label for a call whose tool the gateway didn't match: its name is the model's own text. */
+export const UNOFFERED_TOOL = "(name not shown: not matched to an offered tool)";
 
 function callView(call: CallRow): LiveCall {
-  // The gateway records the name the model sent before checking it, so a refused call's name can
-  // hold any text the model wrote. Show it only for a call to an offered tool.
-  const tool = UNCHECKED_TOOL_OUTCOMES.has(call.outcome) ? UNOFFERED_TOOL : call.tool;
+  // The gateway records the name the model sent before checking it, so a refused or failed call's
+  // name can hold any text the model wrote. Show it only for a call matched to an offered tool.
+  const tool = MATCHED_TOOL_OUTCOMES.has(call.outcome) ? call.tool : UNOFFERED_TOOL;
   return { tool, outcome: call.outcome, at: call.at, resultBytes: call.resultBytes };
 }
 

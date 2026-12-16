@@ -146,7 +146,7 @@ describe("assembleLive (NIC-1867)", () => {
     expect(turn("2").calls.map((c) => c.tool)).toEqual(["github__search", "linear__get_issue"]);
     expect(turn("2")).toMatchObject({ latestCalls: 2, costUsd: 0, heldUsd: 1 });
     expect(turn("3").calls).toEqual([
-      { tool: "sentry__issues", outcome: "tool-failed", at: at("10:00:05"), resultBytes: null },
+      { tool: UNOFFERED_TOOL, outcome: "tool-failed", at: at("10:00:05"), resultBytes: null },
     ]);
     expect(turn("3")).toMatchObject({ costUsd: 0.25, heldUsd: 0, spentNothing: false });
     expect(turn("6")).toMatchObject({ state: "dropped", reason: "superseded" });
@@ -217,7 +217,8 @@ describe("liveHtml (NIC-1867)", () => {
       spend: [spend({ channelId: "C<script>", userId: "U\"'&", createdAt: at("11:59:01") })],
       runs: [{ runId: "r", workspaceId: "T1", userId: "U\"'&", createdAt: at("11:59:02") }],
       calls: [
-        { runId: "r", tool: "<img src=x>", outcome: "<b>", at: at("11:59:03"), resultBytes: 1 },
+        { runId: "r", tool: "<img src=x>", outcome: "ok", at: at("11:59:03"), resultBytes: 1 },
+        { runId: "r", tool: "x", outcome: "<b>", at: at("11:59:04"), resultBytes: 1 },
       ],
       channels: [{ channelId: "C<i>", pausedAt: at("09:00:00"), enabledAt: null, enabledBy: null }],
     };
@@ -303,16 +304,25 @@ describe("review round 1 fixes (NIC-1867)", () => {
           at: at("11:59:04"),
           resultBytes: null,
         },
-        { runId: "r1", tool: "github__search", outcome: "ok", at: at("11:59:05"), resultBytes: 10 },
+        {
+          runId: "r1",
+          tool: "linear__made up",
+          outcome: "tool-failed",
+          at: at("11:59:05"),
+          resultBytes: null,
+        },
+        { runId: "r1", tool: "github__search", outcome: "ok", at: at("11:59:06"), resultBytes: 10 },
       ],
     };
     const view = assembleLive(rows, NOW, OPTIONS);
     expect(view.open[0]!.calls.map((c) => c.tool)).toEqual([
       UNOFFERED_TOOL,
       UNOFFERED_TOOL,
+      UNOFFERED_TOOL,
       "github__search",
     ]);
     expect(liveHtml(view, undefined)).not.toContain("the customer list");
+    expect(liveHtml(view, undefined)).not.toContain("made up");
   });
 
   it("says rows may be missing when a channel list is cut off", () => {

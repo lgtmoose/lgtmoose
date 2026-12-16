@@ -46,7 +46,8 @@ export function liveHtml(view: LiveView, paused: PauseState | undefined): string
     ),
     "<li>A turn's spend and tool calls are matched to it by channel, asker and time, since the tables share no turn id. If one person has two turns going at once, they can show on the wrong one.</li>",
     "<li>Tokens are counted only inside a turn and aren't stored, so the tab can't show them. A running turn's cost is known when it ends; until then it holds its cost cap.</li>",
-    "<li>The audit log keeps when the gateway answered each tool call, not how long it took, and never its values.</li>",
+    "<li>The audit log keeps when the gateway answered each tool call, not how long it took, and never its values. A call's tool is named only when the gateway matched it to a tool offered to the turn.</li>",
+    "<li>Tool calls are found through each start's run record, which the daily prune deletes once the start has ended. A turn that ended before the last prune shows no tool calls.</li>",
     "</ul>",
   ].join("");
 }
