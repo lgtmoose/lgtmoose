@@ -17,6 +17,8 @@ const now = new Date("2026-12-16T12:00:00.000Z");
 interface FakeOptions {
   /** The resource its protected resource metadata names; null serves a 404. */
   readonly resource?: string | null;
+  /** The scopes its protected resource metadata lists. */
+  readonly resourceScopes?: readonly string[];
   /** Its authorization server metadata; null serves a 404. */
   readonly metadata?: Record<string, unknown> | null;
   readonly registration?: Record<string, unknown>;
@@ -58,6 +60,9 @@ function fakeServers(options: FakeOptions = {}) {
       return json(200, {
         resource: options.resource ?? serverUrl.href,
         authorization_servers: ["https://auth.example.test"],
+        ...(options.resourceScopes === undefined
+          ? {}
+          : { scopes_supported: options.resourceScopes }),
       });
     }
     if (url.pathname.startsWith("/.well-known/")) {
@@ -108,6 +113,30 @@ describe("registering the coworker at a source", () => {
     expect(source.resource).toBeUndefined();
     const started = await beginSignIn(source, redirectUri, "s");
     expect(new URL(started.url).searchParams.has("resource")).toBe(false);
+  });
+
+  it("asks for the resource's scopes, at registration and at sign-in", async () => {
+    const servers = fakeServers({
+      resourceScopes: ["read", "offline_access"],
+      metadata: { ...authMetadata, scopes_supported: ["admin", "read"] },
+    });
+    const source = await registerSource(serverUrl, redirectUri, servers.doFetch);
+    expect(source.scope).toBe("read offline_access");
+    const registration = servers.requests.find((r) => r.url.endsWith("/register"));
+    expect(JSON.parse(registration?.body ?? "{}")).toMatchObject({ scope: "read offline_access" });
+    const started = await beginSignIn(source, redirectUri, "s");
+    expect(new URL(started.url).searchParams.get("scope")).toBe("read offline_access");
+  });
+
+  it("falls back to the server's scopes, and asks for none when neither lists any", async () => {
+    const listed = fakeServers({ metadata: { ...authMetadata, scopes_supported: ["read"] } });
+    const fromServer = await registerSource(serverUrl, redirectUri, listed.doFetch);
+    expect(fromServer.scope).toBe("read");
+
+    const bare = await registerSource(serverUrl, redirectUri, fakeServers().doFetch);
+    expect(bare.scope).toBeUndefined();
+    const started = await beginSignIn(bare, redirectUri, "s");
+    expect(new URL(started.url).searchParams.has("scope")).toBe(false);
   });
 
   it("asks for no auth method when the server doesn't offer public clients", async () => {

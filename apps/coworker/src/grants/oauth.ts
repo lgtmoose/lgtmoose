@@ -28,6 +28,11 @@ export interface SourceClient {
   readonly client: OAuthClientInformationFull;
   /** The RFC 8707 resource to ask for, when the server publishes protected resource metadata. */
   readonly resource?: string | undefined;
+  /**
+   * The scopes to ask for, space-separated: the resource's `scopes_supported`, else the
+   * authorization server's. Undefined when neither lists any.
+   */
+  readonly scope?: string | undefined;
 }
 
 /** Why the coworker can't sign people in to a source, or a sign-in failed. */
@@ -110,6 +115,11 @@ export async function registerSource(
     resource = new URL(info.resourceMetadata.resource).href;
   }
 
+  // As the SDK's own `auth()` chooses: the resource's scopes first, then the server's.
+  const scopes =
+    info.resourceMetadata?.scopes_supported ?? metadata.scopes_supported ?? ([] as string[]);
+  const scope = scopes.length === 0 ? undefined : scopes.join(" ");
+
   const methods = metadata.token_endpoint_auth_methods_supported;
   let client: OAuthClientInformationFull;
   try {
@@ -122,6 +132,7 @@ export async function registerSource(
         response_types: ["code"],
         ...(methods?.includes("none") ? { token_endpoint_auth_method: "none" } : {}),
       },
+      ...(scope === undefined ? {} : { scope }),
       fetchFn,
     });
   } catch {
@@ -132,12 +143,13 @@ export async function registerSource(
     metadata,
     client,
     ...(resource === undefined ? {} : { resource }),
+    ...(scope === undefined ? {} : { scope }),
   };
 }
 
 /**
- * Where to send a person's browser to sign in to the source, with PKCE and this `state`, and the
- * code verifier to keep until they come back.
+ * Where to send a person's browser to sign in to the source, with PKCE, this `state` and the
+ * source's scopes, and the code verifier to keep until they come back.
  */
 export async function beginSignIn(
   source: SourceClient,
@@ -150,6 +162,7 @@ export async function beginSignIn(
       clientInformation: source.client,
       redirectUrl: redirectUri,
       state,
+      ...(source.scope === undefined ? {} : { scope: source.scope }),
       ...(source.resource === undefined ? {} : { resource: new URL(source.resource) }),
     });
     return { url: started.authorizationUrl.href, codeVerifier: started.codeVerifier };
