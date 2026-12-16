@@ -1,5 +1,8 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {
+  StreamableHTTPClientTransport,
+  StreamableHTTPError,
+} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 
 import type { LabelledField, Principal, ToolDescriptor } from "../contracts/index.js";
@@ -106,6 +109,14 @@ function describeTool(tool: McpTool): ToolDescriptor {
     inputSchema: tool.inputSchema,
     readOnly: tool.annotations?.readOnlyHint === true && tool.annotations.destructiveHint !== true,
   };
+}
+
+/**
+ * Whether the server answered a request with 401 (NIC-1881). The SDK, given no auth provider, throws
+ * a `StreamableHTTPError` with the status as its code, from `connect` and from each request.
+ */
+export function isUnauthorized(error: unknown): boolean {
+  return error instanceof StreamableHTTPError && error.code === 401;
 }
 
 export interface HttpConnectionOptions {

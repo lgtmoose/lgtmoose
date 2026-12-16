@@ -22,6 +22,7 @@ export {
 } from "./runs.js";
 export {
   connectHttp,
+  isUnauthorized,
   createMcpSource,
   MAX_TOOL_PAGES,
   type HttpConnectionOptions,

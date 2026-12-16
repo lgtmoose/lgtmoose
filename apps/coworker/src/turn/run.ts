@@ -6,6 +6,7 @@ import type {
   Decide,
   Label,
   RunToken,
+  ToolDescriptor,
   ToolGateway,
   TurnJob,
 } from "../contracts/index.js";
@@ -100,8 +101,9 @@ export interface TurnDeps {
   readonly spendAlert?: (percents: readonly number[]) => void | Promise<void>;
   readonly system: string;
   /**
-   * The custom sources the asker can't read now, because they haven't connected them or their
-   * sign-in can't be refreshed (NIC-1871). The turn tells the model their names and how to
+   * The custom sources the asker can't read now, because they haven't connected them, their
+   * sign-in can't be refreshed (NIC-1871), or the source answered it with 401 (NIC-1881). It
+   * is read after the turn's tools are listed. The turn tells the model their names and how to
    * connect, so it can say so when the question needs one. Without it, the model isn't told.
    */
   readonly unconnected?: (personId: string) => Promise<readonly string[]>;
@@ -309,6 +311,7 @@ async function answer(
   let messages: readonly Anthropic.MessageParam[];
   let startAudience: AudienceMember[];
   let token: RunToken;
+  let tools: readonly ToolDescriptor[];
   let system: string;
   try {
     messages = await deps.thread.read(job);
@@ -320,6 +323,9 @@ async function answer(
     // reply reads the audience again with its resources.
     startAudience = await resolveAudience(deps.audience, workspace, job.channelId, []);
     token = await deps.runs.issue(principal, new Date(now() + deps.caps.maxMs));
+    // The tools are listed before the note, so a source that refused the asker's sign-in while
+    // listing (a 401) is named in it too (NIC-1881).
+    tools = await deps.gateway.listTools(token);
     system = withConnectNote(deps.system, (await deps.unconnected?.(principal.personId)) ?? []);
   } catch {
     return fail("start");
@@ -347,6 +353,7 @@ async function answer(
       gateway: deps.gateway,
       token,
       system,
+      tools,
       messages,
       caps: deps.caps,
       pricing: deps.pricing,

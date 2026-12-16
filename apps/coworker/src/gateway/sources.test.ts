@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { describe, expect, it, vi } from "vitest";
 
 import type { Principal } from "../contracts/index.js";
-import type { Grant } from "../grants/index.js";
+import { refusableGrants, unconnectedSources, type Grant } from "../grants/index.js";
 import {
   askerOnly,
   EXCLUDED_TOOLS,
@@ -165,6 +166,91 @@ describe("personal sources", () => {
       throw new Error("unreachable");
     });
     await expect(crm?.listTools(ana)).rejects.toThrow("unreachable");
+  });
+
+  describe("a sign-in the source answers with 401 (NIC-1881)", () => {
+    /** A server that answers `refused` access tokens with 401, at `when`. */
+    function refusingServer(refused: Set<string>, when: "connect" | "list" | "call") {
+      const connections: HttpConnectionOptions[] = [];
+      const unauthorized = () => new StreamableHTTPError(401, "Error POSTing to endpoint: denied");
+      const connect = async (options: HttpConnectionOptions): Promise<McpConnection> => {
+        connections.push(options);
+        const isRefused = refused.has(options.headers.authorization?.slice("Bearer ".length) ?? "");
+        if (isRefused && when === "connect") throw unauthorized();
+        return {
+          listTools: async () => {
+            if (isRefused && when === "list") throw unauthorized();
+            return {
+              tools: [{ name: "find", inputSchema: {}, annotations: { readOnlyHint: true } }],
+            };
+          },
+          callTool: async () => {
+            if (isRefused && when === "call") throw unauthorized();
+            return { structuredContent: { found: 1 } };
+          },
+          close: async () => undefined,
+        };
+      };
+      return { connections, connect };
+    }
+
+    function quietly<T>(run: () => Promise<T>): Promise<T> {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      return run().finally(() => warn.mockRestore());
+    }
+
+    it("tells the person to connect again, and offers none of the source's tools after it", async () => {
+      const held = new Map([["p-ana/crm", { accessToken: "at-revoked" }]]);
+      const grants = refusableGrants(grantsOf(held));
+      const server = refusingServer(new Set(["at-revoked"]), "list");
+      const [crm] = personalSources([{ name: "crm", url }], grants, server.connect);
+      expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual([]);
+
+      await expect(quietly(async () => crm?.listTools(ana))).resolves.toEqual([]);
+      expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual(["crm"]);
+      await expect(crm?.listTools(ana)).resolves.toEqual([]);
+      await expect(crm?.call(ana, "find", {})).rejects.toBeInstanceOf(NotConnectedError);
+      // Only the call that got the 401 reached the source.
+      expect(server.connections).toHaveLength(1);
+      // Someone else's sign-in to the same source is untouched.
+      expect(await unconnectedSources(grants, "p-ben", ["crm"])).toEqual(["crm"]);
+    });
+
+    it("counts a 401 when connecting or on a call the same way", async () => {
+      for (const when of ["connect", "call"] as const) {
+        const held = new Map([["p-ana/crm", { accessToken: "at-revoked" }]]);
+        const grants = refusableGrants(grantsOf(held));
+        const server = refusingServer(new Set(["at-revoked"]), when);
+        const [crm] = personalSources([{ name: "crm", url }], grants, server.connect);
+        await expect(quietly(async () => crm?.call(ana, "find", {}))).rejects.toBeInstanceOf(
+          NotConnectedError,
+        );
+        expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual(["crm"]);
+      }
+    });
+
+    it("uses the new access token once the person connects again, without deleting the grant", async () => {
+      const held = new Map([["p-ana/crm", { accessToken: "at-revoked" }]]);
+      const grants = refusableGrants(grantsOf(held));
+      const server = refusingServer(new Set(["at-revoked"]), "list");
+      const [crm] = personalSources([{ name: "crm", url }], grants, server.connect);
+      await quietly(async () => crm?.listTools(ana));
+      expect(held.has("p-ana/crm")).toBe(true);
+
+      held.set("p-ana/crm", { accessToken: "at-new" });
+      await expect(crm?.listTools(ana)).resolves.toHaveLength(1);
+      expect(server.connections.at(-1)?.headers).toEqual({ authorization: "Bearer at-new" });
+    });
+
+    it("still reports any other refusal as a failure, and keeps the person connected", async () => {
+      const held = new Map([["p-ana/crm", { accessToken: "at-ana" }]]);
+      const grants = refusableGrants(grantsOf(held));
+      const [crm] = personalSources([{ name: "crm", url }], grants, async () => {
+        throw new StreamableHTTPError(403, "Error POSTing to endpoint: forbidden");
+      });
+      await expect(crm?.listTools(ana)).rejects.toThrow("forbidden");
+      expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual([]);
+    });
   });
 
   it("refuse a source configured twice", () => {
