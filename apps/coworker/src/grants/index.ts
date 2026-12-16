@@ -1,2 +1,14 @@
+export { createSourceClientStore, type SourceClientStore } from "./clients.js";
+export {
+  beginSignIn,
+  finishSignIn,
+  needsRefresh,
+  OAUTH_TIMEOUT_MS,
+  REFRESH_AHEAD_MS,
+  refreshGrant,
+  registerSource,
+  SourceAuthError,
+  type SourceClient,
+} from "./oauth.js";
 export { createGrantStore, type GrantLookup, type GrantStore } from "./store.js";
-export { GRANT_KEY_BYTES, openGrant, sealGrant, type Grant } from "./seal.js";
+export { GRANT_KEY_BYTES, openGrant, openValue, sealGrant, sealValue, type Grant } from "./seal.js";

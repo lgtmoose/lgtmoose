@@ -20,3 +20,14 @@ export const sourceGrants = pgTable(
   },
   (table) => [primaryKey({ columns: [table.personId, table.source] })],
 );
+
+/**
+ * The coworker's client registration at each custom source's authorization server (NIC-1871),
+ * sealed because it can hold a client secret. A source pointed at another server registers again.
+ */
+export const sourceClients = pgTable("coworker_source_clients", {
+  source: text().primaryKey(),
+  serverUrl: text().notNull(),
+  sealed: bytea().notNull(),
+  updatedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+});
