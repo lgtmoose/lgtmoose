@@ -376,6 +376,16 @@ function restoreStepOneLine(nextDeploy: string): string {
   );
 }
 
+/**
+ * What a deploy with the coworker on does once its stack is gone while coworker.restoreFromSnapshot
+ * names `snapshot`: it rebuilds the database from it and pauses the coworker (NIC-1790, NIC-1807).
+ * `lead` says which deploy, and ends where "rebuilds" begins. Destroy's end and its coworker-off
+ * refusal both say it (NIC-1848).
+ */
+function restoreRebuildNote(snapshot: string, lead: string): string {
+  return `${lead} rebuilds the coworker's database from snapshot ${snapshot}, back to the time the snapshot's data is from: rows written after that time aren't in it, and the rows of people forgotten since then are back, as are people removed from the people list since then. It pauses the coworker until an admin runs /coworker resume. The coworker's function logs are deleted whenever its stack is, so the forget and channel lines needed to redo the changes made since that time are gone unless someone saved them, and people list changes were never logged. Unless you mean to restore, remove restoreFromSnapshot and replaceRestoredDatabase before that deploy for an empty database. To restore, read After the restore in docs/coworker-restore.md for what the rebuild changes before anyone runs /coworker resume, and keep the snapshot while the key names it.`;
+}
+
 /** A stack destroy switches to deleting its data before `cdk destroy --all`. */
 interface PurgeTarget {
   stack: string;
@@ -423,10 +433,20 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
     // coworker back on and destroying does (NIC-1810, NIC-1834), so the line comes before both ways
     // out. It is printed here even for a stack with no database: its ids aren't read yet.
     // This refusal needs the coworker off, and a deploy with it off restores nothing.
+    const snapshot = config.coworker.restoreFromSnapshot;
     const stepOne =
-      config.coworker.restoreFromSnapshot === undefined
+      snapshot === undefined
         ? ""
         : `${restoreStepOneLine("the next deploy with the coworker on")} `;
+    // Either way out deletes the stack, so the next deploy with the coworker on restores. Destroy's
+    // end says so too, but a stack deleted by hand never gets there (NIC-1848).
+    const rebuild =
+      snapshot === undefined
+        ? ""
+        : ` ${restoreRebuildNote(
+            snapshot,
+            `coworker.restoreFromSnapshot is set, so once ${STACK_NAMES.coworker} is deleted, either way, the next deploy with the coworker on`,
+          )}`;
     throw new Error(
       `${STACK_NAMES.coworker} is still deployed in ${config.region}, but coworker.enabled is off, ` +
         `so ${CLI} destroy can't delete it. ${stepOne}Turn coworker.enabled back on and run ` +
@@ -437,7 +457,7 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
         // A --purge that failed and couldn't switch the stack back leaves it set to delete its
         // database and secret, as destroy's end and docs/coworker-privacy.md say (NIC-1851).
         `unless an earlier ${CLI} destroy --purge that failed left the stack set to delete its ` +
-        `data: then it keeps neither. Nothing was deleted.`,
+        `data: then it keeps neither.${rebuild} Nothing was deleted.`,
     );
   }
   const coworkerDatabaseIds =
@@ -748,7 +768,10 @@ async function destroy(flags: { yes: boolean; purge: boolean }, deps: DeployDeps
   );
   if (snapshot !== undefined) {
     lines.push(
-      `coworker.restoreFromSnapshot is still set, so the next deploy with the coworker on rebuilds the coworker's database from snapshot ${snapshot}, back to the time the snapshot's data is from: rows written after that time aren't in it, and the rows of people forgotten since then are back, as are people removed from the people list since then. It pauses the coworker until an admin runs /coworker resume. The coworker's function logs are deleted whenever its stack is, so the forget and channel lines needed to redo the changes made since that time are gone unless someone saved them, and people list changes were never logged. Unless you mean to restore, remove restoreFromSnapshot and replaceRestoredDatabase before that deploy for an empty database. To restore, read After the restore in docs/coworker-restore.md for what the rebuild changes before anyone runs /coworker resume, and keep the snapshot while the key names it.`,
+      restoreRebuildNote(
+        snapshot,
+        "coworker.restoreFromSnapshot is still set, so the next deploy with the coworker on",
+      ),
     );
     // The final snapshot a deletion kept is newer than the one the key names (NIC-1813). A
     // coworker stack --purge switched keeps none; one it couldn't switch still keeps it. The stack

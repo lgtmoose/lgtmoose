@@ -1410,6 +1410,7 @@ describe("lgtmoose destroy", () => {
       );
       expect(result.stderr).toContain("Nothing was deleted");
       expect(result.stderr).not.toContain("function logs");
+      expect(result.stderr).not.toContain("rebuilds the coworker's database");
     });
 
     it("asks for restore step 1 before both ways out of the coworker-off refusal (NIC-1834, NIC-1838)", async () => {
@@ -1423,6 +1424,16 @@ describe("lgtmoose destroy", () => {
       expect(h.calls).toEqual([]);
       expect(result.stderr).toContain(
         "Deleting the coworker's stack deletes its function logs and its commands: if the next deploy with the coworker on will restore from coworker.restoreFromSnapshot, first do step 1 of docs/coworker-restore.md, which includes: pause the coworker, save the forget and channel lines from its function logs, note the people list's changes, and keep the month's spend from /coworker spend. Turn coworker.enabled back on and run pnpm lgtmoose destroy again. Or, instead of turning it back on, delete ",
+      );
+      // What that deploy does, for a stack deleted by hand, which never reaches destroy's end (NIC-1848).
+      expect(result.stderr).toContain(
+        `then it keeps neither. coworker.restoreFromSnapshot is set, so once ${STACK_NAMES.coworker} is deleted, either way, the next deploy with the coworker on rebuilds the coworker's database from snapshot coworker-before-incident, back to the time the snapshot's data is from: rows written after that time aren't in it, and the rows of people forgotten since then are back, as are people removed from the people list since then. It pauses the coworker until an admin runs /coworker resume.`,
+      );
+      expect(result.stderr).toContain(
+        "Unless you mean to restore, remove restoreFromSnapshot and replaceRestoredDatabase before that deploy for an empty database.",
+      );
+      expect(result.stderr).toContain(
+        "keep the snapshot while the key names it. Nothing was deleted.",
       );
     });
   });
