@@ -33,7 +33,10 @@ export {
 export {
   askerOnly,
   EXCLUDED_TOOLS,
+  NotConnectedError,
+  personalSources,
   SOURCE_TIMEOUT_MS,
   teamSources,
+  type PersonalSourceConfig,
   type TeamSourceConfig,
 } from "./sources.js";

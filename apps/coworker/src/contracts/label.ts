@@ -16,7 +16,11 @@ export interface Label {
   readonly trusted: boolean;
 }
 
-export type Source = "partake" | "github" | "linear" | "sentry" | "chat";
+/**
+ * Where a field came from: a built-in source, the chat, or a custom MCP source by the name its
+ * team gave it (NIC-1871).
+ */
+export type Source = "github" | "linear" | "sentry" | "chat" | (string & {});
 
 /** Who may read a field. */
 export type Readers =
@@ -28,7 +32,7 @@ export type Readers =
   /** Exactly these people, by person id. */
   | { readonly kind: "people"; readonly personIds: readonly string[] }
   /**
-   * Whoever the source says may read `resource` (a Partake org, a GitHub repository, a Linear
-   * team). The audience check resolves this for each person before `decide` runs (NIC-1426).
+   * Whoever the source says may read `resource` (a GitHub repository, a Linear team, an
+   * account on a custom source). The audience check resolves this for each person before `decide` runs (NIC-1426).
    */
   | { readonly kind: "source-access"; readonly resource: string };

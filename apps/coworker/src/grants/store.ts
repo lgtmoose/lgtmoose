@@ -1,0 +1,61 @@
+import type pg from "pg";
+
+import { openGrant, sealGrant, type Grant } from "./seal.js";
+
+/** A uuid in its usual form: the only person ids the person list has. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Each person's sign-in to each custom MCP source, on Postgres (NIC-1871). Grants are sealed with
+ * `key` and bound to their person and source; only the tool gateway and the sign-in flow hold the
+ * key. A grant that doesn't open is treated as missing, so the person is asked to connect again.
+ */
+export function createGrantStore(pool: pg.Pool, key: Buffer) {
+  return {
+    /** This person's grant for this source, or undefined when they haven't connected it. */
+    async get(personId: string, source: string): Promise<Grant | undefined> {
+      if (!UUID.test(personId)) return undefined;
+      const result = await pool.query<{ sealed: Buffer }>(
+        "select sealed from coworker_source_grants where person_id = $1::uuid and source = $2",
+        [personId, source],
+      );
+      const row = result.rows[0];
+      return row === undefined ? undefined : openGrant(key, personId, source, row.sealed);
+    },
+
+    /** Stores this person's grant for this source, replacing the one they had. */
+    async put(personId: string, source: string, grant: Grant): Promise<void> {
+      if (!UUID.test(personId)) throw new RangeError("Not a person id");
+      await pool.query(
+        `insert into coworker_source_grants (person_id, source, sealed) values ($1::uuid, $2, $3)
+         on conflict (person_id, source) do update set sealed = excluded.sealed, updated_at = now()`,
+        [personId, source, sealGrant(key, personId, source, grant)],
+      );
+    },
+
+    /** Deletes this person's grant for this source. True when they had one. */
+    async remove(personId: string, source: string): Promise<boolean> {
+      if (!UUID.test(personId)) return false;
+      const result = await pool.query(
+        "delete from coworker_source_grants where person_id = $1::uuid and source = $2",
+        [personId, source],
+      );
+      return result.rowCount === 1;
+    },
+
+    /** The sources this person has connected, by name. */
+    async sources(personId: string): Promise<string[]> {
+      if (!UUID.test(personId)) return [];
+      const result = await pool.query<{ source: string }>(
+        "select source from coworker_source_grants where person_id = $1::uuid order by source",
+        [personId],
+      );
+      return result.rows.map((row) => row.source);
+    },
+  };
+}
+
+export type GrantStore = ReturnType<typeof createGrantStore>;
+
+/** What a source needs from the grant store: this person's grant, read at each call. */
+export type GrantLookup = Pick<GrantStore, "get">;

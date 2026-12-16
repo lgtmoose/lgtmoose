@@ -10,9 +10,9 @@ import type {
   ToolResult,
 } from "../contracts/index.js";
 
-/** One place tools come from: Partake's MCP server, Linear, Sentry or GitHub. */
+/** One place tools come from: GitHub, Linear, Sentry or a custom MCP server. */
 export interface ToolSource {
-  /** A short name, used as the prefix of its tools' names: `partake`, `linear`. */
+  /** A short name, used as the prefix of its tools' names: `linear`, `sentry`. */
   readonly name: string;
   /** The source's own tools, as it describes them. */
   listTools(principal: Principal): Promise<readonly ToolDescriptor[]>;

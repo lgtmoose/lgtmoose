@@ -1,6 +1,12 @@
 import type { LabelledField, Principal, Source } from "../contracts/index.js";
 import type { ToolSource } from "./gateway.js";
-import { connectHttp, createMcpSource } from "./mcp-source.js";
+import type { GrantLookup } from "../grants/index.js";
+import {
+  connectHttp,
+  createMcpSource,
+  type HttpConnectionOptions,
+  type McpConnection,
+} from "./mcp-source.js";
 
 /**
  * The first labels (v0): a whole tool result is one field, readable by the asker alone and
@@ -53,8 +59,8 @@ export const SOURCE_TIMEOUT_MS = 30_000;
 
 /**
  * MCP sources read with the team's token: every person's calls use the same credential, so their
- * results are labelled for the asker alone (`askerOnly`). Partake uses each person's own grant
- * and is not one of these.
+ * results are labelled for the asker alone (`askerOnly`). Custom sources use each person's own
+ * sign-in instead (`personalSources`).
  */
 export function teamSources(configs: readonly TeamSourceConfig[]): ToolSource[] {
   const names = new Set<string>();
@@ -71,5 +77,66 @@ export function teamSources(configs: readonly TeamSourceConfig[]): ToolSource[] 
         }),
       label: askerOnly(config.name),
     });
+  });
+}
+
+/** A custom MCP source (NIC-1871): each person reads it with their own sign-in. */
+export interface PersonalSourceConfig {
+  /** The name the team gave it, the prefix of its tools' gateway names. */
+  readonly name: string;
+  /** The server's Streamable HTTP endpoint. */
+  readonly url: URL;
+}
+
+/** Thrown when the asker hasn't connected the source: nothing is sent to the server. */
+export class NotConnectedError extends Error {
+  constructor(readonly source: string) {
+    super(`The asker hasn't connected ${source}.`);
+    this.name = "NotConnectedError";
+  }
+}
+
+/**
+ * Custom MCP sources, each read with the asker's own grant, looked up at every call (NIC-1871).
+ * There is no shared credential: a person who hasn't connected a source is offered none of its
+ * tools, and a call for them fails before anything reaches the server. A grant is never sent for
+ * anyone but its own person. Results are labelled for the asker alone (`askerOnly`).
+ *
+ * Not covered here: refreshing an expired access token, which the sign-in flow does; until then,
+ * the server refuses the expired token and the call fails.
+ */
+export function personalSources(
+  configs: readonly PersonalSourceConfig[],
+  grants: GrantLookup,
+  connect: (options: HttpConnectionOptions) => Promise<McpConnection> = connectHttp,
+): ToolSource[] {
+  const names = new Set<string>();
+  return configs.map((config) => {
+    if (names.has(config.name)) throw new Error(`The source ${config.name} is configured twice.`);
+    names.add(config.name);
+    const mcp = createMcpSource({
+      name: config.name,
+      connect: async (principal) => {
+        const grant = await grants.get(principal.personId, config.name);
+        if (grant === undefined) throw new NotConnectedError(config.name);
+        return connect({
+          url: config.url,
+          headers: { authorization: `Bearer ${grant.accessToken}` },
+          timeoutMs: SOURCE_TIMEOUT_MS,
+        });
+      },
+      label: askerOnly(config.name),
+    });
+    return {
+      ...mcp,
+      async listTools(principal) {
+        try {
+          return await mcp.listTools(principal);
+        } catch (error) {
+          if (error instanceof NotConnectedError) return [];
+          throw error;
+        }
+      },
+    };
   });
 }

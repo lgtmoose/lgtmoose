@@ -35,8 +35,9 @@ const person = (row: Row): Person => ({
  * an asker is a person only when their confirmed email is on this list. An admin adds and removes
  * people; nothing a chat platform sends changes it.
  *
- * Not covered here: what removing a person deletes besides the row (their Partake grant and
- * memories, NIC-1504's leavers), and who may call `add` and `remove` (the admin page).
+ * Removing a person also deletes their sign-ins to custom sources (`coworker_source_grants`
+ * cascades). Not covered here: anything else NIC-1504's leavers delete, and who may call `add`
+ * and `remove` (the admin page).
  */
 export function createPersonStore(pool: pg.Pool) {
   return {
