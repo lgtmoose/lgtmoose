@@ -334,10 +334,6 @@ export class CoworkerStack extends Stack {
             snapshotIdentifier: snapshot,
             credentials: SnapshotCredentials.fromGeneratedSecret("coworker"),
           });
-    // The restore guard (NIC-1730) reads which database instances the stack holds, and fails a
-    // deploy that would replace a restored one, with an empty database or another restore, unless
-    // `replaceRestoredDatabase` confirms it. The database depends on it, so the deploy fails before
-    // CloudFormation builds the new one; a rollback goes back to a database the stack holds.
     // CDK's LogRetention function, which sets the database's log retention, logs here, not to a
     // log group Lambda would make on first invoke, which keeps its logs forever and outlives the
     // stack (NIC-1808).
@@ -353,6 +349,10 @@ export class CoworkerStack extends Stack {
         removalPolicy: RemovalPolicy.DESTROY,
       }).logGroupName,
     });
+    // The restore guard (NIC-1730) reads which database instances the stack holds, and fails a
+    // deploy that would replace a restored one, with an empty database or another restore, unless
+    // `replaceRestoredDatabase` confirms it. The database depends on it, so the deploy fails before
+    // CloudFormation builds the new one; a rollback goes back to a database the stack holds.
     const databaseResource = this.database.node.defaultChild;
     if (!(databaseResource instanceof CfnResource)) throw new Error("database resource not found");
     // A restored database takes its storage size from the snapshot when the template sets none
