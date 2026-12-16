@@ -36,6 +36,8 @@ function deps(
       stacks: () => ({
         physicalIds: async () => [],
         logicalIds: async () => [],
+        changeSetChanges: async () => undefined,
+        deleteChangeSet: async () => {},
         describe: async (name) =>
           name === STACK_NAMES.dashboard && options.deployed !== false
             ? {
