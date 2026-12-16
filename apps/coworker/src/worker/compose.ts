@@ -25,7 +25,12 @@ import {
   type PersonalSourceConfig,
   type TeamSourceConfig,
 } from "../gateway/index.js";
-import { createGrantStore } from "../grants/index.js";
+import {
+  createGrantStore,
+  createSourceClientStore,
+  freshGrants,
+  refreshGrant,
+} from "../grants/index.js";
 import { createPersonStore, personFor, type IdentitySource } from "../identity/index.js";
 import type { Pricing, TurnCaps } from "../loop/index.js";
 import {
@@ -128,7 +133,8 @@ export interface ComposedWorker {
  * until a turn runs.
  *
  * Custom sources are read with the asker's own grant, from the grant store (NIC-1871): someone who
- * hasn't connected one is offered none of its tools.
+ * hasn't connected one is offered none of its tools. A grant about to expire is refreshed first
+ * (`freshGrants`); one the source won't refresh counts as not connected.
  *
  * Throws a RangeError when a turn's cost cap is more than the monthly cap, which would refuse
  * every turn, when `heartbeatMs` isn't under a third of the queue's lease, or when there are
@@ -187,9 +193,15 @@ export function composeWorker(
     if (settings.grantKey === undefined) {
       throw new RangeError("custom sources need a grant key");
     }
-    sources.push(
-      ...personalSources(settings.personalSources, createGrantStore(pool, settings.grantKey)),
-    );
+    // A grant about to expire is refreshed with the client the connect pages registered.
+    const grants = freshGrants({
+      grants: createGrantStore(pool, settings.grantKey),
+      clients: createSourceClientStore(pool, settings.grantKey),
+      servers: new Map(settings.personalSources.map((source) => [source.name, source.url])),
+      refresh: (client, grant, at) => refreshGrant(client, grant, at),
+      now: () => new Date((overrides.now ?? Date.now)()),
+    });
+    sources.push(...personalSources(settings.personalSources, grants));
   }
   const gateway = createGateway({
     sources,

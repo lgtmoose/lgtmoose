@@ -5,7 +5,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPersonStore, type PersonStore } from "../identity/index.js";
 import { runMigrations } from "../queue/index.js";
 import { dropTestDatabase } from "../testing/database.js";
-import { createGrantStore, GRANT_KEY_BYTES, type GrantStore } from "./index.js";
+import {
+  createGrantStore,
+  createSourceClientStore,
+  freshGrants,
+  GRANT_KEY_BYTES,
+  type GrantStore,
+  type SourceClient,
+} from "./index.js";
 
 /** Runs the grant store against a real Postgres, as the person list's integration test does. */
 const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
@@ -95,5 +102,63 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     expect(await grants.sources("not-a-uuid")).toEqual([]);
     expect(await grants.remove("not-a-uuid", "crm")).toBe(false);
     await expect(grants.put("not-a-uuid", "crm", { accessToken: "x" })).rejects.toThrow(RangeError);
+  });
+
+  it("stores a refreshed grant, sealed, where the next read finds it (NIC-1871)", async () => {
+    const ana = await people.add({ email: "ana@example.com" });
+    const crm = new URL("https://crm.example.test/mcp");
+    const client = {
+      authorizationServerUrl: "https://auth.example.test",
+      metadata: {
+        issuer: "https://auth.example.test",
+        authorization_endpoint: "https://auth.example.test/authorize",
+        token_endpoint: "https://auth.example.test/token",
+        response_types_supported: ["code"],
+      },
+      client: { client_id: "cid-1", redirect_uris: ["https://x.test/cb"] },
+    } satisfies SourceClient;
+    await createSourceClientStore(pool, key).put("crm", crm.href, client);
+    const now = new Date("2026-12-16T12:00:00.000Z");
+    await grants.put(ana.id, "crm", {
+      accessToken: "at-old",
+      refreshToken: "rt-old",
+      expiresAt: "2026-12-16T11:59:00.000Z",
+    });
+    const sent: string[] = [];
+    const fresh = freshGrants({
+      grants,
+      clients: createSourceClientStore(pool, key),
+      servers: new Map([["crm", crm]]),
+      refresh: async (registered, grant) => {
+        sent.push(`${registered.client.client_id} ${grant.refreshToken ?? ""}`);
+        return { accessToken: "at-new", refreshToken: "rt-new", expiresAt: "2026-12-16T13:00:00Z" };
+      },
+      now: () => now,
+    });
+    expect(await fresh.get(ana.id, "crm")).toMatchObject({ accessToken: "at-new" });
+    expect(sent).toEqual(["cid-1 rt-old"]);
+    expect(await grants.get(ana.id, "crm")).toEqual({
+      accessToken: "at-new",
+      refreshToken: "rt-new",
+      expiresAt: "2026-12-16T13:00:00Z",
+    });
+    // Fresh now, so the next read refreshes nothing.
+    expect(await fresh.get(ana.id, "crm")).toMatchObject({ accessToken: "at-new" });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("replaces a grant only while it is still the one read (NIC-1871)", async () => {
+    const ana = await people.add({ email: "ana@example.com" });
+    const old = { accessToken: "at-old", refreshToken: "rt-old" };
+    await grants.put(ana.id, "crm", old);
+    expect(await grants.replace(ana.id, "crm", old, { accessToken: "at-new" })).toBe(true);
+    expect(await grants.get(ana.id, "crm")).toEqual({ accessToken: "at-new" });
+    // The stored grant is no longer `old`, so a second refresh of it stores nothing.
+    expect(await grants.replace(ana.id, "crm", old, { accessToken: "at-late" })).toBe(false);
+    expect(await grants.get(ana.id, "crm")).toEqual({ accessToken: "at-new" });
+    // A grant deleted meanwhile (a disconnect) isn't created again.
+    await grants.remove(ana.id, "crm");
+    expect(await grants.replace(ana.id, "crm", { accessToken: "at-new" }, old)).toBe(false);
+    expect(await grants.get(ana.id, "crm")).toBeUndefined();
   });
 });
