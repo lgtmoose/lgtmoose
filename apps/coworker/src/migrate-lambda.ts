@@ -5,7 +5,9 @@ import type {
   CloudFormationCustomResourceResponse,
 } from "aws-lambda";
 import pg from "pg";
+import { z } from "zod";
 
+import { createSlackCall } from "./chat/slack/index.js";
 import {
   CLIENT_QUERY_GRACE_MS,
   DATABASE_CONNECT_TIMEOUT_MS,
@@ -37,6 +39,56 @@ export interface MigrateDeps {
    * false when it was already paused.
    */
   pause(connection: pg.ClientConfig, pausedBy: string): Promise<boolean>;
+  /**
+   * Posts `text` to `coworker.alertChannel` with the chat secret's bot token (NIC-1798), or only
+   * logs it when the stack gives no channel. The handler logs a failure and goes on.
+   */
+  announce(text: string): Promise<void>;
+}
+
+/** How long the deploy waits for Slack to take the restore notice. */
+export const ANNOUNCE_TIMEOUT_MS = 5_000;
+
+/** The part of the chat secret the notice reads: the bot token it posts with. */
+const BotTokenSchema = z.object({ slack: z.object({ botToken: z.string().min(1) }) });
+
+/** What the alert channel is told when a deploy pauses the coworker for a restore (NIC-1798). */
+export function restorePauseText(snapshot: string): string {
+  return `A deploy built the coworker's database from the snapshot \`${snapshot}\` and paused the coworker. Once the deploy finishes, it starts no new turn until an admin runs \`/coworker resume\`. If the deploy rolls back, the coworker keeps its earlier database.`;
+}
+
+/**
+ * Posts to the alert channel the stack names (`COWORKER_ALERT_CHANNEL`), with the bot token in
+ * the chat secret (`COWORKER_CHAT_SECRET_ARN`). The stack sets both only on a restore with an
+ * alert channel; without them it logs the text and posts nothing.
+ */
+export async function announceToAlertChannel(
+  text: string,
+  readSecret: MigrateDeps["readSecret"],
+  env: NodeJS.ProcessEnv = process.env,
+  doFetch: typeof fetch = fetch,
+): Promise<void> {
+  const channel = env.COWORKER_ALERT_CHANNEL;
+  const chatArn = env.COWORKER_CHAT_SECRET_ARN;
+  if (!channel || !chatArn) {
+    console.log("coworker: no alert channel to tell about the restore pause", { text });
+    return;
+  }
+  const value = await readSecret(chatArn);
+  let json: unknown;
+  try {
+    json = JSON.parse(value ?? "");
+  } catch {
+    throw new Error("the coworker's chat secret is not JSON");
+  }
+  const parsed = BotTokenSchema.safeParse(json);
+  if (!parsed.success) throw new Error("the coworker's chat secret has no slack.botToken");
+  const call = createSlackCall({
+    token: parsed.data.slack.botToken,
+    timeoutMs: ANNOUNCE_TIMEOUT_MS,
+    fetch: doFetch,
+  });
+  await call("chat.postMessage", { channel, text });
 }
 
 /**
@@ -66,15 +118,18 @@ export async function pauseDatabase(
   }
 }
 
+async function readSecretValue(arn: string): Promise<string | undefined> {
+  const client = new SecretsManagerClient({});
+  const { SecretString } = await client.send(new GetSecretValueCommand({ SecretId: arn }));
+  return SecretString;
+}
+
 const defaultDeps: MigrateDeps = {
-  readSecret: async (arn) => {
-    const client = new SecretsManagerClient({});
-    const { SecretString } = await client.send(new GetSecretValueCommand({ SecretId: arn }));
-    return SecretString;
-  },
+  readSecret: readSecretValue,
   migrate: runMigrations,
   migrationsFolder: MIGRATIONS_FOLDER,
   pause: pauseDatabase,
+  announce: (text) => announceToAlertChannel(text, readSecretValue),
 };
 
 /**
@@ -88,9 +143,11 @@ const defaultDeps: MigrateDeps = {
  * database endpoint differs from the one in this resource's previous properties) is paused once
  * migrated, before any function moves to it (NIC-1739): it holds the snapshot's pause state,
  * usually none, and rows forgotten since. The pause is the same one `/coworker pause` sets, so an
- * admin lifts it with `/coworker resume`. A rollback deploys the earlier properties again, so it
- * also pauses the earlier, live database when those name a snapshot and its endpoint differs from
- * the failed deploy's.
+ * admin lifts it with `/coworker resume`. When the deploy paused it, rather than keeping a pause
+ * the database held, it says so in the alert channel (NIC-1798); a post that fails is logged and
+ * the deploy goes on, since the pause is already written. A rollback deploys the earlier
+ * properties again, so it also pauses the earlier, live database when those name a snapshot and
+ * its endpoint differs from the failed deploy's.
  *
  * A Create counts as a new database, as it is on a first deploy or after the coworker's stack was
  * deleted, by `lgtmoose destroy` or by hand. Renaming or moving this resource also makes a
@@ -135,14 +192,23 @@ async function migrateOnDeploy(
     event.OldResourceProperties.databaseEndpoint !== event.ResourceProperties.databaseEndpoint;
   if (typeof snapshot === "string" && snapshot !== "" && newDatabase) {
     const paused = await deps.pause(connection, restorePausedBy(snapshot));
-    // The only record of whether the deploy paused or kept a pause: it posts nothing to the
-    // alert channel.
+    // Whether the deploy paused or kept a pause is recorded here; only a new pause is posted.
     console.log(
       paused
         ? "coworker: paused the database restored from a snapshot"
         : "coworker: the database restored from a snapshot was already paused, by the snapshot or an earlier run; kept that pause (the admin page says whose)",
       { snapshot },
     );
+    if (paused) {
+      try {
+        await deps.announce(restorePauseText(snapshot));
+      } catch (error) {
+        // The error's kind and message only: Slack's errors name the method and its error code.
+        console.warn("coworker: couldn't post the restore pause to the alert channel", {
+          error: error instanceof Error ? `${error.name}: ${error.message}` : typeof error,
+        });
+      }
+    }
   }
   return {
     PhysicalResourceId: physicalResourceId,

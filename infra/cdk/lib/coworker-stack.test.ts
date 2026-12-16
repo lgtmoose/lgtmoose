@@ -554,6 +554,44 @@ describe("the coworker stack", () => {
         "replaceRestoredDatabase",
       );
     }
+    // With an alert channel, the migrations step may read the chat secret, to post that it paused
+    // the restored database (NIC-1798); without one it can't.
+    const migrateRole = (t: Template) => {
+      const [fn] = Object.entries(t.findResources("AWS::Lambda::Function"))
+        .filter(([key]) => key.startsWith("MigrateFunction"))
+        .map(([, value]) => value);
+      const roleId = (fn!.Properties.Role as { "Fn::GetAtt": [string, string] })["Fn::GetAtt"][0];
+      const policies = Object.values(t.findResources("AWS::IAM::Policy")).filter((p) =>
+        (p.Properties.Roles as unknown[]).some(
+          (role) => JSON.stringify(role) === JSON.stringify({ Ref: roleId }),
+        ),
+      );
+      expect(policies.length).toBeGreaterThan(0);
+      return {
+        variables: fn!.Properties.Environment.Variables as Record<string, unknown>,
+        policies: JSON.stringify(policies),
+      };
+    };
+    const chatSecretRef = (t: Template) =>
+      Object.keys(t.findResources("AWS::SecretsManager::Secret")).find((k) =>
+        k.startsWith("ChatSecret"),
+      )!;
+    const silent = migrateRole(template);
+    expect(silent.variables.COWORKER_ALERT_CHANNEL).toBeUndefined();
+    expect(silent.variables.COWORKER_CHAT_SECRET_ARN).toBeUndefined();
+    expect(silent.policies).not.toContain(chatSecretRef(template));
+    const alerting = Template.fromStack(
+      build({
+        enabled: true,
+        model: MODEL,
+        alertChannel: "C0ALERTS",
+        restoreFromSnapshot: "coworker-before-incident",
+      }).coworker!,
+    );
+    const announcing = migrateRole(alerting);
+    expect(announcing.variables.COWORKER_ALERT_CHANNEL).toBe("C0ALERTS");
+    expect(announcing.variables.COWORKER_CHAT_SECRET_ARN).toEqual({ Ref: chatSecretRef(alerting) });
+    expect(announcing.policies).toContain(chatSecretRef(alerting));
     // Another snapshot restores again: a new id, so CloudFormation replaces the database.
     const [again] = Object.keys(restore("coworker-later").findResources("AWS::RDS::DBInstance"));
     expect(again?.startsWith(restoredDatabaseId("coworker-later"))).toBe(true);
@@ -573,6 +611,14 @@ describe("the coworker stack", () => {
     expect(resource.Properties.migrationsHash).toMatch(/^[0-9a-f]{64}$/);
     // Without a restore it names no snapshot, so it pauses nothing (NIC-1739).
     expect(resource.Properties.restoredFromSnapshot).toBeUndefined();
+    // Nor does it read the chat secret, which it needs only to post a restore's pause (NIC-1798).
+    const migrateFunctions = Object.entries(template.findResources("AWS::Lambda::Function")).filter(
+      ([key]) => key.startsWith("MigrateFunction"),
+    );
+    expect(migrateFunctions).toHaveLength(1);
+    const migrateVariables = migrateFunctions[0]![1].Properties.Environment.Variables;
+    expect(migrateVariables.COWORKER_CHAT_SECRET_ARN).toBeUndefined();
+    expect(migrateVariables.COWORKER_ALERT_CHANNEL).toBeUndefined();
     // Nor does the restore guard, so the first restore goes through it (NIC-1730).
     const guard = Object.entries(
       template.findResources("AWS::CloudFormation::CustomResource"),
