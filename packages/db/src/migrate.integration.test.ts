@@ -107,6 +107,7 @@ describe.skipIf(adminUrl === undefined)("runMigrations on Postgres", () => {
       "tenant_repositories",
       "tenant_ticket_credentials",
       "tenants",
+      "verify_environment_events",
       "verify_runs",
     ]);
     const indexes = await query<{ indexdef: string }>(

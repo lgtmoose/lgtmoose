@@ -23,6 +23,11 @@ if (adminUrl === undefined && process.env.CI === "true") {
 describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
   const database = `coworker_test_${randomBytes(4).toString("hex")}`;
   const key = randomBytes(GRANT_KEY_BYTES);
+  /** The custom sources' MCP servers, as the deploy config names them. */
+  const servers = new Map([
+    ["crm", new URL("https://crm.example.test/mcp")],
+    ["billing", new URL("https://billing.example.test/mcp")],
+  ]);
   let pool: pg.Pool;
   let people: PersonStore;
   let grants: GrantStore;
@@ -37,7 +42,7 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     await runMigrations({ connectionString: url.toString() });
     pool = new pg.Pool({ connectionString: url.toString() });
     people = createPersonStore(pool);
-    grants = createGrantStore(pool, key);
+    grants = createGrantStore(pool, key, servers);
   });
 
   beforeEach(async () => {
@@ -95,6 +100,30 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     await pool.query("update coworker_source_grants set sealed = '\\x00'");
     expect(await grants.take(ana.id, "crm")).toEqual({ removed: true, grant: undefined });
     expect((await pool.query("select 1 from coworker_source_grants")).rowCount).toBe(0);
+  });
+
+  it("never opens a grant for a source pointed at another server, or no longer set up", async () => {
+    const ana = await people.add({ email: "ana@example.com" });
+    await grants.put(ana.id, "crm", { accessToken: "at-ana", refreshToken: "rt-ana" });
+    // The admin points crm at another server: its old tokens must not be sent there.
+    const moved = createGrantStore(
+      pool,
+      key,
+      new Map([["crm", new URL("https://crm.other.example.test/mcp")]]),
+    );
+    expect(await moved.get(ana.id, "crm")).toBeUndefined();
+    expect(
+      await moved.replace(ana.id, "crm", { accessToken: "at-ana" }, { accessToken: "x" }),
+    ).toBe(false);
+    // A source no longer in the config opens nothing, and can't be stored.
+    const gone = createGrantStore(pool, key, new Map());
+    expect(await gone.get(ana.id, "crm")).toBeUndefined();
+    await expect(gone.put(ana.id, "crm", { accessToken: "x" })).rejects.toThrow(RangeError);
+    // Connecting again stores a grant for the new server; a disconnect deletes the old one.
+    expect(await moved.take(ana.id, "crm")).toEqual({ removed: true, grant: undefined });
+    await moved.put(ana.id, "crm", { accessToken: "at-new" });
+    expect(await moved.get(ana.id, "crm")).toEqual({ accessToken: "at-new" });
+    expect(await grants.get(ana.id, "crm")).toBeUndefined();
   });
 
   it("deletes a person's grants when the person is removed", async () => {

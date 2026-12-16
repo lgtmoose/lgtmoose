@@ -5,12 +5,14 @@
  * reads a stored value back, prints one or logs one: only the verify runner reads them.
  */
 export { DotEnvError, parseDotEnv } from "./dotenv.js";
+export { CLI_CREDENTIALS_HINT } from "./aws-errors.js";
 export {
   VERIFY_RECOVERY_DAYS,
   awsVerifyEnvStore,
   keysTag,
   secretsDirVerifyEnvStore,
   verifyEnvironmentTags,
+  type AwsVerifyEnvStoreOptions,
   type StoredVerifyEnvironment,
   type VerifyEnvStore,
   type VerifyRemoveResult,

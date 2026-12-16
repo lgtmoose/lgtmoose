@@ -189,6 +189,9 @@ importers:
       '@lgtmoose/tickets':
         specifier: workspace:*
         version: link:../../packages/tickets
+      '@lgtmoose/verify-environments':
+        specifier: workspace:*
+        version: link:../../packages/verify-environments
       '@lgtmoose/verify-scenarios':
         specifier: workspace:*
         version: link:../../packages/verify-scenarios

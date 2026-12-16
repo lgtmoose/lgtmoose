@@ -52,6 +52,7 @@ import {
   tenantRepositories,
   tenantTicketCredentials,
   tenants,
+  verifyEnvironmentEvents,
   verifyRuns,
 } from "./schema.js";
 import { TENANT_SETTING, withTenant } from "./tenant.js";
@@ -110,6 +111,7 @@ const TENANT_TABLES = [
   "tenant_pool_sub_usage",
   "tenant_repositories",
   "tenant_ticket_credentials",
+  "verify_environment_events",
   "verify_runs",
 ] as const;
 
@@ -572,6 +574,16 @@ async function seedTenantData(db: Database, tenantId: string, tag: "a" | "b"): P
       })
       .returning({ id: settingEvents.id });
     if (sEvent === undefined) throw new Error("missing setting_events row");
+
+    await tx.insert(verifyEnvironmentEvents).values({
+      tenantId,
+      login: `user-${tag}`,
+      source: "session",
+      repo,
+      environment: "staging",
+      action: "set",
+      names: ["API_URL"],
+    });
 
     return {
       pullRequestId: pr.id,
@@ -1652,6 +1664,19 @@ describe.skipIf(adminUrl === undefined)(
               }),
           ],
           [
+            "verify_environment_events",
+            () =>
+              tx.insert(verifyEnvironmentEvents).values({
+                tenantId: TENANT_B,
+                login: "evil",
+                source: "session",
+                repo: "evil/repo",
+                environment: "staging",
+                action: "set",
+                names: ["EVIL"],
+              }),
+          ],
+          [
             "verify_runs",
             () =>
               tx.insert(verifyRuns).values({
@@ -1805,7 +1830,7 @@ describe.skipIf(adminUrl === undefined)(
           ],
         ];
 
-        expect(crossInserts).toHaveLength(37);
+        expect(crossInserts).toHaveLength(38);
         for (const [table, insertOp] of crossInserts) {
           // Use a savepoint per statement so an expected RLS error doesn't abort the outer transaction.
           await tx.execute(sql`savepoint rls_insert_check`);
