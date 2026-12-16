@@ -20,6 +20,8 @@ import {
   type SignedInPerson,
   type SlackClient,
 } from "./slack-sign-in.js";
+import { liveHtml } from "./live-page.js";
+import type { LiveView } from "./live.js";
 import { USAGE_STYLES, usageHtml } from "./usage-page.js";
 
 /** The admin page's paths, as the stack routes them (`coworker-stack.ts`). */
@@ -32,6 +34,11 @@ export const ADMIN_ROUTES = {
   pause: "/admin/pause",
   resume: "/admin/resume",
 } as const;
+
+/** The admin page's Live tab: `/admin?tab=live`, on the page's own route (NIC-1867). */
+export const LIVE_TAB = `${ADMIN_ROUTES.page}?tab=live`;
+/** How often the Live tab reloads itself, in seconds. */
+export const LIVE_REFRESH_SECONDS = 5;
 
 /** How long a session lasts before signing in again. */
 export const SESSION_HOURS = 12;
@@ -77,6 +84,8 @@ export interface AdminDeps {
   readonly requestSpendExport: (userId: string) => Promise<void>;
   /** The kill switch, the same one `/coworker pause` turns on (NIC-1662). */
   readonly pauseSwitch: PauseSwitch;
+  /** What the coworker is doing now, for the Live tab (`readLiveRows`, `assembleLive`, NIC-1867). */
+  readonly live: (now: Date) => Promise<LiveView>;
 }
 
 const SessionSchema = z.object({ userId: z.string(), exp: z.number() });
@@ -142,6 +151,7 @@ async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminRe
   const userId = sessionUser(request, deps);
   if (userId === undefined) return redirect(ADMIN_ROUTES.signIn);
   if (!deps.admins.has(userId)) return refused(userId, [clearCookie(SESSION_COOKIE)]);
+  if (request.query.get("tab") === "live") return showLive(request, deps, userId);
   // The switch is read on its own, so a failed spend read can't hide it when it is needed most.
   const [spend, state] = await Promise.allSettled([
     Promise.all([deps.spendReport(10), deps.dailySpend()]),
@@ -168,8 +178,56 @@ async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminRe
   return page(
     200,
     "Coworker usage",
-    `<p>Signed in as <code>${escapeHtml(userId)}</code>.</p>${notice}${switchHtml(paused)}${usage}${signOutForm()}`,
+    `${tabsHtml("usage")}<p>Signed in as <code>${escapeHtml(userId)}</code>.</p>${notice}${switchHtml(paused)}${usage}${signOutForm()}`,
   );
+}
+
+/**
+ * The Live tab (NIC-1867): the turns queued and running, today's finished turns with their tool
+ * calls and spend, the pauses and today's totals. Read-only, for admins only like the rest of the
+ * page, and a GET: it changes nothing. It reloads itself every `LIVE_REFRESH_SECONDS` with a meta
+ * refresh, since the page runs no script, unless opened with `refresh=off`.
+ */
+async function showLive(
+  request: AdminRequest,
+  deps: AdminDeps,
+  userId: string,
+): Promise<AdminResponse> {
+  const now = deps.now();
+  const [view, state] = await Promise.allSettled([deps.live(now), deps.pauseSwitch.state()]);
+  const refresh = request.query.get("refresh") !== "off";
+  const controls = refresh
+    ? `<p>Reloads every ${LIVE_REFRESH_SECONDS} seconds. <a href="${LIVE_TAB}">Reload now</a> · <a href="${LIVE_TAB}&amp;refresh=off">Stop reloading</a></p>`
+    : `<p><a href="${LIVE_TAB}&amp;refresh=off">Reload now</a> · <a href="${LIVE_TAB}">Reload every ${LIVE_REFRESH_SECONDS} seconds</a></p>`;
+  let body: string;
+  if (view.status === "fulfilled" && state.status === "fulfilled") {
+    body = liveHtml(view.value, state.value);
+  } else {
+    for (const result of [view, state]) {
+      if (result.status === "rejected") {
+        console.error(
+          "coworker: the admin page couldn't read the live view",
+          errorText(result.reason),
+        );
+      }
+    }
+    body = "<p>What the coworker is doing couldn't be read. Try again shortly.</p>";
+  }
+  return page(
+    200,
+    "Coworker live",
+    `${tabsHtml("live")}<p>Signed in as <code>${escapeHtml(userId)}</code>.</p>${controls}${body}${signOutForm()}`,
+    [],
+    refresh ? `<meta http-equiv="refresh" content="${LIVE_REFRESH_SECONDS}; url=${LIVE_TAB}">` : "",
+  );
+}
+
+/** The links between the page's two tabs. */
+function tabsHtml(current: "usage" | "live"): string {
+  const usage =
+    current === "usage" ? "<strong>Usage</strong>" : `<a href="${ADMIN_ROUTES.page}">Usage</a>`;
+  const live = current === "live" ? "<strong>Live</strong>" : `<a href="${LIVE_TAB}">Live</a>`;
+  return `<nav><p>${usage} · ${live}</p></nav>`;
 }
 
 /**
@@ -327,8 +385,14 @@ const PAGE_HEADERS = {
   "x-content-type-options": "nosniff",
 } as const;
 
-function page(status: number, title: string, body: string, cookies: string[] = []): AdminResponse {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem}${USAGE_STYLES}</style></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`;
+function page(
+  status: number,
+  title: string,
+  body: string,
+  cookies: string[] = [],
+  head = "",
+): AdminResponse {
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${head}<title>${escapeHtml(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem}${USAGE_STYLES}</style></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`;
   return {
     status,
     headers: { ...PAGE_HEADERS, "content-type": "text/html; charset=utf-8" },

@@ -4,6 +4,8 @@ import {
   ADMIN_ROUTES,
   CROSS_SITE_TEXT,
   handleAdmin,
+  LIVE_REFRESH_SECONDS,
+  LIVE_TAB,
   SESSION_HOURS,
   type AdminDeps,
   type AdminRequest,
@@ -21,6 +23,7 @@ import {
 import type { DaySpend, SpendReport } from "../model/index.js";
 import type { PauseState, PauseSwitch } from "../pause/index.js";
 import { SignInError, type SignedInPerson } from "./slack-sign-in.js";
+import type { LiveView } from "./live.js";
 
 const ORIGIN = "https://chat.example.com";
 const NOW = new Date("2026-12-01T12:00:00Z");
@@ -38,6 +41,55 @@ const REPORT: SpendReport = {
   ],
   topPeople: [{ workspaceId: "T1", userId: "U0ANA", costUsd: 42.5 }],
 };
+/** A Live tab with one running turn and one tool call. */
+const LIVE: LiveView = {
+  asOf: NOW,
+  caps: { maxToolCalls: 20, maxTokens: 400_000, maxSeconds: 120, maxCostUsd: 1 },
+  maxAttempts: 3,
+  open: [
+    {
+      id: "42",
+      state: "running",
+      reason: undefined,
+      channelId: "C0GENERAL",
+      userId: "U0ANA",
+      attempts: 1,
+      enqueuedAt: new Date("2026-12-01T11:59:00Z"),
+      startedAt: new Date("2026-12-01T11:59:01Z"),
+      endedAt: undefined,
+      waitedSeconds: 1,
+      ranSeconds: 59,
+      calls: [
+        {
+          tool: "linear__get_issue",
+          outcome: "ok",
+          at: new Date("2026-12-01T11:59:30Z"),
+          resultBytes: 12,
+        },
+      ],
+      latestCalls: 1,
+      costUsd: 0,
+      heldUsd: 1,
+      spentNothing: false,
+    },
+  ],
+  finished: [],
+  finishedCount: 0,
+  today: {
+    turns: 1,
+    done: 0,
+    spentNothing: 0,
+    failed: 0,
+    dropped: 0,
+    open: 1,
+    costUsd: 0,
+    heldUsd: 1,
+  },
+  pausedChannels: [],
+  enabledChannels: [],
+  truncated: false,
+};
+
 const DAYS: DaySpend[] = [
   { day: "2026-12-01", costUsd: 10, turns: 4 },
   { day: "2026-12-03", costUsd: 32.5, turns: 13 },
@@ -55,6 +107,7 @@ function deps(overrides: Partial<AdminDeps> = {}): AdminDeps {
     dailySpend: async () => DAYS,
     requestSpendExport: async () => undefined,
     pauseSwitch: switchFake().pauseSwitch,
+    live: async () => LIVE,
     ...overrides,
   };
 }
@@ -307,6 +360,73 @@ describe("handleAdmin", () => {
   it("answers 404 for another method or path", async () => {
     expect((await handleAdmin(request("POST", ADMIN_ROUTES.page), deps())).status).toBe(404);
     expect((await handleAdmin(request("GET", ADMIN_ROUTES.signOut), deps())).status).toBe(404);
+  });
+
+  describe("the Live tab (NIC-1867)", () => {
+    const live = (cookies: Record<string, string>, query = "tab=live") =>
+      request("GET", ADMIN_ROUTES.page, cookies, query);
+
+    it("shows an admin the running turn, its tool calls and spend, and reloads itself", async () => {
+      const read = vi.fn(async () => LIVE);
+      const response = await handleAdmin(live(session("U0ADMIN")), deps({ live: read }));
+      expect(response.status).toBe(200);
+      expect(read).toHaveBeenCalledWith(NOW);
+      expect(response.body).toContain("<code>running</code>");
+      expect(response.body).toContain("<code>linear__get_issue</code>");
+      expect(response.body).toContain("59s / 120s");
+      expect(response.body).toContain("$0.00 + $1.00 held");
+      expect(response.body).toContain(
+        `<meta http-equiv="refresh" content="${LIVE_REFRESH_SECONDS}; url=${LIVE_TAB}">`,
+      );
+      // The same headers as the rest of the page: no script, no framing, no caching.
+      expect(response.headers["content-security-policy"]).toContain("default-src 'none'");
+      expect(response.headers["content-security-policy"]).not.toContain("script-src");
+      expect(response.headers["cache-control"]).toBe("no-store");
+    });
+
+    it("stops reloading when asked, and still offers a reload link", async () => {
+      const response = await handleAdmin(live(session("U0ADMIN"), "tab=live&refresh=off"), deps());
+      expect(response.body).not.toContain("http-equiv");
+      expect(response.body).toContain(`<a href="${LIVE_TAB}&amp;refresh=off">Reload now</a>`);
+    });
+
+    it("links the two tabs", async () => {
+      const usage = await handleAdmin(
+        request("GET", ADMIN_ROUTES.page, session("U0ADMIN")),
+        deps(),
+      );
+      expect(usage.body).toContain(`<a href="${LIVE_TAB}">Live</a>`);
+      expect(usage.body).not.toContain("http-equiv");
+    });
+
+    it("sends a visitor without a session to sign in, and reads nothing", async () => {
+      const read = vi.fn(async () => LIVE);
+      const response = await handleAdmin(live({}), deps({ live: read }));
+      expect(response.status).toBe(302);
+      expect(response.headers.location).toBe(ADMIN_ROUTES.signIn);
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it("refuses someone who isn't an admin, clears their session and reads nothing", async () => {
+      const read = vi.fn(async () => LIVE);
+      const response = await handleAdmin(live(session("U0BEN")), deps({ live: read }));
+      expect(response.status).toBe(403);
+      expect(setCookies(response)[SESSION_COOKIE]).toContain("Max-Age=0");
+      expect(response.body).not.toContain("linear__get_issue");
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it("says so when the view can't be read", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const response = await handleAdmin(
+        live(session("U0ADMIN")),
+        deps({ live: async () => Promise.reject(new Error("db down")) }),
+      );
+      expect(response.status).toBe(200);
+      expect(response.body).toContain("What the coworker is doing couldn't be read");
+      expect(response.body).not.toContain("db down");
+      error.mockRestore();
+    });
   });
 
   it("escapes the user id it shows", async () => {
