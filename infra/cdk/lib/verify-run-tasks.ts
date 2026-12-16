@@ -38,6 +38,24 @@ export const VERIFY_APP_COMMAND =
 /** The app's user: not root, and the same uid as the runner's, which owns the checkout. */
 export const VERIFY_APP_USER = "10001:10001";
 
+/** The home of the app and of the setup commands (NIC-1382): on /work, which setup's carrier packs. */
+const HOME = "/work/home";
+
+/**
+ * The home and the caches that base images otherwise keep on their read-only root filesystem
+ * (the Go image's `/go`, the Rust image's `/usr/local/cargo`), for the setup container and the
+ * app alike (NIC-1382): what setup downloads is in /work, reaches the run, and is where the app
+ * looks for it.
+ */
+export const VERIFY_CACHE_ENV = {
+  HOME,
+  XDG_CACHE_HOME: `${HOME}/.cache`,
+  GOPATH: `${HOME}/go`,
+  GOMODCACHE: `${HOME}/go/pkg/mod`,
+  CARGO_HOME: `${HOME}/.cargo`,
+  GRADLE_USER_HOME: `${HOME}/.gradle`,
+} as const;
+
 /** The volumes, which go with the task, and where each container mounts them. */
 const VOLUMES = ["work", "input", "fetch-tmp", "app-tmp", "executor-tmp"] as const;
 
@@ -214,8 +232,8 @@ export class VerifyRunTasks extends Construct {
       linuxParameters: appLinux,
       entryPoint: ["/bin/sh", "-c"],
       command: [VERIFY_APP_COMMAND],
-      // The image's PATH; a home it can write.
-      environment: { HOME: "/tmp" },
+      // The image's PATH; the home and caches setup filled, which fetch makes when there was none.
+      environment: { ...VERIFY_CACHE_ENV },
     });
     mount(app, [
       ["work", "/work", false],

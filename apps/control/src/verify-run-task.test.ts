@@ -6,13 +6,14 @@ import { headKeys } from "@lgtmoose/pipeline";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readCommand } from "./env.js";
 import type { ControlDeps } from "./ports.js";
-import { verifyRunUrls } from "./presign.js";
+import { verifyRunUrls, verifySetupUrls } from "./presign.js";
 import type { SpendStore } from "./spend.js";
 import type { VerifyCompute } from "./verify-compute.js";
 import type { VerifyFindingStore } from "./verify-findings.js";
 import {
   RESULT_UNVERIFIED,
   RUNNER_POLL_SECONDS,
+  SETUP_DEADLINE_MS,
   VERIFY_BUDGET_REACHED,
   finishVerifyRun,
   prepareVerifyRun,
@@ -200,6 +201,9 @@ function fakeDeps(
   return { deps, cloned, archived, files, comments, logged, deleted, secretsRead };
 }
 
+/** What finish deletes: the input, and the setup input and packed /work (NIC-1382). */
+const RUN_OBJECTS = [verifyRunKeys(ID).input, verifyRunKeys(ID).setup, verifyRunKeys(ID).work];
+
 const ROW: VerifyRunRow = {
   id: ID,
   repo: "acme/web",
@@ -226,7 +230,11 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
       run: true,
       image: "node24",
       polls: (30 * 60) / RUNNER_POLL_SECONDS,
+      setup: false,
+      setupPolls: 0,
     });
+    // No setup input without `verify.setup`.
+    expect(objects.has(verifyRunKeys(ID).setup)).toBe(false);
     expect(f.cloned).toEqual([
       expect.objectContaining({
         url: "https://github.com/acme/web.git",
@@ -244,6 +252,34 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
     expect(runs.begun).toEqual([expect.stringMatching(/^[0-9a-f]{64}$/)]);
     expect(input.nonce).toBe(runs.begun[0]);
     expect(runs.settled).toEqual([]);
+  });
+
+  it("writes the setup input, with no environment value, and runs the setup task first (NIC-1382)", async () => {
+    const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
+    const f = fakeDeps(objects);
+    const runs = fakeStore({
+      ...ROW,
+      setup: { ...SETUP, setup: { commands: ["make deps-only"] } },
+    });
+    const prepared = await prepareVerifyRun(
+      { ...f.deps, verifyRuns: runs.store },
+      { verifyRunId: ID, installationId: 7 },
+    );
+    // The setup task's 20 minutes and its start-up allowance, looked at every 30 seconds.
+    expect(SETUP_DEADLINE_MS).toBe(30 * 60_000);
+    expect(prepared).toEqual({
+      run: true,
+      image: "node24",
+      polls: (30 * 60) / RUNNER_POLL_SECONDS,
+      setup: true,
+      setupPolls: SETUP_DEADLINE_MS / 1000 / RUNNER_POLL_SECONDS,
+    });
+    const text = objects.get(verifyRunKeys(ID).setup) ?? "";
+    expect(JSON.parse(text)).toEqual({ version: 1, commands: ["make deps-only"] });
+    for (const value of Object.values(VALUES)) expect(text).not.toContain(value);
+    // The run's input is as before: the setup commands aren't among its start commands.
+    const input = JSON.parse(objects.get(verifyRunKeys(ID).input) ?? "{}");
+    expect(JSON.stringify(input)).not.toContain("deps-only");
   });
 
   it("gives each run a nonce of its own", async () => {
@@ -407,6 +443,26 @@ describe("prepareVerifyRun: the run's runner compute against its repository's ve
     expect(f.cloned).toHaveLength(1);
   });
 
+  it("reserves the setup task's longest time too, with verify.setup (NIC-1382)", async () => {
+    const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
+    const f = fakeDeps(objects);
+    const ledger = fakeSpend(true, 5);
+    await prepareVerifyRun(
+      {
+        ...f.deps,
+        spend: ledger.spend,
+        verifyCompute: compute(0.6),
+        verifyRuns: fakeStore({ ...ROW, setup: { ...SETUP, setup: { commands: ["make deps"] } } })
+          .store,
+      },
+      { verifyRunId: ID, installationId: 7 },
+    );
+    // The run's 30 minutes and the setup task's 30, at 0.60 USD an hour.
+    expect(ledger.calls).toEqual([
+      ["reserve", ID, { repo: "acme/web", prNumber: 12 }, expect.closeTo(0.6, 6), 5],
+    ]);
+  });
+
   it("blocks a run that would pass the cap, says so on the PR, and clones nothing", async () => {
     const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
     const f = fakeDeps(objects);
@@ -490,7 +546,7 @@ describe("a retried prepare whose secret read fails for a moment (NIC-1411)", ()
       ID,
       "Lgtmoose.VerifyRunPrepareFailed",
     );
-    expect(finishing.deleted).toEqual([verifyRunKeys(ID).input]);
+    expect(finishing.deleted).toEqual(RUN_OBJECTS);
     expect(objects.has(verifyRunKeys(ID).input)).toBe(false);
     expect(ledger.calls.map(([call]) => call)).toEqual(["reserve", "settle"]);
     expect(ledger.calls.at(-1)).toEqual(["settle", ID, 0]);
@@ -503,7 +559,11 @@ describe("a retried prepare whose secret read fails for a moment (NIC-1411)", ()
 
 describe("finishVerifyRun: settles the run's runner compute at the time ECS reports", () => {
   const TASK = "arn:aws:ecs:eu-west-1:123456789012:task/lgtmoose/abc";
-  const finishCompute = async (taskArn: string | undefined, compute: Partial<VerifyCompute>) => {
+  const finishCompute = async (
+    taskArn: string | undefined,
+    compute: Partial<VerifyCompute>,
+    setupTaskArn?: string,
+  ) => {
     const ledger = fakeSpend(true);
     const runs = fakeStore({ ...ROW, status: "running" });
     const f = fakeDeps(new Map());
@@ -519,6 +579,8 @@ describe("finishVerifyRun: settles the run's runner compute at the time ECS repo
       ID,
       undefined,
       taskArn,
+      undefined,
+      setupTaskArn,
     );
     return { calls: ledger.calls, settled: runs.settled, logged: f.logged };
   };
@@ -575,6 +637,41 @@ describe("finishVerifyRun: settles the run's runner compute at the time ECS repo
     expect(runs.settled).toEqual([{ status: "blocked", reason: "the runner left no result" }]);
     expect(f.comments).toHaveLength(1);
     expect(f.logged).toContain("verify run input not deleted; the lifecycle rule removes it");
+  });
+
+  it("adds the setup task's time, and leaves the reservation while either task has no stop (NIC-1382)", async () => {
+    const SETUP_TASK = "arn:aws:ecs:eu-west-1:123456789012:task/lgtmoose/setup";
+    const times = (minutes: number) => ({
+      pullStartedAt: new Date("2026-12-01T10:00:00Z"),
+      stoppedAt: new Date(Date.parse("2026-12-01T10:00:00Z") + minutes * 60_000),
+    });
+    const asked: string[] = [];
+    const both = await finishCompute(
+      TASK,
+      {
+        taskTimes: async (arn) => {
+          asked.push(arn);
+          return arn === TASK ? times(15) : times(10);
+        },
+      },
+      SETUP_TASK,
+    );
+    expect(asked).toEqual([TASK, SETUP_TASK]);
+    // 25 minutes at 0.60 USD an hour.
+    expect(both.calls).toEqual([["settle", ID, expect.closeTo(0.25, 6)]]);
+    // A setup task that failed, with no run task.
+    const setupOnly = await finishCompute(
+      undefined,
+      { taskTimes: async () => times(10) },
+      SETUP_TASK,
+    );
+    expect(setupOnly.calls).toEqual([["settle", ID, expect.closeTo(0.1, 6)]]);
+    const running = await finishCompute(
+      TASK,
+      { taskTimes: async (arn) => (arn === TASK ? times(15) : { startedAt: new Date() }) },
+      SETUP_TASK,
+    );
+    expect(running.calls).toEqual([]);
   });
 
   it("leaves the reservation while ECS reports no stop, doesn't know the task, or can't be asked", async () => {
@@ -673,10 +770,10 @@ describe("finishVerifyRun: settles the run from its result", () => {
     expect(settled).toEqual([{ status: "failed" }]);
   });
 
-  it("deletes the run's input, which holds the environment's values, whatever the result", async () => {
+  it("deletes the run's input, which holds the environment's values, and the setup's objects, whatever the result", async () => {
     for (const result of [completed([ran("home", "pass")]), undefined]) {
       const { deleted } = await finishWith({ ...ROW, status: "running" }, result);
-      expect(deleted).toEqual([verifyRunKeys(ID).input]);
+      expect(deleted).toEqual(RUN_OBJECTS);
     }
   });
 
@@ -994,6 +1091,54 @@ describe("the run task's presigned URLs", () => {
   });
 });
 
+describe("the setup task's presigned URLs (NIC-1382)", () => {
+  it("are GETs for the checkout and the setup input for setup-fetch, a PUT for /work for the carrier, never the run's", async () => {
+    const signed: string[] = [];
+    const presign = async (method: string, key: string, ttl: number) => {
+      signed.push(`${method} ${key} ${ttl}`);
+      return `https://bucket/${key}?sig`;
+    };
+    const urls = await verifySetupUrls(
+      { presign },
+      { action: "verify-setup", verifyRunId: ID },
+      900,
+    );
+    expect(signed).toEqual([
+      `GET runs/${ID}/checkout.tar.gz 900`,
+      `GET runs/${ID}/verify-setup.json 900`,
+      `PUT runs/${ID}/verify-work.tar.gz 900`,
+    ]);
+    expect(Object.keys(urls)).toEqual(["fetch", "carrier"]);
+    expect(JSON.parse(urls.fetch)).toEqual({
+      checkout: `https://bucket/runs/${ID}/checkout.tar.gz?sig`,
+      setup: `https://bucket/runs/${ID}/verify-setup.json?sig`,
+    });
+    expect(JSON.parse(urls.carrier)).toEqual({
+      work: `https://bucket/runs/${ID}/verify-work.tar.gz?sig`,
+    });
+    // After it, the run's fetch gets the packed /work in place of the checkout.
+    signed.length = 0;
+    const run = await verifyRunUrls(
+      { presign },
+      { action: "verify-run", verifyRunId: ID, setup: true },
+      900,
+    );
+    expect(signed).toEqual([
+      `GET runs/${ID}/verify-work.tar.gz 900`,
+      `GET runs/${ID}/verify-input.json 900`,
+      `PUT runs/${ID}/verify-result.json 900`,
+    ]);
+    expect(Object.keys(JSON.parse(run.fetch))).toEqual(["work", "input"]);
+    await expect(
+      verifySetupUrls(
+        { presign: async () => "" },
+        { action: "verify-setup", verifyRunId: ID, setup: true } as never,
+        900,
+      ),
+    ).rejects.toThrow();
+  });
+});
+
 describe("the control task's verify-run commands", () => {
   it("reads prepare's job and token, and finish's run and error", () => {
     expect(
@@ -1031,5 +1176,22 @@ describe("the control task's verify-run commands", () => {
       verifyRunId: ID,
       taskArn: "arn:aws:ecs:eu-west-1:1:task/c/t",
     });
+    // And the setup task, once one started (NIC-1382); "" until then.
+    expect(
+      readCommand({
+        LGTMOOSE_COMMAND: "verify-run-finish",
+        LGTMOOSE_EXECUTION_ARN: "arn:x",
+        LGTMOOSE_VERIFY_RUN_ID: ID,
+        LGTMOOSE_VERIFY_SETUP_TASK_ARN: "arn:aws:ecs:eu-west-1:1:task/c/s",
+      }),
+    ).toMatchObject({ setupTaskArn: "arn:aws:ecs:eu-west-1:1:task/c/s" });
+    expect(
+      readCommand({
+        LGTMOOSE_COMMAND: "verify-run-finish",
+        LGTMOOSE_EXECUTION_ARN: "arn:x",
+        LGTMOOSE_VERIFY_RUN_ID: ID,
+        LGTMOOSE_VERIFY_SETUP_TASK_ARN: "",
+      }),
+    ).not.toHaveProperty("setupTaskArn");
   });
 });

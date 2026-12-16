@@ -34,14 +34,19 @@ import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./
  *    exist or isn't an environment) is recorded `blocked` here and never starts. So is one whose runner compute would
  *    pass its repository's verify cap this month (NIC-1381): before the clone, it reserves the
  *    run task's longest time (its limit and the start-up allowance) at the task's Fargate price
- *    in the spend ledger. It tells the workflow the run's base image, by name.
+ *    in the spend ledger. It tells the workflow the run's base image, by name. With `verify.setup`
+ *    (NIC-1382) it also writes the setup input (the commands, no environment value), reserves the
+ *    setup task's longest time (`SETUP_DEADLINE_MS`) too, and tells the workflow to run it first.
+ *    The setup task gets its own GETs for the checkout and the setup input and a PUT for its
+ *    packed /work (`verifySetupUrls`), and the run task's fetch then restores that /work in place
+ *    of the checkout.
  * 2. The presign Lambda signs a GET for the checkout and the input and a PUT for the result
  *    (`verifyRunUrls`), and the workflow starts the run task of that base image (NIC-1358), with
  *    no task role: the GETs go to its fetch container, the PUT to its executor, and nothing to
  *    the app. Only fetch and the executor mount the volume the input is downloaded to.
  * 3. **Finish** (`finishVerifyRun`, control task), after the task is stopped: deletes the run's
- *    input, and settles the run's reservation at the task's time as ECS reports it, from its
- *    image pull to its stop, or at 0 when no task started. Never at the runner's own timing: the
+ *    input, the setup input and the packed /work, and settles the run's reservation at its tasks'
+ *    time as ECS reports it, from each image pull to its stop, or at 0 when no task started. Never at the runner's own timing: the
  *    PR's code runs in that task. Then it records a run that was blocked. A result without the
  *    run's nonce is blocked (`result_unverified`). For a run the runner completed, it records the
  *    findings and settles the run as passed, failed or blocked (NIC-1386). Its result JSON is
@@ -60,6 +65,10 @@ export function verifyRunKeys(verifyRunId: string, tenantId?: string) {
     checkout: runKeys(verifyRunId, tenantId).checkout,
     input: `${root}verify-input.json`,
     result: `${root}verify-result.json`,
+    /** The setup commands (NIC-1382): never an environment value. */
+    setup: `${root}verify-setup.json`,
+    /** The setup task's packed /work, which the run task restores. */
+    work: `${root}verify-work.tar.gz`,
   };
 }
 
@@ -76,6 +85,13 @@ export const MAX_RUN_MS = 40 * 60_000;
 export const RUNNER_START_ALLOWANCE_MS = 10 * 60_000;
 /** How often the workflow looks at the runner task (its Wait state, `RUNNER_POLL` in the CDK app). */
 export const RUNNER_POLL_SECONDS = 30;
+/**
+ * The setup task's fixed limit (NIC-1382), and with the start-up allowance its longest time, which
+ * the workflow stops it after and the run's reservation counts. Its presigned URLs, signed before
+ * it starts, must outlive it (`VERIFY_SETUP_DEADLINE` in the CDK app checks it).
+ */
+export const SETUP_LIMIT_MS = 20 * 60_000;
+export const SETUP_DEADLINE_MS = SETUP_LIMIT_MS + RUNNER_START_ALLOWANCE_MS;
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -180,9 +196,11 @@ export type VerifyRunJob = z.infer<typeof verifyRunJobSchema>;
 
 /**
  * What prepare tells the workflow: whether to start the run task, which base image's (its name
- * in `verify.images`), and how often to look at it.
+ * in `verify.images`), and how often to look at it; and whether to run the setup task first
+ * (NIC-1382), and how often to look at that (0 without one).
  */
-export type VerifyRunPrepared = { run: false } | { run: true; image: string; polls: number };
+export type VerifyRunPrepared =
+  { run: false } | { run: true; image: string; polls: number; setup: boolean; setupPolls: number };
 
 /**
  * Why a run's environment secret couldn't be read: a secret that doesn't exist, or a value that
@@ -249,7 +267,11 @@ export async function prepareVerifyRun(
       `the environment's secret couldn't be read (env_unreadable): ${environment.unreadable}`,
     );
   }
-  const deadlineMs = made.totalTimeoutMs + RUNNER_START_ALLOWANCE_MS;
+  const setupCommands = row.setup.setup?.commands ?? [];
+  const setup = setupCommands.length > 0;
+  // The setup task, the same size as the run task, is reserved at its longest too (NIC-1382).
+  const deadlineMs =
+    made.totalTimeoutMs + RUNNER_START_ALLOWANCE_MS + (setup ? SETUP_DEADLINE_MS : 0);
   if (deps.spend !== undefined) {
     const costUsd = computeCostUsd(deadlineMs, await deps.verifyCompute.hourlyUsd());
     const { reserved } = await deps.spend.store.reserveVerify(
@@ -283,6 +305,10 @@ export async function prepareVerifyRun(
   } finally {
     await work.remove();
   }
+  // The setup task's input: the commands only, never an environment value (NIC-1382).
+  if (setup) {
+    await deps.store.putText(keys.setup, JSON.stringify({ version: 1, commands: setupCommands }));
+  }
   // Recorded before the input holds it, so finish knows it by the time any result can carry it.
   const nonce = randomBytes(32).toString("hex");
   await deps.verifyRuns.begin(row.id, nonce);
@@ -291,11 +317,14 @@ export async function prepareVerifyRun(
     keys.input,
     JSON.stringify({ ...made.input, env: environment.env, nonce }),
   );
-  deps.log("verify run prepared", { verifyRunId: row.id, deadlineMs });
+  deps.log("verify run prepared", { verifyRunId: row.id, deadlineMs, setup });
+  const polls = (ms: number) => Math.ceil(ms / (RUNNER_POLL_SECONDS * 1000));
   return {
     run: true,
     image: row.setup.image,
-    polls: Math.ceil(deadlineMs / (RUNNER_POLL_SECONDS * 1000)),
+    polls: polls(made.totalTimeoutMs + RUNNER_START_ALLOWANCE_MS),
+    setup,
+    setupPolls: setup ? polls(SETUP_DEADLINE_MS) : 0,
   };
 }
 
@@ -394,23 +423,26 @@ export function completedStatus(result: VerifyRunResult): {
 export const RESULT_UNVERIFIED = "the result doesn't carry this run's nonce (result_unverified)";
 
 /**
- * Settles a run's reserved runner compute (NIC-1381) at what ECS reports for `taskArn`, or at 0
- * without one: the workflow names the task only once it saw one start, so a task started by a
- * start step that then failed isn't counted. While ECS reports no stop, or
- * can't be asked, the reservation stands. A run with no reservation is left as it is.
+ * Settles a run's reserved runner compute (NIC-1381) at what ECS reports for its tasks, the run
+ * task's and the setup task's (NIC-1382), or at 0 without either: the workflow names a task only
+ * once it saw one start, so a task started by a start step that then failed isn't counted. While
+ * ECS reports no stop for one of them, or can't be asked, the reservation stands. A run with no
+ * reservation is left as it is.
  */
 async function settleCompute(
   deps: Pick<ControlDeps, "log" | "spend"> & { verifyCompute: VerifyCompute },
   verifyRunId: string,
-  taskArn: string | undefined,
+  taskArns: (string | undefined)[],
 ): Promise<void> {
   if (deps.spend === undefined) return;
   let costUsd: number | undefined = 0;
-  if (taskArn !== undefined) {
+  for (const taskArn of taskArns) {
+    if (taskArn === undefined || costUsd === undefined) continue;
     try {
       const times = await deps.verifyCompute.taskTimes(taskArn);
-      costUsd =
+      const cost =
         times === undefined ? undefined : taskCostUsd(times, await deps.verifyCompute.hourlyUsd());
+      costUsd = cost === undefined ? undefined : costUsd + cost;
     } catch (error) {
       deps.log("verify run task times unread; its reservation stands", {
         verifyRunId,
@@ -428,10 +460,11 @@ async function settleCompute(
 
 /**
  * Records how a run ended, once its task is stopped. `error` is the workflow's error name when a
- * step failed. `taskArn` is the run task's, when one started. First it deletes the run's input,
- * which holds the environment's values (a failed delete is only logged: the bucket's lifecycle
- * rule removes it, and the run is still settled and recorded), and the
- * task's time settles the run's reservation (`settleCompute`). Only a run still `queued` or
+ * step failed. `taskArn` is the run task's, when one started, and `setupTaskArn` the setup
+ * task's (NIC-1382). First it deletes the run's input, which holds the environment's values, and
+ * the setup input and the setup task's packed /work (a failed delete is only logged: the bucket's
+ * lifecycle rule removes it, and the run is still settled and recorded), and the tasks' time
+ * settles the run's reservation (`settleCompute`). Only a run still `queued` or
  * `running` changes. A result without the run's nonce settles it blocked (`RESULT_UNVERIFIED`),
  * and touches no findings. A completed result records the run's findings, then settles the run
  * from them
@@ -451,18 +484,26 @@ export async function finishVerifyRun(
   error?: string,
   taskArn?: string,
   tenantId?: string,
+  setupTaskArn?: string,
 ): Promise<void> {
   const keys = verifyRunKeys(verifyRunId);
-  try {
-    await deps.store.delete(keys.input);
-  } catch (deleteError) {
-    // The bucket's lifecycle rule removes it later; the run is still settled and recorded.
-    deps.log("verify run input not deleted; the lifecycle rule removes it", {
-      verifyRunId,
-      error: deleteError instanceof Error ? deleteError.name : String(deleteError),
-    });
+  for (const [name, key] of [
+    ["input", keys.input],
+    ["setup input", keys.setup],
+    ["setup snapshot", keys.work],
+  ] as const) {
+    try {
+      // A run without setup has neither of the setup's objects: deleting one is a no-op.
+      await deps.store.delete(key);
+    } catch (deleteError) {
+      // The bucket's lifecycle rule removes it later; the run is still settled and recorded.
+      deps.log(`verify run ${name} not deleted; the lifecycle rule removes it`, {
+        verifyRunId,
+        error: deleteError instanceof Error ? deleteError.name : String(deleteError),
+      });
+    }
   }
-  await settleCompute(deps, verifyRunId, taskArn);
+  await settleCompute(deps, verifyRunId, [taskArn, setupTaskArn]);
   const text = await deps.store.getText(keys.result);
   let reason: string;
   if (text === undefined) {

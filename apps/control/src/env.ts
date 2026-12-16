@@ -496,6 +496,8 @@ export type ControlCommand =
       error?: string;
       /** The run task's ARN, once one started: its time settles the run's compute (NIC-1381). */
       taskArn?: string;
+      /** The setup task's ARN, once one started (NIC-1382): its time counts too. */
+      setupTaskArn?: string;
     };
 
 export function readCommand(env: Env): ControlCommand {
@@ -549,12 +551,15 @@ export function readCommand(env: Env): ControlCommand {
     case "verify-run-finish": {
       const error = env.LGTMOOSE_ERROR?.trim();
       const taskArn = env.LGTMOOSE_VERIFY_TASK_ARN?.trim();
+      // The workflow sets it to "" until a setup task started.
+      const setupTaskArn = env.LGTMOOSE_VERIFY_SETUP_TASK_ARN?.trim();
       return {
         command,
         executionArn,
         verifyRunId: need("LGTMOOSE_VERIFY_RUN_ID"),
         ...(error ? { error } : {}),
         ...(taskArn ? { taskArn } : {}),
+        ...(setupTaskArn ? { setupTaskArn } : {}),
       };
     }
     default:

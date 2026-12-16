@@ -17,6 +17,7 @@ import { VERIFY_RUNNER_TASK_SIZE } from "@lgtmoose/config";
 import { Construct } from "constructs";
 import {
   VERIFY_APP_USER,
+  VERIFY_CACHE_ENV,
   VERIFY_IMAGE_CACHE_PREFIX,
   pullThroughUri,
   runnerLinuxParameters,
@@ -37,29 +38,16 @@ export const VERIFY_SETUP_CONTAINERS = {
 export const VERIFY_SETUP_COMMAND =
   "/bin/sh /work/run/setup.sh 2>&1; echo $? > /work/run/setup.exit";
 
-/** Where the setup container's home and caches are: under /work, which the carrier packs. */
-const HOME = "/work/home";
-
 /**
- * The setup container's home and the caches that base images otherwise keep on their read-only
- * root filesystem (the Go image's `/go`, the Rust image's `/usr/local/cargo`), so that what
- * setup downloads is in /work and reaches the run.
+ * The setup container's proxy settings: the variables most package managers read, Yarn Berry's,
+ * which reads no other (NIC-1870), and the JVM's.
  */
-export const VERIFY_SETUP_CACHE_ENV = {
-  HOME,
-  XDG_CACHE_HOME: `${HOME}/.cache`,
-  GOPATH: `${HOME}/go`,
-  GOMODCACHE: `${HOME}/go/pkg/mod`,
-  CARGO_HOME: `${HOME}/.cargo`,
-  GRADLE_USER_HOME: `${HOME}/.gradle`,
-} as const;
-
-/** The setup container's proxy settings: the variables most package managers read, and the JVM's. */
 export function setupProxyEnv(proxyUrl: string): Record<string, string> {
   const { hostname, port } = new URL(proxyUrl);
   return {
     HTTPS_PROXY: proxyUrl,
     https_proxy: proxyUrl,
+    YARN_HTTPS_PROXY: proxyUrl,
     JAVA_TOOL_OPTIONS: `-Dhttps.proxyHost=${hostname} -Dhttps.proxyPort=${port}`,
   };
 }
@@ -97,8 +85,8 @@ export interface VerifySetupTasksProps {
  *
  * The task has no task role: no container gets AWS credentials. Its own execution role pulls the
  * images, the base images through the run tasks' ECR pull-through cache, and writes its logs.
- * Every root filesystem is read-only; the volumes go with the task. Nothing starts these tasks
- * yet: the verify workflow will, before a run task.
+ * Every root filesystem is read-only; the volumes go with the task. The verify workflow starts
+ * one before a run with `verify.setup`, and reads the carrier's exit code (VerifyWorkflow).
  */
 export class VerifySetupTasks extends Construct {
   readonly executionRole: Role;
@@ -205,7 +193,7 @@ export class VerifySetupTasks extends Construct {
       entryPoint: ["/bin/sh", "-c"],
       command: [VERIFY_SETUP_COMMAND],
       // The image's PATH, its caches under /work, and the setup proxy. No environment value.
-      environment: { ...VERIFY_SETUP_CACHE_ENV, ...setupProxyEnv(props.proxyUrl) },
+      environment: { ...VERIFY_CACHE_ENV, ...setupProxyEnv(props.proxyUrl) },
       // No secrets in it: the operator reads why a setup failed here, and the PR only a reason.
       logging: LogDrivers.awsLogs({ streamPrefix: `${name}-setup`, logGroup: logs }),
     });

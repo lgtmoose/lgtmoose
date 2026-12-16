@@ -1,0 +1,5 @@
+---
+"lgtmoose": minor
+---
+
+A repository's `verify:` block takes `setup`: up to 20 install commands that run before each verify run, in the setup task of the run's base image, with only the package registries and `verify.setupHosts` to reach. The setup commands get no verify environment value, none of the run's URLs and no AWS credentials. Setup has 20 minutes, and the workflow stops its task 30 minutes after its start. The run starts only once the setup task has stopped and its carrier has uploaded `/work`, and the run's fetch unpacks it, so the app finds the checkout and its home as setup left them. A setup that fails, passes 4 GiB packed or outlives its limit records the run as blocked with that reason; the setup log is in CloudWatch. The setup task's time is reserved and settled against the repository's verify budget with the run's. The app's `HOME` is now `/work/home`, with the same cache variables as the setup task's, instead of `/tmp`. The setup container is also given `YARN_HTTPS_PROXY`, and the carrier counts the packed bytes as it writes them and stops at 4 GiB.

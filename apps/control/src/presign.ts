@@ -282,16 +282,18 @@ export const verifyRunUrlsEventSchema = z
     action: z.literal("verify-run"),
     tenantId: tenantIdField,
     verifyRunId: presignEventFields.shape.runId,
+    /** The run's setup task ran (NIC-1382): fetch restores its packed /work, not the checkout. */
+    setup: z.boolean().optional(),
   })
   .strict();
 
 export type VerifyRunUrlsEvent = z.infer<typeof verifyRunUrlsEventSchema>;
 
 /**
- * The run task's S3 access (NIC-1358): for the fetch container, a GET for the head's checkout and
- * for the input; for the executor, a PUT for the result; all under the run's own keys, and the
- * app container gets none. The task's role has no S3 access, so these are all it can reach in
- * the bucket.
+ * The run task's S3 access (NIC-1358): for the fetch container, a GET for the input and for the
+ * head's checkout, or after a setup task (NIC-1382) for its packed /work instead; for the
+ * executor, a PUT for the result; all under the run's own keys, and the app container gets none.
+ * The task's role has no S3 access, so these are all it can reach in the bucket.
  */
 export async function verifyRunUrls(
   deps: Pick<PresignDeps, "presign">,
@@ -302,13 +304,53 @@ export async function verifyRunUrls(
   const effectiveTenant = parsed.tenantId ?? DEFAULT_TENANT_ID;
   const keys = verifyRunKeys(parsed.verifyRunId, effectiveTenant);
   const scope = (key: string) => scopeArtifactKey(effectiveTenant, key);
+  const files =
+    parsed.setup === true
+      ? { work: await deps.presign("GET", scope(keys.work), expiresInSeconds) }
+      : { checkout: await deps.presign("GET", scope(keys.checkout), expiresInSeconds) };
   return {
     fetch: JSON.stringify({
-      checkout: await deps.presign("GET", scope(keys.checkout), expiresInSeconds),
+      ...files,
       input: await deps.presign("GET", scope(keys.input), expiresInSeconds),
     }),
     executor: JSON.stringify({
       result: await deps.presign("PUT", scope(keys.result), expiresInSeconds),
+    }),
+  };
+}
+
+/** The verify workflow's setup task (NIC-1382): its URLs. */
+export const verifySetupUrlsEventSchema = z
+  .object({
+    action: z.literal("verify-setup"),
+    tenantId: tenantIdField,
+    verifyRunId: presignEventFields.shape.runId,
+  })
+  .strict();
+
+export type VerifySetupUrlsEvent = z.infer<typeof verifySetupUrlsEventSchema>;
+
+/**
+ * The setup task's S3 access (NIC-1382): for setup-fetch, a GET for the head's checkout and for
+ * the setup input; for the carrier, a PUT for the packed /work. Never the run's input or result,
+ * and the setup container gets none. Signed before the task starts, so they must outlive it.
+ */
+export async function verifySetupUrls(
+  deps: Pick<PresignDeps, "presign">,
+  event: VerifySetupUrlsEvent,
+  expiresInSeconds: number,
+): Promise<{ fetch: string; carrier: string }> {
+  const parsed = verifySetupUrlsEventSchema.parse(event);
+  const effectiveTenant = parsed.tenantId ?? DEFAULT_TENANT_ID;
+  const keys = verifyRunKeys(parsed.verifyRunId, effectiveTenant);
+  const scope = (key: string) => scopeArtifactKey(effectiveTenant, key);
+  return {
+    fetch: JSON.stringify({
+      checkout: await deps.presign("GET", scope(keys.checkout), expiresInSeconds),
+      setup: await deps.presign("GET", scope(keys.setup), expiresInSeconds),
+    }),
+    carrier: JSON.stringify({
+      work: await deps.presign("PUT", scope(keys.work), expiresInSeconds),
     }),
   };
 }

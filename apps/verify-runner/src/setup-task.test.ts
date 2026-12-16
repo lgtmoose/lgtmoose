@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -235,6 +236,31 @@ describe("runCarrier: /work out, once setup has stopped", () => {
     await expect(lstat(paths.snapshot)).rejects.toThrow();
     // Under S3's 5 GiB for one PUT.
     expect(MAX_SNAPSHOT_BYTES).toBeLessThan(5 * 1024 ** 3);
+  });
+
+  it("counts the pack as it's written and stops at the cap, writing no more (NIC-1870)", async () => {
+    const { paths } = harness();
+    await setUpWork(paths, "0\n");
+    // Incompressible, so the pack is past the cap long before tar is done.
+    await writeFile(join(paths.checkout, "big"), randomBytes(2 * 1024 * 1024));
+    const archive = join(dir, "pack.tar.gz");
+    expect(await setupTaskIo.pack(paths.work, ["checkout", "home"], archive, 64 * 1024)).toBe(
+      undefined,
+    );
+    expect((await lstat(archive)).size).toBeLessThanOrEqual(64 * 1024);
+    // Under the cap: the pack's size, as written.
+    const size = await setupTaskIo.pack(paths.work, ["checkout", "home"], archive, 8 * 1024 ** 2);
+    expect(size).toBe((await lstat(archive)).size);
+    expect(listing(archive).some((line) => line.endsWith("checkout/big"))).toBe(true);
+  });
+
+  it("fails, as its own failure, when the pack can't be written", async () => {
+    const { paths } = harness();
+    await setUpWork(paths, "0\n");
+    const archive = join(dir, "missing-dir", "pack.tar.gz");
+    await expect(
+      setupTaskIo.pack(paths.work, ["checkout", "home"], archive, MAX_SNAPSHOT_BYTES),
+    ).rejects.toThrow();
   });
 
   it("fails when what it packs is gone, and takes only its one URL", async () => {

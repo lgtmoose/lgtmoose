@@ -569,6 +569,31 @@ describe("verify: in .lgtmoose.yaml", () => {
     ]);
   });
 
+  it("reads setup commands, trimmed, into what a run is given, and refuses blank or too many (NIC-1382)", () => {
+    const block = parseVerifyRunsBlock(
+      "verify:\n  image: node24\n  setup: [' pnpm install --frozen-lockfile ']\n  start: [pnpm dev]\n  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n",
+    );
+    if (block === undefined) throw new Error("no block");
+    expect(block.setup).toEqual(["pnpm install --frozen-lockfile"]);
+    expect(verifyRunSetup(block).setup).toEqual({ commands: ["pnpm install --frozen-lockfile"] });
+    // Left out: no setup, and no key at all in what a run is given.
+    const without = parseVerifyRunsBlock(BLOCK);
+    if (without === undefined) throw new Error("no block");
+    expect("setup" in verifyRunSetup(without)).toBe(false);
+    const issuesOf = (setup: string) => [
+      ...new Set(
+        blockIssues(
+          `verify:\n  image: node24\n  setup: ${setup}\n  start: [pnpm dev]\n  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n`,
+        ).map((issue) => issue.path),
+      ),
+    ];
+    expect(issuesOf('[a, "  "]')).toEqual(["verify.setup[1]"]);
+    expect(issuesOf("[]")).toEqual(["verify.setup"]);
+    expect(issuesOf(JSON.stringify(Array.from({ length: 21 }, () => "a")))).toEqual([
+      "verify.setup",
+    ]);
+  });
+
   it("refuses a blank start command", () => {
     const issues = blockIssues(
       'verify:\n  image: node24\n  start: [pnpm dev, "   "]\n  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n',

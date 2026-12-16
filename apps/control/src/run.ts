@@ -434,6 +434,7 @@ export async function runCommand(
         command.error,
         command.taskArn,
         tenantId,
+        command.setupTaskArn,
       );
       return;
     }
