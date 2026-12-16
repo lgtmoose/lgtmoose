@@ -477,7 +477,7 @@ async function connectSettings(
     await readRequiredSecret(deps, settings.grantArn, "grant key secret"),
   );
   const key = connectKey(client.clientSecret);
-  const grants = createGrantStore(pool, grantKey);
+  const grants = createGrantStore(pool, grantKey, settings.customSources);
   const clients = createSourceClientStore(pool, grantKey);
   const people = createPersonStore(pool);
   const users = createSlackUsers(

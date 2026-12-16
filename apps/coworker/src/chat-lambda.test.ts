@@ -36,7 +36,7 @@ const chatSecret = JSON.stringify({
 /** Ana's person id, and her sign-in to notion as the grant store keeps it (NIC-1871). */
 const anaPersonId = "6f1c2a3e-1b2c-4d5e-8f90-123456789abc";
 const grantKey = grantKeyFrom("g".repeat(64));
-const anaNotionGrant = sealGrant(grantKey, anaPersonId, "notion", {
+const anaNotionGrant = sealGrant(grantKey, anaPersonId, "notion", "https://mcp.notion.test/mcp", {
   accessToken: "at-ana",
   refreshToken: "rt-ana",
 });
