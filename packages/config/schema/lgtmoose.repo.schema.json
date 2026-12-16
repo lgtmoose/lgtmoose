@@ -323,120 +323,300 @@
     },
     "verify": {
       "description": "Verify runs: how @lgtmoose verify starts this repository's app in an isolated runner. Read from branch tips only: the base branch's block sets a run up, and the default branch's must list the base branch. Needs the deployment to list the repository. Left out: off. See docs/verify.md.",
-      "type": "object",
-      "properties": {
-        "start": {
-          "minItems": 1,
-          "maxItems": 20,
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2000,
-            "pattern": "\\S"
-          },
-          "description": "Commands that build and start the app, in order, each not blank. They run with /bin/sh in the base image that image names."
-        },
-        "setup": {
-          "description": "Commands that install the app's dependencies, in order, each not blank: at most 20. Before every run they run with /bin/sh in the base image, in a setup task of their own that reaches only the package registries and has no environment value. What they write to the checkout or the home directory reaches the run.",
-          "minItems": 1,
-          "maxItems": 20,
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2000,
-            "pattern": "\\S"
-          }
-        },
-        "image": {
-          "type": "string",
-          "pattern": "^[a-z][a-z0-9-]{0,31}$",
-          "description": "The base image the start commands run in: the name of one of the deployment's verify.images, such as node24."
-        },
-        "ready": {
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "url": {
-                  "type": "string",
-                  "maxLength": 2000,
-                  "pattern": "^https?:\\/\\/\\S+$",
-                  "description": "One form of ready: a health URL that answers 2xx once the app is up, such as http://localhost:3000/health. http or https. Its host must be localhost, 127.0.0.1, [::1] or one of verify.hosts: checked when .lgtmoose.yaml is read, not by this JSON Schema."
-                }
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "start": {
+              "minItems": 1,
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "pattern": "\\S"
               },
-              "required": [
-                "url"
-              ],
-              "additionalProperties": false
+              "description": "Commands that build and start the app, in order, each not blank. They run with /bin/sh in the base image that image names."
             },
-            {
-              "type": "object",
-              "properties": {
-                "port": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 65535,
-                  "description": "The other form of ready: a port that accepts connections once the app is up."
+            "setup": {
+              "description": "Commands that install the app's dependencies, in order, each not blank: at most 20. Before every run they run with /bin/sh in the base image, in a setup task of their own that reaches only the package registries and has no environment value. What they write to the checkout or the home directory reaches the run.",
+              "minItems": 1,
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "pattern": "\\S"
+              }
+            },
+            "image": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$",
+              "description": "The base image the start commands run in: the name of one of the deployment's verify.images, such as node24."
+            },
+            "ready": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "maxLength": 2000,
+                      "pattern": "^https?:\\/\\/\\S+$",
+                      "description": "One form of ready: a health URL that answers 2xx once the app is up, such as http://localhost:3000/health. http or https. Its host must be localhost, 127.0.0.1, [::1] or one of verify.hosts: checked when .lgtmoose.yaml is read, not by this JSON Schema."
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535,
+                      "description": "The other form of ready: a port that accepts connections once the app is up."
+                    }
+                  },
+                  "required": [
+                    "port"
+                  ],
+                  "additionalProperties": false
                 }
-              },
-              "required": [
-                "port"
               ],
-              "additionalProperties": false
+              "description": "How the runner knows the app is up: { url: <health URL> } or { port: <number> }, one of the two."
+            },
+            "timeout_minutes": {
+              "default": 10,
+              "description": "How long the app may take to start and pass its ready check before the run is blocked.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60
+            },
+            "environment": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,39}$",
+              "description": "The named environment the run gets, stored by lgtmoose verify env set. A name, never a value. Test or staging credentials only."
+            },
+            "hosts": {
+              "default": [],
+              "description": "Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames; GitHub's are refused.",
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}$"
+              }
+            },
+            "branches": {
+              "minItems": 1,
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255,
+                "pattern": "^[^\\s~^:?*[\\\\]+$"
+              },
+              "description": "Base branches whose pull requests may start a verify run, such as [main]."
+            },
+            "blocking": {
+              "default": false,
+              "description": "true: a failed verify run blocks the merge. Off by default: results are advice.",
+              "type": "boolean"
             }
-          ],
-          "description": "How the runner knows the app is up: { url: <health URL> } or { port: <number> }, one of the two."
-        },
-        "timeout_minutes": {
-          "default": 10,
-          "description": "How long the app may take to start and pass its ready check before the run is blocked.",
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 60
-        },
-        "environment": {
-          "type": "string",
-          "pattern": "^[a-z][a-z0-9-]{0,39}$",
-          "description": "The named environment the run gets, stored by lgtmoose verify env set. A name, never a value. Test or staging credentials only."
-        },
-        "hosts": {
-          "default": [],
-          "description": "Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames; GitHub's are refused.",
-          "maxItems": 20,
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}$"
-          }
-        },
-        "branches": {
-          "minItems": 1,
-          "maxItems": 20,
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 255,
-            "pattern": "^[^\\s~^:?*[\\\\]+$"
           },
-          "description": "Base branches whose pull requests may start a verify run, such as [main]."
+          "required": [
+            "start",
+            "image",
+            "ready",
+            "environment",
+            "branches"
+          ],
+          "additionalProperties": false
         },
-        "blocking": {
-          "default": false,
-          "description": "true: a failed verify run blocks the merge. Off by default: results are advice.",
-          "type": "boolean"
+        {
+          "type": "object",
+          "properties": {
+            "apps": {
+              "minItems": 1,
+              "maxItems": 10,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                    "description": "The app's name: lowercase letters, digits and hyphens, up to 32, unique in the block. plan and all are reserved."
+                  },
+                  "paths": {
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200,
+                      "pattern": "\\S"
+                    },
+                    "description": "Globs for the files that belong to the app, such as apps/web/**: 1 to 20, each at most 200 characters."
+                  },
+                  "start": {
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2000,
+                      "pattern": "\\S"
+                    },
+                    "description": "Commands that build and start the app, in order, each not blank. They run with /bin/sh in the base image that image names."
+                  },
+                  "setup": {
+                    "description": "This app's setup commands, in place of the top level's setup: 1 to 20, each not blank.",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2000,
+                      "pattern": "\\S"
+                    }
+                  },
+                  "image": {
+                    "description": "This app's base image, in place of the top level's image.",
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                  },
+                  "ready": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "url": {
+                            "type": "string",
+                            "maxLength": 2000,
+                            "pattern": "^https?:\\/\\/\\S+$",
+                            "description": "One form of ready: a health URL that answers 2xx once the app is up, such as http://localhost:3000/health. http or https. Its host must be localhost, 127.0.0.1, [::1] or one of verify.hosts: checked when .lgtmoose.yaml is read, not by this JSON Schema."
+                          }
+                        },
+                        "required": [
+                          "url"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "port": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535,
+                            "description": "The other form of ready: a port that accepts connections once the app is up."
+                          }
+                        },
+                        "required": [
+                          "port"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ],
+                    "description": "How the runner knows the app is up: { url: <health URL> } or { port: <number> }, one of the two."
+                  },
+                  "timeout_minutes": {
+                    "description": "This app's ready timeout in minutes, in place of the top level's: 1 to 60.",
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 60
+                  },
+                  "environment": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{0,39}$",
+                    "description": "The named environment the run gets, stored by lgtmoose verify env set. A name, never a value. Test or staging credentials only."
+                  },
+                  "hosts": {
+                    "default": [],
+                    "description": "Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames; GitHub's are refused.",
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}$"
+                    }
+                  },
+                  "blocking": {
+                    "description": "This app's blocking, in place of the top level's.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "paths",
+                  "start",
+                  "ready",
+                  "environment"
+                ],
+                "additionalProperties": false
+              },
+              "description": "Several apps in one repository, each verified in a run of its own: at most 10. Each has its own name, paths, start, ready, environment and hosts, and may override image, setup, timeout_minutes and blocking, which the top level sets for every app. With apps, the top level takes no start, ready, environment or hosts. Running them lands in a later release: until then @lgtmoose verify refuses a block with apps."
+            },
+            "image": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$",
+              "description": "The base image the start commands run in: the name of one of the deployment's verify.images, such as node24."
+            },
+            "setup": {
+              "description": "Commands that install the app's dependencies, in order, each not blank: at most 20. Before every run they run with /bin/sh in the base image, in a setup task of their own that reaches only the package registries and has no environment value. What they write to the checkout or the home directory reaches the run.",
+              "minItems": 1,
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "pattern": "\\S"
+              }
+            },
+            "timeout_minutes": {
+              "default": 10,
+              "description": "How long the app may take to start and pass its ready check before the run is blocked.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60
+            },
+            "branches": {
+              "minItems": 1,
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255,
+                "pattern": "^[^\\s~^:?*[\\\\]+$"
+              },
+              "description": "Base branches whose pull requests may start a verify run, such as [main]."
+            },
+            "blocking": {
+              "default": false,
+              "description": "true: a failed verify run blocks the merge. Off by default: results are advice.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "apps",
+            "branches"
+          ],
+          "additionalProperties": false
         }
-      },
-      "required": [
-        "start",
-        "image",
-        "ready",
-        "environment",
-        "branches"
-      ],
-      "additionalProperties": false
+      ]
     },
     "learnings": {
       "description": "The monthly PR that writes this repository's learnings into the repository.",

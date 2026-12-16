@@ -27,6 +27,9 @@ import {
   verifyRunsPolicy,
   verifyRunsProp,
   verifySetupHosts,
+  usesVerifyApps,
+  verifyApps,
+  type VerifySingleAppBlock,
 } from "./verify-runs.js";
 
 const minimal = {
@@ -62,6 +65,13 @@ function configIssues(input: unknown) {
     if (error instanceof ConfigError) return error.issues;
     throw error;
   }
+}
+
+/** A single-app block, as `verifyRunSetup` takes it. */
+function singleBlock(text: string): VerifySingleAppBlock {
+  const block = parseVerifyRunsBlock(text);
+  if (block === undefined || usesVerifyApps(block)) throw new Error("no single-app block");
+  return block;
 }
 
 function blockIssues(text: string) {
@@ -433,8 +443,7 @@ describe("verify: in .lgtmoose.yaml", () => {
   });
 
   it("maps onto what a run is given", () => {
-    const block = parseVerifyRunsBlock(BLOCK);
-    if (block === undefined) throw new Error("no block");
+    const block = singleBlock(BLOCK);
     expect(verifyRunSetup(block)).toEqual({
       image: "node24",
       start: { commands: ["pnpm install --frozen-lockfile", "pnpm dev"] },
@@ -443,10 +452,9 @@ describe("verify: in .lgtmoose.yaml", () => {
       environment: "staging",
       hosts: ["api.staging.example.com"],
     });
-    const image = parseVerifyRunsBlock(
+    const image = singleBlock(
       "verify:\n  image: python312\n  start: [python -m app]\n  ready: { port: 8080 }\n  environment: qa\n  branches: [main, release]\n  blocking: true\n",
     );
-    if (image === undefined) throw new Error("no block");
     expect(verifyRunSetup(image)).toEqual({
       image: "python312",
       start: { commands: ["python -m app"] },
@@ -570,15 +578,13 @@ describe("verify: in .lgtmoose.yaml", () => {
   });
 
   it("reads setup commands, trimmed, into what a run is given, and refuses blank or too many (NIC-1382)", () => {
-    const block = parseVerifyRunsBlock(
+    const block = singleBlock(
       "verify:\n  image: node24\n  setup: [' pnpm install --frozen-lockfile ']\n  start: [pnpm dev]\n  ready: { port: 3000 }\n  environment: qa\n  branches: [main]\n",
     );
-    if (block === undefined) throw new Error("no block");
     expect(block.setup).toEqual(["pnpm install --frozen-lockfile"]);
     expect(verifyRunSetup(block).setup).toEqual({ commands: ["pnpm install --frozen-lockfile"] });
     // Left out: no setup, and no key at all in what a run is given.
-    const without = parseVerifyRunsBlock(BLOCK);
-    if (without === undefined) throw new Error("no block");
+    const without = singleBlock(BLOCK);
     expect("setup" in verifyRunSetup(without)).toBe(false);
     const issuesOf = (setup: string) => [
       ...new Set(
@@ -602,7 +608,8 @@ describe("verify: in .lgtmoose.yaml", () => {
   });
 
   it("describes ready's two forms and start's non-blank commands in the JSON Schema and reference", () => {
-    const verify = (jsonSchemas()["lgtmoose.repo.schema.json"] as SchemaNode).properties?.verify;
+    const verify = (jsonSchemas()["lgtmoose.repo.schema.json"] as SchemaNode).properties?.verify
+      ?.anyOf?.[0];
     const ready = verify?.properties?.ready;
     const url = ready?.anyOf?.[0]?.properties?.url;
     expect(url?.pattern).toBeDefined();
@@ -654,6 +661,263 @@ describe("verify: in .lgtmoose.yaml", () => {
         { repos: ["acme/web"], hosts: ["a.example.com"], images: [] },
       ),
     ).toEqual(["b.example.com"]);
+  });
+});
+
+const APPS = `
+verify:
+  image: node24
+  setup: [pnpm install --frozen-lockfile]
+  timeout_minutes: 7
+  branches: [main]
+  apps:
+    - name: web
+      paths: ["apps/web/**", "packages/ui/**"]
+      start: [pnpm --filter web dev]
+      ready: { url: http://localhost:3000/health }
+      environment: staging
+      hosts: [api.staging.example.com]
+    - name: api-2
+      paths: ["apps/api/**"]
+      image: python312
+      setup: [pip install -r requirements.txt]
+      start: [python -m api]
+      ready: { port: 8080 }
+      timeout_minutes: 15
+      environment: qa
+      blocking: true
+`;
+
+/** An app in the apps block, as YAML lines under `apps:`. */
+function app(name: string, extra = ""): string {
+  return `    - name: ${name}\n      paths: ["**"]\n      start: [a]\n      ready: { port: 3000 }\n      environment: qa\n${extra}`;
+}
+
+function appsBlock(apps: string, top = "  image: node24\n  branches: [main]\n"): string {
+  return `verify:\n${top}  apps:\n${apps}`;
+}
+
+describe("verify.apps in .lgtmoose.yaml (NIC-1873)", () => {
+  it("reads several apps, with the top level's defaults", () => {
+    const block = parseVerifyRunsBlock(APPS);
+    if (block === undefined || !usesVerifyApps(block)) throw new Error("no apps block");
+    expect(block.apps.map((entry) => entry.name)).toEqual(["web", "api-2"]);
+    expect(parseRepoConfigYaml(APPS).verify).toEqual(block);
+    expect(verifyRunsAllowBranch(block, "main")).toBe(true);
+    expect(verifyApps(block)).toEqual([
+      {
+        name: "web",
+        paths: ["apps/web/**", "packages/ui/**"],
+        image: "node24",
+        setup: ["pnpm install --frozen-lockfile"],
+        start: ["pnpm --filter web dev"],
+        ready: { url: "http://localhost:3000/health" },
+        timeout_minutes: 7,
+        environment: "staging",
+        hosts: ["api.staging.example.com"],
+        blocking: false,
+      },
+      {
+        name: "api-2",
+        paths: ["apps/api/**"],
+        image: "python312",
+        setup: ["pip install -r requirements.txt"],
+        start: ["python -m api"],
+        ready: { port: 8080 },
+        timeout_minutes: 15,
+        environment: "qa",
+        hosts: [],
+        blocking: true,
+      },
+    ]);
+    // Each app maps onto what a run is given.
+    expect(verifyRunSetup(verifyApps(block)[1]!)).toEqual({
+      image: "python312",
+      setup: { commands: ["pip install -r requirements.txt"] },
+      start: { commands: ["python -m api"] },
+      ready: { port: 8080 },
+      readyTimeoutMinutes: 15,
+      environment: "qa",
+      hosts: [],
+    });
+  });
+
+  it("takes the top level's defaults where neither sets one: 10 minutes, not blocking, no setup", () => {
+    const block = parseVerifyRunsBlock(appsBlock(app("web")));
+    if (block === undefined) throw new Error("no block");
+    const [only] = verifyApps(block);
+    expect(only).toMatchObject({ image: "node24", timeout_minutes: 10, blocking: false });
+    expect(only !== undefined && "setup" in only).toBe(false);
+    // An app's image is enough without a top-level one.
+    const own = parseVerifyRunsBlock(
+      appsBlock(app("web", "      image: python312\n"), "  branches: [main]\n"),
+    );
+    if (own === undefined) throw new Error("no block");
+    expect(verifyApps(own)[0]?.image).toBe("python312");
+  });
+
+  it('reads a single-app block as one app, named "", for every path', () => {
+    const block = singleBlock(BLOCK);
+    expect(usesVerifyApps(block)).toBe(false);
+    expect(verifyApps(block)).toEqual([
+      {
+        name: "",
+        paths: ["**"],
+        image: "node24",
+        start: ["pnpm install --frozen-lockfile", "pnpm dev"],
+        ready: { url: "http://localhost:3000/health" },
+        timeout_minutes: 5,
+        environment: "staging",
+        hosts: ["api.staging.example.com"],
+        blocking: false,
+      },
+    ]);
+    expect(verifyRunSetup(verifyApps(block)[0]!)).toEqual(verifyRunSetup(block));
+  });
+
+  it("refuses apps beside a top-level start, ready, environment or hosts, saying they go on each app", () => {
+    const top =
+      "  image: node24\n  branches: [main]\n  start: [a]\n  ready: { port: 1 }\n  environment: qa\n  hosts: [a.example.com]\n";
+    expect(blockIssues(appsBlock(app("web"), top))).toEqual(
+      ["start", "ready", "environment", "hosts"].map((key) => ({
+        path: `verify.${key}`,
+        message: `with verify.apps, ${key} goes on each app, not the top level: the top level takes only apps, branches, image, setup, timeout_minutes and blocking`,
+      })),
+    );
+    // Any other unknown key is still just unknown, at the top level or on an app.
+    expect(
+      blockIssues(
+        appsBlock(
+          app("web", "      branches: [main]\n"),
+          "  branches: [main]\n  image: node24\n  env: x\n",
+        ),
+      ),
+    ).toEqual([
+      { path: "verify.apps[0].branches", message: "unknown key" },
+      { path: "verify.env", message: "unknown key" },
+    ]);
+    // Never read as a valid block by the review's config either.
+    expect(parseRepoConfigYaml(appsBlock(app("web"), top)).verify).toBeUndefined();
+  });
+
+  it("still wants branches, and at least one app", () => {
+    expect(
+      blockIssues(appsBlock(app("web"), "  image: node24\n")).map((issue) => issue.path),
+    ).toEqual(["verify.branches"]);
+    expect(
+      blockIssues("verify:\n  image: node24\n  branches: [main]\n  apps: []\n").map(
+        (issue) => issue.path,
+      ),
+    ).toEqual(["verify.apps"]);
+  });
+
+  it("wants an image on each app or at the top level", () => {
+    expect(
+      blockIssues(
+        appsBlock(app("web") + app("api", "      image: node24\n"), "  branches: [main]\n"),
+      ),
+    ).toEqual([
+      {
+        path: "verify.apps[0].image",
+        message: "set image on the app or at the top level of verify",
+      },
+    ]);
+  });
+
+  it("names apps with lowercase words, unique, never plan or all", () => {
+    const issues = (name: string) =>
+      blockIssues(appsBlock(app(name))).map((issue) => issue.message);
+    for (const name of ["Web", "1web", "web_app", "-web", "a".repeat(33), '""']) {
+      expect(issues(name), name).toEqual(["app names are lowercase words, like web"]);
+    }
+    for (const name of ["plan", "all"]) {
+      expect(issues(name)).toEqual(["plan and all are reserved: give the app another name"]);
+    }
+    expect(parseVerifyRunsBlock(appsBlock(app("a".repeat(32)) + app("w-2")))).toBeDefined();
+    expect(blockIssues(appsBlock(app("web") + app("api") + app("web")))).toEqual([
+      { path: "verify.apps[2].name", message: "app names are unique: web is listed twice" },
+    ]);
+  });
+
+  it("wants 1 to 20 paths per app, each not blank and at most 200 characters", () => {
+    const withPaths = (paths: string) =>
+      appsBlock(
+        `    - name: web\n      paths: ${paths}\n      start: [a]\n      ready: { port: 3000 }\n      environment: qa\n`,
+      );
+    const paths = (text: string) => [
+      ...new Set(blockIssues(withPaths(text)).map((issue) => issue.path)),
+    ];
+    expect(paths("[]")).toEqual(["verify.apps[0].paths"]);
+    expect(paths(JSON.stringify(Array.from({ length: 21 }, (_, index) => `p${index}/**`)))).toEqual(
+      ["verify.apps[0].paths"],
+    );
+    expect(paths('["a/**", "  "]')).toEqual(["verify.apps[0].paths[1]"]);
+    expect(paths('["a/**", ""]')).toEqual(["verify.apps[0].paths[1]"]);
+    expect(paths(JSON.stringify(["x".repeat(201)]))).toEqual(["verify.apps[0].paths[0]"]);
+    expect(
+      parseVerifyRunsBlock(
+        withPaths(JSON.stringify(["x".repeat(200), ...Array.from({ length: 19 }, () => "y")])),
+      ),
+    ).toBeDefined();
+    // Paths are an app's: there are none at the top level.
+    expect(
+      blockIssues(appsBlock(app("web"), "  image: node24\n  branches: [main]\n  paths: [a]\n")),
+    ).toEqual([{ path: "verify.paths", message: "unknown key" }]);
+  });
+
+  it("takes at most 10 apps", () => {
+    const apps = (count: number) =>
+      Array.from({ length: count }, (_, index) => app(`app-${index}`)).join("");
+    expect(parseVerifyRunsBlock(appsBlock(apps(10)))).toBeDefined();
+    expect(blockIssues(appsBlock(apps(11))).map((issue) => issue.path)).toEqual(["verify.apps"]);
+  });
+
+  it("checks each app's ready URL host against that app's hosts", () => {
+    const ready = (hosts: string) =>
+      `    - name: web\n      paths: ["**"]\n      start: [a]\n      ready: { url: https://web.example.com/health }\n      environment: qa\n      hosts: ${hosts}\n`;
+    expect(blockIssues(appsBlock(ready("[]") + app("api")))).toEqual([
+      {
+        path: "verify.apps[0].ready.url",
+        message: "the ready URL's host must be localhost or listed in hosts, not web.example.com",
+      },
+    ]);
+    // Another app's hosts don't count.
+    expect(
+      blockIssues(appsBlock(ready("[]") + app("api", "      hosts: [web.example.com]\n"))).map(
+        (issue) => issue.path,
+      ),
+    ).toEqual(["verify.apps[0].ready.url"]);
+    expect(parseVerifyRunsBlock(appsBlock(ready("[web.example.com]")))).toBeDefined();
+  });
+
+  it("checks each app's hosts against the deployment's approved hosts", () => {
+    const block = parseVerifyRunsBlock(
+      appsBlock(
+        app("web", "      hosts: [a.example.com]\n") +
+          app("api", "      hosts: [a.example.com, b.example.com]\n"),
+      ),
+    );
+    if (block === undefined) throw new Error("no block");
+    const policy = { repos: ["acme/web"], hosts: ["a.example.com"], images: [] };
+    expect(verifyApps(block).map((entry) => unapprovedVerifyHosts(entry, policy))).toEqual([
+      [],
+      ["b.example.com"],
+    ]);
+  });
+
+  it("describes both forms in the JSON Schema and the reference, each shared key once", () => {
+    const verify = (jsonSchemas()["lgtmoose.repo.schema.json"] as SchemaNode).properties?.verify;
+    const apps = verify?.anyOf?.[1]?.properties?.apps?.items?.properties;
+    expect(new RegExp(apps?.name?.pattern ?? "", "u").test("web-2")).toBe(true);
+    expect(verify?.anyOf?.[0]?.properties?.apps).toBeUndefined();
+    const page = configReferenceMarkdown();
+    expect(page).toContain("| `verify.apps` | list of object, at least 1 |");
+    expect(page).toContain("| `verify.apps[].name` (required) | string matching");
+    expect(page).toContain(
+      "| `verify.apps[].paths` (required) | list of string matching `\\S`, at least 1 |",
+    );
+    expect(page.match(/\| `verify\.branches` \|/g)).toHaveLength(1);
+    expect(page.match(/\| `verify\.image` \|/g)).toHaveLength(1);
   });
 });
 

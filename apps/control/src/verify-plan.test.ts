@@ -36,15 +36,19 @@ function store() {
   } as unknown as ArtifactStore & { objects: Map<string, string> };
 }
 
-/** A review prepared for the PR. `verify`: the base has a `verify:` block (NIC-1322). */
-function prepared(enabled: boolean, verify = false): PreparedReview {
+/**
+ * A review prepared for the PR. `verify`: the base has a `verify:` block (NIC-1322), or with
+ * `"apps"` one that uses `verify.apps` (NIC-1873).
+ */
+function prepared(enabled: boolean, verify: boolean | "apps" = false): PreparedReview {
   return {
     target: { owner: "acme", repo: "shop", number: 7 },
     pr: { title: "Fix totals", body: "Rounds totals.", headSha: HEAD, baseSha: BASE },
     config: {
       conventions: ["AGENTS.md"],
       verify_plan: { enabled },
-      ...(verify ? { verify: { start: "pnpm start" } } : {}),
+      ...(verify === true ? { verify: { start: "pnpm start" } } : {}),
+      ...(verify === "apps" ? { verify: { apps: [{ name: "web" }] } } : {}),
     },
     mergeBase: BASE,
     files: [{ path: "src/total.ts", status: "modified" }],
@@ -114,6 +118,17 @@ describe("prepareVerifyPlan", () => {
     }
   });
 
+  it("asks for none when the base's block uses verify.apps, until runs for several apps land (NIC-1873)", async () => {
+    const result = await prepareVerifyPlan(deps(store()), repo, prepared(true, "apps"), {
+      index: 4,
+      answersOnly: false,
+      verifyRuns: { repos: ["acme/shop"], hosts: [], images: [] },
+    });
+    expect(result.batch?.prompt).toContain('- modified "src/total.ts"');
+    expect(result.batch?.prompt).not.toContain("# Scenarios for verify runs");
+    expect(result.batch?.prompt).not.toContain("run_scenarios");
+  });
+
   it("reuses the head's plan, and a run that only answers replies never makes one", async () => {
     const s = store();
     expect(
@@ -164,6 +179,11 @@ describe("verifyPlanFor", () => {
     t.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenarios }));
     expect(await verifyPlanFor(t, RUN_ID, prepared(true), { index: 4 })).toEqual(plan);
     expect(JSON.parse(t.objects.get(KEY) ?? "")).toEqual({ version: 1, plan });
+    // Nor with a verify.apps block at the base (NIC-1873).
+    const a = store();
+    a.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenarios }));
+    expect(await verifyPlanFor(a, RUN_ID, prepared(true, "apps"), { index: 4 })).toEqual(plan);
+    expect(JSON.parse(a.objects.get(KEY) ?? "")).toEqual({ version: 1, plan });
     // Scenarios that slipped past the sandbox's screening fail the output: nothing is kept.
     const u = store();
     const hostile = {

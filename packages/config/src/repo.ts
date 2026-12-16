@@ -3,7 +3,14 @@ import { z } from "zod";
 import { repoBudgetsSchema } from "./budgets.js";
 import { GITHUB_LOGIN } from "./deploy.js";
 import { ConfigError, formatPath, toConfigError } from "./errors.js";
-import { verifyRunsRepoSchema, type VerifyRunsBlock } from "./verify-runs.js";
+import {
+  VERIFY_APPS_PER_APP_KEYS,
+  verifyAppsBlockSchema,
+  verifyAppsTopLevelIssue,
+  verifyRunsBlockSchema,
+  verifyRunsRepoSchema,
+  type VerifyRunsBlock,
+} from "./verify-runs.js";
 
 /**
  * A named check's id (NIC-1241): what `@lgtmoose override` cites, and what the model copies
@@ -509,8 +516,15 @@ export function parseVerifyRunsBlock(
       ? (data as Record<string, unknown>).verify
       : undefined;
   if (raw === undefined || raw === null) return undefined;
-  const result = verifyRunsRepoSchema.safeParse(raw);
+  // One form or the other, never both: a block with `apps` is read as an apps block (NIC-1873).
+  const schema = verifyRunsBlockSchema(raw);
+  const result = schema.safeParse(raw);
   if (!result.success) {
+    // With apps, a top-level key that goes on each app says so, rather than "unknown key".
+    const perApp = (path: readonly PropertyKey[], key: string) =>
+      schema === verifyAppsBlockSchema &&
+      path.length === 0 &&
+      VERIFY_APPS_PER_APP_KEYS.includes(key);
     throw new ConfigError(
       source,
       // An unknown key is named by its own path, not the block's, so the reply can name it.
@@ -518,7 +532,7 @@ export function parseVerifyRunsBlock(
         issue.code === "unrecognized_keys"
           ? issue.keys.map((key) => ({
               path: formatPath(["verify", ...issue.path, key]),
-              message: "unknown key",
+              message: perApp(issue.path, key) ? verifyAppsTopLevelIssue(key) : "unknown key",
             }))
           : [{ path: formatPath(["verify", ...issue.path]), message: issue.message }],
       ),

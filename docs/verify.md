@@ -92,6 +92,40 @@ verify:
 
 The full list of keys is in the [configuration reference](configuration.md).
 
+#### Several apps
+
+A repository with more than one app, such as a monorepo, can describe each in `verify.apps`, to verify each in a run of its own. **Running them lands in a later release**: until then, `@lgtmoose verify` on a pull request whose base branch's block uses `apps` replies that `verify.apps` isn't supported yet, and nothing runs. The verification planner writes no scenarios for such a block either.
+
+```yaml
+verify:
+  image: node24
+  setup: [pnpm install --frozen-lockfile]
+  branches: [main]
+  apps:
+    - name: web
+      paths: ["apps/web/**", "packages/ui/**"]
+      start: [pnpm --filter web dev]
+      ready: { url: http://localhost:3000/health }
+      environment: staging
+      hosts: [api.staging.example.com]
+    - name: api
+      paths: ["apps/api/**"]
+      image: python312
+      setup: [pip install -r apps/api/requirements.txt]
+      start: [python -m api]
+      ready: { port: 8080 }
+      environment: qa
+      blocking: true
+```
+
+- **`apps` or a top-level `start`, never both.** With `apps`, the top level keeps `branches`, which still decides which base branches may run, and may set `image`, `setup`, `timeout_minutes` and `blocking` as every app's defaults. A top-level `start`, `ready`, `environment` or `hosts` is refused: each goes on an app.
+- **Each app** has a `name`, `paths`, `start`, `ready` and `environment`, and may set `hosts`, and its own `image`, `setup`, `timeout_minutes` or `blocking` in place of the top level's. An app needs an `image`, its own or the top level's.
+- **Names** are lowercase letters, digits and hyphens, up to 32, starting with a letter, and unique in the block. `plan` and `all` are reserved.
+- **`paths`** are 1 to 20 globs for the app's files, each at most 200 characters and not blank.
+- **At most 10 apps.** Each app's ready URL host must be `localhost`, `127.0.0.1`, `[::1]` or in that app's own `hosts`, and each of its hosts must be in the deployment's `verify.hosts`.
+
+A block without `apps` reads as it always has.
+
 ### 3. The environment
 
 Store the environment's variables with the CLI, from a `.env` file or a hidden prompt:
@@ -128,7 +162,8 @@ Comment `@lgtmoose verify` on the pull request, with nothing after it: `@lgtmoos
 6. The base branch's tip has a valid `verify:` block.
 7. That block lists the base branch in `branches`.
 8. When the base branch isn't the default branch: the default branch's tip has a valid `verify:` block that lists the base branch in `branches` too.
-9. The deployment approves every host the base branch's block lists.
+9. The base branch's block describes one app, not `verify.apps` ([Several apps](#several-apps)), until runs for several apps land.
+10. The deployment approves every host the base branch's block lists.
 
 Otherwise the reply says which one didn't hold, and nothing is recorded. In shadow mode, the reply and the reaction are logged instead of posted, as for other commands.
 
