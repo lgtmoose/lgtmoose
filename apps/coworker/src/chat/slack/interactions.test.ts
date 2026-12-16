@@ -100,6 +100,9 @@ describe("handleSlackInteractions", () => {
         enqueue: async (job: TurnJob, eventId: string) => {
           enqueued.push({ job, eventId });
         },
+        deactivated: async () => {
+          throw new Error("a click never deletes sign-ins");
+        },
       },
     };
   }

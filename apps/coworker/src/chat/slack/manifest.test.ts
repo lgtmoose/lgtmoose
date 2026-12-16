@@ -90,13 +90,17 @@ describe("the Slack app manifest (NIC-1690)", () => {
     }
   });
 
-  it("subscribes to the events the coworker answers, with their scopes", () => {
+  it("subscribes to the events the coworker reads, with their scopes", () => {
     const manifest = slackAppManifest(DOC_API_URL);
     const settings = manifest.settings as {
       event_subscriptions: { bot_events: string[]; request_url: string };
       interactivity: { request_url: string };
     };
-    expect(settings.event_subscriptions.bot_events).toEqual(["app_mention", "message.im"]);
+    expect(settings.event_subscriptions.bot_events).toEqual([
+      "app_mention",
+      "message.im",
+      "user_change",
+    ]);
     expect(botScopes(manifest)).toEqual(expect.arrayContaining(Object.values(SLACK_EVENT_SCOPES)));
     // `events.ts` turns exactly these into turns: a mention, and a plain message in a DM.
     const events = readFileSync(join(SRC, "chat/slack/events.ts"), "utf8");
