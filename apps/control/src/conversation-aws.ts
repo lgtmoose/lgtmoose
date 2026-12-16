@@ -632,6 +632,34 @@ export function drizzleConversationStore(
           );
       });
     },
+    async claimCommentReply(repo, number, key) {
+      const at = now();
+      const d = pullRequestDispatches;
+      const replied = d.repliedComments;
+      return withTenant(db, tenantId, async (tx) => {
+        // One statement, as the handle hint's claim: of two jobs for one comment, the second
+        // waits on the row and then finds the key. The newest 50 are kept, as `noteDelivery`'s.
+        const rows = await tx
+          .insert(d)
+          .values({
+            tenantId,
+            repo: lower(repo),
+            number,
+            lastEventAt: new Date(0),
+            repliedComments: [key],
+          })
+          .onConflictDoUpdate({
+            target: [d.tenantId, d.repo, d.number],
+            set: {
+              repliedComments: sql`(array_append(coalesce(${replied}, '{}'::text[]), ${key}::text))[greatest(1, coalesce(cardinality(${replied}), 0) + 1 - 49):]`,
+              updatedAt: at,
+            },
+            setWhere: sql`not (${key}::text = any(coalesce(${replied}, '{}'::text[])))`,
+          })
+          .returning({ repo: d.repo });
+        return rows.length > 0;
+      });
+    },
   };
 }
 

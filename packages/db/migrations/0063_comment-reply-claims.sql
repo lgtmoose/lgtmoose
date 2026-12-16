@@ -1,0 +1,1 @@
+ALTER TABLE "pull_request_dispatches" ADD COLUMN "replied_comments" text[];

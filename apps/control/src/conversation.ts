@@ -295,6 +295,13 @@ export interface ConversationStore {
    */
   releaseHandleHint?(repo: string, number: number, claimant: string): Promise<void>;
   /**
+   * Claims the App's reply to one comment (NIC-1829), `<kind>:<id>`, before it's posted. True
+   * when it may post: no job for that comment has claimed it. One statement, so two jobs for the
+   * same comment can't both claim it. A claim is never given back. Optional: without it, the
+   * reply is posted unclaimed.
+   */
+  claimCommentReply?(repo: string, number: number, key: string): Promise<boolean>;
+  /**
    * Records an accepted verify run (NIC-1319), its repository lowercased here, as GitHub
    * compares names. A request already recorded (the same `requestKey` on the PR, a redelivery)
    * records nothing new. Returns the run's ID, the earlier one's on a redelivery. Optional:
@@ -553,6 +560,44 @@ async function hintHandle(
     // Unrecorded: once the claim is stale, a later comment may post one more hint.
   }
   return "posted";
+}
+
+/**
+ * Posts the App's reply to a comment at most once (NIC-1829): a command's reply, or the answer on
+ * a thread with no finding linked. The comment is claimed first (`claimCommentReply`), so a job
+ * retried after the reply was posted, or a second job for the same comment (the reconciler's),
+ * posts nothing. When the claim is taken and the post then fails, the failure is logged, not
+ * thrown, and the reply isn't tried again: a GitHub error doesn't say whether the comment was
+ * made, and a missing reply is better than two. Returns whether this job posted it. Without a
+ * store that claims, the reply is posted as before, and a failure throws.
+ */
+async function replyOnce(
+  deps: ConversationDeps,
+  github: ConversationGitHub,
+  job: ReviewJob & { commentId: number },
+  kind: CommentKind,
+  body: string,
+): Promise<boolean> {
+  const post = () => github.reply(kind, job.repo, job.prNumber, job.commentId, body);
+  if (deps.store.claimCommentReply === undefined) {
+    await post();
+    return true;
+  }
+  const where = { repo: job.repo, prNumber: job.prNumber, commentId: job.commentId };
+  if (!(await deps.store.claimCommentReply(job.repo, job.prNumber, `${kind}:${job.commentId}`))) {
+    deps.log("comment reply already claimed", where);
+    return false;
+  }
+  try {
+    await post();
+  } catch (error) {
+    deps.log("comment reply not posted", {
+      ...where,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+  return true;
 }
 
 interface Context {
@@ -1642,6 +1687,8 @@ export async function handleConversation(
     sourceKey: String(commentId),
   });
   const reaction: Reaction = ok ? "+1" : "confused";
+  // In shadow mode, whether there was a reply to log.
+  let replied = body !== undefined;
   if (deps.shadow) {
     deps.log("shadow: command reply not posted", {
       repo: job.repo,
@@ -1653,10 +1700,11 @@ export async function handleConversation(
     });
   } else {
     await github.react(kind, job.repo, commentId, reaction);
-    if (body !== undefined) await github.reply(kind, job.repo, job.prNumber, commentId, body);
+    if (body !== undefined)
+      replied = await replyOnce(deps, github, { ...job, commentId }, kind, body);
   }
   await handled();
-  return { action: "commands", commands: names, ok, replied: body !== undefined };
+  return { action: "commands", commands: names, ok, replied };
 }
 
 /** Runs a comment's or review's commands in order, and builds the reply to post. */
@@ -1799,7 +1847,7 @@ async function recordReply(
       return { action: "ignored", reason: "not one of our findings' threads" };
     }
     // The App's own, with no finding linked even after the re-link (NIC-1816): one answer per
-    // reply, made once by the delivery's dedupe, as a command's reply is.
+    // reply, claimed before it's posted, as a command's reply is (NIC-1829).
     const body = `${unlinkedThreadReply(job.repo, job.prNumber)}\n\n${REPLY_MARKER}`;
     if (deps.shadow) {
       deps.log("shadow: unlinked thread reply not posted", {
@@ -1810,8 +1858,7 @@ async function recordReply(
       });
       return { action: "unlinked", replied: false };
     }
-    await github.reply(kind, job.repo, job.prNumber, job.commentId, body);
-    return { action: "unlinked", replied: true };
+    return { action: "unlinked", replied: await replyOnce(deps, github, job, kind, body) };
   }
   if (finding.status !== "open" && finding.status !== "outdated") {
     return { action: "ignored", reason: `the finding is ${finding.status}` };
