@@ -25,7 +25,7 @@ The coworker uses no Slack app-level token (`xapp-`) and holds no plan credentia
 Three credentials are not in the chat secret:
 
 - **Bedrock.** With `coworker.model.provider` set to `bedrock`, the worker calls the model through its IAM role. There is no key to revoke. To cut it off, set the provider to `anthropic` or turn the coworker off.
-- **The database password.** RDS generated it, in its own Secrets Manager secret. The coworker's functions read it, and so can anyone in the account allowed `secretsmanager:GetSecretValue` on it. The database has no public address. Replace it when such a person leaves: see [The database password](#the-database-password).
+- **The database password.** Secrets Manager generated it when the stack created the database, and keeps it in the database's own secret. The coworker's functions read it, and so can anyone in the account allowed `secretsmanager:GetSecretValue` on it. The database has no public address. Replace it when such a person leaves: see [The database password](#the-database-password).
 - **People's sign-ins to custom sources.** They live in the coworker's database, each encrypted with the grant key: a secret the stack generates, described "LGTMoose coworker: the key that seals people's sign-ins to custom sources". The coworker's registration at each source is stored the same way. To stop the coworker using every stored sign-in at once, put a new value of 64 random letters and digits in the grant key secret in step 3, as you do for the chat secret. Every stored sign-in and registration then fails to open: the coworker registers again, and each person connects again with `/coworker connect`. A new key doesn't end the tokens at the sources, and the coworker can't revoke them afterwards: a leaked token works until it expires or the person removes the coworker's access in the source's own settings.
 
 The tool gateway's run tokens live in the coworker's database. Each expires with its turn, so there is nothing to revoke.
@@ -94,7 +94,7 @@ If a check fails, pause again and compare each value in the secret with its sour
 
 ## The database password
 
-To replace it, set a new password on the RDS instance, then write it into the database secret. Run the commands with the deploy's AWS profile and region, as in [step 2](#2-find-the-secret-and-the-functions); an error means stop. This also needs `cloudformation:ListStackResources`, `cloudformation:DescribeStacks`, `rds:DescribeDBInstances`, `rds:ModifyDBInstance` and `secretsmanager:DescribeSecret`.
+To replace it, set a new password on the RDS instance, then write it into the database secret. Pause the coworker first, as in [step 1](#1-pause-the-coworker), and when you're done do the checks in [step 5](#5-check-and-resume), which end by resuming it. Run the commands with the deploy's AWS profile and region, as in [step 2](#2-find-the-secret-and-the-functions); an error means stop. This also needs `cloudformation:ListStackResources`, `cloudformation:DescribeStacks`, `rds:DescribeDBInstances`, `rds:ModifyDBInstance` and `secretsmanager:DescribeSecret`. Steps 2 and 3 use the RDS and Secrets Manager consoles, which can need more read permissions than these to show their pages.
 
 1. Check that the coworker's stack isn't changing. This must print a status ending in `_COMPLETE`; if it ends in `_IN_PROGRESS`, wait and run it again, and for any other status stop and get help:
 
@@ -117,3 +117,5 @@ To replace it, set a new password on the RDS instance, then write it into the da
 2. In the RDS console, modify `<instance>` and set a new master password. Apply it immediately.
 3. In Secrets Manager, open the secret with exactly that ARN, not one with a similar name, and change `password` to the new one. Leave the other keys as they are.
 4. Do [Make every function read the new secret](#4-make-every-function-read-the-new-secret) for every function that [step 2](#2-find-the-secret-and-the-functions) lists. Until then, a warm container can't open new connections.
+
+This replaces only the password of the database the stack holds. A failed restore can leave another database outside the stack, with its own password in its own secret, and this section doesn't change it. To find and delete one, see the restore runbook's [step 4](coworker-restore.md#4-let-cloudformation-delete-the-current-database).
