@@ -213,6 +213,7 @@ describe("parseDeployConfig", () => {
         sources: [],
         allowedTools: [],
         linkHosts: [],
+        databaseMaxStorageGiB: 50,
       },
     });
   });

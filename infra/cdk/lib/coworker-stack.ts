@@ -293,7 +293,8 @@ export class CoworkerStack extends Stack {
       securityGroups: [databaseSecurityGroup],
       instanceType: InstanceType.of(InstanceClass.T4G, InstanceSize.MICRO),
       allocatedStorage: 20,
-      maxAllocatedStorage: 50,
+      // A restored snapshot's size can be near the maximum, which RDS needs 10% above it (NIC-1797).
+      maxAllocatedStorage: props.config.databaseMaxStorageGiB,
       storageType: StorageType.GP3,
       multiAz: false,
       publiclyAccessible: false,
@@ -312,11 +313,13 @@ export class CoworkerStack extends Stack {
     // and then deletes the current one, keeping a final snapshot of it. The snapshot holds the
     // database name and its encryption; the new secret's password replaces the one it holds.
     const snapshot = props.config.restoreFromSnapshot;
-    // The functions don't use the snapshot, and Lambda caps a function's environment at 4 KB.
+    // The functions don't use the snapshot or the storage maximum, and Lambda caps a function's
+    // environment at 4 KB.
     const functionConfig = JSON.stringify({
       ...props.config,
       restoreFromSnapshot: undefined,
       replaceRestoredDatabase: undefined,
+      databaseMaxStorageGiB: undefined,
     });
     this.database =
       snapshot === undefined

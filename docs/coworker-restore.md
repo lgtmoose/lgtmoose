@@ -56,7 +56,13 @@ aws rds wait db-snapshot-available --db-snapshot-identifier coworker-restore-<da
 
 The wait gives up after about 30 minutes; if it does, run it again until it returns. Don't go on while the copy's `Status` isn't `available`.
 
-The new database takes its storage size from the snapshot you restore, and grows on its own up to 50 GiB, as the current one does. A snapshot near or past 50 GiB can fail the deploy, which rolls back, and the current database stays.
+The new database takes its storage size from the snapshot you restore, and grows on its own up to `coworker.databaseMaxStorageGiB`, 50 GiB unless you set it. RDS needs that maximum at least 10% above the snapshot's size, or the deploy fails and rolls back, and the current database stays. Read the snapshot's size, in GiB:
+
+```bash
+aws rds describe-db-snapshots --db-snapshot-identifier coworker-restore-<date>-<time> --query "DBSnapshots[0].AllocatedStorage"
+```
+
+If it is more than 45, set `coworker.databaseMaxStorageGiB` to at least that size times 1.1, rounded up, in the same deploy as the restore.
 
 To restore a time between two backups, make a snapshot at that time:
 
