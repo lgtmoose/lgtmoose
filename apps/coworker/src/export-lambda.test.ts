@@ -269,7 +269,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       filename: "coworker-person-U0ANA.json",
     });
     // Nothing is deleted by an export.
-    expect(statements.map((s) => s.text).join("\n")).not.toMatch(/delete|update/);
+    expect(statements.map((s) => s.text).join("\n")).not.toMatch(/\b(delete|update)\b/);
     // The log names the ids and counts, never the data.
     expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("ana@example.com");
   });
@@ -299,6 +299,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           toolCallsDeleted: 0,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
+          sourceSignInsDeleted: 0,
         }),
       },
     });
@@ -340,6 +341,7 @@ describe("a person's export and forget (NIC-1698)", () => {
             toolCallsDeleted: 0,
             spendRowsBlanked: 2,
             privacyNoticeDeleted: true,
+            sourceSignInsDeleted: 0,
           },
           "unknown",
         ),
@@ -363,6 +365,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           toolCallsDeleted: 0,
           spendRowsBlanked: 2,
           privacyNoticeDeleted: true,
+          sourceSignInsDeleted: 0,
         },
         "not-visible",
       ),
@@ -381,6 +384,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           toolCallsDeleted: 0,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
+          sourceSignInsDeleted: 0,
         },
         "not-visible",
       ),
@@ -405,6 +409,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       toolCallsDeleted: 1,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
+      sourceSignInsDeleted: 0,
     };
     const text = forgetText("U0GONE", kept, "not-visible");
     expect(text).toContain("I've forgotten user id U0GONE:");
@@ -521,6 +526,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       toolCallsDeleted: 1,
       spendRowsBlanked: 2,
       privacyNoticeDeleted: true,
+      sourceSignInsDeleted: 0,
     });
     expect(text).toContain("there's no people-list entry under the email Slack shows");
     expect(
@@ -531,6 +537,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           toolCallsDeleted: 0,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
+          sourceSignInsDeleted: 0,
         },
         "no-email",
       ),
@@ -545,6 +552,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           toolCallsDeleted: 1,
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
+          sourceSignInsDeleted: 0,
         },
         "unknown",
       ),
@@ -555,6 +563,27 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(text).toContain("on 2 spend rows");
     expect(text).toContain(
       "Backups can keep the old rows for up to about 8 days, and a database restore can keep copies longer (see “What the coworker keeps” in the LGTMoose docs).",
+    );
+  });
+
+  it("says when forget deleted sign-ins to custom sources, and only then (NIC-1871)", () => {
+    const nothing = {
+      personRemoved: false,
+      toolCallsDeleted: 0,
+      spendRowsBlanked: 0,
+      privacyNoticeDeleted: false,
+      sourceSignInsDeleted: 0,
+    };
+    const line =
+      "• deleted their sign-ins to 2 custom sources. The sources aren't told: they can remove my access in each source's own settings.";
+    expect(forgetText("U0ANA", { ...nothing, sourceSignInsDeleted: 2 })).toContain(line);
+    expect(forgetText("U0ANA", nothing)).not.toContain("sign-ins");
+    // A user Slack doesn't know whose only rows were sign-ins: something changed.
+    const unknown = forgetText("U0GONE", { ...nothing, sourceSignInsDeleted: 1 }, "unknown");
+    expect(unknown).toContain("I've forgotten user id U0GONE:");
+    expect(unknown).toContain("• deleted their sign-ins to 1 custom source.");
+    expect(forgetText("U0GONE", nothing, "unknown")).toContain(
+      "I found no tool calls, spend rows, privacy notice or source sign-ins under it, so nothing changed",
     );
   });
 });

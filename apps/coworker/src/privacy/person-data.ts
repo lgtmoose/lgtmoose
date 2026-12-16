@@ -35,6 +35,11 @@ export interface PersonRecord {
   readonly pause: { readonly pausedAt: string } | null;
   /** When the privacy notice was claimed for them (NIC-1697). */
   readonly privacyNotice: { readonly claimedAt: string } | null;
+  /**
+   * The custom sources they signed in to (NIC-1871): each source's name and when its sign-in was
+   * last stored, by connecting or a refresh. Never the tokens.
+   */
+  readonly sourceSignIns: readonly { readonly source: string; readonly updatedAt: string }[];
 }
 
 /** What `/coworker forget` changed (NIC-1698). */
@@ -45,6 +50,8 @@ export interface ForgetResult {
   /** Spend rows whose user id was blanked; their cost and channel stay. */
   readonly spendRowsBlanked: number;
   readonly privacyNoticeDeleted: boolean;
+  /** Their sign-ins to custom sources deleted here (NIC-1871). The sources aren't told. */
+  readonly sourceSignInsDeleted: number;
 }
 
 export interface PersonData {
@@ -55,7 +62,8 @@ export interface PersonData {
   collect(userId: string, email: string | undefined): Promise<PersonRecord>;
   /**
    * Deletes what `collect` finds, in one transaction: their people-list entry, their tool calls,
-   * and their privacy notice row, and blanks the user id on their spend rows. Channel switches and
+   * their privacy notice row and their sign-ins to custom sources, and blanks the user id on their
+   * spend rows. Channel switches and
    * the pause, which record an admin's action, stay.
    */
   forget(userId: string, email: string | undefined): Promise<ForgetResult>;
@@ -79,7 +87,7 @@ export function createPersonData(pool: pg.Pool): PersonData {
     async collect(userId, email) {
       const person = await personRow(pool, email);
       const ids = await personIds(pool, userId, person?.id);
-      const [calls, spend, channels, pause, notice] = await Promise.all([
+      const [calls, spend, channels, pause, notice, signIns] = await Promise.all([
         pool.query<{
           at: Date;
           tool: string;
@@ -115,6 +123,11 @@ export function createPersonData(pool: pg.Pool): PersonData {
           "select claimed_at from coworker_privacy_notices where user_id = $1",
           [userId],
         ),
+        pool.query<{ source: string; updated_at: Date }>(
+          `select source, updated_at from coworker_source_grants
+           where person_id::text = any($1::text[]) order by source, person_id`,
+          [ids],
+        ),
       ]);
       const paused = pause.rows[0];
       const claimed = notice.rows[0];
@@ -142,6 +155,10 @@ export function createPersonData(pool: pg.Pool): PersonData {
         pause: paused === undefined ? null : { pausedAt: paused.paused_at.toISOString() },
         privacyNotice:
           claimed === undefined ? null : { claimedAt: claimed.claimed_at.toISOString() },
+        sourceSignIns: signIns.rows.map((row) => ({
+          source: row.source,
+          updatedAt: row.updated_at.toISOString(),
+        })),
       };
     },
 
@@ -163,6 +180,12 @@ export function createPersonData(pool: pg.Pool): PersonData {
           "delete from coworker_privacy_notices where user_id = $1",
           [userId],
         );
+        // Deleted here, not only by the people-list entry's cascade, so a sign-in under a person id
+        // found only through run records goes too, and the admin is told how many.
+        const signIns = await client.query(
+          "delete from coworker_source_grants where person_id::text = any($1::text[])",
+          [ids],
+        );
         const removed =
           person === undefined
             ? undefined
@@ -173,6 +196,7 @@ export function createPersonData(pool: pg.Pool): PersonData {
           toolCallsDeleted: calls.rowCount ?? 0,
           spendRowsBlanked: spend.rowCount ?? 0,
           privacyNoticeDeleted: notice.rowCount === 1,
+          sourceSignInsDeleted: signIns.rowCount ?? 0,
         };
       } catch (error) {
         await client.query("rollback").catch(() => undefined);

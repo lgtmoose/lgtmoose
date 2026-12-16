@@ -337,13 +337,16 @@ export function forgetText(
       "• there's no people-list entry under the email Slack shows for them now: if they have one under another email, remove it on the admin page;";
   }
   const matched =
-    result.toolCallsDeleted > 0 || result.spendRowsBlanked > 0 || result.privacyNoticeDeleted;
+    result.toolCallsDeleted > 0 ||
+    result.spendRowsBlanked > 0 ||
+    result.privacyNoticeDeleted ||
+    result.sourceSignInsDeleted > 0;
   if (lookup === "not-visible" && !matched) {
-    return `Slack won't show me the user ${subject}, and I found no tool calls, spend rows or privacy notice under the id, so nothing changed: they may never have used me, or an earlier forget deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches or a pause: if this id made any, they still name it.`;
+    return `Slack won't show me the user ${subject}, and I found no tool calls, spend rows, privacy notice or source sign-ins under the id, so nothing changed: they may never have used me, or an earlier forget deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches or a pause: if this id made any, they still name it.`;
   }
   if (lookup === "unknown") {
     if (!matched) {
-      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows or privacy notice under it, so nothing changed: check the id, or an earlier forget already deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches or a pause: if this id made any, they still name it.`;
+      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows, privacy notice or source sign-ins under it, so nothing changed: check the id, or an earlier forget already deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches or a pause: if this id made any, they still name it.`;
     }
   }
   return [
@@ -355,6 +358,12 @@ export function forgetText(
     result.privacyNoticeDeleted
       ? "• deleted the record of their privacy notice."
       : "• they had no privacy notice record.",
+    // Only deploys with custom sources have sign-ins, so the line is left out when none went.
+    ...(result.sourceSignInsDeleted > 0
+      ? [
+          `• deleted their sign-ins to ${plural(result.sourceSignInsDeleted, "custom source")}. The sources aren't told: they can remove my access in each source's own settings.`,
+        ]
+      : []),
     byIdAlone
       ? "If this id turned me on in channels or paused me, those records still name it."
       : "Channels they turned me on in, and a pause they made, still name them.",
