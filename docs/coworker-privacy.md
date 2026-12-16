@@ -35,6 +35,7 @@ In its database:
 | The turn queue     | Slack ids of the asker, the channel, the thread and the message                                  | About a week from the question, once the turn has ended                                   |
 | Channel switches   | Who turned the coworker on in a channel, and who paused it everywhere                            | While it is on in that channel, and while it is paused                                    |
 | Privacy notices    | Their Slack user and workspace ids, and when the notice was claimed for them, just before the DM | While the database exists, so the notice goes out once                                    |
+| Source sign-ins    | For each custom source they connected, its tokens, encrypted with the grant key                  | Until they run `/coworker disconnect`, or their people-list entry is removed              |
 
 A daily job deletes and blanks rows as they age.
 
@@ -51,12 +52,14 @@ An admin (`coworker.admins`) answers a person's request with two commands. Slack
   - their tool calls in the audit log;
   - the spend rows that name them;
   - the channels they turned the coworker on in, and a pause they made;
-  - when their privacy notice was sent.
+  - when their privacy notice was sent;
+  - the custom sources they connected, and when each sign-in was last stored. Never the tokens.
 - **`/coworker forget @person`** first says what it deletes. Run it again as `/coworker forget @person confirm` to go ahead. In one transaction it:
   - removes them from the people list, so the coworker stops answering them until an admin adds them again;
   - deletes their tool calls from the audit log;
   - blanks their user id on spend rows (the cost and channel stay in the totals);
-  - deletes the record of their privacy notice.
+  - deletes the record of their privacy notice;
+  - deletes their sign-ins to custom sources. The sources aren't told, so the coworker may still be listed in each source's own settings, where the person can remove it.
 
   The admin gets a DM saying what changed. Afterwards, for a person Slack shows with a confirmed email, an export finds nothing left about them, except channel switches and a pause they made as an admin, which record that admin action while it stands.
 

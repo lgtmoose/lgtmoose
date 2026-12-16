@@ -34,7 +34,10 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     await dropTestDatabase(adminUrl ?? "", database);
   });
 
-  /** A person with a run, two tool calls, a spend row, and a notice; and Ben, who has the same. */
+  /**
+   * A person with a run, two tool calls, a spend row, a notice, and sign-ins to two custom
+   * sources; and Ben, who has the same.
+   */
   async function seed(userId: string, email: string) {
     const person = await createPersonStore(pool).add({ email, name: userId });
     const { rows } = await pool.query<{ run_id: string }>(
@@ -71,6 +74,13 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       "insert into coworker_privacy_notices (platform, workspace_id, user_id) values ('slack', 'T1', $1)",
       [userId],
     );
+    // The sealed bytes are never opened by an export or a forget.
+    for (const source of ["wiki", "crm"]) {
+      await pool.query(
+        "insert into coworker_source_grants (person_id, source, sealed) values ($1, $2, '\\x00')",
+        [person.id, source],
+      );
+    }
     return person;
   }
 
@@ -94,6 +104,11 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     expect(before.channelsTurnedOn).toEqual([]);
     expect(before.pause).toBeNull();
     expect(before.privacyNotice?.claimedAt).toEqual(expect.any(String));
+    expect(before.sourceSignIns).toEqual([
+      { source: "crm", updatedAt: expect.any(String) },
+      { source: "wiki", updatedAt: expect.any(String) },
+    ]);
+    expect(JSON.stringify(before)).not.toContain("sealed");
 
     // Without an email, the people-list entry isn't found, but the rest is.
     const noEmail = await data.collect("U0ANA", undefined);
@@ -105,6 +120,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       toolCallsDeleted: 3,
       spendRowsBlanked: 1,
       privacyNoticeDeleted: true,
+      sourceSignInsDeleted: 2,
     });
     const after = await data.collect("U0ANA", "ana@example.com");
     expect(after).toEqual({
@@ -115,6 +131,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       channelsTurnedOn: [],
       pause: null,
       privacyNotice: null,
+      sourceSignIns: [],
     });
     // The cost stays in the totals, with no user id.
     const spend = await pool.query("select user_id, cost_usd from coworker_spend order by id");
@@ -128,6 +145,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     expect(ben.person?.email).toBe("ben@example.com");
     expect(ben.toolCalls).toHaveLength(3);
     expect(ben.privacyNotice).not.toBeNull();
+    expect(ben.sourceSignIns).toHaveLength(2);
 
     // A second forget finds nothing to change.
     await expect(data.forget("U0ANA", "ana@example.com")).resolves.toEqual({
@@ -135,7 +153,19 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       toolCallsDeleted: 0,
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
+      sourceSignInsDeleted: 0,
     });
+  });
+
+  it("forgets the sign-ins of a person found only through their run records (NIC-1871)", async () => {
+    const data = createPersonData(pool);
+    await seed("U0DAN", "dan@example.com");
+    expect((await data.collect("U0DAN", undefined)).sourceSignIns).toHaveLength(2);
+    await expect(data.forget("U0DAN", undefined)).resolves.toMatchObject({
+      personRemoved: false,
+      sourceSignInsDeleted: 2,
+    });
+    expect((await data.collect("U0DAN", "dan@example.com")).sourceSignIns).toEqual([]);
   });
 
   it("lists an admin's channel switches and pause, which forget leaves", async () => {
@@ -172,5 +202,6 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     expect(record.toolCalls).toHaveLength(3);
     expect(record.spend).toHaveLength(1);
     expect(record.privacyNotice).not.toBeNull();
+    expect(record.sourceSignIns).toHaveLength(2);
   });
 });
