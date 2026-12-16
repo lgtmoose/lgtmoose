@@ -159,6 +159,8 @@ export interface VerifyRunRow {
   repo: string;
   prNumber: number;
   headSha: string;
+  /** The app in `verify.apps` the run is for (NIC-1873); "" for a single-app block. */
+  app: string;
   setup: VerifyRunSetup;
   status: "queued" | "running" | "passed" | "failed" | "blocked";
   /** `verify.blocking` at the base when the run was accepted: its findings block the merge. */

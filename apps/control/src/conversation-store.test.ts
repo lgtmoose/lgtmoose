@@ -553,6 +553,7 @@ describe("drizzleConversationStore", () => {
       requestedBy: "maint",
       requestKey: "900",
       environment: "staging",
+      app: "",
       setup: {
         image: "node24",
         start: { commands: ["pnpm dev"] },
@@ -582,5 +583,40 @@ describe("drizzleConversationStore", () => {
       environment: "staging",
       setup: run.setup,
     });
+    expect(rows.map((row) => row.app)).toEqual(["", ""]);
+  });
+
+  it("records a run per app for one request, each once (NIC-1873)", async () => {
+    const run = {
+      repo: "acme/apps",
+      prNumber: 8,
+      headSha: "h".repeat(40),
+      baseRef: "main",
+      configSha: "b".repeat(40),
+      requestedBy: "maint",
+      requestKey: "901",
+      environment: "staging",
+      app: "web",
+      setup: {
+        image: "node24",
+        start: { commands: ["pnpm dev"] },
+        ready: { port: 3000 },
+        readyTimeoutMinutes: 10,
+        environment: "staging",
+        hosts: [],
+      },
+      blocking: false,
+      status: "queued" as const,
+    };
+    const web = await store.recordVerifyRun?.(run);
+    const api = await store.recordVerifyRun?.({ ...run, app: "api" });
+    const single = await store.recordVerifyRun?.({ ...run, app: "" });
+    expect(new Set([web, api, single]).size).toBe(3);
+    // A redelivery records nothing new for any of them.
+    expect(await store.recordVerifyRun?.(run)).toBe(web);
+    expect(await store.recordVerifyRun?.({ ...run, app: "api" })).toBe(api);
+    expect(await store.recordVerifyRun?.({ ...run, app: "" })).toBe(single);
+    const rows = await db.select().from(verifyRuns).where(eq(verifyRuns.prNumber, 8));
+    expect(rows.map((row) => row.app).sort()).toEqual(["", "api", "web"]);
   });
 });
