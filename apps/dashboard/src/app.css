@@ -2609,6 +2609,7 @@ td .badge {
   font: 500 12.5px/18px var(--font-mono);
 }
 
+.verify-env-other,
 .verify-env-form__replace {
   margin: 0;
   max-width: 64ch;

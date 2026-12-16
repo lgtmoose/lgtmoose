@@ -112,7 +112,7 @@ describe("verify environments", () => {
 
     expect(await screen.findByRole("status")).toHaveProperty(
       "textContent",
-      "Saved staging: restored from its removal.",
+      "Saved staging in acme/web: restored from its removal.",
     );
     expect(sent).toEqual([
       {
@@ -204,7 +204,7 @@ describe("verify environments", () => {
     type("Variable 1 name", "A");
     type("Variable 1 value", "one");
     fireEvent.click(within(form()).getByRole("button", { name: "Save environment" }));
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Replace staging?"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Replace staging in acme/web?"));
     expect(sent).toEqual([]);
   });
 
@@ -225,7 +225,7 @@ describe("verify environments", () => {
     confirm.mockReturnValueOnce(true);
     fireEvent.click(screen.getByRole("button", { name: "Remove staging" }));
     expect((await screen.findByRole("status")).textContent).toBe(
-      "Removed staging. It's deleted after 7 days; saving staging again before then restores it, with the values you enter.",
+      "Removed staging from acme/web. It's deleted after 7 days; saving staging again before then restores it, with the values you enter.",
     );
     expect(sent).toEqual([{ method: "DELETE", path: ITEM, body: undefined }]);
     expect(screen.queryByRole("table")).toBeNull();
@@ -253,6 +253,39 @@ describe("verify environments", () => {
     expect(screen.queryByRole("form", { name: "Save a verify environment" })).toBeNull();
     expect(screen.queryByRole("table")).toBeNull();
     expect(document.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  it("names the repository the form writes to", () => {
+    section();
+    expect(within(form()).getByRole("heading").textContent).toBe(
+      "Add or replace an environment in acme/web",
+    );
+  });
+
+  it("changes nothing while the field names a repository that isn't shown yet", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const sent = stubApi({});
+    section();
+    type("Environment", "staging");
+    type("Variable 1 name", "A");
+    type("Variable 1 value", "one");
+    type("Repository", "acme/api");
+    expect(document.body.textContent).toContain(
+      "These are acme/web's environments. Press Show to load acme/api's",
+    );
+    const save = within(form()).getByRole("button", { name: "Save environment" });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Variable 1 value") as HTMLInputElement).disabled).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "Remove staging" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.submit(form());
+    expect(confirm).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+    // Back to the shown repository, in another case: the form works again, as typed.
+    type("Repository", "Acme/Web");
+    expect((save as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByLabelText("Variable 1 value") as HTMLInputElement).value).toBe("one");
   });
 
   it("shows another repository's environments, dropping what was typed for the first", async () => {

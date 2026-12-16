@@ -129,11 +129,15 @@ function payloadOf(
  * a pasted `.env` file. Once a save succeeds every field is emptied, values first.
  */
 function SaveEnvironmentForm({
+  repo,
   existing,
   busy,
   onSave,
 }: {
+  /** The repository it writes to, named in its heading and its confirm. */
+  repo: string;
   existing: readonly string[];
+  /** While true, nothing can be changed or sent. */
   busy: boolean;
   onSave: (environment: string, payload: Record<string, unknown>) => Promise<boolean>;
 }): ReactNode {
@@ -147,6 +151,7 @@ function SaveEnvironmentForm({
     setRows((now) => now.map((each, at) => (at === index ? row : each)));
 
   const submit = async (): Promise<void> => {
+    if (busy) return;
     const name = environment.trim();
     if (!VERIFY_ENVIRONMENT_NAME.test(name)) {
       setProblem(
@@ -162,7 +167,7 @@ function SaveEnvironmentForm({
     if (
       existing.includes(name) &&
       !window.confirm(
-        `Replace ${name}? It will hold only the variables entered here: any others it has now are removed.`,
+        `Replace ${name} in ${repo}? It will hold only the variables entered here: any others it has now are removed.`,
       )
     ) {
       return;
@@ -185,7 +190,7 @@ function SaveEnvironmentForm({
         void submit();
       }}
     >
-      <h3 className="subgroup">Create or replace an environment</h3>
+      <h3 className="subgroup">Add or replace an environment in {repo}</h3>
       <p role="note" className="callout callout--warning verify-env-form__replace">
         Saving replaces the whole environment: any variable you don&apos;t enter here is removed.
         Values are never shown again, so to change one, enter all of them.
@@ -335,13 +340,20 @@ function Names({ environment }: { environment: VerifyEnvironment }): ReactNode {
 function EnvironmentsPanel({
   repo,
   initial,
+  other,
 }: {
   repo: string;
   initial: readonly VerifyEnvironment[];
+  /**
+   * Another repository typed in the Repository field but not yet shown: nothing can be changed
+   * until it is, so nothing typed for one repository is sent to another.
+   */
+  other: string | undefined;
 }): ReactNode {
   const { reload } = usePage();
   const [environments, setEnvironments] = useState<VerifyEnvironment[]>([...initial]);
-  const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState(false);
+  const busy = sending || other !== undefined;
   const [notice, setNotice] = useState<Notice>();
 
   /** Sends one change; its answer's body when the API took it, else undefined. */
@@ -350,7 +362,7 @@ function EnvironmentsPanel({
     environment: string,
     payload?: Record<string, unknown>,
   ): Promise<Record<string, unknown> | undefined> => {
-    setBusy(true);
+    setSending(true);
     setNotice(undefined);
     try {
       const { status, body } = await send(method, itemPath(repo, environment), payload);
@@ -367,7 +379,7 @@ function EnvironmentsPanel({
       setNotice({ ok: false, text: errorText(error) });
       return undefined;
     } finally {
-      setBusy(false);
+      setSending(false);
     }
   };
 
@@ -390,7 +402,7 @@ function EnvironmentsPanel({
     const outcome = typeof body.outcome === "string" ? OUTCOMES[body.outcome] : undefined;
     setNotice({
       ok: true,
-      text: `Saved ${environment}${outcome === undefined ? "" : `: ${outcome}`}.`,
+      text: `Saved ${environment} in ${repo}${outcome === undefined ? "" : `: ${outcome}`}.`,
     });
     return true;
   };
@@ -412,12 +424,18 @@ function EnvironmentsPanel({
       text:
         body.status === "already-scheduled"
           ? `${environment} was already removed; its earlier schedule still applies.`
-          : `Removed ${environment}. It's deleted after ${days} days; saving ${environment} again before then restores it, with the values you enter.`,
+          : `Removed ${environment} from ${repo}. It's deleted after ${days} days; saving ${environment} again before then restores it, with the values you enter.`,
     });
   };
 
   return (
     <>
+      {other === undefined ? undefined : (
+        <p role="note" className="callout callout--warning verify-env-other">
+          These are {repo}&apos;s environments. Press Show to load {other}&apos;s; what&apos;s typed
+          in the form below is then cleared.
+        </p>
+      )}
       {environments.length === 0 ? (
         <p className="muted">{repo} has no verify environments yet.</p>
       ) : (
@@ -441,6 +459,7 @@ function EnvironmentsPanel({
       )}
       <NoticeLine notice={notice} />
       <SaveEnvironmentForm
+        repo={repo}
         existing={environments.map((each) => each.environment)}
         busy={busy}
         onSave={save}
@@ -487,7 +506,16 @@ export function VerifyEnvironmentsSection({
     );
   } else {
     // A new panel per repository, so nothing typed for one is saved to another.
-    body = <EnvironmentsPanel key={view.repo} repo={view.repo} initial={view.environments} />;
+    // The API answers with the repository lowercased.
+    const typed = repo.trim().toLowerCase();
+    body = (
+      <EnvironmentsPanel
+        key={view.repo}
+        repo={view.repo}
+        initial={view.environments}
+        other={typed === view.repo ? undefined : repo.trim()}
+      />
+    );
   }
 
   return (
