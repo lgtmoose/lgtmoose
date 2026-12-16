@@ -483,6 +483,66 @@ describe("drizzleConversationStore", () => {
     expect(row).toMatchObject({ handleHintClaimant: "500", handleHintPosted: true });
   });
 
+  it("claims each comment's reply once, keeping the newest 50 (NIC-1829)", async () => {
+    const claim = (number: number, key: string, repo = "Acme/Shop") => {
+      if (store.claimCommentReply === undefined) throw new Error("no claimCommentReply");
+      return store.claimCommentReply(repo, number, key);
+    };
+    // Two jobs for one comment at once, on a PR the dispatcher hasn't seen: one of them claims it.
+    const both = await Promise.all([
+      claim(91, "comment:500"),
+      claim(91, "comment:500", "acme/shop"),
+    ]);
+    expect(both.filter(Boolean)).toHaveLength(1);
+    expect(await claim(91, "comment:500")).toBe(false);
+    // Another comment, the same ID of the other kind, or another PR: each its own.
+    expect(await claim(91, "comment:501")).toBe(true);
+    expect(await claim(91, "review_comment:500")).toBe(true);
+    expect(await claim(92, "comment:500")).toBe(true);
+    // A PR the dispatcher already tracks keeps its event time and its hint.
+    await dispatch.advance("Acme/Shop", 93, T1, false);
+    expect(await store.claimHandleHint?.("Acme/Shop", 93, "1")).toBe("claimed");
+    expect(await claim(93, "comment:1")).toBe(true);
+    const [row] = await db
+      .select()
+      .from(pullRequestDispatches)
+      .where(eq(pullRequestDispatches.number, 93));
+    expect(row?.lastEventAt.toISOString()).toBe(T1.toISOString());
+    expect(row?.handleHintClaimant).toBe("1");
+    // Past 50 claims on one PR, the oldest is dropped; the newest still hold.
+    for (let id = 2; id <= 51; id += 1) expect(await claim(93, `comment:${id}`)).toBe(true);
+    const [full] = await db
+      .select()
+      .from(pullRequestDispatches)
+      .where(eq(pullRequestDispatches.number, 93));
+    expect(full?.repliedComments).toHaveLength(50);
+    expect(full?.repliedComments?.[0]).toBe("comment:2");
+    expect(await claim(93, "comment:51")).toBe(false);
+    expect(await claim(93, "comment:1")).toBe(true);
+  });
+
+  it("gives back only the released comment's reply claim (NIC-1829)", async () => {
+    const claim = (key: string) => {
+      if (store.claimCommentReply === undefined) throw new Error("no claimCommentReply");
+      return store.claimCommentReply("Acme/Shop", 94, key);
+    };
+    expect(await claim("comment:500")).toBe(true);
+    expect(await claim("comment:501")).toBe(true);
+    // The post of 500 failed: its retry may claim it again; 501's claim holds.
+    await store.releaseCommentReply?.("acme/shop", 94, "comment:500");
+    expect(await claim("comment:501")).toBe(false);
+    expect(await claim("comment:500")).toBe(true);
+    expect(await claim("comment:500")).toBe(false);
+    // A PR with no row, or a key it never claimed: nothing to give back.
+    await store.releaseCommentReply?.("Acme/Shop", 95, "comment:1");
+    await store.releaseCommentReply?.("Acme/Shop", 94, "comment:9");
+    const [row] = await db
+      .select()
+      .from(pullRequestDispatches)
+      .where(eq(pullRequestDispatches.number, 94));
+    expect(row?.repliedComments).toEqual(["comment:501", "comment:500"]);
+  });
+
   it("records an accepted verify run once per request, with its environment's name only (NIC-1319)", async () => {
     const run = {
       repo: "Acme/Web",

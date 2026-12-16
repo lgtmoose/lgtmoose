@@ -2663,3 +2663,149 @@ describe("our threads with no finding linked (NIC-1816)", () => {
     expect(f.warnings()).toEqual([]);
   });
 });
+
+describe("each comment's reply posted once (NIC-1829)", () => {
+  /** A store that claims each comment's reply once, as the drizzle store does. */
+  function claiming(f: ReturnType<typeof fakeDeps>) {
+    const claimed: string[] = [];
+    f.deps.store.claimCommentReply = async (repo, number, key) => {
+      const at = `${repo}#${number}#${key}`;
+      if (claimed.includes(at)) return false;
+      claimed.push(at);
+      return true;
+    };
+    return claimed;
+  }
+  const help = () => fakeDeps(from("dev", "@lgtmoose help", { createdAt: "2026-11-15T00:00:03Z" }));
+
+  it("posts no second reply when a job is retried after its reply was posted", async () => {
+    const f = help();
+    const claimed = claiming(f);
+    let writes = 0;
+    // The reply goes out, then moving comments_through fails: the job is retried.
+    f.deps.store.commentsThrough = async () => {
+      writes += 1;
+      if (writes === 1) throw new Error("connection reset");
+    };
+    await expect(handleConversation(f.deps, job())).rejects.toThrow("connection reset");
+    expect(await handleConversation(f.deps, job())).toEqual({
+      action: "commands",
+      commands: ["help"],
+      ok: true,
+      replied: false,
+    });
+    expect(f.replies).toHaveLength(1);
+    expect(claimed).toEqual(["acme/shop#12#comment:500"]);
+    expect(writes).toBe(2);
+    expect(f.logs.map((entry) => entry.message)).toContain("comment reply already claimed");
+  });
+
+  it("posts one reply when the webhook's job and the reconciler's run together", async () => {
+    const f = help();
+    claiming(f);
+    const results = await Promise.all([
+      handleConversation(f.deps, job()),
+      handleConversation(f.deps, job({ deliveryId: "reconcile:acme/shop#comment:500" })),
+    ]);
+    expect(results.map((result) => result.action === "commands" && result.replied)).toEqual([
+      true,
+      false,
+    ]);
+    expect(f.replies).toHaveLength(1);
+  });
+
+  it("claims an issue comment and a review comment with the same ID apart", async () => {
+    const f = help();
+    const claimed = claiming(f);
+    await handleConversation(f.deps, job());
+    await handleConversation(f.deps, job({ kind: "review_comment" }));
+    expect(claimed).toEqual(["acme/shop#12#comment:500", "acme/shop#12#review_comment:500"]);
+    expect(f.replies).toHaveLength(2);
+  });
+
+  it("gives the claim back when the post fails, so the retry posts the reply once", async () => {
+    const f = help();
+    const claimed = claiming(f);
+    f.deps.store.releaseCommentReply = async (repo, number, key) => {
+      const at = claimed.indexOf(`${repo}#${number}#${key}`);
+      if (at >= 0) claimed.splice(at, 1);
+    };
+    const github = f.deps.github.bind(f.deps);
+    let posts = 0;
+    f.deps.github = async (installationId) => {
+      const real = await github(installationId);
+      return {
+        ...real,
+        reply: async (...args: Parameters<typeof real.reply>) => {
+          posts += 1;
+          if (posts === 1) throw new Error("GitHub answered 502");
+          await real.reply(...args);
+        },
+      };
+    };
+    await expect(handleConversation(f.deps, job())).rejects.toThrow("GitHub answered 502");
+    expect(claimed).toEqual([]);
+    expect(await handleConversation(f.deps, job())).toMatchObject({ replied: true });
+    expect(await handleConversation(f.deps, job())).toMatchObject({ replied: false });
+    expect(posts).toBe(2);
+    expect(f.replies).toHaveLength(1);
+  });
+
+  it("still throws the post's error when the claim can't be given back", async () => {
+    const f = help();
+    claiming(f);
+    f.deps.store.releaseCommentReply = async () => {
+      throw new Error("connection reset");
+    };
+    const github = f.deps.github.bind(f.deps);
+    f.deps.github = async (installationId) => ({
+      ...(await github(installationId)),
+      reply: async () => {
+        throw new Error("GitHub answered 502");
+      },
+    });
+    await expect(handleConversation(f.deps, job())).rejects.toThrow("GitHub answered 502");
+    expect(
+      f.logs.find((entry) => entry.message === "comment reply claim not released")?.fields,
+    ).toEqual({ repo: "acme/shop", prNumber: 12, commentId: 500, error: "connection reset" });
+  });
+
+  it("claims nothing in shadow mode or when a command has nothing to say", async () => {
+    const shadow = fakeDeps(from("dev", "@lgtmoose help"), { shadow: true });
+    const quiet = fakeDeps(from("author", "@lgtmoose review"));
+    for (const f of [shadow, quiet]) {
+      const claimed = claiming(f);
+      await handleConversation(f.deps, job());
+      expect(claimed).toEqual([]);
+      expect(f.replies).toEqual([]);
+    }
+  });
+
+  it("answers a reply on our thread with no finding linked once", async () => {
+    const reply = from("dev", "Is this still a problem?", { threadRootId: 900 });
+    const f = fakeDeps(reply);
+    const github = f.deps.github.bind(f.deps);
+    f.deps.github = async (installationId) => ({
+      ...(await github(installationId)),
+      comment: async (_kind, _repo, id) =>
+        id === 900 ? from("lgtmoose[bot]", "Off by one", { authorIsBot: true }) : reply,
+    });
+    f.deps.replies = {
+      add: async () => true,
+      take: async () => [],
+      finish: async () => {},
+      failed: async () => {},
+    };
+    claiming(f);
+    const inThread = job({ kind: "review_comment", commentId: 901 });
+    expect(await handleConversation(f.deps, inThread)).toEqual({
+      action: "unlinked",
+      replied: true,
+    });
+    expect(await handleConversation(f.deps, inThread)).toEqual({
+      action: "unlinked",
+      replied: false,
+    });
+    expect(f.replies).toHaveLength(1);
+  });
+});

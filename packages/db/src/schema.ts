@@ -866,6 +866,13 @@ export const pullRequestDispatches = pgTable(
     handleHintPosted: boolean("handle_hint_posted").notNull().default(false),
     /** Which comment (`<id>`) or review (`review-<id>`) holds the claim: its retry may post it. */
     handleHintClaimant: text("handle_hint_claimant"),
+    /**
+     * The newest 50 comments the App claimed to answer (NIC-1829), as `<kind>:<id>`: a command's
+     * reply, or the answer on a thread with no finding linked. Claimed before the reply is posted,
+     * so a retried job or a second job for the same comment posts none. The 50 are the dedupe
+     * horizon, as `commandDeliveries`' are.
+     */
+    repliedComments: text("replied_comments").array(),
     updatedAt: updatedAt(),
   },
   (t) => [primaryKey({ columns: [t.tenantId, t.repo, t.number] })],
