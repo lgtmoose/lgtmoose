@@ -1,0 +1,133 @@
+import { describe, expect, it } from "vitest";
+
+import { freshGrants, type FreshGrantDeps } from "./fresh.js";
+import { SourceAuthError, type SourceClient } from "./oauth.js";
+import type { Grant } from "./seal.js";
+
+const now = new Date("2026-12-16T12:00:00.000Z");
+const url = new URL("https://crm.example.test/mcp");
+const client = { authorizationServerUrl: "https://auth.crm.example.test" } as SourceClient;
+
+/** Ana's grant, which expires in `minutes`. */
+function grant(token: string, minutes: number, refreshToken = `rt-${token}`): Grant {
+  return {
+    accessToken: token,
+    refreshToken,
+    expiresAt: new Date(now.getTime() + minutes * 60_000).toISOString(),
+  };
+}
+
+function setup(held: Grant | undefined, refresh: FreshGrantDeps["refresh"]) {
+  const store = new Map<string, Grant>(held === undefined ? [] : [["p-ana/crm", held]]);
+  const puts: string[] = [];
+  const refreshes: string[] = [];
+  const deps: FreshGrantDeps = {
+    grants: {
+      get: async (personId, source) => store.get(`${personId}/${source}`),
+      put: async (personId, source, value) => {
+        puts.push(`${personId}/${source} ${value.accessToken}`);
+        store.set(`${personId}/${source}`, value);
+      },
+    },
+    clients: {
+      get: async (source, server) => (source === "crm" && server === url.href ? client : undefined),
+    },
+    servers: new Map([["crm", url]]),
+    refresh: async (source, value, at) => {
+      refreshes.push(value.refreshToken ?? "");
+      return refresh(source, value, at);
+    },
+    now: () => now,
+  };
+  return { store, puts, refreshes, grants: freshGrants(deps) };
+}
+
+describe("freshGrants (NIC-1871)", () => {
+  it("returns a grant that isn't about to expire as it is, refreshing nothing", async () => {
+    const { grants, refreshes } = setup(grant("at-1", 30), async () => grant("at-2", 60));
+    await expect(grants.get("p-ana", "crm")).resolves.toMatchObject({ accessToken: "at-1" });
+    expect(refreshes).toEqual([]);
+  });
+
+  it("refreshes a grant about to expire with the source's client, and stores it", async () => {
+    let usedClient: SourceClient | undefined;
+    const { grants, puts, refreshes } = setup(grant("at-1", 0.5), async (source) => {
+      usedClient = source;
+      return grant("at-2", 60);
+    });
+    await expect(grants.get("p-ana", "crm")).resolves.toMatchObject({ accessToken: "at-2" });
+    expect(usedClient).toBe(client);
+    expect(refreshes).toEqual(["rt-at-1"]);
+    expect(puts).toEqual(["p-ana/crm at-2"]);
+  });
+
+  it("shares one refresh between calls for the same grant at once", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { grants, refreshes } = setup(grant("at-1", -5), async () => {
+      await gate;
+      return grant("at-2", 60);
+    });
+    const both = Promise.all([grants.get("p-ana", "crm"), grants.get("p-ana", "crm")]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release();
+    const [first, second] = await both;
+    expect(first?.accessToken).toBe("at-2");
+    expect(second?.accessToken).toBe("at-2");
+    expect(refreshes).toEqual(["rt-at-1"]);
+  });
+
+  it("counts the person as not connected when the source refuses, deleting nothing", async () => {
+    const { grants, store, puts } = setup(grant("at-1", -5), async () => {
+      throw new SourceAuthError("refused");
+    });
+    await expect(grants.get("p-ana", "crm")).resolves.toBeUndefined();
+    expect(puts).toEqual([]);
+    expect(store.get("p-ana/crm")?.accessToken).toBe("at-1");
+  });
+
+  it("uses the grant another worker refreshed meanwhile", async () => {
+    const setupResult = setup(grant("at-1", -5), async () => {
+      // The other worker's refresh lands first and spends this refresh token.
+      setupResult.store.set("p-ana/crm", grant("at-other", 60));
+      throw new SourceAuthError("refused");
+    });
+    await expect(setupResult.grants.get("p-ana", "crm")).resolves.toMatchObject({
+      accessToken: "at-other",
+    });
+    expect(setupResult.puts).toEqual([]);
+  });
+
+  it("doesn't take a grant that changed but is itself about to expire", async () => {
+    const setupResult = setup(grant("at-1", -5), async () => {
+      setupResult.store.set("p-ana/crm", grant("at-other", -1));
+      throw new SourceAuthError("refused");
+    });
+    await expect(setupResult.grants.get("p-ana", "crm")).resolves.toBeUndefined();
+  });
+
+  it("counts the person as not connected when the source has no client to refresh with", async () => {
+    const { grants, store, refreshes } = setup(undefined, async () => grant("at-2", 60));
+    // Billing isn't a configured server, so no client is stored for it.
+    store.set("p-ana/billing", grant("at-1", -5));
+    await expect(grants.get("p-ana", "billing")).resolves.toBeUndefined();
+    expect(refreshes).toEqual([]);
+  });
+
+  it("passes a failure other than a refusal on", async () => {
+    const { grants } = setup(grant("at-1", -5), async () => {
+      throw new Error("database down");
+    });
+    await expect(grants.get("p-ana", "crm")).rejects.toThrow("database down");
+  });
+
+  it("returns a grant with no refresh token as it is, and a missing one as missing", async () => {
+    const lasting: Grant = { accessToken: "at-1", expiresAt: grant("x", -5).expiresAt };
+    const { grants, refreshes } = setup(lasting, async () => grant("at-2", 60));
+    await expect(grants.get("p-ana", "crm")).resolves.toEqual(lasting);
+    await expect(grants.get("p-ben", "crm")).resolves.toBeUndefined();
+    expect(refreshes).toEqual([]);
+  });
+});

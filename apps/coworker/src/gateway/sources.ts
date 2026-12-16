@@ -102,8 +102,8 @@ export class NotConnectedError extends Error {
  * tools, and a call for them fails before anything reaches the server. A grant is never sent for
  * anyone but its own person. Results are labelled for the asker alone (`askerOnly`).
  *
- * Not covered here: refreshing an expired access token, which the sign-in flow does; until then,
- * the server refuses the expired token and the call fails.
+ * Refreshing is the lookup's job (`freshGrants`): a grant it can't refresh comes back missing, so
+ * the person counts as not connected.
  */
 export function personalSources(
   configs: readonly PersonalSourceConfig[],
