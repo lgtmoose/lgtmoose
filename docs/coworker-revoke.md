@@ -26,7 +26,7 @@ Three credentials are not in the chat secret:
 
 - **Bedrock.** With `coworker.model.provider` set to `bedrock`, the worker calls the model through its IAM role. There is no key to revoke. To cut it off, set the provider to `anthropic` or turn the coworker off.
 - **The database password.** RDS generated it, in its own Secrets Manager secret. The coworker's functions read it, and so can anyone in the account allowed `secretsmanager:GetSecretValue` on it. The database has no public address. Replace it when such a person leaves: see [The database password](#the-database-password).
-- **People's sign-ins to custom sources.** They live in the coworker's database, each encrypted with the grant key: a secret the stack generates, described "LGTMoose coworker: the key that seals people's sign-ins to custom sources". The coworker's registration at each source is stored the same way. To cut off every sign-in at once, put a new value of 64 random letters and digits in the grant key secret in step 3, as you do for the chat secret. Every stored sign-in and registration then fails to open: the coworker registers again, and each person connects again with `/coworker connect`. Each person can also remove the coworker's access in the source's own settings.
+- **People's sign-ins to custom sources.** They live in the coworker's database, each encrypted with the grant key: a secret the stack generates, described "LGTMoose coworker: the key that seals people's sign-ins to custom sources". The coworker's registration at each source is stored the same way. To stop the coworker using every stored sign-in at once, put a new value of 64 random letters and digits in the grant key secret in step 3, as you do for the chat secret. Every stored sign-in and registration then fails to open: the coworker registers again, and each person connects again with `/coworker connect`. A new key doesn't end the tokens at the sources, and the coworker can't revoke them afterwards: a leaked token works until it expires or the person removes the coworker's access in the source's own settings.
 
 The tool gateway's run tokens live in the coworker's database. Each expires with its turn, so there is nothing to revoke.
 
@@ -59,7 +59,7 @@ Revoke each credential at its source first, so a leaked copy stops working, then
 - **Client secret.** On the same page, choose **Regenerate** next to Client Secret, and copy the new one. Everyone signed in to the admin page is signed out: its cookies are keyed from the client secret.
 - **Anthropic API key.** In the Claude Console, under API keys, disable or delete the key, then create a new one in the same workspace.
 - **Each tool token.** Revoke it in the service that issued it, and create a new one with the same access.
-- **The grant key**, if a sign-in to a custom source may have leaked. Store the new value with `put-secret-value`, as below, under the grant key secret's ARN.
+- **People's sign-ins to custom sources**, if one may have leaked. Ask each person who connected a source to remove the coworker's access in that source's own settings: only that ends a leaked token. Then put a new value in the grant key secret, so the coworker stops using the stored copies.
 
 Write the new values into a file outside any repository, with every key the secret had, then store it and delete the file:
 

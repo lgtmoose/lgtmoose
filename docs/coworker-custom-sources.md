@@ -12,7 +12,7 @@ The coworker connects to a custom source only when its MCP server supports all o
 - **MCP's OAuth sign-in.** The coworker finds the authorization server from the MCP server's protected resource metadata, when it publishes it, and reads that authorization server's OAuth or OpenID Connect metadata. Resource metadata that names another server is refused. The sign-in, token and registration endpoints must all be https.
 - **Dynamic client registration.** The coworker registers itself once, as "LGTMoose coworker", and keeps the registration. It asks only for the scopes the resource lists in `scopes_supported`, and none when it lists none.
 - **The authorization code flow with PKCE (S256).**
-- **Refresh tokens**, if sign-ins should last longer than one access token. Without one, the person connects again when the token expires.
+- **Refresh tokens**, if sign-ins should last longer than one access token. Without one, the coworker keeps using the sign-in after its access token expires: the source refuses every call, and the coworker doesn't tell the person. They run `/coworker connect` again to get a new token.
 - **Read-only tools, marked so.** The coworker offers a tool only when the server marks it `readOnlyHint: true` and not `destructiveHint: true`, and it is listed in `coworker.allowedTools`. An unmarked tool is treated as a write and never offered.
 - **Token revocation (optional).** With a `revocation_endpoint` in its OAuth metadata, `/coworker disconnect` ends the sign-in at the source too. The coworker reads it only from the OAuth authorization server metadata, not from OpenID Connect discovery.
 
@@ -67,7 +67,7 @@ A deactivated Slack account is refused before the coworker reads anything, so it
 
 - **Each person's sign-in to each source**: their access token, refresh token and expiry, in the coworker's database. Each is encrypted with the grant key and bound to the person, the source's name and the source's URL.
 - **The coworker's registration at each source**: its client id, and a client secret if the source gave one, encrypted the same way and bound to the source's name and URL.
-- **The grant key**: a secret the stack generates, described "LGTMoose coworker: the key that seals people's sign-ins to custom sources". Only the worker and the chat endpoint can read it. No one needs to set or read it.
+- **The grant key**: a secret the stack generates, described "LGTMoose coworker: the key that seals people's sign-ins to custom sources". Of the coworker's functions, only the worker and the chat endpoint read it. Anyone in the AWS account allowed `secretsmanager:GetSecretValue` on it can read it too. No one needs to set or read it.
 
 A sign-in is refreshed shortly before its access token expires. When the source refuses the refresh, the person counts as not connected until they connect again.
 
@@ -75,4 +75,4 @@ A sign-in is refreshed shortly before its access token expires. When the source 
 
 - **Pointing a source's `url` at another server** makes everyone connect it again. A sign-in opens only for the URL it was made for, so a token issued by one server is never sent to another. The old sign-ins stay stored, unused, until the person disconnects, connects again or is forgotten. The old server isn't asked to revoke them.
 - **Removing a source** from `coworker.sources` stops every read of it at the next deploy. The stored sign-ins stay until each person disconnects or is forgotten.
-- **A new grant key**, as when the stack is built again, makes every stored sign-in and registration fail to open. The coworker registers again, and each person connects again. To cut off every custom source sign-in at once, put a new value of 64 random letters and digits in the grant key secret, then make the functions read it: see [Revoking the coworker's credentials](coworker-revoke.md#4-make-every-function-read-the-new-secret).
+- **A new grant key**, as when the stack is built again, makes every stored sign-in and registration fail to open. The coworker registers again, and each person connects again. To stop the coworker using every stored sign-in at once, put a new value of 64 random letters and digits in the grant key secret, then make the functions read it: see [Revoking the coworker's credentials](coworker-revoke.md#4-make-every-function-read-the-new-secret). A new key doesn't end the tokens at the sources, and afterwards the coworker can't revoke them itself. If a sign-in may have leaked, each person also removes the coworker's access in the source's own settings.
