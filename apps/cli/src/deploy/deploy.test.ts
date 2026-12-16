@@ -8,6 +8,7 @@ import {
   webhookFingerprint,
   type SetupSecretStore,
 } from "../setup/secret-store.js";
+import type { ResourceChange } from "./aws-cloudformation.js";
 import type { Cdk, DeployOptions, StackOutputs } from "./cdk.js";
 import { runDeploy, runDestroy, type DeployDeps } from "./deploy.js";
 import { restoredDatabaseId } from "./restored-database.js";
@@ -36,6 +37,18 @@ const bedrockConfig = {
   region: "eu-west-2",
   allowedOrgs: ["acme"],
   providers: [{ id: "claude", harness: "claude-code", auth: "bedrock" }],
+};
+
+const coworkerModel = {
+  provider: "bedrock",
+  id: "anthropic.claude-sonnet-4-5",
+  maxTokens: 16_000,
+  pricing: {
+    inputPerMTok: 3,
+    outputPerMTok: 15,
+    cacheWritePerMTok: 3.75,
+    cacheReadPerMTok: 0.3,
+  },
 };
 
 function harness(
@@ -73,6 +86,12 @@ function harness(
     dataStatusAfterDestroy?: string;
     /** Reading a stack fails once `cdk destroy` has run. */
     describeFailsAfterDestroy?: boolean;
+    /** What the change set deploy prepares lists; unset, the CDK created none. */
+    changeSetChanges?: ResourceChange[] | undefined;
+    /** Preparing the change set fails. */
+    failPrepare?: boolean;
+    /** Deleting the change set fails. */
+    failDeleteChangeSet?: boolean;
   } = {},
 ) {
   const secrets = new Map(Object.entries(options.secrets ?? goodSecrets));
@@ -97,6 +116,7 @@ function harness(
   let dataGone = false;
   let destroyRan = false;
   const deployed: DeployOptions[] = [];
+  const changeSets: string[] = [];
   const destroyed: (Readonly<Record<string, string>> | undefined)[] = [];
   const cdk: Cdk = {
     bootstrap: (account) => {
@@ -122,6 +142,13 @@ function harness(
           },
         },
       );
+    },
+    prepareChangeSet: ({ stack, changeSetName }) => {
+      calls.push(`prepare:${stack}`);
+      changeSets.push(changeSetName);
+      return options.failPrepare
+        ? Promise.reject(new Error("cdk deploy failed (exit code 1)."))
+        : Promise.resolve();
     },
     destroyAll: (context) => {
       calls.push("destroy");
@@ -203,6 +230,20 @@ function harness(
           ],
         );
       },
+      changeSetChanges: (name, changeSetName) => {
+        calls.push("describeChangeSet");
+        expect(name).toBe(STACK_NAMES.coworker);
+        expect(changeSetName).toBe(changeSets.at(-1));
+        return Promise.resolve(options.changeSetChanges);
+      },
+      deleteChangeSet: (name, changeSetName) => {
+        calls.push("deleteChangeSet");
+        expect(name).toBe(STACK_NAMES.coworker);
+        expect(changeSetName).toBe(changeSets.at(-1));
+        return options.failDeleteChangeSet
+          ? Promise.reject(new Error("AccessDenied"))
+          : Promise.resolve();
+      },
       physicalIds: (name, type, lookupOptions) => {
         if (type !== "AWS::RDS::DBInstance") return Promise.resolve([]);
         if (name === STACK_NAMES.data) return Promise.resolve(["lgtmoose-db-1"]);
@@ -246,6 +287,7 @@ function harness(
     deps,
     calls,
     deployed,
+    changeSets,
     destroyed,
     webhooks,
     regions,
@@ -666,6 +708,168 @@ describe("lgtmoose deploy", () => {
     expect((await run(runDeploy, ["--yes"], off)).exitCode).toBe(0);
   });
 
+  describe("with a restored coworker database (NIC-1772)", () => {
+    const restored = {
+      ...bedrockConfig,
+      coworker: {
+        enabled: true,
+        model: coworkerModel,
+        restoreFromSnapshot: "coworker-restore-2026-12-01-0930",
+      },
+    };
+    const restoredId = `${restoredDatabaseId("coworker-restore-2026-12-01-0930")}0A1B2C3D`;
+    const replacement = (value: string): ResourceChange => ({
+      logicalId: restoredId,
+      resourceType: "AWS::RDS::DBInstance",
+      action: "Modify",
+      replacement: value,
+      replacedBy: ["StorageEncrypted"],
+    });
+
+    it("refuses a deploy that replaces the restored database, and deletes the change set", async () => {
+      for (const value of ["True", "Conditional"]) {
+        const h = harness({
+          config: restored,
+          coworkerStatus: "UPDATE_COMPLETE",
+          changeSetChanges: [replacement(value)],
+        });
+        const result = await run(runDeploy, ["--yes"], h);
+        expect(result.exitCode).toBe(1);
+        expect(h.calls).toEqual([
+          "bootstrap:123456789012",
+          `prepare:${STACK_NAMES.coworker}`,
+          "describeChangeSet",
+          "deleteChangeSet",
+        ]);
+        expect(h.changeSets).toHaveLength(1);
+        expect(h.changeSets[0]).toMatch(/^lgtmoose-restore-check-[0-9a-f-]{36}$/);
+        expect(result.stderr).toContain(
+          `This deploy ${value === "True" ? "replaces" : "may replace"} ${restoredId} (a change to StorageEncrypted), the coworker's restored database`,
+        );
+        expect(result.stderr).toContain(
+          "rebuild it from snapshot coworker-restore-2026-12-01-0930, which coworker.restoreFromSnapshot names",
+        );
+        expect(result.stderr).toContain("every row written since the restore would be lost");
+        expect(result.stderr).toContain("docs/coworker-restore.md from step 1");
+        expect(result.stderr).toContain("No LGTMoose stack was changed.");
+      }
+    });
+
+    it("deploys when the change set keeps the restored database", async () => {
+      for (const changeSetChanges of [
+        undefined,
+        [],
+        [replacement("False")],
+        // Another resource's replacement isn't the restored database's.
+        [
+          {
+            ...replacement("True"),
+            logicalId: "ToolGatewayFunction1234",
+            resourceType: "AWS::Lambda::Function",
+          },
+        ],
+      ]) {
+        const h = harness({
+          config: restored,
+          coworkerStatus: "UPDATE_COMPLETE",
+          changeSetChanges,
+        });
+        const result = await run(runDeploy, ["--yes"], h);
+        expect(result.stderr).toBe("");
+        expect(h.calls).toEqual([
+          "bootstrap:123456789012",
+          `prepare:${STACK_NAMES.coworker}`,
+          "describeChangeSet",
+          "deleteChangeSet",
+          "deploy",
+          "webhook",
+          "protect",
+        ]);
+        expect(result.all).toContain(
+          "Checking that this deploy keeps the coworker's restored database",
+        );
+      }
+    });
+
+    it("leaves a move to a fresh snapshot to the restore guard (NIC-1730)", async () => {
+      // A new snapshot renames the database: the old one is removed, not replaced in place.
+      const h = harness({
+        config: {
+          ...bedrockConfig,
+          coworker: {
+            enabled: true,
+            model: coworkerModel,
+            restoreFromSnapshot: "coworker-restore-2026-12-15-1200",
+            replaceRestoredDatabase: "coworker-restore-2026-12-01-0930",
+          },
+        },
+        coworkerStatus: "UPDATE_COMPLETE",
+        coworkerLogicalIds: [restoredId],
+        changeSetChanges: [
+          { ...replacement("False"), action: "Remove", replacement: undefined, replacedBy: [] },
+          {
+            ...replacement("False"),
+            logicalId: `${restoredDatabaseId("coworker-restore-2026-12-15-1200")}0A1B2C3D`,
+            action: "Add",
+            replacement: undefined,
+            replacedBy: [],
+          },
+        ],
+      });
+      const result = await run(runDeploy, ["--yes"], h);
+      expect(result.stderr).toBe("");
+      expect(h.calls).toContain("deploy");
+    });
+
+    it("doesn't check a database that wasn't restored, a missing stack or the coworker off", async () => {
+      const cases = [
+        harness({
+          config: { ...bedrockConfig, coworker: { enabled: true, model: coworkerModel } },
+          coworkerStatus: "UPDATE_COMPLETE",
+          changeSetChanges: [replacement("True")],
+        }),
+        harness({ config: restored, changeSetChanges: [replacement("True")] }),
+        harness({
+          config: { ...bedrockConfig, coworker: { ...restored.coworker, enabled: false } },
+          coworkerStatus: "UPDATE_COMPLETE",
+          changeSetChanges: [replacement("True")],
+        }),
+      ];
+      for (const h of cases) {
+        const result = await run(runDeploy, ["--yes"], h);
+        expect(result.stderr).toBe("");
+        expect(h.calls).toEqual(["bootstrap:123456789012", "deploy", "webhook", "protect"]);
+      }
+    });
+
+    it("deploys nothing when the change set can't be created, and still deletes it", async () => {
+      const h = harness({ config: restored, coworkerStatus: "UPDATE_COMPLETE", failPrepare: true });
+      const result = await run(runDeploy, ["--yes"], h);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain(
+        "Couldn't check whether this deploy replaces the coworker's restored database: cdk deploy failed (exit code 1). No LGTMoose stack was changed.",
+      );
+      expect(h.calls).toEqual([
+        "bootstrap:123456789012",
+        `prepare:${STACK_NAMES.coworker}`,
+        "deleteChangeSet",
+      ]);
+    });
+
+    it("only warns when the change set can't be deleted", async () => {
+      const h = harness({
+        config: restored,
+        coworkerStatus: "UPDATE_COMPLETE",
+        changeSetChanges: [],
+        failDeleteChangeSet: true,
+      });
+      const result = await run(runDeploy, ["--yes"], h);
+      expect(result.exitCode).toBe(0);
+      expect(result.all).toContain(`Warning: couldn't delete change set ${h.changeSets[0]}`);
+      expect(h.calls).toContain("deploy");
+    });
+  });
+
   it("stops before CloudFormation when setup hasn't run", async () => {
     const noConfig = harness({ config: null });
     const result = await run(runDeploy, [], noConfig);
@@ -942,20 +1146,7 @@ describe("lgtmoose destroy", () => {
   });
 
   describe("with the coworker deployed", () => {
-    const coworker = {
-      enabled: true,
-      model: {
-        provider: "bedrock",
-        id: "anthropic.claude-sonnet-4-5",
-        maxTokens: 16_000,
-        pricing: {
-          inputPerMTok: 3,
-          outputPerMTok: 15,
-          cacheWritePerMTok: 3.75,
-          cacheReadPerMTok: 0.3,
-        },
-      },
-    };
+    const coworker = { enabled: true, model: coworkerModel };
     const withCoworker = { ...bedrockConfig, coworker };
 
     it("turns off protection on the coworker's database too and says what it kept", async () => {

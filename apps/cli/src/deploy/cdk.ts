@@ -23,6 +23,12 @@ export interface Cdk {
   /** `account` and the runner's region name the environment, so the CDK doesn't synthesize. */
   bootstrap(account: string): Promise<void>;
   deploy(options: DeployOptions): Promise<StackOutputs>;
+  /**
+   * Creates a change set for one stack from this checkout without executing it
+   * (`cdk deploy --method prepare-change-set`), so the CLI can read what the deploy would do.
+   * The CDK creates none when the stack's template and parameters haven't changed.
+   */
+  prepareChangeSet(options: { stack: string; changeSetName: string }): Promise<void>;
   destroyAll(context?: Readonly<Record<string, string>>): Promise<void>;
 }
 
@@ -40,6 +46,21 @@ export function deployArgs(options: DeployOptions, outputsFile: string): string[
     "--outputs-file",
     outputsFile,
     ...contextArgs(options.context),
+  ];
+}
+
+export function prepareChangeSetArgs(options: { stack: string; changeSetName: string }): string[] {
+  // Nothing is executed, so there is nothing to approve.
+  return [
+    "deploy",
+    options.stack,
+    "--exclusively",
+    "--method",
+    "prepare-change-set",
+    "--change-set-name",
+    options.changeSetName,
+    "--require-approval",
+    "never",
   ];
 }
 
@@ -107,6 +128,7 @@ export function createCdk(options: CdkRunnerOptions): Cdk {
         await rm(dir, { recursive: true, force: true });
       }
     },
+    prepareChangeSet: (prepareOptions) => run(prepareChangeSetArgs(prepareOptions)),
     destroyAll: (context) => run(destroyArgs(context)),
   };
 }

@@ -28,6 +28,8 @@ function fakeDeps(options: { deployed?: boolean; cap?: number; personalOnly?: bo
     stacks: () => ({
       physicalIds: async () => [],
       logicalIds: async () => [],
+      changeSetChanges: async () => undefined,
+      deleteChangeSet: async () => {},
       describe: async (name) =>
         name === STACK_NAMES.data && options.deployed !== false
           ? {

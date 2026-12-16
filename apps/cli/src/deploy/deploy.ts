@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import {
   CDK_CONTEXT,
@@ -27,9 +28,14 @@ import {
   type SetupSecretStore,
 } from "../setup/secret-store.js";
 import type { SetupFiles } from "../setup/setup.js";
-import { isUpdatable, type StackInfo, type StackLookup } from "./aws-cloudformation.js";
+import {
+  isUpdatable,
+  type ResourceChange,
+  type StackInfo,
+  type StackLookup,
+} from "./aws-cloudformation.js";
 import type { DatabaseControl } from "./aws-rds.js";
-import { databaseMismatch } from "./restored-database.js";
+import { databaseMismatch, RESTORED_DATABASE_PREFIX } from "./restored-database.js";
 import type { Cdk } from "./cdk.js";
 import { coworkerQuotaNotes, type QuotaLister } from "./coworker-quotas.js";
 import { appJwt, appSettingsUrl, type GitHubAppApi } from "./github-app.js";
@@ -224,6 +230,85 @@ export async function modelWarnings(
   return `${[...warnings, ...notes].join("\n")}\n${tail}`;
 }
 
+/**
+ * Refuses a deploy that would replace the coworker's restored database in place (NIC-1772). A
+ * property change that needs a new database instance makes CloudFormation build it again from the
+ * snapshot `restoreFromSnapshot` names, losing every row written since the restore. The restore
+ * guard (NIC-1730) only sees `restoreFromSnapshot` itself change, which renames the database, so
+ * the change set lists the old one as removed, not replaced, and this check leaves it to the guard.
+ * It reads a change set the CDK creates for the coworker's stack, and deletes it, however it ends.
+ */
+async function checkRestoredDatabaseKept(
+  config: DeployConfig,
+  deps: DeployDeps,
+  cdk: Cdk,
+  stacks: StackLookup,
+): Promise<void> {
+  if (!config.coworker.enabled) return;
+  const coworker = await stacks.describe(STACK_NAMES.coworker);
+  // A stack CloudFormation can't update gets no change set; the deploy reports that itself.
+  if (coworker === undefined || !isUpdatable(coworker.status)) return;
+  const held = await stacks.logicalIds(STACK_NAMES.coworker, "AWS::RDS::DBInstance");
+  if (!held.some((id) => id.startsWith(RESTORED_DATABASE_PREFIX))) return;
+
+  deps.out("Checking that this deploy keeps the coworker's restored database…\n");
+  const changeSetName = `lgtmoose-restore-check-${randomUUID()}`;
+  let changes: ResourceChange[];
+  try {
+    await cdk.prepareChangeSet({ stack: STACK_NAMES.coworker, changeSetName });
+    changes = (await stacks.changeSetChanges(STACK_NAMES.coworker, changeSetName)) ?? [];
+  } catch (error) {
+    throw new Error(
+      `Couldn't check whether this deploy replaces the coworker's restored database: ` +
+        `${errorMessage(error)} No LGTMoose stack was changed.`,
+      { cause: error },
+    );
+  } finally {
+    try {
+      await stacks.deleteChangeSet(STACK_NAMES.coworker, changeSetName);
+    } catch (error) {
+      // Executing any change set on the stack deletes the others, so the deploy clears it later.
+      deps.out(
+        `Warning: couldn't delete change set ${changeSetName} on ${STACK_NAMES.coworker} ` +
+          `(${errorMessage(error)}). The next deploy of the stack removes it.\n`,
+      );
+    }
+  }
+
+  // Conditional counts too: CloudFormation can't tell yet, and a wrong guess loses the rows.
+  const replaced = changes.filter(
+    (change) =>
+      change.resourceType === "AWS::RDS::DBInstance" &&
+      change.logicalId.startsWith(RESTORED_DATABASE_PREFIX) &&
+      change.action === "Modify" &&
+      (change.replacement === "True" || change.replacement === "Conditional"),
+  );
+  if (replaced.length === 0) return;
+  const what = replaced
+    .map((change) => {
+      const verb = change.replacement === "True" ? "replaces" : "may replace";
+      const why =
+        change.replacedBy.length === 0 ? "" : ` (a change to ${joinList(change.replacedBy)})`;
+      return `${verb} ${change.logicalId}${why}`;
+    })
+    .join("; ");
+  const snapshot = config.coworker.restoreFromSnapshot;
+  const from =
+    snapshot === undefined
+      ? "the snapshot it was restored from"
+      : `snapshot ${snapshot}, which coworker.restoreFromSnapshot names`;
+  throw new Error(
+    `This deploy ${what}, the coworker's restored database, in ${STACK_NAMES.coworker}. ` +
+      `CloudFormation would rebuild it from ${from}, back to the time the snapshot's data is ` +
+      "from: every row written since the restore would be lost, and the rows of people forgotten " +
+      "since then would be back, as would people removed from the people list since then. To " +
+      "make this change, take a fresh snapshot of the coworker's database and restore from it in " +
+      "the same deploy: name it in coworker.restoreFromSnapshot, with replaceRestoredDatabase set " +
+      "to the text restoreFromSnapshot holds now, following docs/coworker-restore.md from step 1. " +
+      "No LGTMoose stack was changed.",
+  );
+}
+
 function jwtFor(app: AppCredentials, deps: DeployDeps): string {
   return appJwt(app.appId, app.privateKey, deps.now?.() ?? new Date());
 }
@@ -293,6 +378,8 @@ async function deploy(flags: { yes: boolean }, deps: DeployDeps): Promise<string
   // `git pull` can need a newer bootstrap stack.
   deps.out(`Bootstrapping the CDK in ${config.region} (quick when it's already done)…\n`);
   await cdk.bootstrap(await deps.account(config.region));
+  // After the bootstrap: the CDK creates the change set through its bootstrap roles.
+  await checkRestoredDatabaseKept(config, deps, cdk, deps.stacks(config.region));
   deps.out(`Deploying LGTMoose to ${config.region}…\n`);
   const outputs = await cdk.deploy({ stacks: "all", askToApprove: !flags.yes });
   const webhookUrl = outputs[STACK_NAMES.api]?.[STACK_OUTPUTS.api.githubWebhookUrl];

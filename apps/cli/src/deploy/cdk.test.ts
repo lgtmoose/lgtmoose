@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi, type TestContext } from "vitest";
-import { createCdk, deployArgs, destroyArgs } from "./cdk.js";
+import { createCdk, deployArgs, destroyArgs, prepareChangeSetArgs } from "./cdk.js";
 
 describe("cdk arguments", () => {
   it("deploys everything, writing outputs, asking only about broadened access", () => {
@@ -38,6 +38,20 @@ describe("cdk arguments", () => {
       "/o",
       "-c",
       "a=true",
+    ]);
+  });
+
+  it("prepares a change set for one stack without executing it (NIC-1772)", () => {
+    expect(prepareChangeSetArgs({ stack: "Lgtmoose-Coworker", changeSetName: "check-1" })).toEqual([
+      "deploy",
+      "Lgtmoose-Coworker",
+      "--exclusively",
+      "--method",
+      "prepare-change-set",
+      "--change-set-name",
+      "check-1",
+      "--require-approval",
+      "never",
     ]);
   });
 

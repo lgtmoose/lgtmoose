@@ -79,6 +79,7 @@ Each command takes `--help`. To try a review on one PR without deploying, run `p
 
 - `sts:GetCallerIdentity`
 - `cloudformation:DescribeStacks` and `ListStackResources` (destroy finds the coworker's databases through its stack's resources, and the Data stack's database the same way when a failed create left it without outputs)
+- `cloudformation:DescribeChangeSet` and `DeleteChangeSet` on the coworker's stack, when it holds a [restored database](coworker-restore.md#5-deploy-with-the-snapshot): deploy has the CDK prepare a change set for that stack, reads it and deletes it. The CDK creates the change set through its bootstrap deploy role, which has `CreateChangeSet`
 - `secretsmanager:GetSecretValue`, `CreateSecret` and `PutSecretValue` on `lgtmoose/*` (setup writes them)
 - `rds:DescribeDBInstances`, `DescribeDBClusters`, `ModifyDBInstance`, `ModifyDBCluster`, `StartDBInstance` and `StartDBCluster` (deploy checks the database's deletion protection, and destroy turns it off)
 - For `auth`: `secretsmanager:CreateSecret`, `UpdateSecret`, `TagResource` (also needed to create a tagged secret), `RestoreSecret`, `DeleteSecret` and `DescribeSecret` on `lgtmoose/provider/*`, and `secretsmanager:ListSecrets`, which can't be limited to a resource

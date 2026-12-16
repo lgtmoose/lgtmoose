@@ -1,5 +1,7 @@
 import {
   CloudFormationClient,
+  DeleteChangeSetCommand,
+  DescribeChangeSetCommand,
   DescribeStacksCommand,
   ListStackResourcesCommand,
 } from "@aws-sdk/client-cloudformation";
@@ -9,6 +11,18 @@ import { awsError } from "../aws-errors.js";
 export interface StackInfo {
   status: string;
   outputs: Record<string, string>;
+}
+
+/** One resource change in a change set, as DescribeChangeSet lists it. */
+export interface ResourceChange {
+  logicalId: string;
+  resourceType: string;
+  /** Add, Modify, Remove, Import, Dynamic. */
+  action: string;
+  /** For a Modify: True, False or Conditional. */
+  replacement: string | undefined;
+  /** The properties whose change requires replacement, always or conditionally. */
+  replacedBy: string[];
 }
 
 /** The only CloudFormation calls the CLI makes. Tests fake them. */
@@ -31,10 +45,24 @@ export interface StackLookup {
    * (DELETE_*), as the coworker's restore guard reads them (NIC-1860).
    */
   logicalIds(stackName: string, resourceType: string): Promise<string[]>;
+  /**
+   * The resource changes of a change set the CDK created, or undefined when there is no such
+   * change set (the CDK skips creating one when the template hasn't changed). A change set that
+   * failed because it has no changes has none.
+   */
+  changeSetChanges(stackName: string, changeSetName: string): Promise<ResourceChange[] | undefined>;
+  /** Deletes a change set. A missing one is already gone. */
+  deleteChangeSet(stackName: string, changeSetName: string): Promise<void>;
 }
 
+type CloudFormationCommand =
+  | DescribeStacksCommand
+  | ListStackResourcesCommand
+  | DescribeChangeSetCommand
+  | DeleteChangeSetCommand;
+
 export interface CloudFormationSender {
-  send(command: DescribeStacksCommand | ListStackResourcesCommand): Promise<{
+  send(command: CloudFormationCommand): Promise<{
     Stacks?:
       | {
           StackStatus?: string | undefined;
@@ -50,8 +78,42 @@ export interface CloudFormationSender {
           ResourceStatus?: string | undefined;
         }[]
       | undefined;
+    Status?: string | undefined;
+    StatusReason?: string | undefined;
+    Changes?:
+      | {
+          ResourceChange?:
+            | {
+                Action?: string | undefined;
+                LogicalResourceId?: string | undefined;
+                ResourceType?: string | undefined;
+                Replacement?: string | undefined;
+                Details?:
+                  | {
+                      Target?:
+                        | { Name?: string | undefined; RequiresRecreation?: string | undefined }
+                        | undefined;
+                    }[]
+                  | undefined;
+              }
+            | undefined;
+        }[]
+      | undefined;
     NextToken?: string | undefined;
   }>;
+}
+
+/** DescribeChangeSet's and DeleteChangeSet's error for a change set that doesn't exist. */
+function isChangeSetNotFound(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === "ChangeSetNotFoundException" || /does not exist/.test(error.message))
+  );
+}
+
+/** A change set CloudFormation refused only because the template changes nothing. */
+function hasNoChanges(statusReason: string | undefined): boolean {
+  return /didn't contain changes|No updates are to be performed/.test(statusReason ?? "");
 }
 
 export function cloudFormationLookup(client: CloudFormationSender, region: string): StackLookup {
@@ -103,6 +165,66 @@ export function cloudFormationLookup(client: CloudFormationSender, region: strin
         }
       }
       return ids;
+    },
+    async changeSetChanges(stackName, changeSetName) {
+      const changes: ResourceChange[] = [];
+      let token: string | undefined;
+      do {
+        let output;
+        try {
+          output = await client.send(
+            new DescribeChangeSetCommand({
+              StackName: stackName,
+              ChangeSetName: changeSetName,
+              NextToken: token,
+            }),
+          );
+        } catch (error) {
+          if (isChangeSetNotFound(error)) return undefined;
+          throw awsError("CloudFormation", region, stackName, error);
+        }
+        if (output.Status === "FAILED") {
+          if (hasNoChanges(output.StatusReason)) return [];
+          throw new Error(
+            `CloudFormation couldn't create change set ${changeSetName} on ${stackName}: ${output.StatusReason ?? "no reason given"}.`,
+          );
+        }
+        if (output.Status !== "CREATE_COMPLETE") {
+          throw new Error(
+            `Change set ${changeSetName} on ${stackName} is ${output.Status ?? "in no status"}, not CREATE_COMPLETE.`,
+          );
+        }
+        for (const { ResourceChange: change } of output.Changes ?? []) {
+          if (change?.LogicalResourceId === undefined || change.ResourceType === undefined) {
+            continue;
+          }
+          changes.push({
+            logicalId: change.LogicalResourceId,
+            resourceType: change.ResourceType,
+            action: change.Action ?? "",
+            replacement: change.Replacement,
+            replacedBy: (change.Details ?? []).flatMap(({ Target }) =>
+              Target?.Name !== undefined &&
+              (Target.RequiresRecreation === "Always" ||
+                Target.RequiresRecreation === "Conditionally")
+                ? [Target.Name]
+                : [],
+            ),
+          });
+        }
+        token = output.NextToken;
+      } while (token !== undefined);
+      return changes;
+    },
+    async deleteChangeSet(stackName, changeSetName) {
+      try {
+        await client.send(
+          new DeleteChangeSetCommand({ StackName: stackName, ChangeSetName: changeSetName }),
+        );
+      } catch (error) {
+        if (isChangeSetNotFound(error)) return;
+        throw awsError("CloudFormation", region, stackName, error);
+      }
     },
   };
 
