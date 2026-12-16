@@ -217,11 +217,18 @@ describe("WorkflowStack", () => {
   it("outputs what the workflow needs to start tasks", () => {
     const outputs = template.toJSON().Outputs as Record<string, unknown>;
     // The verify runner's outputs only with verify runs on (verify-runs.test.ts).
-    const { verifyRunTaskDefinitionArns, verifyRunnerSecurityGroupId, ...workflow } =
-      STACK_OUTPUTS.workflow;
+    const {
+      verifyRunTaskDefinitionArns,
+      verifyRunnerSecurityGroupId,
+      verifySetupTaskDefinitionArns,
+      verifySetupSecurityGroupId,
+      ...workflow
+    } = STACK_OUTPUTS.workflow;
     expect(Object.keys(outputs)).toEqual(expect.arrayContaining(Object.values(workflow)));
     expect(Object.keys(outputs)).not.toContain(verifyRunTaskDefinitionArns);
     expect(Object.keys(outputs)).not.toContain(verifyRunnerSecurityGroupId);
+    expect(Object.keys(outputs)).not.toContain(verifySetupTaskDefinitionArns);
+    expect(Object.keys(outputs)).not.toContain(verifySetupSecurityGroupId);
     template.hasOutput(STACK_OUTPUTS.workflow.sandboxTaskDefinitionArns, {
       Value: Match.objectLike({ "Fn::Join": Match.anyValue() }),
     });

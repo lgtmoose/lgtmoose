@@ -56,6 +56,38 @@ export const VERIFY_RUNS_DEPLOY_LIMITS = { repos: 50, hosts: 20, images: 10 } as
  */
 export const VERIFY_RUNS_ENV_MAX_BYTES = 1536;
 
+/**
+ * The package registries a verify run's setup task may reach (NIC-1382), through its own setup
+ * proxy: npm, PyPI, crates.io, the Go module proxy and checksum database, Maven Central,
+ * RubyGems, Packagist and NuGet. Exact hostnames, as the proxy takes them. No OS package mirror:
+ * setup runs as an unprivileged user on a read-only root filesystem, and only `/work` reaches the
+ * run. A deployment adds hosts with `verify.setupHosts`.
+ */
+export const VERIFY_SETUP_REGISTRY_HOSTS = [
+  // npm, and yarn's alias for it.
+  "registry.npmjs.org",
+  "registry.yarnpkg.com",
+  // PyPI: the index and its files.
+  "pypi.org",
+  "files.pythonhosted.org",
+  // crates.io: the sparse index and the crates.
+  "index.crates.io",
+  "static.crates.io",
+  // Go: the module proxy and the checksum database.
+  "proxy.golang.org",
+  "sum.golang.org",
+  // Maven Central.
+  "repo.maven.apache.org",
+  "repo1.maven.org",
+  // RubyGems.
+  "rubygems.org",
+  "index.rubygems.org",
+  // Packagist's metadata. Most packages download from GitHub, which no verify host may be.
+  "repo.packagist.org",
+  // NuGet.
+  "api.nuget.org",
+] as const;
+
 const repoName = z
   .string()
   .regex(REPO_FULL_NAME, "use a repository as owner/name, such as acme/web")
@@ -167,6 +199,13 @@ export const verifyRunsDeploySchema = z
       .describe(
         "Base images a verify run's start commands may run in: at most 10, each a name and an image on public.ecr.aws pinned by digest. A repository's verify.image names one. Each gets its own runner task definition. At least one when verify runs are enabled.",
       ),
+    setupHosts: z
+      .array(verifyHost)
+      .max(VERIFY_RUNS_DEPLOY_LIMITS.hosts)
+      .default([])
+      .describe(
+        "Hosts the verify setup task may reach besides the built-in package registries (npm, PyPI, crates.io, the Go module proxy, Maven Central, RubyGems, Packagist and NuGet), such as a private registry: at most 20. Exact hostnames; GitHub's are refused. Only the setup proxy allows them, never the run.",
+      ),
   })
   .strict()
   .superRefine((verify, ctx) => {
@@ -242,6 +281,14 @@ export function verifyRunsProp(policy: VerifyRunsPolicy | undefined): {
   return policy === undefined ? {} : { verifyRuns: policy };
 }
 
+/**
+ * What the setup proxy allows (NIC-1382): the built-in registries and `verify.setupHosts`,
+ * sorted, without repeats.
+ */
+export function verifySetupHosts(verify: Pick<VerifyRunsDeployConfig, "setupHosts">): string[] {
+  return [...new Set([...VERIFY_SETUP_REGISTRY_HOSTS, ...verify.setupHosts])].sort();
+}
+
 /** Whether the policy lists a repository (`owner/name`, any case). */
 export function verifyRunsAllowRepo(policy: VerifyRunsPolicy, repo: string): boolean {
   return policy.repos.includes(repo.toLowerCase());
@@ -294,7 +341,9 @@ export function readVerifyRunsEnv(
   const names = z.array(imageNameSchema).safeParse(list(images?.trim()));
   if (!names.success) throw new Error(`${VERIFY_IMAGES_ENV} must be name,...`);
   return {
-    ...verifyRunsPolicy({ verify: { enabled: true, ...result.data, images: [] } })!,
+    ...verifyRunsPolicy({
+      verify: { enabled: true, ...result.data, images: [], setupHosts: [] },
+    })!,
     images: [...new Set(names.data)],
   };
 }

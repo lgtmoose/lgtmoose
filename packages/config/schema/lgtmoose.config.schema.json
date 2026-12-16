@@ -833,6 +833,16 @@
             ],
             "additionalProperties": false
           }
+        },
+        "setupHosts": {
+          "default": [],
+          "description": "Hosts the verify setup task may reach besides the built-in package registries (npm, PyPI, crates.io, the Go module proxy, Maven Central, RubyGems, Packagist and NuGet), such as a private registry: at most 20. Exact hostnames; GitHub's are refused. Only the setup proxy allows them, never the run.",
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}$"
+          }
         }
       },
       "additionalProperties": false

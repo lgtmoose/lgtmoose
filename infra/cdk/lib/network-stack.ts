@@ -125,6 +125,16 @@ export class NetworkStack extends Stack {
    * with `verifyRuns.egress`.
    */
   readonly verifyProxySecurityGroup: ISecurityGroup | undefined;
+  /**
+   * Verify setup tasks (NIC-1382), apart from the runner. Outbound only to the setup proxy, the
+   * interface endpoints and S3. Only with `verifyRuns`.
+   */
+  readonly verifySetupSecurityGroup: ISecurityGroup | undefined;
+  /**
+   * The verify setup proxy. Accepts setup tasks on PROXY_PORT and sends HTTPS out. Only with
+   * `verifyRuns`.
+   */
+  readonly verifySetupProxySecurityGroup: ISecurityGroup | undefined;
 
   constructor(scope: Construct, id: string, props: NetworkStackProps) {
     super(scope, id, props);
@@ -228,6 +238,8 @@ export class NetworkStack extends Stack {
     if (props.verifyRuns === undefined) {
       this.verifyRunnerSecurityGroup = undefined;
       this.verifyProxySecurityGroup = undefined;
+      this.verifySetupSecurityGroup = undefined;
+      this.verifySetupProxySecurityGroup = undefined;
     } else {
       const runner = this.securityGroup("VerifyRunnerSg", "verify runner tasks");
       // The endpoints already accept the whole VPC, so the runner's group needs only its own rule.
@@ -250,6 +262,24 @@ export class NetworkStack extends Stack {
       } else {
         this.verifyProxySecurityGroup = undefined;
       }
+      // Setup tasks (NIC-1382) get the package registries, so groups of their own again: they
+      // reach neither the runner's proxy nor the review proxy, and the runner not theirs.
+      const setup = this.securityGroup("VerifySetupSg", "verify setup tasks");
+      setup.addEgressRule(
+        endpointSecurityGroup,
+        Port.tcp(443),
+        "Image pulls and logs through VPC endpoints",
+      );
+      setup.addEgressRule(s3PrefixList, Port.tcp(443), "S3 through the gateway endpoint");
+      const setupProxy = this.securityGroup("VerifySetupProxySg", "verify setup proxy");
+      setupProxy.addEgressRule(Peer.anyIpv4(), Port.tcp(443), "HTTPS to the package registries");
+      setup.connections.allowTo(
+        setupProxy,
+        Port.tcp(PROXY_PORT),
+        "Package registries through the verify setup proxy",
+      );
+      this.verifySetupSecurityGroup = setup;
+      this.verifySetupProxySecurityGroup = setupProxy;
     }
 
     new CfnOutput(this, "VpcId", { value: vpc.vpcId });

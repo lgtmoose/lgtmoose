@@ -19,6 +19,7 @@ import {
   sharedProviders,
   verifyRunsPolicy,
   verifyRunsProp,
+  verifySetupHosts,
   type DeployConfig,
   type ProviderConfig,
 } from "@lgtmoose/config";
@@ -29,7 +30,7 @@ import { DATABASE_NAME, DataStack, resolveLogRetention } from "./data-stack.js";
 import type { LambdaEntry } from "./lambda.js";
 import { MetaStack } from "./meta-stack.js";
 import { NetworkStack } from "./network-stack.js";
-import { ProxyStack } from "./proxy-stack.js";
+import { ProxyStack, VERIFY_SETUP_PROXY_URL } from "./proxy-stack.js";
 import { ALLOW_UNVERIFIED_GROK_BUILD_ENV } from "./sandbox-image.js";
 import { WorkflowStack } from "./workflow-stack.js";
 
@@ -210,6 +211,15 @@ export function buildApp(
           },
         }
       : {}),
+    // Verify setup tasks' proxy (NIC-1382): the package registries and verify.setupHosts.
+    ...(config.verify !== undefined && network.verifySetupProxySecurityGroup !== undefined
+      ? {
+          verifySetup: {
+            allowedHosts: verifySetupHosts(config.verify),
+            securityGroup: network.verifySetupProxySecurityGroup,
+          },
+        }
+      : {}),
   });
 
   // With only personal providers there's no shared chain: the reviewer's model is its first
@@ -257,11 +267,16 @@ export function buildApp(
     commandHint: config.commandHint,
     // Verify runs (NIC-1319): only when the deployment turned them on.
     ...verifyRunsProp(verifyRuns),
-    ...(network.verifyRunnerSecurityGroup === undefined
+    ...(network.verifyRunnerSecurityGroup === undefined ||
+    network.verifySetupSecurityGroup === undefined
       ? {}
       : {
           verifyRunner: {
             securityGroup: network.verifyRunnerSecurityGroup,
+            setup: {
+              securityGroup: network.verifySetupSecurityGroup,
+              proxyUrl: VERIFY_SETUP_PROXY_URL,
+            },
             // The base images' run task definitions (NIC-1358).
             images: config.verify?.images ?? [],
             ...(proxy.verifyProxyUrl === undefined ? {} : { proxyUrl: proxy.verifyProxyUrl }),
