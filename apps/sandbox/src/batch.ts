@@ -447,6 +447,7 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
       index: input.index,
       ...(planned.plan === undefined ? {} : { plan: planned.plan }),
       ...(planned.scenarios === undefined ? {} : { scenarios: planned.scenarios }),
+      ...(planned.scenariosByApp === undefined ? {} : { scenariosByApp: planned.scenariosByApp }),
       ...(planned.error === undefined ? {} : { error: planned.error.slice(0, 4000) }),
       transcriptKeys: planned.transcriptKeys.slice(0, 3),
       ...(planned.usage === undefined ? {} : { usage: planned.usage }),
@@ -460,6 +461,16 @@ export async function runSandboxBatch(deps: SandboxDeps, batchUrls: string): Pro
         : {
             runScenarios: output.scenarios.document?.scenarios.length ?? 0,
             runScenariosDropped: output.scenarios.notes.length,
+          }),
+      ...(output.scenariosByApp === undefined
+        ? {}
+        : {
+            runScenariosByApp: Object.fromEntries(
+              Object.entries(output.scenariosByApp).map(([name, screened]) => [
+                name,
+                screened.document?.scenarios.length ?? 0,
+              ]),
+            ),
           }),
       error: output.error,
     });

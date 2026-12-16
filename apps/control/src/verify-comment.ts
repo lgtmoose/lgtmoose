@@ -25,8 +25,12 @@ export interface VerifyRunEnd {
 /** The most scenarios each list names; the rest are counted. */
 const MAX_LISTED = 20;
 const SCENARIO_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
-/** The runner's reason codes (apps/verify-runner `BlockedReason`): the only reasons shown. */
+/**
+ * The runner's reason codes (apps/verify-runner `BlockedReason`), and prepare's own
+ * (`no_app_scenarios`, NIC-1873): the only reasons shown.
+ */
 const REASON_CODES: ReadonlySet<string> = new Set([
+  "no_app_scenarios",
   "input_invalid",
   "scenarios_invalid",
   "scenario_invalid",

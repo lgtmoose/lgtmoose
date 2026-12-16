@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { budgetsSchema, type VerifyRunSetup } from "@lgtmoose/config";
 import { headKeys } from "@lgtmoose/pipeline";
+import { reasonCode } from "./verify-comment.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readCommand } from "./env.js";
 import type { ControlDeps } from "./ports.js";
@@ -17,7 +18,9 @@ import {
   VERIFY_BUDGET_REACHED,
   finishVerifyRun,
   prepareVerifyRun,
+  noScenariosReason,
   runnerInput,
+  storedScenarios,
   verifyRunKeys,
   type VerifyRunRow,
   type VerifyRunStore,
@@ -41,6 +44,36 @@ const PLAN = JSON.stringify({
   version: 1,
   plan: {},
   scenarios: { document: DOCUMENT, reasons: { home: "the change is on the home page" }, notes: [] },
+});
+
+describe("storedScenarios: the run's app's scenarios from the head's plan (NIC-1873)", () => {
+  const screened = (id: string) => ({
+    document: { ...DOCUMENT, scenarios: [{ ...DOCUMENT.scenarios[0], id }] },
+    reasons: { [id]: "r" },
+    notes: [],
+  });
+
+  it('takes the plan\'s scenarios for app "", as before verify.apps', () => {
+    expect(storedScenarios(PLAN)).toEqual(DOCUMENT);
+    expect(storedScenarios(PLAN, "")).toEqual(DOCUMENT);
+    expect(storedScenarios(PLAN, "web")).toBeUndefined();
+  });
+
+  it("takes a named app's own scenarios, and none for an app without any", () => {
+    const text = JSON.stringify({
+      version: 1,
+      plan: {},
+      scenariosByApp: { web: screened("web-home"), api: { reasons: {}, notes: ["Dropped"] } },
+    });
+    expect(storedScenarios(text, "web")?.scenarios.map((s) => s.id)).toEqual(["web-home"]);
+    expect(storedScenarios(text, "api")).toBeUndefined();
+    expect(storedScenarios(text, "admin")).toBeUndefined();
+    expect(storedScenarios(text, "constructor")).toBeUndefined();
+    expect(storedScenarios(text)).toBeUndefined();
+    // A stored name that isn't an app name doesn't validate: none for any app.
+    const bad = JSON.stringify({ version: 1, plan: {}, scenariosByApp: { Web: screened("x") } });
+    expect(storedScenarios(bad, "web")).toBeUndefined();
+  });
 });
 
 describe("runnerInput: a run's setup as the runner's input", () => {
@@ -381,6 +414,47 @@ describe("prepareVerifyRun: the checkout and the input, in the run's own objects
         body: expect.stringContaining("the verification planner wrote none"),
       },
     ]);
+  });
+
+  it("blocks a run whose app has no scenarios at its head, naming the app (NIC-1873)", async () => {
+    const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
+    const f = fakeDeps(objects);
+    const runs = fakeStore(ROW);
+    await expect(
+      prepareVerifyRun(
+        { ...f.deps, verifyRuns: runs.store },
+        { verifyRunId: ID, installationId: 7 },
+        "api",
+      ),
+    ).resolves.toEqual({ run: false });
+    const reason =
+      "no scenarios for app api at this head (no_app_scenarios): the verification planner wrote none for it";
+    expect(noScenariosReason("api")).toBe(reason);
+    expect(runs.settled).toEqual([{ status: "blocked", reason }]);
+    expect(f.cloned).toEqual([]);
+    expect(f.comments).toEqual([
+      expect.objectContaining({ body: expect.stringContaining(`Why: ${reason}.`) }),
+    ]);
+    expect(reasonCode("no_app_scenarios")).toBe("no_app_scenarios");
+  });
+
+  it("runs an app's own scenarios from the head's plan (NIC-1873)", async () => {
+    const api = { ...DOCUMENT, scenarios: [{ ...DOCUMENT.scenarios[0], id: "api-home" }] };
+    const plan = JSON.stringify({
+      version: 1,
+      plan: {},
+      scenariosByApp: { api: { document: api, reasons: { "api-home": "r" }, notes: [] } },
+    });
+    const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, plan]]);
+    const f = fakeDeps(objects);
+    const runs = fakeStore(ROW);
+    const prepared = await prepareVerifyRun(
+      { ...f.deps, verifyRuns: runs.store },
+      { verifyRunId: ID, installationId: 7 },
+      "api",
+    );
+    expect(prepared).toMatchObject({ run: true });
+    expect(JSON.parse(objects.get(verifyRunKeys(ID).input) ?? "{}").scenarios).toEqual(api);
   });
 
   it("starts nothing for a run that's already settled", async () => {

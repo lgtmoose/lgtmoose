@@ -3,6 +3,7 @@ import type { Repo } from "@lgtmoose/git";
 import { headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
 import { describe, expect, it } from "vitest";
 import type { ArtifactStore } from "./ports.js";
+import { buildVerifyPlanPrompt } from "@lgtmoose/roles";
 import { renderVerifyPlan } from "@lgtmoose/summary";
 import {
   VERIFY_PLAN_OFF,
@@ -48,7 +49,16 @@ function prepared(enabled: boolean, verify: boolean | "apps" = false): PreparedR
       conventions: ["AGENTS.md"],
       verify_plan: { enabled },
       ...(verify === true ? { verify: { start: "pnpm start" } } : {}),
-      ...(verify === "apps" ? { verify: { apps: [{ name: "web" }] } } : {}),
+      ...(verify === "apps"
+        ? {
+            verify: {
+              apps: [
+                { name: "web", paths: ["apps/web/**", "packages/ui/**"] },
+                { name: "api", paths: ["apps/api/**"] },
+              ],
+            },
+          }
+        : {}),
     },
     mergeBase: BASE,
     files: [{ path: "src/total.ts", status: "modified" }],
@@ -118,15 +128,42 @@ describe("prepareVerifyPlan", () => {
     }
   });
 
-  it("asks for none when the base's block uses verify.apps, until runs for several apps land (NIC-1873)", async () => {
+  it("asks for each app's scenarios, listing the apps and their globs, when the base's block uses verify.apps (NIC-1873)", async () => {
     const result = await prepareVerifyPlan(deps(store()), repo, prepared(true, "apps"), {
       index: 4,
       answersOnly: false,
       verifyRuns: { repos: ["acme/shop"], hosts: [], images: [] },
     });
-    expect(result.batch?.prompt).toContain('- modified "src/total.ts"');
-    expect(result.batch?.prompt).not.toContain("# Scenarios for verify runs");
-    expect(result.batch?.prompt).not.toContain("run_scenarios");
+    const prompt = result.batch?.prompt ?? "";
+    expect(prompt).toContain("# Scenarios for verify runs");
+    expect(prompt).toContain('- `web`: "apps/web/**", "packages/ui/**"\n- `api`: "apps/api/**"');
+    expect(prompt).toContain('"run_scenarios_by_app"');
+    expect(prompt).not.toContain("`run_scenarios`");
+    // Not when the deployment doesn't list the repository.
+    const unlisted = await prepareVerifyPlan(deps(store()), repo, prepared(true, "apps"), {
+      index: 4,
+      answersOnly: false,
+    });
+    expect(unlisted.batch?.prompt).not.toContain("run_scenarios");
+  });
+
+  it("asks a single-app block for scenarios with the same prompt as before verify.apps (NIC-1873)", async () => {
+    const result = await prepareVerifyPlan(deps(store()), repo, prepared(true, true), {
+      index: 4,
+      answersOnly: false,
+      verifyRuns: { repos: ["acme/shop"], hosts: [], images: [] },
+    });
+    expect(result.batch?.prompt).toBe(
+      buildVerifyPlanPrompt({
+        prTitle: "Fix totals",
+        prBody: "Rounds totals.",
+        mergeBase: BASE,
+        headSha: HEAD,
+        files: [{ path: "src/total.ts", status: "modified" }],
+        conventions: [{ path: "AGENTS.md", text: "Run pnpm test.", truncated: false }],
+        scenarios: true,
+      }),
+    );
   });
 
   it("reuses the head's plan, and a run that only answers replies never makes one", async () => {
@@ -179,7 +216,7 @@ describe("verifyPlanFor", () => {
     t.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenarios }));
     expect(await verifyPlanFor(t, RUN_ID, prepared(true), { index: 4 })).toEqual(plan);
     expect(JSON.parse(t.objects.get(KEY) ?? "")).toEqual({ version: 1, plan });
-    // Nor with a verify.apps block at the base (NIC-1873).
+    // Nor single-app scenarios with a verify.apps block at the base (NIC-1873).
     const a = store();
     a.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenarios }));
     expect(await verifyPlanFor(a, RUN_ID, prepared(true, "apps"), { index: 4 })).toEqual(plan);
@@ -196,6 +233,41 @@ describe("verifyPlanFor", () => {
     u.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenarios: hostile }));
     expect(await verifyPlanFor(u, RUN_ID, prepared(true, true), { index: 4 })).toBeUndefined();
     expect(u.objects.has(KEY)).toBe(false);
+  });
+
+  it("keeps each app's scenarios beside the plan for a verify.apps block, only for the base's apps (NIC-1873)", async () => {
+    const screened = (id: string) => ({
+      document: {
+        version: 1,
+        scenarios: [{ id, title: "Opens", steps: [{ action: "navigate", url: "/" }] }],
+      },
+      reasons: { [id]: "The PR changes it." },
+      notes: [],
+    });
+    const scenariosByApp = { web: screened("web-home"), admin: screened("admin-home") };
+    const s = store();
+    s.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenariosByApp }));
+    expect(await verifyPlanFor(s, RUN_ID, prepared(true, "apps"), { index: 4 })).toEqual(plan);
+    // admin isn't one of the base's apps, and the planner wrote none for api.
+    expect(JSON.parse(s.objects.get(KEY) ?? "")).toEqual({
+      version: 1,
+      plan,
+      scenariosByApp: { web: screened("web-home") },
+    });
+    expect(parseStoredPlan(s.objects.get(KEY))).toEqual(plan);
+    // None for any of the base's apps: nothing beside the plan.
+    const t = store();
+    t.objects.set(
+      runKeys(RUN_ID).batchOutput(4),
+      output({ plan, scenariosByApp: { admin: screened("admin-home") } }),
+    );
+    await verifyPlanFor(t, RUN_ID, prepared(true, "apps"), { index: 4 });
+    expect(JSON.parse(t.objects.get(KEY) ?? "")).toEqual({ version: 1, plan });
+    // A single-app block keeps none of them.
+    const u = store();
+    u.objects.set(runKeys(RUN_ID).batchOutput(4), output({ plan, scenariosByApp }));
+    await verifyPlanFor(u, RUN_ID, prepared(true, true), { index: 4 });
+    expect(JSON.parse(u.objects.get(KEY) ?? "")).toEqual({ version: 1, plan });
   });
 
   it("shows the plan another run kept first, so the head's plan stays the same", async () => {

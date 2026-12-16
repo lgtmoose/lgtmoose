@@ -1,6 +1,11 @@
 import { lstat } from "node:fs/promises";
 import { isAbsolute, join, normalize, sep } from "node:path";
-import { parseRepoConfigYaml, type RepoConfig } from "@lgtmoose/config";
+import {
+  parseRepoConfigYaml,
+  VERIFY_APP_NAME,
+  VERIFY_APPS_LIMITS,
+  type RepoConfig,
+} from "@lgtmoose/config";
 import {
   bootstrapOutputSchema,
   citedCode,
@@ -1969,9 +1974,30 @@ export interface VerifyPlanOutcome {
    * it wrote none.
    */
   scenarios?: PlannedScenarios;
+  /**
+   * The scenarios it wrote for each app of a `verify.apps` block (NIC-1873), by app name, each
+   * screened like `scenarios`. Left out when it wrote none.
+   */
+  scenariosByApp?: Record<string, PlannedScenarios>;
   error?: string;
   transcriptKeys: string[];
   usage?: HarnessUsage;
+}
+
+/**
+ * The planner's `run_scenarios_by_app` (NIC-1873), each app's scenarios screened on their own
+ * (`screenPlannedScenarios`, its caps per app). Model output: an answer that isn't an object
+ * gives none, and a name that isn't an app name `verify.apps` allows is dropped, as are names
+ * past its cap on apps.
+ */
+export function screenScenariosByApp(raw: unknown): Record<string, PlannedScenarios> | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const named = Object.entries(raw).filter(([name]) => VERIFY_APP_NAME.test(name));
+  return Object.fromEntries(
+    named
+      .slice(0, VERIFY_APPS_LIMITS.apps)
+      .map(([name, written]) => [name, screenPlannedScenarios(written)]),
+  );
 }
 
 /**
@@ -2006,8 +2032,9 @@ export async function keepExistingTests(plan: VerifyPlan, dir: string): Promise<
  * Runs the verification planner (NIC-1242) on the pull request (its prompt from
  * `buildVerifyPlanPrompt`), on the fast tier, in the checkout at head (`cwd`). A test it names
  * that isn't a file there is dropped (`keepExistingTests`). Scenarios for verify runs it wrote
- * with the plan (NIC-1322) are screened (`screenPlannedScenarios`): one that fails the scenario
- * schema or the caps is dropped with a note, never run. A failed run is an outcome with `error`,
+ * with the plan (NIC-1322) are screened (`screenPlannedScenarios`), for each app on their own with
+ * `verify.apps` (NIC-1873): one that fails the scenario schema or the caps is dropped with a note,
+ * never run. A failed run is an outcome with `error`,
  * never a throw.
  */
 export async function runVerifyPlan(
@@ -2026,11 +2053,13 @@ export async function runVerifyPlan(
       ...(options.thinkingTokens === undefined ? {} : { thinkingTokens: options.thinkingTokens }),
       tier: VERIFY_PLANNER_TIER,
     });
-    const { run_scenarios: written, ...plan } = result.output;
+    const { run_scenarios: written, run_scenarios_by_app: byApp, ...plan } = result.output;
+    const scenariosByApp = byApp === undefined ? undefined : screenScenariosByApp(byApp);
     return {
       index: job.index,
       plan: await keepExistingTests(plan, options.cwd),
       ...(written === undefined ? {} : { scenarios: screenPlannedScenarios(written) }),
+      ...(scenariosByApp === undefined ? {} : { scenariosByApp }),
       transcriptKeys: result.transcriptKeys ?? [result.transcriptKey],
       ...(result.usage === undefined ? {} : { usage: result.usage }),
     };

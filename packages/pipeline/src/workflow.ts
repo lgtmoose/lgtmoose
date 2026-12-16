@@ -14,6 +14,8 @@ import {
   DEFAULT_COOLDOWN_MS,
   MAX_PLAN_LIMIT_COOLDOWN_MS,
   PLAN_RESET_MARGIN_MS,
+  VERIFY_APP_NAME,
+  VERIFY_APPS_LIMITS,
 } from "@lgtmoose/config";
 import {
   EFFORT_LEVELS,
@@ -628,6 +630,16 @@ export function paidByPerson(attempts: readonly BatchAttempt[], authorOnly = fal
 }
 
 /**
+ * The planner's screened scenarios for each app of a `verify.apps` block (NIC-1873), by app name:
+ * names in the form `verify.apps` allows, at most as many as it allows.
+ */
+export const plannedScenariosByAppSchema = z
+  .record(z.string().regex(VERIFY_APP_NAME), plannedScenariosSchema)
+  .refine((apps) => Object.keys(apps).length <= VERIFY_APPS_LIMITS.apps, "too many apps");
+
+export type PlannedScenariosByApp = z.infer<typeof plannedScenariosByAppSchema>;
+
+/**
  * What a sandbox task returns. The post step validates it again: the sandbox ran a model on PR
  * content, so its output is untrusted like any model output.
  */
@@ -676,6 +688,12 @@ export const batchOutputSchema = z
      * runner before it carries any out.
      */
     scenarios: plannedScenariosSchema.optional(),
+    /**
+     * The scenarios the planner wrote for each app of a `verify.apps` block (NIC-1873), by app
+     * name, each screened like `scenarios`. Model output: the post step keeps only the base's
+     * apps.
+     */
+    scenariosByApp: plannedScenariosByAppSchema.optional(),
     /**
      * The walkthrough, for a walkthrough batch (`BatchInput.role`, NIC-1641). Model output: shown
      * escaped in the summary, never part of the decision.
