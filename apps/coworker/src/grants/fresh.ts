@@ -1,5 +1,5 @@
 import type { SourceClientStore } from "./clients.js";
-import { needsRefresh, SourceAuthError, type SourceClient } from "./oauth.js";
+import { hasLapsed, needsRefresh, SourceAuthError, type SourceClient } from "./oauth.js";
 import type { Grant } from "./seal.js";
 import type { GrantLookup, GrantStore } from "./store.js";
 
@@ -22,7 +22,8 @@ export interface FreshGrantDeps {
  * forget, stays deleted, and one replaced by connecting again is kept.
  *
  * When the source refuses the refresh, or there is no client to refresh with, the person counts as
- * not connected: the gateway offers them none of the source's tools until they connect again,
+ * not connected. So do they when the grant's access token has expired and it has no refresh token
+ * (`hasLapsed`, NIC-1879): the gateway offers them none of the source's tools until they connect again,
  * which replaces the grant. Nothing falls back to anyone else's grant. A refused refresh deletes
  * nothing, so a grant another worker refreshed meanwhile is read again and used.
  *
@@ -35,7 +36,8 @@ export function freshGrants(deps: FreshGrantDeps): GrantLookup {
   return {
     async get(personId, source) {
       const grant = await deps.grants.get(personId, source);
-      if (grant === undefined || !needsRefresh(grant, deps.now())) return grant;
+      if (grant === undefined || hasLapsed(grant, deps.now())) return undefined;
+      if (!needsRefresh(grant, deps.now())) return grant;
       const key = `${personId}\n${source}`;
       const started = running.get(key);
       if (started !== undefined) return started;
@@ -79,7 +81,10 @@ async function refreshed(
   return usableReplacement(deps, personId, source, grant);
 }
 
-/** The grant stored now, if it took the refreshed one's place and isn't itself about to expire. */
+/**
+ * The grant stored now, if it took the refreshed one's place and isn't itself about to expire or
+ * expired with no refresh token.
+ */
 async function usableReplacement(
   deps: FreshGrantDeps,
   personId: string,
@@ -89,14 +94,15 @@ async function usableReplacement(
   const current = await deps.grants.get(personId, source);
   return current !== undefined &&
     current.accessToken !== grant.accessToken &&
-    !needsRefresh(current, deps.now())
+    !needsRefresh(current, deps.now()) &&
+    !hasLapsed(current, deps.now())
     ? current
     : undefined;
 }
 
 /**
- * The named sources this person can't read now: no grant, or one the source refused to refresh
- * (`freshGrants`). Read one source at a time, in the given order.
+ * The named sources this person can't read now: no grant, one the source refused to refresh, or
+ * one expired with no refresh token (`freshGrants`). Read one source at a time, in the given order.
  *
  * A source whose grant can't be read now (its token endpoint or the database fails) isn't named:
  * connecting again wouldn't help. The turn goes on, and the gateway offers none of its tools.
