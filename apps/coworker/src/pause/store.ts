@@ -28,6 +28,9 @@ export type RestorePauseResult = "paused" | "kept" | "handled";
  * already paused for it (`coworker_restore_pauses`). Records the snapshot with the pause, in one
  * transaction, whether it paused or kept a pause, so a later rollback onto this database doesn't
  * pause it again after an admin resumed.
+ *
+ * The record is by name: a snapshot deleted and taken again under the same name, from a database
+ * that holds its row, builds a database this leaves unpaused.
  */
 export async function pauseForRestore(
   pool: pg.Pool,
