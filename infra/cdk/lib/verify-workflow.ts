@@ -499,9 +499,11 @@ export class VerifyWorkflow extends Construct {
           actions: ["pricing:GetProducts"],
           resources: ["*"],
         }),
+        // GetSecretValue: prepare reads a verify run's environment (NIC-1398). DescribeSecret:
+        // the verification planner reads an environment's sign-in names from its tags (NIC-1874).
         new PolicyStatement({
           effect: Effect.ALLOW,
-          actions: ["secretsmanager:GetSecretValue"],
+          actions: ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"],
           resources: [
             Stack.of(this).formatArn({
               service: "secretsmanager",

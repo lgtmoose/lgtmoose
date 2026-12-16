@@ -1017,10 +1017,13 @@ describe("the access gate in the prepare step", () => {
       providers: [claude, codex, bedrock],
       access: { whenLimited: "shared" },
     });
-    const plannerPrompt = async (verifyRuns: PrepareSettings["verifyRuns"]) => {
+    const plannerInput = async (
+      verifyRuns: PrepareSettings["verifyRuns"],
+      verifyLoginNames?: (repo: string, environment: string) => Promise<string[]>,
+    ) => {
       const h = harness({ stored: ["claude"] });
       await prepare(
-        h.deps,
+        verifyLoginNames === undefined ? h.deps : { ...h.deps, verifyLoginNames },
         job(),
         EXECUTION,
         settings(shared, verifyRuns === undefined ? {} : { verifyRuns }),
@@ -1028,9 +1031,13 @@ describe("the access gate in the prepare step", () => {
       const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
       const index = manifest.verifyPlan?.index;
       expect(index).toBeDefined();
-      const input = JSON.parse(h.objects.get(runKeys(runId(1)).batchInput(index ?? -1)) ?? "{}");
-      return String(input.prompt);
+      return JSON.parse(h.objects.get(runKeys(runId(1)).batchInput(index ?? -1)) ?? "{}") as {
+        prompt: string;
+        loginNames?: string[];
+      };
     };
+    const plannerPrompt = async (verifyRuns: PrepareSettings["verifyRuns"]) =>
+      String((await plannerInput(verifyRuns)).prompt);
     const asks = "# Scenarios for verify runs";
 
     // Verify runs off: the plan as before verify scenarios existed.
@@ -1041,6 +1048,16 @@ describe("the access gate in the prepare step", () => {
     const listed = readReviewSettings({ [VERIFY_RUNS_ENV]: "acme/web,Acme/App;" }).verifyRuns;
     expect(listed).toEqual({ repos: ["acme/web", "acme/app"], hosts: [], images: [] });
     expect(await plannerPrompt(listed)).toContain(asks);
+    // The environment's sign-in names (NIC-1874): in the prompt, and in the batch for screening.
+    const asked: string[] = [];
+    const signIn = await plannerInput(listed, async (repoName, environment) => {
+      asked.push(`${repoName} ${environment}`);
+      return ["VERIFY_LOGIN_EMAIL"];
+    });
+    expect(asked).toEqual(["acme/app staging"]);
+    expect(signIn.loginNames).toEqual(["VERIFY_LOGIN_EMAIL"]);
+    expect(signIn.prompt).toContain("# Signing in");
+    expect((await plannerInput(listed)).loginNames).toBeUndefined();
   });
 
   it("under whenLimited wait, keeps the author's stored list so the verifier waits on its own", async () => {

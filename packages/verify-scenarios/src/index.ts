@@ -7,6 +7,7 @@ export {
   ScenarioSchema,
   SelectorSchema,
   StepSchema,
+  VERIFY_LOGIN_NAME,
   urlProblem,
   type Scenario,
   type ScenarioDocument,
@@ -24,8 +25,8 @@ export {
 } from "./parse.js";
 export {
   PLANNED_SCENARIO_LIMITS,
-  PLANNER_SCENARIO_FORMAT_VERSION,
   plannedScenariosSchema,
+  plannerScenarioFormatVersion,
   plannerScenarioSchema,
   plannerScenariosSchema,
   screenPlannedScenarios,

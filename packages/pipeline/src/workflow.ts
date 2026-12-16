@@ -14,6 +14,7 @@ import {
   DEFAULT_COOLDOWN_MS,
   MAX_PLAN_LIMIT_COOLDOWN_MS,
   PLAN_RESET_MARGIN_MS,
+  VERIFY_ENVIRONMENT_LIMITS,
 } from "@lgtmoose/config";
 import {
   EFFORT_LEVELS,
@@ -21,7 +22,7 @@ import {
   classifyClaudeFailure,
   transcriptKey,
 } from "@lgtmoose/harness";
-import { plannedScenariosSchema } from "@lgtmoose/verify-scenarios";
+import { VERIFY_LOGIN_NAME, plannedScenariosSchema } from "@lgtmoose/verify-scenarios";
 import { z } from "zod";
 import { tenantKeyPrefix } from "./tenant-keys.js";
 
@@ -300,6 +301,14 @@ export const batchInputSchema = z
      * as `shallow` and falls back (`BatchJob.mustRead`). Absent: no check.
      */
     mustRead: z.array(z.string().min(1).max(4096)).max(1000).optional(),
+    /**
+     * Plan batches only: the sign-in variables' names the planner was given (NIC-1874), never
+     * their values. Its screening drops a scenario that fills from any other name. Absent: none.
+     */
+    loginNames: z
+      .array(z.string().regex(VERIFY_LOGIN_NAME))
+      .max(VERIFY_ENVIRONMENT_LIMITS.variables)
+      .optional(),
   })
   .strict();
 

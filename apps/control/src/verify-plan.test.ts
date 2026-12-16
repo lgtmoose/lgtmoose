@@ -1,6 +1,12 @@
 import type { VerifyPlan } from "@lgtmoose/core";
 import type { Repo } from "@lgtmoose/git";
+import {
+  DescribeSecretCommand,
+  GetSecretValueCommand,
+  type DescribeSecretCommandOutput,
+} from "@aws-sdk/client-secrets-manager";
 import { headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
+import type { VerifySecretsSender } from "@lgtmoose/verify-environments";
 import { describe, expect, it } from "vitest";
 import type { ArtifactStore } from "./ports.js";
 import { renderVerifyPlan } from "@lgtmoose/summary";
@@ -8,6 +14,7 @@ import {
   VERIFY_PLAN_OFF,
   parseStoredPlan,
   prepareVerifyPlan,
+  secretsManagerLoginNames,
   verifyPlanFor,
   verifyPlanNotMade,
   verifyPlanReply,
@@ -47,8 +54,8 @@ function prepared(enabled: boolean, verify: boolean | "apps" = false): PreparedR
     config: {
       conventions: ["AGENTS.md"],
       verify_plan: { enabled },
-      ...(verify === true ? { verify: { start: "pnpm start" } } : {}),
-      ...(verify === "apps" ? { verify: { apps: [{ name: "web" }] } } : {}),
+      ...(verify === true ? { verify: { start: "pnpm start", environment: "staging" } } : {}),
+      ...(verify === "apps" ? { verify: { apps: [{ name: "web", environment: "staging" }] } } : {}),
     },
     mergeBase: BASE,
     files: [{ path: "src/total.ts", status: "modified" }],
@@ -127,6 +134,125 @@ describe("prepareVerifyPlan", () => {
     expect(result.batch?.prompt).toContain('- modified "src/total.ts"');
     expect(result.batch?.prompt).not.toContain("# Scenarios for verify runs");
     expect(result.batch?.prompt).not.toContain("run_scenarios");
+  });
+
+  describe("sign-in names (NIC-1874)", () => {
+    const listed = { verifyRuns: { repos: ["acme/shop"], hosts: [], images: [] } };
+
+    /** A Secrets Manager client that answers DescribeSecret with these tags, and records all. */
+    function secrets(tags: { Key: string; Value: string }[]) {
+      const sent: string[] = [];
+      const client: VerifySecretsSender = {
+        async send(command) {
+          sent.push(command.constructor.name);
+          if (command instanceof DescribeSecretCommand) {
+            return { Tags: tags } satisfies Partial<DescribeSecretCommandOutput>;
+          }
+          throw new Error(`unexpected ${command.constructor.name}`);
+        },
+      };
+      return { client, sent };
+    }
+
+    it("reads them with DescribeSecret only, never GetSecretValue, and gives them to the planner and its screening", async () => {
+      const { client, sent } = secrets([
+        { Key: "lgtmoose:keys", Value: "DATABASE_URL VERIFY_LOGIN_EMAIL VERIFY_LOGIN_PASSWORD" },
+        { Key: "lgtmoose:login-keys", Value: "VERIFY_LOGIN_EMAIL VERIFY_LOGIN_PASSWORD" },
+      ]);
+      const result = await prepareVerifyPlan(
+        {
+          ...deps(store()),
+          verifyLoginNames: secretsManagerLoginNames(client, "us-east-1"),
+        },
+        repo,
+        prepared(true, true),
+        { index: 4, answersOnly: false, ...listed },
+      );
+      expect(sent).toEqual([DescribeSecretCommand.name]);
+      expect(sent).not.toContain(GetSecretValueCommand.name);
+      expect(result.batch?.loginNames).toEqual(["VERIFY_LOGIN_EMAIL", "VERIFY_LOGIN_PASSWORD"]);
+      expect(result.batch?.prompt).toContain("# Signing in");
+      expect(result.batch?.prompt).toContain("- `VERIFY_LOGIN_EMAIL`\n- `VERIFY_LOGIN_PASSWORD`");
+      expect(result.batch?.prompt).not.toContain("DATABASE_URL");
+    });
+
+    it("asks for the block's environment, and keeps only names a fill may type", async () => {
+      const asked: string[] = [];
+      const result = await prepareVerifyPlan(
+        {
+          ...deps(store()),
+          verifyLoginNames: async (repoName, environment) => {
+            asked.push(`${repoName} ${environment}`);
+            return ["VERIFY_LOGIN_EMAIL", "VERIFY_LOGIN_lower", "VERIFY_LOGIN_EMAIL", "OTHER"];
+          },
+        },
+        repo,
+        prepared(true, true),
+        { index: 4, answersOnly: false, ...listed },
+      );
+      expect(asked).toEqual(["acme/shop staging"]);
+      expect(result.batch?.loginNames).toEqual(["VERIFY_LOGIN_EMAIL"]);
+    });
+
+    it("gives none, and the prompt as before, when there are none or they can't be read", async () => {
+      const plain = await prepareVerifyPlan(deps(store()), repo, prepared(true, true), {
+        index: 4,
+        answersOnly: false,
+        ...listed,
+      });
+      const logged: string[] = [];
+      for (const verifyLoginNames of [
+        async () => [],
+        async () => {
+          throw new Error("AccessDeniedException");
+        },
+      ]) {
+        const result = await prepareVerifyPlan(
+          { store: store(), log: (message) => logged.push(message), verifyLoginNames },
+          repo,
+          prepared(true, true),
+          { index: 4, answersOnly: false, ...listed },
+        );
+        expect(result).toEqual(plain);
+        expect(result.batch?.loginNames).toBeUndefined();
+        expect(result.batch?.prompt).not.toContain("fromEnv");
+      }
+      expect(logged).toEqual([
+        "verification plan: the environment's sign-in names couldn't be read",
+      ]);
+    });
+
+    it("never reads them without scenarios: verify runs off, the repository not listed, verify.apps (NIC-1873), or no block", async () => {
+      let reads = 0;
+      const counting = {
+        ...deps(store()),
+        verifyLoginNames: async () => {
+          reads += 1;
+          return ["VERIFY_LOGIN_EMAIL"];
+        },
+      };
+      await prepareVerifyPlan(counting, repo, prepared(true, true), {
+        index: 4,
+        answersOnly: false,
+      });
+      await prepareVerifyPlan(counting, repo, prepared(true, true), {
+        index: 4,
+        answersOnly: false,
+        verifyRuns: { repos: ["acme/web"], hosts: [], images: [] },
+      });
+      await prepareVerifyPlan(counting, repo, prepared(true, "apps"), {
+        index: 4,
+        answersOnly: false,
+        ...listed,
+      });
+      const result = await prepareVerifyPlan(counting, repo, prepared(true), {
+        index: 4,
+        answersOnly: false,
+        ...listed,
+      });
+      expect(reads).toBe(0);
+      expect(result.batch?.loginNames).toBeUndefined();
+    });
   });
 
   it("reuses the head's plan, and a run that only answers replies never makes one", async () => {

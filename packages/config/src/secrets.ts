@@ -243,7 +243,19 @@ export const VERIFY_ENVIRONMENT_TAGS = {
   keys: "lgtmoose:keys",
   /** How many variables there are, for when `keys` couldn't hold every name. */
   keyCount: "lgtmoose:key-count",
+  /**
+   * The names that start with `VERIFY_LOGIN_PREFIX`, space-separated, cut to fit as `keys` is:
+   * what the verification planner may have scenarios type (NIC-1874). Never their values. A
+   * secret stored before this tag has only `keys`.
+   */
+  loginKeys: "lgtmoose:login-keys",
 } as const;
+
+/**
+ * The prefix of a verify environment's variables that a scenario may type into the app
+ * (`fromEnv`, NIC-1874): test accounts' sign-in details.
+ */
+export const VERIFY_LOGIN_PREFIX = "VERIFY_LOGIN_";
 
 function assertRepo(repo: string): string {
   if (!REPO_FULL_NAME.test(repo) || /\/\.{1,2}$/.test(repo)) {

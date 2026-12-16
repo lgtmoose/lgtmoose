@@ -1474,7 +1474,8 @@ describe("verify runs in the stacks", () => {
     "%s: lets only the control task read verify environments, and only under their prefix",
     (shape) => {
       const templates = shapes[shape];
-      // Prepare reads the run's environment (NIC-1398); no runner role or task role does.
+      // Prepare reads the run's environment (NIC-1398), and the planner its sign-in names from
+      // its tags (NIC-1874); no runner role or task role does either.
       const reading = statementsIn(templates).filter(({ statement }) =>
         JSON.stringify(statement.Resource ?? null).includes("lgtmoose/verify"),
       );
@@ -1483,7 +1484,10 @@ describe("verify runs in the stacks", () => {
         "VerifyWorkflowControlPolicy",
       ]);
       const [{ statement } = { statement: undefined }] = reading;
-      expect(statement).toMatchObject({ Action: get, Effect: "Allow" });
+      expect(statement).toMatchObject({
+        Action: ["secretsmanager:DescribeSecret", get],
+        Effect: "Allow",
+      });
       expect(JSON.stringify(statement?.Resource)).toMatch(
         new RegExp(`:secretsmanager:[a-z0-9-]+:${ACCOUNT}:secret:lgtmoose/verify/\\*"\\]\\]\\}$`),
       );
