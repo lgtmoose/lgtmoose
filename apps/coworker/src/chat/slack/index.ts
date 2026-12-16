@@ -24,6 +24,11 @@ export {
   NOT_CHANNEL_PAUSED_TEXT,
   PAUSE_CLEARED_TEXT,
   type SlackCommandDeps,
+  type SourceConnections,
+  NO_SOURCES_TEXT,
+  connectLinkText,
+  disconnectedText,
+  sourceUsageText,
 } from "./commands.js";
 export {
   readSlackInteraction,

@@ -14,6 +14,7 @@ import {
 } from "./admin/index.js";
 import {
   createSlackCall,
+  createSlackUsers,
   handleSlackCommands,
   handleSlackEvents,
   handleSlackInteractions,
@@ -21,8 +22,17 @@ import {
   type SlackCommandDeps,
   type SlackHandlerDeps,
   type SlackResponse,
+  type SourceConnections,
   slackAppManifest,
 } from "./chat/slack/index.js";
+import {
+  CONNECT_ROUTES,
+  connectingPerson,
+  connectKey,
+  connectLink,
+  handleConnect,
+  type ConnectDeps,
+} from "./connect/index.js";
 import type { TurnJob } from "./contracts/index.js";
 import {
   awsDeps,
@@ -32,6 +42,14 @@ import {
   type DeployedDeps,
 } from "./deployed.js";
 import type { PersonRequest, SpendExportRequest } from "./export-lambda.js";
+import {
+  createGrantStore,
+  createSourceClientStore,
+  finishSignIn,
+  grantKeyFrom,
+  registerSource,
+} from "./grants/index.js";
+import { createPersonStore } from "./identity/index.js";
 import { createSpendBudget } from "./model/index.js";
 import {
   announcingSwitch,
@@ -68,6 +86,12 @@ const EndpointSecretSchema = z.object({
 
 /** The bot token, to tell the alert channel about the kill switch. Optional: without it, logs only. */
 const BotTokenSchema = z.object({ slack: z.object({ botToken: z.string().min(1) }) });
+
+/** The bot's own user id, for the home workspace `/coworker connect` checks people against. */
+const BotUserSchema = z.object({ slack: z.object({ botUserId: z.string().min(1) }) });
+
+/** How long one Slack request from the chat endpoint may take, within Slack's three seconds. */
+export const CONNECT_SLACK_TIMEOUT_MS = 1000;
 
 /**
  * How long telling the alert channel about a pause may take. It keeps a slow post from eating most of
@@ -123,6 +147,14 @@ interface ChatRuntime {
   readonly admins: ReadonlySet<string>;
   /** The admin page's settings, or undefined when the chat secret has no Slack OAuth client. */
   readonly admin: Omit<AdminDeps, "now"> | undefined;
+  /** The connect pages' settings (NIC-1871), or undefined when connecting isn't set up. */
+  readonly connect: Omit<ConnectDeps, "now"> | undefined;
+  /**
+   * `/coworker connect` and `/coworker disconnect` for a command sent to `origin`, or undefined
+   * when connecting isn't set up. The link goes to the origin Slack sent the command to, the same
+   * origin the connect pages build their redirect URLs from.
+   */
+  readonly connections: ((origin: string) => SourceConnections) | undefined;
 }
 
 /**
@@ -154,6 +186,11 @@ interface ChatRuntime {
  * It also serves the admin page (`ADMIN_ROUTES`, NIC-1636) when the chat secret has the Slack
  * app's `clientId` and `clientSecret`; without them those paths answer 404. Those two are read
  * once per container, so a new client secret takes effect as containers are replaced.
+ *
+ * It serves the connect pages (`CONNECT_ROUTES`, NIC-1871) and `/coworker connect` when the config
+ * has a custom source, the chat secret has the Slack OAuth client, the bot token and the bot user
+ * id, and the stack gives it the grant key secret; otherwise the pages answer 404 and the command
+ * says there's nothing to connect.
  */
 export function createChatHandler(deps: ChatEndpointDeps) {
   let runtime: Promise<ChatRuntime> | undefined;
@@ -163,9 +200,10 @@ export function createChatHandler(deps: ChatEndpointDeps) {
       return manifestResponse(event);
     }
     const isAdmin = ADMIN_PATHS.has(event.rawPath);
+    const isConnect = CONNECT_PATHS.has(event.rawPath);
     const handle =
       event.requestContext.http.method === "POST" ? HANDLERS[event.rawPath] : undefined;
-    if (handle === undefined && !isAdmin) return { statusCode: 404, body: "" };
+    if (handle === undefined && !isAdmin && !isConnect) return { statusCode: 404, body: "" };
     runtime ??= loadRuntime(deps);
     let loaded: ChatRuntime;
     try {
@@ -175,8 +213,10 @@ export function createChatHandler(deps: ChatEndpointDeps) {
       console.error("coworker: the chat endpoint couldn't load its settings", errorText(error));
       return { statusCode: 500, body: "" };
     }
-    // Past the check above, a path with no Slack handler is an admin page.
-    if (handle === undefined) return adminResponse(event, loaded, deps);
+    // Past the check above, a path with no Slack handler is an admin or connect page.
+    if (handle === undefined) {
+      return isConnect ? connectResponse(event, loaded, deps) : adminResponse(event, loaded, deps);
+    }
     const signingSecret = await freshSigningSecret(deps, loaded);
     const request: SignedRequest = {
       timestamp: event.headers["x-slack-request-timestamp"],
@@ -195,6 +235,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         channelPauses: loaded.channelPauses,
         capUsd: loaded.capUsd,
         admins: loaded.admins,
+        connections: loaded.connections?.(`https://${event.requestContext.domainName}`),
       });
       return {
         statusCode: response.status,
@@ -209,6 +250,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
 }
 
 const ADMIN_PATHS: ReadonlySet<string> = new Set(Object.values(ADMIN_ROUTES));
+const CONNECT_PATHS: ReadonlySet<string> = new Set(Object.values(CONNECT_ROUTES));
 
 /**
  * The Slack app manifest (NIC-1691) with this endpoint's own URLs, from the host the request came
@@ -230,30 +272,62 @@ async function adminResponse(
 ): Promise<APIGatewayProxyStructuredResultV2> {
   if (runtime.admin === undefined) return { statusCode: 404, body: "" };
   try {
-    const response = await handleAdmin(
-      {
-        method: event.requestContext.http.method,
-        path: event.rawPath,
-        query: new URLSearchParams(event.rawQueryString),
-        cookies: parseCookies([
-          ...(event.cookies ?? []),
-          ...(event.headers.cookie ? [event.headers.cookie] : []),
-        ]),
-        origin: `https://${event.requestContext.domainName}`,
-        sentOrigin: event.headers.origin,
-      },
-      { ...runtime.admin, now: () => deps.now() },
-    );
-    return {
-      statusCode: response.status,
-      headers: { ...response.headers },
-      cookies: [...response.cookies],
-      body: response.body,
-    };
+    const response = await handleAdmin(pageRequest(event), {
+      ...runtime.admin,
+      now: () => deps.now(),
+    });
+    return pageResult(response);
   } catch (error) {
     console.error("coworker: couldn't handle an admin page request", errorText(error));
     return { statusCode: 500, body: "" };
   }
+}
+
+async function connectResponse(
+  event: APIGatewayProxyEventV2,
+  runtime: ChatRuntime,
+  deps: ChatEndpointDeps,
+): Promise<APIGatewayProxyStructuredResultV2> {
+  if (runtime.connect === undefined) return { statusCode: 404, body: "" };
+  try {
+    const response = await handleConnect(pageRequest(event), {
+      ...runtime.connect,
+      now: () => deps.now(),
+    });
+    return pageResult(response);
+  } catch (error) {
+    console.error("coworker: couldn't handle a connect page request", errorText(error));
+    return { statusCode: 500, body: "" };
+  }
+}
+
+/** A browser's request to the admin or connect pages. */
+function pageRequest(event: APIGatewayProxyEventV2) {
+  return {
+    method: event.requestContext.http.method,
+    path: event.rawPath,
+    query: new URLSearchParams(event.rawQueryString),
+    cookies: parseCookies([
+      ...(event.cookies ?? []),
+      ...(event.headers.cookie ? [event.headers.cookie] : []),
+    ]),
+    origin: `https://${event.requestContext.domainName}`,
+    sentOrigin: event.headers.origin,
+  };
+}
+
+function pageResult(response: {
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly cookies: readonly string[];
+  readonly body: string;
+}): APIGatewayProxyStructuredResultV2 {
+  return {
+    statusCode: response.status,
+    headers: { ...response.headers },
+    cookies: [...response.cookies],
+    body: response.body,
+  };
 }
 
 /** The body as Slack sent it. The HTTP API base64-encodes a body it doesn't take for text. */
@@ -304,6 +378,36 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
             }),
     }),
   );
+  const grantArn = env.COWORKER_GRANT_KEY_SECRET_ARN;
+  const customSources = new Map(
+    config.sources.flatMap((source) =>
+      "auth" in source ? [[source.name, new URL(source.url)] as const] : [],
+    ),
+  );
+  const botUserId = readBotUserId(chatValue);
+  const canConnect =
+    client !== undefined &&
+    botToken !== undefined &&
+    botUserId !== undefined &&
+    grantArn !== undefined &&
+    grantArn !== "";
+  if (customSources.size > 0 && !canConnect) {
+    // Not the values: only which settings are missing, for whoever set the coworker up.
+    console.warn(
+      "coworker: custom sources are set up, but no one can connect them: the chat secret needs slack.clientId, slack.clientSecret, slack.botToken and slack.botUserId, and the stack COWORKER_GRANT_KEY_SECRET_ARN",
+    );
+  }
+  const connecting =
+    canConnect && customSources.size > 0
+      ? await connectSettings(deps, {
+          client,
+          botToken,
+          botUserId,
+          grantArn,
+          customSources,
+          pool,
+        })
+      : undefined;
   const requestSpendExport = async (userId: string) => {
     const request: SpendExportRequest = { userId };
     await deps.sendExport(exportQueueUrl, JSON.stringify(request));
@@ -338,10 +442,79 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
             requestSpendExport,
             pauseSwitch,
           },
+    connect: connecting?.connect,
+    connections: connecting?.connections,
     enqueue: async (job: TurnJob, eventId: string) => {
       await queue.enqueue(job, eventId);
       await deps.sendWake(queueUrl);
     },
+  };
+}
+
+/**
+ * The connect pages' settings and the `/coworker connect` commands (NIC-1871). A person is checked
+ * as a question's asker would be (`connectingPerson`), with Slack's `users.info` and the person
+ * list, and the link names them, their Slack account and the source.
+ */
+async function connectSettings(
+  deps: ChatEndpointDeps,
+  settings: {
+    readonly client: SlackClient;
+    readonly botToken: string;
+    readonly botUserId: string;
+    readonly grantArn: string;
+    readonly customSources: ReadonlyMap<string, URL>;
+    readonly pool: ReturnType<typeof openDatabase>;
+  },
+): Promise<{
+  connect: Omit<ConnectDeps, "now">;
+  connections: (origin: string) => SourceConnections;
+}> {
+  const { client, pool } = settings;
+  const grantKey = grantKeyFrom(
+    await readRequiredSecret(deps, settings.grantArn, "grant key secret"),
+  );
+  const key = connectKey(client.clientSecret);
+  const grants = createGrantStore(pool, grantKey);
+  const people = createPersonStore(pool);
+  const users = createSlackUsers(
+    createSlackCall({
+      token: settings.botToken,
+      timeoutMs: CONNECT_SLACK_TIMEOUT_MS,
+      ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+    }),
+    { maxAgeMs: 60_000 },
+  );
+  const person = (userId: string) =>
+    connectingPerson(users, (email) => people.personByEmail(email), settings.botUserId, userId);
+  return {
+    connect: {
+      client,
+      key,
+      grantKey,
+      exchange: (code, redirectUri, nonce) =>
+        exchangeCode(client, code, redirectUri, nonce, deps.now(), deps.fetch),
+      sources: settings.customSources,
+      clients: createSourceClientStore(pool, grantKey),
+      grants,
+      register: (serverUrl, redirectUri) => registerSource(serverUrl, redirectUri, deps.fetch),
+      finish: (source, code, verifier, redirectUri, now) =>
+        finishSignIn(source, code, verifier, redirectUri, now, deps.fetch),
+    },
+    connections: (origin) => ({
+      sources: [...settings.customSources.keys()],
+      async link(userId, source) {
+        const found = await person(userId);
+        if (!found.ok) return found;
+        const target = { personId: found.personId, slackUserId: userId, source };
+        return { ok: true, url: connectLink(origin, key, target, deps.now()) };
+      },
+      async disconnect(userId, source) {
+        const found = await person(userId);
+        if (!found.ok) return found;
+        return { ok: true, removed: await grants.remove(found.personId, source) };
+      },
+    }),
   };
 }
 
@@ -390,6 +563,18 @@ function readBotToken(chatValue: string): string | undefined {
   }
   const parsed = BotTokenSchema.safeParse(json);
   return parsed.success ? parsed.data.slack.botToken : undefined;
+}
+
+/** The bot's own user id from the chat secret, or undefined when it has none. */
+function readBotUserId(chatValue: string): string | undefined {
+  let json: unknown;
+  try {
+    json = JSON.parse(chatValue);
+  } catch {
+    return undefined;
+  }
+  const parsed = BotUserSchema.safeParse(json);
+  return parsed.success ? parsed.data.slack.botUserId : undefined;
 }
 
 /** The Slack app's OAuth client from the chat secret, or undefined when it has none. */

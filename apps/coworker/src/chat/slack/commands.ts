@@ -1,3 +1,4 @@
+import { LINK_MINUTES } from "../../connect/handler.js";
 import type { SpendReport } from "../../model/index.js";
 import type { ChannelPauses, PauseSwitch } from "../../pause/index.js";
 import type { SlackHandlerDeps, SlackResponse } from "./handler.js";
@@ -31,6 +32,54 @@ export interface SlackCommandDeps extends SlackHandlerDeps {
    * the opt-in (NIC-1687), which `/coworker on` and `/coworker off` turn on and off there.
    */
   readonly channelPauses: Pick<ChannelPauses, "allow" | "turnOn" | "turnOff">;
+  /**
+   * Connecting people to custom MCP sources (NIC-1871): `/coworker connect` and `/coworker
+   * disconnect`. Undefined when the deployment can't: no custom source, or no Slack OAuth client.
+   */
+  readonly connections?: SourceConnections | undefined;
+}
+
+/** What `/coworker connect` and `/coworker disconnect` do, for the person who runs them. */
+export interface SourceConnections {
+  /** The custom sources' names. */
+  readonly sources: readonly string[];
+  /** A connect link for this Slack user and source, or the reply that refuses them. */
+  link(
+    userId: string,
+    source: string,
+  ): Promise<
+    { readonly ok: true; readonly url: string } | { readonly ok: false; readonly reply: string }
+  >;
+  /** Deletes this Slack user's grant for the source. `removed` is false when there was none. */
+  disconnect(
+    userId: string,
+    source: string,
+  ): Promise<
+    | { readonly ok: true; readonly removed: boolean }
+    | { readonly ok: false; readonly reply: string }
+  >;
+}
+
+export const NO_SOURCES_TEXT =
+  "I can't connect any source yet. An admin adds a custom source to `coworker.sources`, and my chat secret needs the Slack app's OAuth client and my bot user id.";
+
+/** The reply that names the sources a person can connect. */
+export function sourceUsageText(
+  verb: "connect" | "disconnect",
+  sources: readonly string[],
+): string {
+  return `Name a source: \`/coworker ${verb} <source>\`. The sources are ${sources.map((name) => `\`${name}\``).join(", ")}.`;
+}
+
+/** The reply with a connect link, which only the person who asked sees. */
+export function connectLinkText(source: string, url: string, minutes: number): string {
+  return `<${url}|Connect ${source}> within ${minutes} minutes. The link asks you to sign in with Slack, then with ${source}, and works only for you. After that, I read ${source} as you when you ask me something.`;
+}
+
+export function disconnectedText(source: string, removed: boolean): string {
+  return removed
+    ? `Disconnected ${source}. I no longer read it as you. To end the sign-in at ${source} too, remove my access in your ${source} account's settings.`
+    : `You weren't connected to ${source}, so nothing changed.`;
 }
 
 export const HELP_TEXT =
@@ -38,7 +87,8 @@ export const HELP_TEXT =
   "Admins can stop me everywhere with `/coworker pause` and turn me back on with `/coworker resume`. " +
   "I answer only in channels an admin has turned on: an admin runs `/coworker on` in a channel to turn me on there, and `/coworker off` to turn me off. DMs always work. " +
   "If I'm paused in a channel because it was made public, an admin can run `/coworker allow` there. " +
-  "For a privacy request, an admin runs `/coworker export @person` for what I keep about someone, or `/coworker forget @person` to delete it.";
+  "For a privacy request, an admin runs `/coworker export @person` for what I keep about someone, or `/coworker forget @person` to delete it. " +
+  "To let me read a custom source as you, run `/coworker connect <source>`, and `/coworker disconnect <source>` to stop.";
 
 export const PAUSE_REFUSED_TEXT = "Only the coworker's admins can pause or resume it.";
 export const PAUSED_TEXT =
@@ -100,7 +150,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * The Slack slash command endpoint (NIC-1633): verify, then answer `/coworker spend` with an
  * ephemeral reply, which only the person who typed it sees. A request that fails verification gets
  * 401 and nothing else happens. No model runs. Anything other than `spend`, `spend csv`, `pause`,
- * `resume`, `allow`, `on`, `off`, `export` or `forget` gets the help text.
+ * `resume`, `allow`, `on`, `off`, `export`, `forget`, `connect` or `disconnect` gets the help text.
  *
  * An admin (`coworker.admins`) sees the month's breakdown; anyone else sees only the total against
  * the cap. `spend csv` queues the month's CSV for an admin, which the export sends by DM
@@ -125,6 +175,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * runs only as `forget @person confirm`. The person is a mention, which Slack escapes as
  * `<@U123|name>` when the command's `should_escape` is on, or a bare Slack user id. Both are refused
  * to anyone else.
+ *
+ * `connect <source>` replies with a link that connects the person to a custom MCP source, and
+ * `disconnect <source>` deletes their grant for it (NIC-1871). Each works only for a person the
+ * coworker would answer (`connectingPerson`); anyone else gets the reply a question would.
  *
  * If the report can't be read, the export can't be queued or the switch can't be changed, the
  * error is thrown: the caller answers with a server error, and Slack tells the person
@@ -156,6 +210,22 @@ export async function handleSlackCommands(
     await deps.requestPersonJob(verb, userId, subject);
     console.warn(`coworker: an admin asked to ${verb} a person's data`, { by: userId, subject });
     return ephemeral(verb === "export" ? PERSON_EXPORT_QUEUED_TEXT : PERSON_FORGET_QUEUED_TEXT);
+  }
+  if (verb === "connect" || verb === "disconnect") {
+    const connections = deps.connections;
+    if (connections === undefined || connections.sources.length === 0) {
+      return ephemeral(NO_SOURCES_TEXT);
+    }
+    const source = words[1]?.toLowerCase() ?? "";
+    if (words.length !== 2 || !connections.sources.includes(source)) {
+      return ephemeral(sourceUsageText(verb, connections.sources));
+    }
+    if (verb === "connect") {
+      const link = await connections.link(userId, source);
+      return ephemeral(link.ok ? connectLinkText(source, link.url, LINK_MINUTES) : link.reply);
+    }
+    const result = await connections.disconnect(userId, source);
+    return ephemeral(result.ok ? disconnectedText(source, result.removed) : result.reply);
   }
   if (text === "spend csv") {
     if (!admin) return ephemeral(SPEND_EXPORT_REFUSED_TEXT);

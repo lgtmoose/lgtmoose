@@ -4,7 +4,8 @@ import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 
 import { ADMIN_ROUTES, SESSION_COOKIE, signInCookieName } from "./admin/index.js";
-import { slackAppManifest } from "./chat/slack/index.js";
+import { NO_SOURCES_TEXT, slackAppManifest } from "./chat/slack/index.js";
+import { CONNECT_ROUTES } from "./connect/index.js";
 import {
   CHAT_ROUTES,
   createChatHandler,
@@ -85,6 +86,11 @@ function deps(
           if (pool.down) throw new Error("no database in this test");
           // The kill switch: a pause inserts the row, a resume finds it gone.
           if (text.includes("insert into coworker_pauses")) return { rows: [], rowCount: 1 };
+          // The person list, for `/coworker connect` (NIC-1871).
+          if (text.includes("from coworker_people")) {
+            return { rows: [{ id: "6f1c2a3e-1b2c-4d5e-8f90-123456789abc" }] };
+          }
+          if (text.includes("delete from coworker_source_grants")) return { rows: [], rowCount: 1 };
           if (text.includes("YYYY-MM-DD")) {
             return { rows: [{ day: "2027-01-04", cost_usd: 10, turns: "3" }] };
           }
@@ -554,6 +560,116 @@ describe("createChatHandler", () => {
       expect(await handle(request(mention, { key: "another-secret" }))).toMatchObject({
         statusCode: 401,
       });
+    });
+  });
+
+  describe("connecting a custom source (NIC-1871)", () => {
+    const sources = [{ name: "notion", url: "https://mcp.notion.test/mcp", auth: "per-person" }];
+    const ready = {
+      env: {
+        ...env,
+        COWORKER_CONFIG: JSON.stringify({ monthlyCapUsd: 50, admins: ["U0ADMIN"], sources }),
+        COWORKER_GRANT_KEY_SECRET_ARN: "arn:grant",
+      },
+      secrets: {
+        "arn:chat": JSON.stringify({
+          slack: {
+            signingSecret,
+            botToken: "xoxb-secret-value",
+            botUserId: "UBOT",
+            clientId: "client-id",
+            clientSecret: "client-secret",
+          },
+        }),
+        "arn:grant": "g".repeat(64),
+      },
+    };
+
+    /** Slack's `users.info`: the bot and U0ANA are in T1, with Ana's email confirmed. */
+    const slackUsers = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const id = new URLSearchParams(String(init?.body)).get("user");
+      const user =
+        id === "UBOT"
+          ? { id, team_id: "T1", is_bot: true }
+          : { id, team_id: "T1", is_email_confirmed: true, profile: { email: "ana@example.test" } };
+      return new Response(JSON.stringify({ ok: true, user }));
+    });
+
+    function command(text: string, user = "U0ANA"): APIGatewayProxyEventV2 {
+      const event = request(
+        new URLSearchParams({ command: "/coworker", text, user_id: user }).toString(),
+        { path: CHAT_ROUTES.slackCommands },
+      );
+      return {
+        ...event,
+        requestContext: { http: { method: "POST" }, domainName: "chat.example.com" },
+      } as unknown as APIGatewayProxyEventV2;
+    }
+
+    function page(url: URL): APIGatewayProxyEventV2 {
+      return {
+        rawPath: url.pathname,
+        rawQueryString: url.search.slice(1),
+        requestContext: { http: { method: "GET" }, domainName: url.host },
+        headers: {},
+        isBase64Encoded: false,
+      } as unknown as APIGatewayProxyEventV2;
+    }
+
+    function text(response: { body?: string | undefined }): string {
+      return (JSON.parse(response.body!) as { text: string }).text;
+    }
+
+    it("replies with a link to its own connect page, which starts the sign-in with Slack", async () => {
+      const handle = createChatHandler({
+        ...deps(ready.secrets).all,
+        env: ready.env,
+        fetch: slackUsers,
+      });
+
+      const reply = text(await handle(command("connect notion")));
+      const link = new URL(/<([^|>]+)\|/.exec(reply)![1]!);
+      expect(link.origin + link.pathname).toBe(`https://chat.example.com${CONNECT_ROUTES.start}`);
+
+      const started = await handle(page(link));
+      expect(started.statusCode).toBe(302);
+      const slack = new URL(started.headers!.location as string);
+      expect(slack.origin).toBe("https://slack.com");
+      expect(slack.searchParams.get("redirect_uri")).toBe(
+        `https://chat.example.com${CONNECT_ROUTES.slack}`,
+      );
+    });
+
+    it("deletes the person's grant on disconnect", async () => {
+      const handle = createChatHandler({
+        ...deps(ready.secrets).all,
+        env: ready.env,
+        fetch: slackUsers,
+      });
+      expect(text(await handle(command("disconnect notion")))).toContain("Disconnected notion.");
+    });
+
+    it("serves no connect page and offers nothing to connect without the grant key", async () => {
+      const handle = createChatHandler({
+        ...deps(ready.secrets).all,
+        env: { ...ready.env, COWORKER_GRANT_KEY_SECRET_ARN: "" },
+        fetch: slackUsers,
+      });
+      expect(text(await handle(command("connect notion")))).toBe(NO_SOURCES_TEXT);
+      for (const path of Object.values(CONNECT_ROUTES)) {
+        expect(await handle(page(new URL(`https://chat.example.com${path}`)))).toMatchObject({
+          statusCode: 404,
+        });
+      }
+    });
+
+    it("refuses a POST to a connect page", async () => {
+      const handle = createChatHandler({ ...deps(ready.secrets).all, env: ready.env });
+      const post = {
+        ...page(new URL(`https://chat.example.com${CONNECT_ROUTES.start}`)),
+        requestContext: { http: { method: "POST" }, domainName: "chat.example.com" },
+      } as unknown as APIGatewayProxyEventV2;
+      expect((await handle(post)).statusCode).not.toBe(200);
     });
   });
 });

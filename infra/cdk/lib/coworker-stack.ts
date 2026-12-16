@@ -103,6 +103,12 @@ const ADMIN_ROUTES = {
   pause: "/admin/pause",
   resume: "/admin/resume",
 } as const;
+/** The connect pages' paths (`CONNECT_ROUTES` in apps/coworker/src/connect/handler.ts). */
+const CONNECT_ROUTES = {
+  start: "/connect",
+  slack: "/connect/slack",
+  callback: "/connect/callback",
+} as const;
 /** The coworker's own migrations (the turn queue's tables), apart from the reviewer's. */
 export const COWORKER_MIGRATIONS_DIR = join(REPO_ROOT, "apps/coworker/migrations");
 
@@ -524,8 +530,10 @@ export class CoworkerStack extends Stack {
     // The chat endpoint (NIC-1418): Slack's events and button clicks. To answer within Slack's
     // three seconds once warm, it only verifies, queues the job in Postgres and wakes the worker; a
     // slower cold start gets Slack's retry, which the queue dedupes. It also serves the admin page
-    // (NIC-1636), whose sign-in calls Slack's token endpoint. It runs beside the worker, in its
-    // subnets and security group, so it reaches the database and Slack the same way.
+    // (NIC-1636), whose sign-in calls Slack's token endpoint, and the pages that connect a person to
+    // a custom MCP source (NIC-1871), which call the source's own sign-in and seal the grant with
+    // the grant key. It runs beside the worker, in its subnets and security group, so it reaches
+    // the database, Slack and the sources the same way.
     const chatEndpoint = lgtmooseFunction(this, "ChatEndpoint", {
       entry: CHAT_HANDLER,
       memorySize: 512,
@@ -539,6 +547,7 @@ export class CoworkerStack extends Stack {
         COWORKER_TURN_QUEUE_URL: this.turnQueue.queueUrl,
         COWORKER_CONFIG: functionConfig,
         COWORKER_EXPORT_QUEUE_URL: exportQueue.queueUrl,
+        COWORKER_GRANT_KEY_SECRET_ARN: this.grantKeySecret.secretArn,
       },
       logGroup: new LogGroup(this, "ChatEndpointLogs", {
         retention: props.logRetention,
@@ -547,6 +556,7 @@ export class CoworkerStack extends Stack {
     });
     databaseSecret.grantRead(chatEndpoint);
     this.chatSecret.grantRead(chatEndpoint);
+    this.grantKeySecret.grantRead(chatEndpoint);
     this.turnQueue.grantSendMessages(chatEndpoint);
     exportQueue.grantSendMessages(chatEndpoint);
     chatEndpoint.node.addDependency(this.migrations);
@@ -640,6 +650,11 @@ export class CoworkerStack extends Stack {
     ]) {
       api.addRoutes({ path, methods: [HttpMethod.POST], integration });
     }
+    // The connect pages (NIC-1871): a `/coworker connect` link, Sign in with Slack, then the
+    // custom source's own sign-in. All three are GET: each is a browser following a redirect.
+    for (const path of Object.values(CONNECT_ROUTES)) {
+      api.addRoutes({ path, methods: [HttpMethod.GET], integration });
+    }
     new CfnOutput(this, "SlackAppManifestUrl", {
       value: `${api.apiEndpoint}${SLACK_MANIFEST_ROUTE}`,
       description: "Open it and paste the JSON into Slack's Create an app from a manifest.",
@@ -663,6 +678,11 @@ export class CoworkerStack extends Stack {
     new CfnOutput(this, "AdminRedirectUrl", {
       value: `${api.apiEndpoint}${ADMIN_ROUTES.callback}`,
       description: "Add to the Slack app's OAuth redirect URLs, for the admin page's sign-in.",
+    });
+    new CfnOutput(this, "ConnectRedirectUrl", {
+      value: `${api.apiEndpoint}${CONNECT_ROUTES.slack}`,
+      description:
+        "Add to the Slack app's OAuth redirect URLs, for the sign-in before /coworker connect.",
     });
 
     this.addAlarms({

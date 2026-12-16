@@ -256,6 +256,9 @@ describe("the coworker stack", () => {
       "GET /admin",
       "GET /admin/callback",
       "GET /admin/sign-in",
+      "GET /connect",
+      "GET /connect/callback",
+      "GET /connect/slack",
       "GET /slack/manifest",
       "POST /admin/export",
       "POST /admin/pause",
@@ -267,6 +270,7 @@ describe("the coworker stack", () => {
     ]);
     template.hasOutput("AdminPageUrl", Match.anyValue());
     template.hasOutput("AdminRedirectUrl", Match.anyValue());
+    template.hasOutput("ConnectRedirectUrl", Match.anyValue());
     template.hasOutput("SlackEventsUrl", Match.anyValue());
     template.hasOutput("SlackAppManifestUrl", Match.anyValue());
     template.hasOutput("SlackInteractionsUrl", Match.anyValue());
@@ -281,12 +285,22 @@ describe("the coworker stack", () => {
           COWORKER_DATABASE_SECRET_ARN: Match.anyValue(),
           // `/coworker spend` reads the cap and the admins (NIC-1633).
           COWORKER_CONFIG: Match.anyValue(),
+          // The connect pages seal a person's grant with the generated grant key (NIC-1871).
+          COWORKER_GRANT_KEY_SECRET_ARN: { Ref: Match.stringLikeRegexp("^GrantKeySecret") },
         }),
       },
     });
     // The endpoint may send to the turn queue; only the worker reads it.
     const policies = JSON.stringify(template.findResources("AWS::IAM::Policy"));
     expect(policies).toContain("sqs:SendMessage");
+    const endpoint = Object.values(
+      template.findResources("AWS::Lambda::Function", { Properties: { Timeout: 10 } }),
+    ) as { Properties: { Role: { "Fn::GetAtt": [string, string] } } }[];
+    expect(endpoint).toHaveLength(1);
+    const endpointPolicies = template.findResources("AWS::IAM::Policy", {
+      Properties: { Roles: [{ Ref: endpoint[0]!.Properties.Role["Fn::GetAtt"][0] }] },
+    });
+    expect(JSON.stringify(endpointPolicies)).toContain("GrantKeySecret");
   });
 
   it("prunes the gateway's records once a day, with the configured retention", () => {

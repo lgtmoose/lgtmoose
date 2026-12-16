@@ -27,8 +27,13 @@ import {
   PERSON_REFUSED_TEXT,
   PERSON_USAGE_TEXT,
   RESUMED_TEXT,
+  NO_SOURCES_TEXT,
+  connectLinkText,
+  disconnectedText,
   forgetConfirmText,
+  sourceUsageText,
   spendReportText,
+  type SourceConnections,
 } from "./commands.js";
 
 const secret = "test-signing-secret";
@@ -465,5 +470,92 @@ describe("spendReportText for an ended month (NIC-1645)", () => {
         "Used $30.00 of the $100.00 monthly limit (30%).",
       ].join("\n"),
     );
+  });
+});
+
+describe("/coworker connect and disconnect (NIC-1871)", () => {
+  /** Connections for two sources, where only U-ana is a person the coworker answers. */
+  function connections(granted: Set<string>, calls: string[]): SourceConnections {
+    return {
+      sources: ["notion", "linear"],
+      async link(userId, source) {
+        calls.push(`link ${userId} ${source}`);
+        if (userId !== "U-ana") return { ok: false, reply: "not on the list" };
+        return { ok: true, url: `https://api.example.test/connect?link=${source}` };
+      },
+      async disconnect(userId, source) {
+        calls.push(`disconnect ${userId} ${source}`);
+        if (userId !== "U-ana") return { ok: false, reply: "not on the list" };
+        return { ok: true, removed: granted.delete(source) };
+      },
+    };
+  }
+
+  function sayer(connected: SourceConnections | undefined) {
+    const { deps: d } = deps();
+    return async (user: string, text: string) =>
+      replyText(
+        await handleSlackCommands(signed({ command: "/coworker", text, user_id: user }), {
+          ...d,
+          connections: connected,
+        }),
+      );
+  }
+
+  it("replies with a link that only the person sees", async () => {
+    const calls: string[] = [];
+    const say = sayer(connections(new Set(), calls));
+    expect(await say("U-ana", "connect Notion")).toBe(
+      connectLinkText("notion", "https://api.example.test/connect?link=notion", 10),
+    );
+    expect(connectLinkText("notion", "https://x.test/c", 10)).toBe(
+      "<https://x.test/c|Connect notion> within 10 minutes. The link asks you to sign in with Slack, then with notion, and works only for you. After that, I read notion as you when you ask me something.",
+    );
+    expect(calls).toEqual(["link U-ana notion"]);
+  });
+
+  it("gives someone the coworker wouldn't answer its reply, and no link", async () => {
+    const say = sayer(connections(new Set(), []));
+    expect(await say("U-ben", "connect notion")).toBe("not on the list");
+    expect(await say("U-ben", "disconnect notion")).toBe("not on the list");
+  });
+
+  it("deletes the person's grant, and says when there was none", async () => {
+    const calls: string[] = [];
+    const say = sayer(connections(new Set(["linear"]), calls));
+    expect(await say("U-ana", "disconnect linear")).toBe(disconnectedText("linear", true));
+    expect(await say("U-ana", "disconnect linear")).toBe(disconnectedText("linear", false));
+    expect(disconnectedText("linear", false)).toBe(
+      "You weren't connected to linear, so nothing changed.",
+    );
+    expect(calls).toEqual(["disconnect U-ana linear", "disconnect U-ana linear"]);
+  });
+
+  it("names the sources for no source, an unknown one or extra words, and calls nothing", async () => {
+    const calls: string[] = [];
+    const say = sayer(connections(new Set(), calls));
+    for (const verb of ["connect", "disconnect"] as const) {
+      for (const rest of ["", " github", " notion now", " notion linear"]) {
+        expect(await say("U-ana", `${verb}${rest}`)).toBe(
+          sourceUsageText(verb, ["notion", "linear"]),
+        );
+      }
+    }
+    expect(sourceUsageText("connect", ["notion", "linear"])).toBe(
+      "Name a source: `/coworker connect <source>`. The sources are `notion`, `linear`.",
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it("says there's nothing to connect when no custom source is set up", async () => {
+    const say = sayer(undefined);
+    expect(await say("U-ana", "connect notion")).toBe(NO_SOURCES_TEXT);
+    expect(await say("U-ana", "disconnect")).toBe(NO_SOURCES_TEXT);
+    const empty = sayer({ ...connections(new Set(), []), sources: [] });
+    expect(await empty("U-ana", "connect notion")).toBe(NO_SOURCES_TEXT);
+  });
+
+  it("tells everyone about connect in the help text", () => {
+    expect(HELP_TEXT).toContain("`/coworker connect <source>`");
   });
 });

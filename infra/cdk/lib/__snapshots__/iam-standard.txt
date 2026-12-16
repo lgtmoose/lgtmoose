@@ -112,6 +112,30 @@ Lgtmoose-Coworker/ChatApiGETadminsigninDF8DF17A ApiId "⟪Ref:ChatApiD29796E1⟫
 Lgtmoose-Coworker/ChatApiGETadminsigninDF8DF17A AuthorizationType "NONE"
 Lgtmoose-Coworker/ChatApiGETadminsigninDF8DF17A RouteKey "GET /admin/sign-in"
 Lgtmoose-Coworker/ChatApiGETadminsigninDF8DF17A Target "integrations/⟪Ref:ChatApiPOSTslackeventsChatIntegrationF16B611E⟫"
+Lgtmoose-Coworker/ChatApiGETconnect975110AD ApiId "⟪Ref:ChatApiD29796E1⟫"
+Lgtmoose-Coworker/ChatApiGETconnect975110AD AuthorizationType "NONE"
+Lgtmoose-Coworker/ChatApiGETconnect975110AD RouteKey "GET /connect"
+Lgtmoose-Coworker/ChatApiGETconnect975110AD Target "integrations/⟪Ref:ChatApiPOSTslackeventsChatIntegrationF16B611E⟫"
+Lgtmoose-Coworker/ChatApiGETconnectChatIntegrationPermission178F7B15 Action "lambda:InvokeFunction"
+Lgtmoose-Coworker/ChatApiGETconnectChatIntegrationPermission178F7B15 FunctionName "⟪GetAtt:ChatEndpoint1D8C3852.Arn⟫"
+Lgtmoose-Coworker/ChatApiGETconnectChatIntegrationPermission178F7B15 Principal "apigateway.amazonaws.com"
+Lgtmoose-Coworker/ChatApiGETconnectChatIntegrationPermission178F7B15 SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:ChatApiD29796E1⟫/*/*/connect"
+Lgtmoose-Coworker/ChatApiGETconnectcallback18FE2B15 ApiId "⟪Ref:ChatApiD29796E1⟫"
+Lgtmoose-Coworker/ChatApiGETconnectcallback18FE2B15 AuthorizationType "NONE"
+Lgtmoose-Coworker/ChatApiGETconnectcallback18FE2B15 RouteKey "GET /connect/callback"
+Lgtmoose-Coworker/ChatApiGETconnectcallback18FE2B15 Target "integrations/⟪Ref:ChatApiPOSTslackeventsChatIntegrationF16B611E⟫"
+Lgtmoose-Coworker/ChatApiGETconnectcallbackChatIntegrationPermission14A4F3F3 Action "lambda:InvokeFunction"
+Lgtmoose-Coworker/ChatApiGETconnectcallbackChatIntegrationPermission14A4F3F3 FunctionName "⟪GetAtt:ChatEndpoint1D8C3852.Arn⟫"
+Lgtmoose-Coworker/ChatApiGETconnectcallbackChatIntegrationPermission14A4F3F3 Principal "apigateway.amazonaws.com"
+Lgtmoose-Coworker/ChatApiGETconnectcallbackChatIntegrationPermission14A4F3F3 SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:ChatApiD29796E1⟫/*/*/connect/callback"
+Lgtmoose-Coworker/ChatApiGETconnectslackChatIntegrationPermission3066873E Action "lambda:InvokeFunction"
+Lgtmoose-Coworker/ChatApiGETconnectslackChatIntegrationPermission3066873E FunctionName "⟪GetAtt:ChatEndpoint1D8C3852.Arn⟫"
+Lgtmoose-Coworker/ChatApiGETconnectslackChatIntegrationPermission3066873E Principal "apigateway.amazonaws.com"
+Lgtmoose-Coworker/ChatApiGETconnectslackChatIntegrationPermission3066873E SourceArn "arn:⟪Partition⟫:execute-api:⟪Region⟫:⟪Account⟫:⟪Ref:ChatApiD29796E1⟫/*/*/connect/slack"
+Lgtmoose-Coworker/ChatApiGETconnectslackE651F3B5 ApiId "⟪Ref:ChatApiD29796E1⟫"
+Lgtmoose-Coworker/ChatApiGETconnectslackE651F3B5 AuthorizationType "NONE"
+Lgtmoose-Coworker/ChatApiGETconnectslackE651F3B5 RouteKey "GET /connect/slack"
+Lgtmoose-Coworker/ChatApiGETconnectslackE651F3B5 Target "integrations/⟪Ref:ChatApiPOSTslackeventsChatIntegrationF16B611E⟫"
 Lgtmoose-Coworker/ChatApiGETslackmanifest8AF5C7D3 ApiId "⟪Ref:ChatApiD29796E1⟫"
 Lgtmoose-Coworker/ChatApiGETslackmanifest8AF5C7D3 AuthorizationType "NONE"
 Lgtmoose-Coworker/ChatApiGETslackmanifest8AF5C7D3 RouteKey "GET /slack/manifest"
@@ -196,7 +220,7 @@ Lgtmoose-Coworker/ChatApiStage71526182 DefaultRouteSettings {"ThrottlingBurstLim
 Lgtmoose-Coworker/ChatApiStage71526182 StageName "$default"
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Architectures ["arm64"]
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/ChatEndpoint/Code⟫.zip"}
-Lgtmoose-Coworker/ChatEndpoint1D8C3852 Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"admins\":[],\"auditRetentionDays\":90,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","COWORKER_EXPORT_QUEUE_URL":"⟪Ref:ExportQueueC5F748C5⟫","COWORKER_TURN_QUEUE_URL":"⟪Ref:TurnQueueF39484FE⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
+Lgtmoose-Coworker/ChatEndpoint1D8C3852 Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_CONFIG":"{\"enabled\":true,\"model\":{\"provider\":\"anthropic\",\"id\":\"test-model\",\"effort\":\"medium\",\"maxTokens\":16000,\"pricing\":{\"inputPerMTok\":3,\"outputPerMTok\":15,\"cacheWritePerMTok\":3.75,\"cacheReadPerMTok\":0.3}},\"monthlyCapUsd\":100,\"admins\":[],\"auditRetentionDays\":90,\"caps\":{\"maxToolCalls\":20,\"maxTokens\":400000,\"maxSeconds\":120,\"maxCostUsd\":1},\"sources\":[],\"allowedTools\":[],\"linkHosts\":[]}","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","COWORKER_EXPORT_QUEUE_URL":"⟪Ref:ExportQueueC5F748C5⟫","COWORKER_GRANT_KEY_SECRET_ARN":"⟪Ref:GrantKeySecret743B62E5⟫","COWORKER_TURN_QUEUE_URL":"⟪Ref:TurnQueueF39484FE⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Handler "index.handler"
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 LoggingConfig {"LogGroup":"⟪Ref:ChatEndpointLogs6D257770⟫"}
 Lgtmoose-Coworker/ChatEndpoint1D8C3852 Role "⟪GetAtt:ChatEndpointServiceRoleE07315A8.Arn⟫"
@@ -219,6 +243,7 @@ Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 ManagedPolicyArns ["arn:⟪Par
 Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
 Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:ChatSecret7D481CD7⟫"}
 Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}
+Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:GrantKeySecret743B62E5⟫"}
 Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪GetAtt:ExportQueueC5F748C5.Arn⟫"}
 Lgtmoose-Coworker/ChatEndpointServiceRoleE07315A8 {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪GetAtt:TurnQueueF39484FE.Arn⟫"}
 Lgtmoose-Coworker/ChatSecret7D481CD7 DeletionPolicy "Delete"
