@@ -338,6 +338,21 @@ export class CoworkerStack extends Stack {
     // deploy that would replace a restored one, with an empty database or another restore, unless
     // `replaceRestoredDatabase` confirms it. The database depends on it, so the deploy fails before
     // CloudFormation builds the new one; a rollback goes back to a database the stack holds.
+    // CDK's LogRetention function, which sets the database's log retention, logs here, not to a
+    // log group Lambda would make on first invoke, which keeps its logs forever and outlives the
+    // stack (NIC-1808).
+    const logRetentionFunction = this.node
+      .tryFindChild("LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8a")
+      ?.node.tryFindChild("Resource");
+    if (!(logRetentionFunction instanceof CfnResource)) {
+      throw new Error("LogRetention function not found");
+    }
+    logRetentionFunction.addPropertyOverride("LoggingConfig", {
+      LogGroup: new LogGroup(this, "LogRetentionLogs", {
+        retention: props.logRetention,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }).logGroupName,
+    });
     const databaseResource = this.database.node.defaultChild;
     if (!(databaseResource instanceof CfnResource)) throw new Error("database resource not found");
     // A restored database takes its storage size from the snapshot when the template sets none
