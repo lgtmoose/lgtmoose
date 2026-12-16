@@ -233,6 +233,7 @@ export {
   SECRET_NAMES,
   VERIFY_ENVIRONMENT_KIND,
   VERIFY_ENVIRONMENT_TAGS,
+  VERIFY_RECOVERY_DAYS,
   VERIFY_SECRET_PREFIX,
   providerNeedsSecret,
   verifyEnvironmentPrefix,

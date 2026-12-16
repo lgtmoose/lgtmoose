@@ -226,6 +226,12 @@ export function providerNeedsSecret(provider: Pick<ProviderConfig, "auth">): boo
 /** Every verify environment's name starts with this. */
 export const VERIFY_SECRET_PREFIX = "lgtmoose/verify/";
 
+/**
+ * How long a removed verify environment can be restored on AWS, as for provider credentials. The
+ * dashboard's role may not delete one with less (NIC-1875).
+ */
+export const VERIFY_RECOVERY_DAYS = 7;
+
 /** The kind tag's value on a verify environment. */
 export const VERIFY_ENVIRONMENT_KIND = "verify-environment";
 

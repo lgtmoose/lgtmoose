@@ -15,7 +15,9 @@ import {
   VERIFY_PLAN_KEY_PATTERN,
   SECRET_NAMES,
   STACK_OUTPUTS,
+  VERIFY_RUNS_ENV,
   parseDeployConfig,
+  verifyRunsEnv,
 } from "@lgtmoose/config";
 import { describe, expect, it } from "vitest";
 import { buildApp } from "./app.js";
@@ -341,6 +343,136 @@ describe("DashboardStack", () => {
       },
     });
   });
+
+  it("lets the API write verify environments, never read one, only with verify runs on (NIC-1875)", () => {
+    const verify = {
+      enabled: true,
+      repos: ["Acme/Web", "acme/api"],
+      hosts: ["api.staging.example.com"],
+      images: [
+        {
+          name: "node24",
+          ref: `public.ecr.aws/docker/library/node:24-slim@sha256:${"a".repeat(64)}`,
+        },
+      ],
+    };
+    const config = (input: Record<string, unknown> = {}) =>
+      parseDeployConfig({
+        allowedOrgs: ["acme"],
+        providers: [{ id: "claude", harness: "claude-code", auth: "oauth-token" }],
+        verify,
+        ...input,
+      });
+    const on = Template.fromStack(buildApp(config(), appWithoutBundling()).dashboard!);
+    // The repositories, lowercased, as the control task gets them: no hosts.
+    on.hasResourceProperties("AWS::Lambda::Function", {
+      Environment: {
+        Variables: Match.objectLike({
+          [VERIFY_RUNS_ENV]: verifyRunsEnv({ repos: ["acme/web", "acme/api"], hosts: [] }),
+        }),
+      },
+    });
+    const statements = Object.values(on.findResources("AWS::IAM::Policy"))
+      .filter((policy) =>
+        JSON.stringify(policy.Properties?.Roles ?? []).includes("DashboardApiFunction"),
+      )
+      .flatMap(
+        (policy) =>
+          (policy.Properties?.PolicyDocument?.Statement ?? []) as {
+            Effect: string;
+            Action: string | string[];
+            Resource: unknown;
+            Condition?: unknown;
+          }[],
+      );
+    const verifySecrets = statements.filter((statement) =>
+      JSON.stringify(statement.Resource).includes("lgtmoose/verify/*"),
+    );
+    const actions = (effect: string) =>
+      verifySecrets
+        .filter((statement) => statement.Effect === effect)
+        .flatMap((statement) => [statement.Action].flat())
+        .sort();
+    // What `awsVerifyEnvStore` sends (its test lists them), and nothing that returns a value.
+    expect(actions("Allow")).toEqual([
+      "secretsmanager:CreateSecret",
+      "secretsmanager:DeleteSecret",
+      "secretsmanager:DescribeSecret",
+      "secretsmanager:PutSecretValue",
+      "secretsmanager:RestoreSecret",
+      "secretsmanager:TagResource",
+    ]);
+    // A secret it creates, and any tags it writes, must say it's a verify environment.
+    const tagged = verifySecrets.find((statement) =>
+      [statement.Action].flat().includes("secretsmanager:CreateSecret"),
+    );
+    expect(
+      [tagged?.Action]
+        .flat()
+        .map(String)
+        .sort((a, b) => a.localeCompare(b)),
+    ).toEqual(["secretsmanager:CreateSecret", "secretsmanager:TagResource"]);
+    expect(tagged?.Condition).toEqual({
+      StringEquals: { "aws:RequestTag/lgtmoose:kind": "verify-environment" },
+    });
+    // Never read, whatever else grants it; a removal is never forced or shorter than 7 days.
+    expect(actions("Deny")).toEqual([
+      "secretsmanager:DeleteSecret",
+      "secretsmanager:DeleteSecret",
+      "secretsmanager:GetSecretValue",
+    ]);
+    expect(
+      verifySecrets
+        .filter((statement) => statement.Effect === "Deny")
+        .map((statement) => statement.Condition),
+    ).toEqual(
+      expect.arrayContaining([
+        undefined,
+        { Bool: { "secretsmanager:ForceDeleteWithoutRecovery": "true" } },
+        { NumericLessThan: { "secretsmanager:RecoveryWindowInDays": "7" } },
+      ]),
+    );
+    // Listing can't be scoped: the one statement on every resource, and it lists only.
+    const everywhere = statements.filter((statement) => statement.Resource === "*");
+    expect(everywhere).toEqual([
+      { Action: "secretsmanager:ListSecrets", Effect: "Allow", Resource: "*" },
+    ]);
+
+    // Off, or multi-tenant (where the dashboard refuses verify environments): none of it.
+    const multi = Template.fromStack(
+      buildApp(
+        config({
+          profile: "cloud",
+          providers: [{ id: "claude", harness: "claude-code", auth: "api-key" }],
+        }),
+        appWithoutBundling(),
+      ).dashboard!,
+    );
+    for (const off of [template, multi]) {
+      const policies = JSON.stringify(off.findResources("AWS::IAM::Policy"));
+      expect(policies).not.toContain("lgtmoose/verify/");
+      expect(policies).not.toContain("secretsmanager:ListSecrets");
+      expect(JSON.stringify(off.findResources("AWS::Lambda::Function"))).not.toContain(
+        VERIFY_RUNS_ENV,
+      );
+    }
+    const base = synth(false);
+    expect(
+      () =>
+        new DashboardStack(appWithoutBundling(), "MultiTenantVerify", {
+          vpc: base.network.vpc,
+          apiSubnets: { subnetGroupName: "app" },
+          apiSecurityGroup: base.network.controlSecurityGroup,
+          databaseSecret: base.data.databaseSecret,
+          databaseName: "lgtmoose",
+          artifactBucket: base.data.artifactBucket,
+          allowedOrgs: [],
+          multiTenant: true,
+          verifyRepos: ["acme/web"],
+          logRetention: RetentionDays.ONE_WEEK,
+        }),
+    ).toThrow(/verifyRepos isn't for a multi-tenant deployment/);
+  }, 60_000);
 
   it("says what the role may do with people's tokens, every action of it, in every place (NIC-1231)", async () => {
     const granted = new Set(

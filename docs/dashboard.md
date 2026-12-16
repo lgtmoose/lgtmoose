@@ -84,7 +84,7 @@ The **Settings** page lists the [runtime settings](commands.md#runtime-settings-
 
 ### Verify environments
 
-The dashboard API can set, list and remove a repository's [verify environments](verify.md#3-the-environment), as `lgtmoose verify env` does. There's no page for them yet, and on AWS the API refuses every request until the dashboard's role is given access to them in a later release: until then, use the CLI.
+The dashboard API can set, list and remove a repository's [verify environments](verify.md#3-the-environment), as `lgtmoose verify env` does. There's no page for them yet. On AWS it works once the deployment is deployed with verify runs on: the dashboard's role may then write them but never read one (see [Security](verify.md#security)). With verify runs off, the API refuses every request.
 
 - `GET /api/verify/environments?repo=<owner>/<repo>` lists the repository's environments with their variables' names, read from each secret's tags. It never reads a value.
 - `PUT /api/verify/environments/<owner>/<repo>/<env>` with `{"variables": {"NAME": "value"}}`, or with `{"dotenv": "NAME=value\n…"}` (a `.env` file's text, read on the server as the CLI reads one), replaces the whole environment. The same limits apply: at most 100 variables and 32 KB. The answer gives the variables' names and whether the environment was created, updated or restored from a removal, never a value. An error names a line number or a variable's name, never a value.

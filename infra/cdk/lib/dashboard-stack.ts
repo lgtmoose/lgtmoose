@@ -33,7 +33,7 @@ import {
 } from "aws-cdk-lib/aws-cloudfront";
 import { HttpOrigin, S3BucketOrigin } from "aws-cdk-lib/aws-cloudfront-origins";
 import type { ISecurityGroup, IVpc, SubnetSelection } from "aws-cdk-lib/aws-ec2";
-import { Effect, PolicyStatement } from "aws-cdk-lib/aws-iam";
+import { Effect, Policy, PolicyStatement } from "aws-cdk-lib/aws-iam";
 import type { IKey } from "aws-cdk-lib/aws-kms";
 import type { Function as LambdaFunction } from "aws-cdk-lib/aws-lambda";
 import { LogGroup, type RetentionDays } from "aws-cdk-lib/aws-logs";
@@ -55,6 +55,12 @@ import {
   RUNTIME_FILE_ENV,
   SECRET_NAMES,
   STACK_OUTPUTS,
+  VERIFY_ENVIRONMENT_KIND,
+  VERIFY_ENVIRONMENT_TAGS,
+  VERIFY_RECOVERY_DAYS,
+  VERIFY_RUNS_ENV,
+  VERIFY_SECRET_PREFIX,
+  verifyRunsEnv,
   type DeployConfig,
 } from "@lgtmoose/config";
 import { TENANT_PREFIX } from "@lgtmoose/pipeline";
@@ -134,6 +140,13 @@ export interface DashboardStackProps extends StackProps {
    * row and a form for each. Left out: personal credentials off.
    */
   personalProvidersEnv?: string;
+  /**
+   * The deployment's `verify.repos` (NIC-1875), set only when verify runs are on: the dashboard
+   * may then write, but never read, those repositories' verify environments. Left out: verify
+   * runs off, and the stack is as before. Not with `multiTenant`, where the dashboard refuses
+   * verify environments.
+   */
+  verifyRepos?: readonly string[];
   /** Multi-tenant Cloud mode: scopes artifact bucket reads to `tenants/*` with KMS context. */
   multiTenant?: boolean;
   /** Gateway FIFO job queue used only in multi-tenant Cloud mode for onboarding sample reviews. */
@@ -187,6 +200,9 @@ export class DashboardStack extends Stack {
     if (domainNames.length === 0 && props.certificate !== undefined) {
       throw new Error("DashboardStack certificate requires at least one domainName");
     }
+    if (multiTenant && props.verifyRepos !== undefined) {
+      throw new Error("DashboardStack verifyRepos isn't for a multi-tenant deployment");
+    }
 
     const oauthSecret = Secret.fromSecretNameV2(
       this,
@@ -230,6 +246,11 @@ export class DashboardStack extends Stack {
         ...(props.personalProvidersEnv === undefined
           ? {}
           : { LGTMOOSE_PERSONAL_PROVIDERS: props.personalProvidersEnv }),
+        // The repositories whose verify environments owners may manage here (NIC-1875), as the
+        // control task gets them: no hosts. Set only when verify runs are on.
+        ...(props.verifyRepos === undefined
+          ? {}
+          : { [VERIFY_RUNS_ENV]: verifyRunsEnv({ repos: props.verifyRepos, hosts: [] }) }),
         NODE_EXTRA_CA_CERTS: "/var/runtime/ca-cert.pem",
       },
       bundling: { externalModules: ["pg-native"] },
@@ -239,7 +260,16 @@ export class DashboardStack extends Stack {
       }),
     });
     // It reads the personal providers too: fails synth past Lambda's 4 KB, as the broker does.
-    checkEnvironmentSize(this.apiFunction, "dashboard API");
+    // With verify runs on, the repositories as well.
+    checkEnvironmentSize(
+      this.apiFunction,
+      "dashboard API",
+      ...(props.verifyRepos === undefined
+        ? []
+        : [
+            "Fewer providers or shorter ids and models, or fewer or shorter verify.repos, in lgtmoose.config.ts bring it under.",
+          ]),
+    );
     props.databaseSecret.grantRead(this.apiFunction);
     oauthSecret.grantRead(this.apiFunction);
     signingKey.grantRead(this.apiFunction);
@@ -433,6 +463,7 @@ export class DashboardStack extends Stack {
         resources: [personSecrets],
       }),
     );
+    if (props.verifyRepos !== undefined) this.grantVerifyEnvironmentWrites();
     // By ARN, not by the parameter resource: the parameter needs CloudFront, which needs the API.
     this.apiFunction.addToRolePolicy(
       new PolicyStatement({
@@ -609,6 +640,85 @@ export class DashboardStack extends Stack {
     new CfnOutput(this, STACK_OUTPUTS.dashboard.oauthCallbackUrl, {
       value: `${origin}/api/auth/callback`,
       description: "Add this as a callback URL in the GitHub App's settings.",
+    });
+  }
+
+  /**
+   * Verify environments (NIC-1875): the dashboard's routes set, list and remove them through
+   * `awsVerifyEnvStore` (@lgtmoose/verify-environments), and this grants what that store sends,
+   * on `lgtmoose/verify/*` only. Never a value: no GetSecretValue here, and an explicit deny in
+   * case another policy ever grants one, so the control task stays the only reader. In a policy
+   * of its own, so with verify runs off the role's default policy is as before.
+   */
+  private grantVerifyEnvironmentWrites(): void {
+    const verifySecrets = this.formatArn({
+      service: "secretsmanager",
+      resource: "secret",
+      arnFormat: ArnFormat.COLON_RESOURCE_NAME,
+      resourceName: `${VERIFY_SECRET_PREFIX}*`,
+    });
+    const role = this.apiFunction.role;
+    if (role === undefined) throw new Error("the dashboard API has no role");
+    new Policy(this, "VerifyEnvironmentsPolicy", {
+      roles: [role],
+      statements: [
+        // `put` replaces a value (PutSecretValue), restores one scheduled for deletion and, when
+        // the new value then fails, schedules it again; `remove` schedules a deletion; `state`
+        // describes one. None of these returns a value.
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: [
+            "secretsmanager:PutSecretValue",
+            "secretsmanager:DescribeSecret",
+            "secretsmanager:RestoreSecret",
+            "secretsmanager:DeleteSecret",
+          ],
+          resources: [verifySecrets],
+        }),
+        // Only as a verify environment: a new secret, and any tags written, carry the kind tag
+        // the store writes (`verifyEnvironmentTags`).
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["secretsmanager:CreateSecret", "secretsmanager:TagResource"],
+          resources: [verifySecrets],
+          conditions: {
+            StringEquals: {
+              [`aws:RequestTag/${VERIFY_ENVIRONMENT_TAGS.kind}`]: VERIFY_ENVIRONMENT_KIND,
+            },
+          },
+        }),
+        // `list` reads names and tags, never values. ListSecrets can't be scoped to a resource
+        // (an AWS limitation), so it shows the names and tags of every secret in the account.
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["secretsmanager:ListSecrets"],
+          resources: ["*"],
+        }),
+        // A removal is always recoverable: never forced, and never with less than 7 days.
+        new PolicyStatement({
+          effect: Effect.DENY,
+          actions: ["secretsmanager:DeleteSecret"],
+          resources: [verifySecrets],
+          conditions: { Bool: { "secretsmanager:ForceDeleteWithoutRecovery": "true" } },
+        }),
+        new PolicyStatement({
+          effect: Effect.DENY,
+          actions: ["secretsmanager:DeleteSecret"],
+          resources: [verifySecrets],
+          conditions: {
+            NumericLessThan: {
+              "secretsmanager:RecoveryWindowInDays": String(VERIFY_RECOVERY_DAYS),
+            },
+          },
+        }),
+        // Never read. BatchGetSecretValue needs GetSecretValue on each secret too, so this
+        // denies batch reads of them as well.
+        new PolicyStatement({
+          effect: Effect.DENY,
+          actions: ["secretsmanager:GetSecretValue"],
+          resources: [verifySecrets],
+        }),
+      ],
     });
   }
 }

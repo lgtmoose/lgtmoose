@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   CreateSecretCommand,
   DeleteSecretCommand,
+  DescribeSecretCommand,
   ListSecretsCommand,
   PutSecretValueCommand,
   RestoreSecretCommand,
@@ -194,6 +195,51 @@ describe("the AWS store", () => {
         7,
       ),
     ).rejects.toThrow(/: The security token has expired\.$/);
+  });
+
+  it("sends only the commands the dashboard's role is granted, tagging every write with its kind", async () => {
+    // What infra/cdk/lib/dashboard-stack.ts grants on `lgtmoose/verify/*` (NIC-1875): a command
+    // added here needs a grant there. CreateSecret and TagResource are granted only when the
+    // request's kind tag is `verify-environment`; GetSecretValue is denied.
+    const scheduled = () => named("InvalidRequestException", "It's scheduled for deletion.");
+    const runs = [
+      sender(),
+      sender({ CreateSecretCommand: named("ResourceExistsException") }),
+      sender({ CreateSecretCommand: scheduled() }),
+      sender({
+        CreateSecretCommand: scheduled(),
+        PutSecretValueCommand: named("AccessDeniedException", "not allowed"),
+      }),
+    ];
+    for (const { client } of runs) {
+      const store = awsVerifyEnvStore(client, "us-east-1");
+      await store.put("acme/web", "qa", { A: "1" }).catch(() => undefined);
+      await store.list("acme/web");
+      await store.state("acme/web", "qa");
+      await store.remove("acme/web", "qa", 7);
+    }
+    const sent = runs.flatMap((run) => run.sent);
+    expect([...new Set(sent.map((s) => s.name))].sort()).toEqual([
+      CreateSecretCommand.name,
+      DeleteSecretCommand.name,
+      DescribeSecretCommand.name,
+      ListSecretsCommand.name,
+      PutSecretValueCommand.name,
+      RestoreSecretCommand.name,
+      TagResourceCommand.name,
+    ]);
+    const tagged = sent.filter(
+      (s) => s.name === CreateSecretCommand.name || s.name === TagResourceCommand.name,
+    );
+    expect(tagged.length).toBeGreaterThan(0);
+    for (const { input } of tagged) {
+      expect(input.Tags).toContainEqual({ Key: "lgtmoose:kind", Value: "verify-environment" });
+    }
+    // Never forced, never with less than 7 days: the role denies both.
+    for (const { input } of sent.filter((s) => s.name === DeleteSecretCommand.name)) {
+      expect(input.ForceDeleteWithoutRecovery).toBeUndefined();
+      expect(input.RecoveryWindowInDays).toBe(7);
+    }
   });
 
   it("keeps as many whole names as fit in a tag", () => {

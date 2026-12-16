@@ -339,6 +339,9 @@ export function buildApp(
       budgets: config.budgets,
       runtimeFile: runtimeFileOf(config),
       ...(personal ? { personalProvidersEnv: chainConfigEnv(config) } : {}),
+      // Verify environments from the dashboard (NIC-1875): only with verify runs on, and not
+      // multi-tenant, where the dashboard refuses them.
+      ...(verifyRuns === undefined || multiTenant ? {} : { verifyRepos: verifyRuns.repos }),
       logRetention: resolveLogRetention(
         config.logRetentionDays,
         config.profile === "lean" ? RetentionDays.ONE_WEEK : RetentionDays.ONE_MONTH,
