@@ -101,6 +101,56 @@ describe("buildVerifyPlanPrompt", () => {
   });
 });
 
+describe("buildVerifyPlanPrompt with verify.apps (NIC-1873)", () => {
+  const apps = [
+    { name: "web", paths: ["apps/web/**", "packages/ui/**"] },
+    { name: "api", paths: ["apps/api/**"] },
+  ];
+
+  it("lists each app with its globs and asks for scenarios by app, for the apps the PR changes", () => {
+    const prompt = buildVerifyPlanPrompt({ ...input, scenarios: true, apps });
+    const section = prompt.slice(
+      prompt.indexOf("# Scenarios for verify runs"),
+      prompt.indexOf("# Output"),
+    );
+    expect(section).toContain(
+      'The apps, each with the globs for the files that belong to it:\n\n- `web`: "apps/web/**", "packages/ui/**"\n- `api`: "apps/api/**"\n',
+    );
+    expect(section).toContain(
+      "Write scenarios only for an app whose files the pull request changes",
+    );
+    expect(section).toContain("For each app, write at most 8 scenarios of at most 20 steps each");
+    // The rules every scenario follows are the single-app prompt's.
+    expect(section).toContain("Never CSS, XPath or code.");
+    expect(section).toContain("Never a password, token or other secret");
+    expect(section).toContain('"expect_text"');
+    expect(section).not.toContain("`run_scenarios`");
+    // No sign-in names for verify.apps yet: format 1, even when names are given.
+    const named = buildVerifyPlanPrompt({
+      ...input,
+      scenarios: true,
+      apps,
+      loginNames: ["VERIFY_LOGIN_EMAIL"],
+    });
+    expect(named).toBe(prompt);
+    expect(named).not.toContain("fromEnv");
+    expect(named).not.toContain("# Signing in");
+    // Before the untrusted PR text.
+    expect(prompt.indexOf(section)).toBeLessThan(prompt.indexOf('source="pr_body"'));
+    const output = prompt.slice(prompt.indexOf("# Output"), prompt.indexOf("# The pull request"));
+    expect(output).toContain('"run_scenarios_by_app"');
+    expect(output).not.toContain('"run_scenarios"');
+  });
+
+  it("leaves a single-app prompt as it was: no apps, or an empty list, change nothing", () => {
+    const single = buildVerifyPlanPrompt({ ...input, scenarios: true });
+    expect(buildVerifyPlanPrompt({ ...input, scenarios: true, apps: [] })).toBe(single);
+    expect(single).not.toContain("run_scenarios_by_app");
+    // Apps without scenarios asked for: the plan's prompt alone.
+    expect(buildVerifyPlanPrompt({ ...input, apps })).toBe(buildVerifyPlanPrompt(input));
+  });
+});
+
 describe("verifyPlanAnswerSchema (NIC-1322)", () => {
   const plan = { scenarios: [{ goal: "Totals round", steps: ["Open the cart"], expected: "$1" }] };
 
@@ -108,6 +158,8 @@ describe("verifyPlanAnswerSchema (NIC-1322)", () => {
     expect(verifyPlanAnswerSchema.parse(plan)).toEqual(plan);
     const written = { ...plan, run_scenarios: { scenarios: [{ reason: "r", scenario: 1 }] } };
     expect(verifyPlanAnswerSchema.parse(written)).toEqual(written);
+    const byApp = { ...plan, run_scenarios_by_app: { web: { scenarios: [] } } };
+    expect(verifyPlanAnswerSchema.parse(byApp)).toEqual(byApp);
     expect(verifyPlanAnswerSchema.safeParse({ ...plan, other: 1 }).success).toBe(false);
   });
 });

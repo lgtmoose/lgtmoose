@@ -8,8 +8,10 @@ import {
   assertRunId,
   headKeys,
   isTenantKeyId,
+  plannedScenariosByAppSchema,
   runKeys,
   tenantKeyPrefix,
+  type PlannedScenariosByApp,
 } from "@lgtmoose/pipeline";
 import {
   plannedScenariosSchema,
@@ -31,7 +33,9 @@ import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./
  *    review path does, and writes the runner's input, with the environment's values and a new
  *    nonce for the run (NIC-1398), which it records. A run that can't be given to the runner as
  *    it is today (a ready URL off loopback, no scenarios for the head, a secret that doesn't
- *    exist or isn't an environment) is recorded `blocked` here and never starts. So is one whose runner compute would
+ *    exist or isn't an environment) is recorded `blocked` here and never starts. With
+ *    `verify.apps` (NIC-1873), the scenarios are the run's app's, and a head with none for that
+ *    app blocks the run as `no_app_scenarios`. So is one whose runner compute would
  *    pass its repository's verify cap this month (NIC-1381): before the clone, it reserves the
  *    run task's longest time (its limit and the start-up allowance) at the task's Fargate price
  *    in the spend ledger. It tells the workflow the run's base image, by name. With `verify.setup`
@@ -139,18 +143,46 @@ export function runnerInput(
   };
 }
 
-/** The scenarios kept with the head's plan (NIC-1322), or undefined when there are none. */
-export function storedScenarios(text: string | undefined): ScenarioDocument | undefined {
+/**
+ * The scenarios kept with the head's plan (NIC-1322) for a run's app, or undefined when there are
+ * none: for app "" (a single-app block) the plan's `scenarios`, and for a named app of
+ * `verify.apps` (NIC-1873) its own in `scenariosByApp`.
+ */
+export function storedScenarios(text: string | undefined, app = ""): ScenarioDocument | undefined {
   if (text === undefined) return undefined;
   try {
     const parsed = z
-      .object({ scenarios: plannedScenariosSchema.optional() })
+      .object({
+        scenarios: plannedScenariosSchema.optional(),
+        scenariosByApp: plannedScenariosByAppSchema.optional(),
+      })
       .safeParse(JSON.parse(text));
-    const document = parsed.success ? parsed.data.scenarios?.document : undefined;
+    if (!parsed.success) return undefined;
+    const { scenarios, scenariosByApp } = parsed.data;
+    const document = app === "" ? scenarios?.document : appScenarios(scenariosByApp, app);
     return document === undefined || document.scenarios.length === 0 ? undefined : document;
   } catch {
     return undefined;
   }
+}
+
+/** One app's kept scenarios, from the plan's `scenariosByApp` (NIC-1873). */
+function appScenarios(
+  byApp: PlannedScenariosByApp | undefined,
+  app: string,
+): ScenarioDocument | undefined {
+  if (byApp === undefined || !Object.hasOwn(byApp, app)) return undefined;
+  return byApp[app]?.document;
+}
+
+/**
+ * Why a run is blocked when the head's plan has no scenarios for its app: "" for a single-app
+ * block, else a name in `verify.apps` (NIC-1873), which the config allows only as a lowercase word.
+ */
+export function noScenariosReason(app: string): string {
+  return app === ""
+    ? "no scenarios for this head: the verification planner wrote none"
+    : `no scenarios for app ${app} at this head (no_app_scenarios): the verification planner wrote none for it`;
 }
 
 /** A recorded verify run, as the workflow's steps read it. */
@@ -234,6 +266,11 @@ async function readEnvironment(
 /** Why a run whose runner compute would pass its repository's verify cap is blocked. */
 export const VERIFY_BUDGET_REACHED = "verify budget reached for this repository";
 
+/**
+ * `app` is the run's app in `verify.apps` (NIC-1873), "" for a single-app block: the run takes
+ * that app's scenarios from the head's plan, and is blocked when there are none. Every run is ""
+ * until runs record their app; the `verify <app>` command passes the recorded one.
+ */
 export async function prepareVerifyRun(
   deps: ControlDeps & {
     verifyRuns: VerifyRunStore;
@@ -242,6 +279,7 @@ export async function prepareVerifyRun(
     readVerifyEnvironment: (secretName: string) => Promise<string>;
   },
   job: VerifyRunJob,
+  app = "",
 ): Promise<VerifyRunPrepared> {
   const row = await deps.verifyRuns.get(job.verifyRunId);
   if (row === undefined) throw new Error("No such verify run.");
@@ -254,10 +292,9 @@ export async function prepareVerifyRun(
   };
   const scenarios = storedScenarios(
     await deps.store.getText(headKeys(row.repo, row.prNumber, row.headSha).verifyPlan),
+    app,
   );
-  if (scenarios === undefined) {
-    return blocked("no scenarios for this head: the verification planner wrote none");
-  }
+  if (scenarios === undefined) return blocked(noScenariosReason(app));
   const made = runnerInput(row.setup, scenarios);
   if ("blocked" in made) return blocked(made.blocked);
   const environment = await readEnvironment(

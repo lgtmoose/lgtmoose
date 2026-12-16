@@ -517,10 +517,22 @@ describe("runSandboxBatch", () => {
             },
           ],
         },
+        // For each app of verify.apps (NIC-1873), screened alone.
+        run_scenarios_by_app: {
+          web: { scenarios: [{ reason: "The PR rounds totals.", scenario }] },
+          Bad: { scenarios: [{ reason: "Not an app name.", scenario }] },
+        },
       },
     });
     const output = await runSandboxBatch(s.deps, `${BASE}/urls.json?X-Amz-Signature=s`);
     expect(output.plan).toEqual(plan);
+    expect(output.scenariosByApp).toEqual({
+      web: {
+        document: { version: 1, scenarios: [scenario] },
+        reasons: { "cart-total": "The PR rounds totals." },
+        notes: [],
+      },
+    });
     expect(output.scenarios?.document).toEqual({ version: 1, scenarios: [scenario] });
     expect(output.scenarios?.reasons).toEqual({ "cart-total": "The PR rounds totals." });
     expect(output.scenarios?.notes).toEqual([

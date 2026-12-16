@@ -6,7 +6,13 @@ import {
 } from "@lgtmoose/config";
 import { verifyPlanSchema, type VerifyPlan } from "@lgtmoose/core";
 import type { Repo } from "@lgtmoose/git";
-import { batchOutputSchema, headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
+import {
+  batchOutputSchema,
+  headKeys,
+  runKeys,
+  type PlannedScenariosByApp,
+  type PreparedReview,
+} from "@lgtmoose/pipeline";
 import { buildVerifyPlanPrompt, readConventionFilesAt, type PlannedTicket } from "@lgtmoose/roles";
 import { inline, renderVerifyPlan } from "@lgtmoose/summary";
 import { awsVerifyEnvStore, type VerifySecretsSender } from "@lgtmoose/verify-environments";
@@ -29,10 +35,13 @@ import type { ArtifactStore } from "./ports.js";
  *   (`screenPlannedScenarios`): one that fails the scenario schema or the caps is dropped with a
  *   note and never run. The planner is told the names of the environment's sign-in variables
  *   (`VERIFY_LOGIN_*`, NIC-1874), read from the secret's tags, never a value, and a scenario that
- *   fills from any other name is dropped.
+ *   fills from any other name is dropped. With `verify.apps` (NIC-1873), the prompt lists each
+ *   app's name and globs, with no sign-in names yet, and the planner writes scenarios for each app
+ *   the pull request changes, screened per app.
  * - **Post** (`verifyPlanFor`) reads the plan, keeps the first one made at this head for every
  *   later run there, and hands it to `finishReview` for the summary. Nothing in the decision
- *   reads it. The scenarios, checked again, are kept with that plan for the head's verify runs.
+ *   reads it. The scenarios, checked again, are kept with that plan for the head's verify runs:
+ *   `scenarios` for a single app, and `scenariosByApp`, by app name, for the base's apps.
  *   The planner's spend is counted like any batch's: they come from the same planner call.
  *
  * `@lgtmoose verify-plan` (NIC-1284) posts the head's plan as a comment (`verifyPlanReply`): the
@@ -107,11 +116,28 @@ export function verifyPlanReply(
 }
 
 /**
- * Whether the base's `verify:` block asks the planner for scenarios: one that describes a single
- * app. A `verify.apps` block asks for none until runs for several apps land (NIC-1873).
+ * Whether the base's `verify:` block asks the planner for scenarios: any block, for one app or,
+ * with `verify.apps` (NIC-1873), for each app the pull request changes.
  */
-function asksForScenarios(verify: VerifyRunsBlock | undefined): boolean {
-  return verify !== undefined && !usesVerifyApps(verify);
+function asksForScenarios(verify: VerifyRunsBlock | undefined): verify is VerifyRunsBlock {
+  return verify !== undefined;
+}
+
+/** The base's apps, by name and globs, when its `verify:` block uses `verify.apps` (NIC-1873). */
+function appsOf(verify: VerifyRunsBlock): { name: string; paths: string[] }[] | undefined {
+  if (!usesVerifyApps(verify)) return undefined;
+  return verify.apps.map((app) => ({ name: app.name, paths: [...app.paths] }));
+}
+
+/**
+ * What the planner's prompt asks for scenarios: none, one app's (with its sign-in names, when
+ * there are any), or each listed app's, without sign-in names for now.
+ */
+function scenariosAsked(verify: VerifyRunsBlock | undefined, loginNames: readonly string[]) {
+  if (!asksForScenarios(verify)) return {};
+  const apps = appsOf(verify);
+  if (apps !== undefined) return { scenarios: true, apps };
+  return loginNames.length > 0 ? { scenarios: true, loginNames } : { scenarios: true };
 }
 
 /**
@@ -141,8 +167,7 @@ export async function verifyPlanPrompt(
     conventions: conventions.files,
     ...(tickets === undefined || tickets.length === 0 ? {} : { tickets }),
     // Read at the base, so a pull request can't ask for scenarios by editing its own config.
-    ...(asksForScenarios(prepared.config.verify) ? { scenarios: true } : {}),
-    ...(asksForScenarios(prepared.config.verify) && loginNames.length > 0 ? { loginNames } : {}),
+    ...scenariosAsked(prepared.config.verify, loginNames),
   });
 }
 
@@ -246,15 +271,22 @@ async function readPlan(
   store: ArtifactStore,
   runId: string,
   index: number,
-): Promise<{ plan: VerifyPlan; scenarios?: PlannedScenarios } | undefined> {
+): Promise<
+  | { plan: VerifyPlan; scenarios?: PlannedScenarios; scenariosByApp?: PlannedScenariosByApp }
+  | undefined
+> {
   const text = await store.getText(runKeys(runId).batchOutput(index));
   if (text === undefined) return undefined;
   try {
     const parsed = batchOutputSchema.safeParse(JSON.parse(text));
     if (!parsed.success || parsed.data.index !== index) return undefined;
-    const { plan, scenarios } = parsed.data;
+    const { plan, scenarios, scenariosByApp } = parsed.data;
     if (plan === undefined) return undefined;
-    return { plan, ...(scenarios === undefined ? {} : { scenarios }) };
+    return {
+      plan,
+      ...(scenarios === undefined ? {} : { scenarios }),
+      ...(scenariosByApp === undefined ? {} : { scenariosByApp }),
+    };
   } catch {
     return undefined;
   }
@@ -264,7 +296,9 @@ async function readPlan(
  * The run's verification plan for the summary: the head's, so every run at one head shows the
  * same plan. A plan this run made is kept for later runs at this head, unless another run kept
  * one first: then that one is shown. Scenarios for verify runs (NIC-1322) are kept with the plan
- * they were written from, and only on a repository whose base has a single-app `verify:` block.
+ * they were written from, and only on a repository whose base has a `verify:` block: for a single
+ * app as `scenarios`, and with `verify.apps` (NIC-1873) as `scenariosByApp`, only for the base's
+ * apps. The stored version stays 1: a plan stored before either reads as it did.
  */
 export async function verifyPlanFor(
   store: ArtifactStore,
@@ -281,11 +315,10 @@ export async function verifyPlanFor(
   const made = await readPlan(store, runId, job.index);
   if (made === undefined) return undefined;
   const { plan } = made;
-  const scenarios = asksForScenarios(prepared.config.verify) ? made.scenarios : undefined;
   try {
     const created = await store.createText(
       key,
-      JSON.stringify({ version: 1, plan, ...(scenarios === undefined ? {} : { scenarios }) }),
+      JSON.stringify({ version: 1, plan, ...keptScenarios(prepared.config.verify, made) }),
     );
     if (created !== undefined) return plan;
   } catch {
@@ -298,4 +331,26 @@ export async function verifyPlanFor(
     // Advice never fails a post: this run's plan.
     return plan;
   }
+}
+
+/**
+ * The scenarios kept with a head's plan, by the base's `verify:` block: none without one, the
+ * planner's `scenarios` for a single app, and for `verify.apps` (NIC-1873) its `scenariosByApp`
+ * for the base's apps only.
+ */
+function keptScenarios(
+  verify: VerifyRunsBlock | undefined,
+  made: { scenarios?: PlannedScenarios; scenariosByApp?: PlannedScenariosByApp },
+): { scenarios?: PlannedScenarios; scenariosByApp?: PlannedScenariosByApp } {
+  if (!asksForScenarios(verify)) return {};
+  const apps = appsOf(verify);
+  if (apps === undefined) return made.scenarios === undefined ? {} : { scenarios: made.scenarios };
+  const written = made.scenariosByApp ?? {};
+  const kept = Object.fromEntries(
+    apps.flatMap((app) => {
+      const screened = Object.hasOwn(written, app.name) ? written[app.name] : undefined;
+      return screened === undefined ? [] : [[app.name, screened] as const];
+    }),
+  );
+  return Object.keys(kept).length === 0 ? {} : { scenariosByApp: kept };
 }

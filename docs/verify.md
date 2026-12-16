@@ -94,7 +94,7 @@ The full list of keys is in the [configuration reference](configuration.md).
 
 #### Several apps
 
-A repository with more than one app, such as a monorepo, can describe each in `verify.apps`, to verify each in a run of its own. **Running them lands in a later release**: until then, `@lgtmoose verify` on a pull request whose base branch's block uses `apps` replies that `verify.apps` isn't supported yet, and nothing runs. The verification planner writes no scenarios for such a block either.
+A repository with more than one app, such as a monorepo, can describe each in `verify.apps`, to verify each in a run of its own. **Running them lands in a later release**: until then, `@lgtmoose verify` on a pull request whose base branch's block uses `apps` replies that `verify.apps` isn't supported yet, and nothing runs. The verification planner already writes scenarios for each app the pull request changes ([Scenarios](#scenarios)), so a run for an app will pick up its own.
 
 ```yaml
 verify:
@@ -187,7 +187,7 @@ The input the runner gets, from the base branch's block:
 
 - **The app.** The `start` commands run in the base image `image` names, in the checkout; the last one starts the app, and the ones before it run first, to completion. A run recorded before `image` named a base image is recorded as `blocked`. In the run task, the earlier commands run in the app's container as part of starting it, so their time counts against `timeout_minutes`, and one that fails is reported as `app_exited` or `app_not_ready`, not `setup_failed`. The app is given no proxy setting: installs that need a registry go in `setup`. The app's home and caches are under `/work/home` (the same variables as the setup task's), where setup left them, or empty without setup.
 - **Ready.** A `ready.url` must be `http` on `localhost`, `127.0.0.1` or `[::1]` for now; anything else is recorded as `blocked`. `ready.port` is checked on `127.0.0.1`. The ready wait is `timeout_minutes`, at most 30 for now; the whole run gets 10 more minutes for the scenarios, at most 40 in all.
-- **The scenarios** are the ones kept with the head's verification plan ([Scenarios](#scenarios)). A head with none is recorded as `blocked` and nothing starts.
+- **The scenarios** are the ones kept with the head's verification plan ([Scenarios](#scenarios)), for the run's app with `verify.apps`. A head with none is recorded as `blocked` and nothing starts.
 - **The environment.** The input's `env` holds the environment's variables, which the control task read at prepare. The input is the run's own object in the artifact bucket until finish deletes it, and in the task only fetch and the executor mount the volume it's downloaded to. Fetch sets the values for the app in its start script. The runner redacts every value from its result. The result JSON is kept with the run's artifacts.
 
 The reply says the run started. When the run ends, at prepare or at finish, it posts its own comment ([Results](#results)). Its status is in `verify_runs`, and its result in the artifact bucket.
@@ -288,11 +288,13 @@ The planner is a model reading the pull request, so its scenarios are untrusted:
 - At most 8 scenarios of at most 20 steps each are kept, each with a short reason.
 - They're kept with the head's plan, for the head's verify runs.
 
+**Scenarios are written per app.** With [`verify.apps`](#several-apps), the planner's prompt lists each app's name and its `paths` globs, and the planner writes scenarios only for the apps whose files the pull request changes, judging that from the globs and the changed files; nothing else matches the files against the globs. Each app's scenarios are checked on their own, with the same rules and caps: at most 8 per app. Scenarios for a name that isn't one of the base branch's apps are dropped. A run takes only its own app's scenarios, and a head with none for that app is recorded as `blocked` (`no_app_scenarios`, naming the app), and nothing starts. A block without `apps` gets the same prompt and the same scenarios as before.
+
 ### Signing in
 
 A scenario can sign in to the app with a test account. Store its details in the run's environment as variables whose names start with `VERIFY_LOGIN_` and go on with capital letters, digits or underscores, such as `VERIFY_LOGIN_EMAIL` and `VERIFY_LOGIN_PASSWORD`, each at least 8 characters.
 
-- **The planner gets the names only.** Prepare reads the names from the environment secret's `lgtmoose:login-keys` tag with DescribeSecret, never the secret's value; a secret stored before the tag existed gives the `VERIFY_LOGIN_` names in its `lgtmoose:keys` tag, which holds as many names as fit in 256 characters. The planner is told those names, and only when there are some: then a scenario's `fill` step may name one in `fromEnv` instead of typing a `value`, and the runner types its value. Without them, the planner's prompt and scenarios are as they were before. Under docker compose, where nothing starts the runner yet, the planner is told no names.
+- **The planner gets the names only.** Prepare reads the names from the environment secret's `lgtmoose:login-keys` tag with DescribeSecret, never the secret's value; a secret stored before the tag existed gives the `VERIFY_LOGIN_` names in its `lgtmoose:keys` tag, which holds as many names as fit in 256 characters. The planner is told those names, and only when there are some: then a scenario's `fill` step may name one in `fromEnv` instead of typing a `value`, and the runner types its value. Without them, the planner's prompt and scenarios are as they were before. Under docker compose, where nothing starts the runner yet, the planner is told no names, nor for a block with `verify.apps` yet: its apps' scenarios are written without them.
 - **Screening drops any other name.** A scenario that fills from a name the planner wasn't given is dropped with a note that doesn't repeat the name. The runner blocks a scenario whose variable is missing or empty (`env_missing`), or has fewer than 8 characters (`env_value_short`).
 - **Values are redacted.** The value is one of the environment's values, so the runner redacts it from the result like every other; the step and its messages name only the variable ([Results](#results)).
 - **Use a test account with limited rights.** The app under test, and so the pull request's code, can read every value in the environment, these included. Give the account only what the scenarios need, never an administrator's, and change its password if it may have leaked.

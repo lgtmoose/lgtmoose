@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Harness, HarnessRunOptions } from "@lgtmoose/harness";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runVerifyPlan } from "./pipeline.js";
+import { runVerifyPlan, screenScenariosByApp } from "./pipeline.js";
+import { plannedScenariosByAppSchema } from "./workflow.js";
 
 let dir: string;
 
@@ -25,14 +26,18 @@ const scenario = (test?: string) => ({
   ...(test === undefined ? {} : { test }),
 });
 
-/** A planner that names these tests, one scenario each, and writes `written` for verify runs. */
-function planner(tests: (string | undefined)[], written?: unknown): Harness {
+/**
+ * A planner that names these tests, one scenario each, and writes `written` for verify runs, and
+ * `byApp` for each app of `verify.apps`.
+ */
+function planner(tests: (string | undefined)[], written?: unknown, byApp?: unknown): Harness {
   return {
     id: "stub",
     run: async <T>(options: HarnessRunOptions<T>) => ({
       output: options.schema.parse({
         scenarios: tests.map(scenario),
         ...(written === undefined ? {} : { run_scenarios: written }),
+        ...(byApp === undefined ? {} : { run_scenarios_by_app: byApp }),
       }),
       transcriptKey: "t",
     }),
@@ -134,5 +139,62 @@ describe("runVerifyPlan (NIC-1242)", () => {
     );
     expect(outcome.scenarios).toBeUndefined();
     expect(outcome.plan).toEqual({ scenarios: [scenario()] });
+  });
+});
+
+describe("runVerifyPlan with verify.apps (NIC-1873)", () => {
+  const written = (id: string) => ({
+    reason: "The PR changes this page.",
+    scenario: { id, title: "The page opens", steps: [{ action: "navigate", url: "/" }] },
+  });
+
+  it("screens each app's scenarios on its own, with the caps per app", async () => {
+    const outcome = await runVerifyPlan(
+      planner([undefined], undefined, {
+        web: { scenarios: Array.from({ length: 9 }, (_, i) => written(`web-${i}`)) },
+        api: {
+          scenarios: [
+            written("api-home"),
+            { ...written("x"), scenario: { id: "x", title: "x", steps: [{ action: "run" }] } },
+          ],
+        },
+      }),
+      { index: 3, prompt: "plan" },
+      { cwd: dir, model: "", timeoutMs: 1_000, runId: "r" },
+    );
+    expect(outcome.scenarios).toBeUndefined();
+    const byApp = outcome.scenariosByApp ?? {};
+    expect(Object.keys(byApp)).toEqual(["web", "api"]);
+    expect(byApp.web?.document?.scenarios.map((s) => s.id)).toEqual(
+      Array.from({ length: 8 }, (_, i) => `web-${i}`),
+    );
+    expect(byApp.web?.notes).toEqual(["Dropped 1 scenarios over the cap of 8."]);
+    expect(byApp.api?.document?.scenarios.map((s) => s.id)).toEqual(["api-home"]);
+    expect(byApp.api?.notes).toEqual([expect.stringMatching(/^Dropped scenario 2: /)]);
+    // The sandbox's output takes it as it is.
+    expect(plannedScenariosByAppSchema.parse(byApp)).toEqual(byApp);
+  });
+
+  it("drops names that aren't app names, apps past the cap, and an answer that isn't an object", () => {
+    const one = { scenarios: [written("home")] };
+    // Parsed, as the model's answer is, so __proto__ is a key of its own.
+    const screened = screenScenariosByApp(
+      JSON.parse(
+        JSON.stringify({ web: one, Web: one, "": one, "../x": one }).replace(
+          /^\{/,
+          `{"__proto__":${JSON.stringify(one)},`,
+        ),
+      ),
+    );
+    expect(Object.keys(screened ?? {})).toEqual(["web"]);
+    const many = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`app-${i}`, one]));
+    expect(Object.keys(screenScenariosByApp(many) ?? {})).toHaveLength(10);
+    for (const raw of [null, [], "web", 1]) expect(screenScenariosByApp(raw)).toBeUndefined();
+    // A name past the cap fails the sandbox's output schema.
+    const eleven = Object.fromEntries(
+      Array.from({ length: 11 }, (_, i) => [`app-${i}`, screenScenariosByApp({ web: one })?.web]),
+    );
+    expect(plannedScenariosByAppSchema.safeParse(eleven).success).toBe(false);
+    expect(plannedScenariosByAppSchema.safeParse({ Web: eleven["app-0"] }).success).toBe(false);
   });
 });
