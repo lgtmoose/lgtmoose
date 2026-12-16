@@ -13,6 +13,11 @@ export {
   type SourceClient,
 } from "./oauth.js";
 export { grantKeyFrom, MIN_GRANT_SECRET_CHARS } from "./key.js";
-export { createGrantStore, type GrantLookup, type GrantStore } from "./store.js";
+export {
+  createGrantStore,
+  deleteSlackUserGrants,
+  type GrantLookup,
+  type GrantStore,
+} from "./store.js";
 export { GRANT_KEY_BYTES, openGrant, openValue, sealGrant, sealValue, type Grant } from "./seal.js";
 export { freshGrants, unconnectedSources, type FreshGrantDeps } from "./fresh.js";

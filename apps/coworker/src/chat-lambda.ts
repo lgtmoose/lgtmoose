@@ -44,6 +44,7 @@ import {
 import type { PersonRequest, SpendExportRequest } from "./export-lambda.js";
 import {
   createGrantStore,
+  deleteSlackUserGrants,
   createSourceClientStore,
   finishSignIn,
   grantKeyFrom,
@@ -140,6 +141,7 @@ interface ChatRuntime {
   readonly chatArn: string;
   readonly signingSecret: SigningSecret;
   readonly enqueue: SlackHandlerDeps["enqueue"];
+  readonly deactivated: SlackHandlerDeps["deactivated"];
   readonly spendReport: SlackCommandDeps["spendReport"];
   readonly requestSpendExport: SlackCommandDeps["requestSpendExport"];
   readonly requestPersonJob: SlackCommandDeps["requestPersonJob"];
@@ -230,6 +232,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         signingSecret,
         now: () => deps.now(),
         enqueue: loaded.enqueue,
+        deactivated: loaded.deactivated,
         spendReport: loaded.spendReport,
         requestSpendExport: loaded.requestSpendExport,
         requestPersonJob: loaded.requestPersonJob,
@@ -449,6 +452,16 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     enqueue: async (job: TurnJob, eventId: string) => {
       await queue.enqueue(job, eventId);
       await deps.sendWake(queueUrl);
+    },
+    // Whether or not custom sources are set up now: a source removed from the config can still
+    // have sign-ins stored. Nothing is opened, so no grant key is needed.
+    deactivated: async (userId: string) => {
+      const deleted = await deleteSlackUserGrants(pool, userId);
+      if (deleted > 0) {
+        console.log("coworker: deleted a deactivated Slack account's sign-ins to custom sources", {
+          deleted,
+        });
+      }
     },
   };
 }

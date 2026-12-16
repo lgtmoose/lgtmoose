@@ -61,11 +61,11 @@ A custom source's answers are for the asker alone. When someone else in the thre
 
 An admin's `/coworker forget @person`, or removing the person from the people list, also deletes their sign-ins, without telling the sources. See [What the coworker keeps](coworker-privacy.md).
 
-A deactivated Slack account is refused before the coworker reads anything, so its sign-ins aren't used. They stay stored until one of the above deletes them.
+When Slack deactivates or deprovisions an account, it tells the coworker with a `user_change` event, and the coworker deletes every sign-in that account connected, without telling the sources. A deactivated account is also refused before the coworker reads anything. If the event never arrives, as when the chat endpoint fails past Slack's retries or the app's manifest predates the event, the sign-ins stay stored, unused, until one of the above deletes them.
 
 ## What the coworker keeps
 
-- **Each person's sign-in to each source**: their access token, refresh token and expiry, in the coworker's database. Each is encrypted with the grant key and bound to the person, the source's name and the source's URL.
+- **Each person's sign-in to each source**: their access token, refresh token and expiry, and the Slack account that connected it, in the coworker's database. Each is encrypted with the grant key and bound to the person, the source's name and the source's URL.
 - **The coworker's registration at each source**: its client id, and a client secret if the source gave one, encrypted the same way and bound to the source's name and URL.
 - **The grant key**: a secret the stack generates, described "LGTMoose coworker: the key that seals people's sign-ins to custom sources". Of the coworker's functions, only the worker and the chat endpoint read it. Anyone in the AWS account allowed `secretsmanager:GetSecretValue` on it can read it too. No one needs to set or read it.
 

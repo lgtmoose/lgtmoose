@@ -65,7 +65,7 @@ function clientStore(initial?: SourceClient) {
 
 function deps(overrides: Partial<ConnectDeps> = {}) {
   const clients = clientStore(client("client-1"));
-  const stored: [string, string, Grant][] = [];
+  const stored: [string, string, string, Grant][] = [];
   const base: ConnectDeps = {
     client: { clientId: "slack-client", clientSecret: "client-secret" },
     key: KEY,
@@ -75,8 +75,8 @@ function deps(overrides: Partial<ConnectDeps> = {}) {
     sources: new Map([["acme", SERVER]]),
     clients,
     grants: {
-      put: vi.fn(async (personId: string, source: string, grant: Grant) => {
-        stored.push([personId, source, grant]);
+      put: vi.fn(async (personId: string, source: string, slackUserId: string, grant: Grant) => {
+        stored.push([personId, source, slackUserId, grant]);
       }),
     },
     register: vi.fn(async () => client("client-2")),
@@ -280,7 +280,7 @@ describe("handleConnect", () => {
     );
     expect(done.status).toBe(200);
     expect(done.body).toContain("connected to acme");
-    expect(stored).toEqual([[PERSON, "acme", GRANT]]);
+    expect(stored).toEqual([[PERSON, "acme", "U0ANA", GRANT]]);
     const [source, code, verifier, redirectUri] = vi.mocked(connect.finish).mock.calls[0]!;
     expect(source.client.client_id).toBe("client-1");
     expect(code).toBe("source-code");

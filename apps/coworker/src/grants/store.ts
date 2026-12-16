@@ -37,13 +37,19 @@ export function createGrantStore(pool: pg.Pool, key: Buffer, servers: ReadonlyMa
       return row === undefined ? undefined : open(personId, source, row.sealed);
     },
 
-    /** Stores this person's grant for this source, replacing the one they had. */
-    async put(personId: string, source: string, grant: Grant): Promise<void> {
+    /**
+     * Stores this person's grant for this source, replacing the one they had. `slackUserId` is the
+     * Slack account that connected it: deactivating that account deletes it (`deleteSlackUserGrants`).
+     */
+    async put(personId: string, source: string, slackUserId: string, grant: Grant): Promise<void> {
       if (!UUID.test(personId)) throw new RangeError("Not a person id");
+      if (slackUserId === "") throw new RangeError("No Slack account");
       await pool.query(
-        `insert into coworker_source_grants (person_id, source, sealed) values ($1::uuid, $2, $3)
-         on conflict (person_id, source) do update set sealed = excluded.sealed, updated_at = now()`,
-        [personId, source, seal(personId, source, grant)],
+        `insert into coworker_source_grants (person_id, source, slack_user_id, sealed)
+         values ($1::uuid, $2, $3, $4)
+         on conflict (person_id, source) do update
+           set slack_user_id = excluded.slack_user_id, sealed = excluded.sealed, updated_at = now()`,
+        [personId, source, slackUserId, seal(personId, source, grant)],
       );
     },
 
@@ -105,6 +111,19 @@ export function createGrantStore(pool: pg.Pool, key: Buffer, servers: ReadonlyMa
 }
 
 export type GrantStore = ReturnType<typeof createGrantStore>;
+
+/**
+ * Deletes every sign-in this Slack account connected, as when Slack says it was deactivated
+ * (NIC-1504, NIC-1871), and returns how many. Needs no grant key: nothing is opened, and the
+ * sources aren't told.
+ */
+export async function deleteSlackUserGrants(pool: pg.Pool, slackUserId: string): Promise<number> {
+  if (slackUserId === "") return 0;
+  const result = await pool.query("delete from coworker_source_grants where slack_user_id = $1", [
+    slackUserId,
+  ]);
+  return result.rowCount ?? 0;
+}
 
 function sameGrant(a: Grant, b: Grant): boolean {
   return (

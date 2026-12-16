@@ -26,16 +26,16 @@ The first time the coworker has worked on a person's question and posted the out
 
 In its database:
 
-| What               | About a person                                                                                   | How long                                                                                  |
-| ------------------ | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| The people list    | Email and name, added by an admin                                                                | Until an admin removes them                                                               |
-| The tool audit log | When they called which tool, the arguments' names (never their values), the outcome              | `coworker.auditRetentionDays`, 90 days by default                                         |
-| Run records        | Their Slack user id and the tools a turn may call                                                | Until the turn's token expires, and at most a day more                                    |
-| Spend rows         | Their Slack user id, the channel, and what each turn cost                                        | The user id is blanked after 13 months; the cost and channel stay, so totals still add up |
-| The turn queue     | Slack ids of the asker, the channel, the thread and the message                                  | About a week from the question, once the turn has ended                                   |
-| Channel switches   | Who turned the coworker on in a channel, and who paused it everywhere                            | While it is on in that channel, and while it is paused                                    |
-| Privacy notices    | Their Slack user and workspace ids, and when the notice was claimed for them, just before the DM | While the database exists, so the notice goes out once                                    |
-| Source sign-ins    | For each custom source they connected, its tokens, encrypted with the grant key                  | Until they run `/coworker disconnect`, or their people-list entry is removed              |
+| What               | About a person                                                                                   | How long                                                                                                                      |
+| ------------------ | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| The people list    | Email and name, added by an admin                                                                | Until an admin removes them                                                                                                   |
+| The tool audit log | When they called which tool, the arguments' names (never their values), the outcome              | `coworker.auditRetentionDays`, 90 days by default                                                                             |
+| Run records        | Their Slack user id and the tools a turn may call                                                | Until the turn's token expires, and at most a day more                                                                        |
+| Spend rows         | Their Slack user id, the channel, and what each turn cost                                        | The user id is blanked after 13 months; the cost and channel stay, so totals still add up                                     |
+| The turn queue     | Slack ids of the asker, the channel, the thread and the message                                  | About a week from the question, once the turn has ended                                                                       |
+| Channel switches   | Who turned the coworker on in a channel, and who paused it everywhere                            | While it is on in that channel, and while it is paused                                                                        |
+| Privacy notices    | Their Slack user and workspace ids, and when the notice was claimed for them, just before the DM | While the database exists, so the notice goes out once                                                                        |
+| Source sign-ins    | For each custom source they connected, its tokens, encrypted with the grant key                  | Until they run `/coworker disconnect`, their people-list entry is removed, or Slack deactivates the account that connected it |
 
 A daily job deletes and blanks rows as they age.
 

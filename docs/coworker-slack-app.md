@@ -78,7 +78,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
   "settings": {
     "event_subscriptions": {
       "request_url": "https://API_ID.execute-api.REGION.amazonaws.com/slack/events",
-      "bot_events": ["app_mention", "message.im"]
+      "bot_events": ["app_mention", "message.im", "user_change"]
     },
     "interactivity": {
       "is_enabled": true,
@@ -97,6 +97,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 - **`channels:history`, `groups:history`, `im:history`, `mpim:history`**: reading the thread a question is in.
 - **`channels:read`, `groups:read`, `im:read`, `mpim:read`**: telling whether a channel is public, private, a DM or shared with another workspace, and who is in it.
 - **`users:read`, `users:read.email`**: who is asking, whether they're a guest, and their email, which matches them to a person.
+- **The `user_change` event**: when Slack marks an account deactivated, the coworker deletes the sign-ins to custom sources that account connected ([custom sources](coworker-custom-sources.md)). An app created from an older manifest doesn't get it: update the app's manifest.
 - **`im:write`, `files:write`**: sending a private reply, a spend CSV, or a person's export by DM.
 - **`app_mentions:read` and the `app_mention` event**: a mention in a channel.
 - **The `message.im` event and the Messages tab**: a DM.

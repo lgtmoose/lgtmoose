@@ -25,10 +25,14 @@ export const SLACK_METHOD_SCOPES: Readonly<Record<string, readonly string[]>> = 
   "files.completeUploadExternal": ["files:write"],
 };
 
-/** The events the coworker turns into turns (`events.ts`), and the scope each needs. */
+/**
+ * The events the coworker reads (`events.ts`), and the scope each needs: a mention or a DM starts a
+ * turn, and a `user_change` that marks an account deleted deletes its sign-ins (NIC-1871).
+ */
 export const SLACK_EVENT_SCOPES: Readonly<Record<string, string>> = {
   app_mention: "app_mentions:read",
   "message.im": "im:history",
+  user_change: "users:read",
 };
 
 /** The paths Slack and a browser call, relative to the stack's API URL (`coworker-stack.ts`). */

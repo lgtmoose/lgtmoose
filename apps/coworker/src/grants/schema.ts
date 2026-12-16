@@ -1,4 +1,4 @@
-import { customType, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { customType, index, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
 import { people } from "../identity/people-schema.js";
 
@@ -6,7 +6,8 @@ const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
 
 /**
  * Each person's sign-in to each custom MCP source (NIC-1871): one row per person per source,
- * sealed with the grant key (`sealGrant`). Removing a person removes their grants.
+ * sealed with the grant key (`sealGrant`). Removing a person removes their grants. `slackUserId`
+ * is the Slack account that connected it, so deactivating that account deletes it.
  */
 export const sourceGrants = pgTable(
   "coworker_source_grants",
@@ -15,10 +16,14 @@ export const sourceGrants = pgTable(
       .notNull()
       .references(() => people.id, { onDelete: "cascade" }),
     source: text().notNull(),
+    slackUserId: text().notNull(),
     sealed: bytea().notNull(),
     updatedAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [primaryKey({ columns: [table.personId, table.source] })],
+  (table) => [
+    primaryKey({ columns: [table.personId, table.source] }),
+    index().on(table.slackUserId),
+  ],
 );
 
 /**
