@@ -29,8 +29,8 @@ export interface SourceClient {
   /** The RFC 8707 resource to ask for, when the server publishes protected resource metadata. */
   readonly resource?: string | undefined;
   /**
-   * The scopes to ask for, space-separated: the resource's `scopes_supported`, else the
-   * authorization server's. Undefined when neither lists any.
+   * The scopes to ask for, space-separated: the resource's `scopes_supported`. Undefined when it
+   * lists none; the authorization server's own list is never used.
    */
   readonly scope?: string | undefined;
 }
@@ -115,9 +115,10 @@ export async function registerSource(
     resource = new URL(info.resourceMetadata.resource).href;
   }
 
-  // As the SDK's own `auth()` chooses: the resource's scopes first, then the server's.
-  const scopes =
-    info.resourceMetadata?.scopes_supported ?? metadata.scopes_supported ?? ([] as string[]);
+  // Only the scopes the MCP server itself lists for its resource, as the SDK's `auth()` asks for
+  // with no challenge to go on. Never the authorization server's whole list, which can hold write
+  // and admin scopes for other APIs that a read-only coworker must not be given.
+  const scopes = info.resourceMetadata?.scopes_supported ?? [];
   const scope = scopes.length === 0 ? undefined : scopes.join(" ");
 
   const methods = metadata.token_endpoint_auth_methods_supported;

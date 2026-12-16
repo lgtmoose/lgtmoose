@@ -128,14 +128,15 @@ describe("registering the coworker at a source", () => {
     expect(new URL(started.url).searchParams.get("scope")).toBe("read offline_access");
   });
 
-  it("falls back to the server's scopes, and asks for none when neither lists any", async () => {
-    const listed = fakeServers({ metadata: { ...authMetadata, scopes_supported: ["read"] } });
-    const fromServer = await registerSource(serverUrl, redirectUri, listed.doFetch);
-    expect(fromServer.scope).toBe("read");
-
-    const bare = await registerSource(serverUrl, redirectUri, fakeServers().doFetch);
-    expect(bare.scope).toBeUndefined();
-    const started = await beginSignIn(bare, redirectUri, "s");
+  it("never asks for the authorization server's scopes, only the resource's", async () => {
+    const servers = fakeServers({
+      metadata: { ...authMetadata, scopes_supported: ["crm.read", "crm.write", "billing.admin"] },
+    });
+    const source = await registerSource(serverUrl, redirectUri, servers.doFetch);
+    expect(source.scope).toBeUndefined();
+    const registration = servers.requests.find((r) => r.url.endsWith("/register"));
+    expect(JSON.parse(registration?.body ?? "{}")).not.toHaveProperty("scope");
+    const started = await beginSignIn(source, redirectUri, "s");
     expect(new URL(started.url).searchParams.has("scope")).toBe(false);
   });
 
