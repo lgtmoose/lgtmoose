@@ -191,6 +191,34 @@ describe("createDeployedHandler", () => {
     error.mockRestore();
   });
 
+  it("reads the grant key secret for custom sources, and fails to load without it (NIC-1871)", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const custom = {
+      ...config,
+      sources: [{ name: "acme", url: "https://mcp.acme.example/mcp", auth: "per-person" }],
+    };
+    const withKey = deps({
+      env: {
+        ...env,
+        COWORKER_CONFIG: JSON.stringify(custom),
+        COWORKER_GRANT_KEY_SECRET_ARN: "arn:grant",
+      },
+      readSecret: async (arn) => (arn === "arn:grant" ? "g".repeat(64) : secrets[arn]),
+    });
+    await createDeployedHandler(withKey.all)({ Records: [record("a")] }, context);
+    expect(withKey.pools).toHaveLength(1);
+    expect(JSON.stringify(error.mock.calls)).not.toContain("couldn't load its settings");
+
+    const withoutKey = deps({ env: { ...env, COWORKER_CONFIG: JSON.stringify(custom) } });
+    await expect(
+      createDeployedHandler(withoutKey.all)({ Records: [record("b")] }, context),
+    ).resolves.toEqual({ batchItemFailures: [{ itemIdentifier: "b" }] });
+    expect(withoutKey.pools).toEqual([]);
+    expect(JSON.stringify(error.mock.calls)).toContain("no grant key secret");
+    expect(JSON.stringify(error.mock.calls)).not.toContain("g".repeat(64));
+    error.mockRestore();
+  });
+
   it("fails every message when its environment is missing", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const { all } = deps({ env: {} });

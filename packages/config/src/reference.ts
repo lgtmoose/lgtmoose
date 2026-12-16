@@ -63,7 +63,12 @@ function typeOf(schema: Schema): string {
   const type = schema.type;
   if (type === "array") {
     const items = asSchema(schema.items);
-    const inner = items === undefined ? "any" : typeOf(items);
+    // A list's items have no rows of their own when they take several forms, so the list's
+    // description says what they are.
+    let inner = items === undefined ? "any" : typeOf(items);
+    if (items !== undefined && (Array.isArray(items.oneOf) || objectForms(items) !== undefined)) {
+      inner = "object, in a form its description gives";
+    }
     const min = typeof schema.minItems === "number" ? `, at least ${schema.minItems}` : "";
     return `list of ${inner}${min}`;
   }

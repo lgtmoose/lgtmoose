@@ -74,8 +74,8 @@ describe("the coworker stack", () => {
       Runtime: "nodejs24.x",
       Architectures: ["arm64"],
     });
-    // The chat credentials and the database's generated credentials.
-    template.resourceCountIs("AWS::SecretsManager::Secret", 2);
+    // The chat credentials, the grant key and the database's generated credentials.
+    template.resourceCountIs("AWS::SecretsManager::Secret", 3);
     template.hasResourceProperties("AWS::CloudWatch::Alarm", {
       MetricName: "ApproximateNumberOfMessagesVisible",
       Threshold: 0,
@@ -194,6 +194,10 @@ describe("the coworker stack", () => {
     expect(variables.COWORKER_CHAT_SECRET_ARN).toEqual({
       Ref: expect.stringMatching(/^ChatSecret/),
     });
+    // The worker opens people's sign-ins to custom sources with the generated grant key (NIC-1871).
+    expect(variables.COWORKER_GRANT_KEY_SECRET_ARN).toEqual({
+      Ref: expect.stringMatching(/^GrantKeySecret/),
+    });
     // A worker short of time sends a fresh wake-up to its own queue (NIC-1676).
     expect(variables.COWORKER_TURN_QUEUE_URL).toEqual({
       Ref: expect.stringMatching(/^TurnQueue/),
@@ -223,8 +227,16 @@ describe("the coworker stack", () => {
       (q) => (q as { Properties: { VisibilityTimeout: number } }).Properties.VisibilityTimeout,
     );
     expect(visibility).toEqual([300]);
-    // The worker reads the chat secret, and calls no Bedrock model on the API key.
+    // The worker reads the chat secret and the grant key, and calls no Bedrock model on the API key.
     expect(JSON.stringify(template.findResources("AWS::IAM::Policy"))).toContain("ChatSecret");
+    expect(
+      JSON.stringify(
+        workerPolicies.flatMap((policy) => policy.Properties.PolicyDocument.Statement),
+      ),
+    ).toContain("GrantKeySecret");
+    template.hasResourceProperties("AWS::SecretsManager::Secret", {
+      GenerateSecretString: { PasswordLength: 64, ExcludePunctuation: true, IncludeSpace: false },
+    });
     expect(JSON.stringify(template.toJSON())).not.toContain("bedrock-mantle");
   });
 

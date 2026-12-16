@@ -42,6 +42,8 @@ const settings: WorkerSettings = {
     pricing: { inputPerMTok: 4, outputPerMTok: 20, cacheWritePerMTok: 5, cacheReadPerMTok: 0.2 },
   },
   sources: [],
+  personalSources: [],
+  grantKey: undefined,
   allowedTools: [],
   linkHosts: [],
   monthlyCapUsd: 100,

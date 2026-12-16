@@ -20,9 +20,12 @@ import {
   createGateway,
   createRunStore,
   EXCLUDED_TOOLS,
+  personalSources,
   teamSources,
+  type PersonalSourceConfig,
   type TeamSourceConfig,
 } from "../gateway/index.js";
+import { createGrantStore } from "../grants/index.js";
 import { createPersonStore, personFor, type IdentitySource } from "../identity/index.js";
 import type { Pricing, TurnCaps } from "../loop/index.js";
 import {
@@ -68,6 +71,10 @@ export interface WorkerSettings {
   };
   /** The team's tool sources, each on the team's token. */
   readonly sources: readonly TeamSourceConfig[];
+  /** Custom sources, each read with the asker's own grant (NIC-1871). */
+  readonly personalSources: readonly PersonalSourceConfig[];
+  /** Seals the grants (`grantKeyFrom`). Needed when there are custom sources. */
+  readonly grantKey: Buffer | undefined;
   /** The gateway names (`<source>__<tool>`) every run may call: the curated list. */
   readonly allowedTools: readonly string[];
   /** Hosts a reply may link to (`createDecide`). */
@@ -120,8 +127,12 @@ export interface ComposedWorker {
  * privacy notice a person gets after its first posted outcome for them (NIC-1697). Nothing connects
  * until a turn runs.
  *
+ * Custom sources are read with the asker's own grant, from the grant store (NIC-1871): someone who
+ * hasn't connected one is offered none of its tools.
+ *
  * Throws a RangeError when a turn's cost cap is more than the monthly cap, which would refuse
- * every turn, or when `heartbeatMs` isn't under a third of the queue's lease.
+ * every turn, when `heartbeatMs` isn't under a third of the queue's lease, or when there are
+ * custom sources and no grant key.
  *
  * The audience's `readable` reads nothing for now: every tool result is labelled for the asker
  * alone (`askerOnly`), so no label names a resource, and a resource no one is known to read goes
@@ -171,8 +182,17 @@ export function composeWorker(
   };
 
   const runs = createRunStore(pool, { allowedTools: settings.allowedTools });
+  const sources = teamSources(settings.sources);
+  if (settings.personalSources.length > 0) {
+    if (settings.grantKey === undefined) {
+      throw new RangeError("custom sources need a grant key");
+    }
+    sources.push(
+      ...personalSources(settings.personalSources, createGrantStore(pool, settings.grantKey)),
+    );
+  }
   const gateway = createGateway({
-    sources: teamSources(settings.sources),
+    sources,
     runs,
     audit: createAuditLog(pool),
     excluded: EXCLUDED_TOOLS,

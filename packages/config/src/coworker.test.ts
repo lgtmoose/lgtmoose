@@ -79,6 +79,47 @@ describe("coworkerSchema", () => {
     ).toBe(false);
   });
 
+  it("takes a custom MCP source with a name the team picks, read per person (NIC-1871)", () => {
+    const url = "https://mcp.acme.example/mcp";
+    const parsed = coworkerSchema.parse({
+      sources: [
+        { name: "github", url },
+        { name: "acme", url, auth: "per-person" },
+      ],
+    });
+    expect(parsed.sources).toEqual([
+      { name: "github", url },
+      { name: "acme", url, auth: "per-person" },
+    ]);
+  });
+
+  it("refuses a custom source without per-person auth, with a taken or odd name, or on http", () => {
+    const url = "https://mcp.acme.example/mcp";
+    for (const source of [
+      { name: "acme", url },
+      { name: "acme", url, auth: "team" },
+      { name: "github", url, auth: "per-person" },
+      { name: "chat", url, auth: "per-person" },
+      { name: "Acme", url, auth: "per-person" },
+      { name: "acme_crm", url, auth: "per-person" },
+      { name: "a", url, auth: "per-person" },
+      { name: "acme", url: "http://mcp.acme.example/mcp", auth: "per-person" },
+    ]) {
+      expect(coworkerSchema.safeParse({ sources: [source] }).success, JSON.stringify(source)).toBe(
+        false,
+      );
+    }
+  });
+
+  it("refuses a custom source listed twice", () => {
+    const source = { name: "acme", url: "https://mcp.acme.example/mcp", auth: "per-person" };
+    expect(coworkerSchema.safeParse({ sources: [source, source] }).error?.issues[0]?.path).toEqual([
+      "sources",
+      1,
+      "name",
+    ]);
+  });
+
   it("takes allowed tools only as <source>__<tool>", () => {
     expect(coworkerSchema.safeParse({ allowedTools: ["github__get_issue"] }).success).toBe(true);
     expect(coworkerSchema.safeParse({ allowedTools: ["get_issue"] }).success).toBe(false);
