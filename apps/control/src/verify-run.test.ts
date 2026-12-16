@@ -246,6 +246,7 @@ describe("@lgtmoose verify with verify runs on", () => {
         requestedBy: "maint",
         requestKey: "900",
         environment: "staging",
+        app: "",
         setup: {
           image: "node24",
           start: { commands: ["pnpm install --frozen-lockfile", "pnpm dev"] },

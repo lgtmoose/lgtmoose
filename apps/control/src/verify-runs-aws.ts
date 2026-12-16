@@ -43,6 +43,7 @@ export function drizzleVerifyRunStore(
           repo: row.repo,
           prNumber: row.prNumber,
           headSha: row.headSha,
+          app: row.app,
           // Written from `verifyRunSetup` when the run was accepted.
           setup: row.setup as VerifyRunSetup,
           status: row.status,
@@ -110,6 +111,7 @@ export function drizzleVerifyFindingStore(
           .select({
             id: findings.id,
             scenarioId: findings.scenarioId,
+            fingerprint: findings.fingerprint,
             verifyRunId: findings.verifyRunId,
           })
           .from(findings)
@@ -141,7 +143,7 @@ export function drizzleVerifyFindingStore(
               source: "verify" as const,
               verifyRunId,
               scenarioId: finding.scenarioId,
-              fingerprint: `verify:${finding.scenarioId}`,
+              fingerprint: finding.fingerprint,
               ruleCategory: "verify",
               severity,
               title: finding.title,

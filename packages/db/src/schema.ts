@@ -1297,6 +1297,11 @@ export const verifyRuns = pgTable(
     requestKey: text("request_key").notNull(),
     /** The named environment, never its values. */
     environment: text("environment").notNull(),
+    /**
+     * The app in `verify.apps` the run is for (NIC-1873), so runs of different apps for one
+     * request are separate rows. "" for a single-app `verify:` block.
+     */
+    app: text("app").notNull().default(""),
     /** What the run is given (`VerifyRunSetup` from @lgtmoose/config). */
     setup: jsonb("setup").notNull(),
     /** `verify.blocking` at the base: whether a failure would block the merge. */
@@ -1316,7 +1321,7 @@ export const verifyRuns = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
-    uniqueIndex("verify_runs_request_idx").on(t.tenantId, t.repo, t.prNumber, t.requestKey),
+    uniqueIndex("verify_runs_request_idx").on(t.tenantId, t.repo, t.prNumber, t.requestKey, t.app),
     index("verify_runs_pull_idx").on(t.tenantId, t.repo, t.prNumber, t.createdAt),
   ],
 );

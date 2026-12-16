@@ -489,6 +489,38 @@ describe("schema", () => {
     expect(open[0]?.source).toBe("self");
   });
 
+  it("keeps one verify run per request and app, and defaults the app to the single one (NIC-1873)", async () => {
+    const run = {
+      repo: "lgtmoose/apps",
+      prNumber: 9,
+      headSha: "abc",
+      baseRef: "main",
+      configSha: "def",
+      requestedBy: "someone",
+      requestKey: "req-apps",
+      environment: "staging",
+      setup: {},
+      blocking: false,
+      status: "queued" as const,
+    };
+    const [single] = await db.insert(verifyRuns).values(run).returning();
+    expect(single?.app).toBe("");
+    await expectDbError(db.insert(verifyRuns).values(run), /verify_runs_request_idx/);
+    await db.insert(verifyRuns).values([
+      { ...run, app: "web" },
+      { ...run, app: "api" },
+    ]);
+    await expectDbError(
+      db.insert(verifyRuns).values({ ...run, app: "web" }),
+      /verify_runs_request_idx/,
+    );
+    const apps = await db
+      .select({ app: verifyRuns.app })
+      .from(verifyRuns)
+      .where(eq(verifyRuns.requestKey, "req-apps"));
+    expect(apps.map((row) => row.app).sort()).toEqual(["", "api", "web"]);
+  });
+
   it("stores GitHub comment IDs above 2^31", async () => {
     const [pr] = await db
       .insert(pullRequests)

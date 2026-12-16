@@ -336,4 +336,58 @@ describe.skipIf(adminUrl === undefined)("runMigrations on Postgres", () => {
       rmSync(pre0049Dir, { recursive: true, force: true });
     }
   });
+
+  it("gives verify runs recorded before 0065 the single app, and keys a request by app (NIC-1873)", async () => {
+    const database065 = `lgtmoose_pre0065_${randomBytes(4).toString("hex")}`;
+    const admin = new pg.Client({ connectionString: adminUrl });
+    await admin.connect();
+    await admin.query(`create database ${database065}`);
+    await admin.end();
+    const parsed = new URL(adminUrl ?? "");
+    parsed.pathname = `/${database065}`;
+    const pre0065Url = parsed.toString();
+    const pre0065Dir = mkdtempSync(join(tmpdir(), "lgtmoose-pre0065-"));
+    try {
+      cpSync(MIGRATIONS_FOLDER, pre0065Dir, { recursive: true });
+      const journalPath = join(pre0065Dir, "meta", "_journal.json");
+      const journal = JSON.parse(readFileSync(journalPath, "utf8")) as {
+        entries: { tag: string }[];
+      };
+      journal.entries = journal.entries.filter((entry) => Number(entry.tag.slice(0, 4)) < 65);
+      writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+      await runMigrations({ connectionString: pre0065Url, migrationsFolder: pre0065Dir });
+
+      const insert = (app?: string) =>
+        query(
+          `insert into verify_runs (repo, pr_number, head_sha, base_ref, config_sha, requested_by,
+             request_key, environment, setup, blocking, status${app === undefined ? "" : ", app"})
+           values ('acme/app', 12, 'aaa', 'main', 'bbb', 'dana', 'req-1', 'staging', '{}'::jsonb,
+             false, 'queued'${app === undefined ? "" : `, '${app}'`})`,
+          pre0065Url,
+        );
+      await insert();
+      await runMigrations({ connectionString: pre0065Url, migrationsFolder: MIGRATIONS_FOLDER });
+
+      expect(await query(`select app from verify_runs`, pre0065Url)).toEqual([{ app: "" }]);
+      const [index] = await query<{ indexdef: string }>(
+        "select indexdef from pg_indexes where indexname = 'verify_runs_request_idx'",
+        pre0065Url,
+      );
+      expect(index?.indexdef).toContain("(tenant_id, repo, pr_number, request_key, app)");
+      // The same request again is refused for the same app, and recorded for another.
+      await expect(insert()).rejects.toThrow(/verify_runs_request_idx/);
+      await insert("web");
+      await expect(insert("web")).rejects.toThrow(/verify_runs_request_idx/);
+      expect(await query(`select app from verify_runs order by app`, pre0065Url)).toEqual([
+        { app: "" },
+        { app: "web" },
+      ]);
+    } finally {
+      rmSync(pre0065Dir, { recursive: true, force: true });
+      const cleanup = new pg.Client({ connectionString: adminUrl });
+      await cleanup.connect();
+      await cleanup.query(`drop database if exists ${database065} with (force)`);
+      await cleanup.end();
+    }
+  });
 });
