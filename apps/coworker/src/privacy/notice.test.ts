@@ -20,7 +20,7 @@ describe("the privacy notice's text (NIC-1697)", () => {
     expect(text).toContain("ask a workspace admin");
     // A forget doesn't reach those copies or the question ids (NIC-1783).
     expect(text).toContain(
-      "A delete doesn't reach those copies or the question ids, which expire on their own; the page below says what it leaves.",
+      "A delete doesn't reach those copies, nor the question ids kept for a week; the page below says what it leaves.",
     );
     expect(text).toContain(`<${PRIVACY_PAGE_URL}|`);
     expect(PRIVACY_PAGE_URL).toBe("https://lgtmoose.dev/docs/coworker-privacy.md");
