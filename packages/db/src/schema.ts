@@ -1366,6 +1366,38 @@ export const settingEvents = pgTable(
 );
 
 /**
+ * Every change to a verify environment (NIC-1875) made from the dashboard: who set or removed
+ * which environment, and its variables' names, never a value. Secrets Manager isn't
+ * transactional, so a row is written after the store's call succeeded, and none when it failed.
+ * The CLI's changes (`lgtmoose verify env`) aren't recorded here. Append-only: nothing updates or
+ * deletes a row.
+ */
+export const verifyEnvironmentEvents = pgTable(
+  "verify_environment_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantId(),
+    /** The GitHub login that changed it. */
+    login: text("login").notNull(),
+    /** How they were signed in: the dashboard's session (no token can change one yet). */
+    source: text("source", { enum: ["session", "token"] }).notNull(),
+    /** owner/name, lower case. */
+    repo: text("repo").notNull(),
+    environment: text("environment").notNull(),
+    action: text("action", { enum: ["set", "remove"] }).notNull(),
+    /**
+     * The variables' names: those set, or, for a removal, those its keys tag held, which keeps only
+     * as many whole names as fit in 256 characters, so it can be fewer than it had.
+     */
+    names: text("names").array().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("verify_environment_events_repo_idx").on(t.tenantId, t.repo, t.environment, t.createdAt),
+  ],
+);
+
+/**
  * Repositories accessible to each tenant via GitHub App `installation` and
  * `installation_repositories` lifecycle webhooks (NIC-1548).
  */

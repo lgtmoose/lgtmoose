@@ -113,6 +113,7 @@ describe("migrations", () => {
       "tenant_repositories",
       "tenant_ticket_credentials",
       "tenants",
+      "verify_environment_events",
       "verify_runs",
     ]);
   });
@@ -180,6 +181,7 @@ describe("schema", () => {
       "tenant_pool_sub_usage",
       "tenant_repositories",
       "tenant_ticket_credentials",
+      "verify_environment_events",
       "verify_runs",
     ]);
 
@@ -553,7 +555,7 @@ describe("schema", () => {
     );
   });
 
-  it("enables and forces tenant_isolation RLS across all 37 tenant-owned tables only", async () => {
+  it("enables and forces tenant_isolation RLS across all 38 tenant-owned tables only", async () => {
     const rlsTables = await client.query<{
       relname: string;
       relrowsecurity: boolean;
@@ -605,6 +607,7 @@ describe("schema", () => {
       "tenant_pool_sub_usage",
       "tenant_repositories",
       "tenant_ticket_credentials",
+      "verify_environment_events",
       "verify_runs",
     ]);
 
@@ -616,7 +619,7 @@ describe("schema", () => {
     const policies = await client.query<{ tablename: string; policyname: string }>(
       `select tablename, policyname from pg_policies where schemaname = 'public' order by tablename`,
     );
-    expect(policies.rows).toHaveLength(37);
+    expect(policies.rows).toHaveLength(38);
     expect(policies.rows.every((row) => row.policyname === "tenant_isolation")).toBe(true);
 
     const unset = await client.query<{ id: string | null }>(

@@ -170,6 +170,32 @@ describe("the AWS store", () => {
     ).toEqual({ status: "already-scheduled" });
   });
 
+  it("adds the CLI's sign-in hint to a credentials error, or the caller's instead", async () => {
+    const expired = () => named("ExpiredTokenException", "The security token has expired.");
+    const cli = sender({ ListSecretsCommand: expired() });
+    await expect(awsVerifyEnvStore(cli.client, "us-east-1").list("acme/web")).rejects.toThrow(
+      "AWS Secrets Manager (us-east-1) failed on listing lgtmoose/verify/acme/web/*: The security token has expired. Sign in to AWS first (for example `aws sso login`), then try again.",
+    );
+    const own = sender({ CreateSecretCommand: expired() });
+    await expect(
+      awsVerifyEnvStore(own.client, "us-east-1", {
+        credentialsHint: "Ask whoever runs this deployment.",
+      }).put("acme/web", "qa", { A: "1" }),
+    ).rejects.toThrow(
+      new Error(
+        "AWS Secrets Manager (us-east-1) failed on creating lgtmoose/verify/acme/web/qa: The security token has expired. Ask whoever runs this deployment.",
+      ),
+    );
+    const none = sender({ DeleteSecretCommand: expired() });
+    await expect(
+      awsVerifyEnvStore(none.client, "us-east-1", { credentialsHint: "" }).remove(
+        "acme/web",
+        "qa",
+        7,
+      ),
+    ).rejects.toThrow(/: The security token has expired\.$/);
+  });
+
   it("keeps as many whole names as fit in a tag", () => {
     const keys = Array.from({ length: 40 }, (_, i) => `VARIABLE_${i}`);
     const tag = keysTag(keys);

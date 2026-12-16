@@ -8,8 +8,10 @@ import { STSClient } from "@aws-sdk/client-sts";
 import {
   FEEDBACK_REPORT_KEY,
   PERSONAL_PROVIDERS_ENV,
+  VERIFY_RUNS_ENV,
   isCloudModeEnv,
   readChainConfig,
+  readVerifyRunsEnv,
 } from "@lgtmoose/config";
 import {
   DEFAULT_TENANT_ID,
@@ -17,11 +19,13 @@ import {
   getTenantMemberDashboardRole,
   listActiveInstallationTenants,
   postgresSettings,
+  postgresVerifyEnvironmentEvents,
   upsertTenantMemberOnLogin,
 } from "@lgtmoose/db";
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { secretsManagerPersonStore } from "@lgtmoose/person-credentials";
 import { scopeArtifactKey } from "@lgtmoose/pipeline";
+import { awsVerifyEnvStore } from "@lgtmoose/verify-environments";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { awsByoSecretStore, type ByoAssumedAwsCredentials } from "./byo-credentials.js";
@@ -83,7 +87,20 @@ export interface DashboardEnv {
    * row and a form for. Left out, the personal Claude provider.
    */
   personalProviders?: PersonalProviderView[];
+  /**
+   * `LGTMOOSE_VERIFY_RUNS` (`verifyRunsEnv`), repositories only: the deployment's `verify.repos`,
+   * lowercased, whose verify environments owners may manage here (NIC-1875). Empty when it's
+   * unset: verify runs are off, or the stack doesn't pass it yet.
+   */
+  verifyRepos: string[];
 }
+
+/**
+ * What a verify environment's AWS error says when the dashboard's credentials didn't work, in
+ * place of the CLI's "sign in to AWS": a person using the dashboard can't.
+ */
+export const DASHBOARD_CREDENTIALS_HINT =
+  "The dashboard's AWS credentials didn't work: try again, or ask whoever runs this deployment.";
 
 /** The personal providers in `LGTMOOSE_PERSONAL_PROVIDERS`, as the Contributors page shows them. */
 function personalProvidersEnv(
@@ -125,6 +142,7 @@ export function readDashboardEnv(
     artifactBucket: value("ARTIFACT_BUCKET"),
     personalCredentials,
     ...personalProvidersEnv(env, multiTenant),
+    verifyRepos: [...(readVerifyRunsEnv(env[VERIFY_RUNS_ENV])?.repos ?? [])],
   };
 }
 
@@ -439,6 +457,20 @@ function dashboardDeps(): Promise<DashboardDeps> {
       }),
       allowedOrgs: env.allowedOrgs,
       ...(env.multiTenant === true ? { multiTenant: true } : {}),
+      // Verify environments (NIC-1875): self-hosted only. Until the stack grants this role
+      // write, list and delete on `lgtmoose/verify/*` (never a read), and passes verify.repos,
+      // every request is refused.
+      ...(env.multiTenant === true
+        ? {}
+        : {
+            verifyEnvironments: {
+              store: awsVerifyEnvStore(secrets, await secrets.config.region(), {
+                credentialsHint: DASHBOARD_CREDENTIALS_HINT,
+              }),
+              events: postgresVerifyEnvironmentEvents(db),
+              repos: env.verifyRepos,
+            },
+          }),
       now: () => new Date(),
       log,
     };

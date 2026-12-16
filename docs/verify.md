@@ -148,6 +148,8 @@ pnpm lgtmoose verify env remove acme/web staging
 - **`set` replaces** the whole environment. It refuses a repository that isn't in `verify.repos`, and refuses everything while verify runs are off. `list` and `remove` work for any repository, so environments left from a repository that's no longer listed can still be removed.
 - **`remove`** on AWS schedules the secret for deletion after 7 days; `set` before then restores it with the new values. Removing one that's already scheduled leaves the earlier schedule as it is, and says so. Under docker compose it deletes the file at once.
 
+The dashboard's API can set, list and remove them too, for an owner of the repository's org, once its access to them is deployed in a later release. See [Verify environments](dashboard.md#verify-environments).
+
 `.env` files take one `NAME=value` per line, with an optional `export`, `#` comments, and double-quoted (with the escapes `\n`, `\r`, `\t`, `\"` and `\\`; any other backslash is kept as it is) or single-quoted values. Multi-line values aren't read.
 
 ## Who may start a run
