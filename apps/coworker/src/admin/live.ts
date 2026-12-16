@@ -222,7 +222,9 @@ export async function readLiveRows(pool: pg.Pool, since: Date): Promise<LiveRows
      from coworker_turn_jobs
      where kind = 'turn'
        and (state in ('queued', 'running', 'interrupted') or enqueued_at >= $1)
-     order by state in ('queued', 'running', 'interrupted') desc, id desc
+     order by state in ('queued', 'running', 'interrupted') desc,
+       case when state in ('queued', 'running', 'interrupted') then coworker_turn_jobs.id end asc,
+       coworker_turn_jobs.id desc
      limit $2`,
     [since, LIVE_TURN_LIMIT],
   );
@@ -261,7 +263,8 @@ export async function readLiveRows(pool: pg.Pool, since: Date): Promise<LiveRows
        union
        (select channel_id, paused_at, enabled_at, enabled_by from coworker_channel_states
         where enabled_at is not null order by enabled_at desc limit $1)`,
-      [LIVE_CHANNEL_LIMIT],
+      // One more of each kind than is shown, to tell when a list is cut off.
+      [LIVE_CHANNEL_LIMIT + 1],
     ),
   ]);
   const runIds = runs.rows.map((row) => row.run_id);
@@ -276,7 +279,7 @@ export async function readLiveRows(pool: pg.Pool, since: Date): Promise<LiveRows
           result_bytes: number | null;
         }>(
           `select run_id, tool, outcome, at, result_bytes from coworker_tool_audit
-           where at >= $1 and run_id = any($2::text[]) order by id limit $3`,
+           where at >= $1 and run_id = any($2::text[]) order by id desc limit $3`,
           [from, runIds, LIVE_CALL_LIMIT],
         );
   return {
@@ -384,6 +387,16 @@ export function assembleLive(rows: LiveRows, now: Date, options: LiveOptions): L
     .sort((a, b) => b.enqueuedAt.getTime() - a.enqueuedAt.getTime());
   const todaysTurns = turns.filter((turn) => turn.enqueuedAt.getTime() >= today);
   const todaysSpend = rows.spend.filter((row) => row.createdAt.getTime() >= today);
+  const pausedChannels = rows.channels
+    .flatMap((c) => (c.pausedAt === null ? [] : [{ channelId: c.channelId, pausedAt: c.pausedAt }]))
+    .sort((a, b) => b.pausedAt.getTime() - a.pausedAt.getTime());
+  const enabledChannels = rows.channels
+    .flatMap((c) =>
+      c.enabledAt === null
+        ? []
+        : [{ channelId: c.channelId, enabledAt: c.enabledAt, enabledBy: c.enabledBy }],
+    )
+    .sort((a, b) => b.enabledAt.getTime() - a.enabledAt.getTime());
 
   return {
     asOf: now,
@@ -401,15 +414,11 @@ export function assembleLive(rows: LiveRows, now: Date, options: LiveOptions): L
       costUsd: sum(todaysSpend.map((row) => row.costUsd ?? 0)),
       heldUsd: sum(todaysSpend.map((row) => (row.costUsd === null ? row.reservedUsd : 0))),
     },
-    pausedChannels: rows.channels.flatMap((c) =>
-      c.pausedAt === null ? [] : [{ channelId: c.channelId, pausedAt: c.pausedAt }],
-    ),
-    enabledChannels: rows.channels.flatMap((c) =>
-      c.enabledAt === null
-        ? []
-        : [{ channelId: c.channelId, enabledAt: c.enabledAt, enabledBy: c.enabledBy }],
-    ),
+    pausedChannels: pausedChannels.slice(0, LIVE_CHANNEL_LIMIT),
+    enabledChannels: enabledChannels.slice(0, LIVE_CHANNEL_LIMIT),
     truncated:
+      pausedChannels.length > LIVE_CHANNEL_LIMIT ||
+      enabledChannels.length > LIVE_CHANNEL_LIMIT ||
       rows.jobs.length >= LIVE_TURN_LIMIT ||
       rows.spend.length >= LIVE_ROW_LIMIT ||
       rows.runs.length >= LIVE_ROW_LIMIT ||
@@ -429,9 +438,12 @@ function turnView(
   const open = OPEN_STATES.has(state);
   const waitedUntil = first?.createdAt ?? (open ? now : undefined);
   const endedAt = open ? undefined : (latest?.settledAt ?? undefined);
+  // Only a turn the queue has running is still working on its latest start. A start that crashed
+  // keeps its reservation unsettled, but it isn't running.
+  const working = state === "running" || state === "stopping";
   let ranSeconds: number | undefined;
   if (latest !== undefined) {
-    const until = latest.settledAt ?? (open ? now : undefined);
+    const until = latest.settledAt ?? (working ? now : undefined);
     if (until !== undefined) ranSeconds = seconds(latest.createdAt, until);
   }
   const calls = own.flatMap((row) => callsOf.get(row) ?? []).map(callView);
@@ -455,8 +467,17 @@ function turnView(
   };
 }
 
+/** Outcomes the gateway records before it checks that the tool was offered to the run. */
+const UNCHECKED_TOOL_OUTCOMES = new Set(["tool-not-allowed", "token-invalid"]);
+
+/** The label for a call to a tool the run wasn't offered: its name is the model's own text. */
+export const UNOFFERED_TOOL = "(a tool not offered to this run)";
+
 function callView(call: CallRow): LiveCall {
-  return { tool: call.tool, outcome: call.outcome, at: call.at, resultBytes: call.resultBytes };
+  // The gateway records the name the model sent before checking it, so a refused call's name can
+  // hold any text the model wrote. Show it only for a call to an offered tool.
+  const tool = UNCHECKED_TOOL_OUTCOMES.has(call.outcome) ? UNOFFERED_TOOL : call.tool;
+  return { tool, outcome: call.outcome, at: call.at, resultBytes: call.resultBytes };
 }
 
 /** The item with the latest time at or before `at`. */

@@ -57,7 +57,7 @@ function totalsHtml(view: LiveView): string {
     "<ul>",
     `<li>${t.turns} ${t.turns === 1 ? "turn" : "turns"}: ${t.done} done, ${t.open} queued or running, ${t.dropped} dropped, ${t.failed} failed.</li>`,
     `<li>${t.spentNothing} done without starting work: refused, paused, over the limit, or failed before it reserved its cost.</li>`,
-    `<li>${usd(t.costUsd)} spent by finished turns, ${usd(t.heldUsd)} held by turns still running.</li>`,
+    `<li>${usd(t.costUsd)} spent by finished turns, ${usd(t.heldUsd)} held by reservations not yet settled, which count against the month's cap. A start that stopped without settling, such as one that crashed, stays held.</li>`,
     "</ul>",
   ].join("");
 }
@@ -91,7 +91,10 @@ function turnTable(turns: readonly LiveTurn[], view: LiveView, open: boolean): s
   const { caps } = view;
   const rows = turns.map((turn) => {
     const ran = turn.ranSeconds === undefined ? "" : `${secs(turn.ranSeconds)}`;
-    const spend = open ? `${usd(turn.costUsd)} + ${usd(turn.heldUsd)} held` : usd(turn.costUsd);
+    const spend =
+      open || turn.heldUsd > 0
+        ? `${usd(turn.costUsd)} + ${usd(turn.heldUsd)} held`
+        : usd(turn.costUsd);
     return [
       "<tr>",
       `<td><a href="#turn-${escapeHtml(turn.id)}">${escapeHtml(turn.id)}</a></td>`,

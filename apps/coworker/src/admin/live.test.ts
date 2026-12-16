@@ -4,8 +4,10 @@ import { liveHtml } from "./live-page.js";
 import {
   assembleLive,
   liveState,
+  LIVE_CHANNEL_LIMIT,
   LIVE_TURN_LIMIT,
   startOfDay,
+  UNOFFERED_TOOL,
   type JobRow,
   type LiveRows,
   type SpendRow,
@@ -258,5 +260,74 @@ describe("liveHtml (NIC-1867)", () => {
         expect(Object.keys(call).sort()).toEqual(["at", "outcome", "resultBytes", "tool"]);
       }
     }
+  });
+});
+
+describe("review round 1 fixes (NIC-1867)", () => {
+  const empty: LiveRows = { jobs: [], spend: [], runs: [], calls: [], channels: [] };
+
+  it("doesn't count a crashed start of a retrying turn as running", () => {
+    const view = assembleLive(
+      {
+        ...empty,
+        jobs: [job("1", { state: "queued", attempts: 1, enqueuedAt: at("11:00:00") })],
+        spend: [spend({ createdAt: at("11:00:01") })],
+      },
+      NOW,
+      OPTIONS,
+    );
+    const turn = view.open[0]!;
+    expect(turn.state).toBe("retrying");
+    expect(turn.ranSeconds).toBeUndefined();
+    expect(turn.heldUsd).toBe(1);
+  });
+
+  it("shows a refused call's tool as not offered, never the name the model sent", () => {
+    const rows: LiveRows = {
+      ...empty,
+      jobs: [job("1", { state: "running", enqueuedAt: at("11:59:00") })],
+      spend: [spend({ createdAt: at("11:59:01") })],
+      runs: [{ runId: "r1", workspaceId: "T1", userId: "U1", createdAt: at("11:59:02") }],
+      calls: [
+        {
+          runId: "r1",
+          tool: "the customer list",
+          outcome: "tool-not-allowed",
+          at: at("11:59:03"),
+          resultBytes: null,
+        },
+        {
+          runId: "r1",
+          tool: "anything",
+          outcome: "token-invalid",
+          at: at("11:59:04"),
+          resultBytes: null,
+        },
+        { runId: "r1", tool: "github__search", outcome: "ok", at: at("11:59:05"), resultBytes: 10 },
+      ],
+    };
+    const view = assembleLive(rows, NOW, OPTIONS);
+    expect(view.open[0]!.calls.map((c) => c.tool)).toEqual([
+      UNOFFERED_TOOL,
+      UNOFFERED_TOOL,
+      "github__search",
+    ]);
+    expect(liveHtml(view, undefined)).not.toContain("the customer list");
+  });
+
+  it("says rows may be missing when a channel list is cut off", () => {
+    const channels = Array.from({ length: LIVE_CHANNEL_LIMIT + 1 }, (_, i) => ({
+      channelId: `C${i}`,
+      pausedAt: null,
+      enabledAt: new Date(NOW.getTime() - i * 1000),
+      enabledBy: "U1",
+    }));
+    const view = assembleLive({ ...empty, channels }, NOW, OPTIONS);
+    expect(view.enabledChannels).toHaveLength(LIVE_CHANNEL_LIMIT);
+    expect(view.enabledChannels[0]!.channelId).toBe("C0");
+    expect(view.truncated).toBe(true);
+    expect(assembleLive({ ...empty, channels: channels.slice(1) }, NOW, OPTIONS).truncated).toBe(
+      false,
+    );
   });
 });
