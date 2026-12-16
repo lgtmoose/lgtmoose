@@ -88,7 +88,7 @@ You can stop that deploy once bootstrapping is done. Then give the role only the
 - `sts:AssumeRole` on `arn:aws:iam::ACCOUNT_ID:role/cdk-*`, the bootstrap's deploy, publishing and lookup roles;
 - `cloudformation:DescribeStacks`, `ListStackResources`, `ListStacks` and `DescribeStackEvents`;
 - `secretsmanager:GetSecretValue`, `DescribeSecret` and `ListSecrets` on `lgtmoose/*`, plus `DeleteSecret` for `--purge`;
-- `rds:DescribeDBInstances`, `DescribeDBClusters`, `ModifyDBInstance`, `StartDBInstance` and `StopDBInstance`, to switch deletion protection off and on (a stopped database is started to change it, and stopped again after protection goes back on);
+- `rds:DescribeDBInstances`, `DescribeDBClusters`, `ModifyDBInstance`, `StartDBInstance` and `StopDBInstance`, to switch deletion protection off and on (a stopped database is started to change it, and stays running);
 - `logs:FilterLogEvents` on the `Lgtmoose-Workflow-*` log groups;
 - `ssm:GetParameter` on `/cdk-bootstrap/*`.
 
