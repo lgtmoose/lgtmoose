@@ -37,6 +37,8 @@ export const SLACK_APP_PATHS = {
   interactions: "/slack/interactions",
   commands: "/slack/commands",
   adminCallback: "/admin/callback",
+  /** Where Sign in with Slack returns before a person connects a custom source (NIC-1871). */
+  connectCallback: "/connect/slack",
 } as const;
 
 /**
@@ -69,7 +71,7 @@ export function slackAppManifest(apiUrl: string, name = "Coworker"): Record<stri
           description:
             "Spend, pause and resume, turning the coworker on in a channel, and privacy requests",
           usage_hint:
-            "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person",
+            "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person | connect <source> | disconnect <source>",
           // Escaped, a mention reaches `/coworker export` and `forget` as `<@U123|name>` (NIC-1698).
           should_escape: true,
         },
@@ -77,7 +79,10 @@ export function slackAppManifest(apiUrl: string, name = "Coworker"): Record<stri
     },
     oauth_config: {
       // The admin page's "Sign in with Slack" (`admin/slack-sign-in.ts`).
-      redirect_urls: [`${apiUrl}${SLACK_APP_PATHS.adminCallback}`],
+      redirect_urls: [
+        `${apiUrl}${SLACK_APP_PATHS.adminCallback}`,
+        `${apiUrl}${SLACK_APP_PATHS.connectCallback}`,
+      ],
       scopes: {
         bot: [...botScopes].sort(),
         user: ["openid"],

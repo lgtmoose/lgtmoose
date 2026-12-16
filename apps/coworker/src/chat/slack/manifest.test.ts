@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { ADMIN_ROUTES } from "../../admin/handler.js";
 import { CHAT_ROUTES } from "../../chat-lambda.js";
+import { CONNECT_ROUTES } from "../../connect/handler.js";
 import {
   SLACK_APP_PATHS,
   SLACK_EVENT_SCOPES,
@@ -105,12 +106,18 @@ describe("the Slack app manifest (NIC-1690)", () => {
     expect(settings.interactivity.request_url).toBe(`${DOC_API_URL}/slack/interactions`);
   });
 
-  it("uses the paths the chat endpoint and the admin page serve", () => {
+  it("uses the paths the chat endpoint, the admin page and the connect pages serve", () => {
     expect(SLACK_APP_PATHS).toEqual({
       events: CHAT_ROUTES.slackEvents,
       interactions: CHAT_ROUTES.slackInteractions,
       commands: CHAT_ROUTES.slackCommands,
       adminCallback: ADMIN_ROUTES.callback,
+      connectCallback: CONNECT_ROUTES.slack,
+    });
+    expect(slackAppManifest(DOC_API_URL)).toMatchObject({
+      oauth_config: {
+        redirect_urls: [`${DOC_API_URL}/admin/callback`, `${DOC_API_URL}/connect/slack`],
+      },
     });
   });
 

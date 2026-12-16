@@ -44,13 +44,16 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
         "command": "/coworker",
         "url": "https://API_ID.execute-api.REGION.amazonaws.com/slack/commands",
         "description": "Spend, pause and resume, turning the coworker on in a channel, and privacy requests",
-        "usage_hint": "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person",
+        "usage_hint": "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person | connect <source> | disconnect <source>",
         "should_escape": true
       }
     ]
   },
   "oauth_config": {
-    "redirect_urls": ["https://API_ID.execute-api.REGION.amazonaws.com/admin/callback"],
+    "redirect_urls": [
+      "https://API_ID.execute-api.REGION.amazonaws.com/admin/callback",
+      "https://API_ID.execute-api.REGION.amazonaws.com/connect/slack"
+    ],
     "scopes": {
       "bot": [
         "app_mentions:read",
@@ -99,6 +102,6 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 - **The `message.im` event and the Messages tab**: a DM.
 - **`commands` and `/coworker`**: spend, pause and resume, turning the coworker on in a channel, and an admin's export or forget of what it keeps about a person. `should_escape` makes Slack send a mention as the person's user id. An app created from an older manifest has it off: update the app's manifest, or give the person's user id instead of a mention.
 - **Interactivity**: the stop button on the working message.
-- **The `openid` user scope and the redirect URL**: signing in to the admin page with Slack.
+- **The `openid` user scope and the redirect URLs**: signing in with Slack, to the admin page and before a person connects a custom source with `/coworker connect`.
 
 A test checks that this manifest grants the scopes of every Slack method the coworker's code names as a whole string, such as `"chat.postMessage"` (not one named in a URL or a template literal), and that this page shows the same manifest as the code (`apps/coworker/src/chat/slack/manifest.ts`).
