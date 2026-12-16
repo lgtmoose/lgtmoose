@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { parseScenario } from "./parse.js";
 import {
-  SCENARIO_FORMAT_VERSION,
   ScenarioDocumentSchema,
+  ScenarioSchemaV1,
   scenarioText,
-  type Scenario,
   type ScenarioDocument,
+  type ScenarioV1,
 } from "./schema.js";
 
 /**
@@ -23,6 +23,15 @@ export const PLANNED_SCENARIO_LIMITS = {
   /** Why the planner wrote a scenario. */
   reason: 200,
 } as const;
+
+/**
+ * The scenario format version the planner writes, and its screening parses: version 1, so a
+ * planner's `fill` can't name a variable (`fromEnv`) yet. A scenario that does is dropped.
+ */
+export const PLANNER_SCENARIO_FORMAT_VERSION = 1;
+
+/** The scenario schema the planner's prompt shows, of `PLANNER_SCENARIO_FORMAT_VERSION`. */
+export const plannerScenarioSchema = ScenarioSchemaV1;
 
 /** At most this many characters of one scenario's parse errors go in its note. */
 const MAX_NOTE = 1000;
@@ -84,7 +93,7 @@ export function screenPlannedScenarios(raw: unknown): PlannedScenarios {
       notes: ["Dropped the planner's scenarios: they weren't a list of { reason, scenario }."],
     };
   }
-  const kept: Scenario[] = [];
+  const kept: ScenarioV1[] = [];
   const reasons: Record<string, string> = {};
   const notes: string[] = [];
   const items = envelope.data.scenarios;
@@ -103,15 +112,15 @@ export function screenPlannedScenarios(raw: unknown): PlannedScenarios {
     );
   }
   if (kept.length === 0) return { reasons, notes };
-  const document: ScenarioDocument = { version: SCENARIO_FORMAT_VERSION, scenarios: kept };
+  const document: ScenarioDocument = { version: PLANNER_SCENARIO_FORMAT_VERSION, scenarios: kept };
   return { document, reasons, notes };
 }
 
 /** Why one item is dropped, or the scenario and the reason that are kept. */
 function screenOne(
   item: unknown,
-  kept: readonly Scenario[],
-): string | { scenario: Scenario; reason: string } {
+  kept: readonly ScenarioV1[],
+): string | { scenario: ScenarioV1; reason: string } {
   if (typeof item !== "object" || item === null || Array.isArray(item)) {
     return "it isn't an object with a reason and a scenario.";
   }
@@ -121,7 +130,7 @@ function screenOne(
   if (!parsedReason.success) {
     return `its reason must be plain text of 1 to ${PLANNED_SCENARIO_LIMITS.reason} characters.`;
   }
-  const parsed = parseScenario(scenario);
+  const parsed = parseScenario(scenario, { version: PLANNER_SCENARIO_FORMAT_VERSION });
   if (!parsed.ok) return `it doesn't match the scenario schema: ${parsed.errors.join("; ")}`;
   if (parsed.value.steps.length > PLANNED_SCENARIO_LIMITS.steps) {
     return `it has more than ${PLANNED_SCENARIO_LIMITS.steps} steps.`;

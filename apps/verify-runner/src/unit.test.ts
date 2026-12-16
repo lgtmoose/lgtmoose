@@ -5,13 +5,18 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import type { Browser } from "playwright";
+import type { Scenario } from "@lgtmoose/verify-scenarios";
 import {
   cleanEvidence,
+  describeStep,
   evidenceDeadline,
+  fillEnvProblem,
   noteRefusedOrigin,
   onLoopback,
   pendingEvidence,
   raw,
+  runScenario,
 } from "./browser.js";
 import { RunnerInputSchema, envValuesOf } from "./input.js";
 import {
@@ -2060,6 +2065,115 @@ describe("runVerify: the runner's own failure", () => {
       expect(result.stopped).toBe(aborted ? true : undefined);
     } finally {
       rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("fill from the environment", () => {
+  const fill = (fromEnv: string) =>
+    ({ action: "fill", target: { label: "Password" }, fromEnv }) as const;
+  const scenario = (...steps: Scenario["steps"]): Scenario => ({ id: "s", title: "S", steps });
+
+  it("blocks the first step whose variable is missing, empty or short, naming it but never its value", () => {
+    const env = {
+      VERIFY_LOGIN_OK: "long enough",
+      VERIFY_LOGIN_EMPTY: "",
+      VERIFY_LOGIN_SHORT: "1234567",
+      // Eight characters with the padding, five without.
+      VERIFY_LOGIN_PADDED: " abcde  ",
+    };
+    const redactor = createRedactor(Object.values(env));
+    const problem = (...names: string[]) =>
+      fillEnvProblem(scenario(...names.map(fill)), env, redactor);
+    expect(problem("VERIFY_LOGIN_OK")).toBeUndefined();
+    expect(problem("VERIFY_LOGIN_OK", "VERIFY_LOGIN_ABSENT", "VERIFY_LOGIN_SHORT")).toEqual({
+      reason: "env_missing",
+      message:
+        "Step 2 fills VERIFY_LOGIN_ABSENT, which is missing or empty in the run's environment.",
+    });
+    expect(problem("VERIFY_LOGIN_EMPTY")?.reason).toBe("env_missing");
+    expect(problem("VERIFY_LOGIN_SHORT")).toEqual({
+      reason: "env_value_short",
+      message: "Step 1 fills VERIFY_LOGIN_SHORT, whose value is shorter than 8 characters.",
+    });
+    expect(problem("VERIFY_LOGIN_PADDED")?.reason).toBe("env_value_short");
+    // A literal value is never checked.
+    const literal = scenario({ action: "fill", target: { label: "Name" }, value: "x" });
+    expect(fillEnvProblem(literal, {}, redactor)).toBeUndefined();
+  });
+
+  it("describes the step by the variable's name", () => {
+    expect(describeStep(fill("VERIFY_LOGIN_PASSWORD"))).toBe(
+      'Filling the field labelled "Password" from VERIFY_LOGIN_PASSWORD',
+    );
+    expect(describeStep({ action: "fill", target: { label: "Name" }, value: "Ann" })).toBe(
+      'Filling the field labelled "Name"',
+    );
+  });
+
+  it("types the value and masks the field in every later screenshot", async () => {
+    const value = "moose-pass-2026";
+    const filled: string[] = [];
+    const masks: unknown[] = [];
+    const locators = new Map<string, unknown>();
+    const locator = (label: string) => {
+      if (!locators.has(label)) {
+        locators.set(label, { fill: (text: string) => Promise.resolve(void filled.push(text)) });
+      }
+      return locators.get(label);
+    };
+    const page = {
+      setDefaultTimeout: () => undefined,
+      setDefaultNavigationTimeout: () => undefined,
+      on: () => undefined,
+      getByLabel: locator,
+      screenshot: (options: { mask?: unknown }) => {
+        masks.push(options.mask);
+        return Promise.resolve(Buffer.from("png"));
+      },
+      isClosed: () => false,
+    };
+    const context = {
+      newPage: () => Promise.resolve(page),
+      on: () => undefined,
+      close: () => Promise.resolve(),
+    };
+    const browser = {
+      newContext: () => Promise.resolve(context),
+      on: () => undefined,
+      off: () => undefined,
+      isConnected: () => true,
+    } as unknown as Browser;
+    const outputDir = mkdtempSync(join(tmpdir(), "verify-runner-mask-"));
+    try {
+      const result = await runScenario(
+        browser,
+        scenario(
+          { action: "screenshot", name: "before" },
+          { action: "fill", target: { label: "Name" }, value: "Ann" },
+          { action: "screenshot", name: "literal" },
+          fill("VERIFY_LOGIN_PASSWORD"),
+          { action: "screenshot", name: "after" },
+        ),
+        {
+          baseUrl: "http://127.0.0.1:3000",
+          stepTimeoutMs: 1000,
+          deadline: Date.now() + 10_000,
+          outputDir,
+          scenarioIndex: 0,
+          screenshots: { remaining: 10 },
+          maxConsoleErrors: 10,
+          maxFailedRequests: 10,
+          redactor: createRedactor([value]),
+          env: { VERIFY_LOGIN_PASSWORD: value },
+        },
+      );
+      expect(result.verdict).toBe("pass");
+      expect(filled).toEqual(["Ann", value]);
+      expect(masks).toEqual([undefined, undefined, [locators.get("Password")]]);
+      expect(JSON.stringify(result)).not.toContain(value);
+    } finally {
+      rmSync(outputDir, { recursive: true, force: true });
     }
   });
 });

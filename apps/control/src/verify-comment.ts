@@ -31,6 +31,7 @@ const REASON_CODES: ReadonlySet<string> = new Set([
   "scenarios_invalid",
   "scenario_invalid",
   "env_missing",
+  "env_value_short",
   "checkout_missing",
   "setup_failed",
   "app_exited",
