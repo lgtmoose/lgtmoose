@@ -360,7 +360,7 @@ const readySchema = z.union([
         .regex(/^https?:\/\/\S+$/, "use an http(s) URL")
         .refine((url) => URL.canParse(url), "use an http(s) URL")
         .describe(
-          "One form of ready: a health URL that answers 2xx once the app is up, such as http://localhost:3000/health. http or https. Its host must be localhost, 127.0.0.1, [::1] or one of verify.hosts: checked when .lgtmoose.yaml is read, not by this JSON Schema.",
+          "One form of ready: a health URL that answers 2xx once the app is up, such as http://localhost:3000/health. http or https. Its host must be localhost, 127.0.0.1, [::1] or one of the hosts beside it: verify.hosts, or with verify.apps the app's own hosts. Checked when .lgtmoose.yaml is read, not by this JSON Schema.",
         ),
     })
     .strict(),
@@ -376,12 +376,6 @@ const readySchema = z.union([
     .strict(),
 ]);
 
-/**
- * The `verify:` block of `.lgtmoose.yaml` (NIC-1319). It's read from the tip of the PR's base
- * branch only, never from the PR itself, so a PR can't turn verify runs on or change how its own
- * run works. Its shape follows what a run is given (`verifyRunSetup`): the base image, the start
- * commands, a ready check and its timeout, an environment name and hosts.
- */
 /** A `start` or `setup` command: not blank, at most 2000 characters. */
 const commandSchema = z
   .string()
@@ -391,82 +385,240 @@ const commandSchema = z
   // Also in the JSON Schema, which can't trim: not blank.
   .regex(/\S/, "a command isn't blank");
 
-export const verifyRunsRepoSchema = z
-  .object({
-    start: z
-      .array(commandSchema)
-      .min(1)
-      .max(20)
-      .describe(
-        "Commands that build and start the app, in order, each not blank. They run with /bin/sh in the base image that image names.",
-      ),
-    setup: z
-      .array(commandSchema)
-      .min(1)
-      .max(20)
-      .optional()
-      .describe(
-        "Commands that install the app's dependencies, in order, each not blank: at most 20. Before every run they run with /bin/sh in the base image, in a setup task of their own that reaches only the package registries and has no environment value. What they write to the checkout or the home directory reaches the run.",
-      ),
-    image: imageNameSchema.describe(
-      "The base image the start commands run in: the name of one of the deployment's verify.images, such as node24.",
-    ),
-    ready: readySchema.describe(
-      "How the runner knows the app is up: { url: <health URL> } or { port: <number> }, one of the two.",
-    ),
-    timeout_minutes: z
-      .number()
-      .int()
-      .min(1)
-      .max(60)
-      .default(10)
-      .describe(
-        "How long the app may take to start and pass its ready check before the run is blocked.",
-      ),
-    environment: z
+/*
+ * The keys a `verify:` block shares with `verify.apps` (NIC-1873). A single-app block and an
+ * apps block describe the top-level keys they both take with the same words, so the reference
+ * lists each once.
+ */
+const startField = z
+  .array(commandSchema)
+  .min(1)
+  .max(20)
+  .describe(
+    "Commands that build and start the app, in order, each not blank. They run with /bin/sh in the base image that image names.",
+  );
+
+const setupField = z
+  .array(commandSchema)
+  .min(1)
+  .max(20)
+  .optional()
+  .describe(
+    "Commands that install the app's dependencies, in order, each not blank: at most 20. Before every run they run with /bin/sh in the base image, in a setup task of their own that reaches only the package registries and has no environment value. What they write to the checkout or the home directory reaches the run.",
+  );
+
+const imageField = imageNameSchema.describe(
+  "The base image the start commands run in: the name of one of the deployment's verify.images, such as node24.",
+);
+
+const readyField = readySchema.describe(
+  "How the runner knows the app is up: { url: <health URL> } or { port: <number> }, one of the two.",
+);
+
+const timeoutMinutes = z.number().int().min(1).max(60);
+const TIMEOUT_DESCRIPTION =
+  "How long the app may take to start and pass its ready check before the run is blocked.";
+
+const environmentField = z
+  .string()
+  .regex(VERIFY_ENVIRONMENT_NAME, "environment names are lowercase words, like staging")
+  .describe(
+    "The named environment the run gets, stored by lgtmoose verify env set. A name, never a value. Test or staging credentials only.",
+  );
+
+const hostsField = z
+  .array(verifyHost)
+  .max(VERIFY_RUNS_DEPLOY_LIMITS.hosts)
+  .default([])
+  .describe(
+    "Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames; GitHub's are refused.",
+  );
+
+const branchesField = z
+  .array(
+    z
       .string()
-      .regex(VERIFY_ENVIRONMENT_NAME, "environment names are lowercase words, like staging")
-      .describe(
-        "The named environment the run gets, stored by lgtmoose verify env set. A name, never a value. Test or staging credentials only.",
-      ),
-    hosts: z
-      .array(verifyHost)
-      .max(VERIFY_RUNS_DEPLOY_LIMITS.hosts)
-      .default([])
-      .describe(
-        "Egress hosts the app needs. Each must also be approved in the deployment's verify.hosts. Exact hostnames; GitHub's are refused.",
-      ),
-    branches: z
-      .array(
-        z
-          .string()
-          .min(1)
-          .max(255)
-          .regex(/^[^\s~^:?*[\\]+$/, "branches are branch names, such as main"),
-      )
       .min(1)
-      .max(20)
-      .describe("Base branches whose pull requests may start a verify run, such as [main]."),
-    blocking: z
-      .boolean()
-      .default(false)
-      .describe("true: a failed verify run blocks the merge. Off by default: results are advice."),
+      .max(255)
+      .regex(/^[^\s~^:?*[\\]+$/, "branches are branch names, such as main"),
+  )
+  .min(1)
+  .max(20)
+  .describe("Base branches whose pull requests may start a verify run, such as [main].");
+
+const BLOCKING_DESCRIPTION =
+  "true: a failed verify run blocks the merge. Off by default: results are advice.";
+
+/** Refuses a ready URL whose host is neither loopback nor one of the app's hosts. */
+function checkReadyHost(
+  app: { ready: { url: string } | { port: number }; hosts: readonly string[] },
+  ctx: z.RefinementCtx,
+  path: (string | number)[],
+): void {
+  if ("url" in app.ready && URL.canParse(app.ready.url)) {
+    const host = new URL(app.ready.url).hostname;
+    if (!LOOPBACK_HOSTS.has(host) && !app.hosts.includes(host)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...path, "ready", "url"],
+        message: `the ready URL's host must be localhost or listed in hosts, not ${host}`,
+      });
+    }
+  }
+}
+
+/**
+ * The `verify:` block of `.lgtmoose.yaml` for one app (NIC-1319). It's read from the tip of the
+ * PR's base branch only, never from the PR itself, so a PR can't turn verify runs on or change
+ * how its own run works. Its shape follows what a run is given (`verifyRunSetup`): the base
+ * image, the start commands, a ready check and its timeout, an environment name and hosts.
+ */
+export const verifySingleAppSchema = z
+  .object({
+    start: startField,
+    setup: setupField,
+    image: imageField,
+    ready: readyField,
+    timeout_minutes: timeoutMinutes.default(10).describe(TIMEOUT_DESCRIPTION),
+    environment: environmentField,
+    hosts: hostsField,
+    branches: branchesField,
+    blocking: z.boolean().default(false).describe(BLOCKING_DESCRIPTION),
+  })
+  .strict()
+  .superRefine((block, ctx) => checkReadyHost(block, ctx, []));
+
+/** An app's name in `verify.apps`: lowercase letters, digits and hyphens, up to 32. */
+export const VERIFY_APP_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** Names `verify.apps` can't use: the `verify` command's own words. */
+export const VERIFY_APP_RESERVED_NAMES: readonly string[] = ["plan", "all"];
+
+/** The most apps a block lists, and the most paths an app has and characters a path takes. */
+export const VERIFY_APPS_LIMITS = { apps: 10, paths: 20, pathLength: 200 } as const;
+
+/**
+ * Keys that belong to each app once a block uses `verify.apps`: at the top level they're refused,
+ * with `verifyAppsTopLevelIssue` as the message.
+ */
+export const VERIFY_APPS_PER_APP_KEYS: readonly string[] = [
+  "start",
+  "ready",
+  "environment",
+  "hosts",
+];
+
+/** What a refused top-level key of an apps block reads as. */
+export function verifyAppsTopLevelIssue(key: string): string {
+  return `with verify.apps, ${key} goes on each app, not the top level: the top level takes only apps, branches, image, setup, timeout_minutes and blocking`;
+}
+
+const verifyAppSchema = z
+  .object({
+    name: z
+      .string()
+      .regex(VERIFY_APP_NAME, "app names are lowercase words, like web")
+      .refine(
+        (name) => !VERIFY_APP_RESERVED_NAMES.includes(name),
+        "plan and all are reserved: give the app another name",
+      )
+      .describe(
+        "The app's name: lowercase letters, digits and hyphens, up to 32, unique in the block. plan and all are reserved.",
+      ),
+    paths: z
+      .array(z.string().min(1).max(VERIFY_APPS_LIMITS.pathLength).regex(/\S/, "a path isn't blank"))
+      .min(1)
+      .max(VERIFY_APPS_LIMITS.paths)
+      .describe(
+        "Globs for the files that belong to the app, such as apps/web/**: 1 to 20, each at most 200 characters.",
+      ),
+    start: startField,
+    setup: setupField.describe(
+      "This app's setup commands, in place of the top level's setup: 1 to 20, each not blank.",
+    ),
+    image: imageNameSchema
+      .optional()
+      .describe("This app's base image, in place of the top level's image."),
+    ready: readyField,
+    timeout_minutes: timeoutMinutes
+      .optional()
+      .describe("This app's ready timeout in minutes, in place of the top level's: 1 to 60."),
+    environment: environmentField,
+    hosts: hostsField,
+    blocking: z.boolean().optional().describe("This app's blocking, in place of the top level's."),
+  })
+  .strict();
+
+/**
+ * The `verify:` block with `verify.apps` (NIC-1873): several apps in one repository, each with
+ * its own paths, start commands, ready check, environment and hosts. The top level keeps
+ * `branches`, the gate for every app, and may set `image`, `setup`, `timeout_minutes` and
+ * `blocking` as each app's defaults. `verifyApps` resolves them.
+ */
+export const verifyAppsBlockSchema = z
+  .object({
+    apps: z
+      .array(verifyAppSchema)
+      .min(1)
+      .max(VERIFY_APPS_LIMITS.apps)
+      .describe(
+        "Several apps in one repository, each verified in a run of its own: at most 10. Each has its own name, paths, start, ready, environment and hosts, and may override image, setup, timeout_minutes and blocking, which the top level sets for every app. With apps, the top level takes no start, ready, environment or hosts. Running them lands in a later release: until then @lgtmoose verify refuses a block with apps.",
+      ),
+    image: imageField.optional(),
+    setup: setupField,
+    timeout_minutes: timeoutMinutes.default(10).describe(TIMEOUT_DESCRIPTION),
+    branches: branchesField,
+    blocking: z.boolean().default(false).describe(BLOCKING_DESCRIPTION),
   })
   .strict()
   .superRefine((block, ctx) => {
-    if ("url" in block.ready && URL.canParse(block.ready.url)) {
-      const host = new URL(block.ready.url).hostname;
-      if (!LOOPBACK_HOSTS.has(host) && !block.hosts.includes(host)) {
+    const seen = new Set<string>();
+    block.apps.forEach((app, index) => {
+      if (seen.has(app.name)) {
         ctx.addIssue({
           code: "custom",
-          path: ["ready", "url"],
-          message: `the ready URL's host must be localhost or listed in hosts, not ${host}`,
+          path: ["apps", index, "name"],
+          message: `app names are unique: ${app.name} is listed twice`,
         });
       }
-    }
+      seen.add(app.name);
+      if (app.image === undefined && block.image === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["apps", index, "image"],
+          message: "set image on the app or at the top level of verify",
+        });
+      }
+      checkReadyHost(app, ctx, ["apps", index]);
+    });
   });
 
+/**
+ * A `verify:` block: one app (`verifySingleAppSchema`) or several (`verifyAppsBlockSchema`), never
+ * both. A block with `apps` is read only as the second, and one without as the first.
+ */
+export const verifyRunsRepoSchema = z.union([verifySingleAppSchema, verifyAppsBlockSchema]);
+
+export type VerifySingleAppBlock = z.output<typeof verifySingleAppSchema>;
+export type VerifyAppsBlock = z.output<typeof verifyAppsBlockSchema>;
 export type VerifyRunsBlock = z.output<typeof verifyRunsRepoSchema>;
+
+/**
+ * The schema a raw `verify:` block is read with: the apps form when it has an `apps` key, else
+ * the single-app form. So an invalid block's issues are its own form's, as before apps existed.
+ */
+export function verifyRunsBlockSchema(
+  raw: unknown,
+): typeof verifySingleAppSchema | typeof verifyAppsBlockSchema {
+  return typeof raw === "object" && raw !== null && Object.hasOwn(raw, "apps")
+    ? verifyAppsBlockSchema
+    : verifySingleAppSchema;
+}
+
+/** Whether a block uses `verify.apps`. */
+export function usesVerifyApps(block: VerifyRunsBlock): block is VerifyAppsBlock {
+  return "apps" in block;
+}
 
 /**
  * What a verify run is given, from a base branch's `verify:` block: the base image and the
@@ -487,7 +639,66 @@ export interface VerifyRunSetup {
   hosts: string[];
 }
 
-export function verifyRunSetup(block: VerifyRunsBlock): VerifyRunSetup {
+/** One app as a run would be set up for it: a single-app block's keys, without `branches`. */
+export type VerifyAppConfig = Omit<VerifySingleAppBlock, "branches">;
+
+/**
+ * An app from `verifyApps`, with the top level's defaults applied: its name and paths, and what
+ * its run is given.
+ */
+export interface VerifyApp extends VerifyAppConfig {
+  /** The app's name; `""` for a single-app block's one app. */
+  name: string;
+  /** Globs for the app's files; `["**"]` for a single-app block's one app. */
+  paths: string[];
+}
+
+/**
+ * A block's apps, resolved (NIC-1873): each app of `verify.apps` with the top level's `image`,
+ * `setup`, `timeout_minutes` and `blocking` where it sets none of its own. A single-app block is
+ * one app, named `""`, whose paths are `["**"]`, so code that takes apps takes either form.
+ */
+export function verifyApps(block: VerifyRunsBlock): VerifyApp[] {
+  if (!usesVerifyApps(block)) {
+    return [{ name: "", paths: ["**"], ...copyApp(block) }];
+  }
+  return block.apps.map((app) => {
+    const image = app.image ?? block.image;
+    // The schema refuses an app with neither.
+    if (image === undefined) throw new Error(`verify.apps ${app.name} has no image`);
+    const setup = app.setup ?? block.setup;
+    return {
+      name: app.name,
+      paths: [...app.paths],
+      ...copyApp({
+        image,
+        ...(setup === undefined ? {} : { setup }),
+        start: app.start,
+        ready: app.ready,
+        timeout_minutes: app.timeout_minutes ?? block.timeout_minutes,
+        environment: app.environment,
+        hosts: app.hosts,
+        blocking: app.blocking ?? block.blocking,
+      }),
+    };
+  });
+}
+
+/** An app's keys, with lists and the ready check copied. */
+function copyApp(app: VerifyAppConfig): VerifyAppConfig {
+  return {
+    image: app.image,
+    ...(app.setup === undefined ? {} : { setup: [...app.setup] }),
+    start: [...app.start],
+    ready: "url" in app.ready ? { url: app.ready.url } : { port: app.ready.port },
+    timeout_minutes: app.timeout_minutes,
+    environment: app.environment,
+    hosts: [...app.hosts],
+    blocking: app.blocking,
+  };
+}
+
+export function verifyRunSetup(block: VerifyAppConfig): VerifyRunSetup {
   return {
     image: block.image,
     ...(block.setup === undefined ? {} : { setup: { commands: [...block.setup] } }),
@@ -499,12 +710,15 @@ export function verifyRunSetup(block: VerifyRunsBlock): VerifyRunSetup {
   };
 }
 
-/** The repository's hosts the deployment hasn't approved. Empty when every one is. */
+/**
+ * An app's hosts the deployment hasn't approved. Empty when every one is. With `verify.apps`,
+ * ask for each app from `verifyApps`.
+ */
 export function unapprovedVerifyHosts(
-  block: Pick<VerifyRunsBlock, "hosts">,
+  app: { hosts: readonly string[] },
   policy: VerifyRunsPolicy,
 ): string[] {
-  return block.hosts.filter((host) => !policy.hosts.includes(host));
+  return app.hosts.filter((host) => !policy.hosts.includes(host));
 }
 
 /** Whether a base branch is one the block lists. Exact, as git branch names are. */

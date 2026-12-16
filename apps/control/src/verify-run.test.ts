@@ -402,7 +402,7 @@ describe("@lgtmoose verify with verify runs on", () => {
     expect(f.recorded).toEqual([]);
     expect(f.read).not.toContain(`block@${HEAD}`);
     // The head's block would have parsed: it's only never read.
-    expect(parseVerifyRunsBlock(HEAD_YAML)?.environment).toBe("production");
+    expect(parseVerifyRunsBlock(HEAD_YAML)).toMatchObject({ environment: "production" });
   });
 
   it("says the base branch's block is the one that counts on every refusal after it's read", async () => {
@@ -575,9 +575,9 @@ describe("@lgtmoose verify with verify runs on", () => {
       expect(refused.reply).toContain("Verify runs never run a pull request from a fork");
     }
     // verifyRunsBlockAt through the adapter: the block, none, invalid, or not a file.
-    expect((await adapter(null).github.verifyRunsBlockAt?.(REPO, BASE_TIP))?.environment).toBe(
-      "staging",
-    );
+    expect(await adapter(null).github.verifyRunsBlockAt?.(REPO, BASE_TIP)).toMatchObject({
+      environment: "staging",
+    });
     const missing = adapter(null, new GitHubError(404, "Not Found", "GET", "/contents"));
     expect(await missing.github.verifyRunsBlockAt?.(REPO, BASE_TIP)).toBeUndefined();
     const invalid = adapter(null, {
@@ -662,6 +662,30 @@ describe("@lgtmoose verify with verify runs on", () => {
       "`verify.hosts` on base branch main lists hosts the deployment hasn't approved (`api.staging.example.com`), so nothing was run.",
     ]);
     expect(f.recorded).toEqual([]);
+  });
+
+  it("refuses a base branch block that uses verify.apps, until runs for several apps land (NIC-1873)", async () => {
+    const APPS_YAML = `
+verify:
+  image: node24
+  branches: [main]
+  apps:
+    - name: web
+      paths: ["apps/web/**"]
+      start: [pnpm dev]
+      ready: { port: 3000 }
+      environment: staging
+`;
+    const f = fake({ policy: POLICY, baseYaml: APPS_YAML });
+    await handleConversation(f.deps, job());
+    expect(answer(f.replies)).toEqual([
+      "`verify.apps` on base branch main isn't supported yet: runs for several apps land in a later release, so nothing was run.",
+    ]);
+    expect(f.recorded).toEqual([]);
+    // The branch gate still comes first.
+    const g = fake({ policy: POLICY, baseYaml: APPS_YAML.replace("[main]", "[release]") });
+    await handleConversation(g.deps, job());
+    expect(answer(g.replies)[0]).toMatch(/isn't in `verify\.branches`/);
   });
 
   it("refuses a base image the deployment doesn't list", async () => {
@@ -892,9 +916,9 @@ describe("@lgtmoose verify with verify runs on", () => {
 
   it("can't be read as an invalid ConfigError from elsewhere in the file", () => {
     // Only the verify: block is validated for a run: a bad key elsewhere doesn't refuse one.
-    expect(parseVerifyRunsBlock(`gate: { nonsense: 1 }\n${BASE_YAML}`)?.environment).toBe(
-      "staging",
-    );
+    expect(parseVerifyRunsBlock(`gate: { nonsense: 1 }\n${BASE_YAML}`)).toMatchObject({
+      environment: "staging",
+    });
     expect(() => parseVerifyRunsBlock("verify: [1]")).toThrow(ConfigError);
   });
 });

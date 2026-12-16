@@ -1,6 +1,7 @@
 import {
   ConfigError,
   unapprovedVerifyHosts,
+  usesVerifyApps,
   VERIFY_GITHUB_HOST_ISSUE,
   verifyRunSetup,
   verifyRunsAllowBranch,
@@ -29,8 +30,10 @@ import { NotAFile } from "./repo-config.js";
  * 7. that block lists the base branch (`verify.branches`);
  * 8. the tip of the repository's default branch has a valid `verify:` block that lists the base
  *    branch too (the same block when the base is the default branch);
- * 9. the deployment approves every host the block needs (`verify.hosts`);
- * 10. the block's `image` names one of the deployment's base images (`verify.images`).
+ * 9. the base branch's block describes one app, not `verify.apps` (NIC-1873): runs for several
+ *    apps land in a later release;
+ * 10. the deployment approves every host the block needs (`verify.hosts`);
+ * 11. the block's `image` names one of the deployment's base images (`verify.images`).
  *
  * The blocks are read from branch tips only, never the PR's head: a pull request can't turn
  * verify runs on, or change how its own run works, by editing `.lgtmoose.yaml`. The run's setup
@@ -223,6 +226,11 @@ export async function verifyRunCommand(request: VerifyRunRequest): Promise<Verif
           editsNote,
       );
     }
+  }
+  if (usesVerifyApps(block)) {
+    return refuse(
+      `\`verify.apps\` on base branch ${base} isn't supported yet: runs for several apps land in a later release, so nothing was run.${editsNote}`,
+    );
   }
   const unapproved = unapprovedVerifyHosts(block, policy);
   if (unapproved.length > 0) {

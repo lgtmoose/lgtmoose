@@ -147,7 +147,19 @@ function variantRows(oneOf: readonly unknown[], path: string): Row[] {
   const tagOf = (variant: Schema) =>
     properties(variant).find(([, field]) => field.const !== undefined);
   const tag = variants.map(tagOf).find((entry) => entry !== undefined);
-  if (tag === undefined) return variants.flatMap((variant) => rows(variant, path, false));
+  if (tag === undefined) {
+    // Untagged forms list a key they share in the same words once, as `verify:` with and without
+    // `apps` does.
+    const seen = new Set<string>();
+    return variants
+      .flatMap((variant) => rows(variant, path, false))
+      .filter((row) => {
+        const text = JSON.stringify(row);
+        if (seen.has(text)) return false;
+        seen.add(text);
+        return true;
+      });
+  }
   const [tagKey] = tag;
   const out: Row[] = [
     {

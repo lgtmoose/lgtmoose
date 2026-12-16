@@ -1,4 +1,9 @@
-import { verifyRunsAllowRepo, type VerifyRunsPolicy } from "@lgtmoose/config";
+import {
+  usesVerifyApps,
+  verifyRunsAllowRepo,
+  type VerifyRunsBlock,
+  type VerifyRunsPolicy,
+} from "@lgtmoose/config";
 import { verifyPlanSchema, type VerifyPlan } from "@lgtmoose/core";
 import type { Repo } from "@lgtmoose/git";
 import { batchOutputSchema, headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
@@ -99,6 +104,14 @@ export function verifyPlanReply(
 }
 
 /**
+ * Whether the base's `verify:` block asks the planner for scenarios: one that describes a single
+ * app. A `verify.apps` block asks for none until runs for several apps land (NIC-1873).
+ */
+function asksForScenarios(verify: VerifyRunsBlock | undefined): boolean {
+  return verify !== undefined && !usesVerifyApps(verify);
+}
+
+/**
  * The planner's prompt for a pull request, with the conventions read at its base as the
  * reviewer reads them. The evals build it the same way.
  */
@@ -124,7 +137,7 @@ export async function verifyPlanPrompt(
     conventions: conventions.files,
     ...(tickets === undefined || tickets.length === 0 ? {} : { tickets }),
     // Read at the base, so a pull request can't ask for scenarios by editing its own config.
-    ...(prepared.config.verify === undefined ? {} : { scenarios: true }),
+    ...(asksForScenarios(prepared.config.verify) ? { scenarios: true } : {}),
   });
 }
 
@@ -191,7 +204,7 @@ async function readPlan(
  * The run's verification plan for the summary: the head's, so every run at one head shows the
  * same plan. A plan this run made is kept for later runs at this head, unless another run kept
  * one first: then that one is shown. Scenarios for verify runs (NIC-1322) are kept with the plan
- * they were written from, and only on a repository whose base has a `verify:` block.
+ * they were written from, and only on a repository whose base has a single-app `verify:` block.
  */
 export async function verifyPlanFor(
   store: ArtifactStore,
@@ -208,7 +221,7 @@ export async function verifyPlanFor(
   const made = await readPlan(store, runId, job.index);
   if (made === undefined) return undefined;
   const { plan } = made;
-  const scenarios = prepared.config.verify === undefined ? undefined : made.scenarios;
+  const scenarios = asksForScenarios(prepared.config.verify) ? made.scenarios : undefined;
   try {
     const created = await store.createText(
       key,
