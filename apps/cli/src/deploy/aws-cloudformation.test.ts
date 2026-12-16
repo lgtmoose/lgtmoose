@@ -234,6 +234,10 @@ describe("changeSetChanges", () => {
     ).rejects.toThrow("couldn't create change set check-1 on Lgtmoose-Coworker");
     await expect(reply({ Status: "CREATE_IN_PROGRESS" })).rejects.toThrow("CREATE_IN_PROGRESS");
     await expect(reply(new Error("AccessDenied"))).rejects.toThrow("CloudFormation (us-east-1)");
+    // Only CloudFormation's own not-found error means the change set is missing.
+    await expect(
+      reply(new Error("Stack with id Lgtmoose-Coworker does not exist")),
+    ).rejects.toThrow("CloudFormation (us-east-1)");
   });
 });
 
@@ -252,7 +256,14 @@ describe("deleteChangeSet", () => {
     await lookup.deleteChangeSet("Lgtmoose-Coworker", "check-1");
     expect(sent).toEqual([{ StackName: "Lgtmoose-Coworker", ChangeSetName: "check-1" }]);
     const missing = cloudFormationLookup(
-      { send: () => Promise.reject(new Error("ChangeSet [check-1] does not exist")) },
+      {
+        send: () =>
+          Promise.reject(
+            Object.assign(new Error("ChangeSet [check-1] does not exist"), {
+              name: "ChangeSetNotFoundException",
+            }),
+          ),
+      },
       "us-east-1",
     );
     await expect(missing.deleteChangeSet("Lgtmoose-Coworker", "check-1")).resolves.toBeUndefined();

@@ -755,6 +755,21 @@ describe("lgtmoose deploy", () => {
       }
     });
 
+    it("refuses while the coworker's stack is still changing", async () => {
+      const h = harness({
+        config: restored,
+        coworkerStatus: "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS",
+        changeSetChanges: [replacement("True")],
+      });
+      const result = await run(runDeploy, ["--yes"], h);
+      expect(result.exitCode).toBe(1);
+      expect(h.calls).toEqual(["bootstrap:123456789012"]);
+      expect(result.stderr).toContain(
+        `${STACK_NAMES.coworker} is UPDATE_COMPLETE_CLEANUP_IN_PROGRESS, so this deploy can't check`,
+      );
+      expect(result.stderr).toContain("No LGTMoose stack was changed.");
+    });
+
     it("deploys when the change set keeps the restored database", async () => {
       for (const changeSetChanges of [
         undefined,

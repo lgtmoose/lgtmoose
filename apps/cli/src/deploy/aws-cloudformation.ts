@@ -105,10 +105,7 @@ export interface CloudFormationSender {
 
 /** DescribeChangeSet's and DeleteChangeSet's error for a change set that doesn't exist. */
 function isChangeSetNotFound(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    (error.name === "ChangeSetNotFoundException" || /does not exist/.test(error.message))
-  );
+  return error instanceof Error && error.name === "ChangeSetNotFoundException";
 }
 
 /** A change set CloudFormation refused only because the template changes nothing. */

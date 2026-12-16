@@ -246,10 +246,19 @@ async function checkRestoredDatabaseKept(
 ): Promise<void> {
   if (!config.coworker.enabled) return;
   const coworker = await stacks.describe(STACK_NAMES.coworker);
-  // A stack CloudFormation can't update gets no change set; the deploy reports that itself.
-  if (coworker === undefined || !isUpdatable(coworker.status)) return;
+  if (coworker === undefined) return;
   const held = await stacks.logicalIds(STACK_NAMES.coworker, "AWS::RDS::DBInstance");
   if (!held.some((id) => id.startsWith(RESTORED_DATABASE_PREFIX))) return;
+  // A stack still changing, such as one deleting the old database after a restore, can't be
+  // checked yet, and the deploy could run once it settles: refuse rather than go on unchecked.
+  if (coworker.status.endsWith("_IN_PROGRESS")) {
+    throw new Error(
+      `${STACK_NAMES.coworker} is ${coworker.status}, so this deploy can't check that it keeps the ` +
+        `coworker's restored database. Wait until it finishes, then deploy again. No LGTMoose stack was changed.`,
+    );
+  }
+  // A failed stack CloudFormation can't update gets no change set; the deploy reports that itself.
+  if (!isUpdatable(coworker.status)) return;
 
   deps.out("Checking that this deploy keeps the coworker's restored database…\n");
   const changeSetName = `lgtmoose-restore-check-${randomUUID()}`;
