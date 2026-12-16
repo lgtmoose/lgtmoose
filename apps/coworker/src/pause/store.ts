@@ -16,6 +16,54 @@ export function isRestorePause(pausedBy: string): boolean {
   return pausedBy.startsWith(RESTORE_PAUSED_BY);
 }
 
+/**
+ * What a restore deploy's pause did (NIC-1739, NIC-1803): `paused` the coworker, `kept` a pause
+ * the database already held, or found the database `handled` before for this snapshot, as the
+ * live database a rollback returns to is, and left it alone.
+ */
+export type RestorePauseResult = "paused" | "kept" | "handled";
+
+/**
+ * Pauses the whole coworker for a database restored from `snapshot`, unless this database was
+ * already paused for it (`coworker_restore_pauses`). Records the snapshot with the pause, in one
+ * transaction, whether it paused or kept a pause, so a later rollback onto this database doesn't
+ * pause it again after an admin resumed.
+ *
+ * The record is by name: a snapshot deleted and taken again under the same name, from a database
+ * that holds its row, builds a database this leaves unpaused.
+ */
+export async function pauseForRestore(
+  pool: pg.Pool,
+  snapshot: string,
+): Promise<RestorePauseResult> {
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const seen = await client.query("select 1 from coworker_restore_pauses where snapshot = $1", [
+      snapshot,
+    ]);
+    if ((seen.rowCount ?? 0) > 0) {
+      await client.query("commit");
+      return "handled";
+    }
+    const { rowCount } = await client.query(
+      "insert into coworker_pauses (scope, paused_by) values ($1, $2) on conflict (scope) do nothing",
+      [ALL, restorePausedBy(snapshot)],
+    );
+    await client.query(
+      "insert into coworker_restore_pauses (snapshot) values ($1) on conflict (snapshot) do nothing",
+      [snapshot],
+    );
+    await client.query("commit");
+    return rowCount === 1 ? "paused" : "kept";
+  } catch (error) {
+    await client.query("rollback").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 /** Who paused the coworker, and when. */
 export interface PauseState {
   /** A Slack user id, or `restore:<snapshot>` after a restore (see `pauses.pausedBy`). */

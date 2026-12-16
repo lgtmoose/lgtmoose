@@ -34,7 +34,7 @@ function event(
 
 function deps(value: string | undefined = secret) {
   const migrate = vi.fn<MigrateDeps["migrate"]>(async () => undefined);
-  const pause = vi.fn<MigrateDeps["pause"]>(async () => true);
+  const pause = vi.fn<MigrateDeps["pause"]>(async () => "paused");
   const announce = vi.fn<MigrateDeps["announce"]>(async () => undefined);
   return {
     readSecret: async () => value,
@@ -93,7 +93,7 @@ describe("the coworker's migration handler", () => {
     await run(event("Update", restored, { databaseEndpoint: "old" }), d);
     expect(d.pause).toHaveBeenCalledWith(
       expect.objectContaining({ host: "db.local", database: "coworker" }),
-      "restore:coworker-restore-2026-12-12-0930",
+      "coworker-restore-2026-12-12-0930",
     );
     expect(d.migrate.mock.invocationCallOrder[0]).toBeLessThan(
       d.pause.mock.invocationCallOrder[0]!,
@@ -119,7 +119,7 @@ describe("the coworker's migration handler", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     try {
       const kept = deps();
-      kept.pause.mockResolvedValueOnce(false);
+      kept.pause.mockResolvedValueOnce("kept");
       await run(event("Create", { restoredFromSnapshot: "s", databaseEndpoint: "new" }), kept);
       expect(kept.announce).not.toHaveBeenCalled();
     } finally {
@@ -149,11 +149,36 @@ describe("the coworker's migration handler", () => {
     }
   });
 
+  it("leaves a database it already paused for the snapshot alone, posting nothing, as on a rollback (NIC-1803)", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      const d = deps();
+      d.pause.mockResolvedValueOnce("handled");
+      // A rollback after restoring again: back to the snapshot and database the stack had.
+      await run(
+        event(
+          "Update",
+          { restoredFromSnapshot: "coworker-a", databaseEndpoint: "live" },
+          { restoredFromSnapshot: "coworker-b", databaseEndpoint: "failed" },
+        ),
+        d,
+      );
+      expect(d.pause).toHaveBeenCalledWith(expect.anything(), "coworker-a");
+      expect(d.announce).not.toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith(
+        "coworker: this database was already paused for this snapshot, so it isn't a new restore (a rollback onto it, or a rerun); left its pause as it is",
+        { snapshot: "coworker-a" },
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("logs a pause the restored database already held, and keeps it (NIC-1739)", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     try {
       const d = deps();
-      d.pause.mockResolvedValueOnce(false);
+      d.pause.mockResolvedValueOnce("kept");
       await run(event("Create", { restoredFromSnapshot: "s", databaseEndpoint: "new" }), d);
       expect(log).toHaveBeenCalledWith(
         "coworker: the database restored from a snapshot was already paused, by the snapshot or an earlier run; kept that pause (the admin page says whose)",
