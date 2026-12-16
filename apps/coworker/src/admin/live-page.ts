@@ -9,6 +9,7 @@ const STATE_TEXT: Readonly<Record<LiveState, string>> = {
   retrying: "waiting to start again after a start that crashed or failed",
   running: "a worker is running it",
   stopping: "asked to stop; its worker stops within a minute",
+  stalled: "its worker stopped past its lease without finishing; the queue takes it back soon",
   done: "finished, whether it answered or was refused",
   dropped: "removed without finishing: stopped or replaced by a newer message",
   failed: "out of attempts",

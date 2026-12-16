@@ -35,6 +35,7 @@ function job(id: string, fields: Partial<JobRow>): JobRow {
     userId: "U1",
     enqueuedAt: at("10:00:00"),
     runAfter: at("10:00:00"),
+    leaseUntil: null,
     ...fields,
   };
 }
@@ -117,6 +118,9 @@ describe("liveState", () => {
     expect(liveState("done", 1)).toBe("done");
     expect(liveState("dropped", 0)).toBe("dropped");
     expect(liveState("failed", 3)).toBe("failed");
+    expect(liveState("running", 1, at("11:59:00"), NOW)).toBe("stalled");
+    expect(liveState("interrupted", 1, at("11:59:00"), NOW)).toBe("stalled");
+    expect(liveState("running", 1, at("12:01:00"), NOW)).toBe("running");
   });
 });
 
@@ -265,6 +269,23 @@ describe("liveHtml (NIC-1867)", () => {
 });
 
 describe("review round 1 fixes (NIC-1867)", () => {
+  it("shows a running turn past its lease as stalled, with no growing Ran", () => {
+    const view = assembleLive(
+      {
+        jobs: [
+          job("1", { state: "running", leaseUntil: at("11:50:00"), enqueuedAt: at("11:45:00") }),
+        ],
+        spend: [spend({ createdAt: at("11:45:01") })],
+        runs: [],
+        calls: [],
+        channels: [],
+      },
+      NOW,
+      OPTIONS,
+    );
+    expect(view.open[0]).toMatchObject({ state: "stalled", ranSeconds: undefined, heldUsd: 1 });
+  });
+
   const empty: LiveRows = { jobs: [], spend: [], runs: [], calls: [], channels: [] };
 
   it("doesn't count a crashed start of a retrying turn as running", () => {

@@ -44,6 +44,8 @@ export interface JobRow {
   readonly userId: string;
   readonly enqueuedAt: Date;
   readonly runAfter: Date;
+  /** Until when a worker holds a `running` or `interrupted` turn; null otherwise. */
+  readonly leaseUntil: Date | null;
 }
 
 /** A row of `coworker_spend`: one per start of a turn that passed the checks before it. */
@@ -100,11 +102,19 @@ export interface LiveRows {
  *   finished turn that never reserved its cost.
  * - `dropped`: `dropped`, with its reason: stopped, superseded by a newer message, or interrupted.
  * - `failed`: `failed`, out of attempts.
+ * - `stalled`: `running` or `interrupted` past its lease: its worker stopped without settling it,
+ *   and the queue takes it back on its next pass.
  */
 export type LiveState =
-  "queued" | "retrying" | "running" | "stopping" | "done" | "dropped" | "failed";
+  "queued" | "retrying" | "running" | "stopping" | "stalled" | "done" | "dropped" | "failed";
 
-const OPEN_STATES: ReadonlySet<LiveState> = new Set(["queued", "retrying", "running", "stopping"]);
+const OPEN_STATES: ReadonlySet<LiveState> = new Set([
+  "queued",
+  "retrying",
+  "running",
+  "stopping",
+  "stalled",
+]);
 
 export interface LiveCall {
   readonly tool: string;
@@ -180,7 +190,14 @@ export function startOfDay(now: Date): Date {
 }
 
 /** The queue state as the Live tab names it. */
-export function liveState(state: string, attempts: number): LiveState {
+export function liveState(
+  state: string,
+  attempts: number,
+  leaseUntil: Date | null = null,
+  now: Date = new Date(),
+): LiveState {
+  const lapsed = leaseUntil !== null && leaseUntil.getTime() <= now.getTime();
+  if ((state === "running" || state === "interrupted") && lapsed) return "stalled";
   switch (state) {
     case "queued":
       return attempts > 0 ? "retrying" : "queued";
@@ -215,10 +232,11 @@ export async function readLiveRows(pool: pg.Pool, since: Date): Promise<LiveRows
     user_id: string;
     enqueued_at: Date;
     run_after: Date;
+    lease_until: Date | null;
   }>(
     `select id::text, state, attempts, drop_reason, interrupt_reason,
        job->>'workspaceId' as workspace_id, job->>'channelId' as channel_id,
-       job->>'userId' as user_id, enqueued_at, run_after
+       job->>'userId' as user_id, enqueued_at, run_after, lease_until
      from coworker_turn_jobs
      where kind = 'turn'
        and (state in ('queued', 'running', 'interrupted') or enqueued_at >= $1)
@@ -294,6 +312,7 @@ export async function readLiveRows(pool: pg.Pool, since: Date): Promise<LiveRows
       userId: row.user_id,
       enqueuedAt: row.enqueued_at,
       runAfter: row.run_after,
+      leaseUntil: row.lease_until,
     })),
     spend: spend.rows.map((row) => ({
       workspaceId: row.workspace_id,
@@ -432,7 +451,7 @@ function turnView(
   callsOf: ReadonlyMap<SpendRow, readonly CallRow[]>,
   now: Date,
 ): LiveTurn {
-  const state = liveState(job.state, job.attempts);
+  const state = liveState(job.state, job.attempts, job.leaseUntil, now);
   const first = own[0];
   const latest = own.at(-1);
   const open = OPEN_STATES.has(state);
