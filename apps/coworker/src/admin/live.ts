@@ -99,7 +99,8 @@ export interface LiveRows {
  * - `stopping`: `interrupted`, asked to stop by its stop button or a newer message.
  * - `done`: `done`. This includes a turn refused before it started work (paused, not admitted,
  *   not an allowed asker, over the cap), which the queue doesn't tell apart; `spentNothing` marks a
- *   finished turn that never reserved its cost.
+ *   finished turn with no start matched to it: one refused before it reserved its cost, or one whose
+ *   start was matched to another turn of the same asker in the same channel.
  * - `dropped`: `dropped`, with its reason: stopped, superseded by a newer message, or interrupted.
  * - `failed`: `failed`, out of attempts.
  * - `stalled`: `running` or `interrupted` past its lease: its worker stopped without settling it,
@@ -173,6 +174,8 @@ export interface LiveView {
   readonly open: readonly LiveTurn[];
   /** Today's finished turns, newest first. */
   readonly finished: readonly LiveTurn[];
+  /** How many turns finished today; `finished` holds the newest `LIVE_FINISHED_SHOWN` of them. */
+  readonly finishedCount: number;
   readonly today: LiveTotals;
   readonly pausedChannels: readonly { readonly channelId: string; readonly pausedAt: Date }[];
   readonly enabledChannels: readonly {
@@ -423,6 +426,7 @@ export function assembleLive(rows: LiveRows, now: Date, options: LiveOptions): L
     maxAttempts: options.maxAttempts,
     open,
     finished: finishedToday.slice(0, LIVE_FINISHED_SHOWN),
+    finishedCount: finishedToday.length,
     today: {
       turns: todaysTurns.length,
       done: todaysTurns.filter((t) => t.state === "done").length,

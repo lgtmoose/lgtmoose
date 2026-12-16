@@ -74,6 +74,7 @@ const LIVE: LiveView = {
     },
   ],
   finished: [],
+  finishedCount: 0,
   today: {
     turns: 1,
     done: 0,

@@ -5,6 +5,7 @@ import {
   assembleLive,
   liveState,
   LIVE_CHANNEL_LIMIT,
+  LIVE_FINISHED_SHOWN,
   LIVE_TURN_LIMIT,
   startOfDay,
   UNOFFERED_TOOL,
@@ -156,7 +157,7 @@ describe("assembleLive (NIC-1867)", () => {
     expect(turn("6")).toMatchObject({ state: "dropped", reason: "superseded" });
   });
 
-  it("marks a done turn that never reserved its cost as done without starting work", () => {
+  it("marks a done turn with no start matched to it", () => {
     expect(turn("4")).toMatchObject({ state: "done", spentNothing: true, ranSeconds: undefined });
     expect(turn("7")).toMatchObject({ state: "failed", spentNothing: false });
   });
@@ -185,6 +186,19 @@ describe("assembleLive (NIC-1867)", () => {
     expect(assembleLive({ ...ROWS, jobs: many }, NOW, OPTIONS).truncated).toBe(true);
   });
 
+  it("shows the newest finished turns and says how many finished", () => {
+    const many = Array.from({ length: LIVE_FINISHED_SHOWN + 5 }, (_, i) =>
+      job(String(i), { state: "done", enqueuedAt: new Date(at("01:00:00").getTime() + i * 1000) }),
+    );
+    const view = assembleLive({ ...ROWS, jobs: many }, NOW, OPTIONS);
+    expect(view.finished).toHaveLength(LIVE_FINISHED_SHOWN);
+    expect(view.finished[0]!.id).toBe(String(LIVE_FINISHED_SHOWN + 4));
+    expect(view.finishedCount).toBe(LIVE_FINISHED_SHOWN + 5);
+    expect(liveHtml(view, undefined)).toContain(
+      `The newest ${LIVE_FINISHED_SHOWN} of ${LIVE_FINISHED_SHOWN + 5} turns that finished today.`,
+    );
+  });
+
   it("starts the day at midnight UTC", () => {
     expect(startOfDay(new Date("2026-12-16T23:59:59.999Z"))).toEqual(at("00:00:00"));
   });
@@ -203,7 +217,8 @@ describe("liveHtml (NIC-1867)", () => {
     expect(html).toContain("<code>github__search</code>");
     expect(html).toContain("Paused everywhere</strong> by <code>U0ADMIN</code>");
     expect(html).toContain("7 turns: 2 done, 3 queued or running, 1 dropped, 1 failed.");
-    expect(html).toContain("1 done without starting work");
+    expect(html).toContain("1 done with no start matched");
+    expect(html).not.toContain("turns that finished today.</p>");
     expect(html).toContain("$1.25 spent by finished turns, $1.00 held");
   });
 
