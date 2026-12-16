@@ -80,6 +80,10 @@ export function buildOnboardingFunnelLogFields(
     },
     Stage: input.stage,
     Source: input.source,
+    [ONBOARDING_FUNNEL_METRIC]: 1,
+    ...(timeToFirstReviewMs === undefined
+      ? {}
+      : { [TIME_TO_FIRST_REVIEW_METRIC]: timeToFirstReviewMs }),
     stage: input.stage,
     tenantId: input.tenantId,
     occurredAt,

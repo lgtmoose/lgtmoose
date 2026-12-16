@@ -98,6 +98,7 @@ export function githubWebhookHandler(deps: WebhookDeps): RequestHandler {
               ],
             },
             Component: "gateway",
+            GatewayWebhookIgnored: 1,
           }
         : {}),
     });

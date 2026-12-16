@@ -35,6 +35,7 @@ export function logTenantGateDrop(
     },
     Component: fields.component,
     Reason: fields.reason,
+    [TENANT_GATE_DROPPED_METRIC]: 1,
     installationId: fields.installationId,
     ...(fields.repo === undefined ? {} : { repo: fields.repo }),
     ...(fields.deliveryId === undefined ? {} : { deliveryId: fields.deliveryId }),
