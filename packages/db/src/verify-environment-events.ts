@@ -15,7 +15,10 @@ export interface VerifyEnvironmentEvent {
   repo: string;
   environment: string;
   action: "set" | "remove";
-  /** The variables' names: those set, or those the removed environment had. */
+  /**
+   * The variables' names: those set, or, for a removal, those its keys tag held, which keeps only
+   * as many whole names as fit in 256 characters, so it can be fewer than it had.
+   */
   names: readonly string[];
 }
 

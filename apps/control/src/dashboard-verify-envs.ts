@@ -265,7 +265,7 @@ async function removeEnvironment(
   let names: string[];
   let result;
   try {
-    // The names it had, from its tags, for the record.
+    // The names its tag holds, for the record: fewer than it had when they did not all fit.
     names = (await verify.store.list(repo)).find((e) => e.environment === environment)?.keys ?? [];
     result = await verify.store.remove(repo, environment, VERIFY_RECOVERY_DAYS);
   } catch (error) {
