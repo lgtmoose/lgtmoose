@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import type { Principal } from "../contracts/index.js";
-import { askerOnly, EXCLUDED_TOOLS, teamSources } from "./index.js";
+import type { Grant } from "../grants/index.js";
+import {
+  askerOnly,
+  EXCLUDED_TOOLS,
+  NotConnectedError,
+  personalSources,
+  teamSources,
+  type HttpConnectionOptions,
+  type McpConnection,
+} from "./index.js";
 
 const ana: Principal = {
   personId: "p-ana",
@@ -58,5 +67,115 @@ describe("team sources", () => {
         "sentry__get_sentry_resource",
       ]),
     );
+  });
+});
+
+describe("personal sources", () => {
+  const url = new URL("https://crm.example.test/mcp");
+  const ben: Principal = {
+    personId: "p-ben",
+    chat: { platform: "slack", workspaceId: "T1", userId: "U-ben" },
+  };
+
+  /** A grant store holding Ana's grant for `crm`, and no one else's. */
+  function grantsOf(held: Map<string, Grant>) {
+    return {
+      get: async (personId: string, source: string) => held.get(`${personId}/${source}`),
+    };
+  }
+
+  /** A server that records each connection's headers and offers one read tool. */
+  function fakeServer() {
+    const connections: HttpConnectionOptions[] = [];
+    const connect = async (options: HttpConnectionOptions): Promise<McpConnection> => {
+      connections.push(options);
+      return {
+        listTools: async () => ({
+          tools: [{ name: "find", inputSchema: {}, annotations: { readOnlyHint: true } }],
+        }),
+        callTool: async () => ({ structuredContent: { found: 1 } }),
+        close: async () => undefined,
+      };
+    };
+    return { connections, connect };
+  }
+
+  it("connect with the asker's own access token", async () => {
+    const held = new Map([["p-ana/crm", { accessToken: "at-ana" }]]);
+    const server = fakeServer();
+    const [crm] = personalSources([{ name: "crm", url }], grantsOf(held), server.connect);
+    await expect(crm?.call(ana, "find", {})).resolves.toEqual({ found: 1 });
+    expect(server.connections).toEqual([
+      expect.objectContaining({ url, headers: { authorization: "Bearer at-ana" } }),
+    ]);
+  });
+
+  it("never use one person's grant for another", async () => {
+    const held = new Map([["p-ana/crm", { accessToken: "at-ana" }]]);
+    const server = fakeServer();
+    const [crm] = personalSources([{ name: "crm", url }], grantsOf(held), server.connect);
+    await expect(crm?.listTools(ben)).resolves.toEqual([]);
+    await expect(crm?.call(ben, "find", {})).rejects.toBeInstanceOf(NotConnectedError);
+    expect(server.connections).toEqual([]);
+  });
+
+  it("read the grant at each call, so a disconnect stops calls at once", async () => {
+    const held = new Map([["p-ana/crm", { accessToken: "at-ana" }]]);
+    const server = fakeServer();
+    const [crm] = personalSources([{ name: "crm", url }], grantsOf(held), server.connect);
+    await expect(crm?.listTools(ana)).resolves.toHaveLength(1);
+    held.delete("p-ana/crm");
+    await expect(crm?.listTools(ana)).resolves.toEqual([]);
+    await expect(crm?.call(ana, "find", {})).rejects.toBeInstanceOf(NotConnectedError);
+    expect(server.connections).toHaveLength(1);
+  });
+
+  it("use each source's own grant", async () => {
+    const held = new Map([
+      ["p-ana/crm", { accessToken: "at-crm" }],
+      ["p-ana/billing", { accessToken: "at-billing" }],
+    ]);
+    const server = fakeServer();
+    const [crm, billing] = personalSources(
+      [
+        { name: "crm", url },
+        { name: "billing", url: new URL("https://billing.example.test/mcp") },
+      ],
+      grantsOf(held),
+      server.connect,
+    );
+    await billing?.call(ana, "find", {});
+    await crm?.call(ana, "find", {});
+    expect(server.connections.map((c) => [c.url.host, c.headers.authorization])).toEqual([
+      ["billing.example.test", "Bearer at-billing"],
+      ["crm.example.test", "Bearer at-crm"],
+    ]);
+  });
+
+  it("label results for the asker alone, under the source's own name", () => {
+    const [crm] = personalSources([{ name: "crm", url }], grantsOf(new Map()));
+    expect(crm?.label(ana, "find", {})).toMatchObject([
+      { label: { source: "crm", readers: { personIds: ["p-ana"] }, trusted: false } },
+    ]);
+  });
+
+  it("still report a failure other than a missing grant", async () => {
+    const held = new Map([["p-ana/crm", { accessToken: "at-ana" }]]);
+    const [crm] = personalSources([{ name: "crm", url }], grantsOf(held), async () => {
+      throw new Error("unreachable");
+    });
+    await expect(crm?.listTools(ana)).rejects.toThrow("unreachable");
+  });
+
+  it("refuse a source configured twice", () => {
+    expect(() =>
+      personalSources(
+        [
+          { name: "crm", url },
+          { name: "crm", url },
+        ],
+        grantsOf(new Map()),
+      ),
+    ).toThrow("configured twice");
   });
 });

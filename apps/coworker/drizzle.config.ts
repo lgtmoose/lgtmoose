@@ -9,6 +9,7 @@ export default defineConfig({
     "./src/gateway/runs-schema.ts",
     "./src/pause/schema.ts",
     "./src/privacy/schema.ts",
+    "./src/grants/schema.ts",
   ],
   out: "./migrations",
   casing: "snake_case",

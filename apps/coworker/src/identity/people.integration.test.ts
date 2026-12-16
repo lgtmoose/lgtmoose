@@ -31,7 +31,7 @@ describe.skipIf(adminUrl === undefined)("the person list on Postgres", () => {
   });
 
   beforeEach(async () => {
-    await pool.query("truncate coworker_people");
+    await pool.query("truncate coworker_people cascade");
   });
 
   afterAll(async () => {
