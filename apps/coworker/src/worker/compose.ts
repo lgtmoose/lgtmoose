@@ -30,6 +30,8 @@ import {
   createSourceClientStore,
   freshGrants,
   refreshGrant,
+  unconnectedSources,
+  type GrantLookup,
 } from "../grants/index.js";
 import { createPersonStore, personFor, type IdentitySource } from "../identity/index.js";
 import type { Pricing, TurnCaps } from "../loop/index.js";
@@ -134,7 +136,8 @@ export interface ComposedWorker {
  *
  * Custom sources are read with the asker's own grant, from the grant store (NIC-1871): someone who
  * hasn't connected one is offered none of its tools. A grant about to expire is refreshed first
- * (`freshGrants`); one the source won't refresh counts as not connected.
+ * (`freshGrants`); one the source won't refresh counts as not connected. Each turn tells the model
+ * which custom sources the asker can't read, so it can tell them to run `/coworker connect`.
  *
  * Throws a RangeError when a turn's cost cap is more than the monthly cap, which would refuse
  * every turn, when `heartbeatMs` isn't under a third of the queue's lease, or when there are
@@ -189,12 +192,13 @@ export function composeWorker(
 
   const runs = createRunStore(pool, { allowedTools: settings.allowedTools });
   const sources = teamSources(settings.sources);
+  let grants: GrantLookup | undefined;
   if (settings.personalSources.length > 0) {
     if (settings.grantKey === undefined) {
       throw new RangeError("custom sources need a grant key");
     }
     // A grant about to expire is refreshed with the client the connect pages registered.
-    const grants = freshGrants({
+    grants = freshGrants({
       grants: createGrantStore(pool, settings.grantKey),
       clients: createSourceClientStore(pool, settings.grantKey),
       servers: new Map(settings.personalSources.map((source) => [source.name, source.url])),
@@ -260,6 +264,17 @@ export function composeWorker(
       metrics: overrides.metrics,
     }),
     system: settings.system,
+    // The model is told which custom sources the asker can't read, so it can say how to connect.
+    ...(grants === undefined
+      ? {}
+      : {
+          unconnected: (personId: string) =>
+            unconnectedSources(
+              grants,
+              personId,
+              settings.personalSources.map((source) => source.name),
+            ),
+        }),
     caps: settings.caps,
     pricing: settings.model.pricing,
     maxToolResultChars: settings.maxToolResultChars,

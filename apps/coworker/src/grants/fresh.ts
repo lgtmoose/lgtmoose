@@ -93,3 +93,19 @@ async function usableReplacement(
     ? current
     : undefined;
 }
+
+/**
+ * The named sources this person can't read now: no grant, or one that couldn't be refreshed
+ * (`freshGrants`). Read one source at a time, in the given order.
+ */
+export async function unconnectedSources(
+  grants: GrantLookup,
+  personId: string,
+  sources: readonly string[],
+): Promise<string[]> {
+  const missing: string[] = [];
+  for (const source of sources) {
+    if ((await grants.get(personId, source)) === undefined) missing.push(source);
+  }
+  return missing;
+}

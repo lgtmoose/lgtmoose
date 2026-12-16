@@ -11,6 +11,7 @@ export {
   type ThreadRef,
   type TurnDeps,
   type TurnResult,
+  withConnectNote,
 } from "./run.js";
 export {
   drainTurns,
