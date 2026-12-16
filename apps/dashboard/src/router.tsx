@@ -94,6 +94,7 @@ async function loadPage(
           {...await loadSettings({
             byo: me.multiTenant === true && owner,
             org: me.multiTenant === true && owner,
+            ...(owner ? { verifyOwnerOrgs: me.ownerOrgs } : {}),
           })}
           owner={owner}
           login={me.login}

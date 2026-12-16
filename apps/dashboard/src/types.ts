@@ -520,3 +520,22 @@ export interface OrgSettingsState {
   spend: OrgSettingsSpendView;
   members: OrgSettingsMemberView[];
 }
+
+/**
+ * One verify environment as `GET /api/verify/environments` lists it (NIC-1875): its name and its
+ * variables' names, never a value.
+ */
+export interface VerifyEnvironment {
+  environment: string;
+  names: string[];
+  /** How many variables it has, when that's more than `names` holds. */
+  count?: number;
+  lastChanged?: string;
+}
+
+/**
+ * A repository's verify environments, or why the API won't manage them (`refused`: its message,
+ * such as verify runs being off for the repository, or the CLI's command under docker compose).
+ */
+export type VerifyEnvironmentsView =
+  { repo: string; environments: VerifyEnvironment[] } | { repo: string; refused: string };
