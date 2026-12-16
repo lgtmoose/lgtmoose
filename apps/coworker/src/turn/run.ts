@@ -99,6 +99,12 @@ export interface TurnDeps {
    */
   readonly spendAlert?: (percents: readonly number[]) => void | Promise<void>;
   readonly system: string;
+  /**
+   * The custom sources the asker can't read now, because they haven't connected them or their
+   * sign-in can't be refreshed (NIC-1871). The turn tells the model their names and how to
+   * connect, so it can say so when the question needs one. Without it, the model isn't told.
+   */
+  readonly unconnected?: (personId: string) => Promise<readonly string[]>;
   readonly caps: TurnCaps;
   readonly pricing: Pricing;
   readonly maxToolResultChars: number;
@@ -303,6 +309,7 @@ async function answer(
   let messages: readonly Anthropic.MessageParam[];
   let startAudience: AudienceMember[];
   let token: RunToken;
+  let system: string;
   try {
     messages = await deps.thread.read(job);
   } catch {
@@ -313,6 +320,7 @@ async function answer(
     // reply reads the audience again with its resources.
     startAudience = await resolveAudience(deps.audience, workspace, job.channelId, []);
     token = await deps.runs.issue(principal, new Date(now() + deps.caps.maxMs));
+    system = withConnectNote(deps.system, (await deps.unconnected?.(principal.personId)) ?? []);
   } catch {
     return fail("start");
   }
@@ -338,7 +346,7 @@ async function answer(
       model: deps.model,
       gateway: deps.gateway,
       token,
-      system: deps.system,
+      system,
       messages,
       caps: deps.caps,
       pricing: deps.pricing,
@@ -439,4 +447,15 @@ function resourcesOf(labels: readonly Label[]): string[] {
     if (label.readers.kind === "source-access") resources.add(label.readers.resource);
   }
   return [...resources];
+}
+
+/**
+ * The system prompt with a note naming the custom sources the asker hasn't connected (NIC-1871).
+ * The names come from the deploy config, never from a message. The model offers none of their
+ * tools, so the note is how it can tell the asker why and what to run.
+ */
+export function withConnectNote(system: string, unconnected: readonly string[]): string {
+  if (unconnected.length === 0) return system;
+  const names = unconnected.map((name) => `\`${name}\``).join(", ");
+  return `${system}\nThe asker hasn't connected these sources, so you have none of their tools: ${names}. If answering needs one of them, say so, and tell them to run \`/coworker connect <source>\`, which sends them a link only they see.`;
 }

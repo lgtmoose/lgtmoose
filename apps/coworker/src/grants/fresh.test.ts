@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { freshGrants, type FreshGrantDeps } from "./fresh.js";
+import { freshGrants, unconnectedSources, type FreshGrantDeps } from "./fresh.js";
 import { SourceAuthError, type SourceClient } from "./oauth.js";
 import type { Grant } from "./seal.js";
 
@@ -154,5 +154,50 @@ describe("freshGrants (NIC-1871)", () => {
     });
     expect(setupResult.store.get("p-ana/crm")?.accessToken).toBe("at-reconnected");
     expect(setupResult.puts).toEqual([]);
+  });
+});
+
+describe("unconnectedSources (NIC-1871)", () => {
+  it("names the sources this person has no usable grant for, in order", async () => {
+    const reads: string[] = [];
+    const lookup = {
+      get: async (personId: string, source: string) => {
+        reads.push(`${personId}/${source}`);
+        return personId === "p-ana" && source === "crm" ? grant("at-1", 30) : undefined;
+      },
+    };
+    expect(await unconnectedSources(lookup, "p-ana", ["billing", "crm", "wiki"])).toEqual([
+      "billing",
+      "wiki",
+    ]);
+    expect(await unconnectedSources(lookup, "p-ben", ["crm"])).toEqual(["crm"]);
+    expect(await unconnectedSources(lookup, "p-ana", [])).toEqual([]);
+    expect(reads).toEqual(["p-ana/billing", "p-ana/crm", "p-ana/wiki", "p-ben/crm"]);
+  });
+
+  it("counts a grant the source refused to refresh as unconnected", async () => {
+    const { grants } = setup(grant("at-1", -5), async () => {
+      throw new SourceAuthError("refused");
+    });
+    expect(await unconnectedSources(grants, "p-ana", ["crm"])).toEqual(["crm"]);
+  });
+
+  it("leaves out a source whose grant can't be read now, and checks the rest", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const lookup = {
+        get: async (_personId: string, source: string) => {
+          if (source === "crm") throw new Error("token endpoint said: secret-ish body");
+          return undefined;
+        },
+      };
+      expect(await unconnectedSources(lookup, "p-ana", ["crm", "wiki"])).toEqual(["wiki"]);
+      expect(warn).toHaveBeenCalledWith("coworker: couldn't read a grant to check it", {
+        source: "crm",
+        error: "Error",
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

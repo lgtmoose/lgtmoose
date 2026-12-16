@@ -83,6 +83,22 @@ describe("composeWorker", () => {
     expect(() => composeWorker(pool, { ...settings, heartbeatMs: 20_000 })).toThrow(RangeError);
     expect(() => composeWorker(pool, { ...settings, heartbeatMs: 0 })).toThrow(RangeError);
   });
+
+  it("tells each turn the custom sources the asker can't read (NIC-1871)", async () => {
+    expect(composeWorker(pool, settings).turnDeps.unconnected).toBeUndefined();
+    const custom = {
+      ...settings,
+      personalSources: [
+        { name: "crm", url: new URL("https://crm.example.test/mcp") },
+        { name: "wiki", url: new URL("https://wiki.example.test/mcp") },
+      ],
+      grantKey: Buffer.alloc(32, 1),
+    };
+    const unconnected = composeWorker(pool, custom).turnDeps.unconnected;
+    // An id that isn't a person's reads nothing from the database, and has no grants.
+    await expect(unconnected?.("not-a-person")).resolves.toEqual(["crm", "wiki"]);
+    expect(() => composeWorker(pool, { ...custom, grantKey: undefined })).toThrow(RangeError);
+  });
 });
 
 describe("countsAsReply (NIC-1669)", () => {

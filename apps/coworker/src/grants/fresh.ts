@@ -93,3 +93,33 @@ async function usableReplacement(
     ? current
     : undefined;
 }
+
+/**
+ * The named sources this person can't read now: no grant, or one the source refused to refresh
+ * (`freshGrants`). Read one source at a time, in the given order.
+ *
+ * A source whose grant can't be read now (its token endpoint or the database fails) isn't named:
+ * connecting again wouldn't help. The turn goes on, and the gateway offers none of its tools.
+ */
+export async function unconnectedSources(
+  grants: GrantLookup,
+  personId: string,
+  sources: readonly string[],
+): Promise<string[]> {
+  const missing: string[] = [];
+  for (const source of sources) {
+    let grant: Grant | undefined;
+    try {
+      grant = await grants.get(personId, source);
+    } catch (error) {
+      // The error's kind only: its message could quote the source's answer (NIC-1678).
+      console.warn("coworker: couldn't read a grant to check it", {
+        source,
+        error: error instanceof Error ? error.name : typeof error,
+      });
+      continue;
+    }
+    if (grant === undefined) missing.push(source);
+  }
+  return missing;
+}

@@ -17,6 +17,7 @@ import {
   type ChatPoster,
   type SpendGate,
   type TurnDeps,
+  withConnectNote,
 } from "./index.js";
 
 const job: Extract<TurnJob, { kind: "turn" }> = {
@@ -769,5 +770,69 @@ describe("runChatTurn", () => {
     );
     expect(rejecting.kind).toBe("answered");
     expect(calls).toBe(2);
+  });
+
+  describe("custom sources the asker hasn't connected (NIC-1871)", () => {
+    /** A model that records the system prompt of each request. */
+    function recording() {
+      const systems: string[] = [];
+      const port: ModelPort = {
+        send: async (request, { onText }) => {
+          systems.push(String(request.system));
+          onText("Fine.");
+          return say("Fine.");
+        },
+      };
+      return { systems, port };
+    }
+
+    it("tells the model the asker's unconnected sources and how to connect", async () => {
+      const { systems, port } = recording();
+      const asked: string[] = [];
+      await runChatTurn(
+        job,
+        deps({
+          model: port,
+          unconnected: async (personId) => {
+            asked.push(personId);
+            return ["crm", "billing"];
+          },
+        }),
+        live(),
+      );
+      expect(asked).toHaveLength(1);
+      expect(systems).toEqual([withConnectNote("You are the coworker.", ["crm", "billing"])]);
+      expect(systems[0]).toBe(
+        "You are the coworker.\nThe asker hasn't connected these sources, so you have none of their tools: `crm`, `billing`. If answering needs one of them, say so, and tell them to run `/coworker connect <source>`, which sends them a link only they see.",
+      );
+    });
+
+    it("leaves the prompt as it is when every source is connected, or there are none", async () => {
+      for (const unconnected of [async () => [], undefined]) {
+        const { systems, port } = recording();
+        await runChatTurn(
+          job,
+          deps({ model: port, ...(unconnected === undefined ? {} : { unconnected }) }),
+          live(),
+        );
+        expect(systems).toEqual(["You are the coworker."]);
+      }
+    });
+
+    it("fails at the start when it can't read the grants, and asks the model nothing", async () => {
+      const { systems, port } = recording();
+      const result = await runChatTurn(
+        job,
+        deps({
+          model: port,
+          unconnected: async () => {
+            throw new Error("database down");
+          },
+        }),
+        live(),
+      );
+      expect(result).toEqual({ kind: "failed", stage: "start" });
+      expect(systems).toEqual([]);
+    });
   });
 });
