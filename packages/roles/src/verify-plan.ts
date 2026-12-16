@@ -61,8 +61,9 @@ export interface VerifyPlanInput {
 
 /**
  * The planner's answer: its plan, and the scenarios for verify runs when the prompt asks for them
- * (`run_scenarios`). Those are checked one by one afterwards (`screenPlannedScenarios` in
- * @lgtmoose/verify-scenarios), so a bad scenario is dropped alone and never fails the plan.
+ * (`run_scenarios`, or `run_scenarios_by_app` for several apps). Those are checked one by one
+ * afterwards (`screenPlannedScenarios` in @lgtmoose/verify-scenarios), so a bad scenario is
+ * dropped alone and never fails the plan.
  */
 export const verifyPlanAnswerSchema = verifyPlanSchema.extend({
   run_scenarios: z.unknown().optional(),
