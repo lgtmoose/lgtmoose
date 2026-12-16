@@ -486,7 +486,9 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
       async disconnect(userId, source) {
         calls.push(`disconnect ${userId} ${source}`);
         if (userId !== "U-ana") return { ok: false, reply: "not on the list" };
-        return { ok: true, removed: granted.delete(source) };
+        const removed = granted.delete(source);
+        // The source confirms the revoke for notion only.
+        return { ok: true, removed, revoked: removed && source === "notion" };
       },
     };
   }
@@ -522,13 +524,23 @@ describe("/coworker connect and disconnect (NIC-1871)", () => {
 
   it("deletes the person's grant, and says when there was none", async () => {
     const calls: string[] = [];
-    const say = sayer(connections(new Set(["linear"]), calls));
-    expect(await say("U-ana", "disconnect linear")).toBe(disconnectedText("linear", true));
-    expect(await say("U-ana", "disconnect linear")).toBe(disconnectedText("linear", false));
-    expect(disconnectedText("linear", false)).toBe(
+    const say = sayer(connections(new Set(["linear", "notion"]), calls));
+    expect(await say("U-ana", "disconnect linear")).toBe(disconnectedText("linear", true, false));
+    expect(await say("U-ana", "disconnect linear")).toBe(disconnectedText("linear", false, false));
+    expect(disconnectedText("linear", false, false)).toBe(
       "You weren't connected to linear, so nothing changed.",
     );
     expect(calls).toEqual(["disconnect U-ana linear", "disconnect U-ana linear"]);
+  });
+
+  it("says whether the source confirmed it ended the sign-in", async () => {
+    const say = sayer(connections(new Set(["linear", "notion"]), []));
+    expect(await say("U-ana", "disconnect notion")).toBe(
+      "Disconnected notion. I no longer read it as you, and notion has ended my sign-in.",
+    );
+    expect(await say("U-ana", "disconnect linear")).toBe(
+      "Disconnected linear. I no longer read it as you. linear didn't confirm it ended my sign-in, so to be sure, remove my access in your linear account's settings.",
+    );
   });
 
   it("names the sources for no source, an unknown one or extra words, and calls nothing", async () => {

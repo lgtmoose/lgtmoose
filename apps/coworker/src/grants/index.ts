@@ -7,6 +7,8 @@ export {
   REFRESH_AHEAD_MS,
   refreshGrant,
   registerSource,
+  REVOKE_TIMEOUT_MS,
+  revokeGrant,
   SourceAuthError,
   type SourceClient,
 } from "./oauth.js";

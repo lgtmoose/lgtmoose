@@ -6,6 +6,7 @@ import {
   needsRefresh,
   refreshGrant,
   registerSource,
+  revokeGrant,
   SourceAuthError,
   type SourceClient,
 } from "./index.js";
@@ -304,5 +305,132 @@ describe("refreshing a grant", () => {
     await expect(refreshGrant(source, { accessToken: "a" }, now, servers.doFetch)).rejects.toThrow(
       SourceAuthError,
     );
+  });
+});
+
+describe("revoking a grant at the source (NIC-1871)", () => {
+  const revocation = "https://auth.example.test/revoke";
+  function sourceWith(
+    metadata: Record<string, unknown>,
+    client: Record<string, unknown> = {},
+  ): SourceClient {
+    return {
+      authorizationServerUrl: "https://auth.example.test",
+      metadata: { ...authMetadata, ...metadata } as SourceClient["metadata"],
+      client: { client_id: "cid-1", redirect_uris: [redirectUri], ...client },
+    };
+  }
+
+  /** A revocation endpoint that answers `status` and records each request. */
+  function endpoint(status = 200) {
+    const seen: { url: string; auth: string | null; body: URLSearchParams }[] = [];
+    const doFetch: typeof fetch = async (input, init) => {
+      seen.push({
+        url: input instanceof Request ? input.url : input.toString(),
+        auth: new Headers(init?.headers).get("authorization"),
+        body: new URLSearchParams(bodyText(init?.body)),
+      });
+      return new Response(null, { status });
+    };
+    return { seen, doFetch };
+  }
+
+  it("revokes the refresh and access tokens as a public client", async () => {
+    const { seen, doFetch } = endpoint();
+    const source = sourceWith(
+      { revocation_endpoint: revocation },
+      {
+        token_endpoint_auth_method: "none",
+      },
+    );
+    await expect(
+      revokeGrant(source, { accessToken: "at", refreshToken: "rt" }, doFetch),
+    ).resolves.toBe(true);
+    expect(seen.map((r) => [r.url, r.auth, r.body.toString()])).toEqual([
+      [revocation, null, "token=rt&token_type_hint=refresh_token&client_id=cid-1"],
+      [revocation, null, "token=at&token_type_hint=access_token&client_id=cid-1"],
+    ]);
+  });
+
+  it("sends only the access token when there is no refresh token", async () => {
+    const { seen, doFetch } = endpoint();
+    const source = sourceWith({ revocation_endpoint: revocation });
+    await expect(revokeGrant(source, { accessToken: "at" }, doFetch)).resolves.toBe(true);
+    expect(seen.map((r) => r.body.get("token"))).toEqual(["at"]);
+  });
+
+  it("authenticates with the client secret as the server asks", async () => {
+    const basic = endpoint();
+    const withSecret = { client_secret: "sec", token_endpoint_auth_method: "client_secret_basic" };
+    await revokeGrant(
+      sourceWith(
+        {
+          revocation_endpoint: revocation,
+          token_endpoint_auth_methods_supported: ["client_secret_basic"],
+        },
+        withSecret,
+      ),
+      { accessToken: "at" },
+      basic.doFetch,
+    );
+    expect(basic.seen[0]?.auth).toBe(`Basic ${Buffer.from("cid-1:sec").toString("base64")}`);
+    expect(basic.seen[0]?.body.has("client_secret")).toBe(false);
+
+    // The revocation endpoint's own list wins over the token endpoint's.
+    const post = endpoint();
+    await revokeGrant(
+      sourceWith(
+        {
+          revocation_endpoint: revocation,
+          revocation_endpoint_auth_methods_supported: ["client_secret_post"],
+        },
+        { client_secret: "sec" },
+      ),
+      { accessToken: "at" },
+      post.doFetch,
+    );
+    expect(post.seen[0]?.auth).toBeNull();
+    expect(post.seen[0]?.body.get("client_id")).toBe("cid-1");
+    expect(post.seen[0]?.body.get("client_secret")).toBe("sec");
+  });
+
+  it("asks nothing when the server has no https revocation endpoint", async () => {
+    for (const metadata of [
+      {},
+      { revocation_endpoint: "http://auth.example.test/revoke" },
+      {
+        revocation_endpoint: 7,
+      },
+    ]) {
+      const { seen, doFetch } = endpoint();
+      await expect(
+        revokeGrant(sourceWith(metadata), { accessToken: "at", refreshToken: "rt" }, doFetch),
+      ).resolves.toBe(false);
+      expect(seen).toEqual([]);
+    }
+  });
+
+  it("throws when the server refuses either token, fails or doesn't answer in time", async () => {
+    const source = sourceWith({ revocation_endpoint: revocation });
+    const grant = { accessToken: "at", refreshToken: "rt" };
+    await expect(revokeGrant(source, grant, endpoint(400).doFetch)).rejects.toThrow(
+      SourceAuthError,
+    );
+    const oneRefused: typeof fetch = async (_input, init) =>
+      new Response(null, {
+        status: new URLSearchParams(bodyText(init?.body)).get("token") === "rt" ? 503 : 200,
+      });
+    await expect(revokeGrant(source, grant, oneRefused)).rejects.toThrow(SourceAuthError);
+    const down: typeof fetch = async () => {
+      throw new TypeError("fetch failed");
+    };
+    await expect(revokeGrant(source, grant, down)).rejects.toThrow(SourceAuthError);
+    const hangs: typeof fetch = (_input, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      });
+    const started = Date.now();
+    await expect(revokeGrant(source, grant, hangs, 20)).rejects.toThrow(SourceAuthError);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 });

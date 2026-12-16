@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ADMIN_ROUTES, SESSION_COOKIE, signInCookieName } from "./admin/index.js";
 import { NO_SOURCES_TEXT, slackAppManifest } from "./chat/slack/index.js";
 import { CONNECT_ROUTES } from "./connect/index.js";
+import { grantKeyFrom, sealGrant, sealValue } from "./grants/index.js";
 import {
   CHAT_ROUTES,
   createChatHandler,
@@ -30,6 +31,27 @@ const env = {
 
 const chatSecret = JSON.stringify({
   slack: { botToken: "xoxb-secret-value", botUserId: "UBOT", signingSecret },
+});
+
+/** Ana's person id, and her sign-in to notion as the grant store keeps it (NIC-1871). */
+const anaPersonId = "6f1c2a3e-1b2c-4d5e-8f90-123456789abc";
+const grantKey = grantKeyFrom("g".repeat(64));
+const anaNotionGrant = sealGrant(grantKey, anaPersonId, "notion", {
+  accessToken: "at-ana",
+  refreshToken: "rt-ana",
+});
+/** The coworker's client at notion, as the connect pages registered it, with a revoke endpoint. */
+const notionClient = sealValue(grantKey, "client\nnotion\nhttps://mcp.notion.test/mcp", {
+  authorizationServerUrl: "https://auth.notion.test",
+  metadata: {
+    issuer: "https://auth.notion.test",
+    authorization_endpoint: "https://auth.notion.test/authorize",
+    token_endpoint: "https://auth.notion.test/token",
+    revocation_endpoint: "https://auth.notion.test/revoke",
+    response_types_supported: ["code"],
+    token_endpoint_auth_methods_supported: ["none"],
+  },
+  client: { client_id: "cw-client", redirect_uris: ["https://chat.example.com/connect/source"] },
 });
 
 const mention = {
@@ -87,10 +109,13 @@ function deps(
           // The kill switch: a pause inserts the row, a resume finds it gone.
           if (text.includes("insert into coworker_pauses")) return { rows: [], rowCount: 1 };
           // The person list, for `/coworker connect` (NIC-1871).
-          if (text.includes("from coworker_people")) {
-            return { rows: [{ id: "6f1c2a3e-1b2c-4d5e-8f90-123456789abc" }] };
+          if (text.includes("from coworker_people")) return { rows: [{ id: anaPersonId }] };
+          // `/coworker disconnect`: Ana's sign-in, and the client that revokes it.
+          if (text.includes("delete from coworker_source_grants")) {
+            return { rows: [{ sealed: anaNotionGrant }], rowCount: 1 };
           }
-          if (text.includes("delete from coworker_source_grants")) return { rows: [], rowCount: 1 };
+          if (text.includes("from coworker_source_clients"))
+            return { rows: [{ sealed: notionClient }] };
           if (text.includes("YYYY-MM-DD")) {
             return { rows: [{ day: "2027-01-04", cost_usd: 10, turns: "3" }] };
           }
@@ -641,13 +666,31 @@ describe("createChatHandler", () => {
       );
     });
 
-    it("deletes the person's grant on disconnect", async () => {
-      const handle = createChatHandler({
-        ...deps(ready.secrets).all,
-        env: ready.env,
-        fetch: slackUsers,
-      });
-      expect(text(await handle(command("disconnect notion")))).toContain("Disconnected notion.");
+    it("deletes the person's grant on disconnect, and asks the source to revoke it", async () => {
+      for (const status of [200, 503]) {
+        const revokes: string[] = [];
+        const handle = createChatHandler({
+          ...deps(ready.secrets).all,
+          env: ready.env,
+          fetch: async (url, init) => {
+            if (
+              (url instanceof Request ? url.url : url.toString()) !==
+              "https://auth.notion.test/revoke"
+            )
+              return slackUsers(url, init);
+            const body = init?.body instanceof URLSearchParams ? init.body : undefined;
+            revokes.push(`${body?.get("token_type_hint")} ${body?.get("token")}`);
+            return new Response(null, { status });
+          },
+        });
+        const reply = text(await handle(command("disconnect notion")));
+        expect(revokes.sort()).toEqual(["access_token at-ana", "refresh_token rt-ana"]);
+        expect(reply).toBe(
+          status === 200
+            ? "Disconnected notion. I no longer read it as you, and notion has ended my sign-in."
+            : "Disconnected notion. I no longer read it as you. notion didn't confirm it ended my sign-in, so to be sure, remove my access in your notion account's settings.",
+        );
+      }
     });
 
     it("serves no connect page and offers nothing to connect without the grant key", async () => {

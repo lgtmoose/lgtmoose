@@ -3,6 +3,7 @@ import {
   exchangeAuthorization,
   refreshAuthorization,
   registerClient,
+  selectClientAuthMethod,
   startAuthorization,
 } from "@modelcontextprotocol/sdk/client/auth.js";
 import type {
@@ -45,6 +46,12 @@ export class SourceAuthError extends Error {
 
 /** How long one request to an authorization server may take. */
 export const OAUTH_TIMEOUT_MS = 10_000;
+
+/**
+ * How long revoking a sign-in may take in all, so `/coworker disconnect` still answers within
+ * Slack's three seconds.
+ */
+export const REVOKE_TIMEOUT_MS = 1500;
 
 /** An access token this close to its expiry is refreshed before it is used. */
 export const REFRESH_AHEAD_MS = 60_000;
@@ -232,6 +239,71 @@ export async function refreshGrant(
     throw new SourceAuthError("The source refused to refresh the sign-in.");
   }
   return grantFrom({ ...tokens, refresh_token: tokens.refresh_token ?? grant.refreshToken }, now);
+}
+
+/**
+ * Asks the source's authorization server to revoke the grant (OAuth 2.0 Token Revocation, RFC
+ * 7009): its refresh token, which on most servers also ends the access tokens issued from it, and
+ * its access token, at once and within `timeoutMs`. True when the server confirmed both; false
+ * when it publishes no https revocation endpoint, so there is nothing to ask. Throws
+ * `SourceAuthError` when a request fails, times out or is refused.
+ *
+ * The client authenticates as it does at the token endpoint: the method it registered with, or
+ * else the best one the server lists.
+ */
+export async function revokeGrant(
+  source: SourceClient,
+  grant: Grant,
+  doFetch: Fetch = fetch,
+  timeoutMs: number = REVOKE_TIMEOUT_MS,
+): Promise<boolean> {
+  // OpenID Connect metadata, which the SDK also accepts, has no revocation fields in its type.
+  const metadata: Readonly<Record<string, unknown>> = source.metadata;
+  const endpoint = metadata.revocation_endpoint;
+  if (typeof endpoint !== "string" || !isHttps(endpoint)) return false;
+  const listed = metadata.revocation_endpoint_auth_methods_supported;
+  const method = selectClientAuthMethod(
+    source.client,
+    Array.isArray(listed) && listed.every((item) => typeof item === "string")
+      ? listed
+      : (source.metadata.token_endpoint_auth_methods_supported ?? []),
+  );
+  const signal = AbortSignal.timeout(timeoutMs);
+  const tokens: [string, string][] = [[grant.accessToken, "access_token"]];
+  if (grant.refreshToken !== undefined) tokens.unshift([grant.refreshToken, "refresh_token"]);
+  const results = await Promise.allSettled(
+    tokens.map(async ([token, hint]) => {
+      const headers = new Headers({ "content-type": "application/x-www-form-urlencoded" });
+      const params = new URLSearchParams({ token, token_type_hint: hint });
+      authenticate(method, source.client, headers, params);
+      const response = await doFetch(endpoint, { method: "POST", headers, body: params, signal });
+      await response.body?.cancel();
+      return response.ok;
+    }),
+  );
+  if (results.some((result) => result.status === "rejected" || !result.value)) {
+    throw new SourceAuthError("The source didn't confirm it revoked the sign-in.");
+  }
+  return true;
+}
+
+/** Adds the client's credentials to a request, as the SDK does at the token endpoint. */
+function authenticate(
+  method: ReturnType<typeof selectClientAuthMethod>,
+  client: OAuthClientInformationFull,
+  headers: Headers,
+  params: URLSearchParams,
+): void {
+  const secret = client.client_secret;
+  if (method === "client_secret_basic" && secret !== undefined) {
+    headers.set(
+      "authorization",
+      `Basic ${Buffer.from(`${client.client_id}:${secret}`).toString("base64")}`,
+    );
+    return;
+  }
+  params.set("client_id", client.client_id);
+  if (method === "client_secret_post" && secret !== undefined) params.set("client_secret", secret);
 }
 
 function grantFrom(tokens: OAuthTokens, now: Date): Grant {
