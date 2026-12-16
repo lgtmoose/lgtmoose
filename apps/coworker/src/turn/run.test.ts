@@ -819,6 +819,59 @@ describe("runChatTurn", () => {
       }
     });
 
+    it("lists the tools once, before it reads the unconnected sources, and gives the model that list (NIC-1881)", async () => {
+      const order: string[] = [];
+      const offered: string[][] = [];
+      const base = gateway(workspaceLabel);
+      const port: ModelPort = {
+        send: async (request, { onText }) => {
+          offered.push(request.tools.map((tool) => tool.name));
+          onText("Fine.");
+          return say("Fine.");
+        },
+      };
+      await runChatTurn(
+        job,
+        deps({
+          model: port,
+          gateway: {
+            ...base,
+            listTools: async (token) => {
+              order.push("list");
+              return base.listTools(token);
+            },
+          },
+          unconnected: async () => {
+            order.push("unconnected");
+            return [];
+          },
+        }),
+        live(),
+      );
+      // A source that answers the asker's sign-in with 401 while listing is named in the note.
+      expect(order).toEqual(["list", "unconnected"]);
+      expect(offered).toEqual([["partake__sales"]]);
+    });
+
+    it("fails at the start when it can't list the tools, and asks the model nothing", async () => {
+      const { systems, port } = recording();
+      const result = await runChatTurn(
+        job,
+        deps({
+          model: port,
+          gateway: {
+            ...gateway(workspaceLabel),
+            listTools: async () => {
+              throw new Error("runs store down");
+            },
+          },
+        }),
+        live(),
+      );
+      expect(result).toEqual({ kind: "failed", stage: "start" });
+      expect(systems).toEqual([]);
+    });
+
     it("fails at the start when it can't read the grants, and asks the model nothing", async () => {
       const { systems, port } = recording();
       const result = await runChatTurn(

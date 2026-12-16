@@ -58,6 +58,11 @@ export interface TurnInput {
   readonly gateway: ToolGateway;
   readonly token: RunToken;
   readonly system: string;
+  /**
+   * The tools the gateway listed for the token, when the caller read them first (NIC-1881).
+   * Without them, the loop lists them itself.
+   */
+  readonly tools?: readonly ToolDescriptor[];
   /** The thread so far, ending with the asker's message. */
   readonly messages: readonly Anthropic.MessageParam[];
   readonly caps: TurnCaps;
@@ -157,7 +162,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
 
   let tools: Anthropic.Tool[];
   try {
-    tools = toModelTools(await input.gateway.listTools(input.token));
+    tools = toModelTools(input.tools ?? (await input.gateway.listTools(input.token)));
   } catch {
     return outcome({ kind: "failed", reason: "The tool list could not be read." });
   }

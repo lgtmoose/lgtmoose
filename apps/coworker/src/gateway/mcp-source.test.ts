@@ -12,6 +12,7 @@ import type { Principal } from "../contracts/index.js";
 import {
   connectHttp,
   createMcpSource,
+  isUnauthorized,
   MAX_TOOL_PAGES,
   type McpConnection,
   type McpTool,
@@ -221,6 +222,34 @@ describe("connecting over Streamable HTTP", () => {
         redirecting.closeAllConnections();
       });
     }
+  });
+
+  it("reports a 401 from the server as unauthorized, and another refusal not (NIC-1881)", async () => {
+    for (const status of [401, 403]) {
+      const refusing = createServer((_req, res) => {
+        res.writeHead(status, { "content-type": "text/plain" }).end("no");
+      });
+      await new Promise<void>((done) => refusing.listen(0, "127.0.0.1", done));
+      try {
+        const { port } = refusing.address() as AddressInfo;
+        const url = new URL(`http://127.0.0.1:${port}/mcp`);
+        const error: unknown = await connectHttp({
+          url,
+          headers: { authorization: "Bearer revoked" },
+          timeoutMs: 5000,
+        }).then(
+          () => undefined,
+          (thrown: unknown) => thrown,
+        );
+        expect(isUnauthorized(error)).toBe(status === 401);
+      } finally {
+        await new Promise<void>((done) => {
+          refusing.close(() => done());
+          refusing.closeAllConnections();
+        });
+      }
+    }
+    expect(isUnauthorized(new Error("401"))).toBe(false);
   });
 
   it("lists the tools when one tool's output schema can't be compiled", async () => {

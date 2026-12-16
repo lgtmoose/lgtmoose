@@ -1,9 +1,10 @@
 import type { LabelledField, Principal, Source } from "../contracts/index.js";
 import type { ToolSource } from "./gateway.js";
-import type { GrantLookup } from "../grants/index.js";
+import type { GrantLookup, RefusableGrantLookup } from "../grants/index.js";
 import {
   connectHttp,
   createMcpSource,
+  isUnauthorized,
   type HttpConnectionOptions,
   type McpConnection,
 } from "./mcp-source.js";
@@ -103,11 +104,13 @@ export class NotConnectedError extends Error {
  * anyone but its own person. Results are labelled for the asker alone (`askerOnly`).
  *
  * Refreshing is the lookup's job (`freshGrants`): a grant it can't refresh comes back missing, so
- * the person counts as not connected.
+ * the person counts as not connected. So does one whose access token the source answered with 401
+ * (NIC-1881), once the lookup has heard of it (`refusableGrants`): the call that got the 401 fails
+ * as not connected, and later ones send nothing.
  */
 export function personalSources(
   configs: readonly PersonalSourceConfig[],
-  grants: GrantLookup,
+  grants: GrantLookup & Partial<Pick<RefusableGrantLookup, "refused">>,
   connect: (options: HttpConnectionOptions) => Promise<McpConnection> = connectHttp,
 ): ToolSource[] {
   const names = new Set<string>();
@@ -119,11 +122,33 @@ export function personalSources(
       connect: async (principal) => {
         const grant = await grants.get(principal.personId, config.name);
         if (grant === undefined) throw new NotConnectedError(config.name);
-        return connect({
-          url: config.url,
-          headers: { authorization: `Bearer ${grant.accessToken}` },
-          timeoutMs: SOURCE_TIMEOUT_MS,
-        });
+        // A 401, when connecting or on any request after, means the source refused this sign-in.
+        const refused = (error: unknown): never => {
+          if (!isUnauthorized(error)) throw error;
+          grants.refused?.(principal.personId, config.name, grant.accessToken);
+          console.warn(
+            "coworker: a custom source refused a person's sign-in; they must connect again",
+            {
+              source: config.name,
+            },
+          );
+          throw new NotConnectedError(config.name);
+        };
+        let connection: McpConnection;
+        try {
+          connection = await connect({
+            url: config.url,
+            headers: { authorization: `Bearer ${grant.accessToken}` },
+            timeoutMs: SOURCE_TIMEOUT_MS,
+          });
+        } catch (error) {
+          return refused(error);
+        }
+        return {
+          listTools: (cursor) => connection.listTools(cursor).catch(refused),
+          callTool: (name, args) => connection.callTool(name, args).catch(refused),
+          close: () => connection.close(),
+        };
       },
       label: askerOnly(config.name),
     });
