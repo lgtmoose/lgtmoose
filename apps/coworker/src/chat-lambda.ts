@@ -5,10 +5,13 @@ import { z } from "zod";
 
 import {
   ADMIN_ROUTES,
+  assembleLive,
   cookieKey,
   exchangeCode,
   handleAdmin,
   parseCookies,
+  readLiveRows,
+  startOfDay,
   type AdminDeps,
   type SlackClient,
 } from "./admin/index.js";
@@ -446,6 +449,11 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
             dailySpend: () => budget.daily(),
             requestSpendExport,
             pauseSwitch,
+            live: async (now) =>
+              assembleLive(await readLiveRows(pool, startOfDay(now)), now, {
+                caps: config.caps,
+                maxAttempts: TURN_QUEUE_OPTIONS.maxAttempts,
+              }),
           },
     connect: connecting?.connect,
     connections: connecting?.connections,
