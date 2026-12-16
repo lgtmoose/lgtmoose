@@ -35,6 +35,8 @@ Later tickets add these folders under `src/`. The ones marked * are the security
 - `privacy/`: the privacy notice a person gets after the coworker's first posted outcome for them, sent once (NIC-1697), and what `/coworker export` and `/coworker forget` read and delete about a person (NIC-1698).
 - `evals/`: injection evals (NIC-1429). The leak cases run in CI with a model scripted to do what the injection asks. The mislead cases run in CI on scripted answers, to test their grader; a real model run grades the coworker.
 - `pause/`: the kill switch, which stops every new turn (NIC-1661), the per-channel pause for a channel made public (NIC-1673), and the channel opt-in, `/coworker on` and `/coworker off` (NIC-1687).
+- `grants/`: each person's sign-ins to custom MCP sources, sealed on Postgres, and the OAuth client that gets and refreshes them (NIC-1871).
+- `connect/`: the pages that connect a person to a custom MCP source: Sign in with Slack, then the source's own sign-in (NIC-1871).
 
 `contracts/`* is in the security core too.
 
