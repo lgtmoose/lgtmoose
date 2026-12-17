@@ -257,6 +257,9 @@ describe("recorded Slack requests replayed through the chat endpoint (NIC-1888)"
         at: new Date(now.getTime() - step.signedSecondsAgo * 1000),
       });
       const response = await endpoint.handle(event);
+      // Let work the endpoint started without awaiting reach its next call, so a call made after
+      // the answer counts against this step, not the next one or none.
+      await settle();
       const expected = step.expect;
       const body = response.body ?? "";
 
@@ -306,3 +309,13 @@ describe("recorded Slack requests replayed through the chat endpoint (NIC-1888)"
     }
   });
 });
+
+/**
+ * Runs the event loop through a few turns, so work started without being awaited reaches its next
+ * call. Work behind a timer isn't waited for.
+ */
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 10; turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
