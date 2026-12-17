@@ -1318,4 +1318,20 @@ describe("settings and secret variables under docker compose", () => {
     );
     expect(result.stdout).toContain("secrets (names only): TOKEN\n");
   });
+
+  it("warns and lists the rest when the settings directory can't be read", async () => {
+    const h = composeHarness({ values: [SECRETS[0] ?? ""] });
+    await v(h, "set", "acme/web", "qa", "TOKEN", "--secret", "-y", ...compose);
+    const settings = join(dir, "compose/settings/verify");
+    // A file where the directory should be: reading it fails, and not as missing.
+    await mkdir(join(dir, "compose/settings"), { recursive: true });
+    await writeFile(settings, "");
+    const result = await verify(h, "env", "list", "acme/web", ...compose);
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toMatch(/^Warning: couldn't list settings: .*ENOTDIR/);
+    expect(result.stderr).toMatch(
+      /\nWarning: couldn't list the settings' temporary files: .*ENOTDIR/,
+    );
+    expect(result.stdout).toContain("secrets (names only): TOKEN\n");
+  });
 });

@@ -445,8 +445,12 @@ async function envList(
   // Named, never read: a file an interrupted `set` left may hold values.
   const leftovers = (await store.leftovers?.(repo)) ?? [];
   const variableLeftovers = [
-    ...((await variables.settings.leftovers?.(repo)) ?? []),
-    ...((await variables.secrets.leftovers?.(repo)) ?? []),
+    ...(await listed("the settings' temporary files", async () =>
+      variables.settings.leftovers === undefined ? [] : variables.settings.leftovers(repo),
+    )),
+    ...(await listed("the secret variables' temporary files", async () =>
+      variables.secrets.leftovers === undefined ? [] : variables.secrets.leftovers(repo),
+    )),
   ];
   const stderr = [
     ...all.flatMap((env) =>
