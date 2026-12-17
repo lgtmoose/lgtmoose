@@ -67,16 +67,32 @@ export async function readBody(request: IncomingMessage, maxBytes: number): Prom
 }
 
 /**
+ * The request target's path and query, unparsed, as API Gateway passes them (NIC-1924): split on
+ * the first `?`, so `/a/../admin` stays `/a/../admin` and is a path no route has. Undefined for a
+ * target that isn't one path starting with a single `/`, such as `//x/admin` or an absolute URL,
+ * which the front answers with a 400.
+ */
+export function requestTarget(
+  url: string | undefined,
+): { path: string; query: string } | undefined {
+  if (url === undefined || !url.startsWith("/") || url.startsWith("//")) return undefined;
+  const mark = url.indexOf("?");
+  return mark === -1
+    ? { path: url, query: "" }
+    : { path: url.slice(0, mark), query: url.slice(mark + 1) };
+}
+
+/**
  * The event API Gateway's HTTP API would give the chat Lambda for this request. Header names are
  * lower case, as the HTTP API sends them; a repeated header is joined with commas, and cookies with
  * `; `. The body goes base64-encoded, so its bytes reach the handler exactly as sent.
  */
 export function toChatEvent(
-  request: Pick<IncomingMessage, "method" | "url" | "headers">,
+  request: Pick<IncomingMessage, "method" | "headers">,
+  target: { path: string; query: string },
   body: Buffer,
   host: string,
 ): APIGatewayProxyEventV2 {
-  const url = new URL(request.url ?? "/", "http://placeholder");
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(request.headers)) {
     if (value === undefined) continue;
@@ -87,12 +103,12 @@ export function toChatEvent(
   return {
     version: "2.0",
     routeKey: "$default",
-    rawPath: url.pathname,
-    rawQueryString: url.search.slice(1),
+    rawPath: target.path,
+    rawQueryString: target.query,
     headers,
     requestContext: {
       domainName: host,
-      http: { method: request.method ?? "GET", path: url.pathname },
+      http: { method: request.method ?? "GET", path: target.path },
     },
     body: body.toString("base64"),
     isBase64Encoded: true,
@@ -121,6 +137,12 @@ export function chatListener(
   maxBodyBytes: number = MAX_BODY_BYTES,
 ) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    const target = requestTarget(request.url);
+    if (target === undefined) {
+      // The body is never read, so the connection closes with the answer.
+      response.writeHead(400, { connection: "close" }).end();
+      return;
+    }
     let body: Buffer;
     try {
       body = await readBody(request, maxBodyBytes);
@@ -134,7 +156,7 @@ export function chatListener(
       return;
     }
     try {
-      writeResult(response, await handle(toChatEvent(request, body, host)));
+      writeResult(response, await handle(toChatEvent(request, target, body, host)));
     } catch (error) {
       console.error(
         "coworker: the chat service couldn't answer a request",

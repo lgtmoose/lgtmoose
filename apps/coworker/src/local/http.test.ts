@@ -130,6 +130,28 @@ describe("the Compose chat service's HTTP front (NIC-1922)", () => {
     });
   });
 
+  it("passes the path raw, as API Gateway does, and refuses a target with no single leading slash (NIC-1924)", async () => {
+    const seen: { path: string; query: string }[] = [];
+    const port = await serve(
+      chatListener(async (event) => {
+        seen.push({ path: event.rawPath, query: event.rawQueryString });
+        return { statusCode: 404, body: "" };
+      }, HOST),
+    );
+    for (const path of ["/\\x/admin", "/a/../admin", "/admin?code=1&state=a?b"]) {
+      expect((await send(port, { path })).status).toBe(404);
+    }
+    expect(seen).toEqual([
+      { path: "/\\x/admin", query: "" },
+      { path: "/a/../admin", query: "" },
+      { path: "/admin", query: "code=1&state=a?b" },
+    ]);
+    for (const path of ["//x/admin", "http://other.example/admin"]) {
+      expect((await send(port, { path })).status).toBe(400);
+    }
+    expect(seen).toHaveLength(3);
+  });
+
   it("refuses a body over the limit without calling the handler", async () => {
     let calls = 0;
     const port = await serve(
