@@ -24,4 +24,4 @@ export {
   type SpendTurn,
   type SpendTurns,
 } from "./spend.js";
-export { spendCsv, SPEND_CSV_HEADER } from "./spend-csv.js";
+export { csvField, spendCsv, SPEND_CSV_HEADER } from "./spend-csv.js";

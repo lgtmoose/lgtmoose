@@ -38,7 +38,8 @@ export function spendCsv(turns: readonly SpendTurn[]): string {
   return `${lines.join("\r\n")}\r\n`;
 }
 
-function csvField(value: string): string {
+/** One CSV field: quoted when it must be, and kept from running as a spreadsheet formula. */
+export function csvField(value: string): string {
   const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
   return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }

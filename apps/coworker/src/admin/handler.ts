@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { errorText } from "../deployed.js";
 import type { DaySpend, SpendReport } from "../model/index.js";
-import type { PauseState, PauseSwitch } from "../pause/index.js";
+import type { PauseState, PauseSwitch, WritesOff } from "../pause/index.js";
 import {
   clearCookie,
   escapeHtml,
@@ -23,6 +23,8 @@ import {
 import { liveHtml } from "./live-page.js";
 import type { LiveView } from "./live.js";
 import { USAGE_STYLES, usageHtml } from "./usage-page.js";
+import { WRITES_TAB, writesCsv, writesHtml } from "./writes-page.js";
+import { WRITES_TAB_DAYS, writesFilter, type WriteRow, type WritesFilter } from "./writes.js";
 
 /** The admin page's paths, as the stack routes them (`coworker-stack.ts`). */
 export const ADMIN_ROUTES = {
@@ -86,6 +88,19 @@ export interface AdminDeps {
   readonly pauseSwitch: PauseSwitch;
   /** What the coworker is doing now, for the Live tab (`readLiveRows`, `assembleLive`, NIC-1867). */
   readonly live: (now: Date) => Promise<LiveView>;
+  /** The Writes tab's reads (NIC-1901). */
+  readonly writes: {
+    /** The configured sources' names, to filter by. */
+    readonly sources: readonly string[];
+    /** The writes held since `since` (`readWriteRows`). */
+    readonly read: (
+      since: Date,
+      now: Date,
+      filter: WritesFilter,
+    ) => Promise<{ readonly rows: readonly WriteRow[]; readonly truncated: boolean }>;
+    /** What is off (`WritesSwitch.state`). */
+    readonly off: () => Promise<WritesOff>;
+  };
 }
 
 const SessionSchema = z.object({ userId: z.string(), exp: z.number() });
@@ -152,6 +167,7 @@ async function showPage(request: AdminRequest, deps: AdminDeps): Promise<AdminRe
   if (userId === undefined) return redirect(ADMIN_ROUTES.signIn);
   if (!deps.admins.has(userId)) return refused(userId, [clearCookie(SESSION_COOKIE)]);
   if (request.query.get("tab") === "live") return showLive(request, deps, userId);
+  if (request.query.get("tab") === "writes") return showWrites(request, deps, userId);
   // The switch is read on its own, so a failed spend read can't hide it when it is needed most.
   const [spend, state] = await Promise.allSettled([
     Promise.all([deps.spendReport(10), deps.dailySpend()]),
@@ -222,12 +238,69 @@ async function showLive(
   );
 }
 
-/** The links between the page's two tabs. */
-function tabsHtml(current: "usage" | "live"): string {
+/**
+ * The Writes tab (NIC-1901): each write held in the last `WRITES_TAB_DAYS` days, who asked, who
+ * decided and how it ended, and whether writes are off. Read-only, for admins only like the rest
+ * of the page, and a GET. With `format=csv` it answers the same rows as a CSV download.
+ */
+async function showWrites(
+  request: AdminRequest,
+  deps: AdminDeps,
+  userId: string,
+): Promise<AdminResponse> {
+  const now = deps.now();
+  const since = new Date(now.getTime() - WRITES_TAB_DAYS * 86_400_000);
+  const { filter, refused } = writesFilter(request.query, deps.writes.sources);
+  const csv = request.query.get("format") === "csv";
+  const [read, off] = await Promise.allSettled([
+    deps.writes.read(since, now, filter),
+    csv ? Promise.resolve(undefined) : deps.writes.off(),
+  ]);
+  for (const result of [read, off]) {
+    if (result.status === "rejected") {
+      console.error("coworker: the admin page couldn't read the writes", errorText(result.reason));
+    }
+  }
+  if (read.status === "rejected" || off.status === "rejected") {
+    return page(500, "Coworker writes", "<p>The writes couldn't be read. Try again shortly.</p>");
+  }
+  if (csv) {
+    return {
+      status: 200,
+      headers: {
+        ...PAGE_HEADERS,
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": `attachment; filename="coworker-writes-${now.toISOString().slice(0, 10)}.csv"`,
+      },
+      cookies: [],
+      body: writesCsv(read.value.rows),
+    };
+  }
+  const body = writesHtml({
+    asOf: now,
+    since,
+    rows: read.value.rows,
+    truncated: read.value.truncated,
+    off: off.value ?? { sources: new Map() },
+    sources: deps.writes.sources,
+    filter,
+    refused,
+  });
+  return page(
+    200,
+    "Coworker writes",
+    `${tabsHtml("writes")}<p>Signed in as <code>${escapeHtml(userId)}</code>.</p>${body}${signOutForm()}`,
+  );
+}
+
+/** The links between the page's tabs. */
+function tabsHtml(current: "usage" | "live" | "writes"): string {
   const usage =
     current === "usage" ? "<strong>Usage</strong>" : `<a href="${ADMIN_ROUTES.page}">Usage</a>`;
   const live = current === "live" ? "<strong>Live</strong>" : `<a href="${LIVE_TAB}">Live</a>`;
-  return `<nav><p>${usage} · ${live}</p></nav>`;
+  const writes =
+    current === "writes" ? "<strong>Writes</strong>" : `<a href="${WRITES_TAB}">Writes</a>`;
+  return `<nav><p>${usage} · ${live} · ${writes}</p></nav>`;
 }
 
 /**
