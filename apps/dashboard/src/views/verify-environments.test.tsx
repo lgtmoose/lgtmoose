@@ -304,6 +304,365 @@ describe("verify environments", () => {
     expect((screen.getByLabelText("Variable 1 value") as HTMLInputElement).value).toBe("");
   });
 
+  describe("settings and secret variables", () => {
+    const VARIABLES = `${ITEM}/variables`;
+    const SECRET = "hunter2-not-for-the-page";
+    const WITH_VARIABLES: VerifyEnvironmentsView = {
+      repo: "acme/web",
+      environments: [
+        {
+          environment: "preview",
+          legacy: false,
+          names: [],
+          settings: [{ name: "FLAG", value: "on", lastChanged: "2026-12-02T10:00:00Z" }],
+          secrets: [],
+        },
+        {
+          environment: "staging",
+          legacy: true,
+          names: ["API_URL"],
+          lastChanged: "2026-12-01T10:00:00Z",
+          settings: [{ name: "BASE_URL", value: "https://staging.example.test" }],
+          secrets: [{ name: "VERIFY_LOGIN_PASSWORD", lastChanged: "2026-12-03T10:00:00Z" }],
+        },
+      ],
+    };
+
+    function variableForm(): HTMLElement {
+      return screen.getByRole("form", { name: "Save a verify variable" });
+    }
+
+    function tables(): HTMLElement[] {
+      return screen.getAllByRole("table");
+    }
+
+    /** The variables table's rows as text, cell by cell. */
+    function variableRows(): string[][] {
+      const table = tables()[1];
+      if (table === undefined) return [];
+      return within(table)
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) =>
+          within(row)
+            .getAllByRole("cell")
+            .slice(0, 4)
+            .map((cell) => cell.textContent ?? ""),
+        );
+    }
+
+    function fill(
+      environment: string,
+      name: string,
+      kind: "Setting" | "Secret variable",
+      value: string,
+    ): void {
+      type("In environment", environment);
+      type("Name", name);
+      fireEvent.click(within(variableForm()).getByLabelText(kind));
+      type("Value", value);
+    }
+
+    it("lists settings with their values and secret variables by name only", () => {
+      section(WITH_VARIABLES);
+      const [environments] = tables();
+      const rows = within(environments as HTMLElement).getAllByRole("row");
+      // One with no secret of its own says so, and has no whole-environment Remove.
+      expect(rows[1]?.textContent).toContain("No secret of its own");
+      expect(screen.queryByRole("button", { name: "Remove preview" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Remove staging" })).toBeTruthy();
+      expect(variableRows()).toEqual([
+        ["preview", "FLAG", "Setting", "on"],
+        ["staging", "BASE_URL", "Setting", "https://staging.example.test"],
+        ["staging", "VERIFY_LOGIN_PASSWORD", "Secret variable", "Not shown"],
+      ]);
+      expect(
+        screen.getByRole("button", {
+          name: "Remove secret variable VERIFY_LOGIN_PASSWORD in staging",
+        }),
+      ).toBeTruthy();
+    });
+
+    it("adds a secret variable to a new environment, and never shows its value", async () => {
+      const sent = stubApi({
+        "PUT /api/verify/environments/acme/web/qa/variables/TOKEN": {
+          body: { name: "TOKEN", kind: "secret", outcome: "created" },
+        },
+      });
+      section({ repo: "acme/web", environments: [] });
+      fireEvent.click(within(variableForm()).getByLabelText("Secret variable"));
+      const value = screen.getByLabelText("Value") as HTMLInputElement;
+      expect(value.type).toBe("password");
+      expect(value.getAttribute("autocomplete")).toBe("new-password");
+      expect(value.getAttribute("data-1p-ignore")).toBe("true");
+      expect(value.getAttribute("data-lpignore")).toBe("true");
+      fill("qa", "TOKEN", "Secret variable", SECRET);
+      fireEvent.click(within(variableForm()).getByRole("button", { name: "Save variable" }));
+
+      expect((await screen.findByRole("status")).textContent).toBe(
+        "Saved the secret variable TOKEN in qa: created.",
+      );
+      expect(sent).toEqual([
+        {
+          method: "PUT",
+          path: "/api/verify/environments/acme/web/qa/variables/TOKEN",
+          body: { kind: "secret", value: SECRET },
+        },
+      ]);
+      expect((screen.getByLabelText("Value") as HTMLInputElement).value).toBe("");
+      expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("");
+      expect(document.body.innerHTML).not.toContain(SECRET);
+      expect(tables()[0]?.textContent).toContain("No secret of its own");
+      expect(variableRows()).toEqual([["qa", "TOKEN", "Secret variable", "Not shown"]]);
+    });
+
+    it("empties a secret value when the API refuses it, and shows the refusal", async () => {
+      const error = "staging's environment secret already has API_URL: remove it there first.";
+      stubApi({ [`PUT ${VARIABLES}/API_URL`]: { status: 400, body: { error } } });
+      section(WITH_VARIABLES);
+      fill("staging", "API_URL", "Secret variable", SECRET);
+      fireEvent.click(within(variableForm()).getByRole("button", { name: "Save variable" }));
+      expect((await screen.findByRole("alert")).textContent).toBe(error);
+      expect((screen.getByLabelText("Value") as HTMLInputElement).value).toBe("");
+      expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("API_URL");
+      expect(document.body.innerHTML).not.toContain(SECRET);
+    });
+
+    it("warns that a setting is public, and keeps it when refused", async () => {
+      const error = "A setting can't hold {{ followed by }}. Nothing stored.";
+      stubApi({ [`PUT ${VARIABLES}/TEMPLATE`]: { status: 400, body: { error } } });
+      section(WITH_VARIABLES);
+      expect(within(variableForm()).getByRole("note").textContent).toContain(
+        "A setting's value is public: anyone who can manage acme/web's verify environments sees it here.",
+      );
+      expect((screen.getByLabelText("Value") as HTMLInputElement).type).toBe("text");
+      fill("staging", "TEMPLATE", "Setting", "{{x}}");
+      fireEvent.click(within(variableForm()).getByRole("button", { name: "Save variable" }));
+      expect((await screen.findByRole("alert")).textContent).toBe(error);
+      expect((screen.getByLabelText("Value") as HTMLInputElement).value).toBe("{{x}}");
+    });
+
+    it("refuses a VERIFY_LOGIN_ setting before sending it", () => {
+      const sent = stubApi({});
+      section(WITH_VARIABLES);
+      fill("staging", "VERIFY_LOGIN_EMAIL", "Setting", "qa@example.test");
+      fireEvent.click(within(variableForm()).getByRole("button", { name: "Save variable" }));
+      expect(screen.getByRole("alert").textContent).toBe(
+        "VERIFY_LOGIN_ variables are sign-in details, which are never settings: add VERIFY_LOGIN_EMAIL as a secret variable.",
+      );
+      expect(sent).toEqual([]);
+    });
+
+    it("empties the value when the kind changes, so a secret is never shown as a setting", () => {
+      section(WITH_VARIABLES);
+      fill("staging", "TOKEN", "Secret variable", SECRET);
+      fireEvent.click(within(variableForm()).getByLabelText("Setting"));
+      const value = screen.getByLabelText("Value") as HTMLInputElement;
+      expect(value.type).toBe("text");
+      expect(value.value).toBe("");
+      expect(document.body.innerHTML).not.toContain(SECRET);
+    });
+
+    it("replaces a setting from its row, asking first, and lists the new value", async () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      const sent = stubApi({
+        [`PUT ${VARIABLES}/BASE_URL`]: {
+          body: { name: "BASE_URL", kind: "setting", outcome: "updated" },
+        },
+      });
+      section(WITH_VARIABLES);
+      fireEvent.click(screen.getByRole("button", { name: "Replace setting BASE_URL in staging" }));
+      expect((screen.getByLabelText("In environment") as HTMLInputElement).value).toBe("staging");
+      expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("BASE_URL");
+      expect(document.activeElement).toBe(screen.getByLabelText("Value"));
+      type("Value", "https://next.example.test");
+      fireEvent.click(within(variableForm()).getByRole("button", { name: "Save variable" }));
+      expect(confirm).toHaveBeenCalledWith("Replace the setting BASE_URL in staging in acme/web?");
+      expect((await screen.findByRole("status")).textContent).toBe(
+        "Saved the setting BASE_URL in staging: replaced.",
+      );
+      expect(sent[0]?.body).toEqual({ kind: "setting", value: "https://next.example.test" });
+      expect(variableRows()[1]).toEqual([
+        "staging",
+        "BASE_URL",
+        "Setting",
+        "https://next.example.test",
+      ]);
+    });
+
+    it("replaces a secret variable from its row, with a password field", async () => {
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      const sent = stubApi({
+        [`PUT ${VARIABLES}/VERIFY_LOGIN_PASSWORD`]: {
+          body: { name: "VERIFY_LOGIN_PASSWORD", kind: "secret", outcome: "updated" },
+        },
+      });
+      section(WITH_VARIABLES);
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Replace secret variable VERIFY_LOGIN_PASSWORD in staging",
+        }),
+      );
+      expect((screen.getByLabelText("Value") as HTMLInputElement).type).toBe("password");
+      type("Value", SECRET);
+      fireEvent.click(within(variableForm()).getByRole("button", { name: "Save variable" }));
+      await screen.findByRole("status");
+      expect(sent[0]?.body).toEqual({ kind: "secret", value: SECRET });
+      expect(document.body.innerHTML).not.toContain(SECRET);
+    });
+
+    it("removes a setting at once, and drops an environment left with nothing", async () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      const sent = stubApi({
+        "DELETE /api/verify/environments/acme/web/preview/variables/FLAG?kind=setting": {
+          body: { name: "FLAG", kind: "setting", status: "removed" },
+        },
+      });
+      section(WITH_VARIABLES);
+      fireEvent.click(screen.getByRole("button", { name: "Remove setting FLAG in preview" }));
+      expect(confirm).toHaveBeenCalledWith(
+        "Remove the setting FLAG from preview in acme/web? It's deleted at once.",
+      );
+      expect((await screen.findByRole("status")).textContent).toBe(
+        "Removed the setting FLAG from preview.",
+      );
+      expect(sent).toEqual([
+        {
+          method: "DELETE",
+          path: "/api/verify/environments/acme/web/preview/variables/FLAG?kind=setting",
+          body: undefined,
+        },
+      ]);
+      expect(tables()[0]?.textContent).not.toContain("preview");
+    });
+
+    it("schedules a secret variable's removal, and says how to restore it", async () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      stubApi({
+        [`DELETE ${VARIABLES}/VERIFY_LOGIN_PASSWORD?kind=secret`]: {
+          body: {
+            name: "VERIFY_LOGIN_PASSWORD",
+            kind: "secret",
+            status: "scheduled",
+            recoveryDays: 7,
+          },
+        },
+      });
+      section(WITH_VARIABLES);
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Remove secret variable VERIFY_LOGIN_PASSWORD in staging",
+        }),
+      );
+      expect(confirm).toHaveBeenCalledWith(
+        "Remove the secret variable VERIFY_LOGIN_PASSWORD from staging in acme/web? It's deleted after 7 days; adding VERIFY_LOGIN_PASSWORD again as a secret variable before then restores it, with the value you enter.",
+      );
+      expect((await screen.findByRole("status")).textContent).toBe(
+        "Removed the secret variable VERIFY_LOGIN_PASSWORD from staging. It's deleted after 7 days; adding it again before then restores it, with the value you enter.",
+      );
+      expect(variableRows().map((row) => row[1])).toEqual(["FLAG", "BASE_URL"]);
+    });
+
+    it("shows the API's answer when a variable to remove is missing", async () => {
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      const error = "acme/web's preview has no setting FLAG";
+      stubApi({
+        "DELETE /api/verify/environments/acme/web/preview/variables/FLAG?kind=setting": {
+          status: 404,
+          body: { error },
+        },
+      });
+      section(WITH_VARIABLES);
+      fireEvent.click(screen.getByRole("button", { name: "Remove setting FLAG in preview" }));
+      expect((await screen.findByRole("alert")).textContent).toBe(error);
+      expect(variableRows()[0]?.[1]).toBe("FLAG");
+    });
+
+    /** Whether `a` comes before `b` in the page. */
+    function before(a: Node, b: Node): boolean {
+      return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    }
+
+    it("shows each form's answer by that form", async () => {
+      const error = "A setting is at most 4 KB. Nothing stored.";
+      stubApi({
+        [`PUT ${VARIABLES}/BIG`]: { status: 400, body: { error } },
+        "PUT /api/verify/environments/acme/web/qa": {
+          status: 400,
+          body: { error: "Line 1 isn't NAME=value." },
+        },
+      });
+      section(WITH_VARIABLES);
+      fill("staging", "BIG", "Setting", "x");
+      fireEvent.click(within(variableForm()).getByRole("button", { name: "Save variable" }));
+      const variableAlert = await screen.findByRole("alert");
+      expect(variableAlert.textContent).toBe(error);
+      expect(variableAlert.previousElementSibling).toBe(variableForm());
+      expect(before(variableAlert, form())).toBe(true);
+
+      type("Environment", "qa");
+      fireEvent.click(screen.getByLabelText("Paste a .env file"));
+      type(".env file", "bad");
+      fireEvent.click(within(form()).getByRole("button", { name: "Save environment" }));
+      await waitFor(() =>
+        expect(screen.getByRole("alert").textContent).toBe("Line 1 isn't NAME=value."),
+      );
+      const environmentAlert = screen.getByRole("alert");
+      // Where it was before NIC-1910: after everything above the whole-environment form.
+      expect(before(variableForm(), environmentAlert)).toBe(true);
+      expect(environmentAlert.nextElementSibling).toBe(form());
+    });
+
+    it("says the whole-environment form adds a secret beside an environment's variables", () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const sent = stubApi({});
+      section(WITH_VARIABLES);
+      type("Environment", "preview");
+      type("Variable 1 name", "A");
+      type("Variable 1 value", "one");
+      fireEvent.click(within(form()).getByRole("button", { name: "Save environment" }));
+      expect(confirm).toHaveBeenCalledWith(
+        'preview in acme/web has only settings and secret variables. Saving here adds a secret of its own beside them, holding the variables entered here; its settings and secret variables stay as they are. To add or replace one variable, use "Add or replace a variable" instead. Save anyway?',
+      );
+      type("Environment", "staging");
+      fireEvent.click(within(form()).getByRole("button", { name: "Save environment" }));
+      expect(confirm).toHaveBeenLastCalledWith(
+        "Replace staging's own secret in acme/web? It will hold only the variables entered here: any others in it now are removed. Its settings and secret variables stay as they are.",
+      );
+      expect(sent).toEqual([]);
+    });
+
+    it("keeps an environment's variables when its own secret is saved or removed", async () => {
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      stubApi({
+        "PUT /api/verify/environments/acme/web/preview": {
+          body: { outcome: "created", names: ["A"] },
+        },
+        [`DELETE ${ITEM}`]: { body: { status: "scheduled", recoveryDays: 7 } },
+      });
+      section(WITH_VARIABLES);
+      type("Environment", "preview");
+      type("Variable 1 name", "A");
+      type("Variable 1 value", "one");
+      fireEvent.click(within(form()).getByRole("button", { name: "Save environment" }));
+      await screen.findByRole("status");
+      expect(screen.getByRole("button", { name: "Remove preview" })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Remove staging" }));
+      await waitFor(() =>
+        expect(screen.getByRole("status").textContent).toBe(
+          "Removed staging's own secret from acme/web; its settings and secret variables stay. It's deleted after 7 days; saving staging again before then restores it, with the values you enter.",
+        ),
+      );
+      expect(screen.queryByRole("button", { name: "Remove staging" })).toBeNull();
+      expect(variableRows()).toEqual([
+        ["preview", "FLAG", "Setting", "on"],
+        ["staging", "BASE_URL", "Setting", "https://staging.example.test"],
+        ["staging", "VERIFY_LOGIN_PASSWORD", "Secret variable", "Not shown"],
+      ]);
+    });
+  });
+
   it("is in Settings for an owner, with a jump link", () => {
     renderPage(
       <SettingsPage
