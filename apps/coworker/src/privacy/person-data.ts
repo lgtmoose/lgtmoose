@@ -55,6 +55,12 @@ export interface PersonRecord {
     readonly expiresAt: string;
     readonly decidedBy: string | null;
     readonly decidedAt: string | null;
+    /** When a runner took it to run, once approved (NIC-1897). */
+    readonly claimedAt: string | null;
+    /** When it was recorded done or failed. */
+    readonly finishedAt: string | null;
+    /** Why it failed: a fixed code (`ACTION_FAILURES`). */
+    readonly failure: string | null;
   }[];
 }
 
@@ -161,9 +167,12 @@ export function createPersonData(pool: pg.Pool): PersonData {
           expires_at: Date;
           decided_by: string | null;
           decided_at: Date | null;
+          claimed_at: Date | null;
+          finished_at: Date | null;
+          failure: string | null;
         }>(
           `select id, tool, args, state, approvers, revision, created_at, expires_at, decided_by,
-             decided_at
+             decided_at, claimed_at, finished_at, failure
            from coworker_pending_actions
            where ${PENDING_ACTIONS_OF}
            order by created_at, id`,
@@ -211,6 +220,9 @@ export function createPersonData(pool: pg.Pool): PersonData {
           expiresAt: row.expires_at.toISOString(),
           decidedBy: row.decided_by,
           decidedAt: row.decided_at?.toISOString() ?? null,
+          claimedAt: row.claimed_at?.toISOString() ?? null,
+          finishedAt: row.finished_at?.toISOString() ?? null,
+          failure: row.failure,
         })),
       };
     },
