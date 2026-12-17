@@ -270,10 +270,7 @@
       "compositePrimaryKeys": {
         "coworker_spend_alerts_period_percent_pk": {
           "name": "coworker_spend_alerts_period_percent_pk",
-          "columns": [
-            "period",
-            "percent"
-          ]
+          "columns": ["period", "percent"]
         }
       },
       "uniqueConstraints": {},
@@ -319,9 +316,7 @@
         "coworker_people_email_unique": {
           "name": "coworker_people_email_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "email"
-          ]
+          "columns": ["email"]
         }
       },
       "policies": {},
@@ -646,11 +641,7 @@
       "compositePrimaryKeys": {
         "coworker_privacy_notices_platform_workspace_id_user_id_pk": {
           "name": "coworker_privacy_notices_platform_workspace_id_user_id_pk",
-          "columns": [
-            "platform",
-            "workspace_id",
-            "user_id"
-          ]
+          "columns": ["platform", "workspace_id", "user_id"]
         }
       },
       "uniqueConstraints": {},
@@ -754,12 +745,8 @@
           "name": "coworker_source_grants_person_id_coworker_people_id_fk",
           "tableFrom": "coworker_source_grants",
           "tableTo": "coworker_people",
-          "columnsFrom": [
-            "person_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["person_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -767,10 +754,7 @@
       "compositePrimaryKeys": {
         "coworker_source_grants_person_id_source_pk": {
           "name": "coworker_source_grants_person_id_source_pk",
-          "columns": [
-            "person_id",
-            "source"
-          ]
+          "columns": ["person_id", "source"]
         }
       },
       "uniqueConstraints": {},
