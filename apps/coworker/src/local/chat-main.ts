@@ -1,4 +1,4 @@
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 import pg from "pg";
 
@@ -77,12 +77,18 @@ export function localChatDeps(
   };
 }
 
+/** How long a stop waits for requests under way before cutting them, inside Docker's 10 s. */
+export const STOP_GRACE_MS = 8_000;
+
 /**
  * Starts the chat service: settings are read on the first request, as in a Lambda container. On
  * SIGTERM or SIGINT, as `docker compose stop` sends, it stops taking requests, lets those under
- * way finish, and closes its database pools.
+ * way finish for up to `STOP_GRACE_MS`, closes every connection, and closes its database pools.
  */
-export function startChatService(env: Readonly<Record<string, string | undefined>>): Server {
+export function startChatService(env: Readonly<Record<string, string | undefined>>): {
+  server: Server;
+  stop: () => void;
+} {
   const host = publicHost(env.COWORKER_PUBLIC_HOST);
   const port = Number(env.COWORKER_PORT ?? DEFAULT_CHAT_PORT);
   if (!Number.isInteger(port) || port < 1 || port > 65_535) {
@@ -90,7 +96,13 @@ export function startChatService(env: Readonly<Record<string, string | undefined
   }
   const deps = localChatDeps(env);
   const listener = chatListener(createChatHandler(deps), host);
+  let stopping = false;
+  const underWay = new Set<ServerResponse>();
   const server = createServer((request, response) => {
+    // Once stopping, a request on a kept connection is the last one on it.
+    if (stopping) response.setHeader("connection", "close");
+    underWay.add(response);
+    response.on("close", () => underWay.delete(response));
     void listener(request, response);
   });
   server.requestTimeout = REQUEST_TIMEOUT_MS;
@@ -99,11 +111,18 @@ export function startChatService(env: Readonly<Record<string, string | undefined
     console.log("coworker: the chat service is listening", { port, host });
   });
   const stop = () => {
+    stopping = true;
+    // A request under way answers with `connection: close`, so its connection ends with it.
+    for (const response of underWay) {
+      if (!response.headersSent) response.setHeader("connection", "close");
+    }
     server.close(() => void deps.close());
+    // Within Docker's 10 s grace before it kills the process, whatever is left is cut.
+    setTimeout(() => server.closeAllConnections(), STOP_GRACE_MS).unref();
   };
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
-  return server;
+  return { server, stop };
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

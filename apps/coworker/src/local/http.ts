@@ -40,11 +40,11 @@ export function publicHost(value: string | undefined): string {
 }
 
 /**
- * How long an idle connection stays open: longer than a reverse proxy keeps its pooled
- * connections idle (Caddy and nginx use 60 s or less to an upstream by default), so the proxy
- * closes first and never sends a request on a connection Node is closing.
+ * How long an idle connection stays open: longer than a reverse proxy keeps its pooled upstream
+ * connections idle (Caddy 2 minutes, nginx 60 seconds by default), so the proxy closes first and
+ * never sends a request on a connection Node is closing.
  */
-export const KEEP_ALIVE_TIMEOUT_MS = 120_000;
+export const KEEP_ALIVE_TIMEOUT_MS = 180_000;
 
 /** The request's body was over `MAX_BODY_BYTES`. */
 export class BodyTooLargeError extends Error {

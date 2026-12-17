@@ -1,10 +1,10 @@
-import { request as httpRequest, createServer, type Server } from "node:http";
+import { Agent, request as httpRequest, createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createChatHandler, MANIFEST_ROUTE } from "../chat-lambda.js";
-import { localChatDeps } from "./chat-main.js";
+import { localChatDeps, startChatService } from "./chat-main.js";
 import { chatListener, MAX_BODY_BYTES, publicHost } from "./http.js";
 
 const HOST = "coworker.example.com";
@@ -177,5 +177,40 @@ describe("the Compose chat service's HTTP front (NIC-1922)", () => {
     fail = true;
     const failed = await send(port, { path: "/admin" });
     expect(failed).toMatchObject({ status: 500, body: "" });
+  });
+
+  it("on a stop, closes the connection of a request under way once it ends, and then stops", async () => {
+    const free = createServer();
+    await new Promise<void>((resolve) => free.listen(0, resolve));
+    const port = (free.address() as AddressInfo).port;
+    await new Promise((resolve) => free.close(resolve));
+
+    const service = startChatService({
+      COWORKER_PUBLIC_HOST: HOST,
+      COWORKER_PORT: String(port),
+      COWORKER_SECRETS_DIR: "/nonexistent",
+    });
+    process.off("SIGTERM", service.stop);
+    process.off("SIGINT", service.stop);
+    await new Promise((resolve) => service.server.once("listening", resolve));
+    const closed = new Promise((resolve) => service.server.once("close", resolve));
+    const agent = new Agent({ keepAlive: true });
+    const get = () =>
+      new Promise<string | undefined>((resolve, reject) => {
+        const req = httpRequest({ port, path: MANIFEST_ROUTE, agent }, (response) => {
+          response.resume();
+          response.on("end", () => resolve(response.headers.connection));
+        });
+        req.on("error", reject);
+        req.end();
+      });
+
+    expect(await get()).toBe("keep-alive");
+    // The stop comes while a request is under way: its connection closes when it ends, and the
+    // server then stops, rather than keeping the connection for the next request.
+    service.server.once("request", () => service.stop());
+    expect(await get()).toBe("close");
+    await closed;
+    agent.destroy();
   });
 });
