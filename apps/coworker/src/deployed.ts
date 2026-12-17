@@ -64,7 +64,12 @@ export interface DatabaseLimits {
   readonly queryMs?: number | undefined;
   /** How long a connection may sit idle inside a transaction. */
   readonly idleInTransactionMs?: number | undefined;
+  /** The most connections the pool opens (`DATABASE_POOL_MAX` unless given). */
+  readonly maxConnections?: number | undefined;
 }
+
+/** The most connections one function's pool opens: one wake-up's or one request's needs. */
+export const DATABASE_POOL_MAX = 5;
 
 /**
  * Opens a pool on the coworker's database from the database secret's value. The error never quotes
@@ -106,7 +111,7 @@ export function openDatabase(
     password: secret.password,
     database,
     ssl,
-    max: 5,
+    max: limits.maxConnections ?? DATABASE_POOL_MAX,
     connectionTimeoutMillis: DATABASE_CONNECT_TIMEOUT_MS,
     statement_timeout: queryMs,
     query_timeout: queryMs + CLIENT_QUERY_GRACE_MS,
