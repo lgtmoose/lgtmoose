@@ -160,8 +160,16 @@ pnpm lgtmoose verify env list acme/web
 pnpm lgtmoose verify env remove acme/web staging
 ```
 
+Or store one variable at a time, as a setting or a secret ([Settings and secret variables](#settings-and-secret-variables)):
+
+```bash
+pnpm lgtmoose verify env var set acme/web staging API_URL --value https://api.staging.example.com
+pnpm lgtmoose verify env var set acme/web staging VERIFY_LOGIN_PASSWORD --secret
+pnpm lgtmoose verify env var unset acme/web staging API_URL
+```
+
 - **Where they're stored.** On AWS, each environment is one Secrets Manager secret, `lgtmoose/verify/<owner>/<repo>/<env>`, in the deployment's region, holding a JSON object of variables. Under docker compose, add `--secrets-dir deploy/compose/secrets/verify`: each environment is a file there, its secret's name with `/` written as `__` (`lgtmoose__verify__acme__web__staging`), mode 0600, in a directory of mode 0700: `set` makes it so, also when the directory was already there.
-- **Values are never shown.** The CLI reads them from the file or a prompt without echo, and never prints or logs them. Errors about a `.env` file give the line number and, where it helps, the variable's name; never a value. `list` shows each environment's variable names only: on AWS from the secret's tags, without reading the secret. Under docker compose, a file `list` can't read as an environment is skipped with a warning that names the file, never its contents, and the others still list. It also warns about each temporary file an interrupted `set` left in that directory, by name and without reading it: such a file may hold values, so delete it.
+- **Values are never shown.** The CLI reads them from the file or a prompt without echo, and never prints or logs them. Errors about a `.env` file give the line number and, where it helps, the variable's name; never a value. `list` shows each environment's variable names only, except settings, which are public values: on AWS from the secret's tags, without reading the secret. Under docker compose, a file `list` can't read as an environment is skipped with a warning that names the file, never its contents, and the others still list. It also warns about each temporary file an interrupted `set` left in that directory, by name and without reading it: such a file may hold values, so delete it.
 - **Limits.** An environment holds at most 100 variables and 32 KB. A `.env` file with more is refused whole; the prompt refuses a name past the 100th and asks you to press Enter to finish. A variable's name is letters, digits and underscores, not starting with a digit, up to 128 characters; `__proto__`, `constructor` and `prototype` work too.
 - **`set` replaces** the whole environment. It refuses a repository that isn't in `verify.repos`, and refuses everything while verify runs are off. `list` and `remove` work for any repository, so environments left from a repository that's no longer listed can still be removed.
 - **Sign-in variables.** Variables whose names start with `VERIFY_LOGIN_` (`VERIFY_LOGIN_EMAIL`, `VERIFY_LOGIN_PASSWORD`) are the only values a scenario may type into the app ([Scenarios](#scenarios)). Use a test account's details, with only the rights the scenarios need. Setting an environment, with the CLI or the dashboard, also tags the secret with these names alone, never their values.
@@ -171,13 +179,21 @@ The dashboard can set, list and remove them too, on the **Settings** page or thr
 
 `.env` files take one `NAME=value` per line, with an optional `export`, `#` comments, and double-quoted (with the escapes `\n`, `\r`, `\t`, `\"` and `\\`; any other backslash is kept as it is) or single-quoted values. Multi-line values aren't read.
 
-#### Settings and secret variables (coming)
+#### Settings and secret variables
 
-Environments will also be able to hold variables stored one at a time (NIC-1910), beside the environment's own secret, so changing one doesn't mean entering them all again. The stores in `@lgtmoose/verify-environments` exist, but nothing uses them yet: runs, `lgtmoose verify env` and the dashboard still read and write the environment's own secret only.
+Environments can also hold variables stored one at a time (NIC-1910), beside the environment's own secret, so changing one doesn't mean entering them all again. `lgtmoose verify env var set` and `unset` write them, and `list` shows them; runs and the dashboard still read and write the environment's own secret only.
 
 - **Settings** are public values, such as a URL or a feature flag. On AWS each is an SSM Parameter Store `String` parameter, `/lgtmoose/verify/<owner>/<repo>/<env>/<NAME>`; under docker compose, a file in a settings directory (`<settings dir>/lgtmoose__verify__<owner>__<repo>__<env>/<NAME>`). A setting can be read back, is at most 4 KB, can't be empty, can't hold `{{` followed later by `}}` (SSM reads that as a reference to another parameter), and is never a `VERIFY_LOGIN_` variable.
 - **Secret variables** are one Secrets Manager secret each, `lgtmoose/verify/<owner>/<repo>/<env>/<NAME>`, tagged `lgtmoose:kind` `verify-environment` and `lgtmoose:variable` with its name; under docker compose, a file in `secrets/verify/variables/lgtmoose__verify__<owner>__<repo>__<env>/<NAME>`. A secret variable can't be empty. They're listed by name only, never read back by the stores, and removing one schedules its deletion after 7 days, as for an environment.
 - **One place per name.** A name is the environment's own secret's, a setting or a secret variable, never two: storing one refuses a name another place has, and an environment holds at most 100 variables across all three. The environment's own secret's names come from its tag, which may not hold every name.
+
+With the CLI:
+
+- **`var set <owner/repo> <env> <NAME>`** stores a setting, or with `--secret` a secret variable, replacing it if it's already that kind; a name stored in another place is refused until you remove it there. It refuses a repository that isn't in `verify.repos`, and everything while verify runs are off, as `set` does. A `VERIFY_LOGIN_` variable is always a secret: without `--secret` it's refused and the message says to add it. It warns that a setting is shown to anyone who can list the environments, or that a secret must be a test or staging credential, and asks before storing, unless you add `--yes`.
+- **The value.** A setting's comes from `--value <value>`, or a prompt that shows what you type. A secret's comes only from a prompt without echo or from stdin with `--value-stdin` (which needs `--yes`, and drops one trailing newline): never from the command line, which shell history keeps. A secret's value is never printed or logged.
+- **`var unset <owner/repo> <env> <NAME>`** deletes a setting at once, or on AWS schedules a secret variable's deletion after 7 days (under docker compose it deletes the file at once), after asking unless you add `--yes`. Like `remove`, it works for a repository that's no longer in `verify.repos`. A name in the environment's own secret isn't unset: `set` and `remove` change that secret whole. On AWS a secret variable scheduled for deletion isn't listed, and `var set` before then restores it with the new value.
+- **`list`** shows each setting with its value, as JSON, and secret variables by name only, under their environment, beside the environment's own secret's names; an environment stored only the old way keeps its one line. If settings or secret variables can't be listed (on AWS, without the rights to SSM Parameter Store or Secrets Manager), it warns and lists the rest.
+- **Docker compose.** With `--secrets-dir deploy/compose/secrets/verify`, secret variables go in its `variables/` directory and settings in `deploy/compose/settings/verify`: `settings/verify` beside the secrets directory's `secrets/`, or `--settings-dir <dir>`. `list` also warns about each temporary file an interrupted `var set` left there, by name and without reading it: delete it.
 
 ## Who may start a run
 
