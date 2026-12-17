@@ -5,7 +5,7 @@ import { budgetsSchema, type VerifyRunSetup } from "@lgtmoose/config";
 import { headKeys } from "@lgtmoose/pipeline";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readCommand } from "./env.js";
-import type { ControlDeps } from "./ports.js";
+import type { ControlDeps, VerifyVariableSources } from "./ports.js";
 import { verifyRunUrls, verifySetupUrls } from "./presign.js";
 import type { SpendStore } from "./spend.js";
 import type { VerifyCompute } from "./verify-compute.js";
@@ -627,6 +627,168 @@ describe("prepareVerifyRun: the run's runner compute against its repository's ve
         body: expect.stringContaining("Why: verify budget reached for this repository."),
       }),
     ]);
+  });
+});
+
+describe("prepareVerifyRun: settings and secret variables beside the environment's secret (NIC-1910)", () => {
+  const named = (name: string, message = `about ${SECRET}`) =>
+    Object.assign(new Error(message), { name });
+  const notFound = () => Promise.reject(named("ResourceNotFoundException"));
+
+  /** A prepare whose secrets are read by name from `stored`, with these settings and secret variables. */
+  async function prepare(
+    stored: Record<string, string | Error>,
+    sources: Partial<VerifyVariableSources> & { settingsList?: { name: string; value: string }[] },
+  ) {
+    const objects = new Map([[headKeys("acme/web", 12, HEAD).verifyPlan, PLAN]]);
+    const f = fakeDeps(objects);
+    const read: string[] = [];
+    const runs = fakeStore(ROW);
+    const verifyVariables: VerifyVariableSources = {
+      settings: sources.settings ?? (async () => sources.settingsList ?? []),
+      secretNames: sources.secretNames ?? (async () => []),
+    };
+    const prepared = prepareVerifyRun(
+      {
+        ...f.deps,
+        verifyRuns: runs.store,
+        verifyVariables,
+        readVerifyEnvironment: async (name: string) => {
+          read.push(name);
+          const value = Object.hasOwn(stored, name) ? stored[name] : undefined;
+          if (value === undefined) return notFound();
+          if (value instanceof Error) throw value;
+          return value;
+        },
+      },
+      { verifyRunId: ID, installationId: 7 },
+    );
+    return { prepared, objects, runs, read, f };
+  }
+  const input = (objects: Map<string, string>) =>
+    JSON.parse(objects.get(verifyRunKeys(ID).input) ?? "{}") as { env?: Record<string, string> };
+
+  it("merges the environment's secret, its settings and its secret variables, read by their own names", async () => {
+    const p = await prepare(
+      {
+        [SECRET]: JSON.stringify(VALUES),
+        [`${SECRET}/DB_PASSWORD`]: "hunter2-db",
+      },
+      {
+        settingsList: [{ name: "FLAG", value: "on" }],
+        secretNames: async (repo, environment) => {
+          expect([repo, environment]).toEqual(["acme/web", "staging"]);
+          return ["DB_PASSWORD"];
+        },
+      },
+    );
+    await expect(p.prepared).resolves.toMatchObject({ run: true });
+    expect(input(p.objects).env).toEqual({ ...VALUES, FLAG: "on", DB_PASSWORD: "hunter2-db" });
+    expect(p.read).toEqual([SECRET, `${SECRET}/DB_PASSWORD`]);
+  });
+
+  it("runs an environment that has only settings and secret variables", async () => {
+    const p = await prepare(
+      { [`${SECRET}/TOKEN`]: "t" },
+      { settingsList: [{ name: "FLAG", value: "on" }], secretNames: async () => ["TOKEN"] },
+    );
+    await expect(p.prepared).resolves.toMatchObject({ run: true });
+    expect(input(p.objects).env).toEqual({ FLAG: "on", TOKEN: "t" });
+  });
+
+  it("blocks as env_unreadable, as before, when nothing is stored at all", async () => {
+    const p = await prepare({}, {});
+    await expect(p.prepared).resolves.toEqual({ run: false });
+    expect(p.runs.settled).toEqual([
+      {
+        status: "blocked",
+        reason:
+          "the environment's secret couldn't be read (env_unreadable): ResourceNotFoundException",
+      },
+    ]);
+  });
+
+  it("blocks a variable stored in two places, naming the variable and never a value", async () => {
+    const p = await prepare(
+      { [SECRET]: JSON.stringify(VALUES), [`${SECRET}/FLAG`]: "secret-flag-value" },
+      {
+        settingsList: [{ name: "API_KEY", value: "setting-key-value" }],
+        secretNames: async () => ["FLAG"],
+      },
+    );
+    await expect(p.prepared).resolves.toEqual({ run: false });
+    const reason = p.runs.settled[0]?.reason ?? "";
+    expect(reason).toBe(
+      "the environment's secret couldn't be read (env_unreadable): the variable API_KEY is stored in more than one place",
+    );
+    for (const value of ["test-key-123", "setting-key-value", "secret-flag-value"]) {
+      expect(reason).not.toContain(value);
+    }
+    expect(p.f.cloned).toEqual([]);
+  });
+
+  it("holds the merged variables to the limits, and leaves an environment with only its own secret as it was", async () => {
+    const many = Array.from({ length: 101 }, (_, i) => ({ name: `S${i}`, value: "x" }));
+    const count = await prepare({}, { settingsList: many });
+    await expect(count.prepared).resolves.toEqual({ run: false });
+    expect(count.runs.settled[0]?.reason).toBe(
+      "the environment's secret couldn't be read (env_unreadable): An environment holds at most 100 variables.",
+    );
+    const big = await prepare(
+      { [SECRET]: JSON.stringify({ A: "x".repeat(30 * 1024) }) },
+      { settingsList: [{ name: "B", value: "y".repeat(4000) }] },
+    );
+    await expect(big.prepared).resolves.toEqual({ run: false });
+    expect(big.runs.settled[0]?.reason).toBe(
+      "the environment's secret couldn't be read (env_unreadable): The values take more than 32 KB.",
+    );
+    const legacy = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`L${i}`, "x"]));
+    const old = await prepare({ [SECRET]: JSON.stringify(legacy) }, {});
+    await expect(old.prepared).resolves.toMatchObject({ run: true });
+    expect(input(old.objects).env).toEqual(legacy);
+  });
+
+  it("fails the step, blocking nothing, when a listed secret variable or a list can't be read", async () => {
+    for (const p of [
+      await prepare({}, { secretNames: async () => ["GONE"] }),
+      await prepare(
+        { [`${SECRET}/SLOW`]: named("ThrottlingException") },
+        { secretNames: async () => ["SLOW"] },
+      ),
+    ]) {
+      await expect(p.prepared).rejects.toThrow(
+        /^The environment's secret variable (GONE|SLOW) couldn't be read: (ResourceNotFoundException|ThrottlingException)$/,
+      );
+      expect(p.runs.settled).toEqual([]);
+    }
+    const listing = await prepare(
+      {},
+      {
+        settings: async () => {
+          throw new Error(`AWS failed on ${SECRET}`, { cause: named("AccessDeniedException") });
+        },
+      },
+    );
+    await expect(listing.prepared).rejects.toThrow(
+      new Error(
+        "The environment's settings or secret variables couldn't be listed: AccessDeniedException",
+      ),
+    );
+    expect(listing.runs.settled).toEqual([]);
+  });
+
+  it("leaves out an environment secret scheduled for deletion only when there are settings or secret variables", async () => {
+    const scheduled = named("InvalidRequestException", "It is marked for deletion.");
+    const alone = await prepare({ [SECRET]: scheduled }, {});
+    await expect(alone.prepared).rejects.toThrow(
+      new Error("The environment's secret couldn't be read: InvalidRequestException"),
+    );
+    const moved = await prepare(
+      { [SECRET]: scheduled },
+      { settingsList: [{ name: "FLAG", value: "on" }] },
+    );
+    await expect(moved.prepared).resolves.toMatchObject({ run: true });
+    expect(input(moved.objects).env).toEqual({ FLAG: "on" });
   });
 });
 

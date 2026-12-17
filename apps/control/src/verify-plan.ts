@@ -15,10 +15,17 @@ import {
 } from "@lgtmoose/pipeline";
 import { buildVerifyPlanPrompt, readConventionFilesAt, type PlannedTicket } from "@lgtmoose/roles";
 import { inline, renderVerifyPlan } from "@lgtmoose/summary";
-import { awsVerifyEnvStore, type VerifySecretsSender } from "@lgtmoose/verify-environments";
+import {
+  awsVerifyEnvStore,
+  awsVerifySecretStore,
+  awsVerifySettingStore,
+  loginNamesOf,
+  type VerifySecretsSender,
+  type VerifySettingsSender,
+} from "@lgtmoose/verify-environments";
 import { VERIFY_LOGIN_NAME, type PlannedScenarios } from "@lgtmoose/verify-scenarios";
 import { z } from "zod";
-import type { ArtifactStore } from "./ports.js";
+import type { ArtifactStore, VerifyVariableSources } from "./ports.js";
 
 /**
  * The verification plan in the review workflow (NIC-1242), on a repository that opted in
@@ -188,16 +195,40 @@ export async function verifyPlanPrompt(
 }
 
 /**
- * The sign-in variables' names in a verify environment (NIC-1874), from Secrets Manager: its
- * tags, read with DescribeSecret (`VerifyEnvStore.loginNames`). Never GetSecretValue: the plan
- * path never holds a value.
+ * The sign-in variables' names in a verify environment (NIC-1874), from Secrets Manager: the
+ * environment's own secret's tags, read with DescribeSecret (`VerifyEnvStore.loginNames`), then
+ * its secret variables' (NIC-1910), from their names (`VerifySecretStore.list`). Never
+ * GetSecretValue: the plan path never holds a value. A setting is never a sign-in variable.
  */
 export function secretsManagerLoginNames(
   client: VerifySecretsSender,
   region: string,
 ): (repo: string, environment: string) => Promise<string[]> {
-  const store = awsVerifyEnvStore(client, region);
-  return (repo, environment) => store.loginNames(repo, environment);
+  const environments = awsVerifyEnvStore(client, region);
+  const secrets = awsVerifySecretStore(client, region);
+  return async (repo, environment) => [
+    ...(await environments.loginNames(repo, environment)),
+    ...loginNamesOf((await secrets.list(repo, environment)).map((secret) => secret.name)),
+  ];
+}
+
+/**
+ * Where prepare finds a verify environment's settings, in SSM Parameter Store, and its secret
+ * variables' names, from Secrets Manager's names and tags (NIC-1910).
+ */
+export function awsVerifyVariableSources(
+  secretsClient: VerifySecretsSender,
+  ssmClient: VerifySettingsSender,
+  region: string,
+): VerifyVariableSources {
+  const settings = awsVerifySettingStore(ssmClient, region);
+  const secrets = awsVerifySecretStore(secretsClient, region);
+  return {
+    settings: async (repo, environment) =>
+      (await settings.list(repo, environment)).map(({ name, value }) => ({ name, value })),
+    secretNames: async (repo, environment) =>
+      (await secrets.list(repo, environment)).map((secret) => secret.name),
+  };
 }
 
 /**
