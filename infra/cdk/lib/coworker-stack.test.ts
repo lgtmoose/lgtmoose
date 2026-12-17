@@ -650,10 +650,11 @@ describe("the coworker stack", () => {
     expect(functions.some(([key]) => key.startsWith("RestoreGuardProviderframeworkonEvent"))).toBe(
       true,
     );
+    // CDK's LogRetention function, which sets the database's log retention (NIC-1808).
+    expect(
+      functions.some(([key]) => key.startsWith("LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8a")),
+    ).toBe(true);
     for (const [key, fn] of functions) {
-      // CDK's LogRetention function, which sets the database's log retention, logs to a group
-      // Lambda makes (NIC-1808).
-      if (key.startsWith("LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8a")) continue;
       const ref = fn.Properties.LoggingConfig?.LogGroup?.Ref as string | undefined;
       expect(ref, key).toBeDefined();
       const group = logGroups[ref!];
@@ -673,7 +674,7 @@ describe("the coworker stack", () => {
     });
     const template = Template.fromStack(buildApp(config, appWithoutBundling()).coworker!);
     const groups = template.findResources("AWS::Logs::LogGroup");
-    for (const name of ["MigrateProviderLogs", "RestoreGuardProviderLogs"]) {
+    for (const name of ["MigrateProviderLogs", "RestoreGuardProviderLogs", "LogRetentionLogs"]) {
       const group = Object.entries(groups).find(([key]) => key.startsWith(name));
       expect(group?.[1].Properties.RetentionInDays, name).toBe(30);
     }
