@@ -25,12 +25,19 @@ export const DEFAULT_CHAT_PORT = 8080;
  */
 export function localChatDeps(
   env: Readonly<Record<string, string | undefined>>,
-  options: { readonly makePool?: (config: pg.PoolConfig) => pg.Pool } = {},
-): ChatEndpointDeps {
+): ChatEndpointDeps & { close(): Promise<void> } {
+  // Every pool made, so `close` can end them all on shutdown.
+  const pools: pg.Pool[] = [];
   const base: DeployedDeps = {
     env,
     readSecret: fileSecretReader(env.COWORKER_SECRETS_DIR ?? DEFAULT_SECRETS_DIR),
-    makePool: options.makePool ?? ((config) => new pg.Pool(config)),
+    makePool: (config) => {
+      const pool = new pg.Pool(config);
+      // The export handler ends its own pool after each run: forget those, so the list stays short.
+      const open = pools.filter((made) => !made.ended);
+      pools.splice(0, pools.length, ...open, pool);
+      return pool;
+    },
   };
   // One small pool for wake-ups, opened on the first one.
   let wakePool: Promise<pg.Pool> | undefined;
@@ -64,17 +71,25 @@ export function localChatDeps(
       );
     },
     now: () => new Date(),
+    async close() {
+      await Promise.allSettled(pools.splice(0).map((pool) => pool.end()));
+    },
   };
 }
 
-/** Starts the chat service: settings are read on the first request, as in a Lambda container. */
+/**
+ * Starts the chat service: settings are read on the first request, as in a Lambda container. On
+ * SIGTERM or SIGINT, as `docker compose stop` sends, it stops taking requests, lets those under
+ * way finish, and closes its database pools.
+ */
 export function startChatService(env: Readonly<Record<string, string | undefined>>): Server {
   const host = publicHost(env.COWORKER_PUBLIC_HOST);
   const port = Number(env.COWORKER_PORT ?? DEFAULT_CHAT_PORT);
   if (!Number.isInteger(port) || port < 1 || port > 65_535) {
     throw new Error("COWORKER_PORT must be a port number");
   }
-  const listener = chatListener(createChatHandler(localChatDeps(env)), host);
+  const deps = localChatDeps(env);
+  const listener = chatListener(createChatHandler(deps), host);
   const server = createServer((request, response) => {
     void listener(request, response);
   });
@@ -82,6 +97,11 @@ export function startChatService(env: Readonly<Record<string, string | undefined
   server.listen(port, () => {
     console.log("coworker: the chat service is listening", { port, host });
   });
+  const stop = () => {
+    server.close(() => void deps.close());
+  };
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
   return server;
 }
 
