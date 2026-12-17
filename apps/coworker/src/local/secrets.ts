@@ -8,14 +8,23 @@ import { join } from "node:path";
  * the reviewer's local mode (`apps/control/src/local/secrets.ts`); values are never logged.
  */
 
+/** The longest secret name read. Real names are short, such as `coworker-chat`. */
+export const MAX_SECRET_NAME_LENGTH = 128;
+
 /**
  * The file a secret is kept in, inside `dir`. Only a plain file name is a secret's name: one with a
  * path separator or a leading dot (so also `.` and `..`) is refused, so no name reads outside `dir`.
- * The error doesn't quote the name: a secret's value set in a `*_SECRET_ARN` variable by mistake
- * would be refused here, and must not reach the logs.
+ * A name is also at most `MAX_SECRET_NAME_LENGTH` characters. The error doesn't quote the name: a
+ * secret's value set in a `*_SECRET_ARN` variable by mistake would be refused here, and must not
+ * reach the logs. A long token made only of name characters is refused by its length, so it never
+ * reaches a read error that names the file.
  */
 export function secretFile(dir: string, name: string): string {
-  if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith(".")) {
+  if (
+    !/^[A-Za-z0-9._-]+$/.test(name) ||
+    name.startsWith(".") ||
+    name.length > MAX_SECRET_NAME_LENGTH
+  ) {
     throw new Error(
       "Not a secret name: a *_SECRET_ARN variable must hold a secret's file name, such as coworker-chat.",
     );

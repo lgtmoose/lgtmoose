@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { fileSecretReader, secretFile, SecretUnreadableError } from "./secrets.js";
+import {
+  fileSecretReader,
+  MAX_SECRET_NAME_LENGTH,
+  secretFile,
+  SecretUnreadableError,
+} from "./secrets.js";
 
 describe("secrets from files under Compose (NIC-1921)", () => {
   it("reads a secret by its file name, trimmed", async () => {
@@ -46,6 +51,17 @@ describe("secrets from files under Compose (NIC-1921)", () => {
     const error = await fileSecretReader("/run/secrets")(value).catch((caught: unknown) => caught);
     expect((error as Error).message).not.toContain("xoxb");
     expect((error as Error).message).toContain("Not a secret name");
+    // A long token made only of name characters is refused by its length, before any read could
+    // fail with ENAMETOOLONG and name the file.
+    const token = "eyJhbGciOiJIUzI1NiJ9." + "a".repeat(300);
+    const long = await fileSecretReader("/run/secrets", async () => {
+      throw Object.assign(new Error("too long"), { code: "ENAMETOOLONG" });
+    })(token).catch((caught: unknown) => caught);
+    expect((long as Error).message).toContain("Not a secret name");
+    expect((long as Error).message).not.toContain("eyJ");
+    expect(secretFile("/run/secrets", "a".repeat(MAX_SECRET_NAME_LENGTH))).toBe(
+      `/run/secrets/${"a".repeat(MAX_SECRET_NAME_LENGTH)}`,
+    );
   });
 
   it("refuses a name that would read outside the directory, before reading anything", async () => {
