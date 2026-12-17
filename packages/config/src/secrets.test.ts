@@ -11,6 +11,10 @@ import {
   personFirstStoredTag,
   personTokenFirstStored,
   providerNeedsSecret,
+  verifySettingParameter,
+  verifySettingPath,
+  verifySettingRepoPath,
+  verifyVariablePrefix,
 } from "./secrets.js";
 
 describe("secrets", () => {
@@ -82,5 +86,25 @@ describe("personal provider secrets", () => {
     expect(SECRET_NAMES.personProvider(7, "codex")).toBe("lgtmoose/person/7/codex");
     expect(personProviderCooldownKey(7, "codex")).toBe("person:7:codex");
     expect(() => SECRET_NAMES.personProvider(7, "../x")).toThrow();
+  });
+
+  it("names a verify environment's settings and secret variables under it, never as another environment (NIC-1910)", () => {
+    expect(SECRET_NAMES.verifyVariable("Acme/Web", "qa", "DB_PASSWORD")).toBe(
+      "lgtmoose/verify/acme/web/qa/DB_PASSWORD",
+    );
+    expect(verifyVariablePrefix("acme/web", "qa")).toBe("lgtmoose/verify/acme/web/qa/");
+    expect(verifySettingParameter("Acme/Web", "qa", "API_URL")).toBe(
+      "/lgtmoose/verify/acme/web/qa/API_URL",
+    );
+    expect(verifySettingPath("acme/web", "qa")).toBe("/lgtmoose/verify/acme/web/qa");
+    expect(verifySettingRepoPath("acme/web")).toBe("/lgtmoose/verify/acme/web");
+    // An environment's name has no `/`, so a variable's secret is never an environment's.
+    expect(() => SECRET_NAMES.verifyEnvironment("acme/web", "qa/DB_PASSWORD")).toThrow();
+    for (const name of ["../x", "a/b", "1A", ""]) {
+      expect(() => SECRET_NAMES.verifyVariable("acme/web", "qa", name)).toThrow();
+      expect(() => verifySettingParameter("acme/web", "qa", name)).toThrow();
+    }
+    expect(() => verifySettingPath("acme/web", "QA")).toThrow();
+    expect(() => verifySettingRepoPath("acme/..")).toThrow();
   });
 });

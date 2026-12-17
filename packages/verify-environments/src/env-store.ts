@@ -166,6 +166,113 @@ export interface AwsVerifyEnvStoreOptions {
   credentialsHint?: string;
 }
 
+/**
+ * Creates the secret `name`, or replaces its value and tags, restoring it first when an earlier
+ * removal scheduled its deletion. Never reads a value back. Shared by the environment store and
+ * the per-variable secret store (NIC-1910).
+ */
+export async function storeSecret(
+  client: VerifySecretsSender,
+  region: string,
+  hint: string,
+  target: {
+    name: string;
+    value: string;
+    tags: { Key: string; Value: string }[];
+    description: string;
+  },
+): Promise<{ outcome: "created" | "updated" | "restored" }> {
+  const { name, value, tags, description } = target;
+  const failed = (what: string, error: unknown) =>
+    awsError("Secrets Manager", region, what, error, hint);
+  /**
+   * The restore worked but storing the new values didn't, so the OLD values would be live
+   * again: as `auth` does, schedule the deletion again. Only when AWS refused the values
+   * outright: otherwise they may have landed, and deleting would remove them.
+   */
+  const undoRestore = async (secret: string, putError: unknown): Promise<Error> => {
+    const reason = `AWS Secrets Manager (${region}) failed on storing ${secret}: ${awsMessage(putError, hint)}`;
+    if (!DEFINITE_CLIENT_ERRORS.has(errorName(putError) ?? "")) {
+      return new Error(
+        `${reason} It was restored first, so it may hold its OLD values or the new ones. ` +
+          "Run this again, or remove it.",
+        { cause: putError },
+      );
+    }
+    try {
+      const { DeletionDate } = await client.send(
+        new DeleteSecretCommand({
+          SecretId: secret,
+          RecoveryWindowInDays: VERIFY_RECOVERY_DAYS,
+        }),
+      );
+      const when =
+        DeletionDate === undefined
+          ? `in ${VERIFY_RECOVERY_DAYS} days`
+          : `on ${DeletionDate.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+      return new Error(
+        `${reason} It was restored first, so it's been scheduled for deletion again, ${when}: ` +
+          "its OLD values aren't used. The earlier removal's date isn't kept.",
+        { cause: putError },
+      );
+    } catch (deleteError) {
+      return new Error(
+        `${reason} It was restored first, and scheduling its deletion again failed too ` +
+          `(${awsReason(deleteError, hint)}): it holds its OLD values. Run this again, or remove it.`,
+        { cause: putError },
+      );
+    }
+  };
+  try {
+    await client.send(
+      // No KmsKeyId: the AWS managed aws/secretsmanager key, used only through Secrets
+      // Manager. A key of our own would need the CDK IAM scan (verify-runs.test.ts) to read
+      // its key policy, which it doesn't (docs/verify.md, Security).
+      new CreateSecretCommand({
+        Name: name,
+        SecretString: value,
+        Description: description,
+        Tags: tags,
+        ClientRequestToken: randomUUID(),
+      }),
+    );
+    return { outcome: "created" };
+  } catch (error) {
+    let outcome: "updated" | "restored";
+    if (errorName(error) === "ResourceExistsException") {
+      outcome = "updated";
+    } else if (isScheduledForDeletion(error)) {
+      try {
+        await client.send(new RestoreSecretCommand({ SecretId: name }));
+      } catch (restoreError) {
+        throw failed(`restoring ${name}`, restoreError);
+      }
+      outcome = "restored";
+    } else {
+      throw failed(`creating ${name}`, error);
+    }
+    try {
+      await client.send(
+        new PutSecretValueCommand({
+          SecretId: name,
+          SecretString: value,
+          ClientRequestToken: randomUUID(),
+        }),
+      );
+    } catch (putError) {
+      if (outcome !== "restored") throw failed(`storing ${name}`, putError);
+      throw await undoRestore(name, putError);
+    }
+    try {
+      await client.send(new TagResourceCommand({ SecretId: name, Tags: tags }));
+    } catch (tagError) {
+      // The values are stored: only `list` reads the tags.
+      throw failed(`tagging ${name} (its values are stored; run this again)`, tagError);
+    }
+    return { outcome };
+  }
+}
+
 export function awsVerifyEnvStore(
   client: VerifySecretsSender,
   region: string,
@@ -179,96 +286,14 @@ export function awsVerifyEnvStore(
       `${SECRET_NAMES.verifyEnvironment(repo, environment)} (${region})`,
     async put(repo, environment, variables) {
       const name = SECRET_NAMES.verifyEnvironment(repo, environment);
-      /**
-       * The restore worked but storing the new values didn't, so the OLD values would be live
-       * again: as `auth` does, schedule the deletion again. Only when AWS refused the values
-       * outright: otherwise they may have landed, and deleting would remove them.
-       */
-      const undoRestore = async (secret: string, putError: unknown): Promise<Error> => {
-        const reason = `AWS Secrets Manager (${region}) failed on storing ${secret}: ${awsMessage(putError, hint)}`;
-        if (!DEFINITE_CLIENT_ERRORS.has(errorName(putError) ?? "")) {
-          return new Error(
-            `${reason} It was restored first, so it may hold its OLD values or the new ones. ` +
-              "Run this again, or remove it.",
-            { cause: putError },
-          );
-        }
-        try {
-          const { DeletionDate } = await client.send(
-            new DeleteSecretCommand({
-              SecretId: secret,
-              RecoveryWindowInDays: VERIFY_RECOVERY_DAYS,
-            }),
-          );
-          const when =
-            DeletionDate === undefined
-              ? `in ${VERIFY_RECOVERY_DAYS} days`
-              : `on ${DeletionDate.toISOString().slice(0, 16).replace("T", " ")} UTC`;
-          return new Error(
-            `${reason} It was restored first, so it's been scheduled for deletion again, ${when}: ` +
-              "its OLD values aren't used. The earlier removal's date isn't kept.",
-            { cause: putError },
-          );
-        } catch (deleteError) {
-          return new Error(
-            `${reason} It was restored first, and scheduling its deletion again failed too ` +
-              `(${awsReason(deleteError, hint)}): it holds its OLD values. Run this again, or remove it.`,
-            { cause: putError },
-          );
-        }
-      };
-      const value = JSON.stringify(variables);
-      const tags = verifyEnvironmentTags(repo, environment, Object.keys(variables));
-      try {
-        await client.send(
-          // No KmsKeyId: the AWS managed aws/secretsmanager key, used only through Secrets
-          // Manager. A key of our own would need the CDK IAM scan (verify-runs.test.ts) to read
-          // its key policy, which it doesn't (docs/verify.md, Security).
-          new CreateSecretCommand({
-            Name: name,
-            SecretString: value,
-            Description:
-              `Verify environment "${environment}" for ${repo.toLowerCase()}: test or staging ` +
-              "values only. Written by lgtmoose verify env set; read only by the verify runner.",
-            Tags: tags,
-            ClientRequestToken: randomUUID(),
-          }),
-        );
-        return { outcome: "created" };
-      } catch (error) {
-        let outcome: "updated" | "restored";
-        if (errorName(error) === "ResourceExistsException") {
-          outcome = "updated";
-        } else if (isScheduledForDeletion(error)) {
-          try {
-            await client.send(new RestoreSecretCommand({ SecretId: name }));
-          } catch (restoreError) {
-            throw failed(`restoring ${name}`, restoreError);
-          }
-          outcome = "restored";
-        } else {
-          throw failed(`creating ${name}`, error);
-        }
-        try {
-          await client.send(
-            new PutSecretValueCommand({
-              SecretId: name,
-              SecretString: value,
-              ClientRequestToken: randomUUID(),
-            }),
-          );
-        } catch (putError) {
-          if (outcome !== "restored") throw failed(`storing ${name}`, putError);
-          throw await undoRestore(name, putError);
-        }
-        try {
-          await client.send(new TagResourceCommand({ SecretId: name, Tags: tags }));
-        } catch (tagError) {
-          // The values are stored: only `list` reads the tags.
-          throw failed(`tagging ${name} (its values are stored; run this again)`, tagError);
-        }
-        return { outcome };
-      }
+      return storeSecret(client, region, hint, {
+        name,
+        value: JSON.stringify(variables),
+        tags: verifyEnvironmentTags(repo, environment, Object.keys(variables)),
+        description:
+          `Verify environment "${environment}" for ${repo.toLowerCase()}: test or staging ` +
+          "values only. Written by lgtmoose verify env set; read only by the verify runner.",
+      });
     },
     async list(repo) {
       const prefix = verifyEnvironmentPrefix(repo);
@@ -292,6 +317,7 @@ export function awsVerifyEnvStore(
             : undefined;
           // ListSecrets' name filter isn't a strict prefix match (it ignores case, and matches
           // words inside a name too): keep only an environment right under this exact prefix.
+          // A secret variable (NIC-1910) is under its environment's name, so it never is one.
           if (environment === undefined || !VERIFY_ENVIRONMENT_NAME.test(environment)) continue;
           // Defensive: ListSecrets leaves out secrets scheduled for deletion unless it's asked
           // for them (IncludePlannedDeletion, which this doesn't set).
