@@ -197,6 +197,7 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
     expect(await runs.finish(crashed.id, { state: "done" }, sweep)).toBe(false);
     expect(await stored(crashed.id)).toMatchObject({ state: "failed", failure: "interrupted" });
   });
+
   it("runs one write at a time for each source, in the order approved, and other sources meanwhile (NIC-1907)", async () => {
     const first = await held("first", "approved", 1);
     const second = await held("second", "approved", 2);
@@ -215,7 +216,21 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
     expect(await runs.finish(first.id, { state: "failed", failure: "source-failed" }, at(7))).toBe(
       true,
     );
+    // The second waits, unclaimed, until then.
+    expect(await runs.waiting()).toBe(true);
     expect((await runs.claim(at(7)))?.id).toBe(second.id);
+  });
+
+  it("says whether an approved action waits unclaimed (NIC-1907)", async () => {
+    const runs = createActionRuns(pool);
+    await held("pending");
+    expect(await runs.waiting()).toBe(false);
+    const action = await held("approved", "approved");
+    expect(await runs.waiting()).toBe(true);
+    await runs.claim(at(5));
+    expect(await runs.waiting()).toBe(false);
+    await runs.finish(action.id, { state: "done" }, at(6));
+    expect(await runs.waiting()).toBe(false);
   });
 
   /** Two workers' runs of the approved actions, sharing one source that counts its calls. */

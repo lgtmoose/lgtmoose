@@ -64,6 +64,8 @@ export interface ActionRuns {
    * to one caller only. Pass `now` less `CLAIM_TIMEOUT_MS`.
    */
   failAbandoned(claimedBefore: Date, now: Date): Promise<readonly PendingAction[]>;
+  /** Whether an approved action waits that no runner has claimed (NIC-1907). */
+  waiting(): Promise<boolean>;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -148,6 +150,15 @@ export function createActionRuns(pool: pg.Pool): ActionRuns {
         [claimedBefore, now],
       );
       return failed.rows.map(fromRow);
+    },
+
+    async waiting() {
+      const found = await pool.query<{ waiting: boolean }>(
+        `select exists (
+           select 1 from coworker_pending_actions where state = 'approved' and claimed_at is null
+         ) as waiting`,
+      );
+      return found.rows[0]?.waiting === true;
     },
   };
 }

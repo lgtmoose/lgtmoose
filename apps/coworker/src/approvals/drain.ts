@@ -20,6 +20,12 @@ export interface ApprovedActionsDeps {
   readonly now: () => Date;
   /** The time left before the worker is stopped, in milliseconds. */
   readonly remainingMs: () => number;
+  /**
+   * Sends a fresh wake-up, for approved actions this worker ran out of time for (NIC-1907). A
+   * worker woken for an action whose source was busy has ended its wake-up, so without one they
+   * would wait for a wake-up for something else.
+   */
+  readonly wakeAgain?: () => Promise<void>;
   /** Logs a failure's kind, never its message or the action's values. */
   readonly log?: (message: string, detail: Readonly<Record<string, unknown>>) => void;
 }
@@ -35,6 +41,11 @@ export interface ApprovedActionsDeps {
  * `interrupted` and tells its asker then. An outcome that can't be recorded because the action was
  * already failed as abandoned isn't told again. A message to the asker that can't be sent is
  * logged, and the outcome stands. A database error is thrown.
+ *
+ * A worker that ran at least one action and then has too little time left, while approved actions
+ * still wait, sends a fresh wake-up (`wakeAgain`), so they run soon: a worker woken for one of them
+ * may have found its source busy (NIC-1907) and ended. A worker that ran none sends none, so a worker
+ * whose time is too short never wakes itself in a loop. A wake-up that can't be sent is thrown.
  *
  * Not covered: an asker whose result message can't be sent is never told; the activity page will
  * show it (NIC-1441).
@@ -63,7 +74,12 @@ export async function runApprovedActions(deps: ApprovedActionsDeps): Promise<num
   }
 
   let ran = 0;
-  while (deps.remainingMs() >= ACTION_RESERVE_MS) {
+  let short = false;
+  for (;;) {
+    if (deps.remainingMs() < ACTION_RESERVE_MS) {
+      short = true;
+      break;
+    }
     const action = await deps.runs.claim(deps.now());
     if (action === undefined) break;
     ran += 1;
@@ -75,6 +91,9 @@ export async function runApprovedActions(deps: ApprovedActionsDeps): Promise<num
         actionId: action.id,
       });
     }
+  }
+  if (short && ran > 0 && deps.wakeAgain !== undefined && (await deps.runs.waiting())) {
+    await deps.wakeAgain();
   }
   return ran;
 }
