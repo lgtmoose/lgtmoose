@@ -310,6 +310,40 @@ describe("the AWS secret variable store", () => {
       await awsVerifySecretStore(again.client, "us-east-1").remove("acme/web", "qa", "A", 7),
     ).toEqual({ status: "already-scheduled" });
   });
+
+  it("sends only the commands the dashboard's role is granted, tagging every write with its kind", async () => {
+    // What infra/cdk/lib/dashboard-stack.ts grants on `lgtmoose/verify/*` (NIC-1875, NIC-1910):
+    // CreateSecret and TagResource only when the request's kind tag is `verify-environment`, so
+    // the variable's own tag goes in the same request; GetSecretValue is denied.
+    const runs = [
+      sender(),
+      sender({ CreateSecretCommand: named("ResourceExistsException") }),
+      sender({ CreateSecretCommand: named("InvalidRequestException", "scheduled for deletion") }),
+    ];
+    for (const { client } of runs) {
+      const store = awsVerifySecretStore(client, "us-east-1");
+      await store.put("acme/web", "qa", "A", SECRET);
+      await store.list("acme/web", "qa");
+      await store.remove("acme/web", "qa", "A", 7);
+    }
+    const sent = runs.flatMap((run) => run.sent);
+    expect([...new Set(sent.map((s) => s.name))].sort()).toEqual([
+      CreateSecretCommand.name,
+      DeleteSecretCommand.name,
+      ListSecretsCommand.name,
+      PutSecretValueCommand.name,
+      RestoreSecretCommand.name,
+      TagResourceCommand.name,
+    ]);
+    const tagged = sent.filter(
+      (s) => s.name === CreateSecretCommand.name || s.name === TagResourceCommand.name,
+    );
+    expect(tagged.map((s) => s.name)).toContain(TagResourceCommand.name);
+    for (const { input } of tagged) {
+      expect(input.Tags).toContainEqual({ Key: "lgtmoose:kind", Value: "verify-environment" });
+      expect(input.Tags).toContainEqual({ Key: "lgtmoose:variable", Value: "A" });
+    }
+  });
 });
 
 describe("the docker compose stores", () => {

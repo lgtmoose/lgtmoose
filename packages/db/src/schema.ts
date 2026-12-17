@@ -1389,7 +1389,13 @@ export const verifyEnvironmentEvents = pgTable(
     /** owner/name, lower case. */
     repo: text("repo").notNull(),
     environment: text("environment").notNull(),
-    action: text("action", { enum: ["set", "remove"] }).notNull(),
+    /**
+     * `set` and `remove` change a whole environment; the others one setting or secret variable
+     * (NIC-1910). A text column: the values are checked here, not by Postgres.
+     */
+    action: text("action", {
+      enum: ["set", "remove", "set-setting", "remove-setting", "set-secret", "remove-secret"],
+    }).notNull(),
     /**
      * The variables' names: those set, or, for a removal, those its keys tag held, which keeps only
      * as many whole names as fit in 256 characters, so it can be fewer than it had.

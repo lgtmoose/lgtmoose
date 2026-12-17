@@ -8,6 +8,8 @@ import {
   type StoredVerifyEnvironment,
   type VerifyEnvStore,
   type VerifyRemoveResult,
+  type VerifySecretStore,
+  type VerifySettingStore,
 } from "@lgtmoose/verify-environments";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
@@ -84,9 +86,85 @@ function memoryStore() {
       return { status: "scheduled", deletionDate: new Date("2026-12-23T10:00:00Z") };
     },
   };
+  /** Settings and secret variables, keyed `repo env NAME`; a removed secret is kept as scheduled. */
+  const settingValues = new Map<string, string>();
+  const secretValues = new Map<string, { value: string; scheduled: boolean }>();
+  const split = (key: string) => {
+    const [repo = "", environment = "", name = ""] = key.split(" ");
+    return { repo, environment, name };
+  };
+  const settings: VerifySettingStore = {
+    where: (repo, environment, name) => `${repo} ${environment} ${name}`,
+    async list(repo, environment) {
+      calls.push(`list settings ${repo}${environment === undefined ? "" : ` ${environment}`}`);
+      if (failure !== undefined) throw failure;
+      return [...settingValues]
+        .map(([key, value]) => ({ ...split(key), value, lastChanged: NOW }))
+        .filter(
+          (s) => s.repo === repo && (environment === undefined || s.environment === environment),
+        )
+        .map(({ environment: env, name, value, lastChanged }) => ({
+          environment: env,
+          name,
+          value,
+          lastChanged,
+        }));
+    },
+    async put(repo, environment, name, value) {
+      calls.push(`put setting ${repo} ${environment} ${name}`);
+      if (failure !== undefined) throw failure;
+      const key = `${repo} ${environment} ${name}`;
+      const outcome = settingValues.has(key) ? "updated" : "created";
+      settingValues.set(key, value);
+      return { outcome };
+    },
+    async remove(repo, environment, name) {
+      calls.push(`remove setting ${repo} ${environment} ${name}`);
+      if (failure !== undefined) throw failure;
+      return {
+        status: settingValues.delete(`${repo} ${environment} ${name}`) ? "removed" : "missing",
+      };
+    },
+  };
+  const secrets: VerifySecretStore = {
+    where: (repo, environment, name) => `${repo} ${environment} ${name}`,
+    async list(repo, environment) {
+      calls.push(`list secrets ${repo}${environment === undefined ? "" : ` ${environment}`}`);
+      if (failure !== undefined) throw failure;
+      return [...secretValues]
+        .filter(([, entry]) => !entry.scheduled)
+        .map(([key]) => split(key))
+        .filter(
+          (s) => s.repo === repo && (environment === undefined || s.environment === environment),
+        )
+        .map(({ environment: env, name }) => ({ environment: env, name, lastChanged: NOW }));
+    },
+    async put(repo, environment, name, value) {
+      calls.push(`put secret ${repo} ${environment} ${name}`);
+      if (failure !== undefined) throw failure;
+      const key = `${repo} ${environment} ${name}`;
+      const before = secretValues.get(key);
+      secretValues.set(key, { value, scheduled: false });
+      if (before === undefined) return { outcome: "created" };
+      return { outcome: before.scheduled ? "restored" : "updated" };
+    },
+    async remove(repo, environment, name, recoveryDays): Promise<VerifyRemoveResult> {
+      calls.push(`remove secret ${repo} ${environment} ${name} ${recoveryDays}`);
+      if (failure !== undefined) throw failure;
+      const entry = secretValues.get(`${repo} ${environment} ${name}`);
+      if (entry === undefined) return { status: "missing" };
+      if (entry.scheduled) return { status: "already-scheduled" };
+      entry.scheduled = true;
+      return { status: "scheduled", deletionDate: new Date("2026-12-23T10:00:00Z") };
+    },
+  };
   return {
     store,
+    settings,
+    secrets,
     stored,
+    settingValues,
+    secretValues,
     calls,
     fail(error: Error | undefined) {
       failure = error;
@@ -100,6 +178,8 @@ let memory = memoryStore();
 function verifyDeps(overrides: Partial<VerifyEnvironmentsDeps> = {}): VerifyEnvironmentsDeps {
   return {
     store: memory.store,
+    settings: memory.settings,
+    secrets: memory.secrets,
     events: postgresVerifyEnvironmentEvents(db),
     repos: ["acme/web"],
     ...overrides,
@@ -258,7 +338,15 @@ describe("setting, listing and removing", () => {
     expect(list.body).toEqual({
       repo: "acme/web",
       environments: [
-        { environment: "staging", names: ["TOKEN"], count: 1, lastChanged: NOW.toISOString() },
+        {
+          environment: "staging",
+          legacy: true,
+          names: ["TOKEN"],
+          count: 1,
+          lastChanged: NOW.toISOString(),
+          settings: [],
+          secrets: [],
+        },
       ],
     });
     expect(list.text).not.toContain(SECRET);
@@ -492,5 +580,335 @@ describe("when the store fails", () => {
     );
     expect(put.text).not.toContain("aws sso login");
     expect(await recorded()).toEqual([]);
+  });
+});
+
+describe("one variable at a time (NIC-1910)", () => {
+  const VARIABLE = `${ITEM}/variables`;
+
+  it("lists settings with their values and secret variables by name, beside the legacy names", async () => {
+    const owner = await signedIn();
+    await owner("PUT", ITEM, { variables: { TOKEN: SECRET } });
+    await owner("PUT", `${VARIABLE}/API_URL`, { kind: "setting", value: "https://api.example" });
+    await owner("PUT", `${VARIABLE}/PUSHER_SECRET`, { kind: "secret", value: SECRET });
+    await owner("PUT", "/api/verify/environments/acme/web/qa/variables/VITE_KEY", {
+      kind: "setting",
+      value: "pk_test",
+    });
+    const list = await owner("GET", LIST, undefined, { repo: "acme/web" });
+    expect(list.status).toBe(200);
+    expect(list.body).toEqual({
+      repo: "acme/web",
+      environments: [
+        {
+          environment: "qa",
+          legacy: false,
+          names: [],
+          settings: [{ name: "VITE_KEY", value: "pk_test", lastChanged: NOW.toISOString() }],
+          secrets: [],
+        },
+        {
+          environment: "staging",
+          legacy: true,
+          names: ["TOKEN"],
+          count: 1,
+          lastChanged: NOW.toISOString(),
+          settings: [
+            { name: "API_URL", value: "https://api.example", lastChanged: NOW.toISOString() },
+          ],
+          secrets: [{ name: "PUSHER_SECRET", lastChanged: NOW.toISOString() }],
+        },
+      ],
+    });
+    expect(list.text).not.toContain(SECRET);
+  });
+
+  it("adds and replaces a setting, answering and recording its name and kind only", async () => {
+    const owner = await signedIn();
+    const put = await owner("PUT", `${VARIABLE}/API_URL`, { kind: "setting", value: "https://a" });
+    expect(put.status).toBe(200);
+    expect(put.body).toEqual({
+      repo: "acme/web",
+      environment: "staging",
+      name: "API_URL",
+      kind: "setting",
+      outcome: "created",
+    });
+    const again = await owner("PUT", `${VARIABLE}/API_URL`, {
+      kind: "setting",
+      value: "https://b",
+    });
+    expect(again.body).toMatchObject({ outcome: "updated" });
+    expect(memory.settingValues.get("acme/web staging API_URL")).toBe("https://b");
+    expect(await recorded()).toEqual([
+      expect.objectContaining({
+        action: "set-setting",
+        environment: "staging",
+        names: ["API_URL"],
+      }),
+      expect.objectContaining({
+        action: "set-setting",
+        environment: "staging",
+        names: ["API_URL"],
+      }),
+    ]);
+    expect(logged).toContainEqual({
+      message: "dashboard verify environment changed",
+      fields: {
+        login: "Olga",
+        repo: "acme/web",
+        environment: "staging",
+        action: "set-setting",
+        variables: 1,
+        name: "API_URL",
+        kind: "setting",
+        outcome: "created",
+      },
+    });
+  });
+
+  it("adds a secret variable without its value reaching the answer, the log or the record", async () => {
+    const owner = await signedIn();
+    const put = await owner("PUT", `${VARIABLE}/VERIFY_LOGIN_PASSWORD`, {
+      kind: "secret",
+      value: SECRET,
+    });
+    expect(put.status).toBe(200);
+    expect(put.body).toEqual({
+      repo: "acme/web",
+      environment: "staging",
+      name: "VERIFY_LOGIN_PASSWORD",
+      kind: "secret",
+      outcome: "created",
+    });
+    expect(memory.secretValues.get("acme/web staging VERIFY_LOGIN_PASSWORD")?.value).toBe(SECRET);
+    const events = await recorded();
+    expect(events).toEqual([
+      {
+        login: "Olga",
+        source: "session",
+        repo: "acme/web",
+        environment: "staging",
+        action: "set-secret",
+        names: ["VERIFY_LOGIN_PASSWORD"],
+      },
+    ]);
+    expect(put.text + JSON.stringify(events) + JSON.stringify(logged)).not.toContain(SECRET);
+    // Leaves the environment's own secret alone.
+    expect(memory.stored.size).toBe(0);
+  });
+
+  it("surfaces each of the stores' refusals as a 400, storing and recording nothing", async () => {
+    const owner = await signedIn();
+    await owner("PUT", ITEM, { variables: { OLD: "1" } });
+    await owner("PUT", `${VARIABLE}/PUSHER_KEY`, { kind: "secret", value: SECRET });
+    await owner("PUT", `${VARIABLE}/API_URL`, { kind: "setting", value: "https://a" });
+    await db.delete(verifyEnvironmentEvents);
+    memory.calls.length = 0;
+    const cases: [string, unknown, string][] = [
+      [
+        "VERIFY_LOGIN_PASSWORD",
+        { kind: "setting", value: SECRET },
+        "A VERIFY_LOGIN_ variable is a sign-in detail: store it as a secret. Nothing stored.",
+      ],
+      ["EMPTY", { kind: "setting", value: "" }, "A setting can't be empty. Nothing stored."],
+      ["EMPTY", { kind: "secret", value: "" }, "A secret can't be empty. Nothing stored."],
+      [
+        "BIG",
+        { kind: "setting", value: `${SECRET}${"x".repeat(4096)}` },
+        "A setting takes at most 4 KB. Nothing stored.",
+      ],
+      [
+        "BIG",
+        { kind: "secret", value: `${SECRET}${"x".repeat(33_000)}` },
+        "The value takes more than 32 KB. Nothing stored.",
+      ],
+      [
+        "TEMPLATE",
+        { kind: "setting", value: `{{ ${SECRET} }}` },
+        "A setting can't hold `{{` followed by `}}`. Nothing stored.",
+      ],
+      [
+        "OLD",
+        { kind: "secret", value: SECRET },
+        "That name is already in the environment's own secret in this environment: remove it there first. Nothing stored.",
+      ],
+      // Changing a variable's kind is removing it, then adding it as the other.
+      [
+        "PUSHER_KEY",
+        { kind: "setting", value: "pk" },
+        "That name is already a secret in this environment: remove it there first. Nothing stored.",
+      ],
+      [
+        "API_URL",
+        { kind: "secret", value: SECRET },
+        "That name is already a setting in this environment: remove it there first. Nothing stored.",
+      ],
+    ];
+    for (const [name, body, error] of cases) {
+      const put = await owner("PUT", `${VARIABLE}/${name}`, body);
+      expect(put.status, name).toBe(400);
+      expect(put.body, name).toEqual({ error });
+      expect(put.text).not.toContain(SECRET);
+    }
+    expect(memory.calls.filter((call) => call.startsWith("put"))).toEqual([]);
+    expect(await recorded()).toEqual([]);
+  });
+
+  it("refuses the 101st variable across the three places, but replaces one in its place", async () => {
+    const owner = await signedIn();
+    await owner("PUT", ITEM, {
+      variables: Object.fromEntries(Array.from({ length: 98 }, (_, i) => [`V${i}`, "1"])),
+    });
+    await owner("PUT", `${VARIABLE}/S1`, { kind: "setting", value: "1" });
+    await owner("PUT", `${VARIABLE}/X1`, { kind: "secret", value: SECRET });
+    const over = await owner("PUT", `${VARIABLE}/ONE_MORE`, { kind: "setting", value: "1" });
+    expect(over.status).toBe(400);
+    expect(over.body).toEqual({
+      error: "An environment holds at most 100 variables. Nothing stored.",
+    });
+    const replace = await owner("PUT", `${VARIABLE}/X1`, { kind: "secret", value: "new" });
+    expect(replace.body).toMatchObject({ outcome: "updated" });
+  });
+
+  it("refuses a bad name, a bad body or kind, and an oversized body, before any store", async () => {
+    const owner = await signedIn();
+    for (const name of ["1A", "a-b", "A.B"]) {
+      const put = await owner("PUT", `${VARIABLE}/${name}`, { kind: "setting", value: "1" });
+      expect(put.status, name).toBe(400);
+      expect(put.body.error).toMatch(/^A variable's name is letters/);
+    }
+    for (const body of [
+      `{"kind": "secret", "value": "${SECRET}"`,
+      { kind: "secret" },
+      { kind: "token", value: SECRET },
+      { kind: "secret", value: 1 },
+      { kind: "secret", value: SECRET, extra: true },
+      { variables: { A: SECRET } },
+    ]) {
+      const put = await owner("PUT", `${VARIABLE}/A`, body);
+      expect(put.status).toBe(400);
+      expect(put.body).toEqual({
+        error: 'Give the variable as {"kind": "setting" or "secret", "value": "…"}.',
+      });
+      expect(put.text).not.toContain(SECRET);
+    }
+    const huge = await owner("PUT", `${VARIABLE}/A`, {
+      kind: "secret",
+      value: "x".repeat(VERIFY_ENV_MAX_BODY),
+    });
+    expect(huge.status).toBe(413);
+    const noKind = await owner("DELETE", `${VARIABLE}/A`);
+    expect(noKind.status).toBe(400);
+    expect(noKind.body).toEqual({
+      error: "Say which kind to remove: ?kind=setting or ?kind=secret.",
+    });
+    expect((await owner("DELETE", `${VARIABLE}/A`, undefined, { kind: "legacy" })).status).toBe(
+      400,
+    );
+    expect((await owner("GET", `${VARIABLE}/A`)).status).toBe(404);
+    expect(memory.calls).toEqual([]);
+    expect(await recorded()).toEqual([]);
+  });
+
+  it("removes a setting at once and a secret variable with the recovery window", async () => {
+    const owner = await signedIn();
+    await owner("PUT", `${VARIABLE}/API_URL`, { kind: "setting", value: "https://a" });
+    await owner("PUT", `${VARIABLE}/PUSHER_SECRET`, { kind: "secret", value: SECRET });
+    await db.delete(verifyEnvironmentEvents);
+    const setting = await owner("DELETE", `${VARIABLE}/API_URL`, undefined, { kind: "setting" });
+    expect(setting.status).toBe(200);
+    expect(setting.body).toEqual({
+      repo: "acme/web",
+      environment: "staging",
+      name: "API_URL",
+      kind: "setting",
+      status: "removed",
+    });
+    expect(memory.settingValues.size).toBe(0);
+    const secret = await owner("DELETE", `${VARIABLE}/PUSHER_SECRET`, undefined, {
+      kind: "secret",
+    });
+    expect(secret.body).toEqual({
+      repo: "acme/web",
+      environment: "staging",
+      name: "PUSHER_SECRET",
+      kind: "secret",
+      status: "scheduled",
+      recoveryDays: 7,
+      deletionDate: "2026-12-23T10:00:00.000Z",
+    });
+    expect(memory.calls).toContain("remove secret acme/web staging PUSHER_SECRET 7");
+    expect(await recorded()).toEqual([
+      expect.objectContaining({ action: "remove-setting", names: ["API_URL"] }),
+      expect.objectContaining({ action: "remove-secret", names: ["PUSHER_SECRET"] }),
+    ]);
+    // Again: the earlier schedule applies and nothing is recorded; a name that isn't there is 404.
+    const again = await owner("DELETE", `${VARIABLE}/PUSHER_SECRET`, undefined, { kind: "secret" });
+    expect(again.body).toMatchObject({ status: "already-scheduled" });
+    const missing = await owner("DELETE", `${VARIABLE}/API_URL`, undefined, { kind: "setting" });
+    expect(missing.status).toBe(404);
+    expect(missing.body).toEqual({ error: "acme/web's staging has no setting API_URL" });
+    expect(await recorded()).toHaveLength(2);
+    // Adding it again within the window restores it, with the new value.
+    const restored = await owner("PUT", `${VARIABLE}/PUSHER_SECRET`, {
+      kind: "secret",
+      value: "v2",
+    });
+    expect(restored.body).toMatchObject({ outcome: "restored" });
+  });
+
+  it("refuses those who may not manage the repository's environments", async () => {
+    const member = await signedIn({ ownerOrgs: [] });
+    const put = await member("PUT", `${VARIABLE}/A`, { kind: "secret", value: SECRET });
+    expect(put.status).toBe(403);
+    const del = await member("DELETE", `${VARIABLE}/A`, undefined, { kind: "secret" });
+    expect(del.status).toBe(403);
+    const elsewhere = await signedIn({
+      headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site" },
+    });
+    expect(
+      (await elsewhere("PUT", `${VARIABLE}/A`, { kind: "secret", value: SECRET })).status,
+    ).toBe(403);
+    const owner = await signedIn();
+    const unlisted = await owner("PUT", "/api/verify/environments/acme/api/staging/variables/A", {
+      kind: "setting",
+      value: "1",
+    });
+    expect(unlisted.status).toBe(403);
+    const token = await handleDashboardRequest(
+      deps,
+      request("PUT", `${VARIABLE}/A`, {
+        headers: { [TOKEN_HEADER]: "ghp_token", origin: ORIGIN },
+        body: JSON.stringify({ kind: "secret", value: SECRET }),
+      }),
+    );
+    expect(token.status).toBe(404);
+    deps = baseDeps({ multiTenant: true });
+    expect((await owner("PUT", `${VARIABLE}/A`, { kind: "setting", value: "1" })).status).toBe(404);
+    expect(memory.calls).toEqual([]);
+    expect(await recorded()).toEqual([]);
+  });
+
+  it("answers a store's failure with its error and records nothing", async () => {
+    const owner = await signedIn();
+    memory.fail(new Error("AWS Systems Manager Parameter Store (us-east-1) failed: not allowed."));
+    const put = await owner("PUT", `${VARIABLE}/A`, { kind: "secret", value: SECRET });
+    expect(put.status).toBe(502);
+    expect(put.text).not.toContain(SECRET);
+    const del = await owner("DELETE", `${VARIABLE}/A`, undefined, { kind: "setting" });
+    expect(del.status).toBe(502);
+    expect(await recorded()).toEqual([]);
+  });
+
+  it("leaves the whole-environment routes to the environment's own secret", async () => {
+    const owner = await signedIn();
+    await owner("PUT", ITEM, { variables: { TOKEN: SECRET } });
+    await owner("DELETE", ITEM);
+    expect(memory.calls).toEqual([
+      "put acme/web staging",
+      "list acme/web",
+      "remove acme/web staging 7",
+    ]);
   });
 });
