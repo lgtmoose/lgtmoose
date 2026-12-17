@@ -9,6 +9,59 @@ import { chatListener, KEEP_ALIVE_TIMEOUT_MS, publicHost, REQUEST_TIMEOUT_MS } f
 import { fileSecretReader } from "./secrets.js";
 import { notifyWake } from "./wake.js";
 
+/**
+ * How long the chat service waits before each retry of an export run that throws (NIC-1926):
+ * about 13 minutes in all, then it gives up and logs that it did.
+ */
+export const EXPORT_RETRY_MS: readonly number[] = [5_000, 30_000, 120_000, 600_000];
+
+export interface Retrier {
+  /** Runs `run` now, and again after each delay while it throws. */
+  run: (run: () => Promise<unknown>) => void;
+  /** Drops the retries still waiting, and starts no others. */
+  close: () => void;
+}
+
+/** Retries a run that throws after each of `delays` (NIC-1926). Each failure is logged. */
+export function createRetrier(label: string, delays: readonly number[]): Retrier {
+  const waiting = new Set<NodeJS.Timeout>();
+  let closed = false;
+  const attempt = (run: () => Promise<unknown>, index: number) => {
+    // Through a promise, so a run that throws before it awaits is caught here too.
+    void Promise.resolve()
+      .then(run)
+      .catch((error: unknown) => {
+        const delay = delays[index];
+        if (closed || delay === undefined) {
+          console.error(`coworker: ${label} failed, and won't be tried again`, errorText(error));
+          return;
+        }
+        console.error(`coworker: ${label} failed; trying again`, {
+          inMs: delay,
+          error: errorText(error),
+        });
+        const timer = setTimeout(() => {
+          waiting.delete(timer);
+          attempt(run, index + 1);
+        }, delay);
+        waiting.add(timer);
+      });
+  };
+  return {
+    run: (run) => {
+      if (!closed) attempt(run, 0);
+    },
+    close: () => {
+      closed = true;
+      if (waiting.size > 0) {
+        console.error(`coworker: dropped ${waiting.size} ${label} retries on stop`);
+      }
+      for (const timer of waiting) clearTimeout(timer);
+      waiting.clear();
+    },
+  };
+}
+
 /** Where Docker puts the service's secrets. */
 export const DEFAULT_SECRETS_DIR = "/run/secrets";
 /** The port the chat service listens on inside its container. */
@@ -19,8 +72,11 @@ export const DEFAULT_CHAT_PORT = 8080;
  * from files (`fileSecretReader`), each `*_SECRET_ARN` variable naming a file. A wake-up is a
  * Postgres notification the worker service listens for (`notifyWake`); the turn queue URL the
  * handler passes is ignored. An export or forget request starts here, through the export Lambda's
- * own handler, and runs on while the command is answered. Nothing retries it as the queue does on
- * AWS: one that fails is only logged, and the admin is not told.
+ * own handler, and runs on while the command is answered. A run that throws (its settings or a
+ * secret couldn't be read) is tried again after each of `EXPORT_RETRY_MS`, as the queue would retry
+ * it on AWS (NIC-1926); the handler itself tells the admin when one request fails. A retry still
+ * waiting when the service stops is dropped, and logged. The admin isn't told of a retry, so a
+ * command they run again meanwhile runs beside it.
  */
 export function localChatDeps(
   env: Readonly<Record<string, string | undefined>>,
@@ -53,6 +109,7 @@ export function localChatDeps(
     slackCall: (token) => createSlackCall({ token, timeoutMs: 10_000 }),
     upload: createSlackUpload(20_000),
   });
+  const retries = createRetrier("an export request", EXPORT_RETRY_MS);
   return {
     ...base,
     sendWake: async () => {
@@ -63,14 +120,11 @@ export function localChatDeps(
       await notifyWake(await wakePool);
     },
     sendExport: async (_queueUrl, body) => {
-      void exports({ Records: [{ body }] } as Parameters<typeof exports>[0]).catch(
-        (error: unknown) => {
-          console.error("coworker: an export request failed", errorText(error));
-        },
-      );
+      retries.run(() => exports({ Records: [{ body }] } as Parameters<typeof exports>[0]));
     },
     now: () => new Date(),
     async close() {
+      retries.close();
       await Promise.allSettled(pools.splice(0).map((pool) => pool.end()));
     },
   };
