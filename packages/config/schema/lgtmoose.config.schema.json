@@ -866,6 +866,10 @@
         },
         "sources": [],
         "allowedTools": [],
+        "writes": {
+          "allow": [],
+          "approvalMinutes": 60
+        },
         "linkHosts": [],
         "databaseMaxStorageGiB": 50
       },
@@ -1073,12 +1077,59 @@
         },
         "allowedTools": {
           "default": [],
-          "description": "The tools a turn may call, as `<source>__<tool>`, such as `github__get_issue`. Only read-only tools run, whatever is listed.",
+          "description": "The tools a turn may call, as `<source>__<tool>`, such as `github__get_issue`. Only read-only tools run, whatever is listed, unless `writes` also lists the tool for the asker.",
           "type": "array",
           "items": {
             "type": "string",
             "pattern": "^[a-z]+__[\\w.-]{1,128}$"
           }
+        },
+        "writes": {
+          "default": {
+            "allow": [],
+            "approvalMinutes": 60
+          },
+          "description": "Tools that change something, and who may ask for each (NIC-1890). Each entry in `allow` is `{ tool: \"<source>__<tool>\", people: [Slack user ids] }`; list the tool in `allowedTools` too. Only those people are offered it, and a call of theirs is never sent to the source: the coworker holds it as a pending action, for the asker to approve, which expires after `approvalMinutes` (5 to 1440, 60 by default). Nothing runs a held write yet. The coworker will make the write with its bot account and a team token, which may write where the person can't, so list only people who may make that change themselves. Empty, the default, means writes are off. As JSON, `writes` takes at most 1,024 bytes, since every coworker function gets the whole config in its environment.",
+          "type": "object",
+          "properties": {
+            "allow": {
+              "default": [],
+              "description": "The write tools, each with who may ask for it.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "tool": {
+                    "type": "string",
+                    "pattern": "^[a-z]+__[\\w.-]{1,128}$",
+                    "description": "The write tool, as in allowedTools."
+                  },
+                  "people": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[UW][A-Z0-9]{2,}$"
+                    },
+                    "description": "Slack user ids of the people who may ask for it."
+                  }
+                },
+                "required": [
+                  "tool",
+                  "people"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "approvalMinutes": {
+              "default": 60,
+              "description": "How long a held write waits for its approval, in minutes.",
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 1440
+            }
+          },
+          "additionalProperties": false
         },
         "linkHosts": {
           "default": [],

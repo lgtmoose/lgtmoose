@@ -16,7 +16,7 @@ It reads these before it checks whether an admin turned it on in the channel. So
 
 It reuses a profile it read for up to a minute, only in memory while the worker runs, and never stores it in its database.
 
-The question and its thread go to the model provider for that turn (`coworker.model.provider`: Anthropic's API or Amazon Bedrock), under that provider's terms. A tool the model calls gets the arguments the model gives it. The coworker's own database and logs never hold the text.
+The question and its thread go to the model provider for that turn (`coworker.model.provider`: Anthropic's API or Amazon Bedrock), under that provider's terms. A tool the model calls gets the arguments the model gives it. The coworker's own database and logs never hold the text. A write it holds for approval keeps the arguments the model gave, which can quote it (`coworker.writes`).
 
 ## The notice
 
@@ -38,6 +38,7 @@ In its database:
 | Channel switches   | Who turned the coworker on in a channel, and who paused it everywhere                            | While it is on in that channel, and while it is paused                                                                        |
 | Privacy notices    | Their Slack user and workspace ids, and when the notice was claimed for them, just before the DM | While the database exists, so the notice goes out once                                                                        |
 | Source sign-ins    | For each custom source they connected, its tokens, encrypted with the grant key                  | Until they run `/coworker disconnect`, their people-list entry is removed, or Slack deactivates the account that connected it |
+| Held writes        | A write tool call they asked for, held for their approval: the tool, its arguments, their ids    | `coworker.auditRetentionDays` after the approval would expire                                                                 |
 
 A daily job deletes and blanks rows as they age.
 
@@ -55,15 +56,17 @@ An admin (`coworker.admins`) answers a person's request with two commands. Slack
   - the spend rows that name them;
   - the channels they turned the coworker on in, and a pause they made;
   - when their privacy notice was sent;
-  - the custom sources they connected, and when each sign-in was last stored. Never the tokens.
+  - the custom sources they connected, and when each sign-in was last stored. Never the tokens;
+  - the writes held for their approval, with the arguments the model gave.
 - **`/coworker forget @person`** first says what it deletes. Run it again as `/coworker forget @person confirm` to go ahead. In one transaction it:
   - removes them from the people list, so the coworker stops answering them until an admin adds them again;
   - deletes their tool calls from the audit log;
   - blanks their user id on spend rows (the cost and channel stay in the totals);
   - deletes the record of their privacy notice;
-  - deletes their sign-ins to custom sources. The sources aren't told, so the coworker may still be listed in each source's own settings, where the person can remove it.
+  - deletes their sign-ins to custom sources. The sources aren't told, so the coworker may still be listed in each source's own settings, where the person can remove it;
+  - deletes the writes held for their approval.
 
-  The admin gets a DM saying what changed. Afterwards, for a person Slack shows with a confirmed email, an export finds nothing left about them, except channel switches and a pause they made as an admin, which record that admin action while it stands.
+  The admin gets a DM saying what changed. Afterwards, for a person Slack shows with a confirmed email, an export finds nothing left about them, except their words quoted in a write someone else asked for (below), and channel switches and a pause they made as an admin, which record that admin action while it stands.
 
 Both find a person's people-list entry by the confirmed email Slack shows for them now. Their tool calls are found by that entry's id, and by the person ids in their user id's run records, which the daily prune deletes once the turn's token has expired. So for someone whose Slack account no longer shows a confirmed email, neither command finds their entry, and they find the tool calls under it, or under an earlier entry, only through run records the daily prune hasn't deleted yet; an admin removes the entry on the admin page, and the audit log's retention deletes the calls left. Forget's summary says when it couldn't check the people list; for someone with no confirmed email, it also says it could find tool calls under their entry, or an earlier one, only through run records the prune hasn't deleted (NIC-1763). It also says when it found no entry under the email Slack shows now. For a user id Slack doesn't know at all (`users.info` answers `user_not_found`), an export sends nothing and says so, while a forget still deletes the rows kept under the user id, as for someone with no confirmed email, and says it couldn't check the people list. When nothing is kept under the id, it says nothing changed and asks the admin to check the id (NIC-1741). When `users.info` answers `user_not_visible`, which Slack documents for a user it won't show the app, as it may for a Slack Connect user whose organization disconnected, a forget also deletes the rows kept under the user id (NIC-1762) and says Slack won't show the coworker the user, not that it doesn't know the id (NIC-1805); when nothing is kept under the id, it says nothing changed, without asking the admin to check the id. An export then sends nothing and says Slack won't show the user (NIC-1805).
 
@@ -74,6 +77,7 @@ Not covered:
 - run records and turn jobs, which hold only Slack ids and expire within a day and a week;
 - the export queue and the logs, which hold only Slack ids and expire within an hour and after the log retention (above); these commands add log lines with the person's user id;
 - a turn of theirs that is running during a forget, which can still write its own rows;
+- their words quoted in a write someone else asked for: a held write's arguments can quote anyone in the thread, and it is kept and found under the asker alone, until `coworker.auditRetentionDays` after its approval would expire;
 - an export's notice that it read nothing, for a user Slack doesn't know or won't show the coworker, when the post fails: the coworker logs that and sends the admin nothing else (NIC-1841);
 - backups, which keep deleted rows for up to about 8 days, and the copies a restore keeps (below);
 - what Slack and the model provider keep.

@@ -40,6 +40,22 @@ export interface PersonRecord {
    * last stored, by connecting or a refresh. Never the tokens.
    */
   readonly sourceSignIns: readonly { readonly source: string; readonly updatedAt: string }[];
+  /**
+   * The write tool calls the gateway held for their approval (NIC-1890), with the arguments the
+   * model gave, which are kept until the action is pruned.
+   */
+  readonly pendingActions: readonly {
+    readonly id: string;
+    readonly tool: string;
+    readonly args: unknown;
+    readonly state: string;
+    readonly approvers: readonly string[];
+    readonly revision: number;
+    readonly createdAt: string;
+    readonly expiresAt: string;
+    readonly decidedBy: string | null;
+    readonly decidedAt: string | null;
+  }[];
 }
 
 /** What `/coworker forget` changed (NIC-1698). */
@@ -52,6 +68,8 @@ export interface ForgetResult {
   readonly privacyNoticeDeleted: boolean;
   /** Their sign-ins to custom sources deleted here (NIC-1871). The sources aren't told. */
   readonly sourceSignInsDeleted: number;
+  /** Their held write calls deleted (NIC-1890). */
+  readonly pendingActionsDeleted: number;
 }
 
 export interface PersonData {
@@ -62,14 +80,17 @@ export interface PersonData {
   collect(userId: string, email: string | undefined): Promise<PersonRecord>;
   /**
    * Deletes what `collect` finds, in one transaction: their people-list entry, their tool calls,
-   * their privacy notice row and their sign-ins to custom sources, and blanks the user id on their
-   * spend rows. Channel switches and
+   * their privacy notice row, their sign-ins to custom sources and their held writes, and blanks
+   * the user id on their spend rows. Channel switches and
    * the pause, which record an admin's action, stay.
    */
   forget(userId: string, email: string | undefined): Promise<ForgetResult>;
 }
 
 type Query = Pick<pg.Pool | pg.PoolClient, "query">;
+
+/** A person's held writes: by any of their person ids ($1), or the Slack account that asked ($2). */
+const PENDING_ACTIONS_OF = "(person_id = any($1::text[]) or (platform = 'slack' and user_id = $2))";
 
 /**
  * A person's data on Postgres (NIC-1698), by their Slack user id: a deployment serves one Slack
@@ -87,7 +108,7 @@ export function createPersonData(pool: pg.Pool): PersonData {
     async collect(userId, email) {
       const person = await personRow(pool, email);
       const ids = await personIds(pool, userId, person?.id);
-      const [calls, spend, channels, pause, notice, signIns] = await Promise.all([
+      const [calls, spend, channels, pause, notice, signIns, actions] = await Promise.all([
         pool.query<{
           at: Date;
           tool: string;
@@ -129,6 +150,25 @@ export function createPersonData(pool: pg.Pool): PersonData {
            order by source, person_id`,
           [ids, userId],
         ),
+        pool.query<{
+          id: string;
+          tool: string;
+          args: unknown;
+          state: string;
+          approvers: string[];
+          revision: number;
+          created_at: Date;
+          expires_at: Date;
+          decided_by: string | null;
+          decided_at: Date | null;
+        }>(
+          `select id, tool, args, state, approvers, revision, created_at, expires_at, decided_by,
+             decided_at
+           from coworker_pending_actions
+           where ${PENDING_ACTIONS_OF}
+           order by created_at, id`,
+          [ids, userId],
+        ),
       ]);
       const paused = pause.rows[0];
       const claimed = notice.rows[0];
@@ -160,6 +200,18 @@ export function createPersonData(pool: pg.Pool): PersonData {
           source: row.source,
           updatedAt: row.updated_at.toISOString(),
         })),
+        pendingActions: actions.rows.map((row) => ({
+          id: row.id,
+          tool: row.tool,
+          args: row.args,
+          state: row.state,
+          approvers: row.approvers,
+          revision: row.revision,
+          createdAt: row.created_at.toISOString(),
+          expiresAt: row.expires_at.toISOString(),
+          decidedBy: row.decided_by,
+          decidedAt: row.decided_at?.toISOString() ?? null,
+        })),
       };
     },
 
@@ -188,6 +240,10 @@ export function createPersonData(pool: pg.Pool): PersonData {
           "delete from coworker_source_grants where person_id::text = any($1::text[]) or slack_user_id = $2",
           [ids, userId],
         );
+        const actions = await client.query(
+          `delete from coworker_pending_actions where ${PENDING_ACTIONS_OF}`,
+          [ids, userId],
+        );
         const removed =
           person === undefined
             ? undefined
@@ -199,6 +255,7 @@ export function createPersonData(pool: pg.Pool): PersonData {
           spendRowsBlanked: spend.rowCount ?? 0,
           privacyNoticeDeleted: notice.rowCount === 1,
           sourceSignInsDeleted: signIns.rowCount ?? 0,
+          pendingActionsDeleted: actions.rowCount ?? 0,
         };
       } catch (error) {
         await client.query("rollback").catch(() => undefined);

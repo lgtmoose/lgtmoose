@@ -39,6 +39,13 @@ describe("readWorkerSettings", () => {
       { name: "github", url: new URL("https://mcp.example.com/github"), token: "ghp-1" },
     ]);
     expect(settings.allowedTools).toEqual(["github__get_issue"]);
+    // Writes are off unless the config lists them (NIC-1890).
+    expect(settings.writes).toEqual({ allow: [], approvalMinutes: 60 });
+    const writes = {
+      allow: [{ tool: "github__get_issue", people: ["U0ANA"] }],
+      approvalMinutes: 30,
+    };
+    expect(read({ ...config, writes }).writes).toEqual(writes);
     expect(settings.monthlyCapUsd).toBe(100);
     expect(settings.alertChannel).toBeUndefined();
     expect(settings.caps).toEqual({

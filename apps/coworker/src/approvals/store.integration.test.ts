@@ -1,0 +1,187 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import type { Principal, RunToken, ToolDescriptor } from "../contracts/index.js";
+import {
+  createAuditLog,
+  createGateway,
+  createRunStore,
+  type ToolSource,
+} from "../gateway/index.js";
+import { createDecide } from "../policy/index.js";
+import { runMigrations } from "../queue/index.js";
+import { dropTestDatabase } from "../testing/database.js";
+import { createPendingActionStore, prunePendingActions, type HoldRequest } from "./store.js";
+import { summarizeCall } from "./summary.js";
+
+/** Runs the held writes' store against a real Postgres, as the queue's integration test does. */
+const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
+if (adminUrl === undefined && process.env.CI === "true") {
+  throw new Error("LGTMOOSE_TEST_DATABASE_URL must be set in CI");
+}
+
+const ana: Principal = {
+  personId: "p-ana",
+  chat: { platform: "slack", workspaceId: "T1", userId: "U0ANA" },
+};
+const NOW = new Date("2030-01-02T03:04:05.678Z");
+
+function request(runId: string, args: Record<string, unknown>): HoldRequest {
+  return {
+    runId,
+    principal: ana,
+    tool: "linear__save_issue",
+    args,
+    summary: summarizeCall("linear__save_issue", args),
+    approvers: ["p-ana"],
+    createdAt: NOW,
+    expiresAt: new Date(NOW.getTime() + 3_600_000),
+  };
+}
+
+describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", () => {
+  const database = `coworker_test_${randomBytes(4).toString("hex")}`;
+  let pool: pg.Pool;
+
+  beforeAll(async () => {
+    const admin = new pg.Client({ connectionString: adminUrl });
+    await admin.connect();
+    await admin.query(`create database ${database}`);
+    await admin.end();
+    const url = new URL(adminUrl ?? "");
+    url.pathname = `/${database}`;
+    await runMigrations({ connectionString: url.toString() });
+    pool = new pg.Pool({ connectionString: url.toString() });
+  });
+
+  beforeEach(async () => {
+    await pool.query("truncate coworker_pending_actions, coworker_runs, coworker_tool_audit");
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    await dropTestDatabase(adminUrl ?? "", database);
+  });
+
+  it("stores a pending action and reads it back as held", async () => {
+    const store = createPendingActionStore(pool);
+    const runId = randomUUID();
+    const action = await store.hold(request(runId, { title: "Fix login", priority: 2 }));
+    expect(action).toEqual({
+      id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      runId,
+      principal: ana,
+      tool: "linear__save_issue",
+      args: { title: "Fix login", priority: 2 },
+      summary: summarizeCall("linear__save_issue", { title: "Fix login", priority: 2 }),
+      revision: 1,
+      approvers: ["p-ana"],
+      state: "pending",
+      createdAt: NOW.toISOString(),
+      expiresAt: "2030-01-02T04:04:05.678Z",
+    });
+    const { rows } = await pool.query<{ args_key: string }>(
+      "select args_key from coworker_pending_actions",
+    );
+    expect(rows).toEqual([{ args_key: '{"priority":2,"title":"Fix login"}' }]);
+  });
+
+  it("returns the action already held for equal arguments in one run, even when calls race", async () => {
+    const store = createPendingActionStore(pool);
+    const runId = randomUUID();
+    const first = await store.hold(request(runId, { title: "Fix login", team: { key: "ENG" } }));
+    const raced = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        store.hold(request(runId, { team: { key: "ENG" }, title: "Fix login" })),
+      ),
+    );
+    expect(raced.map((action) => action.id)).toEqual(Array(5).fill(first.id));
+    // Other arguments, or another run, hold another action.
+    const other = await store.hold(request(runId, { title: "Fix logout" }));
+    const elsewhere = await store.hold(request(randomUUID(), { title: "Fix login" }));
+    expect(new Set([first.id, other.id, elsewhere.id]).size).toBe(3);
+    const { rows } = await pool.query("select id from coworker_pending_actions");
+    expect(rows).toHaveLength(3);
+  });
+
+  it("holds a call with long arguments", async () => {
+    const store = createPendingActionStore(pool);
+    const runId = randomUUID();
+    const long = { body: "x".repeat(100_000) };
+    const first = await store.hold(request(runId, long));
+    expect((await store.hold(request(runId, long))).id).toBe(first.id);
+  });
+
+  it("fails on arguments Postgres can't store, holding nothing", async () => {
+    const store = createPendingActionStore(pool);
+    await expect(store.hold(request(randomUUID(), { title: "a\u0000b" }))).rejects.toThrow();
+    const { rows } = await pool.query("select id from coworker_pending_actions");
+    expect(rows).toEqual([]);
+  });
+
+  it("holds a gateway write with no argument value in the audit log, and sends nothing", async () => {
+    const sent: unknown[] = [];
+    const tool: ToolDescriptor = {
+      name: "save_issue",
+      description: "",
+      inputSchema: { type: "object" },
+      readOnly: false,
+    };
+    const linear: ToolSource = {
+      name: "linear",
+      listTools: async () => [tool],
+      call: async (_principal, _name, args) => {
+        sent.push(args);
+        return {};
+      },
+      label: () => [],
+    };
+    const runs = createRunStore(pool, { allowedTools: ["linear__save_issue"] });
+    const token: RunToken = await runs.issue(ana, new Date(Date.now() + 60_000));
+    const gateway = createGateway({
+      sources: [linear],
+      runs,
+      audit: createAuditLog(pool),
+      excluded: [],
+      writes: {
+        allow: [{ tool: "linear__save_issue", people: ["U0ANA"] }],
+        decide: createDecide({ linkHosts: [] }),
+        actions: createPendingActionStore(pool),
+        approvalMinutes: 60,
+      },
+    });
+    const call = { name: "linear__save_issue", args: { title: "secret-title-value" } };
+    const first = await gateway.call(token, call);
+    const again = await gateway.call(token, call);
+    expect(first).toMatchObject({ ok: false, error: { code: "held-for-approval" } });
+    expect(again).toEqual(first);
+    expect(sent).toEqual([]);
+    const audit = await pool.query("select * from coworker_tool_audit");
+    expect(audit.rows.map((row: { outcome: string }) => row.outcome)).toEqual([
+      "held-for-approval",
+      "held-for-approval",
+    ]);
+    expect(JSON.stringify(audit.rows)).not.toContain("secret-title-value");
+  });
+
+  it("prunes actions that expired more than the retention ago, and keeps the rest", async () => {
+    const store = createPendingActionStore(pool);
+    const runId = randomUUID();
+    const old = await store.hold({
+      ...request(runId, { title: "old" }),
+      expiresAt: new Date(NOW.getTime() - 31 * 86_400_000),
+    });
+    const recent = await store.hold({
+      ...request(runId, { title: "recent" }),
+      expiresAt: new Date(NOW.getTime() - 29 * 86_400_000),
+    });
+    expect(await prunePendingActions(pool, { now: NOW, retentionDays: 30, batchSize: 1 })).toBe(1);
+    const { rows } = await pool.query<{ id: string }>("select id from coworker_pending_actions");
+    expect(rows.map((row) => row.id)).toEqual([recent.id]);
+    expect(rows.map((row) => row.id)).not.toContain(old.id);
+    await expect(prunePendingActions(pool, { now: NOW, retentionDays: 0 })).rejects.toThrow(
+      RangeError,
+    );
+  });
+});

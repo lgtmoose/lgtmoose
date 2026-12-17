@@ -81,6 +81,15 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
         [person.id, source, userId],
       );
     }
+    // A write held for their approval (NIC-1890), under their person id and Slack account.
+    await pool.query(
+      `insert into coworker_pending_actions (id, run_id, person_id, platform, workspace_id, user_id,
+         tool, args, args_key, summary, approvers, state, expires_at)
+       values (gen_random_uuid(), $1, $2, 'slack', 'T1', $3, 'linear__save_issue',
+         '{"title":"Fix login"}', '{"title":"Fix login"}', '{}', $4, 'pending',
+         now() + interval '1 hour')`,
+      [run, person.id, userId, [person.id]],
+    );
     return person;
   }
 
@@ -109,6 +118,20 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       { source: "wiki", updatedAt: expect.any(String) },
     ]);
     expect(JSON.stringify(before)).not.toContain("sealed");
+    expect(before.pendingActions).toEqual([
+      {
+        id: expect.any(String),
+        tool: "linear__save_issue",
+        args: { title: "Fix login" },
+        state: "pending",
+        approvers: [ana.id],
+        revision: 1,
+        createdAt: expect.any(String),
+        expiresAt: expect.any(String),
+        decidedBy: null,
+        decidedAt: null,
+      },
+    ]);
 
     // Without an email, the people-list entry isn't found, but the rest is.
     const noEmail = await data.collect("U0ANA", undefined);
@@ -121,6 +144,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       spendRowsBlanked: 1,
       privacyNoticeDeleted: true,
       sourceSignInsDeleted: 2,
+      pendingActionsDeleted: 1,
     });
     const after = await data.collect("U0ANA", "ana@example.com");
     expect(after).toEqual({
@@ -132,6 +156,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       pause: null,
       privacyNotice: null,
       sourceSignIns: [],
+      pendingActions: [],
     });
     // The cost stays in the totals, with no user id.
     const spend = await pool.query("select user_id, cost_usd from coworker_spend order by id");
@@ -146,6 +171,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     expect(ben.toolCalls).toHaveLength(3);
     expect(ben.privacyNotice).not.toBeNull();
     expect(ben.sourceSignIns).toHaveLength(2);
+    expect(ben.pendingActions).toHaveLength(1);
 
     // A second forget finds nothing to change.
     await expect(data.forget("U0ANA", "ana@example.com")).resolves.toEqual({
@@ -154,6 +180,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
       sourceSignInsDeleted: 0,
+      pendingActionsDeleted: 0,
     });
   });
 
@@ -182,6 +209,21 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       sourceSignInsDeleted: 1,
     });
     expect((await data.collect("U0EVE", "eve@example.com")).sourceSignIns).toEqual([]);
+  });
+
+  it("exports and forgets the writes a Slack account asked for, under any person id (NIC-1890)", async () => {
+    const data = createPersonData(pool);
+    await pool.query(
+      `insert into coworker_pending_actions (id, run_id, person_id, platform, workspace_id, user_id,
+         tool, args, args_key, summary, approvers, state, expires_at)
+       values (gen_random_uuid(), gen_random_uuid(), 'p-gone', 'slack', 'T1', 'U0FAY',
+         'linear__save_issue', '{}', '{}', '{}', '{p-gone}', 'pending', now())`,
+    );
+    expect((await data.collect("U0FAY", undefined)).pendingActions).toHaveLength(1);
+    await expect(data.forget("U0FAY", undefined)).resolves.toMatchObject({
+      pendingActionsDeleted: 1,
+    });
+    expect((await data.collect("U0FAY", undefined)).pendingActions).toEqual([]);
   });
 
   it("lists an admin's channel switches and pause, which forget leaves", async () => {
@@ -219,5 +261,6 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     expect(record.spend).toHaveLength(1);
     expect(record.privacyNotice).not.toBeNull();
     expect(record.sourceSignIns).toHaveLength(2);
+    expect(record.pendingActions).toHaveLength(1);
   });
 });
