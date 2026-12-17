@@ -7,7 +7,7 @@
  * secret; settings are public values, listed with their values.
  */
 export { DotEnvError, parseDotEnv } from "./dotenv.js";
-export { CLI_CREDENTIALS_HINT } from "./aws-errors.js";
+export { CLI_CREDENTIALS_HINT, isScheduledForDeletion } from "./aws-errors.js";
 export {
   VERIFY_RECOVERY_DAYS,
   awsVerifyEnvStore,

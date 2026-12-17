@@ -1563,7 +1563,7 @@ describe("verify runs in the stacks", () => {
       const reading = statementsIn(templates).filter(
         ({ id, statement }) =>
           id.startsWith("VerifyWorkflowControlPolicy") &&
-          JSON.stringify(statement.Resource ?? null).includes("lgtmoose/verify"),
+          JSON.stringify(statement.Resource ?? null).includes(":secret:lgtmoose/verify"),
       );
       expect(reading).toHaveLength(1);
       const [{ statement } = { statement: undefined }] = reading;
@@ -1576,6 +1576,22 @@ describe("verify runs in the stacks", () => {
       );
       const policy = templates["Lgtmoose-Workflow"]?.Resources[reading[0]?.id ?? ""];
       expect(JSON.stringify(policy?.Properties?.Roles)).toContain("ControlTaskTaskRole");
+      // The same policy reads the environments' settings (NIC-1910), under the verify prefix in
+      // SSM only, and lists secrets to find secret variables by name, never reading a value.
+      const control = statementsIn(templates)
+        .filter(({ id }) => id === reading[0]?.id)
+        .map(({ statement }) => statement);
+      const settings = control.filter((s) => JSON.stringify(s.Action).includes("ssm:"));
+      expect(settings).toHaveLength(1);
+      expect(settings[0]).toMatchObject({ Action: "ssm:GetParametersByPath", Effect: "Allow" });
+      expect(JSON.stringify(settings[0]?.Resource)).toMatch(
+        new RegExp(`:ssm:[a-z0-9-]+:${ACCOUNT}:parameter/lgtmoose/verify/\\*"\\]\\]\\}$`),
+      );
+      expect(control).toContainEqual({
+        Action: "secretsmanager:ListSecrets",
+        Effect: "Allow",
+        Resource: "*",
+      });
     },
   );
 

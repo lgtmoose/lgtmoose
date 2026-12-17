@@ -684,6 +684,13 @@ export interface ControlDeps {
    */
   readVerifyEnvironment?: (secretName: string) => Promise<string>;
   /**
+   * A verify environment's settings, with their values, and its secret variables' names
+   * (NIC-1910), which prepare reads with `readVerifyEnvironment` by their own secrets' names and
+   * merges with the environment's own secret. Left out, prepare reads only the environment's own
+   * secret.
+   */
+  verifyVariables?: VerifyVariableSources;
+  /**
    * A verify environment's sign-in variables' names (`VERIFY_LOGIN_*`, NIC-1874), never their
    * values: the verification planner is told them. Left out, it's told none.
    */
@@ -790,4 +797,12 @@ export interface ChecksWaitStore {
    * request, so the dispatcher asks here and runs each match. Empty when nothing waits.
    */
   byHead(repo: string, sha: string): Promise<readonly number[]>;
+}
+
+/** Where prepare finds a verify environment's settings and secret variables (NIC-1910). */
+export interface VerifyVariableSources {
+  /** The environment's settings: public values. */
+  settings(repo: string, environment: string): Promise<{ name: string; value: string }[]>;
+  /** The environment's secret variables' names, never their values. */
+  secretNames(repo: string, environment: string): Promise<string[]>;
 }
