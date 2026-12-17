@@ -1,0 +1,15 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/docs/configuration.md",
+        "$TURBO_ROOT$/docs/upgrading.md",
+        "$TURBO_ROOT$/docs/verify.md",
+        "$TURBO_ROOT$/.changeset/personal-providers.md"
+      ]
+    }
+  }
+}

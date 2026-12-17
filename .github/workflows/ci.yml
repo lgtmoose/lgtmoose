@@ -16,8 +16,11 @@ concurrency:
 # take a few seconds share one job, since GitHub bills every job as at least a minute. Every job
 # replays unchanged turbo tasks from the shared remote cache.
 #
-# On pull requests, turbo runs only the packages the PR changes and the packages that depend on
-# them (`--affected`, compared with the base branch, so those jobs check out full history).
+# On pull requests, turbo runs only the tasks whose inputs the PR changes and the tasks that depend
+# on them (`--affected`, compared with the base branch, so those jobs check out full history).
+# turbo.json's `affectedUsingTaskInputs` makes `--affected` go by each task's `inputs`, so a test
+# that reads a file outside its package, such as docs/configuration.md, lists that file in its
+# package's turbo.json and runs when only that file changes.
 # The checkout has `origin/main` but no local `main`, which is turbo's default base, so
 # TURBO_SCM_BASE and TURBO_SCM_HEAD name the PR's base and head commits instead.
 # Changing turbo.json or a file in its globalDependencies (the root package.json, tsconfig, .nvmrc,
