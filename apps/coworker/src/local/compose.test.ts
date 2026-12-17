@@ -26,6 +26,7 @@ interface Service {
   cap_drop?: string[];
   stop_grace_period?: string;
   depends_on?: Record<string, { condition: string }>;
+  volumes?: unknown[];
 }
 interface Compose {
   services: Record<string, Service>;
@@ -102,6 +103,34 @@ describe("the coworker's compose file (NIC-1929)", () => {
     const minutes = /^\$\{COWORKER_STOP_GRACE_PERIOD:-(\d+)m\}$/.exec(grace)?.[1];
     const defaultTurnMs = coworkerSchema.parse({}).caps.maxSeconds * 1000;
     expect(Number(minutes) * 60_000).toBeGreaterThanOrEqual(defaultTurnMs + FINISH_MS);
+  });
+
+  it("mounts the config read-only, and never makes a directory where it is missing", () => {
+    for (const name of ["chat", "worker"]) {
+      expect(service(name).volumes, name).toEqual([
+        {
+          type: "bind",
+          source: "./coworker.config.json",
+          target: "/config/coworker.config.json",
+          read_only: true,
+          bind: { create_host_path: false },
+        },
+      ]);
+      expect(service(name).environment?.COWORKER_CONFIG_FILE).toBe("/config/coworker.config.json");
+    }
+  });
+
+  it("keeps the operator's secrets, config and settings out of the image's build", () => {
+    const ignored = readFileSync(new URL("../../../../.dockerignore", import.meta.url), "utf8")
+      .split("\n")
+      .map((line) => line.trim());
+    for (const path of ["secrets", "coworker.config.json", ".env"]) {
+      expect(ignored).toContain(`deploy/coworker/${path}`);
+    }
+  });
+
+  it("checks Postgres over TCP, as the services reach it", () => {
+    expect(JSON.stringify(compose.services.postgres)).toContain("pg_isready -h 127.0.0.1");
   });
 
   it("starts the chat service once the worker has started, which applies the migrations", () => {

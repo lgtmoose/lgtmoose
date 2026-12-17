@@ -1,8 +1,9 @@
 # The coworker on one host with docker compose (NIC-1929), outside AWS.
 #
-#   mkdir -p secrets && chmod 755 secrets     # then add the secret files listed below
+#   cp .env.example .env                                   # then fill it in
 #   cp coworker.config.example.json coworker.config.json   # then fill it in
-#   COWORKER_PUBLIC_HOST=coworker.example.com docker compose up -d --build
+#   mkdir -p secrets && chmod 755 secrets                  # then add the secret files below
+#   docker compose up -d --build
 #
 # Put an HTTPS proxy (Caddy, nginx) in front of 127.0.0.1:${COWORKER_HTTP_PORT:-8080}, for the
 # host Slack reaches the coworker on. The chat service never serves TLS itself.
@@ -46,8 +47,14 @@ x-coworker: &coworker
     - coworker-db
     - coworker-chat
     - coworker-grant-key
+  # create_host_path off: a missing config is an error, not a directory Docker makes for it.
   volumes:
-    - ./coworker.config.json:/config/coworker.config.json:ro
+    - type: bind
+      source: ./coworker.config.json
+      target: /config/coworker.config.json
+      read_only: true
+      bind:
+        create_host_path: false
   networks: [db, internet]
 
 x-coworker-env: &coworker-env
@@ -75,7 +82,8 @@ services:
       - postgres:/var/lib/postgresql
     networks: [db]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U coworker -d coworker"]
+      # Over TCP: on first start the image's setup server answers on the socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U coworker -d coworker"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -87,7 +95,7 @@ services:
     command: ["node", "/app/dist/local/start-chat.js"]
     environment:
       <<: *coworker-env
-      COWORKER_PUBLIC_HOST: ${COWORKER_PUBLIC_HOST:?set COWORKER_PUBLIC_HOST to the host Slack reaches the coworker on}
+      COWORKER_PUBLIC_HOST: ${COWORKER_PUBLIC_HOST:?set COWORKER_PUBLIC_HOST in .env to the host Slack reaches the coworker on}
       COWORKER_PORT: "8080"
       # The chat handler names queues that Compose doesn't have: a turn wakes the worker by a
       # Postgres notification, and an export runs in the chat process.
