@@ -44,6 +44,32 @@ describe("dedupeKeys", () => {
   });
 });
 
+describe("a turn that continues after an approval (NIC-1893)", () => {
+  const actionId = "0b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e";
+
+  it("is keyed on its action, so it isn't the first turn's repeat and runs once per action", () => {
+    const first = dedupeKeys(turn("m1", 1), "e1");
+    const continued = dedupeKeys(turn("m1", 9, { actionId } as Partial<TurnJob>), "click-1");
+    const again = dedupeKeys(turn("m1", 10, { actionId } as Partial<TurnJob>), "click-2");
+    expect(continued[1]).not.toBe(first[1]);
+    expect(again[1]).toBe(continued[1]);
+    const other = dedupeKeys(
+      turn("m1", 9, { actionId: "1b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e" } as Partial<TurnJob>),
+      "click-3",
+    );
+    expect(other[1]).not.toBe(continued[1]);
+  });
+
+  it("takes its thread's place as a turn: a newer message supersedes it", () => {
+    const continued = turn("m1", 9, { actionId } as Partial<TurnJob>);
+    expect(plan([q("c", continued)], [], limits)).toEqual([{ kind: "start", id: "c" }]);
+    expect(plan([q("c", continued), q("n", turn("m2", 10))], [], limits)).toEqual([
+      { kind: "drop", id: "c", reason: "superseded" },
+      { kind: "start", id: "n" },
+    ]);
+  });
+});
+
 describe("dedupe and plan together", () => {
   it("lets the asker stop a turn after someone else's stop was dropped", () => {
     const seen = new Set<string>();
