@@ -343,11 +343,11 @@ export function forgetText(
     result.sourceSignInsDeleted > 0 ||
     result.pendingActionsDeleted > 0;
   if (lookup === "not-visible" && !matched) {
-    return `Slack won't show me the user ${subject}, and I found no tool calls, spend rows, privacy notice or source sign-ins under the id, so nothing changed: they may never have used me, or an earlier forget deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches or a pause: if this id made any, they still name it.`;
+    return `Slack won't show me the user ${subject}, and I found no tool calls, spend rows, privacy notice or source sign-ins under the id, so nothing changed: they may never have used me, or an earlier forget deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches, a pause or writes turned off: if this id made any, they still name it.`;
   }
   if (lookup === "unknown") {
     if (!matched) {
-      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows, privacy notice or source sign-ins under it, so nothing changed: check the id, or an earlier forget already deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches or a pause: if this id made any, they still name it.`;
+      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows, privacy notice or source sign-ins under it, so nothing changed: check the id, or an earlier forget already deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches, a pause or writes turned off: if this id made any, they still name it.`;
     }
   }
   return [
@@ -370,8 +370,8 @@ export function forgetText(
       ? [`• deleted ${plural(result.pendingActionsDeleted, "write")} held for their approval.`]
       : []),
     byIdAlone
-      ? "If this id turned me on in channels or paused me, those records still name it."
-      : "Channels they turned me on in, and a pause they made, still name them.",
+      ? "If this id turned me on in channels, paused me or turned writes off, those records still name it."
+      : "Channels they turned me on in, a pause they made and writes they turned off still name them.",
     "Backups can keep the old rows for up to about 8 days, and a database restore can keep copies longer (see “What the coworker keeps” in the LGTMoose docs).",
   ].join("\n");
 }

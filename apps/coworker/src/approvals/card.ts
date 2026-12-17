@@ -82,6 +82,7 @@ const FAILURE_TEXT: Record<ActionFailure, string> = {
     "It stopped while it ran, so I can't tell whether the change was made. It won't run again: check before you ask again.",
   "not-allowed": "The write rule no longer lets you make this change, so nothing was sent.",
   paused: "The coworker was paused, so nothing was sent.",
+  "writes-off": "An admin turned writes off, so nothing was sent.",
   "check-failed": "I couldn't check the write rule again, so nothing was sent. You can ask again.",
   "no-write-token": "Its source has no write access set up, so nothing was sent.",
   "source-failed":

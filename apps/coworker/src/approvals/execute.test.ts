@@ -55,6 +55,7 @@ function setup(
     resolve: async (account) => resolved(account),
     admitted: async () => true,
     paused: async () => false,
+    writesOff: async () => false,
     writers: new Map([["linear", async () => connection]]),
     log: (message, detail) => logs.push({ message, detail }),
     ...overrides,
@@ -79,6 +80,11 @@ describe("running an approved action (NIC-1898)", () => {
   describe("checks the write rule again, and sends nothing when it no longer holds", () => {
     const cases: [string, Partial<ActionRunnerDeps>, string][] = [
       ["the kill switch is on", { paused: async () => true }, "paused"],
+      [
+        "an admin turned writes off for its source (NIC-1900)",
+        { writesOff: async (source) => source === "linear" },
+        "writes-off",
+      ],
       ["the asker was taken off writes.allow", { allow: [] }, "not-allowed"],
       [
         "writes.allow lists someone else for the tool",
@@ -122,6 +128,19 @@ describe("running an approved action (NIC-1898)", () => {
         expect(sent).toEqual([]);
       });
     }
+  });
+
+  it("runs while writes are off only for another source (NIC-1900)", async () => {
+    const asked: string[] = [];
+    const { deps, sent } = setup({
+      writesOff: async (source) => {
+        asked.push(source);
+        return source === "github";
+      },
+    });
+    expect(await runApprovedAction(action, deps)).toEqual({ state: "done" });
+    expect(asked).toEqual(["linear"]);
+    expect(sent).toHaveLength(1);
   });
 
   it("refuses an excluded tool, a non-Slack asker, a tool name with no source, and an action not approved", async () => {

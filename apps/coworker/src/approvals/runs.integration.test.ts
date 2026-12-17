@@ -210,6 +210,7 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
         resolve: async (account) => ({ ok: true, principal: { personId: "p-ana", chat: account } }),
         admitted: async () => true,
         paused: async () => false,
+        writesOff: async () => false,
         writers: new Map([["linear", async () => connection]]),
       },
       tell: async (action, outcome) => {

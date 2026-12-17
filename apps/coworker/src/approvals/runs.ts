@@ -11,6 +11,7 @@ import { ACTION_COLUMNS, fromRow, type ActionRow } from "./store.js";
  *   unknown. It is never run again.
  * - `not-allowed`: the write rule, checked again before the run, no longer lets the asker make it.
  * - `paused`: the kill switch was on when it came to run.
+ * - `writes-off`: an admin had turned writes off, everywhere or for its source (NIC-1900).
  * - `check-failed`: the write rule couldn't be checked again, as when the database or Slack
  *   failed, so nothing was sent.
  * - `no-write-token`: its source has no write token.
@@ -21,6 +22,7 @@ export const ACTION_FAILURES = [
   "interrupted",
   "not-allowed",
   "paused",
+  "writes-off",
   "check-failed",
   "no-write-token",
   "source-failed",

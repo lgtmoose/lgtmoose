@@ -73,6 +73,11 @@ export interface WriteHold {
    * told the asker got no card, so it can say so.
    */
   readonly announce?: (action: PendingAction) => Promise<void>;
+  /**
+   * Whether an admin turned writes off for this source, or every write (NIC-1900). While they are,
+   * a write is refused and nothing is held. If it throws, the write is refused too.
+   */
+  readonly writesOff?: (source: string) => Promise<boolean>;
 }
 
 export interface GatewayConfig {
@@ -285,6 +290,24 @@ async function holdWrite(
     readers: { kind: "people", personIds: [run.principal.personId] },
     trusted: false,
   };
+  if (writes.writesOff !== undefined) {
+    let off: boolean;
+    try {
+      off = await writes.writesOff(source);
+    } catch (error) {
+      log("coworker: couldn't read whether writes are off", { tool, ...errorKind(error) });
+      return refuse(
+        "tool-failed",
+        `The write ${tool} failed: I couldn't check whether writes are on.`,
+      );
+    }
+    if (off) {
+      return refuse(
+        "tool-not-allowed",
+        `The write ${tool} isn't available: an admin turned writes off. Nothing was sent or held.`,
+      );
+    }
+  }
   const decision = writes.decide({ kind: "write", tool, destructive: true }, label, run.principal);
   if (decision.outcome === "refuse") {
     return refuse("tool-not-allowed", `The write ${tool} isn't allowed: ${decision.reason}`);

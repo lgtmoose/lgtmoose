@@ -1,6 +1,6 @@
 import { LINK_MINUTES } from "../../connect/handler.js";
 import type { SpendReport } from "../../model/index.js";
-import type { ChannelPauses, PauseSwitch } from "../../pause/index.js";
+import type { ChannelPauses, PauseSwitch, WritesOff, WritesSwitch } from "../../pause/index.js";
 import type { SlackHandlerDeps, SlackResponse } from "./handler.js";
 import { verifySlackRequest, type SignedRequest } from "./verify.js";
 
@@ -32,6 +32,17 @@ export interface SlackCommandDeps extends SlackHandlerDeps {
    * the opt-in (NIC-1687), which `/coworker on` and `/coworker off` turn on and off there.
    */
   readonly channelPauses: Pick<ChannelPauses, "allow" | "turnOn" | "turnOff">;
+  /**
+   * The writes-off switch (NIC-1900), which `/coworker writes off` and `/coworker writes on` turn
+   * off and on, everywhere or for one of `sources` (the configured sources' names). Undefined, the
+   * command says writes can't be switched here.
+   */
+  readonly writes?:
+    | {
+        readonly switch: Pick<WritesSwitch, "state" | "turnOff" | "turnOn">;
+        readonly sources: readonly string[];
+      }
+    | undefined;
   /**
    * Connecting people to custom MCP sources (NIC-1871): `/coworker connect` and `/coworker
    * disconnect`. Undefined when the deployment can't: no custom source, or no Slack OAuth client.
@@ -92,7 +103,48 @@ export const HELP_TEXT =
   "I answer only in channels an admin has turned on: an admin runs `/coworker on` in a channel to turn me on there, and `/coworker off` to turn me off. DMs always work. " +
   "If I'm paused in a channel because it was made public, an admin can run `/coworker allow` there. " +
   "For a privacy request, an admin runs `/coworker export @person` for what I keep about someone, or `/coworker forget @person` to delete it. " +
-  "To let me read a custom source as you, run `/coworker connect <source>`, and `/coworker disconnect <source>` to stop.";
+  "To let me read a custom source as you, run `/coworker connect <source>`, and `/coworker disconnect <source>` to stop. " +
+  "Admins can stop every write with `/coworker writes off`, or one source's with `/coworker writes off <source>`, and see what is off with `/coworker writes`.";
+
+export const WRITES_REFUSED_TEXT =
+  "Only the coworker's admins can see or change whether writes are on.";
+export const WRITES_UNAVAILABLE_TEXT = "Writes can't be switched on or off here.";
+
+/** `/coworker writes` used wrongly: the forms it takes, and the sources it knows. */
+export function writesUsageText(sources: readonly string[]): string {
+  const known = sources.length === 0 ? "none" : sources.join(", ");
+  return `Use \`/coworker writes\` to see what is off, \`/coworker writes off\` or \`/coworker writes on\` for every write, or add a source, as in \`/coworker writes off <source>\`. Sources: ${known}.`;
+}
+
+/** The reply to `/coworker writes off` or `on`, everywhere or for `source`. */
+export function writesSwitchedText(
+  turned: "off" | "on",
+  changed: boolean,
+  source: string | undefined,
+): string {
+  const where = source === undefined ? "everywhere" : `for ${source}`;
+  if (!changed) return `Writes were already ${turned} ${where}, so nothing changed.`;
+  if (turned === "off") {
+    return `Writes are off ${where}. I won't hold or run a write ${source === undefined ? "" : `to ${source} `}until an admin turns writes back on; an approved write fails and its asker is told. Reads go on.`;
+  }
+  return source === undefined
+    ? "Writes are on again everywhere, except for a source turned off on its own."
+    : `Writes are on again for ${source}, unless every write is off.`;
+}
+
+/** What `/coworker writes` shows: whether every write is off, and which sources are. */
+export function writesStateText(state: WritesOff): string {
+  const lines: string[] = [];
+  if (state.all !== undefined) {
+    lines.push(
+      `Writes are off everywhere, since ${state.all.at.toISOString()}, by <@${state.all.by}>.`,
+    );
+  }
+  for (const [source, off] of state.sources) {
+    lines.push(`Writes to ${source} are off, since ${off.at.toISOString()}, by <@${off.by}>.`);
+  }
+  return lines.length === 0 ? "Writes are on everywhere." : lines.join("\n");
+}
 
 export const PAUSE_REFUSED_TEXT = "Only the coworker's admins can pause or resume it.";
 export const PAUSED_TEXT =
@@ -184,6 +236,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * `disconnect <source>` deletes their grant for it (NIC-1871). Each works only for a person the
  * coworker would answer (`connectingPerson`); anyone else gets the reply a question would.
  *
+ * `writes` shows an admin what is off, `writes off` and `writes on` turn every write off and on, and
+ * `writes off <source>` and `writes on <source>` one configured source's (NIC-1900). All are refused
+ * to anyone else.
+ *
  * If the report can't be read, the export can't be queued or the switch can't be changed, the
  * error is thrown: the caller answers with a server error, and Slack tells the person
  * the command failed.
@@ -214,6 +270,32 @@ export async function handleSlackCommands(
     await deps.requestPersonJob(verb, userId, subject);
     console.warn(`coworker: an admin asked to ${verb} a person's data`, { by: userId, subject });
     return ephemeral(verb === "export" ? PERSON_EXPORT_QUEUED_TEXT : PERSON_FORGET_QUEUED_TEXT);
+  }
+  if (verb === "writes") {
+    if (!admin) return ephemeral(WRITES_REFUSED_TEXT);
+    const writes = deps.writes;
+    if (writes === undefined) return ephemeral(WRITES_UNAVAILABLE_TEXT);
+    const turned = words[1]?.toLowerCase();
+    const source = words[2]?.toLowerCase();
+    if (words.length === 1) return ephemeral(writesStateText(await writes.switch.state()));
+    if (
+      (turned !== "off" && turned !== "on") ||
+      words.length > 3 ||
+      (source !== undefined && !writes.sources.includes(source))
+    ) {
+      return ephemeral(writesUsageText(writes.sources));
+    }
+    const changed =
+      turned === "off"
+        ? await writes.switch.turnOff(userId, source)
+        : await writes.switch.turnOn(source);
+    if (changed) {
+      console.warn(`coworker: an admin turned writes ${turned}`, {
+        by: userId,
+        source: source ?? "all",
+      });
+    }
+    return ephemeral(writesSwitchedText(turned, changed, source));
   }
   if (verb === "connect" || verb === "disconnect") {
     const connections = deps.connections;
