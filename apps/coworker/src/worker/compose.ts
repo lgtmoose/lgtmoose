@@ -31,8 +31,10 @@ import {
 } from "../gateway/index.js";
 import {
   createActionRuns,
+  createActionUndos,
   createPendingActionStore,
   runApprovedActions,
+  undoToolOf,
 } from "../approvals/index.js";
 import {
   createGrantStore,
@@ -101,11 +103,13 @@ export interface WorkerSettings {
   readonly allowedTools: readonly string[];
   /**
    * The write tools and who may ask for each, and how long a held write waits for approval
-   * (`coworker.writes`, NIC-1890). An empty `allow` turns writes off.
+   * (`coworker.writes`, NIC-1890). An empty `allow` turns writes off. `undoMinutes` is how long a
+   * write whose entry names an `undo` tool may be undone after it runs (NIC-1909).
    */
   readonly writes: {
     readonly allow: readonly WriteAllowance[];
     readonly approvalMinutes: number;
+    readonly undoMinutes: number;
   };
   /** Hosts a reply may link to (`createDecide`). */
   readonly linkHosts: readonly string[];
@@ -339,7 +343,12 @@ export function composeWorker(
   // workspace the coworker is installed in, not a guest, and still the same person.
   const actionRuns = createActionRuns(pool);
   const writers = teamWriters(settings.sources);
-  const tell = createActionResultSender(call);
+  // A write whose entry names an undo tool gets an Undo button, while it may be undone (NIC-1912).
+  const undos = createActionUndos(pool);
+  const undoTool = undoToolOf(settings.writes.allow);
+  const tell = createActionResultSender(call, (action) =>
+    undos.deadline(action.id, undoTool, settings.writes.undoMinutes),
+  );
   const approvedActions = (remainingMs: () => number, wakeAgain?: () => Promise<void>) =>
     runApprovedActions({
       runs: actionRuns,

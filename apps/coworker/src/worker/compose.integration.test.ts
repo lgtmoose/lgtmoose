@@ -45,7 +45,7 @@ const settings: WorkerSettings = {
   personalSources: [],
   grantKey: undefined,
   allowedTools: [],
-  writes: { allow: [], approvalMinutes: 60 },
+  writes: { allow: [], approvalMinutes: 60, undoMinutes: 10 },
   linkHosts: [],
   monthlyCapUsd: 100,
   auditRetentionDays: 90,

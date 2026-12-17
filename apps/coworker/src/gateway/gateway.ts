@@ -57,6 +57,8 @@ export interface WriteAllowance {
   /** The tool's gateway name, `<source>__<tool>`. */
   readonly tool: string;
   readonly people: readonly string[];
+  /** The tool that undoes this write with the same arguments (NIC-1909); none when it has no undo. */
+  readonly undo?: string | undefined;
 }
 
 /** How the gateway holds writes (NIC-1890). Without it, no write is offered or called. */

@@ -77,4 +77,46 @@ describe("createActionResultSender (NIC-1899)", () => {
     });
     expect(JSON.stringify(calls[1]?.body)).toContain("Its source has no write access set up");
   });
+
+  it("adds an Undo button and until when, for a write that may be undone (NIC-1912)", async () => {
+    const { calls, call } = recording();
+    const asked: string[] = [];
+    await createActionResultSender(call, async (ran) => {
+      asked.push(ran.id);
+      return new Date("2030-01-02T04:10:00.000Z");
+    })({ ...action, state: "approved" }, { state: "done" });
+    expect(asked).toEqual([action.id]);
+    const body = JSON.stringify(calls[1]?.body);
+    expect(body).toContain("You can undo it until 2030-01-02T04:10:00.000Z.");
+    expect(body).toContain(`"action_id":"coworker_undo"`);
+    expect(body).toContain(`"value":"${action.id}"`);
+  });
+
+  it("sends no Undo button when the write can't be undone, or when that can't be read", async () => {
+    for (const undoUntil of [
+      async () => undefined,
+      async () => {
+        throw new Error("database down");
+      },
+    ]) {
+      const { calls, call } = recording();
+      const logs: unknown[] = [];
+      await createActionResultSender(call, undoUntil, (message, detail) =>
+        logs.push({ message, detail }),
+      )({ ...action, state: "approved" }, { state: "done" });
+      expect(calls[1]?.body).toMatchObject({
+        text: "A change you asked for: Approved, and it ran.",
+      });
+      expect(JSON.stringify(calls[1]?.body)).not.toContain('"actions"');
+      expect(JSON.stringify(logs)).not.toContain("database down");
+    }
+  });
+
+  it("never asks about undo for a write that failed", async () => {
+    const { calls, call } = recording();
+    await createActionResultSender(call, async () => {
+      throw new Error("asked about a failed write");
+    })({ ...action, state: "approved" }, { state: "failed", failure: "source-failed" });
+    expect(JSON.stringify(calls[1]?.body)).not.toContain('"actions"');
+  });
 });

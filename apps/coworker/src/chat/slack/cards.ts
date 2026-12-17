@@ -1,6 +1,7 @@
 import {
   approvalCard,
   decidedCard,
+  doneCard,
   type ActionOutcome,
   type CardMessage,
 } from "../../approvals/index.js";
@@ -20,16 +21,33 @@ export function createApprovalCardSender(call: SlackCall) {
 
 /**
  * Tells an approved action's asker how its run ended (NIC-1899), by DM and only to them: the
- * action's card with no buttons, whether it ran, and for a failure why, in fixed wording
- * (`decidedCard`). No text from the source's answer is sent. Links aren't unfurled. Throws when
- * Slack can't open the DM or refuses the message.
+ * action's card, whether it ran, and for a failure why, in fixed wording (`decidedCard`). A write
+ * that ran and may be undone (`undoUntil`, NIC-1912) gets an Undo button and until when it works
+ * (`doneCard`); if that can't be read, the card goes without it. No text from the source's answer
+ * is sent. Links aren't unfurled. Throws when Slack can't open the DM or refuses the message.
  */
-export function createActionResultSender(call: SlackCall) {
+export function createActionResultSender(
+  call: SlackCall,
+  undoUntil?: (action: PendingAction) => Promise<Date | undefined>,
+  log: (message: string, detail: Readonly<Record<string, unknown>>) => void = (message, detail) =>
+    console.warn(message, detail),
+) {
   return async (action: PendingAction, outcome: ActionOutcome): Promise<void> => {
-    const card =
-      outcome.state === "done"
-        ? decidedCard(action, "done")
-        : decidedCard(action, "failed", outcome.failure);
+    let card;
+    if (outcome.state === "done") {
+      let until: Date | undefined;
+      try {
+        until = await undoUntil?.(action);
+      } catch (error) {
+        log("coworker: couldn't read until when a write may be undone", {
+          actionId: action.id,
+          error: error instanceof Error ? error.name : typeof error,
+        });
+      }
+      card = doneCard(action, until);
+    } else {
+      card = decidedCard(action, "failed", outcome.failure);
+    }
     await sendToAsker(call, action, card);
   };
 }

@@ -3,15 +3,21 @@ export {
   approvalCard,
   decidedCard,
   DENY_ACTION_ID,
+  doneCard,
+  UNDO_ACTION_ID,
   type CardMessage,
   type CardOutcome,
 } from "./card.js";
 export {
   answerFor,
   handleApprovalClick,
+  handleUndoClick,
+  undoAnswerFor,
   type ApprovalClick,
   type ApprovalClickDeps,
   type ClickAnswer,
+  type UndoClick,
+  type UndoClickDeps,
 } from "./click.js";
 export {
   createActionDecisions,
@@ -47,3 +53,11 @@ export {
   type PendingActionStore,
   type PrunePendingOptions,
 } from "./store.js";
+export {
+  createActionUndos,
+  undoSummary,
+  undoToolOf,
+  type ActionUndos,
+  type UndoRequest,
+  type UndoResult,
+} from "./undo.js";

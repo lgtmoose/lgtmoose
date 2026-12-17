@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import type { PendingAction } from "../contracts/index.js";
-import { APPROVE_ACTION_ID, approvalCard, decidedCard, DENY_ACTION_ID } from "./card.js";
+import {
+  APPROVE_ACTION_ID,
+  approvalCard,
+  decidedCard,
+  DENY_ACTION_ID,
+  doneCard,
+  UNDO_ACTION_ID,
+} from "./card.js";
 
 const action: PendingAction = {
   id: "0b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e",
@@ -105,5 +112,34 @@ describe("the approval card (NIC-1891)", () => {
       summary: { ...action.summary, title: "x".repeat(5000) },
     });
     expect(texts(long.blocks).every((text) => text.text.length <= 3000)).toBe(true);
+  });
+});
+
+describe("a done write's card (NIC-1912)", () => {
+  it("is the done card with no buttons when it can't be undone", () => {
+    expect(doneCard(action)).toEqual(decidedCard(action, "done"));
+  });
+
+  it("adds until when it may be undone and an Undo button carrying only the write's id", () => {
+    const card = doneCard(action, new Date("2030-01-02T04:10:00.000Z"));
+    expect(card.text).toBe(decidedCard(action, "done").text);
+    expect(card.blocks.slice(0, -2)).toEqual(decidedCard(action, "done").blocks);
+    expect(card.blocks.at(-2)).toEqual({
+      type: "context",
+      elements: [{ type: "plain_text", text: "You can undo it until 2030-01-02T04:10:00.000Z." }],
+    });
+    expect(card.blocks.at(-1)).toEqual({
+      type: "actions",
+      elements: [
+        {
+          type: "button",
+          action_id: UNDO_ACTION_ID,
+          text: { type: "plain_text", text: "Undo" },
+          value: action.id,
+        },
+      ],
+    });
+    // Nothing from the summary is drawn as mrkdwn.
+    expect(texts(card.blocks).every((text) => text.type === "plain_text")).toBe(true);
   });
 });

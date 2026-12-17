@@ -1,4 +1,4 @@
-import type { ApprovalClick } from "../../approvals/index.js";
+import type { ApprovalClick, UndoClick } from "../../approvals/index.js";
 import type { TurnJob } from "../../contracts/index.js";
 import { readSlackEvent } from "./events.js";
 import { readSlackInteraction } from "./interactions.js";
@@ -31,6 +31,12 @@ export interface SlackHandlerDeps {
    * endpoint has no store of held writes: a click is then acknowledged and nothing changes.
    */
   readonly decideClick?: ((click: ApprovalClick, responseUrl: string) => Promise<void>) | undefined;
+  /**
+   * Undoes a done write from a click on its Undo button, and answers at the click's `responseUrl`
+   * (NIC-1912). It must return within Slack's three seconds. Undefined when the endpoint has no
+   * store of held writes: a click is then acknowledged and nothing changes.
+   */
+  readonly undoClick?: ((click: UndoClick, responseUrl: string) => Promise<void>) | undefined;
 }
 
 /** Who opened the App Home: their Slack user id, in the workspace the event came from. */
@@ -92,10 +98,11 @@ function errorKind(error: unknown): string {
 }
 
 /**
- * The Slack interactivity endpoint (NIC-1418): verify, then enqueue a stop click or decide an
- * approval click (`decideClick`, NIC-1891), then acknowledge. A request that fails verification
- * gets 401 and nothing else happens. Slack doesn't retry a click: if `enqueue` or `decideClick`
- * fails, the error is thrown, and Slack shows the person that the click failed.
+ * The Slack interactivity endpoint (NIC-1418): verify, then enqueue a stop click, decide an
+ * approval click (`decideClick`, NIC-1891) or undo a write (`undoClick`, NIC-1912), then
+ * acknowledge. A request that fails verification gets 401 and nothing else happens. Slack doesn't
+ * retry a click: if `enqueue`, `decideClick` or `undoClick` fails, the error is thrown, and Slack
+ * shows the person that the click failed.
  */
 export async function handleSlackInteractions(
   request: SignedRequest,
@@ -110,6 +117,8 @@ export async function handleSlackInteractions(
     await deps.enqueue(action.job, action.eventId);
   } else if (action.kind === "decide") {
     await deps.decideClick?.(action.click, action.responseUrl);
+  } else if (action.kind === "undo") {
+    await deps.undoClick?.(action.click, action.responseUrl);
   }
   return { status: 200, body: "" };
 }

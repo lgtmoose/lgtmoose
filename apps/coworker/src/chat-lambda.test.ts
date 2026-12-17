@@ -56,6 +56,38 @@ const notionClient = sealValue(grantKey, "client\nnotion\nhttps://mcp.notion.tes
 });
 
 const actionId = "0b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e";
+const undoId = "2b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e";
+
+/** A config whose write `crm__update_deal` is undone by `crm__reopen_deal` (NIC-1909). */
+const undoConfig = JSON.stringify({
+  monthlyCapUsd: 50,
+  admins: ["U0ADMIN"],
+  allowedTools: ["crm__update_deal", "crm__reopen_deal"],
+  writes: {
+    allow: [
+      { tool: "crm__update_deal", people: ["U0ANA"], undo: "crm__reopen_deal" },
+      { tool: "crm__reopen_deal", people: ["U0ANA"] },
+    ],
+    undoMinutes: 10,
+  },
+});
+
+/** A signed click on a done write's Undo button (NIC-1912). */
+function undoClick() {
+  const payload = {
+    type: "block_actions",
+    trigger_id: "trig-3",
+    team: { id: "T1" },
+    user: { id: "U1" },
+    channel: { id: "D1" },
+    container: { message_ts: "1700000000.000500" },
+    response_url: "https://hooks.slack.com/actions/T1/1/undo",
+    actions: [{ action_id: "coworker_undo", value: actionId }],
+  };
+  return request(new URLSearchParams({ payload: JSON.stringify(payload) }).toString(), {
+    path: CHAT_ROUTES.slackInteractions,
+  });
+}
 
 /** A held write's row as Postgres returns it, once decided. */
 function heldAction(state: "approved" | "denied") {
@@ -133,6 +165,8 @@ function deps(
     grants?: (personId: string, source: string) => Buffer | undefined;
     /** How a held write's approval click is stored: the action's state once decided. */
     decided?: "approved" | "denied";
+    /** A write that ran this many minutes ago, for an Undo click (NIC-1912). */
+    ranMinutesAgo?: number;
   } = {},
 ) {
   const reads: string[] = [];
@@ -162,6 +196,21 @@ function deps(
           if (text.startsWith("select sealed from coworker_source_grants")) {
             const sealed = pool.grants?.(String(params[0]), String(params[1]));
             return { rows: sealed === undefined ? [] : [{ sealed }] };
+          }
+          // An Undo click's read of the write, and the undo it stores (NIC-1912).
+          if (text.includes("finished_at, undo_of from") && pool.ranMinutesAgo !== undefined) {
+            const finished = new Date(now.getTime() - pool.ranMinutesAgo * 60_000);
+            return {
+              rows: [
+                { ...heldAction("approved"), state: "done", finished_at: finished, undo_of: null },
+              ],
+            };
+          }
+          if (text.includes("insert into coworker_pending_actions")) {
+            return {
+              rows: [{ ...heldAction("approved"), id: undoId, tool: "crm__reopen_deal" }],
+              rowCount: 1,
+            };
           }
           // An approval click's decision (NIC-1891), stored as `decided` says.
           if (text.includes("update coworker_pending_actions") && pool.decided !== undefined) {
@@ -359,6 +408,60 @@ describe("createChatHandler", () => {
       "coworker: couldn't wake a worker for an approved write",
       "Error",
     );
+    error.mockRestore();
+  });
+
+  it("stores an undo from a click on Undo, answers it and wakes a worker (NIC-1912)", async () => {
+    const { all, wakes, statements } = deps({}, { ranMinutesAgo: 3 });
+    const answered: { url: string; body: string }[] = [];
+    all.fetch = (async (url: string, init: RequestInit) => {
+      answered.push({ url: String(url), body: init.body as string });
+      return new Response("ok");
+    }) as typeof fetch;
+    const handle = createChatHandler({ ...all, env: { ...env, COWORKER_CONFIG: undoConfig } });
+    expect(await handle(undoClick())).toMatchObject({ statusCode: 200 });
+    expect(statements.some((text) => text.startsWith("insert into coworker_pending_actions"))).toBe(
+      true,
+    );
+    expect(answered).toHaveLength(1);
+    expect(answered[0]?.url).toBe("https://hooks.slack.com/actions/T1/1/undo");
+    expect(answered[0]?.body).toContain("Approved. Nothing has run yet.");
+    expect(wakes).toEqual([env.COWORKER_TURN_QUEUE_URL]);
+  });
+
+  it("stores no undo and wakes no worker for a late click, or one the config no longer allows", async () => {
+    for (const [config, ranMinutesAgo, said] of [
+      [undoConfig, 10, "Too late"],
+      [env.COWORKER_CONFIG, 3, "can't be undone"],
+    ] as const) {
+      const { all, wakes, statements } = deps({}, { ranMinutesAgo });
+      const answered: string[] = [];
+      all.fetch = (async (_url: string, init: RequestInit) => {
+        answered.push(init.body as string);
+        return new Response("ok");
+      }) as typeof fetch;
+      const handle = createChatHandler({ ...all, env: { ...env, COWORKER_CONFIG: config } });
+      expect(await handle(undoClick())).toMatchObject({ statusCode: 200 });
+      expect(statements.some((text) => text.startsWith("insert into"))).toBe(false);
+      expect(answered).toHaveLength(1);
+      expect(answered[0]).toContain(said);
+      expect(wakes).toEqual([]);
+    }
+  });
+
+  it("keeps an undo when the wake-up fails", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { all } = deps({}, { ranMinutesAgo: 3 });
+    all.fetch = (async () => new Response("ok")) as typeof fetch;
+    const handle = createChatHandler({
+      ...all,
+      env: { ...env, COWORKER_CONFIG: undoConfig },
+      sendWake: async () => {
+        throw new Error("SQS is down");
+      },
+    });
+    expect(await handle(undoClick())).toMatchObject({ statusCode: 200 });
+    expect(error).toHaveBeenCalledWith("coworker: couldn't wake a worker for an undo", "Error");
     error.mockRestore();
   });
 
