@@ -219,6 +219,43 @@ describe("prepareVerifyPlan", () => {
       expect(result.batch?.prompt).not.toContain("DATABASE_URL");
     });
 
+    it("keeps the environment's own secret's names when its secret variables can't be listed", async () => {
+      const logged: { message: string; fields?: Record<string, unknown> }[] = [];
+      const client: VerifySecretsSender = {
+        async send(command) {
+          if (command instanceof DescribeSecretCommand) {
+            return {
+              Tags: [{ Key: "lgtmoose:login-keys", Value: "VERIFY_LOGIN_EMAIL" }],
+            } satisfies Partial<DescribeSecretCommandOutput>;
+          }
+          if (command instanceof ListSecretsCommand) {
+            throw Object.assign(new Error("Rate exceeded for lgtmoose/verify/acme/shop"), {
+              name: "ThrottlingException",
+            });
+          }
+          throw new Error(`unexpected ${command.constructor.name}`);
+        },
+      };
+      const result = await prepareVerifyPlan(
+        {
+          ...deps(store()),
+          verifyLoginNames: secretsManagerLoginNames(client, "us-east-1", (message, fields) =>
+            logged.push({ message, ...(fields === undefined ? {} : { fields }) }),
+          ),
+        },
+        repo,
+        prepared(true, true),
+        { index: 4, answersOnly: false, ...listed },
+      );
+      expect(result.batch?.loginNames).toEqual(["VERIFY_LOGIN_EMAIL"]);
+      expect(logged).toEqual([
+        {
+          message: "verification plan: the environment's secret variables couldn't be listed",
+          fields: { error: "ThrottlingException" },
+        },
+      ]);
+    });
+
     it("adds the environment's VERIFY_LOGIN_ secret variables (NIC-1910), from their names only", async () => {
       const variable = (name: string) => ({
         Name: `lgtmoose/verify/acme/shop/staging/${name}`,

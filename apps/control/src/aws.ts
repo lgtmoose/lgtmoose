@@ -1680,6 +1680,7 @@ export async function awsControlDeps(
     verifyLoginNames: secretsManagerLoginNames(
       secrets,
       process.env.AWS_REGION ?? "the deployment's region",
+      log,
     ),
     // The access gate describes people's secrets, never reads them.
     authorCredentials: awsAuthorCredentials((command) => secrets.send(command)),

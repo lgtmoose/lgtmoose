@@ -199,17 +199,29 @@ export async function verifyPlanPrompt(
  * environment's own secret's tags, read with DescribeSecret (`VerifyEnvStore.loginNames`), then
  * its secret variables' (NIC-1910), from their names (`VerifySecretStore.list`). Never
  * GetSecretValue: the plan path never holds a value. A setting is never a sign-in variable.
+ * When the secret variables can't be listed, that's logged (the AWS error's name only) and the
+ * environment's own secret's names are kept.
  */
 export function secretsManagerLoginNames(
   client: VerifySecretsSender,
   region: string,
+  log: (message: string, fields?: Record<string, unknown>) => void = () => undefined,
 ): (repo: string, environment: string) => Promise<string[]> {
   const environments = awsVerifyEnvStore(client, region);
   const secrets = awsVerifySecretStore(client, region);
-  return async (repo, environment) => [
-    ...(await environments.loginNames(repo, environment)),
-    ...loginNamesOf((await secrets.list(repo, environment)).map((secret) => secret.name)),
-  ];
+  return async (repo, environment) => {
+    const names = await environments.loginNames(repo, environment);
+    let variables: string[] = [];
+    try {
+      variables = (await secrets.list(repo, environment)).map((secret) => secret.name);
+    } catch (error) {
+      const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+      log("verification plan: the environment's secret variables couldn't be listed", {
+        error: cause instanceof Error ? cause.name : "unknown error",
+      });
+    }
+    return [...names, ...loginNamesOf(variables)];
+  };
 }
 
 /**
