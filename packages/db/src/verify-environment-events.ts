@@ -8,16 +8,23 @@ import type { Database } from "./usage.js";
  * when it failed. Names only: a value never reaches the database.
  */
 
+export type VerifyEnvironmentAction = (typeof verifyEnvironmentEvents.$inferInsert)["action"];
+
 export interface VerifyEnvironmentEvent {
   login: string;
   source: "session" | "token";
   /** owner/name, lower case. */
   repo: string;
   environment: string;
-  action: "set" | "remove";
+  /**
+   * `set` and `remove` change a whole environment; the others one setting or secret variable
+   * (NIC-1910), whose name is the only one in `names`.
+   */
+  action: VerifyEnvironmentAction;
   /**
    * The variables' names: those set, or, for a removal, those its keys tag held, which keeps only
-   * as many whole names as fit in 256 characters, so it can be fewer than it had.
+   * as many whole names as fit in 256 characters, so it can be fewer than it had. For one
+   * variable's change, its name alone.
    */
   names: readonly string[];
 }
