@@ -45,9 +45,10 @@ export type ToolErrorCode =
   /**
    * The tool changes something, so the gateway stored the call as a pending action and sent
    * nothing to the source. It runs only once a person approves it (NIC-1437); the result's
-   * `actionId` names it, and its message names it too, so the model can refer to it. A repeated
-   * call with the same run, tool and arguments is answered with the action already held, not a
-   * new one, so a retry can't post a second card or run twice.
+   * `actionId` names it, and its message names it too, so the model can refer to it. Within one
+   * run, a repeated call with the same tool and arguments is answered with the action already
+   * held, not a new one. A retried turn job runs under a new run id, so this alone doesn't stop
+   * its repeat (NIC-1892).
    */
   | "held-for-approval";
 
