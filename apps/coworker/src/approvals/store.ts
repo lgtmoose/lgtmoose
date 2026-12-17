@@ -23,14 +23,21 @@ export interface HoldRequest {
   readonly expiresAt: Date;
 }
 
+/** A held write, and whether this `hold` stored it. */
+export interface HeldAction {
+  readonly action: PendingAction;
+  /** False when the run already held the same call, and `action` is that one. */
+  readonly created: boolean;
+}
+
 /** Where held writes are kept (NIC-1890). */
 export interface PendingActionStore {
   /**
    * Stores the call as a `pending` action at revision 1 with a random id, or, when the run already
    * holds a call of the same tool with equal arguments (`canonicalJson`), returns that one as it is
-   * stored, whatever its state.
+   * stored, whatever its state, with `created` false.
    */
-  hold(request: HoldRequest): Promise<PendingAction>;
+  hold(request: HoldRequest): Promise<HeldAction>;
 }
 
 export interface ActionRow {
@@ -96,6 +103,7 @@ export function createPendingActionStore(pool: pg.Pool): PendingActionStore {
         ],
       );
       let row = inserted.rows[0];
+      const created = row !== undefined;
       if (row === undefined) {
         const held = await pool.query<ActionRow>(
           `select ${ACTION_COLUMNS} from coworker_pending_actions
@@ -105,7 +113,7 @@ export function createPendingActionStore(pool: pg.Pool): PendingActionStore {
         row = held.rows[0];
       }
       if (row === undefined) throw new Error("the call could not be held");
-      return fromRow(row);
+      return { action: fromRow(row), created };
     },
   };
 }
