@@ -1,0 +1,19 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/SECURITY.md",
+        "$TURBO_ROOT$/docs/dashboard.md",
+        "$TURBO_ROOT$/docs/security.md",
+        "$TURBO_ROOT$/apps/dashboard/scripts/**",
+        "$TURBO_ROOT$/apps/dashboard/src/**",
+        "$TURBO_ROOT$/apps/control/Dockerfile",
+        "$TURBO_ROOT$/infra/task-entrypoint.sh",
+        "$TURBO_ROOT$/infra/sandbox/Dockerfile"
+      ]
+    }
+  }
+}
