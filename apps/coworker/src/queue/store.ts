@@ -19,7 +19,8 @@ export interface QueueOptions extends PlanLimits {
 
 export interface StartedTurn {
   readonly id: string;
-  readonly job: Extract<TurnJob, { kind: "turn" }>;
+  /** A turn, or an approved action to run (NIC-1893). */
+  readonly job: Exclude<TurnJob, { kind: "stop" }>;
   /** 1 on the first start, 2 on the first retry. */
   readonly attempt: number;
 }
@@ -149,7 +150,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
         const running: RunningTurn[] = [];
         const notDue = new Set<string>();
         for (const row of open.rows) {
-          if (row.state === "running" && row.job.kind === "turn") {
+          if (row.state === "running" && row.job.kind !== "stop") {
             running.push({ id: row.id, job: row.job });
           } else if (row.state === "queued") {
             queued.push({ id: row.id, job: row.job });
@@ -181,7 +182,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
               [step.id, options.leaseSeconds],
             );
             const started_ = row.rows[0];
-            if (started_ !== undefined && started_.job.kind === "turn") {
+            if (started_ !== undefined && started_.job.kind !== "stop") {
               started.push({ id: step.id, job: started_.job, attempt: started_.attempts });
             }
           }

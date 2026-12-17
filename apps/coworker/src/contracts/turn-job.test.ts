@@ -33,14 +33,15 @@ describe("TurnJobSchema", () => {
     expect(TurnJobSchema.safeParse({ ...event, kind: "stop" }).success).toBe(false);
   });
 
-  it("reads a turn that continues after an approval, by its action's id (NIC-1893)", () => {
+  it("reads an approved action by its id, with no text (NIC-1893)", () => {
     const actionId = "0b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e";
-    const job = { ...event, kind: "turn", messageId: "1", actionId };
+    const job = { ...event, kind: "approved", messageId: "1", actionId };
     expect(TurnJobSchema.parse(job)).toEqual(job);
     expect(TurnJobSchema.safeParse({ ...job, actionId: "not-a-uuid" }).success).toBe(false);
-    expect(
-      TurnJobSchema.safeParse({ ...event, kind: "stop", messageId: "1", actionId }).success,
-    ).toBe(false);
+    expect(TurnJobSchema.safeParse({ ...event, kind: "approved", messageId: "1" }).success).toBe(
+      false,
+    );
+    expect(TurnJobSchema.safeParse({ ...job, text: "do it" }).success).toBe(false);
   });
 
   it("refuses a time that isn't ISO-8601", () => {

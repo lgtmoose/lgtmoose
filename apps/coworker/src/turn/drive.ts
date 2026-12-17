@@ -66,6 +66,19 @@ export async function driveTurn(
   options: DriveOptions & { readonly leasedAt: number },
 ): Promise<DriveOutcome> {
   checkOptions(options);
+  if (turn.job.kind === "approved") {
+    // Nothing runs an approved action yet (NIC-1894), and nothing queues one: finish it unrun, so
+    // it never holds its thread.
+    console.warn("coworker: finished an approved action's job without running it", {
+      attempt: turn.attempt,
+    });
+    try {
+      return (await leases.finish(turn)) ? "finished" : "lost";
+    } catch {
+      return "lost";
+    }
+  }
+  const job = turn.job;
   const now = options.now ?? Date.now;
   const controller = new AbortController();
   let extendedAt = options.leasedAt;
@@ -120,7 +133,7 @@ export async function driveTurn(
   /** The run gave up after the worker gave up the lease, posting only `GAVE_UP_NOTICE`. */
   let gaveUp = false;
   try {
-    gaveUp = (await run(turn.job, controller.signal)).kind === "gave-up";
+    gaveUp = (await run(job, controller.signal)).kind === "gave-up";
   } catch {
     threw = true;
   } finally {

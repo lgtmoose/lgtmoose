@@ -4,6 +4,7 @@ import type { TurnJob } from "../contracts/index.js";
 import { dedupeKeys, plan, type QueuedJob, type RunningTurn } from "./index.js";
 
 type Turn = Extract<TurnJob, { kind: "turn" }>;
+type Approved = Extract<TurnJob, { kind: "approved" }>;
 
 function turn(messageId: string, second: number, place: Partial<TurnJob> = {}): Turn {
   return {
@@ -24,8 +25,14 @@ function stop(messageId: string, second: number, place: Partial<TurnJob> = {}): 
   return { ...turn(messageId, second, place), kind: "stop" };
 }
 
+const ACTION = "0b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e";
+
+function approved(messageId: string, second: number, actionId = ACTION): Approved {
+  return { ...turn(messageId, second), kind: "approved", actionId };
+}
+
 const q = (id: string, job: TurnJob): QueuedJob => ({ id, job });
-const run = (job: Turn): RunningTurn => ({ id: `run-${job.messageId}`, job });
+const run = (job: Turn | Approved): RunningTurn => ({ id: `run-${job.messageId}`, job });
 const limits = { maxRunningPerWorkspace: 2 };
 
 describe("dedupeKeys", () => {
@@ -44,29 +51,56 @@ describe("dedupeKeys", () => {
   });
 });
 
-describe("a turn that continues after an approval (NIC-1893)", () => {
-  const actionId = "0b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e";
-
-  it("is keyed on its action, so it isn't the first turn's repeat and runs once per action", () => {
+describe("an approved action's job (NIC-1893)", () => {
+  it("is keyed on its action, apart from the turn that answered its message", () => {
     const first = dedupeKeys(turn("m1", 1), "e1");
-    const continued = dedupeKeys(turn("m1", 9, { actionId } as Partial<TurnJob>), "click-1");
-    const again = dedupeKeys(turn("m1", 10, { actionId } as Partial<TurnJob>), "click-2");
-    expect(continued[1]).not.toBe(first[1]);
-    expect(again[1]).toBe(continued[1]);
-    const other = dedupeKeys(
-      turn("m1", 9, { actionId: "1b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e" } as Partial<TurnJob>),
-      "click-3",
+    const once = dedupeKeys(approved("m1", 9), "click-1");
+    expect(once[1]).not.toBe(first[1]);
+    expect(dedupeKeys(approved("m1", 10), "click-2")[1]).toBe(once[1]);
+    expect(dedupeKeys(approved("m1", 9, "1b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e"), "c")[1]).not.toBe(
+      once[1],
     );
-    expect(other[1]).not.toBe(continued[1]);
   });
 
-  it("takes its thread's place as a turn: a newer message supersedes it", () => {
-    const continued = turn("m1", 9, { actionId } as Partial<TurnJob>);
-    expect(plan([q("c", continued)], [], limits)).toEqual([{ kind: "start", id: "c" }]);
-    expect(plan([q("c", continued), q("n", turn("m2", 10))], [], limits)).toEqual([
-      { kind: "drop", id: "c", reason: "superseded" },
-      { kind: "start", id: "n" },
+  it("waits while a turn runs in its thread, and doesn't supersede it", () => {
+    expect(plan([q("a", approved("m1", 9))], [run(turn("m2", 5))], limits)).toEqual([]);
+  });
+
+  it("starts before a queued turn, which stays queued, even one for a newer message", () => {
+    expect(plan([q("n", turn("m2", 20)), q("a", approved("m1", 9))], [], limits)).toEqual([
+      { kind: "start", id: "a" },
     ]);
+  });
+
+  it("isn't interrupted by a newer message, which waits for it", () => {
+    const steps = plan(
+      [q("o", turn("m2", 20)), q("n", turn("m3", 21))],
+      [run(approved("m1", 9))],
+      limits,
+    );
+    expect(steps).toEqual([{ kind: "drop", id: "o", reason: "superseded" }]);
+  });
+
+  it("is never stopped by a stop for the turn that answered its message", () => {
+    expect(plan([q("s", stop("m1", 20))], [run(approved("m1", 9))], limits)).toEqual([
+      { kind: "drop", id: "s", reason: "stale-stop" },
+    ]);
+    expect(plan([q("s", stop("m1", 20)), q("a", approved("m1", 9))], [], limits)).toEqual([
+      { kind: "drop", id: "s", reason: "stale-stop" },
+      { kind: "start", id: "a" },
+    ]);
+  });
+
+  it("starts the oldest of a thread's approved actions, one at a time, within the cap", () => {
+    const second = approved("m1", 12, "1b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e");
+    expect(plan([q("b", second), q("a", approved("m1", 9))], [], limits)).toEqual([
+      { kind: "start", id: "a" },
+    ]);
+    const busy = [
+      run(turn("x", 1, { threadId: "200.1" })),
+      run(turn("y", 1, { threadId: "300.1" })),
+    ];
+    expect(plan([q("a", approved("m1", 9))], busy, limits)).toEqual([{ kind: "wait", id: "a" }]);
   });
 });
 

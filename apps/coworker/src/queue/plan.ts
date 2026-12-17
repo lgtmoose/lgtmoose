@@ -7,14 +7,14 @@ export interface QueuedJob {
   readonly job: TurnJob;
 }
 
-/** A turn that is running now. */
+/** A turn, or an approved action (NIC-1893), that is running now. */
 export interface RunningTurn {
   readonly id: string;
-  readonly job: Extract<TurnJob, { kind: "turn" }>;
+  readonly job: Exclude<TurnJob, { kind: "stop" }>;
 }
 
 export type Step =
-  /** Start this queued turn. */
+  /** Start this queued turn or approved action. */
   | { readonly kind: "start"; readonly id: string }
   /** Stop the running turn `id`, which answers `messageId`. Done before any start in its thread. */
   | {
@@ -25,7 +25,7 @@ export type Step =
     }
   /** Remove this queued job without running it. */
   | { readonly kind: "drop"; readonly id: string; readonly reason: DropReason }
-  /** Leave this queued turn for later: its workspace is at its cap. */
+  /** Leave this queued turn or approved action for later: its workspace is at its cap. */
   | { readonly kind: "wait"; readonly id: string };
 
 export type InterruptReason = "stop-pressed" | "newer-message";
@@ -51,8 +51,12 @@ export interface PlanLimits {
  * - Only the newest turn in a thread that no stop names, by `receivedAt`, can start. As the turn job contract says,
  *   a newer message stops an older turn: older queued turns are dropped, and an older running
  *   turn is interrupted. A queued turn older than the running one is dropped and never starts.
- * - A turn that would start in a workspace at its cap waits. Replacing a thread's running turn
- *   takes no new place.
+ * - An approved action (NIC-1893) answers no message: no stop names it, and it neither supersedes
+ *   a turn nor is superseded. It waits while a turn runs in its thread. Once nothing runs there,
+ *   the oldest one starts, before any queued turn; while it runs, a thread's newest turn stays
+ *   queued and older ones are dropped as above.
+ * - A turn or action that would start in a workspace at its cap waits. Replacing a thread's
+ *   running turn takes no new place.
  */
 export function plan(
   queued: readonly QueuedJob[],
@@ -86,7 +90,7 @@ export function plan(
         steps.push({ kind: "drop", id: stop.id, reason: "not-asker" });
         continue;
       }
-      if (current?.job.messageId === target) {
+      if (current?.job.kind === "turn" && current.job.messageId === target) {
         steps.push({
           kind: "interrupt",
           id: current.id,
@@ -122,7 +126,25 @@ export function plan(
         steps.push({ kind: "drop", id: entry.id, reason: "superseded" });
       }
     }
-    if (newest === undefined) {
+    const approved = entries
+      .filter((entry) => entry.job.kind === "approved")
+      .reduce<QueuedJob | undefined>(
+        // On a tie, the one enqueued first.
+        (oldest, entry) => (oldest === undefined || newer(oldest.job, entry.job) ? entry : oldest),
+        undefined,
+      );
+    if (current === undefined && approved !== undefined) {
+      const workspace = workspaceKey(approved.job);
+      const count = runningPerWorkspace.get(workspace) ?? 0;
+      if (count >= limits.maxRunningPerWorkspace) {
+        steps.push({ kind: "wait", id: approved.id });
+      } else {
+        runningPerWorkspace.set(workspace, count + 1);
+        steps.push({ kind: "start", id: approved.id });
+      }
+      continue;
+    }
+    if (newest === undefined || current?.job.kind === "approved") {
       continue;
     }
     if (current !== undefined && !newer(newest.job, current.job)) {

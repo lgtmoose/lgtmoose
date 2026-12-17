@@ -2,4 +2,4 @@
 "lgtmoose": patch
 ---
 
-The coworker's turn job can name a held write it continues after, so an approval gets at most one continuation.
+The coworker's turn queue has a job for an approved write: it waits for a running turn in its thread, and no stop or newer message drops it.

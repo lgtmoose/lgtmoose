@@ -76,6 +76,20 @@ describe("driveTurn", () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it("finishes an approved action's job without running anything yet (NIC-1893)", async () => {
+    const { fake, log } = leases();
+    const base = turn("a").job;
+    const approved: StartedTurn = {
+      id: "a",
+      attempt: 1,
+      job: { ...base, kind: "approved", actionId: "0b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e" },
+    };
+    const run = vi.fn();
+    await expect(driveTurn(approved, fake, run, OPTS)).resolves.toBe("finished");
+    expect(run).not.toHaveBeenCalled();
+    expect(log).toEqual(["finish a#1"]);
+  });
+
   it("heartbeats while the turn runs, then finishes it", async () => {
     const { fake, log } = leases();
     const { run, release } = waitingRun();
