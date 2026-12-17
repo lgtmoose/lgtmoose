@@ -76,6 +76,10 @@ export function listenForWakes(
         if (client === opened) dropped(new Error("the connection ended"));
       });
       await opened.query(`listen ${WAKE_CHANNEL}`);
+      if (stopped) {
+        await opened.end();
+        return;
+      }
       client = opened;
     } catch (error) {
       void opening?.end().catch(() => undefined);

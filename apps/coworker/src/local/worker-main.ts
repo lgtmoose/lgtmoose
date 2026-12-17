@@ -84,6 +84,8 @@ export async function startWorkerService(
     functionName: "TurnWorker",
     queueUrl: "",
   };
+  // Once stopping, a wake-up has no time left: it finishes the turn under way and starts no other.
+  let stopping = false;
   const loop = startWorkerLoop({
     wake: () => {
       const deadline = Date.now() + Math.max(WAKE_BUDGET_MS, settings.caps.maxMs + FINISH_MS);
@@ -91,7 +93,7 @@ export async function startWorkerService(
       const deps = deployedWakeDeps(
         runtime,
         { sendWake: async () => loop.kick() },
-        { getRemainingTimeInMillis: () => deadline - Date.now() },
+        { getRemainingTimeInMillis: () => (stopping ? 0 : deadline - Date.now()) },
       );
       return wakeWorker(deps);
     },
@@ -114,6 +116,7 @@ export async function startWorkerService(
 
   return {
     async stop() {
+      stopping = true;
       await Promise.all([schedules.stop(), listening.stop(), loop.stop()]);
       await runtime.pool.end();
     },
@@ -143,9 +146,9 @@ function databaseConnection(
 }
 
 /**
- * Runs the worker service until SIGTERM or SIGINT, as `docker compose stop` sends. A stop waits
- * for the wake-up under way: give the service a `stop_grace_period` longer than a turn's time cap.
- * A turn cut short anyway is run again once its lease runs out.
+ * Runs the worker service until SIGTERM or SIGINT, as `docker compose stop` sends. A stop lets the
+ * turn under way finish and starts no other: give the service a `stop_grace_period` longer than a
+ * turn's time cap plus `FINISH_MS`. A turn cut short anyway is run again once its lease runs out.
  */
 export async function main(env: Readonly<Record<string, string | undefined>>): Promise<void> {
   const service = await startWorkerService(env);

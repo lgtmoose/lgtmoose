@@ -160,6 +160,22 @@ class FakeClient extends EventEmitter implements ListenClient {
   }) as unknown as ListenClient["end"];
 }
 
+describe("the weekly summary's timer when the clock steps back (NIC-1927)", () => {
+  it("sends one summary, even when its timer fires a little early by the wall clock", async () => {
+    vi.setSystemTime(new Date("2026-12-21T08:00:00Z"));
+    const summary = vi.fn().mockResolvedValue(undefined);
+    const schedules = startSchedules({ prune: vi.fn().mockResolvedValue(undefined), summary });
+    // The clock is stepped back 2 s: the timer fires when the wall clock reads 08:59:58.
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000 - 2_000);
+    vi.setSystemTime(new Date("2026-12-21T08:59:58Z"));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(summary).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    expect(summary).toHaveBeenCalledTimes(1);
+    await schedules.stop();
+  });
+});
+
 describe("listening for wake-ups (NIC-1927)", () => {
   it("wakes on a notification, and listens again after the connection drops", async () => {
     const clients: FakeClient[] = [];
@@ -204,5 +220,23 @@ describe("listening for wake-ups (NIC-1927)", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(connect).toHaveBeenCalledTimes(2);
     await listening.stop();
+  });
+
+  it("ends a connection whose LISTEN was under way when the stop came", async () => {
+    const client = new FakeClient();
+    let listened: () => void = () => undefined;
+    client.query = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          listened = () => resolve({ rows: [] });
+        }),
+    ) as unknown as ListenClient["query"];
+    const listening = listenForWakes(async () => client, vi.fn(), 5_000);
+    await vi.advanceTimersByTimeAsync(0);
+    const stopping = listening.stop();
+    listened();
+    await stopping;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.ended).toBe(true);
   });
 });

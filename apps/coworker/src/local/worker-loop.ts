@@ -120,17 +120,17 @@ export function startSchedules(options: ScheduleOptions): { stop(): Promise<void
   run("prune", options.prune);
   const prune = setInterval(() => run("prune", options.prune), DAY_MS);
   let summary: NodeJS.Timeout;
-  const scheduleSummary = () => {
-    const now = new Date();
-    summary = setTimeout(
-      () => {
-        run("weekly summary", options.summary);
-        scheduleSummary();
-      },
-      nextWeeklySummary(now).getTime() - now.getTime(),
-    );
+  // Each next run is found from the later of now and the run just due, so a timer that fires a
+  // little early by the wall clock (a clock stepped back) never sends the same week's twice.
+  const scheduleSummary = (after: number) => {
+    const now = Date.now();
+    const next = nextWeeklySummary(new Date(Math.max(now, after))).getTime();
+    summary = setTimeout(() => {
+      run("weekly summary", options.summary);
+      scheduleSummary(next);
+    }, next - now);
   };
-  scheduleSummary();
+  scheduleSummary(0);
   return {
     async stop() {
       clearInterval(prune);
