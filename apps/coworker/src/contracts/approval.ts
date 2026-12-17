@@ -1,0 +1,66 @@
+import type { Principal } from "./principal.js";
+
+/**
+ * Where a pending action is in its life (NIC-1437). It starts `pending`, and leaves it once:
+ *
+ * - `approved`: an approver approved this revision; the action is queued to run.
+ * - `denied`: an approver denied it. Nothing runs.
+ * - `expired`: no one decided before `expiresAt`. Nothing runs.
+ * - `done` or `failed`: it ran once, after approval, and the source answered or failed.
+ */
+export type PendingActionState = "pending" | "approved" | "denied" | "expired" | "done" | "failed";
+
+/** One line of what an action changes: the field, its value now and its value after. */
+export interface ChangeRow {
+  readonly label: string;
+  /** Undefined for a field the action creates. */
+  readonly before?: string;
+  /** Undefined for a field the action removes. */
+  readonly after?: string;
+}
+
+/**
+ * What an approval card shows, written by the server from the stored call, never by the model or
+ * from the card's own text.
+ */
+export interface ActionSummary {
+  /** One line: "Create a Linear issue in team ENG". */
+  readonly title: string;
+  readonly rows: readonly ChangeRow[];
+  /** What else follows, such as "Subscribers are notified". */
+  readonly consequences: readonly string[];
+  /** It deletes or overwrites something it can't restore: the card warns, in a danger style. */
+  readonly destructive: boolean;
+}
+
+/**
+ * A write tool call the gateway held instead of running (NIC-1437). It runs once, as stored, after
+ * one of `approvers` approves revision `revision` before `expiresAt`. An edited proposal is a new
+ * revision, and a click on an older one is refused.
+ */
+export interface PendingAction {
+  /** Unguessable (a random UUID). Also the idempotency key the call runs with. */
+  readonly id: string;
+  /** The turn that proposed it, and the run its token named. */
+  readonly runId: string;
+  /** Who asked: the write is made on their behalf, by the coworker's bot account. */
+  readonly principal: Principal;
+  /** The tool's gateway name, `<source>__<tool>`. */
+  readonly tool: string;
+  /** The arguments as checked against the tool's schema. */
+  readonly args: Readonly<Record<string, unknown>>;
+  readonly summary: ActionSummary;
+  /** Starts at 1, and goes up by one each time the proposal is edited. */
+  readonly revision: number;
+  /** Person ids who may approve or deny it, from `decide`'s `ask`. */
+  readonly approvers: readonly string[];
+  readonly state: PendingActionState;
+  /** ISO-8601. */
+  readonly createdAt: string;
+  /** ISO-8601. A pending action past this is expired, whatever its stored state says. */
+  readonly expiresAt: string;
+  /** Who approved or denied it, once someone did. */
+  readonly decidedBy?: string;
+  /** ISO-8601, once decided. */
+  readonly decidedAt?: string;
+}

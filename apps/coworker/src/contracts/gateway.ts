@@ -41,13 +41,24 @@ export type ToolErrorCode =
   /** The arguments don't match the tool's `inputSchema`. Nothing was sent to the source. */
   | "invalid-arguments"
   /** The source answered with an error. */
-  | "tool-failed";
+  | "tool-failed"
+  /**
+   * The tool changes something, so the gateway stored the call as a pending action and sent
+   * nothing to the source. It runs only once a person approves it (NIC-1437); the result's
+   * `actionId` names it.
+   */
+  | "held-for-approval";
 
 export type ToolResult =
   | { readonly ok: true; readonly fields: readonly LabelledField[] }
   | {
       readonly ok: false;
-      readonly error: { readonly code: ToolErrorCode; readonly message: string };
+      readonly error: {
+        readonly code: ToolErrorCode;
+        readonly message: string;
+        /** The pending action, when `code` is `held-for-approval`. */
+        readonly actionId?: string;
+      };
     };
 
 /**

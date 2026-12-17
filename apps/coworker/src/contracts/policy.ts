@@ -1,4 +1,4 @@
-import type { Label } from "./label.js";
+import type { Label, Source } from "./label.js";
 import type { Principal, WorkspaceRef } from "./principal.js";
 
 /**
@@ -23,7 +23,8 @@ export interface AudienceMember {
 
 /**
  * Where data may go (NIC-1436). M1 has three sinks: a reply in the thread, a DM to the asker, and
- * a link in either. Write sinks come with M2 (NIC-1437) and M3 (NIC-1494).
+ * a link in either. M2 adds a write: a call to a tool that changes something in its source
+ * (NIC-1437). Partake writes come in M3 (NIC-1494).
  */
 export type Sink =
   | {
@@ -34,7 +35,16 @@ export type Sink =
       readonly audience: readonly AudienceMember[];
     }
   | { readonly kind: "dm"; readonly personId: string }
-  | { readonly kind: "link"; readonly host: string; readonly within: "thread-reply" | "dm" };
+  | { readonly kind: "link"; readonly host: string; readonly within: "thread-reply" | "dm" }
+  | {
+      readonly kind: "write";
+      /** The source the write goes to, as its tools are prefixed: `linear`, `github`. */
+      readonly source: Source;
+      /** The tool's gateway name, `<source>__<tool>`. */
+      readonly tool: string;
+      /** The tool's annotation: the write deletes or overwrites something it can't restore. */
+      readonly destructive: boolean;
+    };
 
 /** What may happen: go ahead, ask these people first, or don't. */
 export type Decision =
