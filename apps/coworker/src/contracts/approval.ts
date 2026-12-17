@@ -20,8 +20,10 @@ export interface ChangeRow {
 }
 
 /**
- * What an approval card shows, written by the server from the stored call, never by the model or
- * from the card's own text.
+ * What an approval card shows, built by the server from the stored call, never from the card's
+ * own text. The call's arguments are the model's, and can carry untrusted text, so every value
+ * taken from them (in `title` and in each row) is shown as plain text: no mentions, links or
+ * formatting.
  */
 export interface ActionSummary {
   /** One line: "Create a Linear issue in team ENG". */
@@ -43,7 +45,11 @@ export interface PendingAction {
   readonly id: string;
   /** The turn that proposed it, and the run its token named. */
   readonly runId: string;
-  /** Who asked: the write is made on their behalf, by the coworker's bot account. */
+  /**
+   * Who asked. The write is made by the coworker's bot account and records the approver
+   * (NIC-1437); who may approve it, so that the bot writes only where that person may, is the
+   * write rule's (NIC-1890).
+   */
   readonly principal: Principal;
   /** The tool's gateway name, `<source>__<tool>`. */
   readonly tool: string;
@@ -52,7 +58,7 @@ export interface PendingAction {
   readonly summary: ActionSummary;
   /** Starts at 1, and goes up by one each time the proposal is edited. */
   readonly revision: number;
-  /** Person ids who may approve or deny it, from `decide`'s `ask`. */
+  /** Person ids who may approve or deny it, as the write rule decided (NIC-1890). */
   readonly approvers: readonly string[];
   readonly state: PendingActionState;
   /** ISO-8601. */

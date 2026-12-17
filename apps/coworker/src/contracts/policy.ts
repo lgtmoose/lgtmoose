@@ -36,13 +36,23 @@ export type Sink =
     }
   | { readonly kind: "dm"; readonly personId: string }
   | { readonly kind: "link"; readonly host: string; readonly within: "thread-reply" | "dm" }
+  /**
+   * A write. This names only the tool, not where its data lands or who can read it there: the
+   * write rule (NIC-1890) decides every write, including one whose arguments come from no tool
+   * field, and how the fields it carries and their approvers combine. A field that change needs
+   * comes in its own pull request.
+   */
   | {
       readonly kind: "write";
       /** The source the write goes to, as its tools are prefixed: `linear`, `github`. */
       readonly source: Source;
       /** The tool's gateway name, `<source>__<tool>`. */
       readonly tool: string;
-      /** The tool's annotation: the write deletes or overwrites something it can't restore. */
+      /**
+       * The write may delete or overwrite something it can't restore. True unless the source marks
+       * the tool `destructiveHint: false`, as MCP's hint defaults to true; a custom source's hint
+       * is its own claim, so a rule may treat its writes as destructive whatever it says.
+       */
       readonly destructive: boolean;
     };
 
