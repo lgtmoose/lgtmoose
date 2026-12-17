@@ -16,6 +16,11 @@ export interface ActionRunnerDeps {
   readonly allowedTools: readonly string[];
   /** Who a chat account is now, by the rules a turn's asker is checked with (`resolvePrincipal`). */
   resolve(account: ChatAccount): Promise<PrincipalResult>;
+  /**
+   * Whether the account may still ask the coworker at all, as a turn's asker check (`admit`) reads
+   * it: in the workspace the coworker is installed in, and not a guest.
+   */
+  admitted(account: ChatAccount): Promise<boolean>;
   /** Whether the kill switch is on. */
   paused(): Promise<boolean>;
   /** Opens a write connection to each team source with a write token (`teamWriters`), by name. */
@@ -37,8 +42,9 @@ const SEPARATOR = "__";
  * - the kill switch is off;
  * - `allowedTools` lists the tool, the gateway doesn't exclude it, and a `writes.allow` entry names
  *   it and lists the asker's Slack user id;
- * - the asker's chat account still resolves to the person who asked: not deactivated, with a
- *   confirmed email, on the people list;
+ * - the asker's chat account is still in the coworker's workspace and not a guest (`admitted`),
+ *   and still resolves to the person who asked: not deactivated, with a confirmed email, on the
+ *   people list;
  * - the tool's source has a write token.
  *
  * Then the stored call goes to the source over a connection that carries the write token, with the
@@ -73,6 +79,7 @@ export async function runApprovedAction(
   try {
     if (await deps.paused()) return failed("paused");
     if (!listed) return failed("not-allowed");
+    if (!(await deps.admitted(principal.chat))) return failed("not-allowed");
     const now = await deps.resolve(principal.chat);
     if (!now.ok || now.principal.personId !== principal.personId) return failed("not-allowed");
   } catch (error) {

@@ -53,6 +53,7 @@ function setup(
     allow: [{ tool: "linear__save_issue", people: ["U0ANA"] }],
     allowedTools: ["linear__save_issue"],
     resolve: async (account) => resolved(account),
+    admitted: async () => true,
     paused: async () => false,
     writers: new Map([["linear", async () => connection]]),
     log: (message, detail) => logs.push({ message, detail }),
@@ -90,6 +91,11 @@ describe("running an approved action (NIC-1898)", () => {
         "not-allowed",
       ],
       ["allowedTools no longer lists the tool", { allowedTools: [] }, "not-allowed"],
+      [
+        "the account is now a guest, or no longer in the coworker's workspace",
+        { admitted: async () => false },
+        "not-allowed",
+      ],
       [
         "the account is deactivated",
         {
@@ -162,7 +168,15 @@ describe("running an approved action (NIC-1898)", () => {
       },
     });
     expect(await runApprovedAction(action, paused.deps)).toMatchObject({ failure: "check-failed" });
-    expect([...sent, ...paused.sent]).toEqual([]);
+    const admission = setup({
+      admitted: async () => {
+        throw new Error("users.info failed");
+      },
+    });
+    expect(await runApprovedAction(action, admission.deps)).toMatchObject({
+      failure: "check-failed",
+    });
+    expect([...sent, ...paused.sent, ...admission.sent]).toEqual([]);
     expect(JSON.stringify(logs)).toContain("couldn't check an approved write's rule again");
     expect(JSON.stringify(logs)).not.toContain("Fix login");
   });
