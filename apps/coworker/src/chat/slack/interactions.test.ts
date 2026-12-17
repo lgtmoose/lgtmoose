@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { TurnJobSchema, type TurnJob } from "../../contracts/index.js";
 import { handleSlackInteractions } from "./handler.js";
+import { APPROVE_ACTION_ID, DENY_ACTION_ID } from "../../approvals/index.js";
 import { readSlackInteraction, STOP_ACTION_ID } from "./interactions.js";
 
 const secret = "test-signing-secret";
@@ -121,5 +122,67 @@ describe("handleSlackInteractions", () => {
     const forged = { ...signed(form(stopClick)), signature: "v0=00" };
     expect((await handleSlackInteractions(forged, d)).status).toBe(401);
     expect(enqueued).toEqual([]);
+  });
+});
+
+describe("approval card clicks (NIC-1891)", () => {
+  const id = "0b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e";
+  const responseUrl = "https://hooks.slack.com/actions/T1/1/abc";
+
+  function approval(actionId: string, value: string, url = responseUrl) {
+    return { ...click([{ action_id: actionId, value }]), ...(url ? { response_url: url } : {}) };
+  }
+
+  it("reads an approve or deny click as a decision by the account that clicked", () => {
+    for (const [actionId, decision] of [
+      [APPROVE_ACTION_ID, "approved"],
+      [DENY_ACTION_ID, "denied"],
+    ] as const) {
+      expect(readSlackInteraction(form(approval(actionId, `${id}:2`)), now)).toEqual({
+        kind: "decide",
+        responseUrl,
+        click: {
+          actionId: id,
+          revision: 2,
+          decision,
+          by: { platform: "slack", workspaceId: "T1", userId: "U1" },
+        },
+      });
+    }
+  });
+
+  it("ignores a click with a bad value or a response URL that isn't Slack's", () => {
+    for (const body of [
+      approval(APPROVE_ACTION_ID, id),
+      approval(APPROVE_ACTION_ID, `${id}:0`),
+      approval(APPROVE_ACTION_ID, `${id}:1:2`),
+      approval(APPROVE_ACTION_ID, `${id}:1`, ""),
+      approval(APPROVE_ACTION_ID, `${id}:1`, "https://evil.example/actions"),
+      approval(APPROVE_ACTION_ID, `${id}:1`, "http://hooks.slack.com/actions"),
+    ]) {
+      expect(readSlackInteraction(form(body), now)).toEqual({ kind: "ignore" });
+    }
+  });
+
+  it("hands a signed click to decideClick, and an unsigned one to nothing", async () => {
+    const decided: unknown[] = [];
+    const d = {
+      signingSecret: secret,
+      now: () => now,
+      enqueue: async () => {
+        throw new Error("a decision queues no turn");
+      },
+      deactivated: async () => {},
+      decideClick: async (clicked: unknown, url: string) => {
+        decided.push({ clicked, url });
+      },
+    };
+    const body = form(approval(APPROVE_ACTION_ID, `${id}:1`));
+    expect((await handleSlackInteractions({ ...signed(body), signature: "v0=00" }, d)).status).toBe(
+      401,
+    );
+    expect(decided).toEqual([]);
+    expect((await handleSlackInteractions(signed(body), d)).status).toBe(200);
+    expect(decided).toHaveLength(1);
   });
 });

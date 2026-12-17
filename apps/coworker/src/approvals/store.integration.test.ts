@@ -12,6 +12,7 @@ import {
 import { createDecide } from "../policy/index.js";
 import { runMigrations } from "../queue/index.js";
 import { dropTestDatabase } from "../testing/database.js";
+import { createActionDecisions } from "./decide.js";
 import { createPendingActionStore, prunePendingActions, type HoldRequest } from "./store.js";
 import { summarizeCall } from "./summary.js";
 
@@ -183,5 +184,120 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
     await expect(prunePendingActions(pool, { now: NOW, retentionDays: 0 })).rejects.toThrow(
       RangeError,
     );
+  });
+  describe("deciding from a card click (NIC-1891)", () => {
+    const by = ana.chat;
+    const during = new Date(NOW.getTime() + 60_000);
+
+    async function held() {
+      return createPendingActionStore(pool).hold(request(randomUUID(), { title: "Fix login" }));
+    }
+
+    it("approves a pending action once, as the asker, and a second click finds it decided", async () => {
+      const action = await held();
+      const decisions = createActionDecisions(pool);
+      const first = await decisions.decide({
+        actionId: action.id,
+        revision: 1,
+        decision: "approved",
+        by,
+        now: during,
+      });
+      expect(first.kind).toBe("decided");
+      expect(first.kind === "decided" && first.action.state).toBe("approved");
+      expect(first.kind === "decided" && first.action.decidedBy).toBe("p-ana");
+      const second = await decisions.decide({
+        actionId: action.id,
+        revision: 1,
+        decision: "denied",
+        by,
+        now: during,
+      });
+      expect(second.kind).toBe("already-decided");
+      expect(second.kind === "already-decided" && second.action.state).toBe("approved");
+    });
+
+    it("decides once when two clicks race", async () => {
+      const action = await held();
+      const decisions = createActionDecisions(pool);
+      const results = await Promise.all(
+        (["approved", "denied"] as const).map((decision) =>
+          decisions.decide({ actionId: action.id, revision: 1, decision, by, now: during }),
+        ),
+      );
+      expect(results.map((result) => result.kind).sort()).toEqual(["already-decided", "decided"]);
+    });
+
+    it("refuses a click on an old revision", async () => {
+      const action = await held();
+      await pool.query("update coworker_pending_actions set revision = 2 where id = $1", [
+        action.id,
+      ]);
+      const result = await createActionDecisions(pool).decide({
+        actionId: action.id,
+        revision: 1,
+        decision: "approved",
+        by,
+        now: during,
+      });
+      expect(result.kind).toBe("stale");
+      const { rows } = await pool.query(
+        "select state from coworker_pending_actions where id = $1",
+        [action.id],
+      );
+      expect(rows[0]?.state).toBe("pending");
+    });
+
+    it("refuses a click by someone who may not decide", async () => {
+      const action = await held();
+      const decisions = createActionDecisions(pool);
+      for (const other of [
+        { ...by, userId: "U0BOB" },
+        { ...by, workspaceId: "T2" },
+      ]) {
+        const result = await decisions.decide({
+          actionId: action.id,
+          revision: 1,
+          decision: "approved",
+          by: other,
+          now: during,
+        });
+        expect(result.kind).toBe("not-approver");
+      }
+      await pool.query("update coworker_pending_actions set approvers = '{p-bob}' where id = $1", [
+        action.id,
+      ]);
+      const asker = await decisions.decide({
+        actionId: action.id,
+        revision: 1,
+        decision: "approved",
+        by,
+        now: during,
+      });
+      expect(asker.kind).toBe("not-approver");
+    });
+
+    it("refuses a click after the action expired, and reads an unknown id as not found", async () => {
+      const action = await held();
+      const decisions = createActionDecisions(pool);
+      const late = await decisions.decide({
+        actionId: action.id,
+        revision: 1,
+        decision: "approved",
+        by,
+        now: new Date(action.expiresAt),
+      });
+      expect(late.kind).toBe("expired");
+      for (const actionId of [randomUUID(), "not-a-uuid"]) {
+        const result = await decisions.decide({
+          actionId,
+          revision: 1,
+          decision: "approved",
+          by,
+          now: during,
+        });
+        expect(result.kind).toBe("not-found");
+      }
+    });
   });
 });

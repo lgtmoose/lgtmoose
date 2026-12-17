@@ -1,3 +1,24 @@
+export {
+  APPROVE_ACTION_ID,
+  approvalCard,
+  decidedCard,
+  DENY_ACTION_ID,
+  type CardMessage,
+  type CardOutcome,
+} from "./card.js";
+export {
+  answerFor,
+  handleApprovalClick,
+  type ApprovalClick,
+  type ApprovalClickDeps,
+  type ClickAnswer,
+} from "./click.js";
+export {
+  createActionDecisions,
+  type ActionDecisions,
+  type DecisionRequest,
+  type DecisionResult,
+} from "./decide.js";
 export { pendingActions } from "./schema.js";
 export {
   canonicalJson,

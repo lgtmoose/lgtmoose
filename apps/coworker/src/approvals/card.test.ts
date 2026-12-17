@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+
+import type { PendingAction } from "../contracts/index.js";
+import { APPROVE_ACTION_ID, approvalCard, decidedCard, DENY_ACTION_ID } from "./card.js";
+
+const action: PendingAction = {
+  id: "0b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e",
+  runId: "run-1",
+  principal: { personId: "p-ana", chat: { platform: "slack", workspaceId: "T1", userId: "U0ANA" } },
+  tool: "linear__save_issue",
+  args: { title: "Fix login" },
+  summary: {
+    title: "Run linear__save_issue <!channel> *bold* <https://evil.example|click>",
+    rows: [
+      { label: "Title", before: "Old", after: "New" },
+      { label: "Team", after: "ENG" },
+    ],
+    consequences: ["Sends title: <@U0BOB>"],
+    destructive: false,
+  },
+  revision: 3,
+  approvers: ["p-ana"],
+  state: "pending",
+  createdAt: "2030-01-02T03:00:00.000Z",
+  expiresAt: "2030-01-02T04:00:00.000Z",
+};
+
+/** Every text object in the blocks, wherever it is. */
+function texts(value: unknown): { type: string; text: string }[] {
+  if (Array.isArray(value)) return value.flatMap(texts);
+  if (typeof value !== "object" || value === null) return [];
+  const object = value as Record<string, unknown>;
+  const own =
+    typeof object.type === "string" && typeof object.text === "string"
+      ? [{ type: object.type, text: object.text }]
+      : [];
+  return [...own, ...Object.values(object).flatMap(texts)];
+}
+
+describe("the approval card (NIC-1891)", () => {
+  it("draws every string as plain text, so no mention or link in the summary is live", () => {
+    const card = approvalCard(action);
+    const all = texts(card.blocks);
+    expect(all.length).toBeGreaterThan(0);
+    expect(all.every((text) => text.type === "plain_text")).toBe(true);
+    expect(JSON.stringify(card.blocks)).not.toContain("mrkdwn");
+    expect(all.map((text) => text.text).join("\n")).toContain("<!channel>");
+  });
+
+  it("shows Now and After for each row, and the consequences", () => {
+    const shown = texts(approvalCard(action).blocks)
+      .map((text) => text.text)
+      .join("\n");
+    expect(shown).toContain("Title\nNow: Old\nAfter: New");
+    expect(shown).toContain("Team\nNow: (new)\nAfter: ENG");
+    expect(shown).toContain("• Sends title: <@U0BOB>");
+  });
+
+  it("puts only the action's id and revision on its buttons", () => {
+    const actions = approvalCard(action).blocks.find((block) => block.type === "actions") as {
+      elements: { action_id: string; value: string; style?: string }[];
+    };
+    expect(actions.elements.map((button) => button.action_id)).toEqual([
+      APPROVE_ACTION_ID,
+      DENY_ACTION_ID,
+    ]);
+    expect(actions.elements.map((button) => button.value)).toEqual([
+      `${action.id}:3`,
+      `${action.id}:3`,
+    ]);
+    expect(actions.elements[0]?.style).toBe("primary");
+  });
+
+  it("styles a destructive change as a danger", () => {
+    const card = approvalCard({ ...action, summary: { ...action.summary, destructive: true } });
+    expect(JSON.stringify(card.blocks)).toContain('"style":"danger"');
+    expect(texts(card.blocks)[0]?.text).toMatch(/^Destructive change: /);
+  });
+
+  it("drops the buttons once decided, and says an expired card expired", () => {
+    const card = decidedCard(action, "expired");
+    expect(card.blocks.some((block) => block.type === "actions")).toBe(false);
+    expect(card.text).toContain("Expired: no one approved it in time.");
+  });
+
+  it("cuts a long summary to what Slack takes in a section", () => {
+    const long = approvalCard({
+      ...action,
+      summary: { ...action.summary, title: "x".repeat(5000) },
+    });
+    expect(texts(long.blocks).every((text) => text.text.length <= 3000)).toBe(true);
+  });
+});
