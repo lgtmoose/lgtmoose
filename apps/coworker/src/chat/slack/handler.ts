@@ -1,3 +1,4 @@
+import type { ApprovalClick } from "../../approvals/index.js";
 import type { TurnJob } from "../../contracts/index.js";
 import { readSlackEvent } from "./events.js";
 import { readSlackInteraction } from "./interactions.js";
@@ -24,6 +25,12 @@ export interface SlackHandlerDeps {
    * is logged and the event still acknowledged: Slack shows the Home it had.
    */
   readonly homeOpened?: ((account: HomeOpener) => Promise<void>) | undefined;
+  /**
+   * Decides a held write from a click on its approval card, and answers at the click's
+   * `responseUrl` (NIC-1891). It must return within Slack's three seconds. Undefined when the
+   * endpoint has no store of held writes: a click is then acknowledged and nothing changes.
+   */
+  readonly decideClick?: ((click: ApprovalClick, responseUrl: string) => Promise<void>) | undefined;
 }
 
 /** Who opened the App Home: their Slack user id, in the workspace the event came from. */
@@ -85,9 +92,10 @@ function errorKind(error: unknown): string {
 }
 
 /**
- * The Slack interactivity endpoint (NIC-1418): verify, then enqueue a stop click, then acknowledge.
- * A request that fails verification gets 401 and nothing else happens. Slack doesn't retry a click:
- * if `enqueue` fails, the error is thrown, and Slack shows the person that the click failed.
+ * The Slack interactivity endpoint (NIC-1418): verify, then enqueue a stop click or decide an
+ * approval click (`decideClick`, NIC-1891), then acknowledge. A request that fails verification
+ * gets 401 and nothing else happens. Slack doesn't retry a click: if `enqueue` or `decideClick`
+ * fails, the error is thrown, and Slack shows the person that the click failed.
  */
 export async function handleSlackInteractions(
   request: SignedRequest,
@@ -100,6 +108,8 @@ export async function handleSlackInteractions(
   const action = readSlackInteraction(request.rawBody, now);
   if (action.kind === "stop") {
     await deps.enqueue(action.job, action.eventId);
+  } else if (action.kind === "decide") {
+    await deps.decideClick?.(action.click, action.responseUrl);
   }
   return { status: 200, body: "" };
 }

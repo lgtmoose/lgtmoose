@@ -33,7 +33,7 @@ export interface PendingActionStore {
   hold(request: HoldRequest): Promise<PendingAction>;
 }
 
-interface ActionRow {
+export interface ActionRow {
   id: string;
   run_id: string;
   person_id: string;
@@ -52,7 +52,7 @@ interface ActionRow {
   decided_at: Date | null;
 }
 
-const COLUMNS = `id, run_id, person_id, platform, workspace_id, user_id, tool, args, summary, revision,
+export const ACTION_COLUMNS = `id, run_id, person_id, platform, workspace_id, user_id, tool, args, summary, revision,
   approvers, state, created_at, expires_at, decided_by, decided_at`;
 
 /**
@@ -78,7 +78,7 @@ export function createPendingActionStore(pool: pg.Pool): PendingActionStore {
             revision, approvers, state, created_at, expires_at)
          values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::jsonb, 1, $11, 'pending', $12, $13)
          on conflict do nothing
-         returning ${COLUMNS}`,
+         returning ${ACTION_COLUMNS}`,
         [
           randomUUID(),
           request.runId,
@@ -98,7 +98,7 @@ export function createPendingActionStore(pool: pg.Pool): PendingActionStore {
       let row = inserted.rows[0];
       if (row === undefined) {
         const held = await pool.query<ActionRow>(
-          `select ${COLUMNS} from coworker_pending_actions
+          `select ${ACTION_COLUMNS} from coworker_pending_actions
            where run_id = $1 and tool = $2 and args_key = $3`,
           [request.runId, request.tool, argsKey],
         );
@@ -110,7 +110,7 @@ export function createPendingActionStore(pool: pg.Pool): PendingActionStore {
   };
 }
 
-function fromRow(row: ActionRow): PendingAction {
+export function fromRow(row: ActionRow): PendingAction {
   return {
     id: row.id,
     runId: row.run_id,

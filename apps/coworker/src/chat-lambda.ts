@@ -15,8 +15,10 @@ import {
   type AdminDeps,
   type SlackClient,
 } from "./admin/index.js";
+import { createActionDecisions, handleApprovalClick } from "./approvals/index.js";
 import {
   createSlackCall,
+  createSlackResponder,
   createSlackUsers,
   handleSlackCommands,
   handleSlackEvents,
@@ -152,6 +154,7 @@ interface ChatRuntime {
   readonly signingSecret: SigningSecret;
   readonly enqueue: SlackHandlerDeps["enqueue"];
   readonly deactivated: SlackHandlerDeps["deactivated"];
+  readonly decideClick: SlackHandlerDeps["decideClick"];
   readonly spendReport: SlackCommandDeps["spendReport"];
   readonly requestSpendExport: SlackCommandDeps["requestSpendExport"];
   readonly requestPersonJob: SlackCommandDeps["requestPersonJob"];
@@ -263,6 +266,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         admins: loaded.admins,
         connections: loaded.connections?.(`https://${event.requestContext.domainName}`),
         homeOpened: loaded.home?.(`https://${event.requestContext.domainName}`),
+        decideClick: loaded.decideClick,
       });
       return {
         statusCode: response.status,
@@ -444,6 +448,11 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
           ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
         });
   const privacyText = privacyNoticeText(config.auditRetentionDays);
+  const decisions = createActionDecisions(pool);
+  const respond = createSlackResponder({
+    timeoutMs: CONNECT_SLACK_TIMEOUT_MS,
+    ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+  });
   const requestSpendExport = async (userId: string) => {
     const request: SpendExportRequest = { userId };
     await deps.sendExport(exportQueueUrl, JSON.stringify(request));
@@ -502,6 +511,13 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
               });
               await publishHome(homeCall, userId, view);
             },
+    decideClick: async (click, responseUrl) => {
+      await handleApprovalClick(click, {
+        decisions,
+        now: () => deps.now(),
+        respond: (answer) => respond(responseUrl, answer),
+      });
+    },
     enqueue: async (job: TurnJob, eventId: string) => {
       await queue.enqueue(job, eventId);
       await deps.sendWake(queueUrl);
