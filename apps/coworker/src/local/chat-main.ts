@@ -19,9 +19,9 @@ export const DEFAULT_CHAT_PORT = 8080;
  * The chat service's deps under Docker Compose (NIC-1922): the chat Lambda's, with secrets read
  * from files (`fileSecretReader`), each `*_SECRET_ARN` variable naming a file. A wake-up is a
  * Postgres notification the worker service listens for (`notifyWake`); the turn queue URL the
- * handler passes is ignored. An export or forget request runs here, through the export Lambda's
- * own handler, after the command is answered; one that fails is logged, and the admin can ask
- * again.
+ * handler passes is ignored. An export or forget request starts here, through the export Lambda's
+ * own handler, and runs on while the command is answered. Nothing retries it as the queue does on
+ * AWS: one that fails is only logged, and the admin is not told.
  */
 export function localChatDeps(
   env: Readonly<Record<string, string | undefined>>,
