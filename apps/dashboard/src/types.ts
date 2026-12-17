@@ -527,9 +527,29 @@ export interface OrgSettingsState {
  */
 export interface VerifyEnvironment {
   environment: string;
+  /** Whether it has its own secret; false when it has only settings and secret variables. */
+  legacy?: boolean;
+  /** Its own secret's names, from its tag. */
   names: string[];
-  /** How many variables it has, when that's more than `names` holds. */
+  /** How many variables its own secret has, when that's more than `names` holds. */
   count?: number;
+  lastChanged?: string;
+  /** Its settings (NIC-1910): public values, so the API returns them. */
+  settings?: VerifySetting[];
+  /** Its secret variables, by name only: their values are never read. */
+  secrets?: VerifySecretVariable[];
+}
+
+/** A verify environment's setting: a public value. */
+export interface VerifySetting {
+  name: string;
+  value: string;
+  lastChanged?: string;
+}
+
+/** A verify environment's secret variable, by name only. */
+export interface VerifySecretVariable {
+  name: string;
   lastChanged?: string;
 }
 

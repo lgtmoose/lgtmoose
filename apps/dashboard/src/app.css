@@ -2649,3 +2649,8 @@ td .badge {
   font-size: 13px;
   max-width: 64ch;
 }
+
+.verify-env-value {
+  font: 500 12.5px/18px var(--font-mono);
+  overflow-wrap: anywhere;
+}
