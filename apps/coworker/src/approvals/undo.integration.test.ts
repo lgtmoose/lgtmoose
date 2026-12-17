@@ -265,6 +265,50 @@ describe.skipIf(adminUrl === undefined)("undoing a done write on Postgres (NIC-1
     expect(again).toEqual({ action: heldUndoCall.action, created: false });
   });
 
+  describe("until when a write may be undone (NIC-1912)", () => {
+    const undoTool = (tool: string) => (tool === WRITE ? UNDO : undefined);
+
+    it("is undoMinutes after the write finished, the time undo checks", async () => {
+      const write = await ran();
+
+      expect(await createActionUndos(pool).deadline(write.id, undoTool, 10)).toEqual(at(10));
+      expect(await createActionUndos(pool).deadline(write.id, undoTool, 3)).toEqual(at(3));
+      // Just before it, the click stores the undo; at it, the click is too late.
+      expect((await undo(write, { now: new Date(at(10).getTime() - 1) })).kind).toBe("held");
+    });
+
+    it("is undefined for a write undo would refuse", async () => {
+      const undos = createActionUndos(pool);
+      const approved = await ran("approved");
+      expect(await undos.deadline(approved.id, undoTool, 10)).toBeUndefined();
+      await pool.query("truncate coworker_pending_actions");
+
+      const failed = await ran({ state: "failed", failure: "source-failed" });
+      expect(await undos.deadline(failed.id, undoTool, 10)).toBeUndefined();
+      await pool.query("truncate coworker_pending_actions");
+
+      const write = await ran();
+      expect(await undos.deadline(write.id, () => undefined, 10)).toBeUndefined();
+      expect(await undos.deadline(randomUUID(), undoTool, 10)).toBeUndefined();
+      expect(await undos.deadline("not-a-uuid", undoTool, 10)).toBeUndefined();
+
+      const held = await undo(write);
+      if (held.kind !== "held") throw new Error(held.kind);
+      const runs = createActionRuns(pool);
+      await runs.claim(at(4));
+      await runs.finish(held.undo.id, { state: "done" }, at(5));
+      // An undo can't be undone, whatever its own tool's entry names.
+      expect(await undos.deadline(held.undo.id, () => WRITE, 10)).toBeUndefined();
+    });
+
+    it("refuses an undoMinutes the config wouldn't allow", async () => {
+      const write = await ran();
+      await expect(createActionUndos(pool).deadline(write.id, undoTool, 0)).rejects.toThrow(
+        RangeError,
+      );
+    });
+  });
+
   async function expectNoUndo(write: PendingAction) {
     const { rows } = await pool.query<{ count: string }>(
       "select count(*) from coworker_pending_actions where undo_of = $1",

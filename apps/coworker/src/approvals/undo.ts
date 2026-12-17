@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 
 import type { ActionSummary, ChatAccount, PendingAction } from "../contracts/index.js";
+import type { WriteAllowance } from "../gateway/index.js";
 import { ACTION_COLUMNS, fromRow, type ActionRow } from "./store.js";
 
 /** A click on a done write's Undo button, as the chat platform signed it (NIC-1911). */
@@ -36,6 +37,21 @@ export type UndoResult =
 
 export interface ActionUndos {
   undo(request: UndoRequest): Promise<UndoResult>;
+  /**
+   * Until when the asker of a write may undo it (NIC-1912): `undoMinutes` after it finished, by the
+   * same rules `undo` checks, or undefined when `undo` would never store an undo for it: it isn't
+   * stored, isn't `done`, is itself an undo, or its entry names no undo tool.
+   */
+  deadline(
+    actionId: string,
+    undoTool: UndoRequest["undoTool"],
+    undoMinutes: number,
+  ): Promise<Date | undefined>;
+}
+
+/** The undo tool each write names in `writes.allow` (NIC-1909), for `UndoRequest.undoTool`. */
+export function undoToolOf(allow: readonly WriteAllowance[]): (tool: string) => string | undefined {
+  return (tool) => allow.find((entry) => entry.tool === tool)?.undo;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -72,9 +88,7 @@ export function createActionUndos(pool: pg.Pool): ActionUndos {
       const { actionId, by, now, undoMinutes } = request;
       if (!UUID.test(actionId)) return { kind: "not-found" };
       if (Number.isNaN(now.getTime())) throw new RangeError("now must be a date");
-      if (!(Number.isInteger(undoMinutes) && undoMinutes >= 1 && undoMinutes <= MAX_UNDO_MINUTES)) {
-        throw new RangeError(`undoMinutes must be a whole number from 1 to ${MAX_UNDO_MINUTES}`);
-      }
+      assertUndoMinutes(undoMinutes);
       const read = await pool.query<WriteRow>(
         `select ${ACTION_COLUMNS}, finished_at, undo_of from coworker_pending_actions
          where id = $1`,
@@ -123,7 +137,37 @@ export function createActionUndos(pool: pg.Pool): ActionUndos {
       if (undo === undefined) return { kind: "not-found" };
       return { kind: "already-held", undo: fromRow(undo) };
     },
+
+    async deadline(actionId, undoTool, undoMinutes) {
+      assertUndoMinutes(undoMinutes);
+      if (!UUID.test(actionId)) return undefined;
+      const read = await pool.query<{
+        tool: string;
+        state: string;
+        finished_at: Date | null;
+        undo_of: string | null;
+      }>("select tool, state, finished_at, undo_of from coworker_pending_actions where id = $1", [
+        actionId,
+      ]);
+      const row = read.rows[0];
+      if (
+        row === undefined ||
+        row.state !== "done" ||
+        row.undo_of !== null ||
+        row.finished_at === null ||
+        undoTool(row.tool) === undefined
+      ) {
+        return undefined;
+      }
+      return new Date(row.finished_at.getTime() + undoMinutes * 60_000);
+    },
   };
+}
+
+function assertUndoMinutes(undoMinutes: number): void {
+  if (!(Number.isInteger(undoMinutes) && undoMinutes >= 1 && undoMinutes <= MAX_UNDO_MINUTES)) {
+    throw new RangeError(`undoMinutes must be a whole number from 1 to ${MAX_UNDO_MINUTES}`);
+  }
 }
 
 /** The write's summary, for its undo: what it changed, the other way round. */
