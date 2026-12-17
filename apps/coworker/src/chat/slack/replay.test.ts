@@ -113,7 +113,8 @@ function tableOf(text: string): string {
 /**
  * The endpoint as deployed, with fakes behind it. The database fake keeps the turn queue's dedupe
  * keys and jobs across a case's requests, committed or rolled back as the queue's transaction is;
- * every other statement is recorded and finds no rows.
+ * every other statement is recorded and finds no rows: an insert reports one row, and an update or
+ * delete reports none.
  */
 function replayEndpoint(now: Date) {
   const committedKeys = new Set<string>();
@@ -128,7 +129,8 @@ function replayEndpoint(now: Date) {
     on: () => undefined,
     query: async (text: string, params: unknown[] = []) => {
       statements.push({ table: tableOf(text), params });
-      return { rows: [], rowCount: text.trim().startsWith("delete") ? 0 : 1 };
+      // An empty database: an insert adds its row, and an update or delete matches none.
+      return { rows: [], rowCount: /^insert\b/i.test(text.trim()) ? 1 : 0 };
     },
     connect: async () => {
       let keys: string[] = [];
