@@ -99,6 +99,13 @@
       "when": 1797449134810,
       "tag": "0013_restore-pauses",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797466269304,
+      "tag": "0014_live-tab-indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -141,4 +141,33 @@ describe.skipIf(adminUrl === undefined)("the Live tab on Postgres (NIC-1867)", (
     expect(rows.jobs.map((j) => j.id)).not.toContain(old);
     expect(rows.channels.map((c) => c.channelId).sort()).toEqual(["C7", "C8"]);
   });
+
+  it("has an index for each of the tab's reads by time (NIC-1886)", async () => {
+    const { rows } = await pool.query<{ indexname: string; indexdef: string }>(
+      `select indexname, indexdef from pg_indexes
+       where tablename in ('coworker_turn_jobs', 'coworker_spend', 'coworker_runs')`,
+    );
+    const defs = new Map(rows.map((row) => [row.indexname, row.indexdef]));
+    expect(defs.get("coworker_spend_created_at")).toMatch(
+      /on public\.coworker_spend using btree \(created_at\)/i,
+    );
+    expect(defs.get("coworker_runs_created_at")).toMatch(
+      /on public\.coworker_runs using btree \(created_at\)/i,
+    );
+    expect(defs.get("coworker_turn_jobs_enqueued_at")).toMatch(
+      /on public\.coworker_turn_jobs using btree \(enqueued_at\)/i,
+    );
+  });
+
+  it("lists open turns oldest first, then today's others newest first, each once (NIC-1886)", async () => {
+    await pool.query(`delete from coworker_turn_jobs`);
+    const queuedOld = await addJob("queued", 0, "3 days", { channelId: "C3", userId: "U3" });
+    const doneEarly = await addJob("done", 1, "2 seconds", { channelId: "C3", userId: "U3" });
+    const running = await addJob("running", 1, "1 second", { channelId: "C3", userId: "U3" });
+    const failedLate = await addJob("failed", 3, "0 seconds", { channelId: "C3", userId: "U3" });
+    await addJob("dropped", 0, "2 days", { channelId: "C3", userId: "U3" });
+    const since = await pool.query<{ at: Date }>("select now() - interval '1 minute' as at");
+    const rows = await readLiveRows(pool, since.rows[0]!.at);
+    expect(rows.jobs.map((j) => j.id)).toEqual([queuedOld, running, failedLate, doneEarly]);
+  });
 });

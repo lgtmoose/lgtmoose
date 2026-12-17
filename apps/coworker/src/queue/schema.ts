@@ -39,5 +39,7 @@ export const turnJobs = pgTable(
     index("coworker_turn_jobs_open")
       .on(table.state)
       .where(sql`${table.state} in ('queued', 'running', 'interrupted')`),
+    // The admin page's Live tab reads the turns queued since the start of the day (`readLiveRows`).
+    index("coworker_turn_jobs_enqueued_at").on(table.enqueuedAt),
   ],
 );
