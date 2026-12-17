@@ -302,8 +302,11 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
       return result.rows.map((r) => ({ day: r.day, costUsd: r.cost_usd, turns: Number(r.turns) }));
     },
 
-    /** This month's turns, oldest first, with the month they are for. */
-    async turns(): Promise<SpendTurns> {
+    /**
+     * A month's turns, oldest first, with the month they are for: `period` (`YYYY-MM`) when given
+     * (NIC-1931), else this month by the database's clock.
+     */
+    async turns(period?: string): Promise<SpendTurns> {
       const result = await pool.query<{
         period: string;
         created_at: Date;
@@ -313,14 +316,15 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
         reserved_usd: number;
         cost_usd: number | null;
       }>(
-        `with month as (select ${PERIOD} as period)
+        `with month as (select ${period === undefined ? PERIOD : "$1::text"} as period)
          select month.period, s.created_at, s.workspace_id, s.channel_id, s.user_id,
            s.reserved_usd, s.cost_usd
          from month left join coworker_spend s on s.period = month.period
          order by s.created_at, s.id`,
+        period === undefined ? [] : [period],
       );
-      const period = result.rows[0]?.period;
-      if (period === undefined) throw new Error("The month's turns weren't read");
+      const read = result.rows[0]?.period;
+      if (read === undefined) throw new Error("The month's turns weren't read");
       const turns = result.rows
         .filter((row) => row.created_at !== null)
         .map((row) => ({
@@ -331,7 +335,7 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
           reservedUsd: row.reserved_usd,
           costUsd: row.cost_usd,
         }));
-      return { period, turns };
+      return { period: read, turns };
     },
   };
 }

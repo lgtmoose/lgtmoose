@@ -30,7 +30,18 @@ const SlackUserId = z.string().regex(/^[UW][A-Z0-9]{2,}$/);
  * (`subject`). A request with no `kind` is a spend export, as queued before NIC-1698.
  */
 export const SpendExportRequestSchema = z
-  .object({ kind: z.literal("spend").optional(), userId: SlackUserId })
+  .object({
+    kind: z.literal("spend").optional(),
+    userId: SlackUserId,
+    /**
+     * The UTC month asked for, as `YYYY-MM` (NIC-1931), so a run retried after the month ends
+     * still sends it. A request queued before NIC-1931 has none and reads the month it runs in.
+     */
+    period: z
+      .string()
+      .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+      .optional(),
+  })
   .strict();
 export const PersonRequestSchema = z
   .object({
@@ -146,13 +157,15 @@ export function createExportHandler(deps: ExportDeps) {
           continue;
         }
         try {
-          const { period: month, turns } = await budget.turns();
+          const { period: month, turns } = await budget.turns(
+            "period" in request ? request.period : undefined,
+          );
           await sendFileByDm(call, deps.upload, {
             userId: request.userId,
             filename: `coworker-spend-${month}.csv`,
             title: `Coworker spend, ${month}`,
             content: spendCsv(turns),
-            comment: `This month's coworker spend: ${turns.length} ${turns.length === 1 ? "turn" : "turns"}, one a row.`,
+            comment: `Coworker spend for ${month}: ${turns.length} ${turns.length === 1 ? "turn" : "turns"}, one a row.`,
           });
           console.log("coworker: sent a spend export", {
             userId: request.userId,

@@ -467,7 +467,8 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
   });
   const requestSpendExport = async (userId: string) => {
-    const request: SpendExportRequest = { userId };
+    // The month asked for, by this clock, so a retry after the month ends still sends it (NIC-1931).
+    const request: SpendExportRequest = { userId, period: deps.now().toISOString().slice(0, 7) };
     await deps.sendExport(exportQueueUrl, JSON.stringify(request));
   };
   // `/coworker export` and `/coworker forget` go on the same queue as the spend CSV (NIC-1698).

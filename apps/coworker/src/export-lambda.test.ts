@@ -107,9 +107,34 @@ describe("createExportHandler (NIC-1635)", () => {
     });
     expect(calls[2]?.body).toMatchObject({
       channel_id: "D1",
-      initial_comment: "This month's coworker spend: 1 turn, one a row.",
+      initial_comment: "Coworker spend for 2026-12: 1 turn, one a row.",
     });
     expect(ended()).toBe(true);
+  });
+
+  it("reads the month the request names, not the month it runs in (NIC-1931)", async () => {
+    const { all } = deps();
+    const params: unknown[] = [];
+    const makePool = all.makePool.bind(all);
+    all.makePool = (config) => {
+      const pool = makePool(config);
+      const query = pool.query.bind(pool) as (...args: unknown[]) => Promise<unknown>;
+      (pool as unknown as { query: unknown }).query = async (...args: unknown[]) => {
+        params.push(args[1]);
+        return query(...args);
+      };
+      return pool;
+    };
+    const january = JSON.stringify({ userId: "U0ADMIN", period: "2027-01" });
+    await expect(createExportHandler(all)(event(january))).resolves.toEqual(["sent"]);
+    expect(params).toEqual([["2027-01"]]);
+  });
+
+  it("drops a spend request whose month isn't YYYY-MM (NIC-1931)", async () => {
+    const { all, calls } = deps();
+    const bad = JSON.stringify({ userId: "U0ADMIN", period: "2027-13" });
+    await expect(createExportHandler(all)(event(bad))).resolves.toEqual(["invalid"]);
+    expect(calls).toEqual([]);
   });
 
   it("refuses someone not in coworker.admins, and drops a request that isn't valid", async () => {
