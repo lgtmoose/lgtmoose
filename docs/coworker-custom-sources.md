@@ -63,7 +63,7 @@ A custom source's answers are for the asker alone. When someone else in the thre
 
 An admin's `/coworker forget @person`, or removing the person from the people list, also deletes their sign-ins, without telling the sources. See [What the coworker keeps](coworker-privacy.md).
 
-When Slack deactivates or deprovisions an account, it tells the coworker with a `user_change` event, and the coworker deletes every sign-in that account connected, without telling the sources. A deactivated account is also refused before the coworker reads anything. If the event never arrives, as when the chat endpoint fails past Slack's retries or the app's manifest predates the event, the sign-ins stay stored, unused, until one of the above deletes them.
+When Slack deactivates or deprovisions an account, it tells the coworker with a `user_change` event, and the coworker deletes every sign-in that account connected. It then asks each source that is still set up and publishes a revocation endpoint to revoke the sign-in, as a disconnect does. That is best effort: a source that doesn't answer within its time keeps the sign-in on its side until it expires there, though the coworker holds no copy of it. A deactivated account is also refused before the coworker reads anything. If the event never arrives, as when the chat endpoint fails past Slack's retries or the app's manifest predates the event, the sign-ins stay stored, unused, until one of the above deletes them.
 
 ## What the coworker keeps
 

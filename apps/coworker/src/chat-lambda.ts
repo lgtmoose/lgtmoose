@@ -580,12 +580,17 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
       await deps.sendWake(queueUrl);
     },
     // Whether or not custom sources are set up now: a source removed from the config can still
-    // have sign-ins stored. Nothing is opened, so no grant key is needed.
+    // have sign-ins stored. With connecting set up, each sign-in that opens is also revoked at its
+    // source (NIC-1919); without it, nothing is opened, so no grant key is needed.
     deactivated: async (userId: string) => {
-      const deleted = await deleteSlackUserGrants(pool, userId);
+      const { deleted, revoked } =
+        connecting === undefined
+          ? { deleted: await deleteSlackUserGrants(pool, userId), revoked: 0 }
+          : await connecting.deactivated(userId);
       if (deleted > 0) {
         console.log("coworker: deleted a deactivated Slack account's sign-ins to custom sources", {
           deleted,
+          revoked,
         });
       }
     },
@@ -611,6 +616,7 @@ async function connectSettings(
   connect: Omit<ConnectDeps, "now">;
   connections: (origin: string) => SourceConnections;
   homeSources: (origin: string, userId: string) => Promise<HomeSources>;
+  deactivated: (userId: string) => Promise<{ deleted: number; revoked: number }>;
 }> {
   const { client, pool } = settings;
   const grantKey = grantKeyFrom(
@@ -696,6 +702,15 @@ async function connectSettings(
         });
       }
       return { kind: "listed", sources };
+    },
+    // A deactivated Slack account (NIC-1919): every sign-in it connected is deleted first, then
+    // each that opens is revoked at its source, all at once, so the event is still acknowledged
+    // within Slack's three seconds (`REVOKE_TIMEOUT_MS`). A revoke that fails or times out is only
+    // logged: the sign-in is already gone, and Slack's retry finds nothing left to revoke.
+    async deactivated(userId) {
+      const taken = await grants.takeSlackUser(userId);
+      const results = await Promise.all(taken.map(({ source, grant }) => revoked(source, grant)));
+      return { deleted: taken.length, revoked: results.filter(Boolean).length };
     },
   };
 }

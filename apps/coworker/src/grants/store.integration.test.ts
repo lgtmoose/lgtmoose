@@ -145,6 +145,28 @@ describe.skipIf(adminUrl === undefined)("the grant store on Postgres", () => {
     expect(await grants.get(ben.id, "crm")).toEqual({ accessToken: "at-ben" });
   });
 
+  it("takes every sign-in a deactivated Slack account connected, opened for revoking, and no one else's (NIC-1919)", async () => {
+    const ana = await people.add({ email: "ana@example.com" });
+    const ben = await people.add({ email: "ben@example.com" });
+    await grants.put(ana.id, "crm", "U0ANA", { accessToken: "at-ana", refreshToken: "rt-ana" });
+    await grants.put(ana.id, "billing", "U0ANA", { accessToken: "at-ana-billing" });
+    await grants.put(ben.id, "crm", "U0BEN", { accessToken: "at-ben" });
+    // billing is no longer configured: its sign-in is deleted, but not opened.
+    const crmOnly = createGrantStore(pool, key, new Map([["crm", servers.get("crm")!]]));
+    const taken = await crmOnly.takeSlackUser("U0ANA");
+    expect(taken.sort((a, b) => a.source.localeCompare(b.source))).toEqual([
+      { source: "billing", grant: undefined },
+      { source: "crm", grant: { accessToken: "at-ana", refreshToken: "rt-ana" } },
+    ]);
+    expect(await grants.get(ana.id, "crm")).toBeUndefined();
+    expect(await grants.get(ana.id, "billing")).toBeUndefined();
+    expect(await grants.get(ben.id, "crm")).toEqual({ accessToken: "at-ben" });
+    // Slack sends the event again on a retry: nothing is left to take.
+    expect(await grants.takeSlackUser("U0ANA")).toEqual([]);
+    expect(await grants.takeSlackUser("")).toEqual([]);
+    expect(await grants.get(ben.id, "crm")).toEqual({ accessToken: "at-ben" });
+  });
+
   it("names the Slack account that connected a grant, and the latest one when it is replaced", async () => {
     const ana = await people.add({ email: "ana@example.com" });
     await grants.put(ana.id, "crm", "U0OLD", { accessToken: "old" });

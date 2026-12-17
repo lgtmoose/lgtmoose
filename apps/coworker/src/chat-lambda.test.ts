@@ -220,9 +220,13 @@ function deps(
           if (text.includes("insert into coworker_pauses")) return { rows: [], rowCount: 1 };
           // The person list, for `/coworker connect` (NIC-1871).
           if (text.includes("from coworker_people")) return { rows: [{ id: anaPersonId }] };
-          // `/coworker disconnect`: Ana's sign-in, and the client that revokes it.
+          // `/coworker disconnect` and a deactivation (NIC-1919): Ana's sign-in, and the client
+          // that revokes it.
           if (text.includes("delete from coworker_source_grants")) {
-            return { rows: [{ sealed: anaNotionGrant }], rowCount: 1 };
+            return {
+              rows: [{ person_id: anaPersonId, source: "notion", sealed: anaNotionGrant }],
+              rowCount: 1,
+            };
           }
           if (text.includes("from coworker_source_clients"))
             return { rows: [{ sealed: notionClient }] };
@@ -908,6 +912,38 @@ describe("createChatHandler", () => {
             ? "Disconnected notion. I no longer read it as you, and notion has ended my sign-in."
             : "Disconnected notion. I no longer read it as you. notion didn't confirm it ended my sign-in, so to be sure, remove my access in your notion account's settings.",
         );
+      }
+    });
+
+    it("revokes a deactivated account's sign-ins at their sources, and still acknowledges a revoke that fails (NIC-1919)", async () => {
+      const deactivated = {
+        type: "event_callback",
+        team_id: "T1",
+        event_id: "Ev9",
+        event: { type: "user_change", user: { id: "U0ANA", deleted: true } },
+      };
+      for (const answer of [200, 503, "timeout"] as const) {
+        const revokes: string[] = [];
+        const { all, statements, wakes } = deps(ready.secrets);
+        const handle = createChatHandler({
+          ...all,
+          env: ready.env,
+          fetch: async (url, init) => {
+            expect(url instanceof Request ? url.url : url.toString()).toBe(
+              "https://auth.notion.test/revoke",
+            );
+            const body = init?.body instanceof URLSearchParams ? init.body : undefined;
+            revokes.push(`${body?.get("token_type_hint")} ${body?.get("token")}`);
+            if (answer === "timeout") throw new DOMException("timed out", "TimeoutError");
+            return new Response(null, { status: answer });
+          },
+        });
+        expect(await handle(request(deactivated))).toMatchObject({ statusCode: 200 });
+        expect(statements).toContain(
+          "delete from coworker_source_grants where slack_user_id = $1 returning person_id, source, sealed",
+        );
+        expect(revokes.sort()).toEqual(["access_token at-ana", "refresh_token rt-ana"]);
+        expect(wakes).toEqual([]);
       }
     });
 
