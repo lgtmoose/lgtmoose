@@ -13,6 +13,7 @@ Thanks for helping. LGTMoose is pre-alpha, so expect things to move.
 - Keep PRs focused on one change and describe what changed and why.
 - Add a changeset when you change code under `apps/`, `packages/` or `infra/`: `pnpm changeset`, naming `lgtmoose`, or `pnpm changeset --empty` for a change nobody running LGTMoose would notice. See [.changeset/README.md](.changeset/README.md).
 - Add or update tests for behaviour changes. Logic in `packages/core` should stay pure and fully tested.
+- A test that reads a file outside its package, such as a page under `docs/`, lists that file in its package's `turbo.json` test `inputs` (`$TURBO_ROOT$/docs/...`, as `packages/config/turbo.json` does). Otherwise CI, which runs only the tests a pull request affects, skips it when only that file changes.
 - Changing the database schema? Add the migration as [packages/db/README.md](packages/db/README.md) describes. Don't run `drizzle-kit generate` directly.
 - No HTTP `PATCH` routes or clients: use `PUT`.
 - No nested ternaries.
