@@ -23,16 +23,21 @@ export const SLACK_METHOD_SCOPES: Readonly<Record<string, readonly string[]>> = 
   "users.info": ["users:read", "users:read.email"],
   "files.getUploadURLExternal": ["files:write"],
   "files.completeUploadExternal": ["files:write"],
+  // Publishes a person's App Home (NIC-1887). The bot token needs no scope for it.
+  "views.publish": [],
 };
 
 /**
- * The events the coworker reads (`events.ts`), and the scope each needs: a mention or a DM starts a
- * turn, and a `user_change` that marks an account deleted deletes its sign-ins (NIC-1871).
+ * The events the coworker reads (`events.ts`), and the scopes each needs: a mention or a DM starts a
+ * turn, a `user_change` that marks an account deleted deletes its sign-ins (NIC-1871), and an
+ * `app_home_opened` for the Home tab publishes the opener's App Home (NIC-1887), which needs no
+ * scope.
  */
-export const SLACK_EVENT_SCOPES: Readonly<Record<string, string>> = {
-  app_mention: "app_mentions:read",
-  "message.im": "im:history",
-  user_change: "users:read",
+export const SLACK_EVENT_SCOPES: Readonly<Record<string, readonly string[]>> = {
+  app_home_opened: [],
+  app_mention: ["app_mentions:read"],
+  "message.im": ["im:history"],
+  user_change: ["users:read"],
 };
 
 /** The paths Slack and a browser call, relative to the stack's API URL (`coworker-stack.ts`). */
@@ -54,16 +59,19 @@ export function slackAppManifest(apiUrl: string, name = "Coworker"): Record<stri
   for (const scopes of Object.values(SLACK_METHOD_SCOPES)) {
     for (const scope of scopes) botScopes.add(scope);
   }
-  for (const scope of Object.values(SLACK_EVENT_SCOPES)) botScopes.add(scope);
+  for (const scopes of Object.values(SLACK_EVENT_SCOPES)) {
+    for (const scope of scopes) botScopes.add(scope);
+  }
   return {
     display_information: {
       name,
       description: "Answers questions in Slack with the tools your team allows.",
     },
     features: {
-      // A DM needs the Messages tab, and people must be able to write in it.
+      // A DM needs the Messages tab, and people must be able to write in it. The Home tab shows how
+      // to ask, what the coworker keeps, and the person's sign-ins to custom sources (NIC-1887).
       app_home: {
-        home_tab_enabled: false,
+        home_tab_enabled: true,
         messages_tab_enabled: true,
         messages_tab_read_only_enabled: false,
       },

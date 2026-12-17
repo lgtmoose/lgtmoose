@@ -31,7 +31,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
   },
   "features": {
     "app_home": {
-      "home_tab_enabled": false,
+      "home_tab_enabled": true,
       "messages_tab_enabled": true,
       "messages_tab_read_only_enabled": false
     },
@@ -78,7 +78,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
   "settings": {
     "event_subscriptions": {
       "request_url": "https://API_ID.execute-api.REGION.amazonaws.com/slack/events",
-      "bot_events": ["app_mention", "message.im", "user_change"]
+      "bot_events": ["app_home_opened", "app_mention", "message.im", "user_change"]
     },
     "interactivity": {
       "is_enabled": true,
@@ -98,6 +98,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 - **`channels:read`, `groups:read`, `im:read`, `mpim:read`**: telling whether a channel is public, private, a DM or shared with another workspace, and who is in it.
 - **`users:read`, `users:read.email`**: who is asking, whether they're a guest, and their email, which matches them to a person.
 - **The `user_change` event**: when Slack marks an account deactivated, the coworker deletes the sign-ins to custom sources that account connected ([custom sources](coworker-custom-sources.md)). An app created from an older manifest doesn't get it: update the app's manifest.
+- **The Home tab, the `app_home_opened` event and `views.publish`**: when a person opens the app's Home tab, the coworker publishes a page for them alone: how to ask it, what it keeps about them and for how long (the same facts as its privacy notice), and each custom source with whether they're signed in to it and a link to connect it. It reads only the deployment's settings and that person's own sign-ins. Neither the event nor `views.publish` needs a scope beyond the bot token. An app created from an older manifest has no Home tab and doesn't get the event: update the app's manifest. If publishing fails, the chat endpoint logs it and Slack keeps showing the Home tab it had.
 - **`im:write`, `files:write`**: sending a private reply, a spend CSV, or a person's export by DM.
 - **`app_mentions:read` and the `app_mention` event**: a mention in a channel.
 - **The `message.im` event and the Messages tab**: a DM.

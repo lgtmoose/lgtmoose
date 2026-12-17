@@ -2,6 +2,7 @@ export { createSourceClientStore, type SourceClientStore } from "./clients.js";
 export {
   beginSignIn,
   finishSignIn,
+  hasLapsed,
   needsRefresh,
   OAUTH_TIMEOUT_MS,
   REFRESH_AHEAD_MS,

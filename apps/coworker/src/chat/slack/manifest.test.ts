@@ -97,15 +97,19 @@ describe("the Slack app manifest (NIC-1690)", () => {
       interactivity: { request_url: string };
     };
     expect(settings.event_subscriptions.bot_events).toEqual([
+      "app_home_opened",
       "app_mention",
       "message.im",
       "user_change",
     ]);
-    expect(botScopes(manifest)).toEqual(expect.arrayContaining(Object.values(SLACK_EVENT_SCOPES)));
+    expect(botScopes(manifest)).toEqual(
+      expect.arrayContaining(Object.values(SLACK_EVENT_SCOPES).flat()),
+    );
     // `events.ts` turns exactly these into turns: a mention, and a plain message in a DM.
     const events = readFileSync(join(SRC, "chat/slack/events.ts"), "utf8");
     expect(events).toContain('event.type === "app_mention"');
     expect(events).toContain('event.channel_type === "im"');
+    expect(events).toContain('z.literal("app_home_opened")');
     expect(settings.event_subscriptions.request_url).toBe(`${DOC_API_URL}/slack/events`);
     expect(settings.interactivity.request_url).toBe(`${DOC_API_URL}/slack/interactions`);
   });

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ADMIN_ROUTES, SESSION_COOKIE, signInCookieName } from "./admin/index.js";
 import { NO_SOURCES_TEXT, slackAppManifest } from "./chat/slack/index.js";
+import { privacyNoticeText } from "./privacy/index.js";
 import { CONNECT_ROUTES } from "./connect/index.js";
 import { grantKeyFrom, sealGrant, sealValue } from "./grants/index.js";
 import {
@@ -80,11 +81,16 @@ function request(
 
 /**
  * A pool that answers the queue's enqueue queries. `seen` makes the dedupe keys already taken, so
- * the job is a duplicate; `down` makes every connection fail.
+ * the job is a duplicate; `down` makes every connection fail. `grants` answers the grant store's
+ * read of one person's grant for one source.
  */
 function deps(
   secrets: Record<string, string | undefined> = {},
-  pool: { seen?: boolean; down?: boolean } = {},
+  pool: {
+    seen?: boolean;
+    down?: boolean;
+    grants?: (personId: string, source: string) => Buffer | undefined;
+  } = {},
 ) {
   const reads: string[] = [];
   const wakes: string[] = [];
@@ -106,9 +112,14 @@ function deps(
       ({
         on: () => undefined,
         // The spend report's reads (`/coworker spend`, NIC-1633) and the admin page's days.
-        query: async (text: string) => {
+        query: async (text: string, params: unknown[] = []) => {
           if (pool.down) throw new Error("no database in this test");
           statements.push(text.replace(/\s+/g, " ").trim());
+          // The App Home's read of one person's grant for one source (NIC-1887).
+          if (text.startsWith("select sealed from coworker_source_grants")) {
+            const sealed = pool.grants?.(String(params[0]), String(params[1]));
+            return { rows: sealed === undefined ? [] : [{ sealed }] };
+          }
           // The kill switch: a pause inserts the row, a resume finds it gone.
           if (text.includes("insert into coworker_pauses")) return { rows: [], rowCount: 1 };
           // The person list, for `/coworker connect` (NIC-1871).
@@ -731,6 +742,236 @@ describe("createChatHandler", () => {
         requestContext: { http: { method: "POST" }, domainName: "chat.example.com" },
       } as unknown as APIGatewayProxyEventV2;
       expect((await handle(post)).statusCode).not.toBe(200);
+    });
+  });
+
+  describe("the App Home (NIC-1887)", () => {
+    const sources = [
+      { name: "notion", url: "https://mcp.notion.test/mcp", auth: "per-person" },
+      { name: "acme", url: "https://mcp.acme.test/mcp", auth: "per-person" },
+    ];
+    const config = { monthlyCapUsd: 50, admins: ["U0ADMIN"], sources, auditRetentionDays: 30 };
+    const homeEnv = {
+      ...env,
+      COWORKER_CONFIG: JSON.stringify(config),
+      COWORKER_GRANT_KEY_SECRET_ARN: "arn:grant",
+    };
+    const secrets = {
+      "arn:chat": JSON.stringify({
+        slack: {
+          signingSecret,
+          botToken: "xoxb-secret-value",
+          botUserId: "UBOT",
+          clientId: "client-id",
+          clientSecret: "client-secret",
+        },
+      }),
+      "arn:grant": "g".repeat(64),
+    };
+    const benPersonId = "7a2b3c4d-2c3d-4e5f-9a01-23456789abcd";
+    /** The person list: Ana and Ben, by email. */
+    const peopleByEmail: Record<string, string> = {
+      "ana@example.test": anaPersonId,
+      "ben@example.test": benPersonId,
+    };
+    /** Slack's `users.info`: the bot, Ana and Ben in T1 with confirmed emails, and a guest. */
+    const slackUser = (id: string | null) => {
+      if (id === "UBOT") return { id, team_id: "T1", is_bot: true };
+      if (id === "U0GUEST") return { id, team_id: "T1", is_restricted: true };
+      const name = id === "U0BEN" ? "ben" : "ana";
+      return {
+        id,
+        team_id: "T1",
+        is_email_confirmed: true,
+        profile: { email: `${name}@example.test` },
+      };
+    };
+
+    /**
+     * The endpoint with Ana's notion sign-in stored. Slack's answers are recorded: each
+     * `views.publish` body, and `users.info`; `publishError` makes `views.publish` fail.
+     */
+    function homeHandler(
+      options: { publishError?: string; grantKeyArn?: string; notionGrant?: Buffer } = {},
+    ) {
+      const published: { user_id: string | null; view: Record<string, unknown> }[] = [];
+      const base = deps(secrets, {
+        grants: (personId, source) =>
+          personId === anaPersonId && source === "notion"
+            ? (options.notionGrant ?? anaNotionGrant)
+            : undefined,
+      });
+      const handle = createChatHandler({
+        ...base.all,
+        env:
+          options.grantKeyArn === undefined
+            ? homeEnv
+            : { ...homeEnv, COWORKER_GRANT_KEY_SECRET_ARN: options.grantKeyArn },
+        makePool: (poolConfig) => {
+          const inner = base.all.makePool(poolConfig);
+          return {
+            on: inner.on.bind(inner),
+            connect: inner.connect.bind(inner),
+            query: async (text: string, params: unknown[] = []) =>
+              text.includes("from coworker_people")
+                ? { rows: [{ id: peopleByEmail[String(params[0])] }].filter((row) => row.id) }
+                : inner.query(text, params),
+          } as unknown as pg.Pool;
+        },
+        fetch: async (url, init) => {
+          const body = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
+          const method = (url instanceof Request ? url.url : url.toString()).split("/").pop();
+          if (method === "views.publish") {
+            if (options.publishError !== undefined) {
+              return new Response(JSON.stringify({ ok: false, error: options.publishError }));
+            }
+            published.push({
+              user_id: body.get("user_id"),
+              view: JSON.parse(body.get("view") ?? "{}") as Record<string, unknown>,
+            });
+            return new Response(JSON.stringify({ ok: true }));
+          }
+          return new Response(JSON.stringify({ ok: true, user: slackUser(body.get("user")) }));
+        },
+      });
+      return { handle, published, statements: base.statements, wakes: base.wakes };
+    }
+
+    /** Slack's `app_home_opened` event, as it sends it when `user` opens a tab of the app. */
+    function opened(user: string, tab: "home" | "messages", eventId = "EvHome1") {
+      const event = request({
+        type: "event_callback",
+        team_id: "T1",
+        api_app_id: "A1",
+        event_id: eventId,
+        event_time: 1798966800,
+        event: {
+          type: "app_home_opened",
+          user,
+          channel: "D0HOME",
+          tab,
+          event_ts: "1798966800.000100",
+          view: { id: "V0OLD", type: "home", blocks: [] },
+        },
+      });
+      return {
+        ...event,
+        requestContext: { http: { method: "POST" }, domainName: "chat.example.com" },
+      } as unknown as APIGatewayProxyEventV2;
+    }
+
+    /** Each source's line and its connect link, from a published view. */
+    function sourceLines(view: Record<string, unknown>) {
+      const blocks = view.blocks as {
+        type: string;
+        text?: { text: string };
+        accessory?: { url: string; text: { text: string } };
+      }[];
+      return blocks
+        .filter((block) => block.accessory !== undefined)
+        .map((block) => ({
+          text: block.text!.text,
+          button: block.accessory!.text.text,
+          url: new URL(block.accessory!.url),
+        }));
+    }
+
+    function allText(view: Record<string, unknown>): string {
+      return JSON.stringify(view.blocks);
+    }
+
+    it("publishes the opener's App Home: how to ask, what it keeps, and their sign-in to each source", async () => {
+      const { handle, published, wakes } = homeHandler();
+      expect(await handle(opened("U0ANA", "home"))).toMatchObject({ statusCode: 200, body: "" });
+      expect(wakes).toEqual([]);
+      expect(published).toHaveLength(1);
+      const { user_id, view } = published[0]!;
+      expect(user_id).toBe("U0ANA");
+      expect(view.type).toBe("home");
+      const text = allText(view);
+      expect(text).toContain("How to ask me");
+      expect(text).toContain("/coworker on");
+      // The privacy notice's facts, with this deployment's retention.
+      expect(text).toContain(JSON.stringify(privacyNoticeText(30)).slice(1, -1));
+      expect(text).toContain("for 30 days");
+      const lines = sourceLines(view);
+      expect(lines.map((line) => line.text.split(":")[0])).toEqual(["*notion*", "*acme*"]);
+      expect(lines[0]!.text).toContain("connected. I read it as you");
+      expect(lines[1]!.text).toContain("not connected");
+      for (const line of lines) {
+        expect(line.url.origin + line.url.pathname).toBe(
+          `https://chat.example.com${CONNECT_ROUTES.start}`,
+        );
+      }
+    });
+
+    it("shows a sign-in whose token expired with no refresh token as not connected, as the gateway does", async () => {
+      const lapsed = sealGrant(grantKey, anaPersonId, "notion", "https://mcp.notion.test/mcp", {
+        accessToken: "at-ana",
+        expiresAt: new Date(now.getTime() - 60_000).toISOString(),
+      });
+      const { handle, published } = homeHandler({ notionGrant: lapsed });
+      expect(await handle(opened("U0ANA", "home"))).toMatchObject({ statusCode: 200 });
+      const lines = sourceLines(published[0]!.view);
+      expect(lines[0]!.text).toBe(
+        "*notion*: not connected. I can't read it for you until you connect it.",
+      );
+      expect(lines[0]!.button).toBe("Connect");
+    });
+
+    it("shows each source as not connected to a person with no sign-ins, reading only their own grants", async () => {
+      const { handle, published, statements } = homeHandler();
+      expect(await handle(opened("U0BEN", "home"))).toMatchObject({ statusCode: 200 });
+      expect(published.map((p) => p.user_id)).toEqual(["U0BEN"]);
+      const lines = sourceLines(published[0]!.view);
+      expect(lines.map((line) => line.text)).toEqual([
+        "*notion*: not connected. I can't read it for you until you connect it.",
+        "*acme*: not connected. I can't read it for you until you connect it.",
+      ]);
+      expect(lines.map((line) => line.button)).toEqual(["Connect", "Connect"]);
+      // Grants are read one person and one source at a time, by the opener's person id.
+      const reads = statements.filter((text) => text.includes("from coworker_source_grants"));
+      expect(reads).toHaveLength(2);
+      expect(
+        reads.every((text) => text.includes("where person_id = $1::uuid and source = $2")),
+      ).toBe(true);
+    });
+
+    it("tells someone the coworker wouldn't answer why, with no sources or links", async () => {
+      const { handle, published, statements } = homeHandler();
+      expect(await handle(opened("U0GUEST", "home"))).toMatchObject({ statusCode: 200 });
+      const view = published[0]!.view;
+      expect(sourceLines(view)).toEqual([]);
+      expect(allText(view)).toContain("I only answer staff here");
+      expect(statements.filter((text) => text.includes("coworker_source_grants"))).toEqual([]);
+    });
+
+    it("lists nothing to connect when connecting isn't set up, and still publishes", async () => {
+      const { handle, published } = homeHandler({ grantKeyArn: "" });
+      expect(await handle(opened("U0ANA", "home"))).toMatchObject({ statusCode: 200 });
+      expect(sourceLines(published[0]!.view)).toEqual([]);
+      expect(allText(published[0]!.view)).toContain(JSON.stringify(NO_SOURCES_TEXT).slice(1, -1));
+    });
+
+    it("publishes nothing when the Messages tab is opened", async () => {
+      const { handle, published, wakes } = homeHandler();
+      expect(await handle(opened("U0ANA", "messages"))).toMatchObject({ statusCode: 200 });
+      expect(published).toEqual([]);
+      expect(wakes).toEqual([]);
+    });
+
+    it("logs a failed publish and still acknowledges the event", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        const { handle, wakes } = homeHandler({ publishError: "invalid_auth" });
+        expect(await handle(opened("U0ANA", "home"))).toMatchObject({ statusCode: 200, body: "" });
+        expect(warn).toHaveBeenCalledWith("coworker: couldn't publish a person's App Home", {
+          error: "invalid_auth",
+        });
+        expect(wakes).toEqual([]);
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 });

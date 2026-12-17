@@ -2,6 +2,7 @@ import type { TurnJob } from "../../contracts/index.js";
 import { readSlackEvent } from "./events.js";
 import { readSlackInteraction } from "./interactions.js";
 import { verifySlackRequest, type SignedRequest } from "./verify.js";
+import { SlackApiError } from "./web.js";
 
 export interface SlackHandlerDeps {
   readonly signingSecret: string;
@@ -17,6 +18,18 @@ export interface SlackHandlerDeps {
    * nothing more when called again for the same account.
    */
   readonly deactivated: (userId: string) => Promise<void>;
+  /**
+   * Publishes the App Home of the Slack user who opened it (NIC-1887), built only from settings and
+   * that user's own rows. Undefined when the coworker can't publish one (no bot token). A failure
+   * is logged and the event still acknowledged: Slack shows the Home it had.
+   */
+  readonly homeOpened?: ((account: HomeOpener) => Promise<void>) | undefined;
+}
+
+/** Who opened the App Home: their Slack user id, in the workspace the event came from. */
+export interface HomeOpener {
+  readonly workspaceId: string;
+  readonly userId: string;
 }
 
 export interface SlackResponse {
@@ -30,7 +43,8 @@ export interface SlackResponse {
  * The Slack Events API endpoint (NIC-1418): verify, then enqueue or answer, then acknowledge. A
  * request that fails verification gets 401 and nothing else happens. A retry of an event is
  * enqueued again; the queue drops it by its event id. An account Slack says was deactivated has
- * its sign-ins deleted (`deactivated`). If `enqueue` or `deactivated` fails, the error is thrown:
+ * its sign-ins deleted (`deactivated`). Opening the app's Home tab publishes the opener's App Home
+ * (`homeOpened`); a failure there is only logged, and the event acknowledged. If `enqueue` or `deactivated` fails, the error is thrown:
  * the caller answers with a server error, and Slack retries the event.
  */
 export async function handleSlackEvents(
@@ -51,9 +65,23 @@ export async function handleSlackEvents(
     case "deactivated":
       await deps.deactivated(action.userId);
       return { status: 200, body: "" };
+    case "home":
+      try {
+        await deps.homeOpened?.({ workspaceId: action.workspaceId, userId: action.userId });
+      } catch (error) {
+        // Slack's error code, or the error's kind: never its message, which could quote an answer.
+        console.warn("coworker: couldn't publish a person's App Home", {
+          error: error instanceof SlackApiError ? error.code : errorKind(error),
+        });
+      }
+      return { status: 200, body: "" };
     case "ignore":
       return { status: 200, body: "" };
   }
+}
+
+function errorKind(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
 }
 
 /**
