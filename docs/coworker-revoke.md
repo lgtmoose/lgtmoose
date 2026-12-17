@@ -120,3 +120,64 @@ To replace it, set a new password on the RDS instance, then write it into the da
 4. Do [Make every function read the new secret](#4-make-every-function-read-the-new-secret) for every function that [step 2](#2-find-the-secret-and-the-functions) lists. Until then, a warm container can't open new connections.
 
 This replaces only the password of the database the stack holds. A failed restore can leave another database outside the stack, with its own password in its own secret, and this section doesn't change it. To find and delete one, see the restore runbook's [step 4](coworker-restore.md#4-let-cloudformation-delete-the-current-database).
+
+## Under docker compose
+
+When the coworker runs with docker compose ([Running the coworker with docker compose](coworker-self-hosting.md)), its credentials are files in `deploy/coworker/secrets`, not Secrets Manager, and its services read them when they start. Run these commands in `deploy/coworker`.
+
+1. Pause the coworker, as in [step 1](#1-pause-the-coworker). Then stop the worker, which lets the turn under way finish and starts no other:
+
+   ```bash
+   docker compose stop worker
+   ```
+
+2. Revoke each credential at its source and collect the new values, as in [step 3](#3-revoke-and-replace-each-credential).
+3. Write the new chat secret over the old one, with every key it had. `sudo tee` keeps the file's owner and mode; `sudo -v` first, so sudo doesn't ask for a password while you paste. Paste the JSON, then press Ctrl-D:
+
+   ```bash
+   sudo -v
+   sudo tee secrets/coworker-chat > /dev/null
+   ```
+
+   For a new grant key, write one the same way:
+
+   ```bash
+   openssl rand -hex 32 | sudo tee secrets/coworker-grant-key > /dev/null
+   ```
+
+4. Start both services again, so they read the new files:
+
+   ```bash
+   docker compose restart chat worker
+   ```
+
+5. Do the checks in [step 5](#5-check-and-resume), which end by resuming the coworker. Check 4 doesn't apply: there are no alarms. Read the logs with `docker compose logs chat worker` instead.
+
+### The database password under docker compose
+
+Postgres set the password when it first created its data, so a new one is set in Postgres, then written into both secret files. Pause the coworker and stop the worker first, as in step 1 above.
+
+1. Make a password, and keep this shell open until step 3:
+
+   ```bash
+   password=$(openssl rand -hex 24); echo "$password"
+   ```
+
+2. Set it in Postgres. The `\password` prompt asks for it twice; paste it each time:
+
+   ```bash
+   docker compose exec postgres psql -U coworker -d coworker -c '\password coworker'
+   ```
+
+3. Write it into both files, then forget it:
+
+   ```bash
+   printf '%s' "$password" | sudo tee secrets/postgres-password > /dev/null
+   printf '{"host":"postgres","port":5432,"username":"coworker","password":"%s"}' "$password" | sudo tee secrets/coworker-db > /dev/null
+   unset password
+   clear
+   ```
+
+4. Start both services again with `docker compose restart chat worker`, and do the checks in step 5 above.
+
+The password is never on a command line, so it doesn't show in the process list or your shell's history. It is on your screen until `clear`.
