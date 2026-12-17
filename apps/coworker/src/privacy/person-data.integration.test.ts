@@ -130,6 +130,9 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
         expiresAt: expect.any(String),
         decidedBy: null,
         decidedAt: null,
+        claimedAt: null,
+        finishedAt: null,
+        failure: null,
       },
     ]);
 

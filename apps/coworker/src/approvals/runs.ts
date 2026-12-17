@@ -1,0 +1,117 @@
+import type pg from "pg";
+
+import type { PendingAction } from "../contracts/index.js";
+import { ACTION_COLUMNS, fromRow, type ActionRow } from "./store.js";
+
+/**
+ * Why an approved action failed (NIC-1897). Each is a fixed code, so no text from a source is
+ * stored:
+ *
+ * - `interrupted`: its runner stopped after claiming it, so whether the source got the call is
+ *   unknown. It is never run again.
+ * - `not-allowed`: the write rule, checked again before the run, no longer lets the asker make it.
+ * - `paused`: the kill switch was on when it came to run.
+ * - `no-write-token`: its source has no write token.
+ * - `source-failed`: the source answered with an error, or didn't answer.
+ */
+export const ACTION_FAILURES = [
+  "interrupted",
+  "not-allowed",
+  "paused",
+  "no-write-token",
+  "source-failed",
+] as const;
+
+export type ActionFailure = (typeof ACTION_FAILURES)[number];
+
+/** How a claimed action ended. */
+export type ActionOutcome =
+  { readonly state: "done" } | { readonly state: "failed"; readonly failure: ActionFailure };
+
+/**
+ * How long a claim may stay unfinished before `failAbandoned` takes it for a crash: past the 15
+ * minutes Lambda lets any invocation run, with a minute to spare for clocks. A runner must record
+ * its outcome within 15 minutes of claiming.
+ */
+export const CLAIM_TIMEOUT_MS = 16 * 60_000;
+
+/** Runs of approved actions on Postgres (NIC-1897). Nothing here runs an action. */
+export interface ActionRuns {
+  /**
+   * Claims the approved action decided first that no runner has claimed, and returns it, or
+   * undefined when there is none. Two runners never get the same action.
+   */
+  claim(now: Date): Promise<PendingAction | undefined>;
+  /**
+   * Records how a claimed action ended. Returns false, changing nothing, when the action isn't
+   * approved and claimed: its outcome was recorded before, by this runner or by `failAbandoned`.
+   */
+  finish(actionId: string, outcome: ActionOutcome, now: Date): Promise<boolean>;
+  /**
+   * Records as `failed` (`interrupted`) each approved action claimed before `claimedBefore` and
+   * still unfinished, and returns how many. Pass `now` less `CLAIM_TIMEOUT_MS`.
+   */
+  failAbandoned(claimedBefore: Date, now: Date): Promise<number>;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Claims run an action at most once: the claim is one conditional `update` of a row locked with
+ * `skip locked`, and an action stays claimed until its outcome is recorded. A runner that stops
+ * after its claim leaves the action for `failAbandoned`, which fails it rather than hand it out
+ * again, since the source may have got the call.
+ */
+export function createActionRuns(pool: pg.Pool): ActionRuns {
+  return {
+    async claim(now) {
+      assertDate(now, "now");
+      const claimed = await pool.query<ActionRow>(
+        `update coworker_pending_actions set claimed_at = $1
+         where id = (
+             select id from coworker_pending_actions
+             where state = 'approved' and claimed_at is null
+             order by decided_at, id
+             limit 1
+             for update skip locked
+           )
+           and state = 'approved' and claimed_at is null
+         returning ${ACTION_COLUMNS}`,
+        [now],
+      );
+      const row = claimed.rows[0];
+      return row === undefined ? undefined : fromRow(row);
+    },
+
+    async finish(actionId, outcome, now) {
+      assertDate(now, "now");
+      if (!UUID.test(actionId)) return false;
+      const failure = outcome.state === "failed" ? outcome.failure : null;
+      if (failure !== null && !(ACTION_FAILURES as readonly string[]).includes(failure)) {
+        throw new RangeError(`unknown failure: ${String(failure)}`);
+      }
+      const finished = await pool.query(
+        `update coworker_pending_actions set state = $2, failure = $3, finished_at = $4
+         where id = $1 and state = 'approved' and claimed_at is not null`,
+        [actionId, outcome.state, failure, now],
+      );
+      return finished.rowCount === 1;
+    },
+
+    async failAbandoned(claimedBefore, now) {
+      assertDate(claimedBefore, "claimedBefore");
+      assertDate(now, "now");
+      const failed = await pool.query(
+        `update coworker_pending_actions
+         set state = 'failed', failure = 'interrupted', finished_at = $2
+         where state = 'approved' and claimed_at < $1`,
+        [claimedBefore, now],
+      );
+      return failed.rowCount ?? 0;
+    },
+  };
+}
+
+function assertDate(value: Date, name: string): void {
+  if (Number.isNaN(value.getTime())) throw new RangeError(`${name} must be a date`);
+}

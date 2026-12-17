@@ -1,0 +1,186 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import type { PendingAction, Principal } from "../contracts/index.js";
+import { runMigrations } from "../queue/index.js";
+import { dropTestDatabase } from "../testing/database.js";
+import { createActionDecisions } from "./decide.js";
+import { CLAIM_TIMEOUT_MS, createActionRuns } from "./runs.js";
+import { createPendingActionStore } from "./store.js";
+import { summarizeCall } from "./summary.js";
+
+/** Claims and outcomes of approved actions against a real Postgres (NIC-1897). */
+const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
+if (adminUrl === undefined && process.env.CI === "true") {
+  throw new Error("LGTMOOSE_TEST_DATABASE_URL must be set in CI");
+}
+
+const ana: Principal = {
+  personId: "p-ana",
+  chat: { platform: "slack", workspaceId: "T1", userId: "U0ANA" },
+};
+const NOW = new Date("2030-01-02T03:04:05.678Z");
+const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+
+describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (NIC-1897)", () => {
+  const database = `coworker_test_${randomBytes(4).toString("hex")}`;
+  let pool: pg.Pool;
+
+  beforeAll(async () => {
+    const admin = new pg.Client({ connectionString: adminUrl });
+    await admin.connect();
+    await admin.query(`create database ${database}`);
+    await admin.end();
+    const url = new URL(adminUrl ?? "");
+    url.pathname = `/${database}`;
+    await runMigrations({ connectionString: url.toString() });
+    pool = new pg.Pool({ connectionString: url.toString(), max: 10 });
+  });
+
+  beforeEach(async () => {
+    await pool.query("truncate coworker_pending_actions");
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    await dropTestDatabase(adminUrl ?? "", database);
+  });
+
+  /** Holds a call, and approves or denies it `decidedAfter` minutes after NOW, or leaves it. */
+  async function held(
+    title: string,
+    decision?: "approved" | "denied",
+    decidedAfter = 1,
+  ): Promise<PendingAction> {
+    const args = { title };
+    const { action } = await createPendingActionStore(pool).hold({
+      runId: randomUUID(),
+      principal: ana,
+      tool: "linear__save_issue",
+      args,
+      summary: summarizeCall("linear__save_issue", args),
+      approvers: ["p-ana"],
+      createdAt: NOW,
+      expiresAt: at(60),
+    });
+    if (decision === undefined) return action;
+    const decided = await createActionDecisions(pool).decide({
+      actionId: action.id,
+      revision: 1,
+      decision,
+      by: ana.chat,
+      now: at(decidedAfter),
+    });
+    if (decided.kind !== "decided") throw new Error(`not decided: ${decided.kind}`);
+    return decided.action;
+  }
+
+  async function stored(id: string) {
+    const { rows } = await pool.query<{
+      state: string;
+      claimed_at: Date | null;
+      finished_at: Date | null;
+      failure: string | null;
+    }>(
+      "select state, claimed_at, finished_at, failure from coworker_pending_actions where id = $1",
+      [id],
+    );
+    return rows[0];
+  }
+
+  it("claims only approved actions, the one decided first first, and each once", async () => {
+    await held("pending");
+    await held("denied", "denied");
+    const later = await held("later", "approved", 3);
+    const first = await held("first", "approved", 2);
+    const runs = createActionRuns(pool);
+    expect((await runs.claim(at(5)))?.id).toBe(first.id);
+    expect((await runs.claim(at(5)))?.id).toBe(later.id);
+    expect(await runs.claim(at(5))).toBeUndefined();
+    expect(await stored(first.id)).toMatchObject({
+      state: "approved",
+      claimed_at: at(5),
+      finished_at: null,
+    });
+  });
+
+  it("gives one action to one of two runners claiming at once", async () => {
+    const action = await held("Fix login", "approved");
+    const claims = await Promise.all(
+      Array.from({ length: 8 }, () => createActionRuns(pool).claim(at(5))),
+    );
+    expect(claims.filter((claim) => claim !== undefined).map((claim) => claim?.id)).toEqual([
+      action.id,
+    ]);
+  });
+
+  it("hands out different actions to runners claiming at once", async () => {
+    const ids = new Set<string>();
+    for (let i = 0; i < 4; i += 1) ids.add((await held(`call ${String(i)}`, "approved")).id);
+    const claims = await Promise.all(
+      Array.from({ length: 6 }, () => createActionRuns(pool).claim(at(5))),
+    );
+    const claimed = claims.flatMap((claim) => (claim === undefined ? [] : [claim.id]));
+    expect(new Set(claimed)).toEqual(ids);
+    expect(claimed).toHaveLength(4);
+  });
+
+  it("records a claimed action's outcome once", async () => {
+    const done = await held("done", "approved");
+    const failed = await held("failed", "approved", 2);
+    const runs = createActionRuns(pool);
+    await runs.claim(at(5));
+    await runs.claim(at(5));
+    expect(await runs.finish(done.id, { state: "done" }, at(6))).toBe(true);
+    expect(await runs.finish(done.id, { state: "failed", failure: "source-failed" }, at(7))).toBe(
+      false,
+    );
+    expect(await stored(done.id)).toMatchObject({
+      state: "done",
+      finished_at: at(6),
+      failure: null,
+    });
+    expect(await runs.finish(failed.id, { state: "failed", failure: "not-allowed" }, at(6))).toBe(
+      true,
+    );
+    expect(await stored(failed.id)).toMatchObject({ state: "failed", failure: "not-allowed" });
+  });
+
+  it("records no outcome for an action no runner claimed, or one that isn't there", async () => {
+    const approved = await held("approved", "approved");
+    const pending = await held("pending");
+    const runs = createActionRuns(pool);
+    expect(await runs.finish(approved.id, { state: "done" }, at(6))).toBe(false);
+    expect(await runs.finish(pending.id, { state: "done" }, at(6))).toBe(false);
+    expect(await runs.finish(randomUUID(), { state: "done" }, at(6))).toBe(false);
+    expect(await runs.finish("not-a-uuid", { state: "done" }, at(6))).toBe(false);
+    expect(await stored(approved.id)).toMatchObject({ state: "approved", claimed_at: null });
+    await expect(
+      runs.finish(approved.id, { state: "failed", failure: "oops" as never }, at(6)),
+    ).rejects.toThrow("unknown failure");
+  });
+
+  it("fails a claim a crash left, never hands it out again, and ignores its runner's late outcome", async () => {
+    const crashed = await held("crashed", "approved");
+    const running = await held("running", "approved", 2);
+    const waiting = await held("waiting", "approved", 3);
+    const runs = createActionRuns(pool);
+    expect((await runs.claim(at(5)))?.id).toBe(crashed.id);
+    expect((await runs.claim(at(15)))?.id).toBe(running.id);
+    const sweep = at(5 + CLAIM_TIMEOUT_MS / 60_000 + 1);
+    expect(await runs.failAbandoned(new Date(sweep.getTime() - CLAIM_TIMEOUT_MS), sweep)).toBe(1);
+    expect(await stored(crashed.id)).toMatchObject({
+      state: "failed",
+      failure: "interrupted",
+      finished_at: sweep,
+    });
+    // The claim still inside its time, and the action no one claimed, are left as they were.
+    expect(await stored(running.id)).toMatchObject({ state: "approved", finished_at: null });
+    expect(await stored(waiting.id)).toMatchObject({ state: "approved", claimed_at: null });
+    expect((await runs.claim(sweep))?.id).toBe(waiting.id);
+    expect(await runs.claim(sweep)).toBeUndefined();
+    expect(await runs.finish(crashed.id, { state: "done" }, sweep)).toBe(false);
+    expect(await stored(crashed.id)).toMatchObject({ state: "failed", failure: "interrupted" });
+  });
+});

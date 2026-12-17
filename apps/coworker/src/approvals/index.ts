@@ -21,6 +21,14 @@ export {
 } from "./decide.js";
 export { pendingActions } from "./schema.js";
 export {
+  ACTION_FAILURES,
+  CLAIM_TIMEOUT_MS,
+  createActionRuns,
+  type ActionFailure,
+  type ActionOutcome,
+  type ActionRuns,
+} from "./runs.js";
+export {
   canonicalJson,
   CUT_MARKER,
   MAX_SUMMARY_CHARS,

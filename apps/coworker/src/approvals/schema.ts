@@ -42,6 +42,12 @@ export const pendingActions = pgTable(
     expiresAt: timestamp({ ...tz, precision: 3 }).notNull(),
     decidedBy: text(),
     decidedAt: timestamp({ ...tz, precision: 3 }),
+    /** When a runner took the approved action to run it (NIC-1897); null until then. */
+    claimedAt: timestamp({ ...tz, precision: 3 }),
+    /** When it was recorded `done` or `failed`. */
+    finishedAt: timestamp({ ...tz, precision: 3 }),
+    /** Why it failed, one of `ACTION_FAILURES`; null unless `failed`. Never text from a source. */
+    failure: text(),
   },
   // The daily prune deletes rows by `expires_at` (`prunePendingActions`).
   (table) => [
@@ -51,5 +57,9 @@ export const pendingActions = pgTable(
       sql`md5(${table.argsKey})`,
     ),
     index("coworker_pending_actions_expires_at").on(table.expiresAt),
+    // Runners look only at approved actions, to claim one or to fail one a crash left (NIC-1897).
+    index("coworker_pending_actions_approved")
+      .on(table.decidedAt)
+      .where(sql`${table.state} = 'approved'`),
   ],
 );
