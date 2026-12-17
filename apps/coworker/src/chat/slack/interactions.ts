@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { APPROVE_ACTION_ID, DENY_ACTION_ID, type ApprovalClick } from "../../approvals/index.js";
+import {
+  APPROVE_ACTION_ID,
+  DENY_ACTION_ID,
+  UNDO_ACTION_ID,
+  type ApprovalClick,
+  type UndoClick,
+} from "../../approvals/index.js";
 import type { TurnJob } from "../../contracts/index.js";
 
 /**
@@ -36,6 +42,8 @@ export type SlackInteractionAction =
   | { readonly kind: "stop"; readonly eventId: string; readonly job: TurnJob }
   /** Decide a held write, and answer at `responseUrl` (NIC-1891). */
   | { readonly kind: "decide"; readonly click: ApprovalClick; readonly responseUrl: string }
+  /** Undo a done write, and answer at `responseUrl` (NIC-1912). */
+  | { readonly kind: "undo"; readonly click: UndoClick; readonly responseUrl: string }
   /** Acknowledge and do nothing. */
   | { readonly kind: "ignore" };
 
@@ -43,7 +51,8 @@ export type SlackInteractionAction =
  * Reads a verified interactivity body: form-encoded, with the JSON in its `payload` field. A click
  * on the stop button becomes a stop job for the turn its value names. A click on an approval
  * card's approve or deny button becomes a decision on the action and revision its value names, by
- * the account that clicked (NIC-1891). Every other interaction is ignored. Who may stop a turn is the queue's check (`plan`): only the person who asked.
+ * the account that clicked (NIC-1891). A click on a done write's Undo button becomes an undo of the
+ * write its value names, by the account that clicked (NIC-1912). Every other interaction is ignored. Who may stop a turn is the queue's check (`plan`): only the person who asked.
  */
 export function readSlackInteraction(rawBody: string, receivedAt: Date): SlackInteractionAction {
   const payload = new URLSearchParams(rawBody).get("payload");
@@ -63,6 +72,8 @@ export function readSlackInteraction(rawBody: string, receivedAt: Date): SlackIn
   const body = parsed.data;
   const decide = readApprovalClick(body);
   if (decide !== undefined) return decide;
+  const undo = readUndoClick(body);
+  if (undo !== undefined) return undo;
   const stop = body.actions.find((action) => action.action_id === STOP_ACTION_ID);
   if (stop?.value === undefined || stop.value === "") {
     return { kind: "ignore" };
@@ -112,6 +123,24 @@ function readApprovalClick(body: z.infer<typeof BlockActions>): SlackInteraction
       decision: button.action_id === APPROVE_ACTION_ID ? "approved" : "denied",
       by: { platform: "slack", workspaceId: body.team.id, userId: body.user.id },
     },
+  };
+}
+
+/** A write's id, as `doneCard` writes it. */
+const UNDO_VALUE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function readUndoClick(body: z.infer<typeof BlockActions>): SlackInteractionAction | undefined {
+  const button = body.actions.find((action) => action.action_id === UNDO_ACTION_ID);
+  if (button === undefined) return undefined;
+  const actionId = button.value ?? "";
+  const responseUrl = body.response_url;
+  if (!UNDO_VALUE.test(actionId) || responseUrl === undefined || !isSlackResponseUrl(responseUrl)) {
+    return { kind: "ignore" };
+  }
+  return {
+    kind: "undo",
+    responseUrl,
+    click: { actionId, by: { platform: "slack", workspaceId: body.team.id, userId: body.user.id } },
   };
 }
 

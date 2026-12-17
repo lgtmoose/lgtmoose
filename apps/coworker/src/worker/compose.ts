@@ -31,8 +31,10 @@ import {
 } from "../gateway/index.js";
 import {
   createActionRuns,
+  createActionUndos,
   createPendingActionStore,
   runApprovedActions,
+  undoToolOf,
 } from "../approvals/index.js";
 import {
   createGrantStore,
@@ -337,7 +339,12 @@ export function composeWorker(
   // workspace the coworker is installed in, not a guest, and still the same person.
   const actionRuns = createActionRuns(pool);
   const writers = teamWriters(settings.sources);
-  const tell = createActionResultSender(call);
+  // A write whose entry names an undo tool gets an Undo button, while it may be undone (NIC-1912).
+  const undos = createActionUndos(pool);
+  const undoTool = undoToolOf(settings.writes.allow);
+  const tell = createActionResultSender(call, (action) =>
+    undos.deadline(action.id, undoTool, settings.writes.undoMinutes),
+  );
   const approvedActions = (remainingMs: () => number) =>
     runApprovedActions({
       runs: actionRuns,

@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { TurnJobSchema, type TurnJob } from "../../contracts/index.js";
 import { handleSlackInteractions } from "./handler.js";
-import { APPROVE_ACTION_ID, DENY_ACTION_ID } from "../../approvals/index.js";
+import { APPROVE_ACTION_ID, DENY_ACTION_ID, UNDO_ACTION_ID } from "../../approvals/index.js";
 import { readSlackInteraction, STOP_ACTION_ID } from "./interactions.js";
 
 const secret = "test-signing-secret";
@@ -184,5 +184,56 @@ describe("approval card clicks (NIC-1891)", () => {
     expect(decided).toEqual([]);
     expect((await handleSlackInteractions(signed(body), d)).status).toBe(200);
     expect(decided).toHaveLength(1);
+  });
+
+  it("reads an Undo click as an undo of the write it names, by the account that clicked (NIC-1912)", () => {
+    expect(readSlackInteraction(form(approval(UNDO_ACTION_ID, id)), now)).toEqual({
+      kind: "undo",
+      responseUrl,
+      click: { actionId: id, by: { platform: "slack", workspaceId: "T1", userId: "U1" } },
+    });
+  });
+
+  it("ignores an Undo click with a bad value or a response URL that isn't Slack's", () => {
+    for (const body of [
+      approval(UNDO_ACTION_ID, `${id}:1`),
+      approval(UNDO_ACTION_ID, id.toUpperCase()),
+      approval(UNDO_ACTION_ID, ""),
+      { ...click([{ action_id: UNDO_ACTION_ID }]), response_url: responseUrl },
+      approval(UNDO_ACTION_ID, id, ""),
+      approval(UNDO_ACTION_ID, id, "https://evil.example/actions"),
+    ]) {
+      expect(readSlackInteraction(form(body), now)).toEqual({ kind: "ignore" });
+    }
+  });
+
+  it("hands a signed Undo click to undoClick, and an unsigned one to nothing", async () => {
+    const undone: unknown[] = [];
+    const d = {
+      signingSecret: secret,
+      now: () => now,
+      enqueue: async () => {
+        throw new Error("an undo queues no turn");
+      },
+      deactivated: async () => {},
+      decideClick: async () => {
+        throw new Error("an undo decides nothing");
+      },
+      undoClick: async (clicked: unknown, url: string) => {
+        undone.push({ clicked, url });
+      },
+    };
+    const body = form(approval(UNDO_ACTION_ID, id));
+    expect((await handleSlackInteractions({ ...signed(body), signature: "v0=00" }, d)).status).toBe(
+      401,
+    );
+    expect(undone).toEqual([]);
+    expect((await handleSlackInteractions(signed(body), d)).status).toBe(200);
+    expect(undone).toEqual([
+      {
+        clicked: { actionId: id, by: { platform: "slack", workspaceId: "T1", userId: "U1" } },
+        url: responseUrl,
+      },
+    ]);
   });
 });

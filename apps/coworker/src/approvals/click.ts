@@ -1,6 +1,7 @@
 import type { ChatAccount } from "../contracts/index.js";
 import { decidedCard, type CardMessage } from "./card.js";
 import type { ActionDecisions, DecisionResult } from "./decide.js";
+import type { ActionUndos, UndoRequest, UndoResult } from "./undo.js";
 
 /** A click on an approval card's approve or deny button, read from a signed request. */
 export interface ApprovalClick {
@@ -77,4 +78,71 @@ function replace(
   outcome: Parameters<typeof decidedCard>[1],
 ): ClickAnswer {
   return { kind: "replace", message: decidedCard(action, outcome) };
+}
+
+/** A click on a done write's Undo button, read from a signed request (NIC-1912). */
+export interface UndoClick {
+  /** The write to undo. */
+  readonly actionId: string;
+  readonly by: ChatAccount;
+}
+
+export interface UndoClickDeps {
+  readonly undos: ActionUndos;
+  /** The undo tool each write names in `writes.allow` as deployed now (`undoToolOf`). */
+  readonly undoTool: UndoRequest["undoTool"];
+  /** `coworker.writes.undoMinutes` as deployed now. */
+  readonly undoMinutes: number;
+  readonly now: () => Date;
+  /** Sends the answer for this click (Slack's `response_url`). */
+  readonly respond: (answer: ClickAnswer) => Promise<void>;
+  readonly log?: (message: string, detail: Readonly<Record<string, unknown>>) => void;
+}
+
+/**
+ * Stores the undo of a done write from a click on its Undo button (NIC-1912), then answers. An
+ * undo stored by this click or an earlier one replaces the message with the undo's card, approved
+ * and not yet run, with no buttons. A click by someone who isn't the asker, too late, on a write
+ * that can't be undone or that isn't stored tells only the clicker, and leaves the message. If the
+ * answer can't be sent, that is logged and the undo stands: a second click finds it stored. If the
+ * undo can't be stored, the error is thrown.
+ */
+export async function handleUndoClick(click: UndoClick, deps: UndoClickDeps): Promise<UndoResult> {
+  const result = await deps.undos.undo({
+    ...click,
+    undoTool: deps.undoTool,
+    undoMinutes: deps.undoMinutes,
+    now: deps.now(),
+  });
+  try {
+    await deps.respond(undoAnswerFor(result));
+  } catch (error) {
+    (deps.log ?? console.warn)("coworker: couldn't answer an undo click", {
+      result: result.kind,
+      error: error instanceof Error ? error.name : typeof error,
+    });
+  }
+  return result;
+}
+
+export function undoAnswerFor(result: UndoResult): ClickAnswer {
+  switch (result.kind) {
+    case "held":
+    case "already-held":
+      return replace(result.undo, "approved");
+    case "too-late":
+      return {
+        kind: "tell-clicker",
+        text: "Too late: the time to undo this change has passed. Nothing was sent.",
+      };
+    case "not-undoable":
+      return {
+        kind: "tell-clicker",
+        text: "This change can't be undone now. Nothing was sent.",
+      };
+    case "not-asker":
+      return { kind: "tell-clicker", text: "Only the person who asked can undo this change." };
+    case "not-found":
+      return { kind: "tell-clicker", text: "I can't find this change. Nothing was undone." };
+  }
 }

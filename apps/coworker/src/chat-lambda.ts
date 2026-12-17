@@ -16,7 +16,13 @@ import {
   type AdminDeps,
   type SlackClient,
 } from "./admin/index.js";
-import { createActionDecisions, handleApprovalClick } from "./approvals/index.js";
+import {
+  createActionDecisions,
+  createActionUndos,
+  handleApprovalClick,
+  handleUndoClick,
+  undoToolOf,
+} from "./approvals/index.js";
 import {
   createSlackCall,
   createSlackResponder,
@@ -157,6 +163,7 @@ interface ChatRuntime {
   readonly enqueue: SlackHandlerDeps["enqueue"];
   readonly deactivated: SlackHandlerDeps["deactivated"];
   readonly decideClick: SlackHandlerDeps["decideClick"];
+  readonly undoClick: SlackHandlerDeps["undoClick"];
   readonly spendReport: SlackCommandDeps["spendReport"];
   readonly requestSpendExport: SlackCommandDeps["requestSpendExport"];
   readonly requestPersonJob: SlackCommandDeps["requestPersonJob"];
@@ -271,6 +278,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         connections: loaded.connections?.(`https://${event.requestContext.domainName}`),
         homeOpened: loaded.home?.(`https://${event.requestContext.domainName}`),
         decideClick: loaded.decideClick,
+        undoClick: loaded.undoClick,
       });
       return {
         statusCode: response.status,
@@ -453,6 +461,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
         });
   const privacyText = privacyNoticeText(config.auditRetentionDays);
   const decisions = createActionDecisions(pool);
+  const undos = createActionUndos(pool);
   const respond = createSlackResponder({
     timeoutMs: CONNECT_SLACK_TIMEOUT_MS,
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
@@ -540,6 +549,27 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
         } catch (error) {
           console.error(
             "coworker: couldn't wake a worker for an approved write",
+            error instanceof Error ? error.name : typeof error,
+          );
+        }
+      }
+    },
+    // An undo is stored approved, so it wakes a worker as an approval does (NIC-1912). The rules
+    // are the ones deployed now: an undo taken out of the write rule since the write ran is refused.
+    undoClick: async (click, responseUrl) => {
+      const result = await handleUndoClick(click, {
+        undos,
+        undoTool: undoToolOf(config.writes.allow),
+        undoMinutes: config.writes.undoMinutes,
+        now: () => deps.now(),
+        respond: (answer) => respond(responseUrl, answer),
+      });
+      if (result.kind === "held") {
+        try {
+          await deps.sendWake(queueUrl);
+        } catch (error) {
+          console.error(
+            "coworker: couldn't wake a worker for an undo",
             error instanceof Error ? error.name : typeof error,
           );
         }

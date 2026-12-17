@@ -8,6 +8,9 @@ export const APPROVE_ACTION_ID = "coworker_approve";
 /** The `action_id` of a card's deny button. Its `value` is `<action id>:<revision>`. */
 export const DENY_ACTION_ID = "coworker_deny";
 
+/** The `action_id` of a done write's Undo button (NIC-1912). Its `value` is the write's id. */
+export const UNDO_ACTION_ID = "coworker_undo";
+
 /** The most characters Slack takes in a section's text. */
 const MAX_SECTION_CHARS = 3000;
 
@@ -105,6 +108,38 @@ export function decidedCard(
     blocks: [
       ...summaryBlocks(action),
       { type: "context", elements: [{ type: "plain_text", text: `${said}${why}` }] },
+    ],
+  };
+}
+
+/**
+ * The card for a write that ran (NIC-1912): `decidedCard(action, "done")`, and, when its asker may
+ * undo it until `undoUntil`, until when, and an Undo button that carries only the write's id.
+ */
+export function doneCard(action: PendingAction, undoUntil?: Date): CardMessage {
+  const card = decidedCard(action, "done");
+  if (undoUntil === undefined) return card;
+  return {
+    text: card.text,
+    blocks: [
+      ...card.blocks,
+      {
+        type: "context",
+        elements: [
+          { type: "plain_text", text: `You can undo it until ${undoUntil.toISOString()}.` },
+        ],
+      },
+      {
+        type: "actions",
+        elements: [
+          {
+            type: "button",
+            action_id: UNDO_ACTION_ID,
+            text: { type: "plain_text", text: "Undo" },
+            value: action.id,
+          },
+        ],
+      },
     ],
   };
 }
