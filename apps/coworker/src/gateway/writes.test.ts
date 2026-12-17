@@ -214,6 +214,43 @@ describe("holding a write at the gateway (NIC-1890)", () => {
     expect(await offered(excludedGateway)).toEqual([]);
   });
 
+  it("answers with the held action even when its audit row can't be written", async () => {
+    const logs: unknown[] = [];
+    const gateway = createGateway({
+      sources: [
+        {
+          name: "linear",
+          listTools: async () => [tool("save_issue", false)],
+          call: async () => ({}),
+          label: () => [],
+        },
+      ],
+      runs: { get: async () => token },
+      audit: {
+        record: async () => {
+          throw new Error("connection lost: Fix login");
+        },
+      },
+      excluded: [],
+      now: () => NOW,
+      log: (message, detail) => logs.push({ message, detail }),
+      writes: {
+        allow: [{ tool: "linear__save_issue", people: ["U0ANA"] }],
+        decide: createDecide({ linkHosts: [] }),
+        actions: memoryStore(),
+        approvalMinutes: 60,
+      },
+    });
+    const result = await gateway.call(token, saveIssue);
+    expect(result.ok === false && result.error.code).toBe("held-for-approval");
+    expect(result.ok === false && "actionId" in result.error && result.error.actionId).toBe(
+      "action-1",
+    );
+    expect(logs).toHaveLength(1);
+    expect(JSON.stringify(logs)).toContain("couldn't audit a held write");
+    expect(JSON.stringify(logs)).not.toContain("Fix login");
+  });
+
   it("holds a listed write as a pending action and sends nothing to the source", async () => {
     const { gateway, sent, store, audit, decided } = setup();
     const result = await gateway.call(token, saveIssue);

@@ -234,7 +234,7 @@ export function createGateway(config: GatewayConfig): ToolGateway {
         if (writes === undefined) {
           return refuse("tool-not-allowed", `The tool ${call.name} isn't available to this run.`);
         }
-        return holdWrite(writes, run, source.name, call.name, args, now(), audit, refuse);
+        return holdWrite(writes, run, source.name, call.name, args, now(), audit, refuse, log);
       }
 
       let fields: readonly LabelledField[];
@@ -256,7 +256,8 @@ export function createGateway(config: GatewayConfig): ToolGateway {
 /**
  * Holds a checked write call (NIC-1890): `decide` on a destructive `write` sink, with a label that
  * says the arguments are the asker's own (see `createGateway`'s "Not covered"). Nothing is sent to
- * the source. A store that fails fails the call, as `tool-failed`.
+ * the source. A store that fails fails the call, as `tool-failed`; an audit row that fails after
+ * the hold is logged, and the call is still answered with the held action.
  */
 async function holdWrite(
   writes: WriteHold,
@@ -270,6 +271,7 @@ async function holdWrite(
     code: Exclude<ToolErrorCode, "held-for-approval">,
     message: string,
   ) => Promise<ToolResult>,
+  log: (message: string, detail: Readonly<Record<string, unknown>>) => void,
 ): Promise<ToolResult> {
   const label: Label = {
     source,
@@ -300,7 +302,13 @@ async function holdWrite(
   } catch {
     return refuse("tool-failed", `The write ${tool} couldn't be held for approval.`);
   }
-  await audit("held-for-approval");
+  // The action is held, so the model gets its id even when the audit row can't be written; the
+  // failure is logged with the error's kind, never its message.
+  try {
+    await audit("held-for-approval");
+  } catch (error) {
+    log("coworker: couldn't audit a held write", { tool, actionId, ...errorKind(error) });
+  }
   return {
     ok: false,
     error: {
