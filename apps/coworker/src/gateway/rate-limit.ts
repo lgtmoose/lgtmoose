@@ -17,8 +17,14 @@ export const RATE_LIMIT_BASE_WAIT_MS = 500;
 export interface RetryOn429Options {
   /** Waits this long. Rejects when `signal` aborts first. */
   readonly sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
-  /** The time now, in milliseconds, to read a `Retry-After` date against. */
+  /** The time now, in milliseconds, to read a `Retry-After` date and the budget against. */
   readonly now?: () => number;
+  /**
+   * How long one request may take, waits included: a wait that would end past it isn't made, and the
+   * 429 is returned. The caller gives up on the request then, so a send after it would be one nobody
+   * waits for; for an approved write, one already reported failed.
+   */
+  readonly budgetMs?: number;
   /** Logs each retry with the host and the wait, never the request. */
   readonly log?: (message: string, detail: Readonly<Record<string, unknown>>) => void;
 }
@@ -40,14 +46,17 @@ export function retryAfterMs(header: string | null, now: number): number | undef
 /**
  * Wraps `fetch` so a 429 is sent again after the source's `Retry-After`, or a short backoff when it
  * names none, at most `RATE_LIMIT_RETRIES` times. When the source asks for longer than
- * `RATE_LIMIT_MAX_WAIT_MS`, or the retries run out, the 429 is returned, and the call fails as any
- * refusal does. A request whose body is a stream can't be sent twice, so its 429 is returned too.
+ * `RATE_LIMIT_MAX_WAIT_MS` or than is left of `budgetMs`, or the retries run out, the 429 is
+ * returned, and the call fails as any refusal does. A request whose body is a stream can't be sent
+ * twice, so its 429 is returned too.
  */
 export function retryOn429(fetchFn: typeof fetch, options: RetryOn429Options = {}): typeof fetch {
   const sleep = options.sleep ?? abortableSleep;
   const now = options.now ?? Date.now;
   const log = options.log ?? ((message, detail) => console.warn(message, detail));
+  const budgetMs = options.budgetMs ?? Number.POSITIVE_INFINITY;
   return async (input, init) => {
+    const started = now();
     for (let attempt = 0; ; attempt++) {
       const response = await fetchFn(input, init);
       if (response.status !== 429 || attempt >= RATE_LIMIT_RETRIES || !resendable(init)) {
@@ -55,7 +64,7 @@ export function retryOn429(fetchFn: typeof fetch, options: RetryOn429Options = {
       }
       const asked = retryAfterMs(response.headers.get("retry-after"), now());
       const wait = asked ?? RATE_LIMIT_BASE_WAIT_MS * 2 ** attempt;
-      if (wait > RATE_LIMIT_MAX_WAIT_MS) return response;
+      if (wait > RATE_LIMIT_MAX_WAIT_MS || now() - started + wait >= budgetMs) return response;
       // The 429's body isn't read; release its connection before sending again.
       await response.body?.cancel().catch(() => undefined);
       log("coworker: a source asked the coworker to wait (429)", {

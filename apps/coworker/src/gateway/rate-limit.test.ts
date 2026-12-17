@@ -97,6 +97,32 @@ describe("retryOn429 (NIC-1906)", () => {
     expect(waits).toEqual([]);
   });
 
+  it("doesn't wait past the request's budget, so nothing is sent after its call gave up", async () => {
+    const { fetchFn, calls } = answers({ status: 429, retryAfter: "3" }, { status: 200 });
+    // The 429 came back 28 s into a 30 s budget: a 3 s wait would end after the call has failed.
+    let clock = NOW;
+    const retrying = retryOn429(
+      async (input, init) => {
+        const response = await fetchFn(input, init);
+        clock += 28_000;
+        return response;
+      },
+      { now: () => clock, budgetMs: 30_000, sleep: async () => undefined, log: () => undefined },
+    );
+    expect((await retrying(URL_, post)).status).toBe(429);
+    expect(calls).toHaveBeenCalledTimes(1);
+
+    // With time left, the same 429 is waited out.
+    const early = answers({ status: 429, retryAfter: "3" }, { status: 200 });
+    const roomy = retryOn429(early.fetchFn, {
+      now: () => NOW,
+      budgetMs: 30_000,
+      sleep: async () => undefined,
+      log: () => undefined,
+    });
+    expect((await roomy(URL_, post)).status).toBe(200);
+  });
+
   it("gives up after its retries and returns the last 429", async () => {
     const { fetchFn, calls } = answers({ status: 429, retryAfter: "0" });
     const { retrying, waits } = wrapped(fetchFn);

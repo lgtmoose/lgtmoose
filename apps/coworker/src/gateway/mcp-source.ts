@@ -145,14 +145,15 @@ export interface HttpConnectionOptions {
  * the server's session, waiting at most `timeoutMs` for the server. A connect that fails leaves its
  * session to the server's own expiry. `timeoutMs` bounds each request; it doesn't bound the
  * notification the SDK sends after `initialize`. A request the server answers 429 is sent again after
- * a short wait, at most twice (`retryOn429`, NIC-1906). `timeoutMs` counts the waits, and closing the
- * connection ends a wait without sending again.
+ * a short wait, at most twice (`retryOn429`, NIC-1906). A wait that would end past `timeoutMs` isn't
+ * made, so a request isn't sent again after its call has failed, and closing the connection ends a
+ * wait without sending again.
  */
 export async function connectHttp(options: HttpConnectionOptions): Promise<McpConnection> {
   const transport = new StreamableHTTPClientTransport(options.url, {
     requestInit: { headers: { ...options.headers } },
     redirectPolicy: "same-origin",
-    fetch: retryOn429(fetch, options.rateLimit),
+    fetch: retryOn429(fetch, { budgetMs: options.timeoutMs, ...options.rateLimit }),
   });
   const client = new Client({ name: "lgtmoose-coworker", version: "0.0.0" });
   const request = { timeout: options.timeoutMs };
