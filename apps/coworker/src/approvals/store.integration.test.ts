@@ -169,7 +169,17 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
     const first = await gateway.call(token, call);
     const again = await gateway.call(token, call);
     expect(first).toMatchObject({ ok: false, error: { code: "held-for-approval" } });
-    expect(again).toEqual(first);
+    // The repeat names the same action, and says it was already held (NIC-1895).
+    const actionId = first.ok === false && "actionId" in first.error ? first.error.actionId : "";
+    expect(actionId).not.toBe("");
+    expect(again).toMatchObject({
+      ok: false,
+      error: {
+        code: "held-for-approval",
+        actionId,
+        message: expect.stringContaining("already held"),
+      },
+    });
     expect(sent).toEqual([]);
     const audit = await pool.query("select * from coworker_tool_audit");
     expect(audit.rows.map((row: { outcome: string }) => row.outcome)).toEqual([
