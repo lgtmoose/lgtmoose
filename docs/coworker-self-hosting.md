@@ -107,7 +107,7 @@ The admin page is at `https://coworker.example.com/admin`, and people connect to
 
 - **Upgrading:** pull the new release, then run `docker compose up -d --build`. The worker applies any new migrations when it starts.
 - **Stopping:** `docker compose stop`. The worker lets the turn under way finish and starts no other. A turn cut short anyway runs again once its lease runs out.
-- **Changing a secret or the config:** write the new secret with `sudo tee`, as in step 5, or edit the config, then run `docker compose restart chat worker`. The services read both when they start. The database password is the exception: Postgres set it when it first created its data, and this guide doesn't cover changing it.
+- **Changing a secret or the config:** write the new secret with `sudo tee`, as in step 5, or edit the config, then run `docker compose restart chat worker`. The services read both when they start. The database password is the exception: Postgres set it when it first created its data. To change it, or to replace every credential after a leak, follow [Revoking the coworker's credentials](coworker-revoke.md#under-docker-compose).
 - **Logs:** `docker compose logs chat worker`. The worker's metrics are lines in its log in CloudWatch's embedded metric format.
 - **Backups:** the Postgres data is in the `coworker_postgres` volume. Back it up outside the checkout, readable by you alone, for example `(umask 077; docker compose exec -T postgres pg_dump -U coworker coworker > ~/coworker-$(date +%F).sql)`. Keep the dump as carefully as the database: it holds what [What the coworker keeps](coworker-privacy.md) lists.
 
