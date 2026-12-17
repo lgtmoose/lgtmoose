@@ -34,7 +34,15 @@ export interface McpConnection {
     readonly tools: readonly McpTool[];
     readonly nextCursor?: string | undefined;
   }>;
-  callTool(name: string, args: Readonly<Record<string, unknown>>): Promise<McpCallResult>;
+  /**
+   * Calls a tool. `meta`, when given, goes in the request's `_meta`, such as an approved write's
+   * idempotency key (NIC-1898), which a server may read or ignore.
+   */
+  callTool(
+    name: string,
+    args: Readonly<Record<string, unknown>>,
+    meta?: Readonly<Record<string, string>>,
+  ): Promise<McpCallResult>;
   close(): Promise<void>;
 }
 
@@ -153,9 +161,9 @@ export async function connectHttp(options: HttpConnectionOptions): Promise<McpCo
         request,
       );
     },
-    async callTool(name, args) {
+    async callTool(name, args, meta) {
       return (await client.callTool(
-        { name, arguments: { ...args } },
+        { name, arguments: { ...args }, ...(meta === undefined ? {} : { _meta: { ...meta } }) },
         undefined,
         request,
       )) as McpCallResult;

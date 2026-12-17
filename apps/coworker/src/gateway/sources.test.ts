@@ -8,7 +8,9 @@ import {
   EXCLUDED_TOOLS,
   NotConnectedError,
   personalSources,
+  SOURCE_TIMEOUT_MS,
   teamSources,
+  teamWriters,
   type HttpConnectionOptions,
   type McpConnection,
 } from "./index.js";
@@ -68,6 +70,35 @@ describe("team sources", () => {
         "sentry__get_sentry_resource",
       ]),
     );
+  });
+});
+
+describe("team write connections (NIC-1898)", () => {
+  it("open only for a source with a write token, and carry the write token, never the read one", async () => {
+    const opened: HttpConnectionOptions[] = [];
+    const connect = async (options: HttpConnectionOptions): Promise<McpConnection> => {
+      opened.push(options);
+      return {
+        listTools: async () => ({ tools: [] }),
+        callTool: async () => ({}),
+        close: async () => undefined,
+      };
+    };
+    const url = new URL("https://mcp.linear.app/mcp");
+    const writers = teamWriters(
+      [
+        { name: "linear", url, token: "lin-read", writeToken: "lin-write" },
+        { name: "github", url: new URL("https://api.githubcopilot.com/mcp/"), token: "gh-read" },
+      ],
+      connect,
+    );
+    expect([...writers.keys()]).toEqual(["linear"]);
+    // Nothing connects until a write runs.
+    expect(opened).toEqual([]);
+    await writers.get("linear")?.();
+    expect(opened).toEqual([
+      { url, headers: { authorization: "Bearer lin-write" }, timeoutMs: SOURCE_TIMEOUT_MS },
+    ]);
   });
 });
 

@@ -91,6 +91,25 @@ describe("readWorkerSettings", () => {
     );
   });
 
+  it("takes a team source's write token from writeSources, and none by default (NIC-1898)", () => {
+    expect(read().sources[0]?.writeToken).toBeUndefined();
+    const settings = read(config, { ...secret, writeSources: { github: "ghp-write" } });
+    expect(settings.sources).toEqual([
+      {
+        name: "github",
+        url: new URL("https://mcp.example.com/github"),
+        token: "ghp-1",
+        writeToken: "ghp-write",
+      },
+    ]);
+    // A write token for a source the config doesn't list, or a custom one, is never used.
+    const other = read(config, { ...secret, writeSources: { linear: "lin-write" } });
+    expect(JSON.stringify(other.sources)).not.toContain("lin-write");
+    expect(() => read(config, { ...secret, writeSources: { github: "" } })).toThrow(
+      "writeSources.github",
+    );
+  });
+
   it("refuses a config without a model", () => {
     expect(() => read({ ...config, model: undefined })).toThrow();
   });

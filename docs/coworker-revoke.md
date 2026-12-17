@@ -8,15 +8,16 @@ Follow it when a credential may have leaked, when someone who could read one lea
 
 The team credentials the coworker holds from outside AWS are in one secret: the chat secret. Its description is "LGTMoose coworker: the chat app's credentials". It is JSON:
 
-| Key                   | What it is                                                                      | Where it comes from                                     |
-| --------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `slack.botToken`      | The Slack app's bot token (`xoxb-`)                                             | The Slack app's OAuth & Permissions page                |
-| `slack.botUserId`     | The bot's user id. Not a secret                                                 | The app's install                                       |
-| `slack.signingSecret` | Checks that a request comes from Slack                                          | The Slack app's Basic Information page, App Credentials |
-| `slack.clientId`      | The Slack app's OAuth client id, for the admin page. Not a secret               | The Slack app's Basic Information page, App Credentials |
-| `slack.clientSecret`  | The Slack app's OAuth client secret, for the admin page                         | The Slack app's Basic Information page, App Credentials |
-| `anthropicApiKey`     | The team's Anthropic API key, when `coworker.model.provider` is `anthropic`     | The Claude Console                                      |
-| `sources.<name>`      | The team's token for each GitHub, Linear or Sentry source in `coworker.sources` | The service that runs that MCP server                   |
+| Key                   | What it is                                                                                                     | Where it comes from                                     |
+| --------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `slack.botToken`      | The Slack app's bot token (`xoxb-`)                                                                            | The Slack app's OAuth & Permissions page                |
+| `slack.botUserId`     | The bot's user id. Not a secret                                                                                | The app's install                                       |
+| `slack.signingSecret` | Checks that a request comes from Slack                                                                         | The Slack app's Basic Information page, App Credentials |
+| `slack.clientId`      | The Slack app's OAuth client id, for the admin page. Not a secret                                              | The Slack app's Basic Information page, App Credentials |
+| `slack.clientSecret`  | The Slack app's OAuth client secret, for the admin page                                                        | The Slack app's Basic Information page, App Credentials |
+| `anthropicApiKey`     | The team's Anthropic API key, when `coworker.model.provider` is `anthropic`                                    | The Claude Console                                      |
+| `sources.<name>`      | The team's token for each GitHub, Linear or Sentry source in `coworker.sources`                                | The service that runs that MCP server                   |
+| `writeSources.<name>` | Optional. The team's token for a source's approved writes, kept apart from its read token. Nothing uses it yet | The service that runs that MCP server                   |
 
 A custom source has no entry: each person signs in to it ([custom sources](coworker-custom-sources.md)).
 
