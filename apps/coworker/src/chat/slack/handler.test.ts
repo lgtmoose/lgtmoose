@@ -1,9 +1,10 @@
 import { createHmac } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { TurnJobSchema, type TurnJob } from "../../contracts/index.js";
 import { handleSlackEvents } from "./handler.js";
 import { readSlackEvent } from "./events.js";
 import { verifySlackRequest } from "./verify.js";
+import { SlackApiError } from "./web.js";
 
 const secret = "test-signing-secret";
 const now = new Date("2027-01-04T09:00:00.000Z");
@@ -24,6 +25,14 @@ const mention = { type: "app_mention", channel: "C1", user: "U1", ts: "170000000
 /** A Slack account change, as Slack sends it when an account is deactivated (`deleted`). */
 function userChange(deleted: boolean, id = "U0ANA") {
   return callback({ type: "user_change", user: { id, deleted, profile: { real_name: "Ana" } } });
+}
+
+/** Slack's `app_home_opened`, as it sends it when `user` opens a tab of the app (NIC-1887). */
+function homeOpened(tab: string, user = "U0ANA") {
+  return callback(
+    { type: "app_home_opened", user, channel: "D0HOME", tab, event_ts: "1798966800.000100" },
+    "EvHome",
+  );
 }
 
 function deps(options: { failDeactivated?: boolean } = {}) {
@@ -151,6 +160,21 @@ describe("readSlackEvent", () => {
     const noId = callback({ type: "user_change", user: { deleted: true } });
     expect(readSlackEvent(JSON.stringify(noId), now)).toEqual({ kind: "ignore" });
   });
+
+  it("reads the Home tab opened as the opener's App Home, and ignores the Messages tab (NIC-1887)", () => {
+    expect(readSlackEvent(JSON.stringify(homeOpened("home")), now)).toEqual({
+      kind: "home",
+      workspaceId: "T1",
+      userId: "U0ANA",
+    });
+    for (const body of [
+      homeOpened("messages"),
+      callback({ type: "app_home_opened", tab: "home" }),
+      callback({ type: "app_home_opened", user: "U0ANA" }),
+    ]) {
+      expect(readSlackEvent(JSON.stringify(body), now)).toEqual({ kind: "ignore" });
+    }
+  });
 });
 
 describe("handleSlackEvents", () => {
@@ -210,5 +234,62 @@ describe("handleSlackEvents", () => {
     await handleSlackEvents(signed(callback(mention)), d);
     expect(enqueued.map((e) => e.eventId)).toEqual(["Ev1", "Ev1"]);
     expect(enqueued[0]?.job).toEqual(enqueued[1]?.job);
+  });
+
+  describe("the App Home (NIC-1887)", () => {
+    it("publishes for the opener of the Home tab, and for no other tab", async () => {
+      const opened: { workspaceId: string; userId: string }[] = [];
+      const { enqueued, deps: d } = deps();
+      const withHome = {
+        ...d,
+        homeOpened: async (account: (typeof opened)[number]) => {
+          opened.push(account);
+        },
+      };
+      expect(await handleSlackEvents(signed(homeOpened("home")), withHome)).toEqual({
+        status: 200,
+        body: "",
+      });
+      expect(await handleSlackEvents(signed(homeOpened("messages")), withHome)).toEqual({
+        status: 200,
+        body: "",
+      });
+      expect(opened).toEqual([{ workspaceId: "T1", userId: "U0ANA" }]);
+      expect(enqueued).toEqual([]);
+      // Without a way to publish, the event is still acknowledged.
+      expect((await handleSlackEvents(signed(homeOpened("home")), d)).status).toBe(200);
+    });
+
+    it("logs a failed publish by its code only, and still acknowledges the event", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        const { deps: d } = deps();
+        for (const [error, logged] of [
+          [new SlackApiError("views.publish", "not_enabled"), "not_enabled"],
+          [new Error("secret text from an answer"), "Error"],
+        ] as const) {
+          const failing = { ...d, homeOpened: async () => Promise.reject(error) };
+          expect(await handleSlackEvents(signed(homeOpened("home")), failing)).toEqual({
+            status: 200,
+            body: "",
+          });
+          expect(warn).toHaveBeenLastCalledWith("coworker: couldn't publish a person's App Home", {
+            error: logged,
+          });
+        }
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("publishes nothing for an event it can't verify", async () => {
+      const { deps: d } = deps();
+      const homeOpenedSpy = vi.fn(async () => undefined);
+      const forged = { ...signed(homeOpened("home")), signature: "v0=00" };
+      expect((await handleSlackEvents(forged, { ...d, homeOpened: homeOpenedSpy })).status).toBe(
+        401,
+      );
+      expect(homeOpenedSpy).not.toHaveBeenCalled();
+    });
   });
 });

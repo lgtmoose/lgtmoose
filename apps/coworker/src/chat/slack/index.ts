@@ -1,9 +1,20 @@
 export {
   handleSlackEvents,
   handleSlackInteractions,
+  type HomeOpener,
   type SlackHandlerDeps,
   type SlackResponse,
 } from "./handler.js";
+export {
+  escapeMrkdwn,
+  HOME_ASK_TEXT,
+  HOME_SOURCES_HEADING,
+  homeView,
+  publishHome,
+  type HomeContent,
+  type HomeSource,
+  type HomeSources,
+} from "./home.js";
 export {
   handleSlackCommands,
   monthName,

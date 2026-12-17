@@ -51,6 +51,8 @@ If the chat endpoint's log says "custom sources are set up, but no one can conne
 3. The source asks them to sign in and to give the coworker access. They have 10 minutes for this step too.
 4. A page says they're connected. From then on, the coworker reads the source as them when they ask it something.
 
+The app's Home tab in Slack lists each custom source and whether the person opening it is signed in to it, with a link to connect it that works for 10 minutes. Opening the tab again gives a new link. It reads only that person's own sign-ins; someone the coworker wouldn't answer sees the reply a question would get instead. An app created from an older manifest has no Home tab: update the app's manifest ([the Slack app](coworker-slack-app.md)).
+
 When someone asks a question that needs a source they haven't connected, the coworker has none of that source's tools for them. It says so and tells them to run `/coworker connect <name>`. Nothing falls back to anyone else's sign-in.
 
 A custom source's answers are for the asker alone. When someone else in the thread may not read them, as in a channel with other members or any public channel, the coworker answers by DM and leaves a notice in the thread.

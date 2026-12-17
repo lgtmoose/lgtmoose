@@ -27,6 +27,16 @@ const UserChangeEvent = z.object({
   user: z.object({ id: z.string().min(1), deleted: z.boolean().optional() }),
 });
 
+/**
+ * A person opened the app in Slack (`app_home_opened`). `tab` is `home` for the Home tab and
+ * `messages` for the DM. Only the opener's id is read.
+ */
+const AppHomeOpenedEvent = z.object({
+  type: z.literal("app_home_opened"),
+  user: z.string().min(1),
+  tab: z.string().optional(),
+});
+
 const EventCallback = z.object({
   type: z.literal("event_callback"),
   team_id: z.string().min(1),
@@ -47,6 +57,8 @@ export type SlackEventAction =
    * that only it may use, its sign-ins to custom sources (NIC-1504, NIC-1871).
    */
   | { readonly kind: "deactivated"; readonly userId: string }
+  /** This Slack user opened the app's Home tab: publish their App Home (NIC-1887). */
+  | { readonly kind: "home"; readonly workspaceId: string; readonly userId: string }
   /** Acknowledge and do nothing. */
   | { readonly kind: "ignore" };
 
@@ -55,7 +67,8 @@ export type SlackEventAction =
  * becomes a turn. Everything else is ignored: other event types, messages from bots (the coworker's
  * own replies included), and every DM with a subtype: edits, and also a DM sent with a file
  * (`file_share`), which the coworker can't read yet. A `user_change` for an account Slack marks
- * `deleted` says it was deactivated; any other account change is ignored.
+ * `deleted` says it was deactivated; any other account change is ignored. An `app_home_opened` for
+ * the Home tab asks for the opener's App Home; one for the Messages tab is ignored.
  */
 export function readSlackEvent(rawBody: string, receivedAt: Date): SlackEventAction {
   let json: unknown;
@@ -76,6 +89,12 @@ export function readSlackEvent(rawBody: string, receivedAt: Date): SlackEventAct
   if (change.success) {
     const { user } = change.data;
     return user.deleted === true ? { kind: "deactivated", userId: user.id } : { kind: "ignore" };
+  }
+  const opened = AppHomeOpenedEvent.safeParse(body.event);
+  if (opened.success) {
+    return opened.data.tab === "home"
+      ? { kind: "home", workspaceId: body.team_id, userId: opened.data.user }
+      : { kind: "ignore" };
   }
   const message = SlackMessageEvent.safeParse(body.event);
   if (!message.success) {

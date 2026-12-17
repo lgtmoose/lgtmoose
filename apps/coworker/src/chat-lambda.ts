@@ -21,6 +21,10 @@ import {
   handleSlackCommands,
   handleSlackEvents,
   handleSlackInteractions,
+  homeView,
+  NO_SOURCES_TEXT,
+  publishHome,
+  type HomeSources,
   type SignedRequest,
   type SlackCommandDeps,
   type SlackHandlerDeps,
@@ -34,6 +38,7 @@ import {
   connectKey,
   connectLink,
   handleConnect,
+  LINK_MINUTES,
   type ConnectDeps,
 } from "./connect/index.js";
 import type { TurnJob } from "./contracts/index.js";
@@ -57,6 +62,7 @@ import {
 } from "./grants/index.js";
 import { createPersonStore } from "./identity/index.js";
 import { createSpendBudget } from "./model/index.js";
+import { privacyNoticeText } from "./privacy/index.js";
 import {
   announcingSwitch,
   createChannelPauses,
@@ -162,6 +168,11 @@ interface ChatRuntime {
    * origin the connect pages build their redirect URLs from.
    */
   readonly connections: ((origin: string) => SourceConnections) | undefined;
+  /**
+   * Publishes the App Home of whoever opened it, with connect links to `origin` (NIC-1887), or
+   * undefined when the chat secret has no bot token.
+   */
+  readonly home: ((origin: string) => SlackHandlerDeps["homeOpened"]) | undefined;
 }
 
 /**
@@ -198,6 +209,12 @@ interface ChatRuntime {
  * has a custom source, the chat secret has the Slack OAuth client, the bot token and the bot user
  * id, and the stack gives it the grant key secret; otherwise the pages answer 404 and the command
  * says there's nothing to connect.
+ *
+ * Opening the app's Home tab publishes the opener's App Home (NIC-1887) with the chat secret's bot
+ * token: how to ask, the privacy notice's facts, and each custom source with whether the opener is
+ * signed in to it, read from their own grants, and their connect link. It is built and published
+ * while Slack waits for the acknowledgement, each Slack request limited to
+ * `CONNECT_SLACK_TIMEOUT_MS`; a failure is logged and the event still acknowledged.
  */
 export function createChatHandler(deps: ChatEndpointDeps) {
   let runtime: Promise<ChatRuntime> | undefined;
@@ -244,6 +261,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         capUsd: loaded.capUsd,
         admins: loaded.admins,
         connections: loaded.connections?.(`https://${event.requestContext.domainName}`),
+        homeOpened: loaded.home?.(`https://${event.requestContext.domainName}`),
       });
       return {
         statusCode: response.status,
@@ -416,6 +434,15 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
           pool,
         })
       : undefined;
+  const homeCall =
+    botToken === undefined
+      ? undefined
+      : createSlackCall({
+          token: botToken,
+          timeoutMs: CONNECT_SLACK_TIMEOUT_MS,
+          ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+        });
+  const privacyText = privacyNoticeText(config.auditRetentionDays);
   const requestSpendExport = async (userId: string) => {
     const request: SpendExportRequest = { userId };
     await deps.sendExport(exportQueueUrl, JSON.stringify(request));
@@ -457,6 +484,23 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
           },
     connect: connecting?.connect,
     connections: connecting?.connections,
+    home:
+      homeCall === undefined
+        ? undefined
+        : (origin) =>
+            async ({ userId }) => {
+              const sources: HomeSources =
+                connecting === undefined
+                  ? { kind: "none" }
+                  : await connecting.homeSources(origin, userId);
+              const view = homeView({
+                privacyText,
+                sources,
+                noSourcesText: NO_SOURCES_TEXT,
+                linkMinutes: LINK_MINUTES,
+              });
+              await publishHome(homeCall, userId, view);
+            },
     enqueue: async (job: TurnJob, eventId: string) => {
       await queue.enqueue(job, eventId);
       await deps.sendWake(queueUrl);
@@ -492,6 +536,7 @@ async function connectSettings(
 ): Promise<{
   connect: Omit<ConnectDeps, "now">;
   connections: (origin: string) => SourceConnections;
+  homeSources: (origin: string, userId: string) => Promise<HomeSources>;
 }> {
   const { client, pool } = settings;
   const grantKey = grantKeyFrom(
@@ -558,6 +603,24 @@ async function connectSettings(
         return { ok: true, removed: true, revoked: await revoked(source, taken.grant) };
       },
     }),
+    // The App Home's sources (NIC-1887): this Slack user's own grants only, read by the person
+    // `connectingPerson` resolves for them, as `/coworker connect` would. A grant that doesn't open
+    // (`GrantStore.get`) shows as not connected, as the tool gateway treats it.
+    async homeSources(origin, userId) {
+      const found = await person(userId);
+      if (!found.ok) return { kind: "refused", reply: found.reply };
+      const sources = [];
+      for (const name of settings.customSources.keys()) {
+        const grant = await grants.get(found.personId, name);
+        const target = { personId: found.personId, slackUserId: userId, source: name };
+        sources.push({
+          name,
+          connected: grant !== undefined,
+          connectUrl: connectLink(origin, key, target, deps.now()),
+        });
+      }
+      return { kind: "listed", sources };
+    },
   };
 }
 
