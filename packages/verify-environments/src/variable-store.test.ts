@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   CreateSecretCommand,
   DeleteSecretCommand,
@@ -420,5 +420,26 @@ describe("the docker compose stores", () => {
     await writeFile(join(dir, "variables", "lgtmoose__verify__acme__web__qa__staging", "B"), "x");
     expect(await store.list("acme/web")).toEqual([]);
     expect(await readdir(env)).toHaveLength(2);
+  });
+
+  it("names the temporary files an interrupted put left, for the repository only, never reading them", async () => {
+    const uuid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    for (const store of [
+      secretsDirVerifySecretStore(join(dir, "secrets")),
+      settingsDirVerifySettingStore(join(dir, "settings")),
+    ]) {
+      expect(await store.leftovers?.("acme/web")).toEqual([]);
+      await store.put("acme/web", "qa", "A", "1");
+      const env = dirname(store.where("acme/web", "qa", "A"));
+      await writeFile(join(env, `.TOKEN.${uuid}.tmp`), SECRET);
+      await writeFile(join(env, `.not-a-name.${uuid}.tmp`), "x");
+      await writeFile(join(env, ".A.short.tmp"), "x");
+      // Repository `acme/web__qa`'s environment `staging`: not acme/web's.
+      const other = dirname(store.where("acme/web__qa", "staging", "A"));
+      await mkdir(other, { recursive: true });
+      await writeFile(join(other, `.B.${uuid}.tmp`), "x");
+      expect(await store.leftovers?.("acme/web")).toEqual([join(env, `.TOKEN.${uuid}.tmp`)]);
+      expect((await store.list("acme/web")).map((s) => s.name)).toEqual(["A"]);
+    }
   });
 });

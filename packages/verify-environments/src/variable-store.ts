@@ -70,6 +70,11 @@ export interface VerifySettingStore {
     name: string,
     value: string,
   ): Promise<{ outcome: "created" | "updated" }>;
+  /**
+   * Under docker compose: the temporary files an interrupted `put` left for the repository, by
+   * path, never read (NIC-1914). Not on AWS.
+   */
+  leftovers?(repo: string): Promise<string[]>;
   /** Deletes one setting at once: a setting is public, so nothing is kept to restore. */
   remove(
     repo: string,
@@ -90,6 +95,11 @@ export interface VerifySecretStore {
     name: string,
     value: string,
   ): Promise<{ outcome: "created" | "updated" | "restored" }>;
+  /**
+   * Under docker compose: the temporary files an interrupted `put` left for the repository, by
+   * path, never read: such a file holds a value (NIC-1914). Not on AWS.
+   */
+  leftovers?(repo: string): Promise<string[]>;
   remove(
     repo: string,
     environment: string,
@@ -345,18 +355,19 @@ function fileVariables(root: string) {
         throw error;
       },
     );
+  /** The repository's environments that have a directory here. */
+  const environmentsOf = async (repo: string) => {
+    const prefix = verifySecretFile(repo, "x").slice(0, -1);
+    return (await entries(root))
+      .filter((entry) => entry.startsWith(prefix))
+      .map((entry) => entry.slice(prefix.length))
+      .filter((name) => VERIFY_ENVIRONMENT_NAME.test(name));
+  };
   return {
     fileOf,
     /** Each variable's environment, name and file, never reading one. */
     async list(repo: string, environment: string | undefined) {
-      const prefix = verifySecretFile(repo, "x").slice(0, -1);
-      const environments =
-        environment === undefined
-          ? (await entries(root))
-              .filter((entry) => entry.startsWith(prefix))
-              .map((entry) => entry.slice(prefix.length))
-              .filter((name) => VERIFY_ENVIRONMENT_NAME.test(name))
-          : [environment];
+      const environments = environment === undefined ? await environmentsOf(repo) : [environment];
       const found: { environment: string; name: string; file: string }[] = [];
       for (const each of environments) {
         for (const name of await entries(dirOf(repo, each))) {
@@ -385,6 +396,19 @@ function fileVariables(root: string) {
         throw error;
       }
       return existed;
+    },
+    /** `put`'s temporary files, `.<NAME>.<uuid>.tmp`, left when it was interrupted before rename. */
+    async leftovers(repo: string) {
+      const found: string[] = [];
+      for (const environment of await environmentsOf(repo)) {
+        for (const entry of await entries(dirOf(repo, environment))) {
+          const match = /^\.(.+)\.[0-9a-f-]{36}\.tmp$/.exec(entry);
+          if (match?.[1] !== undefined && VERIFY_VARIABLE_NAME.test(match[1])) {
+            found.push(join(dirOf(repo, environment), entry));
+          }
+        }
+      }
+      return found.sort();
     },
     async remove(repo: string, environment: string, name: string) {
       const file = fileOf(repo, environment, name);
@@ -420,6 +444,7 @@ export function settingsDirVerifySettingStore(dir: string): VerifySettingStore {
     async put(repo, environment, name, value) {
       return { outcome: (await files.put(repo, environment, name, value)) ? "updated" : "created" };
     },
+    leftovers: (repo) => files.leftovers(repo),
     async remove(repo, environment, name) {
       return { status: (await files.remove(repo, environment, name)) ? "removed" : "missing" };
     },
@@ -453,6 +478,7 @@ export function secretsDirVerifySecretStore(dir: string): VerifySecretStore {
     async put(repo, environment, name, value) {
       return { outcome: (await files.put(repo, environment, name, value)) ? "updated" : "created" };
     },
+    leftovers: (repo) => files.leftovers(repo),
     async remove(repo, environment, name) {
       return { status: (await files.remove(repo, environment, name)) ? "removed" : "missing" };
     },

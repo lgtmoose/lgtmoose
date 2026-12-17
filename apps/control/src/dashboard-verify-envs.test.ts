@@ -849,6 +849,9 @@ describe("one variable at a time (NIC-1910)", () => {
     const missing = await owner("DELETE", `${VARIABLE}/API_URL`, undefined, { kind: "setting" });
     expect(missing.status).toBe(404);
     expect(missing.body).toEqual({ error: "acme/web's staging has no setting API_URL" });
+    const noSecret = await owner("DELETE", `${VARIABLE}/NEVER_SET`, undefined, { kind: "secret" });
+    expect(noSecret.status).toBe(404);
+    expect(noSecret.body).toEqual({ error: "acme/web's staging has no secret NEVER_SET" });
     expect(await recorded()).toHaveLength(2);
     // Adding it again within the window restores it, with the new value.
     const restored = await owner("PUT", `${VARIABLE}/PUSHER_SECRET`, {
