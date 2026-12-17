@@ -75,7 +75,8 @@ export const DEFAULT_CHAT_PORT = 8080;
  * own handler, and runs on while the command is answered. A run that throws (its settings or a
  * secret couldn't be read) is tried again after each of `EXPORT_RETRY_MS`, as the queue would retry
  * it on AWS (NIC-1926); the handler itself tells the admin when one request fails. A retry still
- * waiting when the service stops is dropped, and logged.
+ * waiting when the service stops is dropped, and logged. The admin isn't told of a retry, so a
+ * command they run again meanwhile runs beside it.
  */
 export function localChatDeps(
   env: Readonly<Record<string, string | undefined>>,
