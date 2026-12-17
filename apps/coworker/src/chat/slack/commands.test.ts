@@ -34,7 +34,13 @@ import {
   sourceUsageText,
   spendReportText,
   type SourceConnections,
+  WRITES_REFUSED_TEXT,
+  WRITES_UNAVAILABLE_TEXT,
+  writesStateText,
+  writesSwitchedText,
+  writesUsageText,
 } from "./commands.js";
+import type { WritesOff } from "../../pause/index.js";
 
 const secret = "test-signing-secret";
 const now = new Date("2026-12-11T00:00:00.000Z");
@@ -294,6 +300,98 @@ describe("handleSlackCommands (NIC-1633)", () => {
     expect(await say("resume")).toBe(NOT_PAUSED_TEXT);
     expect(switches).toEqual(["pause U-admin", "pause U-admin", "resume", "resume"]);
     expect(reads()).toBe(0);
+  });
+
+  describe("/coworker writes (NIC-1900)", () => {
+    function writesDeps(sources = ["linear", "github"]) {
+      const { deps: d } = deps();
+      const calls: string[] = [];
+      const off = new Map<string, { by: string; at: Date }>();
+      const state = async (): Promise<WritesOff> => {
+        const sourcesOff = new Map([...off].filter(([key]) => key !== ""));
+        return { all: off.get(""), sources: sourcesOff };
+      };
+      return {
+        calls,
+        deps: {
+          ...d,
+          writes: {
+            sources,
+            switch: {
+              state,
+              turnOff: async (by: string, source?: string) => {
+                calls.push(`off ${source ?? "all"} ${by}`);
+                const key = source ?? "";
+                if (off.has(key)) return false;
+                off.set(key, { by, at: now });
+                return true;
+              },
+              turnOn: async (source?: string) => {
+                calls.push(`on ${source ?? "all"}`);
+                return off.delete(source ?? "");
+              },
+            },
+          },
+        },
+      };
+    }
+    const say = async (
+      d: Parameters<typeof handleSlackCommands>[1],
+      text: string,
+      user = "U-admin",
+    ) =>
+      replyText(
+        await handleSlackCommands(signed({ command: "/coworker", text, user_id: user }), d),
+      );
+
+    it("lets an admin turn every write off and on, and shows what is off", async () => {
+      const { deps: d, calls } = writesDeps();
+      expect(await say(d, "writes")).toBe("Writes are on everywhere.");
+      expect(await say(d, "writes off")).toBe(writesSwitchedText("off", true, undefined));
+      expect(await say(d, "writes OFF")).toBe(writesSwitchedText("off", false, undefined));
+      expect(await say(d, "writes")).toBe(
+        `Writes are off everywhere, since ${now.toISOString()}, by <@U-admin>.`,
+      );
+      expect(await say(d, "writes on")).toBe(writesSwitchedText("on", true, undefined));
+      expect(calls).toEqual(["off all U-admin", "off all U-admin", "on all"]);
+    });
+
+    it("lets an admin turn one configured source's writes off and on", async () => {
+      const { deps: d, calls } = writesDeps();
+      expect(await say(d, "writes off Linear")).toBe(writesSwitchedText("off", true, "linear"));
+      expect(await say(d, "writes")).toContain("Writes to linear are off");
+      expect(await say(d, "writes on linear")).toBe(writesSwitchedText("on", true, "linear"));
+      expect(calls).toEqual(["off linear U-admin", "on linear"]);
+    });
+
+    it("answers a source it doesn't know, or another form, with how to use it", async () => {
+      const { deps: d, calls } = writesDeps();
+      for (const text of ["writes off notion", "writes stop", "writes off linear now"]) {
+        expect(await say(d, text)).toBe(writesUsageText(["linear", "github"]));
+      }
+      expect(calls).toEqual([]);
+    });
+
+    it("refuses anyone not in coworker.admins, and changes nothing", async () => {
+      const { deps: d, calls } = writesDeps();
+      for (const text of ["writes", "writes off", "writes on linear"]) {
+        expect(await say(d, text, "U-ben")).toBe(WRITES_REFUSED_TEXT);
+      }
+      expect(calls).toEqual([]);
+      expect(await say(deps().deps, "writes off")).toBe(WRITES_UNAVAILABLE_TEXT);
+    });
+
+    it("says writes are on for a source while every write is off, and names both", () => {
+      const at = new Date("2026-12-11T09:00:00.000Z");
+      const text = writesStateText({
+        all: { by: "U-a", at },
+        sources: new Map([["linear", { by: "U-b", at }]]),
+      });
+      expect(text.split("\n")).toEqual([
+        `Writes are off everywhere, since ${at.toISOString()}, by <@U-a>.`,
+        `Writes to linear are off, since ${at.toISOString()}, by <@U-b>.`,
+      ]);
+    });
   });
 
   it("refuses pause and resume to anyone not in coworker.admins, and changes nothing", async () => {

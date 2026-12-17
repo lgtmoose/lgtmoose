@@ -74,6 +74,7 @@ function setup(
       resolve: async (account) => ({ ok: true, principal: { personId: "p-ana", chat: account } }),
       admitted: async () => true,
       paused: async () => false,
+      writesOff: async () => false,
       writers: options.writers ?? new Map([["linear", async () => connection]]),
       log: (message) => logs.push(message),
     },

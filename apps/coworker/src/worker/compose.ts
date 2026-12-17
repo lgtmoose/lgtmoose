@@ -59,7 +59,7 @@ import {
   type ModelSettings,
 } from "../model/index.js";
 import { METRIC_NAMES, type MetricSink } from "../metrics/index.js";
-import { createChannelPauses, createPauseSwitch } from "../pause/index.js";
+import { createChannelPauses, createPauseSwitch, createWritesSwitch } from "../pause/index.js";
 import { createDecide } from "../policy/index.js";
 import { createPrivacyNotice } from "../privacy/index.js";
 import { createTurnQueue, type QueueOptions, type TurnQueue } from "../queue/index.js";
@@ -241,6 +241,9 @@ export function composeWorker(
     sources.push(...personalSources(settings.personalSources, grants));
   }
   const decide = createDecide({ linkHosts: settings.linkHosts });
+  // An admin's `/coworker writes off` stops writes at the gateway and before a run (NIC-1900).
+  const writesSwitch = createWritesSwitch(pool);
+  const writesOff = (source: string) => writesSwitch.offFor(source);
   // A write a person listed in `writes` asks for is held for their approval, never run (NIC-1890),
   // and its approval card goes to them by DM (NIC-1895).
   const gateway = createGateway({
@@ -254,6 +257,7 @@ export function composeWorker(
       actions: createPendingActionStore(pool),
       approvalMinutes: settings.writes.approvalMinutes,
       announce: createApprovalCardSender(call),
+      writesOff,
     },
   });
   const model = createModel(
@@ -352,6 +356,7 @@ export function composeWorker(
           );
         },
         paused: async () => (await pause.state()) !== undefined,
+        writesOff,
         writers,
       },
       tell,

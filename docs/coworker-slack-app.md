@@ -43,8 +43,8 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
       {
         "command": "/coworker",
         "url": "https://API_ID.execute-api.REGION.amazonaws.com/slack/commands",
-        "description": "Spend, pause and resume, turning the coworker on in a channel, and privacy requests",
-        "usage_hint": "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person | connect <source> | disconnect <source>",
+        "description": "Spend, pause and resume, turning the coworker on in a channel, privacy requests, and turning writes off",
+        "usage_hint": "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person | connect <source> | disconnect <source> | writes [off | on] [source]",
         "should_escape": true
       }
     ]
@@ -102,7 +102,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 - **`im:write`, `files:write`**: sending a private reply, a spend CSV, a person's export, or a write's approval card and its result by DM.
 - **`app_mentions:read` and the `app_mention` event**: a mention in a channel.
 - **The `message.im` event and the Messages tab**: a DM.
-- **`commands` and `/coworker`**: spend, pause and resume, turning the coworker on in a channel, and an admin's export or forget of what it keeps about a person. `should_escape` makes Slack send a mention as the person's user id. An app created from an older manifest has it off: update the app's manifest, or give the person's user id instead of a mention.
+- **`commands` and `/coworker`**: spend, pause and resume, turning the coworker on in a channel, an admin's export or forget of what it keeps about a person, and an admin turning writes off. The command works with an older manifest too; only its hint in Slack is older. `should_escape` makes Slack send a mention as the person's user id. An app created from an older manifest has it off: update the app's manifest, or give the person's user id instead of a mention.
 - **Interactivity**: the stop button on the working message.
 - **The `openid` user scope and the redirect URLs**: signing in with Slack, to the admin page and before a person connects a custom source with `/coworker connect`.
 

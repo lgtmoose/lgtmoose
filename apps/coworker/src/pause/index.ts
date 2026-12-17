@@ -23,3 +23,4 @@ export {
   type RestorePauseResult,
   type PauseSwitch,
 } from "./store.js";
+export { createWritesSwitch, type WritesOff, type WritesSwitch } from "./writes.js";

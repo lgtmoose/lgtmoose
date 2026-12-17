@@ -23,6 +23,8 @@ export interface ActionRunnerDeps {
   admitted(account: ChatAccount): Promise<boolean>;
   /** Whether the kill switch is on. */
   paused(): Promise<boolean>;
+  /** Whether an admin turned writes off for this source, or every write (NIC-1900). */
+  writesOff(source: string): Promise<boolean>;
   /** Opens a write connection to each team source with a write token (`teamWriters`), by name. */
   readonly writers: ReadonlyMap<string, () => Promise<McpConnection>>;
   /** Logs a failure's kind, never its message or the call's values. */
@@ -39,7 +41,7 @@ const SEPARATOR = "__";
  * outcome (`ActionRuns.finish`). Nothing is sent unless every check holds, now, not as it held when
  * the action was held:
  *
- * - the kill switch is off;
+ * - the kill switch is off, and writes aren't turned off for the tool's source (NIC-1900);
  * - `allowedTools` lists the tool, the gateway doesn't exclude it, and a `writes.allow` entry names
  *   it and lists the asker's Slack user id;
  * - the asker's chat account is still in the coworker's workspace and not a guest (`admitted`),
@@ -79,6 +81,7 @@ export async function runApprovedAction(
   try {
     if (await deps.paused()) return failed("paused");
     if (!listed) return failed("not-allowed");
+    if (await deps.writesOff(source)) return failed("writes-off");
     if (!(await deps.admitted(principal.chat))) return failed("not-allowed");
     const now = await deps.resolve(principal.chat);
     if (!now.ok || now.principal.personId !== principal.personId) return failed("not-allowed");

@@ -476,3 +476,51 @@ describe("holding a write at the gateway (NIC-1890)", () => {
     ]);
   });
 });
+
+describe("the writes-off switch at the gateway (NIC-1900)", () => {
+  it("refuses a write and holds nothing while an admin has writes off for its source", async () => {
+    const asked: string[] = [];
+    const { gateway, store, sent } = setup({
+      writes: {
+        writesOff: async (source) => {
+          asked.push(source);
+          return true;
+        },
+      },
+    });
+    expect(await gateway.call(token, saveIssue)).toMatchObject({
+      ok: false,
+      error: { code: "tool-not-allowed", message: expect.stringContaining("turned writes off") },
+    });
+    expect(asked).toEqual(["linear"]);
+    expect(store.requests).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it("holds a write while writes are on, and still reads while they are off", async () => {
+    const on = setup({ writes: { writesOff: async () => false } });
+    expect(await on.gateway.call(token, saveIssue)).toMatchObject({
+      error: { code: "held-for-approval" },
+    });
+    const off = setup({ writes: { writesOff: async () => true } });
+    expect(
+      await off.gateway.call(token, { name: "linear__get_issue", args: { title: "x" } }),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("refuses a write when the switch can't be read, and logs only the error's kind", async () => {
+    const { gateway, store, logs } = setup({
+      writes: {
+        writesOff: async () => {
+          throw new Error("database down: secret");
+        },
+      },
+    });
+    expect(await gateway.call(token, saveIssue)).toMatchObject({
+      ok: false,
+      error: { code: "tool-failed" },
+    });
+    expect(store.requests).toEqual([]);
+    expect(JSON.stringify(logs)).not.toContain("secret");
+  });
+});
