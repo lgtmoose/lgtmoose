@@ -57,7 +57,7 @@ describe("wakeWorker", () => {
     expect(log).toEqual(["schedule", "finish a", "schedule", "finish b", "schedule"]);
   });
 
-  it("runs the approved writes once, before the turns (NIC-1899)", async () => {
+  it("runs the approved writes once, after a drain that starts nothing (NIC-1899)", async () => {
     const { leases, run, log } = queue([["a"]]);
     const actions = async () => {
       log.push("actions");
@@ -72,10 +72,26 @@ describe("wakeWorker", () => {
         actions,
       }),
     ).resolves.toBe("done");
-    expect(log).toEqual(["actions", "schedule", "finish a", "schedule"]);
+    expect(log).toEqual(["schedule", "finish a", "schedule", "actions"]);
   });
 
-  it("runs the turns when the approved writes fail, and logs it", async () => {
+  it("runs no approved writes when time runs short, so they never take a turn's time", async () => {
+    const { leases, run, log } = queue([["a"], ["b"]]);
+    let left = 2000;
+    await wakeWorker({
+      leases,
+      run,
+      drive: DRIVE,
+      remainingMs: () => (left -= 600),
+      minRemainingMs: 1000,
+      actions: async () => {
+        log.push("actions");
+      },
+    });
+    expect(log).not.toContain("actions");
+  });
+
+  it("asks to come back when the approved writes fail, and logs it", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const { leases, run, log } = queue([["a"]]);
     await expect(
@@ -89,7 +105,7 @@ describe("wakeWorker", () => {
           throw new Error("no database");
         },
       }),
-    ).resolves.toBe("done");
+    ).resolves.toBe("again");
     expect(log).toEqual(["schedule", "finish a", "schedule"]);
     expect(error).toHaveBeenCalledWith(
       "coworker: the worker couldn't run the approved writes",

@@ -27,8 +27,9 @@ export interface WakeDeps {
    */
   readonly startableTurns?: () => Promise<number>;
   /**
-   * Runs the approved writes waiting to run (NIC-1899), once, before the turns. It fails left
-   * claims and tells their askers. When it throws, that is logged and the turns run anyway.
+   * Runs the approved writes waiting to run (NIC-1899), once, after a drain that started nothing,
+   * so it never takes a turn's time. It fails left claims and tells their askers. When it throws,
+   * that is logged and the wake-up asks to come back, so the message wakes a worker again.
    */
   readonly actions?: () => Promise<void>;
 }
@@ -47,8 +48,8 @@ export interface WakeDeps {
 export type WakeResult = "done" | "again";
 
 /**
- * One worker wake-up (NIC-1419): runs the approved writes waiting to run (`actions`, NIC-1899),
- * then drains the turn queue until a drain starts nothing, or until too
+ * One worker wake-up (NIC-1419): drains the turn queue until a drain starts nothing, then runs the
+ * approved writes waiting to run (`actions`, NIC-1899); or, until too
  * little time is left for another drain, when it sends a fresh wake-up (`wakeAgain`) if a new
  * worker could start or recover a turn (`startableTurns`). Each finished turn may free its thread
  * or its workspace's cap for a turn that waited, so the worker looks again rather than wait for
@@ -62,18 +63,9 @@ export type WakeResult = "done" | "again";
  * backoff (`retryAfterSeconds` doubled per attempt) under the visibility timeout. Also a lost
  * lease that hasn't run out yet when the message comes back: the turn still looks running, so
  * nothing starts. Keep the visibility timeout longer than the worker's timeout plus the lease.
+ * And a wake-up that ends short of time runs no approved writes: they wait for a later wake-up.
  */
 export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
-  if (deps.actions !== undefined) {
-    try {
-      await deps.actions();
-    } catch (error) {
-      console.error(
-        "coworker: the worker couldn't run the approved writes",
-        error instanceof Error ? error.name : typeof error,
-      );
-    }
-  }
   let result: WakeResult = "done";
   let drained = false;
   for (;;) {
@@ -93,7 +85,26 @@ export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
     drained = true;
     const outcomes = await drainTurns(deps.leases, deps.run, deps.drive);
     if (outcomes.some((outcome) => outcome !== "finished")) result = "again";
-    if (outcomes.length === 0) return result;
+    if (outcomes.length === 0) {
+      // The queue starts nothing more, so the approved writes take the time left, never a turn's.
+      if (!(await runActions(deps))) result = "again";
+      return result;
+    }
+  }
+}
+
+/** Runs the approved writes (`actions`); false when that throws (logged). */
+async function runActions(deps: WakeDeps): Promise<boolean> {
+  if (deps.actions === undefined) return true;
+  try {
+    await deps.actions();
+    return true;
+  } catch (error) {
+    console.error(
+      "coworker: the worker couldn't run the approved writes",
+      error instanceof Error ? error.name : typeof error,
+    );
+    return false;
   }
 }
 
