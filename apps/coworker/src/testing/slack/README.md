@@ -19,3 +19,6 @@ coworker doesn't read, except `dm-mention.json`. That one is the DM in `dm-messa
 that mentions the app. Slack's documentation doesn't show it, and no recording has yet. None of the
 files are recordings yet. Once the test workspace exists (NIC-1480), replace a file with the same
 request recorded there; give it the same ids, or change the test's expectations to match.
+
+`replay/` holds the same kinds of requests with what each must do, which
+`src/chat/slack/replay.test.ts` replays with a fake database on every pull request (NIC-1888).

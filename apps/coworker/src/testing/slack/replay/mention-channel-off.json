@@ -1,0 +1,77 @@
+{
+  "description": "A mention in a channel no admin turned on is queued like any other. The endpoint doesn't check the opt-in; the worker's admission refuses it (channel-off) and tells the asker.",
+  "steps": [
+    {
+      "request": {
+        "path": "/slack/events",
+        "json": {
+          "token": "verification-token-unused",
+          "team_id": "T0COWORK",
+          "context_team_id": "T0COWORK",
+          "context_enterprise_id": null,
+          "api_app_id": "A0COWORK",
+          "event": {
+            "client_msg_id": "6e4d2c7f-1b1f-4d6f-8e1f-2a3b4c5d6e7f",
+            "type": "app_mention",
+            "text": "<@U0BOT> what were sales yesterday?",
+            "user": "U0ASKER",
+            "ts": "1767517230.000150",
+            "blocks": [
+              {
+                "type": "rich_text",
+                "block_id": "b1",
+                "elements": [
+                  {
+                    "type": "rich_text_section",
+                    "elements": [
+                      {
+                        "type": "user",
+                        "user_id": "U0BOT"
+                      },
+                      {
+                        "type": "text",
+                        "text": " what were sales yesterday?"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "team": "T0COWORK",
+            "channel": "C0QUIET",
+            "event_ts": "1767517230.000150"
+          },
+          "type": "event_callback",
+          "event_id": "Ev0MENTIONQUIET",
+          "event_time": 1767517230,
+          "authorizations": [
+            {
+              "enterprise_id": null,
+              "team_id": "T0COWORK",
+              "user_id": "U0BOT",
+              "is_bot": true,
+              "is_enterprise_install": false
+            }
+          ],
+          "is_ext_shared_channel": false,
+          "event_context": "4-eyJldCI6ImFwcF9tZW50aW9uIn0"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": "",
+        "queued": [
+          {
+            "kind": "turn",
+            "workspaceId": "T0COWORK",
+            "channelId": "C0QUIET",
+            "messageId": "1767517230.000150",
+            "threadId": "1767517230.000150",
+            "userId": "U0ASKER"
+          }
+        ],
+        "wakes": 1
+      }
+    }
+  ]
+}

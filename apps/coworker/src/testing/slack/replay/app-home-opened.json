@@ -1,0 +1,114 @@
+{
+  "description": "Opening the app's Home tab publishes the opener's App Home with views.publish while Slack waits, and queues nothing. Opening the Messages tab does nothing.",
+  "steps": [
+    {
+      "note": "the Home tab",
+      "request": {
+        "path": "/slack/events",
+        "json": {
+          "token": "verification-token-unused",
+          "team_id": "T0COWORK",
+          "context_team_id": "T0COWORK",
+          "context_enterprise_id": null,
+          "api_app_id": "A0COWORK",
+          "event": {
+            "type": "app_home_opened",
+            "user": "U0ASKER",
+            "channel": "D0ASKER",
+            "tab": "home",
+            "event_ts": "1767517600.000600",
+            "view": {
+              "id": "V0HOME",
+              "team_id": "T0COWORK",
+              "type": "home",
+              "blocks": [],
+              "private_metadata": "",
+              "callback_id": "",
+              "hash": "1767517600.test",
+              "app_id": "A0COWORK",
+              "bot_id": "B0COWORK"
+            }
+          },
+          "type": "event_callback",
+          "event_id": "Ev0HOME1",
+          "event_time": 1767517600,
+          "authorizations": [
+            {
+              "enterprise_id": null,
+              "team_id": "T0COWORK",
+              "user_id": "U0BOT",
+              "is_bot": true,
+              "is_enterprise_install": false
+            }
+          ],
+          "is_ext_shared_channel": false,
+          "event_context": "4-eyJldCI6ImFwcF9tZW50aW9uIn0"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": "",
+        "slack": [
+          {
+            "method": "views.publish",
+            "params": {
+              "user_id": "U0ASKER",
+              "view": {
+                "type": "home"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "note": "the Messages tab",
+      "request": {
+        "path": "/slack/events",
+        "json": {
+          "token": "verification-token-unused",
+          "team_id": "T0COWORK",
+          "context_team_id": "T0COWORK",
+          "context_enterprise_id": null,
+          "api_app_id": "A0COWORK",
+          "event": {
+            "type": "app_home_opened",
+            "user": "U0ASKER",
+            "channel": "D0ASKER",
+            "tab": "messages",
+            "event_ts": "1767517600.000600",
+            "view": {
+              "id": "V0HOME",
+              "team_id": "T0COWORK",
+              "type": "home",
+              "blocks": [],
+              "private_metadata": "",
+              "callback_id": "",
+              "hash": "1767517600.test",
+              "app_id": "A0COWORK",
+              "bot_id": "B0COWORK"
+            }
+          },
+          "type": "event_callback",
+          "event_id": "Ev0HOME2",
+          "event_time": 1767517600,
+          "authorizations": [
+            {
+              "enterprise_id": null,
+              "team_id": "T0COWORK",
+              "user_id": "U0BOT",
+              "is_bot": true,
+              "is_enterprise_install": false
+            }
+          ],
+          "is_ext_shared_channel": false,
+          "event_context": "4-eyJldCI6ImFwcF9tZW50aW9uIn0"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": ""
+      }
+    }
+  ]
+}

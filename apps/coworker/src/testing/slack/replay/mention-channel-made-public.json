@@ -1,0 +1,143 @@
+{
+  "description": "Slack sends no event when a private channel is made public: the worker finds it public at the next question and pauses the channel (NIC-1673). So the endpoint queues that question as usual, and /coworker allow is how an admin lifts the pause. With nothing stored for the channel, allow says it wasn't paused and is still off.",
+  "steps": [
+    {
+      "note": "a mention in the channel just made public",
+      "request": {
+        "path": "/slack/events",
+        "json": {
+          "token": "verification-token-unused",
+          "team_id": "T0COWORK",
+          "context_team_id": "T0COWORK",
+          "context_enterprise_id": null,
+          "api_app_id": "A0COWORK",
+          "event": {
+            "client_msg_id": "8a6f4e91-3d31-4f81-a031-4c5d6e7f8091",
+            "type": "app_mention",
+            "text": "<@U0BOT> what were sales yesterday?",
+            "user": "U0ASKER",
+            "ts": "1767517240.000160",
+            "blocks": [
+              {
+                "type": "rich_text",
+                "block_id": "b1",
+                "elements": [
+                  {
+                    "type": "rich_text_section",
+                    "elements": [
+                      {
+                        "type": "user",
+                        "user_id": "U0BOT"
+                      },
+                      {
+                        "type": "text",
+                        "text": " what were sales yesterday?"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "team": "T0COWORK",
+            "channel": "C0MADEPUBLIC",
+            "event_ts": "1767517240.000160"
+          },
+          "type": "event_callback",
+          "event_id": "Ev0MENTIONPUBLIC",
+          "event_time": 1767517240,
+          "authorizations": [
+            {
+              "enterprise_id": null,
+              "team_id": "T0COWORK",
+              "user_id": "U0BOT",
+              "is_bot": true,
+              "is_enterprise_install": false
+            }
+          ],
+          "is_ext_shared_channel": false,
+          "event_context": "4-eyJldCI6ImFwcF9tZW50aW9uIn0"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": "",
+        "queued": [
+          {
+            "kind": "turn",
+            "workspaceId": "T0COWORK",
+            "channelId": "C0MADEPUBLIC",
+            "messageId": "1767517240.000160",
+            "threadId": "1767517240.000160",
+            "userId": "U0ASKER"
+          }
+        ],
+        "wakes": 1
+      }
+    },
+    {
+      "note": "/coworker allow from someone who isn't an admin",
+      "request": {
+        "path": "/slack/commands",
+        "form": {
+          "token": "verification-token-unused",
+          "team_id": "T0COWORK",
+          "team_domain": "cowork-test",
+          "channel_id": "C0MADEPUBLIC",
+          "channel_name": "made-public",
+          "user_id": "U0ASKER",
+          "user_name": "asker",
+          "command": "/coworker",
+          "text": "allow",
+          "api_app_id": "A0COWORK",
+          "is_enterprise_install": "false",
+          "response_url": "https://hooks.slack.com/commands/T0COWORK/1/test-response-url",
+          "trigger_id": "1111111111.444444444.cccccccccccccccccccccccccccccccc"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "bodyJson": {
+          "response_type": "ephemeral"
+        },
+        "bodyIncludes": ["Only the coworker's admins can lift my pause in a channel."]
+      }
+    },
+    {
+      "note": "/coworker allow from an admin",
+      "request": {
+        "path": "/slack/commands",
+        "form": {
+          "token": "verification-token-unused",
+          "team_id": "T0COWORK",
+          "team_domain": "cowork-test",
+          "channel_id": "C0MADEPUBLIC",
+          "channel_name": "made-public",
+          "user_id": "U0ADMIN",
+          "user_name": "admin",
+          "command": "/coworker",
+          "text": "allow",
+          "api_app_id": "A0COWORK",
+          "is_enterprise_install": "false",
+          "response_url": "https://hooks.slack.com/commands/T0COWORK/1/test-response-url",
+          "trigger_id": "1111111111.444444444.cccccccccccccccccccccccccccccccc"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "bodyJson": {
+          "response_type": "ephemeral"
+        },
+        "bodyIncludes": [
+          "I wasn't paused in this channel, so nothing changed.",
+          "I'm still off in this channel"
+        ],
+        "database": [
+          {
+            "table": "coworker_channel_states",
+            "params": ["C0MADEPUBLIC"]
+          }
+        ]
+      }
+    }
+  ]
+}

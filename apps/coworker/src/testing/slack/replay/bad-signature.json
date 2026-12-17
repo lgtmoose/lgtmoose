@@ -1,0 +1,166 @@
+{
+  "description": "A request signed with another secret is refused with 401, on each path, and does nothing.",
+  "steps": [
+    {
+      "note": "an event",
+      "request": {
+        "path": "/slack/events",
+        "json": {
+          "token": "verification-token-unused",
+          "team_id": "T0COWORK",
+          "context_team_id": "T0COWORK",
+          "context_enterprise_id": null,
+          "api_app_id": "A0COWORK",
+          "event": {
+            "client_msg_id": "5d3c1b6e-0a0e-4c5e-9d0e-1f2a3b4c5d6e",
+            "type": "app_mention",
+            "text": "<@U0BOT> what were sales yesterday?",
+            "user": "U0ASKER",
+            "ts": "1767517200.000100",
+            "blocks": [
+              {
+                "type": "rich_text",
+                "block_id": "b1",
+                "elements": [
+                  {
+                    "type": "rich_text_section",
+                    "elements": [
+                      {
+                        "type": "user",
+                        "user_id": "U0BOT"
+                      },
+                      {
+                        "type": "text",
+                        "text": " what were sales yesterday?"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "team": "T0COWORK",
+            "channel": "C0GENERAL",
+            "event_ts": "1767517200.000100"
+          },
+          "type": "event_callback",
+          "event_id": "Ev0MENTION1",
+          "event_time": 1767517200,
+          "authorizations": [
+            {
+              "enterprise_id": null,
+              "team_id": "T0COWORK",
+              "user_id": "U0BOT",
+              "is_bot": true,
+              "is_enterprise_install": false
+            }
+          ],
+          "is_ext_shared_channel": false,
+          "event_context": "4-eyJldCI6ImFwcF9tZW50aW9uIn0"
+        }
+      },
+      "signedWith": "another-secret",
+      "expect": {
+        "status": 401,
+        "body": ""
+      }
+    },
+    {
+      "note": "a click",
+      "request": {
+        "path": "/slack/interactions",
+        "form": {
+          "payload": {
+            "type": "block_actions",
+            "user": {
+              "id": "U0ASKER",
+              "username": "asker",
+              "name": "asker",
+              "team_id": "T0COWORK"
+            },
+            "api_app_id": "A0COWORK",
+            "token": "verification-token-unused",
+            "container": {
+              "type": "message",
+              "message_ts": "1767517201.000700",
+              "channel_id": "C0GENERAL",
+              "is_ephemeral": false,
+              "thread_ts": "1767517200.000100"
+            },
+            "trigger_id": "1111111111.222222222.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "team": {
+              "id": "T0COWORK",
+              "domain": "cowork-test"
+            },
+            "enterprise": null,
+            "is_enterprise_install": false,
+            "channel": {
+              "id": "C0GENERAL",
+              "name": "general"
+            },
+            "message": {
+              "user": "U0BOT",
+              "type": "message",
+              "ts": "1767517201.000700",
+              "bot_id": "B0COWORK",
+              "app_id": "A0COWORK",
+              "text": "Working on it…",
+              "team": "T0COWORK",
+              "thread_ts": "1767517200.000100",
+              "parent_user_id": "U0ASKER"
+            },
+            "state": {
+              "values": {}
+            },
+            "response_url": "https://hooks.slack.com/actions/T0COWORK/1/test-response-url",
+            "actions": [
+              {
+                "action_id": "coworker_stop",
+                "block_id": "stop",
+                "text": {
+                  "type": "plain_text",
+                  "text": "Stop",
+                  "emoji": true
+                },
+                "value": "1767517200.000100",
+                "style": "danger",
+                "type": "button",
+                "action_ts": "1767517202.000800"
+              }
+            ]
+          }
+        }
+      },
+      "signedWith": "another-secret",
+      "expect": {
+        "status": 401,
+        "body": ""
+      }
+    },
+    {
+      "note": "a command",
+      "request": {
+        "path": "/slack/commands",
+        "form": {
+          "token": "verification-token-unused",
+          "team_id": "T0COWORK",
+          "team_domain": "cowork-test",
+          "channel_id": "C0GENERAL",
+          "channel_name": "general",
+          "user_id": "U0ADMIN",
+          "user_name": "admin",
+          "command": "/coworker",
+          "text": "on",
+          "api_app_id": "A0COWORK",
+          "is_enterprise_install": "false",
+          "response_url": "https://hooks.slack.com/commands/T0COWORK/1/test-response-url",
+          "trigger_id": "1111111111.444444444.cccccccccccccccccccccccccccccccc"
+        }
+      },
+      "signedWith": "another-secret",
+      "expect": {
+        "status": 401,
+        "body": ""
+      }
+    }
+  ]
+}

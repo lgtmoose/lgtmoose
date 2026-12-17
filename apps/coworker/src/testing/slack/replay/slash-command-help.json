@@ -1,0 +1,32 @@
+{
+  "description": "/coworker help answers with the help text, which only the person who typed it sees, and does nothing else.",
+  "steps": [
+    {
+      "request": {
+        "path": "/slack/commands",
+        "form": {
+          "token": "verification-token-unused",
+          "team_id": "T0COWORK",
+          "team_domain": "cowork-test",
+          "channel_id": "C0GENERAL",
+          "channel_name": "general",
+          "user_id": "U0ASKER",
+          "user_name": "asker",
+          "command": "/coworker",
+          "text": "help",
+          "api_app_id": "A0COWORK",
+          "is_enterprise_install": "false",
+          "response_url": "https://hooks.slack.com/commands/T0COWORK/1/test-response-url",
+          "trigger_id": "1111111111.444444444.cccccccccccccccccccccccccccccccc"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "bodyJson": {
+          "response_type": "ephemeral"
+        },
+        "bodyIncludes": ["Try `/coworker spend`", "an admin runs `/coworker on` in a channel"]
+      }
+    }
+  ]
+}

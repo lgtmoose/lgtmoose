@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import pg from "pg";
@@ -8,6 +8,7 @@ import { createChatHandler, type ChatEndpointDeps } from "../../chat-lambda.js";
 import type { TurnJob } from "../../contracts/index.js";
 import { runMigrations } from "../../queue/index.js";
 import { dropTestDatabase } from "../../testing/database.js";
+import { signedRequest, type RecordedRequest } from "../../testing/slack/requests.js";
 import { TURNED_ON_TEXT } from "./commands.js";
 
 /**
@@ -24,48 +25,17 @@ if (adminUrl === undefined && process.env.CI === "true") {
 const signingSecret = "replay-signing-secret";
 const now = new Date("2026-01-04T09:00:30.000Z");
 
-/** One request as Slack sends it; see `src/testing/slack/README.md`. */
-interface Recorded {
-  readonly path: string;
-  readonly json?: unknown;
-  readonly form?: Record<string, unknown>;
-  readonly headers?: Record<string, string>;
-}
-
-function recorded(name: string): Recorded {
+function recorded(name: string): RecordedRequest {
   const file = new URL(`../../testing/slack/${name}.json`, import.meta.url);
-  return JSON.parse(readFileSync(file, "utf8")) as Recorded;
+  return JSON.parse(readFileSync(file, "utf8")) as RecordedRequest;
 }
 
 /** The request, signed with `key` at `at`, as API Gateway hands it to the endpoint. */
 function signed(name: string, options: { key?: string; at?: Date } = {}): APIGatewayProxyEventV2 {
-  const request = recorded(name);
-  const rawBody =
-    request.form === undefined
-      ? JSON.stringify(request.json)
-      : new URLSearchParams(
-          Object.entries(request.form).map(([field, value]): [string, string] => [
-            field,
-            typeof value === "string" ? value : JSON.stringify(value),
-          ]),
-        ).toString();
-  const timestamp = String(Math.floor((options.at ?? now).getTime() / 1000));
-  const digest = createHmac("sha256", options.key ?? signingSecret)
-    .update(`v0:${timestamp}:${rawBody}`)
-    .digest("hex");
-  return {
-    rawPath: request.path,
-    requestContext: { http: { method: "POST" }, domainName: "abc123.execute-api.test" },
-    headers: {
-      "content-type":
-        request.form === undefined ? "application/json" : "application/x-www-form-urlencoded",
-      "x-slack-request-timestamp": timestamp,
-      "x-slack-signature": `v0=${digest}`,
-      ...request.headers,
-    },
-    body: rawBody,
-    isBase64Encoded: false,
-  } as unknown as APIGatewayProxyEventV2;
+  return signedRequest(recorded(name), {
+    signingSecret: options.key ?? signingSecret,
+    at: options.at ?? now,
+  });
 }
 
 const workspace = "T0COWORK";
