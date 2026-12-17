@@ -1,5 +1,4 @@
 import { createServer, type Server, type ServerResponse } from "node:http";
-import { pathToFileURL } from "node:url";
 import pg from "pg";
 
 import { createChatHandler, type ChatEndpointDeps } from "../chat-lambda.js";
@@ -111,6 +110,8 @@ export function startChatService(env: Readonly<Record<string, string | undefined
     console.log("coworker: the chat service is listening", { port, host });
   });
   const stop = () => {
+    // A second call does nothing more: the server is already closing.
+    if (stopping) return;
     stopping = true;
     // A request under way answers with `connection: close`, so its connection ends with it.
     for (const response of underWay) {
@@ -120,11 +121,5 @@ export function startChatService(env: Readonly<Record<string, string | undefined
     // Within Docker's 10 s grace before it kills the process, whatever is left is cut.
     setTimeout(() => server.closeAllConnections(), STOP_GRACE_MS).unref();
   };
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
   return { server, stop };
-}
-
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  startChatService(process.env);
 }

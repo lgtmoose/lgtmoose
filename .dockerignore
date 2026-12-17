@@ -12,3 +12,7 @@
 .env
 .env.*
 lgtmoose.config.ts
+# The coworker's compose secrets, config and settings: the build never needs them.
+deploy/coworker/secrets
+deploy/coworker/coworker.config.json
+deploy/coworker/.env

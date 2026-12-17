@@ -1,0 +1,143 @@
+# The coworker on one host with docker compose (NIC-1929), outside AWS.
+#
+#   cp .env.example .env                                   # then fill it in
+#   cp coworker.config.example.json coworker.config.json   # then fill it in
+#   mkdir -m 711 secrets                                    # then add the secret files below
+#   docker compose up -d --build
+#
+# Put an HTTPS proxy (Caddy, nginx) in front of 127.0.0.1:${COWORKER_HTTP_PORT:-8080}, for the
+# host Slack reaches the coworker on. The chat service never serves TLS itself.
+#
+# What each service can reach:
+# - chat:     Slack's requests, through the operator's proxy, on 127.0.0.1 only; Postgres; and the
+#             internet, to answer Slack and run /coworker export.
+# - worker:   Postgres and the internet: Slack, the model's API and the configured sources. It
+#             publishes no port.
+# - postgres: the internal database network only. Nothing outside reaches it.
+#
+# The secrets are files in ./secrets, bind-mounted with the host's owners and modes: give each to
+# the user that reads it, and no one else. Their names match the *_SECRET_ARN variables below.
+#   sudo chown 10001:10001 secrets/coworker-*   # the chat and worker services' user
+#   sudo chown 999:999 secrets/postgres-password  # the Postgres image's user
+#   sudo chmod 600 secrets/*
+# - coworker-db:        {"host":"postgres","port":5432,"username":"coworker","password":"..."}
+# - postgres-password:  the same password, alone, for Postgres to create the login with.
+# - coworker-chat:      the chat secret: the Slack app's tokens and the model's API key.
+# - coworker-grant-key: at least 32 random characters (openssl rand -hex 32), which seal people's
+#                       sign-ins to custom sources.
+name: coworker
+
+x-hardened: &hardened
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  restart: unless-stopped
+  tmpfs:
+    - /tmp:size=64m
+
+x-coworker: &coworker
+  <<: *hardened
+  build:
+    context: ../..
+    dockerfile: apps/coworker/Dockerfile
+  image: lgtmoose-coworker:local
+  depends_on:
+    postgres:
+      condition: service_healthy
+  secrets:
+    - coworker-db
+    - coworker-chat
+    - coworker-grant-key
+  # create_host_path off: a missing config is an error, not a directory Docker makes for it.
+  volumes:
+    - type: bind
+      source: ./coworker.config.json
+      target: /config/coworker.config.json
+      read_only: true
+      bind:
+        create_host_path: false
+  networks: [db, internet]
+
+x-coworker-env: &coworker-env
+  COWORKER_SECRETS_DIR: /run/secrets
+  COWORKER_DATABASE_SECRET_ARN: coworker-db
+  COWORKER_DATABASE_NAME: coworker
+  # Postgres is on the internal network only, and has no certificate.
+  COWORKER_DATABASE_TLS: "off"
+  COWORKER_CHAT_SECRET_ARN: coworker-chat
+  COWORKER_GRANT_KEY_SECRET_ARN: coworker-grant-key
+  COWORKER_CONFIG_FILE: /config/coworker.config.json
+
+services:
+  postgres:
+    # Pinned by digest, as in tools/test-postgres/Dockerfile.
+    image: pgvector/pgvector:pg18@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: coworker
+      POSTGRES_DB: coworker
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+    secrets:
+      - postgres-password
+    volumes:
+      - postgres:/var/lib/postgresql
+    networks: [db]
+    healthcheck:
+      # Over TCP: on first start the image's setup server answers on the socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U coworker -d coworker"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Serves Slack's events, commands and clicks, and the admin and connect pages. It queues turns
+  # and wakes the worker with a Postgres notification.
+  chat:
+    <<: *coworker
+    command: ["node", "/app/dist/local/start-chat.js"]
+    environment:
+      <<: *coworker-env
+      COWORKER_PUBLIC_HOST: ${COWORKER_PUBLIC_HOST:?set COWORKER_PUBLIC_HOST in .env to the host Slack reaches the coworker on}
+      COWORKER_PORT: "8080"
+      # The chat handler names queues that Compose doesn't have: a turn wakes the worker by a
+      # Postgres notification, and an export runs in the chat process.
+      COWORKER_TURN_QUEUE_URL: postgres-notify
+      COWORKER_EXPORT_QUEUE_URL: in-process
+    # The worker applies the migrations when it starts: a request before it has is refused.
+    depends_on:
+      postgres:
+        condition: service_healthy
+      worker:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${COWORKER_HTTP_PORT:-8080}:8080"
+
+  # Runs the turns, the approved writes, the daily prune and the weekly summary. It applies the
+  # database migrations when it starts.
+  worker:
+    <<: *coworker
+    command: ["node", "/app/dist/local/start-worker.js"]
+    environment:
+      <<: *coworker-env
+    # A stop lets the turn under way finish: longer than a turn's time cap plus 30 s to post its
+    # reply. Raise it with coworker.caps.maxSeconds.
+    stop_grace_period: ${COWORKER_STOP_GRACE_PERIOD:-3m}
+
+secrets:
+  coworker-db:
+    file: ./secrets/coworker-db
+  postgres-password:
+    file: ./secrets/postgres-password
+  coworker-chat:
+    file: ./secrets/coworker-chat
+  coworker-grant-key:
+    file: ./secrets/coworker-grant-key
+
+networks:
+  db:
+    internal: true
+  internet: {}
+
+volumes:
+  postgres: {}

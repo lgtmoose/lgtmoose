@@ -1,4 +1,3 @@
-import { pathToFileURL } from "node:url";
 import pg from "pg";
 
 import { createSlackCall } from "../chat/slack/index.js";
@@ -29,7 +28,12 @@ interface DatabaseSecret {
 }
 
 export interface WorkerService {
-  /** Stops listening, the poll and the timers, waits for the wake-up under way, and closes. */
+  /**
+   * Stops listening, the poll and the timers; the wake-up under way finishes the turn it runs and
+   * starts no other. Waits for it and closes. Give the service a `stop_grace_period` longer than a
+   * turn's time cap plus `FINISH_MS`; a turn cut short anyway runs again once its lease runs out.
+   * A second call waits for the first.
+   */
   stop(): Promise<void>;
 }
 
@@ -114,12 +118,15 @@ export async function startWorkerService(
   loop.kick();
   console.log("coworker: the worker service is running");
 
+  // A stop runs once; a second call waits for the first.
+  let stopped: Promise<void> | undefined;
+  const stop = async (): Promise<void> => {
+    stopping = true;
+    await Promise.all([schedules.stop(), listening.stop(), loop.stop()]);
+    await runtime.pool.end();
+  };
   return {
-    async stop() {
-      stopping = true;
-      await Promise.all([schedules.stop(), listening.stop(), loop.stop()]);
-      await runtime.pool.end();
-    },
+    stop: () => (stopped ??= stop()),
   };
 }
 
@@ -143,28 +150,4 @@ function databaseConnection(
     database,
     ssl: databaseTls(env),
   };
-}
-
-/**
- * Runs the worker service until SIGTERM or SIGINT, as `docker compose stop` sends. A stop lets the
- * turn under way finish and starts no other: give the service a `stop_grace_period` longer than a
- * turn's time cap plus `FINISH_MS`. A turn cut short anyway is run again once its lease runs out.
- */
-export async function main(env: Readonly<Record<string, string | undefined>>): Promise<void> {
-  const service = await startWorkerService(env);
-  const stop = () => {
-    void service.stop().then(() => console.log("coworker: the worker service stopped"));
-  };
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
-}
-
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main(process.env).catch((error: unknown) => {
-    console.error(
-      "coworker: the worker service couldn't start",
-      error instanceof Error ? error.message : "unknown error",
-    );
-    process.exitCode = 1;
-  });
 }
