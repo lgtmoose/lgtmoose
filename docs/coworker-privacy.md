@@ -28,17 +28,18 @@ The app's Home tab in Slack shows the same notice to whoever opens it, at any ti
 
 In its database:
 
-| What               | About a person                                                                                   | How long                                                                                                                      |
-| ------------------ | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| The people list    | Email and name, added by an admin                                                                | Until an admin removes them                                                                                                   |
-| The tool audit log | When they called which tool, the arguments' names (never their values), the outcome              | `coworker.auditRetentionDays`, 90 days by default                                                                             |
-| Run records        | Their Slack user id and the tools a turn may call                                                | Until the turn's token expires, and at most a day more                                                                        |
-| Spend rows         | Their Slack user id, the channel, and what each turn cost                                        | The user id is blanked after 13 months; the cost and channel stay, so totals still add up                                     |
-| The turn queue     | Slack ids of the asker, the channel, the thread and the message                                  | About a week from the question, once the turn has ended                                                                       |
-| Channel switches   | Who turned the coworker on in a channel, who paused it everywhere, and who turned writes off     | While it is on in that channel, while it is paused, and while writes stay off                                                 |
-| Privacy notices    | Their Slack user and workspace ids, and when the notice was claimed for them, just before the DM | While the database exists, so the notice goes out once                                                                        |
-| Source sign-ins    | For each custom source they connected, its tokens, encrypted with the grant key                  | Until they run `/coworker disconnect`, their people-list entry is removed, or Slack deactivates the account that connected it |
-| Held writes        | A write tool call they asked for, held for their approval: the tool, its arguments, their ids    | `coworker.auditRetentionDays` after the approval would expire                                                                 |
+| What               | About a person                                                                                                                      | How long                                                                                                                      |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| The people list    | Email and name, added by an admin                                                                                                   | Until an admin removes them                                                                                                   |
+| The tool audit log | When they called which tool, the arguments' names (never their values), the outcome                                                 | `coworker.auditRetentionDays`, 90 days by default                                                                             |
+| Run records        | Their Slack user id and the tools a turn may call                                                                                   | Until the turn's token expires, and at most a day more                                                                        |
+| Spend rows         | Their Slack user id, the channel, and what each turn cost                                                                           | The user id is blanked after 13 months; the cost and channel stay, so totals still add up                                     |
+| The turn queue     | Slack ids of the asker, the channel, the thread and the message                                                                     | About a week from the question, once the turn has ended                                                                       |
+| Channel switches   | Who turned the coworker on in a channel, who paused it everywhere, and who turned writes off                                        | While it is on in that channel, while it is paused, and while writes stay off                                                 |
+| Privacy notices    | Their Slack user and workspace ids, and when the notice was claimed for them, just before the DM                                    | While the database exists, so the notice goes out once                                                                        |
+| Source sign-ins    | For each custom source they connected, its tokens, encrypted with the grant key                                                     | Until they run `/coworker disconnect`, their people-list entry is removed, or Slack deactivates the account that connected it |
+| Held writes        | A write tool call they asked for, held for their approval: the tool, its arguments, their ids                                       | `coworker.auditRetentionDays` after the approval would expire                                                                 |
+| Forgotten writes   | For each held write of someone forgotten: when it was held, the tool, the chat platform and how it ended. No ids, arguments or card | As the held write would have been kept                                                                                        |
 
 A daily job deletes and blanks rows as they age.
 
@@ -64,7 +65,7 @@ An admin (`coworker.admins`) answers a person's request with two commands. Slack
   - blanks their user id on spend rows (the cost and channel stay in the totals);
   - deletes the record of their privacy notice;
   - deletes their sign-ins to custom sources. The sources aren't told, so the coworker may still be listed in each source's own settings, where the person can remove it;
-  - deletes the writes held for their approval.
+  - deletes the writes held for their approval. Of each it keeps only when it was held, the tool, the chat platform and how it ended, with no ids, arguments or card, so the admin page's Writes tab still shows that it happened, as asked by a forgotten person. The daily prune deletes that when it would have deleted the write (NIC-1902).
 
   The admin gets a DM saying what changed. Afterwards, for a person Slack shows with a confirmed email, an export finds nothing left about them, except their words quoted in a write someone else asked for (below), and channel switches, a pause and writes turned off that they made as an admin, which record that admin action while it stands.
 

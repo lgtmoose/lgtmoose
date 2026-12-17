@@ -605,10 +605,13 @@ describe("a person's export and forget (NIC-1698)", () => {
       sourceSignInsDeleted: 0,
       pendingActionsDeleted: 0,
     };
-    const line = "• deleted 2 writes held for their approval.";
+    const line =
+      "• deleted 2 writes held for their approval, keeping only when each was held, its tool and how it ended.";
     expect(forgetText("U0ANA", { ...nothing, pendingActionsDeleted: 2 })).toContain(line);
     expect(forgetText("U0ANA", nothing)).not.toContain("held for their approval");
     const unknown = forgetText("U0GONE", { ...nothing, pendingActionsDeleted: 1 }, "unknown");
-    expect(unknown).toContain("• deleted 1 write held for their approval.");
+    expect(unknown).toContain(
+      "• deleted 1 write held for their approval, keeping only when each was held, its tool and how it ended.",
+    );
   });
 });

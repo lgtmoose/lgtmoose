@@ -13,7 +13,12 @@ import { createDecide } from "../policy/index.js";
 import { runMigrations } from "../queue/index.js";
 import { dropTestDatabase } from "../testing/database.js";
 import { createActionDecisions } from "./decide.js";
-import { createPendingActionStore, prunePendingActions, type HoldRequest } from "./store.js";
+import {
+  createPendingActionStore,
+  prunePendingActions,
+  pruneWriteTombstones,
+  type HoldRequest,
+} from "./store.js";
 import { summarizeCall } from "./summary.js";
 
 /** Runs the held writes' store against a real Postgres, as the queue's integration test does. */
@@ -208,6 +213,27 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
       RangeError,
     );
   });
+  it("prunes a forgotten write's tombstone on the write's own schedule (NIC-1902)", async () => {
+    const tombstone = (days: number) =>
+      pool.query<{ id: string }>(
+        `insert into coworker_write_tombstones (id, platform, tool, held_at, expires_at, outcome)
+           values (gen_random_uuid(), 'slack', 'linear__save_issue', $1, $1, 'done')
+           returning id`,
+        [new Date(NOW.getTime() - days * 86_400_000)],
+      );
+    const old = (await tombstone(31)).rows[0]!.id;
+    const recent = (await tombstone(29)).rows[0]!.id;
+    expect(await pruneWriteTombstones(pool, { now: NOW, retentionDays: 30, batchSize: 1 })).toBe(1);
+    const { rows } = await pool.query<{ id: string }>(
+      "select id from coworker_write_tombstones where id = any($1::uuid[])",
+      [[old, recent]],
+    );
+    expect(rows.map((row) => row.id)).toEqual([recent]);
+    await expect(pruneWriteTombstones(pool, { now: NOW, retentionDays: 0 })).rejects.toThrow(
+      RangeError,
+    );
+  });
+
   describe("deciding from a card click (NIC-1891)", () => {
     const by = ana.chat;
     const during = new Date(NOW.getTime() + 60_000);

@@ -14,7 +14,12 @@ const OUTCOME_TEXT: Readonly<Record<WriteOutcome, string>> = {
   running: "a worker took it to run and hasn't recorded how it ended",
   done: "it ran, and the source answered",
   failed: "it didn't run, or the source failed; the reason says which",
+  forgotten:
+    "the asker was forgotten before it ended; forgetting deleted it, so it never ran, unless a worker had already taken it",
 };
+
+/** Who asked, for a write whose asker `/coworker forget` forgot (NIC-1902). */
+export const FORGOTTEN_ASKER = "a forgotten person";
 
 export const WRITES_CSV_HEADER = [
   "held_at",
@@ -66,7 +71,7 @@ export function writesHtml(view: WritesView): string {
       ([outcome, text]) => `<li><code>${outcome}</code>: ${escapeHtml(text)}.</li>`,
     ),
     "<li>Decided by <em>asker</em> means the person who asked approved or denied it; another value is the deciding person's id on the people list.</li>",
-    "<li>A write is listed until the daily prune deletes it, <code>coworker.auditRetentionDays</code> after its approval would expire, and <code>/coworker forget</code> deletes a person's writes.</li>",
+    `<li>A write is listed until the daily prune deletes it, <code>coworker.auditRetentionDays</code> after its approval would expire. <code>/coworker forget</code> deletes a person's writes and keeps only when each was held, its tool and how it ended, shown as asked by <em>${FORGOTTEN_ASKER}</em>; the person filter leaves these out.</li>`,
     "</ul>",
   ].join("");
 }
@@ -80,7 +85,7 @@ export function writesCsv(rows: readonly WriteRow[]): string {
         row.heldAt.toISOString(),
         row.id,
         row.platform,
-        row.askerId,
+        row.askerId ?? FORGOTTEN_ASKER,
         row.tool,
         row.source,
         row.title,
@@ -137,7 +142,7 @@ function filterForm(view: WritesView): string {
 function rowsTable(rows: readonly WriteRow[]): string {
   const body = rows.map(
     (row) =>
-      `<tr><td>${time(row.heldAt)}</td><td><code>${escapeHtml(row.askerId)}</code></td><td><code>${escapeHtml(row.tool)}</code></td><td>${escapeHtml(row.title)}</td><td><code>${row.outcome}</code>${row.failure === null ? "" : ` (<code>${escapeHtml(row.failure)}</code>)`}</td><td>${row.decidedBy === null ? "" : `<code>${escapeHtml(row.decidedBy)}</code>`}${row.decidedAt === null ? "" : ` at ${time(row.decidedAt)}`}</td><td>${row.finishedAt === null ? "" : time(row.finishedAt)}</td></tr>`,
+      `<tr><td>${time(row.heldAt)}</td><td>${row.askerId === null ? `<em>${FORGOTTEN_ASKER}</em>` : `<code>${escapeHtml(row.askerId)}</code>`}</td><td><code>${escapeHtml(row.tool)}</code></td><td>${escapeHtml(row.title)}</td><td><code>${row.outcome}</code>${row.failure === null ? "" : ` (<code>${escapeHtml(row.failure)}</code>)`}</td><td>${row.decidedBy === null ? "" : `<code>${escapeHtml(row.decidedBy)}</code>`}${row.decidedAt === null ? "" : ` at ${time(row.decidedAt)}`}</td><td>${row.finishedAt === null ? "" : time(row.finishedAt)}</td></tr>`,
   );
   return `<table><thead><tr><th>Held (UTC)</th><th>Asked by</th><th>Tool</th><th>Title</th><th>Outcome</th><th>Decided</th><th>Finished</th></tr></thead><tbody>${body.join("")}</tbody></table>`;
 }

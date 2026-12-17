@@ -79,7 +79,10 @@ export interface ForgetResult {
   readonly privacyNoticeDeleted: boolean;
   /** Their sign-ins to custom sources deleted here (NIC-1871). The sources aren't told. */
   readonly sourceSignInsDeleted: number;
-  /** Their held write calls deleted (NIC-1890). */
+  /**
+   * Their held write calls deleted (NIC-1890). Each leaves a tombstone with no personal data: when
+   * it was held, the tool and how it ended (NIC-1902).
+   */
   readonly pendingActionsDeleted: number;
 }
 
@@ -93,7 +96,8 @@ export interface PersonData {
    * Deletes what `collect` finds, in one transaction: their people-list entry, their tool calls,
    * their privacy notice row, their sign-ins to custom sources and their held writes, and blanks
    * the user id on their spend rows. Channel switches, the pause and writes turned off, which
-   * record an admin's action, stay.
+   * record an admin's action, stay, and so does a tombstone of each held write, with no personal
+   * data.
    */
   forget(userId: string, email: string | undefined): Promise<ForgetResult>;
 }
@@ -102,6 +106,19 @@ type Query = Pick<pg.Pool | pg.PoolClient, "query">;
 
 /** A person's held writes: by any of their person ids ($1), or the Slack account that asked ($2). */
 const PENDING_ACTIONS_OF = "(person_id = any($1::text[]) or (platform = 'slack' and user_id = $2))";
+
+/**
+ * How a forgotten write ended, as the Writes tab reads it (`outcomeOf` in `admin/writes.ts`): a
+ * pending write past its expiry is `expired`, and one that hadn't ended, pending or approved, is
+ * `forgotten`, since deleting it stops it from running. A state this version doesn't know is
+ * `failed`, so it never reads as harmless.
+ */
+const TOMBSTONE_OUTCOME = `case
+  when state = 'pending' and expires_at <= now() then 'expired'
+  when state in ('pending', 'approved') then 'forgotten'
+  when state in ('denied', 'expired', 'done', 'failed') then state
+  else 'failed'
+end`;
 
 /**
  * A person's data on Postgres (NIC-1698), by their Slack user id: a deployment serves one Slack
@@ -268,8 +285,18 @@ export function createPersonData(pool: pg.Pool): PersonData {
           "delete from coworker_source_grants where person_id::text = any($1::text[]) or slack_user_id = $2",
           [ids, userId],
         );
+        // Each deleted write leaves a tombstone with no personal data, so the admin page's Writes
+        // tab still shows it happened (NIC-1902). Its count is the writes deleted.
         const actions = await client.query(
-          `delete from coworker_pending_actions where ${PENDING_ACTIONS_OF}`,
+          `with gone as (
+             delete from coworker_pending_actions where ${PENDING_ACTIONS_OF}
+             returning platform, tool, created_at, expires_at, state, failure
+           )
+           insert into coworker_write_tombstones
+             (id, platform, tool, held_at, expires_at, outcome, failure)
+           select gen_random_uuid(), platform, tool, created_at, expires_at, ${TOMBSTONE_OUTCOME},
+                  case when state = 'failed' then failure end
+             from gone`,
           [ids, userId],
         );
         const removed =

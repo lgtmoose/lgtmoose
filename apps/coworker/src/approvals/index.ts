@@ -41,6 +41,7 @@ export {
   createPendingActionStore,
   MAX_ACTION_RETENTION_DAYS,
   prunePendingActions,
+  pruneWriteTombstones,
   type HeldAction,
   type HoldRequest,
   type PendingActionStore,
