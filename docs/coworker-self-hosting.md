@@ -28,7 +28,10 @@ In `deploy/coworker`:
 ```sh
 cp .env.example .env
 cp coworker.config.example.json coworker.config.json
+chmod 644 coworker.config.json
 ```
+
+The services run as uid 10001, so the config must be readable by others. It holds no secrets.
 
 In `.env`, set `COWORKER_PUBLIC_HOST` to your host name, with no scheme or path. Every `docker compose` command reads it from there.
 
@@ -41,16 +44,18 @@ If you raise `caps.maxSeconds` above 150, raise `COWORKER_STOP_GRACE_PERIOD` in 
 The services read their secrets from files in `deploy/coworker/secrets`. The database password goes in two files: one for the coworker, one for Postgres to create the login with.
 
 ```sh
-umask 077
-mkdir secrets && chmod 711 secrets
-password=$(openssl rand -hex 24)
-printf '%s' "$password" > secrets/postgres-password
-printf '{"host":"postgres","port":5432,"username":"coworker","password":"%s"}' "$password" > secrets/coworker-db
-openssl rand -hex 32 > secrets/coworker-grant-key
-printf '{}' > secrets/coworker-chat
+(
+  umask 077
+  mkdir secrets
+  password=$(openssl rand -hex 24)
+  printf '%s' "$password" > secrets/postgres-password
+  printf '{"host":"postgres","port":5432,"username":"coworker","password":"%s"}' "$password" > secrets/coworker-db
+  openssl rand -hex 32 > secrets/coworker-grant-key
+  printf '{}' > secrets/coworker-chat
+)
 ```
 
-`umask 077` makes each file readable by you alone from the moment it is written. It lasts until you close that shell.
+`umask 077`, inside the parentheses only, makes the directory and each file yours alone from the moment they are written. Docker mounts each file as root, so the containers never need to enter the directory.
 
 The grant key seals people's sign-ins to [custom sources](coworker-custom-sources.md). If it changes, everyone has to connect again.
 
@@ -93,7 +98,7 @@ The chat service now serves the Slack app's manifest. Until the chat secret hold
 ## 5. Create the Slack app
 
 1. Open `https://coworker.example.com/slack/manifest`, with your host name. It shows the coworker's manifest with your host's URLs in it.
-2. Follow [The coworker's Slack app](coworker-slack-app.md#create-the-app) from step 3. At its step 5, write the JSON to `secrets/coworker-chat` instead of the AWS secret. The file belongs to uid 10001 now, so write it through `sudo tee`, which keeps its owner and mode: run `sudo tee secrets/coworker-chat > /dev/null`, paste the JSON, then press Ctrl-D.
+2. Follow [The coworker's Slack app](coworker-slack-app.md#create-the-app) from step 3. At its step 5, write the JSON to `secrets/coworker-chat` instead of the AWS secret. The file belongs to uid 10001 now, so write it through `sudo tee`, which keeps its owner and mode: run `sudo -v` first, so sudo doesn't ask for a password while you paste, then `sudo tee secrets/coworker-chat > /dev/null`, paste the JSON, and press Ctrl-D.
 3. Before its step 6, restart both services, so they read it: `docker compose restart chat worker`. Then check the worker's log with `docker compose logs worker`: it applies the database migrations, then says `the worker service is running`.
 
 The admin page is at `https://coworker.example.com/admin`, and people connect to custom sources at the links the coworker sends them. Both use the redirect URLs that the manifest already lists.
@@ -108,7 +113,7 @@ The admin page is at `https://coworker.example.com/admin`, and people connect to
 
 ## What differs from AWS
 
-- **Turns:** one worker runs one drain at a time. A drain starts every turn that is due when it begins. A turn queued while a drain runs waits for that drain to finish, up to a turn's time cap, where AWS starts it at once.
+- **Turns:** the worker runs one wake-up at a time: it starts the turns it may (each workspace runs at most four at once), then runs the approved writes. A turn queued while a wake-up runs waits for that wake-up to finish, which can take longer than a turn's time cap when writes run, where AWS starts it at once.
 - **Exports and forgets:** `/coworker export` and `/coworker forget` run in the chat service, with no retry. One that fails is only logged, and the admin isn't told; run it again.
 - **Restores:** [Restoring the coworker's database](coworker-restore.md) is for AWS only. There are no restore steps for docker compose yet.
 - **Missed summaries:** a weekly summary whose Monday 09:00 UTC passed while the worker was down is skipped, not sent late.
