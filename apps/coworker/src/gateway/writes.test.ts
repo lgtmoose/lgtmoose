@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  SourceWriteLimitError,
   canonicalJson,
   RUNS_AS_BOT,
   type HeldAction,
@@ -522,5 +523,53 @@ describe("the writes-off switch at the gateway (NIC-1900)", () => {
     });
     expect(store.requests).toEqual([]);
     expect(JSON.stringify(logs)).not.toContain("secret");
+  });
+});
+
+describe("the hourly write limit for each source at the gateway (NIC-1915)", () => {
+  it("passes the limit to the store with the call", async () => {
+    const { gateway, store } = setup({ writes: { perSourcePerHour: 2 } });
+    expect(await gateway.call(token, saveIssue)).toMatchObject({
+      error: { code: "held-for-approval" },
+    });
+    expect(store.requests.map((request) => request.perSourcePerHour)).toEqual([2]);
+  });
+
+  it("sends no limit when none is set", async () => {
+    const { gateway, store } = setup();
+    await gateway.call(token, saveIssue);
+    expect(store.requests[0]).not.toHaveProperty("perSourcePerHour");
+  });
+
+  it("tells the model nothing was sent or held when the source is at its limit", async () => {
+    const { gateway, sent, audit, logs } = setup({
+      writes: {
+        perSourcePerHour: 2,
+        actions: {
+          hold: async () => {
+            throw new SourceWriteLimitError();
+          },
+        },
+      },
+    });
+    expect(await gateway.call(token, saveIssue)).toMatchObject({
+      ok: false,
+      error: {
+        code: "tool-not-allowed",
+        message:
+          "The write linear__save_issue isn't available now: linear already has 2 writes held in the last hour, the most an hour allows. Nothing was sent or held. It can be tried again once fewer writes are held for it in the last hour.",
+      },
+    });
+    expect(sent).toEqual([]);
+    expect(audit.map((entry) => entry.outcome)).not.toContain("held-for-approval");
+    expect(logs).toEqual([]);
+  });
+
+  it("still fails as before when the store fails another way", async () => {
+    const { gateway } = setup({ writes: { perSourcePerHour: 2 }, storeFails: true });
+    expect(await gateway.call(token, saveIssue)).toMatchObject({
+      ok: false,
+      error: { code: "tool-failed" },
+    });
   });
 });

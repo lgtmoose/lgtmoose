@@ -17,6 +17,7 @@ import {
   createPendingActionStore,
   prunePendingActions,
   pruneWriteTombstones,
+  SourceWriteLimitError,
   type HoldRequest,
 } from "./store.js";
 import { summarizeCall } from "./summary.js";
@@ -122,6 +123,66 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
     expect(new Set([first.id, other.id, elsewhere.id]).size).toBe(3);
     const { rows } = await pool.query("select id from coworker_pending_actions");
     expect(rows).toHaveLength(4);
+  });
+
+  it("holds at most perSourcePerHour writes for one source in an hour (NIC-1915)", async () => {
+    const store = createPendingActionStore(pool);
+    const limited = (
+      runId: string,
+      args: Record<string, unknown>,
+      at = NOW,
+      tool = "linear__save_issue",
+    ): HoldRequest => ({
+      ...request(runId, args),
+      tool,
+      summary: summarizeCall(tool, args),
+      createdAt: at,
+      expiresAt: new Date(at.getTime() + 3_600_000),
+      perSourcePerHour: 2,
+    });
+    const runId = randomUUID();
+    // An hour and a minute ago: it doesn't count.
+    const early = new Date(NOW.getTime() - 61 * 60_000);
+    await heldAction(store, limited(randomUUID(), { title: "old" }, early));
+    const first = await heldAction(store, limited(runId, { title: "one" }));
+    await heldAction(store, limited(randomUUID(), { title: "two" }));
+    await expect(store.hold(limited(randomUUID(), { title: "three" }))).rejects.toBeInstanceOf(
+      SourceWriteLimitError,
+    );
+    // A decided write still counts: the limit is on writes held, whatever became of them.
+    await pool.query("update coworker_pending_actions set state = 'denied'");
+    await expect(store.hold(limited(randomUUID(), { title: "three" }))).rejects.toBeInstanceOf(
+      SourceWriteLimitError,
+    );
+    // A repeat of a held call still gets its action back.
+    expect(await store.hold(limited(runId, { title: "one" }))).toMatchObject({
+      action: { id: first.id },
+      created: false,
+    });
+    // Another source has its own limit.
+    expect(
+      (await store.hold(limited(randomUUID(), { title: "gh" }, NOW, "github__create_issue")))
+        .created,
+    ).toBe(true);
+    // Once the hour has passed, a write is held again.
+    const later = new Date(NOW.getTime() + 61 * 60_000);
+    expect((await store.hold(limited(randomUUID(), { title: "four" }, later))).created).toBe(true);
+    // With no limit, nothing is refused.
+    expect((await store.hold(request(randomUUID(), { title: "no limit" }))).created).toBe(true);
+    const { rows } = await pool.query<{ n: number }>(
+      "select count(*)::int as n from coworker_pending_actions where tool like 'linear__%'",
+    );
+    // old, one, two, four and the call with no limit.
+    expect(rows[0]?.n).toBe(5);
+  });
+
+  it("rejects a limit that isn't a whole number of at least 1 (NIC-1915)", async () => {
+    const store = createPendingActionStore(pool);
+    for (const perSourcePerHour of [0, -1, 1.5, Number.NaN]) {
+      await expect(
+        store.hold({ ...request(randomUUID(), { title: "x" }), perSourcePerHour }),
+      ).rejects.toThrow(RangeError);
+    }
   });
 
   it("holds a call with long arguments", async () => {
