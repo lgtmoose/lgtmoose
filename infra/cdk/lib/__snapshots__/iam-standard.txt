@@ -735,6 +735,7 @@ Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":["secretsma
 Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:secretsmanager:⟪Region⟫:⟪Account⟫:secret:lgtmoose/github-app-oauth-??????"}
 Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:Lgtmoose-Data/DatabaseSecretAttachmentE5D1B020⟫"}
 Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:SigningKeyEEFC2790⟫"}
+Lgtmoose-Dashboard/DashboardApiFunctionServiceRole098415C3 {"Action":["ssm:DeleteParameter","ssm:GetParametersByPath","ssm:PutParameter"],"Effect":"Allow","Resource":"arn:⟪Partition⟫:ssm:⟪Region⟫:⟪Account⟫:parameter/lgtmoose/verify/*"}
 Lgtmoose-Dashboard/DashboardApiFunctionServiceRoleDefaultPolicyA516BE00 Roles ["⟪Ref:DashboardApiFunctionServiceRole098415C3⟫"]
 Lgtmoose-Dashboard/DashboardApiGETapiproxy5B01F7B0 ApiId "⟪Ref:DashboardApi9FF75625⟫"
 Lgtmoose-Dashboard/DashboardApiGETapiproxy5B01F7B0 AuthorizationType "NONE"

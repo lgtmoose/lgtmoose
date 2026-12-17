@@ -393,7 +393,8 @@ describe("DashboardStack", () => {
         .filter((statement) => statement.Effect === effect)
         .flatMap((statement) => [statement.Action].flat())
         .sort();
-    // What `awsVerifyEnvStore` sends (its test lists them), and nothing that returns a value.
+    // What `awsVerifyEnvStore` and `awsVerifySecretStore` send (their tests list them), and
+    // nothing that returns a secret's value; and the settings' parameters (NIC-1910).
     expect(actions("Allow")).toEqual([
       "secretsmanager:CreateSecret",
       "secretsmanager:DeleteSecret",
@@ -401,7 +402,23 @@ describe("DashboardStack", () => {
       "secretsmanager:PutSecretValue",
       "secretsmanager:RestoreSecret",
       "secretsmanager:TagResource",
+      "ssm:DeleteParameter",
+      "ssm:GetParametersByPath",
+      "ssm:PutParameter",
     ]);
+    // Settings only under `/lgtmoose/verify/`, and nothing else in SSM beyond the origin's read.
+    const parameters = statements.filter((statement) =>
+      [statement.Action].flat().some((action) => String(action).startsWith("ssm:")),
+    );
+    expect(parameters.map((statement) => JSON.stringify(statement.Resource))).toEqual([
+      expect.stringContaining(":parameter/lgtmoose/dashboard/origin"),
+      expect.stringContaining(":parameter/lgtmoose/verify/*"),
+    ]);
+    expect(
+      parameters
+        .flatMap((statement) => [statement.Action].flat())
+        .filter((a) => a !== "ssm:GetParameter"),
+    ).toEqual(["ssm:GetParametersByPath", "ssm:PutParameter", "ssm:DeleteParameter"]);
     // A secret it creates, and any tags it writes, must say it's a verify environment.
     const tagged = verifySecrets.find((statement) =>
       [statement.Action].flat().includes("secretsmanager:CreateSecret"),

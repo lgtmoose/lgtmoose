@@ -60,6 +60,7 @@ import {
   VERIFY_RECOVERY_DAYS,
   VERIFY_RUNS_ENV,
   VERIFY_SECRET_PREFIX,
+  VERIFY_SETTING_PREFIX,
   verifyRunsEnv,
   type DeployConfig,
 } from "@lgtmoose/config";
@@ -646,7 +647,8 @@ export class DashboardStack extends Stack {
   /**
    * Verify environments (NIC-1875): the dashboard's routes set, list and remove them through
    * `awsVerifyEnvStore` (@lgtmoose/verify-environments), and this grants what that store sends,
-   * on `lgtmoose/verify/*` only. Never a value: no GetSecretValue here, and an explicit deny in
+   * on `lgtmoose/verify/*` only, and the settings' parameters under `/lgtmoose/verify/`
+   * (NIC-1910). Never a secret's value: no GetSecretValue here, and an explicit deny in
    * case another policy ever grants one, so the control task stays the only reader. In a policy
    * of its own, so with verify runs off the role's default policy is as before.
    */
@@ -710,6 +712,21 @@ export class DashboardStack extends Stack {
               "secretsmanager:RecoveryWindowInDays": String(VERIFY_RECOVERY_DAYS),
             },
           },
+        }),
+        // Settings (NIC-1910): public values, one `String` parameter each under
+        // `/lgtmoose/verify/`, which the dashboard lists with their values, writes and deletes
+        // (`awsVerifySettingStore`). Secret variables are secrets under `lgtmoose/verify/*`,
+        // created and tagged with the kind tag, so the statements above cover them.
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["ssm:GetParametersByPath", "ssm:PutParameter", "ssm:DeleteParameter"],
+          resources: [
+            this.formatArn({
+              service: "ssm",
+              resource: "parameter",
+              resourceName: `${VERIFY_SETTING_PREFIX.slice(1)}*`,
+            }),
+          ],
         }),
         // Never read. BatchGetSecretValue needs GetSecretValue on each secret too, so this
         // denies batch reads of them as well.

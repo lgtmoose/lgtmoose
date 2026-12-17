@@ -25,7 +25,11 @@ import {
 import { drizzleLearningStore } from "@lgtmoose/learnings";
 import { secretsManagerPersonStore } from "@lgtmoose/person-credentials";
 import { scopeArtifactKey } from "@lgtmoose/pipeline";
-import { awsVerifyEnvStore } from "@lgtmoose/verify-environments";
+import {
+  awsVerifyEnvStore,
+  awsVerifySecretStore,
+  awsVerifySettingStore,
+} from "@lgtmoose/verify-environments";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { awsByoSecretStore, type ByoAssumedAwsCredentials } from "./byo-credentials.js";
@@ -458,20 +462,25 @@ function dashboardDeps(): Promise<DashboardDeps> {
       allowedOrgs: env.allowedOrgs,
       ...(env.multiTenant === true ? { multiTenant: true } : {}),
       // Verify environments (NIC-1875): self-hosted only. With verify runs on, the stack grants
-      // this role write, list and delete on `lgtmoose/verify/*`, never a read
+      // this role write, list and delete on `lgtmoose/verify/*`, never a read of a secret, and
+      // read, write and delete of the settings under `/lgtmoose/verify/` (NIC-1910)
       // (`DashboardStack.grantVerifyEnvironmentWrites` in infra/cdk), and passes verify.repos;
       // with them off, `verifyRepos` is empty and every request is refused.
       ...(env.multiTenant === true
         ? {}
-        : {
-            verifyEnvironments: {
-              store: awsVerifyEnvStore(secrets, await secrets.config.region(), {
-                credentialsHint: DASHBOARD_CREDENTIALS_HINT,
-              }),
-              events: postgresVerifyEnvironmentEvents(db),
-              repos: env.verifyRepos,
-            },
-          }),
+        : await (async () => {
+            const options = { credentialsHint: DASHBOARD_CREDENTIALS_HINT };
+            const secretsRegion = await secrets.config.region();
+            return {
+              verifyEnvironments: {
+                store: awsVerifyEnvStore(secrets, secretsRegion, options),
+                settings: awsVerifySettingStore(ssm, await ssm.config.region(), options),
+                secrets: awsVerifySecretStore(secrets, secretsRegion, options),
+                events: postgresVerifyEnvironmentEvents(db),
+                repos: env.verifyRepos,
+              },
+            };
+          })()),
       now: () => new Date(),
       log,
     };
