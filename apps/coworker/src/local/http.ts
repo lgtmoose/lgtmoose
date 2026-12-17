@@ -29,8 +29,22 @@ export function publicHost(value: string | undefined): string {
       "COWORKER_PUBLIC_HOST must be the host Slack reaches the coworker on, such as coworker.example.com, with no scheme or path",
     );
   }
+  const port = /:(\d+)$/.exec(value)?.[1];
+  if (port !== undefined && (Number(port) === 443 || Number(port) < 1 || Number(port) > 65535)) {
+    // A browser's Origin never names 443, so an origin built with it would fail every check.
+    throw new Error(
+      "COWORKER_PUBLIC_HOST's port must be 1 to 65535 and left out when it is 443, such as coworker.example.com or coworker.example.com:8443",
+    );
+  }
   return value.toLowerCase();
 }
+
+/**
+ * How long an idle connection stays open: longer than a reverse proxy keeps its pooled
+ * connections idle (Caddy and nginx use 60 s or less to an upstream by default), so the proxy
+ * closes first and never sends a request on a connection Node is closing.
+ */
+export const KEEP_ALIVE_TIMEOUT_MS = 120_000;
 
 /** The request's body was over `MAX_BODY_BYTES`. */
 export class BodyTooLargeError extends Error {

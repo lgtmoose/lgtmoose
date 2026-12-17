@@ -6,7 +6,7 @@ import { createChatHandler, type ChatEndpointDeps } from "../chat-lambda.js";
 import { createSlackCall, createSlackUpload } from "../chat/slack/index.js";
 import { errorText, openDatabase, readRequiredSecret, type DeployedDeps } from "../deployed.js";
 import { createExportHandler } from "../export-lambda.js";
-import { chatListener, publicHost, REQUEST_TIMEOUT_MS } from "./http.js";
+import { chatListener, KEEP_ALIVE_TIMEOUT_MS, publicHost, REQUEST_TIMEOUT_MS } from "./http.js";
 import { fileSecretReader } from "./secrets.js";
 import { notifyWake } from "./wake.js";
 
@@ -94,6 +94,7 @@ export function startChatService(env: Readonly<Record<string, string | undefined
     void listener(request, response);
   });
   server.requestTimeout = REQUEST_TIMEOUT_MS;
+  server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
   server.listen(port, () => {
     console.log("coworker: the chat service is listening", { port, host });
   });

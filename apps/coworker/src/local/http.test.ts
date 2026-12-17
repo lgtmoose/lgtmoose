@@ -67,6 +67,10 @@ describe("the Compose chat service's HTTP front (NIC-1922)", () => {
       "user@coworker.example.com",
       "-coworker.example.com",
       "coworker example.com",
+      // A browser's Origin never names 443, so the admin and connect pages would refuse every post.
+      "coworker.example.com:443",
+      "coworker.example.com:0",
+      "coworker.example.com:99999",
     ]) {
       expect(() => publicHost(value)).toThrow("COWORKER_PUBLIC_HOST");
     }
