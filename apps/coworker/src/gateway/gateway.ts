@@ -329,9 +329,16 @@ async function holdWrite(
       });
     }
   }
-  const message = announced
-    ? `Nothing was sent: the write ${tool} is held as action ${actionId}, and waits for the asker's approval.`
-    : `Nothing was sent: the write ${tool} is held as action ${actionId}, but its approval card couldn't be sent to the asker, so it can't be approved. It expires unapproved.`;
+  let message: string;
+  if (!held.created) {
+    // A repeat: whether its card reached the asker, and where the action stands, is the first
+    // call's answer, so this one claims neither.
+    message = `Nothing was sent: the write ${tool} is already held as action ${actionId}. Calling it again changes nothing.`;
+  } else if (announced) {
+    message = `Nothing was sent: the write ${tool} is held as action ${actionId}, and waits for the asker's approval.`;
+  } else {
+    message = `Nothing was sent: the write ${tool} is held as action ${actionId}, but its approval card couldn't be sent to the asker, so it can't be approved. It expires unapproved.`;
+  }
   return { ok: false, error: { code: "held-for-approval", message, actionId } };
 }
 
