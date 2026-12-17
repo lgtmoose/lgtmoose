@@ -8,7 +8,7 @@ A restore builds a new database from a snapshot. The stack then moves every func
 
 ## 1. Pause the coworker
 
-In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch. No new turn starts until an admin runs `/coworker resume`. Wait as long as the turn worker's timeout, `coworker.caps.maxSeconds` plus the stack's one-minute margin (`WORKER_TIMEOUT_MARGIN_SECONDS`), so no turn is still running.
+In Slack, an admin runs `/coworker pause`, or uses the admin page's pause switch. No new turn starts until an admin runs `/coworker resume`. Wait as long as the turn worker's timeout, the larger of `coworker.caps.maxSeconds` and 120 seconds, plus the stack's one-minute margin (`WORKER_TIMEOUT_MARGIN_SECONDS`), so no turn or approved write is still running.
 
 The pause is a row in the database, so the restored database has the snapshot's pause, usually none. The deploy pauses the restored database itself, once migrated and before any function moves to it: the admin page shows it paused by `restore:` and the snapshot's identifier or ARN, as `restoreFromSnapshot` names it, or by whoever paused the snapshot, which the deploy keeps. When the deploy pauses it, rather than keeping a pause the snapshot held, it posts a line to `coworker.alertChannel`, if you set one, naming the snapshot and `/coworker resume`. A post that fails is only logged, and the deploy goes on. Keep the current database paused, as step 1 left it, through the deploy and step 6, so neither answers during the deploy.
 
