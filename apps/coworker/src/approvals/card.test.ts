@@ -87,6 +87,18 @@ describe("the approval card (NIC-1891)", () => {
     expect(card.text).toContain("Expired: no one approved it in time.");
   });
 
+  it("says a run ran, or failed and why in fixed wording (NIC-1899)", () => {
+    const last = (card: ReturnType<typeof decidedCard>) =>
+      JSON.stringify(card.blocks[card.blocks.length - 1]);
+    expect(last(decidedCard(action, "done"))).toContain("Approved, and it ran.");
+    const failed = decidedCard(action, "failed", "source-failed");
+    expect(failed.text).toBe("A change you asked for: Approved, but it failed when it ran.");
+    expect(last(failed)).toContain("The source answered with an error, or didn't answer in time.");
+    expect(last(decidedCard(action, "failed", "interrupted"))).toContain("It won't run again");
+    // A failure code only shows on a failed card.
+    expect(last(decidedCard(action, "done", "paused"))).not.toContain("paused");
+  });
+
   it("cuts a long summary to what Slack takes in a section", () => {
     const long = approvalCard({
       ...action,

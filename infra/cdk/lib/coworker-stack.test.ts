@@ -227,6 +227,14 @@ describe("the coworker stack", () => {
       (q) => (q as { Properties: { VisibilityTimeout: number } }).Properties.VisibilityTimeout,
     );
     expect(visibility).toEqual([300]);
+    // A short turn cap still leaves an approved write two minutes to run (NIC-1899).
+    const short = Template.fromStack(
+      build({ enabled: true, model: MODEL, caps: { maxSeconds: 30 } }).coworker!,
+    );
+    const shortWorker = Object.entries(short.findResources("AWS::Lambda::Function")).find(([id]) =>
+      id.startsWith("TurnWorker"),
+    )?.[1] as { Properties: { Timeout: number } } | undefined;
+    expect(shortWorker?.Properties.Timeout).toBe(180);
     // The worker reads the chat secret and the grant key, and calls no Bedrock model on the API key.
     expect(JSON.stringify(template.findResources("AWS::IAM::Policy"))).toContain("ChatSecret");
     expect(

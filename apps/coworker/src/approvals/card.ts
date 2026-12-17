@@ -1,4 +1,5 @@
 import type { PendingAction } from "../contracts/index.js";
+import type { ActionFailure } from "./runs.js";
 import { CUT_MARKER } from "./summary.js";
 
 /** The `action_id` of a card's approve button. Its `value` is `<action id>:<revision>`. */
@@ -72,13 +73,37 @@ const OUTCOME_TEXT: Record<CardOutcome, string> = {
   failed: "Approved, but it failed when it ran.",
 };
 
-/** The card once it has an outcome: the same summary, no buttons, and what became of it. */
-export function decidedCard(action: PendingAction, outcome: CardOutcome): CardMessage {
+/**
+ * Why a run failed, for its asker (NIC-1899): fixed wording for each failure code, so no text from
+ * the source's answer is ever shown.
+ */
+const FAILURE_TEXT: Record<ActionFailure, string> = {
+  interrupted:
+    "It stopped while it ran, so I can't tell whether the change was made. It won't run again: check before you ask again.",
+  "not-allowed": "The write rule no longer lets you make this change, so nothing was sent.",
+  paused: "The coworker was paused, so nothing was sent.",
+  "check-failed": "I couldn't check the write rule again, so nothing was sent. You can ask again.",
+  "no-write-token": "Its source has no write access set up, so nothing was sent.",
+  "source-failed":
+    "The source answered with an error, or didn't answer in time. If it didn't answer, the change may have been made: check before you ask again.",
+};
+
+/**
+ * The card once it has an outcome: the same summary, no buttons, and what became of it. A failed
+ * run's card also says why (`failure`), in fixed wording.
+ */
+export function decidedCard(
+  action: PendingAction,
+  outcome: CardOutcome,
+  failure?: ActionFailure,
+): CardMessage {
+  const said = OUTCOME_TEXT[outcome];
+  const why = outcome === "failed" && failure !== undefined ? ` ${FAILURE_TEXT[failure]}` : "";
   return {
-    text: `A change you asked for: ${OUTCOME_TEXT[outcome]}`,
+    text: `A change you asked for: ${said}`,
     blocks: [
       ...summaryBlocks(action),
-      { type: "context", elements: [{ type: "plain_text", text: OUTCOME_TEXT[outcome] }] },
+      { type: "context", elements: [{ type: "plain_text", text: `${said}${why}` }] },
     ],
   };
 }

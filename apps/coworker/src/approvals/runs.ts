@@ -53,9 +53,10 @@ export interface ActionRuns {
   finish(actionId: string, outcome: ActionOutcome, now: Date): Promise<boolean>;
   /**
    * Records as `failed` (`interrupted`) each approved action claimed before `claimedBefore` and
-   * still unfinished, and returns how many. Pass `now` less `CLAIM_TIMEOUT_MS`.
+   * still unfinished, and returns them as now stored, so their askers can be told. Each is returned
+   * to one caller only. Pass `now` less `CLAIM_TIMEOUT_MS`.
    */
-  failAbandoned(claimedBefore: Date, now: Date): Promise<number>;
+  failAbandoned(claimedBefore: Date, now: Date): Promise<readonly PendingAction[]>;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -105,13 +106,14 @@ export function createActionRuns(pool: pg.Pool): ActionRuns {
     async failAbandoned(claimedBefore, now) {
       assertDate(claimedBefore, "claimedBefore");
       assertDate(now, "now");
-      const failed = await pool.query(
+      const failed = await pool.query<ActionRow>(
         `update coworker_pending_actions
          set state = 'failed', failure = 'interrupted', finished_at = $2
-         where state = 'approved' and claimed_at < $1`,
+         where state = 'approved' and claimed_at < $1
+         returning ${ACTION_COLUMNS}`,
         [claimedBefore, now],
       );
-      return failed.rowCount ?? 0;
+      return failed.rows.map(fromRow);
     },
   };
 }

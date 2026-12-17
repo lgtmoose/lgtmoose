@@ -117,6 +117,12 @@ export const COWORKER_MIGRATIONS_DIR = join(REPO_ROOT, "apps/coworker/migrations
  * The worker starts no turn with less left than the cap plus 30 seconds (`FINISH_MS`).
  */
 const WORKER_TIMEOUT_MARGIN_SECONDS = 60;
+/**
+ * The least time, in seconds, a worker needs to claim an approved write (`ACTION_RESERVE_MS` in
+ * apps/coworker/src/approvals/drain.ts). The worker's timeout leaves at least this after its margin,
+ * so a short turn cap doesn't stop writes from running (NIC-1899).
+ */
+const APPROVED_WRITE_SECONDS = 120;
 /** The turn queue's lease, in seconds (`leaseSeconds` in apps/coworker/src/worker/settings.ts). */
 const TURN_LEASE_SECONDS = 60;
 /** Attempts before a job moves to the dead-letter queue. */
@@ -194,10 +200,12 @@ export class CoworkerStack extends Stack {
   constructor(scope: Construct, id: string, props: CoworkerStackProps) {
     super(scope, id, props);
 
-    // The worker's batch outlasts the longest turn, and a message comes back only once the batch
-    // and a lost turn's lease are over (the limits on `wakeWorker`).
+    // The worker's batch outlasts the longest turn, and an approved write's run (NIC-1899), and a
+    // message comes back only once the batch and a lost turn's lease are over (the limits on
+    // `wakeWorker`). At most 15 minutes: `caps.maxSeconds` is at most 840.
     const workerTimeout = Duration.seconds(
-      props.config.caps.maxSeconds + WORKER_TIMEOUT_MARGIN_SECONDS,
+      Math.max(props.config.caps.maxSeconds, APPROVED_WRITE_SECONDS) +
+        WORKER_TIMEOUT_MARGIN_SECONDS,
     );
 
     this.deadLetterQueue = new Queue(this, "TurnDeadLetterQueue", {

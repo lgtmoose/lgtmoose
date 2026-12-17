@@ -19,6 +19,7 @@ export {
   type DecisionRequest,
   type DecisionResult,
 } from "./decide.js";
+export { ACTION_RESERVE_MS, runApprovedActions, type ApprovedActionsDeps } from "./drain.js";
 export { IDEMPOTENCY_META_KEY, runApprovedAction, type ActionRunnerDeps } from "./execute.js";
 export { pendingActions } from "./schema.js";
 export {

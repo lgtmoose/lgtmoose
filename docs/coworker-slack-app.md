@@ -10,10 +10,10 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 2. Copy that JSON.
 3. Open [your Slack apps](https://api.slack.com/apps), choose **Create New App**, then **From a manifest**, and pick the workspace. Paste the JSON and create the app.
 4. Install the app in that one workspace. An Enterprise Grid org-wide install isn't supported.
-5. Put the app's credentials in the chat secret, the secret described "LGTMoose coworker: the chat app's credentials". The stack creates it with a placeholder; replace the whole value with JSON in this shape, with `anthropicApiKey` only when `coworker.model.provider` is `anthropic`, and one `sources` entry for each GitHub, Linear or Sentry source in `coworker.sources`. A custom source has no entry; see [The coworker's custom sources](coworker-custom-sources.md):
+5. Put the app's credentials in the chat secret, the secret described "LGTMoose coworker: the chat app's credentials". The stack creates it with a placeholder; replace the whole value with JSON in this shape, with `anthropicApiKey` only when `coworker.model.provider` is `anthropic`, one `sources` entry for each GitHub, Linear or Sentry source in `coworker.sources`, and a `writeSources` entry only for a source whose tools are in `coworker.writes`: the token its approved writes run with. A custom source has no entry; see [The coworker's custom sources](coworker-custom-sources.md):
 
    ```text
-   {"slack": {"botToken": "xoxb-…", "botUserId": "U…", "signingSecret": "…", "clientId": "…", "clientSecret": "…"}, "anthropicApiKey": "…", "sources": {"<name>": "…"}}
+   {"slack": {"botToken": "xoxb-…", "botUserId": "U…", "signingSecret": "…", "clientId": "…", "clientSecret": "…"}, "anthropicApiKey": "…", "sources": {"<name>": "…"}, "writeSources": {"<name>": "…"}}
    ```
 
    The bot token is on **OAuth & Permissions** after the install. The bot user id is the `user_id` that Slack's `auth.test` returns for that token, and starts with `U`; it isn't the app id (`A…`) or the bot id (`B…`). The signing secret, client id and client secret are on **Basic Information**. [Revoking the coworker's credentials](coworker-revoke.md#what-the-coworker-holds) says where each value comes from, and its steps 2 and 3 show how to find the secret and store the file.
@@ -99,7 +99,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 - **`users:read`, `users:read.email`**: who is asking, whether they're a guest, and their email, which matches them to a person.
 - **The `user_change` event**: when Slack marks an account deactivated, the coworker deletes the sign-ins to custom sources that account connected ([custom sources](coworker-custom-sources.md)). An app created from an older manifest doesn't get it: update the app's manifest.
 - **The Home tab, the `app_home_opened` event and `views.publish`**: when a person opens the app's Home tab, the coworker publishes a page for them alone: how to ask it, what it keeps about them and for how long (the same facts as its privacy notice), and each custom source with whether they're signed in to it and a link to connect it. It reads only the deployment's settings and that person's own sign-ins. Neither the event nor `views.publish` needs a scope beyond the bot token. An app created from an older manifest has no Home tab and doesn't get the event: update the app's manifest. If publishing fails, the chat endpoint logs it and Slack keeps showing the Home tab it had.
-- **`im:write`, `files:write`**: sending a private reply, a spend CSV, or a person's export by DM.
+- **`im:write`, `files:write`**: sending a private reply, a spend CSV, a person's export, or a write's approval card and its result by DM.
 - **`app_mentions:read` and the `app_mention` event**: a mention in a channel.
 - **The `message.im` event and the Messages tab**: a DM.
 - **`commands` and `/coworker`**: spend, pause and resume, turning the coworker on in a channel, and an admin's export or forget of what it keeps about a person. `should_escape` makes Slack send a mention as the person's user id. An app created from an older manifest has it off: update the app's manifest, or give the person's user id instead of a mention.

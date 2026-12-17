@@ -8,16 +8,16 @@ Follow it when a credential may have leaked, when someone who could read one lea
 
 The team credentials the coworker holds from outside AWS are in one secret: the chat secret. Its description is "LGTMoose coworker: the chat app's credentials". It is JSON:
 
-| Key                   | What it is                                                                                                     | Where it comes from                                     |
-| --------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `slack.botToken`      | The Slack app's bot token (`xoxb-`)                                                                            | The Slack app's OAuth & Permissions page                |
-| `slack.botUserId`     | The bot's user id. Not a secret                                                                                | The app's install                                       |
-| `slack.signingSecret` | Checks that a request comes from Slack                                                                         | The Slack app's Basic Information page, App Credentials |
-| `slack.clientId`      | The Slack app's OAuth client id, for the admin page. Not a secret                                              | The Slack app's Basic Information page, App Credentials |
-| `slack.clientSecret`  | The Slack app's OAuth client secret, for the admin page                                                        | The Slack app's Basic Information page, App Credentials |
-| `anthropicApiKey`     | The team's Anthropic API key, when `coworker.model.provider` is `anthropic`                                    | The Claude Console                                      |
-| `sources.<name>`      | The team's token for each GitHub, Linear or Sentry source in `coworker.sources`                                | The service that runs that MCP server                   |
-| `writeSources.<name>` | Optional. The team's token for a source's approved writes, kept apart from its read token. Nothing uses it yet | The service that runs that MCP server                   |
+| Key                   | What it is                                                                                                                     | Where it comes from                                     |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| `slack.botToken`      | The Slack app's bot token (`xoxb-`)                                                                                            | The Slack app's OAuth & Permissions page                |
+| `slack.botUserId`     | The bot's user id. Not a secret                                                                                                | The app's install                                       |
+| `slack.signingSecret` | Checks that a request comes from Slack                                                                                         | The Slack app's Basic Information page, App Credentials |
+| `slack.clientId`      | The Slack app's OAuth client id, for the admin page. Not a secret                                                              | The Slack app's Basic Information page, App Credentials |
+| `slack.clientSecret`  | The Slack app's OAuth client secret, for the admin page                                                                        | The Slack app's Basic Information page, App Credentials |
+| `anthropicApiKey`     | The team's Anthropic API key, when `coworker.model.provider` is `anthropic`                                                    | The Claude Console                                      |
+| `sources.<name>`      | The team's token for each GitHub, Linear or Sentry source in `coworker.sources`                                                | The service that runs that MCP server                   |
+| `writeSources.<name>` | Optional. The team's token for a source's approved writes, kept apart from its read token. A source without one runs no writes | The service that runs that MCP server                   |
 
 A custom source has no entry: each person signs in to it ([custom sources](coworker-custom-sources.md)).
 
@@ -89,7 +89,7 @@ Run it for each function from step 2. The worker and the chat endpoint need it; 
 3. An admin runs `/coworker resume`, then asks the coworker one question for each tool source, about something only that source can tell. For a custom source, ask as someone who has connected it; after a new grant key, connect it again first. An answer with that source's data means the bot token, the model key and that source's token work. An answer without it doesn't: the coworker answers anyway when a source fails.
 4. Check that the coworker's alarms are quiet: its functions' error alarms, the chat endpoint's 5xx alarm and the dead-letter alarm.
 
-Before you revoke, wait `coworker.caps.maxSeconds` plus a minute after pausing, so no turn is still running: a turn still running when the bot token is revoked loses its reply without an error. A message sent to the coworker between revoking the bot token and step 4 can fail until the worker reads the new token. If it fails every try, it goes to the dead-letter queue, which can be after check 4, and the dead-letter alarm stays on until that queue is emptied. Check 4 then fails for that reason alone.
+Before you revoke, wait the turn worker's timeout after pausing, the larger of `coworker.caps.maxSeconds` and 120 seconds, plus a minute, so no turn or approved write is still running: a turn still running when the bot token is revoked loses its reply without an error, and an approved write loses its message to the asker. A message sent to the coworker between revoking the bot token and step 4 can fail until the worker reads the new token. If it fails every try, it goes to the dead-letter queue, which can be after check 4, and the dead-letter alarm stays on until that queue is emptied. Check 4 then fails for that reason alone.
 
 If a check fails, pause again and compare each value in the secret with its source. Then read the log of the function that served the check: the chat endpoint for checks 1 and 2, the worker for check 3. The worker's log names a missing or empty key, and the chat endpoint's names a missing signing secret, never their values. A missing client id or client secret isn't logged: the admin page answers 404. A wrong value isn't always logged.
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { PendingAction } from "../../contracts/index.js";
-import { createApprovalCardSender } from "./cards.js";
+import { createActionResultSender, createApprovalCardSender } from "./cards.js";
 import type { SlackCall } from "./web.js";
 
 const action: PendingAction = {
@@ -39,5 +39,42 @@ describe("createApprovalCardSender (NIC-1895)", () => {
   it("throws when Slack opens no DM", async () => {
     const call = (async () => ({})) as unknown as SlackCall;
     await expect(createApprovalCardSender(call)(action)).rejects.toThrow("no channel");
+  });
+});
+
+describe("createActionResultSender (NIC-1899)", () => {
+  function recording() {
+    const calls: { method: string; body: Record<string, unknown> }[] = [];
+    const call = (async (method: string, body: Record<string, unknown>) => {
+      calls.push({ method, body });
+      return method === "conversations.open" ? { channel: { id: "D0ANA" } } : { ts: "1.3" };
+    }) as unknown as SlackCall;
+    return { calls, call };
+  }
+
+  it("tells the asker by DM that the change ran, with no buttons", async () => {
+    const { calls, call } = recording();
+    await createActionResultSender(call)({ ...action, state: "approved" }, { state: "done" });
+    expect(calls.map((c) => c.method)).toEqual(["conversations.open", "chat.postMessage"]);
+    expect(calls[0]?.body).toEqual({ users: "U0ANA" });
+    expect(calls[1]?.body).toMatchObject({
+      channel: "D0ANA",
+      text: "A change you asked for: Approved, and it ran.",
+      unfurl_links: false,
+      unfurl_media: false,
+    });
+    expect(JSON.stringify(calls[1]?.body)).not.toContain('"actions"');
+  });
+
+  it("tells the asker that it failed, and why, in fixed wording", async () => {
+    const { calls, call } = recording();
+    await createActionResultSender(call)(
+      { ...action, state: "approved" },
+      { state: "failed", failure: "no-write-token" },
+    );
+    expect(calls[1]?.body).toMatchObject({
+      text: "A change you asked for: Approved, but it failed when it ran.",
+    });
+    expect(JSON.stringify(calls[1]?.body)).toContain("Its source has no write access set up");
   });
 });

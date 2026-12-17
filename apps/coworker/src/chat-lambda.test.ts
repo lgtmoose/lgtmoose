@@ -55,6 +55,47 @@ const notionClient = sealValue(grantKey, "client\nnotion\nhttps://mcp.notion.tes
   client: { client_id: "cw-client", redirect_uris: ["https://chat.example.com/connect/source"] },
 });
 
+const actionId = "0b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e";
+
+/** A held write's row as Postgres returns it, once decided. */
+function heldAction(state: "approved" | "denied") {
+  return {
+    id: actionId,
+    run_id: "1b0c8d5e-6f0a-4c1b-9d2e-3f4a5b6c7d8e",
+    person_id: anaPersonId,
+    platform: "slack",
+    workspace_id: "T1",
+    user_id: "U1",
+    tool: "crm__update_deal",
+    args: { id: "D1" },
+    summary: { title: "Update deal D1", rows: [], consequences: [], destructive: false },
+    revision: 1,
+    approvers: [anaPersonId],
+    state,
+    created_at: now,
+    expires_at: new Date(now.getTime() + 15 * 60_000),
+    decided_by: anaPersonId,
+    decided_at: now,
+  };
+}
+
+/** A signed click on an approval card's button (NIC-1891). */
+function approvalClick(actionIdValue: "coworker_approve" | "coworker_deny") {
+  const payload = {
+    type: "block_actions",
+    trigger_id: "trig-2",
+    team: { id: "T1" },
+    user: { id: "U1" },
+    channel: { id: "D1" },
+    container: { message_ts: "1700000000.000400" },
+    response_url: "https://hooks.slack.com/actions/T1/1/abc",
+    actions: [{ action_id: actionIdValue, value: `${actionId}:1` }],
+  };
+  return request(new URLSearchParams({ payload: JSON.stringify(payload) }).toString(), {
+    path: CHAT_ROUTES.slackInteractions,
+  });
+}
+
 const mention = {
   type: "event_callback",
   team_id: "T1",
@@ -90,6 +131,8 @@ function deps(
     seen?: boolean;
     down?: boolean;
     grants?: (personId: string, source: string) => Buffer | undefined;
+    /** How a held write's approval click is stored: the action's state once decided. */
+    decided?: "approved" | "denied";
   } = {},
 ) {
   const reads: string[] = [];
@@ -119,6 +162,10 @@ function deps(
           if (text.startsWith("select sealed from coworker_source_grants")) {
             const sealed = pool.grants?.(String(params[0]), String(params[1]));
             return { rows: sealed === undefined ? [] : [{ sealed }] };
+          }
+          // An approval click's decision (NIC-1891), stored as `decided` says.
+          if (text.includes("update coworker_pending_actions") && pool.decided !== undefined) {
+            return { rows: [heldAction(pool.decided)], rowCount: 1 };
           }
           // The kill switch: a pause inserts the row, a resume finds it gone.
           if (text.includes("insert into coworker_pauses")) return { rows: [], rowCount: 1 };
@@ -273,6 +320,46 @@ describe("createChatHandler", () => {
     );
     expect(response).toMatchObject({ statusCode: 200 });
     expect(wakes).toEqual([env.COWORKER_TURN_QUEUE_URL]);
+  });
+
+  it("wakes a worker when a held write is approved, which runs it (NIC-1899)", async () => {
+    const { all, wakes } = deps({}, { decided: "approved" });
+    const answered: string[] = [];
+    all.fetch = (async (url: string) => {
+      answered.push(String(url));
+      return new Response("ok");
+    }) as typeof fetch;
+    expect(await createChatHandler(all)(approvalClick("coworker_approve"))).toMatchObject({
+      statusCode: 200,
+    });
+    expect(answered).toEqual(["https://hooks.slack.com/actions/T1/1/abc"]);
+    expect(wakes).toEqual([env.COWORKER_TURN_QUEUE_URL]);
+  });
+
+  it("wakes no worker for a denied write, and keeps an approval when the wake-up fails", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const denied = deps({}, { decided: "denied" });
+    denied.all.fetch = (async () => new Response("ok")) as typeof fetch;
+    expect(await createChatHandler(denied.all)(approvalClick("coworker_deny"))).toMatchObject({
+      statusCode: 200,
+    });
+    expect(denied.wakes).toEqual([]);
+
+    // The decision is stored and the card answered; the action runs on a later wake-up.
+    const approved = deps({}, { decided: "approved" });
+    approved.all.fetch = (async () => new Response("ok")) as typeof fetch;
+    const handle = createChatHandler({
+      ...approved.all,
+      sendWake: async () => {
+        throw new Error("SQS is down");
+      },
+    });
+    expect(await handle(approvalClick("coworker_approve"))).toMatchObject({ statusCode: 200 });
+    expect(error).toHaveBeenCalledWith(
+      "coworker: couldn't wake a worker for an approved write",
+      "Error",
+    );
+    error.mockRestore();
   });
 
   it("answers 500 when the wake-up fails, and the retry, a duplicate, wakes a worker", async () => {
