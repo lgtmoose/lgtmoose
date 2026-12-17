@@ -15,8 +15,9 @@ export interface SlackHandlerDeps {
   readonly enqueue: (job: TurnJob, eventId: string) => Promise<void>;
   /**
    * Deletes what the coworker keeps for a Slack account that was deactivated: its sign-ins to
-   * custom sources (NIC-1504, NIC-1871). It must return within Slack's three seconds, and do
-   * nothing more when called again for the same account.
+   * custom sources (NIC-1504, NIC-1871), each revoked at its source where it can be (NIC-1919).
+   * It must return within Slack's three seconds, and do nothing more when called again for the
+   * same account.
    */
   readonly deactivated: (userId: string) => Promise<void>;
   /**
