@@ -11,6 +11,7 @@ import {
   handleAdmin,
   parseCookies,
   readLiveRows,
+  readWriteRows,
   startOfDay,
   type AdminDeps,
   type SlackClient,
@@ -461,6 +462,9 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     await deps.sendExport(exportQueueUrl, JSON.stringify(request));
   };
   // `/coworker export` and `/coworker forget` go on the same queue as the spend CSV (NIC-1698).
+  // The writes-off switch (NIC-1900), for `/coworker writes` and the admin page's Writes tab.
+  const writesSwitch = createWritesSwitch(pool);
+  const sourceNames = config.sources.map((source) => source.name);
   const requestPersonJob: SlackCommandDeps["requestPersonJob"] = async (kind, userId, subject) => {
     const request: PersonRequest = { kind: `person-${kind}`, userId, subject };
     await deps.sendExport(exportQueueUrl, JSON.stringify(request));
@@ -474,10 +478,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     pauseSwitch,
     channelPauses: createChannelPauses(pool),
     // `/coworker writes off` (NIC-1900), everywhere or for one configured source.
-    writes: {
-      switch: createWritesSwitch(pool),
-      sources: config.sources.map((source) => source.name),
-    },
+    writes: { switch: writesSwitch, sources: sourceNames },
     capUsd: config.monthlyCapUsd,
     admins: new Set(config.admins),
     admin:
@@ -499,6 +500,12 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
                 caps: config.caps,
                 maxAttempts: TURN_QUEUE_OPTIONS.maxAttempts,
               }),
+            // The Writes tab (NIC-1901).
+            writes: {
+              sources: sourceNames,
+              read: (since, now, filter) => readWriteRows(pool, since, now, filter),
+              off: () => writesSwitch.state(),
+            },
           },
     connect: connecting?.connect,
     connections: connecting?.connections,

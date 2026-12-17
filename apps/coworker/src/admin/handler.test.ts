@@ -24,6 +24,8 @@ import type { DaySpend, SpendReport } from "../model/index.js";
 import type { PauseState, PauseSwitch } from "../pause/index.js";
 import { SignInError, type SignedInPerson } from "./slack-sign-in.js";
 import type { LiveView } from "./live.js";
+import { WRITES_CSV_HEADER, WRITES_TAB } from "./writes-page.js";
+import type { WriteOutcome, WriteRow } from "./writes.js";
 
 const ORIGIN = "https://chat.example.com";
 const NOW = new Date("2026-12-01T12:00:00Z");
@@ -90,6 +92,31 @@ const LIVE: LiveView = {
   truncated: false,
 };
 
+/** One held write in each outcome, newest first, as `readWriteRows` returns them. */
+const WRITE_OUTCOMES: readonly WriteOutcome[] = [
+  "pending",
+  "expired",
+  "denied",
+  "approved",
+  "running",
+  "done",
+  "failed",
+];
+const WRITES: readonly WriteRow[] = WRITE_OUTCOMES.map((outcome, index) => ({
+  id: `00000000-0000-4000-8000-00000000000${index}`,
+  heldAt: new Date(NOW.getTime() - (index + 1) * 60_000),
+  platform: "slack",
+  askerId: "U0ANA",
+  tool: "linear__save_issue",
+  source: "linear",
+  title: `Run linear__save_issue ${outcome}`,
+  outcome,
+  failure: outcome === "failed" ? "writes-off" : null,
+  decidedBy: ["denied", "approved", "running", "done", "failed"].includes(outcome) ? "asker" : null,
+  decidedAt: ["denied", "approved", "running", "done", "failed"].includes(outcome) ? NOW : null,
+  finishedAt: ["done", "failed"].includes(outcome) ? NOW : null,
+}));
+
 const DAYS: DaySpend[] = [
   { day: "2026-12-01", costUsd: 10, turns: 4 },
   { day: "2026-12-03", costUsd: 32.5, turns: 13 },
@@ -108,6 +135,11 @@ function deps(overrides: Partial<AdminDeps> = {}): AdminDeps {
     requestSpendExport: async () => undefined,
     pauseSwitch: switchFake().pauseSwitch,
     live: async () => LIVE,
+    writes: {
+      sources: ["github", "linear"],
+      read: async () => ({ rows: WRITES, truncated: false }),
+      off: async () => ({ sources: new Map() }),
+    },
     ...overrides,
   };
 }
@@ -425,6 +457,193 @@ describe("handleAdmin", () => {
       expect(response.status).toBe(200);
       expect(response.body).toContain("What the coworker is doing couldn't be read");
       expect(response.body).not.toContain("db down");
+      error.mockRestore();
+    });
+  });
+
+  describe("the Writes tab (NIC-1901)", () => {
+    const tab = (cookies: Record<string, string>, query = "tab=writes") =>
+      request("GET", ADMIN_ROUTES.page, cookies, query);
+    const writes = (overrides: Partial<AdminDeps["writes"]> = {}): AdminDeps["writes"] => ({
+      sources: ["github", "linear"],
+      read: vi.fn(async () => ({ rows: WRITES, truncated: false })),
+      off: async () => ({ sources: new Map() }),
+      ...overrides,
+    });
+
+    it("shows an admin each write of the last week, with every outcome, and changes nothing", async () => {
+      const w = writes();
+      const response = await handleAdmin(tab(session("U0ADMIN")), deps({ writes: w }));
+      expect(response.status).toBe(200);
+      expect(w.read).toHaveBeenCalledWith(new Date(NOW.getTime() - 7 * 86_400_000), NOW, {
+        person: undefined,
+        source: undefined,
+      });
+      for (const outcome of WRITE_OUTCOMES) {
+        expect(response.body).toContain(`<code>${outcome}</code>`);
+        expect(response.body).toContain(`Run linear__save_issue ${outcome}`);
+      }
+      expect(response.body).toContain("<code>failed</code> (<code>writes-off</code>)");
+      expect(response.body).toContain("<code>asker</code> at 2026-12-01 12:00:00");
+      expect(response.body).toContain("Writes are on everywhere.");
+      expect(response.body).not.toContain("http-equiv");
+      expect(response.headers["content-security-policy"]).toContain("default-src 'none'");
+      expect(response.headers["cache-control"]).toBe("no-store");
+    });
+
+    it("shows which writes are off, everywhere and for each source", async () => {
+      const at = new Date("2026-12-01T11:00:00Z");
+      const response = await handleAdmin(
+        tab(session("U0ADMIN")),
+        deps({
+          writes: writes({
+            off: async () => ({
+              all: { by: "U0ADMIN", at },
+              sources: new Map([["github", { by: "U0OTHER", at }]]),
+            }),
+          }),
+        }),
+      );
+      expect(response.body).toContain(
+        "<strong>Writes are off everywhere</strong>, by <code>U0ADMIN</code> at 2026-12-01 11:00:00 UTC.",
+      );
+      expect(response.body).toContain(
+        "<strong>Writes to <code>github</code> are off</strong>, by <code>U0OTHER</code>",
+      );
+      expect(response.body).not.toContain("Writes are on everywhere.");
+    });
+
+    it("filters by the person who asked and by source, and keeps the filter in the CSV link", async () => {
+      const w = writes();
+      const response = await handleAdmin(
+        tab(session("U0ADMIN"), "tab=writes&person=U0ANA&source=linear"),
+        deps({ writes: w }),
+      );
+      expect(w.read).toHaveBeenCalledWith(expect.any(Date), NOW, {
+        person: "U0ANA",
+        source: "linear",
+      });
+      expect(response.body).toContain(
+        `<a href="${WRITES_TAB}&amp;format=csv&amp;person=U0ANA&amp;source=linear">`,
+      );
+      expect(response.body).toContain('<option value="linear" selected>linear</option>');
+      expect(response.body).toContain('name="person" value="U0ANA"');
+    });
+
+    it("leaves out a filter that isn't a Slack user id or a configured source, and says so", async () => {
+      const w = writes();
+      const response = await handleAdmin(
+        tab(session("U0ADMIN"), "tab=writes&person=%3Cb%3E&source=crm"),
+        deps({ writes: w }),
+      );
+      expect(w.read).toHaveBeenCalledWith(expect.any(Date), NOW, {
+        person: undefined,
+        source: undefined,
+      });
+      expect(response.body).toContain("The person and source filter isn't one this tab knows");
+      expect(response.body).not.toContain("<b>");
+    });
+
+    it("escapes a card's title, which is the model's text", async () => {
+      const row = { ...WRITES[0]!, title: '<script>alert("x")</script>', askerId: "U<1>" };
+      const response = await handleAdmin(
+        tab(session("U0ADMIN")),
+        deps({ writes: writes({ read: async () => ({ rows: [row], truncated: false }) }) }),
+      );
+      expect(response.body).not.toContain("<script>");
+      expect(response.body).toContain("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;");
+      expect(response.body).toContain("U&lt;1&gt;");
+    });
+
+    it("says when there are more writes than it reads", async () => {
+      const response = await handleAdmin(
+        tab(session("U0ADMIN")),
+        deps({ writes: writes({ read: async () => ({ rows: WRITES, truncated: true }) }) }),
+      );
+      expect(response.body).toContain("There are more writes than the tab reads");
+    });
+
+    it("downloads the same rows as CSV, with formulas kept from running", async () => {
+      const rows = [{ ...WRITES[6]!, title: '=HYPERLINK("https://evil")' }];
+      const w = writes({ read: vi.fn(async () => ({ rows, truncated: false })) });
+      const off = vi.fn(w.off);
+      const response = await handleAdmin(
+        tab(session("U0ADMIN"), "tab=writes&format=csv&source=linear"),
+        deps({ writes: { ...w, off } }),
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers["content-type"]).toBe("text/csv; charset=utf-8");
+      expect(response.headers["content-disposition"]).toBe(
+        'attachment; filename="coworker-writes-2026-12-01.csv"',
+      );
+      expect(response.headers["cache-control"]).toBe("no-store");
+      expect(w.read).toHaveBeenCalledWith(expect.any(Date), NOW, {
+        person: undefined,
+        source: "linear",
+      });
+      expect(off).not.toHaveBeenCalled();
+      const lines = response.body.split("\r\n");
+      expect(lines[0]).toBe(WRITES_CSV_HEADER.join(","));
+      expect(lines[1]).toBe(
+        `${rows[0]!.heldAt.toISOString()},${rows[0]!.id},slack,U0ANA,linear__save_issue,linear,"'=HYPERLINK(""https://evil"")",failed,writes-off,asker,${NOW.toISOString()},${NOW.toISOString()}`,
+      );
+      expect(lines[2]).toBe("");
+      expect(lines).toHaveLength(3);
+    });
+
+    it("links the tabs to it", async () => {
+      const usage = await handleAdmin(
+        request("GET", ADMIN_ROUTES.page, session("U0ADMIN")),
+        deps(),
+      );
+      expect(usage.body).toContain(`<a href="${WRITES_TAB}">Writes</a>`);
+      const writesTab = await handleAdmin(tab(session("U0ADMIN")), deps());
+      expect(writesTab.body).toContain("<strong>Writes</strong>");
+      expect(writesTab.body).toContain(`<a href="${LIVE_TAB}">Live</a>`);
+    });
+
+    it("refuses someone who isn't an admin, clears their session and reads nothing", async () => {
+      for (const query of ["tab=writes", "tab=writes&format=csv"]) {
+        const w = writes();
+        const off = vi.fn(w.off);
+        const response = await handleAdmin(
+          tab(session("U0BEN"), query),
+          deps({ writes: { ...w, off } }),
+        );
+        expect(response.status).toBe(403);
+        expect(setCookies(response)[SESSION_COOKIE]).toContain("Max-Age=0");
+        expect(response.body).not.toContain("linear__save_issue");
+        expect(w.read).not.toHaveBeenCalled();
+        expect(off).not.toHaveBeenCalled();
+      }
+    });
+
+    it("sends a visitor without a session to sign in, and reads nothing", async () => {
+      const w = writes();
+      const response = await handleAdmin(tab({}, "tab=writes&format=csv"), deps({ writes: w }));
+      expect(response.status).toBe(302);
+      expect(response.headers.location).toBe(ADMIN_ROUTES.signIn);
+      expect(w.read).not.toHaveBeenCalled();
+    });
+
+    it("says so when the writes or the switch can't be read, and sends no CSV", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const failing = [
+        writes({ read: async () => Promise.reject(new Error("db down")) }),
+        writes({ off: async () => Promise.reject(new Error("db down")) }),
+      ];
+      for (const w of failing) {
+        const response = await handleAdmin(tab(session("U0ADMIN")), deps({ writes: w }));
+        expect(response.status).toBe(500);
+        expect(response.body).toContain("The writes couldn't be read");
+        expect(response.body).not.toContain("db down");
+      }
+      const csv = await handleAdmin(
+        tab(session("U0ADMIN"), "tab=writes&format=csv"),
+        deps({ writes: failing[0]! }),
+      );
+      expect(csv.status).toBe(500);
+      expect(csv.headers["content-type"]).toBe("text/html; charset=utf-8");
       error.mockRestore();
     });
   });
