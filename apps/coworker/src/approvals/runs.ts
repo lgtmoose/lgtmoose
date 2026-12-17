@@ -41,11 +41,16 @@ export type ActionOutcome =
  */
 export const CLAIM_TIMEOUT_MS = 16 * 60_000;
 
+/** The advisory lock that takes claims one at a time, so two runners never claim for one source. */
+export const CLAIM_LOCK = 0x636c6d73; // "clms"
+
 /** Runs of approved actions on Postgres (NIC-1897). Nothing here runs an action. */
 export interface ActionRuns {
   /**
    * Claims the approved action decided first that no runner has claimed, and returns it, or
-   * undefined when there is none. Two runners never get the same action.
+   * undefined when there is none. Two runners never get the same action. An action whose source
+   * already has a claimed action that hasn't finished is passed over, so one write runs at a time
+   * for each source, in the order they were approved (NIC-1907).
    */
   claim(now: Date): Promise<PendingAction | undefined>;
   /**
@@ -59,6 +64,8 @@ export interface ActionRuns {
    * to one caller only. Pass `now` less `CLAIM_TIMEOUT_MS`.
    */
   failAbandoned(claimedBefore: Date, now: Date): Promise<readonly PendingAction[]>;
+  /** Whether an approved action waits that no runner has claimed (NIC-1907). */
+  waiting(): Promise<boolean>;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -68,25 +75,52 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  * `skip locked`, and an action stays claimed until its outcome is recorded. A runner that stops
  * after its claim leaves the action for `failAbandoned`, which fails it rather than hand it out
  * again, since the source may have got the call.
+ *
+ * One write runs at a time for each source (NIC-1907): a custom MCP source doesn't say which of its
+ * resources a call changes, so two approved writes to one source could change the same issue or
+ * budget at once. `claim` takes `CLAIM_LOCK` for its transaction, so claims are taken one at a time
+ * and each sees every claim before it. A claim a crashed runner left holds its source until
+ * `failAbandoned` fails it.
  */
 export function createActionRuns(pool: pg.Pool): ActionRuns {
   return {
     async claim(now) {
       assertDate(now, "now");
-      const claimed = await pool.query<ActionRow>(
-        `update coworker_pending_actions set claimed_at = $1
-         where id = (
-             select id from coworker_pending_actions
-             where state = 'approved' and claimed_at is null
-             order by decided_at, id
-             limit 1
-             for update skip locked
-           )
-           and state = 'approved' and claimed_at is null
-         returning ${ACTION_COLUMNS}`,
-        [now],
-      );
-      const row = claimed.rows[0];
+      const client = await pool.connect();
+      let broken: Error | undefined;
+      let row: ActionRow | undefined;
+      try {
+        await client.query("begin");
+        await client.query("select pg_advisory_xact_lock($1)", [CLAIM_LOCK]);
+        // A tool is named `<source>__<tool>`, and a source's name has no underscore.
+        const claimed = await client.query<ActionRow>(
+          `update coworker_pending_actions set claimed_at = $1
+           where id = (
+               select id from coworker_pending_actions waiting
+               where state = 'approved' and claimed_at is null
+                 and not exists (
+                   select 1 from coworker_pending_actions running
+                   where running.state = 'approved' and running.claimed_at is not null
+                     and split_part(running.tool, '__', 1) = split_part(waiting.tool, '__', 1)
+                 )
+               order by decided_at, id
+               limit 1
+               for update skip locked
+             )
+             and state = 'approved' and claimed_at is null
+           returning ${ACTION_COLUMNS}`,
+          [now],
+        );
+        await client.query("commit");
+        row = claimed.rows[0];
+      } catch (error) {
+        // The client may still hold the transaction or a query: it is destroyed, and the server
+        // rolls the transaction back and frees the lock when the connection closes.
+        broken = error instanceof Error ? error : new Error(String(error));
+        throw error;
+      } finally {
+        client.release(broken);
+      }
       return row === undefined ? undefined : fromRow(row);
     },
 
@@ -116,6 +150,15 @@ export function createActionRuns(pool: pg.Pool): ActionRuns {
         [claimedBefore, now],
       );
       return failed.rows.map(fromRow);
+    },
+
+    async waiting() {
+      const found = await pool.query<{ waiting: boolean }>(
+        `select exists (
+           select 1 from coworker_pending_actions where state = 'approved' and claimed_at is null
+         ) as waiting`,
+      );
+      return found.rows[0]?.waiting === true;
     },
   };
 }

@@ -1,5 +1,5 @@
 import type { ProviderConfig } from "./deploy.js";
-import { REPO_FULL_NAME, VERIFY_ENVIRONMENT_NAME } from "./verify-runs.js";
+import { REPO_FULL_NAME, VERIFY_ENVIRONMENT_NAME, VERIFY_VARIABLE_NAME } from "./verify-runs.js";
 
 /**
  * Secrets Manager names. `lgtmoose setup` and `lgtmoose auth` write these; the CDK stacks only
@@ -65,6 +65,14 @@ export const SECRET_NAMES = {
    */
   verifyEnvironment: (repo: string, environment: string) =>
     `${verifyEnvironmentPrefix(repo)}${assertVerifyEnvironment(environment)}`,
+  /**
+   * One secret variable of a verify environment (NIC-1910), stored on its own: its value as plain
+   * text, under its environment's name. An environment's name has no `/`, so this never names an
+   * environment. Tagged with `VERIFY_ENVIRONMENT_TAGS`, `variable` among them. Only the control
+   * task reads it, as it reads the environment's.
+   */
+  verifyVariable: (repo: string, environment: string, name: string) =>
+    `${verifyVariablePrefix(repo, environment)}${assertVerifyVariable(name)}`,
 } as const;
 
 function assertProviderId(providerId: string): string {
@@ -255,6 +263,11 @@ export const VERIFY_ENVIRONMENT_TAGS = {
    * secret stored before this tag has only `keys`.
    */
   loginKeys: "lgtmoose:login-keys",
+  /**
+   * On a secret variable stored on its own (`SECRET_NAMES.verifyVariable`, NIC-1910): its name.
+   * A secret with this tag is never an environment.
+   */
+  variable: "lgtmoose:variable",
 } as const;
 
 /**
@@ -276,6 +289,46 @@ function assertVerifyEnvironment(environment: string): string {
   }
   return environment;
 }
+
+function assertVerifyVariable(name: string): string {
+  if (!VERIFY_VARIABLE_NAME.test(name)) throw new Error("not a verify variable name");
+  return name;
+}
+
+/**
+ * The start of every secret variable's name in one verify environment (NIC-1910):
+ * `lgtmoose/verify/<owner>/<name>/<environment>/`.
+ */
+export function verifyVariablePrefix(repo: string, environment: string): string {
+  return `${SECRET_NAMES.verifyEnvironment(repo, environment)}/`;
+}
+
+/** Every verify setting's SSM parameter name starts with this (NIC-1910). */
+export const VERIFY_SETTING_PREFIX = "/lgtmoose/verify/";
+
+/**
+ * The SSM parameter path of one verify environment's settings (NIC-1910), its public variables:
+ * `/lgtmoose/verify/<owner>/<name>/<environment>`, one `String` parameter per setting under it.
+ */
+export function verifySettingPath(repo: string, environment: string): string {
+  return `${verifySettingRepoPath(repo)}/${assertVerifyEnvironment(environment)}`;
+}
+
+/** The SSM parameter path of every verify environment's settings for one repository. */
+export function verifySettingRepoPath(repo: string): string {
+  return `${VERIFY_SETTING_PREFIX}${assertRepo(repo)}`;
+}
+
+/** One verify setting's SSM parameter name: its environment's path, then its name. */
+export function verifySettingParameter(repo: string, environment: string, name: string): string {
+  return `${verifySettingPath(repo, environment)}/${assertVerifyVariable(name)}`;
+}
+
+/**
+ * The most bytes one verify setting's value takes: an SSM standard parameter's limit. Settings
+ * are public values, such as URLs and feature flags, so this is plenty.
+ */
+export const VERIFY_SETTING_MAX_BYTES = 4096;
 
 /** The start of every verify environment's name for one repository: `lgtmoose/verify/<owner>/<name>/`. */
 export function verifyEnvironmentPrefix(repo: string): string {

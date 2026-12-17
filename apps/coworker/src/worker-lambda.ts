@@ -104,9 +104,10 @@ export function deployedWakeDeps(
   return {
     ...composed,
     remainingMs,
-    // Approved writes run first on each wake-up, outside the turn queue (NIC-1899).
+    // Approved writes run once the turn queue starts nothing more, outside it (NIC-1899); a worker
+    // that runs out of time with writes still waiting wakes another (NIC-1907).
     actions: async () => {
-      await composed.approvedActions(remainingMs);
+      await composed.approvedActions(remainingMs, () => deps.sendWake(loaded.queueUrl));
     },
     minRemainingMs: loaded.settings.caps.maxMs + FINISH_MS,
     wakeAgain: () => deps.sendWake(loaded.queueUrl),
