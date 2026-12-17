@@ -15,7 +15,7 @@ describe("coworkerSchema", () => {
       auditRetentionDays: 90,
       sources: [],
       allowedTools: [],
-      writes: { allow: [], approvalMinutes: 60, undoMinutes: 10, perSourcePerHour: 30 },
+      writes: { allow: [], approvalMinutes: 60, undoMinutes: 10, perPersonPerSourcePerHour: 30 },
     });
   });
 
@@ -129,7 +129,7 @@ describe("coworkerSchema", () => {
     const allow = [{ tool: "linear__save_issue", people: ["U0ANA"] }];
     expect(
       coworkerSchema.parse({ allowedTools: ["linear__save_issue"], writes: { allow } }).writes,
-    ).toEqual({ allow, approvalMinutes: 60, undoMinutes: 10, perSourcePerHour: 30 });
+    ).toEqual({ allow, approvalMinutes: 60, undoMinutes: 10, perPersonPerSourcePerHour: 30 });
     const issues = (writes: unknown, allowedTools = ["linear__save_issue"]) =>
       coworkerSchema.safeParse({ allowedTools, writes }).error?.issues.map((issue) => issue.path);
     expect(issues({ allow }, [])).toEqual([["writes", "allow", 0, "tool"]]);
@@ -165,7 +165,7 @@ describe("coworkerSchema", () => {
       allow: [add("github__remove_labels"), remove],
       approvalMinutes: 60,
       undoMinutes: 10,
-      perSourcePerHour: 30,
+      perPersonPerSourcePerHour: 30,
     });
     // No undo is fine: the write just can't be undone.
     expect(paths([add()])).toBeUndefined();
@@ -204,11 +204,13 @@ describe("coworkerSchema", () => {
   it("takes an hourly limit on writes held for each source, 1 to 1,000, 30 by default (NIC-1915)", () => {
     const writes = (extra: Record<string, unknown>) =>
       coworkerSchema.safeParse({ writes: { allow: [], ...extra } });
-    expect(writes({}).data?.writes.perSourcePerHour).toBe(30);
-    expect(writes({ perSourcePerHour: 1 }).data?.writes.perSourcePerHour).toBe(1);
-    expect(writes({ perSourcePerHour: 1000 }).data?.writes.perSourcePerHour).toBe(1000);
-    for (const perSourcePerHour of [0, 1001, 2.5, "30"]) {
-      expect(writes({ perSourcePerHour }).success).toBe(false);
+    expect(writes({}).data?.writes.perPersonPerSourcePerHour).toBe(30);
+    expect(writes({ perPersonPerSourcePerHour: 1 }).data?.writes.perPersonPerSourcePerHour).toBe(1);
+    expect(writes({ perPersonPerSourcePerHour: 1000 }).data?.writes.perPersonPerSourcePerHour).toBe(
+      1000,
+    );
+    for (const perPersonPerSourcePerHour of [0, 1001, 2.5, "30"]) {
+      expect(writes({ perPersonPerSourcePerHour }).success).toBe(false);
     }
   });
 

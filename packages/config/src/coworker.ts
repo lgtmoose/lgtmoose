@@ -151,13 +151,13 @@ const coworkerWritesSchema = z
       .describe(
         "How long after a write runs its asker may undo it, in minutes, where it names an undo tool.",
       ),
-    perSourcePerHour: z
+    perPersonPerSourcePerHour: z
       .int()
       .min(1)
       .max(1000)
       .default(30)
       .describe(
-        "The most writes the coworker holds for one source in an hour (NIC-1915). Once a source has that many held in the last hour, a new write to it is refused and nothing is held, so a routine or a runaway turn can't flood the source or its asker.",
+        "The most writes the coworker holds for one person and one source in an hour (NIC-1915). Once a person has that many held for a source in the last hour, their new write to it is refused and nothing is held, so a routine or a runaway turn can't flood the source or its asker. Other people's writes to the source go on.",
       ),
   })
   .strict();
@@ -225,9 +225,9 @@ export const coworkerSchema = z
         "The tools a turn may call, as `<source>__<tool>`, such as `github__get_issue`. Only read-only tools run, whatever is listed, unless `writes` also lists the tool for the asker.",
       ),
     writes: coworkerWritesSchema
-      .default({ allow: [], approvalMinutes: 60, undoMinutes: 10, perSourcePerHour: 30 })
+      .default({ allow: [], approvalMinutes: 60, undoMinutes: 10, perPersonPerSourcePerHour: 30 })
       .describe(
-        "Tools that change something, and who may ask for each (NIC-1890). Each entry in `allow` is `{ tool: \"<source>__<tool>\", people: [Slack user ids] }`; list the tool in `allowedTools` too. Only those people are offered it, and a call of theirs is never sent to the source: the coworker holds it as a pending action, for the asker to approve, which expires after `approvalMinutes` (5 to 1440, 60 by default). Once the asker approves, a worker runs it: it checks the rule again as deployed then, sends the call with the source's write token (`writeSources` in the chat secret), and tells the asker by DM whether it ran. A source with no write token runs no writes. An entry may name an `undo` tool, of the same source, called with the same arguments: the asker's result DM for a done write then has an Undo button for `undoMinutes` (1 to 60, 10 by default), which runs the undo tool as a new approved write (NIC-1912). At most `perSourcePerHour` writes (1 to 1,000, 30 by default) are held for one source in an hour; past that, a write to it is refused until the hour has passed (NIC-1915). The coworker makes the write with its bot account and a team token, which may write where the person can't, so list only people who may make that change themselves. Empty, the default, means writes are off. As JSON, `writes` takes at most 1,024 bytes, since every coworker function gets the whole config in its environment.",
+        "Tools that change something, and who may ask for each (NIC-1890). Each entry in `allow` is `{ tool: \"<source>__<tool>\", people: [Slack user ids] }`; list the tool in `allowedTools` too. Only those people are offered it, and a call of theirs is never sent to the source: the coworker holds it as a pending action, for the asker to approve, which expires after `approvalMinutes` (5 to 1440, 60 by default). Once the asker approves, a worker runs it: it checks the rule again as deployed then, sends the call with the source's write token (`writeSources` in the chat secret), and tells the asker by DM whether it ran. A source with no write token runs no writes. An entry may name an `undo` tool, of the same source, called with the same arguments: the asker's result DM for a done write then has an Undo button for `undoMinutes` (1 to 60, 10 by default), which runs the undo tool as a new approved write (NIC-1912). At most `perPersonPerSourcePerHour` writes (1 to 1,000, 30 by default) are held for one person and one source in an hour; past that, that person's write to the source is refused until the hour has passed, while others' go on (NIC-1915). The coworker makes the write with its bot account and a team token, which may write where the person can't, so list only people who may make that change themselves. Empty, the default, means writes are off. As JSON, `writes` takes at most 1,024 bytes, since every coworker function gets the whole config in its environment.",
       ),
     linkHosts: z
       .array(hostname)

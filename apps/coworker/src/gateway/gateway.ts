@@ -75,10 +75,11 @@ export interface WriteHold {
   /** How long a held write waits for approval. */
   readonly approvalMinutes: number;
   /**
-   * The most writes held for one source in an hour (NIC-1915). Past it, a new write is refused and
-   * nothing is held. Unset, there is no limit.
+   * The most writes held for one person and one source in an hour (NIC-1915). Past it, that
+   * person's new write to the source is refused and nothing is held; others' go on. Unset, there is
+   * no limit.
    */
-  readonly perSourcePerHour?: number;
+  readonly perPersonPerSourcePerHour?: number;
   /**
    * Shows a newly held action to its asker, for approval: its card, by DM (NIC-1895). Called once
    * per action, when `hold` stores it. If it throws, the failure's kind is logged and the model is
@@ -339,15 +340,15 @@ async function holdWrite(
       approvers: decision.approvers,
       createdAt,
       expiresAt: new Date(createdAt.getTime() + writes.approvalMinutes * 60_000),
-      ...(writes.perSourcePerHour === undefined
+      ...(writes.perPersonPerSourcePerHour === undefined
         ? {}
-        : { perSourcePerHour: writes.perSourcePerHour }),
+        : { perPersonPerSourcePerHour: writes.perPersonPerSourcePerHour }),
     });
   } catch (error) {
     if (error instanceof SourceWriteLimitError) {
       return refuse(
         "tool-not-allowed",
-        `The write ${tool} isn't available now: ${source} already has ${String(writes.perSourcePerHour)} writes held in the last hour, the most an hour allows. Nothing was sent or held. It can be tried again once fewer writes are held for it in the last hour.`,
+        `The write ${tool} isn't available now: the asker already has ${String(writes.perPersonPerSourcePerHour)} writes to ${source} held in the last hour, the most an hour allows. Nothing was sent or held. It can be tried again once fewer of their writes to ${source} are held in the last hour.`,
       );
     }
     return refuse("tool-failed", `The write ${tool} couldn't be held for approval.`);

@@ -44,13 +44,13 @@ describe("readWorkerSettings", () => {
       allow: [],
       approvalMinutes: 60,
       undoMinutes: 10,
-      perSourcePerHour: 30,
+      perPersonPerSourcePerHour: 30,
     });
     const writes = {
       allow: [{ tool: "github__get_issue", people: ["U0ANA"] }],
       approvalMinutes: 30,
       undoMinutes: 5,
-      perSourcePerHour: 12,
+      perPersonPerSourcePerHour: 12,
     };
     expect(read({ ...config, writes }).writes).toEqual(writes);
     expect(settings.monthlyCapUsd).toBe(100);

@@ -528,23 +528,23 @@ describe("the writes-off switch at the gateway (NIC-1900)", () => {
 
 describe("the hourly write limit for each source at the gateway (NIC-1915)", () => {
   it("passes the limit to the store with the call", async () => {
-    const { gateway, store } = setup({ writes: { perSourcePerHour: 2 } });
+    const { gateway, store } = setup({ writes: { perPersonPerSourcePerHour: 2 } });
     expect(await gateway.call(token, saveIssue)).toMatchObject({
       error: { code: "held-for-approval" },
     });
-    expect(store.requests.map((request) => request.perSourcePerHour)).toEqual([2]);
+    expect(store.requests.map((request) => request.perPersonPerSourcePerHour)).toEqual([2]);
   });
 
   it("sends no limit when none is set", async () => {
     const { gateway, store } = setup();
     await gateway.call(token, saveIssue);
-    expect(store.requests[0]).not.toHaveProperty("perSourcePerHour");
+    expect(store.requests[0]).not.toHaveProperty("perPersonPerSourcePerHour");
   });
 
   it("tells the model nothing was sent or held when the source is at its limit", async () => {
     const { gateway, sent, audit, logs } = setup({
       writes: {
-        perSourcePerHour: 2,
+        perPersonPerSourcePerHour: 2,
         actions: {
           hold: async () => {
             throw new SourceWriteLimitError();
@@ -557,7 +557,7 @@ describe("the hourly write limit for each source at the gateway (NIC-1915)", () 
       error: {
         code: "tool-not-allowed",
         message:
-          "The write linear__save_issue isn't available now: linear already has 2 writes held in the last hour, the most an hour allows. Nothing was sent or held. It can be tried again once fewer writes are held for it in the last hour.",
+          "The write linear__save_issue isn't available now: the asker already has 2 writes to linear held in the last hour, the most an hour allows. Nothing was sent or held. It can be tried again once fewer of their writes to linear are held in the last hour.",
       },
     });
     expect(sent).toEqual([]);
@@ -566,7 +566,7 @@ describe("the hourly write limit for each source at the gateway (NIC-1915)", () 
   });
 
   it("still fails as before when the store fails another way", async () => {
-    const { gateway } = setup({ writes: { perSourcePerHour: 2 }, storeFails: true });
+    const { gateway } = setup({ writes: { perPersonPerSourcePerHour: 2 }, storeFails: true });
     expect(await gateway.call(token, saveIssue)).toMatchObject({
       ok: false,
       error: { code: "tool-failed" },

@@ -125,7 +125,7 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
     expect(rows).toHaveLength(4);
   });
 
-  it("holds at most perSourcePerHour writes for one source in an hour (NIC-1915)", async () => {
+  it("holds at most perPersonPerSourcePerHour writes for one person and source in an hour (NIC-1915)", async () => {
     const store = createPendingActionStore(pool);
     const limited = (
       runId: string,
@@ -138,7 +138,7 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
       summary: summarizeCall(tool, args),
       createdAt: at,
       expiresAt: new Date(at.getTime() + 3_600_000),
-      perSourcePerHour: 2,
+      perPersonPerSourcePerHour: 2,
     });
     const runId = randomUUID();
     // An hour and a minute ago: it doesn't count.
@@ -159,6 +159,14 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
       action: { id: first.id },
       created: false,
     });
+    // Another person has their own limit for the source.
+    const ben: Principal = {
+      personId: "p-ben",
+      chat: { platform: "slack", workspaceId: "T1", userId: "U0BEN" },
+    };
+    expect(
+      (await store.hold({ ...limited(randomUUID(), { title: "ben" }), principal: ben })).created,
+    ).toBe(true);
     // Another source has its own limit.
     expect(
       (await store.hold(limited(randomUUID(), { title: "gh" }, NOW, "github__create_issue")))
@@ -172,15 +180,15 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
     const { rows } = await pool.query<{ n: number }>(
       "select count(*)::int as n from coworker_pending_actions where tool like 'linear__%'",
     );
-    // old, one, two, four and the call with no limit.
-    expect(rows[0]?.n).toBe(5);
+    // old, one, two, ben's, four and the call with no limit.
+    expect(rows[0]?.n).toBe(6);
   });
 
   it("rejects a limit that isn't a whole number of at least 1 (NIC-1915)", async () => {
     const store = createPendingActionStore(pool);
-    for (const perSourcePerHour of [0, -1, 1.5, Number.NaN]) {
+    for (const perPersonPerSourcePerHour of [0, -1, 1.5, Number.NaN]) {
       await expect(
-        store.hold({ ...request(randomUUID(), { title: "x" }), perSourcePerHour }),
+        store.hold({ ...request(randomUUID(), { title: "x" }), perPersonPerSourcePerHour }),
       ).rejects.toThrow(RangeError);
     }
   });

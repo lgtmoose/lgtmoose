@@ -22,10 +22,10 @@ export interface HoldRequest {
   readonly createdAt: Date;
   readonly expiresAt: Date;
   /**
-   * The most writes held for the tool's source in the hour before `createdAt` (NIC-1915). At that
-   * many, a new call isn't held. Unset, there is no limit.
+   * The most writes held for the asker and the tool's source in the hour before `createdAt`
+   * (NIC-1915). At that many, a new call isn't held. Unset, there is no limit.
    */
-  readonly perSourcePerHour?: number;
+  readonly perPersonPerSourcePerHour?: number;
 }
 
 /** A held write, and whether this `hold` stored it. */
@@ -35,10 +35,13 @@ export interface HeldAction {
   readonly created: boolean;
 }
 
-/** Thrown by `hold` for a new call whose source already has `perSourcePerHour` writes held this hour. */
+/**
+ * Thrown by `hold` for a new call whose asker already has `perPersonPerSourcePerHour` writes held
+ * for its source this hour.
+ */
 export class SourceWriteLimitError extends Error {
   constructor() {
-    super("the source has the most writes an hour allows held");
+    super("the asker has the most writes an hour allows held for the source");
     this.name = "SourceWriteLimitError";
   }
 }
@@ -48,8 +51,8 @@ export interface PendingActionStore {
   /**
    * Stores the call as a `pending` action at revision 1 with a random id, or, when the run already
    * holds a call of the same tool with equal arguments (`canonicalJson`), returns that one as it is
-   * stored, whatever its state, with `created` false. A new call whose source already has
-   * `perSourcePerHour` writes held in the hour before `createdAt` isn't stored, and
+   * stored, whatever its state, with `created` false. A new call whose asker already has
+   * `perPersonPerSourcePerHour` writes held for its source in the hour before `createdAt` isn't stored, and
    * `SourceWriteLimitError` is thrown (NIC-1915); a repeat of a held call is still returned.
    */
   hold(request: HoldRequest): Promise<HeldAction>;
@@ -83,13 +86,13 @@ export const ACTION_COLUMNS = `id, run_id, person_id, platform, workspace_id, us
  * canonical arguments are equal, so two calls racing in one run get one action. If the conflict is
  * an md5 collision with other arguments, no row is equal and `hold` throws, so the call fails.
  *
- * The hourly limit counts the source's actions created in the hour before `createdAt`, whatever
- * their state, undos left out: an undo isn't held by the gateway (NIC-1911). A tool is named
+ * The hourly limit counts the asker's actions for the source created in the hour before
+ * `createdAt`, whatever their state, undos left out: an undo isn't held by the gateway (NIC-1911). A tool is named
  * `<source>__<tool>`, and a source's name has no underscore.
  *
  * Not covered: arguments Postgres can't store as `jsonb`, such as a string with `\u0000` or a lone
  * surrogate. `hold` throws, and the gateway fails the call. Two holds for one source at the same
- * moment may both pass the limit, so a burst can go a little over it.
+ * moment by one person may both pass the limit, so a burst can go a little over it.
  */
 export function createPendingActionStore(pool: pg.Pool): PendingActionStore {
   return {
@@ -97,9 +100,9 @@ export function createPendingActionStore(pool: pg.Pool): PendingActionStore {
       if (Number.isNaN(request.createdAt.getTime()) || Number.isNaN(request.expiresAt.getTime())) {
         throw new RangeError("createdAt and expiresAt must be dates");
       }
-      const limit = request.perSourcePerHour;
+      const limit = request.perPersonPerSourcePerHour;
       if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
-        throw new RangeError("perSourcePerHour must be a whole number of at least 1");
+        throw new RangeError("perPersonPerSourcePerHour must be a whole number of at least 1");
       }
       const argsKey = canonicalJson(request.args);
       const { chat } = request.principal;
@@ -111,7 +114,8 @@ export function createPendingActionStore(pool: pg.Pool): PendingActionStore {
          select $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::jsonb, 1, $11, 'pending', $12, $13
          where $14::int is null or (
            select count(*) from coworker_pending_actions
-           where split_part(tool, '__', 1) = split_part($7, '__', 1)
+           where person_id = $3
+             and split_part(tool, '__', 1) = split_part($7, '__', 1)
              and created_at > $12::timestamptz - interval '1 hour'
              and undo_of is null
          ) < $14::int
@@ -143,14 +147,15 @@ export function createPendingActionStore(pool: pg.Pool): PendingActionStore {
           [request.runId, request.tool, argsKey],
         );
         row = held.rows[0];
-        // No repeat: the insert found the source at its limit, or the arguments' md5 collided.
+        // No repeat: the insert found the asker at the source's limit, or the arguments' md5 collided.
         if (row === undefined && limit !== undefined) {
           const counted = await pool.query<{ held: number }>(
             `select count(*)::int as held from coworker_pending_actions
-             where split_part(tool, '__', 1) = split_part($1, '__', 1)
+             where person_id = $3
+               and split_part(tool, '__', 1) = split_part($1, '__', 1)
                and created_at > $2::timestamptz - interval '1 hour'
                and undo_of is null`,
-            [request.tool, request.createdAt],
+            [request.tool, request.createdAt, request.principal.personId],
           );
           if ((counted.rows[0]?.held ?? 0) >= limit) throw new SourceWriteLimitError();
         }
