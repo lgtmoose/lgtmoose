@@ -1,4 +1,5 @@
 # The coworker on one host with docker compose (NIC-1929), outside AWS.
+# The guide is docs/coworker-self-hosting.md.
 #
 #   cp .env.example .env                                   # then fill it in
 #   cp coworker.config.example.json coworker.config.json   # then fill it in

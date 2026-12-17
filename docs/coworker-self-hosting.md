@@ -1,0 +1,113 @@
+# Running the coworker with docker compose
+
+Run the coworker on one host of your own with docker compose: its chat and worker services and its own Postgres, behind your HTTPS proxy, with no AWS account.
+
+The files are in `deploy/coworker`. The coworker answers the same way as on AWS: the same config, the same tools and the same checks on what it may read and post. What is different is listed under [What differs from AWS](#what-differs-from-aws).
+
+## What runs
+
+| Service    | What it does                                                                                                                                  | What it can reach                                                                    |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `chat`     | Takes Slack's events, commands and clicks, and serves the admin and connect pages. It queues turns, and runs `/coworker export` and `forget`. | Your proxy, on `127.0.0.1` only; Postgres; the internet, for Slack.                  |
+| `worker`   | Runs the turns, the approved writes, the daily prune and the weekly spend summary. It applies the database migrations when it starts.         | Postgres; the internet, for Slack, the model's API and your sources. It has no port. |
+| `postgres` | The coworker's database: its turn queue, spend, audit log and people's sign-ins to custom sources.                                            | Nothing outside the host's internal database network.                                |
+
+The chat and worker services run from one image, as uid 10001, with a read-only root filesystem, no new privileges and every Linux capability dropped. A turn wakes the worker through a Postgres notification, and the worker also looks at the queue every 30 seconds.
+
+## Before you start
+
+- A Linux host with Docker Engine (rootful) and Docker Compose v2. Rootless Docker and Podman need other owners for the secret files: see [step 2](#2-write-the-secrets).
+- A host name Slack can reach over HTTPS, such as `coworker.example.com`, and a reverse proxy that terminates TLS for it.
+- A Slack workspace where you can create an app.
+- An API key for the model, which the coworker calls on your team's key. Bedrock under docker compose needs `AWS_REGION` and AWS credentials, and isn't tested.
+
+## 1. Set the settings and the config
+
+In `deploy/coworker`:
+
+```sh
+cp .env.example .env
+cp coworker.config.example.json coworker.config.json
+```
+
+In `.env`, set `COWORKER_PUBLIC_HOST` to your host name, with no scheme or path. Every `docker compose` command reads it from there.
+
+`coworker.config.json` is the `coworker` section of the [configuration](configuration.md), as JSON. Set `model.id` and `model.pricing` from your provider's price list, `monthlyCapUsd`, and `admins`, the Slack user ids of the people who run the coworker. Leave `enabled` on.
+
+If you raise `caps.maxSeconds` above 150, raise `COWORKER_STOP_GRACE_PERIOD` in `.env` to at least that plus 30 seconds, so that a stop lets the turn under way finish.
+
+## 2. Write the secrets
+
+The services read their secrets from files in `deploy/coworker/secrets`. The database password goes in two files: one for the coworker, one for Postgres to create the login with.
+
+```sh
+mkdir -m 711 secrets
+password=$(openssl rand -hex 24)
+printf '%s' "$password" > secrets/postgres-password
+printf '{"host":"postgres","port":5432,"username":"coworker","password":"%s"}' "$password" > secrets/coworker-db
+openssl rand -hex 32 > secrets/coworker-grant-key
+printf '{}' > secrets/coworker-chat
+```
+
+The grant key seals people's sign-ins to [custom sources](coworker-custom-sources.md). If it changes, everyone has to connect again.
+
+The chat secret, `secrets/coworker-chat`, holds the Slack app's credentials and the model's key. It starts as `{}`, a placeholder, and you fill it in at [step 5](#5-create-the-slack-app), once the Slack app exists.
+
+Give each file to the container user that reads it, and to no one else. With rootful Docker:
+
+```sh
+sudo chown 10001:10001 secrets/coworker-*
+sudo chown 999:999 secrets/postgres-password
+sudo chmod 600 secrets/*
+```
+
+Docker mounts the files with the host's owners and modes. A service that can't read its secret says so in its log, naming the file.
+
+**Rootless Docker** maps each container uid to a host uid from your range in `/etc/subuid`: container uid N is host uid start + N − 1. So uid 10001 is start + 10000, and uid 999 is start + 998, and the same for groups with `/etc/subgid`. **Podman** can set them for you: `podman unshare chown 10001:10001 secrets/coworker-*` and `podman unshare chown 999:999 secrets/postgres-password`. Neither setup is tested.
+
+## 3. Put your HTTPS proxy in front
+
+The chat service listens on `127.0.0.1:8080` (`COWORKER_HTTP_PORT` in `.env`) and never serves TLS. Send your host name to it from your proxy. With Caddy, which gets the certificate itself:
+
+```text
+coworker.example.com {
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+The chat service keeps idle connections open for 180 seconds. If your proxy keeps its connections to it open longer than that, lower the proxy's setting. Caddy's default of 2 minutes and nginx's of 60 seconds are fine.
+
+Rate limiting, if you want it, is the proxy's job. The chat service refuses request bodies over 1 MiB.
+
+## 4. Start it
+
+```sh
+docker compose up -d --build
+```
+
+The chat service now serves the Slack app's manifest. Until the chat secret holds the Slack app's credentials, the worker stops at start, saying the chat secret is invalid, and Docker starts it again; Slack's requests to the chat service fail too. That is expected until step 5.
+
+## 5. Create the Slack app
+
+1. Open `https://coworker.example.com/slack/manifest`, with your host name. It shows the coworker's manifest with your host's URLs in it.
+2. Follow [The coworker's Slack app](coworker-slack-app.md#create-the-app) from step 3. At its step 5, write the JSON to `secrets/coworker-chat` instead of the AWS secret, and keep the file's owner and mode from step 2.
+3. Before its step 6, restart both services, so they read it: `docker compose restart chat worker`. Then check the worker's log with `docker compose logs worker`: it applies the database migrations, then says `the worker service is running`.
+
+The admin page is at `https://coworker.example.com/admin`, and people connect to custom sources at the links the coworker sends them. Both use the redirect URLs that the manifest already lists.
+
+## Running it day to day
+
+- **Upgrading:** pull the new release, then run `docker compose up -d --build`. The worker applies any new migrations when it starts.
+- **Stopping:** `docker compose stop`. The worker lets the turn under way finish and starts no other. A turn cut short anyway runs again once its lease runs out.
+- **Changing a secret or the config:** edit the file, then run `docker compose restart chat worker`. The services read both when they start.
+- **Logs:** `docker compose logs chat worker`. The worker's metrics are lines in its log in CloudWatch's embedded metric format.
+- **Backups:** the Postgres data is in the `coworker_postgres` volume. Back it up with `docker compose exec postgres pg_dump -U coworker coworker > coworker.sql`, and keep the dump as carefully as the database. It holds what [What the coworker keeps](coworker-privacy.md) lists.
+
+## What differs from AWS
+
+- **Turns:** one worker runs one drain at a time. A drain starts every turn that is due when it begins. A turn queued while a drain runs waits for that drain to finish, up to a turn's time cap, where AWS starts it at once.
+- **Exports and forgets:** `/coworker export` and `/coworker forget` run in the chat service, with no retry. One that fails is only logged, and the admin isn't told; run it again.
+- **Restores:** [Restoring the coworker's database](coworker-restore.md) is for AWS only. There are no restore steps for docker compose yet.
+- **Missed summaries:** a weekly summary whose Monday 09:00 UTC passed while the worker was down is skipped, not sent late.
+- **Metrics:** no CloudWatch alarms or dashboards. The metric lines are in the worker's log.
+- **Database TLS:** off, for the coworker's own Postgres on the internal network only (`COWORKER_DATABASE_TLS`).
