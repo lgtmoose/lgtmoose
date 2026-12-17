@@ -7,6 +7,10 @@ describe("the privacy notice's text (NIC-1697)", () => {
     const text = privacyNoticeText(90);
     expect(text).toContain("*What I read:*");
     expect(text).toContain("never the text of your messages");
+    // A held write keeps the model's arguments, which can quote the question (NIC-1890).
+    expect(text).toContain(
+      "except what I wrote for a change I hold for your approval, which can quote your question, for 90 days after the approval would expire",
+    );
     // It names the main things kept, not every one: the privacy page has the full list.
     expect(text).toContain("Among what I do keep");
     expect(text).toContain("your email and name");
