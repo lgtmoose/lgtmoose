@@ -132,6 +132,9 @@ describe("connecting over Streamable HTTP", () => {
       }),
   );
 
+  /** Each call's `_meta`, as the server got it. */
+  const metas: unknown[] = [];
+
   /** Stateless by default; with a session id generator, one session at a time. */
   async function serve(
     sessionIds?: () => string,
@@ -154,7 +157,10 @@ describe("connecting over Streamable HTTP", () => {
           inputSchema: { id: z.string() },
           annotations: { readOnlyHint: true },
         },
-        async ({ id }) => ({ content: [{ type: "text", text: `issue ${id}` }] }),
+        async ({ id }, extra) => {
+          metas.push(extra._meta);
+          return { content: [{ type: "text", text: `issue ${id}` }] };
+        },
       );
       if (badOutputSchema) {
         // A second tool whose output schema refers to a definition it doesn't have.
@@ -200,6 +206,24 @@ describe("connecting over Streamable HTTP", () => {
     });
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every(({ headers }) => headers.authorization === "Bearer t")).toBe(true);
+  });
+
+  it("sends a call's meta in the request's _meta, and none when not given (NIC-1898)", async () => {
+    const { url } = await serve();
+    const connection = await connectHttp({
+      url,
+      headers: { authorization: "Bearer t" },
+      timeoutMs: 5000,
+    });
+    try {
+      metas.length = 0;
+      await connection.callTool("get_issue", { id: "NIC-1" }, { idempotencyKey: "action-1" });
+      await connection.callTool("get_issue", { id: "NIC-2" });
+      expect(metas[0]).toMatchObject({ idempotencyKey: "action-1" });
+      expect(metas[1] === undefined || !("idempotencyKey" in (metas[1] as object))).toBe(true);
+    } finally {
+      await connection.close();
+    }
   });
 
   it("doesn't follow a redirect to another origin, so the credential stays with the server", async () => {

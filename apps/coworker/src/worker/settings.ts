@@ -8,7 +8,8 @@ import type { WorkerSettings } from "./compose.js";
 
 /**
  * The coworker's chat secret (NIC-1490), as JSON: the chat app's tokens, the team's Anthropic API
- * key when the model runs on it, and each tool source's token by the source's name.
+ * key when the model runs on it, and each tool source's token by the source's name: its read
+ * token in `sources`, and a token for approved writes in `writeSources`.
  */
 export const ChatSecretSchema = z.object({
   slack: z.object({
@@ -18,6 +19,11 @@ export const ChatSecretSchema = z.object({
   }),
   anthropicApiKey: z.string().min(1).optional(),
   sources: z.record(z.string(), z.string().min(1)).default({}),
+  /**
+   * Each team source's write token, by the source's name (NIC-1898): only an approved write runs
+   * with it. A source with none can't run a write.
+   */
+  writeSources: z.record(z.string(), z.string().min(1)).default({}),
 });
 
 export type ChatSecret = z.infer<typeof ChatSecretSchema>;
@@ -102,7 +108,13 @@ export function readWorkerSettings(
     if (token === undefined) {
       throw new Error(`the coworker's chat secret has no token for the source ${source.name}`);
     }
-    sources.push({ name: source.name, url: new URL(source.url), token });
+    const writeToken = secret.writeSources[source.name];
+    sources.push({
+      name: source.name,
+      url: new URL(source.url),
+      token,
+      ...(writeToken === undefined ? {} : { writeToken }),
+    });
   }
   let grantKey: Buffer | undefined;
   if (personalSources.length > 0) {

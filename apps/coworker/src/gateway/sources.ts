@@ -53,6 +53,11 @@ export interface TeamSourceConfig {
   readonly url: URL;
   /** The team's read-only token, sent as a bearer token. */
   readonly token: string;
+  /**
+   * The team's token for writes (NIC-1898), sent as a bearer token only when an approved write
+   * runs (`teamWriters`), never on a read. Undefined, the source's writes can't run.
+   */
+  readonly writeToken?: string;
 }
 
 /** How long one request to a source may take. */
@@ -79,6 +84,29 @@ export function teamSources(configs: readonly TeamSourceConfig[]): ToolSource[] 
       label: askerOnly(config.name),
     });
   });
+}
+
+/**
+ * How to open a write connection to each team source that has a write token (NIC-1898), by the
+ * source's name. Only an approved write uses one; a source without a write token isn't here.
+ */
+export function teamWriters(
+  configs: readonly TeamSourceConfig[],
+  connect: (options: HttpConnectionOptions) => Promise<McpConnection> = connectHttp,
+): ReadonlyMap<string, () => Promise<McpConnection>> {
+  const writers = new Map<string, () => Promise<McpConnection>>();
+  for (const config of configs) {
+    const { writeToken } = config;
+    if (writeToken === undefined) continue;
+    writers.set(config.name, () =>
+      connect({
+        url: config.url,
+        headers: { authorization: `Bearer ${writeToken}` },
+        timeoutMs: SOURCE_TIMEOUT_MS,
+      }),
+    );
+  }
+  return writers;
 }
 
 /** A custom MCP source (NIC-1871): each person reads it with their own sign-in. */

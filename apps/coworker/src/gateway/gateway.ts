@@ -513,7 +513,7 @@ const CODE_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
  * it reads as a name. Node's fetch puts a network failure's code, such as `ECONNREFUSED`, on its
  * `cause`, logged as `cause` (NIC-1679).
  */
-function errorKind(error: unknown): Readonly<Record<string, unknown>> {
+export function errorKind(error: unknown): Readonly<Record<string, unknown>> {
   if (typeof error !== "object" || error === null) return { error: typeof error };
   const { status, code, cause } = error as { status?: unknown; code?: unknown; cause?: unknown };
   const causeCode =

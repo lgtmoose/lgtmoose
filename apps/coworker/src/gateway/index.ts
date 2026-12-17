@@ -2,6 +2,7 @@ export {
   checkArguments,
   type ArgumentCheck,
   createGateway,
+  errorKind,
   type AuditEntry,
   type AuditLog,
   type GatewayConfig,
@@ -40,6 +41,7 @@ export {
   personalSources,
   SOURCE_TIMEOUT_MS,
   teamSources,
+  teamWriters,
   type PersonalSourceConfig,
   type TeamSourceConfig,
 } from "./sources.js";

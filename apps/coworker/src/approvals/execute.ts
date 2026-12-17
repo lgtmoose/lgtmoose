@@ -1,0 +1,121 @@
+import type { ChatAccount, PendingAction } from "../contracts/index.js";
+import {
+  EXCLUDED_TOOLS,
+  errorKind,
+  type McpConnection,
+  type WriteAllowance,
+} from "../gateway/index.js";
+import type { PrincipalResult } from "../identity/index.js";
+import type { ActionFailure, ActionOutcome } from "./runs.js";
+
+/** What running an approved action needs (NIC-1898). */
+export interface ActionRunnerDeps {
+  /** `coworker.writes.allow` as deployed now, not as it was when the action was held. */
+  readonly allow: readonly WriteAllowance[];
+  /** `coworker.allowedTools` as deployed now. */
+  readonly allowedTools: readonly string[];
+  /** Who a chat account is now, by the rules a turn's asker is checked with (`resolvePrincipal`). */
+  resolve(account: ChatAccount): Promise<PrincipalResult>;
+  /**
+   * Whether the account may still ask the coworker at all, as a turn's asker check (`admit`) reads
+   * it: in the workspace the coworker is installed in, and not a guest.
+   */
+  admitted(account: ChatAccount): Promise<boolean>;
+  /** Whether the kill switch is on. */
+  paused(): Promise<boolean>;
+  /** Opens a write connection to each team source with a write token (`teamWriters`), by name. */
+  readonly writers: ReadonlyMap<string, () => Promise<McpConnection>>;
+  /** Logs a failure's kind, never its message or the call's values. */
+  readonly log?: (message: string, detail: Readonly<Record<string, unknown>>) => void;
+}
+
+/** The `_meta` key that carries an approved write's idempotency key: the action's id. */
+export const IDEMPOTENCY_META_KEY = "idempotencyKey";
+
+const SEPARATOR = "__";
+
+/**
+ * Runs a claimed approved action once (NIC-1898) and says how it ended; the caller records the
+ * outcome (`ActionRuns.finish`). Nothing is sent unless every check holds, now, not as it held when
+ * the action was held:
+ *
+ * - the kill switch is off;
+ * - `allowedTools` lists the tool, the gateway doesn't exclude it, and a `writes.allow` entry names
+ *   it and lists the asker's Slack user id;
+ * - the asker's chat account is still in the coworker's workspace and not a guest (`admitted`),
+ *   and still resolves to the person who asked: not deactivated, with a confirmed email, on the
+ *   people list;
+ * - the tool's source has a write token.
+ *
+ * Then the stored call goes to the source over a connection that carries the write token, with the
+ * action's id in `_meta` as its idempotency key, for a source that reads one. The outcome is a fixed
+ * code: no text from the source's answer is kept or returned. A check that throws fails the action
+ * as `check-failed`, and a source that throws, times out or answers `isError` fails it as
+ * `source-failed`; either is logged with the error's kind only.
+ *
+ * Not covered: a source that ignores the idempotency key and gets the call but doesn't answer in
+ * time made the change, and the action reads `source-failed`.
+ */
+export async function runApprovedAction(
+  action: PendingAction,
+  deps: ActionRunnerDeps,
+): Promise<ActionOutcome> {
+  const log = deps.log ?? ((message, detail) => console.warn(message, detail));
+  const failed = (failure: ActionFailure): ActionOutcome => ({ state: "failed", failure });
+  if (action.state !== "approved") return failed("not-allowed");
+
+  const { tool, principal } = action;
+  const at = tool.indexOf(SEPARATOR);
+  const source = at > 0 ? tool.slice(0, at) : "";
+  const own = at > 0 ? tool.slice(at + SEPARATOR.length) : "";
+  const listed =
+    principal.chat.platform === "slack" &&
+    source !== "" &&
+    own !== "" &&
+    deps.allowedTools.includes(tool) &&
+    !EXCLUDED_TOOLS.includes(tool) &&
+    deps.allow.some((entry) => entry.tool === tool && entry.people.includes(principal.chat.userId));
+
+  try {
+    if (await deps.paused()) return failed("paused");
+    if (!listed) return failed("not-allowed");
+    if (!(await deps.admitted(principal.chat))) return failed("not-allowed");
+    const now = await deps.resolve(principal.chat);
+    if (!now.ok || now.principal.personId !== principal.personId) return failed("not-allowed");
+  } catch (error) {
+    log("coworker: couldn't check an approved write's rule again", {
+      tool,
+      actionId: action.id,
+      ...errorKind(error),
+    });
+    return failed("check-failed");
+  }
+
+  const connect = deps.writers.get(source);
+  if (connect === undefined) return failed("no-write-token");
+
+  let connection: McpConnection | undefined;
+  try {
+    connection = await connect();
+    const result = await connection.callTool(own, action.args, {
+      [IDEMPOTENCY_META_KEY]: action.id,
+    });
+    if (result.isError === true) {
+      log("coworker: an approved write's source answered with an error", {
+        tool,
+        actionId: action.id,
+      });
+      return failed("source-failed");
+    }
+    return { state: "done" };
+  } catch (error) {
+    log("coworker: an approved write's source failed", {
+      tool,
+      actionId: action.id,
+      ...errorKind(error),
+    });
+    return failed("source-failed");
+  } finally {
+    await connection?.close().catch(() => undefined);
+  }
+}
