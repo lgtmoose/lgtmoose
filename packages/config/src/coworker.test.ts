@@ -15,7 +15,7 @@ describe("coworkerSchema", () => {
       auditRetentionDays: 90,
       sources: [],
       allowedTools: [],
-      writes: { allow: [], approvalMinutes: 60 },
+      writes: { allow: [], approvalMinutes: 60, undoMinutes: 10 },
     });
   });
 
@@ -129,7 +129,7 @@ describe("coworkerSchema", () => {
     const allow = [{ tool: "linear__save_issue", people: ["U0ANA"] }];
     expect(
       coworkerSchema.parse({ allowedTools: ["linear__save_issue"], writes: { allow } }).writes,
-    ).toEqual({ allow, approvalMinutes: 60 });
+    ).toEqual({ allow, approvalMinutes: 60, undoMinutes: 10 });
     const issues = (writes: unknown, allowedTools = ["linear__save_issue"]) =>
       coworkerSchema.safeParse({ allowedTools, writes }).error?.issues.map((issue) => issue.path);
     expect(issues({ allow }, [])).toEqual([["writes", "allow", 0, "tool"]]);
@@ -145,6 +145,59 @@ describe("coworkerSchema", () => {
       expect(issues({ allow, approvalMinutes })).toHaveLength(1);
     }
     expect(issues({ allow, approvalMinutes: 5 })).toBeUndefined();
+  });
+
+  it("takes an undo tool for a write, of the same source and listed for the same people (NIC-1909)", () => {
+    const allowedTools = ["github__add_labels", "github__remove_labels", "linear__save_issue"];
+    const add = (undo?: string, people = ["U0ANA"]) => ({
+      tool: "github__add_labels",
+      people,
+      ...(undo === undefined ? {} : { undo }),
+    });
+    const remove = { tool: "github__remove_labels", people: ["U0ANA", "U0BEN"] };
+    const parsed = (allow: unknown[], extra: Record<string, unknown> = {}) =>
+      coworkerSchema.safeParse({ allowedTools, writes: { allow, ...extra } });
+    const paths = (allow: unknown[]) =>
+      parsed(allow).error?.issues.map((issue) => [issue.path, issue.message]);
+
+    const ok = parsed([add("github__remove_labels"), remove]);
+    expect(ok.data?.writes).toEqual({
+      allow: [add("github__remove_labels"), remove],
+      approvalMinutes: 60,
+      undoMinutes: 10,
+    });
+    // No undo is fine: the write just can't be undone.
+    expect(paths([add()])).toBeUndefined();
+
+    const at = ["writes", "allow", 0, "undo"];
+    expect(paths([add("github__add_labels")])).toEqual([[at, "a write can't undo itself"]]);
+    expect(
+      paths([add("linear__save_issue"), { tool: "linear__save_issue", people: ["U0ANA"] }]),
+    ).toEqual([
+      [at, 'undo "linear__save_issue" must be a tool of the same source as "github__add_labels"'],
+    ]);
+    expect(paths([add("github__close_issue")])).toEqual([
+      [at, 'list "github__close_issue" in allowedTools too'],
+    ]);
+    // The undo is a write of its own, so everyone who may ask for the write may ask for it.
+    expect(paths([add("github__remove_labels")])).toEqual([
+      [
+        at,
+        'list "github__remove_labels" in writes for U0ANA too, who may ask for "github__add_labels"',
+      ],
+    ]);
+    expect(paths([add("github__remove_labels", ["U0ANA", "U0CAL"]), remove])).toEqual([
+      [
+        at,
+        'list "github__remove_labels" in writes for U0CAL too, who may ask for "github__add_labels"',
+      ],
+    ]);
+    expect(parsed([add("not a tool")]).success).toBe(false);
+
+    for (const undoMinutes of [0, 61, 1.5]) {
+      expect(parsed([add()], { undoMinutes }).success).toBe(false);
+    }
+    expect(parsed([add()], { undoMinutes: 60 }).data?.writes.undoMinutes).toBe(60);
   });
 
   it("takes the database's storage maximum in whole GiB, 50 by default (NIC-1797)", () => {

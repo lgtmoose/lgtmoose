@@ -101,11 +101,13 @@ export interface WorkerSettings {
   readonly allowedTools: readonly string[];
   /**
    * The write tools and who may ask for each, and how long a held write waits for approval
-   * (`coworker.writes`, NIC-1890). An empty `allow` turns writes off.
+   * (`coworker.writes`, NIC-1890). An empty `allow` turns writes off. `undoMinutes` is how long a
+   * write whose entry names an `undo` tool may be undone after it runs (NIC-1909).
    */
   readonly writes: {
     readonly allow: readonly WriteAllowance[];
     readonly approvalMinutes: number;
+    readonly undoMinutes: number;
   };
   /** Hosts a reply may link to (`createDecide`). */
   readonly linkHosts: readonly string[];
