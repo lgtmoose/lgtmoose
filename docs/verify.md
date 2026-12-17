@@ -171,6 +171,14 @@ The dashboard can set, list and remove them too, on the **Settings** page or thr
 
 `.env` files take one `NAME=value` per line, with an optional `export`, `#` comments, and double-quoted (with the escapes `\n`, `\r`, `\t`, `\"` and `\\`; any other backslash is kept as it is) or single-quoted values. Multi-line values aren't read.
 
+#### Settings and secret variables (coming)
+
+Environments will also be able to hold variables stored one at a time (NIC-1910), beside the environment's own secret, so changing one doesn't mean entering them all again. The stores in `@lgtmoose/verify-environments` exist, but nothing uses them yet: runs, `lgtmoose verify env` and the dashboard still read and write the environment's own secret only.
+
+- **Settings** are public values, such as a URL or a feature flag. On AWS each is an SSM Parameter Store `String` parameter, `/lgtmoose/verify/<owner>/<repo>/<env>/<NAME>`; under docker compose, a file in a settings directory (`<settings dir>/lgtmoose__verify__<owner>__<repo>__<env>/<NAME>`). A setting can be read back, is at most 4 KB, can't be empty, can't hold `{{` followed later by `}}` (SSM reads that as a reference to another parameter), and is never a `VERIFY_LOGIN_` variable.
+- **Secret variables** are one Secrets Manager secret each, `lgtmoose/verify/<owner>/<repo>/<env>/<NAME>`, tagged `lgtmoose:kind` `verify-environment` and `lgtmoose:variable` with its name; under docker compose, a file in `secrets/verify/variables/lgtmoose__verify__<owner>__<repo>__<env>/<NAME>`. A secret variable can't be empty. They're listed by name only, never read back by the stores, and removing one schedules its deletion after 7 days, as for an environment.
+- **One place per name.** A name is the environment's own secret's, a setting or a secret variable, never two: storing one refuses a name another place has, and an environment holds at most 100 variables across all three. The environment's own secret's names come from its tag, which may not hold every name.
+
 ## Who may start a run
 
 Comment `@lgtmoose verify` on the pull request, with nothing after it but, with [`verify.apps`](#several-apps), one app's name: `@lgtmoose verify plan` gets the help text, not a run (`verify-plan` is another command). It's accepted only when all of these hold, checked in this order:

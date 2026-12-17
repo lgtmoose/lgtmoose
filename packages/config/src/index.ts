@@ -236,9 +236,15 @@ export {
   VERIFY_LOGIN_PREFIX,
   VERIFY_RECOVERY_DAYS,
   VERIFY_SECRET_PREFIX,
+  VERIFY_SETTING_MAX_BYTES,
+  VERIFY_SETTING_PREFIX,
   providerNeedsSecret,
   verifyEnvironmentPrefix,
   verifySecretFile,
+  verifySettingParameter,
+  verifySettingPath,
+  verifySettingRepoPath,
+  verifyVariablePrefix,
 } from "./secrets.js";
 export {
   REPO_FULL_NAME,
