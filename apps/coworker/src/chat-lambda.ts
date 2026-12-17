@@ -56,6 +56,7 @@ import {
   createSourceClientStore,
   finishSignIn,
   grantKeyFrom,
+  hasLapsed,
   registerSource,
   revokeGrant,
   type Grant,
@@ -605,7 +606,9 @@ async function connectSettings(
     }),
     // The App Home's sources (NIC-1887): this Slack user's own grants only, read by the person
     // `connectingPerson` resolves for them, as `/coworker connect` would. A grant that doesn't open
-    // (`GrantStore.get`) shows as not connected, as the tool gateway treats it.
+    // (`GrantStore.get`), or whose token expired with no refresh token (`hasLapsed`), shows as not
+    // connected, as the tool gateway treats it. One the source would refuse to refresh still shows
+    // as connected: the tab doesn't try a refresh.
     async homeSources(origin, userId) {
       const found = await person(userId);
       if (!found.ok) return { kind: "refused", reply: found.reply };
@@ -615,7 +618,7 @@ async function connectSettings(
         const target = { personId: found.personId, slackUserId: userId, source: name };
         sources.push({
           name,
-          connected: grant !== undefined,
+          connected: grant !== undefined && !hasLapsed(grant, deps.now()),
           connectUrl: connectLink(origin, key, target, deps.now()),
         });
       }

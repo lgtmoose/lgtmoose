@@ -791,11 +791,15 @@ describe("createChatHandler", () => {
      * The endpoint with Ana's notion sign-in stored. Slack's answers are recorded: each
      * `views.publish` body, and `users.info`; `publishError` makes `views.publish` fail.
      */
-    function homeHandler(options: { publishError?: string; grantKeyArn?: string } = {}) {
+    function homeHandler(
+      options: { publishError?: string; grantKeyArn?: string; notionGrant?: Buffer } = {},
+    ) {
       const published: { user_id: string | null; view: Record<string, unknown> }[] = [];
       const base = deps(secrets, {
         grants: (personId, source) =>
-          personId === anaPersonId && source === "notion" ? anaNotionGrant : undefined,
+          personId === anaPersonId && source === "notion"
+            ? (options.notionGrant ?? anaNotionGrant)
+            : undefined,
       });
       const handle = createChatHandler({
         ...base.all,
@@ -899,6 +903,20 @@ describe("createChatHandler", () => {
           `https://chat.example.com${CONNECT_ROUTES.start}`,
         );
       }
+    });
+
+    it("shows a sign-in whose token expired with no refresh token as not connected, as the gateway does", async () => {
+      const lapsed = sealGrant(grantKey, anaPersonId, "notion", "https://mcp.notion.test/mcp", {
+        accessToken: "at-ana",
+        expiresAt: new Date(now.getTime() - 60_000).toISOString(),
+      });
+      const { handle, published } = homeHandler({ notionGrant: lapsed });
+      expect(await handle(opened("U0ANA", "home"))).toMatchObject({ statusCode: 200 });
+      const lines = sourceLines(published[0]!.view);
+      expect(lines[0]!.text).toBe(
+        "*notion*: not connected. I can't read it for you until you connect it.",
+      );
+      expect(lines[0]!.button).toBe("Connect");
     });
 
     it("shows each source as not connected to a person with no sign-ins, reading only their own grants", async () => {
