@@ -43,6 +43,7 @@ describe("the Compose worker's wake-ups (NIC-1927)", () => {
     const { wake, finish } = controlledWake();
     loop = startWorkerLoop({ wake, pollMs: 60_000 });
     loop.kick();
+    await vi.advanceTimersByTimeAsync(0);
     expect(wake).toHaveBeenCalledTimes(1);
     loop.kick();
     loop.kick();
@@ -71,6 +72,22 @@ describe("the Compose worker's wake-ups (NIC-1927)", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(wake).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(20_000);
+    expect(wake).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps running wake-ups after one throws before it awaits", async () => {
+    let calls = 0;
+    const wake = vi.fn((): Promise<WakeResult> => {
+      calls += 1;
+      if (calls === 1) throw new RangeError("a bad cap");
+      return Promise.resolve("done");
+    });
+    loop = startWorkerLoop({ wake, pollMs: 60_000, againMs: 5_000 });
+    loop.kick();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(wake).toHaveBeenCalledTimes(2);
+    loop.kick();
+    await vi.advanceTimersByTimeAsync(0);
     expect(wake).toHaveBeenCalledTimes(3);
   });
 

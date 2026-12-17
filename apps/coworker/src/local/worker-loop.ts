@@ -49,7 +49,9 @@ export function startWorkerLoop(options: WorkerLoopOptions): WorkerLoop {
     while (pending && !stopped) {
       pending = false;
       try {
-        if ((await options.wake()) === "again") runAgainLater();
+        // Through a promise, so a wake-up that throws before it awaits is caught here too, and
+        // the drain always yields before it ends, after `kick` has stored it as `running`.
+        if ((await Promise.resolve().then(options.wake)) === "again") runAgainLater();
       } catch (error) {
         console.error("coworker: a wake-up failed", error);
         runAgainLater();
