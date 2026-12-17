@@ -23,7 +23,8 @@ export interface AudienceMember {
 
 /**
  * Where data may go (NIC-1436). M1 has three sinks: a reply in the thread, a DM to the asker, and
- * a link in either. Write sinks come with M2 (NIC-1437) and M3 (NIC-1494).
+ * a link in either. M2 adds a write: a call to a tool that changes something in its source
+ * (NIC-1437). Partake writes come in M3 (NIC-1494).
  */
 export type Sink =
   | {
@@ -34,7 +35,23 @@ export type Sink =
       readonly audience: readonly AudienceMember[];
     }
   | { readonly kind: "dm"; readonly personId: string }
-  | { readonly kind: "link"; readonly host: string; readonly within: "thread-reply" | "dm" };
+  | { readonly kind: "link"; readonly host: string; readonly within: "thread-reply" | "dm" }
+  /**
+   * A write. This names only the tool, not where its data lands or who can read it there: the
+   * write rule (NIC-1890) decides every write, including one whose arguments come from no tool
+   * field, and how the fields it carries and their approvers combine. A field that change needs
+   * comes in its own pull request.
+   */
+  | {
+      readonly kind: "write";
+      /** The tool's gateway name, `<source>__<tool>`: its prefix is the source the write goes to. */
+      readonly tool: string;
+      /**
+       * The write may delete or overwrite something it can't restore. How it is set from a
+       * source's annotations, which a custom source writes itself, is the write rule's (NIC-1890).
+       */
+      readonly destructive: boolean;
+    };
 
 /** What may happen: go ahead, ask these people first, or don't. */
 export type Decision =

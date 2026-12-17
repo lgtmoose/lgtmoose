@@ -131,6 +131,20 @@ describe("decide", () => {
     expect(again.reverse()).toEqual(first);
   });
 
+  it("refuses every write until the approval cards land (NIC-1437)", () => {
+    for (const destructive of [false, true]) {
+      const write: Sink = {
+        kind: "write",
+        tool: "linear__create_issue",
+        destructive,
+      };
+      expect(decide(write, label(workspace), asker)).toEqual({
+        outcome: refuse,
+        reason: "Writes aren't on yet.",
+      });
+    }
+  });
+
   it("refuses a sink it has no rule for", () => {
     const unknown = { kind: "memory" } as unknown as Sink;
     expect(decide(unknown, label(workspace), asker).outcome).toBe(refuse);

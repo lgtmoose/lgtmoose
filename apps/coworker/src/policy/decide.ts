@@ -23,7 +23,8 @@ const RUN: Decision = { outcome: "run" };
  * The M1 policy (NIC-1436). `decide` reads only its arguments and the config fixed here, so the same
  * inputs always give the same answer, and nothing the model says, no prompt and no lesson can
  * change one. A refused thread reply goes to the asker by DM instead; a refused link goes out as
- * plain text. M1 never asks: approvers come with write sinks (NIC-1437).
+ * plain text. M1 never asks, and refuses every write: approvers come with the approval cards
+ * (NIC-1437).
  */
 export function createDecide(config: PolicyConfig): Decide {
   const linkHosts = new Set(config.linkHosts.map(normalizeHost));
@@ -35,6 +36,9 @@ export function createDecide(config: PolicyConfig): Decide {
         return dm(sink.personId, label.readers, principal);
       case "link":
         return link(sink.host, label, linkHosts);
+      case "write":
+        // Writes come with the approval cards (NIC-1437). Until their rule lands, none runs.
+        return refuse("Writes aren't on yet.");
       default:
         return unknownSink(sink);
     }
