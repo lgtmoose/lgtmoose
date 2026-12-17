@@ -26,8 +26,10 @@ export interface ChangeRow {
  * What an approval card shows, built by the server from the stored call, never from the card's
  * own text. Its strings can carry untrusted text: the call's arguments are the model's, and a
  * row's `before` is the source's current value, which an outsider may have written. So every
- * string here (the title, each row's label and values, and each consequence) is shown as plain
- * text: no mentions, links or formatting.
+ * string here (the title, each row's label and values, and each consequence), and every other
+ * string on the card such as the tool's name, is shown as plain text: no mentions, links or
+ * formatting. Who may see these values on the card is decided where the card is posted
+ * (NIC-1891).
  */
 export interface ActionSummary {
   /** One line: "Create a Linear issue in team ENG". */
