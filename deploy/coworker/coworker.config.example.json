@@ -1,0 +1,16 @@
+{
+  "enabled": true,
+  "model": {
+    "provider": "anthropic",
+    "id": "your-model-id",
+    "pricing": {
+      "inputPerMTok": 3,
+      "outputPerMTok": 15,
+      "cacheWritePerMTok": 3.75,
+      "cacheReadPerMTok": 0.3
+    }
+  },
+  "monthlyCapUsd": 100,
+  "admins": ["U0123456789"],
+  "sources": []
+}

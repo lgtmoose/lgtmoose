@@ -190,8 +190,6 @@ describe("the Compose chat service's HTTP front (NIC-1922)", () => {
       COWORKER_PORT: String(port),
       COWORKER_SECRETS_DIR: "/nonexistent",
     });
-    process.off("SIGTERM", service.stop);
-    process.off("SIGINT", service.stop);
     await new Promise((resolve) => service.server.once("listening", resolve));
     const closed = new Promise((resolve) => service.server.once("close", resolve));
     const agent = new Agent({ keepAlive: true });

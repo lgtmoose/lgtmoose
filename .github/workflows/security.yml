@@ -6,8 +6,8 @@ name: Security scans
 # - npm advisories: tools/security/audit.mjs over `pnpm audit`, every dependency, dev ones
 #   included. Accepted ones are in .github/security/accepted-advisories.json, each with a reason
 #   and an expiry.
-# - Image vulnerabilities: Trivy on the control, egress proxy, sandbox, gateway and verify runner
-#   images, built here as CDK builds them (for the runner's architecture; deploys build arm64 from
+# - Image vulnerabilities: Trivy on the control, egress proxy, sandbox, gateway, verify runner and
+#   coworker images, built here as CDK (or, for the coworker, docker compose) builds them (for the runner's architecture; deploys build arm64 from
 #   the same Dockerfiles and pinned base images). Only vulnerabilities with a fix count, since an unfixed one in the
 #   base image can't be acted on. Accepted ones are in .trivyignore, each with a reason and an
 #   `exp:` date.
@@ -83,6 +83,7 @@ jobs:
           - { name: sandbox, file: infra/sandbox/Dockerfile, context: . }
           - { name: gateway, file: apps/gateway/Dockerfile, context: . }
           - { name: verify-runner, file: apps/verify-runner/Dockerfile, context: . }
+          - { name: coworker, file: apps/coworker/Dockerfile, context: . }
     steps:
       - uses: actions/checkout@v7
       - name: Build the image
@@ -121,6 +122,12 @@ jobs:
             verify-runner)
               docker run --rm --read-only --tmpfs /tmp -e HOME=/tmp --entrypoint sh "$TAG" -c \
                 'node --version && ! command -v npm && test -f /app/dist/main.js && ls -d /ms-playwright/chromium_headless_shell-*'
+              ;;
+            coworker)
+              # Both entry files, the migrations the worker applies at start, and the services'
+              # modules loading with the image's production dependencies.
+              docker run --rm --read-only --tmpfs /tmp --entrypoint sh "$TAG" -c \
+                'node --version && ! command -v npm && test -f /app/dist/local/start-chat.js && test -f /app/dist/local/start-worker.js && ls /app/migrations/*.sql >/dev/null && node --input-type=module -e "await import(\"/app/dist/local/chat-main.js\"); await import(\"/app/dist/local/worker-main.js\")"'
               ;;
             gateway)
               docker run --detach --name gateway --read-only -p 3000:3000 \
