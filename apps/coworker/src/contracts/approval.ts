@@ -13,7 +13,10 @@ export type PendingActionState = "pending" | "approved" | "denied" | "expired" |
 /** One line of what an action changes: the field, its value now and its value after. */
 export interface ChangeRow {
   readonly label: string;
-  /** Undefined when the card has no current value to show: a new field, or one not read. */
+  /**
+   * Undefined only for a field the action creates. When the server can't read a field's current
+   * value, it builds no card, so an overwrite never shows as an addition.
+   */
   readonly before?: string;
   /** Undefined for a field the action removes. */
   readonly after?: string;
@@ -67,7 +70,10 @@ export interface PendingAction {
   readonly state: PendingActionState;
   /** ISO-8601. */
   readonly createdAt: string;
-  /** ISO-8601. A pending action past this is expired, whatever its stored state says. */
+  /**
+   * ISO-8601. An action still `pending` past this is expired, whatever its stored state says. An
+   * action approved before it still runs after it.
+   */
   readonly expiresAt: string;
   /** Who approved or denied it, once someone did. */
   readonly decidedBy?: string;

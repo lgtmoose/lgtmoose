@@ -1,4 +1,4 @@
-import type { Label, Source } from "./label.js";
+import type { Label } from "./label.js";
 import type { Principal, WorkspaceRef } from "./principal.js";
 
 /**
@@ -44,9 +44,7 @@ export type Sink =
    */
   | {
       readonly kind: "write";
-      /** The source the write goes to, as its tools are prefixed: `linear`, `github`. */
-      readonly source: Source;
-      /** The tool's gateway name, `<source>__<tool>`. */
+      /** The tool's gateway name, `<source>__<tool>`: its prefix is the source the write goes to. */
       readonly tool: string;
       /**
        * The write may delete or overwrite something it can't restore. How it is set from a

@@ -135,7 +135,6 @@ describe("decide", () => {
     for (const destructive of [false, true]) {
       const write: Sink = {
         kind: "write",
-        source: "linear",
         tool: "linear__create_issue",
         destructive,
       };
