@@ -71,6 +71,9 @@ importers:
       '@aws-sdk/client-service-quotas':
         specifier: ^3.1179.0
         version: 3.1179.0
+      '@aws-sdk/client-ssm':
+        specifier: ^3.1179.0
+        version: 3.1179.0
       '@aws-sdk/client-sts':
         specifier: ^3.1179.0
         version: 3.1179.0
@@ -4260,13 +4263,13 @@ snapshots:
 
   '@aws-sdk/client-ssm@3.1179.0':
     dependencies:
-      '@aws-sdk/core': 3.981.2
-      '@aws-sdk/credential-provider-node': 3.972.99
-      '@aws-sdk/types': 3.975.1
-      '@smithy/core': 3.41.1
+      '@aws-sdk/core': 3.981.3
+      '@aws-sdk/credential-provider-node': 3.972.101
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.42.0
       '@smithy/fetch-http-handler': 5.8.1
       '@smithy/node-http-handler': 4.14.2
-      '@smithy/types': 4.20.0
+      '@smithy/types': 4.21.0
       tslib: 2.9.1
 
   '@aws-sdk/client-sts@3.1179.0':

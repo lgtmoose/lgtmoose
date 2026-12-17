@@ -25,7 +25,8 @@ export const COMMANDS = {
   settings: "Runtime settings, changed without a redeploy: list, get, set, unset",
   learnings: "Learn from a repository's review history: bootstrap --repo owner/name",
   migrate: "Move people's Claude tokens to the personal provider's name: person-secrets",
-  verify: "Verify runs' named environments, test or staging values only: env set, list, remove",
+  verify:
+    "Verify runs' named environments, test or staging values only: env set, list, remove, var set, var unset",
 } as const;
 
 export type Command = keyof typeof COMMANDS;
