@@ -71,6 +71,9 @@ importers:
       '@aws-sdk/client-service-quotas':
         specifier: ^3.1179.0
         version: 3.1179.0
+      '@aws-sdk/client-ssm':
+        specifier: ^3.1179.0
+        version: 3.1179.0
       '@aws-sdk/client-sts':
         specifier: ^3.1179.0
         version: 3.1179.0
