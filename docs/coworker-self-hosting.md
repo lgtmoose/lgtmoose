@@ -41,13 +41,16 @@ If you raise `caps.maxSeconds` above 150, raise `COWORKER_STOP_GRACE_PERIOD` in 
 The services read their secrets from files in `deploy/coworker/secrets`. The database password goes in two files: one for the coworker, one for Postgres to create the login with.
 
 ```sh
-mkdir -m 711 secrets
+umask 077
+mkdir secrets && chmod 711 secrets
 password=$(openssl rand -hex 24)
 printf '%s' "$password" > secrets/postgres-password
 printf '{"host":"postgres","port":5432,"username":"coworker","password":"%s"}' "$password" > secrets/coworker-db
 openssl rand -hex 32 > secrets/coworker-grant-key
 printf '{}' > secrets/coworker-chat
 ```
+
+`umask 077` makes each file readable by you alone from the moment it is written. It lasts until you close that shell.
 
 The grant key seals people's sign-ins to [custom sources](coworker-custom-sources.md). If it changes, everyone has to connect again.
 
@@ -90,7 +93,7 @@ The chat service now serves the Slack app's manifest. Until the chat secret hold
 ## 5. Create the Slack app
 
 1. Open `https://coworker.example.com/slack/manifest`, with your host name. It shows the coworker's manifest with your host's URLs in it.
-2. Follow [The coworker's Slack app](coworker-slack-app.md#create-the-app) from step 3. At its step 5, write the JSON to `secrets/coworker-chat` instead of the AWS secret, and keep the file's owner and mode from step 2.
+2. Follow [The coworker's Slack app](coworker-slack-app.md#create-the-app) from step 3. At its step 5, write the JSON to `secrets/coworker-chat` instead of the AWS secret. The file belongs to uid 10001 now, so write it through `sudo tee`, which keeps its owner and mode: run `sudo tee secrets/coworker-chat > /dev/null`, paste the JSON, then press Ctrl-D.
 3. Before its step 6, restart both services, so they read it: `docker compose restart chat worker`. Then check the worker's log with `docker compose logs worker`: it applies the database migrations, then says `the worker service is running`.
 
 The admin page is at `https://coworker.example.com/admin`, and people connect to custom sources at the links the coworker sends them. Both use the redirect URLs that the manifest already lists.
@@ -99,9 +102,9 @@ The admin page is at `https://coworker.example.com/admin`, and people connect to
 
 - **Upgrading:** pull the new release, then run `docker compose up -d --build`. The worker applies any new migrations when it starts.
 - **Stopping:** `docker compose stop`. The worker lets the turn under way finish and starts no other. A turn cut short anyway runs again once its lease runs out.
-- **Changing a secret or the config:** edit the file, then run `docker compose restart chat worker`. The services read both when they start.
+- **Changing a secret or the config:** write the new secret with `sudo tee`, as in step 5, or edit the config, then run `docker compose restart chat worker`. The services read both when they start. The database password is the exception: Postgres set it when it first created its data, and this guide doesn't cover changing it.
 - **Logs:** `docker compose logs chat worker`. The worker's metrics are lines in its log in CloudWatch's embedded metric format.
-- **Backups:** the Postgres data is in the `coworker_postgres` volume. Back it up with `docker compose exec postgres pg_dump -U coworker coworker > coworker.sql`, and keep the dump as carefully as the database. It holds what [What the coworker keeps](coworker-privacy.md) lists.
+- **Backups:** the Postgres data is in the `coworker_postgres` volume. Back it up outside the checkout, readable by you alone, for example `(umask 077; docker compose exec -T postgres pg_dump -U coworker coworker > ~/coworker-$(date +%F).sql)`. Keep the dump as carefully as the database: it holds what [What the coworker keeps](coworker-privacy.md) lists.
 
 ## What differs from AWS
 
