@@ -230,6 +230,52 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     expect((await data.collect("U0FAY", undefined)).pendingActions).toEqual([]);
   });
 
+  it("leaves a tombstone of each write it forgets, with no personal data (NIC-1902)", async () => {
+    const data = createPersonData(pool);
+    // One write in each state, held by the same Slack account under two person ids.
+    const writes: [string, string, string | null, string][] = [
+      ["pending", "now() + interval '1 hour'", null, "forgotten"],
+      ["pending", "now() - interval '1 minute'", null, "expired"],
+      ["approved", "now() + interval '1 hour'", null, "forgotten"],
+      ["denied", "now()", null, "denied"],
+      ["done", "now()", null, "done"],
+      ["failed", "now()", "source-failed", "failed"],
+      ["mystery", "now()", null, "failed"],
+    ];
+    for (const [state, expires, failure] of writes) {
+      await pool.query(
+        `insert into coworker_pending_actions (id, run_id, person_id, platform, workspace_id,
+           user_id, tool, args, args_key, summary, approvers, state, expires_at, failure)
+         values (gen_random_uuid(), gen_random_uuid(), $1, 'slack', 'T1', 'U0GIL',
+           'linear__save_issue', '{"title":"Gil secret"}', $2, '{"title":"Gil card"}',
+           '{p-gil}', $3, ${expires}, $4)`,
+        [state === "done" ? "p-gil-2" : "p-gil", `{"state":"${state}"}`, state, failure],
+      );
+    }
+    // A tombstone can't be traced to whose write it was, so this finds the new ones by id.
+    const earlier = (
+      await pool.query<{ id: string }>("select id from coworker_write_tombstones")
+    ).rows.map((row) => row.id);
+    await expect(data.forget("U0GIL", undefined)).resolves.toMatchObject({
+      pendingActionsDeleted: writes.length,
+    });
+    const { rows } = await pool.query<Record<string, unknown>>(
+      "select * from coworker_write_tombstones where not (id = any($1::uuid[]))",
+      [earlier],
+    );
+    expect(rows.map((row) => `${String(row.outcome)} ${String(row.failure)}`).sort()).toEqual(
+      writes
+        .map(([, , failure, outcome]) => `${outcome} ${outcome === "failed" ? failure : null}`)
+        .sort(),
+    );
+    // The tombstone keeps only these, so no person id, user id, card or argument survives.
+    expect(Object.keys(rows[0] ?? {}).sort()).toEqual(
+      ["expires_at", "failure", "held_at", "id", "outcome", "platform", "tool"].sort(),
+    );
+    expect(JSON.stringify(rows)).not.toMatch(/U0GIL|p-gil|Gil/);
+    expect((await data.collect("U0GIL", undefined)).pendingActions).toEqual([]);
+  });
+
   it("lists an admin's channel switches and pause, which forget leaves", async () => {
     const data = createPersonData(pool);
     await createChannelPauses(pool).turnOn("C-on", "U0ADMIN");
@@ -265,6 +311,8 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
   it("changes nothing when a forget fails partway", async () => {
     const data = createPersonData(pool);
     await seed("U0CAT", "cat@example.com");
+    const tombstones = "select count(*)::int as n from coworker_write_tombstones";
+    const { n: tombstonesBefore } = (await pool.query<{ n: number }>(tombstones)).rows[0]!;
     // A trigger makes the last statement, the people-list delete, fail.
     await pool.query(`
       create function coworker_test_refuse() returns trigger language plpgsql as
@@ -283,5 +331,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     expect(record.privacyNotice).not.toBeNull();
     expect(record.sourceSignIns).toHaveLength(2);
     expect(record.pendingActions).toHaveLength(1);
+    // Nor is a tombstone left for the write it didn't delete.
+    expect((await pool.query<{ n: number }>(tombstones)).rows[0]!.n).toBe(tombstonesBefore);
   });
 });

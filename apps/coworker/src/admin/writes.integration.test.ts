@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { createPersonData } from "../privacy/person-data.js";
 import { runMigrations } from "../queue/index.js";
 import { dropTestDatabase } from "../testing/database.js";
 import { readWriteRows, WRITES_ROW_LIMIT, type WriteRow } from "./writes.js";
@@ -45,7 +46,7 @@ describe.skipIf(adminUrl === undefined)("the Writes tab's reads (NIC-1901)", () 
   });
 
   beforeEach(async () => {
-    await pool.query("truncate coworker_pending_actions");
+    await pool.query("truncate coworker_pending_actions, coworker_write_tombstones");
   });
 
   afterAll(async () => {
@@ -174,5 +175,43 @@ describe.skipIf(adminUrl === undefined)("the Writes tab's reads (NIC-1901)", () 
     expect(rows).toHaveLength(WRITES_ROW_LIMIT);
     expect(truncated).toBe(true);
     expect(rows[0]?.heldAt).toEqual(at(-1));
+  });
+
+  it("shows a forgotten person's writes from their tombstones, by source but never by person (NIC-1902)", async () => {
+    await held({ state: "failed", createdAt: at(-2), userId: "U0GIL", failure: "source-failed" });
+    await held({
+      state: "pending",
+      createdAt: at(-4),
+      userId: "U0GIL",
+      tool: "github__create_issue",
+    });
+    const ana = await held({ state: "done", createdAt: at(-3) });
+    // Forget runs now, so the pending write it deletes hadn't ended.
+    await createPersonData(pool).forget("U0GIL", undefined);
+
+    const { rows } = await readWriteRows(pool, WEEK_AGO, NOW, {});
+    expect(rows.map((row) => [row.askerId, row.outcome, row.failure, row.tool])).toEqual([
+      [null, "failed", "source-failed", "linear__save_issue"],
+      ["U0ANA", "done", null, "linear__save_issue"],
+      [null, "forgotten", null, "github__create_issue"],
+    ]);
+    expect(rows[0]).toMatchObject({
+      platform: "slack",
+      source: "linear",
+      title: "",
+      decidedBy: null,
+      decidedAt: null,
+      finishedAt: null,
+      heldAt: at(-2),
+    });
+    expect(JSON.stringify(rows)).not.toContain("an argument");
+    const byGithub = await readWriteRows(pool, WEEK_AGO, NOW, { source: "github" });
+    expect(byGithub.rows.map((row) => row.outcome)).toEqual(["forgotten"]);
+    const byPerson = await readWriteRows(pool, WEEK_AGO, NOW, { person: "U0GIL" });
+    expect(byPerson.rows).toEqual([]);
+    const byAna = await readWriteRows(pool, WEEK_AGO, NOW, { person: "U0ANA" });
+    expect(byAna.rows.map((row) => row.id)).toEqual([ana]);
+    // Older than the tab's week, a tombstone isn't read.
+    expect((await readWriteRows(pool, at(-1), NOW, {})).rows).toEqual([]);
   });
 });

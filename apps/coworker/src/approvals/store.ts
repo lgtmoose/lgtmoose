@@ -155,8 +155,21 @@ export interface PrunePendingOptions {
  * prune passes `coworker.auditRetentionDays`, so an action is kept as long as the audit row of the
  * call that held it. Safe to run while the gateway holds calls.
  */
-export async function prunePendingActions(
+export function prunePendingActions(pool: pg.Pool, options: PrunePendingOptions): Promise<number> {
+  return pruneByExpiry(pool, "coworker_pending_actions", options);
+}
+
+/**
+ * Deletes the tombstones of forgotten people's writes (NIC-1902) on the writes' own schedule: once
+ * the write's `expires_at` is more than `retentionDays` ago, as `prunePendingActions` does.
+ */
+export function pruneWriteTombstones(pool: pg.Pool, options: PrunePendingOptions): Promise<number> {
+  return pruneByExpiry(pool, "coworker_write_tombstones", options);
+}
+
+async function pruneByExpiry(
   pool: pg.Pool,
+  table: "coworker_pending_actions" | "coworker_write_tombstones",
   options: PrunePendingOptions,
 ): Promise<number> {
   const { now, retentionDays } = options;
@@ -174,8 +187,8 @@ export async function prunePendingActions(
     const deleted =
       (
         await pool.query(
-          `delete from coworker_pending_actions where id in
-             (select id from coworker_pending_actions where expires_at < $1 limit $2)`,
+          `delete from ${table} where id in
+             (select id from ${table} where expires_at < $1 limit $2)`,
           [cutoff, batchSize],
         )
       ).rowCount ?? 0;

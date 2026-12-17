@@ -367,7 +367,9 @@ export function forgetText(
       : []),
     // Only deploys with writes hold any, so the line is left out when none went (NIC-1890).
     ...(result.pendingActionsDeleted > 0
-      ? [`• deleted ${plural(result.pendingActionsDeleted, "write")} held for their approval.`]
+      ? [
+          `• deleted ${plural(result.pendingActionsDeleted, "write")} held for their approval, keeping only when each was held, its tool and how it ended.`,
+        ]
       : []),
     byIdAlone
       ? "If this id turned me on in channels, paused me or turned writes off, those records still name it."

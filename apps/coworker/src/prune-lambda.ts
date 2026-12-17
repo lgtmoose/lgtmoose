@@ -1,6 +1,6 @@
 import { coworkerSchema } from "@lgtmoose/config";
 
-import { prunePendingActions } from "./approvals/index.js";
+import { prunePendingActions, pruneWriteTombstones } from "./approvals/index.js";
 import { awsDeps, openDatabase, readRequiredSecret, type DeployedDeps } from "./deployed.js";
 import { pruneGatewayRecords, type PruneResult } from "./gateway/index.js";
 import { forgetOldSpendAskers } from "./model/index.js";
@@ -19,13 +19,19 @@ export interface PruneDeps extends DeployedDeps {
  * jobs and old dedupe keys (`pruneTurnQueue`), then blanks the asker on spend rows older than
  * `SPEND_ASKER_MONTHS` months (`forgetOldSpendAskers`, NIC-1696), then deletes held writes whose
  * `expires_at` is more than `coworker.auditRetentionDays` ago, as long as the audit row of the
- * call that held each is kept (`prunePendingActions`, NIC-1890). It runs on a schedule; a failure throws,
+ * call that held each is kept (`prunePendingActions`, NIC-1890), and the tombstones forget left of
+ * such writes on the same schedule (`pruneWriteTombstones`, NIC-1902). It runs on a schedule; a failure throws,
  * so Lambda retries the run and its error metric counts it, and tomorrow's run deletes what this
  * one left. Each run opens and closes its own pool.
  */
 export function createPruneHandler(deps: PruneDeps) {
   return async (): Promise<
-    PruneResult & { turnQueue: TurnQueuePruneResult; spendAskers: number; pendingActions: number }
+    PruneResult & {
+      turnQueue: TurnQueuePruneResult;
+      spendAskers: number;
+      pendingActions: number;
+      writeTombstones: number;
+    }
   > => {
     const env = deps.env;
     const databaseArn = env.COWORKER_DATABASE_SECRET_ARN;
@@ -53,7 +59,11 @@ export function createPruneHandler(deps: PruneDeps) {
         now,
         retentionDays: auditRetentionDays,
       });
-      const result = { ...gateway, turnQueue, spendAskers, pendingActions };
+      const writeTombstones = await pruneWriteTombstones(pool, {
+        now,
+        retentionDays: auditRetentionDays,
+      });
+      const result = { ...gateway, turnQueue, spendAskers, pendingActions, writeTombstones };
       console.log("coworker: pruned old records", result);
       return result;
     } finally {

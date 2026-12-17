@@ -63,3 +63,30 @@ export const pendingActions = pgTable(
       .where(sql`${table.state} = 'approved'`),
   ],
 );
+
+/**
+ * What `/coworker forget` keeps of each held write it deletes (NIC-1902), so the admin page's
+ * Writes tab still shows that the write happened: when it was held, the tool and how it ended. It
+ * keeps no arguments, card, run, person id, workspace or chat user id, and a fresh id, not the
+ * write's. The daily prune deletes it on the write's own schedule, by `expires_at`.
+ */
+export const writeTombstones = pgTable(
+  "coworker_write_tombstones",
+  {
+    id: uuid().primaryKey(),
+    /** The asker's chat platform, `slack` or `teams`. */
+    platform: text().notNull(),
+    tool: text().notNull(),
+    heldAt: timestamp({ ...tz, precision: 3 }).notNull(),
+    /** When the write's approval would have expired, for the prune. */
+    expiresAt: timestamp({ ...tz, precision: 3 }).notNull(),
+    /** How it ended when it was forgotten: a `WriteOutcome`, `forgotten` when it hadn't ended. */
+    outcome: text().notNull(),
+    /** One of `ACTION_FAILURES`, when `failed`. */
+    failure: text(),
+  },
+  (table) => [
+    index("coworker_write_tombstones_held_at").on(table.heldAt),
+    index("coworker_write_tombstones_expires_at").on(table.expiresAt),
+  ],
+);

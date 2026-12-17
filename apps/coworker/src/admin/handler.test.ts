@@ -591,6 +591,36 @@ describe("handleAdmin", () => {
       expect(lines).toHaveLength(3);
     });
 
+    it("shows a forgotten person's write as theirs, on the page and in the CSV (NIC-1902)", async () => {
+      const row: WriteRow = {
+        id: "00000000-0000-4000-8000-0000000000aa",
+        heldAt: NOW,
+        platform: "slack",
+        askerId: null,
+        tool: "linear__save_issue",
+        source: "linear",
+        title: "",
+        outcome: "forgotten",
+        failure: null,
+        decidedBy: null,
+        decidedAt: null,
+        finishedAt: null,
+      };
+      const w = writes({ read: vi.fn(async () => ({ rows: [row], truncated: false })) });
+      const page = await handleAdmin(tab(session("U0ADMIN")), deps({ writes: w }));
+      expect(page.body).toContain("<td><em>a forgotten person</em></td>");
+      expect(page.body).toContain(
+        "<code>forgotten</code>: the asker was forgotten before it ended",
+      );
+      const csv = await handleAdmin(
+        tab(session("U0ADMIN"), "tab=writes&format=csv"),
+        deps({ writes: w }),
+      );
+      expect(csv.body.split("\r\n")[1]).toBe(
+        `${NOW.toISOString()},${row.id},slack,a forgotten person,linear__save_issue,linear,,forgotten,,,,`,
+      );
+    });
+
     it("links the tabs to it", async () => {
       const usage = await handleAdmin(
         request("GET", ADMIN_ROUTES.page, session("U0ADMIN")),

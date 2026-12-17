@@ -5,7 +5,8 @@ import type { WritesOff } from "../pause/index.js";
 /**
  * What the admin page's Writes tab shows (NIC-1901): each write the gateway held in the last
  * `WRITES_TAB_DAYS` days, who asked, who decided and how it ended, and whether writes are off. It
- * reads `coworker_pending_actions` and selects the card's title, never the call's arguments.
+ * reads `coworker_pending_actions` and selects the card's title, never the call's arguments, and
+ * the tombstones `/coworker forget` leaves of a forgotten person's writes (NIC-1902).
  */
 
 /** How many days back the tab reads. */
@@ -26,20 +27,31 @@ const SLACK_USER_ID = /^[UW][A-Z0-9]{2,}$/;
  * - `running`: a worker took it to run, and hasn't recorded how it ended.
  * - `done`: it ran, and the source answered.
  * - `failed`: it didn't run, or the source failed; `failure` says why.
+ * - `forgotten`: the asker was forgotten before it ended. Forgetting deleted it, so it never ran,
+ *   unless a worker had already taken it.
  */
 export type WriteOutcome =
-  "pending" | "expired" | "denied" | "approved" | "running" | "done" | "failed";
+  "pending" | "expired" | "denied" | "approved" | "running" | "done" | "failed" | "forgotten";
+
+/** The outcomes a tombstone can hold, as `/coworker forget` writes them. */
+const TOMBSTONE_OUTCOMES: ReadonlySet<string> = new Set<WriteOutcome>([
+  "expired",
+  "denied",
+  "done",
+  "failed",
+  "forgotten",
+]);
 
 export interface WriteRow {
   readonly id: string;
   readonly heldAt: Date;
-  /** The asker's chat platform and user id. */
+  /** The asker's chat platform and user id; the id is null for a forgotten person's write. */
   readonly platform: string;
-  readonly askerId: string;
+  readonly askerId: string | null;
   /** The tool's gateway name, `<source>__<tool>`, and its source. */
   readonly tool: string;
   readonly source: string;
-  /** The card's title. The model's text: show it as plain text. */
+  /** The card's title, empty for a forgotten person's write. The model's text: show it as plain text. */
   readonly title: string;
   readonly outcome: WriteOutcome;
   /** One of `ACTION_FAILURES`, when `failed`. */
@@ -93,9 +105,9 @@ export function writesFilter(
 
 interface WriteDbRow {
   id: string;
-  person_id: string;
+  person_id: string | null;
   platform: string;
-  user_id: string;
+  user_id: string | null;
   tool: string;
   title: string | null;
   state: string;
@@ -106,11 +118,14 @@ interface WriteDbRow {
   claimed_at: Date | null;
   finished_at: Date | null;
   failure: string | null;
+  /** A tombstone, whose `state` is the outcome forget recorded. */
+  forgotten: boolean;
 }
 
 /**
- * The writes held since `since`, newest first, at most `WRITES_ROW_LIMIT`. `person` matches the
- * Slack user who asked; `source` the start of the tool's name.
+ * The writes held since `since`, newest first, at most `WRITES_ROW_LIMIT`, with the tombstones of
+ * forgotten people's writes. `person` matches the Slack user who asked, so it leaves tombstones
+ * out; `source` matches the start of the tool's name.
  */
 export async function readWriteRows(
   pool: pg.Pool,
@@ -119,14 +134,22 @@ export async function readWriteRows(
   filter: WritesFilter,
 ): Promise<{ readonly rows: readonly WriteRow[]; readonly truncated: boolean }> {
   const { rows } = await pool.query<WriteDbRow>(
-    `select id, person_id, platform, user_id, tool, summary->>'title' as title, state, created_at,
-            expires_at, decided_by, decided_at, claimed_at, finished_at, failure
+    `select id::text as id, person_id, platform, user_id, tool, summary->>'title' as title, state,
+            created_at, expires_at, decided_by, decided_at, claimed_at, finished_at, failure,
+            false as forgotten
        from coworker_pending_actions
        where created_at >= $1
          and ($2::text is null or (platform = 'slack' and user_id = $2))
          and ($3::text is null or split_part(tool, '__', 1) = $3)
-       order by created_at desc, id desc
-       limit $4`,
+     union all
+     select id::text, null, platform, null, tool, null, outcome, held_at, expires_at, null, null,
+            null, null, failure, true
+       from coworker_write_tombstones
+       where held_at >= $1
+         and $2::text is null
+         and ($3::text is null or split_part(tool, '__', 1) = $3)
+     order by created_at desc, id desc
+     limit $4`,
     [since, filter.person ?? null, filter.source ?? null, WRITES_ROW_LIMIT + 1],
   );
   const truncated = rows.length > WRITES_ROW_LIMIT;
@@ -159,6 +182,10 @@ function deciderOf(row: WriteDbRow): string | null {
 
 /** A pending write past its expiry is expired, as the approvals read it, whatever its row says. */
 function outcomeOf(row: WriteDbRow, now: Date): WriteOutcome {
+  if (row.forgotten) {
+    // An outcome this version doesn't know shows as failed, so it never reads as harmless.
+    return TOMBSTONE_OUTCOMES.has(row.state) ? (row.state as WriteOutcome) : "failed";
+  }
   switch (row.state) {
     case "pending":
       return row.expires_at.getTime() <= now.getTime() ? "expired" : "pending";
