@@ -17,7 +17,8 @@ const tz = { withTimezone: true } as const;
  * `argsKey` is the arguments' canonical JSON (`canonicalJson`): a call repeated in a run with
  * equal arguments finds the row already held, by the unique index on its md5, so a long argument
  * never outgrows an index entry. The md5 only finds the row: the store then compares `argsKey`
- * itself, and two keys that collide fail the call rather than share an action.
+ * itself, and two keys that collide fail the call rather than share an action. An undo (NIC-1911)
+ * is a row too, approved when it is stored, and `undoOf` names the write it undoes.
  */
 export const pendingActions = pgTable(
   "coworker_pending_actions",
@@ -48,14 +49,22 @@ export const pendingActions = pgTable(
     finishedAt: timestamp({ ...tz, precision: 3 }),
     /** Why it failed, one of `ACTION_FAILURES`; null unless `failed`. Never text from a source. */
     failure: text(),
+    /**
+     * For an undo (NIC-1911), the done write it undoes; null for a write the gateway held. A write
+     * has at most one undo.
+     */
+    undoOf: uuid(),
   },
   // The daily prune deletes rows by `expires_at` (`prunePendingActions`).
   (table) => [
-    uniqueIndex("coworker_pending_actions_call").on(
-      table.runId,
-      table.tool,
-      sql`md5(${table.argsKey})`,
-    ),
+    // Only held calls: an undo shares its write's run and arguments, and may name a tool the run
+    // also held with them.
+    uniqueIndex("coworker_pending_actions_call")
+      .on(table.runId, table.tool, sql`md5(${table.argsKey})`)
+      .where(sql`${table.undoOf} is null`),
+    uniqueIndex("coworker_pending_actions_undo_of")
+      .on(table.undoOf)
+      .where(sql`${table.undoOf} is not null`),
     index("coworker_pending_actions_expires_at").on(table.expiresAt),
     // Runners look only at approved actions, to claim one or to fail one a crash left (NIC-1897).
     index("coworker_pending_actions_approved")

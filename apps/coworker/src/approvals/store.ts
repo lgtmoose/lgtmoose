@@ -107,7 +107,7 @@ export function createPendingActionStore(pool: pg.Pool): PendingActionStore {
       if (row === undefined) {
         const held = await pool.query<ActionRow>(
           `select ${ACTION_COLUMNS} from coworker_pending_actions
-           where run_id = $1 and tool = $2 and args_key = $3`,
+           where run_id = $1 and tool = $2 and args_key = $3 and undo_of is null`,
           [request.runId, request.tool, argsKey],
         );
         row = held.rows[0];

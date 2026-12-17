@@ -47,3 +47,10 @@ export {
   type PendingActionStore,
   type PrunePendingOptions,
 } from "./store.js";
+export {
+  createActionUndos,
+  undoSummary,
+  type ActionUndos,
+  type UndoRequest,
+  type UndoResult,
+} from "./undo.js";

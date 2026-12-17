@@ -1,0 +1,281 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import type { ChatAccount, PendingAction, Principal } from "../contracts/index.js";
+import { runMigrations } from "../queue/index.js";
+import { dropTestDatabase } from "../testing/database.js";
+import { createActionDecisions } from "./decide.js";
+import { createActionRuns, type ActionOutcome } from "./runs.js";
+import { createPendingActionStore } from "./store.js";
+import { summarizeCall } from "./summary.js";
+import { createActionUndos, undoSummary, type UndoRequest } from "./undo.js";
+
+/** Undoing a done write against a real Postgres (NIC-1911). */
+const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
+if (adminUrl === undefined && process.env.CI === "true") {
+  throw new Error("LGTMOOSE_TEST_DATABASE_URL must be set in CI");
+}
+
+const ana: Principal = {
+  personId: "p-ana",
+  chat: { platform: "slack", workspaceId: "T1", userId: "U0ANA" },
+};
+const NOW = new Date("2030-01-02T03:04:05.678Z");
+const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+const WRITE = "linear__add_label";
+const UNDO = "linear__remove_label";
+
+describe.skipIf(adminUrl === undefined)("undoing a done write on Postgres (NIC-1911)", () => {
+  const database = `coworker_test_${randomBytes(4).toString("hex")}`;
+  let pool: pg.Pool;
+
+  beforeAll(async () => {
+    const admin = new pg.Client({ connectionString: adminUrl });
+    await admin.connect();
+    await admin.query(`create database ${database}`);
+    await admin.end();
+    const url = new URL(adminUrl ?? "");
+    url.pathname = `/${database}`;
+    await runMigrations({ connectionString: url.toString() });
+    pool = new pg.Pool({ connectionString: url.toString(), max: 10 });
+  });
+
+  beforeEach(async () => {
+    await pool.query("truncate coworker_pending_actions");
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+    await dropTestDatabase(adminUrl ?? "", database);
+  });
+
+  /**
+   * Holds a call of `tool` in `runId`, approves it, claims it and records `outcome` at NOW, as a
+   * worker would. Pass "approved" to leave it approved and unclaimed.
+   */
+  async function ran(
+    outcome: ActionOutcome | "approved" = { state: "done" },
+    options: { tool?: string; runId?: string } = {},
+  ): Promise<PendingAction> {
+    const tool = options.tool ?? WRITE;
+    const args = { issue: "ENG-1", label: "bug" };
+    const { action } = await createPendingActionStore(pool).hold({
+      runId: options.runId ?? randomUUID(),
+      principal: ana,
+      tool,
+      args,
+      summary: summarizeCall(tool, args),
+      approvers: ["p-ana"],
+      createdAt: at(-5),
+      expiresAt: at(55),
+    });
+    const decided = await createActionDecisions(pool).decide({
+      actionId: action.id,
+      revision: 1,
+      decision: "approved",
+      by: ana.chat,
+      now: at(-2),
+    });
+    if (decided.kind !== "decided") throw new Error(decided.kind);
+    if (outcome === "approved") return decided.action;
+    const runs = createActionRuns(pool);
+    const claimed = await runs.claim(at(-1));
+    if (claimed?.id !== action.id) throw new Error("not claimed");
+    await runs.finish(action.id, outcome, NOW);
+    return { ...claimed, state: outcome.state };
+  }
+
+  function undo(write: PendingAction, overrides: Partial<UndoRequest> = {}) {
+    return createActionUndos(pool).undo({
+      actionId: write.id,
+      by: ana.chat,
+      undoTool: (tool) => (tool === WRITE ? UNDO : undefined),
+      undoMinutes: 10,
+      now: at(3),
+      ...overrides,
+    });
+  }
+
+  it("stores the undo, approved by the asker, with the write's run and arguments", async () => {
+    const write = await ran();
+
+    const result = await undo(write);
+
+    expect(result.kind).toBe("held");
+    if (result.kind !== "held") return;
+    expect(result.undo).toMatchObject({
+      runId: write.runId,
+      principal: ana,
+      tool: UNDO,
+      args: write.args,
+      summary: undoSummary(write.summary),
+      revision: 1,
+      approvers: ["p-ana"],
+      state: "approved",
+      decidedBy: "p-ana",
+      decidedAt: at(3).toISOString(),
+    });
+    expect(result.undo.id).not.toBe(write.id);
+    const { rows } = await pool.query<{ undo_of: string; args_key: string }>(
+      "select undo_of, args_key from coworker_pending_actions where id = $1",
+      [result.undo.id],
+    );
+    expect(rows[0]?.undo_of).toBe(write.id);
+    expect(rows[0]?.args_key).toBe(JSON.stringify({ issue: "ENG-1", label: "bug" }));
+  });
+
+  it("is run by the next worker's claim, as any approved write", async () => {
+    const write = await ran();
+    const result = await undo(write);
+    if (result.kind !== "held") throw new Error(result.kind);
+
+    const claimed = await createActionRuns(pool).claim(at(4));
+
+    expect(claimed?.id).toBe(result.undo.id);
+    expect(claimed?.tool).toBe(UNDO);
+  });
+
+  it("stores one undo for a write: a second click, or two racing, get the first", async () => {
+    const write = await ran();
+
+    const [one, two] = await Promise.all([undo(write), undo(write)]);
+    const three = await undo(write, { now: at(4) });
+
+    const kinds = [one.kind, two.kind].sort();
+    expect(kinds).toEqual(["already-held", "held"]);
+    const id = undoId(one, two);
+    expect(three).toMatchObject({ kind: "already-held", undo: { id } });
+    const { rows } = await pool.query<{ count: string }>(
+      "select count(*) from coworker_pending_actions where undo_of = $1",
+      [write.id],
+    );
+    expect(rows[0]?.count).toBe("1");
+  });
+
+  it("refuses a click by anyone but the asker", async () => {
+    const write = await ran();
+    const others: ChatAccount[] = [
+      { ...ana.chat, userId: "U0BEN" },
+      { ...ana.chat, workspaceId: "T2" },
+      { ...ana.chat, platform: "teams" },
+    ];
+
+    for (const by of others) {
+      expect(await undo(write, { by })).toEqual({ kind: "not-asker" });
+    }
+    await expectNoUndo(write);
+  });
+
+  it("refuses a write that didn't run, or failed", async () => {
+    const approved = await ran("approved");
+    expect(await undo(approved)).toMatchObject({ kind: "not-undoable" });
+    await pool.query("truncate coworker_pending_actions");
+
+    const failed = await ran({ state: "failed", failure: "source-failed" });
+    expect(await undo(failed)).toMatchObject({ kind: "not-undoable" });
+    await expectNoUndo(failed);
+  });
+
+  it("refuses a write whose entry names no undo tool now", async () => {
+    const write = await ran();
+
+    expect(await undo(write, { undoTool: () => undefined })).toMatchObject({
+      kind: "not-undoable",
+      action: { id: write.id },
+    });
+    await expectNoUndo(write);
+  });
+
+  it("refuses to undo an undo", async () => {
+    const write = await ran();
+    const held = await undo(write);
+    if (held.kind !== "held") throw new Error(held.kind);
+    const runs = createActionRuns(pool);
+    await runs.claim(at(4));
+    await runs.finish(held.undo.id, { state: "done" }, at(5));
+
+    const again = await undo(held.undo, {
+      undoTool: (tool) => (tool === UNDO ? WRITE : undefined),
+      now: at(6),
+    });
+
+    expect(again).toMatchObject({ kind: "not-undoable" });
+    await expectNoUndo(held.undo);
+  });
+
+  it("refuses a write that finished undoMinutes ago or longer", async () => {
+    const write = await ran();
+
+    expect(await undo(write, { now: at(10) })).toMatchObject({ kind: "too-late" });
+    expect(await undo(write, { undoMinutes: 5, now: at(5) })).toMatchObject({ kind: "too-late" });
+    await expectNoUndo(write);
+    expect((await undo(write, { undoMinutes: 5, now: new Date(at(5).getTime() - 1) })).kind).toBe(
+      "held",
+    );
+  });
+
+  it("answers not-found for an unknown or malformed id", async () => {
+    const write = await ran();
+
+    expect(await undo({ ...write, id: randomUUID() })).toEqual({ kind: "not-found" });
+    expect(await undo({ ...write, id: "not-a-uuid" })).toEqual({ kind: "not-found" });
+  });
+
+  it("refuses an undoMinutes the config wouldn't allow, and a bad now", async () => {
+    const write = await ran();
+
+    for (const undoMinutes of [0, 61, 1.5, Number.NaN]) {
+      await expect(undo(write, { undoMinutes })).rejects.toThrow(RangeError);
+    }
+    await expect(undo(write, { now: new Date(Number.NaN) })).rejects.toThrow(RangeError);
+    await expectNoUndo(write);
+  });
+
+  it("stores the undo even when the write's run also held a call of the undo tool", async () => {
+    const runId = randomUUID();
+    const write = await ran({ state: "done" }, { runId });
+    const args = { issue: "ENG-1", label: "bug" };
+    const store = createPendingActionStore(pool);
+    const heldUndoCall = await store.hold({
+      runId,
+      principal: ana,
+      tool: UNDO,
+      args,
+      summary: summarizeCall(UNDO, args),
+      approvers: ["p-ana"],
+      createdAt: at(-5),
+      expiresAt: at(55),
+    });
+
+    const result = await undo(write);
+
+    expect(result.kind).toBe("held");
+    // The run's own call is still the one a repeated hold finds.
+    const again = await store.hold({
+      runId,
+      principal: ana,
+      tool: UNDO,
+      args,
+      summary: summarizeCall(UNDO, args),
+      approvers: ["p-ana"],
+      createdAt: at(-5),
+      expiresAt: at(55),
+    });
+    expect(again).toEqual({ action: heldUndoCall.action, created: false });
+  });
+
+  async function expectNoUndo(write: PendingAction) {
+    const { rows } = await pool.query<{ count: string }>(
+      "select count(*) from coworker_pending_actions where undo_of = $1",
+      [write.id],
+    );
+    expect(rows[0]?.count).toBe("0");
+  }
+});
+
+/** The id of the undo the click that stored it got. */
+function undoId(...results: Awaited<ReturnType<ReturnType<typeof createActionUndos>["undo"]>>[]) {
+  for (const result of results) if (result.kind === "held") return result.undo.id;
+  return "";
+}
