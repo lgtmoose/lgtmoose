@@ -217,6 +217,44 @@ export function liveState(
   }
 }
 
+/** A turn job's row as `readLiveRows` selects it. */
+interface JobDbRow {
+  readonly id: string;
+  readonly state: string;
+  readonly attempts: number;
+  readonly drop_reason: string | null;
+  readonly interrupt_reason: string | null;
+  readonly workspace_id: string;
+  readonly channel_id: string;
+  readonly user_id: string;
+  readonly enqueued_at: Date;
+  readonly run_after: Date;
+  readonly lease_until: Date | null;
+}
+
+/** The job's ids, states and times, never the job as a whole. */
+const JOB_COLUMNS = `id::text, state, attempts, drop_reason, interrupt_reason,
+       job->>'workspaceId' as workspace_id, job->>'channelId' as channel_id,
+       job->>'userId' as user_id, enqueued_at, run_after, lease_until`;
+
+/**
+ * The open turns, then the others, each once, at most `LIVE_TURN_LIMIT` of them: the rows one read
+ * of the turns open now or queued since the start of the day would give.
+ */
+export function mergeJobRows<T extends { readonly id: string }>(
+  open: readonly T[],
+  since: readonly T[],
+): T[] {
+  const seen = new Set<string>();
+  const merged: T[] = [];
+  for (const row of [...open, ...since]) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    merged.push(row);
+  }
+  return merged.slice(0, LIVE_TURN_LIMIT);
+}
+
 /**
  * Reads the rows the Live tab shows. Every read is bounded: the turns open now or queued since
  * `since`, the spend and run records since the oldest of them, but no more than a day before
@@ -224,31 +262,26 @@ export function liveState(
  * the queue, never the job as a whole.
  */
 export async function readLiveRows(pool: pg.Pool, since: Date): Promise<LiveRows> {
-  const jobs = await pool.query<{
-    id: string;
-    state: string;
-    attempts: number;
-    drop_reason: string | null;
-    interrupt_reason: string | null;
-    workspace_id: string;
-    channel_id: string;
-    user_id: string;
-    enqueued_at: Date;
-    run_after: Date;
-    lease_until: Date | null;
-  }>(
-    `select id::text, state, attempts, drop_reason, interrupt_reason,
-       job->>'workspaceId' as workspace_id, job->>'channelId' as channel_id,
-       job->>'userId' as user_id, enqueued_at, run_after, lease_until
-     from coworker_turn_jobs
-     where kind = 'turn'
-       and (state in ('queued', 'running', 'interrupted') or enqueued_at >= $1)
-     order by state in ('queued', 'running', 'interrupted') desc,
-       case when state in ('queued', 'running', 'interrupted') then coworker_turn_jobs.id end asc,
-       coworker_turn_jobs.id desc
-     limit $2`,
-    [since, LIVE_TURN_LIMIT],
-  );
+  // Two reads, so each can use its index: the open turns match `coworker_turn_jobs_open`'s
+  // predicate exactly, and the finished ones read `coworker_turn_jobs_enqueued_at`. Together they
+  // are the turns open now or queued since `since`: open ones first, oldest first, then the rest,
+  // newest first. A turn that finished between the two reads can be in both; it is kept once.
+  const [openJobs, sinceJobs] = await Promise.all([
+    pool.query<JobDbRow>(
+      `select ${JOB_COLUMNS} from coworker_turn_jobs
+       where kind = 'turn' and state in ('queued', 'running', 'interrupted')
+       order by id asc limit $1`,
+      [LIVE_TURN_LIMIT],
+    ),
+    pool.query<JobDbRow>(
+      `select ${JOB_COLUMNS} from coworker_turn_jobs
+       where kind = 'turn' and enqueued_at >= $1
+         and state not in ('queued', 'running', 'interrupted')
+       order by id desc limit $2`,
+      [since, LIVE_TURN_LIMIT],
+    ),
+  ]);
+  const jobs = { rows: mergeJobRows(openJobs.rows, sinceJobs.rows) };
   const oldest = jobs.rows.reduce(
     (at, row) => Math.min(at, row.enqueued_at.getTime()),
     since.getTime(),

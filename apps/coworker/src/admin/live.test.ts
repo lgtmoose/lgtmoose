@@ -1,3 +1,4 @@
+import type pg from "pg";
 import { describe, expect, it } from "vitest";
 
 import { liveHtml } from "./live-page.js";
@@ -7,6 +8,8 @@ import {
   LIVE_CHANNEL_LIMIT,
   LIVE_FINISHED_SHOWN,
   LIVE_TURN_LIMIT,
+  mergeJobRows,
+  readLiveRows,
   startOfDay,
   UNOFFERED_TOOL,
   type JobRow,
@@ -375,5 +378,91 @@ describe("review round 1 fixes (NIC-1867)", () => {
     expect(assembleLive({ ...empty, channels: channels.slice(1) }, NOW, OPTIONS).truncated).toBe(
       false,
     );
+  });
+});
+
+describe("readLiveRows's turn reads (NIC-1886)", () => {
+  function dbJob(id: string, state: string, enqueuedAt: Date) {
+    return {
+      id,
+      state,
+      attempts: 1,
+      drop_reason: null,
+      interrupt_reason: null,
+      workspace_id: "T1",
+      channel_id: "C1",
+      user_id: "U1",
+      enqueued_at: enqueuedAt,
+      run_after: enqueuedAt,
+      lease_until: null,
+    };
+  }
+
+  /** A pool that answers the open turns read and the since read, and records every query. */
+  function fakePool(open: readonly object[], since: readonly object[]) {
+    const queries: { text: string; values: readonly unknown[] }[] = [];
+    const pool = {
+      query: async (text: string, values: readonly unknown[] = []) => {
+        queries.push({ text, values });
+        if (text.includes("from coworker_turn_jobs") && text.includes("enqueued_at >= $1")) {
+          return { rows: since };
+        }
+        if (text.includes("from coworker_turn_jobs")) return { rows: open };
+        return { rows: [] };
+      },
+    };
+    return { pool: pool as unknown as pg.Pool, queries };
+  }
+
+  const squash = (text: string) => text.replace(/\s+/g, " ");
+
+  it("reads open turns by the open index's own predicate, and the rest since the day began", async () => {
+    const { pool, queries } = fakePool([], []);
+    const since = startOfDay(NOW);
+    await readLiveRows(pool, since);
+    const jobReads = queries.filter((q) => q.text.includes("from coworker_turn_jobs"));
+    expect(jobReads).toHaveLength(2);
+    const [open, rest] = jobReads.map((q) => ({ ...q, text: squash(q.text) }));
+    // Matches `coworker_turn_jobs_open` exactly, with no `or` that would stop Postgres using it.
+    expect(open!.text).toContain(
+      "where kind = 'turn' and state in ('queued', 'running', 'interrupted') order by id asc",
+    );
+    expect(open!.text).not.toMatch(/\bor\b/);
+    expect(open!.values).toEqual([LIVE_TURN_LIMIT]);
+    expect(rest!.text).toContain(
+      "where kind = 'turn' and enqueued_at >= $1 and state not in ('queued', 'running', 'interrupted') order by id desc",
+    );
+    expect(rest!.values).toEqual([since, LIVE_TURN_LIMIT]);
+    // Neither read takes the job as a whole: only its ids, states and times.
+    for (const read of jobReads) expect(read.text).not.toMatch(/select[^;]*\bjob,/);
+  });
+
+  it("lists open turns oldest first, then the rest newest first, each once", async () => {
+    const { pool } = fakePool(
+      [dbJob("3", "queued", at("09:00:00")), dbJob("7", "running", at("11:00:00"))],
+      // 7 finished between the two reads, so it is in both.
+      [
+        dbJob("9", "done", at("11:30:00")),
+        dbJob("7", "done", at("11:00:00")),
+        dbJob("4", "failed", at("10:00:00")),
+      ],
+    );
+    const rows = await readLiveRows(pool, startOfDay(NOW));
+    expect(rows.jobs.map((j) => [j.id, j.state])).toEqual([
+      ["3", "queued"],
+      ["7", "running"],
+      ["9", "done"],
+      ["4", "failed"],
+    ]);
+  });
+
+  it("reads at most the turn limit, open turns first, so the tab still says it was cut off", () => {
+    const open = Array.from({ length: LIVE_TURN_LIMIT - 2 }, (_, i) => ({ id: `o${i}` }));
+    const since = Array.from({ length: 5 }, (_, i) => ({ id: `s${i}` }));
+    const merged = mergeJobRows(open, since);
+    expect(merged).toHaveLength(LIVE_TURN_LIMIT);
+    expect(merged.slice(-3).map((r) => r.id)).toEqual([`o${LIVE_TURN_LIMIT - 3}`, "s0", "s1"]);
+    expect(mergeJobRows([{ id: "1" }], [{ id: "2" }])).toEqual([{ id: "1" }, { id: "2" }]);
+    expect(mergeJobRows([], [{ id: "2" }, { id: "2" }])).toEqual([{ id: "2" }]);
   });
 });

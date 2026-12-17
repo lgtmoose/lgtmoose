@@ -1,6 +1,7 @@
 import {
   bigserial,
   doublePrecision,
+  index,
   integer,
   pgTable,
   primaryKey,
@@ -14,19 +15,24 @@ const tz = { withTimezone: true } as const;
  * What each turn costs (NIC-1491). A turn reserves its cap before it starts (`cost_usd` null) and
  * records what it cost when it ends. A reservation counts at its full amount until then.
  */
-export const spend = pgTable("coworker_spend", {
-  id: bigserial({ mode: "number" }).primaryKey(),
-  /** The calendar month in UTC, as `YYYY-MM`. The cap is per month. */
-  period: text().notNull(),
-  workspaceId: text().notNull(),
-  channelId: text().notNull(),
-  /** The Slack user whose message started the turn. Null on rows from before NIC-1633. */
-  userId: text(),
-  reservedUsd: doublePrecision().notNull(),
-  costUsd: doublePrecision(),
-  createdAt: timestamp(tz).defaultNow().notNull(),
-  settledAt: timestamp(tz),
-});
+export const spend = pgTable(
+  "coworker_spend",
+  {
+    id: bigserial({ mode: "number" }).primaryKey(),
+    /** The calendar month in UTC, as `YYYY-MM`. The cap is per month. */
+    period: text().notNull(),
+    workspaceId: text().notNull(),
+    channelId: text().notNull(),
+    /** The Slack user whose message started the turn. Null on rows from before NIC-1633. */
+    userId: text(),
+    reservedUsd: doublePrecision().notNull(),
+    costUsd: doublePrecision(),
+    createdAt: timestamp(tz).defaultNow().notNull(),
+    settledAt: timestamp(tz),
+  },
+  // The admin page's Live tab reads the spend rows since a time (`readLiveRows`).
+  (table) => [index("coworker_spend_created_at").on(table.createdAt)],
+);
 
 /** Each alert sent, so a month crosses each threshold once. */
 export const spendAlerts = pgTable(

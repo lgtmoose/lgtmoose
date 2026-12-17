@@ -19,8 +19,12 @@ export const runs = pgTable(
     expiresAt: timestamp({ ...tz, precision: 3 }).notNull(),
     createdAt: timestamp(tz).defaultNow().notNull(),
   },
-  // Pruning deletes expired runs (`pruneGatewayRecords`).
-  (table) => [index("coworker_runs_expires_at").on(table.expiresAt)],
+  // Pruning deletes expired runs (`pruneGatewayRecords`). The admin page's Live tab reads the runs
+  // created since a time (`readLiveRows`).
+  (table) => [
+    index("coworker_runs_expires_at").on(table.expiresAt),
+    index("coworker_runs_created_at").on(table.createdAt),
+  ],
 );
 
 /** Every tool call the gateway answered: argument names, never their values. */
