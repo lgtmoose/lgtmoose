@@ -157,7 +157,11 @@ When the coworker runs with docker compose ([Running the coworker with docker co
 
 Postgres set the password when it first created its data, so a new one is set in Postgres, then written into both secret files. Pause the coworker and stop the worker first, as in step 1 above.
 
-1. Make a password, and keep this shell open until step 3:
+1. Let sudo keep your password for the steps below, then make the new password, and keep this shell open until step 3:
+
+   ```bash
+   sudo -v
+   ```
 
    ```bash
    password=$(openssl rand -hex 24); echo "$password"
@@ -169,13 +173,13 @@ Postgres set the password when it first created its data, so a new one is set in
    docker compose exec postgres psql -U coworker -d coworker -c '\password coworker'
    ```
 
-3. Write it into both files, then forget it:
+3. Write it into both files, then forget it. This is one command: it forgets the password only once both files are written. If it stops with an error, the password is still on your screen; run `sudo -v` and this command again:
 
    ```bash
-   printf '%s' "$password" | sudo tee secrets/postgres-password > /dev/null
-   printf '{"host":"postgres","port":5432,"username":"coworker","password":"%s"}' "$password" | sudo tee secrets/coworker-db > /dev/null
-   unset password
-   clear
+   printf '%s' "$password" | sudo tee secrets/postgres-password > /dev/null &&
+     printf '{"host":"postgres","port":5432,"username":"coworker","password":"%s"}' "$password" |
+     sudo tee secrets/coworker-db > /dev/null &&
+     unset password && clear
    ```
 
 4. Start both services again with `docker compose restart chat worker`, and do the checks in step 5 above.
