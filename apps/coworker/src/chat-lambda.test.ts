@@ -554,7 +554,10 @@ describe("createChatHandler", () => {
     );
     expect(response).toMatchObject({ statusCode: 200 });
     expect(exports).toEqual([
-      { queueUrl: env.COWORKER_EXPORT_QUEUE_URL, body: JSON.stringify({ userId: "U0ADMIN" }) },
+      {
+        queueUrl: env.COWORKER_EXPORT_QUEUE_URL,
+        body: JSON.stringify({ userId: "U0ADMIN", period: "2027-01" }),
+      },
     ]);
     expect(wakes).toEqual([]);
   });
@@ -794,7 +797,10 @@ describe("createChatHandler", () => {
       const exported = await handle({ ...post, headers: { origin: "https://chat.example.com" } });
       expect(exported).toMatchObject({ statusCode: 303 });
       expect(exports).toEqual([
-        { queueUrl: "https://sqs.example/exports", body: JSON.stringify({ userId: "U0ADMIN" }) },
+        {
+          queueUrl: "https://sqs.example/exports",
+          body: JSON.stringify({ userId: "U0ADMIN", period: "2027-01" }),
+        },
       ]);
       expect(shown.headers).toMatchObject({ "content-type": "text/html; charset=utf-8" });
     });

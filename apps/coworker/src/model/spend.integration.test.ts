@@ -204,6 +204,17 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     expect(turns[0]?.createdAt).toBeInstanceOf(Date);
   });
 
+  it("lists the turns of the month asked for, not this one (NIC-1931)", async () => {
+    await pool.query(
+      `insert into coworker_spend (period, workspace_id, channel_id, reserved_usd, cost_usd)
+       values ('1999-12', 'T1', 'C-old', 3, 2)`,
+    );
+    await createSpendBudget(pool, { capUsd: 10 }).reserve(general, 1);
+    const { period, turns } = await createSpendBudget(pool, { capUsd: 10 }).turns("1999-12");
+    expect(period).toBe("1999-12");
+    expect(turns.map((turn) => turn.channelId)).toEqual(["C-old"]);
+  });
+
   it("lists no turns for a month that has none, and still names the month", async () => {
     const { period, turns } = await createSpendBudget(pool, { capUsd: 10 }).turns();
     expect(period).toMatch(/^\d{4}-\d{2}$/);
