@@ -6,7 +6,7 @@ describe("createSlackResponder (NIC-1891)", () => {
   function recorder(status = 200) {
     const sent: { url: string; body: unknown }[] = [];
     const fetch = (async (url: string, init: RequestInit) => {
-      sent.push({ url, body: JSON.parse(String(init.body)) });
+      sent.push({ url, body: JSON.parse(init.body as string) });
       return new Response("ok", { status });
     }) as unknown as typeof globalThis.fetch;
     return { sent, fetch };
