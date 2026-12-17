@@ -11,7 +11,7 @@ import type { VerifySecretStore, VerifySettingStore } from "./variable-store.js"
  * One verify environment's variables across the three places they can live (NIC-1910): the
  * environment's own secret (legacy), settings and secret variables. A name lives in one place
  * only: a put checks the others first. Two writers racing can still leave a name in two places;
- * a run then refuses the environment, naming the variable (apps/control's `readEnvironment`).
+ * a check at run time comes with runs reading the new kinds (a later change).
  */
 export interface VerifyVariableStores {
   environments: VerifyEnvStore;
@@ -73,13 +73,15 @@ export function checkVerifyVariable(
   if (!VERIFY_VARIABLE_NAME.test(name)) {
     return "A variable's name is letters, digits and underscores, not starting with a digit.";
   }
+  // Secrets Manager refuses an empty secret, and SSM Parameter Store an empty value.
+  if (value === "") return `A ${kind} can't be empty.`;
   const bytes = Buffer.byteLength(value);
   if (kind === "setting") {
     if (name.startsWith(VERIFY_LOGIN_PREFIX)) {
       return `A ${VERIFY_LOGIN_PREFIX} variable is a sign-in detail: store it as a secret.`;
     }
-    // SSM Parameter Store refuses an empty value.
-    if (value === "") return "A setting can't be empty.";
+    // SSM Parameter Store reads `{{ … }}` as a reference to another parameter, and refuses it.
+    if (/\{\{[\s\S]*\}\}/.test(value)) return "A setting can't hold `{{` followed by `}}`.";
     if (bytes > VERIFY_SETTING_MAX_BYTES) {
       return `A setting takes at most ${VERIFY_SETTING_MAX_BYTES / 1024} KB.`;
     }
@@ -99,8 +101,8 @@ const PLACE_NAMES: Record<VerifyVariablePlace, string> = {
  * Stores one variable as a setting or a secret, after `checkVerifyVariable`, and only when the
  * name isn't in another place in the environment and the environment stays within
  * `VERIFY_ENVIRONMENT_LIMITS.variables`. Replacing a variable in its own place is allowed. The
- * legacy secret's names are its tag's, which may not hold every name; a run still refuses a name
- * stored twice. A refusal never names the value.
+ * legacy secret's names are its tag's, which may not hold every name, so a name past the tag isn't
+ * seen here. A refusal never names the value.
  */
 export async function putVerifyVariable(
   stores: VerifyVariableStores,

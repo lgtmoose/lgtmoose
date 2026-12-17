@@ -16,7 +16,16 @@ const SECRET = "hunter2-db-password";
 describe("checkVerifyVariable", () => {
   it("refuses a bad name, a sign-in setting, an empty or long setting, and a long secret", () => {
     expect(checkVerifyVariable("setting", "API_URL", "https://qa.example.com")).toBeUndefined();
-    expect(checkVerifyVariable("secret", "VERIFY_LOGIN_EMAIL", "")).toBeUndefined();
+    expect(checkVerifyVariable("secret", "VERIFY_LOGIN_EMAIL", "a@b")).toBeUndefined();
+    expect(checkVerifyVariable("secret", "A", "")).toBe("A secret can't be empty.");
+    expect(checkVerifyVariable("setting", "A", "x {{ y")).toBeUndefined();
+    expect(checkVerifyVariable("setting", "A", "x }} {{ y")).toBeUndefined();
+    for (const nested of ["{{ssm:/other}}", "a {{\n b }} c"]) {
+      const refusal = checkVerifyVariable("setting", "A", nested);
+      expect(refusal).toBe("A setting can't hold `{{` followed by `}}`.");
+      expect(refusal).not.toContain("ssm:/other");
+    }
+    expect(checkVerifyVariable("secret", "A", "{{x}}")).toBeUndefined();
     expect(checkVerifyVariable("secret", "1A", "x")).toMatch(/letters, digits/);
     expect(checkVerifyVariable("setting", "VERIFY_LOGIN_EMAIL", "a@b")).toMatch(
       /store it as a secret/,
