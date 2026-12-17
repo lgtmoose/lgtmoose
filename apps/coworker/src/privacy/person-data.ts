@@ -33,6 +33,11 @@ export interface PersonRecord {
   readonly channelsTurnedOn: readonly { readonly channelId: string; readonly enabledAt: string }[];
   /** The kill switch, while they are the admin who paused it. */
   readonly pause: { readonly pausedAt: string } | null;
+  /**
+   * Writes they turned off as an admin (NIC-1900), while they stay off: every write (`source`
+   * null) or one source's.
+   */
+  readonly writesOff: readonly { readonly source: string | null; readonly offAt: string }[];
   /** When the privacy notice was claimed for them (NIC-1697). */
   readonly privacyNotice: { readonly claimedAt: string } | null;
   /**
@@ -87,8 +92,8 @@ export interface PersonData {
   /**
    * Deletes what `collect` finds, in one transaction: their people-list entry, their tool calls,
    * their privacy notice row, their sign-ins to custom sources and their held writes, and blanks
-   * the user id on their spend rows. Channel switches and
-   * the pause, which record an admin's action, stay.
+   * the user id on their spend rows. Channel switches, the pause and writes turned off, which
+   * record an admin's action, stay.
    */
   forget(userId: string, email: string | undefined): Promise<ForgetResult>;
 }
@@ -142,8 +147,9 @@ export function createPersonData(pool: pg.Pool): PersonData {
            where enabled_by = $1 and enabled_at is not null order by channel_id`,
           [userId],
         ),
-        pool.query<{ paused_at: Date }>(
-          "select paused_at from coworker_pauses where paused_by = $1 order by scope",
+        // The kill switch's `all` row and the writes-off switch's `writes` and `writes:<source>` rows.
+        pool.query<{ scope: string; paused_at: Date }>(
+          "select scope, paused_at from coworker_pauses where paused_by = $1 order by scope",
           [userId],
         ),
         pool.query<{ claimed_at: Date }>(
@@ -179,7 +185,16 @@ export function createPersonData(pool: pg.Pool): PersonData {
           [ids, userId],
         ),
       ]);
-      const paused = pause.rows[0];
+      const paused = pause.rows.find((row) => row.scope === "all");
+      const writesOff = pause.rows.flatMap((row): PersonRecord["writesOff"] => {
+        if (row.scope === "writes") return [{ source: null, offAt: row.paused_at.toISOString() }];
+        if (row.scope.startsWith("writes:")) {
+          return [
+            { source: row.scope.slice("writes:".length), offAt: row.paused_at.toISOString() },
+          ];
+        }
+        return [];
+      });
       const claimed = notice.rows[0];
       return {
         userId,
@@ -203,6 +218,7 @@ export function createPersonData(pool: pg.Pool): PersonData {
           enabledAt: row.enabled_at.toISOString(),
         })),
         pause: paused === undefined ? null : { pausedAt: paused.paused_at.toISOString() },
+        writesOff,
         privacyNotice:
           claimed === undefined ? null : { claimedAt: claimed.claimed_at.toISOString() },
         sourceSignIns: signIns.rows.map((row) => ({

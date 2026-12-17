@@ -3,7 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createPersonStore } from "../identity/index.js";
-import { createChannelPauses, createPauseSwitch } from "../pause/index.js";
+import { createChannelPauses, createPauseSwitch, createWritesSwitch } from "../pause/index.js";
 import { runMigrations } from "../queue/index.js";
 import { dropTestDatabase } from "../testing/database.js";
 import { createPersonData } from "./person-data.js";
@@ -157,6 +157,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       spend: [],
       channelsTurnedOn: [],
       pause: null,
+      writesOff: [],
       privacyNotice: null,
       sourceSignIns: [],
       pendingActions: [],
@@ -242,6 +243,23 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     const after = await data.collect("U0ADMIN", undefined);
     expect(after.channelsTurnedOn).toHaveLength(1);
     expect(after.pause).not.toBeNull();
+  });
+
+  it("lists writes an admin turned off apart from the kill switch, which forget leaves (NIC-1900)", async () => {
+    const data = createPersonData(pool);
+    const writes = createWritesSwitch(pool);
+    await writes.turnOff("U0WES");
+    await writes.turnOff("U0WES", "github");
+
+    const record = await data.collect("U0WES", undefined);
+    expect(record.pause).toBeNull();
+    expect(record.writesOff).toEqual([
+      { source: null, offAt: expect.any(String) },
+      { source: "github", offAt: expect.any(String) },
+    ]);
+
+    await data.forget("U0WES", undefined);
+    expect((await data.collect("U0WES", undefined)).writesOff).toHaveLength(2);
   });
 
   it("changes nothing when a forget fails partway", async () => {
