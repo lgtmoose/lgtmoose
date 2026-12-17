@@ -102,6 +102,9 @@ const customSourceSchema = z
 
 const coworkerSourceSchema = z.union([teamSourceSchema, customSourceSchema]);
 
+/** The most bytes `coworker.writes` may take as JSON, of the 4 KB a function's environment holds. */
+export const COWORKER_WRITES_MAX_BYTES = 1024;
+
 /** A tool's gateway name, as `allowedTools` and `writes` take it. */
 const gatewayToolName = z.string().regex(/^[a-z]+__[\w.-]{1,128}$/, "use `<source>__<tool>`");
 
@@ -203,7 +206,7 @@ export const coworkerSchema = z
     writes: coworkerWritesSchema
       .default({ allow: [], approvalMinutes: 60 })
       .describe(
-        'Tools that change something, and who may ask for each (NIC-1890). Each entry in `allow` is `{ tool: "<source>__<tool>", people: [Slack user ids] }`; list the tool in `allowedTools` too. Only those people are offered it, and a call of theirs is never sent to the source: the coworker holds it as a pending action, for the asker to approve, which expires after `approvalMinutes` (5 to 1440, 60 by default). Nothing runs a held write yet. The coworker will make the write with its bot account and a team token, which may write where the person can\'t, so list only people who may make that change themselves. Empty, the default, means writes are off.',
+        'Tools that change something, and who may ask for each (NIC-1890). Each entry in `allow` is `{ tool: "<source>__<tool>", people: [Slack user ids] }`; list the tool in `allowedTools` too. Only those people are offered it, and a call of theirs is never sent to the source: the coworker holds it as a pending action, for the asker to approve, which expires after `approvalMinutes` (5 to 1440, 60 by default). Nothing runs a held write yet. The coworker will make the write with its bot account and a team token, which may write where the person can\'t, so list only people who may make that change themselves. Empty, the default, means writes are off. As JSON, `writes` takes at most 1,024 bytes, since every coworker function gets the whole config in its environment.',
       ),
     linkHosts: z
       .array(hostname)
@@ -255,6 +258,16 @@ export const coworkerSchema = z
         code: "custom",
         path: ["caps", "maxCostUsd"],
         message: "a turn's cost cap must be no more than monthlyCapUsd",
+      });
+    }
+    // Every coworker function gets the whole config in one environment variable, and Lambda
+    // allows 4 KB for all of a function's environment, so `writes` takes at most a quarter of it.
+    const writesBytes = new TextEncoder().encode(JSON.stringify(coworker.writes)).length;
+    if (writesBytes > COWORKER_WRITES_MAX_BYTES) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["writes"],
+        message: `writes takes ${String(writesBytes)} bytes as JSON, past ${String(COWORKER_WRITES_MAX_BYTES)}: each coworker function gets the whole config in its environment, which Lambda holds to 4 KB`,
       });
     }
     const writeTools = coworker.writes.allow.map((entry) => entry.tool);

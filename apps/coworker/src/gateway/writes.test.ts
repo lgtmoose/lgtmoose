@@ -247,11 +247,8 @@ describe("holding a write at the gateway (NIC-1890)", () => {
         args: { title: "Fix login", team: "ENG" },
         summary: {
           title: "Run linear__save_issue",
-          rows: [
-            { label: "title", after: "Fix login" },
-            { label: "team", after: "ENG" },
-          ],
-          consequences: [RUNS_AS_BOT],
+          rows: [],
+          consequences: [RUNS_AS_BOT, "Sends title: Fix login", "Sends team: ENG"],
           destructive: true,
         },
         revision: 1,

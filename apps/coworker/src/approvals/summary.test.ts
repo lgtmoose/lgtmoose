@@ -9,35 +9,38 @@ import {
 } from "./summary.js";
 
 describe("the summary of a held write (NIC-1890)", () => {
-  it("has a title, a row per argument, the fixed consequence, and is destructive", () => {
+  it("has a title, no rows, the fixed consequence and a line per argument, and is destructive", () => {
     expect(
       summarizeCall("linear__save_issue", { title: "Fix login", priority: 2, labels: ["bug"] }),
     ).toEqual({
       title: "Run linear__save_issue",
-      rows: [
-        { label: "title", after: "Fix login" },
-        { label: "priority", after: "2" },
-        { label: "labels", after: '["bug"]' },
+      // No current values are read, so nothing is a row: a row without one reads as a new field.
+      rows: [],
+      consequences: [
+        RUNS_AS_BOT,
+        "Sends title: Fix login",
+        "Sends priority: 2",
+        'Sends labels: ["bug"]',
       ],
-      consequences: [RUNS_AS_BOT],
       destructive: true,
     });
   });
 
-  it("writes null and nested objects as JSON, and leaves before unset", () => {
-    const { rows } = summarizeCall("t__x", { a: null, b: { c: true } });
-    expect(rows).toEqual([
-      { label: "a", after: "null" },
-      { label: "b", after: '{"c":true}' },
+  it("writes null and nested objects as JSON", () => {
+    expect(summarizeCall("t__x", { a: null, b: { c: true } }).consequences).toEqual([
+      RUNS_AS_BOT,
+      "Sends a: null",
+      'Sends b: {"c":true}',
     ]);
-    expect(rows.every((row) => !("before" in row))).toBe(true);
   });
 
   it("cuts a long value or key, with a marker, without splitting a character", () => {
     const long = "😀".repeat(MAX_SUMMARY_CHARS + 10);
-    const { rows } = summarizeCall("t__x", { [long]: long });
     const expected = "😀".repeat(MAX_SUMMARY_CHARS) + CUT_MARKER;
-    expect(rows).toEqual([{ label: expected, after: expected }]);
+    expect(summarizeCall("t__x", { [long]: long }).consequences).toEqual([
+      RUNS_AS_BOT,
+      `Sends ${expected}: ${expected}`,
+    ]);
   });
 });
 

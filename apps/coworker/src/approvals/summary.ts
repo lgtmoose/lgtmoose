@@ -1,4 +1,4 @@
-import type { ActionSummary, ChangeRow } from "../contracts/index.js";
+import type { ActionSummary } from "../contracts/index.js";
 
 /** The most characters a summary keeps of one string; a longer one is cut and marked. */
 export const MAX_SUMMARY_CHARS = 500;
@@ -10,11 +10,12 @@ export const CUT_MARKER = "… (cut)";
 export const RUNS_AS_BOT = "Once approved, it runs as the coworker's bot account.";
 
 /**
- * The summary of a held write (NIC-1890), built from the stored call alone: "Run <tool>", one row
- * per top-level argument with its key as the label and its value as text (a string as it is, any
- * other value as JSON) after the write, and the fixed consequence that it runs as the coworker's
- * bot account. No row has a `before`: the server reads no current values yet. Every write counts as
- * destructive, because no contract carries the source's hint.
+ * The summary of a held write (NIC-1890), built from the stored call alone: "Run <tool>", no
+ * rows, and as consequences the fixed line that it runs as the coworker's bot account, then one
+ * line per top-level argument, "Sends <key>: <value>" (a string as it is, any other value as
+ * JSON). The arguments aren't rows: a row's `before` is the field's current value, which this
+ * version doesn't read, and a row without one would show an overwrite as a new field. Every
+ * write counts as destructive, because no contract carries the source's hint.
  *
  * The strings are the model's, so they are plain data: how a card shows them is NIC-1891's.
  */
@@ -24,11 +25,11 @@ export function summarizeCall(
 ): ActionSummary {
   return {
     title: `Run ${cut(tool)}`,
-    rows: Object.entries(args).map(([key, value]): ChangeRow => ({
-      label: cut(key),
-      after: cut(asText(value)),
-    })),
-    consequences: [RUNS_AS_BOT],
+    rows: [],
+    consequences: [
+      RUNS_AS_BOT,
+      ...Object.entries(args).map(([key, value]) => `Sends ${cut(key)}: ${cut(asText(value))}`),
+    ],
     destructive: true,
   };
 }

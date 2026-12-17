@@ -134,6 +134,11 @@ describe("coworkerSchema", () => {
       coworkerSchema.safeParse({ allowedTools, writes }).error?.issues.map((issue) => issue.path);
     expect(issues({ allow }, [])).toEqual([["writes", "allow", 0, "tool"]]);
     expect(issues({ allow: [...allow, ...allow] })).toEqual([["writes", "allow", 1, "tool"]]);
+    // Every function gets the config in its 4 KB environment, so `writes` is held to 1 KB.
+    const crowd = Array.from({ length: 80 }, (_, i) => `U${String(i).padStart(10, "0")}`);
+    expect(issues({ allow: [{ tool: "linear__save_issue", people: crowd }] })).toEqual([
+      ["writes"],
+    ]);
     expect(issues({ allow: [{ tool: "linear__save_issue", people: [] }] })).toHaveLength(1);
     expect(issues({ allow: [{ tool: "linear__save_issue", people: ["ana"] }] })).toHaveLength(1);
     for (const approvalMinutes of [4, 1441, 2.5]) {
