@@ -511,12 +511,24 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
               });
               await publishHome(homeCall, userId, view);
             },
+    // An approval wakes a worker, which runs the action (NIC-1899). If the wake-up can't be sent,
+    // the action runs when a worker next wakes for anything else; the decision stands either way.
     decideClick: async (click, responseUrl) => {
-      await handleApprovalClick(click, {
+      const result = await handleApprovalClick(click, {
         decisions,
         now: () => deps.now(),
         respond: (answer) => respond(responseUrl, answer),
       });
+      if (result.kind === "decided" && result.action.state === "approved") {
+        try {
+          await deps.sendWake(queueUrl);
+        } catch (error) {
+          console.error(
+            "coworker: couldn't wake a worker for an approved write",
+            error instanceof Error ? error.name : typeof error,
+          );
+        }
+      }
     },
     enqueue: async (job: TurnJob, eventId: string) => {
       await queue.enqueue(job, eventId);

@@ -26,6 +26,11 @@ export interface WakeDeps {
    * can't be read, the wake-up is sent anyway.
    */
   readonly startableTurns?: () => Promise<number>;
+  /**
+   * Runs the approved writes waiting to run (NIC-1899), once, before the turns. It fails left
+   * claims and tells their askers. When it throws, that is logged and the turns run anyway.
+   */
+  readonly actions?: () => Promise<void>;
 }
 
 /**
@@ -42,7 +47,8 @@ export interface WakeDeps {
 export type WakeResult = "done" | "again";
 
 /**
- * One worker wake-up (NIC-1419): drains the turn queue until a drain starts nothing, or until too
+ * One worker wake-up (NIC-1419): runs the approved writes waiting to run (`actions`, NIC-1899),
+ * then drains the turn queue until a drain starts nothing, or until too
  * little time is left for another drain, when it sends a fresh wake-up (`wakeAgain`) if a new
  * worker could start or recover a turn (`startableTurns`). Each finished turn may free its thread
  * or its workspace's cap for a turn that waited, so the worker looks again rather than wait for
@@ -58,6 +64,16 @@ export type WakeResult = "done" | "again";
  * nothing starts. Keep the visibility timeout longer than the worker's timeout plus the lease.
  */
 export async function wakeWorker(deps: WakeDeps): Promise<WakeResult> {
+  if (deps.actions !== undefined) {
+    try {
+      await deps.actions();
+    } catch (error) {
+      console.error(
+        "coworker: the worker couldn't run the approved writes",
+        error instanceof Error ? error.name : typeof error,
+      );
+    }
+  }
   let result: WakeResult = "done";
   let drained = false;
   for (;;) {

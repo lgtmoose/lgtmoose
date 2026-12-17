@@ -5,8 +5,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { PendingAction, Principal } from "../contracts/index.js";
 import { runMigrations } from "../queue/index.js";
 import { dropTestDatabase } from "../testing/database.js";
+import type { McpConnection } from "../gateway/index.js";
 import { createActionDecisions } from "./decide.js";
-import { CLAIM_TIMEOUT_MS, createActionRuns } from "./runs.js";
+import { runApprovedActions, type ApprovedActionsDeps } from "./drain.js";
+import { CLAIM_TIMEOUT_MS, createActionRuns, type ActionOutcome } from "./runs.js";
 import { createPendingActionStore } from "./store.js";
 import { summarizeCall } from "./summary.js";
 
@@ -169,7 +171,12 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
     expect((await runs.claim(at(5)))?.id).toBe(crashed.id);
     expect((await runs.claim(at(15)))?.id).toBe(running.id);
     const sweep = at(5 + CLAIM_TIMEOUT_MS / 60_000 + 1);
-    expect(await runs.failAbandoned(new Date(sweep.getTime() - CLAIM_TIMEOUT_MS), sweep)).toBe(1);
+    const abandoned = await runs.failAbandoned(new Date(sweep.getTime() - CLAIM_TIMEOUT_MS), sweep);
+    expect(abandoned.map((action) => [action.id, action.state])).toEqual([[crashed.id, "failed"]]);
+    // A second sweep finds nothing, so its asker is told once.
+    expect(await runs.failAbandoned(new Date(sweep.getTime() - CLAIM_TIMEOUT_MS), sweep)).toEqual(
+      [],
+    );
     expect(await stored(crashed.id)).toMatchObject({
       state: "failed",
       failure: "interrupted",
@@ -181,6 +188,67 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
     expect((await runs.claim(sweep))?.id).toBe(waiting.id);
     expect(await runs.claim(sweep)).toBeUndefined();
     expect(await runs.finish(crashed.id, { state: "done" }, sweep)).toBe(false);
+    expect(await stored(crashed.id)).toMatchObject({ state: "failed", failure: "interrupted" });
+  });
+  /** Two workers' runs of the approved actions, sharing one source that counts its calls. */
+  function workers(at: Date) {
+    const calls: string[] = [];
+    const told: [string, ActionOutcome][] = [];
+    const connection: McpConnection = {
+      listTools: async () => ({ tools: [] }),
+      callTool: async (_name, args) => {
+        calls.push(String(args.title));
+        return { content: [] };
+      },
+      close: async () => undefined,
+    };
+    const deps: ApprovedActionsDeps = {
+      runs: createActionRuns(pool),
+      runner: {
+        allow: [{ tool: "linear__save_issue", people: ["U0ANA"] }],
+        allowedTools: ["linear__save_issue"],
+        resolve: async (account) => ({ ok: true, principal: { personId: "p-ana", chat: account } }),
+        admitted: async () => true,
+        paused: async () => false,
+        writers: new Map([["linear", async () => connection]]),
+      },
+      tell: async (action, outcome) => {
+        told.push([action.id, outcome]);
+      },
+      now: () => at,
+      remainingMs: () => 10 * 60_000,
+    };
+    return { deps, calls, told };
+  }
+
+  it("runs each approved action once when two workers wake together (NIC-1899)", async () => {
+    const first = await held("first", "approved");
+    const second = await held("second", "approved", 2);
+    await held("waiting");
+    const { deps, calls, told } = workers(at(5));
+    const ran = await Promise.all([runApprovedActions(deps), runApprovedActions(deps)]);
+    expect(ran[0] + ran[1]).toBe(2);
+    expect(calls.sort()).toEqual(["first", "second"]);
+    expect(told.map(([id]) => id).sort()).toEqual([first.id, second.id].sort());
+    expect(await stored(first.id)).toMatchObject({ state: "done", failure: null });
+    // A later wake-up runs nothing again.
+    expect(await runApprovedActions(deps)).toBe(0);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("never runs an action whose worker crashed after claiming it, and tells its asker once (NIC-1899)", async () => {
+    const crashed = await held("crashed", "approved");
+    // A worker claims it, then stops before it sends the call.
+    expect((await createActionRuns(pool).claim(at(5)))?.id).toBe(crashed.id);
+    const soon = workers(at(6));
+    expect(await runApprovedActions(soon.deps)).toBe(0);
+    expect(soon.told).toEqual([]);
+    const late = workers(at(5 + CLAIM_TIMEOUT_MS / 60_000 + 1));
+    expect(await runApprovedActions(late.deps)).toBe(0);
+    expect(late.told).toEqual([[crashed.id, { state: "failed", failure: "interrupted" }]]);
+    expect(await runApprovedActions(late.deps)).toBe(0);
+    expect(late.told).toHaveLength(1);
+    expect([...soon.calls, ...late.calls]).toEqual([]);
     expect(await stored(crashed.id)).toMatchObject({ state: "failed", failure: "interrupted" });
   });
 });

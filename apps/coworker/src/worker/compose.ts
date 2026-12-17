@@ -3,6 +3,7 @@ import type pg from "pg";
 import type { AudienceSource } from "../audience/index.js";
 import { admit, refuseUnsupportedInstall } from "../chat/index.js";
 import {
+  createActionResultSender,
   createApprovalCardSender,
   createSlackCall,
   createSlackPoster,
@@ -23,11 +24,16 @@ import {
   EXCLUDED_TOOLS,
   personalSources,
   teamSources,
+  teamWriters,
   type PersonalSourceConfig,
   type TeamSourceConfig,
   type WriteAllowance,
 } from "../gateway/index.js";
-import { createPendingActionStore } from "../approvals/index.js";
+import {
+  createActionRuns,
+  createPendingActionStore,
+  runApprovedActions,
+} from "../approvals/index.js";
 import {
   createGrantStore,
   createSourceClientStore,
@@ -37,7 +43,12 @@ import {
   unconnectedSources,
   type RefusableGrantLookup,
 } from "../grants/index.js";
-import { createPersonStore, personFor, type IdentitySource } from "../identity/index.js";
+import {
+  createPersonStore,
+  personFor,
+  resolvePrincipal,
+  type IdentitySource,
+} from "../identity/index.js";
 import type { Pricing, TurnCaps } from "../loop/index.js";
 import {
   createClient,
@@ -137,6 +148,11 @@ export interface ComposedWorker {
    * (NIC-1680): due turns, and crashed turns whose lease has run out (`startable`).
    */
   readonly startableTurns: () => Promise<number>;
+  /**
+   * Runs the approved writes waiting to run, while `remainingMs` leaves time for one more
+   * (`runApprovedActions`, NIC-1899), and returns how many it ran.
+   */
+  readonly approvedActions: (remainingMs: () => number) => Promise<number>;
 }
 
 /**
@@ -310,6 +326,39 @@ export function composeWorker(
   };
 
   const now = overrides.now ?? Date.now;
+  // An approved write runs with the rules deployed now, on its source's write token, and its asker
+  // is told how it ended by DM (NIC-1899). The asker is checked as a turn's asker is: in the
+  // workspace the coworker is installed in, not a guest, and still the same person.
+  const actionRuns = createActionRuns(pool);
+  const writers = teamWriters(settings.sources);
+  const tell = createActionResultSender(call);
+  const approvedActions = (remainingMs: () => number) =>
+    runApprovedActions({
+      runs: actionRuns,
+      runner: {
+        allow: settings.writes.allow,
+        allowedTools: settings.allowedTools,
+        resolve: (account) => resolvePrincipal(identity, account),
+        admitted: async (account) => {
+          const [home, asker] = await Promise.all([
+            slackHome(users, settings.slack.botUserId),
+            slackAsker(users, account.userId),
+          ]);
+          return (
+            account.platform === home.platform &&
+            account.workspaceId === home.workspaceId &&
+            asker.account.workspaceId === home.workspaceId &&
+            !asker.guest
+          );
+        },
+        paused: async () => (await pause.state()) !== undefined,
+        writers,
+      },
+      tell,
+      now: () => new Date(now()),
+      remainingMs,
+    });
+
   const queue = createTurnQueue(pool, settings.queue);
   const metrics = overrides.metrics;
   return {
@@ -366,6 +415,7 @@ export function composeWorker(
     drive,
     turnDeps,
     startableTurns: () => queue.startable(),
+    approvedActions,
   };
 }
 

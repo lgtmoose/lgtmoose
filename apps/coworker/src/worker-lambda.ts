@@ -97,11 +97,17 @@ export function deployedWakeDeps(
   deps: Pick<WorkerDeployedDeps, "sendWake">,
   invocation: Pick<Context, "getRemainingTimeInMillis">,
 ): WakeDeps {
+  const composed = composeWorker(loaded.pool, loaded.settings, {
+    metrics: stdoutMetrics(loaded.functionName),
+  });
+  const remainingMs = () => invocation.getRemainingTimeInMillis();
   return {
-    ...composeWorker(loaded.pool, loaded.settings, {
-      metrics: stdoutMetrics(loaded.functionName),
-    }),
-    remainingMs: () => invocation.getRemainingTimeInMillis(),
+    ...composed,
+    remainingMs,
+    // Approved writes run first on each wake-up, outside the turn queue (NIC-1899).
+    actions: async () => {
+      await composed.approvedActions(remainingMs);
+    },
     minRemainingMs: loaded.settings.caps.maxMs + FINISH_MS,
     wakeAgain: () => deps.sendWake(loaded.queueUrl),
   };
