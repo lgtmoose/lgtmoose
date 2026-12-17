@@ -5,6 +5,7 @@ import {
   DATABASE_CONNECT_TIMEOUT_MS,
   DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS,
   DATABASE_QUERY_TIMEOUT_MS,
+  databaseTls,
   openDatabase,
   secretReader,
   type DeployedDeps,
@@ -14,10 +15,13 @@ import {
 const SECRET = JSON.stringify({ host: "db", port: 5432, username: "u", password: "p" });
 
 /** The config `openDatabase` gives the pool. */
-function poolConfig(limits?: { queryMs?: number; idleInTransactionMs?: number }): pg.PoolConfig {
+function poolConfig(
+  limits?: { queryMs?: number; idleInTransactionMs?: number },
+  env: Record<string, string> = {},
+): pg.PoolConfig {
   let seen: pg.PoolConfig | undefined;
   const deps = {
-    env: {},
+    env,
     readSecret: async () => undefined,
     makePool: (config: pg.PoolConfig) => {
       seen = config;
@@ -53,6 +57,35 @@ describe("openDatabase (NIC-1651)", () => {
     expect(poolConfig({ idleInTransactionMs: 300 })).toMatchObject({
       idle_in_transaction_session_timeout: 300,
     });
+  });
+});
+
+describe("database TLS (NIC-1920)", () => {
+  it("checks the server's certificate unless the deploy turns TLS off", () => {
+    expect(poolConfig().ssl).toEqual({ rejectUnauthorized: true });
+    expect(poolConfig({}, { COWORKER_DATABASE_TLS: "verify" }).ssl).toEqual({
+      rejectUnauthorized: true,
+    });
+    expect(poolConfig({}, { COWORKER_DATABASE_TLS: "off" }).ssl).toBe(false);
+  });
+
+  it("refuses any other setting before a pool is made, so a typo never weakens it", () => {
+    for (const value of ["", "OFF", "false", "require", "verify "]) {
+      expect(() => databaseTls({ COWORKER_DATABASE_TLS: value })).toThrow(
+        "COWORKER_DATABASE_TLS must be verify or off",
+      );
+      let made = false;
+      const deps = {
+        env: { COWORKER_DATABASE_TLS: value },
+        readSecret: async () => undefined,
+        makePool: () => {
+          made = true;
+          return { on: () => undefined } as unknown as pg.Pool;
+        },
+      } as unknown as DeployedDeps;
+      expect(() => openDatabase(deps, SECRET, "coworker")).toThrow("COWORKER_DATABASE_TLS");
+      expect(made).toBe(false);
+    }
   });
 });
 
