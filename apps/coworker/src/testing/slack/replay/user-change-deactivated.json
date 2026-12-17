@@ -1,0 +1,119 @@
+{
+  "description": "A user_change that marks an account deleted deletes the sign-ins that account connected, and queues nothing. Any other account change does nothing.",
+  "steps": [
+    {
+      "note": "deactivated",
+      "request": {
+        "path": "/slack/events",
+        "json": {
+          "token": "verification-token-unused",
+          "team_id": "T0COWORK",
+          "context_team_id": "T0COWORK",
+          "context_enterprise_id": null,
+          "api_app_id": "A0COWORK",
+          "event": {
+            "type": "user_change",
+            "user": {
+              "id": "U0LEAVER",
+              "team_id": "T0COWORK",
+              "name": "leaver",
+              "deleted": true,
+              "real_name": "Lee Leaver",
+              "profile": {
+                "real_name": "Lee Leaver",
+                "display_name": "lee",
+                "email": "lee@example.test",
+                "team": "T0COWORK"
+              },
+              "is_admin": false,
+              "is_owner": false,
+              "is_bot": false,
+              "is_app_user": false,
+              "updated": 1767517500
+            },
+            "cache_ts": 1767517500,
+            "event_ts": "1767517500.000500"
+          },
+          "type": "event_callback",
+          "event_id": "Ev0USERGONE",
+          "event_time": 1767517500,
+          "authorizations": [
+            {
+              "enterprise_id": null,
+              "team_id": "T0COWORK",
+              "user_id": "U0BOT",
+              "is_bot": true,
+              "is_enterprise_install": false
+            }
+          ],
+          "is_ext_shared_channel": false,
+          "event_context": "4-eyJldCI6ImFwcF9tZW50aW9uIn0"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": "",
+        "database": [
+          {
+            "table": "coworker_source_grants",
+            "params": ["U0LEAVER"]
+          }
+        ]
+      }
+    },
+    {
+      "note": "a profile change",
+      "request": {
+        "path": "/slack/events",
+        "json": {
+          "token": "verification-token-unused",
+          "team_id": "T0COWORK",
+          "context_team_id": "T0COWORK",
+          "context_enterprise_id": null,
+          "api_app_id": "A0COWORK",
+          "event": {
+            "type": "user_change",
+            "user": {
+              "id": "U0ASKER",
+              "team_id": "T0COWORK",
+              "name": "leaver",
+              "deleted": false,
+              "real_name": "Lee Leaver",
+              "profile": {
+                "real_name": "Lee Leaver",
+                "display_name": "lee",
+                "email": "lee@example.test",
+                "team": "T0COWORK"
+              },
+              "is_admin": false,
+              "is_owner": false,
+              "is_bot": false,
+              "is_app_user": false,
+              "updated": 1767517500
+            },
+            "cache_ts": 1767517500,
+            "event_ts": "1767517500.000500"
+          },
+          "type": "event_callback",
+          "event_id": "Ev0USERCHANGE",
+          "event_time": 1767517500,
+          "authorizations": [
+            {
+              "enterprise_id": null,
+              "team_id": "T0COWORK",
+              "user_id": "U0BOT",
+              "is_bot": true,
+              "is_enterprise_install": false
+            }
+          ],
+          "is_ext_shared_channel": false,
+          "event_context": "4-eyJldCI6ImFwcF9tZW50aW9uIn0"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": ""
+      }
+    }
+  ]
+}

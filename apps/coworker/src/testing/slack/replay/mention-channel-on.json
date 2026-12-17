@@ -1,0 +1,112 @@
+{
+  "description": "An admin turns the coworker on in a channel, then someone mentions it there: the endpoint records the opt-in, then queues the mention as a turn in its own thread and wakes a worker. It reads no channel state for the mention: the worker's admission does.",
+  "steps": [
+    {
+      "note": "/coworker on",
+      "request": {
+        "path": "/slack/commands",
+        "form": {
+          "token": "verification-token-unused",
+          "team_id": "T0COWORK",
+          "team_domain": "cowork-test",
+          "channel_id": "C0GENERAL",
+          "channel_name": "general",
+          "user_id": "U0ADMIN",
+          "user_name": "admin",
+          "command": "/coworker",
+          "text": "on",
+          "api_app_id": "A0COWORK",
+          "is_enterprise_install": "false",
+          "response_url": "https://hooks.slack.com/commands/T0COWORK/1/test-response-url",
+          "trigger_id": "1111111111.444444444.cccccccccccccccccccccccccccccccc"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "bodyJson": {
+          "response_type": "ephemeral"
+        },
+        "bodyIncludes": ["I'm on in this channel now."],
+        "database": [
+          {
+            "table": "coworker_channel_states",
+            "params": ["C0GENERAL", "U0ADMIN"]
+          }
+        ]
+      }
+    },
+    {
+      "note": "the mention",
+      "request": {
+        "path": "/slack/events",
+        "json": {
+          "token": "verification-token-unused",
+          "team_id": "T0COWORK",
+          "context_team_id": "T0COWORK",
+          "context_enterprise_id": null,
+          "api_app_id": "A0COWORK",
+          "event": {
+            "client_msg_id": "5d3c1b6e-0a0e-4c5e-9d0e-1f2a3b4c5d6e",
+            "type": "app_mention",
+            "text": "<@U0BOT> what were sales yesterday?",
+            "user": "U0ASKER",
+            "ts": "1767517200.000100",
+            "blocks": [
+              {
+                "type": "rich_text",
+                "block_id": "b1",
+                "elements": [
+                  {
+                    "type": "rich_text_section",
+                    "elements": [
+                      {
+                        "type": "user",
+                        "user_id": "U0BOT"
+                      },
+                      {
+                        "type": "text",
+                        "text": " what were sales yesterday?"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "team": "T0COWORK",
+            "channel": "C0GENERAL",
+            "event_ts": "1767517200.000100"
+          },
+          "type": "event_callback",
+          "event_id": "Ev0MENTION1",
+          "event_time": 1767517200,
+          "authorizations": [
+            {
+              "enterprise_id": null,
+              "team_id": "T0COWORK",
+              "user_id": "U0BOT",
+              "is_bot": true,
+              "is_enterprise_install": false
+            }
+          ],
+          "is_ext_shared_channel": false,
+          "event_context": "4-eyJldCI6ImFwcF9tZW50aW9uIn0"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": "",
+        "queued": [
+          {
+            "kind": "turn",
+            "workspaceId": "T0COWORK",
+            "channelId": "C0GENERAL",
+            "messageId": "1767517200.000100",
+            "threadId": "1767517200.000100",
+            "userId": "U0ASKER"
+          }
+        ],
+        "wakes": 1
+      }
+    }
+  ]
+}

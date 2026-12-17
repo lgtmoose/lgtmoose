@@ -107,3 +107,13 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 - **The `openid` user scope and the redirect URLs**: signing in with Slack, to the admin page and before a person connects a custom source with `/coworker connect`.
 
 A test checks that this manifest grants the scopes of every Slack method the coworker's code names as a whole string, such as `"chat.postMessage"` (not one named in a URL or a template literal), and that this page shows the same manifest as the code (`apps/coworker/src/chat/slack/manifest.ts`).
+
+## Testing Slack requests
+
+Every pull request that changes the coworker replays recorded Slack requests through its chat endpoint, with a fake Slack API, fake queues and a fake database, so no Slack secret is needed and pull requests from forks run it too. Each case is one file in `apps/coworker/src/testing/slack/replay/`: the requests as Slack sends them, and what the endpoint must do with each (its answer, the turn jobs it queues and the workers it wakes, the Slack methods it calls, and what it writes). The folder's `README.md` describes the format.
+
+To add a case from a real request:
+
+1. Record the request as Slack sends it: the path, the body and any `x-slack-retry-*` headers. Leave out `x-slack-signature` and `x-slack-request-timestamp`: the test signs each request with a test secret and the current time.
+2. Replace every token and id with an obvious test value: `T0COWORK` for the workspace, `U0ASKER`, `U0ADMIN` and `U0BOT` for people and the bot, `C0…` and `D0…` for channels, `Ev0…` for event ids, `verification-token-unused` for `token`, and a made-up path in each `response_url`. Remove names, emails and message text that came from a real workspace. No file may hold a Slack token (`xox…`) or a signature; a test checks this.
+3. Add the file with the steps and what each must do, and run `npx vitest run src/chat/slack/replay.test.ts` in `apps/coworker`. Whatever a step doesn't list must not happen.
