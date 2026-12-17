@@ -40,10 +40,11 @@ describe("readWorkerSettings", () => {
     ]);
     expect(settings.allowedTools).toEqual(["github__get_issue"]);
     // Writes are off unless the config lists them (NIC-1890).
-    expect(settings.writes).toEqual({ allow: [], approvalMinutes: 60 });
+    expect(settings.writes).toEqual({ allow: [], approvalMinutes: 60, undoMinutes: 10 });
     const writes = {
       allow: [{ tool: "github__get_issue", people: ["U0ANA"] }],
       approvalMinutes: 30,
+      undoMinutes: 5,
     };
     expect(read({ ...config, writes }).writes).toEqual(writes);
     expect(settings.monthlyCapUsd).toBe(100);

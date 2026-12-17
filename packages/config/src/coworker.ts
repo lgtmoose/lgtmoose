@@ -127,6 +127,11 @@ const coworkerWritesSchema = z
               .array(slackUserId)
               .min(1)
               .describe("Slack user ids of the people who may ask for it."),
+            undo: gatewayToolName
+              .optional()
+              .describe(
+                "The tool that undoes this write, called with the same arguments, such as `github__remove_labels` for `github__add_labels` (NIC-1909). It must be in the same source, in allowedTools, and in a writes entry for each of this entry's people.",
+              ),
           })
           .strict(),
       )
@@ -138,6 +143,14 @@ const coworkerWritesSchema = z
       .max(1440)
       .default(60)
       .describe("How long a held write waits for its approval, in minutes."),
+    undoMinutes: z
+      .int()
+      .min(1)
+      .max(60)
+      .default(10)
+      .describe(
+        "How long after a write runs its asker may undo it, in minutes, where it names an undo tool.",
+      ),
   })
   .strict();
 
@@ -204,9 +217,9 @@ export const coworkerSchema = z
         "The tools a turn may call, as `<source>__<tool>`, such as `github__get_issue`. Only read-only tools run, whatever is listed, unless `writes` also lists the tool for the asker.",
       ),
     writes: coworkerWritesSchema
-      .default({ allow: [], approvalMinutes: 60 })
+      .default({ allow: [], approvalMinutes: 60, undoMinutes: 10 })
       .describe(
-        "Tools that change something, and who may ask for each (NIC-1890). Each entry in `allow` is `{ tool: \"<source>__<tool>\", people: [Slack user ids] }`; list the tool in `allowedTools` too. Only those people are offered it, and a call of theirs is never sent to the source: the coworker holds it as a pending action, for the asker to approve, which expires after `approvalMinutes` (5 to 1440, 60 by default). Once the asker approves, a worker runs it: it checks the rule again as deployed then, sends the call with the source's write token (`writeSources` in the chat secret), and tells the asker by DM whether it ran. A source with no write token runs no writes. The coworker makes the write with its bot account and a team token, which may write where the person can't, so list only people who may make that change themselves. Empty, the default, means writes are off. As JSON, `writes` takes at most 1,024 bytes, since every coworker function gets the whole config in its environment.",
+        "Tools that change something, and who may ask for each (NIC-1890). Each entry in `allow` is `{ tool: \"<source>__<tool>\", people: [Slack user ids] }`; list the tool in `allowedTools` too. Only those people are offered it, and a call of theirs is never sent to the source: the coworker holds it as a pending action, for the asker to approve, which expires after `approvalMinutes` (5 to 1440, 60 by default). Once the asker approves, a worker runs it: it checks the rule again as deployed then, sends the call with the source's write token (`writeSources` in the chat secret), and tells the asker by DM whether it ran. A source with no write token runs no writes. An entry may name an `undo` tool, of the same source, called with the same arguments, and `undoMinutes` (1 to 60, 10 by default) is how long after the write runs it may be undone; nothing offers Undo yet (NIC-1908). The coworker makes the write with its bot account and a team token, which may write where the person can't, so list only people who may make that change themselves. Empty, the default, means writes are off. As JSON, `writes` takes at most 1,024 bytes, since every coworker function gets the whole config in its environment.",
       ),
     linkHosts: z
       .array(hostname)
@@ -283,6 +296,38 @@ export const coworkerSchema = z
           code: "custom",
           path: ["writes", "allow", index, "tool"],
           message: `list "${tool}" in allowedTools too`,
+        });
+      }
+    });
+    // An undo runs as a write of its own: the same source's write token, and the rules for its tool.
+    const sourceOf = (tool: string) => tool.slice(0, tool.indexOf("__"));
+    coworker.writes.allow.forEach((entry, index) => {
+      const undo = entry.undo;
+      if (undo === undefined) return;
+      const path = ["writes", "allow", index, "undo"];
+      if (undo === entry.tool) {
+        ctx.addIssue({ code: "custom", path, message: "a write can't undo itself" });
+        return;
+      }
+      if (sourceOf(undo) !== sourceOf(entry.tool)) {
+        ctx.addIssue({
+          code: "custom",
+          path,
+          message: `undo "${undo}" must be a tool of the same source as "${entry.tool}"`,
+        });
+        return;
+      }
+      if (!coworker.allowedTools.includes(undo)) {
+        ctx.addIssue({ code: "custom", path, message: `list "${undo}" in allowedTools too` });
+        return;
+      }
+      const undoers = coworker.writes.allow.find((other) => other.tool === undo)?.people ?? [];
+      const missing = entry.people.filter((person) => !undoers.includes(person));
+      if (missing.length > 0) {
+        ctx.addIssue({
+          code: "custom",
+          path,
+          message: `list "${undo}" in writes for ${missing.join(", ")} too, who may ask for "${entry.tool}"`,
         });
       }
     });

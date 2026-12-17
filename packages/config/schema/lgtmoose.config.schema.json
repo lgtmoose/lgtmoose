@@ -868,7 +868,8 @@
         "allowedTools": [],
         "writes": {
           "allow": [],
-          "approvalMinutes": 60
+          "approvalMinutes": 60,
+          "undoMinutes": 10
         },
         "linkHosts": [],
         "databaseMaxStorageGiB": 50
@@ -1087,9 +1088,10 @@
         "writes": {
           "default": {
             "allow": [],
-            "approvalMinutes": 60
+            "approvalMinutes": 60,
+            "undoMinutes": 10
           },
-          "description": "Tools that change something, and who may ask for each (NIC-1890). Each entry in `allow` is `{ tool: \"<source>__<tool>\", people: [Slack user ids] }`; list the tool in `allowedTools` too. Only those people are offered it, and a call of theirs is never sent to the source: the coworker holds it as a pending action, for the asker to approve, which expires after `approvalMinutes` (5 to 1440, 60 by default). Once the asker approves, a worker runs it: it checks the rule again as deployed then, sends the call with the source's write token (`writeSources` in the chat secret), and tells the asker by DM whether it ran. A source with no write token runs no writes. The coworker makes the write with its bot account and a team token, which may write where the person can't, so list only people who may make that change themselves. Empty, the default, means writes are off. As JSON, `writes` takes at most 1,024 bytes, since every coworker function gets the whole config in its environment.",
+          "description": "Tools that change something, and who may ask for each (NIC-1890). Each entry in `allow` is `{ tool: \"<source>__<tool>\", people: [Slack user ids] }`; list the tool in `allowedTools` too. Only those people are offered it, and a call of theirs is never sent to the source: the coworker holds it as a pending action, for the asker to approve, which expires after `approvalMinutes` (5 to 1440, 60 by default). Once the asker approves, a worker runs it: it checks the rule again as deployed then, sends the call with the source's write token (`writeSources` in the chat secret), and tells the asker by DM whether it ran. A source with no write token runs no writes. An entry may name an `undo` tool, of the same source, called with the same arguments, and `undoMinutes` (1 to 60, 10 by default) is how long after the write runs it may be undone; nothing offers Undo yet (NIC-1908). The coworker makes the write with its bot account and a team token, which may write where the person can't, so list only people who may make that change themselves. Empty, the default, means writes are off. As JSON, `writes` takes at most 1,024 bytes, since every coworker function gets the whole config in its environment.",
           "type": "object",
           "properties": {
             "allow": {
@@ -1112,6 +1114,11 @@
                       "pattern": "^[UW][A-Z0-9]{2,}$"
                     },
                     "description": "Slack user ids of the people who may ask for it."
+                  },
+                  "undo": {
+                    "description": "The tool that undoes this write, called with the same arguments, such as `github__remove_labels` for `github__add_labels` (NIC-1909). It must be in the same source, in allowedTools, and in a writes entry for each of this entry's people.",
+                    "type": "string",
+                    "pattern": "^[a-z]+__[\\w.-]{1,128}$"
                   }
                 },
                 "required": [
@@ -1127,6 +1134,13 @@
               "type": "integer",
               "minimum": 5,
               "maximum": 1440
+            },
+            "undoMinutes": {
+              "default": 10,
+              "description": "How long after a write runs its asker may undo it, in minutes, where it names an undo tool.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60
             }
           },
           "additionalProperties": false
