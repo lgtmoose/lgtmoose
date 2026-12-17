@@ -16,7 +16,9 @@ import {
   MAX_TOOL_PAGES,
   type McpConnection,
   type McpTool,
+  teamWriters,
 } from "./index.js";
+import { RATE_LIMIT_RETRIES } from "./rate-limit.js";
 
 const principal = {} as Principal;
 
@@ -138,54 +140,69 @@ describe("connecting over Streamable HTTP", () => {
   /** Stateless by default; with a session id generator, one session at a time. */
   async function serve(
     sessionIds?: () => string,
-    { hangOnDelete = false, badOutputSchema = false } = {},
+    { hangOnDelete = false, badOutputSchema = false, busyCalls = 0 } = {},
   ): Promise<{ url: URL; seen: { method: string; headers: IncomingHttpHeaders }[] }> {
     const seen: { method: string; headers: IncomingHttpHeaders }[] = [];
     let session: StreamableHTTPServerTransport | undefined;
+    // The first `busyCalls` tool calls are answered 429 before the MCP server sees them (NIC-1906).
+    let busy = busyCalls;
     server = createServer((req, res) => {
-      seen.push({ method: req.method ?? "", headers: req.headers });
-      if (hangOnDelete && req.method === "DELETE") return;
-      if (session !== undefined) {
-        void session.handleRequest(req, res);
-        return;
-      }
-      const mcp = new McpServer({ name: "test", version: "1.0.0" });
-      mcp.registerTool(
-        "get_issue",
-        {
-          description: "Reads an issue.",
-          inputSchema: { id: z.string() },
-          annotations: { readOnlyHint: true },
-        },
-        async ({ id }, extra) => {
-          metas.push(extra._meta);
-          return { content: [{ type: "text", text: `issue ${id}` }] };
-        },
-      );
-      if (badOutputSchema) {
-        // A second tool whose output schema refers to a definition it doesn't have.
-        mcp.server.removeRequestHandler("tools/list");
-        mcp.server.setRequestHandler(ListToolsRequestSchema, () => ({
-          tools: [
-            {
-              name: "get_issue",
-              inputSchema: { type: "object" },
-              annotations: { readOnlyHint: true },
-            },
-            {
-              name: "broken",
-              inputSchema: { type: "object" },
-              outputSchema: { type: "object", properties: { a: { $ref: "#/definitions/A" } } },
-            },
-          ],
-        }));
-      }
-      const transport = new StreamableHTTPServerTransport(
-        sessionIds === undefined ? {} : { sessionIdGenerator: sessionIds },
-      );
-      if (sessionIds === undefined) res.on("close", () => void transport.close());
-      else session = transport;
-      void mcp.connect(transport).then(() => transport.handleRequest(req, res));
+      void (async () => {
+        seen.push({ method: req.method ?? "", headers: req.headers });
+        let body: unknown;
+        if (req.method === "POST") {
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) chunks.push(chunk as Buffer);
+          body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if ((body as { method?: string }).method === "tools/call" && busy > 0) {
+            busy--;
+            res.writeHead(429, { "retry-after": "0" }).end("slow down");
+            return;
+          }
+        }
+        if (hangOnDelete && req.method === "DELETE") return;
+        if (session !== undefined) {
+          void session.handleRequest(req, res, body);
+          return;
+        }
+        const mcp = new McpServer({ name: "test", version: "1.0.0" });
+        mcp.registerTool(
+          "get_issue",
+          {
+            description: "Reads an issue.",
+            inputSchema: { id: z.string() },
+            annotations: { readOnlyHint: true },
+          },
+          async ({ id }, extra) => {
+            metas.push(extra._meta);
+            return { content: [{ type: "text", text: `issue ${id}` }] };
+          },
+        );
+        if (badOutputSchema) {
+          // A second tool whose output schema refers to a definition it doesn't have.
+          mcp.server.removeRequestHandler("tools/list");
+          mcp.server.setRequestHandler(ListToolsRequestSchema, () => ({
+            tools: [
+              {
+                name: "get_issue",
+                inputSchema: { type: "object" },
+                annotations: { readOnlyHint: true },
+              },
+              {
+                name: "broken",
+                inputSchema: { type: "object" },
+                outputSchema: { type: "object", properties: { a: { $ref: "#/definitions/A" } } },
+              },
+            ],
+          }));
+        }
+        const transport = new StreamableHTTPServerTransport(
+          sessionIds === undefined ? {} : { sessionIdGenerator: sessionIds },
+        );
+        if (sessionIds === undefined) res.on("close", () => void transport.close());
+        else session = transport;
+        void mcp.connect(transport).then(() => transport.handleRequest(req, res, body));
+      })();
     });
     await new Promise<void>((done) => server!.listen(0, "127.0.0.1", done));
     const { port } = server.address() as AddressInfo;
@@ -303,5 +320,51 @@ describe("connecting over Streamable HTTP", () => {
     await connection.close();
     expect(Date.now() - started).toBeLessThan(2000);
     expect(seen.map(({ method }) => method)).toContain("DELETE");
+  });
+
+  it("sends a read again after a 429, and fails it when the 429s outlast the retries (NIC-1906)", async () => {
+    const quiet = { log: () => undefined };
+    for (const [busyCalls, ok] of [
+      [RATE_LIMIT_RETRIES, true],
+      [RATE_LIMIT_RETRIES + 1, false],
+    ] as const) {
+      const { url } = await serve(undefined, { busyCalls });
+      const source = createMcpSource({
+        name: "linear",
+        connect: () => connectHttp({ url, headers: {}, timeoutMs: 5000, rateLimit: quiet }),
+        label: () => [],
+      });
+      const reading = source.call(principal, "get_issue", { id: "NIC-1" });
+      if (ok) {
+        await expect(reading).resolves.toEqual({
+          content: [{ type: "text", text: "issue NIC-1" }],
+        });
+      } else {
+        await expect(reading).rejects.toThrow();
+      }
+      await new Promise<void>((done) => {
+        server!.close(() => done());
+        server!.closeAllConnections();
+      });
+      server = undefined;
+    }
+  });
+
+  it("sends an approved write again after a 429, once, with its idempotency key (NIC-1906)", async () => {
+    const { url } = await serve(undefined, { busyCalls: 1 });
+    const writer = teamWriters([{ name: "linear", url, token: "read", writeToken: "write" }]).get(
+      "linear",
+    );
+    const connection = await writer!();
+    try {
+      metas.length = 0;
+      await expect(
+        connection.callTool("get_issue", { id: "NIC-1" }, { idempotencyKey: "action-1" }),
+      ).resolves.toMatchObject({ content: [{ type: "text", text: "issue NIC-1" }] });
+      // The 429 never reached the tool, so the write ran once.
+      expect(metas).toEqual([expect.objectContaining({ idempotencyKey: "action-1" })]);
+    } finally {
+      await connection.close();
+    }
   });
 });
