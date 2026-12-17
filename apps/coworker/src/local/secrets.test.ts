@@ -27,13 +27,25 @@ describe("secrets from files under Compose (NIC-1921)", () => {
     const error = await read("coworker-chat").catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(SecretUnreadableError);
     expect((error as Error).message).toBe(
-      "The secret file /run/secrets/coworker-chat is there, but this process can't read it (EACCES).",
+      "The secret file /run/secrets/coworker-chat is there, but this process may not read it (EACCES).",
     );
-    // A directory where the file should be, or any other failure, fails the same way.
+    // Any other failure names the file and its code, without saying the file is there.
     const dir = await mkdtemp(join(tmpdir(), "coworker-secrets-"));
-    await expect(fileSecretReader(join(dir, ".."))(dir.split("/").pop()!)).rejects.toThrow(
-      "(EISDIR)",
+    await writeFile(join(dir, "coworker-chat"), "{}");
+    const notDir = await fileSecretReader(join(dir, "coworker-chat"))("coworker-db")
+      .then(() => undefined)
+      .catch((caught: unknown) => caught);
+    expect(notDir).toBeInstanceOf(SecretUnreadableError);
+    expect((notDir as Error).message).toBe(
+      `The secret file ${join(dir, "coworker-chat", "coworker-db")} couldn't be read (ENOTDIR).`,
     );
+  });
+
+  it("never quotes a refused name, which could be a secret's value set by mistake", async () => {
+    const value = '{"slack":{"botToken":"xoxb-secret-value"}}';
+    const error = await fileSecretReader("/run/secrets")(value).catch((caught: unknown) => caught);
+    expect((error as Error).message).not.toContain("xoxb");
+    expect((error as Error).message).toContain("Not a secret name");
   });
 
   it("refuses a name that would read outside the directory, before reading anything", async () => {

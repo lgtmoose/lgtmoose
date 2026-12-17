@@ -11,23 +11,34 @@ import { join } from "node:path";
 /**
  * The file a secret is kept in, inside `dir`. Only a plain file name is a secret's name: one with a
  * path separator or a leading dot (so also `.` and `..`) is refused, so no name reads outside `dir`.
+ * The error doesn't quote the name: a secret's value set in a `*_SECRET_ARN` variable by mistake
+ * would be refused here, and must not reach the logs.
  */
 export function secretFile(dir: string, name: string): string {
   if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith(".")) {
-    throw new Error(`Not a secret name: ${JSON.stringify(name)}`);
+    throw new Error(
+      "Not a secret name: a *_SECRET_ARN variable must hold a secret's file name, such as coworker-chat.",
+    );
   }
   return join(dir, name);
 }
 
+/** Read errors that mean the file is there but this process may not read it. */
+const UNREADABLE = new Set(["EACCES", "EPERM"]);
+
 /**
- * A secret's file is there but this process can't read it, as for a file written on the host and
- * not given to the container's user. The message names the file and the error's code, never the
- * value.
+ * A secret's file couldn't be read. For `EACCES` or `EPERM` the file is there but this process may
+ * not read it, as for a file written on the host and not given to the container's user; any other
+ * code is said as it is. The message names the file and the error's code, never the value.
  */
 export class SecretUnreadableError extends Error {
   override readonly name = "SecretUnreadable";
   constructor(file: string, code: string) {
-    super(`The secret file ${file} is there, but this process can't read it (${code}).`);
+    super(
+      UNREADABLE.has(code)
+        ? `The secret file ${file} is there, but this process may not read it (${code}).`
+        : `The secret file ${file} couldn't be read (${code}).`,
+    );
   }
 }
 
