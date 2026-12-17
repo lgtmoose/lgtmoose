@@ -265,22 +265,21 @@ export async function readLiveRows(pool: pg.Pool, since: Date): Promise<LiveRows
   // Two reads, so each can use its index: the open turns match `coworker_turn_jobs_open`'s
   // predicate exactly, and the finished ones read `coworker_turn_jobs_enqueued_at`. Together they
   // are the turns open now or queued since `since`: open ones first, oldest first, then the rest,
-  // newest first. A turn that finished between the two reads can be in both; it is kept once.
-  const [openJobs, sinceJobs] = await Promise.all([
-    pool.query<JobDbRow>(
-      `select ${JOB_COLUMNS} from coworker_turn_jobs
+  // newest first. The open read runs first and the other waits for it: a turn never reopens, so a
+  // turn that finishes between them is in both, and kept once, rather than in neither.
+  const openJobs = await pool.query<JobDbRow>(
+    `select ${JOB_COLUMNS} from coworker_turn_jobs
        where kind = 'turn' and state in ('queued', 'running', 'interrupted')
        order by id asc limit $1`,
-      [LIVE_TURN_LIMIT],
-    ),
-    pool.query<JobDbRow>(
-      `select ${JOB_COLUMNS} from coworker_turn_jobs
+    [LIVE_TURN_LIMIT],
+  );
+  const sinceJobs = await pool.query<JobDbRow>(
+    `select ${JOB_COLUMNS} from coworker_turn_jobs
        where kind = 'turn' and enqueued_at >= $1
          and state not in ('queued', 'running', 'interrupted')
        order by id desc limit $2`,
-      [since, LIVE_TURN_LIMIT],
-    ),
-  ]);
+    [since, LIVE_TURN_LIMIT],
+  );
   const jobs = { rows: mergeJobRows(openJobs.rows, sinceJobs.rows) };
   const oldest = jobs.rows.reduce(
     (at, row) => Math.min(at, row.enqueued_at.getTime()),

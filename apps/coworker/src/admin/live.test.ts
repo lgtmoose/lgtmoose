@@ -437,6 +437,29 @@ describe("readLiveRows's turn reads (NIC-1886)", () => {
     for (const read of jobReads) expect(read.text).not.toMatch(/select[^;]*\bjob,/);
   });
 
+  it("starts the since read only once the open read has answered", async () => {
+    // A turn never reopens: read the open ones first, so one that finishes between the reads is in
+    // both (kept once), never in neither.
+    const order: string[] = [];
+    let answerOpen: () => void = () => {};
+    const pool = {
+      query: async (text: string) => {
+        if (!text.includes("from coworker_turn_jobs")) return { rows: [] };
+        const which = text.includes("enqueued_at >= $1") ? "since" : "open";
+        order.push(`${which} asked`);
+        if (which === "open") await new Promise<void>((resolve) => (answerOpen = resolve));
+        order.push(`${which} answered`);
+        return { rows: [] };
+      },
+    } as unknown as pg.Pool;
+    const read = readLiveRows(pool, startOfDay(NOW));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(order).toEqual(["open asked"]);
+    answerOpen();
+    await read;
+    expect(order).toEqual(["open asked", "open answered", "since asked", "since answered"]);
+  });
+
   it("lists open turns oldest first, then the rest newest first, each once", async () => {
     const { pool } = fakePool(
       [dbJob("3", "queued", at("09:00:00")), dbJob("7", "running", at("11:00:00"))],
