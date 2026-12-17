@@ -43,6 +43,21 @@ export const CLIENT_QUERY_GRACE_MS = 1000;
  */
 export const DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS = 10_000;
 
+/**
+ * How the coworker's database connections use TLS, from `COWORKER_DATABASE_TLS` (NIC-1920). Unset
+ * or `verify`: TLS with the server's certificate checked, as RDS needs (`NODE_EXTRA_CA_CERTS` lets
+ * Node check it). `off`: no TLS, for a Postgres reached only on a private network, as under Docker
+ * Compose. Any other value throws, so a mistyped setting never weakens the connection.
+ */
+export function databaseTls(
+  env: Readonly<Record<string, string | undefined>>,
+): { readonly rejectUnauthorized: true } | false {
+  const value = env.COWORKER_DATABASE_TLS;
+  if (value === undefined || value === "verify") return { rejectUnauthorized: true };
+  if (value === "off") return false;
+  throw new Error("COWORKER_DATABASE_TLS must be verify or off");
+}
+
 /** A function's own database limits, where the defaults don't suit it. */
 export interface DatabaseLimits {
   /** How long one statement may run. */
@@ -67,6 +82,8 @@ export interface DatabaseLimits {
  * the spend and schedule locks for at most its running statement's limit plus this, not until the
  * server notices the connection is dead (NIC-1656). Not covered: a server blocked writing a reply
  * to a dead connection, which waits for TCP to give up.
+ *
+ * TLS is as `databaseTls` reads it from the deploy's environment.
  */
 export function openDatabase(
   deps: DeployedDeps,
@@ -75,6 +92,7 @@ export function openDatabase(
   limits: DatabaseLimits = {},
 ): pg.Pool {
   const queryMs = limits.queryMs ?? DATABASE_QUERY_TIMEOUT_MS;
+  const ssl = databaseTls(deps.env);
   let secret: DatabaseSecret;
   try {
     secret = JSON.parse(databaseSecretValue) as DatabaseSecret;
@@ -87,8 +105,7 @@ export function openDatabase(
     user: secret.username,
     password: secret.password,
     database,
-    // RDS forces TLS; NODE_EXTRA_CA_CERTS lets Node check its certificate.
-    ssl: { rejectUnauthorized: true },
+    ssl,
     max: 5,
     connectionTimeoutMillis: DATABASE_CONNECT_TIMEOUT_MS,
     statement_timeout: queryMs,
