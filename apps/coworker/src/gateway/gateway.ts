@@ -138,7 +138,10 @@ export function createGateway(config: GatewayConfig): ToolGateway {
           outcome,
           ...(resultBytes === undefined ? {} : { resultBytes }),
         });
-      const refuse = async (code: ToolErrorCode, message: string): Promise<ToolResult> => {
+      const refuse = async (
+        code: Exclude<ToolErrorCode, "held-for-approval">,
+        message: string,
+      ): Promise<ToolResult> => {
         await audit(code);
         return { ok: false, error: { code, message } };
       };

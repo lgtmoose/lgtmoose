@@ -13,7 +13,7 @@ export type PendingActionState = "pending" | "approved" | "denied" | "expired" |
 /** One line of what an action changes: the field, its value now and its value after. */
 export interface ChangeRow {
   readonly label: string;
-  /** Undefined for a field the action creates. */
+  /** Undefined when the card has no current value to show: a new field, or one not read. */
   readonly before?: string;
   /** Undefined for a field the action removes. */
   readonly after?: string;
@@ -32,7 +32,10 @@ export interface ActionSummary {
   readonly rows: readonly ChangeRow[];
   /** What else follows, such as "Subscribers are notified". */
   readonly consequences: readonly string[];
-  /** It deletes or overwrites something it can't restore: the card warns, in a danger style. */
+  /**
+   * The write sink's `destructive`, so the card and the policy agree: the card warns, in a danger
+   * style.
+   */
   readonly destructive: boolean;
 }
 

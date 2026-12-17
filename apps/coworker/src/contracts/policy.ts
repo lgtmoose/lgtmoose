@@ -49,9 +49,8 @@ export type Sink =
       /** The tool's gateway name, `<source>__<tool>`. */
       readonly tool: string;
       /**
-       * The write may delete or overwrite something it can't restore. True unless the source marks
-       * the tool `destructiveHint: false`, as MCP's hint defaults to true; a custom source's hint
-       * is its own claim, so a rule may treat its writes as destructive whatever it says.
+       * The write may delete or overwrite something it can't restore. How it is set from a
+       * source's annotations, which a custom source writes itself, is the write rule's (NIC-1890).
        */
       readonly destructive: boolean;
     };
