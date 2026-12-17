@@ -684,17 +684,22 @@ function EnvironmentsPanel({
   const [sending, setSending] = useState(false);
   const busy = sending || other !== undefined;
   const [notice, setNotice] = useState<Notice>();
+  // Which form the notice goes under: a variable's (also for its row's buttons) or the
+  // whole environment's, where it was before NIC-1910.
+  const [noticeAt, setNoticeAt] = useState<"variable" | "environment">("environment");
   // A new variable form for each Replace pressed, filled in with that variable.
   const [preset, setPreset] = useState<{ key: number; variable?: VariablePreset }>({ key: 0 });
 
   /** Sends one change; its answer's body when the API took it, else undefined. */
   const change = async (
+    at: "variable" | "environment",
     method: "PUT" | "DELETE",
     path: string,
     payload?: Record<string, unknown>,
   ): Promise<Record<string, unknown> | undefined> => {
     setSending(true);
     setNotice(undefined);
+    setNoticeAt(at);
     try {
       const { status, body } = await send(method, path, payload);
       if (status !== 200) {
@@ -715,7 +720,7 @@ function EnvironmentsPanel({
   };
 
   const save = async (environment: string, payload: Record<string, unknown>): Promise<boolean> => {
-    const body = await change("PUT", itemPath(repo, environment), payload);
+    const body = await change("environment", "PUT", itemPath(repo, environment), payload);
     if (body === undefined) return false;
     const names = Array.isArray(body.names)
       ? body.names.filter((name): name is string => typeof name === "string")
@@ -752,7 +757,7 @@ function EnvironmentsPanel({
     ) {
       return;
     }
-    const body = await change("DELETE", itemPath(repo, environment));
+    const body = await change("environment", "DELETE", itemPath(repo, environment));
     if (body === undefined) return;
     setEnvironments((now) =>
       withEnvironment(now, environment, (was) => ({
@@ -779,7 +784,10 @@ function EnvironmentsPanel({
     kind: VariableKind,
     value: string,
   ): Promise<boolean> => {
-    const body = await change("PUT", variablePath(repo, environment, name), { kind, value });
+    const body = await change("variable", "PUT", variablePath(repo, environment, name), {
+      kind,
+      value,
+    });
     if (body === undefined) return false;
     const lastChanged = new Date().toISOString();
     setEnvironments((now) =>
@@ -820,7 +828,11 @@ function EnvironmentsPanel({
     ) {
       return;
     }
-    const body = await change("DELETE", `${variablePath(repo, environment, name)}?kind=${kind}`);
+    const body = await change(
+      "variable",
+      "DELETE",
+      `${variablePath(repo, environment, name)}?kind=${kind}`,
+    );
     if (body === undefined) return;
     setEnvironments((now) =>
       withEnvironment(now, environment, (was) =>
@@ -877,7 +889,6 @@ function EnvironmentsPanel({
         onReplace={(variable) => setPreset((now) => ({ key: now.key + 1, variable }))}
         onRemove={(variable) => void removeVariable(variable)}
       />
-      <NoticeLine notice={notice} />
       <SaveVariableForm
         key={preset.key}
         repo={repo}
@@ -886,6 +897,8 @@ function EnvironmentsPanel({
         preset={preset.variable}
         onSave={saveVariable}
       />
+      <NoticeLine notice={noticeAt === "variable" ? notice : undefined} />
+      <NoticeLine notice={noticeAt === "environment" ? notice : undefined} />
       <SaveEnvironmentForm repo={repo} existing={environments} busy={busy} onSave={save} />
     </>
   );

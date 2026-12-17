@@ -515,7 +515,7 @@ describe("verify environments", () => {
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
       const sent = stubApi({
         "DELETE /api/verify/environments/acme/web/preview/variables/FLAG?kind=setting": {
-          body: { name: "FLAG", kind: "setting", status: "deleted" },
+          body: { name: "FLAG", kind: "setting", status: "removed" },
         },
       });
       section(WITH_VARIABLES);
@@ -576,6 +576,41 @@ describe("verify environments", () => {
       fireEvent.click(screen.getByRole("button", { name: "Remove setting FLAG in preview" }));
       expect((await screen.findByRole("alert")).textContent).toBe(error);
       expect(variableRows()[0]?.[1]).toBe("FLAG");
+    });
+
+    /** Whether `a` comes before `b` in the page. */
+    function before(a: Node, b: Node): boolean {
+      return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    }
+
+    it("shows each form's answer by that form", async () => {
+      const error = "A setting is at most 4 KB. Nothing stored.";
+      stubApi({
+        [`PUT ${VARIABLES}/BIG`]: { status: 400, body: { error } },
+        "PUT /api/verify/environments/acme/web/qa": {
+          status: 400,
+          body: { error: "Line 1 isn't NAME=value." },
+        },
+      });
+      section(WITH_VARIABLES);
+      fill("staging", "BIG", "Setting", "x");
+      fireEvent.click(within(variableForm()).getByRole("button", { name: "Save variable" }));
+      const variableAlert = await screen.findByRole("alert");
+      expect(variableAlert.textContent).toBe(error);
+      expect(variableAlert.previousElementSibling).toBe(variableForm());
+      expect(before(variableAlert, form())).toBe(true);
+
+      type("Environment", "qa");
+      fireEvent.click(screen.getByLabelText("Paste a .env file"));
+      type(".env file", "bad");
+      fireEvent.click(within(form()).getByRole("button", { name: "Save environment" }));
+      await waitFor(() =>
+        expect(screen.getByRole("alert").textContent).toBe("Line 1 isn't NAME=value."),
+      );
+      const environmentAlert = screen.getByRole("alert");
+      // Where it was before NIC-1910: after everything above the whole-environment form.
+      expect(before(variableForm(), environmentAlert)).toBe(true);
+      expect(environmentAlert.nextElementSibling).toBe(form());
     });
 
     it("says the whole-environment form adds a secret beside an environment's variables", () => {
