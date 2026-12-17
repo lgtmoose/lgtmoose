@@ -11,7 +11,7 @@ import type { VerifySecretStore, VerifySettingStore } from "./variable-store.js"
  * One verify environment's variables across the three places they can live (NIC-1910): the
  * environment's own secret (legacy), settings and secret variables. A name lives in one place
  * only: a put checks the others first. Two writers racing can still leave a name in two places;
- * a check at run time comes with runs reading the new kinds (a later change).
+ * a run then refuses the environment, naming the variable (apps/control's `readEnvironment`).
  */
 export interface VerifyVariableStores {
   environments: VerifyEnvStore;
@@ -102,7 +102,7 @@ const PLACE_NAMES: Record<VerifyVariablePlace, string> = {
  * name isn't in another place in the environment and the environment stays within
  * `VERIFY_ENVIRONMENT_LIMITS.variables`. Replacing a variable in its own place is allowed. The
  * legacy secret's names are its tag's, which may not hold every name, so a name past the tag isn't
- * seen here. A refusal never names the value.
+ * seen here; a run still refuses a name stored twice. A refusal never names the value.
  */
 export async function putVerifyVariable(
   stores: VerifyVariableStores,

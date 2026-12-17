@@ -3,6 +3,7 @@ import type { Repo } from "@lgtmoose/git";
 import {
   DescribeSecretCommand,
   GetSecretValueCommand,
+  ListSecretsCommand,
   type DescribeSecretCommandOutput,
 } from "@aws-sdk/client-secrets-manager";
 import { headKeys, runKeys, type PreparedReview } from "@lgtmoose/pipeline";
@@ -177,7 +178,10 @@ describe("prepareVerifyPlan", () => {
     const listed = { verifyRuns: { repos: ["acme/shop"], hosts: [], images: [] } };
 
     /** A Secrets Manager client that answers DescribeSecret with these tags, and records all. */
-    function secrets(tags: { Key: string; Value: string }[]) {
+    function secrets(
+      tags: { Key: string; Value: string }[],
+      variables: { Name: string; Tags: { Key: string; Value: string }[] }[] = [],
+    ) {
       const sent: string[] = [];
       const client: VerifySecretsSender = {
         async send(command) {
@@ -185,6 +189,8 @@ describe("prepareVerifyPlan", () => {
           if (command instanceof DescribeSecretCommand) {
             return { Tags: tags } satisfies Partial<DescribeSecretCommandOutput>;
           }
+          // The environment's secret variables (NIC-1910), by name and tags.
+          if (command instanceof ListSecretsCommand) return { SecretList: variables };
           throw new Error(`unexpected ${command.constructor.name}`);
         },
       };
@@ -205,11 +211,71 @@ describe("prepareVerifyPlan", () => {
         prepared(true, true),
         { index: 4, answersOnly: false, ...listed },
       );
-      expect(sent).toEqual([DescribeSecretCommand.name]);
+      expect(sent).toEqual([DescribeSecretCommand.name, ListSecretsCommand.name]);
       expect(sent).not.toContain(GetSecretValueCommand.name);
       expect(result.batch?.loginNames).toEqual(["VERIFY_LOGIN_EMAIL", "VERIFY_LOGIN_PASSWORD"]);
       expect(result.batch?.prompt).toContain("# Signing in");
       expect(result.batch?.prompt).toContain("- `VERIFY_LOGIN_EMAIL`\n- `VERIFY_LOGIN_PASSWORD`");
+      expect(result.batch?.prompt).not.toContain("DATABASE_URL");
+    });
+
+    it("keeps the environment's own secret's names when its secret variables can't be listed", async () => {
+      const logged: { message: string; fields?: Record<string, unknown> }[] = [];
+      const client: VerifySecretsSender = {
+        async send(command) {
+          if (command instanceof DescribeSecretCommand) {
+            return {
+              Tags: [{ Key: "lgtmoose:login-keys", Value: "VERIFY_LOGIN_EMAIL" }],
+            } satisfies Partial<DescribeSecretCommandOutput>;
+          }
+          if (command instanceof ListSecretsCommand) {
+            throw Object.assign(new Error("Rate exceeded for lgtmoose/verify/acme/shop"), {
+              name: "ThrottlingException",
+            });
+          }
+          throw new Error(`unexpected ${command.constructor.name}`);
+        },
+      };
+      const result = await prepareVerifyPlan(
+        {
+          ...deps(store()),
+          verifyLoginNames: secretsManagerLoginNames(client, "us-east-1", (message, fields) =>
+            logged.push({ message, ...(fields === undefined ? {} : { fields }) }),
+          ),
+        },
+        repo,
+        prepared(true, true),
+        { index: 4, answersOnly: false, ...listed },
+      );
+      expect(result.batch?.loginNames).toEqual(["VERIFY_LOGIN_EMAIL"]);
+      expect(logged).toEqual([
+        {
+          message: "verification plan: the environment's secret variables couldn't be listed",
+          fields: { error: "ThrottlingException" },
+        },
+      ]);
+    });
+
+    it("adds the environment's VERIFY_LOGIN_ secret variables (NIC-1910), from their names only", async () => {
+      const variable = (name: string) => ({
+        Name: `lgtmoose/verify/acme/shop/staging/${name}`,
+        Tags: [
+          { Key: "lgtmoose:kind", Value: "verify-environment" },
+          { Key: "lgtmoose:variable", Value: name },
+        ],
+      });
+      const { client, sent } = secrets(
+        [{ Key: "lgtmoose:login-keys", Value: "VERIFY_LOGIN_EMAIL" }],
+        [variable("VERIFY_LOGIN_PASSWORD"), variable("DATABASE_URL")],
+      );
+      const result = await prepareVerifyPlan(
+        { ...deps(store()), verifyLoginNames: secretsManagerLoginNames(client, "us-east-1") },
+        repo,
+        prepared(true, true),
+        { index: 4, answersOnly: false, ...listed },
+      );
+      expect(sent).not.toContain(GetSecretValueCommand.name);
+      expect(result.batch?.loginNames).toEqual(["VERIFY_LOGIN_EMAIL", "VERIFY_LOGIN_PASSWORD"]);
       expect(result.batch?.prompt).not.toContain("DATABASE_URL");
     });
 
@@ -329,6 +395,23 @@ describe("prepareVerifyPlan", () => {
               Tags: [{ Key: "lgtmoose:login-keys", Value: value }],
             } satisfies Partial<DescribeSecretCommandOutput>;
           }
+          // The qa environment also has a secret variable to sign in with (NIC-1910).
+          if (command instanceof ListSecretsCommand) {
+            const prefix = String(command.input.Filters?.[0]?.Values?.[0]);
+            return {
+              SecretList: prefix.endsWith("/qa/")
+                ? [
+                    {
+                      Name: `${prefix}VERIFY_LOGIN_PIN`,
+                      Tags: [
+                        { Key: "lgtmoose:kind", Value: "verify-environment" },
+                        { Key: "lgtmoose:variable", Value: "VERIFY_LOGIN_PIN" },
+                      ],
+                    },
+                  ]
+                : [],
+            };
+          }
           throw new Error(`unexpected ${command.constructor.name}`);
         },
       };
@@ -338,17 +421,18 @@ describe("prepareVerifyPlan", () => {
         threeApps(),
         { index: 4, answersOnly: false, ...listed },
       );
-      expect(sent).toEqual([DescribeSecretCommand.name, DescribeSecretCommand.name]);
+      expect(sent.filter((name) => name === DescribeSecretCommand.name)).toHaveLength(2);
+      expect(sent.filter((name) => name === ListSecretsCommand.name)).toHaveLength(2);
       expect(sent).not.toContain(GetSecretValueCommand.name);
       expect(result.batch?.appLoginNames).toEqual({
         web: ["VERIFY_LOGIN_EMAIL", "VERIFY_LOGIN_PASSWORD"],
-        api: ["VERIFY_LOGIN_TOKEN"],
+        api: ["VERIFY_LOGIN_TOKEN", "VERIFY_LOGIN_PIN"],
         admin: ["VERIFY_LOGIN_EMAIL", "VERIFY_LOGIN_PASSWORD"],
       });
       expect(result.batch?.loginNames).toBeUndefined();
       const prompt = result.batch?.prompt ?? "";
       expect(prompt).toContain(
-        '- `web`: "apps/web/**"; sign-in variables: `VERIFY_LOGIN_EMAIL`, `VERIFY_LOGIN_PASSWORD`\n- `api`: "apps/api/**"; sign-in variables: `VERIFY_LOGIN_TOKEN`\n',
+        '- `web`: "apps/web/**"; sign-in variables: `VERIFY_LOGIN_EMAIL`, `VERIFY_LOGIN_PASSWORD`\n- `api`: "apps/api/**"; sign-in variables: `VERIFY_LOGIN_TOKEN`, `VERIFY_LOGIN_PIN`\n',
       );
       expect(prompt).toContain("# Signing in");
       expect(prompt).toContain('"fromEnv"');

@@ -1,4 +1,4 @@
-import { VERIFY_SECRET_PREFIX } from "@lgtmoose/config";
+import { VERIFY_SECRET_PREFIX, VERIFY_SETTING_PREFIX } from "@lgtmoose/config";
 import { ArnFormat, Aws, Duration, RemovalPolicy, Stack } from "aws-cdk-lib";
 import type { ISecurityGroup, SubnetSelection } from "aws-cdk-lib/aws-ec2";
 import type { ContainerDefinition, ICluster, TaskDefinition } from "aws-cdk-lib/aws-ecs";
@@ -471,7 +471,8 @@ export class VerifyWorkflow extends Construct {
     // the token no longer counts. Prepare and finish price the run task's compute with the
     // Pricing API (NIC-1381), which has no resource-level permissions; they read the task's
     // times with the control role's own DescribeTasks. Prepare reads the run's environment secret
-    // (NIC-1398), under the verify environments' prefix only. The control task role may send to
+    // (NIC-1398), under the verify environments' prefix only, and its settings and secret
+    // variables (NIC-1910). The control task role may send to
     // the job queue (NIC-1396); only the finish steps are given its URL. A policy of its own, so
     // the control role's own is as before.
     new Policy(this, "ControlPolicy", {
@@ -499,8 +500,9 @@ export class VerifyWorkflow extends Construct {
           actions: ["pricing:GetProducts"],
           resources: ["*"],
         }),
-        // GetSecretValue: prepare reads a verify run's environment (NIC-1398). DescribeSecret:
-        // the verification planner reads an environment's sign-in names from its tags (NIC-1874).
+        // GetSecretValue: prepare reads a verify run's environment (NIC-1398), and its secret
+        // variables (NIC-1910), under the environment's name. DescribeSecret: the verification
+        // planner reads an environment's sign-in names from its tags (NIC-1874).
         new PolicyStatement({
           effect: Effect.ALLOW,
           actions: ["secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue"],
@@ -512,6 +514,28 @@ export class VerifyWorkflow extends Construct {
               arnFormat: ArnFormat.COLON_RESOURCE_NAME,
             }),
           ],
+        }),
+        // Prepare reads the run's environment's settings (NIC-1910), public values in SSM
+        // Parameter Store under the verify prefix, by their environment's path.
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["ssm:GetParametersByPath"],
+          resources: [
+            Stack.of(this).formatArn({
+              service: "ssm",
+              resource: "parameter",
+              resourceName: `${VERIFY_SETTING_PREFIX.slice(1)}*`,
+            }),
+          ],
+        }),
+        // Prepare and the planner find the environment's secret variables (NIC-1910) by name,
+        // and read them with the statement above. ListSecrets can't be scoped to a resource (an
+        // AWS limitation), so it shows the names and tags of every secret in the account, never
+        // a value, as the dashboard's does.
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          actions: ["secretsmanager:ListSecrets"],
+          resources: ["*"],
         }),
         // On the control task role, which every control task shares; only the finish steps get
         // JOB_QUEUE_URL, to ask for a pull request's decision again (NIC-1396). The queue is

@@ -18,8 +18,9 @@ import {
   ScenarioSchema,
   type ScenarioDocument,
 } from "@lgtmoose/verify-scenarios";
+import { checkVerifyVariables, isScheduledForDeletion } from "@lgtmoose/verify-environments";
 import { z } from "zod";
-import type { ControlDeps, RunStore } from "./ports.js";
+import type { ControlDeps, RunStore, VerifyVariableSources } from "./ports.js";
 import { postVerifyRunComment, reasonCode, type VerifyRunEnd } from "./verify-comment.js";
 import { computeCostUsd, taskCostUsd, type VerifyCompute } from "./verify-compute.js";
 import { recordVerifyFindings, verifyOutcome, type VerifyFindingStore } from "./verify-findings.js";
@@ -236,31 +237,106 @@ export type VerifyRunJob = z.infer<typeof verifyRunJobSchema>;
 export type VerifyRunPrepared =
   { run: false } | { run: true; image: string; polls: number; setup: boolean; setupPolls: number };
 
+/** An AWS error's name, through a store's wrapping: never its message, which can name an ARN. */
+function errorNameOf(error: unknown): string {
+  const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+  return cause instanceof Error ? cause.name : "unknown error";
+}
+
 /**
- * Why a run's environment secret couldn't be read: a secret that doesn't exist, or a value that
- * isn't an environment. Any other read error (throttling, the network, access) throws, so the
- * workflow retries prepare and, failing that, its finish deletes the input and settles the run's
- * reservation at 0: a retried prepare may hold an earlier attempt's of both (NIC-1411).
+ * The run's environment (NIC-1910): its own secret (the legacy way), its settings and its secret
+ * variables (`verifyVariables`), merged into one set of variables. Unreadable, so the run is
+ * blocked: none of the three exists, the environment's own secret isn't an environment, a
+ * variable is stored in more than one place (named, never its value), or, once it has settings or
+ * secret variables, the merged set passes `VERIFY_ENVIRONMENT_LIMITS`. An environment with only
+ * its own secret is read as before. Any other read error (throttling, the network, access, a
+ * listed secret variable gone or scheduled for deletion since) throws, so the workflow retries
+ * prepare and, failing that, its finish deletes the input and settles the run's reservation at 0:
+ * a retried prepare may hold an earlier attempt's of both (NIC-1411). So does the environment's
+ * own secret scheduled for deletion, unless it has settings or secret variables: it's then left
+ * out.
  */
 async function readEnvironment(
-  read: (secretName: string) => Promise<string>,
-  secretName: string,
+  deps: {
+    readVerifyEnvironment: (secretName: string) => Promise<string>;
+    verifyVariables?: VerifyVariableSources;
+  },
+  repo: string,
+  environment: string,
 ): Promise<{ env: Record<string, string> } | { unreadable: string }> {
-  let text: string;
+  let text: string | undefined;
+  let missing: string | undefined;
+  let scheduled: string | undefined;
   try {
-    text = await read(secretName);
+    text = await deps.readVerifyEnvironment(SECRET_NAMES.verifyEnvironment(repo, environment));
   } catch (error) {
     // The name only: the SDK's message can name the secret's ARN.
     const name = error instanceof Error ? error.name : "unknown error";
-    if (name === "ResourceNotFoundException") return { unreadable: name };
-    throw new Error(`The environment's secret couldn't be read: ${name}`);
+    if (name === "ResourceNotFoundException") missing = name;
+    else if (isScheduledForDeletion(error)) scheduled = name;
+    else throw new Error(`The environment's secret couldn't be read: ${name}`);
   }
-  try {
-    return { env: parseVerifyEnvironmentValue(text) };
-  } catch (error) {
-    // Its messages never quote the value.
-    return { unreadable: error instanceof Error ? error.message : "unknown error" };
+  let legacy: Record<string, string> = {};
+  if (text !== undefined) {
+    try {
+      legacy = parseVerifyEnvironmentValue(text);
+    } catch (error) {
+      // Its messages never quote the value.
+      return { unreadable: error instanceof Error ? error.message : "unknown error" };
+    }
   }
+  const sources = deps.verifyVariables;
+  let settings: { name: string; value: string }[] = [];
+  let secretNames: string[] = [];
+  if (sources !== undefined) {
+    try {
+      [settings, secretNames] = await Promise.all([
+        sources.settings(repo, environment),
+        sources.secretNames(repo, environment),
+      ]);
+    } catch (error) {
+      throw new Error(
+        `The environment's settings or secret variables couldn't be listed: ${errorNameOf(error)}`,
+      );
+    }
+  }
+  if (settings.length === 0 && secretNames.length === 0) {
+    if (scheduled !== undefined) {
+      throw new Error(`The environment's secret couldn't be read: ${scheduled}`);
+    }
+    return missing === undefined ? { env: legacy } : { unreadable: missing };
+  }
+  const secrets = await Promise.all(
+    secretNames.map(async (name) => {
+      try {
+        const value = await deps.readVerifyEnvironment(
+          SECRET_NAMES.verifyVariable(repo, environment, name),
+        );
+        return { name, value };
+      } catch (error) {
+        throw new Error(
+          `The environment's secret variable ${name} couldn't be read: ${errorNameOf(error)}`,
+        );
+      }
+    }),
+  );
+  // No prototype: `__proto__` is a variable like any other, as `parseVerifyEnvironmentValue` has it.
+  const env = Object.create(null) as Record<string, string>;
+  const twice = new Set<string>();
+  for (const [name, value] of [
+    ...Object.entries(legacy),
+    ...settings.map((setting) => [setting.name, setting.value] as const),
+    ...secrets.map((secret) => [secret.name, secret.value] as const),
+  ]) {
+    if (Object.hasOwn(env, name)) twice.add(name);
+    env[name] = value;
+  }
+  const [first] = [...twice].sort();
+  if (first !== undefined) {
+    return { unreadable: `the variable ${first} is stored in more than one place` };
+  }
+  const tooBig = checkVerifyVariables(env);
+  return tooBig === undefined ? { env } : { unreadable: tooBig };
 }
 
 /** Why a run whose runner compute would pass its repository's verify cap is blocked. */
@@ -297,10 +373,7 @@ export async function prepareVerifyRun(
   if (scenarios === undefined) return blocked(noScenariosReason(app));
   const made = runnerInput(row.setup, scenarios);
   if ("blocked" in made) return blocked(made.blocked);
-  const environment = await readEnvironment(
-    deps.readVerifyEnvironment,
-    SECRET_NAMES.verifyEnvironment(row.repo, row.setup.environment),
-  );
+  const environment = await readEnvironment(deps, row.repo, row.setup.environment);
   if ("unreadable" in environment) {
     return blocked(
       `the environment's secret couldn't be read (env_unreadable): ${environment.unreadable}`,
