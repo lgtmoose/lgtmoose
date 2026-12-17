@@ -54,14 +54,15 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
     title: string,
     decision?: "approved" | "denied",
     decidedAfter = 1,
+    tool = "linear__save_issue",
   ): Promise<PendingAction> {
     const args = { title };
     const { action } = await createPendingActionStore(pool).hold({
       runId: randomUUID(),
       principal: ana,
-      tool: "linear__save_issue",
+      tool,
       args,
-      summary: summarizeCall("linear__save_issue", args),
+      summary: summarizeCall(tool, args),
       approvers: ["p-ana"],
       createdAt: NOW,
       expiresAt: at(60),
@@ -98,13 +99,14 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
     const first = await held("first", "approved", 2);
     const runs = createActionRuns(pool);
     expect((await runs.claim(at(5)))?.id).toBe(first.id);
-    expect((await runs.claim(at(5)))?.id).toBe(later.id);
-    expect(await runs.claim(at(5))).toBeUndefined();
     expect(await stored(first.id)).toMatchObject({
       state: "approved",
       claimed_at: at(5),
       finished_at: null,
     });
+    expect(await runs.finish(first.id, { state: "done" }, at(6))).toBe(true);
+    expect((await runs.claim(at(6)))?.id).toBe(later.id);
+    expect(await runs.claim(at(6))).toBeUndefined();
   });
 
   it("gives one action to one of two runners claiming at once", async () => {
@@ -119,7 +121,10 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
 
   it("hands out different actions to runners claiming at once", async () => {
     const ids = new Set<string>();
-    for (let i = 0; i < 4; i += 1) ids.add((await held(`call ${String(i)}`, "approved")).id);
+    // One for each source: a source's writes are claimed one at a time (NIC-1907).
+    for (const tool of ["linear__save_issue", "github__create_issue", "acme__save", "beta__save"]) {
+      ids.add((await held(tool, "approved", 1, tool)).id);
+    }
     const claims = await Promise.all(
       Array.from({ length: 6 }, () => createActionRuns(pool).claim(at(5))),
     );
@@ -130,7 +135,7 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
 
   it("records a claimed action's outcome once", async () => {
     const done = await held("done", "approved");
-    const failed = await held("failed", "approved", 2);
+    const failed = await held("failed", "approved", 2, "github__create_issue");
     const runs = createActionRuns(pool);
     await runs.claim(at(5));
     await runs.claim(at(5));
@@ -165,11 +170,13 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
 
   it("fails a claim a crash left, never hands it out again, and ignores its runner's late outcome", async () => {
     const crashed = await held("crashed", "approved");
-    const running = await held("running", "approved", 2);
+    const running = await held("running", "approved", 2, "github__create_issue");
     const waiting = await held("waiting", "approved", 3);
     const runs = createActionRuns(pool);
     expect((await runs.claim(at(5)))?.id).toBe(crashed.id);
     expect((await runs.claim(at(15)))?.id).toBe(running.id);
+    // The crashed claim holds its source until it is failed (NIC-1907).
+    expect(await runs.claim(at(15))).toBeUndefined();
     const sweep = at(5 + CLAIM_TIMEOUT_MS / 60_000 + 1);
     const abandoned = await runs.failAbandoned(new Date(sweep.getTime() - CLAIM_TIMEOUT_MS), sweep);
     expect(abandoned.map((action) => [action.id, action.state])).toEqual([[crashed.id, "failed"]]);
@@ -190,14 +197,56 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
     expect(await runs.finish(crashed.id, { state: "done" }, sweep)).toBe(false);
     expect(await stored(crashed.id)).toMatchObject({ state: "failed", failure: "interrupted" });
   });
+
+  it("runs one write at a time for each source, in the order approved, and other sources meanwhile (NIC-1907)", async () => {
+    const first = await held("first", "approved", 1);
+    const second = await held("second", "approved", 2);
+    const github = await held("github", "approved", 3, "github__create_issue");
+    const runs = createActionRuns(pool);
+    const claims = await Promise.all(
+      Array.from({ length: 6 }, () => createActionRuns(pool).claim(at(5))),
+    );
+    const claimed = claims.flatMap((claim) => (claim === undefined ? [] : [claim.id]));
+    expect(claimed.sort()).toEqual([first.id, github.id].sort());
+    expect(await runs.claim(at(5))).toBeUndefined();
+    // Another source's write finishing doesn't free this one's.
+    expect(await runs.finish(github.id, { state: "done" }, at(6))).toBe(true);
+    expect(await runs.claim(at(6))).toBeUndefined();
+    // A failed write frees its source as a done one does.
+    expect(await runs.finish(first.id, { state: "failed", failure: "source-failed" }, at(7))).toBe(
+      true,
+    );
+    // The second waits, unclaimed, until then.
+    expect(await runs.waiting()).toBe(true);
+    expect((await runs.claim(at(7)))?.id).toBe(second.id);
+  });
+
+  it("says whether an approved action waits unclaimed (NIC-1907)", async () => {
+    const runs = createActionRuns(pool);
+    await held("pending");
+    expect(await runs.waiting()).toBe(false);
+    const action = await held("approved", "approved");
+    expect(await runs.waiting()).toBe(true);
+    await runs.claim(at(5));
+    expect(await runs.waiting()).toBe(false);
+    await runs.finish(action.id, { state: "done" }, at(6));
+    expect(await runs.waiting()).toBe(false);
+  });
+
   /** Two workers' runs of the approved actions, sharing one source that counts its calls. */
   function workers(at: Date) {
     const calls: string[] = [];
     const told: [string, ActionOutcome][] = [];
+    // The most calls the source had at once.
+    const load = { now: 0, most: 0 };
     const connection: McpConnection = {
       listTools: async () => ({ tools: [] }),
       callTool: async (_name, args) => {
+        load.now += 1;
+        load.most = Math.max(load.most, load.now);
         calls.push(String(args.title));
+        await new Promise((done) => setTimeout(done, 20));
+        load.now -= 1;
         return { content: [] };
       },
       close: async () => undefined,
@@ -219,17 +268,19 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
       now: () => at,
       remainingMs: () => 10 * 60_000,
     };
-    return { deps, calls, told };
+    return { deps, calls, told, load };
   }
 
   it("runs each approved action once when two workers wake together (NIC-1899)", async () => {
     const first = await held("first", "approved");
     const second = await held("second", "approved", 2);
     await held("waiting");
-    const { deps, calls, told } = workers(at(5));
+    const { deps, calls, told, load } = workers(at(5));
     const ran = await Promise.all([runApprovedActions(deps), runApprovedActions(deps)]);
     expect(ran[0] + ran[1]).toBe(2);
     expect(calls.sort()).toEqual(["first", "second"]);
+    // Both are writes to one source, so they ran one after the other (NIC-1907).
+    expect(load.most).toBe(1);
     expect(told.map(([id]) => id).sort()).toEqual([first.id, second.id].sort());
     expect(await stored(first.id)).toMatchObject({ state: "done", failure: null });
     // A later wake-up runs nothing again.

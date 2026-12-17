@@ -37,6 +37,7 @@ function setup(
     finished?: boolean;
     remainingMs?: () => number;
     tell?: ApprovedActionsDeps["tell"];
+    wakeAgain?: ApprovedActionsDeps["wakeAgain"];
     writers?: ActionRunnerDeps["writers"];
   } = {},
 ) {
@@ -56,6 +57,10 @@ function setup(
     failAbandoned: async (claimedBefore, at) => {
       log.push(`sweep ${String(at.getTime() - claimedBefore.getTime())}`);
       return options.abandoned ?? [];
+    },
+    waiting: async () => {
+      log.push(`waiting ${String(waiting.length)}`);
+      return waiting.length > 0;
     },
   };
   const connection: McpConnection = {
@@ -86,6 +91,7 @@ function setup(
     now: () => now,
     remainingMs: options.remainingMs ?? (() => 10 * 60_000),
     log: (message) => logs.push(message),
+    ...(options.wakeAgain === undefined ? {} : { wakeAgain: options.wakeAgain }),
   };
   return { deps, log, told, logs };
 }
@@ -135,6 +141,51 @@ describe("runApprovedActions (NIC-1899)", () => {
     });
     expect(await runApprovedActions(deps)).toBe(1);
     expect(log).not.toContain("claim b");
+  });
+
+  it("wakes another worker when it runs out of time with actions still waiting (NIC-1907)", async () => {
+    let wakes = 0;
+    const wakeAgain = async () => {
+      wakes += 1;
+    };
+    // Time for one run: "b" still waits, so a fresh wake-up goes out.
+    let left = ACTION_RESERVE_MS + 1;
+    const short = setup([approved("a"), approved("b")], {
+      wakeAgain,
+      remainingMs: () => {
+        const was = left;
+        left = ACTION_RESERVE_MS - 1;
+        return was;
+      },
+    });
+    expect(await runApprovedActions(short.deps)).toBe(1);
+    expect(short.log.at(-1)).toBe("waiting 1");
+    expect(wakes).toBe(1);
+
+    // None left: no wake-up.
+    let last = ACTION_RESERVE_MS + 1;
+    const done = setup([approved("a")], {
+      wakeAgain,
+      remainingMs: () => {
+        const was = last;
+        last = ACTION_RESERVE_MS - 1;
+        return was;
+      },
+    });
+    await runApprovedActions(done.deps);
+    expect(wakes).toBe(1);
+
+    // Nothing claimed for want of time: no wake-up, so a worker never wakes itself in a loop.
+    const none = setup([approved("a")], { wakeAgain, remainingMs: () => ACTION_RESERVE_MS - 1 });
+    expect(await runApprovedActions(none.deps)).toBe(0);
+    expect(none.log).not.toContainEqual(expect.stringMatching(/^waiting/));
+    expect(wakes).toBe(1);
+
+    // Every action claimed, the rest passed over for a busy source: that source's runner goes on.
+    const passedOver = setup([approved("a")], { wakeAgain });
+    await runApprovedActions(passedOver.deps);
+    expect(passedOver.log).not.toContainEqual(expect.stringMatching(/^waiting/));
+    expect(wakes).toBe(1);
   });
 
   it("doesn't tell an outcome a sweep recorded first", async () => {

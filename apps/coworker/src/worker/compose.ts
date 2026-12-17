@@ -154,9 +154,13 @@ export interface ComposedWorker {
   readonly startableTurns: () => Promise<number>;
   /**
    * Runs the approved writes waiting to run, while `remainingMs` leaves time for one more
-   * (`runApprovedActions`, NIC-1899), and returns how many it ran.
+   * (`runApprovedActions`, NIC-1899), and returns how many it ran. `wakeAgain` sends a fresh
+   * wake-up when it runs out of time with writes still waiting (NIC-1907).
    */
-  readonly approvedActions: (remainingMs: () => number) => Promise<number>;
+  readonly approvedActions: (
+    remainingMs: () => number,
+    wakeAgain?: () => Promise<void>,
+  ) => Promise<number>;
 }
 
 /**
@@ -345,7 +349,7 @@ export function composeWorker(
   const tell = createActionResultSender(call, (action) =>
     undos.deadline(action.id, undoTool, settings.writes.undoMinutes),
   );
-  const approvedActions = (remainingMs: () => number) =>
+  const approvedActions = (remainingMs: () => number, wakeAgain?: () => Promise<void>) =>
     runApprovedActions({
       runs: actionRuns,
       runner: {
@@ -371,6 +375,7 @@ export function composeWorker(
       tell,
       now: () => new Date(now()),
       remainingMs,
+      ...(wakeAgain === undefined ? {} : { wakeAgain }),
     });
 
   const queue = createTurnQueue(pool, settings.queue);
