@@ -1,0 +1,208 @@
+import { EventEmitter } from "node:events";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { WakeResult } from "../turn/index.js";
+import { listenForWakes, WAKE_CHANNEL, type ListenClient } from "./wake.js";
+import {
+  DAY_MS,
+  nextWeeklySummary,
+  startSchedules,
+  startWorkerLoop,
+  type WorkerLoop,
+} from "./worker-loop.js";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+/** A wake-up that waits until `finish` is called with its result. */
+function controlledWake() {
+  const finishers: ((result: WakeResult) => void)[] = [];
+  const wake = vi.fn(
+    () =>
+      new Promise<WakeResult>((resolve) => {
+        finishers.push(resolve);
+      }),
+  );
+  return { wake, finish: (result: WakeResult = "done") => finishers.shift()?.(result) };
+}
+
+describe("the Compose worker's wake-ups (NIC-1927)", () => {
+  let loop: WorkerLoop | undefined;
+  afterEach(async () => {
+    await loop?.stop();
+    loop = undefined;
+  });
+
+  it("runs one wake-up per kick, and one more for kicks while it runs", async () => {
+    const { wake, finish } = controlledWake();
+    loop = startWorkerLoop({ wake, pollMs: 60_000 });
+    loop.kick();
+    expect(wake).toHaveBeenCalledTimes(1);
+    loop.kick();
+    loop.kick();
+    expect(wake).toHaveBeenCalledTimes(1);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    // The notifications during the first wake-up get one more, never one each.
+    expect(wake).toHaveBeenCalledTimes(2);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(wake).toHaveBeenCalledTimes(2);
+  });
+
+  it("runs again after againMs when a wake-up says again or throws", async () => {
+    const wake = vi
+      .fn<() => Promise<WakeResult>>()
+      .mockResolvedValueOnce("again")
+      .mockRejectedValueOnce(new Error("the queue can't be read"))
+      .mockResolvedValue("done");
+    loop = startWorkerLoop({ wake, pollMs: 60_000, againMs: 5_000 });
+    loop.kick();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(wake).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wake).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(wake).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(wake).toHaveBeenCalledTimes(3);
+  });
+
+  it("polls, so a job whose notification was lost still runs", async () => {
+    const wake = vi.fn<() => Promise<WakeResult>>().mockResolvedValue("done");
+    loop = startWorkerLoop({ wake, pollMs: 30_000 });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(wake).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wake).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(wake).toHaveBeenCalledTimes(2);
+  });
+
+  it("on a stop, waits for the wake-up under way and starts no other", async () => {
+    const { wake, finish } = controlledWake();
+    const started = startWorkerLoop({ wake, pollMs: 30_000 });
+    started.kick();
+    started.kick();
+    let stopped = false;
+    const stopping = started.stop().then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stopped).toBe(false);
+    finish();
+    await stopping;
+    started.kick();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(wake).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the Compose worker's timers (NIC-1927)", () => {
+  it("finds the next Monday at 09:00 UTC", () => {
+    // 2026-12-14 is a Monday.
+    expect(nextWeeklySummary(new Date("2026-12-14T08:59:59Z")).toISOString()).toBe(
+      "2026-12-14T09:00:00.000Z",
+    );
+    expect(nextWeeklySummary(new Date("2026-12-14T09:00:00Z")).toISOString()).toBe(
+      "2026-12-21T09:00:00.000Z",
+    );
+    expect(nextWeeklySummary(new Date("2026-12-17T21:00:00Z")).toISOString()).toBe(
+      "2026-12-21T09:00:00.000Z",
+    );
+    expect(nextWeeklySummary(new Date("2026-12-20T23:59:59Z")).toISOString()).toBe(
+      "2026-12-21T09:00:00.000Z",
+    );
+  });
+
+  it("prunes at start and daily, and sends the summary on Mondays at 09:00 UTC", async () => {
+    vi.setSystemTime(new Date("2026-12-20T09:00:00Z"));
+    const prune = vi.fn().mockResolvedValue(undefined);
+    const summary = vi.fn().mockRejectedValueOnce(new Error("Slack is down"));
+    summary.mockResolvedValue(undefined);
+    const schedules = startSchedules({ prune, summary });
+    expect(prune).toHaveBeenCalledTimes(1);
+    expect(summary).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    // Monday 09:00 UTC: the day's prune and the summary.
+    expect(prune).toHaveBeenCalledTimes(2);
+    expect(summary).toHaveBeenCalledTimes(1);
+    // A failed summary is logged, and next week's runs on time.
+    await vi.advanceTimersByTimeAsync(7 * DAY_MS);
+    expect(prune).toHaveBeenCalledTimes(9);
+    expect(summary).toHaveBeenCalledTimes(2);
+
+    await schedules.stop();
+    await vi.advanceTimersByTimeAsync(14 * DAY_MS);
+    expect(prune).toHaveBeenCalledTimes(9);
+    expect(summary).toHaveBeenCalledTimes(2);
+  });
+});
+
+/** A client like `pg.Client` that records its queries and can be made to drop. */
+class FakeClient extends EventEmitter implements ListenClient {
+  readonly queries: string[] = [];
+  ended = false;
+  query = vi.fn(async (text: string) => {
+    this.queries.push(text);
+    return { rows: [] };
+  }) as unknown as ListenClient["query"];
+  end = vi.fn(async () => {
+    this.ended = true;
+    this.emit("end");
+  }) as unknown as ListenClient["end"];
+}
+
+describe("listening for wake-ups (NIC-1927)", () => {
+  it("wakes on a notification, and listens again after the connection drops", async () => {
+    const clients: FakeClient[] = [];
+    const connect = vi.fn(async () => {
+      const client = new FakeClient();
+      clients.push(client);
+      return client;
+    });
+    const onWake = vi.fn();
+    const listening = listenForWakes(connect, onWake, 5_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(clients[0]?.queries).toEqual([`listen ${WAKE_CHANNEL}`]);
+
+    clients[0]?.emit("notification", { channel: WAKE_CHANNEL });
+    clients[0]?.emit("notification", { channel: "another_channel" });
+    expect(onWake).toHaveBeenCalledTimes(1);
+
+    // A drop may have lost a notification, so it wakes once, then listens again.
+    clients[0]?.emit("error", new Error("terminating connection"));
+    expect(onWake).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(connect).toHaveBeenCalledTimes(2);
+    clients[1]?.emit("notification", { channel: WAKE_CHANNEL });
+    expect(onWake).toHaveBeenCalledTimes(3);
+
+    await listening.stop();
+    expect(clients[1]?.ended).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(onWake).toHaveBeenCalledTimes(3);
+  });
+
+  it("tries again when the database can't be reached", async () => {
+    const connect = vi
+      .fn<() => Promise<ListenClient>>()
+      .mockRejectedValueOnce(new Error("connect ECONNREFUSED"))
+      .mockResolvedValue(new FakeClient());
+    const onWake = vi.fn();
+    const listening = listenForWakes(connect, onWake, 5_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onWake).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(connect).toHaveBeenCalledTimes(2);
+    await listening.stop();
+  });
+});
