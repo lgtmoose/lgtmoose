@@ -45,6 +45,10 @@ describe("the approval card (NIC-1891)", () => {
     expect(all.every((text) => text.type === "plain_text")).toBe(true);
     expect(JSON.stringify(card.blocks)).not.toContain("mrkdwn");
     expect(all.map((text) => text.text).join("\n")).toContain("<!channel>");
+    for (const message of [card, decidedCard(action, "approved")]) {
+      expect(message.text).not.toMatch(/[<>&]/);
+      expect(message.text).not.toContain("linear__save_issue");
+    }
   });
 
   it("shows Now and After for each row, and the consequences", () => {

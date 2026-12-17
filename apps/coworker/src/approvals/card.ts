@@ -13,6 +13,12 @@ const MAX_SECTION_CHARS = 3000;
 /** How a card ends, once it has no buttons. */
 export type CardOutcome = "approved" | "denied" | "expired" | "done" | "failed";
 
+/**
+ * The message's own `text`, which Slack reads as mrkdwn for notifications: fixed wording, so no
+ * summary string is ever drawn there.
+ */
+const APPROVAL_TEXT = "A change you asked for waits for your approval.";
+
 /** A Slack message: its notification text and its blocks. */
 export interface CardMessage {
   readonly text: string;
@@ -29,7 +35,7 @@ export interface CardMessage {
 export function approvalCard(action: PendingAction): CardMessage {
   const value = `${action.id}:${String(action.revision)}`;
   return {
-    text: plain(action.summary.title),
+    text: APPROVAL_TEXT,
     blocks: [
       ...summaryBlocks(action),
       {
@@ -69,7 +75,7 @@ const OUTCOME_TEXT: Record<CardOutcome, string> = {
 /** The card once it has an outcome: the same summary, no buttons, and what became of it. */
 export function decidedCard(action: PendingAction, outcome: CardOutcome): CardMessage {
   return {
-    text: `${plain(action.summary.title)}: ${OUTCOME_TEXT[outcome]}`,
+    text: `A change you asked for: ${OUTCOME_TEXT[outcome]}`,
     blocks: [
       ...summaryBlocks(action),
       { type: "context", elements: [{ type: "plain_text", text: OUTCOME_TEXT[outcome] }] },
