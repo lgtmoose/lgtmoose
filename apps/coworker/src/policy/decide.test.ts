@@ -37,6 +37,7 @@ const workspace: Readers = { kind: "workspace", workspace: partakeSlack };
 const otherWorkspace: Readers = { kind: "workspace", workspace: otherSlack };
 const anaAndBen: Readers = { kind: "people", personIds: ["p-ana", "p-ben"] };
 const benOnly: Readers = { kind: "people", personIds: ["p-ben"] };
+const anaOnly: Readers = { kind: "people", personIds: ["p-ana"] };
 const org1: Readers = { kind: "source-access", resource: "partake:org-1" };
 
 function label(readers: Readers, trusted = true): Label {
@@ -45,6 +46,11 @@ function label(readers: Readers, trusted = true): Label {
 
 const run: Decision["outcome"] = "run";
 const refuse: Decision["outcome"] = "refuse";
+const ask: Decision["outcome"] = "ask";
+
+function write(destructive = true): Sink {
+  return { kind: "write", tool: "linear__save_issue", destructive };
+}
 
 describe("decide", () => {
   const cases: readonly [string, Sink, Label, Decision["outcome"]][] = [
@@ -108,6 +114,13 @@ describe("decide", () => {
       label(org1, false),
       refuse,
     ],
+    // A write: the asker approves it when they may read what it carries (NIC-1890).
+    ["write of the asker's own data", write(), label(anaOnly, false), ask],
+    ["write of data the asker and others may read", write(false), label(anaAndBen), ask],
+    ["write of data the asker may not read", write(), label(benOnly), refuse],
+    ["write of the asker's workspace's data", write(), label(workspace), ask],
+    ["write of another workspace's data", write(), label(otherWorkspace), refuse],
+    ["write of a resource read with the asker's access", write(), label(org1), ask],
   ];
 
   it.each(cases)("%s", (_name, sink, fieldLabel, outcome) => {
@@ -131,16 +144,12 @@ describe("decide", () => {
     expect(again.reverse()).toEqual(first);
   });
 
-  it("refuses every write until the approval cards land (NIC-1437)", () => {
+  it("asks the asker alone to approve a write they may read, destructive or not (NIC-1890)", () => {
     for (const destructive of [false, true]) {
-      const write: Sink = {
-        kind: "write",
-        tool: "linear__create_issue",
-        destructive,
-      };
-      expect(decide(write, label(workspace), asker)).toEqual({
-        outcome: refuse,
-        reason: "Writes aren't on yet.",
+      expect(decide(write(destructive), label(anaAndBen), asker)).toEqual({
+        outcome: ask,
+        approvers: ["p-ana"],
+        reason: expect.stringMatching(/\S/),
       });
     }
   });

@@ -1,6 +1,9 @@
 import { Validator, type OutputUnit, type SchemaDraft } from "@cfworker/json-schema";
 
+import { summarizeCall, type PendingActionStore } from "../approvals/index.js";
 import type {
+  Decide,
+  Label,
   LabelledField,
   Principal,
   RunToken,
@@ -48,6 +51,23 @@ export interface AuditLog {
   record(entry: AuditEntry): Promise<void>;
 }
 
+/** One write tool and the Slack user ids of the people who may ask for it (`coworker.writes`). */
+export interface WriteAllowance {
+  /** The tool's gateway name, `<source>__<tool>`. */
+  readonly tool: string;
+  readonly people: readonly string[];
+}
+
+/** How the gateway holds writes (NIC-1890). Without it, no write is offered or called. */
+export interface WriteHold {
+  /** Who may ask for which write tool. Empty, writes are off. */
+  readonly allow: readonly WriteAllowance[];
+  readonly decide: Decide;
+  readonly actions: PendingActionStore;
+  /** How long a held write waits for approval. */
+  readonly approvalMinutes: number;
+}
+
 export interface GatewayConfig {
   readonly sources: readonly ToolSource[];
   readonly runs: RunStore;
@@ -57,6 +77,8 @@ export interface GatewayConfig {
   readonly now?: () => Date;
   /** Where a source that fails to list its tools is logged (NIC-1678). */
   readonly log?: (message: string, detail: Readonly<Record<string, unknown>>) => void;
+  /** Writes held for approval (NIC-1890). Unset, the gateway offers and calls read-only tools only. */
+  readonly writes?: WriteHold;
 }
 
 const SEPARATOR = "__";
@@ -66,14 +88,33 @@ const SEPARATOR = "__";
  * - is checked against the gateway's own record of the run, read by the token's `runId`. The
  *   principal and tool list come from that record, never from the token the caller passed, and a
  *   token that differs from it is refused. Run ids must be unguessable (random UUIDs).
- * - may name only a tool that its source marks read-only, that the run's record lists and that
- *   isn't excluded by name;
+ * - may name only a tool that the run's record lists, that isn't excluded by name, and that its
+ *   source marks read-only or that `writes` lets the asker ask for (below);
  * - goes to the source with the run's principal, and comes back with the source's labels;
  * - is written to the audit log, with argument names but not their values.
  *
  * Tools are offered as `<source>__<tool>`. Arguments must be an object that matches the tool's
  * `inputSchema` (`checkArguments`); otherwise nothing is sent to the source. A schema the validator
  * can't read fails the call closed, as `tool-failed`.
+ *
+ * Writes (NIC-1890). A tool that isn't read-only is offered and callable only when the run's
+ * record lists it, as every tool must be (so `allowedTools` lists it too), it isn't excluded, and
+ * a `writes.allow` entry names that exact tool and lists the asker's Slack user id. The asker's
+ * right to make the change is that list: the write will run as the coworker's bot (NIC-1892),
+ * which can write where the asker can't. Such a call is checked as a read is, then never sent to
+ * the source: `decide` is asked about a `write` sink, `destructive` always, since no contract
+ * carries the source's hint. On `ask`, the call is stored as a pending action (`holdWrite`) and
+ * answered `held-for-approval` with its id; on `refuse`, or a `run` this version never acts on, it
+ * is answered `tool-not-allowed`, the code for a call this run may not make.
+ *
+ * Not covered:
+ * - the fields a write carries. The label `decide` gets says the arguments are the asker's own
+ *   data, readable by them alone. That holds only under today's v0 labels, where every tool
+ *   result is readable by the asker alone (`askerOnly`), so nothing the model read could reach a
+ *   write the asker couldn't read. Once labels per team land (NIC-1426), the gateway must decide
+ *   each field the write carries.
+ * - a repeated call in one run gets the action already held, whatever its state: one denied or
+ *   expired is answered as held all the same.
  */
 export function createGateway(config: GatewayConfig): ToolGateway {
   const now = config.now ?? (() => new Date());
@@ -91,12 +132,22 @@ export function createGateway(config: GatewayConfig): ToolGateway {
 
   const log = config.log ?? ((message, detail) => console.warn(message, detail));
 
+  /** Whether `writes` lets the run's asker ask for this write tool. Only Slack accounts are listed. */
+  const mayAskToWrite = (name: string, principal: Principal): boolean =>
+    principal.chat.platform === "slack" &&
+    (config.writes?.allow ?? []).some(
+      (entry) => entry.tool === name && entry.people.includes(principal.chat.userId),
+    );
+
   async function readTools(source: ToolSource, run: RunToken) {
     const tools = await source.listTools(run.principal);
     return tools
       .map((tool) => ({ ...tool, name: `${source.name}${SEPARATOR}${tool.name}`, own: tool.name }))
       .filter(
-        (tool) => tool.readOnly && !excluded.has(tool.name) && run.allowedTools.includes(tool.name),
+        (tool) =>
+          !excluded.has(tool.name) &&
+          run.allowedTools.includes(tool.name) &&
+          (tool.readOnly || mayAskToWrite(tool.name, run.principal)),
       );
   }
 
@@ -177,6 +228,15 @@ export function createGateway(config: GatewayConfig): ToolGateway {
         );
       }
 
+      if (!tool.readOnly) {
+        // Offered only with `writes` (`readTools`), so `config.writes` is set here.
+        const writes = config.writes;
+        if (writes === undefined) {
+          return refuse("tool-not-allowed", `The tool ${call.name} isn't available to this run.`);
+        }
+        return holdWrite(writes, run, source.name, call.name, args, now(), audit, refuse);
+      }
+
       let fields: readonly LabelledField[];
       let resultBytes: number;
       try {
@@ -189,6 +249,64 @@ export function createGateway(config: GatewayConfig): ToolGateway {
       }
       await audit("ok", resultBytes);
       return { ok: true, fields };
+    },
+  };
+}
+
+/**
+ * Holds a checked write call (NIC-1890): `decide` on a destructive `write` sink, with a label that
+ * says the arguments are the asker's own (see `createGateway`'s "Not covered"). Nothing is sent to
+ * the source. A store that fails fails the call, as `tool-failed`.
+ */
+async function holdWrite(
+  writes: WriteHold,
+  run: RunToken,
+  source: string,
+  tool: string,
+  args: Readonly<Record<string, unknown>>,
+  createdAt: Date,
+  audit: (outcome: AuditEntry["outcome"]) => Promise<void>,
+  refuse: (
+    code: Exclude<ToolErrorCode, "held-for-approval">,
+    message: string,
+  ) => Promise<ToolResult>,
+): Promise<ToolResult> {
+  const label: Label = {
+    source,
+    readers: { kind: "people", personIds: [run.principal.personId] },
+    trusted: false,
+  };
+  const decision = writes.decide({ kind: "write", tool, destructive: true }, label, run.principal);
+  if (decision.outcome === "refuse") {
+    return refuse("tool-not-allowed", `The write ${tool} isn't allowed: ${decision.reason}`);
+  }
+  if (decision.outcome !== "ask") {
+    // A write runs only once a person approves it; this version never runs one.
+    return refuse("tool-not-allowed", `The write ${tool} isn't allowed without an approval.`);
+  }
+  let actionId: string;
+  try {
+    const action = await writes.actions.hold({
+      runId: run.runId,
+      principal: run.principal,
+      tool,
+      args,
+      summary: summarizeCall(tool, args),
+      approvers: decision.approvers,
+      createdAt,
+      expiresAt: new Date(createdAt.getTime() + writes.approvalMinutes * 60_000),
+    });
+    actionId = action.id;
+  } catch {
+    return refuse("tool-failed", `The write ${tool} couldn't be held for approval.`);
+  }
+  await audit("held-for-approval");
+  return {
+    ok: false,
+    error: {
+      code: "held-for-approval",
+      message: `Nothing was sent: the write ${tool} is held as action ${actionId}, and waits for the asker's approval.`,
+      actionId,
     },
   };
 }

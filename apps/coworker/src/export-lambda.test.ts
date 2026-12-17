@@ -300,6 +300,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
           sourceSignInsDeleted: 0,
+          pendingActionsDeleted: 0,
         }),
       },
     });
@@ -342,6 +343,7 @@ describe("a person's export and forget (NIC-1698)", () => {
             spendRowsBlanked: 2,
             privacyNoticeDeleted: true,
             sourceSignInsDeleted: 0,
+            pendingActionsDeleted: 0,
           },
           "unknown",
         ),
@@ -366,6 +368,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           spendRowsBlanked: 2,
           privacyNoticeDeleted: true,
           sourceSignInsDeleted: 0,
+          pendingActionsDeleted: 0,
         },
         "not-visible",
       ),
@@ -385,6 +388,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
           sourceSignInsDeleted: 0,
+          pendingActionsDeleted: 0,
         },
         "not-visible",
       ),
@@ -410,6 +414,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
       sourceSignInsDeleted: 0,
+      pendingActionsDeleted: 0,
     };
     const text = forgetText("U0GONE", kept, "not-visible");
     expect(text).toContain("I've forgotten user id U0GONE:");
@@ -527,6 +532,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       spendRowsBlanked: 2,
       privacyNoticeDeleted: true,
       sourceSignInsDeleted: 0,
+      pendingActionsDeleted: 0,
     });
     expect(text).toContain("there's no people-list entry under the email Slack shows");
     expect(
@@ -538,6 +544,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
           sourceSignInsDeleted: 0,
+          pendingActionsDeleted: 0,
         },
         "no-email",
       ),
@@ -553,6 +560,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           spendRowsBlanked: 0,
           privacyNoticeDeleted: false,
           sourceSignInsDeleted: 0,
+          pendingActionsDeleted: 0,
         },
         "unknown",
       ),
@@ -573,6 +581,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       spendRowsBlanked: 0,
       privacyNoticeDeleted: false,
       sourceSignInsDeleted: 0,
+      pendingActionsDeleted: 0,
     };
     const line =
       "• deleted their sign-ins to 2 custom sources. The sources aren't told: they can remove my access in each source's own settings.";
@@ -585,5 +594,21 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(forgetText("U0GONE", nothing, "unknown")).toContain(
       "I found no tool calls, spend rows, privacy notice or source sign-ins under it, so nothing changed",
     );
+  });
+
+  it("says when forget deleted held writes, and only then (NIC-1890)", () => {
+    const nothing = {
+      personRemoved: false,
+      toolCallsDeleted: 0,
+      spendRowsBlanked: 0,
+      privacyNoticeDeleted: false,
+      sourceSignInsDeleted: 0,
+      pendingActionsDeleted: 0,
+    };
+    const line = "• deleted 2 writes held for their approval.";
+    expect(forgetText("U0ANA", { ...nothing, pendingActionsDeleted: 2 })).toContain(line);
+    expect(forgetText("U0ANA", nothing)).not.toContain("held for their approval");
+    const unknown = forgetText("U0GONE", { ...nothing, pendingActionsDeleted: 1 }, "unknown");
+    expect(unknown).toContain("• deleted 1 write held for their approval.");
   });
 });

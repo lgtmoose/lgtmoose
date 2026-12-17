@@ -1,0 +1,66 @@
+import type { ActionSummary, ChangeRow } from "../contracts/index.js";
+
+/** The most characters a summary keeps of one string; a longer one is cut and marked. */
+export const MAX_SUMMARY_CHARS = 500;
+
+/** What ends a string the summary cut. */
+export const CUT_MARKER = "… (cut)";
+
+/** The one consequence every held write has in this version. */
+export const RUNS_AS_BOT = "Once approved, it runs as the coworker's bot account.";
+
+/**
+ * The summary of a held write (NIC-1890), built from the stored call alone: "Run <tool>", one row
+ * per top-level argument with its key as the label and its value as text (a string as it is, any
+ * other value as JSON) after the write, and the fixed consequence that it runs as the coworker's
+ * bot account. No row has a `before`: the server reads no current values yet. Every write counts as
+ * destructive, because no contract carries the source's hint.
+ *
+ * The strings are the model's, so they are plain data: how a card shows them is NIC-1891's.
+ */
+export function summarizeCall(
+  tool: string,
+  args: Readonly<Record<string, unknown>>,
+): ActionSummary {
+  return {
+    title: `Run ${cut(tool)}`,
+    rows: Object.entries(args).map(([key, value]): ChangeRow => ({
+      label: cut(key),
+      after: cut(asText(value)),
+    })),
+    consequences: [RUNS_AS_BOT],
+    destructive: true,
+  };
+}
+
+function asText(value: unknown): string {
+  if (typeof value === "string") return value;
+  return JSON.stringify(value) ?? String(value);
+}
+
+/** Cut by code points, so a cut never splits a surrogate pair. */
+function cut(text: string): string {
+  const chars = Array.from(text);
+  return chars.length <= MAX_SUMMARY_CHARS
+    ? text
+    : chars.slice(0, MAX_SUMMARY_CHARS).join("") + CUT_MARKER;
+}
+
+/**
+ * The arguments as JSON with every object's keys sorted, recursively, so two calls with equal
+ * arguments in any key order give the same text. Arrays keep their order.
+ */
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(sorted(value)) ?? "null";
+}
+
+function sorted(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sorted);
+  if (typeof value !== "object" || value === null) return value;
+  const record = value as Record<string, unknown>;
+  return Object.fromEntries(
+    Object.keys(record)
+      .sort()
+      .map((key) => [key, sorted(record[key])]),
+  );
+}

@@ -23,8 +23,8 @@ const RUN: Decision = { outcome: "run" };
  * The M1 policy (NIC-1436). `decide` reads only its arguments and the config fixed here, so the same
  * inputs always give the same answer, and nothing the model says, no prompt and no lesson can
  * change one. A refused thread reply goes to the asker by DM instead; a refused link goes out as
- * plain text. M1 never asks, and refuses every write: approvers come with the approval cards
- * (NIC-1437).
+ * plain text. A write asks the asker, when they may read the data it carries, and is refused
+ * otherwise (`write`, NIC-1890).
  */
 export function createDecide(config: PolicyConfig): Decide {
   const linkHosts = new Set(config.linkHosts.map(normalizeHost));
@@ -37,8 +37,7 @@ export function createDecide(config: PolicyConfig): Decide {
       case "link":
         return link(sink.host, label, linkHosts);
       case "write":
-        // Writes come with the approval cards (NIC-1437). Until their rule lands, none runs.
-        return refuse("Writes aren't on yet.");
+        return write(label.readers, principal);
       default:
         return unknownSink(sink);
     }
@@ -78,19 +77,45 @@ function dm(personId: string, readers: Readers, principal: Principal): Decision 
   if (personId !== principal.personId) {
     return refuse("A DM goes only to the asker.");
   }
+  return askerMayRead(readers, principal) ?? RUN;
+}
+
+/**
+ * The first write rule (NIC-1890): the asker approves their own write, when they may read the data
+ * it carries; otherwise it is refused. The gateway lets only the people an admin listed for a tool
+ * call it (`coworker.writes`), so the asker's right to make the change is checked there, before
+ * this runs. `destructive` doesn't change the answer: every write is asked.
+ */
+function write(readers: Readers, principal: Principal): Decision {
+  const refused = askerMayRead(readers, principal);
+  if (refused !== undefined) {
+    return refuse(`The asker may not read what this write carries. ${refused.reason}`);
+  }
+  return {
+    outcome: "ask",
+    approvers: [principal.personId],
+    reason: "The asker approves their own write.",
+  };
+}
+
+/** Undefined when the asker may read a field with these readers; otherwise a refusal saying why. */
+function askerMayRead(
+  readers: Readers,
+  principal: Principal,
+): Extract<Decision, { outcome: "refuse" }> | undefined {
   switch (readers.kind) {
     case "workspace":
       return sameWorkspace(principal.chat, readers.workspace)
-        ? RUN
-        : refuse("The asker isn't in the workspace this is for.");
+        ? undefined
+        : { outcome: "refuse", reason: "The asker isn't in the workspace this is for." };
     case "people":
       return readers.personIds.includes(principal.personId)
-        ? RUN
-        : refuse("The asker isn't one of the people who may read this.");
+        ? undefined
+        : { outcome: "refuse", reason: "The asker isn't one of the people who may read this." };
     case "source-access":
       // The gateway reads a source with the asker's own access (NIC-1425, NIC-1504), so a field
       // labelled this way is one the asker may read.
-      return RUN;
+      return undefined;
     default:
       return unknownReaders(readers);
   }

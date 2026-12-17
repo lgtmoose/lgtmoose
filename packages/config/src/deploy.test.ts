@@ -212,6 +212,7 @@ describe("parseDeployConfig", () => {
         caps: { maxToolCalls: 20, maxTokens: 400_000, maxSeconds: 120, maxCostUsd: 1 },
         sources: [],
         allowedTools: [],
+        writes: { allow: [], approvalMinutes: 60 },
         linkHosts: [],
         databaseMaxStorageGiB: 50,
       },

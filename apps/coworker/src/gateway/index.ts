@@ -7,6 +7,8 @@ export {
   type GatewayConfig,
   type RunStore,
   type ToolSource,
+  type WriteAllowance,
+  type WriteHold,
 } from "./gateway.js";
 export {
   auditName,

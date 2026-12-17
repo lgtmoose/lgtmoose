@@ -123,6 +123,7 @@ export function readWorkerSettings(
     personalSources,
     grantKey,
     allowedTools: config.allowedTools,
+    writes: config.writes,
     linkHosts: config.linkHosts,
     monthlyCapUsd: config.monthlyCapUsd,
     alertChannel: config.alertChannel,

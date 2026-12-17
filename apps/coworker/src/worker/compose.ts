@@ -24,7 +24,9 @@ import {
   teamSources,
   type PersonalSourceConfig,
   type TeamSourceConfig,
+  type WriteAllowance,
 } from "../gateway/index.js";
+import { createPendingActionStore } from "../approvals/index.js";
 import {
   createGrantStore,
   createSourceClientStore,
@@ -85,6 +87,14 @@ export interface WorkerSettings {
   readonly grantKey: Buffer | undefined;
   /** The gateway names (`<source>__<tool>`) every run may call: the curated list. */
   readonly allowedTools: readonly string[];
+  /**
+   * The write tools and who may ask for each, and how long a held write waits for approval
+   * (`coworker.writes`, NIC-1890). An empty `allow` turns writes off.
+   */
+  readonly writes: {
+    readonly allow: readonly WriteAllowance[];
+    readonly approvalMinutes: number;
+  };
   /** Hosts a reply may link to (`createDecide`). */
   readonly linkHosts: readonly string[];
   /** The organisation's spend cap for a calendar month (UTC), in US dollars. */
@@ -213,11 +223,19 @@ export function composeWorker(
     );
     sources.push(...personalSources(settings.personalSources, grants));
   }
+  const decide = createDecide({ linkHosts: settings.linkHosts });
+  // A write a person listed in `writes` asks for is held for their approval, never run (NIC-1890).
   const gateway = createGateway({
     sources,
     runs,
     audit: createAuditLog(pool),
     excluded: EXCLUDED_TOOLS,
+    writes: {
+      allow: settings.writes.allow,
+      decide,
+      actions: createPendingActionStore(pool),
+      approvalMinutes: settings.writes.approvalMinutes,
+    },
   });
   const model = createModel(
     overrides.modelClient ?? createClient(settings.model.provider),
@@ -262,7 +280,7 @@ export function composeWorker(
     runs,
     gateway,
     model,
-    decide: createDecide({ linkHosts: settings.linkHosts }),
+    decide,
     spend: createSpendBudget(pool, { capUsd: settings.monthlyCapUsd }),
     spendAlert: createSpendAlert(call, {
       channel: settings.alertChannel,

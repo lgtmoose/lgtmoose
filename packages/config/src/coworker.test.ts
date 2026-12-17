@@ -15,6 +15,7 @@ describe("coworkerSchema", () => {
       auditRetentionDays: 90,
       sources: [],
       allowedTools: [],
+      writes: { allow: [], approvalMinutes: 60 },
     });
   });
 
@@ -124,6 +125,23 @@ describe("coworkerSchema", () => {
     expect(coworkerSchema.safeParse({ allowedTools: ["github__get_issue"] }).success).toBe(true);
     expect(coworkerSchema.safeParse({ allowedTools: ["get_issue"] }).success).toBe(false);
   });
+  it("takes writes for listed people, each tool once and also in allowedTools (NIC-1890)", () => {
+    const allow = [{ tool: "linear__save_issue", people: ["U0ANA"] }];
+    expect(
+      coworkerSchema.parse({ allowedTools: ["linear__save_issue"], writes: { allow } }).writes,
+    ).toEqual({ allow, approvalMinutes: 60 });
+    const issues = (writes: unknown, allowedTools = ["linear__save_issue"]) =>
+      coworkerSchema.safeParse({ allowedTools, writes }).error?.issues.map((issue) => issue.path);
+    expect(issues({ allow }, [])).toEqual([["writes", "allow", 0, "tool"]]);
+    expect(issues({ allow: [...allow, ...allow] })).toEqual([["writes", "allow", 1, "tool"]]);
+    expect(issues({ allow: [{ tool: "linear__save_issue", people: [] }] })).toHaveLength(1);
+    expect(issues({ allow: [{ tool: "linear__save_issue", people: ["ana"] }] })).toHaveLength(1);
+    for (const approvalMinutes of [4, 1441, 2.5]) {
+      expect(issues({ allow, approvalMinutes })).toHaveLength(1);
+    }
+    expect(issues({ allow, approvalMinutes: 5 })).toBeUndefined();
+  });
+
   it("takes the database's storage maximum in whole GiB, 50 by default (NIC-1797)", () => {
     expect(coworkerSchema.parse({}).databaseMaxStorageGiB).toBe(50);
     expect(coworkerSchema.parse({ databaseMaxStorageGiB: 120 }).databaseMaxStorageGiB).toBe(120);

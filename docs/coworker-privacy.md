@@ -16,7 +16,7 @@ It reads these before it checks whether an admin turned it on in the channel. So
 
 It reuses a profile it read for up to a minute, only in memory while the worker runs, and never stores it in its database.
 
-The question and its thread go to the model provider for that turn (`coworker.model.provider`: Anthropic's API or Amazon Bedrock), under that provider's terms. A tool the model calls gets the arguments the model gives it. The coworker's own database and logs never hold the text.
+The question and its thread go to the model provider for that turn (`coworker.model.provider`: Anthropic's API or Amazon Bedrock), under that provider's terms. A tool the model calls gets the arguments the model gives it. The coworker's own database and logs never hold the text. A write it holds for approval keeps the arguments the model gave, which can quote it (`coworker.writes`).
 
 ## The notice
 
@@ -38,6 +38,7 @@ In its database:
 | Channel switches   | Who turned the coworker on in a channel, and who paused it everywhere                            | While it is on in that channel, and while it is paused                                                                        |
 | Privacy notices    | Their Slack user and workspace ids, and when the notice was claimed for them, just before the DM | While the database exists, so the notice goes out once                                                                        |
 | Source sign-ins    | For each custom source they connected, its tokens, encrypted with the grant key                  | Until they run `/coworker disconnect`, their people-list entry is removed, or Slack deactivates the account that connected it |
+| Held writes        | A write tool call they asked for, held for their approval: the tool, its arguments, their ids    | `coworker.auditRetentionDays` after the approval would expire                                                                 |
 
 A daily job deletes and blanks rows as they age.
 
@@ -55,13 +56,15 @@ An admin (`coworker.admins`) answers a person's request with two commands. Slack
   - the spend rows that name them;
   - the channels they turned the coworker on in, and a pause they made;
   - when their privacy notice was sent;
-  - the custom sources they connected, and when each sign-in was last stored. Never the tokens.
+  - the custom sources they connected, and when each sign-in was last stored. Never the tokens;
+  - the writes held for their approval, with the arguments the model gave.
 - **`/coworker forget @person`** first says what it deletes. Run it again as `/coworker forget @person confirm` to go ahead. In one transaction it:
   - removes them from the people list, so the coworker stops answering them until an admin adds them again;
   - deletes their tool calls from the audit log;
   - blanks their user id on spend rows (the cost and channel stay in the totals);
   - deletes the record of their privacy notice;
-  - deletes their sign-ins to custom sources. The sources aren't told, so the coworker may still be listed in each source's own settings, where the person can remove it.
+  - deletes their sign-ins to custom sources. The sources aren't told, so the coworker may still be listed in each source's own settings, where the person can remove it;
+  - deletes the writes held for their approval.
 
   The admin gets a DM saying what changed. Afterwards, for a person Slack shows with a confirmed email, an export finds nothing left about them, except channel switches and a pause they made as an admin, which record that admin action while it stands.
 

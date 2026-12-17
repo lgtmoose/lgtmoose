@@ -102,6 +102,42 @@ const customSourceSchema = z
 
 const coworkerSourceSchema = z.union([teamSourceSchema, customSourceSchema]);
 
+/** A tool's gateway name, as `allowedTools` and `writes` take it. */
+const gatewayToolName = z.string().regex(/^[a-z]+__[\w.-]{1,128}$/, "use `<source>__<tool>`");
+
+const slackUserId = z
+  .string()
+  .regex(/^[UW][A-Z0-9]{2,}$/, "use a Slack user id, such as U0123456789");
+
+/**
+ * Who may propose each write (NIC-1890). The coworker's bot makes the write with a team token
+ * (NIC-1892), so it could write where the asker can't: this list is the asker's own right to it.
+ */
+const coworkerWritesSchema = z
+  .object({
+    allow: z
+      .array(
+        z
+          .object({
+            tool: gatewayToolName.describe("The write tool, as in allowedTools."),
+            people: z
+              .array(slackUserId)
+              .min(1)
+              .describe("Slack user ids of the people who may ask for it."),
+          })
+          .strict(),
+      )
+      .default([])
+      .describe("The write tools, each with who may ask for it."),
+    approvalMinutes: z
+      .int()
+      .min(5)
+      .max(1440)
+      .default(60)
+      .describe("How long a held write waits for its approval, in minutes."),
+  })
+  .strict();
+
 /**
  * The coworker (NIC-1490): its own stack, separate from the reviewer's. Off by default; turning
  * it on adds Lgtmoose-Coworker and changes no other stack.
@@ -133,7 +169,7 @@ export const coworkerSchema = z
         "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd, its weekly spend summary, each Monday at 09:00 UTC, and each time an admin pauses or resumes it. The summary is skipped while a deploy's `restore:` pause holds (docs/coworker-restore.md says when a deploy sets one), and only the skip is logged; one skipped on a month's first Monday doesn't give the month before's final figures, and no later run does (NIC-1847). A person's pause doesn't stop it. The summary names the top channels and people, so pick a channel only admins are in. Invite the coworker's bot to the channel. Unset, the alerts, the summary (unless skipped) and the pauses are only logged.",
       ),
     admins: z
-      .array(z.string().regex(/^[UW][A-Z0-9]{2,}$/, "use a Slack user id, such as U0123456789"))
+      .array(slackUserId)
       .default([])
       .describe(
         "Slack user ids of the coworker's admins. `/coworker spend` shows them the month's spend by channel and by person; anyone else sees only the month's total against monthlyCapUsd. `/coworker spend csv` sends an admin the month's turns as a CSV by DM, which needs the Slack app's `im:write` and `files:write` scopes. `/coworker pause` stops the coworker starting any new turn, everywhere, until an admin runs `/coworker resume`; only admins may use either. The coworker answers in a channel only once an admin runs `/coworker on` there, until one runs `/coworker off`; DMs always work. In a channel the coworker was asked in while it was private and on (outside a global pause) and that was later made public, it stops answering until an admin runs `/coworker allow` there; `/coworker allow` also forgets that the channel was private, so it won't pause when made public, before or after, until the coworker is asked there while it's private and on again. Only admins may sign in to the admin page at the stack's AdminPageUrl output, with Slack, which shows the month's spend and has the same pause switch, and whose Live tab shows the turns queued and running, their tool calls and spend, the pauses and today's totals, without message text; it needs the Slack app's `slack.clientId` and `slack.clientSecret` in the chat secret, and AdminRedirectUrl added to the app's OAuth redirect URLs.",
@@ -159,10 +195,15 @@ export const coworkerSchema = z
         "The team's tool sources, each an MCP server. GitHub, Linear and Sentry (`name` alone) are read with the team's token, which goes in the coworker's chat secret, under `sources.<name>`. Any other MCP server is a custom source: `name`, 2 to 32 lower-case letters the team picks, `url`, its https MCP endpoint, and `auth: \"per-person\"`. The server must support MCP's OAuth sign-in with dynamic client registration; each person connects their own account with `/coworker connect <name>`, and the coworker never reads it for someone who hasn't. Pointing a custom source's `url` at another server makes everyone connect it again: a sign-in is never sent to a server other than the one it was made for. Connecting needs the Slack app's `slack.clientId`, `slack.clientSecret` and `slack.botUserId` in the chat secret, and the stack's ConnectRedirectUrl added to the app's OAuth redirect URLs.",
       ),
     allowedTools: z
-      .array(z.string().regex(/^[a-z]+__[\w.-]{1,128}$/, "use `<source>__<tool>`"))
+      .array(gatewayToolName)
       .default([])
       .describe(
-        "The tools a turn may call, as `<source>__<tool>`, such as `github__get_issue`. Only read-only tools run, whatever is listed.",
+        "The tools a turn may call, as `<source>__<tool>`, such as `github__get_issue`. Only read-only tools run, whatever is listed, unless `writes` also lists the tool for the asker.",
+      ),
+    writes: coworkerWritesSchema
+      .default({ allow: [], approvalMinutes: 60 })
+      .describe(
+        'Tools that change something, and who may ask for each (NIC-1890). Each entry in `allow` is `{ tool: "<source>__<tool>", people: [Slack user ids] }`; list the tool in `allowedTools` too. Only those people are offered it, and a call of theirs is never sent to the source: the coworker holds it as a pending action, for the asker to approve, which expires after `approvalMinutes` (5 to 1440, 60 by default). Nothing runs a held write yet. The coworker will make the write with its bot account and a team token, which may write where the person can\'t, so list only people who may make that change themselves. Empty, the default, means writes are off.',
       ),
     linkHosts: z
       .array(hostname)
@@ -216,6 +257,22 @@ export const coworkerSchema = z
         message: "a turn's cost cap must be no more than monthlyCapUsd",
       });
     }
+    const writeTools = coworker.writes.allow.map((entry) => entry.tool);
+    writeTools.forEach((tool, index) => {
+      if (writeTools.indexOf(tool) !== index) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["writes", "allow", index, "tool"],
+          message: `duplicate write "${tool}"`,
+        });
+      } else if (!coworker.allowedTools.includes(tool)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["writes", "allow", index, "tool"],
+          message: `list "${tool}" in allowedTools too`,
+        });
+      }
+    });
     const names = coworker.sources.map((source) => source.name);
     names.forEach((name, index) => {
       if (names.indexOf(name) !== index) {
