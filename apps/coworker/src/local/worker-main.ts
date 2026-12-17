@@ -1,7 +1,13 @@
 import pg from "pg";
 
 import { createSlackCall } from "../chat/slack/index.js";
-import { databaseTls, openDatabase, readRequiredSecret, type DeployedDeps } from "../deployed.js";
+import {
+  DATABASE_POOL_MAX,
+  databaseTls,
+  openDatabase,
+  readRequiredSecret,
+  type DeployedDeps,
+} from "../deployed.js";
 import { createPruneHandler } from "../prune-lambda.js";
 import { MIGRATIONS_FOLDER, runMigrations } from "../queue/index.js";
 import { createSummaryHandler } from "../summary-lambda.js";
@@ -11,7 +17,7 @@ import { deployedWakeDeps, FINISH_MS, type WorkerRuntime } from "../worker-lambd
 import { DEFAULT_SECRETS_DIR } from "./chat-main.js";
 import { fileSecretReader } from "./secrets.js";
 import { listenForWakes } from "./wake.js";
-import { startSchedules, startWorkerLoop } from "./worker-loop.js";
+import { MAX_WAKES, startSchedules, startWorkerLoop } from "./worker-loop.js";
 
 /**
  * How long one wake-up may run, as the worker Lambda's timeout bounds it there: it starts no
@@ -83,7 +89,10 @@ export async function startWorkerService(
   console.log("coworker: the worker applied the database migrations");
 
   const runtime: WorkerRuntime = {
-    pool: openDatabase(base, databaseValue, database),
+    // A pool's worth of connections for each wake-up that may run at once.
+    pool: openDatabase(base, databaseValue, database, {
+      maxConnections: DATABASE_POOL_MAX * MAX_WAKES,
+    }),
     settings,
     functionName: "TurnWorker",
     queueUrl: "",

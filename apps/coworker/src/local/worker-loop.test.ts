@@ -5,6 +5,7 @@ import type { WakeResult } from "../turn/index.js";
 import { listenForWakes, WAKE_CHANNEL, type ListenClient } from "./wake.js";
 import {
   DAY_MS,
+  MAX_WAKES,
   nextWeeklySummary,
   startSchedules,
   startWorkerLoop,
@@ -39,9 +40,9 @@ describe("the Compose worker's wake-ups (NIC-1927)", () => {
     loop = undefined;
   });
 
-  it("runs one wake-up per kick, and one more for kicks while it runs", async () => {
+  it("at its limit, runs one more wake-up for the kicks while the others run", async () => {
     const { wake, finish } = controlledWake();
-    loop = startWorkerLoop({ wake, pollMs: 60_000 });
+    loop = startWorkerLoop({ wake, pollMs: 60_000, maxWakes: 1 });
     loop.kick();
     await vi.advanceTimersByTimeAsync(0);
     expect(wake).toHaveBeenCalledTimes(1);
@@ -104,7 +105,7 @@ describe("the Compose worker's wake-ups (NIC-1927)", () => {
 
   it("on a stop, waits for the wake-up under way and starts no other", async () => {
     const { wake, finish } = controlledWake();
-    const started = startWorkerLoop({ wake, pollMs: 30_000 });
+    const started = startWorkerLoop({ wake, pollMs: 30_000, maxWakes: 1 });
     started.kick();
     started.kick();
     let stopped = false;
@@ -118,6 +119,61 @@ describe("the Compose worker's wake-ups (NIC-1927)", () => {
     started.kick();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(wake).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the Compose worker's wake-ups side by side (NIC-1928)", () => {
+  let loop: WorkerLoop | undefined;
+  afterEach(async () => {
+    await loop?.stop();
+    loop = undefined;
+  });
+
+  it("starts a wake-up at once for a kick while a long one runs", async () => {
+    const { wake, finish } = controlledWake();
+    loop = startWorkerLoop({ wake, pollMs: 60_000 });
+    loop.kick();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(wake).toHaveBeenCalledTimes(1);
+    // A turn queued in another thread: its notification starts a wake-up beside the first.
+    loop.kick();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(wake).toHaveBeenCalledTimes(2);
+    finish();
+    finish();
+  });
+
+  it("runs at most MAX_WAKES at once, and one more when one ends", async () => {
+    const { wake, finish } = controlledWake();
+    loop = startWorkerLoop({ wake, pollMs: 60_000 });
+    for (let kick = 0; kick < MAX_WAKES + 3; kick += 1) loop.kick();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(wake).toHaveBeenCalledTimes(MAX_WAKES);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    // The three kicks past the limit get one wake-up, never one each.
+    expect(wake).toHaveBeenCalledTimes(MAX_WAKES + 1);
+    for (let left = 0; left < MAX_WAKES; left += 1) finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(wake).toHaveBeenCalledTimes(MAX_WAKES + 1);
+  });
+
+  it("on a stop, waits for every wake-up under way", async () => {
+    const { wake, finish } = controlledWake();
+    const started = startWorkerLoop({ wake, pollMs: 60_000 });
+    started.kick();
+    started.kick();
+    await vi.advanceTimersByTimeAsync(0);
+    let stopped = false;
+    const stopping = started.stop().then(() => {
+      stopped = true;
+    });
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stopped).toBe(false);
+    finish();
+    await stopping;
+    expect(wake).toHaveBeenCalledTimes(2);
   });
 });
 

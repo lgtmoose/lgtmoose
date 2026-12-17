@@ -10,32 +10,46 @@ export const POLL_MS = 30_000;
 /** How long the worker waits before it looks again after a wake-up that asked to come back. */
 export const AGAIN_MS = 5_000;
 
+/**
+ * The most wake-ups the worker runs at once (NIC-1928), as several Lambdas would run on AWS. Each
+ * workspace runs at most four turns at once anyway (`TURN_QUEUE_OPTIONS.maxRunningPerWorkspace`).
+ */
+export const MAX_WAKES = 4;
+
 export interface WorkerLoopOptions {
   /** One wake-up: drains the turn queue and runs the approved writes (`wakeWorker`). */
   wake: () => Promise<WakeResult>;
   pollMs?: number;
   againMs?: number;
+  maxWakes?: number;
 }
 
 export interface WorkerLoop {
-  /** Asks for a wake-up. One under way runs once more when it ends; kicks never pile up. */
+  /**
+   * Asks for a wake-up. It starts now, beside those under way, unless `maxWakes` run; then one
+   * more starts when one ends, however many kicks came. Kicks never pile up.
+   */
   kick: () => void;
-  /** Stops the poll and further wake-ups, and waits for the one under way. */
+  /** Stops the poll and further wake-ups, and waits for those under way. */
   stop(): Promise<void>;
 }
 
 /**
  * The worker service's wake-ups under Docker Compose (NIC-1927), where a Lambda runs one wake-up
- * per queue message. Wake-ups run one at a time. A kick during one runs one more after it, so a
- * notification is never lost to a busy worker. A wake-up that says `again`, or throws, runs again
+ * per queue message. Each kick starts a wake-up beside those under way, up to `maxWakes` at once
+ * (NIC-1928), so a turn queued while a long one runs starts at once, as on AWS. Past that, a kick
+ * starts one more when one ends, so a notification is never lost to a busy worker. The turn
+ * queue's leases keep two wake-ups from running one turn, and an approved write's claim keeps two
+ * from running one write, as between Lambdas. A wake-up that says `again`, or throws, runs again
  * after `againMs`, as SQS would deliver its message again; the poll runs one every `pollMs`.
  */
 export function startWorkerLoop(options: WorkerLoopOptions): WorkerLoop {
   const pollMs = options.pollMs ?? POLL_MS;
   const againMs = options.againMs ?? AGAIN_MS;
+  const maxWakes = options.maxWakes ?? MAX_WAKES;
   let stopped = false;
   let pending = false;
-  let running: Promise<void> | undefined;
+  const running = new Set<Promise<void>>();
   let againTimer: NodeJS.Timeout | undefined;
 
   const runAgainLater = () => {
@@ -45,25 +59,31 @@ export function startWorkerLoop(options: WorkerLoopOptions): WorkerLoop {
     }, againMs);
   };
 
-  const drain = async () => {
-    while (pending && !stopped) {
-      pending = false;
-      try {
-        // Through a promise, so a wake-up that throws before it awaits is caught here too, and
-        // the drain always yields before it ends, after `kick` has stored it as `running`.
-        if ((await Promise.resolve().then(options.wake)) === "again") runAgainLater();
-      } catch (error) {
-        console.error("coworker: a wake-up failed", error);
-        runAgainLater();
-      }
+  const wakeOnce = async () => {
+    try {
+      // Through a promise, so a wake-up that throws before it awaits is caught here too.
+      if ((await Promise.resolve().then(options.wake)) === "again") runAgainLater();
+    } catch (error) {
+      console.error("coworker: a wake-up failed", error);
+      runAgainLater();
     }
-    running = undefined;
+  };
+
+  const start = () => {
+    const run: Promise<void> = wakeOnce().then(() => {
+      running.delete(run);
+      if (pending && !stopped) {
+        pending = false;
+        start();
+      }
+    });
+    running.add(run);
   };
 
   function kick() {
     if (stopped) return;
-    pending = true;
-    running ??= drain();
+    if (running.size < maxWakes) start();
+    else pending = true;
   }
 
   const poll = setInterval(kick, pollMs);
@@ -73,7 +93,8 @@ export function startWorkerLoop(options: WorkerLoopOptions): WorkerLoop {
       stopped = true;
       clearInterval(poll);
       clearTimeout(againTimer);
-      await running;
+      // A wake-up that ends while stopping starts no other, so these are the last.
+      await Promise.all(running);
     },
   };
 }
