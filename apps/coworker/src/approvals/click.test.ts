@@ -122,6 +122,20 @@ describe("an Undo click's answer (NIC-1912)", () => {
     ]);
   });
 
+  it("shows an undo an earlier click stored as it stands now: ran, or failed", async () => {
+    for (const [state, said] of [
+      ["done", "Approved, and it ran."],
+      ["failed", "Approved, but it failed when it ran."],
+    ] as const) {
+      const { answers } = await undoAnswer({ kind: "already-held", undo: { ...undo, state } });
+      expect(answers[0]?.kind).toBe("replace");
+      const text = JSON.stringify(answers[0]);
+      expect(text).toContain(said);
+      expect(text).not.toContain("Nothing has run yet");
+      expect(text).not.toContain('"button"');
+    }
+  });
+
   it("replaces the message with the undo's card, approved and not yet run, with no buttons", async () => {
     for (const kind of ["held", "already-held"] as const) {
       const { answers } = await undoAnswer({ kind, undo });
