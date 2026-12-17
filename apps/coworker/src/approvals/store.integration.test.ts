@@ -41,6 +41,11 @@ function request(runId: string, args: Record<string, unknown>): HoldRequest {
   };
 }
 
+/** The action a hold stored or found. */
+async function heldAction(store: ReturnType<typeof createPendingActionStore>, held: HoldRequest) {
+  return (await store.hold(held)).action;
+}
+
 describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", () => {
   const database = `coworker_test_${randomBytes(4).toString("hex")}`;
   let pool: pg.Pool;
@@ -68,7 +73,7 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
   it("stores a pending action and reads it back as held", async () => {
     const store = createPendingActionStore(pool);
     const runId = randomUUID();
-    const action = await store.hold(request(runId, { title: "Fix login", priority: 2 }));
+    const action = await heldAction(store, request(runId, { title: "Fix login", priority: 2 }));
     expect(action).toEqual({
       id: expect.stringMatching(/^[0-9a-f-]{36}$/),
       runId,
@@ -91,27 +96,35 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
   it("returns the action already held for equal arguments in one run, even when calls race", async () => {
     const store = createPendingActionStore(pool);
     const runId = randomUUID();
-    const first = await store.hold(request(runId, { title: "Fix login", team: { key: "ENG" } }));
+    const first = await heldAction(
+      store,
+      request(runId, { title: "Fix login", team: { key: "ENG" } }),
+    );
     const raced = await Promise.all(
       Array.from({ length: 5 }, () =>
-        store.hold(request(runId, { team: { key: "ENG" }, title: "Fix login" })),
+        heldAction(store, request(runId, { team: { key: "ENG" }, title: "Fix login" })),
       ),
     );
     expect(raced.map((action) => action.id)).toEqual(Array(5).fill(first.id));
+    // Only the hold that stored it says it was created (NIC-1895).
+    const again = await store.hold(request(runId, { title: "Fix login", team: { key: "ENG" } }));
+    expect(again.created).toBe(false);
+    const fresh = await store.hold(request(runId, { title: "Fix the docs" }));
+    expect(fresh.created).toBe(true);
     // Other arguments, or another run, hold another action.
-    const other = await store.hold(request(runId, { title: "Fix logout" }));
-    const elsewhere = await store.hold(request(randomUUID(), { title: "Fix login" }));
+    const other = await heldAction(store, request(runId, { title: "Fix logout" }));
+    const elsewhere = await heldAction(store, request(randomUUID(), { title: "Fix login" }));
     expect(new Set([first.id, other.id, elsewhere.id]).size).toBe(3);
     const { rows } = await pool.query("select id from coworker_pending_actions");
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(4);
   });
 
   it("holds a call with long arguments", async () => {
     const store = createPendingActionStore(pool);
     const runId = randomUUID();
     const long = { body: "x".repeat(100_000) };
-    const first = await store.hold(request(runId, long));
-    expect((await store.hold(request(runId, long))).id).toBe(first.id);
+    const first = await heldAction(store, request(runId, long));
+    expect((await heldAction(store, request(runId, long))).id).toBe(first.id);
   });
 
   it("fails on arguments Postgres can't store, holding nothing", async () => {
@@ -169,11 +182,11 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
   it("prunes actions that expired more than the retention ago, and keeps the rest", async () => {
     const store = createPendingActionStore(pool);
     const runId = randomUUID();
-    const old = await store.hold({
+    const old = await heldAction(store, {
       ...request(runId, { title: "old" }),
       expiresAt: new Date(NOW.getTime() - 31 * 86_400_000),
     });
-    const recent = await store.hold({
+    const recent = await heldAction(store, {
       ...request(runId, { title: "recent" }),
       expiresAt: new Date(NOW.getTime() - 29 * 86_400_000),
     });
@@ -190,7 +203,10 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
     const during = new Date(NOW.getTime() + 60_000);
 
     async function held() {
-      return createPendingActionStore(pool).hold(request(randomUUID(), { title: "Fix login" }));
+      return heldAction(
+        createPendingActionStore(pool),
+        request(randomUUID(), { title: "Fix login" }),
+      );
     }
 
     it("approves a pending action once, as the asker, and a second click finds it decided", async () => {

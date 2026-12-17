@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { canonicalJson, RUNS_AS_BOT, type HoldRequest } from "../approvals/index.js";
+import {
+  canonicalJson,
+  RUNS_AS_BOT,
+  type HeldAction,
+  type HoldRequest,
+} from "../approvals/index.js";
 import type {
   Decide,
   Label,
@@ -45,7 +50,7 @@ function memoryStore(fails = false) {
   return {
     held,
     requests,
-    async hold(request: HoldRequest): Promise<PendingAction> {
+    async hold(request: HoldRequest): Promise<HeldAction> {
       requests.push(request);
       if (fails) throw new Error("database down");
       const same = held.find(
@@ -54,7 +59,7 @@ function memoryStore(fails = false) {
           action.tool === request.tool &&
           canonicalJson(action.args) === canonicalJson(request.args),
       );
-      if (same !== undefined) return same;
+      if (same !== undefined) return { action: same, created: false };
       const action: PendingAction = {
         id: `action-${String(held.length + 1)}`,
         runId: request.runId,
@@ -69,7 +74,7 @@ function memoryStore(fails = false) {
         expiresAt: request.expiresAt.toISOString(),
       };
       held.push(action);
-      return action;
+      return { action, created: true };
     },
   };
 }
@@ -305,6 +310,42 @@ describe("holding a write at the gateway (NIC-1890)", () => {
         outcome: "held-for-approval",
       },
     ]);
+  });
+
+  it("sends a new action's card once, and not again when the run repeats the call (NIC-1895)", async () => {
+    const announced: PendingAction[] = [];
+    const { gateway, store } = setup({
+      writes: { announce: async (action) => void announced.push(action) },
+    });
+    const first = await gateway.call(token, saveIssue);
+    const again = await gateway.call(token, saveIssue);
+    const other = await gateway.call(token, {
+      ...saveIssue,
+      args: { title: "Fix logout", team: "ENG" },
+    });
+    expect(announced.map((action) => action.id)).toEqual(["action-1", "action-2"]);
+    expect(announced[0]).toEqual(store.held[0]);
+    for (const result of [first, again, other]) {
+      expect(result.ok === false && result.error.message).toContain(
+        "waits for the asker's approval",
+      );
+    }
+  });
+
+  it("tells the model when the card can't be sent, keeps the action, and logs no values", async () => {
+    const { gateway, store, logs } = setup({
+      writes: {
+        announce: async () => {
+          throw new Error("channel_not_found: Fix login");
+        },
+      },
+    });
+    const result = await gateway.call(token, saveIssue);
+    expect(result.ok === false && result.error.code).toBe("held-for-approval");
+    expect(result.ok === false && result.error.message).toContain("couldn't be sent to the asker");
+    expect(store.held).toHaveLength(1);
+    expect(JSON.stringify(logs)).toContain("couldn't send a held write's approval card");
+    expect(JSON.stringify(logs)).not.toContain("Fix login");
   });
 
   it("expires a held write after approvalMinutes", async () => {

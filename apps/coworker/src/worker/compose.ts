@@ -3,6 +3,7 @@ import type pg from "pg";
 import type { AudienceSource } from "../audience/index.js";
 import { admit, refuseUnsupportedInstall } from "../chat/index.js";
 import {
+  createApprovalCardSender,
   createSlackCall,
   createSlackPoster,
   createSlackThreadReader,
@@ -224,7 +225,8 @@ export function composeWorker(
     sources.push(...personalSources(settings.personalSources, grants));
   }
   const decide = createDecide({ linkHosts: settings.linkHosts });
-  // A write a person listed in `writes` asks for is held for their approval, never run (NIC-1890).
+  // A write a person listed in `writes` asks for is held for their approval, never run (NIC-1890),
+  // and its approval card goes to them by DM (NIC-1895).
   const gateway = createGateway({
     sources,
     runs,
@@ -235,6 +237,7 @@ export function composeWorker(
       decide,
       actions: createPendingActionStore(pool),
       approvalMinutes: settings.writes.approvalMinutes,
+      announce: createApprovalCardSender(call),
     },
   });
   const model = createModel(

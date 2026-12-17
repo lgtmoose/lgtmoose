@@ -1,10 +1,11 @@
 import { Validator, type OutputUnit, type SchemaDraft } from "@cfworker/json-schema";
 
-import { summarizeCall, type PendingActionStore } from "../approvals/index.js";
+import { summarizeCall, type HeldAction, type PendingActionStore } from "../approvals/index.js";
 import type {
   Decide,
   Label,
   LabelledField,
+  PendingAction,
   Principal,
   RunToken,
   ToolDescriptor,
@@ -66,6 +67,12 @@ export interface WriteHold {
   readonly actions: PendingActionStore;
   /** How long a held write waits for approval. */
   readonly approvalMinutes: number;
+  /**
+   * Shows a newly held action to its asker, for approval: its card, by DM (NIC-1895). Called once
+   * per action, when `hold` stores it. If it throws, the failure's kind is logged and the model is
+   * told the asker got no card, so it can say so.
+   */
+  readonly announce?: (action: PendingAction) => Promise<void>;
 }
 
 export interface GatewayConfig {
@@ -286,9 +293,9 @@ async function holdWrite(
     // A write runs only once a person approves it; this version never runs one.
     return refuse("tool-not-allowed", `The write ${tool} isn't allowed without an approval.`);
   }
-  let actionId: string;
+  let held: HeldAction;
   try {
-    const action = await writes.actions.hold({
+    held = await writes.actions.hold({
       runId: run.runId,
       principal: run.principal,
       tool,
@@ -298,10 +305,10 @@ async function holdWrite(
       createdAt,
       expiresAt: new Date(createdAt.getTime() + writes.approvalMinutes * 60_000),
     });
-    actionId = action.id;
   } catch {
     return refuse("tool-failed", `The write ${tool} couldn't be held for approval.`);
   }
+  const actionId = held.action.id;
   // The action is held, so the model gets its id even when the audit row can't be written; the
   // failure is logged with the error's kind, never its message.
   try {
@@ -309,14 +316,23 @@ async function holdWrite(
   } catch (error) {
     log("coworker: couldn't audit a held write", { tool, actionId, ...errorKind(error) });
   }
-  return {
-    ok: false,
-    error: {
-      code: "held-for-approval",
-      message: `Nothing was sent: the write ${tool} is held as action ${actionId}, and waits for the asker's approval.`,
-      actionId,
-    },
-  };
+  let announced = true;
+  if (held.created && writes.announce !== undefined) {
+    try {
+      await writes.announce(held.action);
+    } catch (error) {
+      announced = false;
+      log("coworker: couldn't send a held write's approval card", {
+        tool,
+        actionId,
+        ...errorKind(error),
+      });
+    }
+  }
+  const message = announced
+    ? `Nothing was sent: the write ${tool} is held as action ${actionId}, and waits for the asker's approval.`
+    : `Nothing was sent: the write ${tool} is held as action ${actionId}, but its approval card couldn't be sent to the asker, so it can't be approved. It expires unapproved.`;
+  return { ok: false, error: { code: "held-for-approval", message, actionId } };
 }
 
 /** At most this many problems are named back to the model. */
