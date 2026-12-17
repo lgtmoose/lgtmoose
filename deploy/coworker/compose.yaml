@@ -2,7 +2,7 @@
 #
 #   cp .env.example .env                                   # then fill it in
 #   cp coworker.config.example.json coworker.config.json   # then fill it in
-#   mkdir -p secrets && chmod 755 secrets                  # then add the secret files below
+#   mkdir -m 711 secrets                                    # then add the secret files below
 #   docker compose up -d --build
 #
 # Put an HTTPS proxy (Caddy, nginx) in front of 127.0.0.1:${COWORKER_HTTP_PORT:-8080}, for the
@@ -15,8 +15,11 @@
 #             publishes no port.
 # - postgres: the internal database network only. Nothing outside reaches it.
 #
-# The secrets are files in ./secrets, read by the services' user (uid 10001): make them readable
-# by it (chmod 644, or chown 10001). Their names match the *_SECRET_ARN variables below.
+# The secrets are files in ./secrets, bind-mounted with the host's owners and modes: give each to
+# the user that reads it, and no one else. Their names match the *_SECRET_ARN variables below.
+#   sudo chown 10001:10001 secrets/coworker-*   # the chat and worker services' user
+#   sudo chown 999:999 secrets/postgres-password  # the Postgres image's user
+#   sudo chmod 600 secrets/*
 # - coworker-db:        {"host":"postgres","port":5432,"username":"coworker","password":"..."}
 # - postgres-password:  the same password, alone, for Postgres to create the login with.
 # - coworker-chat:      the chat secret: the Slack app's tokens and the model's API key.
