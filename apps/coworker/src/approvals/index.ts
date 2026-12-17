@@ -48,6 +48,7 @@ export {
   MAX_ACTION_RETENTION_DAYS,
   prunePendingActions,
   pruneWriteTombstones,
+  SourceWriteLimitError,
   type HeldAction,
   type HoldRequest,
   type PendingActionStore,

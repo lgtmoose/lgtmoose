@@ -1,6 +1,11 @@
 import { Validator, type OutputUnit, type SchemaDraft } from "@cfworker/json-schema";
 
-import { summarizeCall, type HeldAction, type PendingActionStore } from "../approvals/index.js";
+import {
+  SourceWriteLimitError,
+  summarizeCall,
+  type HeldAction,
+  type PendingActionStore,
+} from "../approvals/index.js";
 import type {
   Decide,
   Label,
@@ -69,6 +74,12 @@ export interface WriteHold {
   readonly actions: PendingActionStore;
   /** How long a held write waits for approval. */
   readonly approvalMinutes: number;
+  /**
+   * The most writes held for one person and one source in an hour (NIC-1915). Past it, that
+   * person's new write to the source is refused and nothing is held; others' go on. Unset, there is
+   * no limit.
+   */
+  readonly perPersonPerSourcePerHour?: number;
   /**
    * Shows a newly held action to its asker, for approval: its card, by DM (NIC-1895). Called once
    * per action, when `hold` stores it. If it throws, the failure's kind is logged and the model is
@@ -329,8 +340,17 @@ async function holdWrite(
       approvers: decision.approvers,
       createdAt,
       expiresAt: new Date(createdAt.getTime() + writes.approvalMinutes * 60_000),
+      ...(writes.perPersonPerSourcePerHour === undefined
+        ? {}
+        : { perPersonPerSourcePerHour: writes.perPersonPerSourcePerHour }),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof SourceWriteLimitError) {
+      return refuse(
+        "tool-not-allowed",
+        `The write ${tool} isn't available now: the asker already has ${String(writes.perPersonPerSourcePerHour)} writes to ${source} held in the last hour, the most an hour allows. Nothing was sent or held. It can be tried again once fewer of their writes to ${source} are held in the last hour.`,
+      );
+    }
     return refuse("tool-failed", `The write ${tool} couldn't be held for approval.`);
   }
   const actionId = held.action.id;
