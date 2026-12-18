@@ -5,7 +5,7 @@ import {
   VERIFY_VARIABLE_NAME,
 } from "@lgtmoose/config";
 import type { StoredVerifyEnvironment, VerifyEnvStore } from "./env-store.js";
-import type { VerifySecretStore, VerifySettingStore } from "./variable-store.js";
+import { putVariable, type VerifySecretStore, type VerifySettingStore } from "./variable-store.js";
 
 /**
  * One verify environment's variables across the three places they can live (NIC-1910): the
@@ -143,6 +143,6 @@ export async function putVerifyVariable(
     };
   }
   return kind === "setting"
-    ? stores.settings.put(repo, environment, name, value)
-    : stores.secrets.put(repo, environment, name, value);
+    ? stores.settings[putVariable](repo, environment, name, value)
+    : stores.secrets[putVariable](repo, environment, name, value);
 }
