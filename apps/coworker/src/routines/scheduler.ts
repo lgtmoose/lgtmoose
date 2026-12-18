@@ -121,7 +121,14 @@ export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerRe
     }
     // A claim that pauses its routine, its schedule having no run left, returns nothing too, so the
     // pass ends there and the routines behind it start on the next pass.
-    const [routine] = await deps.store.claimDue(now, 1, next);
+    let routine: DueRoutine | undefined;
+    try {
+      [routine] = await deps.store.claimDue(now, 1, next);
+    } catch (error) {
+      // Runs queued before the failed claim still need a worker.
+      if (started > 0) await deps.wake();
+      throw error;
+    }
     if (routine === undefined) break;
     try {
       if (!(await startOne(deps, routine, now))) {

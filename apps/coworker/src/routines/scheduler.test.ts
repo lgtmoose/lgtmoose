@@ -36,6 +36,8 @@ function deps(
     failPost?: boolean | "gone";
     failWake?: boolean;
     failPause?: boolean;
+    /** The claim that throws, counting from 1. */
+    failClaim?: number;
     /** Posts Slack rate-limits before one goes through, and the wait it asks for. */
     rateLimited?: { times: number; waitMs: number };
     /** Milliseconds left on each call to `timeLeft`, in order; then the last one. */
@@ -47,9 +49,12 @@ function deps(
   const left = [...(options.timeLeft ?? [60_000])];
   let limited = options.rateLimited?.times ?? 0;
   let posts = 0;
+  let claims = 0;
   const value: SchedulerDeps = {
     store: {
       claimDue: async (at, limit, next) => {
+        claims += 1;
+        if (claims === options.failClaim) throw new Error("connection terminated");
         log.push(
           `claim ${at.toISOString()} ${String(limit)} next ${String(next(routines[0] ?? due(0))?.toISOString())}`,
         );
@@ -245,5 +250,12 @@ describe("the routine scheduler (NIC-1961)", () => {
       paused: 0,
     });
     expect(long.log).not.toContain(`sleep ${String(MAX_RETRY_WAIT_MS + 1)}`);
+  });
+
+  it("wakes a worker for the runs it queued before a claim fails, then throws", async () => {
+    const { deps: d, log, jobs } = deps([due(7), due(8)], { failClaim: 2 });
+    await expect(startDueRoutines(d)).rejects.toThrow("connection terminated");
+    expect(jobs).toHaveLength(1);
+    expect(log.at(-1)).toBe("wake");
   });
 });
