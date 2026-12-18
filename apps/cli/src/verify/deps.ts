@@ -63,6 +63,7 @@ export async function defaultVerifyDeps(): Promise<VerifyDeps> {
           },
     readFile: (path) => readFile(fromCwd(path), "utf8"),
     readStdin,
+    stdinIsTerminal: () => process.stdin.isTTY === true,
     out: (text) => process.stdout.write(text),
   };
 }
