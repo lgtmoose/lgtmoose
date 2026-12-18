@@ -187,7 +187,7 @@ Optional, at the repository's root. It's read from the PR's base branch, never f
 | `checks[].instruction` (required) | string |  | The question the check asks about the whole pull request, such as whether a migration has a rollback. |
 | `checks[].mode` (required) | `"off"` or `"warning"` or `"error"` |  | off: don't run it. warning: a failure is a should-fix. error: a failure blocks the merge. Inconclusive is never a pass. |
 | `labels` | object | `{}` | The three status labels LGTMoose keeps on a PR: pending, changes and approved. |
-| `labels.pending` | string | `"Ready for Review"` | Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, or it flagged a prompt-injection attempt. |
+| `labels.pending` | string | `"Ready for Review"` | Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, it flagged a prompt-injection attempt, or it's a large PR (review.full_before_approval_lines) whose head no full review has read. |
 | `labels.changes` | string | `"Requires Changes"` | Set when blocking findings are open: the review requests changes. |
 | `labels.approved` | string | `"Approved"` | Set when no blocking or should-fix finding is open, also with gate.approve: false. On a large PR (review.full_before_approval_lines) whose head no full review has read, the pending label is set instead, with gate.approve: false too. |
 | `verify_plan` | object | `{}` | A suggested verification plan in the summary. |
