@@ -11,6 +11,7 @@ export default defineConfig({
     "./src/privacy/schema.ts",
     "./src/grants/schema.ts",
     "./src/approvals/schema.ts",
+    "./src/routines/schema.ts",
   ],
   out: "./migrations",
   casing: "snake_case",

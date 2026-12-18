@@ -1,6 +1,7 @@
 import { LINK_MINUTES } from "../../connect/handler.js";
 import type { SpendReport } from "../../model/index.js";
 import type { ChannelPauses, PauseSwitch, WritesOff, WritesSwitch } from "../../pause/index.js";
+import { ROUTINE_REFUSED_TEXT, routineCommand, type RoutineStore } from "../../routines/index.js";
 import type { SlackHandlerDeps, SlackResponse } from "./handler.js";
 import { verifySlackRequest, type SignedRequest } from "./verify.js";
 
@@ -48,7 +49,14 @@ export interface SlackCommandDeps extends SlackHandlerDeps {
    * disconnect`. Undefined when the deployment can't: no custom source, or no Slack OAuth client.
    */
   readonly connections?: SourceConnections | undefined;
+  /**
+   * The routines (NIC-1943), which `/coworker routine add`, `list` and `delete` change and read.
+   * Undefined, the command says routines aren't set up here.
+   */
+  readonly routines?: RoutineStore | undefined;
 }
+
+export const ROUTINES_UNAVAILABLE_TEXT = "Routines aren't set up here.";
 
 /** What `/coworker connect` and `/coworker disconnect` do, for the person who runs them. */
 export interface SourceConnections {
@@ -104,7 +112,8 @@ export const HELP_TEXT =
   "If I'm paused in a channel because it was made public, an admin can run `/coworker allow` there. " +
   "For a privacy request, an admin runs `/coworker export @person` for what I keep about someone, or `/coworker forget @person` to delete it. " +
   "To let me read a custom source as you, run `/coworker connect <source>`, and `/coworker disconnect <source>` to stop. " +
-  "Admins can stop every write with `/coworker writes off`, or one source's with `/coworker writes off <source>`, and see what is off with `/coworker writes`.";
+  "Admins can stop every write with `/coworker writes off`, or one source's with `/coworker writes off <source>`, and see what is off with `/coworker writes`. " +
+  "Admins can set me a prompt to run on a schedule in a channel with `/coworker routine add <schedule> | <prompt>`, and see them with `/coworker routine list`.";
 
 export const WRITES_REFUSED_TEXT =
   "Only the coworker's admins can see or change whether writes are on.";
@@ -240,6 +249,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * `writes off <source>` and `writes on <source>` one configured source's (NIC-1900). All are refused
  * to anyone else.
  *
+ * `routine add <schedule> | <prompt>` adds a routine in the channel it's run in, `routine list`
+ * lists the workspace's routines and `routine delete <number>` deletes one (NIC-1943). All are for
+ * admins and refused to anyone else. The prompt keeps its letter case.
+ *
  * If the report can't be read, the export can't be queued or the switch can't be changed, the
  * error is thrown: the caller answers with a server error, and Slack tells the person
  * the command failed.
@@ -270,6 +283,20 @@ export async function handleSlackCommands(
     await deps.requestPersonJob(verb, userId, subject);
     console.warn(`coworker: an admin asked to ${verb} a person's data`, { by: userId, subject });
     return ephemeral(verb === "export" ? PERSON_EXPORT_QUEUED_TEXT : PERSON_FORGET_QUEUED_TEXT);
+  }
+  if (verb === "routine") {
+    if (!admin) return ephemeral(ROUTINE_REFUSED_TEXT);
+    if (deps.routines === undefined) return ephemeral(ROUTINES_UNAVAILABLE_TEXT);
+    const raw = (form.get("text") ?? "").trim();
+    return ephemeral(
+      await routineCommand(deps.routines, {
+        text: raw.slice(raw.search(/\s|$/)),
+        workspaceId: form.get("team_id") ?? "",
+        channelId: form.get("channel_id") ?? "",
+        userId,
+        now: deps.now(),
+      }),
+    );
   }
   if (verb === "writes") {
     if (!admin) return ephemeral(WRITES_REFUSED_TEXT);
