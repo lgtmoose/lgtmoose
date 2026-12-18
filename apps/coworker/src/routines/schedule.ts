@@ -5,7 +5,8 @@
  * - `daily at HH:MM`, `weekdays at HH:MM` (Monday to Friday), `weekly on <day> at HH:MM`.
  * - Cron: minute, hour, day of month, month and day of week, each `*`, a number, a range `a-b`, a
  *   step `*\/s`, `a-b/s` or `a/s`, or a comma list of those. Day of week is 0 to 7, where 0 and 7
- *   are Sunday. When both day fields are set, a day matching either runs, as cron does.
+ *   are Sunday. When both day fields are set, a day matching either runs, as cron does; a day
+ *   field that starts with `*`, such as `*\/2`, counts as unset there, as in cron.
  *
  * A routine runs at most once an hour, so the minute field must be one minute.
  */
@@ -103,8 +104,10 @@ function parseCron(text: string): ParsedSchedule {
   const weekdays = parseField(dowField, 0, 7, "day of the week");
   if (!weekdays.ok) return weekdays;
   const daysOfWeek = new Set([...weekdays.values].map((day) => day % 7));
-  const anyDayOfMonth = domField === "*";
-  const anyDayOfWeek = dowField === "*";
+  // As cron reads them: when a day field starts with `*`, such as `*/2`, a day must match both
+  // day fields, not either.
+  const anyDayOfMonth = domField.startsWith("*");
+  const anyDayOfWeek = dowField.startsWith("*");
   // With the day of the week left open, the days of the month must fall in one of the months.
   if (
     anyDayOfWeek &&
@@ -206,8 +209,8 @@ function runsOn(schedule: Schedule, date: Date): boolean {
   if (!schedule.months.has(date.getUTCMonth() + 1)) return false;
   const byMonth = schedule.daysOfMonth.has(date.getUTCDate());
   const byWeek = schedule.daysOfWeek.has(date.getUTCDay());
-  if (schedule.anyDayOfMonth) return byWeek;
-  if (schedule.anyDayOfWeek) return byMonth;
+  // A field starting with `*` holds every day it allows, so both must match, as in cron.
+  if (schedule.anyDayOfMonth || schedule.anyDayOfWeek) return byMonth && byWeek;
   return byMonth || byWeek;
 }
 

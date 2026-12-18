@@ -96,6 +96,17 @@ describe("routine schedules (NIC-1940)", () => {
     ]);
   });
 
+  it("reads a day field that starts with `*` as unset, as cron does", () => {
+    // Every other day of the month, on weekdays only: 2027-01-01 is a Friday, the 3rd a Sunday.
+    expect(runs("0 8 */2 * 1-5", "2027-01-01T00:00:00Z", "UTC", 4)).toEqual([
+      "2027-01-01T08:00:00.000Z",
+      "2027-01-05T08:00:00.000Z",
+      "2027-01-07T08:00:00.000Z",
+      "2027-01-11T08:00:00.000Z",
+    ]);
+    expect(parsed("0 8 1 * */2").anyDayOfWeek).toBe(true);
+  });
+
   it("runs on 29 February only in a leap year", () => {
     expect(runs("0 12 29 2 *", "2027-01-01T00:00:00Z", "UTC", 2)).toEqual([
       "2028-02-29T12:00:00.000Z",
