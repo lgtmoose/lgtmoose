@@ -5,6 +5,7 @@ import {
   MAX_RETRY_WAIT_MS,
   nextRunOf,
   routineHeaderText,
+  routineIdOfHeader,
   RUN_BUDGET_MS,
   startDueRoutines,
   type SchedulerDeps,
@@ -257,5 +258,13 @@ describe("the routine scheduler (NIC-1961)", () => {
     await expect(startDueRoutines(d)).rejects.toThrow("connection terminated");
     expect(jobs).toHaveLength(1);
     expect(log.at(-1)).toBe("wake");
+  });
+});
+
+describe("routineIdOfHeader (NIC-1960)", () => {
+  it("reads the routine a header names, and nothing else", () => {
+    expect(routineIdOfHeader(routineHeaderText(due(42)))).toBe(42);
+    expect(routineIdOfHeader("Routine 42: hello")).toBeUndefined();
+    expect(routineIdOfHeader("say *Routine 42*: hello")).toBeUndefined();
   });
 });

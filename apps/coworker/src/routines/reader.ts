@@ -1,4 +1,6 @@
 import type { ThreadReader } from "../turn/index.js";
+import type { TurnJob } from "../contracts/index.js";
+import { routineIdOfHeader } from "./scheduler.js";
 import type { RoutineStore } from "./store.js";
 
 /**
@@ -26,5 +28,32 @@ export function createRoutineThreadReader(store: RoutineStore, chat: ThreadReade
       }
       return [{ role: "user", content: `<@${routine.createdBy}>: ${routine.prompt}` }];
     },
+  };
+}
+
+/**
+ * The Slack thread reader's `threadStart` for routines (NIC-1960): a thread the coworker started
+ * with a routine's header starts with the routine's prompt, said by its creator, as its run read
+ * it. Only a routine in the thread's own workspace and channel counts, so a prompt is read only
+ * where its answers are posted. A routine deleted or paused since gives nothing, as its run would,
+ * and the thread reads as before. A lookup that fails throws, so the turn fails as it does on any
+ * other database error.
+ */
+export function routineThreadStart(store: Pick<RoutineStore, "get">) {
+  return async (
+    rootText: string,
+    job: Extract<TurnJob, { kind: "turn" }>,
+  ): Promise<string | undefined> => {
+    const id = routineIdOfHeader(rootText);
+    if (id === undefined) return undefined;
+    const routine = await store.get(job.platform, job.workspaceId, id);
+    if (
+      routine === undefined ||
+      routine.pausedAt !== undefined ||
+      routine.channelId !== job.channelId
+    ) {
+      return undefined;
+    }
+    return `<@${routine.createdBy}>: ${routine.prompt}`;
   };
 }
