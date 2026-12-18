@@ -66,7 +66,8 @@ export type VerifyRemoveResult =
 /**
  * The key of the environment store's put (NIC-1965). The package doesn't export it, so code
  * outside the package saves a whole environment only through `putVerifyEnvironment`, which runs
- * every refusal first.
+ * every refusal first. It isn't `Symbol.for`, so a store and `putVerifyEnvironment` must come from
+ * the same copy of the package.
  */
 export const putEnvironment: unique symbol = Symbol("putEnvironment");
 
@@ -515,7 +516,8 @@ export type VerifyEnvStoreParts = Omit<VerifyEnvStore, typeof putEnvironment> & 
 
 /**
  * An environment store from its parts, for a test's fake: the store writes only through the `put`
- * given here, which `putVerifyEnvironment` calls after its checks.
+ * given here, which `putVerifyEnvironment` calls after its checks. Exported only from
+ * `@lgtmoose/verify-environments/testing`.
  */
 export function verifyEnvStoreOf({ put, ...rest }: VerifyEnvStoreParts): VerifyEnvStore {
   return { ...rest, [putEnvironment]: put };

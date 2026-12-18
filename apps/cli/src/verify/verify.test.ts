@@ -25,15 +25,17 @@ import {
   secretsDirVerifyEnvStore,
   secretsDirVerifySecretStore,
   settingsDirVerifySettingStore,
-  verifyEnvStoreOf,
-  verifySecretStoreOf,
-  verifySettingStoreOf,
   type VerifyEnvStore,
   type VerifySecretStore,
   type VerifySecretsSender,
   type VerifySettingStore,
   type VerifySettingsSender,
 } from "@lgtmoose/verify-environments";
+import {
+  verifyEnvStoreOf,
+  verifySecretStoreOf,
+  verifySettingStoreOf,
+} from "@lgtmoose/verify-environments/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { run } from "../cli.js";
 import {

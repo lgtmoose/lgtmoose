@@ -45,7 +45,8 @@ import {
 
 /**
  * The key of a store's put (NIC-1913). The package doesn't export it, so code outside the
- * package writes a variable only through `putVerifyVariable`, which runs every refusal first.
+ * package writes a variable only through `putVerifyVariable`, which runs every refusal first. It
+ * isn't `Symbol.for`, so a store and `putVerifyVariable` must come from the same copy of the package.
  */
 export const putVariable: unique symbol = Symbol("putVariable");
 
@@ -506,7 +507,8 @@ export type VerifySecretStoreParts = Omit<VerifySecretStore, typeof putVariable>
 
 /**
  * A setting store from its parts, for a test's fake: the store writes only through the `put`
- * given here, which `putVerifyVariable` calls after its checks.
+ * given here, which `putVerifyVariable` calls after its checks. Exported only from
+ * `@lgtmoose/verify-environments/testing`.
  */
 export function verifySettingStoreOf({
   put,
@@ -517,7 +519,8 @@ export function verifySettingStoreOf({
 
 /**
  * A secret store from its parts, for a test's fake: the store writes only through the `put`
- * given here, which `putVerifyVariable` calls after its checks.
+ * given here, which `putVerifyVariable` calls after its checks. Exported only from
+ * `@lgtmoose/verify-environments/testing`.
  */
 export function verifySecretStoreOf({ put, ...rest }: VerifySecretStoreParts): VerifySecretStore {
   return { ...rest, [putVariable]: put };
