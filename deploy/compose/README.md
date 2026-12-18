@@ -10,6 +10,8 @@ means, is in [docs/compose.md](../../docs/compose.md).
 - `lgtmoose.config.example.json`: a minimal config. Copy it to `lgtmoose.config.json`.
 - `secrets/`: one file per secret, which you create. Never committed. `secrets/dashboard/` is
   the dashboard's own: its OAuth client and the signing key it generates.
+- `settings/`: verify environments' settings, public values, which `lgtmoose verify env var set`
+  writes. Never committed.
 
 | On AWS                                         | On a single host                                          | Where                                                                        |
 | ---------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------- |

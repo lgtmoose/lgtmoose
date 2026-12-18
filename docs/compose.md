@@ -65,12 +65,15 @@ its App ID, private key and webhook secret), and a credential for each provider.
    beside `secrets/`, unless you choose another directory with `--settings-dir`. Git ignores
    `secrets/` and `settings/` here, so neither is committed.
 
+   Set the modes on the directories and the files apart: `secrets/` has subdirectories
+   (`person/`, `verify/`, `verify/variables/…`), and a directory set to 600 can't be opened.
+
    ```bash
-   chmod 700 secrets
+   find secrets -type d -exec chmod 700 {} +
    ```
 
    ```bash
-   chmod 600 secrets/*
+   find secrets -type f -exec chmod 600 {} +
    ```
 
    The runner's user (uid 10001) must be able to read them, and write them for a ChatGPT
