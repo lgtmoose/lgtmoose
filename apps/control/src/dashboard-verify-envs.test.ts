@@ -6,11 +6,13 @@ import { drizzleLearningStore } from "@lgtmoose/learnings";
 import {
   awsVerifyEnvStore,
   type StoredVerifyEnvironment,
+  type VerifyRemoveResult,
+} from "@lgtmoose/verify-environments";
+import {
   verifyEnvStoreOf,
   verifySecretStoreOf,
   verifySettingStoreOf,
-  type VerifyRemoveResult,
-} from "@lgtmoose/verify-environments";
+} from "@lgtmoose/verify-environments/testing";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";

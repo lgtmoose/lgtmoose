@@ -4,7 +4,8 @@
  * the docker compose secrets directory. The CLI (`lgtmoose verify env`) uses it. Nothing here
  * reads a stored value back, prints one or logs one: only the verify runner reads them.
  * Settings and secret variables (NIC-1910) are stored one at a time beside an environment's own
- * secret; settings are public values, listed with their values.
+ * secret; settings are public values, listed with their values. Builders for a test's fake store
+ * are in `@lgtmoose/verify-environments/testing`.
  */
 export { DotEnvError, parseDotEnv } from "./dotenv.js";
 export { CLI_CREDENTIALS_HINT, isScheduledForDeletion } from "./aws-errors.js";
@@ -15,11 +16,9 @@ export {
   loginNamesOf,
   secretsDirVerifyEnvStore,
   verifyEnvironmentTags,
-  verifyEnvStoreOf,
   type AwsVerifyEnvStoreOptions,
   type StoredVerifyEnvironment,
   type VerifyEnvStore,
-  type VerifyEnvStoreParts,
   type VerifyRemoveResult,
   type VerifySecretsSender,
 } from "./env-store.js";
@@ -29,15 +28,11 @@ export {
   awsVerifySettingStore,
   secretsDirVerifySecretStore,
   settingsDirVerifySettingStore,
-  verifySecretStoreOf,
   verifySecretVariableTags,
-  verifySettingStoreOf,
   type StoredVerifySecret,
   type StoredVerifySetting,
   type VerifySecretStore,
-  type VerifySecretStoreParts,
   type VerifySettingStore,
-  type VerifySettingStoreParts,
   type VerifySettingsSender,
 } from "./variable-store.js";
 export {

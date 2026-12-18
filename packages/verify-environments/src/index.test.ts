@@ -9,11 +9,10 @@ import {
   secretsDirVerifyEnvStore,
   secretsDirVerifySecretStore,
   settingsDirVerifySettingStore,
-  verifyEnvStoreOf,
-  verifySecretStoreOf,
-  verifySettingStoreOf,
   type VerifyVariableStores,
 } from "./index.js";
+import * as testing from "./testing.js";
+import { verifyEnvStoreOf, verifySecretStoreOf, verifySettingStoreOf } from "./testing.js";
 
 /**
  * NIC-1913: outside the package, a variable is written only through `putVerifyVariable`; NIC-1965:
@@ -43,6 +42,12 @@ describe("the package's exports", () => {
     expect(() => settings.put("acme/web", "qa", "VERIFY_LOGIN_PASSWORD", "x")).toThrow(TypeError);
     // @ts-expect-error A store's put isn't part of its public type.
     expect(() => secrets.put("acme/web", "qa", "A", "")).toThrow(TypeError);
+  });
+
+  it("give the fake stores' builders only from the testing entry point", () => {
+    const builders = ["verifyEnvStoreOf", "verifySecretStoreOf", "verifySettingStoreOf"];
+    for (const name of builders) expect(Object.keys(verifyEnvironments)).not.toContain(name);
+    expect(Object.keys(testing).sort()).toEqual(builders);
   });
 
   it("reach a fake's put only after putVerifyVariable's refusals", async () => {
