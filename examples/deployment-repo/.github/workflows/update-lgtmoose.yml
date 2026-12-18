@@ -1,0 +1,85 @@
+# Once a day, opens a pull request that moves lgtmoose-release.json to the newest LGTMoose
+# release, or updates the one it opened before. It never merges and never turns auto-merge on:
+# a person merging the pull request is what deploys. See docs/deployment-repo.md in LGTMoose.
+#
+# A pull request opened with this workflow's GITHUB_TOKEN doesn't start other workflows, so
+# checks you run on pull requests don't run on it (docs/deployment-repo.md says what to do).
+name: Update LGTMoose
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: lgtmoose-update
+  cancel-in-progress: false
+env:
+  BRANCH: lgtmoose-update
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Reads each new release's release.json, resolves the newest tag's commit, verifies the
+      # newest release's images with `gh attestation verify`, and rewrites lgtmoose-release.json.
+      # It fails, and opens nothing, when an image doesn't verify.
+      - id: update
+        run: node scripts/update-lgtmoose.mjs lgtmoose-release.json "$RUNNER_TEMP/pr"
+      - name: Close the update pull request when the pin is already the newest
+        if: steps.update.outputs.update == 'false'
+        run: |
+          set -euo pipefail
+          for number in $(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number'); do
+            gh pr close "$number" --delete-branch --comment "lgtmoose-release.json already names the newest release."
+          done
+      - name: Push the update branch
+        id: push
+        if: steps.update.outputs.update == 'true'
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898183+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet --all --file "$RUNNER_TEMP/pr/title.txt"
+          if git fetch --quiet origin "refs/heads/$BRANCH" 2>/dev/null && git diff --quiet FETCH_HEAD HEAD; then
+            echo "The update branch already has this change."
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+          else
+            git push --force origin "HEAD:refs/heads/$BRANCH"
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Open or update the pull request
+        if: steps.update.outputs.update == 'true'
+        env:
+          MANUAL_STEPS: ${{ steps.update.outputs.manual-steps }}
+          PUSHED: ${{ steps.push.outputs.pushed }}
+        run: |
+          set -euo pipefail
+          title=$(cat "$RUNNER_TEMP/pr/title.txt")
+          number=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$number" ]; then
+            gh pr create --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/pr/body.md"
+            number=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
+          else
+            gh pr edit "$number" --title "$title" --body-file "$RUNNER_TEMP/pr/body.md"
+            # A newer release in the same pull request: auto-merge someone turned on for the
+            # older one doesn't carry over.
+            if [ "$PUSHED" = true ] && [ "$(gh pr view "$number" --json autoMergeRequest --jq '.autoMergeRequest != null')" = true ]; then
+              gh pr merge "$number" --disable-auto
+            fi
+          fi
+          if [ "$MANUAL_STEPS" = true ]; then
+            gh label create manual-steps --force --color D93F0B \
+              --description "An LGTMoose update that needs steps by hand"
+            gh pr edit "$number" --add-label manual-steps
+          elif [ "$(gh pr view "$number" --json labels --jq 'any(.labels[]; .name == "manual-steps")')" = true ]; then
+            gh pr edit "$number" --remove-label manual-steps
+          fi

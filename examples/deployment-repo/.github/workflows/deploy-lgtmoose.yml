@@ -1,0 +1,94 @@
+# Deploys the LGTMoose release pinned in lgtmoose-release.json on every push to the default
+# branch, which is a person merging a pull request. See docs/deployment-repo.md in LGTMoose.
+# Replace ACCOUNT_ID and REGION, and `main` if your default branch has another name.
+name: Deploy LGTMoose
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions: {}
+concurrency:
+  group: lgtmoose-deploy
+  cancel-in-progress: false
+jobs:
+  # Reads the pin. Nothing is deployed while it names no release, as in the template.
+  pin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.pin.outputs.commit }}
+      version: ${{ steps.pin.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pin
+        run: |
+          set -euo pipefail
+          version=$(jq -r '.version // empty' lgtmoose-release.json)
+          if [ -z "$version" ]; then
+            echo "::notice::lgtmoose-release.json names no release yet, so there is nothing to deploy. Run the Update LGTMoose workflow."
+            exit 0
+          fi
+          commit=$(jq -r '.commit' lgtmoose-release.json)
+          if ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::lgtmoose-release.json's commit isn't a 40-character commit SHA."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: pin
+    if: needs.pin.outputs.commit != ''
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # By the commit the update workflow resolved from the release's tag, not by the tag: a tag
+      # can be moved.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lgtmoose/lgtmoose
+          ref: ${{ needs.pin.outputs.commit }}
+          path: lgtmoose
+          persist-credentials: false
+      # Inside the LGTMoose checkout, where the config can import @lgtmoose/config.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: lgtmoose/deployment
+          persist-credentials: false
+      - name: Check the checkout is the pinned release
+        env:
+          VERSION: ${{ needs.pin.outputs.version }}
+        run: |
+          set -euo pipefail
+          actual=$(jq -r .version lgtmoose/apps/cli/package.json)
+          if [ "$actual" != "$VERSION" ]; then
+            echo "::error::The pinned commit is LGTMoose $actual, but lgtmoose-release.json says $VERSION."
+            exit 1
+          fi
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: lgtmoose/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: lgtmoose/.nvmrc
+          cache: pnpm
+          cache-dependency-path: lgtmoose/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: lgtmoose
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: arn:aws:iam::ACCOUNT_ID:role/lgtmoose-deploy
+          aws-region: REGION
+          role-duration-seconds: 7200
+      - run: pnpm lgtmoose deploy --yes
+        working-directory: lgtmoose
+        env:
+          LGTMOOSE_CONFIG: ${{ github.workspace }}/lgtmoose/deployment/lgtmoose.config.ts

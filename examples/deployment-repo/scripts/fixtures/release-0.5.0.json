@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "version": "0.5.0",
+  "tag": "v0.5.0",
+  "registry": "ghcr.io/lgtmoose",
+  "images": {
+    "control": "sha256:d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+    "sandbox": "sha256:d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+    "egressProxy": "sha256:d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3",
+    "verifyRunner": "sha256:d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+  },
+  "manualSteps": true,
+  "steps": [
+    {
+      "summary": "A new table for review runs.",
+      "text": "Deploy while no reviews are running."
+    }
+  ]
+}

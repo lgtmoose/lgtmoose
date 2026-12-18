@@ -48,6 +48,10 @@ jobs:
         run: pnpm turbo run format:check
       - name: Lint files outside the packages
         run: pnpm turbo run lint:root
+      # The deployment repository template's update script (docs/deployment-repo.md). It runs in
+      # a user's own repository, so it has no dependencies and isn't a workspace package.
+      - name: Test the deployment repository template
+        run: node --test examples/deployment-repo/scripts/update-lgtmoose.test.mjs
       - name: Migrations match the schema
         run: pnpm turbo run check-migrations
 
