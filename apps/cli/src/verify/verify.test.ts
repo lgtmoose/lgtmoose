@@ -24,6 +24,8 @@ import {
   secretsDirVerifyEnvStore,
   secretsDirVerifySecretStore,
   settingsDirVerifySettingStore,
+  verifySecretStoreOf,
+  verifySettingStoreOf,
   type VerifyEnvStore,
   type VerifySecretStore,
   type VerifySecretsSender,
@@ -129,7 +131,7 @@ function memoryVariableStores() {
         const [environment = "", name = ""] = k.slice(repo.length + 1).split("/");
         return { environment, name, value, lastChanged: undefined };
       });
-  const setting: VerifySettingStore = {
+  const setting = verifySettingStoreOf({
     where: (repo, env, name) => `/lgtmoose/verify/${repo}/${env}/${name} (us-east-1)`,
     list: async (repo, env) => listOf(settings, repo, env),
     async put(repo, env, name, value) {
@@ -140,8 +142,8 @@ function memoryVariableStores() {
     async remove(repo, env, name) {
       return { status: settings.delete(key(repo, env, name)) ? "removed" : "missing" };
     },
-  };
-  const secret: VerifySecretStore = {
+  });
+  const secret = verifySecretStoreOf({
     where: (repo, env, name) => `lgtmoose/verify/${repo}/${env}/${name} (us-east-1)`,
     list: async (repo, env) =>
       listOf(secrets, repo, env).map(({ environment, name }) => ({
@@ -157,7 +159,7 @@ function memoryVariableStores() {
     async remove(repo, env, name) {
       return secrets.delete(key(repo, env, name)) ? { status: "scheduled" } : { status: "missing" };
     },
-  };
+  });
   return { stores: { settings: setting, secrets: secret }, settings, secrets };
 }
 

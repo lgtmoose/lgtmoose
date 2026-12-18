@@ -19,6 +19,7 @@ import { secretsDirVerifyEnvStore, type VerifySecretsSender } from "./env-store.
 import {
   awsVerifySecretStore,
   awsVerifySettingStore,
+  putVariable,
   secretsDirVerifySecretStore,
   settingsDirVerifySettingStore,
   type VerifySettingsSender,
@@ -51,10 +52,14 @@ describe("the AWS settings store", () => {
       [PutParameterCommand.name]: [{ Version: 1 }, { Version: 4 }],
     });
     const store = awsVerifySettingStore(client, "eu-west-1");
-    expect(await store.put("Acme/Web", "qa", "API_URL", "https://qa.example.com")).toEqual({
-      outcome: "created",
-    });
-    expect(await store.put("acme/web", "qa", "API_URL", "https://qa2.example.com")).toEqual({
+    expect(await store[putVariable]("Acme/Web", "qa", "API_URL", "https://qa.example.com")).toEqual(
+      {
+        outcome: "created",
+      },
+    );
+    expect(
+      await store[putVariable]("acme/web", "qa", "API_URL", "https://qa2.example.com"),
+    ).toEqual({
       outcome: "updated",
     });
     expect(sent[0]).toEqual({
@@ -74,8 +79,8 @@ describe("the AWS settings store", () => {
   it("refuses a name that isn't a variable's before sending anything", async () => {
     const { client, sent } = sender();
     const store = awsVerifySettingStore(client, "us-east-1");
-    await expect(store.put("acme/web", "qa", "../X", "v")).rejects.toThrow();
-    await expect(store.put("acme/web", "qa/x", "X", "v")).rejects.toThrow();
+    await expect(store[putVariable]("acme/web", "qa", "../X", "v")).rejects.toThrow();
+    await expect(store[putVariable]("acme/web", "qa/x", "X", "v")).rejects.toThrow();
     expect(sent).toEqual([]);
   });
 
@@ -189,7 +194,7 @@ describe("the AWS secret variable store", () => {
   it("creates one secret under its environment's name, tagged as a variable, never with its value", async () => {
     const { client, sent } = sender();
     const store = awsVerifySecretStore(client, "eu-west-1");
-    expect(await store.put("Acme/Web", "qa", "DB_PASSWORD", SECRET)).toEqual({
+    expect(await store[putVariable]("Acme/Web", "qa", "DB_PASSWORD", SECRET)).toEqual({
       outcome: "created",
     });
     expect(sent.map((s) => s.name)).toEqual([CreateSecretCommand.name]);
@@ -213,7 +218,12 @@ describe("the AWS secret variable store", () => {
   it("replaces one that exists, and restores one scheduled for deletion first", async () => {
     const exists = sender({ CreateSecretCommand: named("ResourceExistsException") });
     expect(
-      await awsVerifySecretStore(exists.client, "us-east-1").put("acme/web", "qa", "A", SECRET),
+      await awsVerifySecretStore(exists.client, "us-east-1")[putVariable](
+        "acme/web",
+        "qa",
+        "A",
+        SECRET,
+      ),
     ).toEqual({ outcome: "updated" });
     expect(exists.sent.map((s) => s.name)).toEqual([
       CreateSecretCommand.name,
@@ -227,7 +237,12 @@ describe("the AWS secret variable store", () => {
       ),
     });
     expect(
-      await awsVerifySecretStore(scheduled.client, "us-east-1").put("acme/web", "qa", "A", SECRET),
+      await awsVerifySecretStore(scheduled.client, "us-east-1")[putVariable](
+        "acme/web",
+        "qa",
+        "A",
+        SECRET,
+      ),
     ).toEqual({ outcome: "restored" });
     expect(scheduled.sent.map((s) => s.name)).toEqual([
       CreateSecretCommand.name,
@@ -243,7 +258,7 @@ describe("the AWS secret variable store", () => {
       PutSecretValueCommand: named("ValidationException"),
     });
     await expect(
-      awsVerifySecretStore(client, "us-east-1").put("acme/web", "qa", "A", SECRET),
+      awsVerifySecretStore(client, "us-east-1")[putVariable]("acme/web", "qa", "A", SECRET),
     ).rejects.toThrow(/scheduled for deletion again/);
     expect(sent.at(-1)).toEqual({
       name: DeleteSecretCommand.name,
@@ -322,7 +337,7 @@ describe("the AWS secret variable store", () => {
     ];
     for (const { client } of runs) {
       const store = awsVerifySecretStore(client, "us-east-1");
-      await store.put("acme/web", "qa", "A", SECRET);
+      await store[putVariable]("acme/web", "qa", "A", SECRET);
       await store.list("acme/web", "qa");
       await store.remove("acme/web", "qa", "A", 7);
     }
@@ -358,13 +373,17 @@ describe("the docker compose stores", () => {
   it("keeps one setting per file, lists them with values, and removes one at once", async () => {
     const store = settingsDirVerifySettingStore(join(dir, "settings"));
     expect(await store.list("acme/web")).toEqual([]);
-    expect(await store.put("Acme/Web", "qa", "API_URL", "https://qa.example.com")).toEqual({
-      outcome: "created",
-    });
-    expect(await store.put("acme/web", "qa", "API_URL", "https://qa2.example.com")).toEqual({
+    expect(await store[putVariable]("Acme/Web", "qa", "API_URL", "https://qa.example.com")).toEqual(
+      {
+        outcome: "created",
+      },
+    );
+    expect(
+      await store[putVariable]("acme/web", "qa", "API_URL", "https://qa2.example.com"),
+    ).toEqual({
       outcome: "updated",
     });
-    await store.put("acme/web", "staging", "FLAG", "on");
+    await store[putVariable]("acme/web", "staging", "FLAG", "on");
     const file = store.where("acme/web", "qa", "API_URL");
     expect(file).toBe(join(dir, "settings", "lgtmoose__verify__acme__web__qa", "API_URL"));
     expect(await readFile(file, "utf8")).toBe("https://qa2.example.com");
@@ -376,7 +395,7 @@ describe("the docker compose stores", () => {
     expect((await store.list("acme/web", "staging")).map((s) => s.name)).toEqual(["FLAG"]);
     expect(await store.remove("acme/web", "qa", "API_URL")).toEqual({ status: "removed" });
     expect(await store.remove("acme/web", "qa", "API_URL")).toEqual({ status: "missing" });
-    await expect(store.put("acme/web", "qa", "../escape", "v")).rejects.toThrow();
+    await expect(store[putVariable]("acme/web", "qa", "../escape", "v")).rejects.toThrow();
   });
 
   it("keeps one secret per file beside the environments, listed by name, never as an environment", async () => {
@@ -384,11 +403,11 @@ describe("the docker compose stores", () => {
     const store = secretsDirVerifySecretStore(secrets);
     const environments = secretsDirVerifyEnvStore(secrets);
     await environments.put("acme/web", "qa", { A: "1" });
-    expect(await store.put("acme/web", "qa", "DB_PASSWORD", SECRET)).toEqual({
+    expect(await store[putVariable]("acme/web", "qa", "DB_PASSWORD", SECRET)).toEqual({
       outcome: "created",
     });
-    await store.put("acme/web", "staging", "TOKEN", SECRET);
-    expect(await store.put("acme/web", "qa", "DB_PASSWORD", SECRET)).toEqual({
+    await store[putVariable]("acme/web", "staging", "TOKEN", SECRET);
+    expect(await store[putVariable]("acme/web", "qa", "DB_PASSWORD", SECRET)).toEqual({
       outcome: "updated",
     });
     const file = store.where("acme/web", "qa", "DB_PASSWORD");
@@ -429,7 +448,7 @@ describe("the docker compose stores", () => {
       settingsDirVerifySettingStore(join(dir, "settings")),
     ]) {
       expect(await store.leftovers?.("acme/web")).toEqual([]);
-      await store.put("acme/web", "qa", "A", "1");
+      await store[putVariable]("acme/web", "qa", "A", "1");
       const env = dirname(store.where("acme/web", "qa", "A"));
       await writeFile(join(env, `.TOKEN.${uuid}.tmp`), SECRET);
       await writeFile(join(env, `.not-a-name.${uuid}.tmp`), "x");
