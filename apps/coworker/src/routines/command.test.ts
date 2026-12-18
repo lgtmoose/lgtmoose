@@ -76,6 +76,14 @@ describe("routine commands (NIC-1943)", () => {
       reason: expect.stringContaining("Mars/Base"),
     });
     expect(readRoutineAdd("* * * * * | hi", now)).toMatchObject({ ok: false });
+    // An abbreviation names another zone than people mean, so it is refused.
+    for (const zone of ["BST", "EST", "IST", "GMT"]) {
+      expect(readRoutineAdd(`daily at 08:00 in ${zone} | hi`, now)).toMatchObject({
+        ok: false,
+        reason: expect.stringContaining("Europe/London"),
+      });
+    }
+    expect(readRoutineAdd("daily at 08:00 in utc | hi", now)).toMatchObject({ timeZone: "UTC" });
   });
 
   it("adds, lists and deletes a routine in the workspace it was added in", async () => {

@@ -4,6 +4,9 @@ import { MAX_ROUTINES, type Routine, type RoutineStore } from "./store.js";
 /** The longest a routine's prompt may be. */
 export const MAX_PROMPT_CHARS = 2000;
 
+/** An IANA `Area/Location` name, such as `Europe/London` or `America/Argentina/Salta`. */
+const ZONE_NAME = /^[A-Za-z]+(?:\/[A-Za-z0-9_+-]+)+$/;
+
 /** How much of a prompt `/coworker routine list` shows. */
 const LIST_PROMPT_CHARS = 80;
 
@@ -45,7 +48,10 @@ export function readRoutineAdd(text: string, now: Date): RoutineAdd {
   let timeZone = "UTC";
   const zone = /\s+in\s+(\S+)$/i.exec(when);
   if (zone?.[1] !== undefined) {
-    if (!isTimeZone(zone[1])) {
+    // Only an `Area/Location` name or UTC: an abbreviation such as `BST` or `EST` names another
+    // zone than people mean (`BST` is Bangladesh's, and `EST` has no daylight saving).
+    const named = ZONE_NAME.test(zone[1]) || zone[1].toUpperCase() === "UTC";
+    if (!named || !isTimeZone(zone[1])) {
       return {
         ok: false,
         reason: `I don't know the time zone \`${zone[1]}\`. Use an IANA name, such as \`Europe/London\` or \`America/New_York\`.`,
