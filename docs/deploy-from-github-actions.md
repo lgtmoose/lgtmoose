@@ -4,6 +4,8 @@ Deploy a release from a small private deployment repository of your own, signed 
 
 The deployment repository holds your `lgtmoose.config.ts`, and any files it imports, and nothing of LGTMoose's code. A workflow there checks out `lgtmoose/lgtmoose` at a release's commit, puts your repository inside that checkout, and runs `pnpm lgtmoose deploy --yes` with `LGTMOOSE_CONFIG` pointing at your config.
 
+[The deployment repository template](deployment-repo.md) is such a repository, ready to copy, with a workflow that opens a pull request to move it to each newer release.
+
 Run `lgtmoose setup` and the first `pnpm lgtmoose deploy` from your own machine with an admin profile. Setup creates the GitHub App and stores its keys in Secrets Manager, where the workflow's deploy reads them. The first deploy creates the CDK bootstrap stack and its roles, which the workflow's role can't create. The workflow deploys after that.
 
 Private rule packs aren't supported with release images. LGTMoose reads them only from `packages/roles/rulepacks/private/` inside the control image (see [Rule packs](rule-packs.md)), so a pack in the deployment repository is never used. To use them, build the images from a checkout that has them in that folder (`images: { source: "build" }`).

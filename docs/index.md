@@ -35,6 +35,7 @@ You deploy it to your own AWS account as a GitHub App, and it reviews every pull
 - [Upgrading](upgrading.md), and removing it
 - [Releasing](releasing.md): changesets, how a release is published, and deploying a release's images
 - [Deploying from GitHub Actions](deploy-from-github-actions.md): deploying a release from a private repository that holds only your config, signed in to AWS with OIDC
+- [The deployment repository template](deployment-repo.md): a private repository to copy that deploys a pinned release and opens a pull request for each newer one
 - [AWS smoke test](smoke-test.md): the end-to-end check on a throwaway account
 - [docker compose](compose.md): running it on one host without AWS, and what holding the Docker socket means
 

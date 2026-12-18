@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "version": "0.2.0",
+  "tag": "v0.2.0",
+  "registry": "ghcr.io/lgtmoose",
+  "images": {
+    "control": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "sandbox": "sha256:a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+    "egressProxy": "sha256:a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+    "verifyRunner": "sha256:a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4"
+  },
+  "manualSteps": false,
+  "steps": []
+}

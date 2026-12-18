@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "version": "0.3.0",
+  "tag": "v0.3.0",
+  "registry": "ghcr.io/lgtmoose",
+  "images": {
+    "control": "sha256:b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+    "sandbox": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "egressProxy": "sha256:b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+    "verifyRunner": "sha256:b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4"
+  },
+  "manualSteps": true,
+  "steps": [
+    {
+      "summary": "Reviews read linked issues.",
+      "text": "Give the GitHub App **Issues: Read** (App settings → Permissions) before you deploy."
+    }
+  ]
+}
