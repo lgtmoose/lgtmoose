@@ -32,13 +32,13 @@ In its database:
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | The people list    | Email and name, added by an admin                                                                                                   | Until an admin removes them                                                                                                   |
 | The tool audit log | When they called which tool, the arguments' names (never their values), the outcome                                                 | `coworker.auditRetentionDays`, 90 days by default                                                                             |
-| Run records        | Their Slack user id and the tools a turn may call                                                                                   | Until the turn's token expires, and at most a day more                                                                        |
+| Run records        | Their Slack user id, the tools a turn may call, and the channel and thread it was asked in                                          | Until the turn's token expires, and at most a day more                                                                        |
 | Spend rows         | Their Slack user id, the channel, and what each turn cost                                                                           | The user id is blanked after 13 months; the cost and channel stay, so totals still add up                                     |
 | The turn queue     | Slack ids of the asker, the channel, the thread and the message                                                                     | About a week from the question, once the turn has ended                                                                       |
 | Channel switches   | Who turned the coworker on in a channel, who paused it everywhere, and who turned writes off                                        | While it is on in that channel, while it is paused, and while writes stay off                                                 |
 | Privacy notices    | Their Slack user and workspace ids, and when the notice was claimed for them, just before the DM                                    | While the database exists, so the notice goes out once                                                                        |
 | Source sign-ins    | For each custom source they connected, its tokens, encrypted with the grant key                                                     | Until they run `/coworker disconnect`, their people-list entry is removed, or Slack deactivates the account that connected it |
-| Held writes        | A write tool call they asked for, held for their approval: the tool, its arguments, their ids                                       | `coworker.auditRetentionDays` after the approval would expire                                                                 |
+| Held writes        | A write tool call they asked for, held for their approval: the tool, its arguments, their ids, the channel and thread               | `coworker.auditRetentionDays` after the approval would expire                                                                 |
 | Forgotten writes   | For each held write of someone forgotten: when it was held, the tool, the chat platform and how it ended. No ids, arguments or card | As the held write would have been kept                                                                                        |
 
 A daily job deletes and blanks rows as they age.
@@ -58,7 +58,7 @@ An admin (`coworker.admins`) answers a person's request with two commands. Slack
   - the channels they turned the coworker on in, a pause they made, and writes they turned off, everywhere or for a source;
   - when their privacy notice was sent;
   - the custom sources they connected, and when each sign-in was last stored. Never the tokens;
-  - the writes held for their approval, with the arguments the model gave.
+  - the writes held for their approval, with the arguments the model gave and the channel and thread each was asked in.
 - **`/coworker forget @person`** first says what it deletes. Run it again as `/coworker forget @person confirm` to go ahead. In one transaction it:
   - removes them from the people list, so the coworker stops answering them until an admin adds them again;
   - deletes their tool calls from the audit log;
