@@ -9,7 +9,10 @@ export interface SchedulerDeps {
   readonly store: Pick<RoutineStore, "claimDue">;
   /** Whether the kill switch is on (`PauseSwitch.state`, NIC-1661). */
   readonly paused: () => Promise<boolean>;
-  /** Whether the coworker is on and not paused in a channel (`ChannelPauses.onAndUnpaused`). */
+  /**
+   * Whether the coworker may answer in a channel: on and not paused
+   * (`ChannelPauses.onAndUnpaused`), or a group DM, which is always on.
+   */
   readonly channelOn: (channelId: string) => Promise<boolean>;
   /** Posts the routine's header in its channel and resolves with the message's id (`ts`). */
   readonly postHeader: (channelId: string, text: string) => Promise<string>;
@@ -42,8 +45,8 @@ export function nextRunOf(routine: Routine, now: Date): Date | undefined {
  * due and sets each one's next run after now, so a run missed while the scheduler was down isn't
  * caught up: a routine runs at most once per pass. Then, for each:
  *
- * - While the kill switch is on, or the routine's channel is off or paused (a DM, `D…`, is always
- *   on), it skips the run and logs it.
+ * - While the kill switch is on, or the routine's channel is off or paused (a DM, `D…`, or a group
+ *   DM is always on), it skips the run and logs it.
  * - Otherwise it posts the routine's header in its channel, and queues a `routine` job that
  *   answers in the header's thread, as the routine's creator. The job is deduped on the routine
  *   and the time it was due.

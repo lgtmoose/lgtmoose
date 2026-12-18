@@ -26,7 +26,15 @@ const routineRow = {
 };
 
 /** A pool that holds one due routine in a channel that is on, unless told otherwise. */
-function deps(options: { due?: boolean; chat?: string; paused?: boolean } = {}) {
+function deps(
+  options: {
+    due?: boolean;
+    chat?: string;
+    paused?: boolean;
+    channelRow?: boolean;
+    slack?: Record<string, unknown>;
+  } = {},
+) {
   const queries: string[] = [];
   const posts: { token: string; method: string; body: Record<string, unknown> }[] = [];
   const reads: string[] = [];
@@ -40,7 +48,9 @@ function deps(options: { due?: boolean; chat?: string; paused?: boolean } = {}) 
     if (text.includes("coworker_pauses")) {
       return { rows: options.paused ? [{ paused_by: "U-admin", paused_at: now }] : [] };
     }
-    if (text.includes("coworker_channel_states")) return { rows: [{}], rowCount: 1 };
+    if (text.includes("coworker_channel_states")) {
+      return options.channelRow === false ? { rows: [], rowCount: 0 } : { rows: [{}], rowCount: 1 };
+    }
     if (text.includes("insert into coworker_turn_job_keys")) return { rows: [], rowCount: 2 };
     return { rows: [], rowCount: 1 };
   };
@@ -65,6 +75,7 @@ function deps(options: { due?: boolean; chat?: string; paused?: boolean } = {}) 
       (token) =>
       async <T>(method: string, body: Record<string, unknown>) => {
         posts.push({ token, method, body });
+        if (method === "conversations.info") return { ok: true, channel: options.slack ?? {} } as T;
         return { ok: true, ts: "900.1" } as T;
       },
     wake: async () => {
@@ -98,11 +109,22 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     expect(d.ended()).toBe(true);
   });
 
-  it("reads no chat secret and wakes no one when nothing is due", async () => {
+  it("wakes no one when nothing is due", async () => {
     const d = deps({ due: false });
     expect(await createRoutineHandler(d.deps)()).toEqual({ started: 0, skipped: 0, failed: 0 });
-    expect(d.reads).toEqual(["arn:db"]);
     expect(d.wakes()).toBe(0);
+  });
+
+  it("runs a routine in a group DM, which has no channel row, as Slack says it is direct", async () => {
+    const d = deps({ channelRow: false, slack: { is_mpim: true } });
+    expect(await createRoutineHandler(d.deps)()).toEqual({ started: 1, skipped: 0, failed: 0 });
+    expect(d.posts.map((post) => post.method)).toEqual(["conversations.info", "chat.postMessage"]);
+  });
+
+  it("skips a routine in a channel that is off, which Slack says isn't direct", async () => {
+    const d = deps({ channelRow: false, slack: { is_private: true } });
+    expect(await createRoutineHandler(d.deps)()).toEqual({ started: 0, skipped: 1, failed: 0 });
+    expect(d.posts.map((post) => post.method)).toEqual(["conversations.info"]);
   });
 
   it("skips a due run while the kill switch is on", async () => {
@@ -111,9 +133,26 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     expect(d.posts).toEqual([]);
   });
 
-  it("counts a run as failed, without quoting the secret, when the chat secret has no bot token", async () => {
+  it("throws and claims nothing, without quoting the secret, when the chat secret has no bot token", async () => {
     const d = deps({ chat: JSON.stringify({ slack: {} }) });
-    expect(await createRoutineHandler(d.deps)()).toEqual({ started: 0, skipped: 0, failed: 1 });
+    await expect(createRoutineHandler(d.deps)()).rejects.toThrow(
+      "the coworker's chat secret has no slack.botToken",
+    );
+    expect(d.queries.some((q) => q.includes("from coworker_routines"))).toBe(false);
+    expect(d.ended()).toBe(true);
+  });
+
+  it("throws after the pass when a run couldn't start, so the error alarm fires", async () => {
+    const d = deps();
+    const failing: RoutineDeps = {
+      ...d.deps,
+      slackCall: () => async () => {
+        throw new Error("Slack answered ratelimited");
+      },
+    };
+    await expect(createRoutineHandler(failing)()).rejects.toThrow(
+      "1 due routine runs couldn't start",
+    );
     expect(d.ended()).toBe(true);
   });
 

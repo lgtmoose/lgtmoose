@@ -128,10 +128,9 @@ export const MINUTE_MS = 60 * 1000;
 /**
  * The worker service's timers (NIC-1927), in place of the Lambdas' schedules: the prune runs at
  * start and every `DAY_MS` after, the weekly summary on Mondays at 09:00 UTC, and the routine
- * scheduler, when given, every `MINUTE_MS` (NIC-1961). A run that fails
- * is logged; the next run is on time, and a prune's next run deletes what this one left. A stop
- * waits for the runs under way. Not
- * covered: a summary whose Monday 09:00 passed while the service was down is skipped, not sent late.
+ * scheduler, when given, every `MINUTE_MS` (NIC-1961). A run that fails is logged; the next run
+ * is on time, and a prune's next run deletes what this one left. A stop waits for the runs under
+ * way. Not covered: a summary whose Monday 09:00 passed while the service was down is skipped, not sent late.
  */
 export function startSchedules(options: ScheduleOptions): { stop(): Promise<void> } {
   // Runs under way, so a stop waits for them to close their pools.

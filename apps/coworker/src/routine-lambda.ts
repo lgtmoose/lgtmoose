@@ -1,7 +1,7 @@
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { z } from "zod";
 
-import { createSlackCall, type SlackCall } from "./chat/slack/index.js";
+import { createSlackCall, slackChannel, type SlackCall } from "./chat/slack/index.js";
 import { awsDeps, openDatabase, readRequiredSecret, type DeployedDeps } from "./deployed.js";
 import { createChannelPauses, createPauseSwitch } from "./pause/index.js";
 import { createTurnQueue } from "./queue/index.js";
@@ -21,9 +21,11 @@ export interface RoutineDeps extends DeployedDeps {
 
 /**
  * The routine scheduler (NIC-1961), run once a minute: `startDueRoutines` with the routine store,
- * the kill switch and channel switches, Slack for the headers, and the turn queue. A failure to
- * read the database or the chat secret throws, so the next minute's run tries again; a routine
- * already claimed isn't run twice. Each run opens and closes its own pool.
+ * the kill switch and channel switches, Slack for the headers, and the turn queue. It reads the
+ * database and chat secrets before it claims anything, so a secret it can't read or use throws
+ * and claims nothing; the next minute's run tries again. A routine already claimed isn't run
+ * twice. A pass in which any run couldn't start throws after the others have started, so the
+ * function's error alarm fires. Each run opens and closes its own pool.
  */
 export function createRoutineHandler(deps: RoutineDeps) {
   return async (): Promise<SchedulerResult> => {
@@ -42,22 +44,22 @@ export function createRoutineHandler(deps: RoutineDeps) {
       database,
     );
     try {
-      let call: SlackCall | undefined;
-      const slack = async () =>
-        (call ??= deps.slackCall(
-          readBotToken(await readRequiredSecret(deps, chatArn, "chat secret")),
-        ));
+      const slack = deps.slackCall(
+        readBotToken(await readRequiredSecret(deps, chatArn, "chat secret")),
+      );
+      const channelOf = slackChannel(slack);
       const pause = createPauseSwitch(pool);
       const channels = createChannelPauses(pool);
       const queue = createTurnQueue(pool, TURN_QUEUE_OPTIONS);
       const result = await startDueRoutines({
         store: createRoutineStore(pool),
         paused: async () => (await pause.state()) !== undefined,
-        channelOn: (channelId) => channels.onAndUnpaused(channelId),
+        // A group DM has no row, as a DM has none: like admission, Slack says it is direct.
+        channelOn: async (channelId) =>
+          (await channels.onAndUnpaused(channelId)) ||
+          (await channelOf(channelId)).visibility === "direct",
         postHeader: async (channel, text) => {
-          const posted = await (
-            await slack()
-          )<{ ts?: unknown }>("chat.postMessage", {
+          const posted = await slack<{ ts?: unknown }>("chat.postMessage", {
             channel,
             text,
           });
@@ -70,6 +72,9 @@ export function createRoutineHandler(deps: RoutineDeps) {
       });
       if (result.started + result.skipped + result.failed > 0) {
         console.log("coworker: ran the routine scheduler", result);
+      }
+      if (result.failed > 0) {
+        throw new Error(`${String(result.failed)} due routine runs couldn't start`);
       }
       return result;
     } finally {
