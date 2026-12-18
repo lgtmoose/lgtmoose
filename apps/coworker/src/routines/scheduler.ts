@@ -1,0 +1,118 @@
+import type { TurnJob } from "../contracts/index.js";
+import { nextRun, parseSchedule } from "./schedule.js";
+import type { DueRoutine, Routine, RoutineStore } from "./store.js";
+
+/** The most routines one pass starts; the rest are due still and start on the next pass. */
+export const MAX_DUE_PER_PASS = 50;
+
+export interface SchedulerDeps {
+  readonly store: Pick<RoutineStore, "claimDue">;
+  /** Whether the kill switch is on (`PauseSwitch.state`, NIC-1661). */
+  readonly paused: () => Promise<boolean>;
+  /** Whether the coworker is on and not paused in a channel (`ChannelPauses.onAndUnpaused`). */
+  readonly channelOn: (channelId: string) => Promise<boolean>;
+  /** Posts the routine's header in its channel and resolves with the message's id (`ts`). */
+  readonly postHeader: (channelId: string, text: string) => Promise<string>;
+  /** Queues the routine's run on the turn queue (`TurnQueue.enqueue`). */
+  readonly enqueue: (job: TurnJob, eventId: string) => Promise<unknown>;
+  /** Wakes a worker to run what was queued. */
+  readonly wake: () => Promise<void>;
+  readonly now: () => Date;
+}
+
+export interface SchedulerResult {
+  readonly started: number;
+  readonly skipped: number;
+  readonly failed: number;
+}
+
+/** The header a routine's run answers under, in its channel. */
+export function routineHeaderText(routine: Routine): string {
+  return `*Routine ${String(routine.id)}*: \`${routine.schedule}\` in ${routine.timeZone}. Its answer follows in this thread.`;
+}
+
+/** A routine's next run after `now`, or undefined when its schedule has none (or no longer reads). */
+export function nextRunOf(routine: Routine, now: Date): Date | undefined {
+  const parsed = parseSchedule(routine.schedule);
+  return parsed.ok ? nextRun(parsed.schedule, now, routine.timeZone) : undefined;
+}
+
+/**
+ * One pass of the routine scheduler (NIC-1961), run once a minute. It claims the routines that are
+ * due and sets each one's next run after now, so a run missed while the scheduler was down isn't
+ * caught up: a routine runs at most once per pass. Then, for each:
+ *
+ * - While the kill switch is on, or the routine's channel is off or paused (a DM, `D…`, is always
+ *   on), it skips the run and logs it.
+ * - Otherwise it posts the routine's header in its channel, and queues a `routine` job that
+ *   answers in the header's thread, as the routine's creator. The job is deduped on the routine
+ *   and the time it was due.
+ *
+ * A run that fails to post or queue is logged and not retried: the routine's next run is on time.
+ * Once anything is queued, it wakes a worker. The worker runs the job as a turn: admission, the
+ * creator's rights, the spend cap and the audience check apply then (NIC-1959).
+ */
+export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerResult> {
+  const now = deps.now();
+  const due = await deps.store.claimDue(now, MAX_DUE_PER_PASS, (routine) =>
+    nextRunOf(routine, now),
+  );
+  if (due.length === 0) return { started: 0, skipped: 0, failed: 0 };
+  if (await deps.paused()) {
+    console.log("coworker: skipped the routines due while paused", {
+      routines: due.map((routine) => routine.id),
+    });
+    return { started: 0, skipped: due.length, failed: 0 };
+  }
+  let started = 0;
+  let skipped = 0;
+  let failed = 0;
+  for (const routine of due) {
+    try {
+      if (!(await startOne(deps, routine, now))) {
+        skipped += 1;
+        console.log("coworker: skipped a routine: I'm off or paused in its channel", {
+          routine: routine.id,
+          channel: routine.channelId,
+        });
+        continue;
+      }
+      started += 1;
+    } catch (error) {
+      failed += 1;
+      console.error("coworker: a routine couldn't start", {
+        routine: routine.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  if (started > 0) {
+    try {
+      await deps.wake();
+    } catch (error) {
+      // The run is queued: it starts when a worker next wakes for anything else.
+      console.error("coworker: couldn't wake a worker for the routines", error);
+    }
+  }
+  return { started, skipped, failed };
+}
+
+async function startOne(deps: SchedulerDeps, routine: DueRoutine, now: Date): Promise<boolean> {
+  const direct = routine.channelId.startsWith("D");
+  if (!direct && !(await deps.channelOn(routine.channelId))) return false;
+  const header = await deps.postHeader(routine.channelId, routineHeaderText(routine));
+  const job: TurnJob = {
+    version: 1,
+    kind: "routine",
+    routineId: String(routine.id),
+    messageId: header,
+    platform: routine.platform,
+    workspaceId: routine.workspaceId,
+    channelId: routine.channelId,
+    threadId: header,
+    userId: routine.createdBy,
+    receivedAt: now.toISOString(),
+  };
+  await deps.enqueue(job, `routine:${String(routine.id)}:${routine.dueAt.toISOString()}`);
+  return true;
+}

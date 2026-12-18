@@ -54,6 +54,11 @@ export interface ChannelPauses {
    * question finds it private again, while it is on, and records that.
    */
   allow(channelId: string): Promise<Allowed>;
+  /**
+   * Whether the coworker is on and not paused in the channel, as stored (NIC-1961), without asking
+   * Slack. A scheduled routine reads it before it posts; its run is admitted as a question is.
+   */
+  onAndUnpaused(channelId: string): Promise<boolean>;
 }
 
 /**
@@ -96,6 +101,14 @@ export function createChannelPauses(pool: pg.Pool): ChannelPauses {
            enabled_at = now(), enabled_by = excluded.enabled_by, updated_at = now()
          where s.enabled_at is null`,
         [channelId, adminId],
+      );
+      return rowCount === 1;
+    },
+    async onAndUnpaused(channelId) {
+      const { rowCount } = await pool.query(
+        `select 1 from coworker_channel_states
+         where channel_id = $1 and enabled_at is not null and paused_at is null`,
+        [channelId],
       );
       return rowCount === 1;
     },

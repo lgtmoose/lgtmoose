@@ -13,10 +13,20 @@ export {
 } from "./command.js";
 export { createRoutineThreadReader } from "./reader.js";
 export { routines } from "./schema.js";
+export {
+  MAX_DUE_PER_PASS,
+  nextRunOf,
+  routineHeaderText,
+  startDueRoutines,
+  type SchedulerDeps,
+  type SchedulerResult,
+} from "./scheduler.js";
 export { isTimeZone, nextRun, parseSchedule, type Schedule } from "./schedule.js";
 export {
   createRoutineStore,
   MAX_ROUTINES,
+  NO_MORE_RUNS_REASON,
+  type DueRoutine,
   type NewRoutine,
   type Routine,
   type RoutineStore,

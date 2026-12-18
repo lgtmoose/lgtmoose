@@ -10,6 +10,7 @@ import {
 } from "../deployed.js";
 import { createPruneHandler } from "../prune-lambda.js";
 import { MIGRATIONS_FOLDER, runMigrations } from "../queue/index.js";
+import { createRoutineHandler } from "../routine-lambda.js";
 import { createSummaryHandler } from "../summary-lambda.js";
 import { wakeWorker } from "../turn/index.js";
 import { readWorkerSettings } from "../worker/index.js";
@@ -121,6 +122,13 @@ export async function startWorkerService(
     summary: createSummaryHandler({
       ...base,
       slackCall: (token) => createSlackCall({ token, timeoutMs: 10_000 }),
+    }),
+    // Due routines (NIC-1961): a run queued here wakes this worker's loop.
+    routines: createRoutineHandler({
+      ...base,
+      slackCall: (token) => createSlackCall({ token, timeoutMs: 10_000 }),
+      wake: async () => loop.kick(),
+      now: () => new Date(),
     }),
   });
   // Turns queued while the worker was down run now.

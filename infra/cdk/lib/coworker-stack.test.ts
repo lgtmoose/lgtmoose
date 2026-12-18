@@ -351,6 +351,24 @@ describe("the coworker stack", () => {
     });
   });
 
+  it("starts due routines each minute, with the chat secret and the turn queue (NIC-1961)", () => {
+    const template = Template.fromStack(on.coworker!);
+    template.hasResourceProperties("AWS::Scheduler::Schedule", {
+      ScheduleExpression: "rate(1 minute)",
+      Target: Match.objectLike({ RetryPolicy: Match.objectLike({ MaximumRetryAttempts: 0 }) }),
+    });
+    template.hasResourceProperties("AWS::Lambda::Function", {
+      VpcConfig: Match.objectLike({ SubnetIds: Match.anyValue() }),
+      Environment: {
+        Variables: Match.objectLike({
+          COWORKER_CHAT_SECRET_ARN: Match.anyValue(),
+          COWORKER_DATABASE_SECRET_ARN: Match.anyValue(),
+          COWORKER_TURN_QUEUE_URL: { Ref: Match.stringLikeRegexp("^TurnQueue") },
+        }),
+      },
+    });
+  });
+
   it("sends spend CSV requests from the chat endpoint to the export function (NIC-1635)", () => {
     const template = Template.fromStack(on.coworker!);
     template.hasResourceProperties("AWS::SQS::Queue", {
@@ -714,7 +732,7 @@ describe("the coworker stack", () => {
       (alarm) => alarm.Properties as Record<string, unknown>,
     );
     const errors = alarms.filter((alarm) => alarm.MetricName === "Errors");
-    expect(errors).toHaveLength(5);
+    expect(errors).toHaveLength(6);
     template.hasResourceProperties("AWS::CloudWatch::Alarm", {
       MetricName: "5xx",
       Namespace: "AWS/ApiGateway",
@@ -725,8 +743,8 @@ describe("the coworker stack", () => {
       Statistic: "Minimum",
       EvaluationPeriods: 3,
     });
-    // dead-letter, storage, 5 errors, 5xx, backlog, reply time, turn length, queue wait, spend
-    expect(alarms).toHaveLength(13);
+    // dead-letter, storage, 6 errors, 5xx, backlog, reply time, turn length, queue wait, spend
+    expect(alarms).toHaveLength(14);
   });
 
   it("alarms on the worker's own reply time and turn length metrics (NIC-1669)", () => {

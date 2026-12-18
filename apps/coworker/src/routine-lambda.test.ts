@@ -1,0 +1,126 @@
+import type pg from "pg";
+import { describe, expect, it } from "vitest";
+
+import { createRoutineHandler, type RoutineDeps } from "./routine-lambda.js";
+
+const now = new Date("2027-01-04T08:00:20.000Z");
+
+const env = {
+  COWORKER_DATABASE_SECRET_ARN: "arn:db",
+  COWORKER_DATABASE_NAME: "coworker",
+  COWORKER_CHAT_SECRET_ARN: "arn:chat",
+};
+
+const routineRow = {
+  id: "7",
+  platform: "slack",
+  workspace_id: "T1",
+  channel_id: "C1",
+  created_by: "U-admin",
+  schedule: "daily at 08:00",
+  time_zone: "UTC",
+  prompt: "What changed overnight?",
+  next_run_at: new Date("2027-01-04T08:00:00.000Z"),
+  paused_at: null,
+  paused_reason: null,
+};
+
+/** A pool that holds one due routine in a channel that is on, unless told otherwise. */
+function deps(options: { due?: boolean; chat?: string; paused?: boolean } = {}) {
+  const queries: string[] = [];
+  const posts: { token: string; method: string; body: Record<string, unknown> }[] = [];
+  const reads: string[] = [];
+  let wakes = 0;
+  let ended = false;
+  const query = async (text: string) => {
+    queries.push(text.replace(/\s+/g, " ").trim());
+    if (text.includes("from coworker_routines")) {
+      return { rows: options.due === false ? [] : [routineRow], rowCount: 1 };
+    }
+    if (text.includes("coworker_pauses")) {
+      return { rows: options.paused ? [{ paused_by: "U-admin", paused_at: now }] : [] };
+    }
+    if (text.includes("coworker_channel_states")) return { rows: [{}], rowCount: 1 };
+    if (text.includes("insert into coworker_turn_job_keys")) return { rows: [], rowCount: 2 };
+    return { rows: [], rowCount: 1 };
+  };
+  const all: RoutineDeps = {
+    env,
+    readSecret: async (arn) => {
+      reads.push(arn);
+      return arn === "arn:db"
+        ? JSON.stringify({ host: "db", port: 5432, username: "u", password: "p" })
+        : (options.chat ?? JSON.stringify({ slack: { botToken: "xoxb-secret-value" } }));
+    },
+    makePool: () =>
+      ({
+        on: () => undefined,
+        query,
+        connect: async () => ({ query, release: () => undefined }),
+        end: async () => {
+          ended = true;
+        },
+      }) as unknown as pg.Pool,
+    slackCall:
+      (token) =>
+      async <T>(method: string, body: Record<string, unknown>) => {
+        posts.push({ token, method, body });
+        return { ok: true, ts: "900.1" } as T;
+      },
+    wake: async () => {
+      wakes += 1;
+    },
+    now: () => now,
+  };
+  return {
+    deps: all,
+    queries,
+    posts,
+    reads,
+    wakes: () => wakes,
+    ended: () => ended,
+  };
+}
+
+describe("the routine scheduler Lambda (NIC-1961)", () => {
+  it("posts a due routine's header with the bot token, queues its run, wakes a worker and closes its pool", async () => {
+    const d = deps();
+    expect(await createRoutineHandler(d.deps)()).toEqual({ started: 1, skipped: 0, failed: 0 });
+    expect(d.posts).toEqual([
+      {
+        token: "xoxb-secret-value",
+        method: "chat.postMessage",
+        body: { channel: "C1", text: expect.stringContaining("*Routine 7*") },
+      },
+    ]);
+    expect(d.queries.some((q) => q.startsWith("insert into coworker_turn_jobs"))).toBe(true);
+    expect(d.wakes()).toBe(1);
+    expect(d.ended()).toBe(true);
+  });
+
+  it("reads no chat secret and wakes no one when nothing is due", async () => {
+    const d = deps({ due: false });
+    expect(await createRoutineHandler(d.deps)()).toEqual({ started: 0, skipped: 0, failed: 0 });
+    expect(d.reads).toEqual(["arn:db"]);
+    expect(d.wakes()).toBe(0);
+  });
+
+  it("skips a due run while the kill switch is on", async () => {
+    const d = deps({ paused: true });
+    expect(await createRoutineHandler(d.deps)()).toEqual({ started: 0, skipped: 1, failed: 0 });
+    expect(d.posts).toEqual([]);
+  });
+
+  it("counts a run as failed, without quoting the secret, when the chat secret has no bot token", async () => {
+    const d = deps({ chat: JSON.stringify({ slack: {} }) });
+    expect(await createRoutineHandler(d.deps)()).toEqual({ started: 0, skipped: 0, failed: 1 });
+    expect(d.ended()).toBe(true);
+  });
+
+  it("throws when its settings are missing", async () => {
+    const d = deps();
+    await expect(createRoutineHandler({ ...d.deps, env: {} })()).rejects.toThrow(
+      "COWORKER_DATABASE_SECRET_ARN",
+    );
+  });
+});

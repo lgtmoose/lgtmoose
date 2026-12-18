@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { runMigrations } from "../queue/index.js";
 import { dropTestDatabase } from "../testing/database.js";
-import { createRoutineStore, MAX_ROUTINES, type NewRoutine } from "./store.js";
+import { createRoutineStore, MAX_ROUTINES, NO_MORE_RUNS_REASON, type NewRoutine } from "./store.js";
 
 /** The routine store against a real Postgres (NIC-1943). */
 const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
@@ -60,6 +60,47 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
     expect(await store.remove("slack", "T1", first.id)).toBe(true);
     expect(await store.remove("slack", "T1", first.id)).toBe(false);
     expect((await store.list("slack", "T1")).map((row) => row.channelId)).toEqual(["C2"]);
+  });
+
+  it("claims due routines once, sets their next run, and pauses one with no runs left (NIC-1961)", async () => {
+    const store = createRoutineStore(pool);
+    const workspaceId = "T-due";
+    // Earlier than every other test's routines, so only these are due.
+    const dueAt = new Date("2020-01-06T09:00:00.000Z");
+    const at = new Date("2020-01-06T09:00:30.000Z");
+    const one = await store.add({ ...routine, workspaceId, nextRunAt: dueAt });
+    const done = await store.add({
+      ...routine,
+      workspaceId,
+      channelId: "C-done",
+      nextRunAt: dueAt,
+    });
+    await store.add({ ...routine, workspaceId, nextRunAt: new Date("2020-01-06T10:00:00.000Z") });
+    if (!one.ok || !done.ok) throw new Error("not added");
+    const next = new Date("2020-01-07T09:00:00.000Z");
+    const nextOf = (row: { id: number }) => (row.id === done.id ? undefined : next);
+    // Another claim holds the first: this one skips it rather than waiting, and pauses the one
+    // with no runs left without returning it.
+    const holder = await pool.connect();
+    try {
+      await holder.query("begin");
+      await holder.query("select 1 from coworker_routines where id = $1 for update", [one.id]);
+      expect(await store.claimDue(at, 10, nextOf)).toEqual([]);
+      await holder.query("rollback");
+    } finally {
+      holder.release();
+    }
+    const claimed = await store.claimDue(at, 10, nextOf);
+    expect(claimed.map((row) => [row.id, row.dueAt, row.nextRunAt])).toEqual([
+      [one.id, dueAt, next],
+    ]);
+    // Claimed once: the same minute claims nothing again.
+    expect(await store.claimDue(at, 10, () => next)).toEqual([]);
+    const listed = await store.list("slack", workspaceId);
+    expect(listed.find((row) => row.id === done.id)).toMatchObject({
+      pausedReason: NO_MORE_RUNS_REASON,
+    });
+    expect(listed.find((row) => row.id === one.id)?.nextRunAt).toEqual(next);
   });
 
   it("holds at most MAX_ROUTINES routines in a workspace", async () => {

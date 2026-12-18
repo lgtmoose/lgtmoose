@@ -64,6 +64,7 @@ const RESTORE_GUARD_HANDLER = join(REPO_ROOT, "apps/coworker/src/restore-guard-l
 const CHAT_HANDLER = join(REPO_ROOT, "apps/coworker/src/chat-lambda.ts");
 const PRUNE_HANDLER = join(REPO_ROOT, "apps/coworker/src/prune-lambda.ts");
 const SUMMARY_HANDLER = join(REPO_ROOT, "apps/coworker/src/summary-lambda.ts");
+const ROUTINE_HANDLER = join(REPO_ROOT, "apps/coworker/src/routine-lambda.ts");
 const EXPORT_HANDLER = join(REPO_ROOT, "apps/coworker/src/export-lambda.ts");
 /** The paths Slack calls (`CHAT_ROUTES` in apps/coworker/src/chat-lambda.ts). */
 const SLACK_ROUTES = {
@@ -657,6 +658,37 @@ export class CoworkerStack extends Stack {
       target: new LambdaInvoke(summary, { retryAttempts: 2 }),
     });
 
+    // The routine scheduler (NIC-1961): once a minute, it claims the routines that are due, posts
+    // each one's header in its channel and queues its run on the turn queue, which wakes a worker.
+    // It reaches Slack through the NAT, as the worker does. A routine it has claimed doesn't run
+    // twice, so Lambda's retry of a run that throws only starts what is still due.
+    const routines = lgtmooseFunction(this, "RoutineFunction", {
+      entry: ROUTINE_HANDLER,
+      timeout: Duration.minutes(1),
+      vpc: this.vpc,
+      vpcSubnets: { subnetGroupName: "app" },
+      securityGroups: [workerSecurityGroup],
+      environment: {
+        ...databaseEnvironment,
+        COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
+        COWORKER_TURN_QUEUE_URL: this.turnQueue.queueUrl,
+      },
+      logGroup: new LogGroup(this, "RoutineLogs", {
+        retention: props.logRetention,
+        removalPolicy: RemovalPolicy.DESTROY,
+      }),
+    });
+    databaseSecret.grantRead(routines);
+    this.chatSecret.grantRead(routines);
+    this.turnQueue.grantSendMessages(routines);
+    routines.node.addDependency(this.migrations);
+    new Schedule(this, "RoutineSchedule", {
+      description: "Starts the coworker's routines that are due.",
+      schedule: ScheduleExpression.rate(Duration.minutes(1)),
+      // No hand-off retries: a late run would start what the next minute's run starts anyway.
+      target: new LambdaInvoke(routines, { retryAttempts: 0 }),
+    });
+
     // Slack signs each request, and the endpoint refuses any it can't verify; the admin page needs
     // a session from signing in with Slack. The throttle caps what other traffic can cost.
     const api = new HttpApi(this, "ChatApi", {
@@ -730,6 +762,7 @@ export class CoworkerStack extends Stack {
         Export: exporter,
         Prune: prune,
         Summary: summary,
+        Routine: routines,
       },
       api,
       worker,
