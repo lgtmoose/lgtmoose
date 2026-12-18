@@ -33,6 +33,23 @@ describe("TurnJobSchema", () => {
     expect(TurnJobSchema.safeParse({ ...event, kind: "stop" }).success).toBe(false);
   });
 
+  it("reads a routine run, which names its routine and its header message", () => {
+    const job = { ...event, kind: "routine", routineId: "r1", messageId: "1700000000.000100" };
+    expect(TurnJobSchema.parse(job)).toEqual(job);
+    expect(TurnJobSchema.safeParse({ ...job, routineId: "" }).success).toBe(false);
+    expect(TurnJobSchema.safeParse({ ...event, kind: "routine", routineId: "r1" }).success).toBe(
+      false,
+    );
+    expect(TurnJobSchema.safeParse({ ...event, kind: "routine", messageId: "1" }).success).toBe(
+      false,
+    );
+  });
+
+  it("refuses a routine's prompt, which the worker reads from the store by id", () => {
+    const job = { ...event, kind: "routine", routineId: "r1", messageId: "1", prompt: "sales?" };
+    expect(TurnJobSchema.safeParse(job).success).toBe(false);
+  });
+
   it("refuses a time that isn't ISO-8601", () => {
     const job = { ...event, kind: "stop", messageId: "1", receivedAt: "yesterday" };
     expect(TurnJobSchema.safeParse(job).success).toBe(false);
