@@ -37,6 +37,7 @@ export {
 export {
   checkVerifyVariable,
   listVerifyEnvironments,
+  putVerifyEnvironment,
   putVerifyVariable,
   type ListedVerifyEnvironment,
   type VerifyVariablePlace,

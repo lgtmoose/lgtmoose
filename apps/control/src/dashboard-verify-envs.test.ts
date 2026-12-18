@@ -771,6 +771,39 @@ describe("one variable at a time (NIC-1910)", () => {
     expect(replace.body).toMatchObject({ outcome: "updated" });
   });
 
+  it("refuses a whole-environment save with a setting's or secret's name, or past 100 across the three (NIC-1918)", async () => {
+    const owner = await signedIn();
+    await owner("PUT", `${VARIABLE}/API_URL`, { kind: "setting", value: "https://a" });
+    await owner("PUT", `${VARIABLE}/TOKEN`, { kind: "secret", value: SECRET });
+    await db.delete(verifyEnvironmentEvents);
+    const cases: [Record<string, string>, string][] = [
+      [
+        { A: "1", API_URL: SECRET },
+        "That name is already a setting in this environment: remove it there first. Nothing stored.",
+      ],
+      [
+        { TOKEN: SECRET },
+        "That name is already a secret in this environment: remove it there first. Nothing stored.",
+      ],
+      [
+        Object.fromEntries(Array.from({ length: 99 }, (_, i) => [`V${i}`, "1"])),
+        "An environment holds at most 100 variables. Nothing stored.",
+      ],
+    ];
+    for (const [variables, error] of cases) {
+      const put = await owner("PUT", ITEM, { variables });
+      expect(put.status).toBe(400);
+      expect(put.body).toEqual({ error });
+      expect(put.text).not.toContain(SECRET);
+    }
+    expect(memory.calls.filter((call) => call.startsWith("put acme"))).toEqual([]);
+    expect(await recorded()).toEqual([]);
+    const fits = await owner("PUT", ITEM, {
+      variables: Object.fromEntries(Array.from({ length: 98 }, (_, i) => [`V${i}`, "1"])),
+    });
+    expect(fits.body).toMatchObject({ outcome: "created" });
+  });
+
   it("refuses a bad name, a bad body or kind, and an oversized body, before any store", async () => {
     const owner = await signedIn();
     for (const name of ["1A", "a-b", "A.B"]) {
@@ -909,6 +942,8 @@ describe("one variable at a time (NIC-1910)", () => {
     await owner("PUT", ITEM, { variables: { TOKEN: SECRET } });
     await owner("DELETE", ITEM);
     expect(memory.calls).toEqual([
+      "list settings acme/web staging",
+      "list secrets acme/web staging",
       "put acme/web staging",
       "list acme/web",
       "remove acme/web staging 7",

@@ -13,8 +13,8 @@ import {
 import {
   DotEnvError,
   VERIFY_RECOVERY_DAYS,
-  checkVerifyVariables,
   parseDotEnv,
+  putVerifyEnvironment,
   putVerifyVariable,
   type StoredVerifyEnvironment,
   type StoredVerifySecret,
@@ -405,12 +405,17 @@ async function envSet(
     if (!go) throw new VerifyError("Nothing stored.");
   }
   const variables = await readVariables(flags, deps);
-  const problem = checkVerifyVariables(variables);
-  if (problem !== undefined) throw new VerifyError(`${problem} Nothing stored.`);
   const names = Object.keys(variables);
-  const { outcome } = await store.put(repo, environment, variables);
+  // Only through the check: within the limits, and no name already a setting or secret variable.
+  const result = await putVerifyEnvironment(
+    { environments: store, ...variableStoresFor(config, flags, deps) },
+    repo,
+    environment,
+    variables,
+  );
+  if ("refused" in result) throw new VerifyError(`${result.refused} Nothing stored.`);
   const verb = { created: "Stored", updated: "Replaced", restored: "Restored and replaced" }[
-    outcome
+    result.outcome
   ];
   return (
     `${verb} environment "${environment}" for ${repo} in ${where}: ` +
