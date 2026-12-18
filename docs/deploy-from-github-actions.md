@@ -2,7 +2,11 @@
 
 Deploy a release from a small private deployment repository of your own, signed in to AWS with GitHub's OIDC token, with no AWS keys stored in GitHub.
 
-The deployment repository holds your `lgtmoose.config.ts` and your own files, such as rule packs, and nothing of LGTMoose's code. A workflow there checks out `lgtmoose/lgtmoose` at a release tag, puts your repository inside that checkout, and runs `pnpm lgtmoose deploy --yes` with `LGTMOOSE_CONFIG` pointing at your config. Run `lgtmoose setup` once from your own machine first: it creates the GitHub App and stores its keys in Secrets Manager, where the workflow's deploy reads them.
+The deployment repository holds your `lgtmoose.config.ts`, and any files it imports, and nothing of LGTMoose's code. A workflow there checks out `lgtmoose/lgtmoose` at a release's commit, puts your repository inside that checkout, and runs `pnpm lgtmoose deploy --yes` with `LGTMOOSE_CONFIG` pointing at your config.
+
+Run `lgtmoose setup` and the first `pnpm lgtmoose deploy` from your own machine with an admin profile. Setup creates the GitHub App and stores its keys in Secrets Manager, where the workflow's deploy reads them. The first deploy creates the CDK bootstrap stack and its roles, which the workflow's role can't create. The workflow deploys after that.
+
+Private rule packs aren't supported with release images. LGTMoose reads them only from `packages/roles/rulepacks/private/` inside the control image (see [Rule packs](rule-packs.md)), so a pack in the deployment repository is never used. To use them, build the images from a checkout that has them in that folder (`images: { source: "build" }`).
 
 ## Where the config lives
 
@@ -10,9 +14,9 @@ The deployment repository holds your `lgtmoose.config.ts` and your own files, su
 
 The config that `setup` writes imports `@lgtmoose/config`. Node looks for that package in the config's own folder and the folders above it, and only the LGTMoose checkout has it installed. So check out your deployment repository into a folder inside the LGTMoose checkout, as the workflow below does (`lgtmoose/deployment`). A config somewhere else fails to load, and `deploy` says why. A config that imports only types from the package (`import type { DeployConfigInput } from "@lgtmoose/config"` with `satisfies DeployConfigInput`) can live anywhere.
 
-Files your config imports with a relative path (`./rules/acme.ts`) are read from next to the config. Node needs the `.ts` extension in the import.
+Files your config imports with a relative path (`./orgs.ts`) are read from next to the config. Node needs the `.ts` extension in the import.
 
-Pin the release's images by digest in the config, as [Deploying a release](releasing.md#deploying-a-release) shows: `images: { source: "release", version, digests }`. Change the tag in the workflow and the digests in the config in the same commit.
+Pin the release's images by digest in the config, as [Deploying a release](releasing.md#deploying-a-release) shows: `images: { source: "release", version, digests }`. Change the commit in the workflow and the digests in the config in the same commit.
 
 ## The runner
 
@@ -36,7 +40,7 @@ aws iam create-open-id-connect-provider \
 
 Accept only jobs that run in one environment of your deployment repository, here `production`. In the repository's **Settings → Environments**, set that environment's deployment branches to your default branch only, and add required reviewers if a person should approve each deploy. Pull requests and other workflows then can't assume the role.
 
-GitHub's token names the repository by its subject prefix. For a repository created after July 15, 2026, the prefix includes the owner's and the repository's numeric IDs. Print it with `gh api repos/OWNER/REPO/actions/oidc/customization/sub --jq .sub_claim_prefix`, and put it before `:environment:production`:
+GitHub's token names the repository by its subject prefix. For a repository created after July 15, 2026, the prefix includes the owner's and the repository's numeric IDs, such as `repo:acme@1234567/lgtmoose-deploy@7654321`, so a policy with only the names matches no token. Print yours with `gh api repos/OWNER/REPO/actions/oidc/customization/sub --jq .sub_claim_prefix`, and put it in place of `SUB_CLAIM_PREFIX`, before `:environment:production`:
 
 ```json
 {
@@ -51,7 +55,7 @@ GitHub's token names the repository by its subject prefix. For a repository crea
       "Condition": {
         "StringEquals": {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-          "token.actions.githubusercontent.com:sub": "repo:OWNER/DEPLOYMENT_REPO:environment:production"
+          "token.actions.githubusercontent.com:sub": "SUB_CLAIM_PREFIX:environment:production"
         }
       }
     }
@@ -94,7 +98,7 @@ The CDK deploys through the roles its bootstrap made in the account and region. 
       "Resource": [
         "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:lgtmoose/github-app-??????",
         "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:lgtmoose/github-webhook-secret-??????",
-        "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:lgtmoose/github-app-oauth-??????",
+        "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:lgtmoose/github-app-oauth*",
         "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:lgtmoose/provider/*"
       ]
     },
@@ -106,7 +110,7 @@ The CDK deploys through the roles its bootstrap made in the account and region. 
         "secretsmanager:PutSecretValue",
         "secretsmanager:TagResource"
       ],
-      "Resource": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:lgtmoose/github-app-oauth-*"
+      "Resource": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:lgtmoose/github-app-oauth*"
     },
     {
       "Sid": "CoworkerRestoreCheck",
@@ -141,6 +145,8 @@ The CDK deploys through the roles its bootstrap made in the account and region. 
 }
 ```
 
+`lgtmoose/github-app-oauth` has no dash before the wildcard: until the secret exists, Secrets Manager checks the read and the create against its bare name, which a `-??????` or `-*` suffix doesn't match, and the deploy fails with an access error.
+
 What each direct call is for:
 
 | Call                                                                                                            | Why                                                                                                                                                                             |
@@ -158,14 +164,14 @@ What each direct call is for:
 
 Not in the policy:
 
-- **Updating the bootstrap.** When a release moves to a CDK version that needs a newer bootstrap stack, the bootstrap step fails with an access error. Run `pnpm lgtmoose deploy` for that release once from your machine with an admin profile, then the workflow again. The bootstrap creates IAM roles, which this role should not be able to do.
+- **Creating or updating the bootstrap.** A CI deploy fails at the bootstrap step whenever the release's aws-cdk ships a newer bootstrap template version than the account has, and on an account that was never bootstrapped. Run that one deploy from your machine with an admin profile, then the workflow again. The bootstrap creates IAM roles, which this role should not be able to do.
 - **Repairing deletion protection.** If an interrupted `destroy` left the database unprotected, `deploy` warns that it couldn't turn protection back on. Turn it on in the RDS console, or add `rds:ModifyDBInstance`, `StartDBInstance` and `StopDBInstance`.
 
 The bootstrap's deploy role passes the CloudFormation execution role, which by default has `AdministratorAccess`. Whoever can assume this role can change anything in the account through CloudFormation, so keep its trust policy to one environment of one repository.
 
 ## A workflow
 
-A minimal job. Put your config at the root of the deployment repository, and replace the tag, the role's ARN and the region:
+A minimal job. Put your config at the root of the deployment repository, and replace `RELEASE_COMMIT_SHA`, the role's ARN and the region. Check out the release by the commit its tag pointed to when you verified its images, not by the tag: a tag can be moved, as [Deploying a release](releasing.md#deploying-a-release) says. `gh api repos/lgtmoose/lgtmoose/commits/v0.1.0 --jq .sha` prints it.
 
 ```yaml
 name: Deploy LGTMoose
@@ -185,25 +191,27 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lgtmoose/lgtmoose
-          ref: v0.1.0 # the release whose digests are in lgtmoose.config.ts
+          ref: RELEASE_COMMIT_SHA # v0.1.0, the release whose digests are in lgtmoose.config.ts
           path: lgtmoose
-      - uses: actions/checkout@v7
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: lgtmoose/deployment
-      - uses: pnpm/action-setup@v6
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: lgtmoose/package.json
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: lgtmoose/.nvmrc
           cache: pnpm
           cache-dependency-path: lgtmoose/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
         working-directory: lgtmoose
-      - uses: aws-actions/configure-aws-credentials@v6
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: arn:aws:iam::ACCOUNT_ID:role/lgtmoose-deploy
           aws-region: REGION
@@ -214,4 +222,4 @@ jobs:
           LGTMOOSE_CONFIG: ${{ github.workspace }}/lgtmoose/deployment/lgtmoose.config.ts
 ```
 
-Pin the actions by commit SHA if your organization requires it. `concurrency` keeps two deploys from running at once.
+Pin every action by commit SHA, as above: the job holds a role that can change anything in the account, and a moved tag would run someone else's code with it. `persist-credentials: false` keeps the checkout's GitHub token out of the files the deploy runs. `concurrency` keeps two deploys from running at once.
