@@ -1,6 +1,7 @@
 export {
   composeWorker,
   countsAsReply,
+  pauseRefusedRoutine,
   type ComposedWorker,
   type ComposeOverrides,
   type WorkerSettings,

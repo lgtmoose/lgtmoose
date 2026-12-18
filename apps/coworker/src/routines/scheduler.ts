@@ -1,12 +1,12 @@
 import type { TurnJob } from "../contracts/index.js";
 import { nextRun, parseSchedule } from "./schedule.js";
-import type { DueRoutine, Routine, RoutineStore } from "./store.js";
+import { CHANNEL_GONE_REASON, type DueRoutine, type Routine, type RoutineStore } from "./store.js";
 
 /** The most routines one pass starts; the rest are due still and start on the next pass. */
 export const MAX_DUE_PER_PASS = 50;
 
 export interface SchedulerDeps {
-  readonly store: Pick<RoutineStore, "claimDue">;
+  readonly store: Pick<RoutineStore, "claimDue" | "pause">;
   /** Whether the kill switch is on (`PauseSwitch.state`, NIC-1661). */
   readonly paused: () => Promise<boolean>;
   /**
@@ -21,12 +21,20 @@ export interface SchedulerDeps {
   /** Wakes a worker to run what was queued. */
   readonly wake: () => Promise<void>;
   readonly now: () => Date;
+  /**
+   * Whether an error from checking the channel or posting the header says the bot can never post
+   * there (NIC-1962), such as Slack's `channel_not_found`: the routine is paused rather than failed
+   * at every due time.
+   */
+  readonly channelGone: (error: unknown) => boolean;
 }
 
 export interface SchedulerResult {
   readonly started: number;
   readonly skipped: number;
   readonly failed: number;
+  /** Runs whose routine was paused, its channel gone (NIC-1962). */
+  readonly paused: number;
 }
 
 /** The header a routine's run answers under, in its channel. */
@@ -52,6 +60,8 @@ export function nextRunOf(routine: Routine, now: Date): Date | undefined {
  *   and the time it was due.
  *
  * A run that fails to post or queue is logged and not retried: the routine's next run is on time.
+ * One whose channel Slack says the bot can never post in (`channelGone`) pauses its routine
+ * instead (NIC-1962).
  * Once anything is queued, it wakes a worker; a wake-up that can't be sent throws. The kill switch
  * is read before the claim, so a failed read claims nothing. The worker runs the job as a turn: admission, the
  * creator's rights, the spend cap and the audience check apply then (NIC-1959).
@@ -64,16 +74,17 @@ export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerRe
   const due = await deps.store.claimDue(now, MAX_DUE_PER_PASS, (routine) =>
     nextRunOf(routine, now),
   );
-  if (due.length === 0) return { started: 0, skipped: 0, failed: 0 };
+  if (due.length === 0) return { started: 0, skipped: 0, failed: 0, paused: 0 };
   if (paused) {
     console.log("coworker: skipped the routines due while paused", {
       routines: due.map((routine) => routine.id),
     });
-    return { started: 0, skipped: due.length, failed: 0 };
+    return { started: 0, skipped: due.length, failed: 0, paused: 0 };
   }
   let started = 0;
   let skipped = 0;
   let failed = 0;
+  let pausedRoutines = 0;
   for (const routine of due) {
     try {
       if (!(await startOne(deps, routine, now))) {
@@ -86,6 +97,10 @@ export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerRe
       }
       started += 1;
     } catch (error) {
+      if (deps.channelGone(error) && (await pauseGone(deps, routine))) {
+        pausedRoutines += 1;
+        continue;
+      }
       failed += 1;
       console.error("coworker: a routine couldn't start", {
         routine: routine.id,
@@ -96,7 +111,21 @@ export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerRe
   // A wake-up that can't be sent throws, so the pass fails and its alarm fires: the runs are
   // queued, and start when a worker next wakes for anything else.
   if (started > 0) await deps.wake();
-  return { started, skipped, failed };
+  return { started, skipped, failed, paused: pausedRoutines };
+}
+
+/** Pauses a routine whose channel is gone; false, so the run counts as failed, if it can't. */
+async function pauseGone(deps: SchedulerDeps, routine: DueRoutine): Promise<boolean> {
+  try {
+    await deps.store.pause(routine.id, CHANNEL_GONE_REASON);
+  } catch {
+    return false;
+  }
+  console.log("coworker: paused a routine: I can't post in its channel", {
+    routine: routine.id,
+    channel: routine.channelId,
+  });
+  return true;
 }
 
 async function startOne(deps: SchedulerDeps, routine: DueRoutine, now: Date): Promise<boolean> {

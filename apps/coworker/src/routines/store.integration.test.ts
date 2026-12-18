@@ -4,7 +4,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { runMigrations } from "../queue/index.js";
 import { dropTestDatabase } from "../testing/database.js";
-import { createRoutineStore, MAX_ROUTINES, NO_MORE_RUNS_REASON, type NewRoutine } from "./store.js";
+import {
+  createRoutineStore,
+  CREATOR_REFUSED_REASON,
+  MAX_ROUTINES,
+  NO_MORE_RUNS_REASON,
+  type NewRoutine,
+} from "./store.js";
 
 /** The routine store against a real Postgres (NIC-1943). */
 const adminUrl = process.env.LGTMOOSE_TEST_DATABASE_URL;
@@ -101,6 +107,22 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
       pausedReason: NO_MORE_RUNS_REASON,
     });
     expect(listed.find((row) => row.id === one.id)?.nextRunAt).toEqual(next);
+  });
+
+  it("pauses a routine once, keeping its first reason, so a claim skips it (NIC-1962)", async () => {
+    const store = createRoutineStore(pool);
+    const workspaceId = "T-pause";
+    const dueAt = new Date("2020-02-03T09:00:00.000Z");
+    const added = await store.add({ ...routine, workspaceId, nextRunAt: dueAt });
+    if (!added.ok) throw new Error("not added");
+    expect(await store.pause(added.id, CREATOR_REFUSED_REASON)).toBe(true);
+    expect(await store.pause(added.id, "another reason")).toBe(false);
+    expect(await store.pause(-1, CREATOR_REFUSED_REASON)).toBe(false);
+    expect(await store.get("slack", workspaceId, added.id)).toMatchObject({
+      pausedReason: CREATOR_REFUSED_REASON,
+    });
+    const claimed = await store.claimDue(new Date("2020-02-03T09:00:30.000Z"), 10, () => dueAt);
+    expect(claimed.map((row) => row.id)).not.toContain(added.id);
   });
 
   it("holds at most MAX_ROUTINES routines in a workspace", async () => {

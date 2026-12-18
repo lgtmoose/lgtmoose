@@ -3,7 +3,8 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SlackCall } from "../chat/slack/index.js";
 
-import { composeWorker, countsAsReply, type WorkerSettings } from "./index.js";
+import { CREATOR_REFUSED_REASON } from "../routines/index.js";
+import { composeWorker, countsAsReply, pauseRefusedRoutine, type WorkerSettings } from "./index.js";
 
 const settings: WorkerSettings = {
   slack: {
@@ -122,5 +123,58 @@ describe("countsAsReply (NIC-1669)", () => {
     expect(countsAsReply({ kind: "paused" })).toBe(false);
     expect(countsAsReply({ kind: "over-budget" })).toBe(false);
     expect(countsAsReply({ kind: "failed", stage: "deliver" })).toBe(false);
+  });
+});
+
+describe("pauseRefusedRoutine (NIC-1962)", () => {
+  const chat = {
+    version: 1 as const,
+    messageId: "900.1",
+    platform: "slack" as const,
+    workspaceId: "T1",
+    channelId: "C1",
+    threadId: "900.1",
+    userId: "U-gone",
+    receivedAt: "2027-01-04T08:00:20.000Z",
+  };
+  const routine = { ...chat, kind: "routine" as const, routineId: "7" };
+
+  function store(fail = false) {
+    const paused: [number, string][] = [];
+    return {
+      paused,
+      pause: async (id: number, reason: string) => {
+        if (fail) throw new Error("connection terminated");
+        paused.push([id, reason]);
+        return true;
+      },
+    };
+  }
+
+  it("pauses the routine whose run refused its creator as an asker", async () => {
+    const s = store();
+    await pauseRefusedRoutine(routine, { kind: "refused-asker", reason: "not-mapped" }, s);
+    expect(s.paused).toEqual([[7, CREATOR_REFUSED_REASON]]);
+  });
+
+  it("leaves a person's turn, and a routine run with any other result, alone", async () => {
+    const s = store();
+    await pauseRefusedRoutine(
+      { ...chat, kind: "turn" },
+      { kind: "refused-asker", reason: "not-mapped" },
+      s,
+    );
+    await pauseRefusedRoutine(routine, { kind: "over-budget" }, s);
+    await pauseRefusedRoutine(routine, { kind: "paused" }, s);
+    expect(s.paused).toEqual([]);
+  });
+
+  it("logs, and doesn't throw, when the pause fails", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(
+      pauseRefusedRoutine(routine, { kind: "refused-asker", reason: "not-mapped" }, store(true)),
+    ).resolves.toBeUndefined();
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
   });
 });

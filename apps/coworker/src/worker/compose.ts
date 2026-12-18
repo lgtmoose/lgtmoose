@@ -1,3 +1,4 @@
+import type { TurnJob } from "../contracts/index.js";
 import type pg from "pg";
 
 import type { AudienceSource } from "../audience/index.js";
@@ -62,7 +63,12 @@ import {
   type ModelSettings,
 } from "../model/index.js";
 import { METRIC_NAMES, type MetricSink } from "../metrics/index.js";
-import { createRoutineStore, createRoutineThreadReader } from "../routines/index.js";
+import {
+  createRoutineStore,
+  createRoutineThreadReader,
+  CREATOR_REFUSED_REASON,
+  type RoutineStore,
+} from "../routines/index.js";
 import { createChannelPauses, createPauseSwitch, createWritesSwitch } from "../pause/index.js";
 import { createDecide } from "../policy/index.js";
 import { createPrivacyNotice } from "../privacy/index.js";
@@ -285,6 +291,7 @@ export function composeWorker(
   const privacyNotice = createPrivacyNotice(pool, poster, {
     auditRetentionDays: settings.auditRetentionDays,
   });
+  const routineStore = createRoutineStore(pool);
   const turnDeps: TurnDeps = {
     paused: async () => (await pause.state()) !== undefined,
     // Askers are compared with the workspace the coworker is installed in, not the event's, which
@@ -311,7 +318,7 @@ export function composeWorker(
     audience,
     // A routine's run reads its prompt from the routine store (NIC-1959).
     thread: createRoutineThreadReader(
-      createRoutineStore(pool),
+      routineStore,
       createSlackThreadReader(call, {
         botUserId: settings.slack.botUserId,
         maxMessages: settings.slack.maxThreadMessages,
@@ -447,6 +454,7 @@ export function composeWorker(
       // failure of its own before an outcome is posted (`failed`, `gave-up`), sends none. A failure
       // to send is logged and doesn't change the turn's result. Its Slack calls come out of the
       // worker's `FINISH_MS`.
+      await pauseRefusedRoutine(job, result, routineStore);
       if (result.kind === "answered") {
         await privacyNotice
           .sendOnce({ platform: job.platform, workspaceId: job.workspaceId, userId: job.userId })
@@ -464,6 +472,27 @@ export function composeWorker(
     startableTurns: () => queue.startable(),
     approvedActions,
   };
+}
+
+/**
+ * Pauses a routine whose run refused its creator as an asker, so it doesn't post the refusal at
+ * every due time (NIC-1962). The refusal is already in the run's thread; an admin sees the reason
+ * in `/coworker routine list`. A pause that fails is logged. Any other job or result is left alone.
+ */
+export async function pauseRefusedRoutine(
+  job: TurnJob,
+  result: TurnResult,
+  store: Pick<RoutineStore, "pause">,
+): Promise<void> {
+  if (job.kind !== "routine" || result.kind !== "refused-asker") return;
+  try {
+    await store.pause(Number(job.routineId), CREATOR_REFUSED_REASON);
+  } catch (error) {
+    console.error(
+      "coworker: couldn't pause a routine whose creator was refused",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
 }
 
 /**
