@@ -343,6 +343,51 @@ describe("runChatTurn", () => {
     expect(places).toEqual([{ channelId: "C1", threadId: "100.0" }]);
   });
 
+  it("runs a routine's run as its creator, in its header's thread, from its prompt (NIC-1959)", async () => {
+    const routineJob = {
+      ...job,
+      kind: "routine",
+      routineId: "7",
+      threadId: "200.0",
+      messageId: "200.0",
+    } as const;
+    const { p, log } = poster();
+    const read: unknown[] = [];
+    const reserved: unknown[] = [];
+    const sent: unknown[] = [];
+    const base = deps();
+    const result = await runChatTurn(
+      routineJob,
+      deps({
+        poster: p,
+        thread: {
+          read: async (asked) => {
+            read.push(asked);
+            return [{ role: "user", content: "<@U1>: What changed overnight?" }];
+          },
+        },
+        spend: spendGate({
+          reserve: async (place, usd) => {
+            reserved.push(place);
+            return base.spend.reserve(place, usd);
+          },
+        }).gate,
+        runs: {
+          issue: async (principal, expiresAt, place) => {
+            sent.push({ person: principal.personId, place });
+            return base.runs.issue(principal, expiresAt);
+          },
+        },
+      }),
+      live(),
+    );
+    expect(result).toEqual({ kind: "answered", status: { kind: "done" }, delivery: "thread" });
+    expect(read).toEqual([routineJob]);
+    expect(reserved).toEqual([{ workspaceId: "T1", channelId: "C1", userId: "U1" }]);
+    expect(sent).toEqual([{ person: "p-ana", place: { channelId: "C1", threadId: "200.0" } }]);
+    expect(log[0]).toEqual({ kind: "post", text: "_Working on it…_", stop: true });
+  });
+
   it("posts the working message, streams into it and replaces it with the answer", async () => {
     const { p, log } = poster();
     const result = await runChatTurn(

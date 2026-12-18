@@ -18,7 +18,7 @@ const now = new Date("2027-01-04T07:00:00.000Z");
 function memoryStore(limit = 50) {
   const rows: Routine[] = [];
   let next = 1;
-  const store: RoutineStore = {
+  const store: Pick<RoutineStore, "add" | "list" | "remove"> = {
     async add(routine: NewRoutine) {
       if (rows.filter((row) => row.workspaceId === routine.workspaceId).length >= limit) {
         return { ok: false };

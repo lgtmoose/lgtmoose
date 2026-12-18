@@ -1,6 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
 
-import type { TurnJob } from "../../contracts/index.js";
 import type { ThreadReader } from "../../turn/index.js";
 import type { SlackCall } from "./web.js";
 
@@ -40,7 +39,9 @@ export function createSlackThreadReader(
   options: SlackThreadOptions,
 ): ThreadReader {
   return {
-    async read(job: Extract<TurnJob, { kind: "turn" }>) {
+    async read(job) {
+      // A routine's prompt is in its store, not in Slack (`createRoutineThreadReader`).
+      if (job.kind === "routine") throw new Error("A routine's run isn't read from Slack");
       const messages: SlackMessage[] = [];
       let cursor: string | undefined;
       do {

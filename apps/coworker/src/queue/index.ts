@@ -1,7 +1,9 @@
 export { dedupeKeys, threadKey } from "./keys.js";
 export { MIGRATIONS_FOLDER, runMigrations } from "./migrate.js";
 export {
+  isRunJob,
   plan,
+  type RunJob,
   type DropReason,
   type InterruptReason,
   type PlanLimits,

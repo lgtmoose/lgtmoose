@@ -53,6 +53,8 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
     expect(listed.map((row) => row.channelId)).toEqual(["C1", "C2"]);
     expect(listed[0]).toMatchObject({ ...routine, pausedAt: undefined, pausedReason: undefined });
     if (!first.ok) throw new Error("not added");
+    expect(await store.get("slack", "T1", first.id)).toMatchObject(routine);
+    expect(await store.get("slack", "T-other", first.id)).toBeUndefined();
     // Another workspace's number deletes nothing here.
     expect(await store.remove("slack", "T-other", first.id)).toBe(false);
     expect(await store.remove("slack", "T1", first.id)).toBe(true);

@@ -1,16 +1,27 @@
 import type { TurnJob } from "../contracts/index.js";
 import { threadKey } from "./keys.js";
 
+/**
+ * A job that runs: a turn, or a scheduled routine's run (NIC-1959). The queue runs both the same
+ * way; a stop only stops one.
+ */
+export type RunJob = Extract<TurnJob, { kind: "turn" | "routine" }>;
+
+/** Whether the job runs, rather than stops a run. */
+export function isRunJob(job: TurnJob): job is RunJob {
+  return job.kind !== "stop";
+}
+
 /** A job waiting on the queue, in the order it was enqueued. */
 export interface QueuedJob {
   readonly id: string;
   readonly job: TurnJob;
 }
 
-/** A turn that is running now. */
+/** A turn, or a routine's run, that is running now. */
 export interface RunningTurn {
   readonly id: string;
-  readonly job: Extract<TurnJob, { kind: "turn" }>;
+  readonly job: RunJob;
 }
 
 export type Step =
@@ -45,9 +56,12 @@ export interface PlanLimits {
 /**
  * What the queue does next (NIC-1419), from what is queued and what is running. Plain code, the
  * same answer for the same inputs. Per thread:
+ * - A routine's run is a turn here: its `messageId` is its header message, and its asker is the
+ *   routine's creator (NIC-1959).
  * - A stop interrupts the running turn it names, or drops that turn while it is still queued.
  *   A stop for any other turn is stale and dropped: it can't stop a newer turn. Only the person
- *   who asked may stop a turn: a stop from another account is dropped and changes nothing.
+ *   who asked may stop a turn, and only a routine's creator its run: a stop from another account
+ *   is dropped and changes nothing (NIC-1942).
  * - Only the newest turn in a thread that no stop names, by `receivedAt`, can start. As the turn job contract says,
  *   a newer message stops an older turn: older queued turns are dropped, and an older running
  *   turn is interrupted. A queued turn older than the running one is dropped and never starts.
@@ -80,7 +94,7 @@ export function plan(
     for (const stop of entries.filter((entry) => entry.job.kind === "stop")) {
       const target = stop.job.messageId;
       const asked = [current?.job, ...entries.map((entry) => entry.job)].find(
-        (job) => job?.kind === "turn" && job.messageId === target,
+        (job) => job !== undefined && isRunJob(job) && job.messageId === target,
       );
       if (asked !== undefined && asked.userId !== stop.job.userId) {
         steps.push({ kind: "drop", id: stop.id, reason: "not-asker" });
@@ -97,9 +111,7 @@ export function plan(
         const workspace = workspaceKey(current.job);
         runningPerWorkspace.set(workspace, (runningPerWorkspace.get(workspace) ?? 1) - 1);
         current = undefined;
-      } else if (
-        entries.some((entry) => entry.job.kind === "turn" && entry.job.messageId === target)
-      ) {
+      } else if (entries.some((entry) => isRunJob(entry.job) && entry.job.messageId === target)) {
         stopped.add(target);
         steps.push({ kind: "drop", id: stop.id, reason: "stopped" });
       } else {
@@ -107,7 +119,9 @@ export function plan(
       }
     }
 
-    const turns = entries.filter((entry) => entry.job.kind === "turn");
+    const turns = entries.filter((entry): entry is QueuedJob & { job: RunJob } =>
+      isRunJob(entry.job),
+    );
     const live = turns.filter((entry) => !stopped.has(entry.job.messageId));
     for (const entry of turns.filter((turn) => stopped.has(turn.job.messageId))) {
       steps.push({ kind: "drop", id: entry.id, reason: "stopped" });

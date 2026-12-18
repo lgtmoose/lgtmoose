@@ -11,6 +11,7 @@ export {
   routineListText,
   type RoutineAdd,
 } from "./command.js";
+export { createRoutineThreadReader } from "./reader.js";
 export { routines } from "./schema.js";
 export { isTimeZone, nextRun, parseSchedule, type Schedule } from "./schedule.js";
 export {

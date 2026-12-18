@@ -1,5 +1,4 @@
-import type { TurnJob } from "../contracts/index.js";
-import type { Heartbeat, StartedTurn, TurnStart } from "../queue/index.js";
+import type { Heartbeat, RunJob, StartedTurn, TurnStart } from "../queue/index.js";
 import { LeaseGivenUp, type TurnResult } from "./run.js";
 
 /** The parts of the turn queue a worker uses while it runs turns (NIC-1419). */
@@ -10,10 +9,7 @@ export interface TurnLeases {
   fail(turn: TurnStart): Promise<boolean>;
 }
 
-export type RunTurn = (
-  job: Extract<TurnJob, { kind: "turn" }>,
-  interrupt: AbortSignal,
-) => Promise<TurnResult>;
+export type RunTurn = (job: RunJob, interrupt: AbortSignal) => Promise<TurnResult>;
 
 export interface DriveOptions {
   /** The time between heartbeats, in milliseconds. Less than a third of `leaseMs`. */

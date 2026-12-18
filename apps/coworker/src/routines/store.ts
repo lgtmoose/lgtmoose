@@ -28,6 +28,12 @@ export interface RoutineStore {
   add(
     routine: NewRoutine,
   ): Promise<{ readonly ok: true; readonly id: number } | { readonly ok: false }>;
+  /** The workspace's routine `id`, or undefined when it has none by that number. */
+  get(
+    platform: NewRoutine["platform"],
+    workspaceId: string,
+    id: number,
+  ): Promise<Routine | undefined>;
   /** The workspace's routines, oldest first. */
   list(platform: NewRoutine["platform"], workspaceId: string): Promise<readonly Routine[]>;
   /** Deletes the workspace's routine `id`. Returns false when it has none by that number. */
@@ -76,26 +82,21 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
       const row = rows[0];
       return row === undefined ? { ok: false } : { ok: true, id: Number(row.id) };
     },
+    async get(platform, workspaceId, id) {
+      const { rows } = await pool.query<RoutineRow>(
+        `select ${COLUMNS} from coworker_routines
+         where platform = $1 and workspace_id = $2 and id = $3`,
+        [platform, workspaceId, id],
+      );
+      return rows[0] === undefined ? undefined : fromRow(rows[0]);
+    },
     async list(platform, workspaceId) {
       const { rows } = await pool.query<RoutineRow>(
-        `select id, platform, workspace_id, channel_id, created_by, schedule, time_zone, prompt,
-                next_run_at, paused_at, paused_reason
-         from coworker_routines where platform = $1 and workspace_id = $2 order by id`,
+        `select ${COLUMNS} from coworker_routines
+         where platform = $1 and workspace_id = $2 order by id`,
         [platform, workspaceId],
       );
-      return rows.map((row) => ({
-        id: Number(row.id),
-        platform: row.platform,
-        workspaceId: row.workspace_id,
-        channelId: row.channel_id,
-        createdBy: row.created_by,
-        schedule: row.schedule,
-        timeZone: row.time_zone,
-        prompt: row.prompt,
-        nextRunAt: row.next_run_at,
-        pausedAt: row.paused_at ?? undefined,
-        pausedReason: row.paused_reason ?? undefined,
-      }));
+      return rows.map(fromRow);
     },
     async remove(platform, workspaceId, id) {
       const { rowCount } = await pool.query(
@@ -104,5 +105,24 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
       );
       return rowCount === 1;
     },
+  };
+}
+
+const COLUMNS = `id, platform, workspace_id, channel_id, created_by, schedule, time_zone, prompt,
+  next_run_at, paused_at, paused_reason`;
+
+function fromRow(row: RoutineRow): Routine {
+  return {
+    id: Number(row.id),
+    platform: row.platform,
+    workspaceId: row.workspace_id,
+    channelId: row.channel_id,
+    createdBy: row.created_by,
+    schedule: row.schedule,
+    timeZone: row.time_zone,
+    prompt: row.prompt,
+    nextRunAt: row.next_run_at,
+    pausedAt: row.paused_at ?? undefined,
+    pausedReason: row.paused_reason ?? undefined,
   };
 }
