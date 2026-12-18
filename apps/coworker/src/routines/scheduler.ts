@@ -42,8 +42,8 @@ export function nextRunOf(routine: Routine, now: Date): Date | undefined {
 
 /**
  * One pass of the routine scheduler (NIC-1961), run once a minute. It claims the routines that are
- * due and sets each one's next run after now, so a run missed while the scheduler was down isn't
- * caught up: a routine runs at most once per pass. Then, for each:
+ * due and sets each one's next run after now, so runs missed while the scheduler was down collapse
+ * into one: the first pass back starts the routine once, late. Then, for each:
  *
  * - While the kill switch is on, or the routine's channel is off or paused (a DM, `D…`, or a group
  *   DM is always on), it skips the run and logs it.
