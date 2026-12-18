@@ -131,7 +131,7 @@ export function routineListText(routines: readonly Routine[]): string {
 
 /** What `/coworker routine` does for one admin's command, given its text after `routine`. */
 export async function routineCommand(
-  store: RoutineStore,
+  store: Pick<RoutineStore, "add" | "list" | "remove">,
   request: {
     readonly text: string;
     readonly workspaceId: string;

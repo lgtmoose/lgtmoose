@@ -9,10 +9,10 @@ import type {
   RunToken,
   ToolDescriptor,
   ToolGateway,
-  TurnJob,
 } from "../contracts/index.js";
 import type { SlackReply } from "../links/index.js";
 import type { Reservation, SpendPlace } from "../model/index.js";
+import type { RunJob } from "../queue/index.js";
 import { resolveAudience, type AudienceSource } from "../audience/index.js";
 import type { Admission, RefusalReason } from "../chat/index.js";
 import { resolvePrincipal, type IdentitySource } from "../identity/index.js";
@@ -33,7 +33,8 @@ import {
   type WorkingMessage,
 } from "../reply/index.js";
 
-type TurnRequest = Extract<TurnJob, { kind: "turn" }>;
+/** A turn, or a scheduled routine's run, which runs the same way (NIC-1959). */
+type TurnRequest = RunJob;
 
 /** Where a message goes in chat: a thread, by its channel and the thread's first message. */
 export interface ThreadRef {

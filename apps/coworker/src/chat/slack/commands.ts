@@ -53,7 +53,7 @@ export interface SlackCommandDeps extends SlackHandlerDeps {
    * The routines (NIC-1943), which `/coworker routine add`, `list` and `delete` change and read.
    * Undefined, the command says routines aren't set up here.
    */
-  readonly routines?: RoutineStore | undefined;
+  readonly routines?: Pick<RoutineStore, "add" | "list" | "remove"> | undefined;
 }
 
 export const ROUTINES_UNAVAILABLE_TEXT = "Routines aren't set up here.";

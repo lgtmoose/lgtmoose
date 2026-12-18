@@ -2,7 +2,14 @@ import type pg from "pg";
 
 import { TurnJobSchema, type TurnJob } from "../contracts/index.js";
 import { dedupeKeys, threadKey } from "./keys.js";
-import { plan, type PlanLimits, type QueuedJob, type RunningTurn } from "./plan.js";
+import {
+  isRunJob,
+  plan,
+  type PlanLimits,
+  type RunJob,
+  type QueuedJob,
+  type RunningTurn,
+} from "./plan.js";
 
 export interface QueueOptions extends PlanLimits {
   /** How long a started turn is held without a heartbeat. */
@@ -19,7 +26,7 @@ export interface QueueOptions extends PlanLimits {
 
 export interface StartedTurn {
   readonly id: string;
-  readonly job: Extract<TurnJob, { kind: "turn" }>;
+  readonly job: RunJob;
   /** 1 on the first start, 2 on the first retry. */
   readonly attempt: number;
 }
@@ -149,7 +156,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
         const running: RunningTurn[] = [];
         const notDue = new Set<string>();
         for (const row of open.rows) {
-          if (row.state === "running" && row.job.kind === "turn") {
+          if (row.state === "running" && isRunJob(row.job)) {
             running.push({ id: row.id, job: row.job });
           } else if (row.state === "queued") {
             queued.push({ id: row.id, job: row.job });
@@ -181,7 +188,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
               [step.id, options.leaseSeconds],
             );
             const started_ = row.rows[0];
-            if (started_ !== undefined && started_.job.kind === "turn") {
+            if (started_ !== undefined && isRunJob(started_.job)) {
               started.push({ id: step.id, job: started_.job, attempt: started_.attempts });
             }
           }

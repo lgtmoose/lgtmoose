@@ -62,6 +62,7 @@ import {
   type ModelSettings,
 } from "../model/index.js";
 import { METRIC_NAMES, type MetricSink } from "../metrics/index.js";
+import { createRoutineStore, createRoutineThreadReader } from "../routines/index.js";
 import { createChannelPauses, createPauseSwitch, createWritesSwitch } from "../pause/index.js";
 import { createDecide } from "../policy/index.js";
 import { createPrivacyNotice } from "../privacy/index.js";
@@ -308,11 +309,15 @@ export function composeWorker(
     },
     identity,
     audience,
-    thread: createSlackThreadReader(call, {
-      botUserId: settings.slack.botUserId,
-      maxMessages: settings.slack.maxThreadMessages,
-      maxMessageChars: settings.slack.maxMessageChars,
-    }),
+    // A routine's run reads its prompt from the routine store (NIC-1959).
+    thread: createRoutineThreadReader(
+      createRoutineStore(pool),
+      createSlackThreadReader(call, {
+        botUserId: settings.slack.botUserId,
+        maxMessages: settings.slack.maxThreadMessages,
+        maxMessageChars: settings.slack.maxMessageChars,
+      }),
+    ),
     poster,
     runs,
     gateway,

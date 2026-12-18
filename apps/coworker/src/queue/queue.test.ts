@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { TurnJob } from "../contracts/index.js";
-import { dedupeKeys, plan, type QueuedJob, type RunningTurn } from "./index.js";
+import { dedupeKeys, plan, type QueuedJob, type RunJob, type RunningTurn } from "./index.js";
 
 type Turn = Extract<TurnJob, { kind: "turn" }>;
 
@@ -208,6 +208,55 @@ describe("plan", () => {
     expect(plan([q("a", turn("m1", 1)), q("b", turn("m2", 1))], [], limits)).toEqual([
       { kind: "drop", id: "a", reason: "superseded" },
       { kind: "start", id: "b" },
+    ]);
+  });
+});
+
+describe("a routine's run on the queue (NIC-1959)", () => {
+  /** A routine's run, answering in its header message's thread, created by U-ana. */
+  function routine(header: string, second: number, place: Partial<TurnJob> = {}): RunJob {
+    return {
+      ...turn(header, second, { threadId: header, ...place }),
+      kind: "routine",
+      routineId: "7",
+    } as RunJob;
+  }
+  const runRoutine = (job: RunJob): RunningTurn => ({ id: `run-${job.messageId}`, job });
+
+  it("starts like a turn, and counts toward its workspace's cap", () => {
+    expect(plan([q("r", routine("h1", 1))], [], limits)).toEqual([{ kind: "start", id: "r" }]);
+    const busy = [run(turn("m1", 1, { threadId: "a" })), run(turn("m2", 1, { threadId: "b" }))];
+    expect(plan([q("r", routine("h1", 2))], busy, limits)).toEqual([{ kind: "wait", id: "r" }]);
+  });
+
+  it("is stopped by a newer message in its thread", () => {
+    const reply = turn("m2", 5, { threadId: "h1", userId: "U-ben" });
+    expect(plan([q("t", reply)], [runRoutine(routine("h1", 1))], limits)).toEqual([
+      { kind: "interrupt", id: "run-h1", messageId: "h1", reason: "newer-message" },
+      { kind: "start", id: "t" },
+    ]);
+  });
+
+  it("lets only the routine's creator stop its run (NIC-1942)", () => {
+    const running = [runRoutine(routine("h1", 1))];
+    expect(
+      plan([q("s", stop("h1", 3, { threadId: "h1", userId: "U-ben" }))], running, limits),
+    ).toEqual([{ kind: "drop", id: "s", reason: "not-asker" }]);
+    expect(plan([q("s", stop("h1", 3, { threadId: "h1" }))], running, limits)).toEqual([
+      { kind: "interrupt", id: "run-h1", messageId: "h1", reason: "stop-pressed" },
+      { kind: "drop", id: "s", reason: "stopped" },
+    ]);
+    // Queued, too: someone else's stop leaves it to start, and its creator's drops it.
+    const queued = q("r", routine("h1", 1));
+    expect(
+      plan([queued, q("s", stop("h1", 2, { threadId: "h1", userId: "U-ben" }))], [], limits),
+    ).toEqual([
+      { kind: "drop", id: "s", reason: "not-asker" },
+      { kind: "start", id: "r" },
+    ]);
+    expect(plan([queued, q("s", stop("h1", 2, { threadId: "h1" }))], [], limits)).toEqual([
+      { kind: "drop", id: "s", reason: "stopped" },
+      { kind: "drop", id: "r", reason: "stopped" },
     ]);
   });
 });
