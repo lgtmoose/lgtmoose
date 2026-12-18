@@ -18,5 +18,28 @@ refactors, CI), add an empty one instead:
 pnpm changeset --empty
 ```
 
+## Manual steps
+
+When upgrading to the change needs someone to do something by hand, such as give the GitHub App a
+new permission, run SQL, or deploy only while no reviews are running, end the changeset with a
+`#### Manual steps` section:
+
+```md
+---
+"lgtmoose": minor
+---
+
+Reviews read linked issues.
+
+#### Manual steps
+
+Give the GitHub App **Issues: Read** (App settings → Permissions) before you deploy.
+```
+
+Write the changelog summary first. Everything after the heading, to the end of the file, is the
+steps' text, which the release puts at the top of its notes and in its `release.json`. The heading
+is exactly `#### Manual steps`, once, and the section isn't empty. An empty changeset can't have
+one: it never reaches the changelog.
+
 CI checks this (`tools/release/check-changesets.mjs`). See [docs/releasing.md](../docs/releasing.md)
 for how changesets become a release.

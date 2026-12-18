@@ -81,4 +81,33 @@ describe("releaseNotes", () => {
     const notes = releaseNotes({ tag: "v0.3.0", owner: "lgtmoose", digests, changelog: "" });
     assert.match(notes, /^See CHANGELOG\.md\./);
   });
+
+  it("starts with the manual steps when a change needs them", () => {
+    const changelog = `# lgtmoose
+
+## 0.3.0
+
+### Minor Changes
+
+- abc1234: The App reads issues.
+
+  #### Manual steps
+
+  Give the App **Issues: Read**.
+
+- def5678: Adds a thing.
+`;
+    const notes = releaseNotes({ tag: "v0.3.0", owner: "lgtmoose", digests, changelog });
+    assert.match(
+      notes,
+      /^## Manual steps when upgrading\n\nUpgrading to this release needs a step by hand\. [^\n]*\n\n\*\*The App reads issues\.\*\*\n\nGive the App \*\*Issues: Read\*\*\.\n\n## Changes\n\n### Minor Changes\n/,
+    );
+    assert.match(notes, /- def5678: Adds a thing\./);
+  });
+
+  it("looks as before without manual steps", () => {
+    const notes = releaseNotes({ tag: "v0.2.0", owner: "lgtmoose", digests, changelog: CHANGELOG });
+    assert.match(notes, /^### Minor Changes\n/);
+    assert.doesNotMatch(notes, /Manual steps/);
+  });
 });
