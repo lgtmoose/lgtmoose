@@ -9,6 +9,7 @@ import {
   createSlackPoster,
   createSlackThreadReader,
   createSlackUsers,
+  createThreadOutcomePoster,
   slackAsker,
   slackHome,
   UnsupportedInstallError,
@@ -64,6 +65,7 @@ import { METRIC_NAMES, type MetricSink } from "../metrics/index.js";
 import { createChannelPauses, createPauseSwitch, createWritesSwitch } from "../pause/index.js";
 import { createDecide } from "../policy/index.js";
 import { createPrivacyNotice } from "../privacy/index.js";
+import { createThreadOutcomePost, tellAskerThenThread } from "../reply/index.js";
 import { createTurnQueue, type QueueOptions, type TurnQueue } from "../queue/index.js";
 import {
   runChatTurn,
@@ -350,9 +352,26 @@ export function composeWorker(
   // A write whose entry names an undo tool gets an Undo button, while it may be undone (NIC-1912).
   const undos = createActionUndos(pool);
   const undoTool = undoToolOf(settings.writes.allow);
-  const tell = createActionResultSender(call, (action) =>
+  const tellAsker = createActionResultSender(call, (action) =>
     undos.deadline(action.id, undoTool, settings.writes.undoMinutes),
   );
+  // The thread it was asked in gets one line too, with no arguments, where a turn would be
+  // admitted now and everyone in the thread is staff of the workspace (NIC-1896).
+  const postInThread = createThreadOutcomePost({
+    admitted: async (action, place) => {
+      if ((await pause.state()) !== undefined) return false;
+      const [home, asker, channel] = await Promise.all([
+        slackHome(users, settings.slack.botUserId),
+        slackAsker(users, action.principal.chat.userId),
+        channelState(place.channelId),
+      ]);
+      return admit(home, asker, channel).admit;
+    },
+    audience,
+    decide,
+    post: createThreadOutcomePoster(call),
+  });
+  const tell = tellAskerThenThread(tellAsker, postInThread);
   const approvedActions = (remainingMs: () => number, wakeAgain?: () => Promise<void>) =>
     runApprovedActions({
       runs: actionRuns,

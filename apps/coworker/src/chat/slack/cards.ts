@@ -6,6 +6,8 @@ import {
   type CardMessage,
 } from "../../approvals/index.js";
 import type { PendingAction } from "../../contracts/index.js";
+import type { ThreadOutcomeLine } from "../../reply/index.js";
+import { escapeMrkdwn } from "./home.js";
 import type { SlackCall } from "./web.js";
 
 /**
@@ -65,4 +67,30 @@ async function sendToAsker(call: SlackCall, action: PendingAction, card: CardMes
     unfurl_links: false,
     unfurl_media: false,
   });
+}
+
+/** The text of an approved write's thread line (`createThreadOutcomePost`, NIC-1896). */
+export function threadOutcomeText(line: ThreadOutcomeLine): string {
+  // A tool's name comes from its source, which a custom source sets itself: escaped, and with no
+  // backtick to end the code span early.
+  const tool = escapeMrkdwn(line.tool.replaceAll("`", "'"));
+  return line.outcome === "done"
+    ? `<@${line.askerUserId}>'s write \`${tool}\` was approved and ran.`
+    : `<@${line.askerUserId}>'s write \`${tool}\` was approved but didn't finish. They have the details by DM.`;
+}
+
+/**
+ * Posts an approved write's outcome line in the thread it was asked in (NIC-1896). Links aren't
+ * unfurled. Throws when Slack refuses the message.
+ */
+export function createThreadOutcomePoster(call: SlackCall) {
+  return async (line: ThreadOutcomeLine): Promise<void> => {
+    await call("chat.postMessage", {
+      channel: line.place.channelId,
+      thread_ts: line.place.threadId,
+      text: threadOutcomeText(line),
+      unfurl_links: false,
+      unfurl_media: false,
+    });
+  };
 }

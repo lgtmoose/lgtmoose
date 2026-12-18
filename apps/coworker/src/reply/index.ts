@@ -7,5 +7,13 @@ export {
   type ReplyInput,
   type ReplyPlan,
 } from "./plan.js";
+export {
+  createThreadOutcomePost,
+  tellAskerThenThread,
+  type ThreadOutcome,
+  type ThreadOutcomeDeps,
+  type ThreadOutcomeLine,
+  type ThreadOutcomeResult,
+} from "./outcome.js";
 export { ReplyStream, type ReplyStreamInput } from "./stream.js";
 export { WORKING_TEXT, workingMessage, type WorkingMessage } from "./working.js";
