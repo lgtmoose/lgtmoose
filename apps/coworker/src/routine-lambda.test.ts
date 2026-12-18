@@ -127,6 +127,17 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     expect(d.posts.map((post) => post.method)).toEqual(["conversations.info"]);
   });
 
+  it("skips, rather than fails, a routine in a channel that is off and Slack won't describe", async () => {
+    const d = deps({ channelRow: false });
+    const missing: RoutineDeps = {
+      ...d.deps,
+      slackCall: () => async () => {
+        throw new Error("Slack answered channel_not_found");
+      },
+    };
+    expect(await createRoutineHandler(missing)()).toEqual({ started: 0, skipped: 1, failed: 0 });
+  });
+
   it("skips a due run while the kill switch is on", async () => {
     const d = deps({ paused: true });
     expect(await createRoutineHandler(d.deps)()).toEqual({ started: 0, skipped: 1, failed: 0 });
