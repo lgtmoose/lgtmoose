@@ -319,7 +319,7 @@ export const repoConfigSchema = z
           .min(1)
           .default("Ready for Review")
           .describe(
-            "Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, or it flagged a prompt-injection attempt.",
+            "Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, it flagged a prompt-injection attempt, or it's a large PR (review.full_before_approval_lines) whose head no full review has read.",
           ),
         changes: z
           .string()
