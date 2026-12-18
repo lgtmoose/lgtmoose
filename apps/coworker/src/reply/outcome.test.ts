@@ -1,9 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AudienceSource, ChannelMember } from "../audience/index.js";
 import type { PendingAction, RunPlace } from "../contracts/index.js";
 import { createDecide } from "../policy/index.js";
-import { createThreadOutcomePost, tellAskerThenThread, type ThreadOutcomeLine } from "./index.js";
+import {
+  createThreadOutcomePost,
+  tellAskerThenThread,
+  THREAD_POST_MS,
+  THREAD_POST_SPARE_MS,
+  type ThreadOutcomeLine,
+} from "./index.js";
 
 const slack = { platform: "slack", workspaceId: "T1" } as const;
 const place: RunPlace = { channelId: "C1", threadId: "100.0" };
@@ -133,6 +139,7 @@ describe("telling the asker, then the thread (NIC-1896)", () => {
     const tell = tellAskerThenThread(
       async () => void order.push("dm"),
       async () => void order.push("thread"),
+      () => 60_000,
     );
     await tell(action, { state: "done" });
     expect(order).toEqual(["dm", "thread"]);
@@ -145,6 +152,7 @@ describe("telling the asker, then the thread (NIC-1896)", () => {
         throw new Error("DM refused");
       },
       async () => void order.push("thread"),
+      () => 60_000,
     );
     await expect(tell(action, { state: "done" })).rejects.toThrow("DM refused");
     expect(order).toEqual([]);
@@ -157,6 +165,7 @@ describe("telling the asker, then the thread (NIC-1896)", () => {
       async () => {
         throw new TypeError("Secret plan");
       },
+      () => 60_000,
       (message, detail) => logs.push({ message, detail }),
     );
     await tell(action, { state: "failed" });
@@ -164,6 +173,64 @@ describe("telling the asker, then the thread (NIC-1896)", () => {
       {
         message: "coworker: couldn't post an approved write's outcome in its thread",
         detail: { actionId: "a1", outcome: "failed", error: "TypeError" },
+      },
+    ]);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("gives up on a thread post that runs past its time, logs it and goes on", async () => {
+    vi.useFakeTimers();
+    const logs: unknown[] = [];
+    const tell = tellAskerThenThread(
+      async () => undefined,
+      () => new Promise(() => undefined),
+      () => 10 * 60_000,
+      (message, detail) => logs.push({ message, detail }),
+    );
+    const told = tell(action, { state: "done" });
+    await vi.advanceTimersByTimeAsync(THREAD_POST_MS);
+    await told;
+    expect(logs).toEqual([
+      {
+        message: "coworker: couldn't post an approved write's outcome in its thread",
+        detail: { actionId: "a1", outcome: "done", error: "ThreadPostTimeoutError" },
+      },
+    ]);
+  });
+
+  it("gives a thread post no more than the worker's time left, less what it keeps back", async () => {
+    vi.useFakeTimers();
+    const logs: unknown[] = [];
+    const tell = tellAskerThenThread(
+      async () => undefined,
+      () => new Promise(() => undefined),
+      () => THREAD_POST_SPARE_MS + 5_000,
+      (message, detail) => logs.push({ message, detail }),
+    );
+    const told = tell(action, { state: "done" });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await told;
+    expect(logs).toHaveLength(1);
+  });
+
+  it("starts no thread post without time to spare, and logs that", async () => {
+    const posted: string[] = [];
+    const logs: unknown[] = [];
+    const tell = tellAskerThenThread(
+      async () => undefined,
+      async () => void posted.push("thread"),
+      () => THREAD_POST_SPARE_MS,
+      (message, detail) => logs.push({ message, detail }),
+    );
+    await tell(action, { state: "done" });
+    expect(posted).toEqual([]);
+    expect(logs).toEqual([
+      {
+        message: "coworker: no time left to post an approved write's outcome in its thread",
+        detail: { actionId: "a1", outcome: "done" },
       },
     ]);
   });

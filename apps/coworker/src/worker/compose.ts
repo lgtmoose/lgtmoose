@@ -372,7 +372,6 @@ export function composeWorker(
     decide,
     post: createThreadOutcomePoster(call),
   });
-  const tell = tellAskerThenThread(tellAsker, postInThread);
   const approvedActions = (remainingMs: () => number, wakeAgain?: () => Promise<void>) =>
     runApprovedActions({
       runs: actionRuns,
@@ -396,7 +395,7 @@ export function composeWorker(
         writesOff,
         writers,
       },
-      tell,
+      tell: tellAskerThenThread(tellAsker, postInThread, remainingMs),
       now: () => new Date(now()),
       remainingMs,
       ...(wakeAgain === undefined ? {} : { wakeAgain }),

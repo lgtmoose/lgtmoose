@@ -155,7 +155,7 @@ describe("an approved write's outcome line in its thread (NIC-1896)", () => {
     ]);
   });
 
-  it("says a failed write didn't finish, and escapes a tool name a source chose", () => {
+  it("says only that something went wrong with a failed write, which may still have run, and escapes a tool name a source chose", () => {
     expect(
       threadOutcomeText({
         place,
@@ -164,7 +164,7 @@ describe("an approved write's outcome line in its thread (NIC-1896)", () => {
         outcome: "failed",
       }),
     ).toBe(
-      "<@U0ANA>'s write `custom__a'b&lt;!channel&gt;&amp;` was approved but didn't finish. They have the details by DM.",
+      "<@U0ANA>'s write `custom__a'b&lt;!channel&gt;&amp;` was approved, but something went wrong. They have the details by DM.",
     );
   });
 });

@@ -10,6 +10,8 @@ export {
 export {
   createThreadOutcomePost,
   tellAskerThenThread,
+  THREAD_POST_MS,
+  THREAD_POST_SPARE_MS,
   type ThreadOutcome,
   type ThreadOutcomeDeps,
   type ThreadOutcomeLine,

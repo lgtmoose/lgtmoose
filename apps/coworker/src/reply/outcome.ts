@@ -78,27 +78,63 @@ export function createThreadOutcomePost(deps: ThreadOutcomeDeps) {
   };
 }
 
+/** The longest a thread line may take, its reads included (NIC-1896). */
+export const THREAD_POST_MS = 20_000;
+
+/**
+ * Time a worker keeps back after a thread line, in milliseconds, so it can still record the next
+ * outcome or send a wake-up.
+ */
+export const THREAD_POST_SPARE_MS = 30_000;
+
+/** Thrown, and logged, when a thread line takes longer than it was given. */
+export class ThreadPostTimeoutError extends Error {
+  constructor() {
+    super("the thread line took too long");
+    this.name = "ThreadPostTimeoutError";
+  }
+}
+
 /**
  * Tells the asker by DM (`tellAsker`), then posts in the thread (`postInThread`). A DM that fails
  * is thrown, and nothing goes to the thread, whose failure line points to the DM. A thread post
  * that fails is logged by kind, and the DM stands.
+ *
+ * The thread post may take `THREAD_POST_MS`, and no more than the worker's time left
+ * (`remainingMs`) less `THREAD_POST_SPARE_MS`; with less than that, it isn't started. One that runs
+ * over is logged and left: the worker goes on, and the line may still be posted if it finishes
+ * later. A large channel's audience takes many reads, so a line there may not be posted.
  */
 export function tellAskerThenThread<Outcome extends { readonly state: ThreadOutcome }>(
   tellAsker: (action: PendingAction, outcome: Outcome) => Promise<void>,
   postInThread: (action: PendingAction, outcome: Outcome) => Promise<unknown>,
+  remainingMs: () => number,
   log: (message: string, detail: Readonly<Record<string, unknown>>) => void = (message, detail) =>
     console.warn(message, detail),
 ) {
   return async (action: PendingAction, outcome: Outcome): Promise<void> => {
     await tellAsker(action, outcome);
+    const budget = Math.min(THREAD_POST_MS, remainingMs() - THREAD_POST_SPARE_MS);
+    const detail = { actionId: action.id, outcome: outcome.state };
+    if (budget <= 0) {
+      log("coworker: no time left to post an approved write's outcome in its thread", detail);
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await postInThread(action, outcome);
+      await Promise.race([
+        postInThread(action, outcome),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new ThreadPostTimeoutError()), budget);
+        }),
+      ]);
     } catch (error) {
       log("coworker: couldn't post an approved write's outcome in its thread", {
-        actionId: action.id,
-        outcome: outcome.state,
+        ...detail,
         error: error instanceof Error ? error.name : typeof error,
       });
+    } finally {
+      clearTimeout(timer);
     }
   };
 }

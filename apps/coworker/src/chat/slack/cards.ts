@@ -76,7 +76,7 @@ export function threadOutcomeText(line: ThreadOutcomeLine): string {
   const tool = escapeMrkdwn(line.tool.replaceAll("`", "'"));
   return line.outcome === "done"
     ? `<@${line.askerUserId}>'s write \`${tool}\` was approved and ran.`
-    : `<@${line.askerUserId}>'s write \`${tool}\` was approved but didn't finish. They have the details by DM.`;
+    : `<@${line.askerUserId}>'s write \`${tool}\` was approved, but something went wrong. They have the details by DM.`;
 }
 
 /**
