@@ -6,7 +6,7 @@ import { drizzleLearningStore } from "@lgtmoose/learnings";
 import {
   awsVerifyEnvStore,
   type StoredVerifyEnvironment,
-  type VerifyEnvStore,
+  verifyEnvStoreOf,
   verifySecretStoreOf,
   verifySettingStoreOf,
   type VerifyRemoveResult,
@@ -48,7 +48,7 @@ function memoryStore() {
   const stored = new Map<string, { variables: Record<string, string>; scheduled: boolean }>();
   const calls: string[] = [];
   let failure: Error | undefined;
-  const store: VerifyEnvStore = {
+  const store = verifyEnvStoreOf({
     where: (repo, environment) => `${repo} ${environment}`,
     async put(repo, environment, variables) {
       calls.push(`put ${repo} ${environment}`);
@@ -85,7 +85,7 @@ function memoryStore() {
       entry.scheduled = true;
       return { status: "scheduled", deletionDate: new Date("2026-12-23T10:00:00Z") };
     },
-  };
+  });
   /** Settings and secret variables, keyed `repo env NAME`; a removed secret is kept as scheduled. */
   const settingValues = new Map<string, string>();
   const secretValues = new Map<string, { value: string; scheduled: boolean }>();

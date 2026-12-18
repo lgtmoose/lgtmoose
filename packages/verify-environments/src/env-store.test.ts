@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   awsVerifyEnvStore,
   keysTag,
+  putEnvironment,
   secretsDirVerifyEnvStore,
   type VerifySecretsSender,
 } from "./env-store.js";
@@ -70,7 +71,7 @@ describe("the AWS store", () => {
   it("creates the secret, tagged with names only, under the repository's lowercased prefix", async () => {
     const { client, sent } = sender();
     const store = awsVerifyEnvStore(client, "eu-west-1");
-    expect(await store.put("Acme/Web", "staging", { A: SECRETS[0] ?? "" })).toEqual({
+    expect(await store[putEnvironment]("Acme/Web", "staging", { A: SECRETS[0] ?? "" })).toEqual({
       outcome: "created",
     });
     expect(sent.map((s) => s.name)).toEqual([CreateSecretCommand.name]);
@@ -94,7 +95,7 @@ describe("the AWS store", () => {
         SECRETS[0] ?? "",
       ]),
     );
-    await awsVerifyEnvStore(client, "us-east-1").put("acme/web", "qa", {
+    await awsVerifyEnvStore(client, "us-east-1")[putEnvironment]("acme/web", "qa", {
       ...filler,
       APP_VERIFY_LOGIN_X: "x",
       ...logins,
@@ -174,7 +175,9 @@ describe("the AWS store", () => {
   it("replaces an existing one, and restores one scheduled for deletion first", async () => {
     const exists = sender({ CreateSecretCommand: named("ResourceExistsException") });
     expect(
-      await awsVerifyEnvStore(exists.client, "us-east-1").put("acme/web", "qa", { A: "1" }),
+      await awsVerifyEnvStore(exists.client, "us-east-1")[putEnvironment]("acme/web", "qa", {
+        A: "1",
+      }),
     ).toEqual({ outcome: "updated" });
     expect(exists.sent.map((s) => s.name)).toEqual([
       CreateSecretCommand.name,
@@ -185,7 +188,9 @@ describe("the AWS store", () => {
       CreateSecretCommand: named("InvalidRequestException", "It's scheduled for deletion."),
     });
     expect(
-      await awsVerifyEnvStore(scheduled.client, "us-east-1").put("acme/web", "qa", { A: "1" }),
+      await awsVerifyEnvStore(scheduled.client, "us-east-1")[putEnvironment]("acme/web", "qa", {
+        A: "1",
+      }),
     ).toEqual({ outcome: "restored" });
     expect(scheduled.sent.map((s) => s.name)).toEqual([
       CreateSecretCommand.name,
@@ -216,7 +221,9 @@ describe("the AWS store", () => {
       PutSecretValueCommand: named("AccessDeniedException", "not allowed"),
     });
     await expect(
-      awsVerifyEnvStore(refused.client, "us-east-1").put("acme/web", "qa", { A: SECRETS[0] ?? "" }),
+      awsVerifyEnvStore(refused.client, "us-east-1")[putEnvironment]("acme/web", "qa", {
+        A: SECRETS[0] ?? "",
+      }),
     ).rejects.toThrow(
       /failed on storing lgtmoose\/verify\/acme\/web\/qa: .*It was restored first, so it's been scheduled for deletion again, on 2026-12-15 10:00 UTC: its OLD values aren't used\./,
     );
@@ -234,7 +241,7 @@ describe("the AWS store", () => {
       DeleteSecretCommand: named("AccessDeniedException", "not allowed either"),
     });
     await expect(
-      awsVerifyEnvStore(both.client, "us-east-1").put("acme/web", "qa", { A: "1" }),
+      awsVerifyEnvStore(both.client, "us-east-1")[putEnvironment]("acme/web", "qa", { A: "1" }),
     ).rejects.toThrow(/scheduling its deletion again failed too .*it holds its OLD values/);
     // Maybe applied (a server error): never deleted, since the new values may be there.
     const unsure = sender({
@@ -242,7 +249,7 @@ describe("the AWS store", () => {
       PutSecretValueCommand: named("InternalServiceError", "try later"),
     });
     await expect(
-      awsVerifyEnvStore(unsure.client, "us-east-1").put("acme/web", "qa", { A: "1" }),
+      awsVerifyEnvStore(unsure.client, "us-east-1")[putEnvironment]("acme/web", "qa", { A: "1" }),
     ).rejects.toThrow(/may hold its OLD values or the new ones/);
     expect(unsure.sent.map((s) => s.name)).not.toContain(DeleteSecretCommand.name);
   });
@@ -275,7 +282,7 @@ describe("the AWS store", () => {
     await expect(
       awsVerifyEnvStore(own.client, "us-east-1", {
         credentialsHint: "Ask whoever runs this deployment.",
-      }).put("acme/web", "qa", { A: "1" }),
+      })[putEnvironment]("acme/web", "qa", { A: "1" }),
     ).rejects.toThrow(
       new Error(
         "AWS Secrets Manager (us-east-1) failed on creating lgtmoose/verify/acme/web/qa: The security token has expired. Ask whoever runs this deployment.",
@@ -307,7 +314,7 @@ describe("the AWS store", () => {
     ];
     for (const { client } of runs) {
       const store = awsVerifyEnvStore(client, "us-east-1");
-      await store.put("acme/web", "qa", { A: "1" }).catch(() => undefined);
+      await store[putEnvironment]("acme/web", "qa", { A: "1" }).catch(() => undefined);
       await store.list("acme/web");
       await store.state("acme/web", "qa");
       await store.remove("acme/web", "qa", 7);
@@ -363,10 +370,10 @@ describe("the docker compose store", () => {
   it("writes a private file per environment, lists names only, and deletes at once", async () => {
     const secrets = join(dir, "verify");
     const store = secretsDirVerifyEnvStore(secrets);
-    expect(await store.put("Acme/Web", "staging", { A: SECRETS[0] ?? "" })).toEqual({
+    expect(await store[putEnvironment]("Acme/Web", "staging", { A: SECRETS[0] ?? "" })).toEqual({
       outcome: "created",
     });
-    expect(await store.put("acme/web", "staging", { A: "2", B: "3" })).toEqual({
+    expect(await store[putEnvironment]("acme/web", "staging", { A: "2", B: "3" })).toEqual({
       outcome: "updated",
     });
     const file = join(secrets, "lgtmoose__verify__acme__web__staging");
@@ -379,14 +386,18 @@ describe("the docker compose store", () => {
       { environment: "staging", keys: ["A", "B"], keyCount: 2, lastChanged: expect.any(Date) },
     ]);
     // A stored environment with a prototype's names reads back with them.
-    await store.put("acme/web", "odd", JSON.parse('{"__proto__":"1","constructor":"2"}'));
+    await store[putEnvironment](
+      "acme/web",
+      "odd",
+      JSON.parse('{"__proto__":"1","constructor":"2"}'),
+    );
     expect((await store.list("acme/web")).find((env) => env.environment === "odd")?.keys).toEqual([
       "__proto__",
       "constructor",
     ]);
     await store.remove("acme/web", "odd", 7);
     // Login names from the parsed file, values dropped; none for an environment not stored.
-    await store.put("acme/web", "qa", { A: "1", VERIFY_LOGIN_EMAIL: SECRETS[0] ?? "" });
+    await store[putEnvironment]("acme/web", "qa", { A: "1", VERIFY_LOGIN_EMAIL: SECRETS[0] ?? "" });
     expect(await store.loginNames("Acme/Web", "qa")).toEqual(["VERIFY_LOGIN_EMAIL"]);
     expect(await store.loginNames("acme/web", "prod")).toEqual([]);
     await store.remove("acme/web", "qa", 7);
@@ -399,7 +410,7 @@ describe("the docker compose store", () => {
     const secrets = join(dir, "verify");
     await mkdir(secrets, { mode: 0o755 });
     await chmod(secrets, 0o755);
-    await secretsDirVerifyEnvStore(secrets).put("acme/web", "staging", { A: "1" });
+    await secretsDirVerifyEnvStore(secrets)[putEnvironment]("acme/web", "staging", { A: "1" });
     expect((await stat(secrets)).mode & 0o777).toBe(0o700);
   });
 });

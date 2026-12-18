@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { secretsDirVerifyEnvStore } from "./env-store.js";
+import { putEnvironment, secretsDirVerifyEnvStore } from "./env-store.js";
 import { secretsDirVerifySecretStore, settingsDirVerifySettingStore } from "./variable-store.js";
 import {
   checkVerifyVariable,
@@ -70,7 +70,7 @@ describe("putVerifyVariable and listVerifyEnvironments", () => {
   });
 
   it("refuses a name already stored in another place, never naming it or its value", async () => {
-    await stores.environments.put("acme/web", "qa", { LEGACY: SECRET });
+    await stores.environments[putEnvironment]("acme/web", "qa", { LEGACY: SECRET });
     await putVerifyVariable(stores, "setting", "acme/web", "qa", "API_URL", "u");
     await putVerifyVariable(stores, "secret", "acme/web", "qa", "TOKEN", SECRET);
     const refusals = [
@@ -103,7 +103,7 @@ describe("putVerifyVariable and listVerifyEnvironments", () => {
 
   it("keeps an environment within the variables limit, counting every place", async () => {
     const legacy = Object.fromEntries(Array.from({ length: 98 }, (_, i) => [`L${i}`, "x"]));
-    await stores.environments.put("acme/web", "qa", legacy);
+    await stores.environments[putEnvironment]("acme/web", "qa", legacy);
     await putVerifyVariable(stores, "setting", "acme/web", "qa", "S", "x");
     expect(await putVerifyVariable(stores, "secret", "acme/web", "qa", "T", "x")).toEqual({
       outcome: "created",
@@ -199,7 +199,7 @@ describe("putVerifyVariable and listVerifyEnvironments", () => {
   });
 
   it("lists environments with their own secret and those that exist only as settings or secrets", async () => {
-    await stores.environments.put("acme/web", "qa", { A: "1" });
+    await stores.environments[putEnvironment]("acme/web", "qa", { A: "1" });
     await putVerifyVariable(stores, "setting", "acme/web", "qa", "B", "2");
     await putVerifyVariable(stores, "setting", "acme/web", "dev", "URL", "u");
     await putVerifyVariable(stores, "secret", "acme/web", "staging", "TOKEN", SECRET);

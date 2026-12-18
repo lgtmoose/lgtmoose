@@ -4,16 +4,21 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as verifyEnvironments from "./index.js";
 import {
+  putVerifyEnvironment,
   putVerifyVariable,
   secretsDirVerifyEnvStore,
   secretsDirVerifySecretStore,
   settingsDirVerifySettingStore,
+  verifyEnvStoreOf,
   verifySecretStoreOf,
   verifySettingStoreOf,
   type VerifyVariableStores,
 } from "./index.js";
 
-/** NIC-1913: outside the package, a variable is written only through `putVerifyVariable`. */
+/**
+ * NIC-1913: outside the package, a variable is written only through `putVerifyVariable`; NIC-1965:
+ * a whole environment only through `putVerifyEnvironment`.
+ */
 describe("the package's exports", () => {
   let dir: string;
   beforeEach(async () => {
@@ -25,10 +30,15 @@ describe("the package's exports", () => {
 
   it("give no store's put", () => {
     expect(Object.keys(verifyEnvironments)).not.toContain("putVariable");
+    expect(Object.keys(verifyEnvironments)).not.toContain("putEnvironment");
+    const environments = secretsDirVerifyEnvStore(join(dir, "secrets"));
     const settings = settingsDirVerifySettingStore(join(dir, "settings"));
     const secrets = secretsDirVerifySecretStore(join(dir, "secrets"));
+    expect("put" in environments).toBe(false);
     expect("put" in settings).toBe(false);
     expect("put" in secrets).toBe(false);
+    // @ts-expect-error A store's put isn't part of its public type.
+    expect(() => environments.put("acme/web", "qa", { A: "1" })).toThrow(TypeError);
     // @ts-expect-error A store's put isn't part of its public type.
     expect(() => settings.put("acme/web", "qa", "VERIFY_LOGIN_PASSWORD", "x")).toThrow(TypeError);
     // @ts-expect-error A store's put isn't part of its public type.
@@ -74,5 +84,45 @@ describe("the package's exports", () => {
     });
     expect(await put("secret", "VERIFY_LOGIN_PASSWORD", "x")).toEqual({ outcome: "created" });
     expect(puts).toEqual(["setting API_URL", "secret VERIFY_LOGIN_PASSWORD"]);
+  });
+
+  it("reach a fake environment store's put only after putVerifyEnvironment's refusals", async () => {
+    const puts: string[] = [];
+    const stores: VerifyVariableStores = {
+      environments: verifyEnvStoreOf({
+        where: () => "",
+        list: async () => [],
+        loginNames: async () => [],
+        state: async () => "missing",
+        async put(_repo, _environment, variables) {
+          puts.push(Object.keys(variables).join(" "));
+          return { outcome: "created" };
+        },
+        remove: async () => ({ status: "missing" }),
+      }),
+      settings: verifySettingStoreOf({
+        where: () => "",
+        list: async () => [
+          {
+            environment: "qa",
+            name: "API_URL",
+            value: "https://qa.example.com",
+            lastChanged: undefined,
+          },
+        ],
+        put: async () => ({ outcome: "created" }),
+        remove: async () => ({ status: "missing" }),
+      }),
+      secrets: secretsDirVerifySecretStore(join(dir, "secrets")),
+    };
+    expect("put" in stores.environments).toBe(false);
+    const put = (variables: Record<string, string>) =>
+      putVerifyEnvironment(stores, "acme/web", "qa", variables);
+    // Not a variable's name, and a name that's already a setting.
+    expect(await put({ "1A": "x" })).toEqual({ refused: expect.any(String) });
+    expect(await put({ API_URL: "https://x" })).toEqual({ refused: expect.any(String) });
+    expect(puts).toEqual([]);
+    expect(await put({ A: "1", B: "2" })).toEqual({ outcome: "created" });
+    expect(puts).toEqual(["A B"]);
   });
 });
