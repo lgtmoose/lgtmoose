@@ -36,7 +36,8 @@ export function createRoutineThreadReader(store: RoutineStore, chat: ThreadReade
  * with a routine's header starts with the routine's prompt, said by its creator, as its run read
  * it. Only a routine in the thread's own workspace and channel counts, so a prompt is read only
  * where its answers are posted. A routine deleted or paused since gives nothing, as its run would,
- * and the thread reads as before.
+ * and the thread reads as before. A lookup that fails throws, so the turn fails as it does on any
+ * other database error.
  */
 export function routineThreadStart(store: Pick<RoutineStore, "get">) {
   return async (
