@@ -1513,14 +1513,25 @@ describe("verify runs in the stacks", () => {
             ignoreCase ? "i" : "",
           ).test(value),
         );
-      const environment = secret("lgtmoose/verify/acme/app/staging-AbCdEf");
+      // A verify environment's ARN, with the partition as the snapshot writes it and as each
+      // partition's literal (NIC-1883): the snapshot only reads the stack's own region and account
+      // as text as pseudo parameters, so a grant written `arn:aws:...` keeps its partition.
+      const environments = [PSEUDO["AWS::Partition"], "aws", "aws-cn", "aws-us-gov"].map(
+        (partition) =>
+          secret("lgtmoose/verify/acme/app/staging-AbCdEf").replace(
+            /^arn:[^:]*:/,
+            `arn:${partition}:`,
+          ),
+      );
       const covers = (statement: Statement, action: string) =>
         (statement.NotAction === undefined
           ? matches(statement.Action, action, true)
           : !matches(statement.NotAction, action, true)) &&
-        (statement.NotResource === undefined
-          ? matches(statement.Resource, environment)
-          : !matches(statement.NotResource, environment));
+        environments.some((environment) =>
+          statement.NotResource === undefined
+            ? matches(statement.Resource, environment)
+            : !matches(statement.NotResource, environment),
+        );
       // Prepare reads the run's environment (NIC-1398), and the planner describes it for its
       // sign-in names (NIC-1874); no runner role, task role or the dashboard reads one.
       const readers = statements.filter(
