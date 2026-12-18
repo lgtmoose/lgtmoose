@@ -32,9 +32,16 @@ describe("bumpedPackages", () => {
     assert.deepEqual(bumpedPackages("---\n---\n"), []);
   });
 
+  it("reads the empty changeset `pnpm changeset --empty` writes as bumping nothing", () => {
+    assert.deepEqual(bumpedPackages("---\n{}\n---\n"), []);
+    assert.deepEqual(bumpedPackages("---\r\n{}\r\n---\r\n"), []);
+  });
+
   it("refuses a file without front matter, or with an odd line", () => {
     assert.throws(() => bumpedPackages("Adds a thing.\n"), /no front matter/);
     assert.throws(() => bumpedPackages("---\nlgtmoose: huge\n---\n"), /isn't/);
+    assert.throws(() => bumpedPackages("---\n{}\nlgtmoose: patch\n---\n"), /isn't/);
+    assert.throws(() => bumpedPackages('---\n{ "lgtmoose": patch }\n---\n'), /isn't/);
   });
 });
 
@@ -61,6 +68,14 @@ describe("check", () => {
     const problems = check(
       ["packages/core/src/index.ts", ".changeset/quiet-cats.md"],
       files({ ".changeset/quiet-cats.md": "---\n---\n" }),
+    );
+    assert.deepEqual(problems, []);
+  });
+
+  it("passes a code change with the empty changeset `pnpm changeset --empty` writes", () => {
+    const problems = check(
+      ["packages/core/src/index.ts", ".changeset/fresh-rockets-throw.md"],
+      files({ ".changeset/fresh-rockets-throw.md": "---\n{}\n---\n" }),
     );
     assert.deepEqual(problems, []);
   });
@@ -130,6 +145,14 @@ describe("check", () => {
     const problems = check(
       ["apps/cli/src/cli.ts", ".changeset/quiet.md"],
       files({ ".changeset/quiet.md": "---\n---\n\nNothing.\n\n#### Manual steps\n\nDo it.\n" }),
+    );
+    assert.match(problems[0], /bumps nothing/);
+  });
+
+  it("fails manual steps in a `pnpm changeset --empty` changeset", () => {
+    const problems = check(
+      ["apps/cli/src/cli.ts", ".changeset/quiet.md"],
+      files({ ".changeset/quiet.md": "---\n{}\n---\n\nNothing.\n\n#### Manual steps\n\nDo it.\n" }),
     );
     assert.match(problems[0], /bumps nothing/);
   });

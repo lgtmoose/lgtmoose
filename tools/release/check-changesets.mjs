@@ -35,12 +35,13 @@ export function changesetBody(text) {
 }
 
 /**
- * The packages a changeset's front matter bumps. An empty changeset (`---\n---`) bumps none.
- * Throws when the file has no front matter.
+ * The packages a changeset's front matter bumps. An empty changeset bumps none: `---\n---`, or
+ * `---\n{}\n---`, which `pnpm changeset --empty` writes. Throws when the file has no front matter.
  */
 export function bumpedPackages(text) {
   const match = FRONT_MATTER.exec(text);
   if (match === null) throw new Error("has no front matter (a --- block at the top)");
+  if (match[1].trim() === "{}") return [];
   return match[1]
     .split(/\r?\n/)
     .map((line) => line.trim())
