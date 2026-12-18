@@ -8,7 +8,7 @@ import {
   type DeployConfig,
 } from "@lgtmoose/config";
 import type { SetupFiles } from "./setup/setup.js";
-import { errorMessage } from "./errors.js";
+import { errorMessage, errorText } from "./errors.js";
 
 // apps/cli/{src,dist}/ → repo root, the same place infra/cdk/lib/load-config.ts looks.
 export const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -74,8 +74,25 @@ export async function loadDeployConfig(
         ? await files.loadConfig(path)
         : withoutSchemaKey(await readJson(path));
   } catch (error) {
-    const message = errorMessage(error);
+    const hint = configImportHint(error);
+    const message = hint === "" ? errorMessage(error) : `${errorText(error)}. ${hint}`;
     throw new Error(`Couldn't load ${path}: ${message}`, { cause: error });
   }
   return parseDeployConfig(module, path);
+}
+
+/**
+ * What to do when a config outside the checkout can't import `@lgtmoose/config`: Node looks for
+ * a package in the config's own folder and those above it, and only the checkout has it installed.
+ * Empty for any other error.
+ */
+export function configImportHint(error: unknown): string {
+  const code = (error as { code?: unknown } | undefined)?.code;
+  if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") return "";
+  if (!errorMessage(error).includes("'@lgtmoose/config'")) return "";
+  return (
+    "A config that imports @lgtmoose/config must be in a folder inside the LGTMoose checkout, " +
+    "where the package is installed, or import only types from it (import type). See " +
+    "docs/deploy-from-github-actions.md."
+  );
 }

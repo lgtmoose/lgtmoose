@@ -72,6 +72,9 @@ release's images instead:
 
 4. `pnpm lgtmoose deploy`.
 
+To deploy a release from GitHub Actions, with your config in a repository of your own, see
+[Deploying from GitHub Actions](deploy-from-github-actions.md).
+
 Images are pinned by digest, never by tag: a tag can be moved after you verified it, a digest
 can't. CDK turns each one into an image asset whose Dockerfile is only `FROM <image>@<digest>`,
 which Docker pulls on your machine and CDK pushes to your account's ECR, as it does for built
