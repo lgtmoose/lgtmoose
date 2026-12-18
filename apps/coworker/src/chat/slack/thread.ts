@@ -1,5 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
 
+import type { TurnJob } from "../../contracts/index.js";
 import type { ThreadReader } from "../../turn/index.js";
 import type { SlackCall } from "./web.js";
 
@@ -10,6 +11,15 @@ export interface SlackThreadOptions {
   readonly maxMessages: number;
   /** A message longer than this is cut, with a note. */
   readonly maxMessageChars: number;
+  /**
+   * The user message that stands for a thread the coworker started, given its first message, or
+   * undefined for none (NIC-1960): a routine's header stands for the routine's prompt, said by its
+   * creator, so a reply in a routine's thread is read with its prompt and answer before it.
+   */
+  readonly threadStart?: (
+    rootText: string,
+    job: Extract<TurnJob, { kind: "turn" }>,
+  ) => Promise<string | undefined>;
 }
 
 interface SlackMessage {
@@ -31,6 +41,9 @@ interface SlackMessage {
  *   starts and ends with a user message. A thread that doesn't end with the asker's message
  *   throws: the message is gone or was edited away.
  * - Only the latest `maxMessages` are kept, and each is cut at `maxMessageChars`.
+ * - A thread the coworker started, such as a routine's header, starts with the message
+ *   `threadStart` gives for it, in place of its first message, so the coworker's answer to it is
+ *   kept (NIC-1960). Without one, the coworker's messages before anyone spoke are dropped.
  *
  * In a DM or a channel message with no thread, the thread is the message itself.
  */
@@ -69,12 +82,25 @@ export function createSlackThreadReader(
         throw new Error("The asker's message is not the last in the thread");
       }
 
+      const root = upTo[0];
+      const start =
+        root !== undefined &&
+        root !== last &&
+        root.ts === job.threadId &&
+        root.user === options.botUserId &&
+        typeof root.text === "string" &&
+        options.threadStart !== undefined
+          ? await options.threadStart(root.text, job)
+          : undefined;
+
       // The asker's message is always a user turn, whatever its subtype (a file, a `/me`).
       const spoken = upTo.flatMap((message) => {
+        if (start !== undefined && message === root) return [];
         const side = message === last ? ("user" as const) : sideOf(message, options.botUserId);
         return side === undefined ? [] : [{ message, side }];
       });
-      const turns: Anthropic.MessageParam[] = [];
+      const turns: Anthropic.MessageParam[] =
+        start === undefined ? [] : [{ role: "user", content: cut(start, options.maxMessageChars) }];
       for (const { message, side } of spoken.slice(-Math.max(options.maxMessages, 1))) {
         const text = cut(
           typeof message.text === "string" ? message.text : "",

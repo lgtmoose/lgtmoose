@@ -62,6 +62,12 @@ export function routineHeaderText(routine: Routine): string {
   return `*Routine ${String(routine.id)}*: \`${routine.schedule}\` in ${routine.timeZone}. Its answer follows in this thread.`;
 }
 
+/** The routine a header names (`routineHeaderText`), or undefined for any other text (NIC-1960). */
+export function routineIdOfHeader(text: string): number | undefined {
+  const match = /^\*Routine (\d{1,15})\*: /.exec(text);
+  return match?.[1] === undefined ? undefined : Number(match[1]);
+}
+
 /** A routine's next run after `now`, or undefined when its schedule has none (or no longer reads). */
 export function nextRunOf(routine: Routine, now: Date): Date | undefined {
   const parsed = parseSchedule(routine.schedule);

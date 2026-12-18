@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import type { TurnJob } from "../contracts/index.js";
 import type { ThreadReader } from "../turn/index.js";
-import { createRoutineThreadReader } from "./reader.js";
+import { createRoutineThreadReader, routineThreadStart } from "./reader.js";
+import { routineHeaderText } from "./scheduler.js";
 import type { Routine, RoutineStore } from "./store.js";
 
 const routine: Routine = {
@@ -68,5 +69,27 @@ describe("a routine's run is read from its store (NIC-1959)", () => {
     await expect(reader({ ...routine, channelId: "C2" }).read(job)).rejects.toThrow();
     await expect(reader({ ...routine, createdBy: "U-ben" }).read(job)).rejects.toThrow();
     await expect(reader(routine).read({ ...job, routineId: "x" })).rejects.toThrow();
+  });
+});
+
+describe("a reply in a routine's thread starts with its prompt (NIC-1960)", () => {
+  const reply = { ...event, kind: "turn", messageId: "100.5", userId: "U-bo" } as const;
+  const start = (stored: Routine | undefined) =>
+    routineThreadStart({
+      get: async (_platform, _workspace, id) => (id === 7 ? stored : undefined),
+    });
+
+  it("gives the prompt, said by the routine's creator, for its header", async () => {
+    expect(await start(routine)(routineHeaderText(routine), reply)).toBe(
+      "<@U-ana>: What changed overnight?",
+    );
+  });
+
+  it("gives nothing for other text, a deleted routine, or a routine in another channel", async () => {
+    expect(await start(routine)("Morning digest", reply)).toBeUndefined();
+    expect(await start(undefined)(routineHeaderText(routine), reply)).toBeUndefined();
+    expect(
+      await start({ ...routine, channelId: "C2" })(routineHeaderText(routine), reply),
+    ).toBeUndefined();
   });
 });

@@ -67,6 +67,7 @@ import {
   createRoutineStore,
   createRoutineThreadReader,
   CREATOR_REFUSED_REASON,
+  routineThreadStart,
   type RoutineStore,
 } from "../routines/index.js";
 import { createChannelPauses, createPauseSwitch, createWritesSwitch } from "../pause/index.js";
@@ -316,13 +317,15 @@ export function composeWorker(
     },
     identity,
     audience,
-    // A routine's run reads its prompt from the routine store (NIC-1959).
+    // A routine's run reads its prompt from the routine store (NIC-1959), and so does a reply in
+    // its thread, before the run's answer (NIC-1960).
     thread: createRoutineThreadReader(
       routineStore,
       createSlackThreadReader(call, {
         botUserId: settings.slack.botUserId,
         maxMessages: settings.slack.maxThreadMessages,
         maxMessageChars: settings.slack.maxMessageChars,
+        threadStart: routineThreadStart(routineStore),
       }),
     ),
     poster,

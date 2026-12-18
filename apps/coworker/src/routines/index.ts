@@ -11,13 +11,14 @@ export {
   routineListText,
   type RoutineAdd,
 } from "./command.js";
-export { createRoutineThreadReader } from "./reader.js";
+export { createRoutineThreadReader, routineThreadStart } from "./reader.js";
 export { routines } from "./schema.js";
 export {
   MAX_DUE_PER_PASS,
   MAX_RETRY_WAIT_MS,
   nextRunOf,
   routineHeaderText,
+  routineIdOfHeader,
   RUN_BUDGET_MS,
   startDueRoutines,
   type SchedulerDeps,

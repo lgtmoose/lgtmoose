@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { TurnJob } from "../../contracts/index.js";
-import { createSlackThreadReader, type SlackCall } from "./index.js";
+import { createSlackThreadReader, type SlackCall, type SlackThreadOptions } from "./index.js";
 
 const job: Extract<TurnJob, { kind: "turn" }> = {
   version: 1,
@@ -15,7 +15,10 @@ const job: Extract<TurnJob, { kind: "turn" }> = {
   receivedAt: "2027-01-04T09:00:00.000Z",
 };
 
-function reader(pages: Array<{ messages: unknown[]; next?: string }>) {
+function reader(
+  pages: Array<{ messages: unknown[]; next?: string }>,
+  threadStart?: SlackThreadOptions["threadStart"],
+) {
   const bodies: Array<Record<string, unknown>> = [];
   const call = (async (_method: string, body: Record<string, unknown>) => {
     bodies.push(body);
@@ -32,6 +35,7 @@ function reader(pages: Array<{ messages: unknown[]; next?: string }>) {
       botUserId: "UBOT",
       maxMessages: 50,
       maxMessageChars: 40,
+      ...(threadStart === undefined ? {} : { threadStart }),
     }),
   };
 }
@@ -136,5 +140,54 @@ describe("createSlackThreadReader", () => {
     ]);
 
     await expect(read.read(job)).resolves.toEqual([{ role: "user", content: "<@U1>: question" }]);
+  });
+
+  describe("a thread the coworker started (NIC-1960)", () => {
+    const messages = [
+      { ts: "100.000100", user: "UBOT", text: "*Routine 7*: header" },
+      { ts: "100.000200", user: "UBOT", text: "Two PRs merged." },
+      { ts: "100.000500", user: "U1", text: "Which two?" },
+    ];
+
+    it("starts with the message threadStart gives for its first one, keeping the answer", async () => {
+      const seen: string[] = [];
+      const { read } = reader([{ messages }], async (rootText, asked) => {
+        seen.push(`${rootText} ${asked.messageId}`);
+        return "<@U-ana>: What changed overnight?";
+      });
+      await expect(read.read(job)).resolves.toEqual([
+        { role: "user", content: "<@U-ana>: What changed overnight?" },
+        { role: "assistant", content: "Two PRs merged." },
+        { role: "user", content: "<@U1>: Which two?" },
+      ]);
+      expect(seen).toEqual(["*Routine 7*: header 100.000500"]);
+    });
+
+    it("reads as before when threadStart gives nothing", async () => {
+      const { read } = reader([{ messages }], async () => undefined);
+      await expect(read.read(job)).resolves.toEqual([
+        { role: "user", content: "<@U1>: Which two?" },
+      ]);
+    });
+
+    it("doesn't ask about a thread a person started", async () => {
+      let asked = false;
+      const { read } = reader(
+        [
+          {
+            messages: [
+              { ts: "100.000100", user: "U2", text: "*Routine 7*: header" },
+              { ts: "100.000500", user: "U1", text: "Which two?" },
+            ],
+          },
+        ],
+        async () => {
+          asked = true;
+          return "prompt";
+        },
+      );
+      await read.read(job);
+      expect(asked).toBe(false);
+    });
   });
 });
