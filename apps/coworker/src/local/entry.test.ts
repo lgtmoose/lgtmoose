@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { stopOnSignals, withConfigFile } from "./entry.js";
+import { failedStart, stopOnSignals, withConfigFile } from "./entry.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -69,5 +69,15 @@ describe("the Compose entry files (NIC-1925, NIC-1929)", () => {
     } finally {
       remove();
     }
+  });
+
+  it("logs a failed start with its reason after a colon, and exits with 1 (NIC-1939)", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    failedStart("worker service", new Error("the coworker's chat secret is invalid at: slack"));
+    expect(error).toHaveBeenCalledWith(
+      "coworker: the worker service couldn't start:",
+      "the coworker's chat secret is invalid at: slack",
+    );
+    expect(process.exitCode).toBe(1);
   });
 });
