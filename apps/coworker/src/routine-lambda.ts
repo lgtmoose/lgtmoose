@@ -54,14 +54,13 @@ export function createRoutineHandler(deps: RoutineDeps) {
       const result = await startDueRoutines({
         store: createRoutineStore(pool),
         paused: async () => (await pause.state()) !== undefined,
-        // A group DM has no row, as a DM has none: like admission, Slack says it is direct. A
-        // channel Slack won't describe, such as one the bot was removed from, is skipped.
-        channelOn: async (channelId) =>
-          (await channels.onAndUnpaused(channelId)) ||
-          (await channelOf(channelId).then(
-            (channel) => channel.visibility === "direct",
-            () => false,
-          )),
+        // A group DM has no row, as a DM has none: like admission, Slack says whether a channel
+        // with no row is direct. A failed lookup throws, so the run counts as failed.
+        channelOn: async (channelId) => {
+          const stored = await channels.storedState(channelId);
+          if (stored !== "none") return stored === "on";
+          return (await channelOf(channelId)).visibility === "direct";
+        },
         postHeader: async (channel, text) => {
           const posted = await slack<{ ts?: unknown }>("chat.postMessage", {
             channel,

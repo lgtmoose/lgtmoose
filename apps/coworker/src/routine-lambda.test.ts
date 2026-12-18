@@ -32,6 +32,7 @@ function deps(
     chat?: string;
     paused?: boolean;
     channelRow?: boolean;
+    storedOff?: boolean;
     slack?: Record<string, unknown>;
   } = {},
 ) {
@@ -49,7 +50,8 @@ function deps(
       return { rows: options.paused ? [{ paused_by: "U-admin", paused_at: now }] : [] };
     }
     if (text.includes("coworker_channel_states")) {
-      return options.channelRow === false ? { rows: [], rowCount: 0 } : { rows: [{}], rowCount: 1 };
+      if (options.channelRow === false) return { rows: [], rowCount: 0 };
+      return { rows: [{ on: options.storedOff !== true }], rowCount: 1 };
     }
     if (text.includes("insert into coworker_turn_job_keys")) return { rows: [], rowCount: 2 };
     return { rows: [], rowCount: 1 };
@@ -127,15 +129,23 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     expect(d.posts.map((post) => post.method)).toEqual(["conversations.info"]);
   });
 
-  it("skips, rather than fails, a routine in a channel that is off and Slack won't describe", async () => {
-    const d = deps({ channelRow: false });
-    const missing: RoutineDeps = {
+  it("doesn't ask Slack about a channel stored as off, and fails a run Slack can't describe", async () => {
+    const failing = (d: ReturnType<typeof deps>): RoutineDeps => ({
       ...d.deps,
       slackCall: () => async () => {
         throw new Error("Slack answered channel_not_found");
       },
-    };
-    expect(await createRoutineHandler(missing)()).toEqual({ started: 0, skipped: 1, failed: 0 });
+    });
+    const stored = deps({ storedOff: true });
+    expect(await createRoutineHandler(failing(stored))()).toEqual({
+      started: 0,
+      skipped: 1,
+      failed: 0,
+    });
+    const none = deps({ channelRow: false });
+    await expect(createRoutineHandler(failing(none))()).rejects.toThrow(
+      "1 due routine runs couldn't start",
+    );
   });
 
   it("skips a due run while the kill switch is on", async () => {

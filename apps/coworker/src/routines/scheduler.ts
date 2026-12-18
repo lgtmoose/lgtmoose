@@ -10,8 +10,8 @@ export interface SchedulerDeps {
   /** Whether the kill switch is on (`PauseSwitch.state`, NIC-1661). */
   readonly paused: () => Promise<boolean>;
   /**
-   * Whether the coworker may answer in a channel: on and not paused
-   * (`ChannelPauses.onAndUnpaused`), or a group DM, which is always on.
+   * Whether the coworker may answer in a channel: on and not paused, as stored
+   * (`ChannelPauses.storedState`), or a group DM, which is always on.
    */
   readonly channelOn: (channelId: string) => Promise<boolean>;
   /** Posts the routine's header in its channel and resolves with the message's id (`ts`). */
@@ -52,16 +52,20 @@ export function nextRunOf(routine: Routine, now: Date): Date | undefined {
  *   and the time it was due.
  *
  * A run that fails to post or queue is logged and not retried: the routine's next run is on time.
- * Once anything is queued, it wakes a worker. The worker runs the job as a turn: admission, the
+ * Once anything is queued, it wakes a worker; a wake-up that can't be sent throws. The kill switch
+ * is read before the claim, so a failed read claims nothing. The worker runs the job as a turn: admission, the
  * creator's rights, the spend cap and the audience check apply then (NIC-1959).
  */
 export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerResult> {
   const now = deps.now();
+  // Read before the claim, so a failed read claims nothing and every due run waits for the next
+  // pass.
+  const paused = await deps.paused();
   const due = await deps.store.claimDue(now, MAX_DUE_PER_PASS, (routine) =>
     nextRunOf(routine, now),
   );
   if (due.length === 0) return { started: 0, skipped: 0, failed: 0 };
-  if (await deps.paused()) {
+  if (paused) {
     console.log("coworker: skipped the routines due while paused", {
       routines: due.map((routine) => routine.id),
     });
@@ -89,14 +93,9 @@ export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerRe
       });
     }
   }
-  if (started > 0) {
-    try {
-      await deps.wake();
-    } catch (error) {
-      // The run is queued: it starts when a worker next wakes for anything else.
-      console.error("coworker: couldn't wake a worker for the routines", error);
-    }
-  }
+  // A wake-up that can't be sent throws, so the pass fails and its alarm fires: the runs are
+  // queued, and start when a worker next wakes for anything else.
+  if (started > 0) await deps.wake();
   return { started, skipped, failed };
 }
 

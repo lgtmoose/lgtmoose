@@ -55,10 +55,12 @@ export interface ChannelPauses {
    */
   allow(channelId: string): Promise<Allowed>;
   /**
-   * Whether the coworker is on and not paused in the channel, as stored (NIC-1961), without asking
-   * Slack. A scheduled routine reads it before it posts; its run is admitted as a question is.
+   * The channel as stored (NIC-1961), without asking Slack: `on` when the coworker is on and not
+   * paused there, `off` when it is off or paused, `none` when the channel has no row, as a DM or
+   * group DM has none. A scheduled routine reads it before it posts; its run is admitted as a
+   * question is.
    */
-  onAndUnpaused(channelId: string): Promise<boolean>;
+  storedState(channelId: string): Promise<"on" | "off" | "none">;
 }
 
 /**
@@ -104,13 +106,14 @@ export function createChannelPauses(pool: pg.Pool): ChannelPauses {
       );
       return rowCount === 1;
     },
-    async onAndUnpaused(channelId) {
-      const { rowCount } = await pool.query(
-        `select 1 from coworker_channel_states
-         where channel_id = $1 and enabled_at is not null and paused_at is null`,
+    async storedState(channelId) {
+      const { rows } = await pool.query<{ on: boolean }>(
+        `select (enabled_at is not null and paused_at is null) as on
+         from coworker_channel_states where channel_id = $1`,
         [channelId],
       );
-      return rowCount === 1;
+      if (rows[0] === undefined) return "none";
+      return rows[0].on ? "on" : "off";
     },
     async turnOff(channelId) {
       const { rowCount } = await pool.query(

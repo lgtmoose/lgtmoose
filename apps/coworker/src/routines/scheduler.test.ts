@@ -22,7 +22,10 @@ function due(id: number, place: Partial<Routine> = {}): DueRoutine {
   };
 }
 
-function deps(routines: DueRoutine[], options: { paused?: boolean; failPost?: boolean } = {}) {
+function deps(
+  routines: DueRoutine[],
+  options: { paused?: boolean | "fail"; failPost?: boolean; failWake?: boolean } = {},
+) {
   const log: string[] = [];
   const jobs: { job: TurnJob; eventId: string }[] = [];
   let posts = 0;
@@ -35,7 +38,10 @@ function deps(routines: DueRoutine[], options: { paused?: boolean; failPost?: bo
         return routines;
       },
     },
-    paused: async () => options.paused ?? false,
+    paused: async () => {
+      if (options.paused === "fail") throw new Error("connection terminated");
+      return options.paused ?? false;
+    },
     channelOn: async (channelId) => channelId === "C-on",
     postHeader: async (channelId, text) => {
       if (options.failPost) throw new Error("Slack is down");
@@ -47,6 +53,7 @@ function deps(routines: DueRoutine[], options: { paused?: boolean; failPost?: bo
       jobs.push({ job, eventId });
     },
     wake: async () => {
+      if (options.failWake) throw new Error("SQS is down");
       log.push("wake");
     },
     now: () => now,
@@ -106,5 +113,17 @@ describe("the routine scheduler (NIC-1961)", () => {
   it("finds a routine's next run from its schedule, or none when it no longer reads", () => {
     expect(nextRunOf(due(7), now)).toEqual(new Date("2027-01-05T08:00:00.000Z"));
     expect(nextRunOf(due(7, { schedule: "never" }), now)).toBeUndefined();
+  });
+
+  it("claims nothing when the kill switch can't be read, so every due run waits", async () => {
+    const { deps: d, log } = deps([due(7)], { paused: "fail" });
+    await expect(startDueRoutines(d)).rejects.toThrow("connection terminated");
+    expect(log).toEqual([]);
+  });
+
+  it("throws when the wake-up can't be sent, after queueing the runs", async () => {
+    const { deps: d, jobs } = deps([due(7)], { failWake: true });
+    await expect(startDueRoutines(d)).rejects.toThrow("SQS is down");
+    expect(jobs).toHaveLength(1);
   });
 });
