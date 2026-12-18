@@ -1,12 +1,23 @@
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { z } from "zod";
 
-import { createSlackCall, slackChannel, type SlackCall } from "./chat/slack/index.js";
+import {
+  createSlackCall,
+  SlackApiError,
+  slackChannel,
+  type SlackCall,
+} from "./chat/slack/index.js";
 import { awsDeps, openDatabase, readRequiredSecret, type DeployedDeps } from "./deployed.js";
 import { createChannelPauses, createPauseSwitch } from "./pause/index.js";
 import { createTurnQueue } from "./queue/index.js";
 import { createRoutineStore, startDueRoutines, type SchedulerResult } from "./routines/index.js";
 import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
+
+/**
+ * Slack's answers that the bot can never post in a channel as it is (NIC-1962): it was deleted or
+ * archived, or the bot isn't in it, as for a DM between two people. A routine there is paused.
+ */
+const CHANNEL_GONE_CODES = new Set(["channel_not_found", "not_in_channel", "is_archived"]);
 
 /** The part of the chat secret the scheduler reads: the bot token it posts headers with. */
 const RoutineSecretSchema = z.object({ slack: z.object({ botToken: z.string().min(1) }) });
@@ -72,6 +83,8 @@ export function createRoutineHandler(deps: RoutineDeps) {
         enqueue: (job, eventId) => queue.enqueue(job, eventId),
         wake: () => deps.wake(),
         now: () => deps.now(),
+        channelGone: (error) =>
+          error instanceof SlackApiError && CHANNEL_GONE_CODES.has(error.code),
       });
       if (result.started + result.skipped + result.failed > 0) {
         console.log("coworker: ran the routine scheduler", result);

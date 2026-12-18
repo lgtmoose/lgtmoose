@@ -29,6 +29,10 @@ export interface DueRoutine extends Routine {
 
 /** Why `claimDue` pauses a routine whose schedule has no run left. */
 export const NO_MORE_RUNS_REASON = "its schedule has no more runs";
+/** Why the worker pauses a routine whose run refused its creator as an asker (NIC-1962). */
+export const CREATOR_REFUSED_REASON = "its creator may no longer ask the coworker";
+/** Why the scheduler pauses a routine whose channel Slack says is gone to the bot (NIC-1962). */
+export const CHANNEL_GONE_REASON = "the coworker can't post in its channel";
 
 /** The routines on Postgres (`coworker_routines`). */
 export interface RoutineStore {
@@ -55,6 +59,12 @@ export interface RoutineStore {
     limit: number,
     next: (routine: Routine) => Date | undefined,
   ): Promise<readonly DueRoutine[]>;
+  /**
+   * Pauses routine `id` with `reason`, so the scheduler skips it until it is deleted and added
+   * again. Returns false when there is no such routine, or it is paused already (its first reason
+   * stays).
+   */
+  pause(id: number, reason: string): Promise<boolean>;
   /** Deletes the workspace's routine `id`. Returns false when it has none by that number. */
   remove(platform: NewRoutine["platform"], workspaceId: string, id: number): Promise<boolean>;
 }
@@ -153,6 +163,14 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
       } finally {
         client.release();
       }
+    },
+    async pause(id, reason) {
+      const { rowCount } = await pool.query(
+        `update coworker_routines set paused_at = now(), paused_reason = $2
+         where id = $1 and paused_at is null`,
+        [id, reason],
+      );
+      return rowCount === 1;
     },
     async remove(platform, workspaceId, id) {
       const { rowCount } = await pool.query(

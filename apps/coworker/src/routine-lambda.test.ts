@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { describe, expect, it } from "vitest";
 
+import { SlackApiError } from "./chat/slack/index.js";
 import { createRoutineHandler, type RoutineDeps } from "./routine-lambda.js";
 
 const now = new Date("2027-01-04T08:00:20.000Z");
@@ -98,7 +99,12 @@ function deps(
 describe("the routine scheduler Lambda (NIC-1961)", () => {
   it("posts a due routine's header with the bot token, queues its run, wakes a worker and closes its pool", async () => {
     const d = deps();
-    expect(await createRoutineHandler(d.deps)()).toEqual({ started: 1, skipped: 0, failed: 0 });
+    expect(await createRoutineHandler(d.deps)()).toEqual({
+      started: 1,
+      skipped: 0,
+      failed: 0,
+      paused: 0,
+    });
     expect(d.posts).toEqual([
       {
         token: "xoxb-secret-value",
@@ -113,19 +119,34 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
 
   it("wakes no one when nothing is due", async () => {
     const d = deps({ due: false });
-    expect(await createRoutineHandler(d.deps)()).toEqual({ started: 0, skipped: 0, failed: 0 });
+    expect(await createRoutineHandler(d.deps)()).toEqual({
+      started: 0,
+      skipped: 0,
+      failed: 0,
+      paused: 0,
+    });
     expect(d.wakes()).toBe(0);
   });
 
   it("runs a routine in a group DM, which has no channel row, as Slack says it is direct", async () => {
     const d = deps({ channelRow: false, slack: { is_mpim: true } });
-    expect(await createRoutineHandler(d.deps)()).toEqual({ started: 1, skipped: 0, failed: 0 });
+    expect(await createRoutineHandler(d.deps)()).toEqual({
+      started: 1,
+      skipped: 0,
+      failed: 0,
+      paused: 0,
+    });
     expect(d.posts.map((post) => post.method)).toEqual(["conversations.info", "chat.postMessage"]);
   });
 
   it("skips a routine in a channel that is off, which Slack says isn't direct", async () => {
     const d = deps({ channelRow: false, slack: { is_private: true } });
-    expect(await createRoutineHandler(d.deps)()).toEqual({ started: 0, skipped: 1, failed: 0 });
+    expect(await createRoutineHandler(d.deps)()).toEqual({
+      started: 0,
+      skipped: 1,
+      failed: 0,
+      paused: 0,
+    });
     expect(d.posts.map((post) => post.method)).toEqual(["conversations.info"]);
   });
 
@@ -141,6 +162,7 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
       started: 0,
       skipped: 1,
       failed: 0,
+      paused: 0,
     });
     const none = deps({ channelRow: false });
     await expect(createRoutineHandler(failing(none))()).rejects.toThrow(
@@ -150,7 +172,12 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
 
   it("skips a due run while the kill switch is on", async () => {
     const d = deps({ paused: true });
-    expect(await createRoutineHandler(d.deps)()).toEqual({ started: 0, skipped: 1, failed: 0 });
+    expect(await createRoutineHandler(d.deps)()).toEqual({
+      started: 0,
+      skipped: 1,
+      failed: 0,
+      paused: 0,
+    });
     expect(d.posts).toEqual([]);
   });
 
@@ -175,6 +202,25 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
       "1 due routine runs couldn't start",
     );
     expect(d.ended()).toBe(true);
+  });
+
+  it("pauses a routine Slack says the bot can't post in, and doesn't fail the run (NIC-1962)", async () => {
+    const d = deps({ channelRow: false });
+    const gone: RoutineDeps = {
+      ...d.deps,
+      slackCall: () => async () => {
+        throw new SlackApiError("conversations.info", "channel_not_found");
+      },
+    };
+    expect(await createRoutineHandler(gone)()).toEqual({
+      started: 0,
+      skipped: 0,
+      failed: 0,
+      paused: 1,
+    });
+    expect(
+      d.queries.some((q) => q.startsWith("update coworker_routines set paused_at = now()")),
+    ).toBe(true);
   });
 
   it("throws when its settings are missing", async () => {
