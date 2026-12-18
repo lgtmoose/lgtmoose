@@ -66,6 +66,9 @@ export interface PersonRecord {
     readonly finishedAt: string | null;
     /** Why it failed: a fixed code (`ACTION_FAILURES`). */
     readonly failure: string | null;
+    /** The channel and thread the write was asked in (NIC-1896); null for one held before. */
+    readonly channelId: string | null;
+    readonly threadId: string | null;
   }[];
 }
 
@@ -193,9 +196,11 @@ export function createPersonData(pool: pg.Pool): PersonData {
           claimed_at: Date | null;
           finished_at: Date | null;
           failure: string | null;
+          channel_id: string | null;
+          thread_id: string | null;
         }>(
           `select id, tool, args, state, approvers, revision, created_at, expires_at, decided_by,
-             decided_at, claimed_at, finished_at, failure
+             decided_at, claimed_at, finished_at, failure, channel_id, thread_id
            from coworker_pending_actions
            where ${PENDING_ACTIONS_OF}
            order by created_at, id`,
@@ -256,6 +261,8 @@ export function createPersonData(pool: pg.Pool): PersonData {
           claimedAt: row.claimed_at?.toISOString() ?? null,
           finishedAt: row.finished_at?.toISOString() ?? null,
           failure: row.failure,
+          channelId: row.channel_id,
+          threadId: row.thread_id,
         })),
       };
     },

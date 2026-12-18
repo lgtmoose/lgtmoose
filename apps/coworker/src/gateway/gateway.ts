@@ -334,6 +334,7 @@ async function holdWrite(
     held = await writes.actions.hold({
       runId: run.runId,
       principal: run.principal,
+      ...(run.place === undefined ? {} : { place: run.place }),
       tool,
       args,
       summary: summarizeCall(tool, args),
@@ -536,7 +537,9 @@ function sameRun(stored: RunToken, given: RunToken): boolean {
     stored.principal.chat.workspaceId === given.principal.chat.workspaceId &&
     stored.principal.chat.userId === given.principal.chat.userId &&
     stored.allowedTools.length === given.allowedTools.length &&
-    stored.allowedTools.every((tool, index) => given.allowedTools[index] === tool)
+    stored.allowedTools.every((tool, index) => given.allowedTools[index] === tool) &&
+    stored.place?.channelId === given.place?.channelId &&
+    stored.place?.threadId === given.place?.threadId
   );
 }
 

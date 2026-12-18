@@ -18,6 +18,9 @@ export const runs = pgTable(
     allowedTools: text().array().notNull(),
     expiresAt: timestamp({ ...tz, precision: 3 }).notNull(),
     createdAt: timestamp(tz).defaultNow().notNull(),
+    /** The chat thread the turn was asked in (NIC-1896): both set, or both null. */
+    channelId: text(),
+    threadId: text(),
   },
   // Pruning deletes expired runs (`pruneGatewayRecords`). The admin page's Live tab reads the runs
   // created since a time (`readLiveRows`).

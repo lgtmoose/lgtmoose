@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 
-import type { ChatPlatform, Principal, RunToken } from "../contracts/index.js";
+import type { ChatPlatform, Principal, RunPlace, RunToken } from "../contracts/index.js";
 import type { AuditEntry, AuditLog, RunStore } from "./gateway.js";
 
 export interface RunOptions {
@@ -19,6 +19,8 @@ interface RunRow {
   user_id: string;
   allowed_tools: string[];
   expires_at: Date;
+  channel_id: string | null;
+  thread_id: string | null;
 }
 
 /**
@@ -32,13 +34,17 @@ interface RunRow {
 export function createRunStore(pool: pg.Pool, options: RunOptions) {
   const allowedTools = [...options.allowedTools];
   return {
-    async issue(principal: Principal, expiresAt: Date): Promise<RunToken> {
+    async issue(principal: Principal, expiresAt: Date, place?: RunPlace): Promise<RunToken> {
       if (Number.isNaN(expiresAt.getTime())) throw new RangeError("expiresAt must be a date");
+      if (place !== undefined && (place.channelId === "" || place.threadId === "")) {
+        throw new RangeError("a place needs a channel and a thread");
+      }
       const runId = randomUUID();
       await pool.query(
         `insert into coworker_runs
-           (run_id, person_id, platform, workspace_id, user_id, allowed_tools, expires_at)
-         values ($1, $2, $3, $4, $5, $6, $7)`,
+           (run_id, person_id, platform, workspace_id, user_id, allowed_tools, expires_at,
+            channel_id, thread_id)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
         [
           runId,
           principal.personId,
@@ -47,6 +53,8 @@ export function createRunStore(pool: pg.Pool, options: RunOptions) {
           principal.chat.userId,
           allowedTools,
           expiresAt,
+          place?.channelId ?? null,
+          place?.threadId ?? null,
         ],
       );
       return {
@@ -54,6 +62,9 @@ export function createRunStore(pool: pg.Pool, options: RunOptions) {
         principal: { personId: principal.personId, chat: { ...principal.chat } },
         allowedTools: [...allowedTools],
         expiresAt: expiresAt.toISOString(),
+        ...(place === undefined
+          ? {}
+          : { place: { channelId: place.channelId, threadId: place.threadId } }),
       };
     },
 
@@ -61,7 +72,8 @@ export function createRunStore(pool: pg.Pool, options: RunOptions) {
     async get(runId: string): Promise<RunToken | undefined> {
       if (!UUID.test(runId)) return undefined;
       const result = await pool.query<RunRow>(
-        `select run_id, person_id, platform, workspace_id, user_id, allowed_tools, expires_at
+        `select run_id, person_id, platform, workspace_id, user_id, allowed_tools, expires_at,
+                channel_id, thread_id
          from coworker_runs where run_id = $1`,
         [runId],
       );
@@ -75,9 +87,14 @@ export function createRunStore(pool: pg.Pool, options: RunOptions) {
         },
         allowedTools: row.allowed_tools,
         expiresAt: row.expires_at.toISOString(),
+        ...(row.channel_id === null || row.thread_id === null
+          ? {}
+          : { place: { channelId: row.channel_id, threadId: row.thread_id } }),
       };
     },
-  } satisfies RunStore & { issue(principal: Principal, expiresAt: Date): Promise<RunToken> };
+  } satisfies RunStore & {
+    issue(principal: Principal, expiresAt: Date, place?: RunPlace): Promise<RunToken>;
+  };
 }
 
 export type PgRunStore = ReturnType<typeof createRunStore>;

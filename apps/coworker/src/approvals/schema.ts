@@ -54,6 +54,9 @@ export const pendingActions = pgTable(
      * has at most one undo.
      */
     undoOf: uuid(),
+    /** The chat thread the write was asked in, from its run (NIC-1896): both set, or both null. */
+    channelId: text(),
+    threadId: text(),
   },
   // The daily prune deletes rows by `expires_at` (`prunePendingActions`).
   (table) => [

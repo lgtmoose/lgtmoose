@@ -5,6 +5,7 @@ import type {
   ChatAccount,
   Decide,
   Label,
+  RunPlace,
   RunToken,
   ToolDescriptor,
   ToolGateway,
@@ -68,7 +69,8 @@ export interface ThreadReader {
 
 /** Issues the run token for a turn and writes the gateway's record of it (NIC-1425). */
 export interface RunIssuer {
-  issue(principal: RunToken["principal"], expiresAt: Date): Promise<RunToken>;
+  /** `place` is the thread the turn was asked in, kept with the run for its held writes. */
+  issue(principal: RunToken["principal"], expiresAt: Date, place?: RunPlace): Promise<RunToken>;
 }
 
 /** The organisation's monthly spend cap (`createSpendBudget`, NIC-1491). */
@@ -322,7 +324,10 @@ async function answer(
     // Resources aren't known yet: a field labelled for one stops the stream, and the finished
     // reply reads the audience again with its resources.
     startAudience = await resolveAudience(deps.audience, workspace, job.channelId, []);
-    token = await deps.runs.issue(principal, new Date(now() + deps.caps.maxMs));
+    token = await deps.runs.issue(principal, new Date(now() + deps.caps.maxMs), {
+      channelId: job.channelId,
+      threadId: job.threadId,
+    });
     // The tools are listed before the note, so a source that refused the asker's sign-in while
     // listing (a 401) is named in it too (NIC-1881).
     tools = await deps.gateway.listTools(token);

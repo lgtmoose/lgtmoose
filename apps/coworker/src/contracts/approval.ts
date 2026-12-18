@@ -1,3 +1,4 @@
+import type { RunPlace } from "./gateway.js";
 import type { Principal } from "./principal.js";
 
 /**
@@ -81,4 +82,9 @@ export interface PendingAction {
   readonly decidedBy?: string;
   /** ISO-8601, once decided. */
   readonly decidedAt?: string;
+  /**
+   * The chat thread the write was asked in, from its run (NIC-1896); an undo has its write's.
+   * Unset for an action held before places were stored, or by a run issued without one.
+   */
+  readonly place?: RunPlace;
 }

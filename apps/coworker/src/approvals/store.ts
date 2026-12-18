@@ -7,6 +7,7 @@ import type {
   PendingAction,
   PendingActionState,
   Principal,
+  RunPlace,
 } from "../contracts/index.js";
 import { canonicalJson } from "./summary.js";
 
@@ -14,6 +15,8 @@ import { canonicalJson } from "./summary.js";
 export interface HoldRequest {
   readonly runId: string;
   readonly principal: Principal;
+  /** The chat thread the run was asked in, if its record has one (NIC-1896). */
+  readonly place?: RunPlace;
   /** The tool's gateway name, `<source>__<tool>`. */
   readonly tool: string;
   readonly args: Readonly<Record<string, unknown>>;
@@ -75,10 +78,12 @@ export interface ActionRow {
   expires_at: Date;
   decided_by: string | null;
   decided_at: Date | null;
+  channel_id: string | null;
+  thread_id: string | null;
 }
 
 export const ACTION_COLUMNS = `id, run_id, person_id, platform, workspace_id, user_id, tool, args, summary, revision,
-  approvers, state, created_at, expires_at, decided_by, decided_at`;
+  approvers, state, created_at, expires_at, decided_by, decided_at, channel_id, thread_id`;
 
 /**
  * Held writes on Postgres (NIC-1890). `hold` inserts with `on conflict do nothing` and, when the
@@ -110,8 +115,9 @@ export function createPendingActionStore(pool: pg.Pool): PendingActionStore {
       const inserted = await pool.query<ActionRow>(
         `insert into coworker_pending_actions
            (id, run_id, person_id, platform, workspace_id, user_id, tool, args, args_key, summary,
-            revision, approvers, state, created_at, expires_at)
-         select $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::jsonb, 1, $11, 'pending', $12, $13
+            revision, approvers, state, created_at, expires_at, channel_id, thread_id)
+         select $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::jsonb, 1, $11, 'pending', $12, $13,
+                $15, $16
          where $14::int is null or (
            select count(*) from coworker_pending_actions
            where person_id = $3
@@ -136,6 +142,8 @@ export function createPendingActionStore(pool: pg.Pool): PendingActionStore {
           request.createdAt,
           request.expiresAt,
           limit ?? null,
+          request.place?.channelId ?? null,
+          request.place?.threadId ?? null,
         ],
       );
       let row = inserted.rows[0];
@@ -184,6 +192,9 @@ export function fromRow(row: ActionRow): PendingAction {
     expiresAt: row.expires_at.toISOString(),
     ...(row.decided_by === null ? {} : { decidedBy: row.decided_by }),
     ...(row.decided_at === null ? {} : { decidedAt: row.decided_at.toISOString() }),
+    ...(row.channel_id === null || row.thread_id === null
+      ? {}
+      : { place: { channelId: row.channel_id, threadId: row.thread_id } }),
   };
 }
 

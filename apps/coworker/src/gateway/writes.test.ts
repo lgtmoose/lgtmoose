@@ -73,6 +73,7 @@ function memoryStore(fails = false) {
         state: "pending",
         createdAt: request.createdAt.toISOString(),
         expiresAt: request.expiresAt.toISOString(),
+        ...(request.place === undefined ? {} : { place: request.place }),
       };
       held.push(action);
       return { action, created: true };
@@ -311,6 +312,26 @@ describe("holding a write at the gateway (NIC-1890)", () => {
         outcome: "held-for-approval",
       },
     ]);
+  });
+
+  it("holds a write with the thread its run was asked in, and refuses a token whose thread differs (NIC-1896)", async () => {
+    const place = { channelId: "C1", threadId: "100.0" };
+    const inThread: RunToken = { ...token, place };
+    const { gateway, store } = setup({ runs: [inThread] });
+    expect(await gateway.call(inThread, saveIssue)).toMatchObject({
+      error: { code: "held-for-approval" },
+    });
+    expect(store.requests.map((request) => request.place)).toEqual([place]);
+    expect(store.held[0]?.place).toEqual(place);
+
+    const moved = { ...inThread, place: { channelId: "C1", threadId: "200.0" } };
+    expect(await gateway.call(moved, saveIssue)).toMatchObject({
+      error: { code: "token-invalid" },
+    });
+    expect(await gateway.call(token, saveIssue)).toMatchObject({
+      error: { code: "token-invalid" },
+    });
+    expect(store.requests).toHaveLength(1);
   });
 
   it("sends a new action's card once, and not again when the run repeats the call (NIC-1895)", async () => {

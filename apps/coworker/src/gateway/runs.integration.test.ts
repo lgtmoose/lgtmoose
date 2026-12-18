@@ -64,6 +64,20 @@ describe.skipIf(adminUrl === undefined)("the gateway's runs on Postgres", () => 
     expect(await runs.get("00000000-0000-4000-8000-000000000000")).toBeUndefined();
   });
 
+  it("keeps the thread a run was asked in, and reads a run without one as having none (NIC-1896)", async () => {
+    const runs = createRunStore(pool, { allowedTools: ["linear__get_issue"] });
+    const place = { channelId: "C1", threadId: "100.0" };
+    const token = await runs.issue(ana, new Date("2030-01-02T03:04:05.678Z"), place);
+    expect(token.place).toEqual(place);
+    expect(await runs.get(token.runId)).toEqual(token);
+    const without = await runs.issue(ana, new Date("2030-01-02T03:04:05.678Z"));
+    expect(without).not.toHaveProperty("place");
+    expect(await runs.get(without.runId)).toEqual(without);
+    await expect(
+      runs.issue(ana, new Date("2030-01-02T03:04:05.678Z"), { channelId: "", threadId: "1.0" }),
+    ).rejects.toThrow(RangeError);
+  });
+
   it("lets the gateway call with an issued token and refuse a changed or expired one", async () => {
     const runs = createRunStore(pool, { allowedTools: ["linear__get_issue"] });
     const gateway = createGateway({
