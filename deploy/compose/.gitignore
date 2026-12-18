@@ -1,3 +1,5 @@
 # Credentials and this host's config never go in git.
 secrets/
 lgtmoose.config.json
+# Verify settings (lgtmoose verify env var set): public values, but this deployment's own.
+settings/
