@@ -54,7 +54,7 @@ export function stopOnSignals(stop: () => void | Promise<void>, name: string): (
 
 /** Logs a failed start by its message only, which never quotes a secret, and exits with 1. */
 export function failedStart(name: string, error: unknown): void {
-  console.error(`coworker: the ${name} couldn't start`, errorMessage(error));
+  console.error(`coworker: the ${name} couldn't start:`, errorMessage(error));
   process.exitCode = 1;
 }
 

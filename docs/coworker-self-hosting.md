@@ -93,7 +93,7 @@ Rate limiting, if you want it, is the proxy's job. The chat service refuses requ
 docker compose up -d --build
 ```
 
-The chat service now serves the Slack app's manifest. Until the chat secret holds the Slack app's credentials, the worker stops at start, saying the chat secret is invalid, and Docker starts it again; Slack's requests to the chat service fail too. That is expected until step 5.
+The chat service now serves the Slack app's manifest. Until the chat secret holds the Slack app's credentials, the worker stops at start, and Docker starts it again; its log says `the worker service couldn't start: the coworker's chat secret is invalid at: slack`. Slack's requests to the chat service fail too. That is expected until step 5.
 
 ## 5. Create the Slack app
 
