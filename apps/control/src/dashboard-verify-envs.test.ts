@@ -7,9 +7,9 @@ import {
   awsVerifyEnvStore,
   type StoredVerifyEnvironment,
   type VerifyEnvStore,
+  verifySecretStoreOf,
+  verifySettingStoreOf,
   type VerifyRemoveResult,
-  type VerifySecretStore,
-  type VerifySettingStore,
 } from "@lgtmoose/verify-environments";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
@@ -93,7 +93,7 @@ function memoryStore() {
     const [repo = "", environment = "", name = ""] = key.split(" ");
     return { repo, environment, name };
   };
-  const settings: VerifySettingStore = {
+  const settings = verifySettingStoreOf({
     where: (repo, environment, name) => `${repo} ${environment} ${name}`,
     async list(repo, environment) {
       calls.push(`list settings ${repo}${environment === undefined ? "" : ` ${environment}`}`);
@@ -125,8 +125,8 @@ function memoryStore() {
         status: settingValues.delete(`${repo} ${environment} ${name}`) ? "removed" : "missing",
       };
     },
-  };
-  const secrets: VerifySecretStore = {
+  });
+  const secrets = verifySecretStoreOf({
     where: (repo, environment, name) => `${repo} ${environment} ${name}`,
     async list(repo, environment) {
       calls.push(`list secrets ${repo}${environment === undefined ? "" : ` ${environment}`}`);
@@ -157,7 +157,7 @@ function memoryStore() {
       entry.scheduled = true;
       return { status: "scheduled", deletionDate: new Date("2026-12-23T10:00:00Z") };
     },
-  };
+  });
   return {
     store,
     settings,

@@ -24,6 +24,8 @@ import {
   secretsDirVerifyEnvStore,
   secretsDirVerifySecretStore,
   settingsDirVerifySettingStore,
+  verifySecretStoreOf,
+  verifySettingStoreOf,
   type VerifyEnvStore,
   type VerifySecretStore,
   type VerifySecretsSender,
@@ -129,7 +131,7 @@ function memoryVariableStores() {
         const [environment = "", name = ""] = k.slice(repo.length + 1).split("/");
         return { environment, name, value, lastChanged: undefined };
       });
-  const setting: VerifySettingStore = {
+  const setting = verifySettingStoreOf({
     where: (repo, env, name) => `/lgtmoose/verify/${repo}/${env}/${name} (us-east-1)`,
     list: async (repo, env) => listOf(settings, repo, env),
     async put(repo, env, name, value) {
@@ -140,8 +142,8 @@ function memoryVariableStores() {
     async remove(repo, env, name) {
       return { status: settings.delete(key(repo, env, name)) ? "removed" : "missing" };
     },
-  };
-  const secret: VerifySecretStore = {
+  });
+  const secret = verifySecretStoreOf({
     where: (repo, env, name) => `lgtmoose/verify/${repo}/${env}/${name} (us-east-1)`,
     list: async (repo, env) =>
       listOf(secrets, repo, env).map(({ environment, name }) => ({
@@ -157,7 +159,7 @@ function memoryVariableStores() {
     async remove(repo, env, name) {
       return secrets.delete(key(repo, env, name)) ? { status: "scheduled" } : { status: "missing" };
     },
-  };
+  });
   return { stores: { settings: setting, secrets: secret }, settings, secrets };
 }
 
@@ -184,6 +186,8 @@ function harness(
     variables?: { settings: VerifySettingStore; secrets: VerifySecretStore };
     /** What `--value-stdin` reads. */
     stdin?: string;
+    /** stdin is a terminal, not a pipe. */
+    stdinTerminal?: boolean;
     /** Ctrl-C at the first prompt. */
     cancel?: boolean;
   } = {},
@@ -246,6 +250,7 @@ function harness(
       if (options.stdin === undefined) throw new Error("no stdin");
       return options.stdin;
     },
+    stdinIsTerminal: () => options.stdinTerminal === true,
     out: (text) => out.push(text),
   };
   return {
@@ -947,6 +952,31 @@ describe("lgtmoose verify env var set", () => {
     const crlf = harness({ stdin: "a\nb\r\n" });
     await v(crlf, "set", "acme/web", "qa", "T", "--secret", "--value-stdin", "-y");
     expect(crlf.secrets.get("acme/web/qa/T")).toBe("a\nb");
+  });
+
+  it("refuses --value-stdin when stdin is a terminal, before reading or storing anything", async () => {
+    for (const secret of [["--secret"], []]) {
+      const h = harness({ stdin: "typed\n", stdinTerminal: true });
+      const result = await v(h, "set", "acme/web", "qa", "TOKEN", ...secret, "--value-stdin", "-y");
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toBe(
+        "verify env var set failed: --value-stdin reads a value piped in, but stdin is a terminal, " +
+          "which shows what you type. Pipe the value in, or leave out --value-stdin to be asked for " +
+          "it (hidden with --secret). Nothing stored.\n",
+      );
+      expect(h.out).toEqual([]);
+      expect(h.asked).toEqual([]);
+      expect(h.secrets.size + h.settings.size).toBe(0);
+      expect(h.variablesWhere).toEqual([]);
+    }
+  });
+
+  it("asks for a secret hidden when stdin is a terminal and --value-stdin isn't given", async () => {
+    const h = harness({ values: [SECRETS[1] ?? ""], stdinTerminal: true });
+    const result = await v(h, "set", "acme/web", "qa", "TOKEN", "--secret", "-y");
+    expect(result.exitCode).toBe(0);
+    expect(h.asked).toEqual(["password: Value of TOKEN (hidden):"]);
+    expect(h.secrets.get("acme/web/qa/TOKEN")).toBe(SECRETS[1]);
   });
 
   it("never takes a secret's value from the command line, and never repeats it", async () => {

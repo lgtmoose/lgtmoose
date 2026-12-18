@@ -43,6 +43,12 @@ import {
  * `verify-variables.ts` checks a name against the other places before a store is asked to put it.
  */
 
+/**
+ * The key of a store's put (NIC-1913). The package doesn't export it, so code outside the
+ * package writes a variable only through `putVerifyVariable`, which runs every refusal first.
+ */
+export const putVariable: unique symbol = Symbol("putVariable");
+
 /** One stored setting: a public value, so it's listed with its value. */
 export interface StoredVerifySetting {
   environment: string;
@@ -63,8 +69,8 @@ export interface VerifySettingStore {
   where(repo: string, environment: string, name: string): string;
   /** One environment's settings, or with no environment every one of the repository's. */
   list(repo: string, environment?: string): Promise<StoredVerifySetting[]>;
-  /** Creates or replaces one setting. */
-  put(
+  /** Creates or replaces one setting, unchecked: `putVerifyVariable` checks it first. */
+  [putVariable](
     repo: string,
     environment: string,
     name: string,
@@ -88,8 +94,11 @@ export interface VerifySecretStore {
   where(repo: string, environment: string, name: string): string;
   /** One environment's secret variables by name, or with no environment every one of the repository's. */
   list(repo: string, environment?: string): Promise<StoredVerifySecret[]>;
-  /** Creates or replaces one secret variable, restoring it when a removal scheduled its deletion. */
-  put(
+  /**
+   * Creates or replaces one secret variable, restoring it when a removal scheduled its deletion.
+   * Unchecked: `putVerifyVariable` checks it first.
+   */
+  [putVariable](
     repo: string,
     environment: string,
     name: string,
@@ -190,7 +199,7 @@ export function awsVerifySettingStore(
       } while (token !== undefined);
       return found.sort(byPlace);
     },
-    async put(repo, environment, name, value) {
+    async [putVariable](repo, environment, name, value) {
       const parameter = verifySettingParameter(repo, environment, name);
       try {
         const { Version } = await client.send(
@@ -291,7 +300,7 @@ export function awsVerifySecretStore(
       } while (token !== undefined);
       return found.sort(byPlace);
     },
-    async put(repo, environment, name, value) {
+    async [putVariable](repo, environment, name, value) {
       return storeSecret(client, region, hint, {
         name: SECRET_NAMES.verifyVariable(repo, environment, name),
         value,
@@ -441,7 +450,7 @@ export function settingsDirVerifySettingStore(dir: string): VerifySettingStore {
       }
       return found;
     },
-    async put(repo, environment, name, value) {
+    async [putVariable](repo, environment, name, value) {
       return { outcome: (await files.put(repo, environment, name, value)) ? "updated" : "created" };
     },
     leftovers: (repo) => files.leftovers(repo),
@@ -475,7 +484,7 @@ export function secretsDirVerifySecretStore(dir: string): VerifySecretStore {
       }
       return found;
     },
-    async put(repo, environment, name, value) {
+    async [putVariable](repo, environment, name, value) {
       return { outcome: (await files.put(repo, environment, name, value)) ? "updated" : "created" };
     },
     leftovers: (repo) => files.leftovers(repo),
@@ -483,4 +492,33 @@ export function secretsDirVerifySecretStore(dir: string): VerifySecretStore {
       return { status: (await files.remove(repo, environment, name)) ? "removed" : "missing" };
     },
   };
+}
+
+/** A setting store's parts, `put` included. */
+export type VerifySettingStoreParts = Omit<VerifySettingStore, typeof putVariable> & {
+  put: VerifySettingStore[typeof putVariable];
+};
+
+/** A secret store's parts, `put` included. */
+export type VerifySecretStoreParts = Omit<VerifySecretStore, typeof putVariable> & {
+  put: VerifySecretStore[typeof putVariable];
+};
+
+/**
+ * A setting store from its parts, for a test's fake: the store writes only through the `put`
+ * given here, which `putVerifyVariable` calls after its checks.
+ */
+export function verifySettingStoreOf({
+  put,
+  ...rest
+}: VerifySettingStoreParts): VerifySettingStore {
+  return { ...rest, [putVariable]: put };
+}
+
+/**
+ * A secret store from its parts, for a test's fake: the store writes only through the `put`
+ * given here, which `putVerifyVariable` calls after its checks.
+ */
+export function verifySecretStoreOf({ put, ...rest }: VerifySecretStoreParts): VerifySecretStore {
+  return { ...rest, [putVariable]: put };
 }

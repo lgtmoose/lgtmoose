@@ -27,11 +27,15 @@ export {
   awsVerifySettingStore,
   secretsDirVerifySecretStore,
   settingsDirVerifySettingStore,
+  verifySecretStoreOf,
   verifySecretVariableTags,
+  verifySettingStoreOf,
   type StoredVerifySecret,
   type StoredVerifySetting,
   type VerifySecretStore,
+  type VerifySecretStoreParts,
   type VerifySettingStore,
+  type VerifySettingStoreParts,
   type VerifySettingsSender,
 } from "./variable-store.js";
 export {

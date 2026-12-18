@@ -66,6 +66,8 @@ export interface VerifyDeps {
   readFile: (path: string) => Promise<string>;
   /** Reads `--value-stdin`: all of stdin. */
   readStdin: () => Promise<string>;
+  /** Whether stdin is a terminal, where `--value-stdin` would echo the value as it's typed. */
+  stdinIsTerminal: () => boolean;
   /** Progress for the person. Never receives a value. */
   out: (text: string) => void;
 }
@@ -108,8 +110,8 @@ Options:
   --secret                  var set: store a secret variable, not a setting
   --value <value>           var set: a setting's value. Never for --secret: a command line
                             ends up in shell history
-  --value-stdin             var set: read the value from stdin (one trailing newline is
-                            dropped); needs --yes
+  --value-stdin             var set: read the value piped in on stdin (one trailing newline
+                            is dropped); needs --yes. Refused when stdin is a terminal
   --secrets-dir <dir>       docker compose's verify secrets directory
                             (deploy/compose/secrets/verify), not AWS
   --settings-dir <dir>      docker compose's verify settings directory, with --secrets-dir
@@ -639,6 +641,14 @@ async function envVarSet(
   deps: VerifyDeps,
 ): Promise<string> {
   const kind = flags.secret ? "secret" : "setting";
+  if (flags.valueStdin && deps.stdinIsTerminal()) {
+    // Refused for a setting too: one rule, and a value typed here would show on screen.
+    throw new VerifyError(
+      "--value-stdin reads a value piped in, but stdin is a terminal, which shows what you type. " +
+        "Pipe the value in, or leave out --value-stdin to be asked for it (hidden with --secret). " +
+        "Nothing stored.",
+    );
+  }
   const config = await loadConfig(deps);
   checkMayStore(config, repo, deps);
   if (kind === "setting" && name.startsWith(VERIFY_LOGIN_PREFIX)) {
