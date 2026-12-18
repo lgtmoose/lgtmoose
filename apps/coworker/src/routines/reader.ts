@@ -35,8 +35,8 @@ export function createRoutineThreadReader(store: RoutineStore, chat: ThreadReade
  * The Slack thread reader's `threadStart` for routines (NIC-1960): a thread the coworker started
  * with a routine's header starts with the routine's prompt, said by its creator, as its run read
  * it. Only a routine in the thread's own workspace and channel counts, so a prompt is read only
- * where its answers are posted. A routine deleted since gives nothing, and the thread reads as
- * before.
+ * where its answers are posted. A routine deleted or paused since gives nothing, as its run would,
+ * and the thread reads as before.
  */
 export function routineThreadStart(store: Pick<RoutineStore, "get">) {
   return async (
@@ -46,7 +46,13 @@ export function routineThreadStart(store: Pick<RoutineStore, "get">) {
     const id = routineIdOfHeader(rootText);
     if (id === undefined) return undefined;
     const routine = await store.get(job.platform, job.workspaceId, id);
-    if (routine === undefined || routine.channelId !== job.channelId) return undefined;
+    if (
+      routine === undefined ||
+      routine.pausedAt !== undefined ||
+      routine.channelId !== job.channelId
+    ) {
+      return undefined;
+    }
     return `<@${routine.createdBy}>: ${routine.prompt}`;
   };
 }

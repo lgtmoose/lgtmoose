@@ -85,7 +85,13 @@ describe("a reply in a routine's thread starts with its prompt (NIC-1960)", () =
     );
   });
 
-  it("gives nothing for other text, a deleted routine, or a routine in another channel", async () => {
+  it("gives nothing for other text, a deleted or paused routine, or a routine in another channel", async () => {
+    expect(
+      await start({ ...routine, pausedAt: new Date(), pausedReason: "x" })(
+        routineHeaderText(routine),
+        reply,
+      ),
+    ).toBeUndefined();
     expect(await start(routine)("Morning digest", reply)).toBeUndefined();
     expect(await start(undefined)(routineHeaderText(routine), reply)).toBeUndefined();
     expect(
