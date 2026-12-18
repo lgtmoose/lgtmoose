@@ -254,7 +254,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
         `select count(*) as due,
            extract(epoch from now() - min(enqueued_at))::float8 as oldest_seconds
          from coworker_turn_jobs
-         where state = 'queued' and kind = 'turn' and run_after <= now()`,
+         where state = 'queued' and kind <> 'stop' and run_after <= now()`,
       );
       const row = rows[0];
       return { due: Number(row?.due ?? 0), oldestSeconds: Math.max(0, row?.oldest_seconds ?? 0) };
@@ -270,7 +270,7 @@ export function createTurnQueue(pool: pg.Pool, options: QueueOptions) {
       const { rows } = await pool.query<{ startable: string }>(
         `select count(*) as startable
          from coworker_turn_jobs
-         where kind = 'turn'
+         where kind <> 'stop'
            and ((state = 'queued' and run_after <= now())
              or (state = 'running' and lease_until <= now()))`,
       );

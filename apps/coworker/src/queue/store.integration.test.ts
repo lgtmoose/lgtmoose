@@ -232,6 +232,19 @@ describe.skipIf(adminUrl === undefined)("the turn queue on Postgres", () => {
     expect(await queue.startable()).toBe(1);
   });
 
+  it("counts, starts and shows a routine's run as it does a turn (NIC-1959)", async () => {
+    const run = {
+      ...turn("h1", 1, { threadId: "h1" }),
+      kind: "routine",
+      routineId: "7",
+    } as TurnJob;
+    await queue.enqueue(run, "routine:7:1");
+    expect(await queue.startable()).toBe(1);
+    expect((await queue.depth()).due).toBe(1);
+    const { started } = await queue.schedule();
+    expect(started.map((s) => s.job)).toEqual([run]);
+  });
+
   it("serializes schedulers: one waits while another holds the schedule lock", async () => {
     const holder = await pool.connect();
     try {

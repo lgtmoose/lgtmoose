@@ -269,13 +269,13 @@ export async function readLiveRows(pool: pg.Pool, since: Date): Promise<LiveRows
   // turn that finishes between them is in both, and kept once, rather than in neither.
   const openJobs = await pool.query<JobDbRow>(
     `select ${JOB_COLUMNS} from coworker_turn_jobs
-       where kind = 'turn' and state in ('queued', 'running', 'interrupted')
+       where kind <> 'stop' and state in ('queued', 'running', 'interrupted')
        order by id asc limit $1`,
     [LIVE_TURN_LIMIT],
   );
   const sinceJobs = await pool.query<JobDbRow>(
     `select ${JOB_COLUMNS} from coworker_turn_jobs
-       where kind = 'turn' and enqueued_at >= $1
+       where kind <> 'stop' and enqueued_at >= $1
          and state not in ('queued', 'running', 'interrupted')
        order by id desc limit $2`,
     [since, LIVE_TURN_LIMIT],

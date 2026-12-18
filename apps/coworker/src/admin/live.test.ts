@@ -425,12 +425,12 @@ describe("readLiveRows's turn reads (NIC-1886)", () => {
     const [open, rest] = jobReads.map((q) => ({ ...q, text: squash(q.text) }));
     // Matches `coworker_turn_jobs_open` exactly, with no `or` that would stop Postgres using it.
     expect(open!.text).toContain(
-      "where kind = 'turn' and state in ('queued', 'running', 'interrupted') order by id asc",
+      "where kind <> 'stop' and state in ('queued', 'running', 'interrupted') order by id asc",
     );
     expect(open!.text).not.toMatch(/\bor\b/);
     expect(open!.values).toEqual([LIVE_TURN_LIMIT]);
     expect(rest!.text).toContain(
-      "where kind = 'turn' and enqueued_at >= $1 and state not in ('queued', 'running', 'interrupted') order by id desc",
+      "where kind <> 'stop' and enqueued_at >= $1 and state not in ('queued', 'running', 'interrupted') order by id desc",
     );
     expect(rest!.values).toEqual([since, LIVE_TURN_LIMIT]);
     // Neither read takes the job as a whole: only its ids, states and times.
