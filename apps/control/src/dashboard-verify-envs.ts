@@ -244,7 +244,10 @@ async function listEnvironments(
   });
 }
 
-/** Records a change and logs it; the change is made, so a failed record is a 500 that says so. */
+/**
+ * Records a change and logs it. The change is made, so a failed record is a 500 that says so, with
+ * `changed: true` for the dashboard to tell it from a change that failed (NIC-1923).
+ */
 async function recorded(
   deps: DashboardDeps,
   verify: VerifyEnvironmentsDeps,
@@ -266,6 +269,7 @@ async function recorded(
     });
     return json(500, {
       error: `${event.repo}'s ${event.environment} was changed, but the change couldn't be recorded`,
+      changed: true,
     });
   }
   deps.log("dashboard verify environment changed", {
