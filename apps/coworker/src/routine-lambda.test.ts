@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { SlackApiError } from "./chat/slack/index.js";
 import { createRoutineHandler, type RoutineDeps } from "./routine-lambda.js";
+import { RUN_BUDGET_MS } from "./routines/index.js";
 
 const now = new Date("2027-01-04T08:00:20.000Z");
 
@@ -35,6 +36,8 @@ function deps(
     channelRow?: boolean;
     storedOff?: boolean;
     slack?: Record<string, unknown>;
+    /** Header posts Slack rate-limits before one goes through. */
+    rateLimited?: number;
   } = {},
 ) {
   const queries: string[] = [];
@@ -42,10 +45,15 @@ function deps(
   const reads: string[] = [];
   let wakes = 0;
   let ended = false;
+  let claimed = false;
+  let limited = options.rateLimited ?? 0;
   const query = async (text: string) => {
     queries.push(text.replace(/\s+/g, " ").trim());
     if (text.includes("from coworker_routines")) {
-      return { rows: options.due === false ? [] : [routineRow], rowCount: 1 };
+      // The routine is claimed once; the pass's next claim finds nothing due.
+      if (options.due === false || claimed) return { rows: [], rowCount: 0 };
+      claimed = true;
+      return { rows: [routineRow], rowCount: 1 };
     }
     if (text.includes("coworker_pauses")) {
       return { rows: options.paused ? [{ paused_by: "U-admin", paused_at: now }] : [] };
@@ -79,6 +87,10 @@ function deps(
       async <T>(method: string, body: Record<string, unknown>) => {
         posts.push({ token, method, body });
         if (method === "conversations.info") return { ok: true, channel: options.slack ?? {} } as T;
+        if (limited > 0) {
+          limited -= 1;
+          throw new SlackApiError(method, "ratelimited", 0);
+        }
         return { ok: true, ts: "900.1" } as T;
       },
     wake: async () => {
@@ -115,6 +127,30 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     expect(d.queries.some((q) => q.startsWith("insert into coworker_turn_jobs"))).toBe(true);
     expect(d.wakes()).toBe(1);
     expect(d.ended()).toBe(true);
+  });
+
+  it("claims nothing when the Lambda has less than a run's time left (NIC-1966)", async () => {
+    const d = deps();
+    const context = { getRemainingTimeInMillis: () => RUN_BUDGET_MS - 1 };
+    expect(await createRoutineHandler(d.deps)(undefined, context)).toEqual({
+      started: 0,
+      skipped: 0,
+      failed: 0,
+      paused: 0,
+    });
+    expect(d.queries.some((q) => q.includes("from coworker_routines"))).toBe(false);
+    expect(d.posts).toEqual([]);
+  });
+
+  it("posts a header Slack rate-limits once more, after Slack's wait (NIC-1966)", async () => {
+    const d = deps({ rateLimited: 1 });
+    expect(await createRoutineHandler(d.deps)()).toEqual({
+      started: 1,
+      skipped: 0,
+      failed: 0,
+      paused: 0,
+    });
+    expect(d.posts.filter((post) => post.method === "chat.postMessage")).toHaveLength(2);
   });
 
   it("wakes no one when nothing is due", async () => {

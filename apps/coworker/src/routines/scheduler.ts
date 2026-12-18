@@ -5,6 +5,18 @@ import { CHANNEL_GONE_REASON, type DueRoutine, type Routine, type RoutineStore }
 /** The most routines one pass starts; the rest are due still and start on the next pass. */
 export const MAX_DUE_PER_PASS = 50;
 
+/**
+ * The time a pass keeps to start one more routine (NIC-1966): a channel lookup and two tries at
+ * the header, each up to the Slack client's 10-second timeout, the wait between them
+ * (`MAX_RETRY_WAIT_MS`), the queue and the wake-up. A
+ * pass with less than this left claims no more, so a routine it claims is started or logged
+ * before the pass is cut off. The rest stay due and start on the next pass, late.
+ */
+export const RUN_BUDGET_MS = 40_000;
+
+/** The longest a pass waits to post a header again after Slack rate-limits it (NIC-1966). */
+export const MAX_RETRY_WAIT_MS = 5_000;
+
 export interface SchedulerDeps {
   readonly store: Pick<RoutineStore, "claimDue" | "pause">;
   /** Whether the kill switch is on (`PauseSwitch.state`, NIC-1661). */
@@ -27,6 +39,14 @@ export interface SchedulerDeps {
    * at every due time.
    */
   readonly channelGone: (error: unknown) => boolean;
+  /**
+   * How long Slack asked to wait, in milliseconds, when an error says a post was rate-limited
+   * (NIC-1966); undefined for any other error.
+   */
+  readonly retryAfterMs: (error: unknown) => number | undefined;
+  /** Milliseconds left before the pass is cut off, as a Lambda's remaining time. */
+  readonly timeLeft: () => number;
+  readonly sleep: (ms: number) => Promise<void>;
 }
 
 export interface SchedulerResult {
@@ -59,7 +79,11 @@ export function nextRunOf(routine: Routine, now: Date): Date | undefined {
  *   answers in the header's thread, as the routine's creator. The job is deduped on the routine
  *   and the time it was due.
  *
- * A run that fails to post or queue is logged and not retried: the routine's next run is on time.
+ * It claims one routine at a time, and only while at least `RUN_BUDGET_MS` is left (NIC-1966); the
+ * routines it leaves are due still and start on the next pass. A header post that Slack
+ * rate-limits is tried once more after Slack's wait, when that is at most `MAX_RETRY_WAIT_MS`.
+ * Any other run that fails to post or queue is logged and not retried: the routine's next run is
+ * on time.
  * One whose channel Slack says the bot can never post in (`channelGone`) pauses its routine
  * instead (NIC-1962).
  * Once anything is queued, it wakes a worker; a wake-up that can't be sent throws. The kill switch
@@ -71,21 +95,32 @@ export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerRe
   // Read before the claim, so a failed read claims nothing and every due run waits for the next
   // pass.
   const paused = await deps.paused();
-  const due = await deps.store.claimDue(now, MAX_DUE_PER_PASS, (routine) =>
-    nextRunOf(routine, now),
-  );
-  if (due.length === 0) return { started: 0, skipped: 0, failed: 0, paused: 0 };
+  const next = (routine: Routine) => nextRunOf(routine, now);
   if (paused) {
-    console.log("coworker: skipped the routines due while paused", {
-      routines: due.map((routine) => routine.id),
-    });
+    // Nothing is posted, so the pass claims every due run at once.
+    const due = await deps.store.claimDue(now, MAX_DUE_PER_PASS, next);
+    if (due.length > 0) {
+      console.log("coworker: skipped the routines due while paused", {
+        routines: due.map((routine) => routine.id),
+      });
+    }
     return { started: 0, skipped: due.length, failed: 0, paused: 0 };
   }
   let started = 0;
   let skipped = 0;
   let failed = 0;
   let pausedRoutines = 0;
-  for (const routine of due) {
+  // One claim at a time, each only while the pass has time to start it (NIC-1966), so a slow
+  // Slack never leaves a claimed run unstarted and unlogged when the pass is cut off.
+  for (let claimed = 0; claimed < MAX_DUE_PER_PASS; claimed += 1) {
+    if (deps.timeLeft() < RUN_BUDGET_MS) {
+      console.log("coworker: left the routines still due for the next pass: out of time", {
+        claimed,
+      });
+      break;
+    }
+    const [routine] = await deps.store.claimDue(now, 1, next);
+    if (routine === undefined) break;
     try {
       if (!(await startOne(deps, routine, now))) {
         skipped += 1;
@@ -131,7 +166,7 @@ async function pauseGone(deps: SchedulerDeps, routine: DueRoutine): Promise<bool
 async function startOne(deps: SchedulerDeps, routine: DueRoutine, now: Date): Promise<boolean> {
   const direct = routine.channelId.startsWith("D");
   if (!direct && !(await deps.channelOn(routine.channelId))) return false;
-  const header = await deps.postHeader(routine.channelId, routineHeaderText(routine));
+  const header = await postHeader(deps, routine.channelId, routineHeaderText(routine));
   const job: TurnJob = {
     version: 1,
     kind: "routine",
@@ -146,4 +181,19 @@ async function startOne(deps: SchedulerDeps, routine: DueRoutine, now: Date): Pr
   };
   await deps.enqueue(job, `routine:${String(routine.id)}:${routine.dueAt.toISOString()}`);
   return true;
+}
+
+/**
+ * Posts a routine's header, and once more if Slack rate-limits the post and asks to wait no longer
+ * than `MAX_RETRY_WAIT_MS` (NIC-1966), as when several routines in one channel are due together.
+ */
+async function postHeader(deps: SchedulerDeps, channelId: string, text: string): Promise<string> {
+  try {
+    return await deps.postHeader(channelId, text);
+  } catch (error) {
+    const wait = deps.retryAfterMs(error);
+    if (wait === undefined || wait > MAX_RETRY_WAIT_MS) throw error;
+    await deps.sleep(wait);
+    return deps.postHeader(channelId, text);
+  }
 }

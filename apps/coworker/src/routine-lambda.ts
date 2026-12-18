@@ -19,6 +19,14 @@ import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
  */
 const CHANNEL_GONE_CODES = new Set(["channel_not_found", "not_in_channel", "is_archived"]);
 
+/** The part of the Lambda context the scheduler reads. */
+interface LambdaContext {
+  getRemainingTimeInMillis(): number;
+}
+
+/** A local pass's time: the minute until the worker loop runs the next one. */
+const LOCAL_PASS_MS = 60_000;
+
 /** The part of the chat secret the scheduler reads: the bot token it posts headers with. */
 const RoutineSecretSchema = z.object({ slack: z.object({ botToken: z.string().min(1) }) });
 
@@ -39,7 +47,10 @@ export interface RoutineDeps extends DeployedDeps {
  * function's error alarm fires. Each run opens and closes its own pool.
  */
 export function createRoutineHandler(deps: RoutineDeps) {
-  return async (): Promise<SchedulerResult> => {
+  return async (_event?: unknown, context?: LambdaContext): Promise<SchedulerResult> => {
+    // Under Compose there is no Lambda context: a pass gets the minute until the next one.
+    const deadline =
+      Date.now() + (context === undefined ? LOCAL_PASS_MS : context.getRemainingTimeInMillis());
     const env = deps.env;
     const databaseArn = env.COWORKER_DATABASE_SECRET_ARN;
     const database = env.COWORKER_DATABASE_NAME;
@@ -85,6 +96,12 @@ export function createRoutineHandler(deps: RoutineDeps) {
         now: () => deps.now(),
         channelGone: (error) =>
           error instanceof SlackApiError && CHANNEL_GONE_CODES.has(error.code),
+        retryAfterMs: (error) =>
+          error instanceof SlackApiError && error.code === "ratelimited"
+            ? (error.retryAfter ?? 1) * 1000
+            : undefined,
+        timeLeft: () => deadline - Date.now(),
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       });
       if (result.started + result.skipped + result.failed > 0) {
         console.log("coworker: ran the routine scheduler", result);

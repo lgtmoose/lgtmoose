@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import type { TurnJob } from "../contracts/index.js";
-import { nextRunOf, routineHeaderText, startDueRoutines, type SchedulerDeps } from "./scheduler.js";
+import {
+  MAX_RETRY_WAIT_MS,
+  nextRunOf,
+  routineHeaderText,
+  RUN_BUDGET_MS,
+  startDueRoutines,
+  type SchedulerDeps,
+} from "./scheduler.js";
 import { CHANNEL_GONE_REASON, type DueRoutine, type Routine } from "./store.js";
 
 const now = new Date("2027-01-04T08:00:20.000Z");
@@ -29,10 +36,16 @@ function deps(
     failPost?: boolean | "gone";
     failWake?: boolean;
     failPause?: boolean;
+    /** Posts Slack rate-limits before one goes through, and the wait it asks for. */
+    rateLimited?: { times: number; waitMs: number };
+    /** Milliseconds left on each call to `timeLeft`, in order; then the last one. */
+    timeLeft?: number[];
   } = {},
 ) {
   const log: string[] = [];
   const jobs: { job: TurnJob; eventId: string }[] = [];
+  const left = [...(options.timeLeft ?? [60_000])];
+  let limited = options.rateLimited?.times ?? 0;
   let posts = 0;
   const value: SchedulerDeps = {
     store: {
@@ -40,7 +53,7 @@ function deps(
         log.push(
           `claim ${at.toISOString()} ${String(limit)} next ${String(next(routines[0] ?? due(0))?.toISOString())}`,
         );
-        return routines;
+        return routines.splice(0, limit);
       },
       pause: async (id, reason) => {
         if (options.failPause) throw new Error("connection terminated");
@@ -57,6 +70,11 @@ function deps(
     postHeader: async (channelId, text) => {
       if (options.failPost === "gone") throw new Error("channel_not_found");
       if (options.failPost) throw new Error("Slack is down");
+      if (limited > 0) {
+        limited -= 1;
+        log.push(`ratelimited ${channelId}`);
+        throw new Error("ratelimited");
+      }
       posts += 1;
       log.push(`post ${channelId} ${text}`);
       return `900.${String(posts)}`;
@@ -69,6 +87,14 @@ function deps(
       log.push("wake");
     },
     now: () => now,
+    retryAfterMs: (error) =>
+      error instanceof Error && error.message === "ratelimited"
+        ? options.rateLimited?.waitMs
+        : undefined,
+    timeLeft: () => (left.length > 1 ? (left.shift() ?? 0) : (left[0] ?? 0)),
+    sleep: async (ms) => {
+      log.push(`sleep ${String(ms)}`);
+    },
   };
   return { deps: value, log, jobs };
 }
@@ -77,10 +103,13 @@ describe("the routine scheduler (NIC-1961)", () => {
   it("posts each due routine's header, queues its run in that thread as its creator, and wakes a worker", async () => {
     const { deps: d, log, jobs } = deps([due(7), due(8, { channelId: "D-dm", createdBy: "U-b" })]);
     expect(await startDueRoutines(d)).toEqual({ started: 2, skipped: 0, failed: 0, paused: 0 });
+    const claim = "claim 2027-01-04T08:00:20.000Z 1 next";
     expect(log).toEqual([
-      "claim 2027-01-04T08:00:20.000Z 50 next 2027-01-05T08:00:00.000Z",
+      `${claim} 2027-01-05T08:00:00.000Z`,
       `post C-on ${routineHeaderText(due(7))}`,
+      `${claim} 2027-01-05T08:00:00.000Z`,
       `post D-dm ${routineHeaderText(due(8))}`,
+      `${claim} 2027-01-05T08:00:00.000Z`,
       "wake",
     ]);
     expect(jobs).toEqual([
@@ -115,6 +144,8 @@ describe("the routine scheduler (NIC-1961)", () => {
       paused: 0,
     });
     expect(paused.jobs).toEqual([]);
+    // Nothing is posted while paused, so every due run is claimed at once.
+    expect(paused.log[0]).toBe("claim 2027-01-04T08:00:20.000Z 50 next 2027-01-05T08:00:00.000Z");
     const off = deps([due(7, { channelId: "C-off" })]);
     expect(await startDueRoutines(off.deps)).toEqual({
       started: 0,
@@ -165,5 +196,54 @@ describe("the routine scheduler (NIC-1961)", () => {
     const { deps: d, log } = deps([due(7)], { failPost: true });
     expect(await startDueRoutines(d)).toEqual({ started: 0, skipped: 0, failed: 1, paused: 0 });
     expect(log.some((line) => line.startsWith("pause"))).toBe(false);
+  });
+
+  it("claims no more routines once less than a run's time is left, leaving them due (NIC-1966)", async () => {
+    const routines = [due(7), due(8), due(9)];
+    const { deps: d, log } = deps(routines, {
+      timeLeft: [RUN_BUDGET_MS + 20_000, RUN_BUDGET_MS, RUN_BUDGET_MS - 1],
+    });
+    expect(await startDueRoutines(d)).toEqual({ started: 2, skipped: 0, failed: 0, paused: 0 });
+    expect(log.filter((line) => line.startsWith("claim"))).toHaveLength(2);
+    expect(routines.map((routine) => routine.id)).toEqual([9]);
+    expect(log.at(-1)).toBe("wake");
+  });
+
+  it("claims nothing when the pass starts with less than a run's time", async () => {
+    const routines = [due(7)];
+    const { deps: d, log } = deps(routines, { timeLeft: [RUN_BUDGET_MS - 1] });
+    expect(await startDueRoutines(d)).toEqual({ started: 0, skipped: 0, failed: 0, paused: 0 });
+    expect(log).toEqual([]);
+    expect(routines).toHaveLength(1);
+  });
+
+  it("posts a rate-limited header once more after Slack's wait (NIC-1966)", async () => {
+    const { deps: d, log, jobs } = deps([due(7)], { rateLimited: { times: 1, waitMs: 1000 } });
+    expect(await startDueRoutines(d)).toEqual({ started: 1, skipped: 0, failed: 0, paused: 0 });
+    expect(log.filter((line) => !line.startsWith("claim"))).toEqual([
+      "ratelimited C-on",
+      "sleep 1000",
+      `post C-on ${routineHeaderText(due(7))}`,
+      "wake",
+    ]);
+    expect(jobs).toHaveLength(1);
+  });
+
+  it("fails a run Slack rate-limits twice, or asks to wait longer than a pass can", async () => {
+    const twice = deps([due(7)], { rateLimited: { times: 2, waitMs: 1000 } });
+    expect(await startDueRoutines(twice.deps)).toEqual({
+      started: 0,
+      skipped: 0,
+      failed: 1,
+      paused: 0,
+    });
+    const long = deps([due(7)], { rateLimited: { times: 1, waitMs: MAX_RETRY_WAIT_MS + 1 } });
+    expect(await startDueRoutines(long.deps)).toEqual({
+      started: 0,
+      skipped: 0,
+      failed: 1,
+      paused: 0,
+    });
+    expect(long.log).not.toContain(`sleep ${String(MAX_RETRY_WAIT_MS + 1)}`);
   });
 });
