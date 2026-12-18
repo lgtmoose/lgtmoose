@@ -32,6 +32,13 @@ describe("changesetManualSteps", () => {
       "## manual steps",
       "#### Manual Steps:",
       "# Manual-step",
+      "  #### Manual steps",
+      "Manual steps:",
+      "Manual Steps:",
+      "**Manual steps**",
+      "**Manual steps:**",
+      "#### Manual upgrade steps",
+      "#### Manual steps required",
     ]) {
       assert.throws(
         () => changesetManualSteps(`\nAdds a thing.\n\n${heading}\n\nDo it.\n`, true),
@@ -111,7 +118,43 @@ describe("changelogManualSteps", () => {
     );
   });
 
-  it("doesn't take a heading outside an entry", () => {
-    assert.deepEqual(changelogManualSteps("#### Manual steps\n\n  Do it.\n"), []);
+  it("reads a changelog with CRLF line endings", () => {
+    assert.deepEqual(changelogManualSteps(SECTION.replaceAll("\n", "\r\n")), [
+      {
+        summary: "The App reads issues.",
+        text: "Give the App **Issues: Read**:\n\n- Open its settings.\n- Save.",
+      },
+      { summary: "Runs the migration.", text: "```sql\nSELECT 1;\n```" },
+    ]);
+  });
+
+  it("refuses a heading it can't read as an entry's steps", () => {
+    for (const section of [
+      "#### Manual steps\n\n  Do it.\n",
+      "- abcdef1: Fixes it.\n\n    #### Manual steps\n\n    Do it.\n",
+      "* abcdef1: Fixes it.\n\n  #### Manual steps\n\n  Do it.\n",
+      "1. abcdef1: Fixes it.\n\n   #### Manual steps\n\n   Do it.\n",
+      "- abcdef1: Fixes it.\n\n  #### Manual Steps\n\n  Do it.\n",
+      "- abcdef1: Fixes it.\n\n  **Manual steps:**\n\n  Do it.\n",
+      "- abcdef1: Fixes it.\n\n  #### Manual steps\n\n  One.\n\n  #### Manual steps\n\n  Two.\n",
+    ]) {
+      assert.throws(
+        () => changelogManualSteps(section),
+        /look like a manual steps heading/,
+        section,
+      );
+    }
+  });
+
+  it("refuses an entry with empty manual steps", () => {
+    assert.throws(
+      () =>
+        changelogManualSteps("- abcdef1: Fixes it.\n\n  #### Manual steps\n\n- 1234567: Next.\n"),
+      /"Fixes it\." has empty manual steps/,
+    );
+  });
+
+  it("leaves prose that mentions manual steps alone", () => {
+    assert.deepEqual(changelogManualSteps("- abcdef1: No manual steps are needed for this.\n"), []);
   });
 });

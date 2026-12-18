@@ -72,8 +72,11 @@ Reviews read linked issues.
 Give the GitHub App **Issues: Read** (App settings → Permissions) before you deploy.
 ```
 
-The changeset check refuses a heading written another way (`### Manual steps`, say), a second
-one, an empty section, one before the summary, and one in an empty changeset.
+The changeset check refuses a heading written another way (`### Manual steps`, `Manual steps:`,
+`**Manual steps**` or `#### Manual upgrade steps`, say), a second one, an empty section, one
+before the summary, and one in an empty changeset. The release tooling fails, rather than read a
+release as having no manual steps, when a line in the version's changelog section looks like a
+manual steps heading but isn't one inside an entry, or when an entry's steps are empty.
 `changeset version` copies the whole changeset into the version's changelog entry, so the
 section is there too, indented under the entry. The release tooling
 (`tools/release/manual-steps.mjs`) reads it back from that version's section: the notes start
@@ -113,6 +116,9 @@ reading its notes:
 - `manualSteps` is true when any change in the release needs a step by hand. Each entry of
   `steps` is one change's: `summary` is its changelog line, and `text` is its Manual steps
   section, as Markdown. Without manual steps, `steps` is empty.
+- `manualSteps` and `steps` cover only this version's changelog section, not the releases before
+  it. A tool updating a deployment across several versions reads the manifest of each release in
+  between and does all their steps.
 
 `tools/release/release-manifest.mjs` writes it.
 

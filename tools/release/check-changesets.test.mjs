@@ -120,7 +120,10 @@ describe("check", () => {
       problems[0],
       /^\.changeset\/empty\.md has an empty "#### Manual steps" section\.$/,
     );
-    assert.match(problems[1], /^\.changeset\/odd\.md has "## Manual steps"/);
+    assert.match(
+      problems[1],
+      /^\.changeset\/odd\.md has "## Manual steps": write the heading as "#### Manual steps", with no indent\.$/,
+    );
   });
 
   it("fails manual steps in an empty changeset", () => {
