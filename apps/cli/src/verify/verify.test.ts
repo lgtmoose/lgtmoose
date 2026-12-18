@@ -21,9 +21,11 @@ import {
   awsVerifyEnvStore,
   awsVerifySecretStore,
   awsVerifySettingStore,
+  putVerifyEnvironment,
   secretsDirVerifyEnvStore,
   secretsDirVerifySecretStore,
   settingsDirVerifySettingStore,
+  verifyEnvStoreOf,
   verifySecretStoreOf,
   verifySettingStoreOf,
   type VerifyEnvStore,
@@ -86,7 +88,7 @@ const CONFIG = {
 /** A store that keeps what it's given in memory. */
 function memoryStore() {
   const stored = new Map<string, Record<string, string>>();
-  const store: VerifyEnvStore = {
+  const store = verifyEnvStoreOf({
     where: (repo, env) => `lgtmoose/verify/${repo}/${env} (us-east-1)`,
     async put(repo, env, variables) {
       const key = `${repo}/${env}`;
@@ -115,7 +117,7 @@ function memoryStore() {
     async remove(repo, env) {
       return stored.delete(`${repo}/${env}`) ? { status: "removed" } : { status: "missing" };
     },
-  };
+  });
   return { store, stored };
 }
 
@@ -779,6 +781,18 @@ describe("the docker compose store", () => {
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
   });
+  /** Saves an environment in `secrets` as `env set` does, through `putVerifyEnvironment`. */
+  const save = (secrets: string, environment: string, variables: Record<string, string>) =>
+    putVerifyEnvironment(
+      {
+        environments: secretsDirVerifyEnvStore(secrets),
+        settings: settingsDirVerifySettingStore(join(dir, "settings")),
+        secrets: secretsDirVerifySecretStore(secrets),
+      },
+      "acme/web",
+      environment,
+      variables,
+    );
 
   it("treats only a missing file as missing: other errors fail", async () => {
     // A file where the directory should be: stat says ENOTDIR, not ENOENT.
@@ -796,7 +810,7 @@ describe("the docker compose store", () => {
   it("names a file an interrupted set left, never its values, and cleans up after a failed write", async () => {
     const secrets = join(dir, "verify");
     const store = secretsDirVerifyEnvStore(secrets);
-    await store.put("acme/web", "staging", { A: "1" });
+    await save(secrets, "staging", { A: "1" });
     const left = join(
       secrets,
       "lgtmoose__verify__acme__web__qa.0f8fad5b-d9cb-469f-a165-70867728950e.tmp",
@@ -816,15 +830,15 @@ describe("the docker compose store", () => {
     // A write that fails removes its own temporary file: here the target is a directory.
     const target = join(secrets, "lgtmoose__verify__acme__web__dev");
     await mkdir(join(target, "inside"), { recursive: true });
-    await expect(store.put("acme/web", "dev", { A: SECRETS[1] ?? "" })).rejects.toThrow();
+    await expect(save(secrets, "dev", { A: SECRETS[1] ?? "" })).rejects.toThrow();
     expect((await readdir(secrets)).filter((name) => name.includes("__dev."))).toEqual([]);
   });
 
   it("skips a file removed after it was read, and lists the others", async () => {
     const secrets = join(dir, "verify");
     const store = secretsDirVerifyEnvStore(secrets);
-    await store.put("acme/web", "qa", { A: SECRETS[0] ?? "" });
-    await store.put("acme/web", "staging", { B: "1" });
+    await save(secrets, "qa", { A: SECRETS[0] ?? "" });
+    await save(secrets, "staging", { B: "1" });
     const gone = join(secrets, "lgtmoose__verify__acme__web__qa");
     afterRead.hook = async (path) => {
       if (path === gone) await rm(gone);
@@ -841,7 +855,7 @@ describe("the docker compose store", () => {
 
   it("skips a file it can't read with a warning naming it, and lists the others", async () => {
     const secrets = join(dir, "verify");
-    await secretsDirVerifyEnvStore(secrets).put("acme/web", "staging", { A: "1" });
+    await save(secrets, "staging", { A: "1" });
     const broken = join(secrets, "lgtmoose__verify__acme__web__broken");
     await writeFile(broken, `{"A": "${SECRETS[0]}"`);
     await writeFile(join(secrets, "lgtmoose__verify__acme__web__wrong"), `{"A": 1}`);

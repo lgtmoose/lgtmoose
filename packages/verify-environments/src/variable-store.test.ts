@@ -15,7 +15,7 @@ import {
   PutParameterCommand,
 } from "@aws-sdk/client-ssm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { secretsDirVerifyEnvStore, type VerifySecretsSender } from "./env-store.js";
+import { putEnvironment, secretsDirVerifyEnvStore, type VerifySecretsSender } from "./env-store.js";
 import {
   awsVerifySecretStore,
   awsVerifySettingStore,
@@ -402,7 +402,7 @@ describe("the docker compose stores", () => {
     const secrets = join(dir, "secrets", "verify");
     const store = secretsDirVerifySecretStore(secrets);
     const environments = secretsDirVerifyEnvStore(secrets);
-    await environments.put("acme/web", "qa", { A: "1" });
+    await environments[putEnvironment]("acme/web", "qa", { A: "1" });
     expect(await store[putVariable]("acme/web", "qa", "DB_PASSWORD", SECRET)).toEqual({
       outcome: "created",
     });

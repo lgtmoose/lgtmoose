@@ -63,11 +63,21 @@ export type VerifyRemoveResult =
   | { status: "already-scheduled" }
   | { status: "missing" };
 
+/**
+ * The key of the environment store's put (NIC-1965). The package doesn't export it, so code
+ * outside the package saves a whole environment only through `putVerifyEnvironment`, which runs
+ * every refusal first.
+ */
+export const putEnvironment: unique symbol = Symbol("putEnvironment");
+
 export interface VerifyEnvStore {
   /** Where an environment lives, for messages: a secret's name and region, or a file. */
   where(repo: string, environment: string): string;
-  /** Creates or replaces one environment's variables. */
-  put(
+  /**
+   * Creates or replaces one environment's variables, unchecked: `putVerifyEnvironment` checks
+   * them first.
+   */
+  [putEnvironment](
     repo: string,
     environment: string,
     variables: Readonly<Record<string, string>>,
@@ -284,7 +294,7 @@ export function awsVerifyEnvStore(
   return {
     where: (repo, environment) =>
       `${SECRET_NAMES.verifyEnvironment(repo, environment)} (${region})`,
-    async put(repo, environment, variables) {
+    async [putEnvironment](repo, environment, variables) {
       const name = SECRET_NAMES.verifyEnvironment(repo, environment);
       return storeSecret(client, region, hint, {
         name,
@@ -410,7 +420,7 @@ export function secretsDirVerifyEnvStore(dir: string): VerifyEnvStore {
   };
   return {
     where: (repo, environment) => fileOf(repo, environment),
-    async put(repo, environment, variables) {
+    async [putEnvironment](repo, environment, variables) {
       const file = fileOf(repo, environment);
       await mkdir(dir, { recursive: true, mode: 0o700 });
       // mkdir's mode applies only to a directory it makes: hold one that was there to 0700 too.
@@ -496,4 +506,17 @@ export function secretsDirVerifyEnvStore(dir: string): VerifyEnvStore {
       return existed ? { status: "removed" } : { status: "missing" };
     },
   };
+}
+
+/** An environment store's parts, `put` included. */
+export type VerifyEnvStoreParts = Omit<VerifyEnvStore, typeof putEnvironment> & {
+  put: VerifyEnvStore[typeof putEnvironment];
+};
+
+/**
+ * An environment store from its parts, for a test's fake: the store writes only through the `put`
+ * given here, which `putVerifyEnvironment` calls after its checks.
+ */
+export function verifyEnvStoreOf({ put, ...rest }: VerifyEnvStoreParts): VerifyEnvStore {
+  return { ...rest, [putEnvironment]: put };
 }

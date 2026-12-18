@@ -4,7 +4,7 @@ import {
   VERIFY_SETTING_MAX_BYTES,
   VERIFY_VARIABLE_NAME,
 } from "@lgtmoose/config";
-import type { StoredVerifyEnvironment, VerifyEnvStore } from "./env-store.js";
+import { putEnvironment, type StoredVerifyEnvironment, type VerifyEnvStore } from "./env-store.js";
 import { putVariable, type VerifySecretStore, type VerifySettingStore } from "./variable-store.js";
 import { checkVerifyVariables } from "./variables.js";
 
@@ -180,5 +180,5 @@ export async function putVerifyEnvironment(
   if (names.length + settings.length + secrets.length > VERIFY_ENVIRONMENT_LIMITS.variables) {
     return { refused: TOO_MANY };
   }
-  return stores.environments.put(repo, environment, variables);
+  return stores.environments[putEnvironment](repo, environment, variables);
 }

@@ -15,9 +15,11 @@ export {
   loginNamesOf,
   secretsDirVerifyEnvStore,
   verifyEnvironmentTags,
+  verifyEnvStoreOf,
   type AwsVerifyEnvStoreOptions,
   type StoredVerifyEnvironment,
   type VerifyEnvStore,
+  type VerifyEnvStoreParts,
   type VerifyRemoveResult,
   type VerifySecretsSender,
 } from "./env-store.js";
