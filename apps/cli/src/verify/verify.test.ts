@@ -472,13 +472,13 @@ describe("lgtmoose verify env set", () => {
     h.settings.set("acme/web/qa/TOKEN", "public");
     const setting = await verify(h, "env", "set", "acme/web", "qa", "--from-file", ".env", "-y");
     expect(setting.stderr).toBe(
-      "verify env set failed: That name is already a setting in this environment: remove it there first. Nothing stored.\n",
+      "verify env set failed: TOKEN is already a setting in this environment: remove it there first. Nothing stored.\n",
     );
     h.settings.clear();
     h.secrets.set("acme/web/qa/OTHER", SECRETS[0] ?? "");
     const secret = await verify(h, "env", "set", "acme/web", "qa", "--from-file", ".env", "-y");
     expect(secret.stderr).toBe(
-      "verify env set failed: That name is already a secret in this environment: remove it there first. Nothing stored.\n",
+      "verify env set failed: OTHER is already a secret in this environment: remove it there first. Nothing stored.\n",
     );
     expect(h.stored.size).toBe(0);
     // Another environment's variables don't count, and the own secret's old names are replaced.
@@ -496,7 +496,7 @@ describe("lgtmoose verify env set", () => {
     h.settings.set("acme/web/qa/S98", "1");
     const over = await verify(h, "env", "set", "acme/web", "qa", "--from-file", ".env", "-y");
     expect(over.stderr).toBe(
-      "verify env set failed: An environment holds at most 100 variables. Nothing stored.\n",
+      "verify env set failed: An environment holds at most 100 variables, counting its own secret's, its settings and its secret variables. Nothing stored.\n",
     );
   });
 

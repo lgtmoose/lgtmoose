@@ -109,7 +109,8 @@ describe("putVerifyVariable and listVerifyEnvironments", () => {
       outcome: "created",
     });
     expect(await putVerifyVariable(stores, "secret", "acme/web", "qa", "U", "x")).toEqual({
-      refused: "An environment holds at most 100 variables.",
+      refused:
+        "An environment holds at most 100 variables, counting its own secret's, its settings and its secret variables.",
     });
     // Replacing one is still allowed at the limit.
     expect(await putVerifyVariable(stores, "setting", "acme/web", "qa", "S", "y")).toEqual({
@@ -119,21 +120,23 @@ describe("putVerifyVariable and listVerifyEnvironments", () => {
 
   it("saves a whole environment only when no name is a setting or secret variable", async () => {
     await putVerifyVariable(stores, "setting", "acme/web", "qa", "API_URL", "u");
+    await putVerifyVariable(stores, "setting", "acme/web", "qa", "ABC", "u");
     await putVerifyVariable(stores, "secret", "acme/web", "qa", "TOKEN", SECRET);
     const refusals = [
       await putVerifyEnvironment(stores, "acme/web", "qa", { A: "1", API_URL: SECRET }),
       await putVerifyEnvironment(stores, "acme/web", "qa", { TOKEN: SECRET }),
+      await putVerifyEnvironment(stores, "acme/web", "qa", { API_URL: "1", ABC: "2", TOKEN: "3" }),
     ];
     expect(refusals).toEqual([
+      { refused: "API_URL is already a setting in this environment: remove it there first." },
+      { refused: "TOKEN is already a secret in this environment: remove it there first." },
+      // The settings' names first, sorted.
       {
-        refused: "That name is already a setting in this environment: remove it there first.",
-      },
-      {
-        refused: "That name is already a secret in this environment: remove it there first.",
+        refused:
+          "ABC and API_URL are already settings in this environment: remove them there first.",
       },
     ]);
-    for (const refusal of refusals)
-      expect(JSON.stringify(refusal)).not.toMatch(/API_URL|TOKEN|hunter2/);
+    for (const refusal of refusals) expect(JSON.stringify(refusal)).not.toMatch(/hunter2/);
     expect(await stores.environments.list("acme/web")).toEqual([]);
     // checkVerifyVariables first, before reading anything.
     expect(await putVerifyEnvironment(stores, "acme/web", "qa", {})).toEqual({
@@ -151,13 +154,24 @@ describe("putVerifyVariable and listVerifyEnvironments", () => {
     });
   });
 
+  it("names at most five clashing names in a whole environment's refusal", async () => {
+    for (const name of ["F", "E", "D", "C", "B", "A", "G"])
+      await putVerifyVariable(stores, "secret", "acme/web", "qa", name, SECRET);
+    const variables = Object.fromEntries(["A", "B", "C", "D", "E", "F", "G"].map((n) => [n, "x"]));
+    expect(await putVerifyEnvironment(stores, "acme/web", "qa", variables)).toEqual({
+      refused:
+        "A, B, C, D, E and 2 more are already secrets in this environment: remove them there first.",
+    });
+  });
+
   it("keeps a whole environment within the variables limit with its settings and secrets", async () => {
     await putVerifyVariable(stores, "setting", "acme/web", "qa", "S", "x");
     await putVerifyVariable(stores, "secret", "acme/web", "qa", "T", "x");
     const names = (n: number) =>
       Object.fromEntries(Array.from({ length: n }, (_, i) => [`V${i}`, "x"]));
     expect(await putVerifyEnvironment(stores, "acme/web", "qa", names(99))).toEqual({
-      refused: "An environment holds at most 100 variables.",
+      refused:
+        "An environment holds at most 100 variables, counting its own secret's, its settings and its secret variables.",
     });
     expect(await putVerifyEnvironment(stores, "acme/web", "qa", names(98))).toEqual({
       outcome: "created",
