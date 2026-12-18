@@ -120,6 +120,26 @@ describe("routine commands (NIC-1943)", () => {
     }
   });
 
+  it("reads back the `&`, `<` and `>` Slack escapes, and escapes them again when listing", () => {
+    const added = readRoutineAdd("daily at 08:00 | R&amp;D spend &gt; $5k &lt;soon&gt;", now);
+    expect(added).toMatchObject({ ok: true, prompt: "R&D spend > $5k <soon>" });
+    // The limit counts what the admin typed, not Slack's escapes.
+    const ands = `daily at 08:00 | ${"&amp;".repeat(MAX_PROMPT_CHARS)}`;
+    expect(readRoutineAdd(ands, now)).toMatchObject({ ok: true });
+    const routine: Routine = {
+      id: 1,
+      platform: "slack",
+      workspaceId: "T1",
+      channelId: "C1",
+      createdBy: "U1",
+      schedule: "daily at 08:00",
+      timeZone: "UTC",
+      prompt: "ping <!channel> & co",
+      nextRunAt: now,
+    };
+    expect(routineListText([routine])).toContain('"ping &lt;!channel&gt; &amp; co"');
+  });
+
   it("lists a paused routine with its reason, and cuts a long prompt", () => {
     const routine: Routine = {
       id: 3,

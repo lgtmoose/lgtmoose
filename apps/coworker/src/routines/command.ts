@@ -34,7 +34,7 @@ export function readRoutineAdd(text: string, now: Date): RoutineAdd {
   const bar = text.indexOf("|");
   if (bar < 0) return { ok: false, reason: ROUTINE_USAGE_TEXT };
   let when = text.slice(0, bar).trim();
-  const prompt = text.slice(bar + 1).trim();
+  const prompt = unescapeSlack(text.slice(bar + 1)).trim();
   if (prompt === "") return { ok: false, reason: "Give the routine a prompt after the `|`." };
   if (prompt.length > MAX_PROMPT_CHARS) {
     return {
@@ -61,6 +61,19 @@ export function readRoutineAdd(text: string, now: Date): RoutineAdd {
     return { ok: false, reason: "That schedule has no run in the next nine years." };
   }
   return { ok: true, schedule: when.replace(/\s+/g, " "), timeZone, prompt, nextRunAt };
+}
+
+/**
+ * Slack escapes `&`, `<` and `>` in a slash command's text as `&amp;`, `&lt;` and `&gt;`. Reading
+ * them back gives the prompt the admin typed, which the model is asked and the length limit counts.
+ */
+function unescapeSlack(text: string): string {
+  return text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+}
+
+/** Escapes text for a Slack message, so a prompt shown back is text, not a mention or a link. */
+function escapeSlack(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
 /** An instant as people in `timeZone` read it, such as `Mon 4 Jan 2027, 09:00 Europe/London`. */
@@ -105,7 +118,7 @@ export function routineListText(routines: readonly Routine[]): string {
         routine.pausedAt === undefined
           ? `next at ${localTime(routine.nextRunAt, routine.timeZone)}`
           : `paused: ${routine.pausedReason ?? "no reason recorded"}`;
-      return `• ${String(routine.id)} in <#${routine.channelId}> by <@${routine.createdBy}>: \`${routine.schedule}\` in ${routine.timeZone}, ${state}. "${prompt}"`;
+      return `• ${String(routine.id)} in <#${routine.channelId}> by <@${routine.createdBy}>: \`${routine.schedule}\` in ${routine.timeZone}, ${state}. "${escapeSlack(prompt)}"`;
     })
     .join("\n");
 }
