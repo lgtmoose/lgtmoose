@@ -765,7 +765,8 @@ describe("one variable at a time (NIC-1910)", () => {
     const over = await owner("PUT", `${VARIABLE}/ONE_MORE`, { kind: "setting", value: "1" });
     expect(over.status).toBe(400);
     expect(over.body).toEqual({
-      error: "An environment holds at most 100 variables. Nothing stored.",
+      error:
+        "An environment holds at most 100 variables, counting its own secret's, its settings and its secret variables. Nothing stored.",
     });
     const replace = await owner("PUT", `${VARIABLE}/X1`, { kind: "secret", value: "new" });
     expect(replace.body).toMatchObject({ outcome: "updated" });
@@ -779,15 +780,15 @@ describe("one variable at a time (NIC-1910)", () => {
     const cases: [Record<string, string>, string][] = [
       [
         { A: "1", API_URL: SECRET },
-        "That name is already a setting in this environment: remove it there first. Nothing stored.",
+        "API_URL is already a setting in this environment: remove it there first. Nothing stored.",
       ],
       [
         { TOKEN: SECRET },
-        "That name is already a secret in this environment: remove it there first. Nothing stored.",
+        "TOKEN is already a secret in this environment: remove it there first. Nothing stored.",
       ],
       [
         Object.fromEntries(Array.from({ length: 99 }, (_, i) => [`V${i}`, "1"])),
-        "An environment holds at most 100 variables. Nothing stored.",
+        "An environment holds at most 100 variables, counting its own secret's, its settings and its secret variables. Nothing stored.",
       ],
     ];
     for (const [variables, error] of cases) {
