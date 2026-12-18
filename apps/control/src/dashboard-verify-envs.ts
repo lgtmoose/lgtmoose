@@ -9,8 +9,8 @@ import type { VerifyEnvironmentEvent } from "@lgtmoose/db";
 import {
   DotEnvError,
   VERIFY_RECOVERY_DAYS,
-  checkVerifyVariables,
   parseDotEnv,
+  putVerifyEnvironment,
   putVerifyVariable,
   type VerifyEnvStore,
   type VerifySecretStore,
@@ -33,7 +33,9 @@ import type { DashboardDeps } from "./dashboard.js";
  *   NIC-1910), and its secret variables by name.
  * - `PUT /api/verify/environments/{owner}/{repo}/{env}` with `{"variables": {…}}` or
  *   `{"dotenv": "…"}` (a `.env` file's text, read by `parseDotEnv`): replaces the whole
- *   environment, checked by `checkVerifyVariables`. Answers with the names and whether it was
+ *   environment's own secret, through `putVerifyEnvironment` only: checked by
+ *   `checkVerifyVariables`, and refused when a name is already a setting or secret variable or
+ *   the three places together pass the limit. Answers with the names and whether it was
  *   created, updated or restored.
  * - `DELETE` on the same path: schedules its deletion, recoverable for `VERIFY_RECOVERY_DAYS`.
  * - `PUT /api/verify/environments/{owner}/{repo}/{env}/variables/{NAME}` with
@@ -76,7 +78,7 @@ const VARIABLE_PATH =
 /**
  * The longest PUT body. An environment's values take at most 32 KB as stored
  * (`VERIFY_ENVIRONMENT_LIMITS.bytes`); this leaves room for the JSON around them and a `.env`
- * file's quotes and comments, and `checkVerifyVariables` holds them to the limit.
+ * file's quotes and comments, and `putVerifyEnvironment` holds them to the limit.
  */
 export const VERIFY_ENV_MAX_BODY = 128 * 1024;
 
@@ -289,19 +291,24 @@ async function setEnvironment(
   if ("error" in given) return json(400, { error: given.error });
   const { variables } = given;
   const names = Object.keys(variables);
-  const refused = checkVerifyVariables(variables);
-  if (refused !== undefined) return json(400, { error: `${refused} Nothing stored.` });
-  let outcome;
+  let result;
   try {
-    ({ outcome } = await verify.store.put(repo, environment, variables));
+    result = await putVerifyEnvironment(
+      { environments: verify.store, settings: verify.settings, secrets: verify.secrets },
+      repo,
+      environment,
+      variables,
+    );
   } catch (error) {
     return storeFailed(deps, { login, repo, environment, action: "set" }, error);
   }
+  // Refusals name a rule or where a name already is, never a name or a value.
+  if ("refused" in result) return json(400, { error: `${result.refused} Nothing stored.` });
   return recorded(
     deps,
     verify,
     { login, source: "session", repo, environment, action: "set", names },
-    { outcome, names },
+    { outcome: result.outcome, names },
   );
 }
 

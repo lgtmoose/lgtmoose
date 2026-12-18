@@ -7,6 +7,7 @@ import { secretsDirVerifySecretStore, settingsDirVerifySettingStore } from "./va
 import {
   checkVerifyVariable,
   listVerifyEnvironments,
+  putVerifyEnvironment,
   putVerifyVariable,
   type VerifyVariableStores,
 } from "./verify-variables.js";
@@ -114,6 +115,73 @@ describe("putVerifyVariable and listVerifyEnvironments", () => {
     expect(await putVerifyVariable(stores, "setting", "acme/web", "qa", "S", "y")).toEqual({
       outcome: "updated",
     });
+  });
+
+  it("saves a whole environment only when no name is a setting or secret variable", async () => {
+    await putVerifyVariable(stores, "setting", "acme/web", "qa", "API_URL", "u");
+    await putVerifyVariable(stores, "secret", "acme/web", "qa", "TOKEN", SECRET);
+    const refusals = [
+      await putVerifyEnvironment(stores, "acme/web", "qa", { A: "1", API_URL: SECRET }),
+      await putVerifyEnvironment(stores, "acme/web", "qa", { TOKEN: SECRET }),
+    ];
+    expect(refusals).toEqual([
+      {
+        refused: "That name is already a setting in this environment: remove it there first.",
+      },
+      {
+        refused: "That name is already a secret in this environment: remove it there first.",
+      },
+    ]);
+    for (const refusal of refusals)
+      expect(JSON.stringify(refusal)).not.toMatch(/API_URL|TOKEN|hunter2/);
+    expect(await stores.environments.list("acme/web")).toEqual([]);
+    // checkVerifyVariables first, before reading anything.
+    expect(await putVerifyEnvironment(stores, "acme/web", "qa", {})).toEqual({
+      refused: "No variables given.",
+    });
+    // Another environment's names don't count.
+    expect(await putVerifyEnvironment(stores, "acme/web", "prod", { TOKEN: SECRET })).toEqual({
+      outcome: "created",
+    });
+    expect(await putVerifyEnvironment(stores, "acme/web", "qa", { A: "1" })).toEqual({
+      outcome: "created",
+    });
+    expect(await putVerifyEnvironment(stores, "acme/web", "qa", { B: "2" })).toEqual({
+      outcome: "updated",
+    });
+  });
+
+  it("keeps a whole environment within the variables limit with its settings and secrets", async () => {
+    await putVerifyVariable(stores, "setting", "acme/web", "qa", "S", "x");
+    await putVerifyVariable(stores, "secret", "acme/web", "qa", "T", "x");
+    const names = (n: number) =>
+      Object.fromEntries(Array.from({ length: n }, (_, i) => [`V${i}`, "x"]));
+    expect(await putVerifyEnvironment(stores, "acme/web", "qa", names(99))).toEqual({
+      refused: "An environment holds at most 100 variables.",
+    });
+    expect(await putVerifyEnvironment(stores, "acme/web", "qa", names(98))).toEqual({
+      outcome: "created",
+    });
+    // Its own secret's old names are replaced, so they don't count.
+    expect(await putVerifyEnvironment(stores, "acme/web", "qa", names(98))).toEqual({
+      outcome: "updated",
+    });
+  });
+
+  it("stores nothing when settings or secret variables can't be listed", async () => {
+    const failing: VerifyVariableStores = {
+      ...stores,
+      secrets: {
+        ...stores.secrets,
+        list: async () => {
+          throw new Error("not allowed");
+        },
+      },
+    };
+    await expect(putVerifyEnvironment(failing, "acme/web", "qa", { A: "1" })).rejects.toThrow(
+      "not allowed",
+    );
+    expect(await stores.environments.list("acme/web")).toEqual([]);
   });
 
   it("lists environments with their own secret and those that exist only as settings or secrets", async () => {

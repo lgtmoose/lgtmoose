@@ -467,6 +467,39 @@ describe("lgtmoose verify env set", () => {
     );
   });
 
+  it("refuses a name already a setting or secret variable, and the 101st across the three", async () => {
+    const h = harness({ file: "TOKEN=x\nOTHER=y\n" });
+    h.settings.set("acme/web/qa/TOKEN", "public");
+    const setting = await verify(h, "env", "set", "acme/web", "qa", "--from-file", ".env", "-y");
+    expect(setting.stderr).toBe(
+      "verify env set failed: That name is already a setting in this environment: remove it there first. Nothing stored.\n",
+    );
+    h.settings.clear();
+    h.secrets.set("acme/web/qa/OTHER", SECRETS[0] ?? "");
+    const secret = await verify(h, "env", "set", "acme/web", "qa", "--from-file", ".env", "-y");
+    expect(secret.stderr).toBe(
+      "verify env set failed: That name is already a secret in this environment: remove it there first. Nothing stored.\n",
+    );
+    expect(h.stored.size).toBe(0);
+    // Another environment's variables don't count, and the own secret's old names are replaced.
+    h.secrets.clear();
+    h.secrets.set("acme/web/prod/TOKEN", "x");
+    h.stored.set(
+      "acme/web/qa",
+      Object.fromEntries(Array.from({ length: 99 }, (_, i) => [`L${i}`, "1"])),
+    );
+    for (let i = 0; i < 98; i++) h.settings.set(`acme/web/qa/S${i}`, "1");
+    expect(
+      (await verify(h, "env", "set", "acme/web", "qa", "--from-file", ".env", "-y")).exitCode,
+    ).toBe(0);
+    expect(h.stored.get("acme/web/qa")).toEqual({ TOKEN: "x", OTHER: "y" });
+    h.settings.set("acme/web/qa/S98", "1");
+    const over = await verify(h, "env", "set", "acme/web", "qa", "--from-file", ".env", "-y");
+    expect(over.stderr).toBe(
+      "verify env set failed: An environment holds at most 100 variables. Nothing stored.\n",
+    );
+  });
+
   it("uses docker compose's secrets directory with --secrets-dir", async () => {
     const h = harness({ file: DOTENV });
     await verify(
@@ -1189,7 +1222,11 @@ describe("lgtmoose verify env list with settings and secret variables", () => {
       secrets: memory.stores.secrets,
     };
     const h = harness({ file: DOTENV, variables });
-    await verify(h, "env", "set", "acme/web", "staging", "--from-file", ".env", "--yes");
+    h.stored.set("acme/web/staging", { DATABASE_URL: "x" });
+    // A set checks settings and secret variables first, so it stores nothing it couldn't check.
+    const set = await verify(h, "env", "set", "acme/web", "qa", "--from-file", ".env", "--yes");
+    expect(set.stderr).toContain("AccessDeniedException: not allowed");
+    expect(h.stored.has("acme/web/qa")).toBe(false);
     const result = await verify(h, "env", "list", "acme/web");
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toBe(

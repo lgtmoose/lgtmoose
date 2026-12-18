@@ -6,6 +6,7 @@ import {
 } from "@lgtmoose/config";
 import type { StoredVerifyEnvironment, VerifyEnvStore } from "./env-store.js";
 import { putVariable, type VerifySecretStore, type VerifySettingStore } from "./variable-store.js";
+import { checkVerifyVariables } from "./variables.js";
 
 /**
  * One verify environment's variables across the three places they can live (NIC-1910): the
@@ -97,6 +98,11 @@ const PLACE_NAMES: Record<VerifyVariablePlace, string> = {
   secret: "a secret",
 };
 
+const alreadyIn = (place: VerifyVariablePlace) =>
+  `That name is already ${PLACE_NAMES[place]} in this environment: remove it there first.`;
+
+const TOO_MANY = `An environment holds at most ${VERIFY_ENVIRONMENT_LIMITS.variables} variables.`;
+
 /**
  * Stores one variable as a setting or a secret, after `checkVerifyVariable`, and only when the
  * name isn't in another place in the environment and the environment stays within
@@ -127,9 +133,7 @@ export async function putVerifyVariable(
   ];
   for (const [place, names] of places) {
     if (place !== kind && names.includes(name)) {
-      return {
-        refused: `That name is already ${PLACE_NAMES[place]} in this environment: remove it there first.`,
-      };
+      return { refused: alreadyIn(place) };
     }
   }
   const own = kind === "setting" ? settings : secrets;
@@ -138,11 +142,43 @@ export async function putVerifyVariable(
     settings.length +
     secrets.length;
   if (!own.some((stored) => stored.name === name) && count >= VERIFY_ENVIRONMENT_LIMITS.variables) {
-    return {
-      refused: `An environment holds at most ${VERIFY_ENVIRONMENT_LIMITS.variables} variables.`,
-    };
+    return { refused: TOO_MANY };
   }
   return kind === "setting"
     ? stores.settings[putVariable](repo, environment, name, value)
     : stores.secrets[putVariable](repo, environment, name, value);
+}
+
+/**
+ * Replaces an environment's own secret with these variables (`lgtmoose verify env set` and the
+ * dashboard's whole-environment save, NIC-1918), after `checkVerifyVariables`, and only when no
+ * name is already a setting or a secret variable of the environment and the three places together
+ * stay within `VERIFY_ENVIRONMENT_LIMITS.variables`. Its own secret's old names don't count: they
+ * are replaced. Refuses with `putVerifyVariable`'s messages, never naming a name or a value. A
+ * store that can't be listed throws, as for `putVerifyVariable`: nothing is stored unchecked.
+ */
+export async function putVerifyEnvironment(
+  stores: VerifyVariableStores,
+  repo: string,
+  environment: string,
+  variables: Readonly<Record<string, string>>,
+): Promise<{ refused: string } | { outcome: "created" | "updated" | "restored" }> {
+  const problem = checkVerifyVariables(variables);
+  if (problem !== undefined) return { refused: problem };
+  const [settings, secrets] = await Promise.all([
+    stores.settings.list(repo, environment),
+    stores.secrets.list(repo, environment),
+  ]);
+  const names = Object.keys(variables);
+  const places: [VerifyVariablePlace, readonly string[]][] = [
+    ["setting", settings.map((setting) => setting.name)],
+    ["secret", secrets.map((secret) => secret.name)],
+  ];
+  for (const [place, stored] of places) {
+    if (stored.some((name) => Object.hasOwn(variables, name))) return { refused: alreadyIn(place) };
+  }
+  if (names.length + settings.length + secrets.length > VERIFY_ENVIRONMENT_LIMITS.variables) {
+    return { refused: TOO_MANY };
+  }
+  return stores.environments.put(repo, environment, variables);
 }
