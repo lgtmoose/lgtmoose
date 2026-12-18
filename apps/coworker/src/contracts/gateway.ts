@@ -11,6 +11,14 @@ export interface RunToken {
   readonly allowedTools: readonly string[];
   /** ISO-8601. A call after this is refused. */
   readonly expiresAt: string;
+  /** The chat thread the turn was asked in (NIC-1896). Unset for a run issued without one. */
+  readonly place?: RunPlace;
+}
+
+/** A chat thread: the channel, and the id of the thread's first message. */
+export interface RunPlace {
+  readonly channelId: string;
+  readonly threadId: string;
 }
 
 export interface ToolDescriptor {

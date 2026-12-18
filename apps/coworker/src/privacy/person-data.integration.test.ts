@@ -84,10 +84,10 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     // A write held for their approval (NIC-1890), under their person id and Slack account.
     await pool.query(
       `insert into coworker_pending_actions (id, run_id, person_id, platform, workspace_id, user_id,
-         tool, args, args_key, summary, approvers, state, expires_at)
+         tool, args, args_key, summary, approvers, state, expires_at, channel_id, thread_id)
        values (gen_random_uuid(), $1, $2, 'slack', 'T1', $3, 'linear__save_issue',
          '{"title":"Fix login"}', '{"title":"Fix login"}', '{}', $4, 'pending',
-         now() + interval '1 hour')`,
+         now() + interval '1 hour', 'C1', '100.0')`,
       [run, person.id, userId, [person.id]],
     );
     return person;
@@ -133,6 +133,8 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
         claimedAt: null,
         finishedAt: null,
         failure: null,
+        channelId: "C1",
+        threadId: "100.0",
       },
     ]);
 

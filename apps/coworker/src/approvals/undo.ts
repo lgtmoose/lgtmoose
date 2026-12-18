@@ -117,9 +117,11 @@ export function createActionUndos(pool: pg.Pool): ActionUndos {
       const inserted = await pool.query<ActionRow>(
         `insert into coworker_pending_actions
            (id, run_id, person_id, platform, workspace_id, user_id, tool, args, args_key, summary,
-            revision, approvers, state, created_at, expires_at, decided_by, decided_at, undo_of)
+            revision, approvers, state, created_at, expires_at, decided_by, decided_at, undo_of,
+            channel_id, thread_id)
          select $1, run_id, person_id, platform, workspace_id, user_id, $2, args, args_key,
-                $3::jsonb, 1, array[person_id], 'approved', $4, $4, person_id, $4, id
+                $3::jsonb, 1, array[person_id], 'approved', $4, $4, person_id, $4, id,
+                channel_id, thread_id
          from coworker_pending_actions
          where id = $5 and state = 'done' and undo_of is null
          on conflict (undo_of) where undo_of is not null do nothing

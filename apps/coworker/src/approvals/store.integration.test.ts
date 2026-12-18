@@ -76,6 +76,17 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
     await dropTestDatabase(adminUrl ?? "", database);
   });
 
+  it("stores the thread the write was asked in, and none for a run without one (NIC-1896)", async () => {
+    const store = createPendingActionStore(pool);
+    const place = { channelId: "C1", threadId: "100.0" };
+    const action = await heldAction(store, { ...request(randomUUID(), { title: "a" }), place });
+    expect(action.place).toEqual(place);
+    const repeat = await store.hold({ ...request(action.runId, { title: "a" }), place });
+    expect(repeat).toEqual({ action, created: false });
+    const without = await heldAction(store, request(randomUUID(), { title: "b" }));
+    expect(without).not.toHaveProperty("place");
+  });
+
   it("stores a pending action and reads it back as held", async () => {
     const store = createPendingActionStore(pool);
     const runId = randomUUID();

@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import type { ChatAccount, PendingAction, Principal } from "../contracts/index.js";
+import type { ChatAccount, PendingAction, Principal, RunPlace } from "../contracts/index.js";
 import { runMigrations } from "../queue/index.js";
 import { dropTestDatabase } from "../testing/database.js";
 import { createActionDecisions } from "./decide.js";
@@ -56,7 +56,7 @@ describe.skipIf(adminUrl === undefined)("undoing a done write on Postgres (NIC-1
    */
   async function ran(
     outcome: ActionOutcome | "approved" = { state: "done" },
-    options: { tool?: string; runId?: string } = {},
+    options: { tool?: string; runId?: string; place?: RunPlace } = {},
   ): Promise<PendingAction> {
     const tool = options.tool ?? WRITE;
     const args = { issue: "ENG-1", label: "bug" };
@@ -69,6 +69,7 @@ describe.skipIf(adminUrl === undefined)("undoing a done write on Postgres (NIC-1
       approvers: ["p-ana"],
       createdAt: at(-5),
       expiresAt: at(55),
+      ...(options.place === undefined ? {} : { place: options.place }),
     });
     const decided = await createActionDecisions(pool).decide({
       actionId: action.id,
@@ -123,6 +124,17 @@ describe.skipIf(adminUrl === undefined)("undoing a done write on Postgres (NIC-1
     );
     expect(rows[0]?.undo_of).toBe(write.id);
     expect(rows[0]?.args_key).toBe(JSON.stringify({ issue: "ENG-1", label: "bug" }));
+  });
+
+  it("has its write's thread, or none when the write has none (NIC-1896)", async () => {
+    const place = { channelId: "C1", threadId: "100.0" };
+    const write = await ran({ state: "done" }, { place });
+    expect(write.place).toEqual(place);
+    const result = await undo(write);
+    expect(result.kind === "held" && result.undo.place).toEqual(place);
+
+    const bare = await undo(await ran({ state: "done" }, { runId: randomUUID() }));
+    expect(bare.kind === "held" && bare.undo).not.toHaveProperty("place");
   });
 
   it("is run by the next worker's claim, as any approved write", async () => {

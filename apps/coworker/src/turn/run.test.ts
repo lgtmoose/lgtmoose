@@ -325,6 +325,24 @@ describe("runChatTurn", () => {
     ]);
   });
 
+  it("issues the run with the thread the turn was asked in (NIC-1896)", async () => {
+    const places: unknown[] = [];
+    const base = deps();
+    await runChatTurn(
+      job,
+      deps({
+        runs: {
+          issue: async (principal, expiresAt, place) => {
+            places.push(place);
+            return base.runs.issue(principal, expiresAt);
+          },
+        },
+      }),
+      live(),
+    );
+    expect(places).toEqual([{ channelId: "C1", threadId: "100.0" }]);
+  });
+
   it("posts the working message, streams into it and replaces it with the answer", async () => {
     const { p, log } = poster();
     const result = await runChatTurn(
