@@ -92,6 +92,12 @@ describe("an approved write's outcome in its thread (NIC-1896)", () => {
     expect(posted).toEqual([]);
   });
 
+  it("posts nothing where no one but the asker can read the thread, as in their DM", async () => {
+    const { post, posted } = setup([asker, bot]);
+    expect(await post(action, { state: "failed" })).toBe("asker-only");
+    expect(posted).toEqual([]);
+  });
+
   it("posts nothing for an action with no thread", async () => {
     const { post, posted, asked } = setup([asker, bot]);
     const without: PendingAction = Object.fromEntries(

@@ -356,7 +356,8 @@ export function composeWorker(
     undos.deadline(action.id, undoTool, settings.writes.undoMinutes),
   );
   // The thread it was asked in gets one line too, with no arguments, where a turn would be
-  // admitted now and everyone in the thread is staff of the workspace (NIC-1896).
+  // admitted now, everyone in the thread is staff of the workspace, and someone besides the asker
+  // can read it (NIC-1896).
   const postInThread = createThreadOutcomePost({
     admitted: async (action, place) => {
       if ((await pause.state()) !== undefined) return false;

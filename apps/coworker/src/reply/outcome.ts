@@ -26,7 +26,7 @@ export interface ThreadOutcomeDeps {
 }
 
 /** What `createThreadOutcomePost` did with an action's outcome. */
-export type ThreadOutcomeResult = "posted" | "no-place" | "not-admitted" | "refused";
+export type ThreadOutcomeResult = "posted" | "no-place" | "not-admitted" | "asker-only" | "refused";
 
 /**
  * Posts an approved write's outcome in the thread it was asked in (NIC-1896): one line that names
@@ -36,7 +36,9 @@ export type ThreadOutcomeResult = "posted" | "no-place" | "not-admitted" | "refu
  * The line is coworker-made, about a write the workspace's own coworker made, so it is labelled
  * for the staff of the asker's workspace. It is posted only when the action has a place, a turn
  * would be admitted there now (`admitted`), and `decide` lets everyone who can read the thread
- * read that: no guests and no one from another workspace. Otherwise nothing is posted.
+ * read that: no guests and no one from another workspace. Where no one but the asker can read the
+ * thread, as in their DM with the coworker, the DM card already told them, and nothing is posted.
+ * Otherwise nothing is posted.
  *
  * An error from a check or the post is thrown; the caller logs it, and the DM stands.
  */
@@ -51,6 +53,9 @@ export function createThreadOutcomePost(deps: ThreadOutcomeDeps) {
     const { chat } = action.principal;
     const workspace = { platform: chat.platform, workspaceId: chat.workspaceId };
     const audience = await resolveAudience(deps.audience, workspace, place.channelId, []);
+    if (audience.every((member) => member.personId === action.principal.personId)) {
+      return "asker-only";
+    }
     const label: Label = {
       source: "chat",
       readers: { kind: "workspace", workspace },
