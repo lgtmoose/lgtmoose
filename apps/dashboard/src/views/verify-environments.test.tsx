@@ -661,6 +661,100 @@ describe("verify environments", () => {
         ["staging", "VERIFY_LOGIN_PASSWORD", "Secret variable", "Not shown"],
       ]);
     });
+
+    describe("a change made but not recorded", () => {
+      const UNRECORDED = {
+        status: 500,
+        body: {
+          error: "acme/web's staging was changed, but the change couldn't be recorded",
+          changed: true,
+        },
+      };
+      /** The list as the API gives it after the change. */
+      const AFTER = {
+        body: {
+          repo: "acme/web",
+          environments: [
+            {
+              environment: "staging",
+              legacy: true,
+              names: ["API_URL"],
+              settings: [],
+              secrets: [{ name: "TOKEN" }],
+            },
+          ],
+        },
+      };
+
+      it("says a secret variable was saved, empties the form and loads the list again", async () => {
+        const sent = stubApi({ [`PUT ${VARIABLES}/TOKEN`]: UNRECORDED, [LIST]: AFTER });
+        section(WITH_VARIABLES);
+        fill("staging", "TOKEN", "Secret variable", SECRET);
+        fireEvent.click(within(variableForm()).getByRole("button", { name: "Save variable" }));
+        expect((await screen.findByRole("status")).textContent).toBe(
+          "Saved the secret variable TOKEN in staging, but the change couldn't be recorded.",
+        );
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(sent.map((request) => `${request.method} ${request.path}`)).toEqual([
+          `PUT ${VARIABLES}/TOKEN`,
+          LIST,
+        ]);
+        expect(variableRows()).toEqual([["staging", "TOKEN", "Secret variable", "Not shown"]]);
+        expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("");
+        expect((screen.getByLabelText("In environment") as HTMLInputElement).value).toBe("");
+        expect(document.body.innerHTML).not.toContain(SECRET);
+      });
+
+      it("says a variable was removed and loads the list again", async () => {
+        vi.spyOn(window, "confirm").mockReturnValue(true);
+        stubApi({ [`DELETE ${VARIABLES}/BASE_URL?kind=setting`]: UNRECORDED, [LIST]: AFTER });
+        section(WITH_VARIABLES);
+        fireEvent.click(screen.getByRole("button", { name: "Remove setting BASE_URL in staging" }));
+        expect((await screen.findByRole("status")).textContent).toBe(
+          "Removed the setting BASE_URL from staging, but the change couldn't be recorded.",
+        );
+        expect(variableRows()).toEqual([["staging", "TOKEN", "Secret variable", "Not shown"]]);
+      });
+
+      it("says an environment was saved, empties the form and loads the list again", async () => {
+        stubApi({ [`PUT ${ITEM}`]: UNRECORDED, [LIST]: AFTER });
+        section({ repo: "acme/web", environments: [] });
+        type("Environment", "staging");
+        type("Variable 1 name", "API_URL");
+        type("Variable 1 value", SECRET);
+        fireEvent.click(within(form()).getByRole("button", { name: "Save environment" }));
+        expect((await screen.findByRole("status")).textContent).toBe(
+          "Saved staging in acme/web, but the change couldn't be recorded.",
+        );
+        expect((screen.getByLabelText("Variable 1 value") as HTMLInputElement).value).toBe("");
+        expect((screen.getByLabelText("Environment") as HTMLInputElement).value).toBe("");
+        expect(tables()[0]?.textContent).toContain("API_URL");
+      });
+
+      it("says an environment was removed, and to press Show when the list can't be loaded", async () => {
+        vi.spyOn(window, "confirm").mockReturnValue(true);
+        stubApi({ [`DELETE ${ITEM}`]: UNRECORDED, [LIST]: { status: 502, body: {} } });
+        section(WITH_VARIABLES);
+        fireEvent.click(screen.getByRole("button", { name: "Remove staging" }));
+        expect((await screen.findByRole("status")).textContent).toBe(
+          "Removed staging's own secret from acme/web, but the change couldn't be recorded. Press Show to see the environments as they are now.",
+        );
+        // The list stays as it was: it isn't known what the removal left.
+        expect(screen.getByRole("button", { name: "Remove staging" })).toBeTruthy();
+      });
+
+      it("shows any other server error as a failure, without loading the list", async () => {
+        const sent = stubApi({
+          [`PUT ${VARIABLES}/TOKEN`]: { status: 500, body: { error: "Something broke." } },
+        });
+        section(WITH_VARIABLES);
+        fill("staging", "TOKEN", "Setting", "1");
+        fireEvent.click(within(variableForm()).getByRole("button", { name: "Save variable" }));
+        expect((await screen.findByRole("alert")).textContent).toBe("Something broke.");
+        expect(sent).toHaveLength(1);
+        expect((screen.getByLabelText("Value") as HTMLInputElement).value).toBe("1");
+      });
+    });
   });
 
   it("is in Settings for an owner, with a jump link", () => {

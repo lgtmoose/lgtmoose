@@ -557,6 +557,35 @@ describe("when the store fails", () => {
     expect(await recorded()).toEqual([]);
   });
 
+  it("answers a change it couldn't record with a 500 that says the change was made", async () => {
+    deps = baseDeps({
+      verifyEnvironments: verifyDeps({
+        events: {
+          async record() {
+            throw new Error("database unavailable");
+          },
+        },
+      }),
+    });
+    const owner = await signedIn();
+    const answers = [
+      await owner("PUT", ITEM, { variables: { TOKEN: SECRET } }),
+      await owner("PUT", `${ITEM}/variables/A`, { kind: "secret", value: SECRET }),
+      await owner("DELETE", `${ITEM}/variables/A`, undefined, { kind: "secret" }),
+      await owner("DELETE", ITEM),
+    ];
+    for (const answer of answers) {
+      expect(answer.status).toBe(500);
+      expect(answer.body).toEqual({
+        error: "acme/web's staging was changed, but the change couldn't be recorded",
+        changed: true,
+      });
+      expect(answer.text).not.toContain(SECRET);
+    }
+    expect(memory.stored.get("acme/web staging")?.scheduled).toBe(true);
+    expect(logged.map((line) => line.message)).toContain("dashboard verify environment unrecorded");
+  });
+
   it("gives the dashboard's hint for AWS credentials, never the CLI's sign-in", async () => {
     const expired = Object.assign(new Error("The security token has expired."), {
       name: "ExpiredTokenException",

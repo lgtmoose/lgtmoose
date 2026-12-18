@@ -690,18 +690,36 @@ function EnvironmentsPanel({
   // A new variable form for each Replace pressed, filled in with that variable.
   const [preset, setPreset] = useState<{ key: number; variable?: VariablePreset }>({ key: 0 });
 
-  /** Sends one change; its answer's body when the API took it, else undefined. */
+  /**
+   * Sends one change; its answer's body when the API took it, "unrecorded" when it made the change
+   * but couldn't record it, else undefined. For an unrecorded change the notice says `done` (what
+   * was done) and that it wasn't recorded, and the list is loaded again (NIC-1923).
+   */
   const change = async (
     at: "variable" | "environment",
+    done: string,
     method: "PUT" | "DELETE",
     path: string,
     payload?: Record<string, unknown>,
-  ): Promise<Record<string, unknown> | undefined> => {
+  ): Promise<Record<string, unknown> | "unrecorded" | undefined> => {
     setSending(true);
     setNotice(undefined);
     setNoticeAt(at);
     try {
       const { status, body } = await send(method, path, payload);
+      // The API's 500 for a change it made but couldn't record: `changed: true` tells it apart.
+      if (status === 500 && body.changed === true) {
+        const listed = await verifyEnvironmentsOf(repo);
+        const reloaded = "environments" in listed;
+        if (reloaded) setEnvironments([...listed.environments]);
+        setNotice({
+          ok: true,
+          text: `${done}, but the change couldn't be recorded.${
+            reloaded ? "" : " Press Show to see the environments as they are now."
+          }`,
+        });
+        return "unrecorded";
+      }
       if (status !== 200) {
         setNotice({ ok: false, text: refusal(status, body) });
         return undefined;
@@ -720,8 +738,15 @@ function EnvironmentsPanel({
   };
 
   const save = async (environment: string, payload: Record<string, unknown>): Promise<boolean> => {
-    const body = await change("environment", "PUT", itemPath(repo, environment), payload);
+    const body = await change(
+      "environment",
+      `Saved ${environment} in ${repo}`,
+      "PUT",
+      itemPath(repo, environment),
+      payload,
+    );
     if (body === undefined) return false;
+    if (body === "unrecorded") return true;
     const names = Array.isArray(body.names)
       ? body.names.filter((name): name is string => typeof name === "string")
       : [];
@@ -757,8 +782,15 @@ function EnvironmentsPanel({
     ) {
       return;
     }
-    const body = await change("environment", "DELETE", itemPath(repo, environment));
-    if (body === undefined) return;
+    const body = await change(
+      "environment",
+      kept
+        ? `Removed ${environment}'s own secret from ${repo}`
+        : `Removed ${environment} from ${repo}`,
+      "DELETE",
+      itemPath(repo, environment),
+    );
+    if (body === undefined || body === "unrecorded") return;
     setEnvironments((now) =>
       withEnvironment(now, environment, (was) => ({
         environment,
@@ -784,11 +816,15 @@ function EnvironmentsPanel({
     kind: VariableKind,
     value: string,
   ): Promise<boolean> => {
-    const body = await change("variable", "PUT", variablePath(repo, environment, name), {
-      kind,
-      value,
-    });
+    const body = await change(
+      "variable",
+      `Saved the ${KIND_LABELS[kind]} ${name} in ${environment}`,
+      "PUT",
+      variablePath(repo, environment, name),
+      { kind, value },
+    );
     if (body === undefined) return false;
+    if (body === "unrecorded") return true;
     const lastChanged = new Date().toISOString();
     setEnvironments((now) =>
       withEnvironment(now, environment, (was) =>
@@ -830,10 +866,11 @@ function EnvironmentsPanel({
     }
     const body = await change(
       "variable",
+      `Removed the ${KIND_LABELS[kind]} ${name} from ${environment}`,
       "DELETE",
       `${variablePath(repo, environment, name)}?kind=${kind}`,
     );
-    if (body === undefined) return;
+    if (body === undefined || body === "unrecorded") return;
     setEnvironments((now) =>
       withEnvironment(now, environment, (was) =>
         kind === "setting"
