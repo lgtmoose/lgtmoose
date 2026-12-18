@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import type { PendingAction } from "../../contracts/index.js";
-import { createActionResultSender, createApprovalCardSender } from "./cards.js";
+import {
+  createActionResultSender,
+  createApprovalCardSender,
+  createThreadOutcomePoster,
+  threadOutcomeText,
+} from "./cards.js";
 import type { SlackCall } from "./web.js";
 
 const action: PendingAction = {
@@ -118,5 +123,48 @@ describe("createActionResultSender (NIC-1899)", () => {
       throw new Error("asked about a failed write");
     })({ ...action, state: "approved" }, { state: "failed", failure: "source-failed" });
     expect(JSON.stringify(calls[1]?.body)).not.toContain('"actions"');
+  });
+});
+
+describe("an approved write's outcome line in its thread (NIC-1896)", () => {
+  const place = { channelId: "C1", threadId: "100.0" };
+
+  it("posts it in the thread, with no blocks and no unfurls", async () => {
+    const calls: { method: string; body: Record<string, unknown> }[] = [];
+    const call = (async (method: string, body: Record<string, unknown>) => {
+      calls.push({ method, body });
+      return {};
+    }) as SlackCall;
+    await createThreadOutcomePoster(call)({
+      place,
+      askerUserId: "U0ANA",
+      tool: "linear__save_issue",
+      outcome: "done",
+    });
+    expect(calls).toEqual([
+      {
+        method: "chat.postMessage",
+        body: {
+          channel: "C1",
+          thread_ts: "100.0",
+          text: "<@U0ANA>'s write `linear__save_issue` was approved and ran.",
+          unfurl_links: false,
+          unfurl_media: false,
+        },
+      },
+    ]);
+  });
+
+  it("says only that something went wrong with a failed write, which may still have run, and escapes a tool name a source chose", () => {
+    expect(
+      threadOutcomeText({
+        place,
+        askerUserId: "U0ANA",
+        tool: "custom__a`b<!channel>&",
+        outcome: "failed",
+      }),
+    ).toBe(
+      "<@U0ANA>'s write `custom__a'b&lt;!channel&gt;&amp;` was approved, but something went wrong. They have the details by DM.",
+    );
   });
 });

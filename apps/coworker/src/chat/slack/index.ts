@@ -54,7 +54,12 @@ export {
   type VerifyResult,
 } from "./verify.js";
 export { createSlackCall, SlackApiError, type SlackCall, type SlackWebOptions } from "./web.js";
-export { createActionResultSender, createApprovalCardSender } from "./cards.js";
+export {
+  createActionResultSender,
+  createApprovalCardSender,
+  createThreadOutcomePoster,
+  threadOutcomeText,
+} from "./cards.js";
 export { createSlackPoster } from "./poster.js";
 export { createSlackResponder, type SlackResponderOptions } from "./respond.js";
 export { slackChannel, type SlackChannel } from "./channels.js";
