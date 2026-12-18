@@ -18,6 +18,8 @@ pnpm lgtmoose deploy
 
 `deploy` rebuilds the container images and updates every stack in place. Your `lgtmoose.config.ts`, the GitHub App, its secrets and the provider credentials are left as they are. If you've forked the repository, merge upstream into your fork first, and keep your own changes (private rule packs, say) in their own files.
 
+Instead of a fork, you can keep only your config and your own files in a small private repository and deploy a release from it with GitHub Actions: see [Deploying from GitHub Actions](deploy-from-github-actions.md).
+
 ## What happens during a deploy
 
 The stacks deploy in dependency order:
