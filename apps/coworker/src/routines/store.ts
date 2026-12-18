@@ -1,0 +1,108 @@
+import type pg from "pg";
+
+/** The most routines one workspace may hold. */
+export const MAX_ROUTINES = 50;
+
+/** A routine to add. */
+export interface NewRoutine {
+  readonly platform: "slack" | "teams";
+  readonly workspaceId: string;
+  readonly channelId: string;
+  readonly createdBy: string;
+  readonly schedule: string;
+  readonly timeZone: string;
+  readonly prompt: string;
+  readonly nextRunAt: Date;
+}
+
+/** A stored routine. */
+export interface Routine extends NewRoutine {
+  readonly id: number;
+  readonly pausedAt?: Date | undefined;
+  readonly pausedReason?: string | undefined;
+}
+
+/** The routines on Postgres (`coworker_routines`). */
+export interface RoutineStore {
+  /** Adds the routine, or returns `full` when its workspace already holds `MAX_ROUTINES`. */
+  add(
+    routine: NewRoutine,
+  ): Promise<{ readonly ok: true; readonly id: number } | { readonly ok: false }>;
+  /** The workspace's routines, oldest first. */
+  list(platform: NewRoutine["platform"], workspaceId: string): Promise<readonly Routine[]>;
+  /** Deletes the workspace's routine `id`. Returns false when it has none by that number. */
+  remove(platform: NewRoutine["platform"], workspaceId: string, id: number): Promise<boolean>;
+}
+
+interface RoutineRow {
+  id: string;
+  platform: NewRoutine["platform"];
+  workspace_id: string;
+  channel_id: string;
+  created_by: string;
+  schedule: string;
+  time_zone: string;
+  prompt: string;
+  next_run_at: Date;
+  paused_at: Date | null;
+  paused_reason: string | null;
+}
+
+/**
+ * The routine store (NIC-1943). Two adds at the same moment may both pass the limit, so a
+ * workspace can go one or two over `MAX_ROUTINES`.
+ */
+export function createRoutineStore(pool: pg.Pool): RoutineStore {
+  return {
+    async add(routine) {
+      const { rows } = await pool.query<{ id: string }>(
+        `insert into coworker_routines
+           (platform, workspace_id, channel_id, created_by, schedule, time_zone, prompt, next_run_at)
+         select $1, $2, $3, $4, $5, $6, $7, $8
+         where (select count(*) from coworker_routines where platform = $1 and workspace_id = $2) < $9
+         returning id`,
+        [
+          routine.platform,
+          routine.workspaceId,
+          routine.channelId,
+          routine.createdBy,
+          routine.schedule,
+          routine.timeZone,
+          routine.prompt,
+          routine.nextRunAt,
+          MAX_ROUTINES,
+        ],
+      );
+      const row = rows[0];
+      return row === undefined ? { ok: false } : { ok: true, id: Number(row.id) };
+    },
+    async list(platform, workspaceId) {
+      const { rows } = await pool.query<RoutineRow>(
+        `select id, platform, workspace_id, channel_id, created_by, schedule, time_zone, prompt,
+                next_run_at, paused_at, paused_reason
+         from coworker_routines where platform = $1 and workspace_id = $2 order by id`,
+        [platform, workspaceId],
+      );
+      return rows.map((row) => ({
+        id: Number(row.id),
+        platform: row.platform,
+        workspaceId: row.workspace_id,
+        channelId: row.channel_id,
+        createdBy: row.created_by,
+        schedule: row.schedule,
+        timeZone: row.time_zone,
+        prompt: row.prompt,
+        nextRunAt: row.next_run_at,
+        pausedAt: row.paused_at ?? undefined,
+        pausedReason: row.paused_reason ?? undefined,
+      }));
+    },
+    async remove(platform, workspaceId, id) {
+      const { rowCount } = await pool.query(
+        "delete from coworker_routines where platform = $1 and workspace_id = $2 and id = $3",
+        [platform, workspaceId, id],
+      );
+      return rowCount === 1;
+    },
+  };
+}

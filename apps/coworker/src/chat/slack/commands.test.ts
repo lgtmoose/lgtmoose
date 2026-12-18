@@ -27,6 +27,7 @@ import {
   PERSON_REFUSED_TEXT,
   PERSON_USAGE_TEXT,
   RESUMED_TEXT,
+  ROUTINES_UNAVAILABLE_TEXT,
   NO_SOURCES_TEXT,
   connectLinkText,
   disconnectedText,
@@ -41,6 +42,12 @@ import {
   writesUsageText,
 } from "./commands.js";
 import type { WritesOff } from "../../pause/index.js";
+import {
+  NO_ROUTINES_TEXT,
+  ROUTINE_REFUSED_TEXT,
+  ROUTINE_USAGE_TEXT,
+  type NewRoutine,
+} from "../../routines/index.js";
 
 const secret = "test-signing-secret";
 const now = new Date("2026-12-11T00:00:00.000Z");
@@ -300,6 +307,66 @@ describe("handleSlackCommands (NIC-1633)", () => {
     expect(await say("resume")).toBe(NOT_PAUSED_TEXT);
     expect(switches).toEqual(["pause U-admin", "pause U-admin", "resume", "resume"]);
     expect(reads()).toBe(0);
+  });
+
+  describe("/coworker routine (NIC-1943)", () => {
+    function routineDeps() {
+      const { deps: d } = deps();
+      const added: NewRoutine[] = [];
+      return {
+        added,
+        deps: {
+          ...d,
+          routines: {
+            add: async (routine: NewRoutine) => {
+              added.push(routine);
+              return { ok: true as const, id: added.length };
+            },
+            list: async () => [],
+            remove: async () => false,
+          },
+        },
+      };
+    }
+    const say = async (
+      d: Parameters<typeof handleSlackCommands>[1],
+      text: string,
+      user = "U-admin",
+    ) =>
+      replyText(
+        await handleSlackCommands(
+          signed({ command: "/coworker", text, user_id: user, team_id: "T1", channel_id: "C1" }),
+          d,
+        ),
+      );
+
+    it("adds a routine for an admin in the channel and workspace it's run in, keeping the prompt's case", async () => {
+      const { added, deps: d } = routineDeps();
+      const reply = await say(d, "Routine ADD daily at 08:00 | Who Shipped What?");
+      expect(reply).toContain("Added routine 1");
+      expect(added).toEqual([
+        expect.objectContaining({
+          workspaceId: "T1",
+          channelId: "C1",
+          createdBy: "U-admin",
+          schedule: "daily at 08:00",
+          timeZone: "UTC",
+          prompt: "Who Shipped What?",
+        }),
+      ]);
+      expect(await say(d, "routine list")).toBe(NO_ROUTINES_TEXT);
+      expect(await say(d, "routine")).toBe(ROUTINE_USAGE_TEXT);
+    });
+
+    it("refuses anyone but an admin, and says when routines aren't set up", async () => {
+      const { added, deps: d } = routineDeps();
+      for (const text of ["routine add daily at 08:00 | hi", "routine list", "routine delete 1"]) {
+        expect(await say(d, text, "U-someone")).toBe(ROUTINE_REFUSED_TEXT);
+      }
+      expect(added).toHaveLength(0);
+      const { deps: none } = deps();
+      expect(await say(none, "routine list")).toBe(ROUTINES_UNAVAILABLE_TEXT);
+    });
   });
 
   describe("/coworker writes (NIC-1900)", () => {

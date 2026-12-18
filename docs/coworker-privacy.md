@@ -40,8 +40,11 @@ In its database:
 | Source sign-ins    | For each custom source they connected, its tokens, encrypted with the grant key                                                     | Until they run `/coworker disconnect`, their people-list entry is removed, or Slack deactivates the account that connected it |
 | Held writes        | A write tool call they asked for, held for their approval: the tool, its arguments, their ids, the channel and thread               | `coworker.auditRetentionDays` after the approval would expire                                                                 |
 | Forgotten writes   | For each held write of someone forgotten: when it was held, the tool, the chat platform and how it ended. No ids, arguments or card | As the held write would have been kept                                                                                        |
+| Routines           | A prompt an admin set to run on a schedule, the admin's Slack user id as its creator, and its workspace and channel                 | Until an admin deletes it with `/coworker routine delete`                                                                     |
 
 A daily job deletes and blanks rows as they age.
+
+`/coworker export` and `/coworker forget` don't cover routines yet (NIC-1440); an admin lists them with `/coworker routine list` and deletes them with `/coworker routine delete`.
 
 Outside the database, the export queue holds the Slack user id of an admin who asked for a spend CSV, an export or a forget, and for an export or a forget the person's user id, until it runs, and at most an hour.
 

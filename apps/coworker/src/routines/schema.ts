@@ -1,0 +1,33 @@
+import { bigint, index, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+
+/**
+ * Scheduled routines (NIC-1440): a prompt an admin set to run on a schedule in a channel. The
+ * runner (a later part) reads the rows that are due, runs each with its creator's rights as they
+ * are then, and sets the next run.
+ */
+export const routines = pgTable(
+  "coworker_routines",
+  {
+    /** The routine's number, which `/coworker routine delete` takes. */
+    id: bigint({ mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    platform: text().notNull(),
+    workspaceId: text().notNull(),
+    /** Where it runs: the channel, or the DM, `/coworker routine add` was run in. */
+    channelId: text().notNull(),
+    /** The admin who added it. The run uses this person's rights. */
+    createdBy: text().notNull(),
+    /** The schedule as it was typed: a phrase or cron (`parseSchedule`). */
+    schedule: text().notNull(),
+    /** The IANA time zone the schedule is read in. */
+    timeZone: text().notNull(),
+    /** What the coworker is asked each run. */
+    prompt: text().notNull(),
+    nextRunAt: timestamp({ withTimezone: true }).notNull(),
+    /** When the runner paused it, or null while it runs. */
+    pausedAt: timestamp({ withTimezone: true }),
+    /** Why the runner paused it, for `/coworker routine list`. */
+    pausedReason: text(),
+    createdAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index().on(table.nextRunAt), index().on(table.workspaceId)],
+);

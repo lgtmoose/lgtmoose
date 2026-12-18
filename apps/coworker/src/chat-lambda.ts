@@ -80,6 +80,7 @@ import {
   createSwitchAnnouncer,
   createWritesSwitch,
 } from "./pause/index.js";
+import { createRoutineStore } from "./routines/index.js";
 import { createTurnQueue } from "./queue/index.js";
 import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
@@ -170,6 +171,7 @@ interface ChatRuntime {
   readonly pauseSwitch: SlackCommandDeps["pauseSwitch"];
   readonly channelPauses: SlackCommandDeps["channelPauses"];
   readonly writes: SlackCommandDeps["writes"];
+  readonly routines: SlackCommandDeps["routines"];
   readonly capUsd: number;
   readonly admins: ReadonlySet<string>;
   /** The admin page's settings, or undefined when the chat secret has no Slack OAuth client. */
@@ -273,6 +275,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         pauseSwitch: loaded.pauseSwitch,
         channelPauses: loaded.channelPauses,
         writes: loaded.writes,
+        routines: loaded.routines,
         capUsd: loaded.capUsd,
         admins: loaded.admins,
         connections: loaded.connections?.(`https://${event.requestContext.domainName}`),
@@ -489,6 +492,8 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     channelPauses: createChannelPauses(pool),
     // `/coworker writes off` (NIC-1900), everywhere or for one configured source.
     writes: { switch: writesSwitch, sources: sourceNames },
+    // `/coworker routine` (NIC-1943).
+    routines: createRoutineStore(pool),
     capUsd: config.monthlyCapUsd,
     admins: new Set(config.admins),
     admin:
