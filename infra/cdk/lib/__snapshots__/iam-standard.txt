@@ -457,12 +457,47 @@ Lgtmoose-Coworker/RestoreGuardProviderframeworkonEventServiceRoleDE597F4C trust 
 Lgtmoose-Coworker/RestoreGuardProviderframeworkonEventServiceRoleDE597F4C {"Action":"lambda:GetFunction","Effect":"Allow","Resource":"⟪GetAtt:RestoreGuardFunction3F0A0512.Arn⟫"}
 Lgtmoose-Coworker/RestoreGuardProviderframeworkonEventServiceRoleDE597F4C {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:RestoreGuardFunction3F0A0512.Arn⟫","⟪GetAtt:RestoreGuardFunction3F0A0512.Arn⟫:*"]}
 Lgtmoose-Coworker/RestoreGuardProviderframeworkonEventServiceRoleDefaultPolicy3BF50AF6 Roles ["⟪Ref:RestoreGuardProviderframeworkonEventServiceRoleDE597F4C⟫"]
+Lgtmoose-Coworker/RoutineErrorAlarmDFEBE136 AlarmDescription "The coworker's Routine function threw or timed out."
+Lgtmoose-Coworker/RoutineErrorAlarmDFEBE136 ComparisonOperator "GreaterThanThreshold"
+Lgtmoose-Coworker/RoutineErrorAlarmDFEBE136 Dimensions [{"Name":"FunctionName","Value":"⟪Ref:RoutineFunctionB381750D⟫"}]
+Lgtmoose-Coworker/RoutineErrorAlarmDFEBE136 EvaluationPeriods 1
+Lgtmoose-Coworker/RoutineErrorAlarmDFEBE136 MetricName "Errors"
+Lgtmoose-Coworker/RoutineErrorAlarmDFEBE136 Namespace "AWS/Lambda"
+Lgtmoose-Coworker/RoutineErrorAlarmDFEBE136 Period 300
+Lgtmoose-Coworker/RoutineErrorAlarmDFEBE136 Statistic "Sum"
+Lgtmoose-Coworker/RoutineErrorAlarmDFEBE136 Threshold 0
+Lgtmoose-Coworker/RoutineErrorAlarmDFEBE136 TreatMissingData "notBreaching"
+Lgtmoose-Coworker/RoutineFunctionB381750D Architectures ["arm64"]
+Lgtmoose-Coworker/RoutineFunctionB381750D Code {"S3Bucket":"cdk-hnb659fds-assets-⟪Account⟫-⟪Region⟫","S3Key":"⟪Asset:Lgtmoose-Coworker/RoutineFunction/Code⟫.zip"}
+Lgtmoose-Coworker/RoutineFunctionB381750D Environment {"Variables":{"COWORKER_CHAT_SECRET_ARN":"⟪Ref:ChatSecret7D481CD7⟫","COWORKER_DATABASE_NAME":"coworker","COWORKER_DATABASE_SECRET_ARN":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫","COWORKER_TURN_QUEUE_URL":"⟪Ref:TurnQueueF39484FE⟫","NODE_EXTRA_CA_CERTS":"/var/runtime/ca-cert.pem"}}
+Lgtmoose-Coworker/RoutineFunctionB381750D Handler "index.handler"
+Lgtmoose-Coworker/RoutineFunctionB381750D LoggingConfig {"LogGroup":"⟪Ref:RoutineLogs9E898BCE⟫"}
+Lgtmoose-Coworker/RoutineFunctionB381750D Role "⟪GetAtt:RoutineFunctionServiceRole3BEC5A83.Arn⟫"
+Lgtmoose-Coworker/RoutineFunctionB381750D Runtime "nodejs24.x"
+Lgtmoose-Coworker/RoutineFunctionB381750D VpcConfig {"SecurityGroupIds":["⟪GetAtt:WorkerSgD9B79631.GroupId⟫"],"SubnetIds":["⟪Ref:VpcappSubnet1SubnetAE489B2F⟫","⟪Ref:VpcappSubnet2Subnet2449FB56⟫"]}
+Lgtmoose-Coworker/RoutineFunctionServiceRole3BEC5A83 ManagedPolicyArns ["arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole","arn:⟪Partition⟫:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"]
+Lgtmoose-Coworker/RoutineFunctionServiceRole3BEC5A83 trust {"Action":"sts:AssumeRole","Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"}}
+Lgtmoose-Coworker/RoutineFunctionServiceRole3BEC5A83 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:ChatSecret7D481CD7⟫"}
+Lgtmoose-Coworker/RoutineFunctionServiceRole3BEC5A83 {"Action":["secretsmanager:DescribeSecret","secretsmanager:GetSecretValue"],"Effect":"Allow","Resource":"⟪Ref:DatabaseSecretAttachmentE5D1B020⟫"}
+Lgtmoose-Coworker/RoutineFunctionServiceRole3BEC5A83 {"Action":["sqs:GetQueueAttributes","sqs:GetQueueUrl","sqs:SendMessage"],"Effect":"Allow","Resource":"⟪GetAtt:TurnQueueF39484FE.Arn⟫"}
+Lgtmoose-Coworker/RoutineFunctionServiceRoleDefaultPolicy1216BBBD Roles ["⟪Ref:RoutineFunctionServiceRole3BEC5A83⟫"]
+Lgtmoose-Coworker/RoutineLogs9E898BCE DeletionPolicy "Delete"
+Lgtmoose-Coworker/RoutineLogs9E898BCE UpdateReplacePolicy "Delete"
+Lgtmoose-Coworker/RoutineSchedule5BCDAD27 Description "Starts the coworker's routines that are due."
+Lgtmoose-Coworker/RoutineSchedule5BCDAD27 FlexibleTimeWindow {"Mode":"OFF"}
+Lgtmoose-Coworker/RoutineSchedule5BCDAD27 ScheduleExpression "rate(1 minute)"
+Lgtmoose-Coworker/RoutineSchedule5BCDAD27 ScheduleExpressionTimezone "Etc/UTC"
+Lgtmoose-Coworker/RoutineSchedule5BCDAD27 State "ENABLED"
+Lgtmoose-Coworker/RoutineSchedule5BCDAD27 Target {"Arn":"⟪GetAtt:RoutineFunctionB381750D.Arn⟫","RetryPolicy":{"MaximumEventAgeInSeconds":86400,"MaximumRetryAttempts":0},"RoleArn":"⟪GetAtt:SchedulerRoleForTarget9bfdd7AA01864E.Arn⟫"}
 Lgtmoose-Coworker/SchedulerRoleForTarget7906dcDefaultPolicy5E2A938D Roles ["⟪Ref:SchedulerRoleForTarget7906dcF014C732⟫"]
 Lgtmoose-Coworker/SchedulerRoleForTarget7906dcF014C732 trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
 Lgtmoose-Coworker/SchedulerRoleForTarget7906dcF014C732 {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:PruneFunctionF1224C8C.Arn⟫","⟪GetAtt:PruneFunctionF1224C8C.Arn⟫:*"]}
 Lgtmoose-Coworker/SchedulerRoleForTarget90107fD54805C5 trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
 Lgtmoose-Coworker/SchedulerRoleForTarget90107fD54805C5 {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:SummaryFunctionF741E427.Arn⟫","⟪GetAtt:SummaryFunctionF741E427.Arn⟫:*"]}
 Lgtmoose-Coworker/SchedulerRoleForTarget90107fDefaultPolicy10E3541C Roles ["⟪Ref:SchedulerRoleForTarget90107fD54805C5⟫"]
+Lgtmoose-Coworker/SchedulerRoleForTarget9bfdd7AA01864E trust {"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"⟪Account⟫","aws:SourceArn":"arn:⟪Partition⟫:scheduler:⟪Region⟫:⟪Account⟫:schedule-group/default"}},"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"}}
+Lgtmoose-Coworker/SchedulerRoleForTarget9bfdd7AA01864E {"Action":"lambda:InvokeFunction","Effect":"Allow","Resource":["⟪GetAtt:RoutineFunctionB381750D.Arn⟫","⟪GetAtt:RoutineFunctionB381750D.Arn⟫:*"]}
+Lgtmoose-Coworker/SchedulerRoleForTarget9bfdd7DefaultPolicyF476EBEA Roles ["⟪Ref:SchedulerRoleForTarget9bfdd7AA01864E⟫"]
 Lgtmoose-Coworker/SpendNearCapAlarmAD635291 AlarmDescription "The coworker has spent 90% of this month's spending limit. At the limit it refuses new questions until next month, unless an admin raises it."
 Lgtmoose-Coworker/SpendNearCapAlarmAD635291 ComparisonOperator "GreaterThanOrEqualToThreshold"
 Lgtmoose-Coworker/SpendNearCapAlarmAD635291 Dimensions [{"Name":"Function","Value":"⟪Ref:TurnWorkerBFD12EDF⟫"}]

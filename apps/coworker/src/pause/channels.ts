@@ -54,6 +54,13 @@ export interface ChannelPauses {
    * question finds it private again, while it is on, and records that.
    */
   allow(channelId: string): Promise<Allowed>;
+  /**
+   * The channel as stored (NIC-1961), without asking Slack: `on` when the coworker is on and not
+   * paused there, `off` when it is off or paused, `none` when the channel has no row, as a DM or
+   * group DM has none. A scheduled routine reads it before it posts; its run is admitted as a
+   * question is.
+   */
+  storedState(channelId: string): Promise<"on" | "off" | "none">;
 }
 
 /**
@@ -98,6 +105,15 @@ export function createChannelPauses(pool: pg.Pool): ChannelPauses {
         [channelId, adminId],
       );
       return rowCount === 1;
+    },
+    async storedState(channelId) {
+      const { rows } = await pool.query<{ on: boolean }>(
+        `select (enabled_at is not null and paused_at is null) as on
+         from coworker_channel_states where channel_id = $1`,
+        [channelId],
+      );
+      if (rows[0] === undefined) return "none";
+      return rows[0].on ? "on" : "off";
     },
     async turnOff(channelId) {
       const { rowCount } = await pool.query(

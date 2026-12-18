@@ -22,6 +22,14 @@ export interface Routine extends NewRoutine {
   readonly pausedReason?: string | undefined;
 }
 
+/** A routine claimed to run, with the time it was due. */
+export interface DueRoutine extends Routine {
+  readonly dueAt: Date;
+}
+
+/** Why `claimDue` pauses a routine whose schedule has no run left. */
+export const NO_MORE_RUNS_REASON = "its schedule has no more runs";
+
 /** The routines on Postgres (`coworker_routines`). */
 export interface RoutineStore {
   /** Adds the routine, or returns `full` when its workspace already holds `MAX_ROUTINES`. */
@@ -36,6 +44,17 @@ export interface RoutineStore {
   ): Promise<Routine | undefined>;
   /** The workspace's routines, oldest first. */
   list(platform: NewRoutine["platform"], workspaceId: string): Promise<readonly Routine[]>;
+  /**
+   * Claims the routines due at `now` that aren't paused, at most `limit`, oldest due first, and
+   * sets each one's next run to `next(routine)`. One whose `next` is undefined is paused instead,
+   * as having no more runs, and isn't returned. Rows another claim holds are skipped, so two
+   * schedulers never claim the same run.
+   */
+  claimDue(
+    now: Date,
+    limit: number,
+    next: (routine: Routine) => Date | undefined,
+  ): Promise<readonly DueRoutine[]>;
   /** Deletes the workspace's routine `id`. Returns false when it has none by that number. */
   remove(platform: NewRoutine["platform"], workspaceId: string, id: number): Promise<boolean>;
 }
@@ -97,6 +116,43 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
         [platform, workspaceId],
       );
       return rows.map(fromRow);
+    },
+    async claimDue(now, limit, next) {
+      const client = await pool.connect();
+      try {
+        await client.query("begin");
+        const { rows } = await client.query<RoutineRow>(
+          `select ${COLUMNS} from coworker_routines
+           where paused_at is null and next_run_at <= $1
+           order by next_run_at, id limit $2
+           for update skip locked`,
+          [now, limit],
+        );
+        const due: DueRoutine[] = [];
+        for (const row of rows) {
+          const routine = fromRow(row);
+          const nextRunAt = next(routine);
+          if (nextRunAt === undefined) {
+            await client.query(
+              `update coworker_routines set paused_at = now(), paused_reason = $2 where id = $1`,
+              [routine.id, NO_MORE_RUNS_REASON],
+            );
+            continue;
+          }
+          await client.query(`update coworker_routines set next_run_at = $2 where id = $1`, [
+            routine.id,
+            nextRunAt,
+          ]);
+          due.push({ ...routine, dueAt: routine.nextRunAt, nextRunAt });
+        }
+        await client.query("commit");
+        return due;
+      } catch (error) {
+        await client.query("rollback").catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
     },
     async remove(platform, workspaceId, id) {
       const { rowCount } = await pool.query(

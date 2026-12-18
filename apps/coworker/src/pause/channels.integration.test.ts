@@ -161,4 +161,18 @@ describe.skipIf(adminUrl === undefined)("the per-channel pause on Postgres (NIC-
     expect(await pauses.allow("C11")).toEqual({ result: "none", enabled: true });
     expect(await pauses.allow("C-no-row")).toEqual({ result: "none", enabled: false });
   });
+
+  it("says a channel is on only while it is turned on and not paused, and none without a row (NIC-1961)", async () => {
+    const pauses = createChannelPauses(pool);
+    expect(await pauses.storedState("C-r1")).toBe("none");
+    await pauses.turnOn("C-r1", "U-admin");
+    expect(await pauses.storedState("C-r1")).toBe("on");
+    await pauses.observe("C-r1", "private");
+    await pauses.observe("C-r1", "public");
+    expect(await pauses.storedState("C-r1")).toBe("off");
+    await pauses.allow("C-r1");
+    expect(await pauses.storedState("C-r1")).toBe("on");
+    await pauses.turnOff("C-r1");
+    expect(await pauses.storedState("C-r1")).toBe("off");
+  });
 });

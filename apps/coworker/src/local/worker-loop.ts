@@ -118,14 +118,19 @@ export interface ScheduleOptions {
   prune: () => Promise<unknown>;
   /** The weekly spend summary (`createSummaryHandler`). */
   summary: () => Promise<unknown>;
+  /** The routine scheduler (`createRoutineHandler`, NIC-1961), every `MINUTE_MS`. */
+  routines?: () => Promise<unknown>;
 }
+
+/** A minute, the routine scheduler's interval, as its Lambda's schedule runs it. */
+export const MINUTE_MS = 60 * 1000;
 
 /**
  * The worker service's timers (NIC-1927), in place of the Lambdas' schedules: the prune runs at
- * start and every `DAY_MS` after, and the weekly summary on Mondays at 09:00 UTC. A run that fails
- * is logged; the next run is on time, and a prune's next run deletes what this one left. A stop
- * waits for the runs under way. Not
- * covered: a summary whose Monday 09:00 passed while the service was down is skipped, not sent late.
+ * start and every `DAY_MS` after, the weekly summary on Mondays at 09:00 UTC, and the routine
+ * scheduler, when given, every `MINUTE_MS` (NIC-1961). A run that fails is logged; the next run
+ * is on time, and a prune's next run deletes what this one left. A stop waits for the runs under
+ * way. Not covered: a summary whose Monday 09:00 passed while the service was down is skipped, not sent late.
  */
 export function startSchedules(options: ScheduleOptions): { stop(): Promise<void> } {
   // Runs under way, so a stop waits for them to close their pools.
@@ -142,6 +147,11 @@ export function startSchedules(options: ScheduleOptions): { stop(): Promise<void
   };
   run("prune", options.prune);
   const prune = setInterval(() => run("prune", options.prune), DAY_MS);
+  const routineJob = options.routines;
+  const routines =
+    routineJob === undefined
+      ? undefined
+      : setInterval(() => run("routine scheduler", routineJob), MINUTE_MS);
   let summary: NodeJS.Timeout;
   // Each next run is found from the later of now and the run just due, so a timer that fires a
   // little early by the wall clock (a clock stepped back) never sends the same week's twice.
@@ -157,6 +167,7 @@ export function startSchedules(options: ScheduleOptions): { stop(): Promise<void
   return {
     async stop() {
       clearInterval(prune);
+      clearInterval(routines);
       clearTimeout(summary);
       await Promise.all(running);
     },

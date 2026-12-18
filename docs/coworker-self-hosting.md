@@ -6,11 +6,11 @@ The files are in `deploy/coworker`. The coworker answers the same way as on AWS:
 
 ## What runs
 
-| Service    | What it does                                                                                                                                  | What it can reach                                                                    |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `chat`     | Takes Slack's events, commands and clicks, and serves the admin and connect pages. It queues turns, and runs `/coworker export` and `forget`. | Your proxy, on `127.0.0.1` only; Postgres; the internet, for Slack.                  |
-| `worker`   | Runs the turns, the approved writes, the daily prune and the weekly spend summary. It applies the database migrations when it starts.         | Postgres; the internet, for Slack, the model's API and your sources. It has no port. |
-| `postgres` | The coworker's database: its turn queue, spend, audit log and people's sign-ins to custom sources.                                            | Nothing outside the host's internal database network.                                |
+| Service    | What it does                                                                                                                                        | What it can reach                                                                    |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `chat`     | Takes Slack's events, commands and clicks, and serves the admin and connect pages. It queues turns, and runs `/coworker export` and `forget`.       | Your proxy, on `127.0.0.1` only; Postgres; the internet, for Slack.                  |
+| `worker`   | Runs the turns, the approved writes, the routines, the daily prune and the weekly spend summary. It applies the database migrations when it starts. | Postgres; the internet, for Slack, the model's API and your sources. It has no port. |
+| `postgres` | The coworker's database: its turn queue, spend, audit log and people's sign-ins to custom sources.                                                  | Nothing outside the host's internal database network.                                |
 
 The chat and worker services run from one image, as uid 10001, with a read-only root filesystem, no new privileges and every Linux capability dropped. A turn wakes the worker through a Postgres notification, and the worker also looks at the queue every 30 seconds.
 
@@ -116,6 +116,6 @@ The admin page is at `https://coworker.example.com/admin`, and people connect to
 - **Turns:** the worker runs at most four wake-ups at once, where AWS runs a Lambda for each wake-up message. A turn queued while four run waits until one of them ends, which can take longer than a turn's time cap when it runs approved writes.
 - **Exports and forgets:** `/coworker export` and `/coworker forget` run in the chat service. A run that can't read its settings or secrets is tried again for about 13 minutes, then only logged, and the admin isn't told; a retry still waiting when the chat service stops is dropped. A request that fails after that point tells the admin, as on AWS. The admin gets no word of a retry, so don't run the command again within those 13 minutes: a forget run twice says the second time that nothing matched, and an export run twice sends the data twice.
 - **Restores:** [Restoring the coworker's database](coworker-restore.md) is for AWS only. There are no restore steps for docker compose yet.
-- **Missed summaries:** a weekly summary whose Monday 09:00 UTC passed while the worker was down is skipped, not sent late.
+- **Missed summaries and routines:** a weekly summary whose Monday 09:00 UTC passed while the worker was down is skipped, not sent late. A routine's runs missed while the worker was down aren't all made up: as on AWS, the first check after it is back starts the routine once, late. The worker checks for due routines once a minute.
 - **Metrics:** no CloudWatch alarms or dashboards. The metric lines are in the worker's log.
 - **Database TLS:** off, for the coworker's own Postgres on the internal network only (`COWORKER_DATABASE_TLS`).
