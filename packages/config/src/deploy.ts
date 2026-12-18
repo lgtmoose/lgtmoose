@@ -197,7 +197,7 @@ export const providerModelsSchema = z
   .partialRecord(z.enum(TIERS), modelName)
   .optional()
   .describe(
-    "Model per tier (fast, standard, deep). Tiers left out use the harness default: haiku, sonnet and opus for Claude Code and the Agent SDK, the CLI's own model for Codex and Cursor. If you set `fast` to a model with effort support, see `effort`.",
+    "Model per tier (fast, standard, deep). Tiers left out use the harness default: haiku, sonnet and opus for Claude Code and the Agent SDK, the CLI's own model for Codex and Grok Build (for `deep`, the standard tier's model if set). If you set `fast` to a model with effort support, see `effort`.",
   );
 
 /**
