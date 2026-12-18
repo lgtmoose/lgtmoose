@@ -10,7 +10,8 @@ name: Release
 # - On a `v*` tag, pushed by the owner (docs/releasing.md): builds the control, egress proxy,
 #   sandbox and verify runner images for arm64, checks they start and scans them with Trivy, then pushes them to
 #   GHCR with an SBOM and a build provenance attestation, and creates the GitHub release with
-#   each image's digest. Nothing is pushed if a scan fails.
+#   each image's digest and a release.json manifest (tools/release/release-manifest.mjs). Nothing
+#   is pushed if a scan fails.
 on:
   pull_request:
   push:
@@ -36,7 +37,9 @@ jobs:
         with:
           fetch-depth: 0
       - name: Test the release tooling
-        run: node --test tools/release/check-changesets.test.mjs tools/release/release-notes.test.mjs
+        run: >-
+          node --test tools/release/check-changesets.test.mjs tools/release/manual-steps.test.mjs
+          tools/release/release-notes.test.mjs tools/release/release-manifest.test.mjs
       - name: Check this pull request's changesets
         env:
           BASE: origin/${{ github.base_ref }}
@@ -72,6 +75,22 @@ jobs:
             echo "build=false" >> "$GITHUB_OUTPUT"
             echo "publish=false" >> "$GITHUB_OUTPUT"
           fi
+      # The release notes and manifest with placeholder digests: a dry run on pull requests, and
+      # on a tag a check, before any image is built, that the changelog has the version's section.
+      - name: Write the release notes and manifest (placeholder digests)
+        if: steps.plan.outputs.build == 'true'
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          tag="v$(node -p 'require("./apps/cli/package.json").version')"
+          if [[ "$EVENT" == push ]]; then tag="$REF_NAME"; fi
+          placeholder="sha256:$(printf '0%.0s' {1..64})"
+          digests=("$placeholder" "$placeholder" "$placeholder" "$placeholder")
+          node tools/release/release-notes.mjs "$tag" "$OWNER" "${digests[@]}"
+          node tools/release/release-manifest.mjs "$tag" "$OWNER" "${digests[@]}"
 
   version:
     name: version pull request
@@ -235,7 +254,7 @@ jobs:
       packages: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Write the release notes
+      - name: Write the release notes and manifest
         env:
           TAG: ${{ github.ref_name }}
           OWNER: ${{ github.repository_owner }}
@@ -247,12 +266,12 @@ jobs:
           digest() {
             docker buildx imagetools inspect "ghcr.io/$OWNER/lgtmoose-$1:$TAG" --format '{{json .Manifest.Digest}}' | tr -d '"'
           }
-          node tools/release/release-notes.mjs "$TAG" "$OWNER" \
-            "$(digest control)" "$(digest sandbox)" "$(digest egress-proxy)" \
-            "$(digest verify-runner)" > notes.md
-          cat notes.md
+          digests=("$(digest control)" "$(digest sandbox)" "$(digest egress-proxy)" "$(digest verify-runner)")
+          node tools/release/release-notes.mjs "$TAG" "$OWNER" "${digests[@]}" > notes.md
+          node tools/release/release-manifest.mjs "$TAG" "$OWNER" "${digests[@]}" > release.json
+          cat notes.md release.json
       - name: Create the release
         env:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$TAG" --title "LGTMoose $TAG" --notes-file notes.md --verify-tag
+        run: gh release create "$TAG" release.json --title "LGTMoose $TAG" --notes-file notes.md --verify-tag

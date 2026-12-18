@@ -1,7 +1,7 @@
 // Run with `node --test tools/release/check-changesets.test.mjs` (the release workflow does).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { bumpedPackages, check, isChangeset } from "./check-changesets.mjs";
+import { bumpedPackages, changesetBody, check, isChangeset } from "./check-changesets.mjs";
 
 const files = (map) => (path) => {
   if (!(path in map)) throw new Error(`no file ${path}`);
@@ -35,6 +35,16 @@ describe("bumpedPackages", () => {
   it("refuses a file without front matter, or with an odd line", () => {
     assert.throws(() => bumpedPackages("Adds a thing.\n"), /no front matter/);
     assert.throws(() => bumpedPackages("---\nlgtmoose: huge\n---\n"), /isn't/);
+  });
+});
+
+describe("changesetBody", () => {
+  it("is what follows the front matter", () => {
+    assert.equal(
+      changesetBody('---\n"lgtmoose": minor\n---\n\nAdds a thing.\n'),
+      "\n\nAdds a thing.\n",
+    );
+    assert.equal(changesetBody("---\n---\n"), "\n");
   });
 });
 
@@ -83,5 +93,44 @@ describe("check", () => {
       files({ ".changeset/broken.md": "Just text.\n" }),
     );
     assert.match(problems[0], /no front matter/);
+  });
+
+  it("passes a changeset with manual steps", () => {
+    const problems = check(
+      ["apps/cli/src/cli.ts", ".changeset/steps.md"],
+      files({
+        ".changeset/steps.md":
+          '---\n"lgtmoose": minor\n---\n\nThe App reads issues.\n\n#### Manual steps\n\nGive the App Issues: Read.\n',
+      }),
+    );
+    assert.deepEqual(problems, []);
+  });
+
+  it("fails a changeset with an empty or misspelt manual steps section", () => {
+    const problems = check(
+      ["apps/cli/src/cli.ts", ".changeset/empty.md", ".changeset/odd.md"],
+      files({
+        ".changeset/empty.md": '---\n"lgtmoose": patch\n---\n\nFixes it.\n\n#### Manual steps\n',
+        ".changeset/odd.md":
+          '---\n"lgtmoose": patch\n---\n\nFixes it.\n\n## Manual steps\n\nDo it.\n',
+      }),
+    );
+    assert.equal(problems.length, 2);
+    assert.match(
+      problems[0],
+      /^\.changeset\/empty\.md has an empty "#### Manual steps" section\.$/,
+    );
+    assert.match(
+      problems[1],
+      /^\.changeset\/odd\.md has "## Manual steps": write the heading as "#### Manual steps", with no indent\.$/,
+    );
+  });
+
+  it("fails manual steps in an empty changeset", () => {
+    const problems = check(
+      ["apps/cli/src/cli.ts", ".changeset/quiet.md"],
+      files({ ".changeset/quiet.md": "---\n---\n\nNothing.\n\n#### Manual steps\n\nDo it.\n" }),
+    );
+    assert.match(problems[0], /bumps nothing/);
   });
 });

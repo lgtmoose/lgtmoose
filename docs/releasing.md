@@ -2,7 +2,7 @@
 
 How LGTMoose versions changesets, tags releases, and publishes control, egress proxy, sandbox, and verify-runner container images to GitHub Packages.
 
-LGTMoose has one version, the `lgtmoose` package's (`apps/cli/package.json`). A release is a `v<version>` tag, the control, egress proxy, sandbox and verify runner images published to GHCR, and a GitHub release that lists each image's digest. No release has been cut yet.
+LGTMoose has one version, the `lgtmoose` package's (`apps/cli/package.json`). A release is a `v<version>` tag, the control, egress proxy, sandbox and verify runner images published to GHCR, and a GitHub release that lists each image's digest, with a `release.json` manifest. No release has been cut yet.
 
 ## How changes become a release
 
@@ -10,7 +10,9 @@ LGTMoose has one version, the `lgtmoose` package's (`apps/cli/package.json`). A 
    changeset: `pnpm changeset`, naming `lgtmoose` with a patch, minor or major bump and a line or
    two for the changelog. A change nobody running LGTMoose would notice gets an empty one,
    `pnpm changeset --empty`. The release workflow's changeset check enforces this, and only
-   `lgtmoose` may be named (see `.changeset/README.md`).
+   `lgtmoose` may be named (see `.changeset/README.md`). A change that needs a step by hand when
+   upgrading, such as a new GitHub App permission or SQL to run, ends its changeset with a
+   `#### Manual steps` section (see below).
 2. **On `main`**, the release workflow opens or updates a "Version packages" pull request. It
    applies the pending changesets: it bumps `apps/cli/package.json` and writes
    `apps/cli/CHANGELOG.md`. Merging it publishes nothing.
@@ -35,8 +37,13 @@ arm64):
 4. Pushes it to `ghcr.io/<owner>/lgtmoose-<image>:<tag>` with an SBOM and BuildKit provenance,
    and adds a GitHub build provenance attestation.
 
-Then it creates the GitHub release: the changelog section, a table of digests, the
-`gh attestation verify` commands, and the `images` config that deploys exactly those images.
+Then it creates the GitHub release: the manual steps, if any change needs them, the changelog
+section, a table of digests, the `gh attestation verify` commands, and the `images` config that
+deploys exactly those images. It attaches `release.json` (below).
+
+Before it builds anything, the plan job writes the notes and the manifest with placeholder
+digests. A tag whose version has no section in `apps/cli/CHANGELOG.md` fails there: without one
+the manifest can't say whether the release needs manual steps.
 
 **The sandbox image has no Grok Build CLI.** The release builds it without build args, and the
 Workflow stack passes the CLI's version and checksum (`GROK_BUILD_SHA256` in
@@ -44,7 +51,76 @@ Workflow stack passes the CLI's version and checksum (`GROK_BUILD_SHA256` in
 provider. The config refuses `grok-build` with release images; deploy from a build to use it.
 
 Pull requests that change `.github/workflows/release.yml` or `tools/release/` run steps 2 and 3
-as a dry run, without logging in, pushing or attesting.
+as a dry run, without logging in, pushing or attesting, and write the notes and manifest for
+`apps/cli/package.json`'s version with placeholder digests.
+
+## Manual steps
+
+Some upgrades need a step by hand: a new GitHub App permission, SQL to run, or a deploy only
+while no reviews are running. The changeset for such a change ends with a `#### Manual steps`
+section, after its changelog summary:
+
+```md
+---
+"lgtmoose": minor
+---
+
+Reviews read linked issues.
+
+#### Manual steps
+
+Give the GitHub App **Issues: Read** (App settings → Permissions) before you deploy.
+```
+
+The changeset check refuses a heading written another way (`### Manual steps`, `Manual steps:`,
+`**Manual steps**` or `#### Manual upgrade steps`, say), a second one, an empty section, one
+before the summary, and one in an empty changeset. The release tooling fails, rather than read a
+release as having no manual steps, when a line in the version's changelog section looks like a
+manual steps heading but isn't one inside an entry, or when an entry's steps are empty.
+`changeset version` copies the whole changeset into the version's changelog entry, so the
+section is there too, indented under the entry. The release tooling
+(`tools/release/manual-steps.mjs`) reads it back from that version's section: the notes start
+with "Manual steps when upgrading", and `release.json` lists the steps.
+
+## The release manifest
+
+Each release has a `release.json` asset, for tools that update a deployment to a release without
+reading its notes:
+
+```json
+{
+  "schema": 1,
+  "version": "0.2.0",
+  "tag": "v0.2.0",
+  "registry": "ghcr.io/lgtmoose",
+  "images": {
+    "control": "sha256:…",
+    "sandbox": "sha256:…",
+    "egressProxy": "sha256:…",
+    "verifyRunner": "sha256:…"
+  },
+  "manualSteps": true,
+  "steps": [
+    {
+      "summary": "Reviews read linked issues.",
+      "text": "Give the GitHub App **Issues: Read** (App settings → Permissions) before you deploy."
+    }
+  ]
+}
+```
+
+- `schema` is the manifest's format, 1. A change that a reader of this one would misread bumps
+  it; a new field doesn't.
+- `images` has the keys of `images.digests` in `lgtmoose.config.ts`, and `registry` is its
+  `images.registry`.
+- `manualSteps` is true when any change in the release needs a step by hand. Each entry of
+  `steps` is one change's: `summary` is its changelog line, and `text` is its Manual steps
+  section, as Markdown. Without manual steps, `steps` is empty.
+- `manualSteps` and `steps` cover only this version's changelog section, not the releases before
+  it. A tool updating a deployment across several versions reads the manifest of each release in
+  between and does all their steps.
+
+`tools/release/release-manifest.mjs` writes it.
 
 ## Deploying a release
 

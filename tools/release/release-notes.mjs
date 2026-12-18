@@ -1,13 +1,38 @@
 #!/usr/bin/env node
-// The GitHub release's notes (.github/workflows/release.yml): the changelog section for the
-// version, each image's digest, the config that deploys exactly those images, and how to verify
-// them first.
+// The GitHub release's notes (.github/workflows/release.yml): the manual steps upgrading needs, if
+// any, the changelog section for the version, each image's digest, the config that deploys
+// exactly those images, and how to verify them first.
 //
 //   node tools/release/release-notes.mjs <tag> <owner> <control-digest> <sandbox-digest> <egress-proxy-digest> <verify-runner-digest>
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { changelogManualSteps } from "./manual-steps.mjs";
 
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
+
+/** Each image's key in the `images.digests` config, and its package name on GHCR. */
+export const IMAGES = [
+  ["control", "lgtmoose-control"],
+  ["sandbox", "lgtmoose-sandbox"],
+  ["egressProxy", "lgtmoose-egress-proxy"],
+  ["verifyRunner", "lgtmoose-verify-runner"],
+];
+
+/** Throws unless every digest is `sha256:<64 hex>`. */
+export function checkDigests(digests) {
+  for (const [name, digest] of Object.entries(digests)) {
+    if (!DIGEST.test(digest)) throw new Error(`${name}'s digest isn't sha256:<64 hex>: ${digest}`);
+  }
+}
+
+/** apps/cli/CHANGELOG.md, or "" when there is none yet. */
+export function readChangelog() {
+  try {
+    return readFileSync(new URL("../../apps/cli/CHANGELOG.md", import.meta.url), "utf8");
+  } catch {
+    return "";
+  }
+}
 
 /** The section of a changesets CHANGELOG.md for `version` (its `## <version>` heading to the next). */
 export function changelogSection(changelog, version) {
@@ -23,19 +48,12 @@ export function changelogSection(changelog, version) {
 
 /** The release notes, as Markdown. */
 export function releaseNotes({ tag, owner, digests, changelog }) {
-  for (const [name, digest] of Object.entries(digests)) {
-    if (!DIGEST.test(digest)) throw new Error(`${name}'s digest isn't sha256:<64 hex>: ${digest}`);
-  }
+  checkDigests(digests);
   const version = tag.replace(/^v/, "");
   const registry = `ghcr.io/${owner}`;
-  const images = [
-    ["control", "lgtmoose-control"],
-    ["sandbox", "lgtmoose-sandbox"],
-    ["egressProxy", "lgtmoose-egress-proxy"],
-    ["verifyRunner", "lgtmoose-verify-runner"],
-  ];
-  const changes = changelogSection(changelog, version) ?? "See CHANGELOG.md.";
-  return `${changes}
+  const section = changelogSection(changelog, version);
+  const changes = section ?? "See CHANGELOG.md.";
+  return `${manualStepsNotes(section === undefined ? [] : changelogManualSteps(section))}${changes}
 
 ## Images
 
@@ -43,12 +61,12 @@ Built for linux/arm64 from this tag, scanned with Trivy (no fixable high or crit
 
 | Image | Digest |
 | --- | --- |
-${images.map(([key, name]) => `| \`${registry}/${name}\` | \`${digests[key]}\` |`).join("\n")}
+${IMAGES.map(([key, name]) => `| \`${registry}/${name}\` | \`${digests[key]}\` |`).join("\n")}
 
 Verify each before deploying (it checks the image was built by this repository's release workflow):
 
 \`\`\`bash
-${images.map(([key, name]) => `gh attestation verify oci://${registry}/${name}@${digests[key]} --repo ${owner}/lgtmoose`).join("\n")}
+${IMAGES.map(([key, name]) => `gh attestation verify oci://${registry}/${name}@${digests[key]} --repo ${owner}/lgtmoose`).join("\n")}
 \`\`\`
 
 ## Deploy these images
@@ -61,12 +79,26 @@ images: {
   registry: "${registry}",
   version: "${version}",
   digests: {
-${images.map(([key]) => `    ${key}: "${digests[key]}",`).join("\n")}
+${IMAGES.map(([key]) => `    ${key}: "${digests[key]}",`).join("\n")}
   },
 },
 \`\`\`
 
 and run \`pnpm lgtmoose deploy\`. The images are copied into your account's ECR; tasks never pull from GHCR. See docs/releasing.md.
+`;
+}
+
+/** The notes' first section when the release has manual steps; "" when it has none. */
+function manualStepsNotes(steps) {
+  if (steps.length === 0) return "";
+  return `## Manual steps when upgrading
+
+Upgrading to this release needs ${steps.length === 1 ? "a step" : "steps"} by hand. Each comes with a change listed below.
+
+${steps.map(({ summary, text }) => `**${summary}**\n\n${text}`).join("\n\n")}
+
+## Changes
+
 `;
 }
 
@@ -77,18 +109,13 @@ function main(argv) {
       "Usage: release-notes.mjs <tag> <owner> <control-digest> <sandbox-digest> <egress-proxy-digest> <verify-runner-digest>",
     );
   }
-  let changelog = "";
-  try {
-    changelog = readFileSync(new URL("../../apps/cli/CHANGELOG.md", import.meta.url), "utf8");
-  } catch {
-    // No changelog yet: the notes say where to look.
-  }
   process.stdout.write(
     releaseNotes({
       tag,
       owner,
       digests: { control, sandbox, egressProxy, verifyRunner },
-      changelog,
+      // No changelog yet: the notes say where to look.
+      changelog: readChangelog(),
     }),
   );
 }

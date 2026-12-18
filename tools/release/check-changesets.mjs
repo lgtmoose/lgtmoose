@@ -5,12 +5,14 @@
 // - a pull request that changes code under apps/, packages/ or infra/ must add a changeset,
 //   which may be an empty one (`pnpm changeset --empty`);
 // - every changeset may name only `lgtmoose`. The other workspace packages are private parts of
-//   the same product and stay at 0.0.0.
+//   the same product and stay at 0.0.0;
+// - a changeset's `#### Manual steps` section, if it has one, is well formed (manual-steps.mjs).
 //
 //   node tools/release/check-changesets.mjs <base-ref>   check the changes since <base-ref>
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { changesetManualSteps } from "./manual-steps.mjs";
 
 /** The one package a changeset may bump. */
 export const PRODUCT = "lgtmoose";
@@ -23,12 +25,21 @@ export function isChangeset(path) {
   return /^\.changeset\/[^/]+\.md$/.test(path) && path !== ".changeset/README.md";
 }
 
+/** A changeset's front matter: the --- block at the top. */
+const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n?---/;
+
+/** A changeset's body: what follows its front matter, which changesets copies to the changelog. */
+export function changesetBody(text) {
+  const match = FRONT_MATTER.exec(text);
+  return match === null ? "" : text.slice(match[0].length);
+}
+
 /**
  * The packages a changeset's front matter bumps. An empty changeset (`---\n---`) bumps none.
  * Throws when the file has no front matter.
  */
 export function bumpedPackages(text) {
-  const match = /^---\r?\n([\s\S]*?)\r?\n?---/.exec(text);
+  const match = FRONT_MATTER.exec(text);
   if (match === null) throw new Error("has no front matter (a --- block at the top)");
   return match[1]
     .split(/\r?\n/)
@@ -51,7 +62,9 @@ export function check(changed, read) {
   for (const path of added) {
     let packages;
     try {
-      packages = bumpedPackages(read(path));
+      const text = read(path);
+      packages = bumpedPackages(text);
+      changesetManualSteps(changesetBody(text), packages.length > 0);
     } catch (error) {
       problems.push(`${path} ${error.message}.`);
       continue;
