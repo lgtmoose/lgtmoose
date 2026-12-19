@@ -23,7 +23,7 @@ The coworker's function logs keep `logRetentionDays` when it is set, else a week
 
 The people list's changes write no line either, and the coworker has no command that lists the people. Note who was added to it or removed from it since the restore time you'll pick in step 3, from whoever changed it.
 
-An admin also runs `/coworker spend` now and keeps the month's spend: the deploy deletes the database that holds it. They run `/coworker routine list` too, in each workspace, and keep what it shows: each routine's number, channel, creator, schedule and the start of its prompt. Step 6 compares it with the restored database's list, workspace by workspace. Two entries are the same routine only when their number, channel, creator, schedule and prompt start all match, since a start-over or an earlier restore can give a number twice.
+An admin also runs `/coworker spend` now and keeps the month's spend: the deploy deletes the database that holds it. They run `/coworker routine list` too, in each workspace, and keep what it shows: each routine's number, channel, creator, schedule and the start of its prompt. Step 6 compares it with the restored database's list, workspace by workspace. Two entries are the same routine only when their number, channel, creator, schedule and prompt start all match, since a start-over or an earlier restore can give a number twice. Slack shows each channel and person by their name at the time, so a name changed since is still the same channel or person. Run the list again just before you deploy in step 5 and keep that copy instead, so it holds any routine added or deleted after this step.
 
 ## 2. Find the database
 
