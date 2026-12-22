@@ -91,7 +91,8 @@ export interface RoutineStore {
   /**
    * Stores the workspace's routine `id`'s sealed webhook secret (NIC-1973), or deletes it when
    * `sealed` is undefined. With `readsBody`, a run the webhook starts reads that request's body
-   * (NIC-1980). Returns false when the workspace has none by that number.
+   * (NIC-1980). Deletes the requests' bodies kept so far, so one sent with a replaced secret is
+   * never read (NIC-1981). Returns false when the workspace has none by that number.
    */
   setWebhook(
     platform: NewRoutine["platform"],
@@ -283,7 +284,10 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
          where platform = $1 and workspace_id = $2 and id = $3`,
         [platform, workspaceId, id, sealed ?? null, sealed !== undefined && readsBody],
       );
-      return rowCount === 1;
+      if (rowCount !== 1) return false;
+      // After the update, from which on `takeWebhook` keeps nothing for the old secret.
+      await pool.query("delete from coworker_routine_requests where routine_id = $1", [id]);
+      return true;
     },
     async webhook(id) {
       const { rows } = await pool.query<{
