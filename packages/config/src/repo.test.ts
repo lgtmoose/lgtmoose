@@ -18,6 +18,7 @@ describe("parseRepoConfigYaml", () => {
       registries: [],
       gate: { check_run: "required", approve: true, nit_cap: 10 },
       injection: { allow: [] },
+      secrets: { allow: [] },
       review: {
         trigger: "auto",
         on_push: "auto",

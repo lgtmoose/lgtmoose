@@ -164,3 +164,4 @@ export {
   type InjectionSource,
   type TextInjection,
 } from "./injection.js";
+export { MAX_SECRET_FINDINGS, detectSecrets, type SecretKind } from "./secrets.js";

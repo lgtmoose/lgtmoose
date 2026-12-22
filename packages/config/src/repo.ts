@@ -210,6 +210,22 @@ export const repoConfigSchema = z
       .strict()
       .prefault({})
       .describe("The prompt-injection detector."),
+    /**
+     * The credential detector. `allow`: globs for files whose added lines aren't scanned, such as
+     * test fixtures and docs that show a made-up key.
+     */
+    secrets: z
+      .object({
+        allow: z
+          .array(glob)
+          .default([])
+          .describe(
+            "Globs whose added lines the credential detector doesn't scan, such as test fixtures and docs with made-up keys. It stops new findings only: one already posted still has to be resolved or declined. Keep them narrow.",
+          ),
+      })
+      .strict()
+      .prefault({})
+      .describe("The credential detector. Never put a secret here."),
     review: z
       .object({
         trigger: z

@@ -173,6 +173,8 @@ Optional, at the repository's root. It's read from the PR's base branch, never f
 | `gate.human_approval.over_lines` | integer, 1 to 1000000 |  | A PR that changes more lines than this needs a person's approval: additions plus deletions over the whole PR, as GitHub counts them, lockfiles and generated files included. |
 | `injection` | object | `{}` | The prompt-injection detector. |
 | `injection.allow` | list of string | `[]` | Globs whose added lines the prompt-injection detector doesn't scan, such as its own tests. Keep them narrow. |
+| `secrets` | object | `{}` | The credential detector. Never put a secret here. |
+| `secrets.allow` | list of string | `[]` | Globs whose added lines the credential detector doesn't scan, such as test fixtures and docs with made-up keys. It stops new findings only: one already posted still has to be resolved or declined. Keep them narrow. |
 | `review` | object | `{}` | When reviews run: on every push, or only when a label, a command or a trusted agent says the PR is ready. |
 | `review.trigger` | `"auto"` or `"label"` or `"command"` | `"auto"` | When a PR is reviewed. auto: when it's opened, marked ready or pushed to. label: only while it carries review.label. command: only on @lgtmoose review. |
 | `review.on_push` | `"auto"` or `"manual"` | `"auto"` | After a PR's first review. auto: each push is reviewed again. manual: only the label (being added again) or @lgtmoose review reviews it again. |
