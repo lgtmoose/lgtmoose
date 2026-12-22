@@ -4,9 +4,15 @@ import type { WorkingMessage } from "../../reply/index.js";
 import type { ChatPoster, ThreadRef } from "../../turn/index.js";
 import { SlackApiError, type SlackCall } from "./web.js";
 
-/** The longest one request waits in all, when Slack limits how often the coworker may call. */
+/**
+ * How long the poster waits, from its first wait, when Slack limits how often it may call. Every
+ * request shares it, so a delivery of several requests still ends within the time the worker keeps
+ * back for it (`FINISH_MS`).
+ */
 export const RATE_LIMIT_WAIT_MS = 15_000;
-/** The wait when Slack names none. */
+/** How long after a first wait the next one starts a new `RATE_LIMIT_WAIT_MS`. */
+export const RATE_LIMIT_RESET_MS = 60_000;
+/** The wait when Slack names none, and the shortest one. */
 const DEFAULT_RETRY_SECONDS = 1;
 
 export interface SlackPosterOptions {
@@ -26,7 +32,7 @@ export interface SlackPosterOptions {
  * - `dm` opens the DM with `conversations.open` and posts each message in order.
  *
  * When Slack answers 429 it did nothing with the request, so it is sent again after the wait Slack
- * asks for, up to `RATE_LIMIT_WAIT_MS` in all (NIC-2061). A draft isn't: it is dropped, and so is
+ * asks for, up to `RATE_LIMIT_WAIT_MS` across all requests in a minute (NIC-2061). A draft isn't: it is dropped, and so is
  * every draft until that wait is over, which leaves Slack's limit to the finished replies.
  *
  * Messages go as built: each already carries its blocks, and the reply turns link previews off.
@@ -38,18 +44,22 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
   const queues = new Map<string, Promise<unknown>>();
   /** Until when Slack asked for no more `chat.update`, so drafts aren't sent. */
   let noDraftsUntil = 0;
+  /** When the current wait began, for every request together. */
+  let waitingSince = Number.NEGATIVE_INFINITY;
 
+  const holdDrafts = (wait: number) => {
+    noDraftsUntil = Math.max(noDraftsUntil, now() + wait);
+  };
   const send: SlackCall = async (method, body) => {
-    let waited = 0;
     for (;;) {
       try {
         return await call(method, body);
       } catch (error) {
         const wait = rateLimitWait(error);
         if (wait === undefined) throw error;
-        if (method === "chat.update") noDraftsUntil = now() + wait;
-        if (waited + wait > RATE_LIMIT_WAIT_MS) throw error;
-        waited += wait;
+        if (method === "chat.update") holdDrafts(wait);
+        if (now() - waitingSince >= RATE_LIMIT_RESET_MS) waitingSince = now();
+        if (now() + wait > waitingSince + RATE_LIMIT_WAIT_MS) throw error;
         await sleep(wait);
       }
     }
@@ -60,7 +70,7 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
       await call("chat.update", body);
     } catch (error) {
       const wait = rateLimitWait(error);
-      if (wait !== undefined) noDraftsUntil = now() + wait;
+      if (wait !== undefined) holdDrafts(wait);
       throw error;
     }
   };
@@ -117,5 +127,5 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
 /** How long a 429 asks to wait, in milliseconds, or undefined for any other failure. */
 function rateLimitWait(error: unknown): number | undefined {
   if (!(error instanceof SlackApiError) || error.code !== "ratelimited") return undefined;
-  return (error.retryAfter ?? DEFAULT_RETRY_SECONDS) * 1000;
+  return Math.max(error.retryAfter ?? 0, DEFAULT_RETRY_SECONDS) * 1000;
 }

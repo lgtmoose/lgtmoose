@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { noticeReply } from "../../reply/index.js";
 import { createSlackPoster, SlackApiError, type SlackCall } from "./index.js";
-import { RATE_LIMIT_WAIT_MS } from "./poster.js";
+import { RATE_LIMIT_RESET_MS, RATE_LIMIT_WAIT_MS } from "./poster.js";
 
 function recorder(answer: (method: string, body: Record<string, unknown>) => Promise<unknown>) {
   const log: Array<{ method: string; body: Record<string, unknown> }> = [];
@@ -59,6 +59,34 @@ describe("a Slack that limits requests (NIC-2061)", () => {
     const { poster, clock } = limited(() => 6);
     await expect(poster.update("C1", "5.0", noticeReply("answer"))).rejects.toThrow("ratelimited");
     expect(clock()).toBeLessThanOrEqual(RATE_LIMIT_WAIT_MS);
+  });
+
+  it("shares its bound across the requests of one delivery, and starts afresh a minute later", async () => {
+    const { poster, clock, tick } = limited(() => 6);
+    await expect(poster.update("C1", "5.0", noticeReply("answer"))).rejects.toThrow("ratelimited");
+    await expect(
+      poster.dm({ platform: "slack", workspaceId: "T1", userId: "U1" }, [noticeReply("dm")]),
+    ).rejects.toThrow("ratelimited");
+    expect(clock()).toBe(12_000);
+    tick(RATE_LIMIT_RESET_MS);
+    await expect(poster.update("C1", "5.0", noticeReply("answer"))).rejects.toThrow("ratelimited");
+    expect(clock()).toBe(12_000 + RATE_LIMIT_RESET_MS + 12_000);
+  });
+
+  it("waits at least a second, so a Retry-After of 0 can't loop", async () => {
+    const { poster, sent } = limited(() => 0);
+    await expect(poster.update("C1", "5.0", noticeReply("answer"))).rejects.toThrow("ratelimited");
+    expect(sent().length).toBeLessThanOrEqual(RATE_LIMIT_WAIT_MS / 1000 + 1);
+  });
+
+  it("keeps a longer wait when a shorter one follows it", async () => {
+    const waits = [30, 1];
+    const { poster, sent, tick } = limited(() => waits.shift());
+    const draft = (id: string) => poster.update("C1", id, noticeReply(id), "draft");
+    await Promise.allSettled([draft("5.0"), draft("6.0")]);
+    tick(2000);
+    await draft("7.0");
+    expect(sent()).toHaveLength(2);
   });
 
   it("drops drafts until the wait is over, and never resends one", async () => {
