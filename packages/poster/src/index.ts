@@ -46,6 +46,7 @@ export {
   type StartCheckRunInput,
 } from "./check-run.js";
 export {
+  DismissalError,
   GitHubLabelClient,
   GitHubPoster,
   matchReviewComments,

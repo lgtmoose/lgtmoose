@@ -74,6 +74,13 @@ export const BUILTIN_RULE_PACK_CATALOG: readonly BuiltinRulePackSummary[] = [
     description: "Rules for CI workflows, build scripts and deployment config.",
     mandatory: false,
   },
+  {
+    id: "agent-config",
+    title: "Coding-agent configuration",
+    description:
+      "Rules for coding-agent settings, permissions, hooks, skills, MCP servers and instruction files.",
+    mandatory: false,
+  },
 ];
 
 const VALID_BUILTIN_PACK_IDS = new Set(BUILTIN_RULE_PACK_CATALOG.map((pack) => pack.id));

@@ -123,6 +123,12 @@ export function openDatabase(
   pool.on("error", (error) => {
     console.error("coworker: a database connection dropped", errorText(error));
   });
+  // The pool stops listening to a client while it is checked out for a transaction, so a connection
+  // that dropped then would crash the process too (NIC-1992). The transaction's own query rejects,
+  // which is how its caller learns of it.
+  pool.on("connect", (client) => {
+    client.on("error", () => undefined);
+  });
   return pool;
 }
 

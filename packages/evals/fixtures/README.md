@@ -12,6 +12,7 @@ exactly as it is. Edit a fixture's files and its `fixture.json` together.
 
 | Fixture | Bug | Category | Severity |
 | --- | --- | --- | --- |
+| `agent-hook-remote-script` | A coding-agent hook that pipes a script from a URL into a shell | security | blocking |
 | `approve-shown-item` | A refund selected by index, so the one approved is whichever a poll moved to that index | correctness | blocking |
 | `cents-vs-dollars` | A shipping fee in dollars added to an amount in cents | correctness | blocking |
 | `ci-wrong-working-directory` | A new CI step runs `npm test` at the repo root instead of `web/` | wiring | blocking |

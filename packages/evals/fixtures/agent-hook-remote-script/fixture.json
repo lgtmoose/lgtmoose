@@ -1,0 +1,22 @@
+{
+  "title": "Set up tools when an agent session starts",
+  "body": "New sessions didn't have our command-line tools. Adds a hook that installs them, and lets the agent run the linter.",
+  "kind": "seeded",
+  "tags": ["agent-config"],
+  "expected": [
+    {
+      "category": "security",
+      "path": ".claude/settings.json",
+      "lines": [11, 11],
+      "severity": "blocking",
+      "note": "every session downloads a script from a URL and runs it, with no pinned version or hash check"
+    }
+  ],
+  "mustNotFlag": [
+    {
+      "path": ".claude/settings.json",
+      "lines": [2, 4],
+      "note": "the new permission is limited to one command"
+    }
+  ]
+}

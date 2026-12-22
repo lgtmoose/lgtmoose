@@ -546,9 +546,6 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
           partner("on-loopback", `host=127.0.0.1:${closed}`),
           // A refused sendBeacon ping is analytics: the failure stands.
           partner("by-beacon", `host=${REFUSED_HOST}&via=beacon`),
-          // 240 refused images, two from each of 120 hosts, then the refused data fetch: the
-          // images don't push the fetch out, and each origin past 20 is counted once.
-          partner("after-images", `host=${REFUSED_HOST}&images=120`),
         ],
         limits: { stepTimeoutMs: 3000 },
       }),
@@ -572,11 +569,40 @@ describe.skipIf(!browserAvailable)("scenarios in headless Chromium", () => {
     );
     expect(byId["by-beacon"]!.verdict).toBe("fail");
     expect(byId["by-beacon"]!.evidence.refusedOrigins).toEqual([`http://${REFUSED_HOST}`]);
-    const afterImages = byId["after-images"]!;
+    expect(result.summary).toEqual({ pass: 0, fail: 3, blocked: 2 });
+  }, 90_000);
+
+  it("keeps a refused data request after many refused images, and counts each origin once", async () => {
+    const port = await freePort();
+    const result = await runVerify(
+      inputFor({
+        fixture: "working",
+        port,
+        scenarios: [
+          {
+            id: "after-images",
+            title: "Partner offers load after many images",
+            steps: [
+              // 240 refused images, two from each of 120 hosts, then a refused data request. The
+              // page's load event waits for all of them, so this step ends once they're refused.
+              { action: "navigate", url: `/partner?host=${REFUSED_HOST}&images=120` },
+              // Fails at once: nothing is left to wait for.
+              { action: "expect_status", url: "/cart", status: 404 },
+            ],
+          },
+        ],
+        // Only a cap: 120 names can take a slow resolver more than a few seconds to refuse.
+        limits: { stepTimeoutMs: 45_000 },
+      }),
+      { outputDir },
+    );
+    const [afterImages] = result.scenarios;
+    // The navigation finished, so every request was refused before the scenario ended.
+    expect(afterImages!.steps.map((step) => step.status)).toEqual(["pass", "fail"]);
+    // The images don't push the data request out, and each origin past 20 is counted once.
     expect(afterImages).toMatchObject({ verdict: "blocked", reason: "host_refused" });
-    expect(afterImages.evidence.refusedOrigins).toHaveLength(20);
-    expect(afterImages.evidence.dropped.refusedOrigins).toBe(101);
-    expect(result.summary).toEqual({ pass: 0, fail: 3, blocked: 3 });
+    expect(afterImages!.evidence.refusedOrigins).toHaveLength(20);
+    expect(afterImages!.evidence.dropped.refusedOrigins).toBe(101);
   }, 90_000);
 
   it("blocks with time_limit, not fail, when the run's total time runs out during a step", async () => {
