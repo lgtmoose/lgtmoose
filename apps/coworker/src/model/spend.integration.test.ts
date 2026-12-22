@@ -3,7 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
 import { runMigrations } from "../queue/index.js";
-import { createSpendBudget, forgetOldSpendAskers } from "./spend.js";
+import { createSpendBudget, forgetOldSpendAskers, readRoutineSpend } from "./spend.js";
 import { dropTestDatabase } from "../testing/database.js";
 
 /** Runs the spend budget against a real Postgres, as the queue's integration test does. */
@@ -55,6 +55,21 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     if (!first.ok) throw new Error("expected a reservation");
     await budget.settle(first.id, 0.1);
     expect((await budget.reserve(random, 0.8)).ok).toBe(true);
+  });
+
+  it("sums one routine's finished runs this month, and no running one, person's turns or other routine's (NIC-1978)", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 100 });
+    const run = await budget.reserve({ ...general, userId: "U1", routineId: 7 }, 1);
+    await budget.reserve({ ...general, routineId: 7 }, 2);
+    await budget.reserve({ ...general, routineId: 8 }, 4);
+    await budget.reserve({ ...general, userId: "U1" }, 8);
+    if (!run.ok) throw new Error("expected a reservation");
+    await budget.settle(run.id, 0.25);
+    const { period } = await budget.report();
+    expect(await readRoutineSpend(pool, 7)).toEqual({ period, spentUsd: 0.25 });
+    expect(await readRoutineSpend(pool, 9)).toEqual({ period, spentUsd: 0 });
+    await pool.query("update coworker_spend set period = '2020-01'");
+    expect(await readRoutineSpend(pool, 7)).toEqual({ period, spentUsd: 0 });
   });
 
   it("lets turns reserving at once pass the cap together never", async () => {

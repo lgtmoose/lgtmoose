@@ -17,6 +17,8 @@ export {
   MAX_DUE_PER_PASS,
   MAX_RETRY_WAIT_MS,
   nextRunOf,
+  routineCappedText,
+  routineCapUsd,
   routineHeaderText,
   routineIdOfHeader,
   RUN_BUDGET_MS,

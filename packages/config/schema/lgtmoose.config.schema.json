@@ -962,6 +962,11 @@
           "type": "number",
           "exclusiveMinimum": 0
         },
+        "routineMonthlyCapUsd": {
+          "description": "What one routine's runs may cost in a calendar month (UTC), in US dollars (NIC-1978). Once its finished runs have cost this much, the routine stops, its creator is told in its channel, and it runs again when the next month starts. A run that starts below the cap can take it over, by up to caps.maxCostUsd. People's own questions, replies in a routine's thread included, don't count. Unset, it is a quarter of monthlyCapUsd.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
         "alertChannel": {
           "description": "The Slack channel id the coworker posts its spend alerts to, when the month's spend reaches 75% and 90% of monthlyCapUsd, its weekly spend summary, each Monday at 09:00 UTC, and each time an admin pauses or resumes it. The summary is skipped while a deploy's `restore:` pause holds (docs/coworker-restore.md says when a deploy sets one), and only the skip is logged; one skipped on a month's first Monday doesn't give the month before's final figures, and no later run does (NIC-1847). A person's pause doesn't stop it. The summary names the top channels and people, so pick a channel only admins are in. Invite the coworker's bot to the channel. Unset, the alerts, the summary (unless skipped) and the pauses are only logged.",
           "type": "string",

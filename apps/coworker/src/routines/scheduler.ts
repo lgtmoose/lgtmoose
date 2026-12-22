@@ -18,7 +18,13 @@ export const RUN_BUDGET_MS = 40_000;
 export const MAX_RETRY_WAIT_MS = 5_000;
 
 export interface SchedulerDeps {
-  readonly store: Pick<RoutineStore, "claimDue" | "pause">;
+  readonly store: Pick<RoutineStore, "claimDue" | "pause" | "toldCapped">;
+  /** The routine's spend this month, and the month (`readRoutineSpend`, NIC-1978). */
+  readonly spend: (
+    routineId: number,
+  ) => Promise<{ readonly period: string; readonly spentUsd: number }>;
+  /** The monthly spend at which a routine stops (`routineCapUsd`). */
+  readonly capUsd: number;
   /** Whether the kill switch is on (`PauseSwitch.state`, NIC-1661). */
   readonly paused: () => Promise<boolean>;
   /**
@@ -62,6 +68,22 @@ export function routineHeaderText(routine: Routine): string {
   return `*Routine ${String(routine.id)}*: \`${routine.schedule}\` in ${routine.timeZone}. Its answer follows in this thread.`;
 }
 
+/**
+ * The monthly spend at which a routine stops (NIC-1978): `coworker.routineMonthlyCapUsd`, else a
+ * quarter of the coworker's own cap.
+ */
+export function routineCapUsd(config: {
+  readonly routineMonthlyCapUsd?: number | undefined;
+  readonly monthlyCapUsd: number;
+}): number {
+  return config.routineMonthlyCapUsd ?? config.monthlyCapUsd / 4;
+}
+
+/** What a routine that reached its cap says in its channel, once a month. It is not a header. */
+export function routineCappedText(routine: Routine): string {
+  return `*Routine ${String(routine.id)}* has stopped for this month: it has spent what one routine may in a month. <@${routine.createdBy}>, it runs again on its schedule from the 1st (UTC), or sooner if \`coworker.routineMonthlyCapUsd\` is raised.`;
+}
+
 /** The routine a header names (`routineHeaderText`), or undefined for any other text (NIC-1960). */
 export function routineIdOfHeader(text: string): number | undefined {
   const match = /^\*Routine (\d{1,15})\*: /.exec(text);
@@ -81,6 +103,8 @@ export function nextRunOf(routine: Routine, now: Date): Date | undefined {
  *
  * - While the kill switch is on, or the routine's channel is off or paused (a DM, `D…`, or a group
  *   DM is always on), it skips the run and logs it.
+ * - Once the routine's finished runs this month have cost its cap (`routineCapUsd`, NIC-1978), it
+ *   skips the run, and the first time in a month tells its creator in the channel.
  * - Otherwise it posts the routine's header in its channel, and queues a `routine` job that
  *   answers in the header's thread, as the routine's creator. The job is deduped on the routine
  *   and the time it was due.
@@ -137,12 +161,15 @@ export async function startDueRoutines(deps: SchedulerDeps): Promise<SchedulerRe
     }
     if (routine === undefined) break;
     try {
-      if (!(await startOne(deps, routine, now))) {
+      const outcome = await startOne(deps, routine, now);
+      if (outcome !== "started") {
         skipped += 1;
-        console.log("coworker: skipped a routine: I'm off or paused in its channel", {
-          routine: routine.id,
-          channel: routine.channelId,
-        });
+        console.log(
+          outcome === "capped"
+            ? "coworker: skipped a routine: it reached its monthly cap"
+            : "coworker: skipped a routine: I'm off or paused in its channel",
+          { routine: routine.id, channel: routine.channelId },
+        );
         continue;
       }
       started += 1;
@@ -178,9 +205,21 @@ async function pauseGone(deps: SchedulerDeps, routine: DueRoutine): Promise<bool
   return true;
 }
 
-async function startOne(deps: SchedulerDeps, routine: DueRoutine, now: Date): Promise<boolean> {
+async function startOne(
+  deps: SchedulerDeps,
+  routine: DueRoutine,
+  now: Date,
+): Promise<"started" | "off" | "capped"> {
   const direct = routine.channelId.startsWith("D");
-  if (!direct && !(await deps.channelOn(routine.channelId))) return false;
+  if (!direct && !(await deps.channelOn(routine.channelId))) return "off";
+  const { period, spentUsd } = await deps.spend(routine.id);
+  if (spentUsd >= deps.capUsd) {
+    if (routine.cappedPeriod !== period) {
+      await postHeader(deps, routine.channelId, routineCappedText(routine));
+      await deps.store.toldCapped(routine.id, period);
+    }
+    return "capped";
+  }
   const header = await postHeader(deps, routine.channelId, routineHeaderText(routine));
   const job: TurnJob = {
     version: 1,
@@ -195,7 +234,7 @@ async function startOne(deps: SchedulerDeps, routine: DueRoutine, now: Date): Pr
     receivedAt: now.toISOString(),
   };
   await deps.enqueue(job, `routine:${String(routine.id)}:${routine.dueAt.toISOString()}`);
-  return true;
+  return "started";
 }
 
 /**

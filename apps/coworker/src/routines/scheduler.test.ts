@@ -4,6 +4,8 @@ import type { TurnJob } from "../contracts/index.js";
 import {
   MAX_RETRY_WAIT_MS,
   nextRunOf,
+  routineCappedText,
+  routineCapUsd,
   routineHeaderText,
   routineIdOfHeader,
   RUN_BUDGET_MS,
@@ -37,6 +39,8 @@ function deps(
     failPost?: boolean | "gone";
     failWake?: boolean;
     failPause?: boolean;
+    /** What each routine has spent this month (NIC-1978). */
+    spentUsd?: Record<number, number>;
     /** The claim that throws, counting from 1. */
     failClaim?: number;
     /** Posts Slack rate-limits before one goes through, and the wait it asks for. */
@@ -66,7 +70,15 @@ function deps(
         log.push(`pause ${String(id)} ${reason}`);
         return true;
       },
+      toldCapped: async (id, period) => {
+        log.push(`told ${String(id)} ${period}`);
+      },
     },
+    spend: async (routineId) => ({
+      period: "2027-01",
+      spentUsd: options.spentUsd?.[routineId] ?? 0,
+    }),
+    capUsd: 5,
     channelGone: (error) => error instanceof Error && error.message === "channel_not_found",
     paused: async () => {
       if (options.paused === "fail") throw new Error("connection terminated");
@@ -106,6 +118,38 @@ function deps(
 }
 
 describe("the routine scheduler (NIC-1961)", () => {
+  it("stops a routine at its cap and tells its creator once a month, while another still runs (NIC-1978)", async () => {
+    const spentUsd = { 7: 5, 8: 4.99, 9: 6 };
+    const told = due(9, { cappedPeriod: "2027-01" });
+    const { deps: d, log, jobs } = deps([due(7), due(8), told], { spentUsd });
+    expect(await startDueRoutines(d)).toEqual({ started: 1, skipped: 2, failed: 0, paused: 0 });
+    const text = routineCappedText(due(7));
+    expect(text).toContain("<@U-admin>");
+    // Not a header, so a reply under it doesn't read the routine's prompt.
+    expect(routineIdOfHeader(text)).toBeUndefined();
+    expect(log.filter((line) => /^(post|told)/.test(line))).toEqual([
+      `post C-on ${text}`,
+      "told 7 2027-01",
+      `post C-on ${routineHeaderText(due(8))}`,
+    ]);
+    expect(jobs.map(({ job }) => job.kind === "routine" && job.routineId)).toEqual(["8"]);
+  });
+
+  it("tells the creator again in another month, and on the next run when the post failed (NIC-1978)", async () => {
+    const spentUsd = { 7: 5 };
+    const again = deps([due(7, { cappedPeriod: "2026-12" })], { spentUsd });
+    await startDueRoutines(again.deps);
+    expect(again.log).toContain("told 7 2027-01");
+    const failed = deps([due(7)], { spentUsd, failPost: true });
+    expect(await startDueRoutines(failed.deps)).toMatchObject({ skipped: 0, failed: 1 });
+    expect(failed.log.some((line) => line.startsWith("told"))).toBe(false);
+  });
+
+  it("caps a routine at the setting, else a quarter of the month's cap (NIC-1978)", () => {
+    expect(routineCapUsd({ monthlyCapUsd: 100, routineMonthlyCapUsd: 3 })).toBe(3);
+    expect(routineCapUsd({ monthlyCapUsd: 100 })).toBe(25);
+  });
+
   it("posts each due routine's header, queues its run in that thread as its creator, and wakes a worker", async () => {
     const { deps: d, log, jobs } = deps([due(7), due(8, { channelId: "D-dm", createdBy: "U-b" })]);
     expect(await startDueRoutines(d)).toEqual({ started: 2, skipped: 0, failed: 0, paused: 0 });
