@@ -22,7 +22,7 @@ The question and its thread go to the model provider for that turn (`coworker.mo
 
 Follow-ups are off unless an admin (`coworker.admins`) runs `/coworker followups on` in a channel the coworker is on in. The coworker then posts a message there to say so. From that message on, it reads the channel's new messages about every half hour, as `conversations.history` returns them: at most the latest 200, and none older than a day. It looks for a question that has waited two hours with no reply, reaction or message from someone else soon after, and offers once, in the question's thread, to help. It makes at most three offers a day in a channel.
 
-Plain rules pick the question, so no message text goes to a model, and none is stored or logged. It answers only when someone then mentions it, as with any question. It never reads a channel shared with another workspace this way, even one in the same Enterprise Grid org, nor one it is off or paused in, and it doesn't read replies in threads, except those also sent to the channel. `/coworker followups off` or `/coworker off` stops it.
+Plain rules pick the question, so no message text goes to a model, and none is stored or logged. It answers only when someone then mentions it, as with any question. It never reads a channel shared with another workspace this way, even one in the same Enterprise Grid org, nor one it is off or paused in; a private channel made public pauses at the next read. It doesn't read replies in threads, except those also sent to the channel. `/coworker followups off` or `/coworker off` stops it, and it stops by itself in a channel the bot isn't in or that is archived.
 
 ## The notice
 

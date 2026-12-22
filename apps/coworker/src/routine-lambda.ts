@@ -29,9 +29,14 @@ import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
 /**
  * Slack's answers that the bot can never post in a channel as it is (NIC-1962): it was deleted or
- * archived, or the bot isn't in it, as for a DM between two people. A routine there is paused.
+ * archived, or the bot isn't in it, as for a DM between two people. A routine there is paused, and
+ * follow-ups are turned off (NIC-1996).
  */
 const CHANNEL_GONE_CODES = new Set(["channel_not_found", "not_in_channel", "is_archived"]);
+
+function channelGone(error: unknown): boolean {
+  return error instanceof SlackApiError && CHANNEL_GONE_CODES.has(error.code);
+}
 
 /** The part of the Lambda context the scheduler reads. */
 interface LambdaContext {
@@ -113,8 +118,7 @@ export function createRoutineHandler(deps: RoutineDeps) {
         enqueue: (job, eventId) => queue.enqueue(job, eventId),
         wake: () => deps.wake(),
         now: () => deps.now(),
-        channelGone: (error) =>
-          error instanceof SlackApiError && CHANNEL_GONE_CODES.has(error.code),
+        channelGone,
         retryAfterMs: (error) =>
           error instanceof SlackApiError && error.code === "ratelimited"
             ? (error.retryAfter ?? 1) * 1000
@@ -125,10 +129,14 @@ export function createRoutineHandler(deps: RoutineDeps) {
       try {
         const followUps = await sendFollowUps({
           store: createFollowUpStore(pool),
-          shared: async (channelId) => {
-            const { shared, orgShared } = await channelOf(channelId);
-            return shared || orgShared;
+          mayRead: async (channelId) => {
+            const { shared, orgShared, visibility } = await channelOf(channelId);
+            if (shared || orgShared) return false;
+            // As a question does, this pauses a channel made public since it was seen private.
+            const seen = await channels.observe(channelId, visibility);
+            return seen.enabled && !seen.paused;
           },
+          channelGone,
           history: async (channel, since) => {
             const read = await slack<{ messages?: ChannelMessage[] }>("conversations.history", {
               channel,
