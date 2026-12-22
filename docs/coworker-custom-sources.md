@@ -10,7 +10,7 @@ The coworker connects to a custom source only when its MCP server supports all o
 
 - **Streamable HTTP over https.** The source's `url` is its MCP endpoint, such as `https://mcp.example.com/mcp`.
 - **MCP's OAuth sign-in.** The coworker finds the authorization server from the MCP server's protected resource metadata, when it publishes it, and reads that authorization server's OAuth or OpenID Connect metadata. Resource metadata that names another server is refused. The sign-in, token and registration endpoints must all be https.
-- **Dynamic client registration.** The coworker registers itself once, as "LGTMoose coworker", and keeps the registration. It asks only for the scopes the resource lists in `scopes_supported`, and none when it lists none.
+- **Dynamic client registration.** The coworker registers itself as "LGTMoose coworker" and keeps the registration. When the source no longer accepts it, or its client secret has expired, the next `/coworker connect` registers again, and people who connected before connect again once their access runs out. It asks only for the scopes the resource lists in `scopes_supported`, and none when it lists none.
 - **The authorization code flow with PKCE (S256).**
 - **Refresh tokens**, if sign-ins should last longer than one access token. Without one, a sign-in ends when its access token expires. The person then counts as not connected, and the coworker tells them to run `/coworker connect` again.
 - **Read-only tools, marked so.** The coworker offers a tool only when the server marks it `readOnlyHint: true` and not `destructiveHint: true`, and it is listed in `coworker.allowedTools`. An unmarked tool is treated as a write and never offered.
