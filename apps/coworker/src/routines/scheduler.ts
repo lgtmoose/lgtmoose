@@ -81,7 +81,7 @@ export function routineCapUsd(config: {
 
 /** What a routine that reached its cap says in its channel, once a month. It is not a header. */
 export function routineCappedText(routine: Routine): string {
-  return `*Routine ${String(routine.id)}* has stopped for this month: it has spent what one routine may in a month. <@${routine.createdBy}>, it runs again on its schedule from the 1st (UTC), or sooner if \`coworker.routineMonthlyCapUsd\` is raised.`;
+  return `*Routine ${String(routine.id)}* has stopped for this month: it has reached its monthly spend cap. <@${routine.createdBy}>, it runs again on its schedule from the 1st (UTC), or sooner if \`coworker.routineMonthlyCapUsd\` is raised.`;
 }
 
 /** The routine a header names (`routineHeaderText`), or undefined for any other text (NIC-1960). */

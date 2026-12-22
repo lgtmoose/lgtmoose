@@ -101,8 +101,8 @@ export interface RoutineMonthSpend {
 }
 
 /**
- * What this routine's finished runs have cost this month. A run still going isn't counted, so a
- * routine at its cap has really spent it.
+ * What this routine's finished runs have cost this month, as recorded: a run that failed or was cut
+ * short counts at its full reservation (`costOf`). A run still going isn't counted.
  */
 export async function readRoutineSpend(
   pool: Pick<pg.Pool, "query">,
@@ -381,7 +381,7 @@ export type SpendBudget = ReturnType<typeof createSpendBudget>;
 export const SPEND_ASKER_MONTHS = 13;
 
 /**
- * Blanks the asker's user id on spend rows created more than `SPEND_ASKER_MONTHS` months before
+ * Blanks the asker's user id, and the routine, whose own row names its creator, on spend rows created more than `SPEND_ASKER_MONTHS` months before
  * `now` (NIC-1696), in batches. The cost and the channel stay, so totals still add up. Returns the
  * number of rows it blanked.
  */
@@ -402,7 +402,7 @@ export async function forgetOldSpendAskers(
     const blanked =
       (
         await pool.query(
-          `update coworker_spend set user_id = null where id in
+          `update coworker_spend set user_id = null, routine_id = null where id in
              (select id from coworker_spend
               where user_id is not null
                 and created_at < (($1::timestamptz at time zone 'UTC')

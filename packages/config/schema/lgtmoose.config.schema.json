@@ -963,7 +963,7 @@
           "exclusiveMinimum": 0
         },
         "routineMonthlyCapUsd": {
-          "description": "What one routine's runs may cost in a calendar month (UTC), in US dollars (NIC-1978). Once its finished runs have cost this much, the routine stops, its creator is told in its channel, and it runs again when the next month starts. A run that starts below the cap can take it over, by up to caps.maxCostUsd. People's own questions, replies in a routine's thread included, don't count. Unset, it is a quarter of monthlyCapUsd.",
+          "description": "What one routine's runs may cost in a calendar month (UTC), in US dollars (NIC-1978). Once its finished runs have cost this much, the routine stops, its creator is told in its channel, and it runs again when the next month starts. A run that starts below the cap can take it over, by up to caps.maxCostUsd, and one that fails or is cut short counts as caps.maxCostUsd. People's own questions, replies in a routine's thread included, don't count. Unset, it is a quarter of monthlyCapUsd.",
           "type": "number",
           "exclusiveMinimum": 0
         },

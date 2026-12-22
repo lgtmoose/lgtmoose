@@ -33,7 +33,7 @@ In its database:
 | The people list    | Email and name, added by an admin                                                                                                   | Until an admin removes them                                                                                                      |
 | The tool audit log | When they called which tool, the arguments' names (never their values), the outcome                                                 | `coworker.auditRetentionDays`, 90 days by default                                                                                |
 | Run records        | Their Slack user id, the tools a turn may call, and the channel and thread it was asked in                                          | Until the turn's token expires, and at most a day more                                                                           |
-| Spend rows         | Their Slack user id, the channel, and what each turn cost                                                                           | The user id is blanked after 13 months; the cost and channel stay, so totals still add up                                        |
+| Spend rows         | Their Slack user id, the channel, the routine if the turn was a routine's run, and what each turn cost                              | The user id and the routine are blanked after 13 months; the cost and channel stay, so totals still add up                       |
 | The turn queue     | Slack ids of the asker, the channel, the thread and the message                                                                     | About a week from the question, once the turn has ended                                                                          |
 | Channel switches   | Who turned the coworker on in a channel, who paused it everywhere, and who turned writes off                                        | While it is on in that channel, while it is paused, and while writes stay off                                                    |
 | Privacy notices    | Their Slack user and workspace ids, and when the notice was claimed for them, just before the DM                                    | While the database exists, so the notice goes out once                                                                           |
@@ -64,7 +64,7 @@ An admin (`coworker.admins`) answers a person's request with two commands. Slack
 - **`/coworker forget @person`** first says what it deletes. Run it again as `/coworker forget @person confirm` to go ahead. In one transaction it:
   - removes them from the people list, so the coworker stops answering them until an admin adds them again;
   - deletes their tool calls from the audit log;
-  - blanks their user id on spend rows (the cost and channel stay in the totals);
+  - blanks their user id, and any routine, on spend rows (the cost and channel stay in the totals);
   - deletes the record of their privacy notice;
   - deletes their sign-ins to custom sources. The sources aren't told, so the coworker may still be listed in each source's own settings, where the person can remove it;
   - deletes the writes held for their approval. Of each it keeps only when it was held, the tool, the chat platform and how it ended, with no ids, arguments or card, so the admin page's Writes tab still shows that it happened, as asked by a forgotten person. The daily prune deletes that when it would have deleted the write (NIC-1902);
