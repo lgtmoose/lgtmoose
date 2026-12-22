@@ -48,6 +48,7 @@ export {
   type PrepareDeps,
   type PrepareOptions,
   type PreparedReview,
+  type RepoRules,
   type PrFile,
   type ResumedWork,
   type StoredSeverity,

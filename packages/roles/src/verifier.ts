@@ -59,8 +59,11 @@ export interface VerifyTarget {
 export interface VerifierPromptInput {
   pr: PullRequestInfo;
   comments?: readonly PullRequestComment[];
-  /** Convention files, read by the caller (see `readConventionFiles`). */
-  conventions: readonly ConventionFile[];
+  /**
+   * Convention files, read by the caller (see `readConventionFiles`). Undefined when the caller
+   * doesn't know them: the prompt then says so, not that the repository has none.
+   */
+  conventions: readonly ConventionFile[] | undefined;
   /** Convention files from the directories above the cited files. Left out when there are none. */
   directoryConventions?: readonly ConventionFile[];
   /** The rule packs the reviewer used, so convention and rule findings can be checked. */
@@ -107,6 +110,10 @@ Return only a JSON object that matches this JSON Schema, with no other text:
 \`\`\`json
 ${OUTPUT_SCHEMA}
 \`\`\``;
+
+/** Instead of the convention files, when the caller doesn't know them. */
+const UNKNOWN_CONVENTIONS =
+  "# Repo conventions\n\nThe repository's convention files aren't in this prompt. It may have some.";
 
 /** Labels excerpt lines like the diff does: R12 for the new version, L12 for the old one. */
 function renderExcerpt(finding: Finding, excerpt: CodeExcerpt): string {
@@ -168,7 +175,7 @@ export function buildVerifierPrompt(input: VerifierPromptInput): string {
   return `${[
     ROLE,
     renderRulePacks(input.rulePacks),
-    renderConventions(input.conventions),
+    input.conventions === undefined ? UNKNOWN_CONVENTIONS : renderConventions(input.conventions),
     renderPullRequest(input.pr, input.comments ?? []),
     ...(directoryConventions === undefined ? [] : [directoryConventions]),
     [

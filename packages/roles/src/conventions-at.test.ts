@@ -5,7 +5,11 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONVENTIONS } from "@lgtmoose/config";
-import { readConventionFilesAt, readDirectoryConventionsAt } from "./conventions.js";
+import {
+  directoryConventionsFor,
+  readConventionFilesAt,
+  readDirectoryConventionsAt,
+} from "./conventions.js";
 
 const run = promisify(execFile);
 
@@ -220,6 +224,43 @@ describe("readConventionFilesAt", () => {
     const sha = await commit({ "CLAUDE.md": "x" });
     const result = await readConventionFilesAt(repo, sha, { globs: ["../*", "/etc/*"] });
     expect(result).toEqual({ files: [], omitted: [], copies: [] });
+  });
+});
+
+describe("directoryConventionsFor", () => {
+  it("picks what readDirectoryConventionsAt reads for the same paths, within its limits", async () => {
+    const deep = Array.from({ length: 12 }, (_, i) => `d${i}`);
+    const sha = await commit({
+      "a/AGENTS.md": "Rules of a.",
+      "a/CLAUDE.md": "Rules of a.",
+      "a/b/REVIEW.md": "x".repeat(20_000),
+      "a/b/AGENTS.md": "y".repeat(20_000),
+      "c/AGENTS.md": "Rules of c.",
+      "c/REVIEW.md": "Root rule.",
+      ...Object.fromEntries(
+        deep.map((_, i) => [`${deep.slice(0, i + 1).join("/")}/AGENTS.md`, `Level ${i}.`]),
+      ),
+    });
+    const root = [{ path: "AGENTS.md", text: "Root rule." }];
+    const options = { globs: DEFAULT_CONVENTIONS, root };
+    // Every directory file, whole, as if each had come from a batch of its own.
+    const all = await Promise.all(
+      ["a", "c", ...deep.map((_, i) => deep.slice(0, i + 1).join("/"))].map(
+        async (dir) =>
+          (await readDirectoryConventionsAt(repo, sha, [`${dir}/x.ts`], options)).files,
+      ),
+    );
+    const { files: ab } = await readConventionFilesAt(repo, sha, { globs: ["a/b/*.md"] });
+    const read = [...new Map([...all.flat(), ...ab].map((file) => [file.path, file])).values()];
+    for (const paths of [
+      ["a/b/x.ts"],
+      ["c/x.ts", "a/x.ts"],
+      [`${deep.join("/")}/x.ts`],
+      ["x.ts"],
+    ]) {
+      const { files } = await readDirectoryConventionsAt(repo, sha, paths, options);
+      expect(directoryConventionsFor(read, paths, root)).toEqual(files);
+    }
   });
 });
 
