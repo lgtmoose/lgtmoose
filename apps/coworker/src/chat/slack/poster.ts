@@ -5,9 +5,9 @@ import type { ChatPoster, ThreadRef } from "../../turn/index.js";
 import { SlackApiError, type SlackCall } from "./web.js";
 
 /**
- * How long the poster waits, from its first wait, when Slack limits how often it may call. Every
- * request shares it, so a delivery of several requests still ends within the time the worker keeps
- * back for it (`FINISH_MS`).
+ * How long the poster waits in a minute when Slack limits how often it may call. Every request
+ * shares it, so a delivery of several requests can't outlast the time the worker keeps back for it
+ * (`FINISH_MS`).
  */
 export const RATE_LIMIT_WAIT_MS = 15_000;
 /** How long after a first wait the next one starts a new `RATE_LIMIT_WAIT_MS`. */
@@ -44,9 +44,19 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
   const queues = new Map<string, Promise<unknown>>();
   /** Until when Slack asked for no more `chat.update`, so drafts aren't sent. */
   let noDraftsUntil = 0;
-  /** When the current wait began, for every request together. */
-  let waitingSince = Number.NEGATIVE_INFINITY;
+  /** The first wait of the current minute, the time waited since, and when the last wait ends. */
+  let waits = { since: Number.NEGATIVE_INFINITY, spent: 0, until: 0 };
 
+  /** Counts a wait, its overlap with another request's only once. False when it is too long. */
+  const mayWait = (wait: number): boolean => {
+    const at = now();
+    const { since, spent, until } =
+      at - waits.since < RATE_LIMIT_RESET_MS ? waits : { since: at, spent: 0, until: 0 };
+    const total = spent + Math.max(0, at + wait - Math.max(at, until));
+    if (total > RATE_LIMIT_WAIT_MS) return false;
+    waits = { since, spent: total, until: Math.max(until, at + wait) };
+    return true;
+  };
   const holdDrafts = (wait: number) => {
     noDraftsUntil = Math.max(noDraftsUntil, now() + wait);
   };
@@ -58,8 +68,7 @@ export function createSlackPoster(call: SlackCall, options: SlackPosterOptions =
         const wait = rateLimitWait(error);
         if (wait === undefined) throw error;
         if (method === "chat.update") holdDrafts(wait);
-        if (now() - waitingSince >= RATE_LIMIT_RESET_MS) waitingSince = now();
-        if (now() + wait > waitingSince + RATE_LIMIT_WAIT_MS) throw error;
+        if (!mayWait(wait)) throw error;
         await sleep(wait);
       }
     }

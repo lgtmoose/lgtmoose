@@ -73,6 +73,31 @@ describe("a Slack that limits requests (NIC-2061)", () => {
     expect(clock()).toBe(12_000 + RATE_LIMIT_RESET_MS + 12_000);
   });
 
+  it("counts only the time it waited, not a refused wait or the time between", async () => {
+    const waits: (number | undefined)[] = [30, 1, undefined, 1, undefined];
+    const { poster, clock, tick } = limited(() => waits.shift());
+    const update = () => poster.update("C1", "5.0", noticeReply("answer"));
+    await expect(update()).rejects.toThrow("ratelimited");
+    tick(20_000);
+    await update();
+    tick(30_000);
+    await update();
+    expect(clock()).toBe(52_000);
+  });
+
+  it("counts waits that overlap once", async () => {
+    const seen = new Set<string>();
+    const call: SlackCall = async (method, body) => {
+      const id = String(body["ts"]);
+      if (seen.has(id)) return { ok: true } as never;
+      seen.add(id);
+      throw new SlackApiError(method, "ratelimited", 10);
+    };
+    const poster = createSlackPoster(call, { now: () => 0, sleep: async () => undefined });
+    await Promise.all(["5.0", "6.0"].map((id) => poster.update("C1", id, noticeReply(id))));
+    expect(seen.size).toBe(2);
+  });
+
   it("waits at least a second, so a Retry-After of 0 can't loop", async () => {
     const { poster, sent } = limited(() => 0);
     await expect(poster.update("C1", "5.0", noticeReply("answer"))).rejects.toThrow("ratelimited");

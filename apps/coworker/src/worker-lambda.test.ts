@@ -244,7 +244,7 @@ describe("createDeployedHandler", () => {
       },
       context,
     );
-    expect(wake.minRemainingMs).toBe(150_000);
+    expect(wake.minRemainingMs).toBe(165_000);
     expect(wake.remainingMs()).toBe(900_000);
     await wake.wakeAgain?.();
     expect(wakes).toEqual(["https://sqs.test/turns"]);
