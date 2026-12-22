@@ -407,9 +407,9 @@ async function lineStates(
   return states;
 }
 
-/** The paths `git diff --name-only` printed. */
+/** The paths `git diff --name-only -z` printed: without `-z`, git quotes some (NIC-1737). */
 function names(text: string): string[] {
-  return text.split("\n").filter((name) => name.trim() !== "");
+  return text.split("\0").filter((name) => name !== "");
 }
 
 /** A file's text at head, for its imports: undefined when it's missing or too large to read. */
@@ -833,7 +833,14 @@ async function checkedRecheckJob(input: {
     input.baseSha === undefined
       ? Promise.resolve(undefined)
       : repo
-          .git(["diff", "--name-only", "--no-renames", ...flags, `${input.baseSha}...${headSha}`])
+          .git([
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            ...flags,
+            `${input.baseSha}...${headSha}`,
+          ])
           .then((text) => new Set(names(text)))
           .catch(() => undefined);
   const theirs = await prDiff();
@@ -1003,7 +1010,15 @@ async function checkedRecheckJob(input: {
     }
     return ownFirst(
       names(
-        await repo.git(["diff", "--name-only", "--no-renames", "--end-of-options", sha, headSha]),
+        await repo.git([
+          "diff",
+          "--name-only",
+          "-z",
+          "--no-renames",
+          "--end-of-options",
+          sha,
+          headSha,
+        ]),
       ),
     );
   };
@@ -1389,7 +1404,18 @@ async function checkedRecheckJob(input: {
     }
     const from = section === "main" ? (changedFrom as string) : section;
     try {
-      let text = await repo.git(["diff", "--no-color", "--no-ext-diff", from, headSha, "--", path]);
+      // Its headers name the file as the verdict must: unquoted (NIC-1737).
+      let text = await repo.git([
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        from,
+        headSha,
+        "--",
+        path,
+      ]);
       if (text.length > budget) {
         text = text.slice(0, budget);
         cut = true;
