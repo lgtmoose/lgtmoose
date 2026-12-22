@@ -1963,6 +1963,11 @@ export function controlDepsFor(parts: ControlParts): ControlDeps {
         )),
         ...(parts.commandAliases ?? []),
       ],
+      ownLogin: () =>
+        slug().then(
+          (name) => `${name}[bot]`,
+          () => undefined,
+        ),
     },
     spend: {
       store: postgresSpend(db as unknown as Parameters<typeof postgresSpend>[0], tenantId),

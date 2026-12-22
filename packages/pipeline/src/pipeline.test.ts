@@ -2151,6 +2151,54 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(prompt).not.toContain("Math");
   });
 
+  // NIC-1658: a title's code spans are raw in the summary, so they can look like our own HTML.
+  it("keeps the rest of our summary when a finding's title names an HTML comment", async () => {
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const titles = ["Strips from `<!--` on", "Ends at `</details>`", "Loop skips the last item"];
+    const outcome = {
+      index: 0,
+      findings: titles.map((title, i) =>
+        finding({
+          title,
+          line: i + 2,
+          evidence: ["let sum = 0;", LOOP, "sum += items[i].price;"][i] ?? "",
+        }),
+      ),
+      transcriptKeys: [],
+    };
+    const { summary } = await finishReview(repo, prepared, [outcome], headSha, {
+      walkthrough: {
+        summary: "WALKTHROUGH-MARKER",
+        groups: [{ area: "Math", files: ["src/total.ts"], change: "Fixes it." }],
+      },
+    });
+    for (const title of titles) expect(summary).toContain(title);
+    const comment: PullComment = {
+      author: "moose-bot[bot]",
+      body: `${summary}\n\n<!-- lgtmoose:summary:1 -->`,
+    };
+    const promptFor = async (own: PrepareOptions) => {
+      const later = await prepareReview(
+        { github: { pull: async () => pull(), comments: async () => [comment] }, progress() {} },
+        OPTIONS.target,
+        repo,
+        pull(),
+        own,
+      );
+      expect(later.comments).toEqual([comment]);
+      return later.jobs[0]?.prompt ?? "";
+    };
+    const prompt = await promptFor({ ownLogin: "moose-bot[bot]" });
+    for (const title of titles) expect(prompt).toContain(title);
+    expect(prompt).not.toContain("WALKTHROUGH-MARKER");
+    expect(prompt).not.toContain("lgtmoose:summary");
+    // Another bot's comment, or one whose App isn't known, is trimmed as any bot's.
+    for (const own of [{}, { ownLogin: "other[bot]" }]) {
+      expect(await promptFor(own)).not.toContain(titles[2]);
+    }
+  });
+
   it("counts open blocking verify findings as blocking, and says why (NIC-1380)", async () => {
     const { repo, prepare } = await setUp();
     const prepared = await prepare({});

@@ -31,6 +31,7 @@ import {
   parseRepoConfigYaml,
   tierPrices,
 } from "@lgtmoose/config";
+import { trimOwnComment } from "@lgtmoose/summary";
 import { z } from "zod";
 import type { BootstrapStore } from "./bootstrap-store.js";
 import { DOCS_HANDLE, hasWholeCommand, parseCommand } from "./commands.js";
@@ -166,6 +167,8 @@ export interface BootstrapDeps {
    * command to one of them isn't a remark. `@lgtmoose` is always one.
    */
   handles?: () => Promise<readonly string[]>;
+  /** The App's bot login, `<slug>[bot]` (`SelectOptions.ownLogin`); undefined when unread. */
+  ownLogin?: () => Promise<string | undefined>;
 }
 
 const WRITE: ReadonlySet<Permission> = new Set(["admin", "maintain", "write"]);
@@ -861,6 +864,8 @@ export interface SelectOptions {
   corpus?: string;
   /** LGTMoose's handles, whose commands aren't remarks. `@lgtmoose` when left out. */
   handles?: readonly string[];
+  /** The App's bot login: its comments are read without their own markup (`trimOwnComment`). */
+  ownLogin?: string | undefined;
 }
 
 /**
@@ -919,7 +924,8 @@ export async function selectComments(
         const body = comment.body.slice(0, MAX_BODY_CHARS);
         // A command to LGTMoose anywhere in it ("Thanks! @lgtmoose learn: …") isn't a remark.
         if (hasWholeCommand(body, handles)) return undefined;
-        const raw = readComment(body);
+        const own = comment.author.toLowerCase() === options.ownLogin?.toLowerCase();
+        const raw = readComment(own ? trimOwnComment(body) : body);
         const whole = withoutCommand(raw, handles, bots, people)?.trim();
         if (whole === undefined) return undefined;
         const ours = comment.body.includes("<!-- lgtmoose:");
@@ -1550,13 +1556,14 @@ export async function prepareBootstrap(
     await guidelineFiles(github, repo, (message, fields) => deps.log(message, fields)),
   );
   const handles = [DOCS_HANDLE, ...((await bootstrap.handles?.()) ?? [])];
+  const ownLogin = await bootstrap.ownLogin?.();
   let held = 0;
   let restated = 0;
   let read = 0;
   const prs = await mapLimited(pulls, 4, async (pr) => {
     const comments = await github.comments(repo, pr);
     read += comments.length;
-    const selected = await selectComments(comments, permission, { corpus, handles });
+    const selected = await selectComments(comments, permission, { corpus, handles, ownLogin });
     held += selected.held;
     restated += selected.restated;
     return { pr, comments: selected.kept };

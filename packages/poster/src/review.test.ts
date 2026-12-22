@@ -1,4 +1,5 @@
 import { commentTitle } from "@lgtmoose/core";
+import { trimOwnComment } from "@lgtmoose/summary";
 import { describe, expect, it } from "vitest";
 import { agentPromptBlock, formatComment, suggestionBlock } from "./format.js";
 import { buildReview, reviewBody, reviewMarkerComment, withCommentsInBody } from "./review.js";
@@ -34,6 +35,20 @@ function promptSection(text: string): { before: string; fence: string; code: str
 }
 
 describe("formatComment", () => {
+  it("reads back without its prompt, however the finding looks (NIC-1655)", () => {
+    const text = formatComment(
+      finding({
+        title: "Leaves `<!--` open",
+        body: "Write `-->`, then:\n\n</details>\n\nand close `<details>`.",
+        suggestion: "<!-- note -->\n<details>\n</details>",
+      }),
+    );
+    expect(text).toMatch(/^<\/details>\n\nand close/m);
+    expect(trimOwnComment(text)).toBe(visible(text));
+    // What someone with write access added under it stays.
+    expect(trimOwnComment(`${text}\n\nDeclined: on purpose.`)).toContain("Declined: on purpose.");
+  });
+
   it("shows the severity, category, title, body and a suggestion", () => {
     const text = formatComment(finding({ suggestion: "  for (const item of items) {" }));
     expect(text).toBe(

@@ -1108,6 +1108,8 @@ describe("the access gate in the prepare step", () => {
     const h = harness({ stored: ["codex", "claude"] });
     await prepare(h.deps, job(), EXECUTION, settings(wait));
     const manifest = JSON.parse(h.objects.get(runKeys(runId(1)).prepared) ?? "{}") as RunManifest;
+    // How later steps tell our own comments: only the App's bot can post under it.
+    expect(manifest.review.ownLogin).toBe("moose-bot[bot]");
     // The batches wait on the reviewer's alone; the author stored both.
     expect(manifest.authorOnly?.person?.providers).toEqual(["claude"]);
     expect(manifest.authorOnly?.stored).toEqual(["claude", "codex"]);
