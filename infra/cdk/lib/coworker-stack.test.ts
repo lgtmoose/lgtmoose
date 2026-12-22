@@ -1,4 +1,4 @@
-import { Match, Template } from "aws-cdk-lib/assertions";
+import { Annotations, Match, Template } from "aws-cdk-lib/assertions";
 import { STACK_NAMES, parseDeployConfig } from "@lgtmoose/config";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp, type LgtmooseStacks } from "./app.js";
@@ -47,34 +47,14 @@ describe("the coworker stack", () => {
     expect(parseDeployConfig(EXAMPLE_CONFIG).coworker).toMatchObject({ enabled: false });
   });
 
-  it("fails synth, naming the setting, when the config is too long for a function's environment (NIC-2058)", () => {
-    const allowedTools = Array.from({ length: 120 }, (_, i) => `linear__read_tool_number_${i}`);
-    let message = "";
-    try {
-      build({ enabled: true, model: MODEL, allowedTools }).app.synth();
-    } catch (error) {
-      message = String(error);
-    }
-    for (const name of [
-      "turn worker",
-      "export function",
-      "chat endpoint",
-      "prune function",
-      "summary function",
-      "routine function",
-    ]) {
-      expect(message).toMatch(
-        new RegExp(
-          `coworker's ${name}'s environment would be about \\d+ bytes, past Lambda's 4096\\. Largest: COWORKER_CONFIG`,
-        ),
-      );
-    }
-    expect(message).toContain("Fewer entries in coworker.allowedTools");
-    // One that fits, by about 500 bytes, still synthesizes.
-    const fits = allowedTools.slice(0, 80);
-    expect(() =>
-      build({ enabled: true, model: MODEL, allowedTools: fits }).app.synth(),
-    ).not.toThrow();
+  it("refuses to deploy a config too long for a function's environment, naming the settings (NIC-2058)", () => {
+    const errors = (tools: number) => {
+      const allowedTools = Array.from({ length: tools }, (_, i) => `linear__read_tool_number_${i}`);
+      const stack = build({ enabled: true, model: MODEL, allowedTools }).coworker!;
+      return JSON.stringify(Annotations.fromStack(stack).findError("*", Match.anyValue()));
+    };
+    expect(errors(80)).toBe("[]");
+    expect(errors(120)).toContain("Fewer entries in coworker.allowedTools");
   }, 60_000);
 
   it("changes none of the reviewer's stacks when it's on", () => {

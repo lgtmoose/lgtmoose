@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CoworkerConfig, DeployConfig } from "@lgtmoose/config";
 import {
+  Annotations,
   CfnOutput,
   CfnResource,
   CustomResource,
@@ -55,7 +56,7 @@ import { Queue, QueueEncryption } from "aws-cdk-lib/aws-sqs";
 import { Provider } from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
 import { FREE_STORAGE_ALARM_BYTES, hashDirectory } from "./data-stack.js";
-import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
+import { lgtmooseFunction } from "./lambda.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const WORKER_HANDLER = join(REPO_ROOT, "apps/coworker/src/worker-lambda.ts");
@@ -153,13 +154,11 @@ export function restoredDatabaseId(snapshot: string): string {
 }
 
 /**
- * What the size check counts for each value known only at deploy: a secret's ARN, a queue's URL or
- * the database's host. In the longest region name a restored database's secret ARN takes about 171
- * bytes and each other value under 116. The turn worker and the chat endpoint, the largest
- * environments, hold five each, at most about 600 bytes together, so 128 each counts them high. The
- * other functions get the same config with fewer values, so they fit whenever those two do.
+ * The most bytes `COWORKER_CONFIG` may take as JSON (NIC-2058): Lambda's 4 KB for a function's whole
+ * environment, less 900 for the rest. The turn worker and the chat endpoint have the most beside it,
+ * at most about 865 bytes: keys, punctuation, and five ARNs and names in the longest region name.
  */
-const UNRESOLVED_VALUE_BYTES = 128;
+const COWORKER_CONFIG_MAX_BYTES = 4096 - 900;
 
 export interface CoworkerStackProps extends StackProps {
   /**
@@ -341,6 +340,14 @@ export class CoworkerStack extends Stack {
       replaceRestoredDatabase: undefined,
       databaseMaxStorageGiB: undefined,
     });
+    // Counted as JSON, as Lambda's own error shows the environment it measured. An annotation stops
+    // `cdk deploy` but not `cdk destroy`.
+    const configBytes = Buffer.byteLength(JSON.stringify(functionConfig), "utf8");
+    if (configBytes > COWORKER_CONFIG_MAX_BYTES) {
+      Annotations.of(this).addError(
+        `The coworker section takes ${configBytes} bytes, past ${COWORKER_CONFIG_MAX_BYTES}: each coworker function gets it in its environment, which Lambda holds to 4 KB. Fewer entries in coworker.allowedTools, coworker.writes, coworker.admins, coworker.linkHosts or coworker.sources in lgtmoose.config.ts bring it under.`,
+      );
+    }
     this.database =
       snapshot === undefined
         ? new DatabaseInstance(this, "Database", {
@@ -701,23 +708,6 @@ export class CoworkerStack extends Stack {
       // No hand-off retries: a late run would start what the next minute's run starts anyway.
       target: new LambdaInvoke(routines, { retryAttempts: 0 }),
     });
-
-    // Each of these gets the whole config, so a long one fails synth, not the deploy (NIC-2058).
-    for (const [name, fn] of [
-      ["turn worker", worker],
-      ["export function", exporter],
-      ["chat endpoint", chatEndpoint],
-      ["prune function", prune],
-      ["summary function", summary],
-      ["routine function", routines],
-    ] as const) {
-      checkEnvironmentSize(
-        fn,
-        `coworker's ${name}`,
-        "Fewer entries in coworker.allowedTools, coworker.writes, coworker.admins, coworker.linkHosts or coworker.sources in lgtmoose.config.ts bring it under.",
-        UNRESOLVED_VALUE_BYTES,
-      );
-    }
 
     // Slack signs each request, as does whatever calls a routine's webhook, and the endpoint refuses
     // any it can't verify; the admin page needs a session from signing in with Slack. The throttle caps what other traffic can cost.
