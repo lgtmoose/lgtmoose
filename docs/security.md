@@ -42,7 +42,7 @@ If the credential is real, revoke or rotate it. Deleting the line isn't enough, 
 **What it flags**
 
 - A PEM private key: its `BEGIN ... PRIVATE KEY` line, when that line is added and the key's own text is on it or the next few.
-- GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghr_`, `github_pat_`, and `ghs_` in its older 40-character form), GitLab personal access tokens (`glpat-`), Slack tokens (`xoxa-`, `xoxb-`, `xoxo-`, `xoxp-`, `xoxr-`, `xoxs-`), Anthropic and OpenAI API keys, live Stripe secret and restricted keys (`sk_live_`, `rk_live_`) and npm tokens (`npm_`), each only in its issuer's own shape.
+- GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghr_`, `github_pat_`, and `ghs_` in both its 40-character form and the newer `ghs_<app id>_<JWT>`), GitLab personal access tokens (`glpat-`), Slack tokens (`xoxa-`, `xoxb-`, `xoxo-`, `xoxp-`, `xoxr-`, `xoxs-`), Anthropic and OpenAI API keys, live Stripe secret and restricted keys (`sk_live_`, `rk_live_`) and npm tokens (`npm_`), each only in its issuer's own shape.
 - AWS access key IDs (`AKIA`, `ASIA`).
 - A password in a URL (`scheme://user:password@host`).
 
@@ -50,12 +50,11 @@ If the credential is real, revoke or rotate it. Deleting the line isn't enough, 
 
 - Placeholders: AWS's documented example keys, repeated characters, plain sequences, `<...>`, `${...}`, `$NAME`, `{name}`, and words that name a password instead of being one, such as `changeme` or `YOUR_PASSWORD_HERE`.
 - URL passwords on `example.com` and other reserved names, and plain ones (`postgres`, `devpass123`, or the same as the user) on localhost or a bare service name such as `db`.
-- `password = "..."` and other assignments, JWTs, PGP keys, Google API keys, and Stripe publishable and test-mode keys. The format alone can't tell a real one from a public or test value, so they're left to the reviewer.
-- GitHub's newer, longer `ghs_` installation tokens (`ghs_<app id>_<JWT>`).
+- `password = "..."` and other assignments, other JWTs, PGP keys, Google API keys, and Stripe publishable and test-mode keys. The format alone can't tell a real one from a public or test value, so they're left to the reviewer.
 - A private key replaced between `BEGIN` and `END` lines that didn't change.
 - A different value a closed finding can't be told apart from, on that pull request: an unquoted value on the same line, or on a similar line added above it, or a new password for the same user and host in a URL.
 - Hits past the first 10 in a run. A later run raises them only if it reads their file again, so after fixing many, ask for one with `@lgtmoose full review`.
-- Text past the first 10,000 characters of a line, and binary files.
+- Text past the first 10,000 characters of a line, so a token cut off there can be missed, and binary files.
 
 It doesn't check whether a credential still works, and it reads the pull request's added lines, not git history. Files the review skips, such as lockfiles and generated code, are scanned too.
 

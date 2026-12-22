@@ -10,6 +10,9 @@ export const PRIVATE_KEY_HEADER = "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----";
 
 /** Access tokens with an issuer's prefix, loosely: any length an issuer might use. */
 export const ACCESS_TOKEN = `\\b(?:${[
+  // GitHub's newer installation token, `ghs_<app id>_<JWT>`. The JWT's second and third parts are
+  // optional, so one cut off in a long text still matches up to the cut.
+  "ghs_[0-9]+_eyJ[A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+){0,2}",
   "gh[pousr]_[A-Za-z0-9]{20,}",
   "github_pat_[A-Za-z0-9_]{20,}",
   "glpat-[A-Za-z0-9_-]{20,}",

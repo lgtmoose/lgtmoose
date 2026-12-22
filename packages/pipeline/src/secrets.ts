@@ -12,7 +12,7 @@ import picomatch from "picomatch";
  *
  * It's tuned for few false positives. Candidates come from the formats redaction uses
  * (@lgtmoose/core), and each must then have its issuer's exact shape and not look made up. Left
- * out, for the reviewer to judge: `password = "..."`, JWTs, and keys that are often public or
+ * out, for the reviewer to judge: `password = "..."`, other JWTs, and keys that are often public or
  * test data (Google `AIza`, Stripe publishable and test-mode keys). Files matching the repo's
  * `secrets.allow` globs aren't scanned.
  */
@@ -45,6 +45,8 @@ const MAX_LINE = 10_000;
 /** The exact shape of each issuer's tokens, for a whole candidate. */
 const TOKEN_SHAPES: readonly (readonly [SecretKind, RegExp])[] = [
   ["github_token", /^gh[pousr]_[A-Za-z0-9]{36,}$/],
+  // An installation token since 2026, `ghs_<app id>_<JWT>`: about 520 characters, not a fixed length.
+  ["github_token", /^ghs_\d+_eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}$/],
   ["github_token", /^github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}$/],
   ["gitlab_token", /^glpat-[A-Za-z0-9_-]{20,}$/],
   ["slack_token", /^xox[abposr]-(?:\d-)?\d{9,}-[A-Za-z0-9-]{20,}$/],
