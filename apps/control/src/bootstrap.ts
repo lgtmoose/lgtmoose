@@ -1413,7 +1413,7 @@ type Log = (message: string, fields?: Record<string, unknown>) => void;
 
 /**
  * The repository's guideline files on its default branch: the convention files its reviews read
- * (`conventions` in `.lgtmoose.yaml`, by default `CLAUDE.md`, `AGENTS.md`,
+ * (`conventions` in `.lgtmoose.yaml`, by default `CLAUDE.md`, `AGENTS.md`, `REVIEW.md`,
  * `.github/copilot-instructions.md` and `.cursor/rules/*.mdc`).
  *
  * - A glob is read only with its wildcards (`*`, `?`) in its last path segment, which is how the

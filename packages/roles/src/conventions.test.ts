@@ -24,13 +24,15 @@ afterEach(async () => {
 });
 
 describe("readConventionFiles", () => {
-  it("reads the default convention files, sorted by path", async () => {
+  it("reads the default convention files, a root REVIEW.md first and the rest by path", async () => {
     await writeFile(join(checkout, "CLAUDE.md"), "Use pnpm.");
     await writeFile(join(checkout, "AGENTS.md"), "No nested ternaries.");
     await writeFile(join(checkout, ".github", "copilot-instructions.md"), "Short sentences.");
     await writeFile(join(checkout, ".cursor", "rules", "labels.mdc"), "One label.");
     await writeFile(join(checkout, ".cursor", "rules", "notes.txt"), "Not a rule.");
+    await writeFile(join(checkout, "REVIEW.md"), "Check the migrations.");
     expect(await read()).toEqual([
+      { path: "REVIEW.md", text: "Check the migrations." },
       { path: ".cursor/rules/labels.mdc", text: "One label." },
       { path: ".github/copilot-instructions.md", text: "Short sentences." },
       { path: "AGENTS.md", text: "No nested ternaries." },
@@ -115,6 +117,17 @@ describe("readConventionFiles", () => {
       omitted: ["d.md"],
       copies: ["c.md"],
     });
+  });
+
+  it("reads at most five times the file limit when the matches are copies", async () => {
+    for (const name of "abcdefghijkl") {
+      await writeFile(join(checkout, `${name}.md`), "Same rules.");
+    }
+    // One file is kept, so the limit of two isn't reached: the read bound stops it at ten.
+    const bounded = await readConventionFiles(checkout, { globs: ["*.md"], maxFiles: 2 });
+    expect(bounded.files.map((file) => file.path)).toEqual(["a.md"]);
+    expect(bounded.copies).toHaveLength(9);
+    expect(bounded.omitted).toEqual(["k.md", "l.md"]);
   });
 
   it("caps the total size across files", async () => {
