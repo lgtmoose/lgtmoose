@@ -10631,6 +10631,12 @@ describe("the queue's check run when its review decides nothing (NIC-1758, NIC-1
   const FAIL = { command: "fail", executionArn: EXECUTION, error: "States.TaskFailed" } as const;
 
   const left = async () => ({ installationId: 99, repo: "acme/shop", pull: 7, headSha });
+  const OFF = "gate:\n  check_run: off\n";
+  const CHECK_OFF = {
+    status: "completed",
+    conclusion: "neutral",
+    output: { title: "Check run off" },
+  };
 
   /** A harness whose runs the queue dispatched: `dequeue` opens its check run on the head. */
   function queued(setup: Setup = {}) {
@@ -10647,13 +10653,14 @@ describe("the queue's check run when its review decides nothing (NIC-1758, NIC-1
     return { h, ...github, dequeue };
   }
 
-  function asBot(h: ReturnType<typeof harness>) {
+  function asBot(h: ReturnType<typeof harness>, fileAt?: () => Promise<string>) {
     const github = h.deps.github.bind(h.deps);
     h.deps.github = async (id) => {
       const real = await github(id);
       const reader: typeof real.reader = {
         ...real.reader,
         pull: async (target) => ({ ...(await real.reader.pull(target)), authorType: "bot" }),
+        ...(fileAt === undefined ? {} : { fileAt }),
       };
       return { ...real, reader };
     };
@@ -10680,7 +10687,7 @@ describe("the queue's check run when its review decides nothing (NIC-1758, NIC-1
     expect(bot.calls.filter((call) => call === "PATCH run")).toHaveLength(1);
 
     // A spend cap with nothing to post, on a run that shows no check run of its own.
-    const capped = queued({ config: "gate:\n  check_run: off\n" });
+    const capped = queued({ config: OFF });
     capped.h.deps.spend = {
       store: memorySpend({ monthUsd: 10 }, "monthly").store,
       budgets: budgetsSchema.parse({ monthlyUsd: 10 }),
@@ -10688,7 +10695,51 @@ describe("the queue's check run when its review decides nothing (NIC-1758, NIC-1
     await capped.dequeue();
     const run = await prepare(capped.h.deps, push, EXECUTION, SETTINGS);
     expect(capped.h.runs.runs.get(run.runId)).toMatchObject({ turnedAway: "spend_cap" });
-    expect(capped.runs).toMatchObject([{ status: "completed", conclusion: "action_required" }]);
+    expect(capped.runs).toMatchObject([CHECK_OFF]);
+  });
+
+  it("closes it as neutral after a completed review with gate.check_run: off", async () => {
+    await git(work, "checkout", "--quiet", "main");
+    baseSha = await commit({ ".lgtmoose.yaml": `${WALKTHROUGH_OFF}${OFF}` }, "off");
+    await git(work, "checkout", "--quiet", "-B", "feature");
+    headSha = await commit({ "src/total.ts": HEAD_TOTAL }, "head");
+    for (const [findings, event] of [
+      [[], "APPROVE"],
+      [[finding()], "REQUEST_CHANGES"],
+    ] as const) {
+      for (const fromQueue of [true, false]) {
+        const { h, runs, calls, dequeue } = queued({ config: OFF });
+        if (fromQueue) await dequeue();
+        else h.deps.runs.headLeftByQueue = async () => undefined;
+        const prepared = await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+        h.objects.set(
+          runKeys(prepared.runId).batchOutput(0),
+          JSON.stringify(output({ findings: [...findings] })),
+        );
+        await post(h.deps, prepared.runId);
+        expect(shadowRecords(h.objects, "review")).toMatchObject([{ event }]);
+        expect(runs).toMatchObject(fromQueue ? [CHECK_OFF] : []);
+        // Not queued: no request, no saved check run, and the config read once, as before.
+        expect(h.objects.has(runKeys(prepared.runId).checkRun)).toBe(false);
+        if (!fromQueue) expect([calls, h.fileReads.length]).toEqual([[], 1]);
+      }
+    }
+  });
+
+  it("goes by the gate at the PR's base, and never passes when it can't be read", async () => {
+    const optional = queued({ config: "gate:\n  check_run: optional\n" });
+    await optional.dequeue();
+    await prepare(optional.h.deps, push, EXECUTION, asBot(optional.h));
+    expect(optional.runs).toMatchObject([
+      { conclusion: "neutral", output: { title: "Not reviewed" } },
+    ]);
+    expect(optional.h.fileReads).toEqual([`${baseSha}:.lgtmoose.yaml`]);
+
+    const unread = queued({ config: OFF });
+    await unread.dequeue();
+    const settings = asBot(unread.h, async () => Promise.reject(new Error("GitHub 502")));
+    await prepare(unread.h.deps, push, EXECUTION, settings);
+    expect(unread.runs).toMatchObject([{ conclusion: "action_required" }]);
   });
 
   it("closes it with the wait's result when a run finds the same wait for CI", async () => {
@@ -10727,6 +10778,8 @@ describe("the queue's check run when its review decides nothing (NIC-1758, NIC-1
     expect(runs).toMatchObject([
       { conclusion: "action_required", output: { title: "Review failed" } },
     ]);
+    // GitHub shows a check run's external ID to anyone who can read the repository.
+    expect(runs[0]?.external_id).toBe(`lgtmoose-closed-${headSha}`);
   });
 
   it("leaves it while another review of the head is running or queued", async () => {

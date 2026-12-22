@@ -1622,7 +1622,7 @@ export async function updateQueuedCheckRunMetadata(
 /**
  * The head an ended run (or an execution that never had one) was for, when the queue may have
  * left its check run open there (NIC-1758): the queue dispatched a review of the head, and no
- * other review of it is queued or running.
+ * other review of it is queued or running, on any PR: a check run belongs to the commit.
  */
 export async function headLeftByQueue(
   db: Database,
@@ -1645,7 +1645,6 @@ export async function headLeftByQueue(
         and(
           eq(priorityReviewQueue.tenantId, tenantId),
           eq(priorityReviewQueue.repo, repo),
-          eq(priorityReviewQueue.prNumber, number),
           eq(priorityReviewQueue.headSha, headSha),
           ne(priorityReviewQueue.status, "canceled"),
         ),
@@ -1666,7 +1665,6 @@ export async function headLeftByQueue(
     const others = and(
       ne(executionArn, entry.executionArn),
       eq(repo, left.repo),
-      eq(number, left.pull),
       eq(headSha, left.headSha),
     );
     return (await countActiveTenantRunsInTx(tx, tenantId, now, others)) === 0 ? left : undefined;

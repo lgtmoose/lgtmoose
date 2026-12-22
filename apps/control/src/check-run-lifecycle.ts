@@ -1,6 +1,6 @@
-import type { RepoConfig } from "@lgtmoose/config";
+import { parseRepoConfigYaml, type RepoConfig } from "@lgtmoose/config";
 import type { CheckConclusion } from "@lgtmoose/core";
-import { runKeys } from "@lgtmoose/pipeline";
+import { runKeys, type PullReader } from "@lgtmoose/pipeline";
 import type { Poster, PullRef } from "@lgtmoose/poster";
 import { z } from "zod";
 import type { ControlDeps, EndedRun, RunStore } from "./ports.js";
@@ -108,6 +108,33 @@ export async function startCheckRun(
 }
 
 /**
+ * What `gate.check_run` says at the PR's base, for a run that never started its own check run:
+ * the PR can't change it. `required` when it can't be read.
+ */
+async function checkRunGate(
+  reader: Pick<PullReader, "pull" | "fileAt"> | undefined,
+  target: PullRef,
+): Promise<RepoConfig["gate"]["check_run"]> {
+  if (reader?.fileAt === undefined) return "required";
+  try {
+    const pull = { owner: target.owner, repo: target.repo, number: target.pull };
+    const { baseSha } = await reader.pull(pull);
+    const text = await reader.fileAt(pull, baseSha, ".lgtmoose.yaml");
+    return parseRepoConfigYaml(text).gate.check_run;
+  } catch {
+    return "required";
+  }
+}
+
+/** For the queue's check run in a repo that turned the check run off: its reviews may be done. */
+const CHECK_OFF = {
+  title: "Check run off",
+  summary:
+    "This repository turned the LGTMoose check run off (`gate.check_run: off`), so this one gives no result. The review, if there is one, is on the pull request.",
+  note: "This repository turned the LGTMoose check run off (`gate.check_run: off`) since. This is the commit's earlier result.",
+};
+
+/**
  * Completes the run's check run if it's still in progress: for a run that ends any way but by
  * writing its decision. It shows the head's earlier result again when there is one (see
  * `Poster.closeCheckRun`); otherwise `skipped` for a superseded run, and for any other a
@@ -121,6 +148,7 @@ export async function endCheckRun(
     store: Pick<ControlDeps["store"], "getText">;
     runs: Pick<RunStore, "headLeftByQueue">;
     github(installationId: number): Promise<{
+      reader?: Pick<PullReader, "pull" | "fileAt">;
       poster(runId: string, pull: PullRef): Pick<Poster, "closeCheckRun">;
     }>;
   },
@@ -135,21 +163,24 @@ export async function endCheckRun(
     if (text === undefined && left === undefined) return;
     const [owner, repo] = left?.repo.split("/") ?? [];
     const started = startedSchema.parse(
-      // Not started, so its gate isn't known: it may be required.
+      // Not started: `checkRunGate` says below whether it may be neutral.
       text === undefined ? { ...left, owner, repo, standIn: "action_required" } : JSON.parse(text),
     );
     const pull = { owner: started.owner, repo: started.repo, pull: started.pull };
     const github = await deps.github(started.installationId);
     const { title, summary, reason } = ENDS[end];
-    const conclusion: CheckConclusion =
-      end === "superseded" && text !== undefined ? "skipped" : started.standIn;
+    const gate = text === undefined ? await checkRunGate(github.reader, pull) : undefined;
+    let conclusion: CheckConclusion = started.standIn;
+    if (gate !== undefined && gate !== "required") conclusion = "neutral";
+    else if (end === "superseded" && text !== undefined) conclusion = "skipped";
     await github.poster(runId, pull).closeCheckRun(pull, {
       headSha: started.headSha,
-      externalId: runId,
+      externalId: "runId" in ended ? runId : undefined,
       conclusion,
       title,
       summary,
       note: `A later run on this commit ended without a new decision: ${reason}. This is the commit's earlier result.`,
+      ...(gate === "off" ? CHECK_OFF : {}),
       queued: left !== undefined,
     });
   } catch (error) {

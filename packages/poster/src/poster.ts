@@ -7,6 +7,7 @@ import {
   annotationPages,
   checkOutput,
   QUEUED_CHECK_EXTERNAL_ID_PREFIX,
+  closedCheckExternalId,
   queuedCheckExternalId,
   type CheckRunInput,
   type CloseCheckRunInput,
@@ -61,7 +62,8 @@ export interface Poster {
    * without writing its decision. It shows the result of our newest other completed check run on
    * the head again, with the note, so a run that decided nothing never changes what the head's
    * check says; on a head with none, the input's conclusion. Nothing when the run's check run
-   * isn't in progress (never started, or already completed).
+   * isn't in progress (never started, or already completed). With `queued`, the queue's check run
+   * on the head is completed the same way when it's still open, whether or not the run had one.
    */
   closeCheckRun(pull: PullRef, input: CloseCheckRunInput): Promise<number | undefined>;
   /**
@@ -536,7 +538,8 @@ export class GitHubPoster implements Poster {
     for (const run of open) {
       // The queue's ID is freed: the head's next queued review gets a new check run, so the
       // newest one keeps showing the newest result.
-      const freed = run.external_id === queueId ? { external_id: `${input.externalId}:queue` } : {};
+      const freed =
+        run.external_id === queueId ? { external_id: closedCheckExternalId(input.headSha) } : {};
       closed = await this.updateCheckRun(pull, run.id, { ...fields, ...freed });
     }
     return closed;

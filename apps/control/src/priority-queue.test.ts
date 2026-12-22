@@ -413,7 +413,12 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
     );
 
     const headOf = (prNumber: number) => String(prNumber).padStart(40, "d");
-    const enqueue = (prNumber: number, lane = 3, status: "queued" | "dispatched" = "queued") =>
+    const enqueue = (
+      prNumber: number,
+      lane = 3,
+      status: "queued" | "dispatched" = "queued",
+      headSha = headOf(prNumber),
+    ) =>
       withTenant(db as unknown as Database, TENANT_D, (tx) =>
         tx.insert(priorityReviewQueue).values({
           tenantId: TENANT_D,
@@ -422,11 +427,11 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
           installationId: 555,
           repo: "acme/app",
           prNumber,
-          headSha: headOf(prNumber),
+          headSha,
           actor: "alice",
           deliveryId: `d-${prNumber}`,
           jobPayload: {
-            ...makeJob({ prNumber, installationId: 555, headSha: headOf(prNumber) }),
+            ...makeJob({ prNumber, installationId: 555, headSha }),
             __executionName: `run-${prNumber}`,
           },
         }),
@@ -434,13 +439,18 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
     const drain = (
       executions: ReturnType<typeof makeExecutions>["executions"],
       poster: ReturnType<typeof makeFakePoster>["poster"],
+      onSignal: (signal?: AbortSignal) => void = () => undefined,
     ) =>
       refreshAndDrainTenantQueue(
         {
           db,
           executions,
           storeForTenant: () => store,
-          posterForInstallation: async () => poster,
+          posterForInstallation: async (_id, signal) => {
+            if (signal !== undefined) onSignal(signal);
+            return poster;
+          },
+          dequeueUpdateMs: 1000,
           now,
           log: () => undefined,
         },
@@ -456,10 +466,10 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
         baseSha: "0".repeat(40),
         executionArn,
       });
-    const record = (prNumber: number, executionArn: string) =>
+    const record = (prNumber: number, executionArn: string, headSha = headOf(prNumber)) =>
       store.record("acme/app", prNumber, {
         executionArn,
-        headSha: headOf(prNumber),
+        headSha,
         eventAt: now(),
       });
 
@@ -492,6 +502,21 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
       expect(started).toHaveLength(1);
     });
 
+    it("starts the review when the check run's update hangs, and stops that update", async () => {
+      const { executions, started } = makeExecutions();
+      await enqueue(56);
+      let signal: AbortSignal | undefined;
+      const poster = {
+        ...makeFakePoster().poster,
+        upsertQueuedCheckRun: () => new Promise<number>(() => undefined),
+      };
+      const counts = await drain(executions, poster, (given) => (signal = given));
+      expect(counts).toMatchObject({ drained: 1, errors: 0 });
+      expect(started).toHaveLength(1);
+      // Aborted before the start: no request goes out after it.
+      expect(signal?.aborted).toBe(true);
+    });
+
     it("closes it when the execution doesn't start", async () => {
       const { executions } = makeExecutions();
       const { poster, closedCalls } = makeFakePoster();
@@ -519,6 +544,7 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
           queued: true,
         })),
       );
+      expect(JSON.stringify(closedCalls)).not.toContain("arn:");
     });
 
     it("names the head an ended run left only once no other review of it is running or queued", async () => {
@@ -546,6 +572,24 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
 
       await enqueue(54, 1);
       expect(await asked("arn:one")).toBeUndefined();
+    });
+
+    it("counts a review of the same commit on another PR", async () => {
+      const sha = headOf(57);
+      const asked = async () => runs.headLeftByQueue?.({ executionArn: "arn:main" });
+      await record(57, "arn:main");
+      await enqueue(57, 3, "dispatched");
+      expect(await asked()).toMatchObject({
+        pull: 57,
+      });
+      await record(58, "arn:release", sha);
+      expect(await asked()).toBeUndefined();
+      await store.markStopped("arn:release");
+      expect(await asked()).toMatchObject({
+        pull: 57,
+      });
+      await enqueue(58, 3, "queued", sha);
+      expect(await asked()).toBeUndefined();
     });
   });
 

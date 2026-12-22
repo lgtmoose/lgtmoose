@@ -51,6 +51,11 @@ export function annotationsFor(findings: readonly Finding[]): Annotation[] {
 
 export const QUEUED_CHECK_EXTERNAL_ID_PREFIX = "lgtmoose-queue-";
 
+/** The `external_id` of a queued check run on `headSha` once `closeCheckRun` closed it. */
+export function closedCheckExternalId(headSha: string): string {
+  return `lgtmoose-closed-${headSha}`;
+}
+
 /** Deterministic `external_id` for a queued check run on `headSha` so refreshes update in place. */
 export function queuedCheckExternalId(headSha: string): string {
   return `${QUEUED_CHECK_EXTERNAL_ID_PREFIX}${headSha}`;
@@ -85,8 +90,8 @@ export interface StartCheckRunInput {
 /** How a run that ended without writing its decision closes its in-progress check run. */
 export interface CloseCheckRunInput {
   headSha: string;
-  /** The run's ID, as `StartCheckRunInput.externalId`. */
-  externalId: string;
+  /** The run's ID, as `StartCheckRunInput.externalId`. Undefined for one that never had a run. */
+  externalId: string | undefined;
   /** Used when the head has no earlier completed check run of ours to show again. */
   conclusion: CheckConclusion;
   title: string;

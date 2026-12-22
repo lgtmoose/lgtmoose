@@ -43,6 +43,8 @@ function splitPull(repo: string, pull: number): PullRef {
 export const DEFAULT_ESTIMATED_UNITS = 1;
 export const LIGHTWEIGHT_ESTIMATED_UNITS = LIGHTWEIGHT_REVIEW_UNITS.command;
 export const DEFAULT_ETA_REFRESH_INTERVAL_MS = 45_000;
+/** How long the check run's update may keep a dequeued review from starting. */
+const DEQUEUE_UPDATE_MS = 5_000;
 /** Minimum share of open global slots reserved per tick for Business & Enterprise priority tenants (`NIC-1060`). */
 export const DEFAULT_PRIORITY_TIER_SHARE = 0.4;
 
@@ -476,12 +478,15 @@ export interface RefreshQueueDeps {
   db: Db;
   executions: Pick<Executions, "arnOf" | "start" | "status">;
   storeForTenant(tenantId: string): Pick<DispatchStore, "record" | "markStopped">;
+  /** `signal` stops the poster's requests once aborted. */
   posterForInstallation(
     installationId: number,
+    signal?: AbortSignal,
   ): Promise<Pick<Poster, "upsertQueuedCheckRun" | "completeCheckRun" | "closeCheckRun">>;
   now?: () => Date;
   log(message: string, fields?: Record<string, unknown>): void;
   refreshIntervalMs?: number;
+  dequeueUpdateMs?: number;
   maxToDrain?: number;
   maxGlobalConcurrentRuns?: number;
   priorityTierShare?: number;
@@ -562,6 +567,29 @@ async function closeCanceledCheckRunsForTenant(
   }).catch(() => undefined);
 }
 
+/**
+ * Shows a dequeued entry's check run in progress, within `dequeueUpdateMs` in all. Past that it
+ * throws, and sends no more: GitHub may still act on a request it already has, which the run's own
+ * end then puts right (`headLeftByQueue`).
+ */
+async function showDequeued(deps: RefreshQueueDeps, entry: PriorityQueueRow): Promise<void> {
+  const signal = AbortSignal.timeout(deps.dequeueUpdateMs ?? DEQUEUE_UPDATE_MS);
+  const timedOut = new Promise<never>((_, reject) => {
+    signal.addEventListener("abort", () => reject(new Error("timed out")), { once: true });
+  });
+  const update = async () => {
+    const poster = await deps.posterForInstallation(entry.installationId, signal);
+    await poster.upsertQueuedCheckRun(splitPull(entry.repo, entry.prNumber), {
+      headSha: entry.headSha,
+      ...(entry.checkRunId === null ? {} : { existingId: entry.checkRunId }),
+      status: "in_progress",
+      title: "Review starting — dequeued from priority queue",
+      summary: `Dequeued from Lane ${entry.lane} (${PRIORITY_LANE_LABELS[entry.lane as PriorityLane] ?? "Pool"}); review execution starting.`,
+    });
+  };
+  await Promise.race([update(), timedOut]);
+}
+
 /** Closes a dequeued entry's check run when its execution didn't start: no run will. */
 async function closeNotStarted(deps: RefreshQueueDeps, tenantId: string, executionArn: string) {
   // A start that threw may have started it all the same: that run closes it.
@@ -606,14 +634,7 @@ async function dispatchDrainedEntry(
     // Before the start (NIC-1760): after it, this could undo the run's takeover of the check run,
     // or open it again once the run closed it. A failure doesn't keep the review from starting.
     try {
-      const poster = await deps.posterForInstallation(entry.installationId);
-      await poster.upsertQueuedCheckRun(splitPull(entry.repo, entry.prNumber), {
-        headSha: entry.headSha,
-        ...(entry.checkRunId === null ? {} : { existingId: entry.checkRunId }),
-        status: "in_progress",
-        title: "Review starting — dequeued from priority queue",
-        summary: `Dequeued from Lane ${entry.lane} (${PRIORITY_LANE_LABELS[entry.lane as PriorityLane] ?? "Pool"}); review execution starting.`,
-      });
+      await showDequeued(deps, entry);
     } catch (error) {
       deps.log("dequeued check run not updated", {
         tenantId,

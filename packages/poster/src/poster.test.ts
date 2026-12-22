@@ -614,7 +614,11 @@ describe("GitHubPoster", () => {
       expect(api.runs[1]).toMatchObject({ status: "queued" });
       // The head's earlier result again: a blocking one stays blocking.
       expect(await p.closeCheckRun(PULL, { ...close, queued: true })).toBe(2);
-      expect(api.runs[1]).toMatchObject({ status: "completed", conclusion: "failure" });
+      expect(api.runs[1]).toMatchObject({
+        status: "completed",
+        conclusion: "failure",
+        external_id: `lgtmoose-closed-${sha}`,
+      });
       // A retry finds nothing open.
       expect(await p.closeCheckRun(PULL, { ...close, queued: true })).toBeUndefined();
       // The next queued review gets a new check run, so the newest one is the newest result.
@@ -625,6 +629,12 @@ describe("GitHubPoster", () => {
       await p.upsertQueuedCheckRun(PULL, queue);
       await p.closeCheckRun(PULL, { ...close, queued: true });
       expect(api.runs.map((run) => run.conclusion)).toEqual(Array(4).fill("failure"));
+      // The dispatcher's update lands after the run took the check run over: still closed.
+      await p.upsertQueuedCheckRun(PULL, queue);
+      await p.startCheckRun(PULL, { ...start, externalId: "run-2" });
+      await p.upsertQueuedCheckRun(PULL, { ...queue, existingId: 5, status: "in_progress" });
+      await p.closeCheckRun(PULL, { ...close, externalId: "run-2", queued: true });
+      expect(api.runs[4]).toMatchObject({ status: "completed", conclusion: "failure" });
     });
 
     it("never shows a skipped run's result again: it says nothing about the head", async () => {
@@ -993,4 +1003,15 @@ describe("ShadowPoster", () => {
     expect(await shadow.dismissChangesRequested(PULL, undefined)).toEqual([]);
     expect([...puts.keys()]).toEqual(["shadow/acme/app/7/run-1/001-review-dismissal.json"]);
   });
+});
+
+it("sends nothing once the client's signal is aborted, also when the token arrives after", async () => {
+  const signal = AbortSignal.abort();
+  // Rejects as `fetch` does, so a sent request would resolve.
+  const fetchFn: typeof fetch = async (_url, init) => {
+    init?.signal?.throwIfAborted();
+    return new Response("{}");
+  };
+  const github = new GitHubClient({ token: async () => TOKEN, signal, fetch: fetchFn });
+  await expect(github.request("PATCH", "/x", {})).rejects.toThrow("aborted");
 });
