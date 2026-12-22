@@ -19,7 +19,7 @@ The chat and worker services run from one image, as uid 10001, with a read-only 
 - A Linux host with Docker Engine (rootful) and Docker Compose v2. Rootless Docker and Podman need other owners for the secret files: see [step 2](#2-write-the-secrets).
 - A host name Slack can reach over HTTPS, such as `coworker.example.com`, and a reverse proxy that terminates TLS for it.
 - A Slack workspace where you can create an app.
-- An API key for the model, which the coworker calls on your team's key. Bedrock under docker compose needs `AWS_REGION` and AWS credentials, and isn't tested.
+- An API key for the model, which the coworker calls on your team's key. To use Bedrock instead, see [Using Bedrock](#using-bedrock).
 
 ## 1. Set the settings and the config
 
@@ -111,6 +111,41 @@ The admin page is at `https://coworker.example.com/admin`, and people connect to
 - **Changing a secret or the config:** write the new secret with `sudo tee`, as in step 5, or edit the config, then run `docker compose restart chat worker`. The services read both when they start. The database password is the exception: Postgres set it when it first created its data. To change it, or to replace every credential after a leak, follow [Revoking the coworker's credentials](coworker-revoke.md#under-docker-compose).
 - **Logs:** `docker compose logs chat worker`. The worker's metrics are lines in its log in CloudWatch's embedded metric format.
 - **Backups:** the Postgres data is in the `coworker_postgres` volume. Back it up outside the checkout, readable by you alone, for example `(umask 077; docker compose exec -T postgres pg_dump -U coworker coworker > ~/coworker-$(date +%F).sql)`. Keep the dump as carefully as the database: it holds what [What the coworker keeps](coworker-privacy.md) lists.
+
+## Using Bedrock
+
+The worker can call the model on Amazon Bedrock with an AWS access key instead of the team's API key. The setup below hasn't been run against Bedrock.
+
+1. In `coworker.config.json`, set `model.provider` to `bedrock`, and set `model.id` and `model.pricing` for Bedrock.
+2. Create an IAM user whose only permission is `bedrock-mantle:CreateInference`, and write its access key to `secrets/coworker-aws` with `sudo tee`, as in [step 5](#5-create-the-slack-app):
+
+   ```ini
+   [default]
+   aws_access_key_id = ...
+   aws_secret_access_key = ...
+   ```
+
+   Then give the file to the worker: `sudo chown 10001:10001 secrets/coworker-aws` and `sudo chmod 600 secrets/coworker-aws`.
+
+3. Next to `compose.yaml`, write `compose.override.yaml`, which docker compose reads by itself, with your region:
+
+   ```yaml
+   services:
+     worker:
+       environment:
+         AWS_REGION: us-east-1
+         AWS_SHARED_CREDENTIALS_FILE: /run/secrets/coworker-aws
+       secrets:
+         - coworker-aws
+
+   secrets:
+     coworker-aws:
+       file: ./secrets/coworker-aws
+   ```
+
+4. Run `docker compose up -d --build`.
+
+Only the worker gets the key. To replace it, write the new one to the same file, run `docker compose restart worker`, then delete the old one in IAM.
 
 ## What differs from AWS
 
