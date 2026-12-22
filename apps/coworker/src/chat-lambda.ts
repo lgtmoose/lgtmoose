@@ -81,7 +81,15 @@ import {
   createSwitchAnnouncer,
   createWritesSwitch,
 } from "./pause/index.js";
-import { createRoutineStore, CREATOR_DEACTIVATED_REASON } from "./routines/index.js";
+import {
+  createRoutineStore,
+  createRoutineWebhooks,
+  CREATOR_DEACTIVATED_REASON,
+  handleRoutineWebhook,
+  routineOfWebhookPath,
+  type RoutineWebhookDeps,
+  type RoutineWebhooks,
+} from "./routines/index.js";
 import { createTurnQueue } from "./queue/index.js";
 import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
@@ -173,6 +181,13 @@ interface ChatRuntime {
   readonly channelPauses: SlackCommandDeps["channelPauses"];
   readonly writes: SlackCommandDeps["writes"];
   readonly routines: SlackCommandDeps["routines"];
+  /** The routine webhooks' settings (NIC-1973), or undefined when the stack gives no grant key. */
+  readonly webhooks:
+    | {
+        readonly request: Omit<RoutineWebhookDeps, "now">;
+        readonly at: (origin: string) => RoutineWebhooks;
+      }
+    | undefined;
   readonly capUsd: number;
   readonly admins: ReadonlySet<string>;
   /** The admin page's settings, or undefined when the chat secret has no Slack OAuth client. */
@@ -227,6 +242,10 @@ interface ChatRuntime {
  * id, and the stack gives it the grant key secret; otherwise the pages answer 404 and the command
  * says there's nothing to connect.
  *
+ * A POST to a routine's webhook (`handleRoutineWebhook`, NIC-1973) makes the routine due, for the
+ * scheduler to start. It is signed with the routine's own secret, not Slack's, and answers 404 when
+ * the stack gives no grant key.
+ *
  * Opening the app's Home tab publishes the opener's App Home (NIC-1887) with the chat secret's bot
  * token: how to ask, the privacy notice's facts, and each custom source with whether the opener is
  * signed in to it, read from their own grants, and their connect link. It is built and published
@@ -244,7 +263,11 @@ export function createChatHandler(deps: ChatEndpointDeps) {
     const isConnect = CONNECT_PATHS.has(event.rawPath);
     const handle =
       event.requestContext.http.method === "POST" ? HANDLERS[event.rawPath] : undefined;
-    if (handle === undefined && !isAdmin && !isConnect) return { statusCode: 404, body: "" };
+    const webhook =
+      event.requestContext.http.method === "POST" ? routineOfWebhookPath(event.rawPath) : undefined;
+    if (handle === undefined && !isAdmin && !isConnect && webhook === undefined) {
+      return { statusCode: 404, body: "" };
+    }
     runtime ??= loadRuntime(deps);
     let loaded: ChatRuntime;
     try {
@@ -254,6 +277,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
       console.error("coworker: the chat endpoint couldn't load its settings", errorText(error));
       return { statusCode: 500, body: "" };
     }
+    if (webhook !== undefined) return webhookResponse(webhook, event, loaded, deps);
     // Past the check above, a path with no Slack handler is an admin or connect page.
     if (handle === undefined) {
       return isConnect ? connectResponse(event, loaded, deps) : adminResponse(event, loaded, deps);
@@ -277,6 +301,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         channelPauses: loaded.channelPauses,
         writes: loaded.writes,
         routines: loaded.routines,
+        routineWebhooks: loaded.webhooks?.at(`https://${event.requestContext.domainName}`),
         capUsd: loaded.capUsd,
         admins: loaded.admins,
         connections: loaded.connections?.(`https://${event.requestContext.domainName}`),
@@ -326,6 +351,34 @@ async function adminResponse(
     return pageResult(response);
   } catch (error) {
     console.error("coworker: couldn't handle an admin page request", errorText(error));
+    return { statusCode: 500, body: "" };
+  }
+}
+
+async function webhookResponse(
+  id: number,
+  event: APIGatewayProxyEventV2,
+  runtime: ChatRuntime,
+  deps: ChatEndpointDeps,
+): Promise<APIGatewayProxyStructuredResultV2> {
+  if (runtime.webhooks === undefined) return { statusCode: 404, body: "" };
+  const request: SignedRequest = {
+    timestamp: event.headers["x-coworker-timestamp"],
+    signature: event.headers["x-coworker-signature"],
+    rawBody: rawBody(event),
+  };
+  try {
+    const response = await handleRoutineWebhook(id, request, {
+      ...runtime.webhooks.request,
+      now: () => deps.now(),
+    });
+    return {
+      statusCode: response.status,
+      headers: { "content-type": "text/plain" },
+      body: response.body,
+    };
+  } catch (error) {
+    console.error("coworker: couldn't handle a routine's webhook", errorText(error));
     return { statusCode: 500, body: "" };
   }
 }
@@ -484,6 +537,15 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     await deps.sendExport(exportQueueUrl, JSON.stringify(request));
   };
   const routines = createRoutineStore(pool);
+  // Read when a webhook first needs it, so it adds nothing to the time Slack's first request takes.
+  let grantKey: Promise<Buffer> | undefined;
+  const webhookKey = (arn: string) => () => {
+    grantKey ??= readRequiredSecret(deps, arn, "grant key secret").then(grantKeyFrom);
+    grantKey.catch(() => {
+      grantKey = undefined;
+    });
+    return grantKey;
+  };
   return {
     chatArn,
     signingSecret,
@@ -496,6 +558,17 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     writes: { switch: writesSwitch, sources: sourceNames },
     // `/coworker routine` (NIC-1943).
     routines,
+    webhooks:
+      grantArn === undefined || grantArn === ""
+        ? undefined
+        : {
+            request: {
+              store: routines,
+              grantKey: webhookKey(grantArn),
+              paused: async () => (await pauseSwitch.state()) !== undefined,
+            },
+            at: (origin) => createRoutineWebhooks(routines, webhookKey(grantArn), origin),
+          },
     capUsd: config.monthlyCapUsd,
     admins: new Set(config.admins),
     admin:

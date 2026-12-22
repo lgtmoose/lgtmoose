@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ADMIN_ROUTES, SESSION_COOKIE, signInCookieName } from "./admin/index.js";
 import { NO_SOURCES_TEXT, slackAppManifest } from "./chat/slack/index.js";
 import { privacyNoticeText } from "./privacy/index.js";
+import { WEBHOOKS_UNAVAILABLE_TEXT } from "./routines/index.js";
 import { CONNECT_ROUTES } from "./connect/index.js";
 import { grantKeyFrom, sealGrant, sealValue } from "./grants/index.js";
 import {
@@ -271,6 +272,83 @@ function deps(
   };
   return { all, reads, wakes, exports, queries, statements };
 }
+
+describe("routine webhooks at the endpoint (NIC-1973)", () => {
+  /** An endpoint whose database holds routine 1's webhook columns. */
+  function endpoint(grantArn: string | undefined = "arn:grant") {
+    const { all, reads, wakes } = deps({ "arn:grant": "g".repeat(64) });
+    const state = { sealed: undefined as unknown, starts: 0, down: false, params: [] as unknown[] };
+    const handle = createChatHandler({
+      ...all,
+      env: { ...env, COWORKER_GRANT_KEY_SECRET_ARN: grantArn },
+      makePool: () =>
+        ({
+          on: () => undefined,
+          query: async (text: string, params: unknown[] = []) => {
+            if (state.down) throw new Error("no database in this test");
+            state.params.push(...params);
+            if (text.includes("set webhook_secret")) state.sealed = params[3];
+            if (text.startsWith("select webhook_secret")) {
+              return { rows: [{ webhook_secret: state.sealed ?? null }] };
+            }
+            if (text.includes("webhook_started_at = $3")) state.starts += 1;
+            return { rows: [], rowCount: 1 };
+          },
+        }) as unknown as pg.Pool,
+    });
+    const say = async (text: string) => {
+      const form = { command: "/coworker", text, user_id: "U0ADMIN", team_id: "T1" };
+      const event = request(new URLSearchParams(form).toString(), {
+        path: CHAT_ROUTES.slackCommands,
+      });
+      Object.assign(event.requestContext, { domainName: "chat.example.com" });
+      const reply = await handle(event);
+      return (JSON.parse(String(reply.body)) as { text: string }).text;
+    };
+    const post = (key: string, method = "POST") => {
+      const event = request({ text: "a private payload" }, { path: "/routines/1/webhook", key });
+      event.requestContext.http.method = method;
+      event.headers = {
+        "x-coworker-timestamp": event.headers["x-slack-request-timestamp"],
+        "x-coworker-signature": event.headers["x-slack-signature"],
+      };
+      return handle(event);
+    };
+    return { state, reads, wakes, say, post };
+  }
+
+  it("makes a webhook with the command, then starts the routine for a request signed with its secret", async () => {
+    const { state, wakes, say, post } = endpoint();
+    const reply = await say("routine webhook 1");
+    expect(reply).toContain("https://chat.example.com/routines/1/webhook");
+    const secret = /Secret: `([^`]+)`/.exec(reply)?.[1] ?? "";
+    expect(secret).toHaveLength(43);
+    expect(await post(secret)).toMatchObject({ statusCode: 202, body: "started" });
+    expect(state.starts).toBe(1);
+    // The scheduler starts the run, so the endpoint queues nothing.
+    expect(wakes).toEqual([]);
+    const stored = state.params.map(String).join("\n");
+    expect(stored).not.toContain("private payload");
+    expect(stored).not.toContain(secret);
+    // Slack's signing secret, or any other, starts nothing.
+    expect(await post(signingSecret)).toMatchObject({ statusCode: 401, body: "" });
+    expect(await post(secret, "GET")).toMatchObject({ statusCode: 404 });
+    expect(state.starts).toBe(1);
+  });
+
+  it("answers 401 with no webhook, 404 with no grant key and 500 when the database is down", async () => {
+    const none = endpoint();
+    expect(await none.post("any")).toMatchObject({ statusCode: 401 });
+    expect(none.reads).not.toContain("arn:grant");
+    const unset = endpoint("");
+    expect(await unset.post("any")).toMatchObject({ statusCode: 404 });
+    expect(await unset.say("routine webhook 1")).toBe(WEBHOOKS_UNAVAILABLE_TEXT);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    none.state.down = true;
+    expect(await none.post("any")).toMatchObject({ statusCode: 500, body: "" });
+    error.mockRestore();
+  });
+});
 
 describe("createChatHandler", () => {
   it("answers 404 for a path or method it doesn't serve, and loads nothing", async () => {

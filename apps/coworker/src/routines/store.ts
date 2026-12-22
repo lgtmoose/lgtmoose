@@ -20,6 +20,8 @@ export interface Routine extends NewRoutine {
   readonly id: number;
   readonly pausedAt?: Date | undefined;
   readonly pausedReason?: string | undefined;
+  /** Whether a webhook can start it (NIC-1973). */
+  readonly webhook?: boolean | undefined;
 }
 
 /** A routine claimed to run, with the time it was due. */
@@ -78,6 +80,29 @@ export interface RoutineStore {
   ): Promise<number>;
   /** Deletes the workspace's routine `id`. Returns false when it has none by that number. */
   remove(platform: NewRoutine["platform"], workspaceId: string, id: number): Promise<boolean>;
+  /**
+   * Stores the workspace's routine `id`'s sealed webhook secret (NIC-1973), or deletes it when
+   * `sealed` is undefined. Returns false when the workspace has none by that number.
+   */
+  setWebhook(
+    platform: NewRoutine["platform"],
+    workspaceId: string,
+    id: number,
+    sealed: Buffer | undefined,
+  ): Promise<boolean>;
+  /** Routine `id`'s sealed webhook secret, or undefined when it has none. */
+  webhook(id: number): Promise<Buffer | undefined>;
+  /**
+   * Records a webhook request signed at `signedAt` with the secret `sealed`. Returns false, and
+   * records nothing, unless it is later than the last one recorded and `sealed` is still the secret.
+   */
+  acceptWebhook(id: number, sealed: Buffer, signedAt: Date): Promise<boolean>;
+  /**
+   * Makes routine `id` due at `now`, for the scheduler to start. Returns false, and changes
+   * nothing, when it is paused, its webhook started it after `since`, or `sealed` is no longer its
+   * secret.
+   */
+  startFromWebhook(id: number, sealed: Buffer, now: Date, since: Date): Promise<boolean>;
 }
 
 interface RoutineRow {
@@ -92,6 +117,7 @@ interface RoutineRow {
   next_run_at: Date;
   paused_at: Date | null;
   paused_reason: string | null;
+  webhook: boolean;
 }
 
 /**
@@ -198,11 +224,45 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
       );
       return rowCount === 1;
     },
+    async setWebhook(platform, workspaceId, id, sealed) {
+      const { rowCount } = await pool.query(
+        `update coworker_routines set webhook_secret = $4, webhook_signed_at = null
+         where platform = $1 and workspace_id = $2 and id = $3`,
+        [platform, workspaceId, id, sealed ?? null],
+      );
+      return rowCount === 1;
+    },
+    async webhook(id) {
+      const { rows } = await pool.query<{ webhook_secret: Buffer | null }>(
+        "select webhook_secret from coworker_routines where id = $1",
+        [id],
+      );
+      return rows[0]?.webhook_secret ?? undefined;
+    },
+    async acceptWebhook(id, sealed, signedAt) {
+      const { rowCount } = await pool.query(
+        `update coworker_routines set webhook_signed_at = $3
+         where id = $1 and webhook_secret = $2
+           and (webhook_signed_at is null or webhook_signed_at < $3)`,
+        [id, sealed, signedAt],
+      );
+      return rowCount === 1;
+    },
+    async startFromWebhook(id, sealed, now, since) {
+      const { rowCount } = await pool.query(
+        `update coworker_routines
+         set next_run_at = least(next_run_at, $3), webhook_started_at = $3
+         where id = $1 and webhook_secret = $2 and paused_at is null
+           and (webhook_started_at is null or webhook_started_at <= $4)`,
+        [id, sealed, now, since],
+      );
+      return rowCount === 1;
+    },
   };
 }
 
 const COLUMNS = `id, platform, workspace_id, channel_id, created_by, schedule, time_zone, prompt,
-  next_run_at, paused_at, paused_reason`;
+  next_run_at, paused_at, paused_reason, webhook_secret is not null as webhook`;
 
 function fromRow(row: RoutineRow): Routine {
   return {
@@ -217,5 +277,6 @@ function fromRow(row: RoutineRow): Routine {
     nextRunAt: row.next_run_at,
     pausedAt: row.paused_at ?? undefined,
     pausedReason: row.paused_reason ?? undefined,
+    webhook: row.webhook,
   };
 }

@@ -26,6 +26,7 @@ You deploy it to your own AWS account as a GitHub App, and it reviews every pull
 - [Security](security.md): the threat model and how to report a vulnerability
 - [The coworker's Slack app](coworker-slack-app.md): creating the coworker's Slack app from its manifest
 - [The coworker's custom sources](coworker-custom-sources.md): letting the coworker read any MCP server, with each person signing in to it with their own account
+- [Starting a coworker routine from a webhook](coworker-routine-webhooks.md): a signed request that runs a routine now
 - [Revoking the coworker's credentials](coworker-revoke.md): the runbook for revoking and replacing every credential the coworker holds
 - [Running the coworker with docker compose](coworker-self-hosting.md): running the coworker on one host of your own, with no AWS account
 - [Restoring the coworker's database](coworker-restore.md): the runbook for restoring the coworker's database from a daily backup or a point in time

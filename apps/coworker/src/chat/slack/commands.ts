@@ -1,7 +1,12 @@
 import { LINK_MINUTES } from "../../connect/handler.js";
 import type { SpendReport } from "../../model/index.js";
 import type { ChannelPauses, PauseSwitch, WritesOff, WritesSwitch } from "../../pause/index.js";
-import { ROUTINE_REFUSED_TEXT, routineCommand, type RoutineStore } from "../../routines/index.js";
+import {
+  ROUTINE_REFUSED_TEXT,
+  routineCommand,
+  type RoutineStore,
+  type RoutineWebhooks,
+} from "../../routines/index.js";
 import type { SlackHandlerDeps, SlackResponse } from "./handler.js";
 import { verifySlackRequest, type SignedRequest } from "./verify.js";
 
@@ -54,6 +59,8 @@ export interface SlackCommandDeps extends SlackHandlerDeps {
    * Undefined, the command says routines aren't set up here.
    */
   readonly routines?: Pick<RoutineStore, "add" | "list" | "remove"> | undefined;
+  /** `/coworker routine webhook` (NIC-1973). Undefined when there is no grant key. */
+  readonly routineWebhooks?: RoutineWebhooks | undefined;
 }
 
 export const ROUTINES_UNAVAILABLE_TEXT = "Routines aren't set up here.";
@@ -250,8 +257,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * to anyone else.
  *
  * `routine add <schedule> | <prompt>` adds a routine in the channel it's run in, `routine list`
- * lists the workspace's routines and `routine delete <number>` deletes one (NIC-1943). All are for
- * admins and refused to anyone else. The prompt keeps its letter case.
+ * lists the workspace's routines and `routine delete <number>` deletes one (NIC-1943). `routine
+ * webhook <number>` makes a signed webhook that starts one, and `off` after it turns the webhook off
+ * (NIC-1973). All are for admins and refused to anyone else. The prompt keeps its letter case.
  *
  * If the report can't be read, the export can't be queued or the switch can't be changed, the
  * error is thrown: the caller answers with a server error, and Slack tells the person
@@ -289,7 +297,7 @@ export async function handleSlackCommands(
     if (deps.routines === undefined) return ephemeral(ROUTINES_UNAVAILABLE_TEXT);
     const raw = (form.get("text") ?? "").trim();
     return ephemeral(
-      await routineCommand(deps.routines, {
+      await routineCommand(deps.routines, deps.routineWebhooks, {
         text: raw.slice(raw.search(/\s|$/)),
         workspaceId: form.get("team_id") ?? "",
         channelId: form.get("channel_id") ?? "",
