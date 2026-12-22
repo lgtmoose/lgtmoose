@@ -145,7 +145,7 @@ The worker can call the model on Amazon Bedrock with an AWS access key instead o
 
 4. Run `docker compose up -d --build`.
 
-Only the worker gets the key. To replace it, write the new one to the same file, run `docker compose restart worker`, then delete the old one in IAM.
+Only the worker gets the key. To replace it, write the new one to the same file, run `docker compose restart worker`, then delete the old one in IAM. If the key leaked, delete it in IAM first.
 
 ## What differs from AWS
 
