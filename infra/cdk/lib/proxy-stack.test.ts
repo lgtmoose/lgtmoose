@@ -2,8 +2,11 @@ import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { beforeAll, describe, expect, it } from "vitest";
 import { STACK_OUTPUTS } from "@lgtmoose/config";
+import { BATCH_TIMEOUT_MS } from "@lgtmoose/control/local-batch-timeout";
+import { DEFAULT_MAX_CONNECTION_MS } from "@lgtmoose/egress-proxy";
 import { NetworkStack, PROXY_PORT, type Profile } from "./network-stack.js";
 import { PROXY_URL, ProxyStack } from "./proxy-stack.js";
+import { BATCH_TIMEOUT } from "./review-workflow.js";
 import { memoizeByProfile } from "./test-utils.js";
 
 const HOSTS = ["chatgpt.com", "api.anthropic.com", "api.anthropic.com"];
@@ -79,6 +82,11 @@ describe("ProxyStack", () => {
     });
     template.hasOutput(STACK_OUTPUTS.proxy.proxyUrl, { Value: PROXY_URL });
     expect(PROXY_URL).toBe(`http://egress-proxy.lgtmoose.internal:${PROXY_PORT}`);
+  });
+
+  it("keeps a batch's limit below the proxy's cap on a tunnel, on AWS and under Compose", () => {
+    expect(BATCH_TIMEOUT.toMilliseconds()).toBeLessThan(DEFAULT_MAX_CONNECTION_MS);
+    expect(BATCH_TIMEOUT_MS).toBeLessThan(DEFAULT_MAX_CONNECTION_MS);
   });
 
   it("counts blocked requests from the proxy's log", () => {

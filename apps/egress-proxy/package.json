@@ -5,6 +5,9 @@
   "description": "HTTPS CONNECT proxy with an exact-host allowlist: the only way out of the sandbox subnets.",
   "license": "Apache-2.0",
   "type": "module",
+  "exports": {
+    ".": "./src/proxy.ts"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --type-aware --deny-warnings -c ../../.oxlintrc.json .",

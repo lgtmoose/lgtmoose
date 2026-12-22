@@ -194,9 +194,9 @@ export function readClientHello(data: Buffer): ClientHello {
  */
 export const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000;
 /**
- * How long a tunnel may stay open, busy or not. It must stay above the longest batch: the
- * model's limit on one batch is 20 minutes (`BATCH_TIMEOUT` in infra/cdk, `BATCH_TIMEOUT_MS` for
- * Compose).
+ * How long a tunnel may stay open, busy or not. It must stay above the model's limit on one batch
+ * (`BATCH_TIMEOUT` in infra/cdk, `BATCH_TIMEOUT_MS` for Compose): infra/cdk's proxy-stack test
+ * checks both.
  */
 export const DEFAULT_MAX_CONNECTION_MS = 30 * 60_000;
 
