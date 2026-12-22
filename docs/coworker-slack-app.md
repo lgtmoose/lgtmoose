@@ -20,7 +20,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 
 6. Slack checks the events request URL when you create the app, and that check fails until the chat secret holds the signing secret. The chat endpoint reads it again within five minutes; then open **Event Subscriptions**, choose **Retry**, then **Save Changes**.
 7. In a channel where people should be able to ask, invite the bot (`/invite @Coworker`), and an admin (`coworker.admins`) runs `/coworker on`. DMs always work. If you set `coworker.alertChannel`, invite the bot there too.
-8. An admin adds each person who may ask, themselves included: `/coworker people add @person`. The coworker refuses anyone who isn't on this list, admins too. `/coworker people list` shows who is on it, and `/coworker people remove @person` takes someone off.
+8. An admin adds each person who may ask, themselves included: `/coworker people add @person`. The coworker refuses anyone who isn't on this list, admins too. `/coworker people list` shows who is on it, and `/coworker people remove @person` takes someone off. To also delete what the coworker keeps about them, use `/coworker forget @person` instead.
 
 ## The manifest
 

@@ -8,6 +8,7 @@ import {
   type PeopleCommandDeps,
 } from "./people.js";
 import type { SlackUser } from "./users.js";
+import { SlackApiError } from "./web.js";
 
 function user(id: string, fields: Partial<SlackUser> = {}): SlackUser {
   return {
@@ -31,7 +32,12 @@ function setup(users: SlackUser[], bot: Partial<SlackUser> = {}) {
   );
   const emails: string[] = [];
   const deps: PeopleCommandDeps = {
-    users: { get: async (id) => known.get(id) },
+    users: {
+      get: async (id) => {
+        if (id === "UHIDDEN") throw new SlackApiError("users.info", "user_not_visible");
+        return known.get(id);
+      },
+    },
     botUserId: "UBOT",
     store: {
       personByEmail: async (email) => (emails.includes(email) ? `id:${email}` : undefined),
@@ -82,6 +88,8 @@ describe("peopleCommand (NIC-2056)", () => {
     expect(await run("add UGONE")).toContain("deactivated");
     expect(await run("add UAWAY")).toContain("aren't a member");
     expect(await run("add UNKNOWN")).toContain("aren't a member");
+    // Slack won't show the app this user (`user_not_visible`).
+    expect(await run("add UHIDDEN")).toContain("aren't a member");
     expect(await run("add UNEW")).toContain("no confirmed email");
     expect(await run("add UAPP")).toContain("no confirmed email");
     expect(emails).toEqual([]);
@@ -91,6 +99,7 @@ describe("peopleCommand (NIC-2056)", () => {
     const { run, emails, warn } = setup([user("UOLD", { email: undefined })]);
     emails.push("old@example.test", "older@example.test");
     expect(await run("remove UOLD")).toContain("/coworker people remove <email>");
+    expect(await run("remove UHIDDEN")).toContain("/coworker people remove <email>");
     expect(await run("remove old@example.test")).toContain("Removed old@example.test");
     expect(await run("remove <mailto:older@example.test|older@example.test>")).toContain("Removed");
     expect(emails).toEqual([]);

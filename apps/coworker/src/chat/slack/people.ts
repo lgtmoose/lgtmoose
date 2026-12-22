@@ -1,13 +1,20 @@
 import type { PersonStore } from "../../identity/index.js";
 import { escapeMrkdwn } from "./home.js";
-import { slackHome, slackProfile, UnsupportedInstallError, type SlackUsers } from "./users.js";
+import { SlackApiError } from "./web.js";
+import {
+  slackHome,
+  slackProfile,
+  UnsupportedInstallError,
+  type SlackUser,
+  type SlackUsers,
+} from "./users.js";
 
 export const PEOPLE_REFUSED_TEXT =
   "Only the coworker's admins can see or change who is on the people list.";
 export const PEOPLE_UNAVAILABLE_TEXT =
   "I can't look people up yet: my chat secret needs the bot token and my bot user id.";
 export const PEOPLE_USAGE_TEXT =
-  "I answer only people on my people list, admins included. Use `/coworker people add @person` to add one, `/coworker people remove @person` to remove one, or `/coworker people list` to see everyone. To remove someone I can't look up in Slack, give the email the list shows instead of a mention.";
+  "I answer only people on my people list, admins included. Use `/coworker people add @person` to add one, `/coworker people remove @person` to remove one, or `/coworker people list` to see everyone. To remove someone I can't look up in Slack, give the email the list shows instead of a mention. To delete everything I keep about someone, use `/coworker forget @person` instead, which also removes them.";
 export const PEOPLE_EMPTY_TEXT =
   "Nobody is on the people list yet, so I don't answer anyone. Add people, yourself included, with `/coworker people add @person`.";
 const UNSUPPORTED_INSTALL_TEXT =
@@ -75,10 +82,11 @@ async function add(deps: PeopleCommandDeps, subject: string, adminId: string): P
   }
   const who = `<@${subject}>`;
   const refused = (reason: string) => `I didn't add ${who}: ${reason}`;
-  const profile = await slackProfile(deps.users)({ ...workspace, userId: subject });
+  const user = await readUser(deps.users, subject);
+  const profile = user && (await slackProfile(deps.users)({ ...workspace, userId: subject }));
   if (profile === undefined) return refused("they aren't a member of my workspace.");
   if (profile.deactivated) return refused("their Slack account is deactivated.");
-  if ((await deps.users.get(subject))?.isGuest === true) {
+  if (user?.isGuest === true) {
     return refused("they are a guest, and I don't answer guests.");
   }
   if (!profile.emailConfirmed || !profile.email) {
@@ -97,7 +105,7 @@ async function removeUser(
   subject: string,
   adminId: string,
 ): Promise<string> {
-  const user = await deps.users.get(subject);
+  const user = await readUser(deps.users, subject);
   const email = user?.emailConfirmed === true ? user.email : undefined;
   if (email === undefined) {
     return `Slack shows me no confirmed email for ${subject}, so I can't find their entry. Find it with \`/coworker people list\`, then run \`/coworker people remove <email>\`.`;
@@ -112,13 +120,23 @@ async function removeUser(
   return removedText(`<@${subject}>`);
 }
 
+/** A Slack user, or undefined when Slack doesn't know them or won't show them to the app. */
+async function readUser(users: SlackUsers, userId: string): Promise<SlackUser | undefined> {
+  try {
+    return await users.get(userId);
+  } catch (error) {
+    if (error instanceof SlackApiError && error.code === "user_not_visible") return undefined;
+    throw error;
+  }
+}
+
 async function removeEmail(deps: PeopleCommandDeps, email: string): Promise<boolean> {
   const id = await deps.store.personByEmail(email);
   return id !== undefined && (await deps.store.remove(id));
 }
 
 function removedText(who: string): string {
-  return `Removed ${who} from the people list. I won't answer them any more, and their sign-ins to custom sources are deleted here, without telling the sources. To delete what else I keep about someone, use \`/coworker forget @person\`, best before removing them.`;
+  return `Removed ${who} from the people list. I won't answer them any more, and their sign-ins to custom sources are deleted here, without telling the sources. Next time, to delete everything I keep about someone, use \`/coworker forget @person\` instead: run after a removal, it can miss their older tool calls, which the audit log's retention deletes.`;
 }
 
 function listText(people: readonly { readonly email: string }[]): string {
