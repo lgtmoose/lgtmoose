@@ -8,6 +8,7 @@ export {
 } from "./model.js";
 export {
   readRoutineSpend,
+  readRoutinesSpend,
   type RoutineMonthSpend,
   alertPercentsReached,
   createSpendBudget,

@@ -3,7 +3,12 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
 import { runMigrations } from "../queue/index.js";
-import { createSpendBudget, forgetOldSpendAskers, readRoutineSpend } from "./spend.js";
+import {
+  createSpendBudget,
+  forgetOldSpendAskers,
+  readRoutinesSpend,
+  readRoutineSpend,
+} from "./spend.js";
 import { dropTestDatabase } from "../testing/database.js";
 
 /** Runs the spend budget against a real Postgres, as the queue's integration test does. */
@@ -68,7 +73,14 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     const { period } = await budget.report();
     expect(await readRoutineSpend(pool, 7)).toEqual({ period, spentUsd: 0.25 });
     expect(await readRoutineSpend(pool, 9)).toEqual({ period, spentUsd: 0 });
+    expect(await readRoutinesSpend(pool)).toEqual(
+      new Map([
+        [7, 0.25],
+        [8, 0],
+      ]),
+    );
     await pool.query("update coworker_spend set period = '2020-01'");
+    expect(await readRoutinesSpend(pool)).toEqual(new Map());
     expect(await readRoutineSpend(pool, 7)).toEqual({ period, spentUsd: 0 });
     // The routine's own row names its creator, so the routine goes when the asker does.
     await pool.query("update coworker_spend set created_at = '2020-01-01'");

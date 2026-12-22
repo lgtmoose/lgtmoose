@@ -205,6 +205,25 @@ export function nextRun(schedule: Schedule, after: Date, timeZone: string): Date
   return undefined;
 }
 
+/**
+ * The most runs the schedule has in one calendar month (NIC-1979), over the four years from `from`,
+ * so a leap year's February counts.
+ */
+export function mostRunsInAMonth(schedule: Schedule, from: Date): number {
+  let most = 0;
+  for (let month = 0; month < 48; month += 1) {
+    const date = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + month, 1));
+    const start = date.getUTCMonth();
+    let days = 0;
+    while (date.getUTCMonth() === start) {
+      if (runsOn(schedule, date)) days += 1;
+      date.setUTCDate(date.getUTCDate() + 1);
+    }
+    most = Math.max(most, days * schedule.hours.length);
+  }
+  return most;
+}
+
 function runsOn(schedule: Schedule, date: Date): boolean {
   if (!schedule.months.has(date.getUTCMonth() + 1)) return false;
   const byMonth = schedule.daysOfMonth.has(date.getUTCDate());

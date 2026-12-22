@@ -1,4 +1,4 @@
-import { isTimeZone, nextRun, parseSchedule } from "./schedule.js";
+import { isTimeZone, mostRunsInAMonth, nextRun, parseSchedule } from "./schedule.js";
 import { MAX_ROUTINES, type Routine, type RoutineStore } from "./store.js";
 
 /** The longest a routine's prompt may be. */
@@ -26,6 +26,8 @@ export type RoutineAdd =
       readonly timeZone: string;
       readonly prompt: string;
       readonly nextRunAt: Date;
+      /** The most runs it has in one month (`mostRunsInAMonth`). */
+      readonly monthlyRuns: number;
     }
   | { readonly ok: false; readonly reason: string };
 
@@ -66,7 +68,15 @@ export function readRoutineAdd(text: string, now: Date): RoutineAdd {
   if (nextRunAt === undefined) {
     return { ok: false, reason: "That schedule has no run in the next nine years." };
   }
-  return { ok: true, schedule: when.replace(/\s+/g, " "), timeZone, prompt, nextRunAt };
+  const monthlyRuns = mostRunsInAMonth(parsed.schedule, now);
+  return {
+    ok: true,
+    schedule: when.replace(/\s+/g, " "),
+    timeZone,
+    prompt,
+    nextRunAt,
+    monthlyRuns,
+  };
 }
 
 /**
@@ -103,35 +113,76 @@ export function routineAddedText(
   schedule: string,
   timeZone: string,
   next: Date,
+  cost: string,
 ): string {
   return (
     `Added routine ${String(id)}: \`${schedule}\` in ${timeZone}, first at ${localTime(next, timeZone)}. ` +
     "Each run asks me the prompt here, with your rights as they are then, and only while I'm on and not paused here. " +
+    `${cost} ` +
     `Delete it with \`/coworker routine delete ${String(id)}\`.`
   );
 }
 
+/** What routines may cost and have cost, for `add` and `list` (NIC-1979). */
+export interface RoutineCosts {
+  /** What each routine's finished runs have cost this month, by its id (`readRoutinesSpend`). */
+  readonly spentByRoutine: () => Promise<ReadonlyMap<number, number>>;
+  /** The monthly spend at which a routine stops (`routineCapUsd`). */
+  readonly routineCapUsd: number;
+  /** The most one run may cost: `coworker.caps.maxCostUsd`. */
+  readonly runCapUsd: number;
+}
+
+/** What a schedule may cost in a month, at most: its busiest month's runs, or the cap if less. */
+export function routineCostText(
+  runs: number,
+  costs: Pick<RoutineCosts, "routineCapUsd" | "runCapUsd">,
+): string {
+  const often = runs === 1 ? "once" : `${String(runs)} times`;
+  const most = runs * costs.runCapUsd;
+  return (
+    `It runs at most ${often} a month, at up to ${dollars(costs.runCapUsd)} a run, ` +
+    (most > costs.routineCapUsd
+      ? `and stops for the month once it has cost ${dollars(costs.routineCapUsd)}.`
+      : `so it may cost up to ${dollars(most)} a month.`)
+  );
+}
+
+function dollars(amount: number): string {
+  return `$${amount.toFixed(2)}`;
+}
+
+/** Why a routine isn't running, or when it runs next. */
+function routineState(routine: Routine, capped: boolean): string {
+  if (routine.pausedAt !== undefined) {
+    return `paused: ${routine.pausedReason ?? "no reason recorded"}`;
+  }
+  if (capped) return "stopped until next month (UTC) at its spend cap";
+  return `next at ${localTime(routine.nextRunAt, routine.timeZone)}`;
+}
+
 /** What `/coworker routine list` shows. */
-export function routineListText(routines: readonly Routine[]): string {
-  if (routines.length === 0) return NO_ROUTINES_TEXT;
+export function routineListText(
+  routines: readonly Routine[],
+  spent: ReadonlyMap<number, number>,
+  capUsd: number,
+): string {
   return routines
     .map((routine) => {
       const prompt =
         routine.prompt.length > LIST_PROMPT_CHARS
           ? `${routine.prompt.slice(0, LIST_PROMPT_CHARS)}…`
           : routine.prompt;
-      const state =
-        routine.pausedAt === undefined
-          ? `next at ${localTime(routine.nextRunAt, routine.timeZone)}`
-          : `paused: ${routine.pausedReason ?? "no reason recorded"}`;
-      return `• ${String(routine.id)} in <#${routine.channelId}> by <@${routine.createdBy}>: \`${routine.schedule}\` in ${routine.timeZone}, ${state}. "${escapeSlack(prompt)}"`;
+      const cost = spent.get(routine.id) ?? 0;
+      const state = routineState(routine, cost >= capUsd);
+      return `• ${String(routine.id)} in <#${routine.channelId}> by <@${routine.createdBy}>: \`${routine.schedule}\` in ${routine.timeZone}, ${state}; ${dollars(cost)} of ${dollars(capUsd)} spent this month. "${escapeSlack(prompt)}"`;
     })
     .join("\n");
 }
 
 /** What `/coworker routine` does for one admin's command, given its text after `routine`. */
 export async function routineCommand(
-  store: Pick<RoutineStore, "add" | "list" | "remove">,
+  store: Pick<RoutineStore, "add" | "list" | "remove"> & RoutineCosts,
   request: {
     readonly text: string;
     readonly workspaceId: string;
@@ -143,7 +194,10 @@ export async function routineCommand(
   const [verb = "", ...rest] = request.text.trim().split(/\s+/);
   const action = verb.toLowerCase();
   if (action === "list" && rest.length === 0) {
-    return routineListText(await store.list("slack", request.workspaceId));
+    // One after the other, so a cold pool opens one connection: Slack gives a command 3 s.
+    const routines = await store.list("slack", request.workspaceId);
+    if (routines.length === 0) return NO_ROUTINES_TEXT;
+    return routineListText(routines, await store.spentByRoutine(), store.routineCapUsd);
   }
   if (action === "delete" && rest.length === 1) {
     const id = /^\d{1,15}$/.test(rest[0] ?? "") ? Number(rest[0]) : undefined;
@@ -175,7 +229,13 @@ export async function routineCommand(
       routine: stored.id,
       channel: request.channelId,
     });
-    return routineAddedText(stored.id, added.schedule, added.timeZone, added.nextRunAt);
+    return routineAddedText(
+      stored.id,
+      added.schedule,
+      added.timeZone,
+      added.nextRunAt,
+      routineCostText(added.monthlyRuns, store),
+    );
   }
   return ROUTINE_USAGE_TEXT;
 }

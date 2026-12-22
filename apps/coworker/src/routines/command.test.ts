@@ -8,6 +8,7 @@ import {
   localTime,
   readRoutineAdd,
   routineCommand,
+  type RoutineCosts,
   routineListText,
 } from "./command.js";
 import type { NewRoutine, Routine, RoutineStore } from "./store.js";
@@ -18,7 +19,11 @@ const now = new Date("2027-01-04T07:00:00.000Z");
 function memoryStore(limit = 50) {
   const rows: Routine[] = [];
   let next = 1;
-  const store: Pick<RoutineStore, "add" | "list" | "remove"> = {
+  const spent = new Map<number, number>();
+  const store: Pick<RoutineStore, "add" | "list" | "remove"> & RoutineCosts = {
+    spentByRoutine: async () => spent,
+    routineCapUsd: 25,
+    runCapUsd: 1,
     async add(routine: NewRoutine) {
       if (rows.filter((row) => row.workspaceId === routine.workspaceId).length >= limit) {
         return { ok: false };
@@ -38,7 +43,7 @@ function memoryStore(limit = 50) {
       return true;
     },
   };
-  return { rows, store };
+  return { rows, spent, store };
 }
 
 const request = { workspaceId: "T1", channelId: "C1", userId: "U-admin", now };
@@ -53,6 +58,7 @@ describe("routine commands (NIC-1943)", () => {
       timeZone: "Europe/London",
       prompt: "Summarise Yesterday's sales",
       nextRunAt: new Date("2027-01-04T09:00:00.000Z"),
+      monthlyRuns: 23,
     });
     const cron = readRoutineAdd("0 9 * * 1-5 | open tickets?", now);
     expect(cron).toMatchObject({ ok: true, schedule: "0 9 * * 1-5", timeZone: "UTC" });
@@ -117,6 +123,37 @@ describe("routine commands (NIC-1943)", () => {
     expect(rows).toHaveLength(0);
   });
 
+  it("says what a routine may cost when it is added (NIC-1979)", async () => {
+    const { store } = memoryStore();
+    const add = async (schedule: string) =>
+      routineCommand(store, { ...request, text: `add ${schedule} | hi` });
+    expect(await add("weekdays at 08:00")).toContain(
+      "It runs at most 23 times a month, at up to $1.00 a run, so it may cost up to $23.00 a month.",
+    );
+    expect(await add("0 8 1 * *")).toContain("at most once a month");
+    // Every hour, but only in January: its busiest month, not its average.
+    expect(await add("0 * * 1 *")).toContain(
+      "It runs at most 744 times a month, at up to $1.00 a run, and stops for the month once it has cost $25.00.",
+    );
+  });
+
+  it("lists each routine's spend this month, and one stopped at its cap (NIC-1979)", async () => {
+    const { spent, store } = memoryStore();
+    for (const prompt of ["one", "two", "three"]) {
+      await routineCommand(store, { ...request, text: `add daily at 08:00 | ${prompt}` });
+    }
+    spent.set(1, 3.2).set(2, 25);
+    const listed = await routineCommand(store, { ...request, text: "list" });
+    const [first, second, third] = listed.split("\n");
+    expect(first).toContain(
+      "next at Mon, 4 Jan 2027, 08:00 UTC; $3.20 of $25.00 spent this month.",
+    );
+    expect(second).toContain(
+      "stopped until next month (UTC) at its spend cap; $25.00 of $25.00 spent this month.",
+    );
+    expect(third).toContain("$0.00 of $25.00 spent this month.");
+  });
+
   it("says when the workspace is full, and gives the usage for anything else", async () => {
     const { store } = memoryStore(1);
     await routineCommand(store, { ...request, text: "add daily at 08:00 | one" });
@@ -145,7 +182,7 @@ describe("routine commands (NIC-1943)", () => {
       prompt: "ping <!channel> & co",
       nextRunAt: now,
     };
-    expect(routineListText([routine])).toContain('"ping &lt;!channel&gt; &amp; co"');
+    expect(routineListText([routine], new Map(), 25)).toContain('"ping &lt;!channel&gt; &amp; co"');
   });
 
   it("lists a paused routine with its reason, and cuts a long prompt", () => {
@@ -162,7 +199,7 @@ describe("routine commands (NIC-1943)", () => {
       pausedAt: now,
       pausedReason: "its creator left",
     };
-    const text = routineListText([routine]);
+    const text = routineListText([routine], new Map(), 25);
     expect(text).toContain("paused: its creator left");
     expect(text).toContain(`"${"y".repeat(80)}…"`);
   });

@@ -324,6 +324,9 @@ describe("handleSlackCommands (NIC-1633)", () => {
             },
             list: async () => [],
             remove: async () => false,
+            spentByRoutine: async () => new Map<number, number>(),
+            routineCapUsd: 25,
+            runCapUsd: 1,
           },
         },
       };

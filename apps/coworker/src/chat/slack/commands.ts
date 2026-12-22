@@ -1,7 +1,12 @@
 import { LINK_MINUTES } from "../../connect/handler.js";
 import type { SpendReport } from "../../model/index.js";
 import type { ChannelPauses, PauseSwitch, WritesOff, WritesSwitch } from "../../pause/index.js";
-import { ROUTINE_REFUSED_TEXT, routineCommand, type RoutineStore } from "../../routines/index.js";
+import {
+  ROUTINE_REFUSED_TEXT,
+  routineCommand,
+  type RoutineCosts,
+  type RoutineStore,
+} from "../../routines/index.js";
 import type { SlackHandlerDeps, SlackResponse } from "./handler.js";
 import { verifySlackRequest, type SignedRequest } from "./verify.js";
 
@@ -53,7 +58,7 @@ export interface SlackCommandDeps extends SlackHandlerDeps {
    * The routines (NIC-1943), which `/coworker routine add`, `list` and `delete` change and read.
    * Undefined, the command says routines aren't set up here.
    */
-  readonly routines?: Pick<RoutineStore, "add" | "list" | "remove"> | undefined;
+  readonly routines?: (Pick<RoutineStore, "add" | "list" | "remove"> & RoutineCosts) | undefined;
 }
 
 export const ROUTINES_UNAVAILABLE_TEXT = "Routines aren't set up here.";
