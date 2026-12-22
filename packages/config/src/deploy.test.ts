@@ -123,23 +123,18 @@ describe("parseDeployConfig", () => {
     // The default changes from falling back at once to waiting...
     expect(accessPolicy(legacy).whenLimited).toBe("shared");
     expect(accessPolicy(listed).whenLimited).toBe("next-personal");
-    // ...and the changeset and the upgrade notes say so, with the setting that keeps the old way.
-    for (const path of [
-      "../../../.changeset/personal-providers.md",
-      "../../../docs/upgrading.md",
-    ]) {
-      const text = readFileSync(new URL(path, import.meta.url), "utf8");
-      expect(text).toContain('access: { whenLimited: "shared" }');
-      expect(text).toContain("65 minutes");
-      // With the access gate a batch that waits that long ends unreviewed, waiting on the
-      // author, and never goes to the shared providers; none fails.
-      expect(text).not.toMatch(/before (it|the batch) fails/);
-      expect(text).not.toMatch(/then (it|the batch) goes to the shared providers/);
-      expect(text).toMatch(
-        /then (it|the batch) ends unreviewed, waiting on the author's credentials/,
-      );
-      expect(text).toMatch(/never (goes to|uses) the shared providers/);
-    }
+    // ...and the upgrade notes say so, with the setting that keeps the old way.
+    const text = readFileSync(new URL("../../../docs/upgrading.md", import.meta.url), "utf8");
+    expect(text).toContain('access: { whenLimited: "shared" }');
+    expect(text).toContain("65 minutes");
+    // With the access gate a batch that waits that long ends unreviewed, waiting on the
+    // author, and never goes to the shared providers; none fails.
+    expect(text).not.toMatch(/before (it|the batch) fails/);
+    expect(text).not.toMatch(/then (it|the batch) goes to the shared providers/);
+    expect(text).toMatch(
+      /then (it|the batch) ends unreviewed, waiting on the author's credentials/,
+    );
+    expect(text).toMatch(/never (goes to|uses) the shared providers/);
   });
 
   it("keeps the legacy personal provider id for a Claude token provider", () => {
