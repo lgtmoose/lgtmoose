@@ -421,6 +421,9 @@ const CHECK_TITLE: Record<ReviewEvent, string> = {
 /** The check run's title for a large PR's run that waits for a full review (NIC-1643). */
 const WAITING_FOR_FULL_REVIEW_TITLE = "Approval waits for a full review";
 
+/** The check run's title for a PR that `gate.human_approval` leaves to a person (NIC-1983). */
+const WAITING_FOR_PERSON_TITLE = "Approval waits for a person";
+
 function withoutUndefined<T extends object>(
   value: T,
 ): { [K in keyof T]: Exclude<T[K], undefined> } {
@@ -3151,9 +3154,9 @@ async function postRun(
       return WAITING_ON_AUTHOR_TITLE;
     }
     // With the open findings' counts (NIC-1639), such as "Changes requested: 2 blocking findings".
-    const title = decision.holds.includes("full_review_required")
-      ? WAITING_FOR_FULL_REVIEW_TITLE
-      : CHECK_TITLE[decision.event];
+    let title = CHECK_TITLE[decision.event];
+    if (decision.holds.includes("full_review_required")) title = WAITING_FOR_FULL_REVIEW_TITLE;
+    if (decision.holds.includes("human_approval_required")) title = WAITING_FOR_PERSON_TITLE;
     return `${title}: ${openFindingsText(report.openCounts)}`;
   };
   const writeCheckRun = async () => {

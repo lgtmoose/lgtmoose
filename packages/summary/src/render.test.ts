@@ -11,6 +11,7 @@ import {
   renderGuardedHeld,
   renderHeld,
   renderSummary,
+  type HumanApprovalMatch,
   type SummaryInput,
 } from "./render.js";
 
@@ -1243,5 +1244,34 @@ describe("renderHeld (NIC-1715)", () => {
     expect(renderHeld(["full_review_required"], "not a slug")).toContain(
       "if none starts, ask for a full review.",
     );
+  });
+
+  // NIC-1983
+  it("says what a pull request that needs a person's approval matched, in both places", () => {
+    const say = (humanApproval: HumanApprovalMatch) => {
+      const held = renderHeld(["human_approval_required"], "lgtmoose", humanApproval);
+      const text = held?.replace(
+        "Approval is held: LGTMoose leaves the approval to a person. ",
+        "",
+      );
+      // The summary, which the check run shows too, says the same.
+      expect(renderSummary(input({ humanApproval }))).toContain(`\n- ${text}\n`);
+      return text;
+    };
+    expect(say({ paths: ["infra/a.ts"] })).toBe(
+      "A person needs to approve this pull request: it changes `infra/a.ts` (`gate.human_approval.paths`).",
+    );
+    expect(say({ paths: ["a", "b", "c", "d", "e", "f", "g"], lines: { over: 500 } })).toBe(
+      "A person needs to approve this pull request: it changes `a`, `b`, `c`, `d`, `e` and 2 more files (`gate.human_approval.paths`); it changes more than 500 lines (`gate.human_approval.over_lines`).",
+    );
+    expect(say({ paths: [], pathsUnknown: true, lines: { over: 1, unknown: true } })).toBe(
+      "A person needs to approve this pull request: the files it changes aren't all known (`gate.human_approval.paths`); GitHub didn't say whether it changes more than 1 line (`gate.human_approval.over_lines`).",
+    );
+    // A path is untrusted: a backtick can't end its code span, nor a line break its line.
+    const hostile = say({ paths: ["x`\n# @team <b>"] });
+    expect(hostile).not.toContain("\n");
+    expect(hostile).not.toContain("@team");
+    expect(hostile).not.toContain(" <b>");
+    expect(renderSummary(input())).not.toContain("A person needs to approve");
   });
 });

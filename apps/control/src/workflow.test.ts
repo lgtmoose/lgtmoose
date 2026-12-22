@@ -9158,6 +9158,128 @@ describe("carried findings rechecked (NIC-1120)", { timeout: 30_000 }, () => {
     });
   });
 
+  // NIC-1983: `gate.human_approval` at the base leaves a matching PR to a person.
+  describe("a PR that needs a person's approval", () => {
+    const summary = (h: ReturnType<typeof harness>) =>
+      String(shadowRecords(h.objects, "summary-comment").at(-1)?.body);
+    const checkRun = (h: ReturnType<typeof harness>) =>
+      shadowRecords(h.objects, "check-run").at(-1);
+    const events = (h: ReturnType<typeof harness>) =>
+      shadowRecords(h.objects, "review").map((review) => review.event);
+    /** Sets the base's `gate.human_approval`, with the PR's change on top of it. */
+    const requirePerson = async (rule: string) => {
+      const config = `${WALKTHROUGH_OFF}gate:\n  human_approval: ${rule}\n`;
+      await git(work, "checkout", "--quiet", "main");
+      baseSha = await commit({ ".lgtmoose.yaml": config, "infra/old.ts": "export {};\n" }, "gate");
+      await git(work, "checkout", "--quiet", "-B", "feature");
+      headSha = await commit({ "src/total.ts": TOTAL.replace("sum = 0", "sum = 0.0") }, "head");
+    };
+
+    it("comments once a push matches, and on every later run of the PR", async () => {
+      await requirePerson("{ paths: ['infra/**'] }");
+      const { h } = rechecking();
+      h.deps.shadow = true;
+      expect((await run(h, 1)).posted).toMatchObject({ event: "APPROVE" });
+
+      // The PR turns the setting off for itself, which changes nothing: the base's counts.
+      headSha = await commit(
+        { "infra/queue.ts": "export const depth = 1;\n", ".lgtmoose.yaml": WALKTHROUGH_OFF },
+        "infra",
+      );
+      const { prepared, manifest, posted } = await run(h, 2);
+      expect(manifest.review.kind).toBe("incremental");
+      expect(posted).toMatchObject({ event: "COMMENT", reviewed: true });
+      expect(h.runs.runs.get(prepared.runId)?.result?.decision).toMatchObject({
+        outcome: "comment",
+        holds: ["human_approval_required"],
+      });
+      const why =
+        "A person needs to approve this pull request: it changes `infra/queue.ts` (`gate.human_approval.paths`).";
+      expect(checkRun(h)).toMatchObject({
+        conclusion: "neutral",
+        title: "Approval waits for a person: no open findings",
+      });
+      expect(String(checkRun(h)?.summary)).toContain(why);
+      expect(summary(h)).toContain(`- ${why}`);
+      expect(String(shadowRecords(h.objects, "review").at(-1)?.body)).toContain(why);
+
+      // A push to another file reviews only that one, and still sees the whole PR.
+      await fixElsewhere();
+      const next = await run(h, 3);
+      expect(next.manifest.review.files.map((file) => file.path)).toEqual(["src/checkout.ts"]);
+      expect(next.posted).toMatchObject({ event: "COMMENT", reviewed: false });
+
+      // So does a run that reviews no code, and a full review someone asks for.
+      const settled = await prepare(
+        h.deps,
+        { ...JOB, requested: "review", actor: "dev", claimsOnly: true, verifySettled: true },
+        exec(4),
+        SETTINGS,
+      );
+      expect(await post(h.deps, settled.runId)).toMatchObject({ event: "COMMENT" });
+      const full = await run(h, 5, [], undefined, FULL_REVIEW);
+      expect(full.posted).toMatchObject({ event: "COMMENT" });
+      expect(events(h)).not.toContain("REQUEST_CHANGES");
+      expect(events(h).filter((event) => event === "APPROVE")).toHaveLength(1);
+    });
+
+    it("decides again for a person when a recheck closes the last finding", async () => {
+      await requirePerson("{ paths: ['src/total.ts'] }");
+      headSha = await commit({ "src/total.ts": HEAD_TOTAL }, "head");
+      const { h } = rechecking();
+      h.deps.shadow = true;
+      const first = await run(h, 1, [finding()]);
+      expect(first.posted).toMatchObject({ event: "REQUEST_CHANGES" });
+      expect(summary(h)).not.toContain("A person needs to approve");
+      await fixElsewhere();
+      const fixed = [{ id: "F1", confirmed: false, reason: "src/checkout.ts adds the item." }];
+      expect((await run(h, 2, [], fixed)).posted).toMatchObject({ event: "COMMENT" });
+      expect(h.findings.rows).toMatchObject([{ status: "fixed" }]);
+      expect(summary(h)).toContain("A person needs to approve this pull request");
+    });
+
+    it("matches a renamed file on its old path", async () => {
+      await requirePerson("{ paths: ['infra/**'] }");
+      await git(work, "mv", "infra/old.ts", "src/moved.ts");
+      headSha = await commit({}, "move");
+      const { h } = rechecking();
+      h.deps.shadow = true;
+      expect((await run(h, 1)).posted).toMatchObject({ event: "COMMENT" });
+      expect(summary(h)).toContain("it changes `infra/old.ts`");
+    });
+
+    it("matches a size over the limit, or one GitHub didn't give", async () => {
+      await requirePerson("{ over_lines: 300 }");
+      for (const [changedLines, event] of [
+        [300, "APPROVE"],
+        [301, "COMMENT"],
+        [undefined, "COMMENT"],
+      ] as const) {
+        const { h } = rechecking(changedLines === undefined ? {} : { changedLines });
+        expect((await run(h, 1)).posted, String(changedLines)).toMatchObject({ event });
+      }
+    });
+
+    it("waits for a large PR's full review first, then for a person", async () => {
+      await requirePerson("{ over_lines: 300 }");
+      const { h } = rechecking({ changedLines: 500 });
+      h.deps.shadow = true;
+      await run(h, 1);
+      await fixElsewhere();
+      await run(h, 2);
+      expect(checkRun(h)).toMatchObject({
+        conclusion: "action_required",
+        title: "Approval waits for a full review: no open findings",
+      });
+      expect(summary(h)).not.toContain("A person needs to approve");
+      await run(h, 3, [], undefined, FULL_REVIEW);
+      expect(checkRun(h)).toMatchObject({
+        conclusion: "neutral",
+        title: "Approval waits for a person: no open findings",
+      });
+    });
+  });
+
   // NIC-1124: a finding whose cited line is edited goes outdated; the recheck resolves its
   // thread when the edit fixed it.
   /** Someone commits the suggestion: the cited loop bound is edited to the fix. */

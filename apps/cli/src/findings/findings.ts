@@ -332,6 +332,12 @@ function gateResult(
   if (latest.holds?.includes("incomplete") === true) {
     return { exitCode: 1, reason: "the latest review didn't finish" };
   }
+  if (latest.holds?.includes("human_approval_required") === true) {
+    return {
+      exitCode: 1,
+      reason: `no finding holds it at ${short(head)}, but a person needs to approve it (gate.human_approval)`,
+    };
+  }
   if (latest.decision === "approve") {
     return { exitCode: 0, reason: `approved at ${short(head)}` };
   }

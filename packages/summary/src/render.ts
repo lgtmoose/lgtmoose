@@ -198,6 +198,11 @@ export interface SummaryInput {
    */
   awaitsFullReview?: boolean;
   /**
+   * What of `gate.human_approval` the PR matched (NIC-1983), when that's what kept the run from
+   * approving: the header says a person needs to approve, and why.
+   */
+  humanApproval?: HumanApprovalMatch;
+  /**
    * How many of the PR's findings were retired from shadow mode since its last full review
    * (NIC-1141): never posted, so they no longer count. The note asks for a full review.
    */
@@ -218,6 +223,19 @@ export interface SummaryInput {
    * annotation points. Names come from the repository, so they're escaped.
    */
   ci?: readonly { name: string; state: string; path?: string; line?: number }[];
+}
+
+/** What of a repository's `gate.human_approval` a PR matched (NIC-1983). */
+export interface HumanApprovalMatch {
+  /** The paths that matched, one per file, from the PR and so untrusted. Empty: none did. */
+  paths: readonly string[];
+  /** The PR's whole file list isn't known, so no path can be ruled out. */
+  pathsUnknown?: true;
+  /**
+   * `over_lines`, when the PR changes more lines than that, or `unknown` when GitHub didn't say
+   * how many it changes.
+   */
+  lines?: { over: number; unknown?: true };
 }
 
 /** A GitHub App slug: what `commandHandle` must look like to be shown as code. */
@@ -308,25 +326,67 @@ export function renderGuardedHeld(
   return `${sentence} An outdated one closes when a later review finds it fixed, or when someone resolves or declines it.`;
 }
 
+/** The most matched paths `humanApprovalText` names; the rest are counted. */
+const HUMAN_PATHS_SHOWN = 5;
+
+/**
+ * Why a PR needs a person's approval (NIC-1983), as one sentence for the summary (which the
+ * check run shows too) and the review body: the matched paths, the first `HUMAN_PATHS_SHOWN` and
+ * then how many more, and the size. Paths come from the repository, so each is a code span. It
+ * gives the limit, not the PR's own count, so a push that only changes the count posts no new
+ * review (`ReviewReport.held`).
+ */
+function humanApprovalText(match: HumanApprovalMatch): string {
+  const why: string[] = [];
+  if (match.paths.length > 0) {
+    const shown = match.paths
+      .slice(0, HUMAN_PATHS_SHOWN)
+      .map((path) => codeSpan(clip(path, 120)))
+      .join(", ");
+    const more = match.paths.length - HUMAN_PATHS_SHOWN;
+    why.push(
+      `it changes ${shown}${more > 0 ? ` and ${count(more, "more file")}` : ""} (\`gate.human_approval.paths\`)`,
+    );
+  }
+  if (match.pathsUnknown === true) {
+    why.push("the files it changes aren't all known (`gate.human_approval.paths`)");
+  }
+  if (match.lines !== undefined) {
+    const { over, unknown } = match.lines;
+    why.push(
+      unknown === true
+        ? `GitHub didn't say whether it changes more than ${count(over, "line")} (\`gate.human_approval.over_lines\`)`
+        : `it changes more than ${count(over, "line")} (\`gate.human_approval.over_lines\`)`,
+    );
+  }
+  return `A person needs to approve this pull request: ${why.join("; ")}.`;
+}
+
 /** What each hold says in the review body (`renderHeld`). */
 const HELD_TEXT: Record<HoldReason, string> = {
   incomplete: "the review of this commit is incomplete",
   prompt_injection: "a prompt-injection attempt was flagged",
   approve_disabled: "approvals are turned off (`gate.approve: false`)",
   full_review_required: "a large PR is approved only after a full review of its head",
+  human_approval_required: "LGTMoose leaves the approval to a person",
 };
 
 /**
  * Why a review didn't approve, apart from its findings, for the review body (NIC-1715): one
- * sentence naming each hold, and for a full-review hold, the command that starts one. The
+ * sentence naming each hold, then for a full-review hold, the command that starts one, and for a
+ * human-approval hold, what the PR matched (`humanApproval`, NIC-1983). The
  * summary is edited in place, so the review carries its own reason. Undefined with no hold.
  */
 export function renderHeld(
   holds: readonly HoldReason[],
   slug: string | undefined,
+  humanApproval?: HumanApprovalMatch,
 ): string | undefined {
   if (holds.length === 0) return undefined;
   const sentence = `Approval is held: ${holds.map((hold) => HELD_TEXT[hold]).join("; ")}.`;
+  if (holds.includes("human_approval_required") && humanApproval !== undefined) {
+    return `${sentence} ${humanApprovalText(humanApproval)}`;
+  }
   if (!holds.includes("full_review_required")) return sentence;
   const command =
     slug !== undefined && SLUG.test(slug)
@@ -639,6 +699,10 @@ function renderHeader(input: SummaryInput): string {
   if (reasons.length > REASON_LIMIT) lines.push(`- …and ${reasons.length - REASON_LIMIT} more`);
   // Fixed text and a checked slug: not escaped, so the command shows as code.
   if (input.awaitsFullReview === true) lines.push(`- ${fullReviewWaitText(input.commandHandle)}`);
+  // Our own text with its paths as code spans, so not escaped again.
+  if (input.humanApproval !== undefined) {
+    lines.push(`- ${humanApprovalText(input.humanApproval)}`);
+  }
   const label = input.decision.label;
   lines.push(
     label === undefined

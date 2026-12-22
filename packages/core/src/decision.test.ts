@@ -161,6 +161,62 @@ describe("decide", () => {
     });
   });
 
+  // NIC-1983: a PR that `gate.human_approval` leaves to a person.
+  describe("a person's approval required", () => {
+    const waiting = { ...CLEAN, humanApprovalRequired: true };
+
+    it("comments instead of approving, with the pending label and a neutral check", () => {
+      expect(decide(open("nit"), waiting, config())).toEqual({
+        outcome: "comment",
+        event: "COMMENT",
+        label: "needs-review",
+        // Not action_required: a person's approval starts no run that could clear it.
+        conclusion: "neutral",
+        holds: ["human_approval_required"],
+        counts: { blocking: 0, should_fix: 0, nit: 1 },
+      });
+      expect(decide(open(), waiting, config({ approve: false }))).toMatchObject({
+        outcome: "comment",
+        event: "COMMENT",
+        label: "needs-review",
+        conclusion: "neutral",
+        holds: ["approve_disabled", "human_approval_required"],
+      });
+      expect(decide(open(), waiting, config({ check_run: "off" })).conclusion).toBeUndefined();
+    });
+
+    it("gives way to findings, the other holds and a moved head", () => {
+      expect(decide(open("blocking"), waiting, config())).toMatchObject({
+        event: "REQUEST_CHANGES",
+        conclusion: "failure",
+        holds: [],
+      });
+      expect(decide(open("should_fix"), waiting, config())).toMatchObject({
+        event: "COMMENT",
+        conclusion: "neutral",
+        holds: [],
+      });
+      expect(decide(open(), { ...waiting, complete: false }, config())).toMatchObject({
+        conclusion: "action_required",
+        holds: ["incomplete"],
+      });
+      expect(decide(open(), { ...waiting, injectionFlagged: true }, config())).toMatchObject({
+        conclusion: "action_required",
+        holds: ["prompt_injection"],
+      });
+      expect(decide(open(), { ...waiting, headMoved: true }, config()).outcome).toBe("skipped");
+    });
+
+    it("lets a full review go first, which keeps action_required", () => {
+      // The reconciler queues the full review only when it's the one hold listed.
+      expect(decide(open(), { ...waiting, fullReviewRequired: true }, config())).toMatchObject({
+        event: "COMMENT",
+        conclusion: "action_required",
+        holds: ["full_review_required"],
+      });
+    });
+  });
+
   describe("gate.approve: false", () => {
     const noApprove = config({ approve: false });
 

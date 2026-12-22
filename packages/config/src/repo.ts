@@ -162,6 +162,30 @@ export const repoConfigSchema = z
           .max(100)
           .default(10)
           .describe("Most nits posted in one review. The rest are counted in the summary."),
+        // NIC-1983: see packages/pipeline/src/human-approval.ts.
+        human_approval: z
+          .object({
+            paths: z
+              .array(glob)
+              .optional()
+              .describe(
+                "Globs, from the repository's root (infra/**, not /infra/**). A PR that changes a file matching one needs a person's approval. Every file the PR changes counts, also ones the review skips, such as lockfiles; a renamed file matches on its old or new path.",
+              ),
+            over_lines: z
+              .number()
+              .int()
+              .min(1)
+              .max(1_000_000)
+              .optional()
+              .describe(
+                "A PR that changes more lines than this needs a person's approval: additions plus deletions over the whole PR, as GitHub counts them, lockfiles and generated files included.",
+              ),
+          })
+          .strict()
+          .optional()
+          .describe(
+            "PRs that LGTMoose never approves itself. When either key matches, a clean review posts COMMENT with the pending label, a neutral check, and says that a person needs to approve. The check doesn't hold the merge: the branch's required approvals do. Unset: off.",
+          ),
       })
       .strict()
       .prefault({})
@@ -319,7 +343,7 @@ export const repoConfigSchema = z
           .min(1)
           .default("Ready for Review")
           .describe(
-            "Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, it flagged a prompt-injection attempt, or it's a large PR (review.full_before_approval_lines) whose head no full review has read.",
+            "Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, it flagged a prompt-injection attempt, it's a large PR (review.full_before_approval_lines) whose head no full review has read, or it needs a person's approval (gate.human_approval).",
           ),
         changes: z
           .string()
@@ -331,7 +355,7 @@ export const repoConfigSchema = z
           .min(1)
           .default("Approved")
           .describe(
-            "Set when no blocking or should-fix finding is open, also with gate.approve: false. On a large PR (review.full_before_approval_lines) whose head no full review has read, the pending label is set instead, with gate.approve: false too.",
+            "Set when no blocking or should-fix finding is open, also with gate.approve: false. On a large PR (review.full_before_approval_lines) whose head no full review has read, or one that needs a person's approval (gate.human_approval), the pending label is set instead, with gate.approve: false too.",
           ),
       })
       .strict()

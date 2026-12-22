@@ -449,6 +449,19 @@ describe("why a decision held (NIC-1145)", () => {
     );
   });
 
+  it("says a person needs to approve, with nothing to fix (NIC-1983)", () => {
+    const waiting = markdown({
+      ...base,
+      decision: "comment",
+      blocking: 0,
+      shouldFix: 0,
+      holds: ["human_approval_required"],
+    });
+    expect(waiting).toContain("Approval waits for a person");
+    expect(waiting).toContain("Nothing needs fixing");
+    expect(waiting).not.toContain("It holds back approval");
+  });
+
   it("never names approving off with findings or other holds that decided it", () => {
     const blocked = markdown(fromDecide(["blocking"], {}, approveOff));
     expect(blocked).toContain("It requests changes");

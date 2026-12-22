@@ -15,6 +15,7 @@ export {
   renderHeld,
   renderSummary,
   renderVerifyPlan,
+  type HumanApprovalMatch,
   type MoneyReason,
   type ProviderUsage,
   type RenderOptions,
