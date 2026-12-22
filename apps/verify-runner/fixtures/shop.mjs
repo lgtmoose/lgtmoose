@@ -63,7 +63,8 @@ const cart = page("Cart", `<h1>Your cart</h1><a href="/">Back to the shop</a>`);
 // how: `fetch` (the default), `websocket`, `frame` (an iframe that the page's own text doesn't
 // depend on) or `beacon` (a `navigator.sendBeacon` ping, which the text doesn't depend on
 // either). `images` first loads that many images from distinct hosts under the partner's, two
-// from each.
+// from each, then the offers with a synchronous XHR in the `load` handler, whatever `via` says: a
+// navigation that waits for `load` ends only once every image and the offers have loaded or failed.
 function partner(host, via, images) {
   const base = `${host}`;
   const pictures = Array.from(
@@ -72,11 +73,17 @@ function partner(host, via, images) {
       `<img alt="" src="http://img${i}.${base}/p.gif"><img alt="" src="http://img${i}.${base}/q.gif">`,
   ).join("");
   const loaders = {
-    fetch: `setTimeout(() => fetch("http://${base}/offers").then(loaded, unavailable), ${images ? 500 : 0});`,
+    fetch: `setTimeout(() => fetch("http://${base}/offers").then(loaded, unavailable), 0);`,
     websocket: `const socket = new WebSocket("ws://${base}/offers"); socket.onopen = loaded; socket.onerror = unavailable;`,
     beacon: `navigator.sendBeacon("http://${base}/beacon", "seen");`,
     frame: `document.body.insertAdjacentHTML("beforeend", '<iframe src="http://${base}/offers"></iframe>');`,
   };
+  const afterImages = `addEventListener("load", () => {
+    const request = new XMLHttpRequest();
+    request.open("GET", "http://${base}/offers", false);
+    try { request.send(); loaded(); } catch { unavailable(); }
+  });`;
+  const loader = images ? afterImages : (loaders[via] ?? loaders.fetch);
   return page(
     "Partner",
     `<h1>Partner offers</h1>${pictures}<p data-testid="partner">Partner: loading</p>
@@ -84,7 +91,7 @@ function partner(host, via, images) {
   const shown = (text) => () => { document.querySelector("[data-testid=partner]").textContent = text; };
   const loaded = shown("Partner: loaded");
   const unavailable = shown("Partner: unavailable");
-  ${loaders[via] ?? loaders.fetch}
+  ${loader}
 </script>`,
   );
 }

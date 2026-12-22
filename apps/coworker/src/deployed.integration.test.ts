@@ -71,6 +71,26 @@ describe.skipIf(adminUrl === undefined)("openDatabase on Postgres", () => {
     await other.query("select pg_advisory_unlock($1)", [lock]);
   });
 
+  it("rejects a transaction whose connection drops, and doesn't crash the process (NIC-1992)", async () => {
+    const url = new URL(adminUrl ?? "");
+    const pool = openDatabase(testDeps(), testSecret(url), url.pathname.slice(1) || "postgres");
+    onTestFinished(() => pool.end());
+    const client = await pool.connect();
+    await client.query("begin");
+    const { rows } = await client.query<{ pid: number }>("select pg_backend_pid() as pid");
+    const query = client.query("select pg_sleep(5)");
+    // An error event with no listener throws where it is raised, which Vitest reports as a failure.
+    expect(client.listenerCount("error")).toBeGreaterThan(0);
+    const [rejected] = await Promise.allSettled([
+      query,
+      pool.query("select pg_terminate_backend($1)", [rows[0]?.pid]),
+    ]);
+    expect(rejected.status).toBe("rejected");
+    client.release(true);
+    // The pool opens a new connection for the next query.
+    expect((await pool.query<{ one: number }>("select 1 as one")).rows).toEqual([{ one: 1 }]);
+  });
+
   it("cancels a statement that runs past its limit, and the pool still works after", async () => {
     const url = new URL(adminUrl ?? "");
     const pool = openDatabase(testDeps(), testSecret(url), url.pathname.slice(1) || "postgres", {
