@@ -193,7 +193,7 @@ export const repoConfigSchema = z
           .array(glob)
           .default([])
           .describe(
-            "Globs whose added lines the credential detector doesn't scan, such as test fixtures and docs with made-up keys. Keep them narrow.",
+            "Globs whose added lines the credential detector doesn't scan, such as test fixtures and docs with made-up keys. It stops new findings only: one already posted still has to be resolved or declined. Keep them narrow.",
           ),
       })
       .strict()

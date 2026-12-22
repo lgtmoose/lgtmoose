@@ -33,7 +33,10 @@ export type SecretKind =
 /** The category of the detector's findings. Protected: see `isProtectedCategory`. */
 export const SECRETS_CATEGORY = "secrets";
 
-/** At most this many findings: one per line, so a file of them can't flood the PR. */
+/**
+ * At most this many findings: one per line, so a file of them can't flood the PR. `finishReview`
+ * doesn't count the ones a person already closed.
+ */
 export const MAX_SECRET_FINDINGS = 10;
 
 /** Lines longer than this are scanned up to it: minified files would cost for nothing. */
@@ -68,6 +71,8 @@ const TEMPLATE = /[{}[\]]|\*{2}|^\$|^%(?:[sdvq]$|\()|^%\w+%$|\.{3}/;
 /** A word that stands for a password. */
 const PASSWORD_WORD =
   /^(?:(?:your|my|the|some|db|user)?[-_]?(?:pass(?:word|wd|phrase)?|pwd|secret|token|(?:api[-_]?)?key|credentials?)|change[-_]?me|example|placeholder|redacted|x+|(.)\1+)$/i;
+/** Words that name a password, not one: `YOUR_PASSWORD_HERE`, `MYSQL_ROOT_PASSWORD`, `test-password`. */
+const PASSWORD_NAME = /^(?:[a-z]+[-_])*(?:password|passwd|secret|token|key)(?:[-_][a-z]+)*$/i;
 /** A plain word, with digits after it at most: a default, not a generated password. */
 const PLAIN_WORD = /^[a-z]+(?:[-_][a-z]+)*\d{0,4}$/i;
 /** This machine, or a bare service name (`db`, `redis`) that only resolves beside it. */
@@ -79,7 +84,7 @@ const RESERVED_HOST = /(?:^|\.)(?:example\.(?:com|org|net)|example|invalid|test)
 const DIGEST = /^sha\d+$/i;
 
 function realUrlPassword(user: string, password: string, host: string): boolean {
-  if (TEMPLATE.test(password) || PASSWORD_WORD.test(password)) return false;
+  if ([TEMPLATE, PASSWORD_WORD, PASSWORD_NAME].some((made) => made.test(password))) return false;
   if (RESERVED_HOST.test(host) || DIGEST.test(host)) return false;
   return !(LOCAL_HOST.test(host) && (password === user || PLAIN_WORD.test(password)));
 }
@@ -152,20 +157,20 @@ function findingFor(path: string, line: number, kinds: readonly SecretKind[]): F
     line,
     side: "RIGHT",
     title: `This line commits ${what}`,
-    body: `This line has what looks like ${what}. The value isn't repeated here. If it's real, revoke or rotate it now: deleting the line leaves it in git history, where anyone who can read the repository can find it. Then load the new one from the environment or a secret store. If it's made up (a test fixture or a doc), a person with write access other than the PR's author can resolve this thread, or the repository can list the file under \`secrets.allow\` in \`.lgtmoose.yaml\` on the base branch.`,
+    body: `This line has what looks like ${what}. The value isn't repeated here. If it's real, revoke or rotate it now: deleting the line leaves it in git history, where anyone who can read the repository can find it. Then load the new one from the environment or a secret store. If it's made up (a test fixture or a doc), someone with write access other than the PR's author has to resolve or decline this finding. To stop new ones in this file, then list it under \`secrets.allow\` in \`.lgtmoose.yaml\` on the base branch.`,
     evidence: "(not shown: it holds a credential)",
   };
 }
 
 /**
- * One blocking finding per added line with a credential, at most `MAX_SECRET_FINDINGS`. `allow`
- * is the repo's `secrets.allow` globs: files whose added lines aren't scanned.
+ * One blocking finding per added line with a credential, at most `limit`. `allow` is the repo's
+ * `secrets.allow` globs: files whose added lines aren't scanned.
  */
 export function detectSecrets(
   files: readonly FileDiff[],
-  options: { allow?: readonly string[] } = {},
+  options: { allow?: readonly string[]; limit?: number } = {},
 ): Finding[] {
-  const allow = options.allow ?? [];
+  const { allow = [], limit = MAX_SECRET_FINDINGS } = options;
   const allowed = picomatch([...allow], { dot: true });
   const findings: Finding[] = [];
   for (const file of files) {
@@ -180,7 +185,7 @@ export function detectSecrets(
         const kinds = scanSecrets(line.text, following);
         if (kinds.length === 0) continue;
         findings.push(findingFor(file.path, line.newLine, kinds));
-        if (findings.length >= MAX_SECRET_FINDINGS) return findings;
+        if (findings.length >= limit) return findings;
       }
     }
   }

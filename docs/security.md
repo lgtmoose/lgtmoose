@@ -33,7 +33,7 @@ With a personal provider (`credentials: "personal"`, or the deprecated `personal
 
 ## Committed credentials
 
-Plain code, with no model, scans every line a pull request adds for credentials in well-known formats. Each line with one gets a blocking finding in the protected `secrets` category, at most 10 a run. The finding names the kind of credential and never repeats the value. GitHub still shows the line itself beside the comment, as it does for any inline comment.
+Plain code, with no model, scans every line a pull request adds for credentials in well-known formats. Each line with one gets a blocking finding in the protected `secrets` category, at most 10 a run, not counting ones a person already closed. The finding names the kind of credential and never repeats the value. GitHub still shows the line itself beside the comment, as it does for any inline comment.
 
 If the reviewer reports a secret on just that line too, only the detector's finding is posted. A reviewer's finding over several lines is posted as well, and so is one on a line whose detector finding a person already resolved or declined, since it may be about something else there.
 
@@ -41,21 +41,24 @@ If the credential is real, revoke or rotate it. Deleting the line isn't enough, 
 
 **What it flags**
 
-- A PEM private key: its `BEGIN ... PRIVATE KEY` line, when the key's own text is on that line or the next few.
-- GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), GitLab personal access tokens (`glpat-`), Slack tokens (`xox*-`), Anthropic and OpenAI API keys, live Stripe secret and restricted keys (`sk_live_`, `rk_live_`) and npm tokens (`npm_`), each only in its issuer's own shape.
+- A PEM private key: its `BEGIN ... PRIVATE KEY` line, when that line is added and the key's own text is on it or the next few.
+- GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghr_`, `github_pat_`, and `ghs_` in its older 40-character form), GitLab personal access tokens (`glpat-`), Slack tokens (`xoxa-`, `xoxb-`, `xoxo-`, `xoxp-`, `xoxr-`, `xoxs-`), Anthropic and OpenAI API keys, live Stripe secret and restricted keys (`sk_live_`, `rk_live_`) and npm tokens (`npm_`), each only in its issuer's own shape.
 - AWS access key IDs (`AKIA`, `ASIA`).
 - A password in a URL (`scheme://user:password@host`).
 
 **What it leaves out**
 
-- Placeholders: AWS's documented example keys, repeated characters, plain sequences, `<...>`, `${...}`, `$NAME`, `{name}`, and words such as `password` or `changeme`.
+- Placeholders: AWS's documented example keys, repeated characters, plain sequences, `<...>`, `${...}`, `$NAME`, `{name}`, and words that name a password instead of being one, such as `changeme` or `YOUR_PASSWORD_HERE`.
 - URL passwords on `example.com` and other reserved names, and plain ones (`postgres`, `devpass123`, or the same as the user) on localhost or a bare service name such as `db`.
 - `password = "..."` and other assignments, JWTs, PGP keys, Google API keys, and Stripe publishable and test-mode keys. The format alone can't tell a real one from a public or test value, so they're left to the reviewer.
+- GitHub's newer, longer `ghs_` installation tokens (`ghs_<app id>_<JWT>`).
+- A private key replaced between `BEGIN` and `END` lines that didn't change.
+- A different value a closed finding can't be told apart from, on that pull request: an unquoted value on the same line, or on a similar line added above it, or a new password for the same user and host in a URL.
 - Text past the first 10,000 characters of a line, and binary files.
 
 It doesn't check whether a credential still works, and it reads the pull request's added lines, not git history. Files the review skips, such as lockfiles and generated code, are scanned too.
 
-It's on by default. List files that hold made-up credentials on purpose under `secrets.allow` in `.lgtmoose.yaml`, read from the base branch:
+It's on by default. To stop new findings in files that hold made-up credentials on purpose, list them under `secrets.allow` in `.lgtmoose.yaml`, read from the base branch. A finding already posted stays open until someone resolves or declines it:
 
 ```yaml
 secrets:
@@ -63,7 +66,7 @@ secrets:
     - test/fixtures/**
 ```
 
-The rules for protected findings apply: only someone with write access other than the author can resolve or decline one, and no learning can quiet it. Once its line is gone, it keeps holding approval until the next review's check confirms the fix (see [Architecture](architecture.md)).
+The rules for protected findings apply: only someone with write access other than the author can resolve or decline one, and no learning can quiet it. Once its line is gone, it keeps holding approval until the next review's check confirms the fix (see [Architecture](architecture.md)). That check covers only files the review reads. In a file it skips, such as a lockfile, a snapshot or generated code, the finding never closes by itself: the same person has to resolve or decline it once the fix is in.
 
 ## Verify runs
 

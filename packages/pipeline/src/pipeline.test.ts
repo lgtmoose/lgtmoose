@@ -1689,6 +1689,33 @@ describe("prepareReview and finishReview with earlier runs", () => {
       ]);
     });
 
+    it("doesn't count findings a person closed towards the detector's limit", async () => {
+      const finish = await secretReview(2 * MAX_SECRET_FINDINGS + 1);
+      const first = await finish([]);
+      const lines = (report: typeof first) => report.posted.map((entry) => entry.finding.line);
+      expect(lines(first)).toEqual(Array.from({ length: 10 }, (_, i) => LINE + i));
+
+      // All ten declined: the next ten are raised, and no more.
+      const next = await finish([], { closed: first.posted });
+      expect(lines(next)).toEqual(Array.from({ length: 10 }, (_, i) => LINE + 10 + i));
+      expect(next.decision.event).toBe("REQUEST_CHANGES");
+
+      // Open ones still count: two closed, so two more.
+      const partly = await finish([], {
+        closed: first.posted.slice(0, 2),
+        earlier: first.posted.slice(2),
+      });
+      expect(lines(partly)).toEqual([LINE + 10, LINE + 11]);
+
+      // The same limit when the closed ones' lines are gone.
+      const gone = first.posted.map((entry) => ({
+        ...entry,
+        fingerprint: `${entry.fingerprint}-gone`,
+        followed: false,
+      }));
+      expect(lines(await finish([], { closed: gone }))).toHaveLength(MAX_SECRET_FINDINGS);
+    });
+
     it("keeps the reviewer's finding where a person closed the detector's", async () => {
       const finish = await secretReview();
       const first = await finish([]);

@@ -131,7 +131,12 @@ import {
 import type { PullComment, PullReader, PullRequest, PullTarget } from "./pull.js";
 import { reviewerMisses, type OtherReviewerFinding, type ReviewerMiss } from "./other-reviewers.js";
 import { relatedCodeByBatch } from "./related-code.js";
-import { detectSecrets, maskUrlPasswords, SECRETS_CATEGORY } from "./secrets.js";
+import {
+  detectSecrets,
+  MAX_SECRET_FINDINGS,
+  maskUrlPasswords,
+  SECRETS_CATEGORY,
+} from "./secrets.js";
 
 /** Everything a dry run touches outside its own process. Tests pass fakes. */
 export interface ReviewDeps {
@@ -2343,6 +2348,10 @@ export async function finishReview(
   // The credential detector, also plain code: a blocking finding on each added line with one.
   const secrets = detectSecrets(prepared.files, {
     allow: (config as Partial<RepoConfig>).secrets?.allow ?? [],
+    // Room for the ones a person closed, which are raised again and dropped below.
+    limit:
+      MAX_SECRET_FINDINGS +
+      (options.closed ?? []).filter((e) => e.finding.rule_category === SECRETS_CATEGORY).length,
   });
   inline.push(...secrets);
 
@@ -2402,9 +2411,10 @@ export async function finishReview(
   const detected = new Map<string, string>();
   for (const finding of secrets) {
     const matched = matchedPrint.get(finding);
-    if (matched === undefined || ourPrints.has(storedOf.get(matched) ?? matched)) {
-      detected.set(placeText(finding), matched ?? fingerprint(partsFor(finding)));
-    }
+    if (matched !== undefined && !ourPrints.has(storedOf.get(matched) ?? matched)) continue;
+    // The detector's limit counts only these: new, or still open.
+    if (detected.size >= MAX_SECRET_FINDINGS) fresh.delete(finding);
+    else detected.set(placeText(finding), matched ?? fingerprint(partsFor(finding)));
   }
   const fromDetector = new Set(secrets);
   for (const finding of fresh) {

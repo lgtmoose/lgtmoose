@@ -131,6 +131,20 @@ describe("scanSecrets", () => {
     "postgres://user:password@db.corp.net/app",
     "postgres://app:changeme@db.corp.net/app",
     "postgres://app:your-password@db.corp.net/app",
+    ...[
+      "YOUR_PASSWORD_HERE",
+      "YOUR_DB_PASSWORD",
+      "POSTGRES_PASSWORD",
+      "MYSQL_ROOT_PASSWORD",
+      "PASSWORD_HERE",
+      "GITHUB_TOKEN",
+      "fake-password",
+      "test-password",
+      "not-a-real-password",
+      "enter-password",
+      "client_secret",
+      "api-key",
+    ].map((password) => `postgres://app:${password}@db.corp.net/app`),
     "postgres://app:xxxxxx@db.corp.net/app",
     "postgres://app:****@db.corp.net/app",
     "postgres://app:<password>@db.corp.net/app",
@@ -148,6 +162,16 @@ describe("scanSecrets", () => {
     "git+ssh://git@github.com/owner/repo.git",
   ])("leaves a URL with no real password alone: %s", (text) => {
     expect(scanSecrets(text)).toEqual([]);
+  });
+
+  it.each([
+    join("ad", "min"),
+    join("my-pass", "word-4821"),
+    join("password", "!Kd4n"),
+    join("monkey", "business"),
+    join("correct-horse", "-battery"),
+  ])("still flags a password that isn't only the name of one: %s", (password) => {
+    expect(scanSecrets(`postgres://admin:${password}@db.corp.net/app`)).toEqual(["url_password"]);
   });
 
   it("names every kind on a line once", () => {
