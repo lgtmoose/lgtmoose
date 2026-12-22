@@ -61,6 +61,11 @@ export interface ChannelPauses {
    * question is.
    */
   storedState(channelId: string): Promise<"on" | "off" | "none">;
+  /**
+   * Whether the channel is recorded as private, so that a question which finds it public pauses it
+   * (NIC-1996). It only reads: unlike `observe`, it doesn't undo an `allow`.
+   */
+  wasPrivate(channelId: string): Promise<boolean>;
 }
 
 /**
@@ -114,6 +119,13 @@ export function createChannelPauses(pool: pg.Pool): ChannelPauses {
       );
       if (rows[0] === undefined) return "none";
       return rows[0].on ? "on" : "off";
+    },
+    async wasPrivate(channelId) {
+      const { rows } = await pool.query<{ was_private: boolean }>(
+        "select was_private from coworker_channel_states where channel_id = $1",
+        [channelId],
+      );
+      return rows[0]?.was_private === true;
     },
     async turnOff(channelId) {
       const { rowCount } = await pool.query(

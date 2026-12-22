@@ -5,6 +5,7 @@ import type { SlackCall } from "./web.js";
 interface SlackChannelJson {
   readonly is_ext_shared?: unknown;
   readonly is_pending_ext_shared?: unknown;
+  readonly is_archived?: unknown;
   readonly is_private?: unknown;
   readonly is_im?: unknown;
   readonly is_mpim?: unknown;
@@ -20,6 +21,7 @@ export interface SlackChannel {
    * members are staff of the same org. But they aren't of this workspace.
    */
   readonly orgShared: boolean;
+  readonly archived: boolean;
   /** A DM or group DM is `direct`; otherwise public or private. */
   readonly visibility: ChannelVisibility;
 }
@@ -40,6 +42,7 @@ export function slackChannel(call: SlackCall) {
     return {
       shared: channel.is_ext_shared === true || channel.is_pending_ext_shared === true,
       orgShared: channel.is_org_shared === true,
+      archived: channel.is_archived === true,
       visibility: visibilityOf(channel),
     };
   };

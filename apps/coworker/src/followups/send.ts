@@ -8,14 +8,14 @@ export const FOLLOWUP_OFFER =
 
 /** The most channels one pass reads. */
 const CHANNELS_PER_PASS = 5;
-/** The time a channel may take: three Slack calls of at most ten seconds, and the database. */
-export const CHANNEL_BUDGET_MS = 35_000;
+/** The time a channel may take: three Slack calls of at most ten seconds, and three queries of five. */
+export const CHANNEL_BUDGET_MS = 45_000;
 
 export interface FollowUpDeps {
   readonly store: Pick<FollowUpStore, "claim" | "announced" | "offer" | "turnOff">;
   /**
    * Whether the channel, as Slack shows it now, may be read: not shared with another workspace, in
-   * its Grid org or not, and not paused because it was made public (NIC-1673).
+   * its Grid org or not, and not one a question would pause because it was made public (NIC-1673).
    */
   mayRead(channelId: string): Promise<boolean>;
   /** Whether the error says the bot can't post in the channel: not in it, or archived or deleted. */

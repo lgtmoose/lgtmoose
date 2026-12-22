@@ -81,9 +81,8 @@ function deps(
     if (text.includes("coworker_pauses")) {
       return { rows: options.paused ? [{ paused_by: "U-admin", paused_at: now }] : [] };
     }
-    if (text.includes("insert into coworker_channel_states")) {
-      const paused = options.madePublic === true;
-      return { rows: [{ paused, enabled: true }], rowCount: 1 };
+    if (text.includes("select was_private")) {
+      return { rows: [{ was_private: options.madePublic === true }], rowCount: 1 };
     }
     if (text.includes("coworker_channel_states")) {
       if (options.channelRow === false) return { rows: [], rowCount: 0 };
@@ -174,6 +173,13 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     const d = deps({ due: false, followUps: true, madePublic: true });
     await createRoutineHandler(d.deps)();
     expect(d.posts.map((post) => post.method)).toEqual(["conversations.info"]);
+  });
+
+  it("reads no archived channel, and turns follow-ups off there (NIC-1996)", async () => {
+    const d = deps({ due: false, followUps: true, slack: { is_archived: true } });
+    await createRoutineHandler(d.deps)();
+    expect(d.posts.map((post) => post.method)).toEqual(["conversations.info"]);
+    expect(d.queries).toContain("delete from coworker_followups where channel_id = $1");
   });
 
   it.each(["not_in_channel", "is_archived", "channel_not_found"])(

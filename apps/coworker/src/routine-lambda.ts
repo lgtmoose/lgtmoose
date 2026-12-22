@@ -130,11 +130,12 @@ export function createRoutineHandler(deps: RoutineDeps) {
         const followUps = await sendFollowUps({
           store: createFollowUpStore(pool),
           mayRead: async (channelId) => {
-            const { shared, orgShared, visibility } = await channelOf(channelId);
+            const { shared, orgShared, archived, visibility } = await channelOf(channelId);
+            // Slack still lets the bot read an archived channel, but not post there.
+            if (archived) throw new SlackApiError("conversations.info", "is_archived");
             if (shared || orgShared) return false;
-            // As a question does, this pauses a channel made public since it was seen private.
-            const seen = await channels.observe(channelId, visibility);
-            return seen.enabled && !seen.paused;
+            // A question here would pause the channel, so an offer could only be refused.
+            return visibility !== "public" || !(await channels.wasPrivate(channelId));
           },
           channelGone,
           history: async (channel, since) => {
