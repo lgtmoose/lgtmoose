@@ -95,6 +95,7 @@ import {
   placeFindings,
   relatedCodeIn,
   readConventionFilesAt,
+  readDirectoryConventionsAt,
   verifyPlanAnswerSchema,
   type GeneratedChange,
   type PromptLearning,
@@ -1467,6 +1468,10 @@ export async function prepareReview(
   let reviewerSystem: string | undefined;
   let reviewerShared: string | undefined;
   const jobs: BatchJob[] = [];
+  // Any batch's directory convention files count, once each: a file one batch left out is listed
+  // even when another batch got it.
+  const omitted = new Set(conventions.omitted);
+  const copies = new Set(conventions.copies);
   // One batch at a time: retrieval may call an embeddings provider.
   for (const batch of plan.batches) {
     const paths = batch.files.map((planned) => planned.file.path);
@@ -1485,9 +1490,18 @@ export async function prepareReview(
       files: todo,
       ...(batchRelated === undefined ? {} : { related: batchRelated }),
     };
+    const directory = await readDirectoryConventionsAt(
+      repo,
+      pr.baseSha,
+      todo.map((planned) => planned.file.path),
+      { globs: config.conventions, root: conventions.files },
+    );
+    for (const path of directory.omitted) omitted.add(path);
+    for (const path of directory.copies) copies.add(path);
     const learnings = await batchLearnings(deps, reviewBatch);
     const { system, shared, prompt } = buildReviewerParts({
       ...context,
+      directoryConventions: directory.files,
       comments: commentsForBatch(generalComments, inlineComments, reviewBatch),
       ...(learnings.length === 0 ? {} : { learnings }),
       batch: reviewBatch,
@@ -1548,8 +1562,8 @@ export async function prepareReview(
       submodule: file.submodule,
     })),
     plan,
-    conventionFilesOmitted: conventions.omitted,
-    conventionFilesCopies: conventions.copies,
+    conventionFilesOmitted: [...omitted],
+    conventionFilesCopies: [...copies],
     rulePackProblems: selected.problems,
     jobs,
     ...(reviewerSystem === undefined ? {} : { reviewerSystem }),
@@ -2949,10 +2963,19 @@ async function verifyPrepared(
   for (const [index, targets] of runs.entries()) {
     const count = targets.length;
     deps.progress(`Verifying ${count} ${count === 1 ? "finding" : "findings"}…`);
+    // A finding may cite a rule from its directory's own files. Its path is the model's, so
+    // only a file under review is looked up.
+    const directory = await readDirectoryConventionsAt(
+      repo,
+      prepared.pr.baseSha,
+      targets.map((target) => target.finding.path).filter((path) => byPath.has(path)),
+      { globs: prepared.config.conventions, root: conventions.files },
+    );
     const prompt = buildVerifierPrompt({
       pr,
       comments,
       conventions: conventions.files,
+      directoryConventions: directory.files,
       rulePacks: selected.packs,
       files,
       targets: targets.map((target) => {

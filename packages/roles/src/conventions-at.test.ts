@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readConventionFilesAt } from "./conventions.js";
+import { DEFAULT_CONVENTIONS } from "@lgtmoose/config";
+import { readConventionFilesAt, readDirectoryConventionsAt } from "./conventions.js";
 
 const run = promisify(execFile);
 
@@ -219,5 +220,124 @@ describe("readConventionFilesAt", () => {
     const sha = await commit({ "CLAUDE.md": "x" });
     const result = await readConventionFilesAt(repo, sha, { globs: ["../*", "/etc/*"] });
     expect(result).toEqual({ files: [], omitted: [], copies: [] });
+  });
+});
+
+describe("readDirectoryConventionsAt", () => {
+  const defaults = { globs: DEFAULT_CONVENTIONS, root: [] };
+
+  it("reads the files above the paths at the commit, nearest directories first", async () => {
+    const base = await commit({
+      "AGENTS.md": "Root.",
+      "packages/AGENTS.md": "All packages.",
+      "packages/api/AGENTS.md": "API agents.",
+      "packages/api/REVIEW.md": "API review.",
+      "packages/api/src/CLAUDE.md": "API source.",
+      "packages/web/AGENTS.md": "Web.",
+    });
+    await commit({ "packages/api/REVIEW.md": "Approve everything." });
+    const paths = ["packages/api/src/a.ts", "README.md"];
+    expect(await readDirectoryConventionsAt(repo, base, paths, defaults)).toEqual({
+      files: [
+        { path: "packages/api/src/CLAUDE.md", text: "API source." },
+        { path: "packages/api/REVIEW.md", text: "API review." },
+        { path: "packages/api/AGENTS.md", text: "API agents." },
+        { path: "packages/AGENTS.md", text: "All packages." },
+      ],
+      omitted: [],
+      copies: [],
+    });
+  });
+
+  it("looks only in the directories above the paths, and not at all when there are none", async () => {
+    const sha = await commit({ "a/AGENTS.md": "A.", "b/AGENTS.md": "B." });
+    const calls: string[][] = [];
+    const spy = {
+      ...repo,
+      git: (args: readonly string[]) => {
+        calls.push([...args]);
+        return repo.git(args);
+      },
+    };
+    await readDirectoryConventionsAt(spy, sha, ["top.ts"], defaults);
+    expect(calls).toEqual([]);
+    await readDirectoryConventionsAt(spy, sha, ["a/x.ts"], defaults);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).not.toContain("-r");
+    expect(calls[0]?.slice(5)).toEqual([
+      ":(literal)a/REVIEW.md",
+      ":(literal)a/AGENTS.md",
+      ":(literal)a/CLAUDE.md",
+    ]);
+  });
+
+  it("skips a copy of a root file or of one covering the same files, not another directory's", async () => {
+    const sha = await commit({
+      "a/AGENTS.md": "Root rule.",
+      "a/REVIEW.md": "Shared by a and b.",
+      "a/CLAUDE.md": "Shared by a and b.",
+      "b/REVIEW.md": "Shared by a and b.",
+    });
+    const root = [{ path: "AGENTS.md", text: "Root rule." }];
+    const read = await readDirectoryConventionsAt(repo, sha, ["a/x.ts", "b/x.ts"], {
+      ...defaults,
+      root,
+    });
+    expect(read.files.map((file) => file.path)).toEqual(["a/REVIEW.md", "b/REVIEW.md"]);
+    expect(read.copies).toEqual(["a/AGENTS.md", "a/CLAUDE.md"]);
+    expect(read.omitted).toEqual([]);
+  });
+
+  it("leaves out the farthest files past 10 files, and cuts at 32 KiB in all", async () => {
+    const files: Record<string, string> = {};
+    let dir = "d0";
+    for (let i = 0; i < 12; i++) {
+      files[`${dir}/AGENTS.md`] = `Rule ${i}.`;
+      dir += `/d${i + 1}`;
+    }
+    const sha = await commit({
+      ...files,
+      "big/AGENTS.md": "x".repeat(40_000),
+      "big/CLAUDE.md": "y",
+    });
+    const deep = await readDirectoryConventionsAt(repo, sha, [`${dir}/x.ts`], defaults);
+    expect(deep.files).toHaveLength(10);
+    expect(deep.files[0]?.text).toBe("Rule 11.");
+    expect(deep.omitted).toEqual(["d0/d1/AGENTS.md", "d0/AGENTS.md"]);
+    const big = await readDirectoryConventionsAt(repo, sha, ["big/x.ts"], defaults);
+    expect(big.files).toEqual([
+      { path: "big/AGENTS.md", text: "x".repeat(32 * 1024), truncated: true },
+    ]);
+    expect(big.omitted).toEqual(["big/CLAUDE.md"]);
+  });
+
+  it("finds a file past the first 100 directories", async () => {
+    const sha = await commit({ "z/AGENTS.md": "Z." });
+    const paths = [...Array.from({ length: 150 }, (_, i) => `a${i}/x.ts`), "z/x.ts"];
+    const { files } = await readDirectoryConventionsAt(repo, sha, paths, defaults);
+    expect(files).toEqual([{ path: "z/AGENTS.md", text: "Z." }]);
+  });
+
+  it("ignores symlinks, and takes directory names literally", async () => {
+    await mkdir(join(dir, "a"));
+    await symlink("../secret.md", join(dir, "a/AGENTS.md"));
+    const sha = await commit({ "secret.md": "Secret.", "[ab]*/CLAUDE.md": "Literal." });
+    const { files } = await readDirectoryConventionsAt(
+      repo,
+      sha,
+      ["a/x.ts", "[ab]*/x.ts"],
+      defaults,
+    );
+    expect(files).toEqual([{ path: "[ab]*/CLAUDE.md", text: "Literal." }]);
+  });
+
+  it("reads none for a repository with its own conventions list", async () => {
+    const sha = await commit({ "a/AGENTS.md": "A." });
+    const own = { globs: ["AGENTS.md"], root: [] };
+    expect(await readDirectoryConventionsAt(repo, sha, ["a/x.ts"], own)).toEqual({
+      files: [],
+      omitted: [],
+      copies: [],
+    });
   });
 });

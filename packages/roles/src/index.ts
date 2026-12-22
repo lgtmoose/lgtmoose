@@ -6,6 +6,7 @@
 export {
   readConventionFiles,
   readConventionFilesAt,
+  readDirectoryConventionsAt,
   type ConventionFile,
   type ConventionFiles,
   type ReadConventionsOptions,
