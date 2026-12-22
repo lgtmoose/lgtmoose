@@ -82,6 +82,8 @@ function memoryStore(fails = false) {
 }
 
 interface Options {
+  /** Runs before each audit entry is kept. */
+  readonly audit?: () => Promise<void>;
   readonly runs?: RunToken[];
   readonly writes?: "none" | Partial<WriteHold>;
   readonly storeFails?: boolean;
@@ -125,7 +127,12 @@ function setup(options: Options = {}) {
   const gateway = createGateway({
     sources: [linear],
     runs: { get: async (runId) => runs.get(runId) },
-    audit: { record: async (entry) => void audit.push(entry) },
+    audit: {
+      record: async (entry) => {
+        await options.audit?.();
+        audit.push(entry);
+      },
+    },
     excluded: [],
     now: () => NOW,
     log: (message, detail) => logs.push({ message, detail }),
@@ -356,6 +363,21 @@ describe("holding a write at the gateway (NIC-1890)", () => {
     expect(again.ok === false && again.error.message).not.toContain("waits");
   });
 
+  it("sends one card when a response makes the same call twice at once (NIC-2070)", async () => {
+    const announced: string[] = [];
+    let audits = 0;
+    const { gateway } = setup({
+      writes: { announce: async (action) => void announced.push(action.id) },
+      // The call that stored the action is the last to be audited.
+      audit: async () => {
+        audits += 1;
+        if (audits === 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      },
+    });
+    await Promise.all([gateway.call(token, saveIssue), gateway.call(token, saveIssue)]);
+    expect(announced).toEqual(["action-1"]);
+  });
+
   it("tells the model when the card can't be sent, keeps the action, and logs no values", async () => {
     const { gateway, store, logs } = setup({
       writes: {
@@ -367,7 +389,7 @@ describe("holding a write at the gateway (NIC-1890)", () => {
     const result = await gateway.call(token, saveIssue);
     expect(result.ok === false && result.error.code).toBe("held-for-approval");
     expect(result.ok === false && result.error.message).toContain("couldn't be sent to the asker");
-    // A repeat never claims the asker has a card to approve.
+    // A repeat tries again, and never claims the asker has a card to approve.
     const again = await gateway.call(token, saveIssue);
     expect(again.ok === false && again.error.message).not.toContain("waits for the asker");
     expect(store.held).toHaveLength(1);

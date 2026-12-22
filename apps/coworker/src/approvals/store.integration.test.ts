@@ -325,7 +325,7 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
       const result = await (await worker(Date.now() + 180_000))();
       return result.ok ? "" : result.error.message;
     };
-    expect(await later("expires_at = now()")).toContain("nobody approved it in time");
+    expect(await later("expires_at = now()")).toContain("expired before anyone approved it");
     expect(await later("state = 'done'")).toContain("has been made");
     expect(cards).toHaveLength(2);
     const { rows } = await pool.query("select id from coworker_pending_actions");
