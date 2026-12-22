@@ -1,7 +1,9 @@
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { coworkerSchema } from "@lgtmoose/config";
+import type pg from "pg";
 import { z } from "zod";
 
+import { createActionRuns } from "./approvals/index.js";
 import {
   createSlackCall,
   SlackApiError,
@@ -62,7 +64,8 @@ export interface RoutineDeps extends DeployedDeps {
  * the kill switch and channel switches, Slack for the headers, and the turn queue. It reads the
  * database and chat secrets before it claims anything, so a secret it can't read or use throws
  * and claims nothing; the next minute's run tries again. A routine already claimed isn't run
- * twice. A pass in which any run couldn't start throws after the others have started, so the
+ * twice. Before the routines, it wakes a worker when an approved write has stalled (NIC-2067,
+ * `wakeForStalledActions`). A pass in which any run couldn't start throws after the others have started, so the
  * function's error alarm fires. After the routines, it sends ambient follow-ups (NIC-1982,
  * `sendFollowUps`); one that fails is logged and never fails the pass. Each run opens and closes its own pool.
  */
@@ -95,6 +98,7 @@ export function createRoutineHandler(deps: RoutineDeps) {
       const pause = createPauseSwitch(pool);
       const channels = createChannelPauses(pool);
       const queue = createTurnQueue(pool, TURN_QUEUE_OPTIONS);
+      await wakeForStalledActions(pool, deps);
       const result = await startDueRoutines({
         store: createRoutineStore(pool),
         spend: (routineId) => readRoutineSpend(pool, routineId),
@@ -176,6 +180,19 @@ export function createRoutineHandler(deps: RoutineDeps) {
       await pool.end();
     }
   };
+}
+
+/**
+ * Wakes a worker when an approved write waits and nothing else would run it (NIC-2067): the worker
+ * that had claimed the write before it died. A failure is logged and the next minute's pass tries
+ * again, so it never keeps the routines from running.
+ */
+async function wakeForStalledActions(pool: pg.Pool, deps: RoutineDeps): Promise<void> {
+  try {
+    if (await createActionRuns(pool).stalled(deps.now())) await deps.wake();
+  } catch (error) {
+    console.error("coworker: couldn't check for stalled approved writes", errorText(error));
+  }
 }
 
 /** The bot token from the chat secret, with errors that don't quote the secret. */

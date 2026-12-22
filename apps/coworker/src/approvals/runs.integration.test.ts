@@ -233,6 +233,34 @@ describe.skipIf(adminUrl === undefined)("running approved actions on Postgres (N
     expect(await runs.waiting()).toBe(false);
   });
 
+  it("calls an approved write behind a dead claim stalled once a wake-up would run it (NIC-2067)", async () => {
+    const runs = createActionRuns(pool);
+    const first = await held("first", "approved", 1);
+    expect((await runs.claim(at(1)))?.id).toBe(first.id);
+    const second = await held("second", "approved", 2);
+    await held("undecided");
+    // Its approval's wake-up finds the source busy, and so would any other until the claim is dead.
+    expect(await runApprovedActions(workers(at(2)).deps)).toBe(0);
+    expect(await runs.stalled(at(10))).toBe(false);
+
+    const dead = at(1 + CLAIM_TIMEOUT_MS / 60_000 + 1);
+    expect(await runs.stalled(dead)).toBe(true);
+    const woken = workers(dead);
+    expect(await runApprovedActions(woken.deps)).toBe(1);
+    expect(woken.told).toEqual([
+      [first.id, { state: "failed", failure: "interrupted" }],
+      [second.id, { state: "done" }],
+    ]);
+    expect(await runs.stalled(dead)).toBe(false);
+  });
+
+  it("gives the worker an approval woke a minute before it calls the write stalled (NIC-2067)", async () => {
+    await held("approved", "approved", 1);
+    const runs = createActionRuns(pool);
+    expect(await runs.stalled(at(1.5))).toBe(false);
+    expect(await runs.stalled(at(3))).toBe(true);
+  });
+
   /** Two workers' runs of the approved actions, sharing one source that counts its calls. */
   function workers(at: Date) {
     const calls: string[] = [];
