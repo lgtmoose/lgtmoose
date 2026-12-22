@@ -725,6 +725,9 @@ importers:
       '@lgtmoose/git':
         specifier: workspace:*
         version: link:../git
+      '@lgtmoose/planner':
+        specifier: workspace:*
+        version: link:../planner
       '@lgtmoose/verify-scenarios':
         specifier: workspace:*
         version: link:../verify-scenarios

@@ -681,6 +681,10 @@ const manifestSchema = z.object({
       .looseObject({
         conventions: z.array(conventionFile),
         directoryConventions: z.array(conventionFile),
+        // Not in runs prepared before it was added.
+        scopedConventions: z
+          .array(conventionFile.extend({ globs: z.array(z.string()) }))
+          .optional(),
         // Only repository packs: the prompt trusts every other source.
         rulePacks: z.array(
           z.looseObject({ id: z.string(), source: z.literal("repo"), text: z.string() }),

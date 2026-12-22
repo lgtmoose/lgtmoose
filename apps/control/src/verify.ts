@@ -22,6 +22,7 @@ import {
   buildVerifierPrompt,
   codeExcerpt,
   directoryConventionsFor,
+  scopedConventionsFor,
   hunkExcerpt,
   type CodeExcerpt,
   selectRulePacks,
@@ -388,6 +389,8 @@ export async function planVerification(
       verification.skipped += 1;
       continue;
     }
+    // The path is the model's, so only a file under review is looked up.
+    const cited = targets.map((target) => target.finding.path).filter((path) => byPath.has(path));
     const prompt = buildVerifierPrompt({
       pr,
       comments,
@@ -397,10 +400,10 @@ export async function planVerification(
         : {
             directoryConventions: directoryConventionsFor(
               repoRules.directoryConventions,
-              // The path is the model's, so only a file under review is looked up.
-              targets.map((target) => target.finding.path).filter((path) => byPath.has(path)),
+              cited,
               repoRules.conventions,
             ),
+            scopedConventions: scopedConventionsFor(repoRules.scopedConventions ?? [], cited),
           }),
       rulePacks,
       files,

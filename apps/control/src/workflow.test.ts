@@ -5529,6 +5529,38 @@ describe("the verifier's view of the repository's own rules (NIC-2073)", () => {
     expect(prompt).not.toContain("Helpers in lib are pure.");
   });
 
+  it("has the scoped files whose globs match the cited file", async () => {
+    const rule = (globs: string, text: string) => `---\nglobs: ${globs}\n---\n${text}\n`;
+    baseSha = await commit(
+      {
+        ...BASE,
+        ".cursor/rules/src.mdc": rule("src/**/*.ts", "Scoped to src."),
+        ".cursor/rules/lib.mdc": rule("lib/**", "Scoped to lib."),
+        ".cursor/rules/web.mdc": rule("web/**", "Scoped to web."),
+      },
+      "base with scoped rules",
+    );
+    headSha = await commit(HEAD, "head");
+    const h = harness();
+    const run = await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+    const key = runKeys(run.runId).prepared;
+    const stored = h.objects.get(key) ?? "";
+    const prompt = await verifierPrompt(h, run, [finding()]);
+    expect(prompt).toMatch(
+      /<untrusted [^>]*path=".cursor\/rules\/src.mdc" globs="src\/\*\*\/\*.ts"[^>]*>/,
+    );
+    expect(prompt).toContain("Scoped to src.");
+    expect(prompt).not.toContain("Scoped to lib.");
+    expect(stored).not.toContain("Scoped to web.");
+    // A run prepared before scoped files were stored apart has them with the root files.
+    const old = JSON.parse(stored) as { review: { repoRules: Record<string, unknown[]> } };
+    const { repoRules } = old.review;
+    repoRules.conventions?.push(...(repoRules.scopedConventions ?? []));
+    delete repoRules.scopedConventions;
+    h.objects.set(key, JSON.stringify(old));
+    expect(await verifierPrompt(h, run, [finding()])).toContain("Scoped to lib.");
+  });
+
   it("says a repository has no convention files only when prepare read none", async () => {
     const h = harness();
     const run = await prepare(h.deps, JOB, EXECUTION, SETTINGS);

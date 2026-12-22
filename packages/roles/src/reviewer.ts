@@ -37,6 +37,11 @@ export interface ReviewerPromptInput {
    * when there are none.
    */
   directoryConventions?: readonly ConventionFile[];
+  /**
+   * Convention files whose front matter names globs that match this batch's files (see
+   * `scopedConventionsFor`). Like `directoryConventions`, in the batch's own part.
+   */
+  scopedConventions?: readonly ConventionFile[];
   /** Rule packs, in order (see `selectRulePacks`). */
   rulePacks: readonly RulePack[];
   /**
@@ -266,6 +271,22 @@ export function renderDirectoryConventions(files: readonly ConventionFile[]): st
   ].join("\n\n");
 }
 
+/** Convention files that name the files they cover, each with its globs. Undefined when none. */
+export function renderScopedConventions(files: readonly ConventionFile[]): string | undefined {
+  if (files.length === 0) return undefined;
+  return [
+    "# Scoped conventions",
+    "Each of these convention files applies only to the files its globs match.",
+    ...files.map((file) =>
+      wrapUntrusted("convention_file", file.text, {
+        path: file.path,
+        globs: file.globs?.join(", "),
+        truncated: file.truncated === true ? "true" : undefined,
+      }),
+    ),
+  ].join("\n\n");
+}
+
 export function renderPullRequest(
   pr: PullRequestInfo,
   comments: readonly PullRequestComment[],
@@ -406,7 +427,8 @@ export interface ReviewerPromptParts {
    */
   shared: string;
   /**
-   * This batch only: its directories' convention files, its learnings, the inline comments on its files, and its diff last.
+   * This batch only: its directories' convention files, the ones whose globs match its files, its
+   * learnings, the inline comments on its files, and its diff last.
    */
   prompt: string;
 }
@@ -423,6 +445,7 @@ export function buildReviewerParts(input: ReviewerPromptInput): ReviewerPromptPa
   const inline = comments.filter((comment) => comment.path !== undefined);
   // Per batch, so after everything the batches share and before the diff.
   const directoryConventions = renderDirectoryConventions(input.directoryConventions ?? []);
+  const scopedConventions = renderScopedConventions(input.scopedConventions ?? []);
   const learnings = renderLearnings(input.learnings ?? []);
   const inlineComments = renderInlineComments(inline);
   const ci = renderCiSignals(input.ci ?? []);
@@ -438,6 +461,7 @@ export function buildReviewerParts(input: ReviewerPromptInput): ReviewerPromptPa
     ].join("\n\n"),
     prompt: `${[
       ...(directoryConventions === undefined ? [] : [directoryConventions]),
+      ...(scopedConventions === undefined ? [] : [scopedConventions]),
       ...(learnings === undefined ? [] : [learnings]),
       ...(inlineComments === undefined ? [] : [inlineComments]),
       renderDiff(input.batch),
