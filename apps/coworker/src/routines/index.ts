@@ -9,6 +9,8 @@ export {
   routineAddedText,
   routineCommand,
   routineListText,
+  webhookOnText,
+  WEBHOOKS_UNAVAILABLE_TEXT,
   type RoutineCosts,
   type RoutineAdd,
 } from "./command.js";
@@ -40,3 +42,12 @@ export {
   type Routine,
   type RoutineStore,
 } from "./store.js";
+export {
+  createRoutineWebhooks,
+  handleRoutineWebhook,
+  routineOfWebhookPath,
+  routineWebhookPath,
+  WEBHOOK_WINDOW_MS,
+  type RoutineWebhookDeps,
+  type RoutineWebhooks,
+} from "./webhook.js";

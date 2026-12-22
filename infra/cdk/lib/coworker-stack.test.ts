@@ -272,6 +272,7 @@ describe("the coworker stack", () => {
       "POST /admin/pause",
       "POST /admin/resume",
       "POST /admin/sign-out",
+      "POST /routines/{id}/webhook",
       "POST /slack/commands",
       "POST /slack/events",
       "POST /slack/interactions",

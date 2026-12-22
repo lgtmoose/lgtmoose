@@ -1,4 +1,6 @@
-import { bigint, index, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { bigint, customType, index, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+
+const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
 
 /**
  * Scheduled routines (NIC-1440): a prompt an admin set to run on a schedule in a channel. The
@@ -29,6 +31,12 @@ export const routines = pgTable(
     pausedReason: text(),
     /** The month (`YYYY-MM`, UTC) its creator was last told it reached its cap (NIC-1978). */
     cappedPeriod: text(),
+    /** The webhook's secret, sealed with the grant key (NIC-1973), or null with no webhook. */
+    webhookSecret: bytea(),
+    /** The timestamp of the last webhook request accepted: one no later counts as sent again. */
+    webhookSignedAt: timestamp({ withTimezone: true }),
+    /** When the webhook last started the routine. */
+    webhookStartedAt: timestamp({ withTimezone: true }),
     createdAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [index().on(table.nextRunAt), index().on(table.workspaceId)],

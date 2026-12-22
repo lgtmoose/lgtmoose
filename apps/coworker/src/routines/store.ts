@@ -20,6 +20,8 @@ export interface Routine extends NewRoutine {
   readonly id: number;
   readonly pausedAt?: Date | undefined;
   readonly pausedReason?: string | undefined;
+  /** Whether a webhook can start it (NIC-1973). */
+  readonly webhook?: boolean | undefined;
   /** The month its creator was last told it reached its cap (NIC-1978). */
   readonly cappedPeriod?: string | undefined;
 }
@@ -82,6 +84,36 @@ export interface RoutineStore {
   ): Promise<number>;
   /** Deletes the workspace's routine `id`. Returns false when it has none by that number. */
   remove(platform: NewRoutine["platform"], workspaceId: string, id: number): Promise<boolean>;
+  /**
+   * Stores the workspace's routine `id`'s sealed webhook secret (NIC-1973), or deletes it when
+   * `sealed` is undefined. Returns false when the workspace has none by that number.
+   */
+  setWebhook(
+    platform: NewRoutine["platform"],
+    workspaceId: string,
+    id: number,
+    sealed: Buffer | undefined,
+  ): Promise<boolean>;
+  /** Routine `id`'s sealed webhook secret, or undefined when it has none. */
+  webhook(id: number): Promise<Buffer | undefined>;
+  /**
+   * Takes one webhook request, signed with the secret `sealed`, in one step: records `signedAt`,
+   * and makes routine `id` due at `now` for the scheduler to start. Returns whether it did.
+   *
+   * It changes nothing unless `signedAt` is later than the last one recorded and `sealed` is still
+   * the secret. It records `signedAt` but doesn't make the routine due when `start` is false, the
+   * routine is paused, or its webhook started it after `since`.
+   */
+  takeWebhook(
+    id: number,
+    sealed: Buffer,
+    request: {
+      readonly signedAt: Date;
+      readonly now: Date;
+      readonly since: Date;
+      readonly start: boolean;
+    },
+  ): Promise<boolean>;
 }
 
 interface RoutineRow {
@@ -96,6 +128,7 @@ interface RoutineRow {
   next_run_at: Date;
   paused_at: Date | null;
   paused_reason: string | null;
+  webhook: boolean;
   capped_period: string | null;
 }
 
@@ -209,11 +242,47 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
       );
       return rowCount === 1;
     },
+    async setWebhook(platform, workspaceId, id, sealed) {
+      const { rowCount } = await pool.query(
+        `update coworker_routines set webhook_secret = $4, webhook_signed_at = null
+         where platform = $1 and workspace_id = $2 and id = $3`,
+        [platform, workspaceId, id, sealed ?? null],
+      );
+      return rowCount === 1;
+    },
+    async webhook(id) {
+      const { rows } = await pool.query<{ webhook_secret: Buffer | null }>(
+        "select webhook_secret from coworker_routines where id = $1",
+        [id],
+      );
+      return rows[0]?.webhook_secret ?? undefined;
+    },
+    async takeWebhook(id, sealed, { signedAt, now, since, start }) {
+      const { rows } = await pool.query<{ starts: boolean }>(
+        `with taken as (
+           select id, $6::boolean and paused_at is null
+             and (webhook_started_at is null or webhook_started_at <= $5) as starts
+           from coworker_routines
+           where id = $1 and webhook_secret = $2
+             and (webhook_signed_at is null or webhook_signed_at < $3)
+           for update
+         )
+         update coworker_routines r
+         set webhook_signed_at = $3,
+           next_run_at = case when taken.starts then least(r.next_run_at, $4) else r.next_run_at end,
+           webhook_started_at = case when taken.starts then $4 else r.webhook_started_at end
+         from taken where r.id = taken.id
+         returning taken.starts`,
+        [id, sealed, signedAt, now, since, start],
+      );
+      return rows[0]?.starts ?? false;
+    },
   };
 }
 
 const COLUMNS = `id, platform, workspace_id, channel_id, created_by, schedule, time_zone, prompt,
-  next_run_at, paused_at, paused_reason, capped_period`;
+  next_run_at, paused_at, paused_reason, capped_period,
+  webhook_secret is not null as webhook`;
 
 function fromRow(row: RoutineRow): Routine {
   return {
@@ -228,6 +297,7 @@ function fromRow(row: RoutineRow): Routine {
     nextRunAt: row.next_run_at,
     pausedAt: row.paused_at ?? undefined,
     pausedReason: row.paused_reason ?? undefined,
+    webhook: row.webhook,
     cappedPeriod: row.capped_period ?? undefined,
   };
 }

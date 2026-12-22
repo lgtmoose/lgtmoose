@@ -74,6 +74,8 @@ const SLACK_ROUTES = {
 } as const;
 /** Where the chat endpoint serves the Slack app's manifest (`MANIFEST_ROUTE` in chat-lambda.ts). */
 const SLACK_MANIFEST_ROUTE = "/slack/manifest";
+/** A routine's webhook (`routineWebhookPath` in apps/coworker/src/routines/webhook.ts). */
+const ROUTINE_WEBHOOK_ROUTE = "/routines/{id}/webhook";
 /**
  * The worker's own metrics (`METRICS_NAMESPACE` and `METRIC_NAMES` in
  * apps/coworker/src/metrics/emf.ts), with the dimension `Function`, the worker's name.
@@ -691,8 +693,8 @@ export class CoworkerStack extends Stack {
       target: new LambdaInvoke(routines, { retryAttempts: 0 }),
     });
 
-    // Slack signs each request, and the endpoint refuses any it can't verify; the admin page needs
-    // a session from signing in with Slack. The throttle caps what other traffic can cost.
+    // Slack signs each request, as does whatever calls a routine's webhook, and the endpoint refuses
+    // any it can't verify; the admin page needs a session from signing in with Slack. The throttle caps what other traffic can cost.
     const api = new HttpApi(this, "ChatApi", {
       description:
         "LGTMoose coworker: Slack events, interactivity and commands, and the admin page",
@@ -710,6 +712,8 @@ export class CoworkerStack extends Stack {
     }
     // The Slack app's manifest (NIC-1691), with this API's URLs, for creating the app.
     api.addRoutes({ path: SLACK_MANIFEST_ROUTE, methods: [HttpMethod.GET], integration });
+    // Routine webhooks (NIC-1973): each request is signed with its routine's own secret.
+    api.addRoutes({ path: ROUTINE_WEBHOOK_ROUTE, methods: [HttpMethod.POST], integration });
     // The admin page (NIC-1636): sign-in with Slack, then only `coworker.admins` get a session.
     for (const path of [ADMIN_ROUTES.page, ADMIN_ROUTES.signIn, ADMIN_ROUTES.callback]) {
       api.addRoutes({ path, methods: [HttpMethod.GET], integration });

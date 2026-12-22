@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   MAX_PROMPT_CHARS,
@@ -10,8 +10,10 @@ import {
   routineCommand,
   type RoutineCosts,
   routineListText,
+  WEBHOOKS_UNAVAILABLE_TEXT,
 } from "./command.js";
 import type { NewRoutine, Routine, RoutineStore } from "./store.js";
+import type { RoutineWebhooks } from "./webhook.js";
 
 /** A Monday morning, UTC. */
 const now = new Date("2027-01-04T07:00:00.000Z");
@@ -94,7 +96,7 @@ describe("routine commands (NIC-1943)", () => {
 
   it("adds, lists and deletes a routine in the workspace it was added in", async () => {
     const { rows, store } = memoryStore();
-    const added = await routineCommand(store, {
+    const added = await routineCommand(store, undefined, {
       ...request,
       text: "add weekly on monday at 10:30 in America/New_York | How did last week go?",
     });
@@ -108,16 +110,16 @@ describe("routine commands (NIC-1943)", () => {
       prompt: "How did last week go?",
       nextRunAt: new Date("2027-01-04T15:30:00.000Z"),
     });
-    const listed = await routineCommand(store, { ...request, text: "list" });
+    const listed = await routineCommand(store, undefined, { ...request, text: "list" });
     expect(listed).toContain("1 in <#C1> by <@U-admin>");
-    expect(await routineCommand(store, { ...request, workspaceId: "T2", text: "list" })).toBe(
-      NO_ROUTINES_TEXT,
-    );
+    expect(
+      await routineCommand(store, undefined, { ...request, workspaceId: "T2", text: "list" }),
+    ).toBe(NO_ROUTINES_TEXT);
     // Another workspace can't delete it.
     expect(
-      await routineCommand(store, { ...request, workspaceId: "T2", text: "delete 1" }),
+      await routineCommand(store, undefined, { ...request, workspaceId: "T2", text: "delete 1" }),
     ).toContain("nothing changed");
-    expect(await routineCommand(store, { ...request, text: "delete 1" })).toBe(
+    expect(await routineCommand(store, undefined, { ...request, text: "delete 1" })).toBe(
       "Deleted routine 1.",
     );
     expect(rows).toHaveLength(0);
@@ -126,7 +128,7 @@ describe("routine commands (NIC-1943)", () => {
   it("says what a routine may cost when it is added (NIC-1979)", async () => {
     const { store } = memoryStore();
     const add = async (schedule: string) =>
-      routineCommand(store, { ...request, text: `add ${schedule} | hi` });
+      routineCommand(store, undefined, { ...request, text: `add ${schedule} | hi` });
     expect(await add("weekdays at 08:00")).toContain(
       "It runs about 23 times in its busiest month, and a run stops once it has cost $1.00, so a month may cost about $23.00.",
     );
@@ -142,10 +144,13 @@ describe("routine commands (NIC-1943)", () => {
   it("lists each routine's spend this month, and one stopped at its cap (NIC-1979)", async () => {
     const { spent, store } = memoryStore();
     for (const prompt of ["one", "two", "three"]) {
-      await routineCommand(store, { ...request, text: `add daily at 08:00 | ${prompt}` });
+      await routineCommand(store, undefined, {
+        ...request,
+        text: `add daily at 08:00 | ${prompt}`,
+      });
     }
     spent.set(1, 3.2).set(2, 25);
-    const listed = await routineCommand(store, { ...request, text: "list" });
+    const listed = await routineCommand(store, undefined, { ...request, text: "list" });
     const [first, second, third] = listed.split("\n");
     expect(first).toContain(
       "next at Mon, 4 Jan 2027, 08:00 UTC; $3.20 of $25.00 spent this month.",
@@ -158,13 +163,57 @@ describe("routine commands (NIC-1943)", () => {
 
   it("says when the workspace is full, and gives the usage for anything else", async () => {
     const { store } = memoryStore(1);
-    await routineCommand(store, { ...request, text: "add daily at 08:00 | one" });
-    expect(await routineCommand(store, { ...request, text: "add daily at 09:00 | two" })).toBe(
-      ROUTINES_FULL_TEXT,
-    );
+    await routineCommand(store, undefined, { ...request, text: "add daily at 08:00 | one" });
+    expect(
+      await routineCommand(store, undefined, { ...request, text: "add daily at 09:00 | two" }),
+    ).toBe(ROUTINES_FULL_TEXT);
     for (const text of ["", "edit 1", "delete x", "delete 1 2", "list all"]) {
-      expect(await routineCommand(store, { ...request, text })).toBe(ROUTINE_USAGE_TEXT);
+      expect(await routineCommand(store, undefined, { ...request, text })).toBe(ROUTINE_USAGE_TEXT);
     }
+  });
+
+  it("makes a routine's webhook, shows its secret once, and turns it off (NIC-1973)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { rows, store } = memoryStore();
+    const asked: unknown[] = [];
+    const webhooks: RoutineWebhooks = {
+      turnOn: async (...args) => {
+        asked.push(["on", ...args]);
+        return args[2] === 1
+          ? { url: "https://chat.example.com/routines/1/webhook", secret: "the-secret" }
+          : undefined;
+      },
+      turnOff: async (...args) => {
+        asked.push(["off", ...args]);
+        return args[2] === 1;
+      },
+    };
+    const say = (text: string) => routineCommand(store, webhooks, { ...request, text });
+    const on = await say("webhook 1");
+    expect(on).toContain("`https://chat.example.com/routines/1/webhook`");
+    expect(on).toContain("`the-secret`");
+    expect(await say("webhook 1 OFF")).toContain("no webhook now");
+    expect(await say("webhook 2")).toContain("nothing changed");
+    expect(await say("webhook 2 off")).toContain("nothing changed");
+    expect(asked).toEqual([
+      ["on", "slack", "T1", 1],
+      ["off", "slack", "T1", 1],
+      ["on", "slack", "T1", 2],
+      ["off", "slack", "T1", 2],
+    ]);
+    for (const text of ["webhook", "webhook x", "webhook 1 on", "webhook 1 off now"]) {
+      expect(await say(text)).toBe(ROUTINE_USAGE_TEXT);
+    }
+    expect(await routineCommand(store, undefined, { ...request, text: "webhook 1" })).toBe(
+      WEBHOOKS_UNAVAILABLE_TEXT,
+    );
+    // The secret is never logged, and the list says only that there is a webhook.
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("the-secret");
+    warn.mockRestore();
+    await say("add daily at 08:00 | hi");
+    expect(await say("list")).not.toContain("webhook on");
+    rows[0] = { ...rows[0]!, webhook: true };
+    expect(await say("list")).toContain(", webhook on; $0.00 of $25.00 spent this month.");
   });
 
   it("reads back the `&`, `<` and `>` Slack escapes, and escapes them again when listing", () => {

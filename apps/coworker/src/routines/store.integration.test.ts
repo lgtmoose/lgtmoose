@@ -160,6 +160,58 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
     expect(await pause()).toBe(0);
   });
 
+  it("starts a routine from its webhook once in a window, and not when it is paused (NIC-1973)", async () => {
+    const store = createRoutineStore(pool);
+    const workspaceId = "T-webhook";
+    // Earlier than every other test's routines, so only this one is due.
+    const nextRunAt = new Date("2019-03-03T09:00:00.000Z");
+    const added = await store.add({ ...routine, workspaceId, nextRunAt });
+    if (!added.ok) throw new Error("not added");
+    const { id } = added;
+    const at = (seconds: number) => new Date(Date.UTC(2019, 2, 2, 9, 0, seconds));
+    const [first, second] = [Buffer.from("sealed one"), Buffer.from("sealed two")];
+    expect(await store.webhook(id)).toBeUndefined();
+    expect(await store.webhook(-1)).toBeUndefined();
+    expect(await store.setWebhook("slack", "T-other", id, first)).toBe(false);
+    expect(await store.setWebhook("slack", workspaceId, id, first)).toBe(true);
+    expect(await store.webhook(id)).toEqual(first);
+    expect(await store.get("slack", workspaceId, id)).toMatchObject({ webhook: true });
+
+    const take = (signed: number, now: number, since: number, sealed = first, start = true) =>
+      store.takeWebhook(id, sealed, {
+        signedAt: at(signed),
+        now: at(now),
+        since: at(since),
+        start,
+      });
+    const due = async () => (await store.get("slack", workspaceId, id))?.nextRunAt;
+    // Another secret's request counts for nothing; one with `start` false is only recorded.
+    expect(await take(8, 12, 0, second)).toBe(false);
+    expect(await take(8, 12, 0, first, false)).toBe(false);
+    expect(await take(8, 12, 0)).toBe(false);
+    expect(await due()).toEqual(nextRunAt);
+
+    // A burst makes it due once, for the scheduler to claim as any due run.
+    const burst = await Promise.all([9, 9, 10, 11, 12, 12, 13, 14].map((s) => take(s, 12, 0)));
+    expect(burst.filter(Boolean)).toHaveLength(1);
+    const claimed = await store.claimDue(at(30), 10, () => nextRunAt);
+    expect(claimed.map((row) => [row.id, row.dueAt])).toEqual([[id, at(12)]]);
+    expect(await store.claimDue(at(30), 10, () => nextRunAt)).toEqual([]);
+    expect(await take(40, 40, 11)).toBe(false);
+    // One sent again counts for nothing, though the window has passed.
+    expect(await take(40, 41, 12)).toBe(false);
+    expect(await take(41, 41, 12)).toBe(true);
+    // A run already due stays due from when it was.
+    expect(await take(50, 50, 50)).toBe(true);
+    expect(await due()).toEqual(at(41));
+
+    await store.pause(id, CREATOR_REFUSED_REASON);
+    expect(await take(59, 59, 59)).toBe(false);
+    expect(await store.setWebhook("slack", workspaceId, id, undefined)).toBe(true);
+    expect(await store.webhook(id)).toBeUndefined();
+    expect(await store.get("slack", workspaceId, id)).toMatchObject({ webhook: false });
+  });
+
   it("holds at most MAX_ROUTINES routines in a workspace", async () => {
     const store = createRoutineStore(pool);
     const workspaceId = "T-full";
