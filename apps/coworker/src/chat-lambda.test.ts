@@ -324,7 +324,7 @@ describe("createChatHandler", () => {
     expect(wakes).toEqual([]);
   });
 
-  it("deletes the sign-ins of an account Slack says was deactivated, and queues nothing (NIC-1871)", async () => {
+  it("deletes the sign-ins and pauses the routines of an account Slack says was deactivated, and queues nothing (NIC-1871, NIC-1969)", async () => {
     const { all, wakes, queries, statements } = deps();
     const deactivated = {
       type: "event_callback",
@@ -334,6 +334,7 @@ describe("createChatHandler", () => {
     };
     expect(await createChatHandler(all)(request(deactivated))).toMatchObject({ statusCode: 200 });
     expect(statements).toContain("delete from coworker_source_grants where slack_user_id = $1");
+    expect(statements.some((text) => text.startsWith("update coworker_routines"))).toBe(true);
     expect(queries).toEqual([]);
     expect(wakes).toEqual([]);
   });
