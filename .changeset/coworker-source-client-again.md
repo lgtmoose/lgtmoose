@@ -2,4 +2,4 @@
 "lgtmoose": patch
 ---
 
-The coworker registers itself at a custom source again when the source has dropped its registration or its client secret has expired, so people can connect again.
+When a custom source refuses the coworker's registration as a sign-in finishes, or its client secret has expired, the next `/coworker connect` registers the coworker again.
