@@ -19,6 +19,7 @@ import {
 import {
   createActionDecisions,
   createActionUndos,
+  expireSlackUserActions,
   handleApprovalClick,
   handleUndoClick,
   undoToolOf,
@@ -598,6 +599,11 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
           deleted,
           revoked,
         });
+      }
+      // Its held writes expire, so no click approves them after it (NIC-1970).
+      const expired = await expireSlackUserActions(pool, userId, deps.now());
+      if (expired > 0) {
+        console.log("coworker: expired a deactivated Slack account's held writes", { expired });
       }
     },
   };
