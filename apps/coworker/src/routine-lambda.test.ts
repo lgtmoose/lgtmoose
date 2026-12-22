@@ -46,6 +46,8 @@ function deps(
     spentUsd?: number;
     /** A channel that is due for follow-ups (NIC-1982), told of them two hours and a bit ago. */
     followUps?: boolean;
+    /** The follow-ups channel was seen private before and is public now (NIC-1996). */
+    madePublic?: boolean;
     /** Header posts Slack rate-limits before one goes through. */
     rateLimited?: number;
   } = {},
@@ -78,6 +80,9 @@ function deps(
     if (text.includes("insert into coworker_followup_offers")) return { rows: [], rowCount: 1 };
     if (text.includes("coworker_pauses")) {
       return { rows: options.paused ? [{ paused_by: "U-admin", paused_at: now }] : [] };
+    }
+    if (text.includes("select was_private or")) {
+      return { rows: [{ paused: options.madePublic === true }], rowCount: 1 };
     }
     if (text.includes("coworker_channel_states")) {
       if (options.channelRow === false) return { rows: [], rowCount: 0 };
@@ -164,6 +169,34 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     },
   );
 
+  it("reads no follow-up channel that was made public (NIC-1996)", async () => {
+    const d = deps({ due: false, followUps: true, madePublic: true });
+    await createRoutineHandler(d.deps)();
+    expect(d.posts.map((post) => post.method)).toEqual(["conversations.info"]);
+  });
+
+  it("reads no archived channel, and turns follow-ups off there (NIC-1996)", async () => {
+    const d = deps({ due: false, followUps: true, slack: { is_archived: true } });
+    await createRoutineHandler(d.deps)();
+    expect(d.posts.map((post) => post.method)).toEqual(["conversations.info"]);
+    expect(d.queries).toContain("delete from coworker_followups where channel_id = $1");
+  });
+
+  it.each(["not_in_channel", "is_archived", "channel_not_found"])(
+    "turns follow-ups off when Slack says %s (NIC-1996)",
+    async (code) => {
+      const d = deps({ due: false, followUps: true });
+      const gone: RoutineDeps = {
+        ...d.deps,
+        slackCall: () => async (method) => {
+          throw new SlackApiError(method, code);
+        },
+      };
+      await createRoutineHandler(gone)();
+      expect(d.queries).toContain("delete from coworker_followups where channel_id = $1");
+    },
+  );
+
   it("doesn't fail the pass when follow-ups fail (NIC-1982)", async () => {
     const d = deps({ due: false, followUps: true });
     const failing: RoutineDeps = {
@@ -173,6 +206,7 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
       },
     };
     expect(await createRoutineHandler(failing)()).toMatchObject({ failed: 0 });
+    expect(d.queries).not.toContain("delete from coworker_followups where channel_id = $1");
   });
 
   it("posts a due routine's header with the bot token, queues its run, wakes a worker and closes its pool", async () => {

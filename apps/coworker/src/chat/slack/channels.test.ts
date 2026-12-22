@@ -16,7 +16,12 @@ describe("slackChannel (NIC-1477, NIC-1673)", () => {
   it("reads the channel each time, so a change counts from the next question", async () => {
     const { call, log } = slack({ id: "C1", is_ext_shared: true });
     const read = slackChannel(call);
-    expect(await read("C1")).toEqual({ shared: true, orgShared: false, visibility: "public" });
+    expect(await read("C1")).toEqual({
+      shared: true,
+      orgShared: false,
+      archived: false,
+      visibility: "public",
+    });
     await read("C1");
     expect(log).toEqual([
       { method: "conversations.info", body: { channel: "C1" } },

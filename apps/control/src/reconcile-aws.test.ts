@@ -314,7 +314,11 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
   const REPO = "Acme/Held";
   const HOLD = ["full_review_required"] as const;
   type Holds = readonly (
-    "full_review_required" | "prompt_injection" | "incomplete" | "approve_disabled"
+    | "full_review_required"
+    | "prompt_injection"
+    | "incomplete"
+    | "approve_disabled"
+    | "human_approval_required"
   )[];
 
   function runsOf(store: ReturnType<typeof drizzleRunStore>) {
@@ -375,6 +379,8 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
     await succeed(5, X, ["full_review_required", "prompt_injection"]);
     // PR 10: held with `gate.approve: false`, which every decision there names: still held.
     await succeed(10, X, ["approve_disabled", "full_review_required"]);
+    // PR 11: a person needs to approve it (NIC-1983): no full review would change that.
+    await succeed(11, X, ["human_approval_required"]);
     // PR 6: held, on a paused PR.
     await succeed(6, X, HOLD);
     await db.insert(pullRequestDispatches).values([
@@ -393,7 +399,7 @@ describe("drizzleReconcileStore.heldForFullReview", () => {
 
     const store = drizzleReconcileStore(db);
     // Looked up without regard to case.
-    expect(await store.heldForFullReview?.("acme/held", [1, 2, 3, 4, 5, 6, 7, 9, 10])).toEqual(
+    expect(await store.heldForFullReview?.("acme/held", [1, 2, 3, 4, 5, 6, 7, 9, 10, 11])).toEqual(
       new Map([
         [1, X],
         [9, Y],

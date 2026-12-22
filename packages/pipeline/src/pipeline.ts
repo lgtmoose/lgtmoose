@@ -109,6 +109,7 @@ import {
   renderGuardedHeld,
   renderHeld,
   renderSummary,
+  type HumanApprovalMatch,
   type MoneyReason,
   type ProviderUsage,
   type SummaryCoverage,
@@ -128,6 +129,7 @@ import {
   type InjectionKind,
   type TextInjection,
 } from "./injection.js";
+import { humanApprovalMatch } from "./human-approval.js";
 import type { PullComment, PullReader, PullRequest, PullTarget } from "./pull.js";
 import { reviewerMisses, type OtherReviewerFinding, type ReviewerMiss } from "./other-reviewers.js";
 import { relatedCodeByBatch } from "./related-code.js";
@@ -803,11 +805,15 @@ const COMMENT_LIMIT = 200;
 /** Longest comment body passed to the model as context. */
 const COMMENT_BODY_LIMIT = 4000;
 
+/** Holds the summary doesn't get as one of the decision's plain reasons (`holdReasons`). */
+type HoldSaidElsewhere = "incomplete" | "full_review_required" | "human_approval_required";
+
 /**
- * Why a run held approval. `incomplete` is spelled out from the batches and the plan instead, and
- * `full_review_required` by the summary (`SummaryInput.awaitsFullReview`), with the command.
+ * Why a run held approval. `incomplete` is spelled out from the batches and the plan instead,
+ * `full_review_required` by the summary (`SummaryInput.awaitsFullReview`), with the command, and
+ * `human_approval_required` by the summary too (`SummaryInput.humanApproval`), with the paths.
  */
-const HOLD_TEXT: Record<Exclude<HoldReason, "incomplete" | "full_review_required">, string> = {
+const HOLD_TEXT: Record<Exclude<HoldReason, HoldSaidElsewhere>, string> = {
   prompt_injection: "a prompt-injection attempt was flagged",
   approve_disabled: "approvals are turned off (gate.approve: false)",
 };
@@ -845,6 +851,8 @@ function heldOf(
   ownOpen: readonly Finding[],
   /** Those of `ownOpen` whose cited line is gone at head (NIC-1769). */
   outdated: ReadonlySet<Finding>,
+  /** What of `gate.human_approval` the PR matched (NIC-1983). */
+  humanApproval: HumanApprovalMatch | undefined,
 ): { held?: string } {
   if (decision.outcome === "skipped") return {};
   let held: string | undefined;
@@ -856,7 +864,7 @@ function heldOf(
         .filter((finding) => finding.severity !== "nit" && isMoneyOrSecurity(finding.rule_category))
         .map((finding) => (outdated.has(finding) ? { ...finding, outdated: true } : finding)),
     );
-    const parts = [renderHeld(decision.holds, slug), guarded].filter(
+    const parts = [renderHeld(decision.holds, slug, humanApproval), guarded].filter(
       (part): part is string => part !== undefined,
     );
     held = parts.length === 0 ? undefined : parts.join(" ");
@@ -866,7 +874,13 @@ function heldOf(
 
 /** The summary's lines for a hold: one per flagged text for a prompt-injection hold. */
 function holdReasons(hold: HoldReason, injected: readonly TextInjection[]): string[] {
-  if (hold === "incomplete" || hold === "full_review_required") return [];
+  if (
+    hold === "incomplete" ||
+    hold === "full_review_required" ||
+    hold === "human_approval_required"
+  ) {
+    return [];
+  }
   if (hold === "prompt_injection") return injected.map(injectionReason);
   return [HOLD_TEXT[hold]];
 }
@@ -2551,6 +2565,8 @@ export async function finishReview(
   const checks = namedCheckParts(options.checks);
   const ticketsInjected = options.tickets?.injected ?? [];
   const verifyBlocking = options.verifyBlocking ?? 0;
+  // From the whole PR, whatever this run read, so every kind of run decides alike (NIC-1983).
+  const humanApproval = humanApprovalMatch(prepared);
   const decision = decide(
     [
       ...open,
@@ -2566,6 +2582,7 @@ export async function finishReview(
       injectionFlagged: injection.text.length > 0 || ticketsInjected.length > 0,
       headMoved: latestHeadSha !== pr.headSha,
       ...(options.fullReviewRequired === true ? { fullReviewRequired: true } : {}),
+      ...(humanApproval === undefined ? {} : { humanApprovalRequired: true }),
     },
     config,
   );
@@ -2663,6 +2680,9 @@ export async function finishReview(
       : { ci: ciForSummary(prepared.ci) }),
     ...(options.commandHandle === undefined ? {} : { commandHandle: options.commandHandle }),
     ...(decision.holds.includes("full_review_required") ? { awaitsFullReview: true } : {}),
+    ...(humanApproval !== undefined && decision.holds.includes("human_approval_required")
+      ? { humanApproval }
+      : {}),
     ...(options.usage === undefined ? {} : { usage: options.usage }),
     ...(shadowRetired > 0 ? { shadowRetired } : {}),
     ...(blockerOf.size === 0 ? {} : { blockers: blockerOf }),
@@ -2700,7 +2720,14 @@ export async function finishReview(
     plan: { reviewed: plan.files.length, skipped: plan.skipped.length },
     summary,
     headline: renderHeadline(summaryInput),
-    ...heldOf(decision, options.commandHandle, prepared.ci, ownOpen, new Set(outdatedHeld)),
+    ...heldOf(
+      decision,
+      options.commandHandle,
+      prepared.ci,
+      ownOpen,
+      new Set(outdatedHeld),
+      humanApproval,
+    ),
     openCounts: countFindings(open),
     kind: prepared.kind,
     posted,

@@ -156,6 +156,29 @@ labels: { pending: "Ready for Review", changes: "Requires Changes", approved: "A
     );
   });
 
+  it("reads gate.human_approval strictly, and leaves it unset by default (NIC-1983)", () => {
+    const read = (yaml: string) =>
+      parseRepoConfigYaml(`gate:\n  human_approval: ${yaml}\n`).gate.human_approval;
+    expect(parseRepoConfigYaml("").gate.human_approval).toBeUndefined();
+    expect(read("{ paths: ['infra/**'], over_lines: 500 }")).toEqual({
+      paths: ["infra/**"],
+      over_lines: 500,
+    });
+    expect(read("{ over_lines: 1 }")).toEqual({ over_lines: 1 });
+    for (const bad of [
+      "{ paths: 'infra/**' }",
+      "{ paths: [''] }",
+      "{ over_lines: 0 }",
+      "{ over_lines: 1.5 }",
+      "{ over_lines: '500' }",
+      "{ over_lines: 1000001 }",
+      "{ path: ['infra/**'] }",
+      "true",
+    ]) {
+      expect(() => read(bad), bad).toThrow(/gate\.human_approval/);
+    }
+  });
+
   it("reads named checks, and refuses a duplicate or a name that can't be cited (NIC-1241)", () => {
     expect(parseRepoConfigYaml("").checks).toEqual([]);
     expect(

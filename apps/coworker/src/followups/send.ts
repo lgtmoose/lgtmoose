@@ -8,13 +8,18 @@ export const FOLLOWUP_OFFER =
 
 /** The most channels one pass reads. */
 const CHANNELS_PER_PASS = 5;
-/** The time a channel may take: three Slack calls of at most ten seconds, and the database. */
-export const CHANNEL_BUDGET_MS = 35_000;
+/** The time a channel may take: three Slack calls of at most ten seconds, and three queries of five. */
+export const CHANNEL_BUDGET_MS = 45_000;
 
 export interface FollowUpDeps {
-  readonly store: Pick<FollowUpStore, "claim" | "announced" | "offer">;
-  /** Whether the channel is shared with another workspace, or invited to be, in its Grid org or not. */
-  shared(channelId: string): Promise<boolean>;
+  readonly store: Pick<FollowUpStore, "claim" | "announced" | "offer" | "turnOff">;
+  /**
+   * Whether the channel, as Slack shows it now, may be read: not shared with another workspace, in
+   * its Grid org or not, and not one a question would pause because it was made public (NIC-1673).
+   */
+  mayRead(channelId: string): Promise<boolean>;
+  /** Whether the error says the bot can't post in the channel: not in it, or archived or deleted. */
+  channelGone(error: unknown): boolean;
   /** The channel's latest messages since `since`. */
   history(channelId: string, since: Date): Promise<readonly ChannelMessage[]>;
   /** Posts in the channel, or in the thread of the message `threadId`. Resolves when it was posted. */
@@ -35,7 +40,7 @@ export interface FollowUpResult {
  * hour, it reads the messages since, and offers on at most one unanswered question, in its thread.
  * An offer is fixed text and calls no model. An offer is recorded before it is posted, so a failed
  * post is never tried again. A channel that fails is logged, without any text, and read again at
- * its next turn.
+ * its next turn. In one the bot can't post in, follow-ups are turned off (NIC-1996).
  */
 export async function sendFollowUps(deps: FollowUpDeps): Promise<FollowUpResult> {
   const result = { checked: 0, offered: 0, failed: 0 };
@@ -49,6 +54,13 @@ export async function sendFollowUps(deps: FollowUpDeps): Promise<FollowUpResult>
         result.offered += 1;
       }
     } catch (error) {
+      if (deps.channelGone(error)) {
+        await deps.store.turnOff(channel.channelId);
+        console.warn("coworker: turned follow-ups off in a channel the bot isn't in", {
+          channel: channel.channelId,
+        });
+        continue;
+      }
       result.failed += 1;
       console.error("coworker: a channel's follow-ups failed", {
         channel: channel.channelId,
@@ -66,8 +78,8 @@ async function checkChannel(
   announcedAt: Date | undefined,
   now: Date,
 ): Promise<boolean> {
-  // The coworker never answers in a channel shared with another workspace, so it reads none.
-  if (await deps.shared(channelId)) return false;
+  // Where the coworker wouldn't answer, it reads nothing and offers nothing.
+  if (!(await deps.mayRead(channelId))) return false;
   if (announcedAt === undefined) {
     // The message's own time, so nothing posted before it is ever read.
     await deps.store.announced(channelId, await deps.post(channelId, FOLLOWUPS_ANNOUNCEMENT));

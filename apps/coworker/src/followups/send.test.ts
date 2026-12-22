@@ -21,7 +21,8 @@ const question = (ts: string): ChannelMessage => ({ ts, user: "U1", text: "Who o
 function setup(
   options: {
     announcedAt?: Date | undefined;
-    shared?: boolean;
+    unreadable?: boolean;
+    gone?: boolean;
     offered?: string[];
     postFails?: boolean;
     timeLeft?: number;
@@ -38,13 +39,18 @@ function setup(
       claim: async () => waiting.shift(),
       announced: async (channelId, at) =>
         void log.push(`announced ${channelId} at ${at.toISOString()}`),
+      turnOff: async (channelId) => {
+        log.push(`off ${channelId}`);
+        return true;
+      },
       offer: async (_channelId, messageId) => {
         if (offered.has(messageId)) return false;
         offered.add(messageId);
         return true;
       },
     },
-    shared: async () => options.shared === true,
+    mayRead: async () => options.unreadable !== true,
+    channelGone: () => options.gone === true,
     history: async (channelId, since) => {
       log.push(`read ${channelId} since ${since.toISOString()}`);
       return options.messages ?? [question(second), question(first)];
@@ -92,11 +98,17 @@ describe("sendFollowUps (NIC-1982)", () => {
 
   it.each([
     ["too little time is left", { timeLeft: CHANNEL_BUDGET_MS - 1 }, 0],
-    ["the channel is shared with another workspace", { shared: true }, 1],
+    ["the channel may not be read", { unreadable: true }, 1],
   ])("reads and posts nothing when %s", async (_why, options, checked) => {
     const { deps, log } = setup(options);
     expect(await sendFollowUps(deps)).toEqual({ checked, offered: 0, failed: 0 });
     expect(log).toEqual([]);
+  });
+
+  it("turns follow-ups off in a channel the bot can't post in (NIC-1996)", async () => {
+    const { deps, log } = setup({ announcedAt: undefined, postFails: true, gone: true });
+    expect(await sendFollowUps(deps)).toEqual({ checked: 1, offered: 0, failed: 0 });
+    expect(log).toEqual([`post C1 - ${FOLLOWUPS_ANNOUNCEMENT}`, "off C1"]);
   });
 
   it("counts a failed post, and doesn't make that offer again", async () => {

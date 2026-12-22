@@ -288,6 +288,7 @@ const HOLDS: readonly RunHold[] = [
   "prompt_injection",
   "approve_disabled",
   "full_review_required",
+  "human_approval_required",
 ];
 
 /**

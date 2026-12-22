@@ -97,6 +97,27 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 100
+        },
+        "human_approval": {
+          "description": "PRs that LGTMoose never approves itself. When either key matches, a clean review posts COMMENT with the pending label, a neutral check, and says that a person needs to approve. The check doesn't hold the merge: the branch's required approvals do. Unset: off.",
+          "type": "object",
+          "properties": {
+            "paths": {
+              "description": "Globs, from the repository's root (infra/**, not /infra/**). A PR that changes a file matching one needs a person's approval. Every file the PR changes counts, also ones the review skips, such as lockfiles; a renamed file matches on its old or new path.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "over_lines": {
+              "description": "A PR that changes more lines than this needs a person's approval: additions plus deletions over the whole PR, as GitHub counts them, lockfiles and generated files included.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -277,7 +298,7 @@
       "properties": {
         "pending": {
           "default": "Ready for Review",
-          "description": "Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, it flagged a prompt-injection attempt, or it's a large PR (review.full_before_approval_lines) whose head no full review has read.",
+          "description": "Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, it flagged a prompt-injection attempt, it's a large PR (review.full_before_approval_lines) whose head no full review has read, or it needs a person's approval (gate.human_approval).",
           "type": "string",
           "minLength": 1
         },
@@ -289,7 +310,7 @@
         },
         "approved": {
           "default": "Approved",
-          "description": "Set when no blocking or should-fix finding is open, also with gate.approve: false. On a large PR (review.full_before_approval_lines) whose head no full review has read, the pending label is set instead, with gate.approve: false too.",
+          "description": "Set when no blocking or should-fix finding is open, also with gate.approve: false. On a large PR (review.full_before_approval_lines) whose head no full review has read, or one that needs a person's approval (gate.human_approval), the pending label is set instead, with gate.approve: false too.",
           "type": "string",
           "minLength": 1
         }
