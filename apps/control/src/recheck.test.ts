@@ -225,6 +225,12 @@ describe("namesRelatedFile", () => {
     expect(namesRelatedFile("See src/db.ts: line 2", ["src/db.ts"])).toBe(true);
   });
 
+  it("matches a related file's path written with a leading ./", () => {
+    expect(namesRelatedFile("Fixed in ./src/db.ts.", ["src/db.ts"])).toBe(true);
+    expect(namesRelatedFile("Fixed in `./src/db.ts`.", ["src/db.ts"])).toBe(true);
+    expect(namesRelatedFile("./src/db.ts: line 2 checks it.", ["src/db.ts"])).toBe(true);
+  });
+
   it("doesn't match a file name alone, or a path inside a longer one", () => {
     // Another directory's index.ts isn't this one.
     expect(namesRelatedFile("src/web/index.ts guards it.", ["src/api/index.ts"])).toBe(false);
@@ -234,6 +240,12 @@ describe("namesRelatedFile", () => {
     expect(namesRelatedFile("lib/src/db.ts checks it.", ["src/db.ts"])).toBe(false);
     expect(namesRelatedFile("src/db.tsx checks it.", ["src/db.ts"])).toBe(false);
     expect(namesRelatedFile("src/db.ts.bak checks it.", ["src/db.ts"])).toBe(false);
+    // A ./ only counts at the start of the path, not after another path or name.
+    expect(namesRelatedFile("../src/db.ts checks it.", ["src/db.ts"])).toBe(false);
+    expect(namesRelatedFile("lib/./src/db.ts checks it.", ["src/db.ts"])).toBe(false);
+    expect(namesRelatedFile("a./src/db.ts checks it.", ["src/db.ts"])).toBe(false);
+    expect(namesRelatedFile(".//src/db.ts checks it.", ["src/db.ts"])).toBe(false);
+    expect(namesRelatedFile("././src/db.ts checks it.", ["src/db.ts"])).toBe(false);
   });
 });
 

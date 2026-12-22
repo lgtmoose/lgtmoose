@@ -1629,11 +1629,13 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&
 /**
  * Whether a verdict's reason names one of `related` by its full repository path, standing on
  * its own: not inside a longer path or name (`src/web/index.ts` doesn't name `src/index.ts`, and
- * `mydb.ts` doesn't name `db.ts`). A trailing full stop or colon may follow it.
+ * `mydb.ts` doesn't name `db.ts`). It may be written with a leading `./` (`./src/db.ts`), but
+ * not after another path (`lib/./src/db.ts`, `../src/db.ts`). A trailing full stop or colon may
+ * follow it.
  */
 export function namesRelatedFile(reason: string, related: readonly string[]): boolean {
   return related.some((path) =>
-    new RegExp(`(?<![\\w./-])${escapeRegExp(path)}(?![\\w/-]|\\.[\\w/])`).test(reason),
+    new RegExp(`(?<![\\w./-])(?:\\./)?${escapeRegExp(path)}(?![\\w/-]|\\.[\\w/])`).test(reason),
   );
 }
 
