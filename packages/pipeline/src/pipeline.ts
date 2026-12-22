@@ -130,6 +130,7 @@ import {
 import type { PullComment, PullReader, PullRequest, PullTarget } from "./pull.js";
 import { reviewerMisses, type OtherReviewerFinding, type ReviewerMiss } from "./other-reviewers.js";
 import { relatedCodeByBatch } from "./related-code.js";
+import { detectSecrets, maskUrlPasswords, SECRETS_CATEGORY } from "./secrets.js";
 
 /** Everything a dry run touches outside its own process. Tests pass fakes. */
 export interface ReviewDeps {
@@ -2338,6 +2339,12 @@ export async function finishReview(
     ...(options.ourAppId === undefined ? {} : { ourAppId: options.ourAppId }),
   });
   inline.push(...injection.findings);
+  // The credential detector, also plain code: a blocking finding on each added line with one.
+  inline.push(
+    ...detectSecrets(prepared.files, {
+      allow: (config as Partial<RepoConfig>).secrets?.allow ?? [],
+    }),
+  );
 
   const statuses = batchFileStatuses(prepared, batches);
 
@@ -2347,7 +2354,10 @@ export async function finishReview(
   const partsOf = async (finding: Finding) => {
     const file = byPath.get(finding.path);
     const newBlob = file?.newBlob ?? outside.blobs.get(finding.path);
-    const lines = await readLines(finding.side === "LEFT" ? file?.oldBlob : newBlob);
+    const read = await readLines(finding.side === "LEFT" ? file?.oldBlob : newBlob);
+    // A fingerprint is a one-way hash, but a short password could be guessed from one, so a
+    // password in a URL never goes into a `secrets` finding's.
+    const lines = finding.rule_category === SECRETS_CATEGORY ? read.map(maskUrlPasswords) : read;
     const start = finding.start_line ?? finding.line;
     return fingerprintParts({
       ruleCategory: finding.rule_category,

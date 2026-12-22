@@ -5,7 +5,7 @@ Security architecture for LGTMoose: untrusted code stays inside sandbox tasks wh
 LGTMoose reads untrusted text (pull requests, comments, code) with a model, and holds credentials that can write to GitHub. It rests on one rule: the model only reads and returns JSON; plain code holds every credential and makes every decision.
 
 - **[SECURITY.md](https://github.com/lgtmoose/lgtmoose/blob/main/SECURITY.md)** is the security policy: how to report a vulnerability, what's in scope, and the threat model. The threat model lists each threat with the control that handles it and the tests that prove it, and the risks that remain.
-- **[Architecture: security controls](architecture.md#security-controls)** summarises the controls, including the prompt-injection detector.
+- **[Architecture: security controls](architecture.md#security-controls)** summarises the controls, including the prompt-injection and credential detectors.
 - **[Learning](learning.md)** has the write policy for learnings, the main way an attacker could try to steer future reviews.
 - **[Commands](commands.md)** says who may run each command, and who may clear a blocking finding.
 - **[Verify runs](verify.md)** are the one opt-in that runs pull request code, with test credentials only (below).
@@ -30,6 +30,38 @@ With a personal provider (`credentials: "personal"`, or the deprecated `personal
 - **Whose request spends the author's plan.** Any review of the PR runs on its author's token: the review, the recheck and the ticket checks, whoever started it (a push, or a maintainer's `@lgtmoose review` or `full review`), since it's the review of the author's own PR. A reply judgement or an `@lgtmoose explain` that someone other than the author asked for runs on the provider chain, so another person's question never spends the author's plan.
 - **What remains.** A personal sandbox task role can decrypt any handoff whose context names a run, batch, person and provider: a task that could fetch another batch's handoff could open it. Each task gets only its own batch's URLs, and the model in it can't make network requests. AWS account administrators can read any secret directly, or grant themselves the key, as for every credential.
 - **Under docker compose** there's no KMS: the runner seals each handoff with a fresh AES-256-GCM key and gives the container that key, which `docker inspect` shows. Whoever can use the Docker socket already holds the host and its secrets directory, so this adds nothing they couldn't read.
+
+## Committed credentials
+
+Plain code, with no model, scans every line a pull request adds for credentials in well-known formats. Each line with one gets a blocking finding in the protected `secrets` category, at most 10 a run. The finding names the kind of credential and never repeats the value. GitHub still shows the line itself beside the comment, as it does for any inline comment.
+
+If the credential is real, revoke or rotate it. Deleting the line isn't enough, since git history keeps it.
+
+**What it flags**
+
+- A PEM private key: its `BEGIN ... PRIVATE KEY` line, when the key's own text is on that line or the next few.
+- GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), GitLab personal access tokens (`glpat-`), Slack tokens (`xox*-`), Anthropic and OpenAI API keys, live Stripe secret and restricted keys (`sk_live_`, `rk_live_`) and npm tokens (`npm_`), each only in its issuer's own shape.
+- AWS access key IDs (`AKIA`, `ASIA`).
+- A password in a URL (`scheme://user:password@host`).
+
+**What it leaves out**
+
+- Placeholders: AWS's documented example keys, repeated characters, plain sequences, `<...>`, `${...}`, `$NAME`, `{name}`, and words such as `password` or `changeme`.
+- URL passwords on `example.com` and other reserved names, and plain ones (`postgres`, `devpass123`, or the same as the user) on localhost or a bare service name such as `db`.
+- `password = "..."` and other assignments, JWTs, PGP keys, Google API keys, and Stripe publishable and test-mode keys. The format alone can't tell a real one from a public or test value, so they're left to the reviewer.
+- Text past the first 10,000 characters of a line, and binary files.
+
+It doesn't check whether a credential still works, and it reads the pull request's added lines, not git history. Files the review skips, such as lockfiles and generated code, are scanned too.
+
+It's on by default. List files that hold made-up credentials on purpose under `secrets.allow` in `.lgtmoose.yaml`, read from the base branch:
+
+```yaml
+secrets:
+  allow:
+    - test/fixtures/**
+```
+
+The rules for protected findings apply: only someone with write access other than the author can resolve or decline one, and no learning can quiet it. Once its line is gone, it keeps holding approval until the next review's check confirms the fix (see [Architecture](architecture.md)).
 
 ## Verify runs
 

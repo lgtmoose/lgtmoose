@@ -1554,6 +1554,45 @@ describe("prepareReview and finishReview with earlier runs", () => {
     expect(quiet.decision.event).toBe("APPROVE");
   });
 
+  // NIC-1984: the values are joined from parts, so this file holds no credential.
+  it("blocks on a credential on an added line, and never repeats it", async () => {
+    const password = ["Vq8", "zR2m", "Lw9"].join("");
+    const other = ["Kd4", "nT7p", "Xs3"].join("");
+    const withPassword = (value: string) =>
+      `${TOTAL}const db = "postgres://app:${value}@db.corp.net/app";\n`;
+    headSha = await commit({ "src/total.ts": withPassword(password) }, "credential");
+    const { repo, prepare } = await setUp();
+    const prepared = await prepare({});
+    const outcomes = [{ index: 0, findings: [], transcriptKeys: [] }];
+    const report = await finishReview(repo, prepared, outcomes, headSha);
+    expect(report.inline).toMatchObject([
+      { rule_category: "secrets", severity: "blocking", path: "src/total.ts", line: 8 },
+    ]);
+    expect(report.decision.event).toBe("REQUEST_CHANGES");
+    expect(report.summary).toContain("commits a password in a URL");
+    expect(JSON.stringify(report)).not.toContain(password);
+
+    // Raised again by the next run, it's the same finding.
+    const [posted] = report.posted;
+    if (posted === undefined) throw new Error("expected a posted finding");
+    const again = await finishReview(repo, prepared, outcomes, headSha, { earlier: [posted] });
+    expect(again.posted).toEqual([]);
+    expect(again.decision.counts.blocking).toBe(1);
+
+    // Its fingerprint says nothing about the password: another one there gives the same.
+    headSha = await commit({ "src/total.ts": withPassword(other) }, "another password");
+    const next = await setUp();
+    const changed = await finishReview(next.repo, await next.prepare({}), outcomes, headSha);
+    expect(changed.posted.map((entry) => entry.fingerprint)).toEqual([posted.fingerprint]);
+
+    const allowed = {
+      ...prepared,
+      config: { ...prepared.config, secrets: { allow: ["src/total.ts"] } },
+    };
+    const quiet = await finishReview(repo, allowed, outcomes, headSha);
+    expect(quiet.inline).toEqual([]);
+  });
+
   it("says in the summary when a resolved thread still counts", async () => {
     const { repo, prepare } = await setUp();
     const prepared = await prepare({});

@@ -117,6 +117,23 @@
       },
       "additionalProperties": false
     },
+    "secrets": {
+      "description": "The credential detector. Never put a secret here.",
+      "default": {},
+      "type": "object",
+      "properties": {
+        "allow": {
+          "default": [],
+          "description": "Globs whose added lines the credential detector doesn't scan, such as test fixtures and docs with made-up keys. Keep them narrow.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "review": {
       "description": "When reviews run: on every push, or only when a label, a command or a trusted agent says the PR is ready.",
       "default": {},
