@@ -1,5 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type {
   Label,
@@ -247,6 +247,46 @@ describe("runTurn", () => {
       ["linear__get_issue", "sentry__get_issue"],
     ]);
     expect(requests[0]!.tools).toEqual(requests[1]!.tools);
+  });
+
+  it("leaves out and logs a tool the model API would refuse, and answers with the rest (NIC-2063)", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { model, requests } = scripted([say("done")]);
+    const refused = [
+      descriptor("acme__orders.list"),
+      descriptor(`acme__${"x".repeat(123)}`),
+      ...["anyOf", "oneOf", "allOf"].map((key) =>
+        descriptor(`acme__${key}`, { type: "object", [key]: [{ required: ["id"] }] }),
+      ),
+    ];
+    const nested = { type: "object", properties: { id: { anyOf: [{ type: "string" }] } } };
+    const fits = [descriptor(`acme__${"x".repeat(122)}`), descriptor("linear__get_issue", nested)];
+    const { gw } = gateway(undefined, [...refused, ...fits]);
+
+    const outcome = await runTurn(turn({ model, gateway: gw }));
+
+    expect(outcome.status).toEqual({ kind: "done" });
+    expect(requests[0]!.tools.map((t) => t.name)).toEqual(fits.map((t) => t.name));
+    const logged = error.mock.calls.map(([, detail]) => (detail as { tool: string }).tool);
+    expect(logged).toEqual(refused.map((t) => t.name));
+    error.mockRestore();
+  });
+
+  it("leaves no half emoji where it cuts a large result (NIC-2064)", async () => {
+    for (const maxToolResultChars of [100, 101]) {
+      const { model, requests } = scripted([callTools(["a", "linear__get_issue", {}]), say("ok")]);
+      const { gw } = gateway(() => ({
+        ok: true,
+        fields: [{ path: "/a", value: "🎉".repeat(200), label: workspace }],
+      }));
+
+      await runTurn(turn({ model, gateway: gw, maxToolResultChars }));
+
+      const block = (requests[1]!.messages.at(-1)!.content as Anthropic.ToolResultBlockParam[])[0]!;
+      const content = typeof block.content === "string" ? block.content : "";
+      expect(content).toContain("[cut: the result was");
+      expect(content.isWellFormed()).toBe(true);
+    }
   });
 
   it("runs parallel calls and returns every result, errors included, in one message", async () => {
