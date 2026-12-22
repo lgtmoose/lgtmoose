@@ -280,6 +280,14 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
     const day = REQUEST_BODY_RETENTION_MS;
     expect(await pruneRoutineRequests(pool, { now: new Date(at(40).getTime() + day) })).toBe(1);
     expect(await kept()).toEqual(["second", "third"]);
+    // A new secret drops the bodies the old one sent (NIC-1981).
+    expect(await take(60, "from the old secret")).toBe(true);
+    await store.setWebhook("slack", "T-other", id, sealed, true);
+    expect(await kept()).toContain("from the old secret");
+    await store.setWebhook("slack", workspaceId, id, sealed, true);
+    expect(await kept()).toEqual([]);
+    expect(await take(70, "from the new one")).toBe(true);
+    expect((await store.claimDue(at(70), 10, () => nextRunAt))[0]?.requestId).toBeDefined();
     // Turning it off ends the reading at once, and deleting the routine deletes the rows.
     await store.setWebhook("slack", workspaceId, id, sealed);
     expect(await store.requestBody(id, "run-2")).toBeUndefined();

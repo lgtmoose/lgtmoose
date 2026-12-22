@@ -281,9 +281,10 @@ describe("routine webhooks at the endpoint (NIC-1973)", () => {
     const handle = createChatHandler({
       ...all,
       env: { ...env, COWORKER_GRANT_KEY_SECRET_ARN: grantArn },
-      makePool: () =>
-        ({
+      makePool: () => {
+        const client = {
           on: () => undefined,
+          release: () => undefined,
           query: async (text: string, params: unknown[] = []) => {
             if (state.down) throw new Error("no database in this test");
             state.params.push(...params);
@@ -297,7 +298,9 @@ describe("routine webhooks at the endpoint (NIC-1973)", () => {
             }
             return { rows: [], rowCount: 1 };
           },
-        }) as unknown as pg.Pool,
+        };
+        return { ...client, connect: async () => client } as unknown as pg.Pool;
+      },
     });
     const say = async (text: string) => {
       const form = { command: "/coworker", text, user_id: "U0ADMIN", team_id: "T1" };
