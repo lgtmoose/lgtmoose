@@ -70,6 +70,18 @@ export interface PersonRecord {
     readonly channelId: string | null;
     readonly threadId: string | null;
   }[];
+  /** The routines they created as an admin (NIC-1943), with the prompt they wrote for each. */
+  readonly routines: readonly {
+    readonly id: number;
+    readonly channelId: string;
+    readonly schedule: string;
+    readonly timeZone: string;
+    readonly prompt: string;
+    readonly createdAt: string;
+    readonly nextRunAt: string;
+    readonly pausedAt: string | null;
+    readonly pausedReason: string | null;
+  }[];
 }
 
 /** What `/coworker forget` changed (NIC-1698). */
@@ -87,6 +99,8 @@ export interface ForgetResult {
    * it was held, the tool and how it ended (NIC-1902).
    */
   readonly pendingActionsDeleted: number;
+  /** The routines they created, deleted here (NIC-1972), so they no longer run for anyone. */
+  readonly routinesDeleted: number;
 }
 
 export interface PersonData {
@@ -97,8 +111,8 @@ export interface PersonData {
   collect(userId: string, email: string | undefined): Promise<PersonRecord>;
   /**
    * Deletes what `collect` finds, in one transaction: their people-list entry, their tool calls,
-   * their privacy notice row, their sign-ins to custom sources and their held writes, and blanks
-   * the user id on their spend rows. Channel switches, the pause and writes turned off, which
+   * their privacy notice row, their sign-ins to custom sources, their held writes and the routines
+   * they created, and blanks the user id on their spend rows. Channel switches, the pause and writes turned off, which
    * record an admin's action, stay, and so does a tombstone of each held write, with no personal
    * data.
    */
@@ -139,74 +153,92 @@ export function createPersonData(pool: pg.Pool): PersonData {
     async collect(userId, email) {
       const person = await personRow(pool, email);
       const ids = await personIds(pool, userId, person?.id);
-      const [calls, spend, channels, pause, notice, signIns, actions] = await Promise.all([
-        pool.query<{
-          at: Date;
-          tool: string;
-          arg_names: string[];
-          outcome: string;
-          result_bytes: number | null;
-        }>(
-          `select at, tool, arg_names, outcome, result_bytes from coworker_tool_audit
+      const [calls, spend, channels, pause, notice, signIns, actions, routines] = await Promise.all(
+        [
+          pool.query<{
+            at: Date;
+            tool: string;
+            arg_names: string[];
+            outcome: string;
+            result_bytes: number | null;
+          }>(
+            `select at, tool, arg_names, outcome, result_bytes from coworker_tool_audit
            where person_id = any($1::text[]) order by at, id`,
-          [ids],
-        ),
-        pool.query<{
-          period: string;
-          channel_id: string;
-          reserved_usd: number;
-          cost_usd: number | null;
-          created_at: Date;
-        }>(
-          `select period, channel_id, reserved_usd, cost_usd, created_at from coworker_spend
+            [ids],
+          ),
+          pool.query<{
+            period: string;
+            channel_id: string;
+            reserved_usd: number;
+            cost_usd: number | null;
+            created_at: Date;
+          }>(
+            `select period, channel_id, reserved_usd, cost_usd, created_at from coworker_spend
            where user_id = $1 order by created_at, id`,
-          [userId],
-        ),
-        pool.query<{ channel_id: string; enabled_at: Date }>(
-          `select channel_id, enabled_at from coworker_channel_states
+            [userId],
+          ),
+          pool.query<{ channel_id: string; enabled_at: Date }>(
+            `select channel_id, enabled_at from coworker_channel_states
            where enabled_by = $1 and enabled_at is not null order by channel_id`,
-          [userId],
-        ),
-        // The kill switch's `all` row and the writes-off switch's `writes` and `writes:<source>` rows.
-        pool.query<{ scope: string; paused_at: Date }>(
-          "select scope, paused_at from coworker_pauses where paused_by = $1 order by scope",
-          [userId],
-        ),
-        pool.query<{ claimed_at: Date }>(
-          "select claimed_at from coworker_privacy_notices where user_id = $1",
-          [userId],
-        ),
-        pool.query<{ source: string; updated_at: Date }>(
-          `select source, updated_at from coworker_source_grants
+            [userId],
+          ),
+          // The kill switch's `all` row and the writes-off switch's `writes` and `writes:<source>` rows.
+          pool.query<{ scope: string; paused_at: Date }>(
+            "select scope, paused_at from coworker_pauses where paused_by = $1 order by scope",
+            [userId],
+          ),
+          pool.query<{ claimed_at: Date }>(
+            "select claimed_at from coworker_privacy_notices where user_id = $1",
+            [userId],
+          ),
+          pool.query<{ source: string; updated_at: Date }>(
+            `select source, updated_at from coworker_source_grants
            where person_id::text = any($1::text[]) or slack_user_id = $2
            order by source, person_id`,
-          [ids, userId],
-        ),
-        pool.query<{
-          id: string;
-          tool: string;
-          args: unknown;
-          state: string;
-          approvers: string[];
-          revision: number;
-          created_at: Date;
-          expires_at: Date;
-          decided_by: string | null;
-          decided_at: Date | null;
-          claimed_at: Date | null;
-          finished_at: Date | null;
-          failure: string | null;
-          channel_id: string | null;
-          thread_id: string | null;
-        }>(
-          `select id, tool, args, state, approvers, revision, created_at, expires_at, decided_by,
+            [ids, userId],
+          ),
+          pool.query<{
+            id: string;
+            tool: string;
+            args: unknown;
+            state: string;
+            approvers: string[];
+            revision: number;
+            created_at: Date;
+            expires_at: Date;
+            decided_by: string | null;
+            decided_at: Date | null;
+            claimed_at: Date | null;
+            finished_at: Date | null;
+            failure: string | null;
+            channel_id: string | null;
+            thread_id: string | null;
+          }>(
+            `select id, tool, args, state, approvers, revision, created_at, expires_at, decided_by,
              decided_at, claimed_at, finished_at, failure, channel_id, thread_id
            from coworker_pending_actions
            where ${PENDING_ACTIONS_OF}
            order by created_at, id`,
-          [ids, userId],
-        ),
-      ]);
+            [ids, userId],
+          ),
+          pool.query<{
+            id: string;
+            channel_id: string;
+            schedule: string;
+            time_zone: string;
+            prompt: string;
+            created_at: Date;
+            next_run_at: Date;
+            paused_at: Date | null;
+            paused_reason: string | null;
+          }>(
+            `select id, channel_id, schedule, time_zone, prompt, created_at, next_run_at, paused_at,
+             paused_reason
+           from coworker_routines where platform = 'slack' and created_by = $1 order by id`,
+            [userId],
+          ),
+        ],
+      );
       const paused = pause.rows.find((row) => row.scope === "all");
       const writesOff = pause.rows.flatMap((row): PersonRecord["writesOff"] => {
         if (row.scope === "writes") return [{ source: null, offAt: row.paused_at.toISOString() }];
@@ -264,6 +296,17 @@ export function createPersonData(pool: pg.Pool): PersonData {
           channelId: row.channel_id,
           threadId: row.thread_id,
         })),
+        routines: routines.rows.map((row) => ({
+          id: Number(row.id),
+          channelId: row.channel_id,
+          schedule: row.schedule,
+          timeZone: row.time_zone,
+          prompt: row.prompt,
+          createdAt: row.created_at.toISOString(),
+          nextRunAt: row.next_run_at.toISOString(),
+          pausedAt: row.paused_at?.toISOString() ?? null,
+          pausedReason: row.paused_reason,
+        })),
       };
     },
 
@@ -306,6 +349,10 @@ export function createPersonData(pool: pg.Pool): PersonData {
              from gone`,
           [ids, userId],
         );
+        const routines = await client.query(
+          "delete from coworker_routines where platform = 'slack' and created_by = $1",
+          [userId],
+        );
         const removed =
           person === undefined
             ? undefined
@@ -318,6 +365,7 @@ export function createPersonData(pool: pg.Pool): PersonData {
           privacyNoticeDeleted: notice.rowCount === 1,
           sourceSignInsDeleted: signIns.rowCount ?? 0,
           pendingActionsDeleted: actions.rowCount ?? 0,
+          routinesDeleted: routines.rowCount ?? 0,
         };
       } catch (error) {
         await client.query("rollback").catch(() => undefined);

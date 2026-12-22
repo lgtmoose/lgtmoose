@@ -14,8 +14,10 @@ export interface SlackHandlerDeps {
    */
   readonly enqueue: (job: TurnJob, eventId: string) => Promise<void>;
   /**
-   * Deletes what the coworker keeps for a Slack account that was deactivated: its sign-ins to
-   * custom sources (NIC-1504, NIC-1871), each revoked at its source where it can be (NIC-1919).
+   * Ends what a deactivated Slack account set up: deletes its sign-ins to custom sources
+   * (NIC-1504, NIC-1871), each revoked at its source where it can be (NIC-1919), pauses the
+   * routines it created (NIC-1969), and expires the writes it asked for that are still held
+   * (NIC-1970).
    * It must return within Slack's three seconds, and do nothing more when called again for the
    * same account.
    */
@@ -57,7 +59,7 @@ export interface SlackResponse {
  * The Slack Events API endpoint (NIC-1418): verify, then enqueue or answer, then acknowledge. A
  * request that fails verification gets 401 and nothing else happens. A retry of an event is
  * enqueued again; the queue drops it by its event id. An account Slack says was deactivated has
- * its sign-ins deleted (`deactivated`). Opening the app's Home tab publishes the opener's App Home
+ * its sign-ins deleted, its routines paused and its held writes expired (`deactivated`). Opening the app's Home tab publishes the opener's App Home
  * (`homeOpened`); a failure there is only logged, and the event acknowledged. If `enqueue` or `deactivated` fails, the error is thrown:
  * the caller answers with a server error, and Slack retries the event.
  */

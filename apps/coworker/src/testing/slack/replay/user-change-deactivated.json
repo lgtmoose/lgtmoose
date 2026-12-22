@@ -1,5 +1,5 @@
 {
-  "description": "A user_change that marks an account deleted deletes the sign-ins that account connected, and queues nothing. Any other account change does nothing.",
+  "description": "A user_change that marks an account deleted deletes the sign-ins that account connected, pauses the routines it created, expires the writes it asked for that are still held, and queues nothing. Any other account change does nothing.",
   "steps": [
     {
       "note": "deactivated",
@@ -57,6 +57,14 @@
           {
             "table": "coworker_source_grants",
             "params": ["U0LEAVER"]
+          },
+          {
+            "table": "coworker_routines",
+            "params": ["slack", "U0LEAVER", "its creator's account was deactivated"]
+          },
+          {
+            "table": "coworker_pending_actions",
+            "params": ["U0LEAVER", "<now>"]
           }
         ]
       }

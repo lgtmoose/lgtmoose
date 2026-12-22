@@ -21,7 +21,8 @@ Each file is one case:
     - `wakes`: how many times it woke a worker.
     - `slack`: the Slack methods called, in order, with params they must have sent. A param given
       as an object is compared with the JSON text sent.
-    - `database`: the statements run outside the turn queue, by table and params.
+    - `database`: the statements run outside the turn queue, by table and params. A param that is
+      the replay's clock is given as `"<now>"`.
     - `exports`: how many messages went to the export queue.
 
 Whatever `expect` leaves out must not happen. Any request to somewhere other than the fake Slack

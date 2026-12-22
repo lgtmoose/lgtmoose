@@ -3667,6 +3667,19 @@ describe("the verify workflow (NIC-1357)", () => {
       Next: "SetupLooked?",
       Catch: [{ ErrorEquals: ["States.ALL"], Next: "SetupLooked?", ResultPath: null }],
     });
+    // A task the last look didn't see is gone; one that hadn't stopped ran out of polls. Only a
+    // stopped one has a carrier exit code to read (NIC-1872).
+    expect(states["SetupLooked?"]).toEqual({
+      Type: "Choice",
+      Choices: [
+        { Variable: "$.setupLook.Tasks[0]", IsPresent: false, Next: "SetupGone" },
+        {
+          Not: { Variable: "$.setupLook.Tasks[0].LastStatus", StringEquals: "STOPPED" },
+          Next: "SetupTimedOut",
+        },
+      ],
+      Default: "ReadCarrier",
+    });
     // Only a stopped task's carrier exit code 0 goes on to the run; each other end has a reason.
     expect(states.ReadCarrier?.Parameters).toEqual({
       "containers.$": "$.setupLook.Tasks[0].Containers[?(@.Name == 'carrier')]",

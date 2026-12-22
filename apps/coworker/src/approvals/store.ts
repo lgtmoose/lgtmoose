@@ -198,6 +198,28 @@ export function fromRow(row: ActionRow): PendingAction {
   };
 }
 
+/**
+ * Expires every write this Slack account asked for that is still `pending` and not yet expired, as
+ * when Slack says it was deactivated (NIC-1970), and returns how many. Each gets `expires_at` = `now`,
+ * so a click on its card at `now` or later reads it as expired (`createActionDecisions`) and nothing
+ * approves it. A write already decided, already expired or asked by another account is unchanged,
+ * so a second call for the same account changes nothing.
+ */
+export async function expireSlackUserActions(
+  pool: pg.Pool,
+  slackUserId: string,
+  now: Date,
+): Promise<number> {
+  if (slackUserId === "") return 0;
+  if (Number.isNaN(now.getTime())) throw new RangeError("now must be a date");
+  const result = await pool.query(
+    `update coworker_pending_actions set expires_at = $2
+     where platform = 'slack' and user_id = $1 and state = 'pending' and expires_at > $2`,
+    [slackUserId, now],
+  );
+  return result.rowCount ?? 0;
+}
+
 /** The longest retention `prunePendingActions` takes: 100 years, as the audit log's. */
 export const MAX_ACTION_RETENTION_DAYS = 36_500;
 

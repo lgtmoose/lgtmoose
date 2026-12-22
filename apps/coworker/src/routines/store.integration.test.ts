@@ -6,6 +6,7 @@ import { runMigrations } from "../queue/index.js";
 import { dropTestDatabase } from "../testing/database.js";
 import {
   createRoutineStore,
+  CREATOR_DEACTIVATED_REASON,
   CREATOR_REFUSED_REASON,
   MAX_ROUTINES,
   NO_MORE_RUNS_REASON,
@@ -123,6 +124,30 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
     });
     const claimed = await store.claimDue(new Date("2020-02-03T09:00:30.000Z"), 10, () => dueAt);
     expect(claimed.map((row) => row.id)).not.toContain(added.id);
+  });
+
+  it("pauses every routine a deactivated account created, and no one else's (NIC-1969)", async () => {
+    const store = createRoutineStore(pool);
+    const add = async (workspaceId: string, createdBy: string) => {
+      const added = await store.add({ ...routine, workspaceId, createdBy });
+      if (!added.ok) throw new Error("not added");
+      return added.id;
+    };
+    const first = await add("T-leaver", "U-leaver");
+    const elsewhere = await add("T-leaver-2", "U-leaver");
+    const already = await add("T-leaver", "U-leaver");
+    await store.pause(already, CREATOR_REFUSED_REASON);
+    const other = await add("T-leaver", "U-stays");
+    const pause = () => store.pauseCreatedBy("slack", "U-leaver", CREATOR_DEACTIVATED_REASON);
+    expect(await pause()).toBe(2);
+    const reason = async (workspaceId: string, id: number) =>
+      (await store.get("slack", workspaceId, id))?.pausedReason;
+    expect(await reason("T-leaver", first)).toBe(CREATOR_DEACTIVATED_REASON);
+    expect(await reason("T-leaver-2", elsewhere)).toBe(CREATOR_DEACTIVATED_REASON);
+    expect(await reason("T-leaver", already)).toBe(CREATOR_REFUSED_REASON);
+    expect(await store.get("slack", "T-leaver", other)).toMatchObject({ pausedAt: undefined });
+    // Slack may send the event again: nothing is left to pause.
+    expect(await pause()).toBe(0);
   });
 
   it("holds at most MAX_ROUTINES routines in a workspace", async () => {

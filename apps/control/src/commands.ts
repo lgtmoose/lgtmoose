@@ -364,14 +364,27 @@ export function handleHint(slug: string): string {
   return `Commands here use \`@${slug}\`, not \`@${DOCS_HANDLE}\`. For example, \`@${slug} review\`; \`@${slug} help\` lists them all.`;
 }
 
+/** A tag `learningProposal` reads at the start of a `learn:` text. */
+export type LearnTag = "path" | "org" | "kind" | "category";
+
+/**
+ * The reply to a `learn:` that repeats a tag: one learning has one path, kind and category.
+ */
+export function repeatedTagReply(tag: LearnTag): string {
+  const send = tag === "org" ? "Send `[org]` once" : `Send one learning per ${tag}`;
+  return `Not learned: the \`[${tag}]\` tag is repeated, and a learning takes each tag at most once. ${send}.`;
+}
+
 /**
  * A `learn:` text as a proposal. By default a repo-wide `convention`. Leading tags narrow or
  * widen it, each at most once: `[path <glob>]`, `[org]`, `[kind <kind>]` and
- * `[category <name>]`. Unknown tags are left in the text. The policy (`proposeLearning`)
+ * `[category <name>]`. A tag read twice is `{ repeatedTag }`, refused rather than keeping the
+ * last one (NIC-1818). Unknown tags are left in the text. The policy (`proposeLearning`)
  * validates the result and decides whether it's active; who proposed it comes from GitHub.
  */
-export function learningProposal(text: string): LearningProposal {
+export function learningProposal(text: string): LearningProposal | { repeatedTag: LearnTag } {
   let rest = text.trim();
+  const seen = new Set<LearnTag>();
   let kind: LearningKind = "convention";
   let category: string | undefined;
   let scope: LearningProposal["scope"] = { level: "repo" };
@@ -396,6 +409,9 @@ export function learningProposal(text: string): LearningProposal {
     } else {
       break;
     }
+    const tagName = key as LearnTag;
+    if (seen.has(tagName)) return { repeatedTag: tagName };
+    seen.add(tagName);
     rest = rest.slice(whole.length);
   }
   return { kind, text: rest, ...(category === undefined ? {} : { category }), scope };
