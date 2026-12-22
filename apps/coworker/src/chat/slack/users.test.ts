@@ -71,7 +71,10 @@ function slack(pages: unknown[][] = [], options: { public?: boolean; orgShared?:
 }
 
 /** A Slack with a channel of `size` members, which refuses `users.info` after `infos` calls. */
-function large(size: number, options: { infos?: number; list?: (page: number) => unknown } = {}) {
+function large(
+  size: number,
+  options: { infos?: number; list?: (page: number) => unknown; now?: () => number } = {},
+) {
   const log: string[] = [];
   const user = (index: number, extra: Record<string, unknown> = {}) => ({
     id: `W${index}`,
@@ -101,11 +104,13 @@ function large(size: number, options: { infos?: number; list?: (page: number) =>
       response_metadata: { next_cursor: from + 200 < size ? String(page + 1) : "" },
     };
   }) as SlackCall;
-  const members = slackMembers(call, createSlackUsers(call, { maxAgeMs: 60_000 }), {
-    botUserId: "UBOT",
+  const users = createSlackUsers(call, {
+    maxAgeMs: 60_000,
+    ...(options.now === undefined ? {} : { now: options.now }),
   });
+  const members = slackMembers(call, users, { botUserId: "UBOT" });
   const count = (method: string) => log.filter((entry) => entry === method).length;
-  return { read: () => members(workspace, "C1"), count, user };
+  return { read: () => members(workspace, "C1"), users, count, user };
 }
 
 describe("a large channel (NIC-2062)", () => {
@@ -117,6 +122,21 @@ describe("a large channel (NIC-2062)", () => {
     await read();
     expect(count("users.list")).toBe(2);
     expect(count("users.info")).toBe(0);
+  });
+
+  it("shares one listing between turns, and reads the asker from it once their own read expires", async () => {
+    let clock = 0;
+    const { read, users, count } = large(300, { infos: 1, now: () => clock });
+    await users.get("W0");
+    clock = 3000;
+    await Promise.all([read(), read()]);
+    clock = 61_000;
+    await expect(read()).resolves.toHaveLength(300);
+    expect(count("users.list")).toBe(2);
+    expect(count("users.info")).toBe(1);
+    clock = 63_000;
+    await read();
+    expect(count("users.list")).toBe(4);
   });
 
   it("reads a smaller channel's members one at a time", async () => {
@@ -136,7 +156,9 @@ describe("a large channel (NIC-2062)", () => {
     const { read, user } = large(60, {
       list: () => ({
         ok: true,
-        members: Array.from({ length: 60 }, (_, index) => user(index, extras[index])),
+        members: Array.from({ length: 60 }, (_, index) =>
+          index === 3 ? { id: "W3", deleted: true } : user(index, extras[index]),
+        ),
       }),
     });
     const kinds = (await read()).slice(0, 5).map((member) => [member.account.userId, member.kind]);

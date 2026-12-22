@@ -33,8 +33,8 @@ export interface SlackUsers {
 
 export interface SlackDirectory extends SlackUsers {
   /**
-   * Reads many users at once, so `get` then answers from memory. A user it doesn't find, or all of
-   * them when it fails, is left for `get` to ask Slack about.
+   * Reads the workspace's accounts in bulk when `userIds` are many, so `get` then answers from
+   * memory. A user the list doesn't hold is left for `get` to ask Slack about.
    */
   prefetch(userIds: readonly string[]): Promise<void>;
 }
@@ -43,7 +43,7 @@ export interface SlackDirectory extends SlackUsers {
 export const MAX_SINGLE_READS = 50;
 /** Users in one page of `users.list`. Slack takes fewer than 1000 and advises 200. */
 const LIST_PAGE = 500;
-/** The most `users.list` pages one prefetch reads. Slack allows about 20 a minute. */
+/** The most `users.list` pages one listing reads. Slack allows about 20 a minute. */
 export const MAX_LIST_PAGES = 10;
 
 /**
@@ -52,8 +52,8 @@ export const MAX_LIST_PAGES = 10;
  * one request.
  *
  * Slack limits `users.info` to about 100 calls a minute, so a large channel's members are read with
- * `prefetch` first (NIC-2062). It pages `users.list` until it has found them all, and keeps those
- * the list describes in full, for `maxAgeMs` too.
+ * `prefetch` first (NIC-2062). It pages `users.list` and keeps every account the list describes in
+ * full for `maxAgeMs` too, so every turn and channel shares one listing.
  */
 export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): SlackDirectory {
   const now = options.now ?? Date.now;
@@ -61,37 +61,28 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
     string,
     { readonly at: number; readonly user: Promise<SlackUser | undefined> }
   >();
+  /** The last finished listing, and the one being read. */
+  let listed: (Listing & { readonly at: number }) | undefined;
+  let listing: Promise<void> | undefined;
+  const isFresh = (at: number) => now() - at < options.maxAgeMs;
+  const list = async () => {
+    const at = now();
+    listed = { at, ...(await listUsers(call)) };
+  };
   const fresh = (userId: string) => {
     const entry = kept.get(userId);
-    return entry !== undefined && now() - entry.at < options.maxAgeMs ? entry.user : undefined;
+    if (entry !== undefined && isFresh(entry.at)) return entry.user;
+    const user = listed !== undefined && isFresh(listed.at) ? listed.users.get(userId) : undefined;
+    return user === undefined ? undefined : Promise.resolve(user);
   };
   return {
     async prefetch(userIds) {
-      const wanted = new Set(userIds.filter((userId) => fresh(userId) === undefined));
-      if (wanted.size <= MAX_SINGLE_READS) return;
-      let cursor: string | undefined;
-      for (let page = 0; page < MAX_LIST_PAGES && wanted.size > 0; page += 1) {
-        const at = now();
-        let answer: { members?: unknown; response_metadata?: { next_cursor?: unknown } };
-        try {
-          answer = await call("users.list", {
-            limit: LIST_PAGE,
-            ...(cursor === undefined ? {} : { cursor }),
-          });
-        } catch {
-          return;
-        }
-        if (!Array.isArray(answer.members)) return;
-        for (const json of answer.members as readonly SlackUserJson[]) {
-          // One the list doesn't fully describe is left for `users.info`.
-          if (typeof json.id !== "string" || typeof json.is_email_confirmed !== "boolean") continue;
-          if (!wanted.delete(json.id)) continue;
-          kept.set(json.id, { at, user: Promise.resolve(toSlackUser(json, json.id)) });
-        }
-        const next = answer.response_metadata?.next_cursor;
-        if (typeof next !== "string" || next === "") return;
-        cursor = next;
-      }
+      if (userIds.length <= MAX_SINGLE_READS) return;
+      if (listed?.complete === true && isFresh(listed.at)) return;
+      listing ??= list().finally(() => {
+        listing = undefined;
+      });
+      await listing;
     },
 
     get(userId) {
@@ -106,6 +97,41 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
       return user;
     },
   };
+}
+
+interface Listing {
+  readonly users: ReadonlyMap<string, SlackUser>;
+  /** False when a page failed: what was read is used, and the next prefetch lists again. */
+  readonly complete: boolean;
+}
+
+/** The accounts `users.list` describes in full, up to `MAX_LIST_PAGES`. It never throws. */
+async function listUsers(call: SlackCall): Promise<Listing> {
+  const users = new Map<string, SlackUser>();
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+    let answer: { members?: unknown; response_metadata?: { next_cursor?: unknown } };
+    try {
+      answer = await call("users.list", {
+        limit: LIST_PAGE,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+    } catch {
+      return { users, complete: false };
+    }
+    if (!Array.isArray(answer.members)) return { users, complete: false };
+    for (const json of answer.members as readonly SlackUserJson[]) {
+      // One the list doesn't describe in full is left for `users.info`. A deactivated account may
+      // come with little more than its id, and nothing more is needed.
+      if (typeof json.id !== "string") continue;
+      if (typeof json.is_email_confirmed !== "boolean" && json.deleted !== true) continue;
+      users.set(json.id, toSlackUser(json, json.id));
+    }
+    const next = answer.response_metadata?.next_cursor;
+    if (typeof next !== "string" || next === "") break;
+    cursor = next;
+  }
+  return { users, complete: true };
 }
 
 async function lookUp(call: SlackCall, userId: string): Promise<SlackUser | undefined> {
