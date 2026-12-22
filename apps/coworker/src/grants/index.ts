@@ -1,6 +1,7 @@
 export { createSourceClientStore, type SourceClientStore } from "./clients.js";
 export {
   beginSignIn,
+  clientSecretExpired,
   finishSignIn,
   hasLapsed,
   needsRefresh,
@@ -11,6 +12,7 @@ export {
   REVOKE_TIMEOUT_MS,
   revokeGrant,
   SourceAuthError,
+  SourceClientError,
   type SourceClient,
 } from "./oauth.js";
 export { grantKeyFrom, MIN_GRANT_SECRET_CHARS } from "./key.js";
