@@ -90,6 +90,13 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
          now() + interval '1 hour', 'C1', '100.0')`,
       [run, person.id, userId, [person.id]],
     );
+    // A routine they created (NIC-1943).
+    await pool.query(
+      `insert into coworker_routines (platform, workspace_id, channel_id, created_by, schedule,
+         time_zone, prompt, next_run_at)
+       values ('slack', 'T1', 'C1', $1, 'weekdays at 09:00', 'Europe/London', $2, now())`,
+      [userId, `What changed for ${userId}?`],
+    );
     return person;
   }
 
@@ -137,6 +144,19 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
         threadId: "100.0",
       },
     ]);
+    expect(before.routines).toEqual([
+      {
+        id: expect.any(Number),
+        channelId: "C1",
+        schedule: "weekdays at 09:00",
+        timeZone: "Europe/London",
+        prompt: "What changed for U0ANA?",
+        createdAt: expect.any(String),
+        nextRunAt: expect.any(String),
+        pausedAt: null,
+        pausedReason: null,
+      },
+    ]);
 
     // Without an email, the people-list entry isn't found, but the rest is.
     const noEmail = await data.collect("U0ANA", undefined);
@@ -150,6 +170,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       privacyNoticeDeleted: true,
       sourceSignInsDeleted: 2,
       pendingActionsDeleted: 1,
+      routinesDeleted: 1,
     });
     const after = await data.collect("U0ANA", "ana@example.com");
     expect(after).toEqual({
@@ -163,6 +184,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       privacyNotice: null,
       sourceSignIns: [],
       pendingActions: [],
+      routines: [],
     });
     // The cost stays in the totals, with no user id.
     const spend = await pool.query("select user_id, cost_usd from coworker_spend order by id");
@@ -178,6 +200,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     expect(ben.privacyNotice).not.toBeNull();
     expect(ben.sourceSignIns).toHaveLength(2);
     expect(ben.pendingActions).toHaveLength(1);
+    expect(ben.routines).toHaveLength(1);
 
     // A second forget finds nothing to change.
     await expect(data.forget("U0ANA", "ana@example.com")).resolves.toEqual({
@@ -187,6 +210,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
       privacyNoticeDeleted: false,
       sourceSignInsDeleted: 0,
       pendingActionsDeleted: 0,
+      routinesDeleted: 0,
     });
   });
 
@@ -333,6 +357,7 @@ describe.skipIf(adminUrl === undefined)("a person's data on Postgres (NIC-1698)"
     expect(record.privacyNotice).not.toBeNull();
     expect(record.sourceSignIns).toHaveLength(2);
     expect(record.pendingActions).toHaveLength(1);
+    expect(record.routines).toHaveLength(1);
     // Nor is a tombstone left for the write it didn't delete.
     expect((await pool.query<{ n: number }>(tombstones)).rows[0]!.n).toBe(tombstonesBefore);
   });
