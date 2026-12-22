@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CoworkerConfig, DeployConfig } from "@lgtmoose/config";
 import {
+  Annotations,
   CfnOutput,
   CfnResource,
   CustomResource,
@@ -285,10 +286,12 @@ export class CoworkerStack extends Stack {
       "HTTPS to chat, tools and AWS",
     );
     // That rule is why a source on another port could never be read here (NIC-2057). Checked in the
-    // stack, not the config: under Docker Compose nothing limits the port.
-    for (const { name, url } of props.config.sources) {
-      if (new URL(url).port !== "") {
-        throw new Error(
+    // stack, not the config: under Docker Compose nothing limits the port. An annotation stops
+    // `cdk deploy` but not `cdk destroy`; the redeploys a destroy makes first skip it.
+    if (!props.purge && !props.allowDatabaseDeletion) {
+      for (const { name, url } of props.config.sources) {
+        if (new URL(url).port === "") continue;
+        Annotations.of(this).addError(
           `coworker.sources: "${name}" must use port 443, the only port the coworker can reach on AWS: ${url}`,
         );
       }

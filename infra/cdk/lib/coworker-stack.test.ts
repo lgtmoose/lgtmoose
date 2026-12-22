@@ -1,4 +1,4 @@
-import { Match, Template } from "aws-cdk-lib/assertions";
+import { Annotations, Match, Template } from "aws-cdk-lib/assertions";
 import { STACK_NAMES, parseDeployConfig } from "@lgtmoose/config";
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildApp, type LgtmooseStacks } from "./app.js";
@@ -48,12 +48,15 @@ describe("the coworker stack", () => {
   });
 
   it("refuses a source on a port the worker's security group doesn't open (NIC-2057)", () => {
-    const withUrl = (url: string) => () =>
-      build({ enabled: true, model: MODEL, sources: [{ name: "linear", url }] });
-    expect(withUrl("https://mcp.example.com:8443/mcp")).toThrow(
-      'coworker.sources: "linear" must use port 443',
+    const errors = (url: string) => {
+      const sources = [{ name: "linear", url }];
+      const stack = build({ enabled: true, model: MODEL, sources }).coworker!;
+      return Annotations.fromStack(stack).findError("*", Match.anyValue());
+    };
+    expect(errors("https://mcp.example.com:443/mcp")).toEqual([]);
+    expect(JSON.stringify(errors("https://mcp.example.com:8443/mcp"))).toContain(
+      "must use port 443",
     );
-    expect(withUrl("https://mcp.example.com:443/mcp")).not.toThrow();
   }, 60_000);
 
   it("changes none of the reviewer's stacks when it's on", () => {
