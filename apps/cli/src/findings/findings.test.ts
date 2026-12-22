@@ -299,6 +299,21 @@ describe("lgtmoose findings --gate (NIC-1244)", () => {
     expect(plain.stderr).toBe("");
   });
 
+  it("exits 1 and says so when only a person's approval is missing (NIC-1983)", async () => {
+    const waiting = {
+      ...LIVE,
+      decision: "comment",
+      blocking: 0,
+      shouldFix: 0,
+      holds: ["human_approval_required"],
+    };
+    const result = await gate({ findings: [], decision: waiting, headSha: HEAD });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe(
+      "Gate 1: no finding holds it at abc1234, but a person needs to approve it (gate.human_approval).\n",
+    );
+  });
+
   it("goes with a listing only", async () => {
     const { deps: d } = deps();
     const result = await run(["findings", "ack", ID, "fixed", "--gate"], {

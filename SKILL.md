@@ -31,7 +31,7 @@ Exit codes with `--gate`:
 
 - `0`: Latest decision at the PR's current head commit approves merge.
 - `2`: Open `blocking` or `should_fix` findings still hold merge.
-- `1`: Missing decision, stale decision from an earlier commit, incomplete review with no blocking/should-fix findings, or shadow mode.
+- `1`: Missing decision, stale decision from an earlier commit, incomplete review with no blocking/should-fix findings, a pull request that only waits for a person's approval (`gate.human_approval`), or shadow mode.
 
 ### 2. Mark findings fixed or decline them
 

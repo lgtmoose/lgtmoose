@@ -69,10 +69,15 @@ export type RunOutcome = "approve" | "request_changes" | "comment";
 
 /**
  * What kept a decision from approving, apart from findings (`decide`'s holds): the run didn't
- * review everything, something in the PR may have tried to steer the review, or approving is off.
+ * review everything, something in the PR may have tried to steer the review, approving is off, or
+ * the PR waits for a full review or a person's approval.
  */
 export type RunHold =
-  "incomplete" | "prompt_injection" | "approve_disabled" | "full_review_required";
+  | "incomplete"
+  | "prompt_injection"
+  | "approve_disabled"
+  | "full_review_required"
+  | "human_approval_required";
 
 /**
  * A pull request's latest decision: the newest succeeded run that recorded one, as the findings
@@ -193,6 +198,8 @@ const HOLD_MEANING: Record<Exclude<RunHold, "approve_disabled">, string> = {
     "A person must look: something in this pull request may have tried to steer the review (possible prompt injection), so it won't approve.",
   full_review_required:
     "Approval waits for a full review: a large pull request is approved only after a full review of its head. LGTMoose queues one automatically unless reviews are paused; if none starts, ask for a `full review`.",
+  human_approval_required:
+    "Approval waits for a person: this pull request changes paths, or more lines, that the repository wants a person to approve (gate.human_approval). Nothing needs fixing, and another review won't approve it: ask a person to review it.",
 };
 
 /**
@@ -218,6 +225,7 @@ function decisionMeaning(decision: RunDecision): string[] {
   if (holds.includes("incomplete")) lines.push(HOLD_MEANING.incomplete);
   if (holds.includes("prompt_injection")) lines.push(HOLD_MEANING.prompt_injection);
   if (holds.includes("full_review_required")) lines.push(HOLD_MEANING.full_review_required);
+  if (holds.includes("human_approval_required")) lines.push(HOLD_MEANING.human_approval_required);
   if (decision.decision === "request_changes") lines.push(requested);
   else if (decision.decision === "comment" && shouldFix > 0) {
     lines.push(

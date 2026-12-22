@@ -16,7 +16,11 @@ export type DecisionOutcome = "approve" | "request_changes" | "comment" | "skipp
 
 /** What keeps a review from approving, apart from open findings. */
 export type HoldReason =
-  "incomplete" | "prompt_injection" | "approve_disabled" | "full_review_required";
+  | "incomplete"
+  | "prompt_injection"
+  | "approve_disabled"
+  | "full_review_required"
+  | "human_approval_required";
 
 /**
  * A finding still open on the PR. Only the severity matters here; findings from other
@@ -42,6 +46,11 @@ export interface DecisionContext {
    * of approving, until a full review of the head decides. Left out: false.
    */
   fullReviewRequired?: boolean;
+  /**
+   * The PR matches `gate.human_approval` (NIC-1983): a clean result comments instead of
+   * approving, and a person approves. Left out: false.
+   */
+  humanApprovalRequired?: boolean;
 }
 
 export interface FindingCounts {
@@ -129,6 +138,14 @@ function forGate(
  * check. It's listed only then: it changes nothing that findings or another hold already keep
  * from approving.
  *
+ * `humanApprovalRequired` (NIC-1983): a clean result that would approve posts COMMENT with the
+ * pending label instead, holding `human_approval_required`. Its check is neutral, not
+ * `action_required`: a person's approval starts no run, so a required check would stay blocked
+ * after it. The branch's required approvals hold the merge. It wins over `gate.approve: false`
+ * and is listed as `full_review_required` is, only when it's what keeps the run from approving.
+ * When both apply, `full_review_required` alone is listed and keeps its `action_required`: the
+ * full review comes first, and its decision then holds for a person.
+ *
  * `gate.check_run: optional` turns failing and held checks into neutral ones; `off` posts no
  * check run. `gate.nit_cap` limits how many nits are posted; it doesn't affect the decision.
  */
@@ -174,6 +191,12 @@ export function decide(
     return result("comment", "COMMENT", labels.pending, "action_required", [
       ...holds,
       "full_review_required",
+    ]);
+  }
+  if (context.humanApprovalRequired === true) {
+    return result("comment", "COMMENT", labels.pending, "neutral", [
+      ...holds,
+      "human_approval_required",
     ]);
   }
   const event = gate.approve ? "APPROVE" : "COMMENT";

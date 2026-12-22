@@ -168,6 +168,9 @@ Optional, at the repository's root. It's read from the PR's base branch, never f
 | `gate.check_run` | `"required"` or `"optional"` or `"off"` | `"required"` | The LGTMoose check run, in progress while a review runs. required: it fails on open blocking findings. optional: failing and held results are posted as neutral. off: no check run. |
 | `gate.approve` | boolean | `true` | false: a clean review posts COMMENT instead of APPROVE. |
 | `gate.nit_cap` | integer, 0 to 100 | `10` | Most nits posted in one review. The rest are counted in the summary. |
+| `gate.human_approval` | object |  | PRs that LGTMoose never approves itself. When either key matches, a clean review posts COMMENT with the pending label, a neutral check, and says that a person needs to approve. The check doesn't hold the merge: the branch's required approvals do. Unset: off. |
+| `gate.human_approval.paths` | list of string |  | Globs, from the repository's root (infra/**, not /infra/**). A PR that changes a file matching one needs a person's approval. Every file the PR changes counts, also ones the review skips, such as lockfiles; a renamed file matches on its old or new path. |
+| `gate.human_approval.over_lines` | integer, 1 to 1000000 |  | A PR that changes more lines than this needs a person's approval: additions plus deletions over the whole PR, as GitHub counts them, lockfiles and generated files included. |
 | `injection` | object | `{}` | The prompt-injection detector. |
 | `injection.allow` | list of string | `[]` | Globs whose added lines the prompt-injection detector doesn't scan, such as its own tests. Keep them narrow. |
 | `review` | object | `{}` | When reviews run: on every push, or only when a label, a command or a trusted agent says the PR is ready. |
@@ -188,9 +191,9 @@ Optional, at the repository's root. It's read from the PR's base branch, never f
 | `checks[].instruction` (required) | string |  | The question the check asks about the whole pull request, such as whether a migration has a rollback. |
 | `checks[].mode` (required) | `"off"` or `"warning"` or `"error"` |  | off: don't run it. warning: a failure is a should-fix. error: a failure blocks the merge. Inconclusive is never a pass. |
 | `labels` | object | `{}` | The three status labels LGTMoose keeps on a PR: pending, changes and approved. |
-| `labels.pending` | string | `"Ready for Review"` | Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, it flagged a prompt-injection attempt, or it's a large PR (review.full_before_approval_lines) whose head no full review has read. |
+| `labels.pending` | string | `"Ready for Review"` | Set when no blocking finding is open but the review doesn't approve: should-fix findings are open, it was incomplete, it flagged a prompt-injection attempt, it's a large PR (review.full_before_approval_lines) whose head no full review has read, or it needs a person's approval (gate.human_approval). |
 | `labels.changes` | string | `"Requires Changes"` | Set when blocking findings are open: the review requests changes. |
-| `labels.approved` | string | `"Approved"` | Set when no blocking or should-fix finding is open, also with gate.approve: false. On a large PR (review.full_before_approval_lines) whose head no full review has read, the pending label is set instead, with gate.approve: false too. |
+| `labels.approved` | string | `"Approved"` | Set when no blocking or should-fix finding is open, also with gate.approve: false. On a large PR (review.full_before_approval_lines) whose head no full review has read, or one that needs a person's approval (gate.human_approval), the pending label is set instead, with gate.approve: false too. |
 | `verify_plan` | object | `{}` | A suggested verification plan in the summary. |
 | `verify_plan.enabled` | boolean | `false` | true: the summary has a How to verify section, three to eight scenarios with steps and the expected result, each marked as covered by an existing test or manual. Made once per head commit on the fast tier. Advice only: it never changes the decision. |
 | `walkthrough` | object | `{}` | A walkthrough of the pull request in a full review's summary. |

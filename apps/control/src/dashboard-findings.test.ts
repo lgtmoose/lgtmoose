@@ -434,6 +434,23 @@ describe("a PR's decision and runs with a token (NIC-1145)", () => {
     });
   });
 
+  it("gives a decision that waits for a person's approval, with its hold (NIC-1983)", async () => {
+    const id = await decidedRun(
+      "arn:p:1",
+      "c".repeat(40),
+      { outcome: "comment", blocking: 0 },
+      NOW,
+    );
+    await db
+      .update(reviewRuns)
+      .set({ decisionHolds: ["human_approval_required"] })
+      .where(eq(reviewRuns.id, id));
+    const reply = await get("/api/findings", READER, { repo: "acme/api", pr: "232" });
+    expect(JSON.parse(reply.body)).toMatchObject({
+      decision: { runId: id, holds: ["human_approval_required"] },
+    });
+  });
+
   it("gives the PR's head on GitHub now, read with the person's token (NIC-1244)", async () => {
     await decidedRun("arn:h:1", "c".repeat(40), { outcome: "approve", blocking: 0 }, NOW);
     const ask = async () =>
