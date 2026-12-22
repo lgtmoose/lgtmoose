@@ -147,15 +147,15 @@ const SEPARATOR = "__";
  *   result is readable by the asker alone (`askerOnly`), so nothing the model read could reach a
  *   write the asker couldn't read. Once labels per team land (NIC-1426), the gateway must decide
  *   each field the write carries.
- * - a repeated call in one run gets the action already held, whatever its state: one denied or
- *   expired is answered as held all the same.
+ * - a repeated call in one run gets the action already held, whatever its state, and hears
+ *   what became of one that no longer waits.
  */
 export function createGateway(config: GatewayConfig): ToolGateway {
   const now = config.now ?? (() => new Date());
   const sources = new Map(config.sources.map((source) => [source.name, source]));
   const excluded = new Set(config.excluded);
-  /** The held writes whose cards this gateway has sent. */
-  const announced = new Set<string>();
+  /** Whether each held write's card was sent, by action id. A card that failed is forgotten. */
+  const cards = new Map<string, Promise<boolean>>();
 
   async function runFor(token: RunToken): Promise<RunRecord | undefined> {
     const run = await config.runs.get(token.runId);
@@ -280,7 +280,7 @@ export function createGateway(config: GatewayConfig): ToolGateway {
           audit,
           refuse,
           log,
-          announced,
+          cards,
         );
       }
 
@@ -319,7 +319,7 @@ async function holdWrite(
     message: string,
   ) => Promise<ToolResult>,
   log: (message: string, detail: Readonly<Record<string, unknown>>) => void,
-  announcedIds: Set<string>,
+  cards: Map<string, Promise<boolean>>,
 ): Promise<ToolResult> {
   const label: Label = {
     source,
@@ -386,37 +386,30 @@ async function holdWrite(
   } catch (error) {
     log("coworker: couldn't audit a held write", { tool, actionId, ...errorKind(error) });
   }
-  let announced = true;
   const { announce } = writes;
   const expired = Date.parse(held.action.expiresAt) <= createdAt.getTime();
   const state = held.action.state === "pending" && expired ? "expired" : held.action.state;
-  const send = announce !== undefined && state === "pending" && !announcedIds.has(actionId);
-  if (send) {
-    // Before it is sent, so a repeat of the call meanwhile sends no second card.
-    announcedIds.add(actionId);
-    try {
-      await announce(held.action);
-    } catch (error) {
-      announced = false;
-      announcedIds.delete(actionId);
-      log("coworker: couldn't send a held write's approval card", {
-        tool,
-        actionId,
-        ...errorKind(error),
-      });
-    }
+  // Equal calls share one card, and each hears whether it was sent.
+  let card = cards.get(actionId);
+  if (card === undefined && announce !== undefined && state === "pending") {
+    card = announce(held.action).then(
+      () => true,
+      (error: unknown) => {
+        cards.delete(actionId);
+        const detail = { tool, actionId, ...errorKind(error) };
+        log("coworker: couldn't send a held write's approval card", detail);
+        return false;
+      },
+    );
+    cards.set(actionId, card);
   }
   let message: string;
   if (state !== "pending") {
     message = `Nothing new was sent: this turn already held the write ${tool} as action ${actionId}, and ${STANDINGS[state]}. Calling it again changes nothing.`;
-  } else if (!announced) {
-    message = `Nothing was sent: the write ${tool} is held as action ${actionId}, but its approval card couldn't be sent to the asker now. It can't be approved until a card reaches them. The same call with the same arguments tries to send it again.`;
-  } else if (send || held.created) {
-    message = `Nothing was sent: the write ${tool} is held as action ${actionId}, and waits for the asker's approval.`;
+  } else if ((await card) === false) {
+    message = `Nothing was sent: the write ${tool} is held as action ${actionId}, but its approval card couldn't be sent to the asker now. Unless an earlier card reached them, it can't be approved yet. The same call with the same arguments tries to send it again.`;
   } else {
-    // A repeat: whether its card reached the asker is the first call's answer, so this one doesn't
-    // claim it.
-    message = `Nothing was sent: the write ${tool} is already held as action ${actionId}. There is no need to call it again.`;
+    message = `Nothing was sent: the write ${tool} is held as action ${actionId}, and waits for the asker's approval.`;
   }
   return { ok: false, error: { code: "held-for-approval", message, actionId } };
 }

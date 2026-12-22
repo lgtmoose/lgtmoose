@@ -257,7 +257,7 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
     const first = await gateway.call(token, call);
     const again = await gateway.call(token, call);
     expect(first).toMatchObject({ ok: false, error: { code: "held-for-approval" } });
-    // The repeat names the same action, and says it was already held (NIC-1895).
+    // The repeat names the same action (NIC-1895).
     const actionId = first.ok === false && "actionId" in first.error ? first.error.actionId : "";
     expect(actionId).not.toBe("");
     expect(again).toMatchObject({
@@ -265,7 +265,6 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
       error: {
         code: "held-for-approval",
         actionId,
-        message: expect.stringContaining("already held"),
       },
     });
     expect(sent).toEqual([]);

@@ -82,8 +82,6 @@ function memoryStore(fails = false) {
 }
 
 interface Options {
-  /** Runs before each audit entry is kept. */
-  readonly audit?: () => Promise<void>;
   readonly runs?: RunToken[];
   readonly writes?: "none" | Partial<WriteHold>;
   readonly storeFails?: boolean;
@@ -127,12 +125,7 @@ function setup(options: Options = {}) {
   const gateway = createGateway({
     sources: [linear],
     runs: { get: async (runId) => runs.get(runId) },
-    audit: {
-      record: async (entry) => {
-        await options.audit?.();
-        audit.push(entry);
-      },
-    },
+    audit: { record: async (entry) => void audit.push(entry) },
     excluded: [],
     now: () => NOW,
     log: (message, detail) => logs.push({ message, detail }),
@@ -354,28 +347,27 @@ describe("holding a write at the gateway (NIC-1890)", () => {
     });
     expect(announced.map((action) => action.id)).toEqual(["action-1", "action-2"]);
     expect(announced[0]).toEqual(store.held[0]);
-    for (const result of [first, other]) {
+    for (const result of [first, again, other]) {
       expect(result.ok === false && result.error.message).toContain(
         "waits for the asker's approval",
       );
     }
-    expect(again.ok === false && again.error.message).toContain("already held as action action-1");
-    expect(again.ok === false && again.error.message).not.toContain("waits");
   });
 
   it("sends one card when a response makes the same call twice at once (NIC-2070)", async () => {
-    const announced: string[] = [];
-    let audits = 0;
-    const { gateway } = setup({
-      writes: { announce: async (action) => void announced.push(action.id) },
-      // The call that stored the action is the last to be audited.
-      audit: async () => {
-        audits += 1;
-        if (audits === 1) await new Promise((resolve) => setTimeout(resolve, 20));
-      },
-    });
-    await Promise.all([gateway.call(token, saveIssue), gateway.call(token, saveIssue)]);
-    expect(announced).toEqual(["action-1"]);
+    for (const fails of [false, true]) {
+      const announce = vi.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        if (fails) throw new Error("channel_not_found");
+      });
+      const { gateway } = setup({ writes: { announce } });
+      const calls = [gateway.call(token, saveIssue), gateway.call(token, saveIssue)];
+      for (const result of await Promise.all(calls)) {
+        const said = fails ? "couldn't be sent" : "waits for the asker's approval";
+        expect(result.ok === false && result.error.message).toContain(said);
+      }
+      expect(announce).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("tells the model when the card can't be sent, keeps the action, and logs no values", async () => {
