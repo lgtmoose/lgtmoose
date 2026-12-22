@@ -4,6 +4,7 @@
  * returns JSON (the reviewer's findings, the verifier's verdicts); plain code does the rest.
  */
 export {
+  directoryConventionsFor,
   readConventionFiles,
   readConventionFilesAt,
   readDirectoryConventionsAt,

@@ -652,6 +652,7 @@ function runKind(
 
 const depth = z.enum(["full", "mechanical", "move"]);
 const reviewedFile = z.object({ path: z.string(), blobSha: z.string(), depth });
+const conventionFile = z.looseObject({ path: z.string(), text: z.string() });
 
 /**
  * The parts of a version 2 manifest that incremental reviews added or changed shape, checked
@@ -676,6 +677,16 @@ const manifestSchema = z.object({
     ),
     files: z.array(z.looseObject({ path: z.string() })),
     plan: z.looseObject({ files: z.array(z.unknown()), skipped: z.array(z.unknown()) }),
+    repoRules: z
+      .looseObject({
+        conventions: z.array(conventionFile),
+        directoryConventions: z.array(conventionFile),
+        // Only repository packs: the prompt trusts every other source.
+        rulePacks: z.array(
+          z.looseObject({ id: z.string(), source: z.literal("repo"), text: z.string() }),
+        ),
+      })
+      .optional(),
   }),
   activeContributors: z
     .array(

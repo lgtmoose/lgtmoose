@@ -97,9 +97,11 @@ import {
   readConventionFilesAt,
   readDirectoryConventionsAt,
   verifyPlanAnswerSchema,
+  type ConventionFile,
   type GeneratedChange,
   type PromptLearning,
   type PullRequestComment,
+  type RulePack,
 } from "@lgtmoose/roles";
 import { screenPlannedScenarios, type PlannedScenarios } from "@lgtmoose/verify-scenarios";
 import {
@@ -612,6 +614,19 @@ export type PrFile = Pick<FileDiff, "path" | "oldPath" | "status" | "submodule">
   newBlob?: string | undefined;
 };
 
+/** A repository's own rules as read at the PR's base, within their limits. Untrusted text. */
+export interface RepoRules {
+  /** The files every batch gets (`readConventionFilesAt`). */
+  conventions: ConventionFile[];
+  /**
+   * The directory files any batch got, and those above the carried findings' files, once each
+   * (`readDirectoryConventionsAt`). `directoryConventionsFor` picks the ones for a file.
+   */
+  directoryConventions: ConventionFile[];
+  /** Its own rule packs (`./rules/*.md`), without the built-in and private ones. */
+  rulePacks: RulePack[];
+}
+
 /**
  * Everything the review knows once the PR is cloned and planned, before any model runs. It's
  * plain JSON, so the workflow can write it to S3 in the prepare step and read it back in the
@@ -642,6 +657,11 @@ export interface PreparedReview {
   conventionFilesCopies?: string[];
   /** Rule-pack entries or rules left out, and why (see `selectRulePacks`). */
   rulePackProblems?: string[];
+  /**
+   * The repository's own rules the reviewer had, for the verifier step, which has no checkout
+   * (NIC-2073). Undefined in runs prepared before it was added: not known, rather than none.
+   */
+  repoRules?: RepoRules;
   /** One entry per planned batch, in order. */
   jobs: BatchJob[];
   /**
@@ -1472,6 +1492,16 @@ export async function prepareReview(
   // even when another batch got it.
   const omitted = new Set(conventions.omitted);
   const copies = new Set(conventions.copies);
+  const directoryConventions = new Map<string, ConventionFile>();
+  const keepDirectoryFiles = (read: readonly ConventionFile[]) => {
+    for (const file of read) {
+      // The total limit can cut a file shorter in one batch than in another: keep the longest.
+      const kept = directoryConventions.get(file.path);
+      if (kept === undefined || kept.text.length < file.text.length) {
+        directoryConventions.set(file.path, file);
+      }
+    }
+  };
   // One batch at a time: retrieval may call an embeddings provider.
   for (const batch of plan.batches) {
     const paths = batch.files.map((planned) => planned.file.path);
@@ -1498,6 +1528,7 @@ export async function prepareReview(
     );
     for (const path of directory.omitted) omitted.add(path);
     for (const path of directory.copies) copies.add(path);
+    keepDirectoryFiles(directory.files);
     const learnings = await batchLearnings(deps, reviewBatch);
     const { system, shared, prompt } = buildReviewerParts({
       ...context,
@@ -1519,6 +1550,18 @@ export async function prepareReview(
       ...(learningIds.length === 0 ? {} : { learningIds }),
       ...(mustRead.length === 0 ? {} : { mustRead }),
     });
+  }
+  // Carried findings are on files no batch reviews here, and the verifier checks them too.
+  const underReview = new Set(plan.files.map((entry) => entry.file.path));
+  for (const entry of carried) {
+    const paths = entry.findings
+      .map((finding) => finding.path)
+      .filter((path) => underReview.has(path));
+    const directory = await readDirectoryConventionsAt(repo, pr.baseSha, paths, {
+      globs: config.conventions,
+      root: conventions.files,
+    });
+    keepDirectoryFiles(directory.files);
   }
   // Every file the PR changes is skipped, and some are generated (NIC-1768): one batch with no
   // files searches for the code that uses those, which no batch would check otherwise. Its
@@ -1565,6 +1608,11 @@ export async function prepareReview(
     conventionFilesOmitted: [...omitted],
     conventionFilesCopies: [...copies],
     rulePackProblems: selected.problems,
+    repoRules: {
+      conventions: conventions.files,
+      directoryConventions: [...directoryConventions.values()],
+      rulePacks: rulePacks.filter((pack) => pack.source === "repo"),
+    },
     jobs,
     ...(reviewerSystem === undefined ? {} : { reviewerSystem }),
     ...(reviewerShared === undefined ? {} : { reviewerShared }),

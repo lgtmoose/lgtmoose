@@ -347,12 +347,38 @@ export async function readDirectoryConventionsAt(
       if (blob !== undefined) matches.push({ path, blob });
     }
   }
-  const sorter = conventionSorter(DIRECTORY_MAX_FILES, DIRECTORY_MAX_TOTAL_BYTES, (path, kept) => [
+  const sorter = directorySorter(root);
+  await readMatches(repo, matches, sorter, DIRECTORY_MAX_FILES, DEFAULT_MAX_BYTES);
+  return sorter.result();
+}
+
+/** The sorter for directory files: their limits, and what a file may be a copy of. */
+function directorySorter(root: readonly ConventionFile[]) {
+  return conventionSorter(DIRECTORY_MAX_FILES, DIRECTORY_MAX_TOTAL_BYTES, (path, kept) => [
     ...root,
     ...kept.filter((file) => isUnder(path, posix.dirname(file.path))),
   ]);
-  await readMatches(repo, matches, sorter, DIRECTORY_MAX_FILES, DEFAULT_MAX_BYTES);
-  return sorter.result();
+}
+
+/**
+ * Of directory convention files already read, those in the directories above `paths`: the same
+ * order, copies and limits as `readDirectoryConventionsAt`, for a step with no repository.
+ */
+export function directoryConventionsFor(
+  read: readonly ConventionFile[],
+  paths: readonly string[],
+  root: readonly ConventionFile[],
+): ConventionFile[] {
+  const byPath = new Map(read.map((file) => [file.path, file]));
+  const sorter = directorySorter(root);
+  for (const dir of directoriesAbove(paths)) {
+    for (const name of DIRECTORY_FILES) {
+      const file = byPath.get(`${dir}/${name}`);
+      if (file === undefined || !sorter.wantsMore()) continue;
+      sorter.add(file.path, file.text, file.truncated === true);
+    }
+  }
+  return sorter.result().files;
 }
 
 /** Whether a repository's `conventions` are the defaults, set or not. */

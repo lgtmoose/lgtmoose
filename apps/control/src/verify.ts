@@ -21,6 +21,7 @@ import {
   VERIFIER_TIER,
   buildVerifierPrompt,
   codeExcerpt,
+  directoryConventionsFor,
   hunkExcerpt,
   type CodeExcerpt,
   selectRulePacks,
@@ -359,6 +360,10 @@ export async function planVerification(
   const byPath = new Map(prepared.plan.files.map((planned) => [planned.file.path, planned.file]));
   const outside = await outsideDiffExcerpts(deps, manifest, findings);
   const selected = await selectRulePacks(prepared.config.rulepacks);
+  // This step has no checkout, so the repository's own rules are the ones prepare read at the
+  // PR's base. Undefined on a run prepared before they were stored.
+  const { repoRules } = prepared;
+  const rulePacks = [...selected.packs, ...(repoRules?.rulePacks ?? [])];
   const pr = {
     title: prepared.pr.title,
     body: prepared.pr.body,
@@ -386,8 +391,18 @@ export async function planVerification(
     const prompt = buildVerifierPrompt({
       pr,
       comments,
-      conventions: [],
-      rulePacks: selected.packs,
+      conventions: repoRules?.conventions,
+      ...(repoRules === undefined
+        ? {}
+        : {
+            directoryConventions: directoryConventionsFor(
+              repoRules.directoryConventions,
+              // The path is the model's, so only a file under review is looked up.
+              targets.map((target) => target.finding.path).filter((path) => byPath.has(path)),
+              repoRules.conventions,
+            ),
+          }),
+      rulePacks,
       files,
       targets: targets.map((target) => {
         const file = byPath.get(target.finding.path);

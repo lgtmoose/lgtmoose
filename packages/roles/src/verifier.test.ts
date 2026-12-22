@@ -66,6 +66,14 @@ describe("buildVerifierPrompt", () => {
     expect(buildVerifierPrompt(input)).toMatchSnapshot();
   });
 
+  it("says so when it doesn't know the convention files, not that there are none", () => {
+    const none = "The repository has no convention files.";
+    const unknown = buildVerifierPrompt({ ...input, conventions: undefined });
+    expect(unknown).toContain("The repository's convention files aren't in this prompt.");
+    expect(unknown).not.toContain(none);
+    expect(buildVerifierPrompt({ ...input, conventions: [] })).toContain(none);
+  });
+
   it("adds the directory conventions before the findings, and nothing when there are none", () => {
     const directoryConventions = [{ path: "src/AGENTS.md", text: "Totals are in cents.\n" }];
     const prompt = buildVerifierPrompt({ ...input, directoryConventions });
