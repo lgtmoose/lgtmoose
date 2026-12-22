@@ -1,6 +1,6 @@
 ---
 name: lgtmoose
-description: Inspect LGTMoose PR review findings, decisions, and verification plans, acknowledge or decline findings, and run local dry-run PR reviews from coding agents.
+description: Inspect LGTMoose PR review findings, decisions, and verification plans, acknowledge or decline findings, and review a local branch or a PR without posting, from coding agents.
 ---
 
 # LGTMoose coding-agent skill
@@ -59,23 +59,34 @@ Fetch the generated verification plan for the PR head (when `verify_plan` is ena
 pnpm lgtmoose plan owner/repo#123 --format md
 ```
 
-### 4. Run a local dry-run review before pushing
+### 4. Review your branch before opening a pull request
 
-Review a pull request locally without posting comments to GitHub:
+Commit first: only committed changes are reviewed, from the merge base with the base branch. No GitHub token is needed, only a Claude Code credential in the environment.
+
+```bash
+pnpm lgtmoose review --local --dir /path/to/checkout --json
+pnpm lgtmoose review --local --dir /path/to/checkout --base origin/main
+```
+
+`--dir` is the checkout to review; leave it out when the command runs in it (`pnpm lgtmoose` runs in the LGTMoose repository). `local.uncommittedFiles` in the JSON counts files whose changes weren't reviewed. The result is advice: it's never recorded and never counts for the pull request's gate.
+
+### 5. Dry-run a pull request's review
+
+Review an open pull request locally without posting comments to GitHub:
 
 ```bash
 pnpm lgtmoose review owner/repo#123 --dry-run
 pnpm lgtmoose review https://github.com/owner/repo/pull/123 --dry-run --json
 ```
 
-Useful flags:
+Useful flags, for both:
 
 - `--json`: Structured findings, decision, and summary JSON output.
 - `--model <name>`: Reviewer model passed to Claude Code (default: `sonnet`).
 - `--timeout <minutes>`: Per-batch timeout after setup (default: `15`).
 - `--transcripts <dir>`: Save run transcripts to a specific directory.
 
-Exit codes: `0` when complete, `2` when incomplete (a batch failed or changed code/lockfiles were skipped), `1` on errors.
+Exit codes, for both: `0` when the review is complete, whatever it found (read `decision` for that), `2` when incomplete (a batch failed or changed code/lockfiles were skipped), `1` on errors.
 
 ## PR comment commands
 

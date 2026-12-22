@@ -74,7 +74,7 @@ Look for a break in linking only when replies on threads of new, still-open find
 
 ## Trying a review locally
 
-`pnpm lgtmoose review owner/repo#123 --dry-run` reviews one PR on your machine and prints what LGTMoose would post, without posting anything. It needs a GitHub token (`GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`) and a Claude Code credential in the environment. Behind an HTTPS proxy, set `NODE_USE_ENV_PROXY=1`.
+`pnpm lgtmoose review owner/repo#123 --dry-run` reviews one PR on your machine and prints what LGTMoose would post, without posting anything. It needs a GitHub token (`GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`) and a Claude Code credential in the environment. Behind an HTTPS proxy, set `NODE_USE_ENV_PROXY=1`. With no pull request yet, [`--local`](commands.md#reviewing-a-branch-before-its-pull-request-lgtmoose-review---local) reviews the current branch.
 
 ## Logs
 

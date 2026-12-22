@@ -329,6 +329,36 @@ No decision, and a decision on an old commit, never give 0. The dashboard API re
 
 Because a failed command (no token, the dashboard unreachable or refusing) also exits 1, a loop that has to tell "not decided yet" from "failed" should read stderr: a gate result always starts with `Gate 0:`, `Gate 1:` or `Gate 2:`, and a failure never does.
 
+## Reviewing a branch before its pull request: `lgtmoose review --local`
+
+`lgtmoose review --local` runs the same review as `lgtmoose review <owner/repo#123> --dry-run`, on the commits of the branch you have checked out, before there's a pull request.
+
+```bash
+pnpm lgtmoose review --local --dir ~/code/shop
+pnpm lgtmoose review --local --dir ~/code/shop --base origin/release --json
+```
+
+- **What it reviews:** what the branch's commits change since its merge base with `--base`. Uncommitted changes aren't reviewed: the output says how many files have some (`local.uncommittedFiles` with `--json`). With no commits past the base, it exits 1.
+- **The base:** `--base` takes a branch or commit in the checkout, and implies `--local`. Left out, it's origin's default branch, else the first of `origin/main`, `origin/master`, `main` and `master` that exists. Nothing is fetched, so run `git fetch` first when the base may be behind. `.lgtmoose.yaml`, conventions and rule packs are read from the base's commit, as for a pull request, so changes to them on the branch don't apply yet.
+- **The checkout:** `--dir`, else the current directory. `pnpm lgtmoose` runs in the LGTMoose repository, so give `--dir` with it.
+- **What it needs:** a Claude Code credential in the environment, as the dry run does. It uses no GitHub token and reads nothing from GitHub.
+- **What it changes:** nothing. It reviews a temporary clone, never writes to GitHub, your files or your branches, and records nothing. The result never counts for a pull request, whose own review decides.
+
+The output and exit codes are the dry run's: 0 when the review is complete, whatever it found, 2 when it isn't, 1 on errors. With `--json`, `local` (the branch, base, merge base and uncommitted files) takes the place of `target`.
+
+What a pull request would give the review is handled like this:
+
+| From the pull request                                 | In a local review                                                                               |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Title and description                                 | A single commit's message. With several, the branch's name, and the newest 50 commits' subjects |
+| Author                                                | The newest commit's author name                                                                 |
+| Comments and earlier findings                         | None, so nothing is left out as already raised                                                  |
+| CI results                                            | None                                                                                            |
+| Size, for `gate.human_approval.over_lines`            | Counted by git from the merge base. A match holds approval, as on a pull request                |
+| Labels, draft state, tickets, learnings, named checks | Not read, as in the dry run                                                                     |
+
+A shallow clone needs the merge base: when it's missing, run `git fetch --unshallow` first. In a partial clone (`git clone --filter`), git may download the files it lacks from the remote, or fail, depending on its version.
+
 ## A pull request's runs: `lgtmoose runs`
 
 `lgtmoose runs` lists a pull request's recent review runs, newest first: when each ran, the commit, the kind of review, how it ended, what it decided (approve, changes requested or comment), the open findings it counted, its cost, and whether it was in shadow mode. It works in shadow mode, where the decision is never posted, and live.

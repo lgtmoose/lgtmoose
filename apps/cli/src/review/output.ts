@@ -1,5 +1,6 @@
 import type { Finding } from "@lgtmoose/core";
 import type { ReviewReport } from "@lgtmoose/pipeline";
+import type { LocalReview } from "./local.js";
 import { targetText } from "./target.js";
 
 /**
@@ -42,11 +43,31 @@ function findingLines(finding: Finding): string[] {
   return lines;
 }
 
+/** What was reviewed: the pull request, or the local branch and what of it wasn't read. */
+function openingLines(report: ReviewReport, local: LocalReview | undefined): string[] {
+  const head = report.pr.headSha.slice(0, 12);
+  if (local === undefined) {
+    return [`LGTMoose dry run for ${targetText(report.target)} at ${head}. Nothing was posted.`];
+  }
+  const { uncommittedFiles: files } = local;
+  return [
+    `LGTMoose local review of ${local.branch} at ${head} against ${local.base} (merge base ${local.mergeBase.slice(0, 12)}).`,
+    "Nothing was posted or recorded, and this doesn't count for a pull request.",
+    ...(files === 0
+      ? []
+      : [`Not reviewed: uncommitted changes in ${files} file${files === 1 ? "" : "s"}.`]),
+  ];
+}
+
 /** The dry run's result for a person: findings, decision, batches, then the summary comment. */
-export function formatText(report: ReviewReport, transcriptDir: string): string {
+export function formatText(
+  report: ReviewReport,
+  transcriptDir: string,
+  local?: LocalReview,
+): string {
   const { decision } = report;
   const out = [
-    `LGTMoose dry run for ${targetText(report.target)} at ${report.pr.headSha.slice(0, 12)}. Nothing was posted.`,
+    ...openingLines(report, local),
     `${report.pr.title}`,
     "",
     `Inline findings (${report.inline.length}):`,
@@ -85,7 +106,15 @@ export function formatText(report: ReviewReport, transcriptDir: string): string 
   return terminalSafe(out.join("\n"));
 }
 
-/** The dry run's result for scripts. Stable keys; JSON escapes any control characters. */
-export function formatJson(report: ReviewReport, transcriptDir: string): string {
-  return `${JSON.stringify({ ...report, transcriptDir }, null, 2)}\n`;
+/**
+ * The dry run's result for scripts. Stable keys; JSON escapes any control characters. A local
+ * review has `local` in place of `target`, which would name no real pull request.
+ */
+export function formatJson(
+  report: ReviewReport,
+  transcriptDir: string,
+  local?: LocalReview,
+): string {
+  const result = local === undefined ? report : { ...report, target: undefined, local };
+  return `${JSON.stringify({ ...result, transcriptDir }, null, 2)}\n`;
 }

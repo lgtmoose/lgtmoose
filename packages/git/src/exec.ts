@@ -31,6 +31,27 @@ export interface RunResult<T> {
   exitCode: number;
 }
 
+/** What points git at a repository other than the one in its working directory. */
+const REPO_VARS = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_NAMESPACE",
+  "GIT_PREFIX",
+  "GIT_SHALLOW_FILE",
+]);
+
+/**
+ * The environment without those variables. Git sets them for its hooks, and with them a command
+ * meant for the review's clone would change the repository whose hook started it.
+ */
+export function withoutRepoEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !REPO_VARS.has(name)));
+}
+
 const MAX_OUTPUT = 512 * 1024 * 1024;
 
 function redact(text: string, secrets: readonly string[] = []): string {
@@ -56,7 +77,7 @@ function run(
         maxBuffer: MAX_OUTPUT,
         encoding,
         env: {
-          ...process.env,
+          ...withoutRepoEnv(process.env),
           GIT_TERMINAL_PROMPT: "0",
           // A machine's own settings mustn't change a review.
           GIT_CONFIG_NOSYSTEM: "1",

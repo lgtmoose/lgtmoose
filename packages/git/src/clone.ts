@@ -140,6 +140,9 @@ export async function cloneAtSha(options: CloneOptions): Promise<Repo> {
       "--quiet",
       "--no-tags",
       "--no-write-fetch-head",
+      // From a shallow checkout (a local review), take where its history ends too. Without this
+      // the commit there looks corrupt, since its parent is missing. GitHub's are never shallow.
+      "--update-shallow",
       ...(useFilter ? filter : []),
       "origin",
       ...shas,
