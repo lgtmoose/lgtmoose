@@ -1044,7 +1044,7 @@
                   "url": {
                     "type": "string",
                     "format": "uri",
-                    "description": "The source's MCP endpoint."
+                    "description": "The source's MCP endpoint. On AWS it must be on port 443."
                   }
                 },
                 "required": [
@@ -1064,7 +1064,7 @@
                   "url": {
                     "type": "string",
                     "format": "uri",
-                    "description": "The source's MCP endpoint."
+                    "description": "The source's MCP endpoint. On AWS it must be on port 443."
                   },
                   "auth": {
                     "type": "string",
@@ -1111,7 +1111,7 @@
                   "tool": {
                     "type": "string",
                     "pattern": "^[a-z]+__[\\w.-]{1,128}$",
-                    "description": "The write tool, as in allowedTools."
+                    "description": "The write tool, as in allowedTools. Only a GitHub, Linear or Sentry tool: a custom source has no write token."
                   },
                   "people": {
                     "minItems": 1,

@@ -40,6 +40,19 @@ function issuesOf(input: unknown) {
 }
 
 describe("parseDeployConfig", () => {
+  it("refuses a coworker source on a port its network doesn't open (NIC-2057)", () => {
+    const withUrl = (url: string) => ({
+      ...minimal,
+      coworker: { sources: [{ name: "linear" as const, url }] },
+    });
+    expect(JSON.stringify(issuesOf(withUrl("https://mcp.example.com:8443/mcp")))).toContain(
+      "use port 443",
+    );
+    for (const url of ["https://mcp.example.com:443/mcp", "https://mcp.example.com/mcp"]) {
+      expect(parseDeployConfig(withUrl(url)).coworker.sources).toHaveLength(1);
+    }
+  });
+
   it("wants the reconciler's lookback to cover at least its interval", () => {
     expect(
       issuesOf({ ...minimal, reconcileIntervalMinutes: 120, reconcileLookbackHours: 1 }),

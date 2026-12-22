@@ -206,6 +206,22 @@ describe("coworkerSchema", () => {
     expect(parsed([add()], { undoMinutes: 60 }).data?.writes.undoMinutes).toBe(60);
   });
 
+  it("refuses a write on a custom source, which has no write token (NIC-2057)", () => {
+    const parsed = (tool: string) =>
+      coworkerSchema.safeParse({
+        sources: [{ name: "acme", url: "https://mcp.acme.example/mcp", auth: "per-person" }],
+        allowedTools: [tool],
+        writes: { allow: [{ tool, people: ["U0ANA"] }] },
+      });
+    expect(parsed("acme__save_order").error?.issues).toMatchObject([
+      {
+        path: ["writes", "allow", 0, "tool"],
+        message: '"acme__save_order" can\'t be a write: only tools of github, linear, sentry can',
+      },
+    ]);
+    expect(parsed("sentry__update_issue").success).toBe(true);
+  });
+
   it("takes an hourly limit on writes held for each source, 1 to 1,000, 30 by default (NIC-1915)", () => {
     const writes = (extra: Record<string, unknown>) =>
       coworkerSchema.safeParse({ writes: { allow: [], ...extra } });

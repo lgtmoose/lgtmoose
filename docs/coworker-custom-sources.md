@@ -8,12 +8,12 @@ A custom source sits beside GitHub, Linear and Sentry, which the coworker reads 
 
 The coworker connects to a custom source only when its MCP server supports all of these:
 
-- **Streamable HTTP over https.** The source's `url` is its MCP endpoint, such as `https://mcp.example.com/mcp`.
-- **MCP's OAuth sign-in.** The coworker finds the authorization server from the MCP server's protected resource metadata, when it publishes it, and reads that authorization server's OAuth or OpenID Connect metadata. Resource metadata that names another server is refused. The sign-in, token and registration endpoints must all be https.
+- **Streamable HTTP over https.** The source's `url` is its MCP endpoint, such as `https://mcp.example.com/mcp`. On AWS it must be on port 443, the only port the coworker can reach there, and the config refuses another.
+- **MCP's OAuth sign-in.** The coworker finds the authorization server from the MCP server's protected resource metadata, when it publishes it, and reads that authorization server's OAuth or OpenID Connect metadata. Resource metadata that names another server is refused. The sign-in, token and registration endpoints must all be https, and on AWS on port 443 too.
 - **Dynamic client registration.** The coworker registers itself once, as "LGTMoose coworker", and keeps the registration. It asks only for the scopes the resource lists in `scopes_supported`, and none when it lists none.
 - **The authorization code flow with PKCE (S256).**
 - **Refresh tokens**, if sign-ins should last longer than one access token. Without one, a sign-in ends when its access token expires. The person then counts as not connected, and the coworker tells them to run `/coworker connect` again.
-- **Read-only tools, marked so.** The coworker offers a tool only when the server marks it `readOnlyHint: true` and not `destructiveHint: true`, and it is listed in `coworker.allowedTools`. An unmarked tool is treated as a write and never offered.
+- **Read-only tools, marked so.** The coworker offers a tool only when the server marks it `readOnlyHint: true` and not `destructiveHint: true`, and it is listed in `coworker.allowedTools`. An unmarked tool is treated as a write and never offered, and `coworker.writes` can't list a custom source's tools, because the coworker has no write token for one.
 - **Token revocation (optional).** With a `revocation_endpoint` in its OAuth metadata, `/coworker disconnect` ends the sign-in at the source too. The coworker reads it only from the OAuth authorization server metadata, not from OpenID Connect discovery.
 
 A server without OAuth sign-in can't be a custom source.
