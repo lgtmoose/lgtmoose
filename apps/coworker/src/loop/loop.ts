@@ -126,6 +126,8 @@ export interface TurnOutcome {
    */
   readonly labels: readonly Label[];
   readonly usage: TurnUsage;
+  /** Whether the turn sent the model any request, answered or not. */
+  readonly asked: boolean;
   /** The conversation as the model saw it, with its replies appended unchanged. */
   readonly messages: readonly Anthropic.MessageParam[];
 }
@@ -155,6 +157,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
   const texts: string[] = [];
   const usage = new UsageMeter(input.pricing);
 
+  let asked = false;
   let streamed = false;
   const stream = (delta: string, first: boolean): void => {
     if (input.onText === undefined || delta === "") return;
@@ -168,6 +171,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     text: texts.join("\n\n"),
     labels,
     usage: usage.total(),
+    asked,
     messages,
   });
   const capReached = (): CapKind | undefined => {
@@ -193,6 +197,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     const timeout = AbortSignal.timeout(timerMs(timeLeft()));
     let firstDelta = true;
     let response: Anthropic.Message;
+    asked = true;
     try {
       response = await input.model.send(
         { system: input.system, tools, messages },

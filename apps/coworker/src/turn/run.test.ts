@@ -549,11 +549,13 @@ describe("runChatTurn", () => {
     let clock = 0;
     const slow = gateway(workspaceLabel);
     let expiresAt = 0;
+    const { gate, settled } = spendGate();
     const turnWith = (listMs: number) =>
       runChatTurn(
         job,
         deps({
           now: () => clock,
+          spend: gate,
           gateway: {
             ...slow,
             listTools: async (token) => {
@@ -585,6 +587,12 @@ describe("runChatTurn", () => {
     expect(result).toMatchObject({ kind: "answered", status: { kind: "capped", cap: "time" } });
     expect(clock).toBe(65_000);
     expect(expiresAt).toBe(60_000);
+
+    // A start that uses all of the time asks the model nothing, so it costs nothing.
+    clock = 0;
+    expect(await turnWith(60_000)).toMatchObject({ status: { kind: "capped", cap: "time" } });
+    expect(clock).toBe(60_000);
+    expect(settled.at(-1)).toEqual({ id: 7, usd: 0 });
   });
 
   it("says a stopped turn stopped, after the text it wrote", async () => {
