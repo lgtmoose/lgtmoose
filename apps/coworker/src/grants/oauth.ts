@@ -40,6 +40,8 @@ export interface SourceClient {
    * lists none; the authorization server's own list is never used.
    */
   readonly scope?: string | undefined;
+  /** Set once the source no longer knew this registration (NIC-2068): the next connect replaces it. */
+  readonly refused?: true | undefined;
 }
 
 /** Why the coworker can't sign people in to a source, or a sign-in failed. */
@@ -58,10 +60,12 @@ export class SourceClientError extends SourceAuthError {
   }
 }
 
-/** Whether the registration's client secret has expired, or will by `at`. A 0 means it never does. */
-export function clientSecretExpired({ client }: SourceClient, at: Date): boolean {
+/** Whether the client secret the coworker authenticates with has expired. A 0 means it never does. */
+export function clientSecretExpired({ client, metadata }: SourceClient, now: Date): boolean {
   const expires = client.client_secret_expires_at ?? 0;
-  return client.client_secret !== undefined && expires > 0 && expires * 1000 <= at.getTime();
+  if (expires === 0 || expires * 1000 > now.getTime()) return false;
+  const methods = metadata.token_endpoint_auth_methods_supported ?? [];
+  return selectClientAuthMethod(client, methods) !== "none";
 }
 
 /** How long one request to an authorization server may take. */
