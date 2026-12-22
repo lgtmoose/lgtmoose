@@ -71,12 +71,13 @@ function deps(
       claimed = true;
       return { rows: [routineRow], rowCount: 1 };
     }
-    if (text.includes("coworker_pauses")) {
-      return { rows: options.paused ? [{ paused_by: "U-admin", paused_at: now }] : [] };
-    }
     if (text.includes("update coworker_followups set checked_at")) {
       const channel = followUps.shift();
       return { rows: channel === undefined ? [] : [channel], rowCount: 0 };
+    }
+    if (text.includes("insert into coworker_followup_offers")) return { rows: [], rowCount: 1 };
+    if (text.includes("coworker_pauses")) {
+      return { rows: options.paused ? [{ paused_by: "U-admin", paused_at: now }] : [] };
     }
     if (text.includes("coworker_channel_states")) {
       if (options.channelRow === false) return { rows: [], rowCount: 0 };
@@ -153,6 +154,15 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
       },
     ]);
   });
+
+  it.each(["is_ext_shared", "is_org_shared"])(
+    "reads no follow-up channel that is shared (%s) (NIC-1982)",
+    async (flag) => {
+      const d = deps({ due: false, followUps: true, slack: { [flag]: true } });
+      await createRoutineHandler(d.deps)();
+      expect(d.posts.map((post) => post.method)).toEqual(["conversations.info"]);
+    },
+  );
 
   it("doesn't fail the pass when follow-ups fail (NIC-1982)", async () => {
     const d = deps({ due: false, followUps: true });

@@ -13,14 +13,12 @@ export const CHANNEL_BUDGET_MS = 35_000;
 
 export interface FollowUpDeps {
   readonly store: Pick<FollowUpStore, "claim" | "announced" | "offer">;
-  /** Whether the kill switch is on. */
-  paused(): Promise<boolean>;
-  /** Whether the channel is shared with another workspace, or invited to be. */
+  /** Whether the channel is shared with another workspace, or invited to be, in its Grid org or not. */
   shared(channelId: string): Promise<boolean>;
   /** The channel's latest messages since `since`. */
   history(channelId: string, since: Date): Promise<readonly ChannelMessage[]>;
-  /** Posts in the channel, or in the thread of the message `threadId`. */
-  post(channelId: string, text: string, threadId?: string): Promise<void>;
+  /** Posts in the channel, or in the thread of the message `threadId`. Resolves when it was posted. */
+  post(channelId: string, text: string, threadId?: string): Promise<Date>;
   now(): Date;
   timeLeft(): number;
 }
@@ -41,7 +39,6 @@ export interface FollowUpResult {
  */
 export async function sendFollowUps(deps: FollowUpDeps): Promise<FollowUpResult> {
   const result = { checked: 0, offered: 0, failed: 0 };
-  if (deps.timeLeft() < CHANNEL_BUDGET_MS || (await deps.paused())) return result;
   while (result.checked < CHANNELS_PER_PASS && deps.timeLeft() >= CHANNEL_BUDGET_MS) {
     const now = deps.now();
     const channel = await deps.store.claim(now);
@@ -72,8 +69,8 @@ async function checkChannel(
   // The coworker never answers in a channel shared with another workspace, so it reads none.
   if (await deps.shared(channelId)) return false;
   if (announcedAt === undefined) {
-    await deps.post(channelId, FOLLOWUPS_ANNOUNCEMENT);
-    await deps.store.announced(channelId, now);
+    // The message's own time, so nothing posted before it is ever read.
+    await deps.store.announced(channelId, await deps.post(channelId, FOLLOWUPS_ANNOUNCEMENT));
     return false;
   }
   const since = new Date(Math.max(announcedAt.getTime(), now.getTime() - QUESTION_MAX_AGE_MS));

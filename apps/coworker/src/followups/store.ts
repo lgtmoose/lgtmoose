@@ -9,6 +9,9 @@ export const OFFERS_PER_DAY = 3;
 /** How long an offer is remembered: past the age at which its question can still be picked. */
 export const OFFER_RETENTION_MS = 2 * DAY_MS;
 
+/** No row while the kill switch is off (NIC-1661). */
+const NOT_PAUSED = "not exists (select from coworker_pauses where scope = 'all')";
+
 /** A channel a scheduler pass claimed. */
 export interface FollowUpChannel {
   readonly channelId: string;
@@ -26,16 +29,17 @@ export interface FollowUpStore {
   /** Turns them off. Resolves false when they were off already. */
   turnOff(channelId: string): Promise<boolean>;
   /**
-   * Claims one channel to read: follow-ups are on, the coworker is on and not paused there, no pass
+   * Claims one channel to read: the kill switch is off, follow-ups are on, the coworker is on and not paused there, no pass
    * claimed it in the last `CHECK_EVERY_MS`, and it has had fewer than `OFFERS_PER_DAY` offers in
    * the last day. Two passes never claim the same channel at once.
    */
   claim(now: Date): Promise<FollowUpChannel | undefined>;
-  /** Records that the channel was told follow-ups are on. */
-  announced(channelId: string, now: Date): Promise<void>;
+  /** Records when the channel was told follow-ups are on: the time of that message. */
+  announced(channelId: string, at: Date): Promise<void>;
   /**
    * Records an offer on a message, before it is posted. Resolves false, and nothing may be posted,
-   * when the message had one already or follow-ups or the coworker were turned off meanwhile.
+   * when the message had one already, or when an admin turned on the kill switch or turned off follow-ups or the
+   * coworker there meanwhile.
    */
   offer(channelId: string, messageId: string, now: Date): Promise<boolean>;
 }
@@ -69,7 +73,7 @@ export function createFollowUpStore(pool: pg.Pool): FollowUpStore {
          where channel_id = (
            select f.channel_id from coworker_followups f
            join coworker_channel_states s on s.channel_id = f.channel_id
-           where s.enabled_at is not null and s.paused_at is null
+           where ${NOT_PAUSED} and s.enabled_at is not null and s.paused_at is null
              and (f.checked_at is null or f.checked_at <= $2)
              and (select count(*) from coworker_followup_offers o
                   where o.channel_id = f.channel_id and o.offered_at > $3) < $4
@@ -87,10 +91,10 @@ export function createFollowUpStore(pool: pg.Pool): FollowUpStore {
       const row = rows[0];
       return row && { channelId: row.channel_id, announcedAt: row.announced_at ?? undefined };
     },
-    async announced(channelId, now) {
+    async announced(channelId, at) {
       await pool.query("update coworker_followups set announced_at = $2 where channel_id = $1", [
         channelId,
-        now,
+        at,
       ]);
     },
     async offer(channelId, messageId, now) {
@@ -98,7 +102,8 @@ export function createFollowUpStore(pool: pg.Pool): FollowUpStore {
         `insert into coworker_followup_offers (channel_id, message_id, offered_at)
          select f.channel_id, $2, $3 from coworker_followups f
          join coworker_channel_states s on s.channel_id = f.channel_id
-         where f.channel_id = $1 and s.enabled_at is not null and s.paused_at is null
+         where f.channel_id = $1 and ${NOT_PAUSED}
+           and s.enabled_at is not null and s.paused_at is null
          on conflict (channel_id, message_id) do nothing`,
         [channelId, messageId, now],
       );

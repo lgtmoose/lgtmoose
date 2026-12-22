@@ -10,6 +10,8 @@ import {
 } from "./send.js";
 
 const now = new Date("2027-01-04T12:00:00.000Z");
+/** When Slack says a post went out: a slow one, well after the pass started. */
+const postedAt = new Date("2027-01-04T12:00:12.000Z");
 const announcedAt = new Date("2027-01-04T06:00:00.000Z");
 const at = (iso: string) => String(new Date(iso).getTime() / 1000);
 const first = at("2027-01-04T08:00:00Z");
@@ -19,7 +21,6 @@ const question = (ts: string): ChannelMessage => ({ ts, user: "U1", text: "Who o
 function setup(
   options: {
     announcedAt?: Date | undefined;
-    paused?: boolean;
     shared?: boolean;
     offered?: string[];
     postFails?: boolean;
@@ -35,14 +36,14 @@ function setup(
   const deps: FollowUpDeps = {
     store: {
       claim: async () => waiting.shift(),
-      announced: async (channelId) => void log.push(`announced ${channelId}`),
+      announced: async (channelId, at) =>
+        void log.push(`announced ${channelId} at ${at.toISOString()}`),
       offer: async (_channelId, messageId) => {
         if (offered.has(messageId)) return false;
         offered.add(messageId);
         return true;
       },
     },
-    paused: async () => options.paused === true,
     shared: async () => options.shared === true,
     history: async (channelId, since) => {
       log.push(`read ${channelId} since ${since.toISOString()}`);
@@ -51,6 +52,7 @@ function setup(
     post: async (channelId, text, threadId) => {
       log.push(`post ${channelId} ${threadId ?? "-"} ${text}`);
       if (options.postFails) throw new Error("no Slack in this test");
+      return postedAt;
     },
     now: () => now,
     timeLeft: () => options.timeLeft ?? 60_000,
@@ -70,7 +72,10 @@ describe("sendFollowUps (NIC-1982)", () => {
   it("tells the channel first, and reads nothing in that pass", async () => {
     const { deps, log } = setup({ announcedAt: undefined });
     expect(await sendFollowUps(deps)).toEqual({ checked: 1, offered: 0, failed: 0 });
-    expect(log).toEqual([`post C1 - ${FOLLOWUPS_ANNOUNCEMENT}`, "announced C1"]);
+    expect(log).toEqual([
+      `post C1 - ${FOLLOWUPS_ANNOUNCEMENT}`,
+      `announced C1 at ${postedAt.toISOString()}`,
+    ]);
   });
 
   it("reads no further back than a day", async () => {
@@ -86,7 +91,6 @@ describe("sendFollowUps (NIC-1982)", () => {
   });
 
   it.each([
-    ["the kill switch is on", { paused: true }, 0],
     ["too little time is left", { timeLeft: CHANNEL_BUDGET_MS - 1 }, 0],
     ["the channel is shared with another workspace", { shared: true }, 1],
   ])("reads and posts nothing when %s", async (_why, options, checked) => {

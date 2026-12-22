@@ -125,8 +125,10 @@ export function createRoutineHandler(deps: RoutineDeps) {
       try {
         const followUps = await sendFollowUps({
           store: createFollowUpStore(pool),
-          paused: async () => (await pause.state()) !== undefined,
-          shared: async (channelId) => (await channelOf(channelId)).shared,
+          shared: async (channelId) => {
+            const { shared, orgShared } = await channelOf(channelId);
+            return shared || orgShared;
+          },
           history: async (channel, since) => {
             const read = await slack<{ messages?: ChannelMessage[] }>("conversations.history", {
               channel,
@@ -137,11 +139,13 @@ export function createRoutineHandler(deps: RoutineDeps) {
             return read.messages ?? [];
           },
           post: async (channel, text, threadId) => {
-            await slack("chat.postMessage", {
+            const posted = await slack<{ ts?: unknown }>("chat.postMessage", {
               channel,
               text,
               ...(threadId === undefined ? {} : { thread_ts: threadId }),
             });
+            if (typeof posted.ts !== "string") throw new Error("Slack returned no ts for a post");
+            return new Date(Math.ceil(Number(posted.ts) * 1000));
           },
           now: () => deps.now(),
           timeLeft: () => deadline - Date.now(),

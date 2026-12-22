@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { createChannelPauses } from "../pause/index.js";
+import { createChannelPauses, createPauseSwitch } from "../pause/index.js";
 import { runMigrations } from "../queue/index.js";
 import { dropTestDatabase } from "../testing/database.js";
 import {
@@ -61,6 +61,13 @@ describe.skipIf(adminUrl === undefined)("the follow-ups store on Postgres (NIC-1
     expect(await store.claim(now)).toBeUndefined();
     expect(await store.offer("C1", "1.0", now)).toBe(false);
     await pool.query("update coworker_channel_states set paused_at = null");
+
+    // The kill switch stops a pass before its next channel and its next offer.
+    const killSwitch = createPauseSwitch(pool);
+    await killSwitch.pause("U-admin");
+    expect(await store.claim(now)).toBeUndefined();
+    expect(await store.offer("C1", "1.0", now)).toBe(false);
+    await killSwitch.resume("U-admin");
 
     expect(await store.claim(now)).toEqual({ channelId: "C1", announcedAt: undefined });
     await store.announced("C1", now);
