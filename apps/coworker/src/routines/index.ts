@@ -14,8 +14,8 @@ export {
   type RoutineCosts,
   type RoutineAdd,
 } from "./command.js";
-export { createRoutineThreadReader, routineThreadStart } from "./reader.js";
-export { routines } from "./schema.js";
+export { createRoutineThreadReader, routineRequest, routineThreadStart } from "./reader.js";
+export { routineRequests, routines } from "./schema.js";
 export {
   MAX_DUE_PER_PASS,
   MAX_RETRY_WAIT_MS,
@@ -37,6 +37,8 @@ export {
   CREATOR_REFUSED_REASON,
   MAX_ROUTINES,
   NO_MORE_RUNS_REASON,
+  pruneRoutineRequests,
+  REQUEST_BODY_RETENTION_MS,
   type DueRoutine,
   type NewRoutine,
   type Routine,
@@ -45,6 +47,7 @@ export {
 export {
   createRoutineWebhooks,
   handleRoutineWebhook,
+  MAX_WEBHOOK_BODY_CHARS,
   routineOfWebhookPath,
   routineWebhookPath,
   WEBHOOK_WINDOW_MS,

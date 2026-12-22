@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { TurnJob } from "../contracts/index.js";
 import type { ThreadReader } from "../turn/index.js";
-import { createRoutineThreadReader, routineThreadStart } from "./reader.js";
+import { createRoutineThreadReader, routineRequest, routineThreadStart } from "./reader.js";
 import { routineHeaderText } from "./scheduler.js";
 import type { Routine, RoutineStore } from "./store.js";
 
@@ -97,5 +97,36 @@ describe("a reply in a routine's thread starts with its prompt (NIC-1960)", () =
     expect(
       await start({ ...routine, channelId: "C2" })(routineHeaderText(routine), reply),
     ).toBeUndefined();
+  });
+});
+
+describe("a routine's run reads the webhook request that started it (NIC-1980)", () => {
+  const asked: unknown[] = [];
+  const read = (body: string | undefined) =>
+    routineRequest({
+      requestBody: async (...args) => {
+        asked.push(args);
+        return body;
+      },
+    });
+
+  it("gives the body as untrusted text the workspace's staff may read", async () => {
+    expect(await read("deploy failed")(job)).toEqual({
+      path: "/webhook/body",
+      value: "deploy failed",
+      label: {
+        source: "webhook",
+        readers: { kind: "workspace", workspace: { platform: "slack", workspaceId: "T1" } },
+        trusted: false,
+      },
+    });
+    expect(asked).toEqual([[7, "100.1"]]);
+  });
+
+  it("gives nothing for a run with no body, or for a turn, which asks for none", async () => {
+    expect(await read(undefined)(job)).toBeUndefined();
+    asked.length = 0;
+    expect(await read("x")({ ...event, kind: "turn", messageId: "100.1" })).toBeUndefined();
+    expect(asked).toEqual([]);
   });
 });

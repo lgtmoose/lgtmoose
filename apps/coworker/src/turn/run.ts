@@ -5,6 +5,7 @@ import type {
   ChatAccount,
   Decide,
   Label,
+  LabelledField,
   RunPlace,
   RunToken,
   ToolDescriptor,
@@ -91,6 +92,11 @@ export interface TurnDeps {
   readonly identity: IdentitySource;
   readonly audience: AudienceSource;
   readonly thread: ThreadReader;
+  /**
+   * Text from outside the chat that the turn reads with the thread, such as the webhook request that
+   * started a routine's run (NIC-1980). Its label counts for the reply as a tool result's does.
+   */
+  readonly attached?: (job: TurnRequest) => Promise<LabelledField | undefined>;
   readonly poster: ChatPoster;
   readonly runs: RunIssuer;
   readonly gateway: ToolGateway;
@@ -318,12 +324,14 @@ async function answer(
   };
 
   let messages: readonly Anthropic.MessageParam[];
+  let attached: LabelledField | undefined;
   let startAudience: AudienceMember[];
   let token: RunToken;
   let tools: readonly ToolDescriptor[];
   let system: string;
   try {
     messages = await deps.thread.read(job);
+    attached = await deps.attached?.(job);
   } catch {
     return fail("thread");
   }
@@ -367,6 +375,7 @@ async function answer(
       system,
       tools,
       messages,
+      attached,
       caps: deps.caps,
       pricing: deps.pricing,
       interrupt,

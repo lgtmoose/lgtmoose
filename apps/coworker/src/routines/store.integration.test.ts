@@ -10,6 +10,8 @@ import {
   CREATOR_REFUSED_REASON,
   MAX_ROUTINES,
   NO_MORE_RUNS_REASON,
+  pruneRoutineRequests,
+  REQUEST_BODY_RETENTION_MS,
   type NewRoutine,
 } from "./store.js";
 
@@ -174,7 +176,7 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
     expect(await store.webhook(-1)).toBeUndefined();
     expect(await store.setWebhook("slack", "T-other", id, first)).toBe(false);
     expect(await store.setWebhook("slack", workspaceId, id, first)).toBe(true);
-    expect(await store.webhook(id)).toEqual(first);
+    expect(await store.webhook(id)).toEqual({ sealed: first, readsBody: false });
     expect(await store.get("slack", workspaceId, id)).toMatchObject({ webhook: true });
 
     const take = (signed: number, now: number, since: number, sealed = first, start = true) =>
@@ -210,6 +212,70 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
     expect(await store.setWebhook("slack", workspaceId, id, undefined)).toBe(true);
     expect(await store.webhook(id)).toBeUndefined();
     expect(await store.get("slack", workspaceId, id)).toMatchObject({ webhook: false });
+  });
+
+  it("keeps a webhook request's body for the one run it started, for a day (NIC-1980)", async () => {
+    const store = createRoutineStore(pool);
+    const workspaceId = "T-body";
+    const nextRunAt = new Date("2019-04-03T09:00:00.000Z");
+    const added = await store.add({ ...routine, workspaceId, nextRunAt });
+    if (!added.ok) throw new Error("not added");
+    const { id } = added;
+    const at = (seconds: number) => new Date(Date.UTC(2019, 3, 2, 9, 0, seconds));
+    const sealed = Buffer.from("sealed");
+    const take = (second: number, body: string, start = true) =>
+      store.takeWebhook(id, sealed, {
+        signedAt: at(second),
+        now: at(second),
+        since: at(second - 1),
+        start,
+        body,
+      });
+    const kept = async () => {
+      const { rows } = await pool.query<{ body: string }>(
+        "select body from coworker_routine_requests where routine_id = $1 order by id",
+        [id],
+      );
+      return rows.map((row) => row.body);
+    };
+    // Off by default: the body isn't kept, whatever the caller passes.
+    await store.setWebhook("slack", workspaceId, id, sealed);
+    expect(await take(1, "not wanted")).toBe(true);
+    expect(await kept()).toEqual([]);
+
+    await store.setWebhook("slack", workspaceId, id, sealed, true);
+    expect(await store.webhook(id)).toEqual({ sealed, readsBody: true });
+    expect(await store.get("slack", workspaceId, id)).toMatchObject({ webhookReadsBody: true });
+    // A request that starts nothing keeps nothing.
+    expect(await take(2, "while paused", false)).toBe(false);
+    expect(await take(10, "first")).toBe(true);
+    expect(await kept()).toEqual(["first"]);
+
+    // Another run, due later, never gets a body left by one that didn't start.
+    await store.assignRequest(id, "later", at(20), at(30));
+    expect(await store.requestBody(id, "later")).toBeUndefined();
+    await store.assignRequest(id, "run-1", at(10), at(30));
+    expect(await store.requestBody(id, "run-1")).toBe("first");
+    // It is given once, and only to its own routine.
+    await store.assignRequest(id, "run-2", at(10), at(30));
+    expect(await store.requestBody(id, "run-2")).toBeUndefined();
+    expect(await store.requestBody(-1, "run-1")).toBeUndefined();
+
+    // One that arrives after the pass claimed its run waits for the next.
+    expect(await take(40, "second")).toBe(true);
+    await store.assignRequest(id, "run-3", at(31), at(39));
+    expect(await store.requestBody(id, "run-3")).toBeUndefined();
+
+    const day = REQUEST_BODY_RETENTION_MS;
+    expect(await pruneRoutineRequests(pool, { now: new Date(at(40).getTime() + day) })).toBe(1);
+    expect(await kept()).toEqual(["second"]);
+    await store.assignRequest(id, "run-4", at(40), at(50));
+    expect(await store.requestBody(id, "run-4")).toBe("second");
+    // Turning it off ends the reading at once, and deleting the routine deletes the rows.
+    await store.setWebhook("slack", workspaceId, id, sealed);
+    expect(await store.requestBody(id, "run-4")).toBeUndefined();
+    await store.remove("slack", workspaceId, id);
+    expect(await kept()).toEqual([]);
   });
 
   it("holds at most MAX_ROUTINES routines in a workspace", async () => {

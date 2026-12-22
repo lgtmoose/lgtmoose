@@ -1,6 +1,6 @@
 import { isTimeZone, busiestMonthRuns, nextRun, parseSchedule } from "./schedule.js";
 import { MAX_ROUTINES, type Routine, type RoutineStore } from "./store.js";
-import { WEBHOOK_WINDOW_MS, type RoutineWebhooks } from "./webhook.js";
+import { MAX_WEBHOOK_BODY_CHARS, WEBHOOK_WINDOW_MS, type RoutineWebhooks } from "./webhook.js";
 
 /** The longest a routine's prompt may be. */
 export const MAX_PROMPT_CHARS = 2000;
@@ -15,7 +15,7 @@ export const ROUTINE_REFUSED_TEXT =
   "Only the coworker's admins can add, list, change or delete routines.";
 export const ROUTINE_USAGE_TEXT =
   "Use `/coworker routine add <schedule> | <prompt>` to add a routine in this channel, `/coworker routine list` to see them, and `/coworker routine delete <number>` to delete one. " +
-  "`/coworker routine webhook <number>` makes a signed webhook that starts one, and `/coworker routine webhook <number> off` turns it off. " +
+  "`/coworker routine webhook <number>` makes a signed webhook that starts one (add `body` to let its run read the request), and `/coworker routine webhook <number> off` turns it off. " +
   "A schedule is `daily at 09:00`, `weekdays at 09:00`, `weekly on monday at 09:00`, or five-field cron such as `0 9 * * 1-5`, read in UTC unless you add a time zone, as in `weekdays at 09:00 in Europe/London`.";
 export const ROUTINES_FULL_TEXT = `This workspace already has ${String(MAX_ROUTINES)} routines, the most it can hold. Delete one with \`/coworker routine delete <number>\` first.`;
 export const NO_ROUTINES_TEXT =
@@ -130,15 +130,29 @@ export const WEBHOOKS_UNAVAILABLE_TEXT =
   "Webhooks need the coworker's grant key, which isn't set up here.";
 
 /** The reply to a webhook turned on: the one time its secret is shown. */
-export function webhookOnText(id: number, webhook: { url: string; secret: string }): string {
+export function webhookOnText(
+  id: number,
+  webhook: { url: string; secret: string },
+  readsBody: boolean,
+): string {
+  const body = readsBody
+    ? `The run reads the body, text of at most ${String(MAX_WEBHOOK_BODY_CHARS)} characters, as data from outside: anyone with the secret can write it. Links are removed from its answers. `
+    : "The body must be text, or empty, and I don't read it. ";
   return (
     `Routine ${String(id)} now starts when a signed request is sent to its webhook:\n` +
     `• URL: \`${webhook.url}\`\n• Secret: \`${webhook.secret}\`\n` +
     "Copy the secret now: I won't show it again, and any earlier one has stopped working. " +
     "Send a POST with `X-Coworker-Timestamp`, the time in Unix seconds, and `X-Coworker-Signature`, `v0=` and the hex HMAC-SHA256 of `v0:<timestamp>:<body>` with the secret. " +
-    `The body must be text, or empty. I don't read it, and I start at most one run every ${String(WEBHOOK_WINDOW_MS / 60_000)} minutes. ` +
+    body +
+    `I start at most one run every ${String(WEBHOOK_WINDOW_MS / 60_000)} minutes. ` +
     `Turn it off with \`/coworker routine webhook ${String(id)} off\`.`
   );
+}
+
+/** What the list says of a routine's webhook, or nothing when it has none. */
+function webhookState(routine: Routine): string {
+  if (routine.webhook !== true) return "";
+  return routine.webhookReadsBody === true ? ", webhook on, reads the body" : ", webhook on";
 }
 
 /** What routines may cost and have cost, for `add` and `list` (NIC-1979). */
@@ -196,7 +210,7 @@ export function routineListText(
           : routine.prompt;
       const cost = spent.get(routine.id) ?? 0;
       const state = routineState(routine, cost >= capUsd);
-      return `• ${String(routine.id)} in <#${routine.channelId}> by <@${routine.createdBy}>: \`${routine.schedule}\` in ${routine.timeZone}, ${state}${routine.webhook === true ? ", webhook on" : ""}; ${dollars(cost)} of ${dollars(capUsd)} spent this month. "${escapeSlack(prompt)}"`;
+      return `• ${String(routine.id)} in <#${routine.channelId}> by <@${routine.createdBy}>: \`${routine.schedule}\` in ${routine.timeZone}, ${state}${webhookState(routine)}; ${dollars(cost)} of ${dollars(capUsd)} spent this month. "${escapeSlack(prompt)}"`;
     })
     .join("\n");
 }
@@ -234,8 +248,10 @@ export async function routineCommand(
   }
   if (action === "webhook" && (rest.length === 1 || rest.length === 2)) {
     const id = /^\d{1,15}$/.test(rest[0] ?? "") ? Number(rest[0]) : undefined;
-    const off = rest[1]?.toLowerCase() === "off";
-    if (id === undefined || (rest.length === 2 && !off)) return ROUTINE_USAGE_TEXT;
+    const option = rest[1]?.toLowerCase();
+    const off = option === "off";
+    const readsBody = option === "body";
+    if (id === undefined || (option !== undefined && !off && !readsBody)) return ROUTINE_USAGE_TEXT;
     if (webhooks === undefined) return WEBHOOKS_UNAVAILABLE_TEXT;
     const missing = `There's no routine ${String(id)} here, so nothing changed.`;
     if (off) {
@@ -246,14 +262,15 @@ export async function routineCommand(
       });
       return `Routine ${String(id)} has no webhook now. It still runs on its schedule.`;
     }
-    const made = await webhooks.turnOn("slack", request.workspaceId, id);
+    const made = await webhooks.turnOn("slack", request.workspaceId, id, readsBody);
     if (made === undefined) return missing;
     // Never the secret.
     console.warn("coworker: an admin made a routine's webhook", {
       by: request.userId,
       routine: id,
+      readsBody,
     });
-    return webhookOnText(id, made);
+    return webhookOnText(id, made, readsBody);
   }
   if (action === "add" && request.channelId !== "") {
     const added = readRoutineAdd(request.text.trim().slice(verb.length), request.now);

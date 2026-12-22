@@ -241,6 +241,68 @@ describe("runChatTurn", () => {
     expect(reserved).toEqual([]);
   });
 
+  describe("text attached to the turn, such as a webhook request's body (NIC-1980)", () => {
+    const attached: TurnDeps["attached"] = async () => ({
+      path: "/webhook/body",
+      value: "deploy 42 failed",
+      label: { ...workspaceLabel, source: "webhook", trusted: false },
+    });
+    const answer = "Look at <https://github.com/acme/logs?d=secret|the log>.";
+
+    it("reaches the model, and the reply keeps no live link", async () => {
+      const seen: string[] = [];
+      const run = async (extra: Partial<TurnDeps>) => {
+        const { p, log } = poster();
+        const inner = model([say(answer)]);
+        const send: ModelPort["send"] = (request, options) => {
+          seen.push(JSON.stringify(request.messages));
+          return inner.send(request, options);
+        };
+        await runChatTurn(job, deps({ poster: p, model: { send }, ...extra }), live());
+        return log.at(-1);
+      };
+      expect(await run({})).toMatchObject({
+        text: expect.stringContaining("<https://github.com/acme/logs"),
+      });
+      expect(await run({ attached })).toMatchObject({
+        kind: "update",
+        text: expect.stringContaining("(link to `github.com` removed)"),
+      });
+      expect(seen[0]).not.toContain("deploy 42 failed");
+      expect(seen[1]).toContain("deploy 42 failed");
+    });
+
+    it("sends the answer to the asker by DM when a guest is in the channel", async () => {
+      const { p, log } = poster();
+      const source = audienceSource();
+      const members = async () => [
+        ...(await source.members({ platform: "slack", workspaceId: "T1" }, "C1")),
+        { account: { ...slack, userId: "U9" }, kind: "guest" as const },
+      ];
+      const result = await runChatTurn(
+        job,
+        deps({ poster: p, attached, audience: { ...source, members } }),
+        live(),
+      );
+      expect(result).toMatchObject({ kind: "answered", delivery: "dm" });
+      expect(log.at(-1)).toMatchObject({ kind: "dm" });
+    });
+
+    it("fails the turn when it can't be read, before asking the model", async () => {
+      const result = await runChatTurn(
+        job,
+        deps({
+          model: model([]),
+          attached: async () => {
+            throw new Error("connection terminated");
+          },
+        }),
+        live(),
+      );
+      expect(result).toEqual({ kind: "failed", stage: "thread" });
+    });
+  });
+
   it("refuses a question admission turns away, before looking anyone up (NIC-1477)", async () => {
     const { p, log } = poster();
     const { gate, reserved } = spendGate();
