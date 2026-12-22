@@ -545,6 +545,48 @@ describe("runChatTurn", () => {
     expect(log.at(-1)).toEqual({ kind: "dm", to: "U1", texts: ["Done."] });
   });
 
+  it("counts a slow start toward the time cap, and the run token lasts as long (NIC-2065)", async () => {
+    let clock = 0;
+    const slow = gateway(workspaceLabel);
+    let expiresAt = 0;
+    const turnWith = (listMs: number) =>
+      runChatTurn(
+        job,
+        deps({
+          now: () => clock,
+          gateway: {
+            ...slow,
+            listTools: async (token) => {
+              clock += listMs;
+              return slow.listTools(token);
+            },
+          },
+          runs: {
+            issue: async (principal, at): Promise<RunToken> => {
+              expiresAt = at.getTime();
+              return {
+                runId: "r1",
+                principal,
+                allowedTools: ["partake__sales"],
+                expiresAt: at.toISOString(),
+              };
+            },
+          },
+          // The first answer takes 35 seconds, then the model asks for a tool.
+          model: model([callTool("partake__sales"), say("Late.")], () => {
+            clock += 35_000;
+          }),
+        }),
+        live(),
+      );
+
+    // 30 seconds listing and 35 for the model pass the cap of 60, so nothing more is asked.
+    const result = await turnWith(30_000);
+    expect(result).toMatchObject({ kind: "answered", status: { kind: "capped", cap: "time" } });
+    expect(clock).toBe(65_000);
+    expect(expiresAt).toBe(60_000);
+  });
+
   it("says a stopped turn stopped, after the text it wrote", async () => {
     const { p, log } = poster();
     const controller = new AbortController();

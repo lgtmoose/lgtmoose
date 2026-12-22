@@ -209,6 +209,7 @@ export async function runChatTurn(
   interrupt: AbortSignal,
 ): Promise<TurnResult> {
   const now = deps.now ?? Date.now;
+  const startedAt = now();
   const account: ChatAccount = {
     platform: job.platform,
     workspaceId: job.workspaceId,
@@ -270,7 +271,14 @@ export async function runChatTurn(
   // What the turn spent, recorded once it has answered, so a slow database can't hold the reply.
   const spent = { usd: 0 };
   try {
-    return await answer(job, deps, interrupt, { principal, account, where, now, spent });
+    return await answer(job, deps, interrupt, {
+      principal,
+      account,
+      where,
+      now,
+      startedAt,
+      spent,
+    });
   } finally {
     await settle(deps, reservation.id, spent.usd);
   }
@@ -298,6 +306,8 @@ interface Started {
   readonly account: ChatAccount;
   readonly where: ThreadRef;
   readonly now: () => number;
+  /** When the turn started: its time cap and its run token both count from here (NIC-2065). */
+  readonly startedAt: number;
   /** What the turn spent, which `runChatTurn` records against its reservation at the end. */
   readonly spent: { usd: number };
 }
@@ -306,7 +316,7 @@ async function answer(
   job: TurnRequest,
   deps: TurnDeps,
   interrupt: AbortSignal,
-  { principal, account, where, now, spent }: Started,
+  { principal, account, where, now, startedAt, spent }: Started,
 ): Promise<TurnResult> {
   const workspace = { platform: job.platform, workspaceId: job.workspaceId };
   const workingId = await deps.poster.post(where, workingMessage(job.messageId));
@@ -339,7 +349,7 @@ async function answer(
     // Resources aren't known yet: a field labelled for one stops the stream, and the finished
     // reply reads the audience again with its resources.
     startAudience = await resolveAudience(deps.audience, workspace, job.channelId, []);
-    token = await deps.runs.issue(principal, new Date(now() + deps.caps.maxMs), {
+    token = await deps.runs.issue(principal, new Date(startedAt + deps.caps.maxMs), {
       channelId: job.channelId,
       threadId: job.threadId,
     });
@@ -382,6 +392,7 @@ async function answer(
       onText: (delta, labels) => stream.push(delta, labels),
       maxToolResultChars: deps.maxToolResultChars,
       now,
+      startedAt,
     });
   } catch {
     // What the loop spent before it threw is unknown, so all of the reservation counts.
