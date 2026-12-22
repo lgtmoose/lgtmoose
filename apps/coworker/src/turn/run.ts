@@ -244,7 +244,13 @@ export async function runChatTurn(
   let reservation: Reservation;
   try {
     reservation = await deps.spend.reserve(
-      { workspaceId: job.workspaceId, channelId: job.channelId, userId: job.userId },
+      {
+        workspaceId: job.workspaceId,
+        channelId: job.channelId,
+        userId: job.userId,
+        // Counted against the routine's own cap, which the scheduler checks (NIC-1978).
+        ...(job.kind === "routine" ? { routineId: Number(job.routineId) } : {}),
+      },
       deps.caps.maxCostUsd,
     );
   } catch {

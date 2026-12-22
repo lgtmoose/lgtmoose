@@ -383,7 +383,7 @@ describe("runChatTurn", () => {
     );
     expect(result).toEqual({ kind: "answered", status: { kind: "done" }, delivery: "thread" });
     expect(read).toEqual([routineJob]);
-    expect(reserved).toEqual([{ workspaceId: "T1", channelId: "C1", userId: "U1" }]);
+    expect(reserved).toEqual([{ workspaceId: "T1", channelId: "C1", userId: "U1", routineId: 7 }]);
     expect(sent).toEqual([{ person: "p-ana", place: { channelId: "C1", threadId: "200.0" } }]);
     expect(log[0]).toEqual({ kind: "post", text: "_Working on it…_", stop: true });
   });

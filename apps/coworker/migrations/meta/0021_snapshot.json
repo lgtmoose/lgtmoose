@@ -1,5 +1,5 @@
 {
-  "id": "7185c354-8b1b-47aa-bd84-1af995f29561",
+  "id": "4fe41f13-1c75-4500-8db5-83a9568c761b",
   "prevId": "fd93a986-648d-4334-8fc0-613aa82b07ea",
   "version": "7",
   "dialect": "postgresql",
@@ -188,6 +188,12 @@
         "user_id": {
           "name": "user_id",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "routine_id": {
+          "name": "routine_id",
+          "type": "bigint",
           "primaryKey": false,
           "notNull": false
         },
@@ -1170,21 +1176,9 @@
           "primaryKey": false,
           "notNull": false
         },
-        "webhook_secret": {
-          "name": "webhook_secret",
-          "type": "bytea",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "webhook_signed_at": {
-          "name": "webhook_signed_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "webhook_started_at": {
-          "name": "webhook_started_at",
-          "type": "timestamp with time zone",
+        "capped_period": {
+          "name": "capped_period",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },

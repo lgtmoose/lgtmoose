@@ -39,10 +39,12 @@ curl -sS -X POST "$COWORKER_WEBHOOK_URL" \
 
 | Answer            | Meaning                                                                                                                                                                         |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `202 started`     | The routine is due. It starts within about a minute, if the coworker is on in its channel, and answers there.                                                                   |
+| `202 started`     | The routine is due. It starts within about a minute, if the coworker is on in its channel and the routine is under its monthly spend cap, and answers there.                    |
 | `202 not started` | The request was signed correctly but starts nothing: the webhook started a run in the last five minutes, the request was sent before, or the coworker or the routine is paused. |
 | `401`             | The signature is wrong, the timestamp is more than five minutes from now, or the routine has no webhook.                                                                        |
 | `404`             | The path is wrong, or the coworker has no grant key.                                                                                                                            |
 | `500`             | Something went wrong. Send the same request again: it still starts at most one run.                                                                                             |
+
+A webhook's runs count toward the routine's monthly spend cap, `coworker.routineMonthlyCapUsd`, as its scheduled runs do.
 
 A request that starts nothing isn't kept for later. Services that sign in their own way, such as GitHub and Sentry, can't call a webhook directly; send the request from a script or job they trigger.

@@ -11,6 +11,7 @@ export {
   routineListText,
   webhookOnText,
   WEBHOOKS_UNAVAILABLE_TEXT,
+  type RoutineCosts,
   type RoutineAdd,
 } from "./command.js";
 export { createRoutineThreadReader, routineThreadStart } from "./reader.js";
@@ -19,6 +20,8 @@ export {
   MAX_DUE_PER_PASS,
   MAX_RETRY_WAIT_MS,
   nextRunOf,
+  routineCappedText,
+  routineCapUsd,
   routineHeaderText,
   routineIdOfHeader,
   RUN_BUDGET_MS,

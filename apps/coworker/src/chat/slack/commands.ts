@@ -4,6 +4,7 @@ import type { ChannelPauses, PauseSwitch, WritesOff, WritesSwitch } from "../../
 import {
   ROUTINE_REFUSED_TEXT,
   routineCommand,
+  type RoutineCosts,
   type RoutineStore,
   type RoutineWebhooks,
 } from "../../routines/index.js";
@@ -58,7 +59,7 @@ export interface SlackCommandDeps extends SlackHandlerDeps {
    * The routines (NIC-1943), which `/coworker routine add`, `list` and `delete` change and read.
    * Undefined, the command says routines aren't set up here.
    */
-  readonly routines?: Pick<RoutineStore, "add" | "list" | "remove"> | undefined;
+  readonly routines?: (Pick<RoutineStore, "add" | "list" | "remove"> & RoutineCosts) | undefined;
   /** `/coworker routine webhook` (NIC-1973). Undefined when there is no grant key. */
   readonly routineWebhooks?: RoutineWebhooks | undefined;
 }

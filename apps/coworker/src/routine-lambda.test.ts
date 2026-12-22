@@ -11,6 +11,7 @@ const env = {
   COWORKER_DATABASE_SECRET_ARN: "arn:db",
   COWORKER_DATABASE_NAME: "coworker",
   COWORKER_CHAT_SECRET_ARN: "arn:chat",
+  COWORKER_CONFIG: JSON.stringify({ monthlyCapUsd: 40 }),
 };
 
 const routineRow = {
@@ -25,6 +26,7 @@ const routineRow = {
   next_run_at: new Date("2027-01-04T08:00:00.000Z"),
   paused_at: null,
   paused_reason: null,
+  capped_period: null,
 };
 
 /** A pool that holds one due routine in a channel that is on, unless told otherwise. */
@@ -36,6 +38,8 @@ function deps(
     channelRow?: boolean;
     storedOff?: boolean;
     slack?: Record<string, unknown>;
+    /** What the routine has spent this month (NIC-1978). */
+    spentUsd?: number;
     /** Header posts Slack rate-limits before one goes through. */
     rateLimited?: number;
   } = {},
@@ -49,6 +53,9 @@ function deps(
   let limited = options.rateLimited ?? 0;
   const query = async (text: string) => {
     queries.push(text.replace(/\s+/g, " ").trim());
+    if (text.includes("routine_id = $1")) {
+      return { rows: [{ period: "2027-01", spent: options.spentUsd ?? null }], rowCount: 1 };
+    }
     if (text.includes("from coworker_routines")) {
       // The routine is claimed once; the pass's next claim finds nothing due.
       if (options.due === false || claimed) return { rows: [], rowCount: 0 };
@@ -224,6 +231,16 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
     );
     expect(d.queries.some((q) => q.includes("from coworker_routines"))).toBe(false);
     expect(d.ended()).toBe(true);
+  });
+
+  it("stops a routine at a quarter of the month's cap, without queueing a run (NIC-1978)", async () => {
+    const d = deps({ spentUsd: 10 });
+    expect(await createRoutineHandler(d.deps)()).toMatchObject({ started: 0, skipped: 1 });
+    expect(d.queries.some((q) => q.includes("insert into coworker_turn"))).toBe(false);
+    expect(d.queries.some((q) => q.includes("set capped_period"))).toBe(true);
+    const under = deps({ spentUsd: 9.99 });
+    expect(await createRoutineHandler(under.deps)()).toMatchObject({ started: 1, skipped: 0 });
+    expect(under.queries.some((q) => q.includes("insert into coworker_turn"))).toBe(true);
   });
 
   it("throws after the pass when a run couldn't start, so the error alarm fires", async () => {

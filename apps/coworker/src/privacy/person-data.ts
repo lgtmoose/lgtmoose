@@ -321,7 +321,7 @@ export function createPersonData(pool: pg.Pool): PersonData {
           [ids],
         );
         const spend = await client.query(
-          "update coworker_spend set user_id = null where user_id = $1",
+          "update coworker_spend set user_id = null, routine_id = null where user_id = $1",
           [userId],
         );
         const notice = await client.query(

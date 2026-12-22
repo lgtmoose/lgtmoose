@@ -3,7 +3,12 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
 import { runMigrations } from "../queue/index.js";
-import { createSpendBudget, forgetOldSpendAskers } from "./spend.js";
+import {
+  createSpendBudget,
+  forgetOldSpendAskers,
+  readRoutinesSpend,
+  readRoutineSpend,
+} from "./spend.js";
 import { dropTestDatabase } from "../testing/database.js";
 
 /** Runs the spend budget against a real Postgres, as the queue's integration test does. */
@@ -55,6 +60,33 @@ describe.skipIf(adminUrl === undefined)("the spend budget on Postgres", () => {
     if (!first.ok) throw new Error("expected a reservation");
     await budget.settle(first.id, 0.1);
     expect((await budget.reserve(random, 0.8)).ok).toBe(true);
+  });
+
+  it("sums one routine's finished runs this month, and no running one, person's turns or other routine's (NIC-1978)", async () => {
+    const budget = createSpendBudget(pool, { capUsd: 100 });
+    const run = await budget.reserve({ ...general, userId: "U1", routineId: 7 }, 1);
+    await budget.reserve({ ...general, userId: "U1", routineId: 7 }, 2);
+    await budget.reserve({ ...general, userId: "U1", routineId: 8 }, 4);
+    await budget.reserve({ ...general, userId: "U1" }, 8);
+    if (!run.ok) throw new Error("expected a reservation");
+    await budget.settle(run.id, 0.25);
+    const { period } = await budget.report();
+    expect(await readRoutineSpend(pool, 7)).toEqual({ period, spentUsd: 0.25 });
+    expect(await readRoutineSpend(pool, 9)).toEqual({ period, spentUsd: 0 });
+    expect(await readRoutinesSpend(pool)).toEqual(
+      new Map([
+        [7, 0.25],
+        [8, 0],
+      ]),
+    );
+    await pool.query("update coworker_spend set period = '2020-01'");
+    expect(await readRoutinesSpend(pool)).toEqual(new Map());
+    expect(await readRoutineSpend(pool, 7)).toEqual({ period, spentUsd: 0 });
+    // The routine's own row names its creator, so the routine goes when the asker does.
+    await pool.query("update coworker_spend set created_at = '2020-01-01'");
+    expect(await forgetOldSpendAskers(pool, { now: new Date("2027-01-01") })).toBe(4);
+    const { rows } = await pool.query("select 1 from coworker_spend where routine_id is not null");
+    expect(rows).toEqual([]);
   });
 
   it("lets turns reserving at once pass the cap together never", async () => {

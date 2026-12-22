@@ -29,6 +29,8 @@ export const routines = pgTable(
     pausedAt: timestamp({ withTimezone: true }),
     /** Why the runner paused it, for `/coworker routine list`. */
     pausedReason: text(),
+    /** The month (`YYYY-MM`, UTC) its creator was last told it reached its cap (NIC-1978). */
+    cappedPeriod: text(),
     /** The webhook's secret, sealed with the grant key (NIC-1973), or null with no webhook. */
     webhookSecret: bytea(),
     /** The timestamp of the last webhook request accepted: one no later counts as sent again. */

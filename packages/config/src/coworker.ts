@@ -185,6 +185,14 @@ export const coworkerSchema = z
       .describe(
         "The most the coworker's model calls may cost in a calendar month (UTC), in US dollars. Past it, new turns are refused with a notice.",
       ),
+    routineMonthlyCapUsd: z
+      .number()
+      .finite()
+      .positive()
+      .optional()
+      .describe(
+        "What one routine's runs may cost in a calendar month (UTC), in US dollars (NIC-1978). Once its finished runs have cost this much, the routine stops, its creator is told in its channel, and it runs again when the next month starts. A run that starts below the cap can take it over, by up to caps.maxCostUsd, and one that fails or is cut short counts as caps.maxCostUsd. People's own questions, replies in a routine's thread included, don't count. Unset, it is a quarter of monthlyCapUsd.",
+      ),
     alertChannel: z
       .string()
       .regex(/^[CG][A-Z0-9]{2,}$/, "use a Slack channel id, such as C0123456789")
