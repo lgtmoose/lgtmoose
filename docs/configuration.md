@@ -156,6 +156,10 @@ A provider's `models`, `effort` and `thinkingTokens` are also [runtime settings]
 
 Optional, at the repository's root. It's read from the PR's base branch, never from the PR itself, so a PR can't change how it's reviewed. A missing or empty file gives the defaults.
 
+**Globs that start with `!` don't exclude files.** A file matches a list when any one of its globs does, and `!infra/docs/**` alone matches everything outside `infra/docs`. So `["infra/**", "!infra/docs/**"]` matches every file: in `skip` it skips the whole PR, and in `gate.human_approval.paths` it holds every PR for a person. To leave a folder out, list what you do want, such as `["infra/*", "infra/live/**"]`. In `conventions` the `!` is an ordinary character, so such a glob adds nothing.
+
+`!(docs)`, with parentheses, is different: a pattern for a name other than `docs`. Take care with it before a `/`: outside `conventions`, `infra/!(docs)/**` also leaves out folders whose names only start with `docs`, such as `infra/docs2`.
+
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `rulepacks` | list of string | `["generic"]` | Rule packs to review with: built-in or private pack ids, and ./rules/&lt;name&gt;.md or ./rules/*.md from this repository. generic and security are always on. |
