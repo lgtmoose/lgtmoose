@@ -33,10 +33,16 @@ export interface SlackUsers {
 
 export interface SlackDirectory extends SlackUsers {
   /**
-   * Reads the workspace's accounts in bulk when `userIds` are many, so `get` then answers from
-   * memory. A user the list doesn't hold is left for `get` to ask Slack about.
+   * Reads the workspace's accounts in bulk when `userIds` are many, so `members` then answers from
+   * memory. A user the list doesn't hold is left for `members` to ask Slack about.
    */
   prefetch(userIds: readonly string[]): Promise<void>;
+  /**
+   * The users as the audience check reads them: from the bulk list too. Slack's documentation
+   * doesn't say the list has `is_email_confirmed`; without it a member counts as no known person,
+   * who may read less. So who asked is always read with `get`.
+   */
+  readonly members: SlackUsers;
 }
 
 /** Up to this many users are read one at a time with `users.info`. */
@@ -45,6 +51,8 @@ export const MAX_SINGLE_READS = 50;
 const LIST_PAGE = 500;
 /** The most `users.list` pages one listing reads. Slack allows about 20 a minute. */
 export const MAX_LIST_PAGES = 10;
+/** A listing this close to `maxAgeMs` is read again, so it can't expire during one audience read. */
+const LISTING_MARGIN_MS = 10_000;
 
 /**
  * Reads users with `users.info` (NIC-1504), keeping each answer for `maxAgeMs`. A lookup that
@@ -52,8 +60,8 @@ export const MAX_LIST_PAGES = 10;
  * one request.
  *
  * Slack limits `users.info` to about 100 calls a minute, so a large channel's members are read with
- * `prefetch` first (NIC-2062). It pages `users.list` and keeps every account the list describes in
- * full for `maxAgeMs` too, so every turn and channel shares one listing.
+ * `prefetch` first (NIC-2062). It pages `users.list` and keeps the accounts for `maxAgeMs` too, for
+ * every turn that uses this object. Workers running at the same time each read their own.
  */
 export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): SlackDirectory {
   const now = options.now ?? Date.now;
@@ -67,34 +75,45 @@ export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): S
   const isFresh = (at: number) => now() - at < options.maxAgeMs;
   const list = async () => {
     const at = now();
-    listed = { at, ...(await listUsers(call)) };
+    const read = await listUsers(call);
+    // One cut short adds to what an earlier one read, at the earlier one's age.
+    listed =
+      read.complete || listed === undefined || !isFresh(listed.at)
+        ? { at, ...read }
+        : { at: listed.at, users: new Map([...listed.users, ...read.users]), complete: false };
   };
   const fresh = (userId: string) => {
     const entry = kept.get(userId);
-    if (entry !== undefined && isFresh(entry.at)) return entry.user;
-    const user = listed !== undefined && isFresh(listed.at) ? listed.users.get(userId) : undefined;
-    return user === undefined ? undefined : Promise.resolve(user);
+    return entry !== undefined && isFresh(entry.at) ? entry.user : undefined;
+  };
+  const get = (userId: string): Promise<SlackUser | undefined> => {
+    const known = fresh(userId);
+    if (known !== undefined) return known;
+    const user = lookUp(call, userId);
+    const entry = { at: now(), user };
+    kept.set(userId, entry);
+    user.catch(() => {
+      if (kept.get(userId) === entry) kept.delete(userId);
+    });
+    return user;
   };
   return {
+    get,
+    members: {
+      get: (userId) => {
+        const user =
+          listed !== undefined && isFresh(listed.at) ? listed.users.get(userId) : undefined;
+        return fresh(userId) ?? (user === undefined ? get(userId) : Promise.resolve(user));
+      },
+    },
+
     async prefetch(userIds) {
       if (userIds.length <= MAX_SINGLE_READS) return;
-      if (listed?.complete === true && isFresh(listed.at)) return;
+      if (listed?.complete === true && isFresh(listed.at - LISTING_MARGIN_MS)) return;
       listing ??= list().finally(() => {
         listing = undefined;
       });
       await listing;
-    },
-
-    get(userId) {
-      const known = fresh(userId);
-      if (known !== undefined) return known;
-      const user = lookUp(call, userId);
-      const entry = { at: now(), user };
-      kept.set(userId, entry);
-      user.catch(() => {
-        if (kept.get(userId) === entry) kept.delete(userId);
-      });
-      return user;
     },
   };
 }
@@ -105,7 +124,7 @@ interface Listing {
   readonly complete: boolean;
 }
 
-/** The accounts `users.list` describes in full, up to `MAX_LIST_PAGES`. It never throws. */
+/** The accounts `users.list` holds, up to `MAX_LIST_PAGES`. It never throws. */
 async function listUsers(call: SlackCall): Promise<Listing> {
   const users = new Map<string, SlackUser>();
   let cursor: string | undefined;
@@ -121,11 +140,7 @@ async function listUsers(call: SlackCall): Promise<Listing> {
     }
     if (!Array.isArray(answer.members)) return { users, complete: false };
     for (const json of answer.members as readonly SlackUserJson[]) {
-      // One the list doesn't describe in full is left for `users.info`. A deactivated account may
-      // come with little more than its id, and nothing more is needed.
-      if (typeof json.id !== "string") continue;
-      if (typeof json.is_email_confirmed !== "boolean" && json.deleted !== true) continue;
-      users.set(json.id, toSlackUser(json, json.id));
+      if (typeof json.id === "string") users.set(json.id, toSlackUser(json, json.id));
     }
     const next = answer.response_metadata?.next_cursor;
     if (typeof next !== "string" || next === "") break;
@@ -299,7 +314,7 @@ export function slackMembers(call: SlackCall, users: SlackDirectory, options: Sl
         members.push({ account, kind: "self" });
         continue;
       }
-      const user = await users.get(userId);
+      const user = await users.members.get(userId);
       if (user?.deleted === true) continue;
       members.push({ account, kind: kindOf(user, workspace.workspaceId) });
     }

@@ -124,17 +124,17 @@ describe("a large channel (NIC-2062)", () => {
     expect(count("users.info")).toBe(0);
   });
 
-  it("shares one listing between turns, and reads the asker from it once their own read expires", async () => {
+  it("shares one listing between turns, and reads it again before it can expire", async () => {
     let clock = 0;
     const { read, users, count } = large(300, { infos: 1, now: () => clock });
     await users.get("W0");
     clock = 3000;
     await Promise.all([read(), read()]);
-    clock = 61_000;
+    clock = 52_000;
     await expect(read()).resolves.toHaveLength(300);
     expect(count("users.list")).toBe(2);
     expect(count("users.info")).toBe(1);
-    clock = 63_000;
+    clock = 53_000;
     await read();
     expect(count("users.list")).toBe(4);
   });
@@ -171,15 +171,47 @@ describe("a large channel (NIC-2062)", () => {
     ]);
   });
 
+  it("never reads who asked from the list, which may not say their email is confirmed", async () => {
+    const { read, users, count, user } = large(60, {
+      infos: 1,
+      list: () => ({
+        ok: true,
+        members: Array.from({ length: 60 }, (_, index) =>
+          user(index, { is_email_confirmed: undefined }),
+        ),
+      }),
+    });
+    await expect(read()).resolves.toHaveLength(60);
+    await expect(users.members.get("W1")).resolves.toMatchObject({ emailConfirmed: false });
+    expect(count("users.info")).toBe(0);
+    await expect(users.get("W1")).resolves.toMatchObject({ emailConfirmed: true });
+  });
+
+  it("keeps what a listing read when it, and the one after it, are cut short", async () => {
+    let calls = 0;
+    const slackOf = large(60, {
+      list: () => {
+        calls += 1;
+        if (calls > 1) throw new SlackApiError("users.list", "ratelimited", 30);
+        return {
+          ok: true,
+          members: Array.from({ length: 60 }, (_, index) => slackOf.user(index)),
+          response_metadata: { next_cursor: "1" },
+        };
+      },
+    });
+    await slackOf.read();
+    await expect(slackOf.read()).resolves.toHaveLength(60);
+    expect(calls).toBe(3);
+  });
+
   it("asks users.info for those the list leaves out, and fails when Slack refuses", async () => {
     const partial = (infos: number) => {
       const slackOf = large(60, {
         infos,
         list: () => ({
           ok: true,
-          members: Array.from({ length: 60 }, (_, index) =>
-            slackOf.user(index, index < 2 ? { is_email_confirmed: undefined } : {}),
-          ),
+          members: Array.from({ length: 58 }, (_, index) => slackOf.user(index)),
         }),
       });
       return slackOf;
