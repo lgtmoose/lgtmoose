@@ -31,26 +31,77 @@ export interface SlackUsers {
   get(userId: string): Promise<SlackUser | undefined>;
 }
 
+export interface SlackDirectory extends SlackUsers {
+  /**
+   * Reads many users at once, so `get` then answers from memory. A user it doesn't find, or all of
+   * them when it fails, is left for `get` to ask Slack about.
+   */
+  prefetch(userIds: readonly string[]): Promise<void>;
+}
+
+/** Up to this many users are read one at a time with `users.info`. */
+export const MAX_SINGLE_READS = 50;
+/** Users in one page of `users.list`. Slack takes fewer than 1000 and advises 200. */
+const LIST_PAGE = 500;
+/** The most `users.list` pages one prefetch reads. Slack allows about 20 a minute. */
+export const MAX_LIST_PAGES = 10;
+
 /**
  * Reads users with `users.info` (NIC-1504), keeping each answer for `maxAgeMs`. A lookup that
  * fails is not kept, so the next call asks Slack again. Two calls for the same user at once share
  * one request.
+ *
+ * Slack limits `users.info` to about 100 calls a minute, so a large channel's members are read with
+ * `prefetch` first (NIC-2062). It pages `users.list` until it has found them all, and keeps those
+ * the list describes in full, for `maxAgeMs` too.
  */
-export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): SlackUsers {
+export function createSlackUsers(call: SlackCall, options: SlackUsersOptions): SlackDirectory {
   const now = options.now ?? Date.now;
   const kept = new Map<
     string,
     { readonly at: number; readonly user: Promise<SlackUser | undefined> }
   >();
+  const fresh = (userId: string) => {
+    const entry = kept.get(userId);
+    return entry !== undefined && now() - entry.at < options.maxAgeMs ? entry.user : undefined;
+  };
   return {
+    async prefetch(userIds) {
+      const wanted = new Set(userIds.filter((userId) => fresh(userId) === undefined));
+      if (wanted.size <= MAX_SINGLE_READS) return;
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_LIST_PAGES && wanted.size > 0; page += 1) {
+        const at = now();
+        let answer: { members?: unknown; response_metadata?: { next_cursor?: unknown } };
+        try {
+          answer = await call("users.list", {
+            limit: LIST_PAGE,
+            ...(cursor === undefined ? {} : { cursor }),
+          });
+        } catch {
+          return;
+        }
+        if (!Array.isArray(answer.members)) return;
+        for (const json of answer.members as readonly SlackUserJson[]) {
+          // One the list doesn't fully describe is left for `users.info`.
+          if (typeof json.id !== "string" || typeof json.is_email_confirmed !== "boolean") continue;
+          if (!wanted.delete(json.id)) continue;
+          kept.set(json.id, { at, user: Promise.resolve(toSlackUser(json, json.id)) });
+        }
+        const next = answer.response_metadata?.next_cursor;
+        if (typeof next !== "string" || next === "") return;
+        cursor = next;
+      }
+    },
+
     get(userId) {
-      const entry = kept.get(userId);
-      if (entry !== undefined && now() - entry.at < options.maxAgeMs) return entry.user;
+      const known = fresh(userId);
+      if (known !== undefined) return known;
       const user = lookUp(call, userId);
-      const fresh = { at: now(), user };
-      kept.set(userId, fresh);
+      const entry = { at: now(), user };
+      kept.set(userId, entry);
       user.catch(() => {
-        if (kept.get(userId) === fresh) kept.delete(userId);
+        if (kept.get(userId) === entry) kept.delete(userId);
       });
       return user;
     },
@@ -69,9 +120,13 @@ async function lookUp(call: SlackCall, userId: string): Promise<SlackUser | unde
   if (user === undefined || user.id !== userId) {
     throw new SlackApiError("users.info", "invalid_response");
   }
+  return toSlackUser(user, userId);
+}
+
+function toSlackUser(user: SlackUserJson, userId: string): SlackUser {
   const email = user.profile?.email;
   return {
-    id: user.id,
+    id: userId,
     teamId: typeof user.team_id === "string" ? user.team_id : undefined,
     stranger: user.is_stranger === true,
     deleted: user.deleted === true,
@@ -169,7 +224,8 @@ export interface SlackMembersOptions {
 
 /**
  * The audience check's `members` port for Slack (NIC-1426): everyone in the channel, from
- * `conversations.members`, each typed with `users.info`. It fails closed: a member Slack doesn't
+ * `conversations.members`, each typed with `users.info`, or `users.list` in a large channel
+ * (`prefetch`, NIC-2062). It fails closed: a member Slack doesn't
  * know, or one from another workspace, counts as a guest, and any failed request throws. Checking
  * at post time catches someone who joined from another organisation during the turn. Deactivated accounts can't read the
  * channel, so they are left out. In a public channel, anyone in the workspace can read it without
@@ -177,7 +233,7 @@ export interface SlackMembersOptions {
  * public channel shared across an Enterprise Grid org also gets an `anyone` with an empty
  * `workspaceId`, for the org's other workspaces (NIC-1711).
  */
-export function slackMembers(call: SlackCall, users: SlackUsers, options: SlackMembersOptions) {
+export function slackMembers(call: SlackCall, users: SlackDirectory, options: SlackMembersOptions) {
   return async (workspace: WorkspaceRef, channelId: string): Promise<ChannelMember[]> => {
     if (workspace.platform !== "slack") {
       throw new Error("Slack members asked for a workspace on another platform");
@@ -210,6 +266,7 @@ export function slackMembers(call: SlackCall, users: SlackUsers, options: SlackM
         members.push({ account: { ...workspace, workspaceId: "", userId: "" }, kind: "anyone" });
       }
     }
+    await users.prefetch(ids.filter((userId) => userId !== options.botUserId));
     for (const userId of new Set(ids)) {
       const account = { ...workspace, userId };
       if (userId === options.botUserId) {
