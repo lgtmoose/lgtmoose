@@ -47,7 +47,7 @@ export interface TurnCaps {
   readonly maxToolCalls: number;
   /** Tokens across the turn's requests: input, cache writes, cache reads and output. */
   readonly maxTokens: number;
-  /** Wall-clock time from the turn's start, in milliseconds: finite, and at most 2^31 - 1. */
+  /** Wall-clock time from the turn's start (`startedAt`), in milliseconds: finite, at most 2^31 - 1. */
   readonly maxMs: number;
   /** Cost across the turn's requests, by `pricing`. */
   readonly maxCostUsd: number;
@@ -84,6 +84,11 @@ export interface TurnInput {
   /** A tool result longer than this, as JSON, is cut before it goes back to the model. */
   readonly maxToolResultChars: number;
   readonly now?: () => number;
+  /**
+   * When the turn started, by `now`, so the caller's steps before the loop count toward
+   * `caps.maxMs` (NIC-2065). Without it, the turn starts with the loop.
+   */
+  readonly startedAt?: number;
 }
 
 export type CapKind = "tool-calls" | "tokens" | "time" | "cost" | "reply-length";
@@ -121,6 +126,8 @@ export interface TurnOutcome {
    */
   readonly labels: readonly Label[];
   readonly usage: TurnUsage;
+  /** Whether the turn sent the model any request, answered or not. */
+  readonly asked: boolean;
   /** The conversation as the model saw it, with its replies appended unchanged. */
   readonly messages: readonly Anthropic.MessageParam[];
 }
@@ -136,7 +143,7 @@ export interface TurnOutcome {
  */
 export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
   const now = input.now ?? Date.now;
-  const started = now();
+  const started = input.startedAt ?? now();
   const messages: Anthropic.MessageParam[] = [...input.messages];
   const labels: Label[] = [];
   if (input.attached !== undefined) {
@@ -150,6 +157,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
   const texts: string[] = [];
   const usage = new UsageMeter(input.pricing);
 
+  let asked = false;
   let streamed = false;
   const stream = (delta: string, first: boolean): void => {
     if (input.onText === undefined || delta === "") return;
@@ -163,6 +171,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     text: texts.join("\n\n"),
     labels,
     usage: usage.total(),
+    asked,
     messages,
   });
   const capReached = (): CapKind | undefined => {
@@ -188,6 +197,7 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
     const timeout = AbortSignal.timeout(timerMs(timeLeft()));
     let firstDelta = true;
     let response: Anthropic.Message;
+    asked = true;
     try {
       response = await input.model.send(
         { system: input.system, tools, messages },
