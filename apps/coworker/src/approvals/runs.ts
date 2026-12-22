@@ -41,6 +41,9 @@ export type ActionOutcome =
  */
 export const CLAIM_TIMEOUT_MS = 16 * 60_000;
 
+/** How long an approved action waits for the worker its approval woke before it counts as stalled. */
+export const APPROVED_WAIT_MS = 60_000;
+
 /** The advisory lock that takes claims one at a time, so two runners never claim for one source. */
 export const CLAIM_LOCK = 0x636c6d73; // "clms"
 
@@ -66,6 +69,12 @@ export interface ActionRuns {
   failAbandoned(claimedBefore: Date, now: Date): Promise<readonly PendingAction[]>;
   /** Whether an approved action waits that no runner has claimed (NIC-1907). */
   waiting(): Promise<boolean>;
+  /**
+   * Whether a worker woken now would find work nobody else will do (NIC-2067): a claim
+   * `failAbandoned` would fail, or an action approved more than `APPROVED_WAIT_MS` ago that `claim`
+   * would hand out. The wake-up its approval sent is used up when its source was busy then.
+   */
+  stalled(now: Date): Promise<boolean>;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -159,6 +168,25 @@ export function createActionRuns(pool: pg.Pool): ActionRuns {
          ) as waiting`,
       );
       return found.rows[0]?.waiting === true;
+    },
+
+    async stalled(now) {
+      assertDate(now, "now");
+      const found = await pool.query<{ stalled: boolean }>(
+        `select exists (
+           select 1 from coworker_pending_actions waiting
+           where state = 'approved' and (
+             claimed_at < $1
+             or (claimed_at is null and decided_at < $2 and not exists (
+               select 1 from coworker_pending_actions running
+               where running.state = 'approved' and running.claimed_at is not null
+                 and split_part(running.tool, '__', 1) = split_part(waiting.tool, '__', 1)
+             ))
+           )
+         ) as stalled`,
+        [new Date(now.getTime() - CLAIM_TIMEOUT_MS), new Date(now.getTime() - APPROVED_WAIT_MS)],
+      );
+      return found.rows[0]?.stalled === true;
     },
   };
 }
