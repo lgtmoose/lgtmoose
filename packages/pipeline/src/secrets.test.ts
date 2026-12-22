@@ -20,6 +20,10 @@ const ALNUM = "q7Rw2TzK9mBv4XcN8sLd3FgH6jPy5Ua";
 const BASE32 = "Q7RW2TZK4MBV5XCN3SLDFGH";
 
 const GITHUB = join("gh", "p_", filler(36, ALNUM));
+/** GitHub's newer installation token, `ghs_<app id>_<JWT>`, about as long as a real one. */
+const JWT = [join("ey", "J", filler(33, ALNUM)), join("ey", "J", filler(120, ALNUM))];
+const SIGNATURE = join(filler(170, `${ALNUM}_-`), "-", filler(171, ALNUM));
+const INSTALLATION = join("gh", "s_", "1847293", "_", [...JWT, SIGNATURE].join("."));
 const AWS = join("AK", "IA", filler(16, BASE32));
 const PASSWORD = join("Vq8", "zR2m", "Lw9");
 const HEADER = join("-----BEGIN ", "RSA PRIVATE", " KEY-----");
@@ -28,6 +32,7 @@ const KEY_LINE = filler(64, `${ALNUM}+/`);
 const CREDENTIALS: [SecretKind, string][] = [
   ["github_token", GITHUB],
   ["github_token", join("gh", "s_", filler(36, ALNUM))],
+  ["github_token", INSTALLATION],
   ["github_token", join("github", "_pat_", filler(22, ALNUM), "_", filler(59, ALNUM))],
   ["gitlab_token", join("gl", "pat-", filler(20, ALNUM))],
   ["slack_token", join("xo", "xb-", "2847562910", "-3847562910-", filler(24, ALNUM))],
@@ -127,6 +132,17 @@ describe("scanSecrets", () => {
     expect(scanSecrets(text)).toEqual([]);
   });
 
+  it("leaves an installation token alone when its JWT isn't whole or is made up", () => {
+    const prefix = join("gh", "s_", "1847293", "_");
+    expect(scanSecrets(join(prefix, JWT.join(".")))).toEqual([]);
+    expect(scanSecrets(join(prefix, "ey", "J..."))).toEqual([]);
+    expect(scanSecrets(join(prefix, [...JWT, "x".repeat(342)].join(".")))).toEqual([]);
+    // Cut off at the scan length: flagged only when enough of the signature is before it.
+    const at = (kept: number) => `${" ".repeat(10_000 - kept)}${INSTALLATION}`;
+    expect(scanSecrets(at(100))).toEqual([]);
+    expect(scanSecrets(at(INSTALLATION.length - 100))).toEqual(["github_token"]);
+  });
+
   it.each([
     "postgres://user:password@db.corp.net/app",
     "postgres://app:changeme@db.corp.net/app",
@@ -186,6 +202,12 @@ describe("scanSecrets", () => {
       "a://b:cccc",
       "a://b:cccc@",
       join("gh", "p_"),
+      join("gh", "s_"),
+      join("gh", "s_1"),
+      join("gh", "s_1_ey", "J"),
+      join("gh", "s_1_ey", "J-"),
+      join("gh", "s_1_ey", "J."),
+      join("gh", "s_1_ey", "Ja.b."),
       join("sk", "-"),
       join("sk", "-proj-"),
       join("xo", "xb-1"),
