@@ -97,6 +97,29 @@ export function maskUrlPasswords(text: string): string {
   return text.replace(URL_PASSWORD, "$1$2:@$4");
 }
 
+/** The access tokens and AWS key IDs in `text`, each in its issuer's shape and not made up. */
+function tokensIn(text: string): { kind: SecretKind; token: string }[] {
+  const access = [...text.matchAll(new RegExp(ACCESS_TOKEN, "g"))].flatMap(([token]) => {
+    const kind = TOKEN_SHAPES.find(([, shape]) => shape.test(token))?.[0];
+    return kind === undefined ? [] : [{ kind, token }];
+  });
+  const aws = [...text.matchAll(new RegExp(AWS_ID, "g"))].flatMap(([token]) =>
+    AWS_KEY_SHAPE.test(token) ? [{ kind: "aws_key" as const, token }] : [],
+  );
+  return [...access, ...aws].filter(({ token }) => !MADE_UP.test(token));
+}
+
+/**
+ * The tokens on a line that its normalised `code` leaves out, for the detector's fingerprint: an
+ * unquoted one is only `$id` there, while a quoted one is in it whole. Only long random tokens,
+ * whose hash can't be guessed: never a URL's password, and nothing of a private key. They go into
+ * the hash and nowhere else.
+ */
+export function unquotedTokens(line: string, code: readonly string[]): string[] {
+  const tokens = tokensIn(maskUrlPasswords(line.slice(0, MAX_LINE))).map(({ token }) => token);
+  return [...new Set(tokens)].filter((token) => !code.some((part) => part.includes(token)));
+}
+
 /** How many lines after a private key's header its key may start on, past PEM's own headers. */
 const KEY_WITHIN = 4;
 /** A line of a PEM key's own text. Without one, a header is a check, a placeholder or a doc. */
@@ -124,13 +147,7 @@ export function scanSecrets(line: string, following: readonly string[] = []): Se
   const text = line.slice(0, MAX_LINE);
   const kinds = new Set<SecretKind>();
   if (hasPrivateKey(text, following)) kinds.add("private_key");
-  for (const [token] of text.matchAll(new RegExp(ACCESS_TOKEN, "g"))) {
-    const kind = TOKEN_SHAPES.find(([, shape]) => shape.test(token))?.[0];
-    if (kind !== undefined && !MADE_UP.test(token)) kinds.add(kind);
-  }
-  for (const [id] of text.matchAll(new RegExp(AWS_ID, "g"))) {
-    if (AWS_KEY_SHAPE.test(id) && !MADE_UP.test(id)) kinds.add("aws_key");
-  }
+  for (const { kind } of tokensIn(text)) kinds.add(kind);
   for (const [, , user = "", password = "", host = ""] of text.matchAll(URL_PASSWORD)) {
     if (realUrlPassword(user, password, host)) kinds.add("url_password");
   }
@@ -150,6 +167,13 @@ const KIND_TEXT: Record<SecretKind, string> = {
   url_password: "a password in a URL",
 };
 
+const TITLE_START = "This line commits ";
+
+/** Whether a recorded finding is the detector's: only its title says so once it's stored. */
+export function isDetectorFinding(finding: Finding): boolean {
+  return finding.rule_category === SECRETS_CATEGORY && finding.title.startsWith(TITLE_START);
+}
+
 function findingFor(path: string, line: number, kinds: readonly SecretKind[]): Finding {
   const what = kinds.map((kind) => KIND_TEXT[kind]).join(" and ");
   return {
@@ -158,7 +182,7 @@ function findingFor(path: string, line: number, kinds: readonly SecretKind[]): F
     path,
     line,
     side: "RIGHT",
-    title: `This line commits ${what}`,
+    title: `${TITLE_START}${what}`,
     body: `This line has what looks like ${what}. The value isn't repeated here. If it's real, revoke or rotate it now: deleting the line leaves it in git history, where anyone who can read the repository can find it. Then load the new one from the environment or a secret store. If it's made up (a test fixture or a doc), someone with write access other than the PR's author has to resolve or decline this finding. To stop new ones in this file, then list it under \`secrets.allow\` in \`.lgtmoose.yaml\` on the base branch.`,
     evidence: "(not shown: it holds a credential)",
   };

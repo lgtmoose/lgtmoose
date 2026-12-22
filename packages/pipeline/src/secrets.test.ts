@@ -1,4 +1,4 @@
-import { findingSchema, isProtectedCategory } from "@lgtmoose/core";
+import { findingSchema, isProtectedCategory, normalizeCode } from "@lgtmoose/core";
 import type { FileDiff } from "@lgtmoose/git";
 import { redactSensitive } from "@lgtmoose/learnings";
 import { describe, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import {
   maskUrlPasswords,
   MAX_SECRET_FINDINGS,
   scanSecrets,
+  unquotedTokens,
   type SecretKind,
 } from "./secrets.js";
 
@@ -233,6 +234,21 @@ describe("maskUrlPasswords", () => {
       '"redis://app:@cache.corp.net/0", 1',
     );
     expect(maskUrlPasswords("https://corp.net/a:b")).toBe("https://corp.net/a:b");
+  });
+});
+
+describe("unquotedTokens", () => {
+  it.each(CREDENTIALS)("gives a token its code leaves out, never a password: %s", (kind, value) => {
+    const line = `KEY=${value}`;
+    const tokens = kind === "url_password" ? [] : [value];
+    expect(unquotedTokens(line, normalizeCode([line]))).toEqual(tokens);
+    const quoted = `KEY="${value}"`;
+    expect(unquotedTokens(quoted, normalizeCode([maskUrlPasswords(quoted)]))).toEqual([]);
+  });
+
+  it("leaves out a token that is a URL's password, and a private key", () => {
+    expect(unquotedTokens(`https://app:${GITHUB}@git.corp.net/x`, [])).toEqual([]);
+    expect(unquotedTokens(`KEY=${HEADER}${KEY_LINE}`, [])).toEqual([]);
   });
 });
 

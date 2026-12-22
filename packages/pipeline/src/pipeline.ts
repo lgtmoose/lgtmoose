@@ -136,9 +136,11 @@ import { reviewerMisses, type OtherReviewerFinding, type ReviewerMiss } from "./
 import { relatedCodeByBatch } from "./related-code.js";
 import {
   detectSecrets,
+  isDetectorFinding,
   MAX_SECRET_FINDINGS,
   maskUrlPasswords,
   SECRETS_CATEGORY,
+  unquotedTokens,
 } from "./secrets.js";
 
 /** Everything a dry run touches outside its own process. Tests pass fakes. */
@@ -2388,7 +2390,7 @@ export async function finishReview(
   // Duplicates: anything already raised on the PR, or twice in this run.
   const byPath = new Map(prepared.files.map((file) => [file.path, file]));
   const readLines = lineReader(repo, outside.contents);
-  const partsOf = async (finding: Finding) => {
+  const partsOf = async (finding: Finding, withTokens = false) => {
     const file = byPath.get(finding.path);
     const newBlob = file?.newBlob ?? outside.blobs.get(finding.path);
     const read = await readLines(finding.side === "LEFT" ? file?.oldBlob : newBlob);
@@ -2396,31 +2398,54 @@ export async function finishReview(
     // password in a URL never goes into a `secrets` finding's.
     const lines = finding.rule_category === SECRETS_CATEGORY ? read.map(maskUrlPasswords) : read;
     const start = finding.start_line ?? finding.line;
-    return fingerprintParts({
+    const parts = fingerprintParts({
       ruleCategory: finding.rule_category,
       path: finding.path,
       title: finding.title,
       code: citedCode(lines, finding.line, start),
       occurrence: codeOccurrence(lines, finding.line, start),
     });
+    if (!withTokens) return parts;
+    const tokens = unquotedTokens(read[finding.line - 1] ?? "", parts.code);
+    return { ...parts, code: [...parts.code, ...tokens] };
   };
+  // The credential detector's findings also hash an unquoted token (NIC-1995), so another one on
+  // the same line, or on a similar line above, is a new finding.
+  const recordedParts = (finding: Finding) => partsOf(finding, isDetectorFinding(finding));
   // Our earlier open findings join the duplicate check ahead of the PR's comments, and our own
   // comment on one stands for it, so a re-raise is matched to the finding itself.
   const ours = options.earlier ?? [];
   const closed = options.closed ?? [];
   // A re-raise is matched to the fingerprint it's stored under (`storedOf` maps the others).
   const storedOf = new Map<string, string>();
-  const oursKnown = await recordedKnown(ours, partsOf, storedOf);
-  const closedKnown = await recordedKnown(closed, partsOf, storedOf);
+  const oursKnown = await recordedKnown(ours, recordedParts, storedOf);
+  const closedKnown = await recordedKnown(closed, recordedParts, storedOf);
   const comments = await knownFindings(prepared.comments, byPath, readLines, [...ours, ...closed]);
   const known = [...oursKnown, ...closedKnown, ...comments];
   // NIC-1220: each place is checked against what's already on the PR before anything is merged,
   // so a known match drops that place only: the same issue's new places are still posted, merged
   // among themselves, at the most specific of them.
   const raisedHere = [...inline, ...body];
+  const fromDetector = new Set(secrets);
+  // One recorded before NIC-1995 has a fingerprint without its token. Where its line can't be
+  // followed, that's all there is to match, so a finding that would have had it keeps it: a
+  // declined one doesn't come back, and an outdated one is reopened instead of raised twice.
+  const knownPrints = new Set(known.map((entry) => entry.fingerprint));
+  const unfollowed = new Set([
+    ...[...ours, ...closed].filter((e) => e.followed === false).map((e) => e.fingerprint),
+    ...(options.outdated ?? []).map((entry) => entry.fingerprint),
+    ...(options.shadowRetired ?? []),
+  ]);
+  const raisedParts = async (finding: Finding) => {
+    const before = await partsOf(finding);
+    if (!fromDetector.has(finding)) return before;
+    const parts = await partsOf(finding, true);
+    const recorded = !knownPrints.has(fingerprint(parts)) && unfollowed.has(fingerprint(before));
+    return recorded ? before : parts;
+  };
   const partsByFinding = new Map(
     await Promise.all(
-      raisedHere.map(async (finding) => [finding, await partsOf(finding)] as const),
+      raisedHere.map(async (finding) => [finding, await raisedParts(finding)] as const),
     ),
   );
   const partsFor = (finding: Finding) => partsByFinding.get(finding) as FingerprintParts;
@@ -2444,7 +2469,6 @@ export async function finishReview(
     if (detected.size >= MAX_SECRET_FINDINGS) fresh.delete(finding);
     else detected.set(placeText(finding), matched ?? fingerprint(partsFor(finding)));
   }
-  const fromDetector = new Set(secrets);
   for (const finding of fresh) {
     if (finding.rule_category !== SECRETS_CATEGORY || fromDetector.has(finding)) continue;
     const matched = detected.get(placeText(finding));
