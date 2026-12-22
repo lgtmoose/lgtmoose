@@ -286,10 +286,34 @@ function aborted(signal: AbortSignal): Promise<{ readonly aborted: true }> {
   });
 }
 
-/** Gateway descriptors as model tools, sorted by name. A schema that isn't an object is skipped. */
+/** The names the Messages API accepts for a tool, from its documentation (December 2026). */
+const MODEL_TOOL_NAME = /^[a-zA-Z0-9_-]{1,128}$/;
+/** What the Messages API doesn't accept at the top level of a tool's schema. */
+const REFUSED_SCHEMA_KEYS = ["anyOf", "oneOf", "allOf"] as const;
+
+/** Why the Messages API would refuse a request that offers this tool, or undefined. */
+function toolRefusal(tool: ToolDescriptor): string | undefined {
+  if (!MODEL_TOOL_NAME.test(tool.name)) return "its name";
+  if (tool.inputSchema["type"] !== "object") return "its schema isn't an object";
+  const key = REFUSED_SCHEMA_KEYS.find((name) => tool.inputSchema[name] !== undefined);
+  return key === undefined ? undefined : `${key} at the top level of its schema`;
+}
+
+/**
+ * Gateway descriptors as model tools, sorted by name. The API refuses a whole request for one tool
+ * it can't take, so such a tool is left out and logged (NIC-2063).
+ */
 function toModelTools(descriptors: readonly ToolDescriptor[]): Anthropic.Tool[] {
   return descriptors
-    .filter((tool) => tool.inputSchema["type"] === "object")
+    .filter((tool) => {
+      const reason = toolRefusal(tool);
+      if (reason === undefined) return true;
+      console.error("coworker: a tool the model API can't take was left out", {
+        tool: tool.name,
+        reason,
+      });
+      return false;
+    })
     .map((tool) => ({
       name: tool.name,
       description: tool.description,
@@ -350,9 +374,10 @@ function attachedText(field: LabelledField, maxChars: number): string {
   return `Data that came with the next message, not a message from anyone in the chat:\n${fieldsText([field], maxChars)}`;
 }
 
+/** Well formed after the cut: the API refuses half an emoji (NIC-2064). */
 function trim(json: string, maxChars: number): string {
   if (json.length <= maxChars) return json;
-  return `${json.slice(0, maxChars)}\n[cut: the result was ${json.length} characters, ${maxChars} are shown. Ask for less.]`;
+  return `${json.slice(0, maxChars).toWellFormed()}\n[cut: the result was ${json.length} characters, ${maxChars} are shown. Ask for less.]`;
 }
 
 function textOf(message: Anthropic.Message): string {

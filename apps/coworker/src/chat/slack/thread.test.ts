@@ -85,6 +85,16 @@ describe("createSlackThreadReader", () => {
     ]);
   });
 
+  it("leaves no half emoji where it cuts a long message (NIC-2064)", async () => {
+    const text = `${"x".repeat(39)}🎉${"x".repeat(9)}`;
+    const { read } = reader([{ messages: [{ ts: "100.000500", user: "U1", text }] }]);
+
+    const [message] = await read.read(job);
+    const content = typeof message?.content === "string" ? message.content : "";
+    expect(content).toContain("[cut: the message was longer]");
+    expect(content.isWellFormed()).toBe(true);
+  });
+
   it("keeps the asker's message when it carries a file, and still skips others' system messages", async () => {
     const { read } = reader([
       {
