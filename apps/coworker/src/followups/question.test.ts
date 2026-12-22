@@ -47,5 +47,12 @@ describe("unansweredQuestions (NIC-1982)", () => {
     expect(unansweredQuestions([ask(), said("U9", 160, { bot_id: "B1" })], now)).toEqual([
       ago(180),
     ]);
+    // A notice, such as someone joining, answers nothing; a file or a reply sent to the channel may.
+    for (const subtype of ["channel_join", "channel_leave", "channel_topic"]) {
+      expect(unansweredQuestions([ask(), said("U2", 160, { subtype })], now)).toEqual([ago(180)]);
+    }
+    for (const subtype of ["file_share", "thread_broadcast", "me_message"]) {
+      expect(unansweredQuestions([ask(), said("U2", 160, { subtype })], now)).toEqual([]);
+    }
   });
 });
