@@ -35,7 +35,15 @@ const RULE = `  - id: a-rule
       broken();`;
 
 describe("built-in rule packs", () => {
-  const BUILTIN = ["ci-cd", "generic", "node-api", "react", "security", "typescript"];
+  const BUILTIN = [
+    "agent-config",
+    "ci-cd",
+    "generic",
+    "node-api",
+    "react",
+    "security",
+    "typescript",
+  ];
 
   it("ships the documented packs", async () => {
     expect(await availableRulePacks()).toEqual(expect.arrayContaining(BUILTIN));
