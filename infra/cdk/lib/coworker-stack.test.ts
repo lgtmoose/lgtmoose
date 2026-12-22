@@ -70,6 +70,11 @@ describe("the coworker stack", () => {
       );
     }
     expect(message).toContain("Fewer entries in coworker.allowedTools");
+    // One that fits, by about 500 bytes, still synthesizes.
+    const fits = allowedTools.slice(0, 80);
+    expect(() =>
+      build({ enabled: true, model: MODEL, allowedTools: fits }).app.synth(),
+    ).not.toThrow();
   }, 60_000);
 
   it("changes none of the reviewer's stacks when it's on", () => {

@@ -152,6 +152,15 @@ export function restoredDatabaseId(snapshot: string): string {
   return `${RESTORED_DATABASE_PREFIX}${createHash("sha256").update(snapshot).digest("hex").slice(0, 8)}`;
 }
 
+/**
+ * What the size check counts for each value known only at deploy: a secret's ARN, a queue's URL or
+ * the database's host. In the longest region name a restored database's secret ARN takes about 171
+ * bytes and each other value under 116. The turn worker and the chat endpoint, the largest
+ * environments, hold five each, at most about 600 bytes together, so 128 each counts them high. The
+ * other functions get the same config with fewer values, so they fit whenever those two do.
+ */
+const UNRESOLVED_VALUE_BYTES = 128;
+
 export interface CoworkerStackProps extends StackProps {
   /**
    * The deploy config's `coworker` section. The functions get it as `COWORKER_CONFIG`, without
@@ -706,6 +715,7 @@ export class CoworkerStack extends Stack {
         fn,
         `coworker's ${name}`,
         "Fewer entries in coworker.allowedTools, coworker.writes, coworker.admins, coworker.linkHosts or coworker.sources in lgtmoose.config.ts bring it under.",
+        UNRESOLVED_VALUE_BYTES,
       );
     }
 

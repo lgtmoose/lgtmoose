@@ -99,23 +99,27 @@ export const LAMBDA_ENVIRONMENT_LIMIT_BYTES = 4096;
 const UNRESOLVED_BYTES = 256;
 
 /** The bytes a resolved environment value takes, counting each part known only at deploy high. */
-function valueBytes(value: unknown): number {
+function valueBytes(value: unknown, unresolvedBytes: number): number {
   if (typeof value === "string") return Buffer.byteLength(value, "utf8");
   if (typeof value === "number" || typeof value === "boolean") return String(value).length;
   if (value !== null && typeof value === "object" && "Fn::Join" in value) {
     const [separator, parts] = (value as { "Fn::Join": [string, unknown[]] })["Fn::Join"];
     return (
-      parts.reduce<number>((sum, part) => sum + valueBytes(part), 0) +
+      parts.reduce<number>((sum, part) => sum + valueBytes(part, unresolvedBytes), 0) +
       Buffer.byteLength(separator, "utf8") * Math.max(0, parts.length - 1)
     );
   }
-  return UNRESOLVED_BYTES;
+  return unresolvedBytes;
 }
 
 /** The bytes a function's environment variables take, as Lambda counts them (keys and values). */
-export function environmentBytes(variables: Record<string, unknown>): number {
+export function environmentBytes(
+  variables: Record<string, unknown>,
+  unresolvedBytes = UNRESOLVED_BYTES,
+): number {
   return Object.entries(variables).reduce(
-    (sum, [key, value]) => sum + Buffer.byteLength(key, "utf8") + valueBytes(value),
+    (sum, [key, value]) =>
+      sum + Buffer.byteLength(key, "utf8") + valueBytes(value, unresolvedBytes),
     0,
   );
 }
@@ -127,12 +131,14 @@ const PROVIDERS_ENVIRONMENT_ADVICE =
 /**
  * Fails synth when `fn`'s whole environment may pass Lambda's 4 KB, naming the function and the
  * largest variables, and saying what in the config brings it under (`advice`, for what this
- * function's variables come from), rather than leaving it to the deploy to fail.
+ * function's variables come from), rather than leaving it to the deploy to fail. A stack that knows
+ * its names and ARNs are shorter than `UNRESOLVED_BYTES` says so with `unresolvedBytes`.
  */
 export function checkEnvironmentSize(
   fn: LambdaFunction,
   name: string,
   advice: string = PROVIDERS_ENVIRONMENT_ADVICE,
+  unresolvedBytes = UNRESOLVED_BYTES,
 ): void {
   fn.node.addValidation({
     validate: () => {
@@ -140,10 +146,13 @@ export function checkEnvironmentSize(
       const resolved = Stack.of(fn).resolve(cfn.environment) as
         { variables?: Record<string, unknown> } | undefined;
       const variables = resolved?.variables ?? {};
-      const bytes = environmentBytes(variables);
+      const bytes = environmentBytes(variables, unresolvedBytes);
       if (bytes <= LAMBDA_ENVIRONMENT_LIMIT_BYTES) return [];
       const largest = Object.entries(variables)
-        .map(([key, value]) => ({ key, bytes: Buffer.byteLength(key, "utf8") + valueBytes(value) }))
+        .map(([key, value]) => ({
+          key,
+          bytes: Buffer.byteLength(key, "utf8") + valueBytes(value, unresolvedBytes),
+        }))
         .sort((a, b) => b.bytes - a.bytes)
         .slice(0, 3)
         .map((entry) => `${entry.key} (${entry.bytes} bytes)`);
