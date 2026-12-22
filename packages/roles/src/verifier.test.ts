@@ -87,12 +87,12 @@ describe("buildVerifierPrompt", () => {
   });
 
   it("adds the scoped conventions before the findings, and nothing when there are none", () => {
-    const scopedConventions = [{ path: "a.mdc", text: "Cents.\n", globs: ["src/**"] }];
+    const scopedConventions = [{ path: "a.mdc", text: "Cents.\n" }];
     const prompt = buildVerifierPrompt({ ...input, scopedConventions });
     const at = prompt.indexOf("# Scoped conventions");
     expect(at).toBeGreaterThan(prompt.indexOf("# Pull request"));
     expect(at).toBeLessThan(prompt.indexOf("# Findings to verify"));
-    expect(prompt).toContain('path="a.mdc" globs="src/**"');
+    expect(prompt).toContain('path="a.mdc">\nCents.');
     expect(buildVerifierPrompt({ ...input, scopedConventions: [] })).toBe(
       buildVerifierPrompt(input),
     );

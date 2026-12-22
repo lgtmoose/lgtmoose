@@ -69,6 +69,8 @@ export interface VerifierPromptInput {
   directoryConventions?: readonly ConventionFile[];
   /** Convention files whose globs match the cited files. Left out when there are none. */
   scopedConventions?: readonly ConventionFile[];
+  /** Whether the run has scoped conventions, even when none match the cited files. */
+  someScoped?: boolean;
   /** The rule packs the reviewer used, so convention and rule findings can be checked. */
   rulePacks: readonly RulePack[];
   /** The findings for this run (see `verifierRuns`). */
@@ -179,7 +181,9 @@ export function buildVerifierPrompt(input: VerifierPromptInput): string {
   return `${[
     ROLE,
     renderRulePacks(input.rulePacks),
-    input.conventions === undefined ? UNKNOWN_CONVENTIONS : renderConventions(input.conventions),
+    input.conventions === undefined
+      ? UNKNOWN_CONVENTIONS
+      : renderConventions(input.conventions, input.someScoped),
     renderPullRequest(input.pr, input.comments ?? []),
     ...(directoryConventions === undefined ? [] : [directoryConventions]),
     ...(scopedConventions === undefined ? [] : [scopedConventions]),

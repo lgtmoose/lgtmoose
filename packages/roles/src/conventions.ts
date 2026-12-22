@@ -2,7 +2,7 @@ import { glob, open, realpath, lstat } from "node:fs/promises";
 import { isAbsolute, join, matchesGlob, posix, relative, sep } from "node:path";
 import { DEFAULT_CONVENTIONS } from "@lgtmoose/config";
 import type { Repo } from "@lgtmoose/git";
-import { frontMatterGlobs, matchesAnyGlob } from "./front-matter.js";
+import { frontMatterGlobs, matchesAnyGlob, splitFrontMatter } from "./front-matter.js";
 
 /** A repo convention file (`CLAUDE.md`, `AGENTS.md`, ...), with its path relative to the repo. */
 export interface ConventionFile {
@@ -146,6 +146,11 @@ function conventionSorter(
       const cut = bytes.length > remaining;
       // Cutting can split a multi-byte character; the decoder replaces the stray bytes.
       const kept = cut ? bytes.subarray(0, remaining).toString("utf8") : text;
+      // Its front matter tells the model which files it covers, so it isn't sent without it.
+      if (globs !== undefined && splitFrontMatter(kept) === undefined) {
+        omitted.push(path);
+        return;
+      }
       remaining -= Buffer.byteLength(kept, "utf8");
       files.push({
         path,

@@ -285,6 +285,22 @@ describe("readReviewConventionsAt", () => {
     expect(omitted).toEqual([".cursor/rules/b-20.mdc", ".cursor/rules/b-21.mdc"]);
   });
 
+  it("cuts a scoped file at the size limit, but leaves it out when its front matter is cut", async () => {
+    // Two files that leave `left` bytes of the total for the scoped one.
+    const sized = (left: number) => ({
+      ".cursor/rules/0.mdc": "0".repeat(64 * 1024),
+      ".cursor/rules/1.mdc": "1".repeat(64 * 1024 - left),
+      ".cursor/rules/2.mdc": rule("api/**", "x".repeat(200)),
+    });
+    const roomy = await readReviewConventionsAt(repo, await commit(sized(100)), ["api/a.ts"]);
+    expect(roomy.scoped).toHaveLength(1);
+    expect(roomy.scoped[0]).toMatchObject({ truncated: true });
+    expect(roomy.scoped[0]?.text).toContain("globs: api/**");
+    const tight = await readReviewConventionsAt(repo, await commit(sized(10)), ["api/a.ts"]);
+    expect(tight.scoped).toEqual([]);
+    expect(tight.omitted).toEqual([".cursor/rules/2.mdc"]);
+  });
+
   it("keeps a copy of a scoped file whose rules other batches would miss", async () => {
     const lines = Array.from({ length: 40 }, (_, i) => `Rule ${i}.`).join("\n");
     const sha = await commit({

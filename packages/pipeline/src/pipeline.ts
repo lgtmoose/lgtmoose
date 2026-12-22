@@ -1481,6 +1481,7 @@ export async function prepareReview(
       headRef: pr.headRef,
     },
     conventions: conventions.shared,
+    someScoped: conventions.scoped.length > 0,
     rulePacks,
     ...(ci.length === 0 ? {} : { ci }),
     ...(generated.length === 0 ? {} : { generated }),
@@ -3038,6 +3039,7 @@ async function verifyPrepared(
       conventions: conventions.shared,
       directoryConventions: directory.files,
       scopedConventions: scopedConventionsFor(conventions.scoped, cited),
+      someScoped: conventions.scoped.length > 0,
       rulePacks: selected.packs,
       files,
       targets: targets.map((target) => {

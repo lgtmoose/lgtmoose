@@ -17,10 +17,8 @@ const MAX_FRONT_MATTER = 4096;
 const MAX_GLOBS = 50;
 const MAX_GLOB_LENGTH = 200;
 
-/**
- * A `globs:` value or list item that starts with `*`, `{` or `!`, which plain YAML can't hold
- * unquoted. Rule files are written that way (`globs: *.ts, docs/*.md`), so it's quoted first.
- */
+// A `globs:` value or list item that starts with `*`, `{` or `!`, which plain YAML can't hold
+// unquoted. Rule files are written that way (`globs: **/*.ts`), so it's quoted first.
 const UNQUOTED_GLOB = /^(globs:|[ \t]*-)[ \t]+((?:[*{]|!(?!!)).*)$/gm;
 
 /** Splits a comma-separated list of globs, but not inside braces. Undefined when they don't pair. */
@@ -38,14 +36,25 @@ function splitGlobs(list: string): string[] | undefined {
 }
 
 /**
- * Whether a glob can match a file's path from the root. Parentheses and brackets are often part
- * of a folder's name (`app/(shop)/[id]`), which the matcher would read as a pattern and miss.
+ * Signs that a glob isn't one the matcher can match as its author meant:
+ * - parentheses and brackets, often part of a folder's name (`app/(shop)/[id]`);
+ * - spaces, quotes, `;` and `|`, left by a list that isn't separated by commas;
+ * - braces with nothing to choose from (`*.{ts}`), which the matcher reads literally.
+ */
+const MISREAD_GLOB = /[()[\]\\\s"'|;]|\{(?![^}]*(?:,|\.\.))[^}]*\}/;
+
+/**
+ * Whether a glob can match a file's path from the root. One whose last part could name a folder
+ * (`src/api`) can't be told from a file's name, and would match no file in the folder.
  */
 function isUsableGlob(glob: string): boolean {
+  const parts = glob.split("/");
   return (
     glob.length <= MAX_GLOB_LENGTH &&
-    !/^\/|\/$|[()[\]\\]/.test(glob) &&
-    !glob.split("/").includes("..")
+    !glob.startsWith("/") &&
+    !parts.includes("..") &&
+    /[*?{.]/.test(parts.at(-1) ?? "") &&
+    !MISREAD_GLOB.test(glob)
   );
 }
 

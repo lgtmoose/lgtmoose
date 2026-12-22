@@ -404,6 +404,7 @@ export async function planVerification(
               repoRules.conventions,
             ),
             scopedConventions: scopedConventionsFor(repoRules.scopedConventions ?? [], cited),
+            someScoped: (repoRules.scopedConventions ?? []).length > 0,
           }),
       rulePacks,
       files,
