@@ -127,6 +127,11 @@ export function filterLinks(
   within: "thread-reply" | "dm",
 ): string {
   let text = input;
+  // A question asked in a DM is answered in that DM, as a thread only the asker reads.
+  const { audience, principal } = context;
+  const askerOnly =
+    within === "dm" ||
+    (audience.length > 0 && audience.every((member) => member.personId === principal.personId));
   // Each pass keeps a link only if `decide` runs it for that label. Removing a link nested in
   // another's label can complete the outer link after earlier labels' passes, so the passes repeat
   // until a whole round changes nothing: then every link left passed every label.
@@ -134,7 +139,7 @@ export function filterLinks(
   for (let before = ""; text !== before;) {
     before = text;
     for (const label of all) {
-      text = buildReply(text, label, context.principal, within, context.decide).reply.text;
+      text = buildReply(text, label, principal, within, context.decide, askerOnly).reply.text;
     }
   }
   return text;

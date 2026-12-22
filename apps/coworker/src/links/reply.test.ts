@@ -65,7 +65,11 @@ describe("buildReply", () => {
 
   it("writes mentions of people as plain text in a thread reply that carries untrusted text (NIC-1981)", () => {
     const text = "Ask <@U2>, <@U3|ana> and <@U4|a<@U5>b>, in <#C3>";
-    expect(build(text, untrusted).reply.text).toBe("Ask `@U2`, `@ana` and `@a@U5b`, in <#C3>");
+    expect(build(text, untrusted).reply.text).toBe("Ask `@U2`, `@ana` and `@a@U5`b>, in <#C3>");
+    expect(build("<@U2|a<b>", untrusted).reply.text).toBe("`@ab`");
+    // Not a mention: code keeps its annotations.
+    const code = "```List<@NonNull String> names;```";
+    expect(build(code, untrusted).reply.text).toBe(code);
     // A DM to the asker notifies nobody else.
     expect(buildReply("Ask <@U2>", untrusted, asker, "dm", decide).reply.text).toBe("Ask <@U2>");
   });

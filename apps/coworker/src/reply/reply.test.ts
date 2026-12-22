@@ -75,6 +75,17 @@ describe("planReply", () => {
     expect(texts(plan.messages)[0]).toContain("<https://github.com/o/r/pull/1|the PR>");
   });
 
+  it("keeps mentions after untrusted text only where the asker alone reads the answer (NIC-1981)", () => {
+    const text = "Ask <@U2>.";
+    const posted = (audience: AudienceMember[]) => {
+      const plan = planReply(input({ text, labels: [untrusted], audience }));
+      return plan.kind === "thread" && texts(plan.messages);
+    };
+    expect(posted(staff)).toEqual(["Ask `@U2`."]);
+    // A question asked in a DM is answered there, as a thread.
+    expect(posted([member("p-ana")])).toEqual([text]);
+  });
+
   it("goes by DM when the audience is unknown and the turn read something", () => {
     expect(planReply(input({ labels: [workspaceLabel], audience: [] })).kind).toBe("dm");
   });

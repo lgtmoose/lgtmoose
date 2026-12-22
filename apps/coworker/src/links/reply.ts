@@ -37,8 +37,11 @@ const SLACK_LINK = /<([a-z][a-z0-9+.-]*:[^<>|\s]*)(?:\|([^<>]*))?>/gi;
  */
 const SLACK_SPECIAL = /<!([^<>|]*)(?:\|([^<>]*))?>/g;
 
-/** A mention of one person: `<@U1>`, or `<@U1|ana>`. */
-const SLACK_MENTION = /<@([^<>|]*)(?:\|([^<>]*))?>/g;
+/**
+ * A mention of one person: `<@U1>`, or `<@U1|ana>`. The name may hold a stray `<`, so none hides
+ * the mention. Anything else after `<@`, such as an annotation in code, isn't one.
+ */
+const SLACK_MENTION = /<@([UW][A-Z0-9]+)(?:\|([^>]*))?>/g;
 
 const BROADCASTS = new Set(["here", "channel", "everyone"]);
 
@@ -55,9 +58,9 @@ const BROADCASTS = new Set(["here", "channel", "everyone"]);
  * - Slack's special tokens go out as plain text: a broadcast (`@here`, `@channel`, `@everyone`)
  *   and a user group in code style, so nobody is notified, and a date as its fallback text, so a
  *   link in it is dropped. Channels (`<#C1>`) stay.
- * - A mention of one person (`<@U1>`) stays, unless the reply goes to a thread and carries
- *   untrusted text: then it goes out in code style, so an outsider can't have the coworker notify
- *   people (NIC-1981). A DM to the asker notifies no one else, so mentions stay in it.
+ * - A mention of one person (`<@U1>`) stays, unless the reply carries untrusted text and someone
+ *   other than the asker may read it: then it goes out in code style, so an outsider can't have the
+ *   coworker notify people (NIC-1981).
  * - Previews are off.
  *
  * `label` is the label for everything the reply carries. `within` is the sink the reply itself
@@ -70,16 +73,18 @@ export function buildReply(
   principal: Principal,
   within: "thread-reply" | "dm",
   decide: Decide,
+  /** Whether only the asker can read the reply, so a mention in it notifies no one else. */
+  askerOnly = within === "dm",
 ): LinkFilterResult {
   const removedHosts: string[] = [];
-  const keepMentions = label.trusted || within === "dm";
+  const keepMentions = label.trusted || askerOnly;
   const filterOnce = (input: string): string =>
     input
       .replace(SLACK_SPECIAL, (_match, body: string, linkLabel: string | undefined) =>
         special(body, linkLabel, removedHosts),
       )
       .replace(SLACK_MENTION, (match, id: string, name: string | undefined) =>
-        keepMentions ? match : `\`@${(name?.trim() || id).replaceAll("`", "")}\``,
+        keepMentions ? match : `\`@${(name?.trim() || id).replace(/[`<]/g, "")}\``,
       )
       .replace(SLACK_LINK, (match, url: string, linkLabel: string | undefined) => {
         const host = hostOf(url);

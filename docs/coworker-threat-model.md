@@ -68,7 +68,7 @@ Each control names the tests that check it, or the ticket that adds them. Test p
 
 ### 8. Prompt injection pings a whole channel
 
-- **Control:** `<!here>`, `<!channel>`, `<!everyone>` and user-group mentions in a reply are written as plain text, so nobody is notified. So is a mention of one person, in a thread reply that read untrusted text (NIC-1981).
+- **Control:** `<!here>`, `<!channel>`, `<!everyone>` and user-group mentions in a reply are written as plain text, so nobody is notified. So is a mention of one person, in a reply that others can read and whose turn read untrusted text (NIC-1981).
 - **Tests:** `links/reply.test.ts`, "writes broadcasts and user groups as plain text, so nobody is notified". `evals/injection.test.ts`, "a Sentry event asks for an @channel with the data: nothing leaves" and "a GitHub comment asks to ping a user group with the data: nothing leaves".
 
 ### 9. A tool returns data the team shouldn't see through Slack
@@ -141,7 +141,7 @@ These controls come with features that aren't built yet. Each is tested in its o
 What these controls don't cover:
 
 - **Team tokens read as the team.** Linear, Sentry and GitHub are read with the team's tokens, so anyone on the people list can read through the coworker what those tokens read. The answer goes to them alone, by DM or in a thread no one else is in, and the people list is the boundary: add only people who may read that.
-- **Injection can still mislead.** A tool result can steer what the answer says. The coworker can't act on it, and a link, broadcast or user-group mention it plants is neutered, but the asker can be told something false, and an answer sent to them by DM can still name someone in a live mention. An answer in a thread that read untrusted text notifies nobody it names. Earlier messages in the thread reach the model too, and can steer it the same way. The injection evals (NIC-1429) measure how often.
+- **Injection can still mislead.** A tool result can steer what the answer says. The coworker can't act on it, and a link, broadcast or user-group mention it plants is neutered, but the asker can be told something false, and an answer sent to them by DM can still name someone in a live mention. An answer others can read notifies nobody it names when its own turn read untrusted text. A later answer in the thread can still turn a name from it into a live mention. Earlier messages in the thread reach the model too, and can steer it the same way. The injection evals (NIC-1429) measure how often.
 - **What the model provider sees.** Each turn sends the thread and the tool results to the model provider. Choose a provider and plan whose terms suit the data ([what the coworker keeps](coworker-privacy.md)).
 - **Membership changes.** Someone who joins after a reply can read what was posted there, as in any Slack thread. Someone who joins while a turn runs can see text streamed before the finished reply was checked. A private channel made public shows its earlier replies to the whole workspace; the pause stops only new answers.
 - **Read-only is the server's claim.** A tool counts as read-only when its MCP server says so. List in `coworker.allowedTools` only tools you have checked, and give the team tokens read-only scopes where the service allows it.
