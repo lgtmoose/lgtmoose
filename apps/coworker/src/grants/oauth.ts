@@ -7,6 +7,7 @@ import {
   startAuthorization,
 } from "@modelcontextprotocol/sdk/client/auth.js";
 import {
+  InvalidGrantError,
   TemporarilyUnavailableError,
   TooManyRequestsError,
 } from "@modelcontextprotocol/sdk/server/auth/errors.js";
@@ -211,6 +212,7 @@ export async function finishSignIn(
 
 /** Whether a failed token request says nothing about the grant. `status` is undefined for no answer. */
 function couldNotAnswer(status: number | undefined, error: unknown): boolean {
+  if (error instanceof InvalidGrantError) return false;
   return (
     status === undefined ||
     status === 408 ||
@@ -243,7 +245,7 @@ export function hasLapsed(grant: Grant, now: Date): boolean {
  * Trades the grant's refresh token for a new access token. Keeps the old refresh token when the
  * server sends no new one. Throws `SourceAuthError` when the server refuses: the person must sign
  * in again. Any other error means the server couldn't answer now (NIC-2069): the request failed or
- * timed out, or it answered 408, 429, a 5xx or that it is busy. The grant may still be good.
+ * timed out, or it answered 408, 429, a 5xx or that it is busy, without calling the grant invalid. The grant may still be good.
  */
 export async function refreshGrant(
   source: SourceClient,
@@ -264,7 +266,10 @@ export async function refreshGrant(
       refreshToken: grant.refreshToken,
       ...(source.resource === undefined ? {} : { resource: new URL(source.resource) }),
       fetchFn: async (url, init) => {
+        status = undefined;
         const response = await send(url, init);
+        // An answer cut off part-way is no answer.
+        await response.clone().arrayBuffer();
         status = response.status;
         return response;
       },
