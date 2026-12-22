@@ -167,7 +167,8 @@ export function plan(
 
 /**
  * Whether `a`'s message was written after `b`'s. A Slack message's id is the time it was written, so
- * one delivered late still counts as older (NIC-2066). Otherwise, by when each was received.
+ * one delivered late still counts as older (NIC-2066). So does an old message edited to mention the
+ * coworker. Otherwise, by when each was received.
  */
 function newer(a: TurnJob, b: TurnJob): boolean {
   if (a.platform === "slack") {
