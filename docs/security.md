@@ -33,7 +33,7 @@ With a personal provider (`credentials: "personal"`, or the deprecated `personal
 
 ## Committed credentials
 
-Plain code, with no model, scans every line a pull request adds for credentials in well-known formats. Each line with one gets a blocking finding in the protected `secrets` category, at most 10 a run, not counting ones a person already closed. The finding names the kind of credential and never repeats the value. GitHub still shows the line itself beside the comment, as it does for any inline comment.
+Plain code, with no model, scans every line a pull request adds for credentials in well-known formats. Each line with one gets a blocking finding in the protected `secrets` category, at most 10 a run, not counting ones a person already closed. The finding names the kind of credential and never repeats the value. What's stored to recognise the finding again is a one-way hash, which a long random token goes into. A URL's password is left out, unless it's a long random token in a URL the mask doesn't recognise. GitHub still shows the line itself beside the comment, as it does for any inline comment.
 
 If the reviewer reports a secret on just that line too, only the detector's finding is posted. A reviewer's finding over several lines is posted as well, and so is one on a line whose detector finding a person already resolved or declined, since it may be about something else there.
 
@@ -52,7 +52,7 @@ If the credential is real, revoke or rotate it. Deleting the line isn't enough, 
 - URL passwords on `example.com` and other reserved names, and plain ones (`postgres`, `devpass123`, or the same as the user) on localhost or a bare service name such as `db`.
 - `password = "..."` and other assignments, other JWTs, PGP keys, Google API keys, and Stripe publishable and test-mode keys. The format alone can't tell a real one from a public or test value, so they're left to the reviewer.
 - A private key replaced between `BEGIN` and `END` lines that didn't change.
-- A different value a closed finding can't be told apart from, on that pull request: an unquoted value on the same line, or on a similar line added above it, or a new password for the same user and host in a URL.
+- A new password for the same user and host in a URL whose finding a person closed, on that pull request: the two can't be told apart, since passwords are kept out of what's stored. The same goes for an unquoted private key on one line. A different token or AWS key ID is raised.
 - Hits past the first 10 in a run. A later run raises them only if it reads their file again, so after fixing many, ask for one with `@lgtmoose full review`.
 - Text past the first 10,000 characters of a line, so a token cut off there can be missed, and binary files.
 

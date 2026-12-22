@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import type { Finding } from "@lgtmoose/core";
-import { cloneAtSha, type FileDiff } from "@lgtmoose/git";
+import { citedCode, codeOccurrence, fingerprint, type Finding } from "@lgtmoose/core";
+import { cloneAtSha, trackLines, type FileDiff } from "@lgtmoose/git";
 import { HarnessError, type Harness, type HarnessRunOptions } from "@lgtmoose/harness";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CiSignal } from "./ci.js";
@@ -1827,6 +1827,188 @@ describe("prepareReview and finishReview with earlier runs", () => {
       const first = await finish([]);
       const report = await finish([model()], { closed: first.posted });
       expect(titles(report.posted)).toEqual(["Hardcoded database credentials"]);
+    });
+  });
+
+  describe("when another credential takes a closed one's place (NIC-1995)", () => {
+    // Made up, and joined from parts so this file holds none.
+    const token = (seed: number) => {
+      const letters = "q7Rw2TzK9mBv4XcN8sLd3FgH6jPy5Ua";
+      const pick = (_: unknown, i: number) => letters[(i * i * 7 + i * seed + 5) % letters.length];
+      return ["gh", "p_", ...Array.from({ length: 36 }, pick)].join("");
+    };
+    const [FIRST, SECOND] = [token(3), token(4)];
+    const PATH = "deploy/app.env";
+    let runs = 0;
+    type Options = Parameters<typeof finishReview>[4];
+    type Known = NonNullable<NonNullable<Options>["closed"]>[number];
+
+    /** A review of a head whose env file has `lines`, with the reviewer's own `findings`. */
+    async function review(lines: string[], options: Options = {}, findings: Finding[] = []) {
+      // Another file changes each time, so the same lines can be reviewed again.
+      const files = { [PATH]: `${lines.join("\n")}\n`, "docs/run.md": `Run ${++runs}\n` };
+      headSha = await commit(files, "env");
+      const { repo, prepare } = await setUp();
+      const outcomes = [{ index: 0, findings, transcriptKeys: [] }];
+      return finishReview(repo, await prepare({}), outcomes, headSha, options);
+    }
+    /** Reviews `lines` with `entries` followed from the last review's head, as post does. */
+    async function reviewAfter(lines: string[], as: "closed" | "earlier", entries: Known[]) {
+      const from = headSha;
+      headSha = await commit({ [PATH]: `${lines.join("\n")}\n` }, "moved");
+      const { repo, prepare } = await setUp();
+      await repo.fetchCommits([from]);
+      const refs = entries.map((entry) => ({ path: PATH, line: entry.finding.line }));
+      const places = await trackLines(repo, from, headSha, refs);
+      const followed = entries.map((entry, i) => {
+        const line = places[i]?.line;
+        return line === undefined ? gone(entry) : at(entry, line);
+      });
+      const outcomes = [{ index: 0, findings: [], transcriptKeys: [] }];
+      return finishReview(repo, await prepare({}), outcomes, headSha, { [as]: followed });
+    }
+    const linesOf = (report: Awaited<ReturnType<typeof review>>) =>
+      report.posted.map((entry) => entry.finding.line);
+    /** The first review's finding, as recorded: only its title says what raised it. */
+    async function first(lines: string[]): Promise<Known> {
+      const [entry] = (await review(lines)).posted;
+      if (entry === undefined) throw new Error("nothing raised");
+      return { ...entry, finding: { ...entry.finding, evidence: entry.finding.title } };
+    }
+    /** The fingerprint without an unquoted token in it. */
+    const plainPrint = (lines: string[], { finding: { line, title } }: Known) =>
+      fingerprint({
+        ruleCategory: "secrets",
+        path: PATH,
+        title,
+        code: citedCode(lines, line),
+        occurrence: codeOccurrence(lines, line),
+      });
+    const at = (entry: Known, line: number): Known => ({
+      ...entry,
+      finding: { ...entry.finding, line },
+    });
+    const gone = (entry: Known): Known => ({ ...entry, followed: false });
+
+    it.each([
+      ["an env file", (value: string) => ["MODE=live", `API_TOKEN=${value}`, "PORT=80"], 2],
+      ["YAML", (value: string) => ["env:", `  api_token: ${value}`, "  port: 80"], 2],
+      ["a comment", (value: string) => ["MODE=live", `PORT=80 # ${value}`, "HOST=a"], 2],
+    ])("raises a different token on the same line of %s", async (_name, file, line) => {
+      const closed = await first(file(FIRST));
+      const replaced = await review(file(SECOND), { closed: [gone(closed)] });
+      expect(linesOf(replaced)).toEqual([line]);
+      expect(JSON.stringify(replaced)).not.toContain(SECOND);
+
+      // The same one, moved and re-indented so its line can't be followed.
+      const [before = "", cited = "", after = ""] = file(FIRST);
+      const moved = ["", "", before, `    ${cited}`, after];
+      expect(linesOf(await review(moved, { closed: [gone(closed)] }))).toEqual([]);
+    });
+
+    it("raises a different token on a similar line added above", async () => {
+      const lines = ["MODE=live", `API_TOKEN=${FIRST}`, "PORT=80"];
+      const closed = await first(lines);
+      const added = ["MODE=live", `OLD_TOKEN=${SECOND}`, "PORT=80", ...lines];
+      expect(linesOf(await review(added, { closed: [at(closed, 5)] }))).toEqual([2]);
+    });
+
+    const [A, B] = [`export A_TOKEN=${FIRST}`, `export B_TOKEN=${SECOND}`];
+    const MODE = "export MODE=live";
+    it.each([
+      ["two swapped", [A, B], [B, A]],
+      ["one re-indented where the other was removed", [A, B], ["if true; then", `  ${B}`, "fi"]],
+      ["one moved below a new similar line", [A, "", "PORT=80"], ["", "PORT=80", MODE, A]],
+      ["one re-indented under a new similar line", [A], ["if true; then", `  ${MODE}`, `  ${A}`]],
+    ])("doesn't raise closed ones again: %s", async (_name, before, after) => {
+      const closed = (await review(before)).posted;
+      expect(closed).toHaveLength(before.filter((line) => [A, B].includes(line)).length);
+      expect(linesOf(await reviewAfter(after, "closed", closed))).toEqual([]);
+    });
+
+    it("raises an outdated one under its own fingerprint below a new similar line", async () => {
+      const entry = await first([A]);
+      const back = await review([MODE, "", `  ${A}`], { outdated: [gone(entry)] });
+      expect(back.posted.map((posted) => posted.fingerprint)).toEqual([entry.fingerprint]);
+      expect(back.decision.counts).toMatchObject({ blocking: 1 });
+    });
+
+    it("raises the same token on two similar lines twice", async () => {
+      const report = await review([A, B, `export C_TOKEN=${FIRST}`]);
+      expect(linesOf(report)).toEqual([1, 2, 3]);
+      expect(new Set(report.posted.map((entry) => entry.fingerprint)).size).toBe(3);
+    });
+
+    it("matches a reviewer's finding that has a range and the detector's opening words", async () => {
+      const own = (line: number) =>
+        finding({
+          rule_category: "secrets",
+          path: PATH,
+          line,
+          start_line: line - 1,
+          title: "This line commits a live login",
+          evidence: MODE,
+        });
+      const start = await review([MODE, A], {}, [own(2)]);
+      const entry = start.posted.find((posted) => posted.finding.title === own(2).title) as Known;
+      const earlier = [at({ ...entry, finding: own(4) }, 4)];
+      const report = await review([MODE, B, MODE, A], { earlier }, [own(4)]);
+      expect(report.posted.map((posted) => posted.finding.title)).not.toContain(own(4).title);
+    });
+
+    it("raises an outdated one again under its own fingerprint when its line comes back", async () => {
+      const lines = ["MODE=live", `API_TOKEN=${FIRST}`, "PORT=80"];
+      const entry = await first(lines);
+      const outdated = [gone(entry)];
+      const removed = await review(["MODE=live", "PORT=80"], { outdated });
+      expect(removed.posted).toEqual([]);
+      expect(removed.decision.counts).toMatchObject({ blocking: 1 });
+
+      // Its line can't be followed: the same fingerprint, which the store reopens, counted once.
+      const back = await review(["", ...lines.map((line) => `  ${line}`)], { outdated });
+      expect(back.posted.map((posted) => posted.fingerprint)).toEqual([entry.fingerprint]);
+      expect(back.decision.counts).toMatchObject({ blocking: 1 });
+
+      // Its line is followed: it's open again, so nothing is posted.
+      const followed = await review(lines, { earlier: [entry] });
+      expect(followed.posted).toEqual([]);
+      expect(followed.reraised).toEqual([entry.fingerprint]);
+    });
+
+    it("leaves the fingerprints of quoted tokens and URL passwords as they were", async () => {
+      const url = (password: string) => `URL=postgres://app:${password}@db.corp.net/app`;
+      for (const line of [
+        `API_TOKEN="${FIRST}"`,
+        url(["Vq8", "zR2m", "Lw9"].join("")),
+        url(FIRST),
+      ]) {
+        const lines = ["MODE=live", line, "PORT=80"];
+        const [masked, start] = [line.replace(/(:\/\/app:).*@/, "$1@"), await first(lines)];
+        expect(start.fingerprint).toBe(plainPrint(["MODE=live", masked, "PORT=80"], start));
+      }
+    });
+
+    it("leaves the reviewer's own fingerprints as they were", async () => {
+      const lines = ["MODE=live", `API_TOKEN=${FIRST}`, "PORT=80"];
+      const own = finding({
+        rule_category: "secrets",
+        path: PATH,
+        line: 2,
+        start_line: 1,
+        title: "Token in the env file",
+        evidence: "MODE=live",
+      });
+      const report = await review(lines, {}, [own]);
+      const entry = report.posted.find((posted) => posted.finding.title === own.title);
+      expect(entry?.fingerprint).toBe(
+        fingerprint({
+          ruleCategory: "secrets",
+          path: PATH,
+          title: own.title,
+          code: citedCode(lines, 2, 1),
+          occurrence: 0,
+        }),
+      );
     });
   });
 
