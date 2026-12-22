@@ -356,11 +356,10 @@ async function deliver(workspace: string, taskDir: string, n: number, raw: strin
 
 /**
  * Refuses to run a CLI that isn't the pinned build: `agent --version` must print
- * `GROK_BUILD_VERSION` and nothing else, as the pinned build does (`2026.11.10-731fb78`, on stdout,
- * exit 0). The unified `grok` CLI's `agent` doesn't read the run's `cli-config.json`, so it would
- * run without the deny rules. The check runs once per run, before the model does, with the
- * run's environment and working directory: it takes about half a second, and a cache could miss
- * a different `agent` on PATH.
+ * `GROK_BUILD_VERSION` and nothing else, as the pinned build does (on stdout, exit 0). The unified
+ * `grok` CLI's `agent` doesn't read the run's `cli-config.json`, so it would run without the deny
+ * rules. The check runs once per run, before the model does, with the run's environment and working
+ * directory: it takes about half a second, and a cache could miss a different `agent` on PATH.
  *
  * It has `VERSION_CHECK_TIMEOUT_MS`, or what is left of the run's time limit when that is less.
  * When the run's time limit is what stops it, the run fails as `timeout`, as a hung attempt
