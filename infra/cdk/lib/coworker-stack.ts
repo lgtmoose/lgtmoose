@@ -55,7 +55,7 @@ import { Queue, QueueEncryption } from "aws-cdk-lib/aws-sqs";
 import { Provider } from "aws-cdk-lib/custom-resources";
 import type { Construct } from "constructs";
 import { FREE_STORAGE_ALARM_BYTES, hashDirectory } from "./data-stack.js";
-import { lgtmooseFunction } from "./lambda.js";
+import { checkEnvironmentSize, lgtmooseFunction } from "./lambda.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const WORKER_HANDLER = join(REPO_ROOT, "apps/coworker/src/worker-lambda.ts");
@@ -692,6 +692,22 @@ export class CoworkerStack extends Stack {
       // No hand-off retries: a late run would start what the next minute's run starts anyway.
       target: new LambdaInvoke(routines, { retryAttempts: 0 }),
     });
+
+    // Each of these gets the whole config, so a long one fails synth, not the deploy (NIC-2058).
+    for (const [name, fn] of [
+      ["turn worker", worker],
+      ["export function", exporter],
+      ["chat endpoint", chatEndpoint],
+      ["prune function", prune],
+      ["summary function", summary],
+      ["routine function", routines],
+    ] as const) {
+      checkEnvironmentSize(
+        fn,
+        `coworker's ${name}`,
+        "Fewer entries in coworker.allowedTools, coworker.writes, coworker.admins, coworker.linkHosts or coworker.sources in lgtmoose.config.ts bring it under.",
+      );
+    }
 
     // Slack signs each request, as does whatever calls a routine's webhook, and the endpoint refuses
     // any it can't verify; the admin page needs a session from signing in with Slack. The throttle caps what other traffic can cost.

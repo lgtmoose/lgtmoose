@@ -47,6 +47,31 @@ describe("the coworker stack", () => {
     expect(parseDeployConfig(EXAMPLE_CONFIG).coworker).toMatchObject({ enabled: false });
   });
 
+  it("fails synth, naming the setting, when the config is too long for a function's environment (NIC-2058)", () => {
+    const allowedTools = Array.from({ length: 120 }, (_, i) => `linear__read_tool_number_${i}`);
+    let message = "";
+    try {
+      build({ enabled: true, model: MODEL, allowedTools }).app.synth();
+    } catch (error) {
+      message = String(error);
+    }
+    for (const name of [
+      "turn worker",
+      "export function",
+      "chat endpoint",
+      "prune function",
+      "summary function",
+      "routine function",
+    ]) {
+      expect(message).toMatch(
+        new RegExp(
+          `coworker's ${name}'s environment would be about \\d+ bytes, past Lambda's 4096\\. Largest: COWORKER_CONFIG`,
+        ),
+      );
+    }
+    expect(message).toContain("Fewer entries in coworker.allowedTools");
+  }, 60_000);
+
   it("changes none of the reviewer's stacks when it's on", () => {
     expect([...onTemplates.keys()].sort()).toEqual([...off.keys(), STACK_NAMES.coworker].sort());
     for (const [name, template] of off) {
