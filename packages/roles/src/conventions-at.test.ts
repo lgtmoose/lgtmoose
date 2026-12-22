@@ -9,6 +9,8 @@ import {
   directoryConventionsFor,
   readConventionFilesAt,
   readDirectoryConventionsAt,
+  readReviewConventionsAt,
+  scopedConventionsFor,
 } from "./conventions.js";
 
 const run = promisify(execFile);
@@ -224,6 +226,97 @@ describe("readConventionFilesAt", () => {
     const sha = await commit({ "CLAUDE.md": "x" });
     const result = await readConventionFilesAt(repo, sha, { globs: ["../*", "/etc/*"] });
     expect(result).toEqual({ files: [], omitted: [], copies: [] });
+  });
+});
+
+describe("readReviewConventionsAt", () => {
+  const rule = (globs: string, text: string) => `---\nglobs: ${globs}\n---\n${text}\n`;
+
+  it("keeps files that name globs apart, and drops one that matches no path without listing it", async () => {
+    const files = {
+      ".cursor/rules/all.mdc": "---\ndescription: All.\nalwaysApply: false\n---\nAll.\n",
+      ".cursor/rules/api.mdc": rule("api/**", "API."),
+      ".cursor/rules/web.mdc": rule("web/**", "Web."),
+      ".cursor/rules/ios.mdc": rule("ios/**", "iOS."),
+      "AGENTS.md": "Root.",
+    };
+    const sha = await commit(files);
+    const paths = ["api/a.ts", "web/a.ts"];
+    const read = await readReviewConventionsAt(repo, sha, paths);
+    expect(read).toEqual({
+      shared: [
+        { path: ".cursor/rules/all.mdc", text: files[".cursor/rules/all.mdc"] },
+        { path: "AGENTS.md", text: "Root." },
+      ],
+      scoped: [
+        {
+          path: ".cursor/rules/api.mdc",
+          text: files[".cursor/rules/api.mdc"],
+          globs: ["api/**"],
+        },
+        {
+          path: ".cursor/rules/web.mdc",
+          text: files[".cursor/rules/web.mdc"],
+          globs: ["web/**"],
+        },
+      ],
+      omitted: [],
+      copies: [],
+    });
+    const forPaths = (...at: string[]) =>
+      scopedConventionsFor(read.scoped, at).map((file) => file.path);
+    expect(forPaths("web/a.ts", "x.ts")).toEqual([".cursor/rules/web.mdc"]);
+    expect(forPaths("x.ts")).toEqual([]);
+    // Without paths, front matter is ignored: every file is read, as it was.
+    expect((await readConventionFilesAt(repo, sha)).files).toHaveLength(5);
+  });
+
+  it("counts scoped files against the limits only when they match", async () => {
+    const rules = (dir: string, count: number) =>
+      Array.from({ length: count }, (_, i) => [
+        `.cursor/rules/${dir}-${String(i).padStart(2, "0")}.mdc`,
+        rule(`${dir}/**`, `Rule ${dir} ${i}.\n\nOnly ${dir} ${i}.`),
+      ]);
+    const sha = await commit(Object.fromEntries([...rules("a", 30), ...rules("b", 22)]));
+    const { shared, scoped, omitted } = await readReviewConventionsAt(repo, sha, ["b/x.ts"]);
+    expect(shared).toEqual([]);
+    expect(scoped).toHaveLength(20);
+    expect(scoped.every((file) => file.path.startsWith(".cursor/rules/b-"))).toBe(true);
+    expect(omitted).toEqual([".cursor/rules/b-20.mdc", ".cursor/rules/b-21.mdc"]);
+  });
+
+  it("cuts a scoped file at the size limit, but leaves it out when its front matter is cut", async () => {
+    // Two files that leave `left` bytes of the total for the scoped one.
+    const sized = (left: number) => ({
+      ".cursor/rules/0.mdc": "0".repeat(64 * 1024),
+      ".cursor/rules/1.mdc": "1".repeat(64 * 1024 - left),
+      ".cursor/rules/2.mdc": rule("api/**", "x".repeat(200)),
+    });
+    const roomy = await readReviewConventionsAt(repo, await commit(sized(100)), ["api/a.ts"]);
+    expect(roomy.scoped).toHaveLength(1);
+    expect(roomy.scoped[0]).toMatchObject({ truncated: true });
+    expect(roomy.scoped[0]?.text).toContain("globs: api/**");
+    const tight = await readReviewConventionsAt(repo, await commit(sized(10)), ["api/a.ts"]);
+    expect(tight.scoped).toEqual([]);
+    expect(tight.omitted).toEqual([".cursor/rules/2.mdc"]);
+  });
+
+  it("keeps a copy of a scoped file whose rules other batches would miss", async () => {
+    const lines = Array.from({ length: 40 }, (_, i) => `Rule ${i}.`).join("\n");
+    const sha = await commit({
+      ".cursor/rules/a.mdc": rule("api/**", lines),
+      ".cursor/rules/b.mdc": rule("api/**", lines),
+      ".cursor/rules/c.mdc": rule("web/**", lines),
+      "AGENTS.md": lines,
+      "CLAUDE.md": lines,
+    });
+    const read = await readReviewConventionsAt(repo, sha, ["api/a.ts", "web/a.ts"]);
+    expect(read.shared.map((file) => file.path)).toEqual(["AGENTS.md"]);
+    expect(read.scoped.map((file) => file.path)).toEqual([
+      ".cursor/rules/a.mdc",
+      ".cursor/rules/c.mdc",
+    ]);
+    expect(read.copies).toEqual([".cursor/rules/b.mdc", "CLAUDE.md"]);
   });
 });
 

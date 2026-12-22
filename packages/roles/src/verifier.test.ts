@@ -86,6 +86,18 @@ describe("buildVerifierPrompt", () => {
     );
   });
 
+  it("adds the scoped conventions before the findings, and nothing when there are none", () => {
+    const scopedConventions = [{ path: "a.mdc", text: "Cents.\n" }];
+    const prompt = buildVerifierPrompt({ ...input, scopedConventions });
+    const at = prompt.indexOf("# Scoped conventions");
+    expect(at).toBeGreaterThan(prompt.indexOf("# Pull request"));
+    expect(at).toBeLessThan(prompt.indexOf("# Findings to verify"));
+    expect(prompt).toContain('path="a.mdc">\nCents.');
+    expect(buildVerifierPrompt({ ...input, scopedConventions: [] })).toBe(
+      buildVerifierPrompt(input),
+    );
+  });
+
   it("shows only the diffs of files the findings cite", () => {
     const prompt = buildVerifierPrompt(input);
     expect(prompt).toContain('path="src/total.ts"');

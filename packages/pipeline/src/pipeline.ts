@@ -95,8 +95,9 @@ import {
   verificationNotice,
   placeFindings,
   relatedCodeIn,
-  readConventionFilesAt,
   readDirectoryConventionsAt,
+  readReviewConventionsAt,
+  scopedConventionsFor,
   verifyPlanAnswerSchema,
   type ConventionFile,
   type GeneratedChange,
@@ -619,13 +620,19 @@ export type PrFile = Pick<FileDiff, "path" | "oldPath" | "status" | "submodule">
 
 /** A repository's own rules as read at the PR's base, within their limits. Untrusted text. */
 export interface RepoRules {
-  /** The files every batch gets (`readConventionFilesAt`). */
+  /** The files every batch gets (`readReviewConventionsAt`). */
   conventions: ConventionFile[];
   /**
    * The directory files any batch got, and those above the carried findings' files, once each
    * (`readDirectoryConventionsAt`). `directoryConventionsFor` picks the ones for a file.
    */
   directoryConventions: ConventionFile[];
+  /**
+   * The files whose front matter names globs, when a file under review matches them.
+   * `scopedConventionsFor` picks the ones for a file. Undefined in runs prepared before it was
+   * added: those have them in `conventions`.
+   */
+  scopedConventions?: ConventionFile[];
   /** Its own rule packs (`./rules/*.md`), without the built-in and private ones. */
   rulePacks: RulePack[];
 }
@@ -1433,9 +1440,12 @@ export async function prepareReview(
     scriptOutput,
   });
   const plan = planReview(files, config, { headers, generatedAttribute, scriptOutput });
-  const conventions = await readConventionFilesAt(repo, pr.baseSha, {
-    globs: config.conventions,
-  });
+  const conventions = await readReviewConventionsAt(
+    repo,
+    pr.baseSha,
+    plan.files.map((planned) => planned.file.path),
+    config.conventions,
+  );
   const selected = await selectRulePacks(config.rulepacks, { repo, baseSha: pr.baseSha });
   for (const note of [...selected.warnings, ...selected.problems]) {
     deps.progress(`Rule packs: ${note}`);
@@ -1473,7 +1483,8 @@ export async function prepareReview(
       baseRef: pr.baseRef,
       headRef: pr.headRef,
     },
-    conventions: conventions.files,
+    conventions: conventions.shared,
+    someScoped: conventions.scoped.length > 0,
     rulePacks,
     ...(ci.length === 0 ? {} : { ci }),
     ...(generated.length === 0 ? {} : { generated }),
@@ -1523,12 +1534,11 @@ export async function prepareReview(
       files: todo,
       ...(batchRelated === undefined ? {} : { related: batchRelated }),
     };
-    const directory = await readDirectoryConventionsAt(
-      repo,
-      pr.baseSha,
-      todo.map((planned) => planned.file.path),
-      { globs: config.conventions, root: conventions.files },
-    );
+    const todoPaths = todo.map((planned) => planned.file.path);
+    const directory = await readDirectoryConventionsAt(repo, pr.baseSha, todoPaths, {
+      globs: config.conventions,
+      root: conventions.shared,
+    });
     for (const path of directory.omitted) omitted.add(path);
     for (const path of directory.copies) copies.add(path);
     keepDirectoryFiles(directory.files);
@@ -1536,6 +1546,7 @@ export async function prepareReview(
     const { system, shared, prompt } = buildReviewerParts({
       ...context,
       directoryConventions: directory.files,
+      scopedConventions: scopedConventionsFor(conventions.scoped, todoPaths),
       comments: commentsForBatch(generalComments, inlineComments, reviewBatch),
       ...(learnings.length === 0 ? {} : { learnings }),
       batch: reviewBatch,
@@ -1562,7 +1573,7 @@ export async function prepareReview(
       .filter((path) => underReview.has(path));
     const directory = await readDirectoryConventionsAt(repo, pr.baseSha, paths, {
       globs: config.conventions,
-      root: conventions.files,
+      root: conventions.shared,
     });
     keepDirectoryFiles(directory.files);
   }
@@ -1612,8 +1623,9 @@ export async function prepareReview(
     conventionFilesCopies: [...copies],
     rulePackProblems: selected.problems,
     repoRules: {
-      conventions: conventions.files,
+      conventions: conventions.shared,
       directoryConventions: [...directoryConventions.values()],
+      scopedConventions: conventions.scoped,
       rulePacks: rulePacks.filter((pack) => pack.source === "repo"),
     },
     jobs,
@@ -3010,9 +3022,12 @@ async function verifyPrepared(
       return lines.length === 0 ? undefined : codeExcerpt(lines, finding);
     }),
   );
-  const conventions = await readConventionFilesAt(repo, prepared.pr.baseSha, {
-    globs: prepared.config.conventions,
-  });
+  const conventions = await readReviewConventionsAt(
+    repo,
+    prepared.pr.baseSha,
+    prepared.plan.files.map((planned) => planned.file.path),
+    prepared.config.conventions,
+  );
   const selected = await selectRulePacks(prepared.config.rulepacks, {
     repo,
     baseSha: prepared.pr.baseSha,
@@ -3039,19 +3054,20 @@ async function verifyPrepared(
   for (const [index, targets] of runs.entries()) {
     const count = targets.length;
     deps.progress(`Verifying ${count} ${count === 1 ? "finding" : "findings"}…`);
-    // A finding may cite a rule from its directory's own files. Its path is the model's, so
-    // only a file under review is looked up.
-    const directory = await readDirectoryConventionsAt(
-      repo,
-      prepared.pr.baseSha,
-      targets.map((target) => target.finding.path).filter((path) => byPath.has(path)),
-      { globs: prepared.config.conventions, root: conventions.files },
-    );
+    // A finding may cite a rule from its directory's own files, or from one whose globs match its
+    // file. Its path is the model's, so only a file under review is looked up.
+    const cited = targets.map((target) => target.finding.path).filter((path) => byPath.has(path));
+    const directory = await readDirectoryConventionsAt(repo, prepared.pr.baseSha, cited, {
+      globs: prepared.config.conventions,
+      root: conventions.shared,
+    });
     const prompt = buildVerifierPrompt({
       pr,
       comments,
-      conventions: conventions.files,
+      conventions: conventions.shared,
       directoryConventions: directory.files,
+      scopedConventions: scopedConventionsFor(conventions.scoped, cited),
+      someScoped: conventions.scoped.length > 0,
       rulePacks: selected.packs,
       files,
       targets: targets.map((target) => {
