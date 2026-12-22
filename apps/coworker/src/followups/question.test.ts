@@ -1,0 +1,51 @@
+import { describe, expect, it } from "vitest";
+
+import { unansweredQuestions, type ChannelMessage } from "./question.js";
+
+const now = new Date("2027-01-04T12:00:00.000Z");
+/** A message's id, posted this many minutes before `now`. */
+const ago = (minutes: number) => String(now.getTime() / 1000 - minutes * 60);
+const ask = (extra: Partial<ChannelMessage> = {}): ChannelMessage => ({
+  type: "message",
+  user: "U1",
+  ts: ago(180),
+  text: "How do I rotate the staging key?",
+  ...extra,
+});
+
+describe("unansweredQuestions (NIC-1982)", () => {
+  it("picks a person's question that waited two hours to a day, oldest first", () => {
+    const later = ask({ ts: ago(130) });
+    expect(unansweredQuestions([later, ask()], now)).toEqual([ago(180), ago(130)]);
+  });
+
+  it.each<[string, Partial<ChannelMessage>]>([
+    ["is too recent", { ts: ago(119) }],
+    ["is over a day old", { ts: ago(24 * 60 + 1) }],
+    ["has a reply", { reply_count: 1 }],
+    ["has a reaction", { reactions: [{ name: "eyes" }] }],
+    ["comes from a bot", { bot_id: "B1" }],
+    ["comes from Slackbot", { user: "USLACKBOT" }],
+    ["is a channel event", { subtype: "channel_topic" }],
+    ["mentions a person", { text: "<@U2> can you look at this?" }],
+    ["mentions a group", { text: "<!subteam^S1> can you look at this?" }],
+    ["asks nothing", { text: "The staging key is rotated now." }],
+    ["has its question mark in a link", { text: "Docs are at <https://example.com/?a=1>" }],
+    ["has its question mark in code", { text: "This works now: `a ? b : c`" }],
+    ["quotes a question", { text: "&gt; how does it work?\nI wrote that up" }],
+    ["is only a word or two", { text: "lunch?" }],
+  ])("skips a message that %s", (_why, extra) => {
+    expect(unansweredQuestions([ask(extra)], now)).toEqual([]);
+  });
+
+  it("skips a question someone else spoke after within half an hour, as that may answer it", () => {
+    const said = (user: string, minutes: number, extra: Partial<ChannelMessage> = {}) =>
+      ask({ user, ts: ago(minutes), text: "In the vault.", ...extra });
+    expect(unansweredQuestions([ask(), said("U2", 160)], now)).toEqual([]);
+    expect(unansweredQuestions([ask(), said("U2", 140)], now)).toEqual([ago(180)]);
+    expect(unansweredQuestions([ask(), said("U1", 160)], now)).toEqual([ago(180)]);
+    expect(unansweredQuestions([ask(), said("U9", 160, { bot_id: "B1" })], now)).toEqual([
+      ago(180),
+    ]);
+  });
+});

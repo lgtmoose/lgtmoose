@@ -94,7 +94,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 ## What each part is for
 
 - **`chat:write`**: posting and updating the working message and the reply.
-- **`channels:history`, `groups:history`, `im:history`, `mpim:history`**: reading the thread a question is in.
+- **`channels:history`, `groups:history`, `im:history`, `mpim:history`**: reading the thread a question is in. With the first two, it also reads new messages in a channel where an admin turned on [follow-ups](coworker-privacy.md#follow-ups).
 - **`channels:read`, `groups:read`, `im:read`, `mpim:read`**: telling whether a channel is public, private, a DM or shared with another workspace, and who is in it.
 - **`users:read`, `users:read.email`**: who is asking, whether they're a guest, and their email, which matches them to a person.
 - **The `user_change` event**: when Slack marks an account deactivated, the coworker deletes the sign-ins to custom sources that account connected and asks each source to revoke them ([custom sources](coworker-custom-sources.md)). It also pauses the routines that account created, and expires the writes it asked for that are still held for approval. An app created from an older manifest doesn't get it: update the app's manifest.
@@ -102,7 +102,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 - **`im:write`, `files:write`**: sending a private reply, a spend CSV, a person's export, or a write's approval card and its result by DM.
 - **`app_mentions:read` and the `app_mention` event**: a mention in a channel.
 - **The `message.im` event and the Messages tab**: a DM.
-- **`commands` and `/coworker`**: spend, pause and resume, turning the coworker on in a channel, an admin's export or forget of what it keeps about a person, and an admin turning writes off. The command works with an older manifest too; only its hint in Slack is older. `should_escape` makes Slack send a mention as the person's user id. An app created from an older manifest has it off: update the app's manifest, or give the person's user id instead of a mention.
+- **`commands` and `/coworker`**: spend, pause and resume, turning the coworker and [follow-ups](coworker-privacy.md#follow-ups) on in a channel, an admin's export or forget of what it keeps about a person, and an admin turning writes off. The command works with an older manifest too; only its hint in Slack is older. `should_escape` makes Slack send a mention as the person's user id. An app created from an older manifest has it off: update the app's manifest, or give the person's user id instead of a mention.
 - **Interactivity**: the stop button on the working message, a write's Approve and Deny buttons, and the Undo button on its result.
 - **The `openid` user scope and the redirect URLs**: signing in with Slack, to the admin page and before a person connects a custom source with `/coworker connect`.
 

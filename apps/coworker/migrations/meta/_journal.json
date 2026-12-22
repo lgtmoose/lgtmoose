@@ -169,6 +169,13 @@
       "when": 1797960948531,
       "tag": "0023_routine_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797971570582,
+      "tag": "0024_followups",
+      "breakpoints": true
     }
   ]
 }

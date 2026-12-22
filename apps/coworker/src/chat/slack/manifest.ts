@@ -18,6 +18,8 @@ export const SLACK_METHOD_SCOPES: Readonly<Record<string, readonly string[]>> = 
   "conversations.open": ["im:write"],
   "conversations.info": ["channels:read", "groups:read", "im:read", "mpim:read"],
   "conversations.members": ["channels:read", "groups:read", "im:read", "mpim:read"],
+  // Reads a channel an admin turned follow-ups on in (NIC-1982). A DM never has them.
+  "conversations.history": ["channels:history", "groups:history"],
   "conversations.replies": ["channels:history", "groups:history", "im:history", "mpim:history"],
   // The email is how the coworker matches the asker to a person (`identity/principal.ts`).
   "users.info": ["users:read", "users:read.email"],

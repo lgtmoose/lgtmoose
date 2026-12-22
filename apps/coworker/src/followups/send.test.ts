@@ -1,0 +1,107 @@
+import { describe, expect, it } from "vitest";
+
+import type { ChannelMessage } from "./question.js";
+import {
+  CHANNEL_BUDGET_MS,
+  FOLLOWUP_OFFER,
+  FOLLOWUPS_ANNOUNCEMENT,
+  sendFollowUps,
+  type FollowUpDeps,
+} from "./send.js";
+
+const now = new Date("2027-01-04T12:00:00.000Z");
+/** When Slack says a post went out: a slow one, well after the pass started. */
+const postedAt = new Date("2027-01-04T12:00:12.000Z");
+const announcedAt = new Date("2027-01-04T06:00:00.000Z");
+const at = (iso: string) => String(new Date(iso).getTime() / 1000);
+const first = at("2027-01-04T08:00:00Z");
+const second = at("2027-01-04T09:00:00Z");
+const question = (ts: string): ChannelMessage => ({ ts, user: "U1", text: "Who owns billing?" });
+
+function setup(
+  options: {
+    announcedAt?: Date | undefined;
+    shared?: boolean;
+    offered?: string[];
+    postFails?: boolean;
+    timeLeft?: number;
+    messages?: ChannelMessage[];
+  } = {},
+) {
+  const log: string[] = [];
+  const offered = new Set(options.offered);
+  const waiting = [
+    { channelId: "C1", announcedAt: "announcedAt" in options ? options.announcedAt : announcedAt },
+  ];
+  const deps: FollowUpDeps = {
+    store: {
+      claim: async () => waiting.shift(),
+      announced: async (channelId, at) =>
+        void log.push(`announced ${channelId} at ${at.toISOString()}`),
+      offer: async (_channelId, messageId) => {
+        if (offered.has(messageId)) return false;
+        offered.add(messageId);
+        return true;
+      },
+    },
+    shared: async () => options.shared === true,
+    history: async (channelId, since) => {
+      log.push(`read ${channelId} since ${since.toISOString()}`);
+      return options.messages ?? [question(second), question(first)];
+    },
+    post: async (channelId, text, threadId) => {
+      log.push(`post ${channelId} ${threadId ?? "-"} ${text}`);
+      if (options.postFails) throw new Error("no Slack in this test");
+      return postedAt;
+    },
+    now: () => now,
+    timeLeft: () => options.timeLeft ?? 60_000,
+  };
+  return { deps, log, offered };
+}
+
+const read = `read C1 since ${announcedAt.toISOString()}`;
+
+describe("sendFollowUps (NIC-1982)", () => {
+  it("offers once, in the thread of the oldest unanswered question", async () => {
+    const { deps, log } = setup();
+    expect(await sendFollowUps(deps)).toEqual({ checked: 1, offered: 1, failed: 0 });
+    expect(log).toEqual([read, `post C1 ${first} ${FOLLOWUP_OFFER}`]);
+  });
+
+  it("tells the channel first, and reads nothing in that pass", async () => {
+    const { deps, log } = setup({ announcedAt: undefined });
+    expect(await sendFollowUps(deps)).toEqual({ checked: 1, offered: 0, failed: 0 });
+    expect(log).toEqual([
+      `post C1 - ${FOLLOWUPS_ANNOUNCEMENT}`,
+      `announced C1 at ${postedAt.toISOString()}`,
+    ]);
+  });
+
+  it("reads no further back than a day", async () => {
+    const { deps, log } = setup({ announcedAt: new Date("2026-12-01T00:00:00Z"), messages: [] });
+    await sendFollowUps(deps);
+    expect(log).toEqual(["read C1 since 2027-01-03T12:00:00.000Z"]);
+  });
+
+  it("passes over a question that had its offer", async () => {
+    const { deps, log } = setup({ offered: [first] });
+    await sendFollowUps(deps);
+    expect(log).toEqual([read, `post C1 ${second} ${FOLLOWUP_OFFER}`]);
+  });
+
+  it.each([
+    ["too little time is left", { timeLeft: CHANNEL_BUDGET_MS - 1 }, 0],
+    ["the channel is shared with another workspace", { shared: true }, 1],
+  ])("reads and posts nothing when %s", async (_why, options, checked) => {
+    const { deps, log } = setup(options);
+    expect(await sendFollowUps(deps)).toEqual({ checked, offered: 0, failed: 0 });
+    expect(log).toEqual([]);
+  });
+
+  it("counts a failed post, and doesn't make that offer again", async () => {
+    const { deps, offered } = setup({ postFails: true });
+    expect(await sendFollowUps(deps)).toEqual({ checked: 1, offered: 0, failed: 1 });
+    expect([...offered]).toEqual([first]);
+  });
+});

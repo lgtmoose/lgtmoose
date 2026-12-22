@@ -60,6 +60,7 @@ import {
   type DeployedDeps,
 } from "./deployed.js";
 import type { PersonRequest, SpendExportRequest } from "./export-lambda.js";
+import { createFollowUpStore } from "./followups/index.js";
 import {
   createGrantStore,
   deleteSlackUserGrants,
@@ -180,6 +181,7 @@ interface ChatRuntime {
   readonly requestPersonJob: SlackCommandDeps["requestPersonJob"];
   readonly pauseSwitch: SlackCommandDeps["pauseSwitch"];
   readonly channelPauses: SlackCommandDeps["channelPauses"];
+  readonly followUps: SlackCommandDeps["followUps"];
   readonly writes: SlackCommandDeps["writes"];
   readonly routines: SlackCommandDeps["routines"];
   /** The routine webhooks' settings (NIC-1973), or undefined when the stack gives no grant key. */
@@ -300,6 +302,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         requestPersonJob: loaded.requestPersonJob,
         pauseSwitch: loaded.pauseSwitch,
         channelPauses: loaded.channelPauses,
+        followUps: loaded.followUps,
         writes: loaded.writes,
         routines: loaded.routines,
         routineWebhooks: loaded.webhooks?.at(`https://${event.requestContext.domainName}`),
@@ -555,6 +558,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     requestPersonJob,
     pauseSwitch,
     channelPauses: createChannelPauses(pool),
+    followUps: createFollowUpStore(pool),
     // `/coworker writes off` (NIC-1900), everywhere or for one configured source.
     writes: { switch: writesSwitch, sources: sourceNames },
     // `/coworker routine` (NIC-1943).

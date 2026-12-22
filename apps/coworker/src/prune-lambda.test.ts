@@ -10,7 +10,7 @@ function deps(config: unknown, deleted: number[] = [3, 7, 4, 9, 2, 5, 6, 8]) {
   const statements: { sql: string; before: Date }[] = [];
   let ended = false;
   let poolConfig: pg.PoolConfig | undefined;
-  const remaining = [...deleted];
+  const remaining = [...deleted, 9];
   const all: PruneDeps = {
     env: {
       COWORKER_DATABASE_SECRET_ARN: "arn:db",
@@ -52,6 +52,7 @@ describe("createPruneHandler", () => {
       pendingActions: 5,
       writeTombstones: 6,
       routineRequests: 8,
+      followUpOffers: 9,
     });
     expect(statements.map((s) => s.sql)).toEqual([
       "delete from coworker_runs",
@@ -62,6 +63,7 @@ describe("createPruneHandler", () => {
       "delete from coworker_pending_actions",
       "delete from coworker_write_tombstones",
       "delete from coworker_routine_requests",
+      "delete from coworker_followup_offers",
     ]);
     expect(statements[2]?.before).toEqual(new Date("2026-12-28T09:00:00.000Z"));
     expect(statements[3]?.before).toEqual(new Date("2027-01-02T09:00:00.000Z"));
