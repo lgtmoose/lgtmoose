@@ -48,6 +48,7 @@ export {
   type PrepareDeps,
   type PrepareOptions,
   type PreparedReview,
+  type RepoRules,
   type PrFile,
   type ResumedWork,
   type StoredSeverity,
@@ -164,3 +165,4 @@ export {
   type InjectionSource,
   type TextInjection,
 } from "./injection.js";
+export { MAX_SECRET_FINDINGS, detectSecrets, type SecretKind } from "./secrets.js";

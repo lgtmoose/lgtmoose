@@ -39,6 +39,7 @@ export {
   type FindingSide,
   type ReviewerOutput,
 } from "./finding.js";
+export { ACCESS_TOKEN, AWS_ID, PRIVATE_KEY_HEADER } from "./credentials.js";
 export {
   FINGERPRINT_VERSION,
   FUZZY_CODE_SIMILARITY,

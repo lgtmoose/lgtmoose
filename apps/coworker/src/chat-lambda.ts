@@ -33,6 +33,7 @@ import {
   handleSlackInteractions,
   homeView,
   NO_SOURCES_TEXT,
+  peopleCommand,
   publishHome,
   type HomeSources,
   type SignedRequest,
@@ -184,6 +185,7 @@ interface ChatRuntime {
   readonly followUps: SlackCommandDeps["followUps"];
   readonly writes: SlackCommandDeps["writes"];
   readonly routines: SlackCommandDeps["routines"];
+  readonly people: SlackCommandDeps["people"];
   /** The routine webhooks' settings (NIC-1973), or undefined when the stack gives no grant key. */
   readonly webhooks:
     | {
@@ -305,6 +307,7 @@ export function createChatHandler(deps: ChatEndpointDeps) {
         followUps: loaded.followUps,
         writes: loaded.writes,
         routines: loaded.routines,
+        people: loaded.people,
         routineWebhooks: loaded.webhooks?.at(`https://${event.requestContext.domainName}`),
         capUsd: loaded.capUsd,
         admins: loaded.admins,
@@ -568,6 +571,21 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
       routineCapUsd: routineCapUsd(config),
       runCapUsd: config.caps.maxCostUsd,
     },
+    // `/coworker people` (NIC-2056).
+    people:
+      homeCall === undefined || botUserId === undefined
+        ? undefined
+        : (words, adminId) =>
+            peopleCommand(
+              {
+                // Long enough to read each user once for a command, and no longer.
+                users: createSlackUsers(homeCall, { maxAgeMs: 60_000 }),
+                store: createPersonStore(pool),
+                botUserId,
+              },
+              words,
+              adminId,
+            ),
     webhooks:
       grantArn === undefined || grantArn === ""
         ? undefined

@@ -14,6 +14,7 @@ The coworker connects to a custom source only when its MCP server supports all o
 - **The authorization code flow with PKCE (S256).**
 - **Refresh tokens**, if sign-ins should last longer than one access token. Without one, a sign-in ends when its access token expires. The person then counts as not connected, and the coworker tells them to run `/coworker connect` again.
 - **Read-only tools, marked so.** The coworker offers a tool only when the server marks it `readOnlyHint: true` and not `destructiveHint: true`, and it is listed in `coworker.allowedTools`. An unmarked tool is treated as a write and never offered, and `coworker.writes` can't list a custom source's tools, because the coworker has no write token for one.
+- **Tools the model can take.** With its source's name and the two underscores in front, a tool's name is at most 128 letters, digits, `_` and `-`, so one with a dot can't be used. Neither can a tool whose input schema has `anyOf`, `oneOf` or `allOf` at the top level. The coworker leaves such a tool out and logs its name.
 - **Token revocation (optional).** With a `revocation_endpoint` in its OAuth metadata, `/coworker disconnect` ends the sign-in at the source too. The coworker reads it only from the OAuth authorization server metadata, not from OpenID Connect discovery.
 
 A server without OAuth sign-in can't be a custom source.

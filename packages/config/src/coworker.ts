@@ -56,7 +56,7 @@ const coworkerCapsSchema = z
   })
   .strict()
   .describe(
-    "Limits on one turn: tool calls, tokens across its model requests, seconds from its start, and its cost in US dollars. A turn that reaches one stops and says so.",
+    "Limits on one turn: tool calls, tokens across its model requests, seconds from its start, and its cost in US dollars. The seconds include reading the thread and listing each source's tools, and a source that doesn't answer can take 30 of them. A turn that reaches one stops and says so.",
   );
 
 const sourceUrl = z

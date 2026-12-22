@@ -10,6 +10,7 @@ import {
   type RoutineWebhooks,
 } from "../../routines/index.js";
 import type { SlackHandlerDeps, SlackResponse } from "./handler.js";
+import { PEOPLE_REFUSED_TEXT, PEOPLE_UNAVAILABLE_TEXT, SLACK_SUBJECT } from "./people.js";
 import { verifySlackRequest, type SignedRequest } from "./verify.js";
 
 export interface SlackCommandDeps extends SlackHandlerDeps {
@@ -63,6 +64,11 @@ export interface SlackCommandDeps extends SlackHandlerDeps {
    * Undefined, the command says routines aren't set up here.
    */
   readonly routines?: (Pick<RoutineStore, "add" | "list" | "remove"> & RoutineCosts) | undefined;
+  /**
+   * `/coworker people` (NIC-2056) for an admin: takes the words after `people` and who ran it, and
+   * returns the reply. Undefined when the chat secret has no bot token or bot user id.
+   */
+  readonly people?: ((words: readonly string[], adminId: string) => Promise<string>) | undefined;
   /** `/coworker routine webhook` (NIC-1973). Undefined when there is no grant key. */
   readonly routineWebhooks?: RoutineWebhooks | undefined;
 }
@@ -118,6 +124,7 @@ export function disconnectedText(source: string, removed: boolean, revoked: bool
 
 export const HELP_TEXT =
   "Try `/coworker spend` to see this month's spend, or `/coworker spend csv` for a CSV by DM (admins only). " +
+  "I answer only people an admin has added with `/coworker people add @person`; admins see them with `/coworker people list`. " +
   "Admins can stop me everywhere with `/coworker pause` and turn me back on with `/coworker resume`. " +
   "I answer only in channels an admin has turned on: an admin runs `/coworker on` in a channel to turn me on there, and `/coworker off` to turn me off. DMs always work. " +
   "Admins can have me offer help on unanswered questions in a channel with `/coworker followups on`. " +
@@ -234,16 +241,14 @@ export function forgetConfirmText(subject: string): string {
   );
 }
 
-/** A Slack user mention as a command escapes it (`<@U123|name>`), or a bare user id. */
-const SUBJECT = /^(?:<@([UW][A-Z0-9]{2,})(?:\|[^>]*)?>|([UW][A-Z0-9]{2,}))$/;
-
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The Slack slash command endpoint (NIC-1633): verify, then answer `/coworker spend` with an
  * ephemeral reply, which only the person who typed it sees. A request that fails verification gets
  * 401 and nothing else happens. No model runs. Anything other than `spend`, `spend csv`, `pause`,
- * `resume`, `allow`, `on`, `off`, `export`, `forget`, `connect` or `disconnect` gets the help text.
+ * `resume`, `allow`, `on`, `off`, `followups`, `export`, `forget`, `people`, `writes`, `routine`,
+ * `connect` or `disconnect` gets the help text.
  *
  * An admin (`coworker.admins`) sees the month's breakdown; anyone else sees only the total against
  * the cap. `spend csv` queues the month's CSV for an admin, which the export sends by DM
@@ -277,6 +282,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * `writes off <source>` and `writes on <source>` one configured source's (NIC-1900). All are refused
  * to anyone else.
  *
+ * `people add @person`, `people remove @person` and `people list` change and show who the coworker
+ * answers (`peopleCommand`, NIC-2056), for an admin, and are refused to anyone else.
+ *
  * `routine add <schedule> | <prompt>` adds a routine in the channel it's run in, `routine list`
  * lists the workspace's routines and `routine delete <number>` deletes one (NIC-1943). `routine
  * webhook <number>` makes a signed webhook that starts one, and `off` after it turns the webhook off
@@ -301,7 +309,7 @@ export async function handleSlackCommands(
   const verb = words[0]?.toLowerCase();
   if (verb === "export" || verb === "forget") {
     if (!admin) return ephemeral(PERSON_REFUSED_TEXT);
-    const match = SUBJECT.exec(words[1] ?? "");
+    const match = SLACK_SUBJECT.exec(words[1] ?? "");
     const subject = match?.[1] ?? match?.[2];
     const confirm = words[2]?.toLowerCase() === "confirm";
     if (subject === undefined || words.length > (verb === "forget" ? 3 : 2)) {
@@ -312,6 +320,11 @@ export async function handleSlackCommands(
     await deps.requestPersonJob(verb, userId, subject);
     console.warn(`coworker: an admin asked to ${verb} a person's data`, { by: userId, subject });
     return ephemeral(verb === "export" ? PERSON_EXPORT_QUEUED_TEXT : PERSON_FORGET_QUEUED_TEXT);
+  }
+  if (verb === "people") {
+    if (!admin) return ephemeral(PEOPLE_REFUSED_TEXT);
+    if (deps.people === undefined) return ephemeral(PEOPLE_UNAVAILABLE_TEXT);
+    return ephemeral(await deps.people(words.slice(1), userId));
   }
   if (verb === "routine") {
     if (!admin) return ephemeral(ROUTINE_REFUSED_TEXT);

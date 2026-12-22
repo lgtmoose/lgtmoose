@@ -138,8 +138,11 @@ function sideOf(message: SlackMessage, botUserId: string): "user" | "assistant" 
   return typeof message.user === "string" ? "user" : undefined;
 }
 
+/** Well formed after the cut: the model API refuses half an emoji (NIC-2064). */
 function cut(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max)}\n[cut: the message was longer]`;
+  return text.length <= max
+    ? text
+    : `${text.slice(0, max).toWellFormed()}\n[cut: the message was longer]`;
 }
 
 /** Compares two Slack timestamps (`seconds.micros`) as numbers would, without losing digits. */

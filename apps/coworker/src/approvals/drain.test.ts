@@ -58,6 +58,7 @@ function setup(
       log.push(`sweep ${String(at.getTime() - claimedBefore.getTime())}`);
       return options.abandoned ?? [];
     },
+    stalled: async () => false,
     waiting: async () => {
       log.push(`waiting ${String(waiting.length)}`);
       return waiting.length > 0;

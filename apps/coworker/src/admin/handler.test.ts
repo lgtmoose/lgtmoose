@@ -779,8 +779,10 @@ describe("handleAdmin", () => {
         request("POST", ADMIN_ROUTES.exportCsv),
         deps({ requestSpendExport }),
       );
-      expect(unsigned.status).toBe(303);
-      expect(unsigned.headers.location).toBe(ADMIN_ROUTES.signIn);
+      expect(unsigned.status).toBe(401);
+      expect(unsigned.headers.location).toBeUndefined();
+      expect(unsigned.body).toContain("Your session has ended, so nothing was changed.");
+      expect(unsigned.body).toContain(`href="${ADMIN_ROUTES.signIn}"`);
       const other = await handleAdmin(
         request("POST", ADMIN_ROUTES.exportCsv, session("U0BEN")),
         deps({ requestSpendExport }),
@@ -890,8 +892,10 @@ describe("handleAdmin", () => {
       const d = deps({ pauseSwitch: fake.pauseSwitch });
       for (const path of [ADMIN_ROUTES.pause, ADMIN_ROUTES.resume]) {
         const unsigned = await handleAdmin(request("POST", path), d);
-        expect(unsigned.status).toBe(303);
-        expect(unsigned.headers.location).toBe(ADMIN_ROUTES.signIn);
+        expect(unsigned.status).toBe(401);
+        expect(unsigned.headers.location).toBeUndefined();
+        expect(unsigned.body).toContain("Your session has ended, so nothing was changed.");
+        expect(unsigned.body).toContain(`href="${ADMIN_ROUTES.signIn}"`);
         expect((await handleAdmin(request("POST", path, session("U0BEN")), d)).status).toBe(403);
         expect((await handleAdmin(request("GET", path, session("U0ADMIN")), d)).status).toBe(404);
       }

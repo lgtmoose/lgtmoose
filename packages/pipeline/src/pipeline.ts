@@ -20,6 +20,8 @@ import {
   isMoneyOrSecurity,
   judgementSchema,
   mergeSameIssue,
+  normalizeCode,
+  placeText,
   recheckOutputSchema,
   reviewerOutputSchema,
   verifierOutputSchema,
@@ -93,11 +95,15 @@ import {
   verificationNotice,
   placeFindings,
   relatedCodeIn,
-  readConventionFilesAt,
+  readDirectoryConventionsAt,
+  readReviewConventionsAt,
+  scopedConventionsFor,
   verifyPlanAnswerSchema,
+  type ConventionFile,
   type GeneratedChange,
   type PromptLearning,
   type PullRequestComment,
+  type RulePack,
 } from "@lgtmoose/roles";
 import { screenPlannedScenarios, type PlannedScenarios } from "@lgtmoose/verify-scenarios";
 import {
@@ -132,6 +138,14 @@ import { humanApprovalMatch } from "./human-approval.js";
 import type { PullComment, PullReader, PullRequest, PullTarget } from "./pull.js";
 import { reviewerMisses, type OtherReviewerFinding, type ReviewerMiss } from "./other-reviewers.js";
 import { relatedCodeByBatch } from "./related-code.js";
+import {
+  detectSecrets,
+  isDetectorFinding,
+  MAX_SECRET_FINDINGS,
+  maskUrlPasswords,
+  SECRETS_CATEGORY,
+  unquotedTokens,
+} from "./secrets.js";
 
 /** Everything a dry run touches outside its own process. Tests pass fakes. */
 export interface ReviewDeps {
@@ -604,6 +618,25 @@ export type PrFile = Pick<FileDiff, "path" | "oldPath" | "status" | "submodule">
   newBlob?: string | undefined;
 };
 
+/** A repository's own rules as read at the PR's base, within their limits. Untrusted text. */
+export interface RepoRules {
+  /** The files every batch gets (`readReviewConventionsAt`). */
+  conventions: ConventionFile[];
+  /**
+   * The directory files any batch got, and those above the carried findings' files, once each
+   * (`readDirectoryConventionsAt`). `directoryConventionsFor` picks the ones for a file.
+   */
+  directoryConventions: ConventionFile[];
+  /**
+   * The files whose front matter names globs, when a file under review matches them.
+   * `scopedConventionsFor` picks the ones for a file. Undefined in runs prepared before it was
+   * added: those have them in `conventions`.
+   */
+  scopedConventions?: ConventionFile[];
+  /** Its own rule packs (`./rules/*.md`), without the built-in and private ones. */
+  rulePacks: RulePack[];
+}
+
 /**
  * Everything the review knows once the PR is cloned and planned, before any model runs. It's
  * plain JSON, so the workflow can write it to S3 in the prepare step and read it back in the
@@ -634,6 +667,11 @@ export interface PreparedReview {
   conventionFilesCopies?: string[];
   /** Rule-pack entries or rules left out, and why (see `selectRulePacks`). */
   rulePackProblems?: string[];
+  /**
+   * The repository's own rules the reviewer had, for the verifier step, which has no checkout
+   * (NIC-2073). Undefined in runs prepared before it was added: not known, rather than none.
+   */
+  repoRules?: RepoRules;
   /** One entry per planned batch, in order. */
   jobs: BatchJob[];
   /**
@@ -1402,9 +1440,12 @@ export async function prepareReview(
     scriptOutput,
   });
   const plan = planReview(files, config, { headers, generatedAttribute, scriptOutput });
-  const conventions = await readConventionFilesAt(repo, pr.baseSha, {
-    globs: config.conventions,
-  });
+  const conventions = await readReviewConventionsAt(
+    repo,
+    pr.baseSha,
+    plan.files.map((planned) => planned.file.path),
+    config.conventions,
+  );
   const selected = await selectRulePacks(config.rulepacks, { repo, baseSha: pr.baseSha });
   for (const note of [...selected.warnings, ...selected.problems]) {
     deps.progress(`Rule packs: ${note}`);
@@ -1442,7 +1483,8 @@ export async function prepareReview(
       baseRef: pr.baseRef,
       headRef: pr.headRef,
     },
-    conventions: conventions.files,
+    conventions: conventions.shared,
+    someScoped: conventions.scoped.length > 0,
     rulePacks,
     ...(ci.length === 0 ? {} : { ci }),
     ...(generated.length === 0 ? {} : { generated }),
@@ -1460,6 +1502,20 @@ export async function prepareReview(
   let reviewerSystem: string | undefined;
   let reviewerShared: string | undefined;
   const jobs: BatchJob[] = [];
+  // Any batch's directory convention files count, once each: a file one batch left out is listed
+  // even when another batch got it.
+  const omitted = new Set(conventions.omitted);
+  const copies = new Set(conventions.copies);
+  const directoryConventions = new Map<string, ConventionFile>();
+  const keepDirectoryFiles = (read: readonly ConventionFile[]) => {
+    for (const file of read) {
+      // The total limit can cut a file shorter in one batch than in another: keep the longest.
+      const kept = directoryConventions.get(file.path);
+      if (kept === undefined || kept.text.length < file.text.length) {
+        directoryConventions.set(file.path, file);
+      }
+    }
+  };
   // One batch at a time: retrieval may call an embeddings provider.
   for (const batch of plan.batches) {
     const paths = batch.files.map((planned) => planned.file.path);
@@ -1478,9 +1534,19 @@ export async function prepareReview(
       files: todo,
       ...(batchRelated === undefined ? {} : { related: batchRelated }),
     };
+    const todoPaths = todo.map((planned) => planned.file.path);
+    const directory = await readDirectoryConventionsAt(repo, pr.baseSha, todoPaths, {
+      globs: config.conventions,
+      root: conventions.shared,
+    });
+    for (const path of directory.omitted) omitted.add(path);
+    for (const path of directory.copies) copies.add(path);
+    keepDirectoryFiles(directory.files);
     const learnings = await batchLearnings(deps, reviewBatch);
     const { system, shared, prompt } = buildReviewerParts({
       ...context,
+      directoryConventions: directory.files,
+      scopedConventions: scopedConventionsFor(conventions.scoped, todoPaths),
       comments: commentsForBatch(generalComments, inlineComments, reviewBatch),
       ...(learnings.length === 0 ? {} : { learnings }),
       batch: reviewBatch,
@@ -1498,6 +1564,18 @@ export async function prepareReview(
       ...(learningIds.length === 0 ? {} : { learningIds }),
       ...(mustRead.length === 0 ? {} : { mustRead }),
     });
+  }
+  // Carried findings are on files no batch reviews here, and the verifier checks them too.
+  const underReview = new Set(plan.files.map((entry) => entry.file.path));
+  for (const entry of carried) {
+    const paths = entry.findings
+      .map((finding) => finding.path)
+      .filter((path) => underReview.has(path));
+    const directory = await readDirectoryConventionsAt(repo, pr.baseSha, paths, {
+      globs: config.conventions,
+      root: conventions.shared,
+    });
+    keepDirectoryFiles(directory.files);
   }
   // Every file the PR changes is skipped, and some are generated (NIC-1768): one batch with no
   // files searches for the code that uses those, which no batch would check otherwise. Its
@@ -1541,9 +1619,15 @@ export async function prepareReview(
       submodule: file.submodule,
     })),
     plan,
-    conventionFilesOmitted: conventions.omitted,
-    conventionFilesCopies: conventions.copies,
+    conventionFilesOmitted: [...omitted],
+    conventionFilesCopies: [...copies],
     rulePackProblems: selected.problems,
+    repoRules: {
+      conventions: conventions.shared,
+      directoryConventions: [...directoryConventions.values()],
+      scopedConventions: conventions.scoped,
+      rulePacks: rulePacks.filter((pack) => pack.source === "repo"),
+    },
     jobs,
     ...(reviewerSystem === undefined ? {} : { reviewerSystem }),
     ...(reviewerShared === undefined ? {} : { reviewerShared }),
@@ -2352,42 +2436,80 @@ export async function finishReview(
     ...(options.ourAppId === undefined ? {} : { ourAppId: options.ourAppId }),
   });
   inline.push(...injection.findings);
+  // The credential detector, also plain code: a blocking finding on each added line with one.
+  const secrets = detectSecrets(prepared.files, {
+    allow: (config as Partial<RepoConfig>).secrets?.allow ?? [],
+    // Room for the ones a person closed, which are raised again and dropped below.
+    limit:
+      MAX_SECRET_FINDINGS +
+      (options.closed ?? []).filter((e) => e.finding.rule_category === SECRETS_CATEGORY).length,
+  });
+  inline.push(...secrets);
 
   const statuses = batchFileStatuses(prepared, batches);
 
   // Duplicates: anything already raised on the PR, or twice in this run.
   const byPath = new Map(prepared.files.map((file) => [file.path, file]));
   const readLines = lineReader(repo, outside.contents);
-  const partsOf = async (finding: Finding) => {
+  const partsOf = async (finding: Finding, withTokens: boolean) => {
     const file = byPath.get(finding.path);
     const newBlob = file?.newBlob ?? outside.blobs.get(finding.path);
-    const lines = await readLines(finding.side === "LEFT" ? file?.oldBlob : newBlob);
+    const read = await readLines(finding.side === "LEFT" ? file?.oldBlob : newBlob);
+    // A fingerprint is a one-way hash, but a short password could be guessed from one, so a
+    // password in a URL never goes into a `secrets` finding's.
+    const lines = finding.rule_category === SECRETS_CATEGORY ? read.map(maskUrlPasswords) : read;
     const start = finding.start_line ?? finding.line;
+    const { rule_category: ruleCategory, path, title } = finding;
+    const cited = read[finding.line - 1] ?? "";
+    const tokens = withTokens ? unquotedTokens(cited, []) : [];
+    if (tokens.length > 0) {
+      // The token tells its line apart, so the line is hashed alone, however short: its neighbours
+      // may differ where it moves to (NIC-2081). Only earlier lines with the same code and tokens
+      // count, so moving it past a similar one with another value changes nothing either.
+      const alone = (text: string) => {
+        const own = normalizeCode([maskUrlPasswords(text)]);
+        return [...own, ...unquotedTokens(text, own)];
+      };
+      const code = alone(cited);
+      const same = code.join(" ");
+      const occurrence = read
+        .slice(0, finding.line - 1)
+        .filter((text) => tokens.every((token) => text.includes(token)))
+        .filter((text) => alone(text).join(" ") === same).length;
+      const own = [maskUrlPasswords(cited)];
+      return { ...fingerprintParts({ ruleCategory, path, title, code: own }), code, occurrence };
+    }
     return fingerprintParts({
-      ruleCategory: finding.rule_category,
-      path: finding.path,
-      title: finding.title,
+      ruleCategory,
+      path,
+      title,
       code: citedCode(lines, finding.line, start),
       occurrence: codeOccurrence(lines, finding.line, start),
     });
   };
+  // The credential detector's findings also hash an unquoted token (NIC-1995), so another one on
+  // the same line, or on a similar line above, is a new finding.
+  const recordedParts = (finding: Finding) => partsOf(finding, isDetectorFinding(finding));
   // Our earlier open findings join the duplicate check ahead of the PR's comments, and our own
   // comment on one stands for it, so a re-raise is matched to the finding itself.
   const ours = options.earlier ?? [];
   const closed = options.closed ?? [];
   // A re-raise is matched to the fingerprint it's stored under (`storedOf` maps the others).
   const storedOf = new Map<string, string>();
-  const oursKnown = await recordedKnown(ours, partsOf, storedOf);
-  const closedKnown = await recordedKnown(closed, partsOf, storedOf);
+  const oursKnown = await recordedKnown(ours, recordedParts, storedOf);
+  const closedKnown = await recordedKnown(closed, recordedParts, storedOf);
   const comments = await knownFindings(prepared.comments, byPath, readLines, [...ours, ...closed]);
   const known = [...oursKnown, ...closedKnown, ...comments];
   // NIC-1220: each place is checked against what's already on the PR before anything is merged,
   // so a known match drops that place only: the same issue's new places are still posted, merged
   // among themselves, at the most specific of them.
   const raisedHere = [...inline, ...body];
+  const fromDetector = new Set(secrets);
   const partsByFinding = new Map(
     await Promise.all(
-      raisedHere.map(async (finding) => [finding, await partsOf(finding)] as const),
+      raisedHere.map(
+        async (finding) => [finding, await partsOf(finding, fromDetector.has(finding))] as const,
+      ),
     ),
   );
   const partsFor = (finding: Finding) => partsByFinding.get(finding) as FingerprintParts;
@@ -2397,6 +2519,26 @@ export async function finishReview(
     const [match] = dedupeFindings([{ finding, parts: partsFor(finding) }], known).dropped;
     if (match === undefined) fresh.add(finding);
     else knownDropped.push(match);
+  }
+  // The reviewer's new `secrets` finding on just a line the credential detector raised is the same
+  // issue: the detector's stands for it, blocking and without the value. Only when that one is
+  // posted now or still open: one a person closed says nothing about what else is on the line.
+  const ourPrints = new Set(ours.map((entry) => entry.fingerprint));
+  const matchedPrint = new Map(knownDropped.map((entry) => [entry.finding, entry.matched]));
+  const detected = new Map<string, string>();
+  for (const finding of secrets) {
+    const matched = matchedPrint.get(finding);
+    if (matched !== undefined && !ourPrints.has(storedOf.get(matched) ?? matched)) continue;
+    // The detector's limit counts only these: new, or still open.
+    if (detected.size >= MAX_SECRET_FINDINGS) fresh.delete(finding);
+    else detected.set(placeText(finding), matched ?? fingerprint(partsFor(finding)));
+  }
+  for (const finding of fresh) {
+    if (finding.rule_category !== SECRETS_CATEGORY || fromDetector.has(finding)) continue;
+    const matched = detected.get(placeText(finding));
+    if (matched === undefined) continue;
+    fresh.delete(finding);
+    knownDropped.push({ finding, reason: "exact", matched });
   }
   // Findings about the same issue, from any batch, merged into one at its most specific place,
   // which stays inline or in the body as it was placed; the others are listed in its body and
@@ -2433,7 +2575,6 @@ export async function finishReview(
   // them: the reviewer is told not to repeat our comments, so its silence doesn't clear one.
   // One raised again more severely (dedupe matched it to the finding itself, never by line
   // alone) counts at the higher severity.
-  const ourPrints = new Set(ours.map((entry) => entry.fingerprint));
   const raisedTo = new Map<string, Severity>();
   // Every earlier finding matched at all, at any severity.
   const reraisedPrints = new Set<string>();
@@ -2881,9 +3022,12 @@ async function verifyPrepared(
       return lines.length === 0 ? undefined : codeExcerpt(lines, finding);
     }),
   );
-  const conventions = await readConventionFilesAt(repo, prepared.pr.baseSha, {
-    globs: prepared.config.conventions,
-  });
+  const conventions = await readReviewConventionsAt(
+    repo,
+    prepared.pr.baseSha,
+    prepared.plan.files.map((planned) => planned.file.path),
+    prepared.config.conventions,
+  );
   const selected = await selectRulePacks(prepared.config.rulepacks, {
     repo,
     baseSha: prepared.pr.baseSha,
@@ -2910,10 +3054,20 @@ async function verifyPrepared(
   for (const [index, targets] of runs.entries()) {
     const count = targets.length;
     deps.progress(`Verifying ${count} ${count === 1 ? "finding" : "findings"}…`);
+    // A finding may cite a rule from its directory's own files, or from one whose globs match its
+    // file. Its path is the model's, so only a file under review is looked up.
+    const cited = targets.map((target) => target.finding.path).filter((path) => byPath.has(path));
+    const directory = await readDirectoryConventionsAt(repo, prepared.pr.baseSha, cited, {
+      globs: prepared.config.conventions,
+      root: conventions.shared,
+    });
     const prompt = buildVerifierPrompt({
       pr,
       comments,
-      conventions: conventions.files,
+      conventions: conventions.shared,
+      directoryConventions: directory.files,
+      scopedConventions: scopedConventionsFor(conventions.scoped, cited),
+      someScoped: conventions.scoped.length > 0,
       rulePacks: selected.packs,
       files,
       targets: targets.map((target) => {

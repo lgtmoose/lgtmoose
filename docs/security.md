@@ -5,7 +5,7 @@ Security architecture for LGTMoose: untrusted code stays inside sandbox tasks wh
 LGTMoose reads untrusted text (pull requests, comments, code) with a model, and holds credentials that can write to GitHub. It rests on one rule: the model only reads and returns JSON; plain code holds every credential and makes every decision.
 
 - **[SECURITY.md](https://github.com/lgtmoose/lgtmoose/blob/main/SECURITY.md)** is the security policy: how to report a vulnerability, what's in scope, and the threat model. The threat model lists each threat with the control that handles it and the tests that prove it, and the risks that remain.
-- **[Architecture: security controls](architecture.md#security-controls)** summarises the controls, including the prompt-injection detector.
+- **[Architecture: security controls](architecture.md#security-controls)** summarises the controls, including the prompt-injection and credential detectors.
 - **[Learning](learning.md)** has the write policy for learnings, the main way an attacker could try to steer future reviews.
 - **[Commands](commands.md)** says who may run each command, and who may clear a blocking finding.
 - **[Verify runs](verify.md)** are the one opt-in that runs pull request code, with test credentials only (below).
@@ -30,6 +30,43 @@ With a personal provider (`credentials: "personal"`, or the deprecated `personal
 - **Whose request spends the author's plan.** Any review of the PR runs on its author's token: the review, the recheck and the ticket checks, whoever started it (a push, or a maintainer's `@lgtmoose review` or `full review`), since it's the review of the author's own PR. A reply judgement or an `@lgtmoose explain` that someone other than the author asked for runs on the provider chain, so another person's question never spends the author's plan.
 - **What remains.** A personal sandbox task role can decrypt any handoff whose context names a run, batch, person and provider: a task that could fetch another batch's handoff could open it. Each task gets only its own batch's URLs, and the model in it can't make network requests. AWS account administrators can read any secret directly, or grant themselves the key, as for every credential.
 - **Under docker compose** there's no KMS: the runner seals each handoff with a fresh AES-256-GCM key and gives the container that key, which `docker inspect` shows. Whoever can use the Docker socket already holds the host and its secrets directory, so this adds nothing they couldn't read.
+
+## Committed credentials
+
+Plain code, with no model, scans every line a pull request adds for credentials in well-known formats. Each line with one gets a blocking finding in the protected `secrets` category, at most 10 a run, not counting ones a person already closed. The finding names the kind of credential and never repeats the value. What's stored to recognise the finding again is a one-way hash, which a long random token goes into. A URL's password is left out, unless it's a long random token in a URL the mask doesn't recognise. GitHub still shows the line itself beside the comment, as it does for any inline comment.
+
+If the reviewer reports a secret on just that line too, only the detector's finding is posted. A reviewer's finding over several lines is posted as well, and so is one on a line whose detector finding a person already resolved or declined, since it may be about something else there.
+
+If the credential is real, revoke or rotate it. Deleting the line isn't enough, since git history keeps it.
+
+**What it flags**
+
+- A PEM private key: its `BEGIN ... PRIVATE KEY` line, when that line is added and the key's own text is on it or the next few.
+- GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghr_`, `github_pat_`, and `ghs_` in both its 40-character form and the newer `ghs_<app id>_<JWT>`), GitLab personal access tokens (`glpat-`), Slack tokens (`xoxa-`, `xoxb-`, `xoxo-`, `xoxp-`, `xoxr-`, `xoxs-`), Anthropic and OpenAI API keys, live Stripe secret and restricted keys (`sk_live_`, `rk_live_`) and npm tokens (`npm_`), each only in its issuer's own shape.
+- AWS access key IDs (`AKIA`, `ASIA`).
+- A password in a URL (`scheme://user:password@host`).
+
+**What it leaves out**
+
+- Placeholders: AWS's documented example keys, repeated characters, plain sequences, `<...>`, `${...}`, `$NAME`, `{name}`, and words that name a password instead of being one, such as `changeme` or `YOUR_PASSWORD_HERE`.
+- URL passwords on `example.com` and other reserved names, and plain ones (`postgres`, `devpass123`, or the same as the user) on localhost or a bare service name such as `db`.
+- `password = "..."` and other assignments, other JWTs, PGP keys, Google API keys, and Stripe publishable and test-mode keys. The format alone can't tell a real one from a public or test value, so they're left to the reviewer.
+- A private key replaced between `BEGIN` and `END` lines that didn't change.
+- A new password for the same user and host in a URL whose finding a person closed, on that pull request: the two can't be told apart, since passwords are kept out of what's stored. The same goes for an unquoted private key on one line. A different token or AWS key ID is raised.
+- Hits past the first 10 in a run. A later run raises them only if it reads their file again, so after fixing many, ask for one with `@lgtmoose full review`.
+- Text past the first 10,000 characters of a line, so a token cut off there can be missed, and binary files.
+
+It doesn't check whether a credential still works, and it reads the pull request's added lines, not git history. Files the review skips, such as lockfiles and generated code, are scanned too.
+
+It's on by default. To stop new findings in files that hold made-up credentials on purpose, list them under `secrets.allow` in `.lgtmoose.yaml`, read from the base branch. A finding already posted stays open until someone resolves or declines it:
+
+```yaml
+secrets:
+  allow:
+    - test/fixtures/**
+```
+
+The rules for protected findings apply: only someone with write access other than the author can resolve or decline one, and no learning can quiet it. Once its line is gone, it keeps holding approval until the next review's check confirms the fix (see [Architecture](architecture.md)). That check covers only files the review reads. In a file it skips, such as a lockfile, a snapshot or generated code, the finding never closes by itself: the same person has to resolve or decline it once the fix is in.
 
 ## Verify runs
 

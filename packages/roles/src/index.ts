@@ -4,11 +4,16 @@
  * returns JSON (the reviewer's findings, the verifier's verdicts); plain code does the rest.
  */
 export {
+  directoryConventionsFor,
   readConventionFiles,
   readConventionFilesAt,
+  readDirectoryConventionsAt,
+  readReviewConventionsAt,
+  scopedConventionsFor,
   type ConventionFile,
   type ConventionFiles,
   type ReadConventionsOptions,
+  type ReviewConventions,
 } from "./conventions.js";
 export { placeFindings, type PlacedFindings } from "./placement.js";
 export {

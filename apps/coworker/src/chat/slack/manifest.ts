@@ -23,6 +23,7 @@ export const SLACK_METHOD_SCOPES: Readonly<Record<string, readonly string[]>> = 
   "conversations.replies": ["channels:history", "groups:history", "im:history", "mpim:history"],
   // The email is how the coworker matches the asker to a person (`identity/principal.ts`).
   "users.info": ["users:read", "users:read.email"],
+  "users.list": ["users:read", "users:read.email"],
   "files.getUploadURLExternal": ["files:write"],
   "files.completeUploadExternal": ["files:write"],
   // Publishes a person's App Home (NIC-1887). The bot token needs no scope for it.
@@ -85,8 +86,8 @@ export function slackAppManifest(apiUrl: string, name = "Coworker"): Record<stri
           description:
             "Spend, pause and resume, turning the coworker on in a channel, privacy requests, and turning writes off",
           usage_hint:
-            "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person | connect <source> | disconnect <source> | writes [off | on] [source]",
-          // Escaped, a mention reaches `/coworker export` and `forget` as `<@U123|name>` (NIC-1698).
+            "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person | people [add | remove] @person | people list | connect <source> | disconnect <source> | writes [off | on] [source]",
+          // Escaped, a mention reaches `/coworker export`, `forget` and `people` as `<@U123|name>` (NIC-1698).
           should_escape: true,
         },
       ],

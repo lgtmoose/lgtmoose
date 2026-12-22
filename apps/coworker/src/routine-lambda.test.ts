@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { SlackApiError } from "./chat/slack/index.js";
 import { FOLLOWUP_OFFER } from "./followups/index.js";
@@ -39,6 +39,8 @@ function deps(
     due?: boolean;
     chat?: string;
     paused?: boolean;
+    /** Whether an approved write has stalled, or can't be checked. */
+    stalled?: boolean | "unreadable";
     channelRow?: boolean;
     storedOff?: boolean;
     slack?: Record<string, unknown>;
@@ -64,6 +66,10 @@ function deps(
     : [];
   const query = async (text: string) => {
     queries.push(text.replace(/\s+/g, " ").trim());
+    if (text.includes("as stalled")) {
+      if (options.stalled === "unreadable") throw new Error("db down");
+      return { rows: [{ stalled: options.stalled === true }], rowCount: 1 };
+    }
     if (text.includes("routine_id = $1")) {
       return { rows: [{ period: "2027-01", spent: options.spentUsd ?? null }], rowCount: 1 };
     }
@@ -251,6 +257,23 @@ describe("the routine scheduler Lambda (NIC-1961)", () => {
       paused: 0,
     });
     expect(d.posts.filter((post) => post.method === "chat.postMessage")).toHaveLength(2);
+  });
+
+  it("wakes a worker for a stalled approved write, though no routine is due (NIC-2067)", async () => {
+    const d = deps({ due: false, stalled: true });
+    await createRoutineHandler(d.deps)();
+    expect(d.wakes()).toBe(1);
+  });
+
+  it("still runs the routines when the approved writes can't be checked (NIC-2067)", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const d = deps({ stalled: "unreadable" });
+    await expect(createRoutineHandler(d.deps)()).resolves.toMatchObject({ started: 1 });
+    expect(error).toHaveBeenCalledWith(
+      "coworker: couldn't check for stalled approved writes",
+      expect.anything(),
+    );
+    error.mockRestore();
   });
 
   it("wakes no one when nothing is due", async () => {

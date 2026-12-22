@@ -1,3 +1,5 @@
+import { ACCESS_TOKEN, AWS_ID, PRIVATE_KEY_HEADER } from "@lgtmoose/core";
+
 /**
  * Redaction for learning text, before anything is stored. Learnings are written from PR comments
  * and model proposals, so they're scanned by pattern for credentials and personal data: there's
@@ -31,15 +33,13 @@ interface Pattern {
 const PATTERNS: readonly Pattern[] = [
   {
     kind: "private key",
-    pattern:
-      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
+    pattern: new RegExp(
+      `${PRIVATE_KEY_HEADER}[\\s\\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`,
+      "g",
+    ),
   },
-  {
-    kind: "token",
-    pattern:
-      /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{30,})/g,
-  },
-  { kind: "aws key", pattern: /\b(?:AKIA|ASIA|AGPA|AIDA|AROA)[A-Z0-9]{16}\b/g },
+  { kind: "token", pattern: new RegExp(ACCESS_TOKEN, "g") },
+  { kind: "aws key", pattern: new RegExp(AWS_ID, "g") },
   { kind: "jwt", pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
   {
     kind: "credential in url",

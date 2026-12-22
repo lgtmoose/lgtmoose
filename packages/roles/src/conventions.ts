@@ -1,7 +1,8 @@
 import { glob, open, realpath, lstat } from "node:fs/promises";
-import { isAbsolute, join, matchesGlob, relative, sep } from "node:path";
+import { isAbsolute, join, matchesGlob, posix, relative, sep } from "node:path";
 import { DEFAULT_CONVENTIONS } from "@lgtmoose/config";
 import type { Repo } from "@lgtmoose/git";
+import { frontMatterGlobs, matchesAnyGlob, splitFrontMatter } from "./front-matter.js";
 
 /** A repo convention file (`CLAUDE.md`, `AGENTS.md`, ...), with its path relative to the repo. */
 export interface ConventionFile {
@@ -9,6 +10,8 @@ export interface ConventionFile {
   text: string;
   /** The file was longer than the limit and was cut. */
   truncated?: boolean;
+  /** The globs its front matter limits it to. Set only on `ReviewConventions.scoped` files. */
+  globs?: string[];
 }
 
 export interface ReadConventionsOptions {
@@ -31,6 +34,15 @@ export interface ConventionFiles {
    * Paths left out because their text is a copy or near copy of a file in `files`, even past
    * the limits: their rules reached the reviewer through that file.
    */
+  copies: string[];
+}
+
+/** The convention files read for a review: those for every batch, and those only for some. */
+export interface ReviewConventions {
+  shared: ConventionFile[];
+  /** Files whose front matter names globs. `scopedConventionsFor` picks the ones for a batch. */
+  scoped: ConventionFile[];
+  omitted: string[];
   copies: string[];
 }
 
@@ -83,9 +95,23 @@ function isCopyOfKept(text: string, files: readonly ConventionFile[]): boolean {
  * the cut removed more than a tenth of its lines. Once the limits are reached, `maxFiles` more
  * matches are checked for copies; the rest are omitted without a check. So is every match after
  * the first `MAX_READS_PER_FILE * maxFiles`, or a glob whose matches are mostly copies, which
- * never reach the limits, would have them all read.
+ * never reach the limits, would have them all read. `comparable` picks the files a match may be a
+ * copy of: by default every kept file.
+ *
+ * With `scopeTo`, the paths under review, a file whose front matter names globs keeps them, and
+ * is dropped when no path matches: it applies to nothing here, so it's in none of the lists and
+ * doesn't count against the limits. A kept one hides copies only with the same globs, since a
+ * batch it isn't sent to would miss the copy's rules.
  */
-function conventionSorter(maxFiles: number, maxTotalBytes: number) {
+function conventionSorter(
+  maxFiles: number,
+  maxTotalBytes: number,
+  comparable: (path: string, kept: readonly ConventionFile[]) => readonly ConventionFile[] = (
+    _path,
+    kept,
+  ) => kept,
+  scopeTo?: readonly string[],
+) {
   const files: ConventionFile[] = [];
   const omitted: string[] = [];
   const copies: string[] = [];
@@ -102,8 +128,13 @@ function conventionSorter(maxFiles: number, maxTotalBytes: number) {
     /** Places one file; `text` is cut to `maxBytes` already, and `truncated` says if it was. */
     add(path: string, text: string, truncated: boolean): void {
       read++;
+      const globs = scopeTo === undefined ? undefined : frontMatterGlobs(path, text);
+      if (globs !== undefined && !matchesAnyGlob(globs, scopeTo ?? [])) return;
       if (full()) checkedPastLimits++;
-      if (isCopyOfKept(text, files)) {
+      const covering = comparable(path, files).filter(
+        (file) => file.globs === undefined || file.globs.join() === globs?.join(),
+      );
+      if (isCopyOfKept(text, covering)) {
         copies.push(path);
         return;
       }
@@ -115,8 +146,18 @@ function conventionSorter(maxFiles: number, maxTotalBytes: number) {
       const cut = bytes.length > remaining;
       // Cutting can split a multi-byte character; the decoder replaces the stray bytes.
       const kept = cut ? bytes.subarray(0, remaining).toString("utf8") : text;
+      // Its front matter tells the model which files it covers, so it isn't sent without it.
+      if (globs !== undefined && splitFrontMatter(kept) === undefined) {
+        omitted.push(path);
+        return;
+      }
       remaining -= Buffer.byteLength(kept, "utf8");
-      files.push(truncated || cut ? { path, text: kept, truncated: true } : { path, text: kept });
+      files.push({
+        path,
+        text: kept,
+        ...(truncated || cut ? { truncated: true } : {}),
+        ...(globs === undefined ? {} : { globs }),
+      });
     },
   };
 }
@@ -209,7 +250,7 @@ function byReadOrder(a: string, b: string): number {
  * Reads the repo's convention files as they are at a commit, such as the PR's base, from git
  * rather than a checkout: the PR can't change the rules it's reviewed against. Only regular
  * files count (symlinks and submodules in the tree are ignored), with the same globs, limits,
- * order, and `omitted` and `copies` lists as `readConventionFiles`.
+ * order, and `omitted` and `copies` lists as `readConventionFiles`. Front matter is ignored.
  */
 export async function readConventionFilesAt(
   repo: Pick<Repo, "git" | "readBlobs">,
@@ -221,6 +262,50 @@ export async function readConventionFilesAt(
     maxTotalBytes = DEFAULT_MAX_TOTAL_BYTES,
   }: ReadConventionsOptions = {},
 ): Promise<ConventionFiles> {
+  const sorter = conventionSorter(maxFiles, maxTotalBytes);
+  await readGlobMatches(repo, sha, globs, sorter, maxFiles, maxBytes);
+  return sorter.result();
+}
+
+/**
+ * Reads the repo's convention files for a review of `paths`, as `readConventionFilesAt` does and
+ * within the same limits, which shared and scoped files share. A file whose front matter names
+ * globs goes in `scoped` when one of the paths matches them, and nowhere when none does.
+ */
+export async function readReviewConventionsAt(
+  repo: Pick<Repo, "git" | "readBlobs">,
+  sha: string,
+  paths: readonly string[],
+  globs: readonly string[] = DEFAULT_CONVENTIONS,
+): Promise<ReviewConventions> {
+  const sorter = conventionSorter(DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES, undefined, paths);
+  await readGlobMatches(repo, sha, globs, sorter, DEFAULT_MAX_FILES, DEFAULT_MAX_BYTES);
+  const { files, omitted, copies } = sorter.result();
+  return {
+    shared: files.filter((file) => file.globs === undefined),
+    scoped: files.filter((file) => file.globs !== undefined),
+    omitted,
+    copies,
+  };
+}
+
+/** Of scoped convention files already read, those whose globs match one of `paths`. */
+export function scopedConventionsFor(
+  scoped: readonly ConventionFile[],
+  paths: readonly string[],
+): ConventionFile[] {
+  return scoped.filter((file) => matchesAnyGlob(file.globs ?? [], paths));
+}
+
+/** Reads the files at a commit that match the globs into the sorter, in `byReadOrder`. */
+async function readGlobMatches(
+  repo: Pick<Repo, "git" | "readBlobs">,
+  sha: string,
+  globs: readonly string[],
+  sorter: ReturnType<typeof conventionSorter>,
+  maxFiles: number,
+  maxBytes: number,
+): Promise<void> {
   const patterns = globs.filter(isSafeGlob);
   const tree = await repo.git(["ls-tree", "-r", "-z", "--full-tree", sha]);
   const matches: { path: string; blob: string }[] = [];
@@ -231,10 +316,21 @@ export async function readConventionFilesAt(
     if (patterns.some((pattern) => matchesGlob(path, pattern))) matches.push({ path, blob });
   }
   matches.sort((a, b) => byReadOrder(a.path, b.path));
+  await readMatches(repo, matches, sorter, maxFiles, maxBytes);
+}
 
-  const sorter = conventionSorter(maxFiles, maxTotalBytes);
-  // Matches are read in batches of `maxFiles`, to tell copies from files past the limits, until
-  // the sorter wants no more: at most one batch past the limits. The rest are omitted unread.
+/**
+ * Reads matches, in the order given, into the sorter: in batches of `maxFiles`, to tell copies
+ * from files past the limits, until the sorter wants no more, so at most one batch past the
+ * limits. The rest are omitted unread.
+ */
+async function readMatches(
+  repo: Pick<Repo, "readBlobs">,
+  matches: readonly { path: string; blob: string }[],
+  sorter: ReturnType<typeof conventionSorter>,
+  maxFiles: number,
+  maxBytes: number,
+): Promise<void> {
   const batchSize = Math.max(maxFiles, 1);
   let start = 0;
   for (; start < matches.length && sorter.wantsMore(); start += batchSize) {
@@ -253,5 +349,116 @@ export async function readConventionFilesAt(
     }
   }
   for (const { path } of matches.slice(start)) sorter.omit(path);
+}
+
+/** The convention files read from the directories above the changed files. */
+const DIRECTORY_FILES = ["REVIEW.md", "AGENTS.md", "CLAUDE.md"] as const;
+
+/** Most directory convention files one batch gets, and their most bytes in all. */
+const DIRECTORY_MAX_FILES = 10;
+const DIRECTORY_MAX_TOTAL_BYTES = 32 * 1024;
+
+/** Most directories looked up by one `git ls-tree`, so its arguments stay within the OS limit. */
+const DIRECTORIES_PER_LOOKUP = 100;
+
+/** Whether `path` is under `directory`, at any depth. */
+function isUnder(path: string, directory: string): boolean {
+  return path.startsWith(`${directory}/`);
+}
+
+/**
+ * The directories above the files, the root left out, nearest to a file first and then by path.
+ * A directory above several files is as near as it is to the nearest of them.
+ */
+function directoriesAbove(paths: readonly string[]): string[] {
+  const distances = new Map<string, number>();
+  for (const path of paths) {
+    let distance = 0;
+    for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) {
+      const dir = path.slice(0, end);
+      distances.set(dir, Math.min(distance, distances.get(dir) ?? distance));
+      distance++;
+    }
+  }
+  return [...distances]
+    .sort(([a, near], [b, far]) => near - far || byCodeUnit(a, b))
+    .map(([dir]) => dir);
+}
+
+/**
+ * Reads the `REVIEW.md`, `AGENTS.md` and `CLAUDE.md` files in the directories above one batch's
+ * files, as they are at a commit such as the PR's base. Only those directories are looked in, and
+ * only regular files count. The nearest directories come first, so the limits (10 files, 32 KiB
+ * in all) drop the widest rules; `omitted` lists those.
+ *
+ * `root` is the files every batch gets. A copy of one of them, or of a kept file whose directory
+ * covers the same files, goes in `copies`. A copy from another directory is kept: its rules
+ * apply to other files.
+ *
+ * A repository whose `conventions` aren't the defaults gets none: it chose what is read.
+ */
+export async function readDirectoryConventionsAt(
+  repo: Pick<Repo, "git" | "readBlobs">,
+  sha: string,
+  paths: readonly string[],
+  { globs, root }: { globs: readonly string[]; root: readonly ConventionFile[] },
+): Promise<ConventionFiles> {
+  const matches: { path: string; blob: string }[] = [];
+  const directories = isDefaultConventions(globs) ? directoriesAbove(paths) : [];
+  for (let start = 0; start < directories.length; start += DIRECTORIES_PER_LOOKUP) {
+    const wanted = directories
+      .slice(start, start + DIRECTORIES_PER_LOOKUP)
+      .flatMap((dir) => DIRECTORY_FILES.map((name) => `${dir}/${name}`));
+    const pathspecs = wanted.map((path) => `:(literal)${path}`);
+    const tree = await repo.git(["ls-tree", "-z", "--full-tree", sha, "--", ...pathspecs]);
+    const found = new Map<string, string>();
+    for (const entry of tree.split("\0")) {
+      const [, , blob, path] = REGULAR_FILE.exec(entry) ?? [];
+      if (blob !== undefined && path !== undefined) found.set(path, blob);
+    }
+    for (const path of wanted) {
+      const blob = found.get(path);
+      if (blob !== undefined) matches.push({ path, blob });
+    }
+  }
+  const sorter = directorySorter(root);
+  await readMatches(repo, matches, sorter, DIRECTORY_MAX_FILES, DEFAULT_MAX_BYTES);
   return sorter.result();
+}
+
+/** The sorter for directory files: their limits, and what a file may be a copy of. */
+function directorySorter(root: readonly ConventionFile[]) {
+  return conventionSorter(DIRECTORY_MAX_FILES, DIRECTORY_MAX_TOTAL_BYTES, (path, kept) => [
+    ...root,
+    ...kept.filter((file) => isUnder(path, posix.dirname(file.path))),
+  ]);
+}
+
+/**
+ * Of directory convention files already read, those in the directories above `paths`: the same
+ * order, copies and limits as `readDirectoryConventionsAt`, for a step with no repository.
+ */
+export function directoryConventionsFor(
+  read: readonly ConventionFile[],
+  paths: readonly string[],
+  root: readonly ConventionFile[],
+): ConventionFile[] {
+  const byPath = new Map(read.map((file) => [file.path, file]));
+  const sorter = directorySorter(root);
+  for (const dir of directoriesAbove(paths)) {
+    for (const name of DIRECTORY_FILES) {
+      const file = byPath.get(`${dir}/${name}`);
+      if (file === undefined || !sorter.wantsMore()) continue;
+      sorter.add(file.path, file.text, file.truncated === true);
+    }
+  }
+  return sorter.result().files;
+}
+
+/** Whether a repository's `conventions` are the defaults, set or not. */
+function isDefaultConventions(globs: readonly string[]): boolean {
+  return (
+    globs.length === DEFAULT_CONVENTIONS.length &&
+    DEFAULT_CONVENTIONS.every((pattern, i) => globs[i] === pattern)
+  );
 }

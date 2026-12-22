@@ -21,7 +21,7 @@
         ".github/copilot-instructions.md",
         ".cursor/rules/*.mdc"
       ],
-      "description": "Files of team conventions the reviewer reads, as globs. A REVIEW.md at the root is read first, so the limits on convention files cut other files before it.",
+      "description": "Files of team conventions the reviewer reads, as globs. A REVIEW.md at the root is read first, so the limits on convention files cut other files before it. With the default list, reviews also read REVIEW.md, AGENTS.md and CLAUDE.md in the directories above the changed files; set any other list and only its globs are read. A file whose front matter names globs goes only to the batches with a matching file.",
       "type": "array",
       "items": {
         "type": "string",
@@ -130,6 +130,23 @@
         "allow": {
           "default": [],
           "description": "Globs whose added lines the prompt-injection detector doesn't scan, such as its own tests. Keep them narrow.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "secrets": {
+      "description": "The credential detector. Never put a secret here.",
+      "default": {},
+      "type": "object",
+      "properties": {
+        "allow": {
+          "default": [],
+          "description": "Globs whose added lines the credential detector doesn't scan, such as test fixtures and docs with made-up keys. It stops new findings only: one already posted still has to be resolved or declined. Keep them narrow.",
           "type": "array",
           "items": {
             "type": "string",

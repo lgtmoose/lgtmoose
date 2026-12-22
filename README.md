@@ -41,12 +41,13 @@ Then install the App on your repositories. Setup prints the App's handle, such a
 
 ## Using LGTMoose with coding agents
 
-Coding agents (Claude Code, Codex, Cursor, and CI scripts) can inspect LGTMoose review state, resolve findings, and run local pre-push reviews without parsing GitHub UI threads:
+Coding agents (Claude Code, Codex, Cursor, and CI scripts) can inspect LGTMoose review state, resolve findings, and review a branch before its pull request without parsing GitHub UI threads:
 
 - **Agent Markdown & CI gating:** `pnpm lgtmoose findings <owner/repo>#<pr> --format md --gate` prints open findings using the exact `@lgtmoose/core/agent-markdown` format as the dashboard's **Copy for agent** button and exits `0` (approved at head), `2` (held by blocking/should-fix findings), or `1` (missing, stale, incomplete, or shadow).
 - **Acknowledge or decline findings:** `pnpm lgtmoose findings ack <id> fixed` queues a finding for priority recheck; `pnpm lgtmoose findings ack <id> declined --reason "<why>"` records an intentional decline.
 - **Verification plans & run history:** `pnpm lgtmoose plan <owner/repo>#<pr> --format md` prints the PR head's verification plan when `verify_plan` is enabled; `pnpm lgtmoose runs <owner/repo>#<pr>` lists run status and decisions.
-- **Local dry-run review:** `pnpm lgtmoose review <owner/repo>#<pr> --dry-run [--json]` runs the full review pipeline locally without posting to GitHub.
+- **Review before a pull request:** `pnpm lgtmoose review --local --dir <checkout> [--base <ref>] [--json]` reviews the current branch's commits on your machine, without GitHub. It never counts for a pull request's gate.
+- **Local dry-run review:** `pnpm lgtmoose review <owner/repo>#<pr> --dry-run [--json]` runs the full review pipeline on an open pull request locally, without posting to GitHub.
 - **Agent skill & plain Markdown docs:** Load [`SKILL.md`](SKILL.md) in your agent workspace, or fetch `https://lgtmoose.dev/llms.txt` and `.md` page mirrors (`https://lgtmoose.dev/docs/commands.md`, `https://lgtmoose.dev/docs/configuration.md`).
 
 ## Documentation

@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { reviewerOutputSchema } from "@lgtmoose/core";
 import { z } from "zod";
 import type { ConventionFile } from "./conventions.js";
@@ -30,6 +31,19 @@ export interface ReviewerPromptInput {
   comments?: readonly PullRequestComment[];
   /** Convention file contents, read by the caller (see `readConventionFiles`). */
   conventions: readonly ConventionFile[];
+  /**
+   * Convention files from the directories above this batch's files (see
+   * `readDirectoryConventionsAt`). They differ per batch, so they go in its own part. Left out
+   * when there are none.
+   */
+  directoryConventions?: readonly ConventionFile[];
+  /**
+   * Convention files whose front matter names globs that match this batch's files (see
+   * `scopedConventionsFor`). Like `directoryConventions`, in the batch's own part.
+   */
+  scopedConventions?: readonly ConventionFile[];
+  /** Whether any batch of the run has scoped conventions, so the shared part can say so. */
+  someScoped?: boolean;
   /** Rule packs, in order (see `selectRulePacks`). */
   rulePacks: readonly RulePack[];
   /**
@@ -228,8 +242,17 @@ function renderRepoRulePacks(packs: readonly RulePack[]): string | undefined {
   ].join("\n\n");
 }
 
-export function renderConventions(files: readonly ConventionFile[]): string {
-  if (files.length === 0) return "# Repo conventions\n\nThe repository has no convention files.";
+/**
+ * The convention files every batch gets. `someScoped` says the run has files that cover only
+ * some files, so with none for every batch the repository still has conventions.
+ */
+export function renderConventions(files: readonly ConventionFile[], someScoped = false): string {
+  if (files.length === 0) {
+    const none = someScoped
+      ? "No convention file of the repository applies to every file."
+      : "The repository has no convention files.";
+    return `# Repo conventions\n\n${none}`;
+  }
   const blocks = files.map((file) =>
     wrapUntrusted("convention_file", file.text, {
       path: file.path,
@@ -240,6 +263,37 @@ export function renderConventions(files: readonly ConventionFile[]): string {
     "# Repo conventions",
     "The repository's own rules for coding agents and reviewers. Use their coding rules as review criteria, under the category convention.",
     ...blocks,
+  ].join("\n\n");
+}
+
+/** Convention files of single directories, each named with its directory. Undefined when none. */
+export function renderDirectoryConventions(files: readonly ConventionFile[]): string | undefined {
+  if (files.length === 0) return undefined;
+  return [
+    "# Directory conventions",
+    "Each of these convention files applies only to the files under its directory.",
+    ...files.map((file) =>
+      wrapUntrusted("convention_file", file.text, {
+        path: file.path,
+        directory: posix.dirname(file.path),
+        truncated: file.truncated === true ? "true" : undefined,
+      }),
+    ),
+  ].join("\n\n");
+}
+
+/** Convention files whose front matter names the files they cover. Undefined when none. */
+export function renderScopedConventions(files: readonly ConventionFile[]): string | undefined {
+  if (files.length === 0) return undefined;
+  return [
+    "# Scoped conventions",
+    "Each of these convention files applies only to the files that the globs in its front matter match.",
+    ...files.map((file) =>
+      wrapUntrusted("convention_file", file.text, {
+        path: file.path,
+        truncated: file.truncated === true ? "true" : undefined,
+      }),
+    ),
   ].join("\n\n");
 }
 
@@ -383,7 +437,8 @@ export interface ReviewerPromptParts {
    */
   shared: string;
   /**
-   * This batch only: its learnings, the inline comments on its files, and its diff last.
+   * This batch only: its directories' convention files, the ones whose globs match its files, its
+   * learnings, the inline comments on its files, and its diff last.
    */
   prompt: string;
 }
@@ -399,6 +454,8 @@ export function buildReviewerParts(input: ReviewerPromptInput): ReviewerPromptPa
   const general = comments.filter((comment) => comment.path === undefined);
   const inline = comments.filter((comment) => comment.path !== undefined);
   // Per batch, so after everything the batches share and before the diff.
+  const directoryConventions = renderDirectoryConventions(input.directoryConventions ?? []);
+  const scopedConventions = renderScopedConventions(input.scopedConventions ?? []);
   const learnings = renderLearnings(input.learnings ?? []);
   const inlineComments = renderInlineComments(inline);
   const ci = renderCiSignals(input.ci ?? []);
@@ -407,12 +464,14 @@ export function buildReviewerParts(input: ReviewerPromptInput): ReviewerPromptPa
     system: [ROLE, renderTrustedRulePacks(input.rulePacks)].join("\n\n"),
     shared: [
       ...(repoPacks === undefined ? [] : [repoPacks]),
-      renderConventions(input.conventions),
+      renderConventions(input.conventions, input.someScoped),
       renderPullRequest(input.pr, general),
       ...(ci === undefined ? [] : [ci]),
       ...(generated === undefined ? [] : [generated]),
     ].join("\n\n"),
     prompt: `${[
+      ...(directoryConventions === undefined ? [] : [directoryConventions]),
+      ...(scopedConventions === undefined ? [] : [scopedConventions]),
       ...(learnings === undefined ? [] : [learnings]),
       ...(inlineComments === undefined ? [] : [inlineComments]),
       renderDiff(input.batch),

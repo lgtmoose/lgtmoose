@@ -101,7 +101,7 @@ export const repoConfigSchema = z
       .array(glob)
       .default([...DEFAULT_CONVENTIONS])
       .describe(
-        "Files of team conventions the reviewer reads, as globs. A REVIEW.md at the root is read first, so the limits on convention files cut other files before it.",
+        "Files of team conventions the reviewer reads, as globs. A REVIEW.md at the root is read first, so the limits on convention files cut other files before it. With the default list, reviews also read REVIEW.md, AGENTS.md and CLAUDE.md in the directories above the changed files; set any other list and only its globs are read. A file whose front matter names globs goes only to the batches with a matching file.",
       ),
     /** Risk tiers, most important first. Keys are tier numbers 1–7; tests always go last. */
     tiers: z
@@ -210,6 +210,22 @@ export const repoConfigSchema = z
       .strict()
       .prefault({})
       .describe("The prompt-injection detector."),
+    /**
+     * The credential detector. `allow`: globs for files whose added lines aren't scanned, such as
+     * test fixtures and docs that show a made-up key.
+     */
+    secrets: z
+      .object({
+        allow: z
+          .array(glob)
+          .default([])
+          .describe(
+            "Globs whose added lines the credential detector doesn't scan, such as test fixtures and docs with made-up keys. It stops new findings only: one already posted still has to be resolved or declined. Keep them narrow.",
+          ),
+      })
+      .strict()
+      .prefault({})
+      .describe("The credential detector. Never put a secret here."),
     review: z
       .object({
         trigger: z
