@@ -19,6 +19,7 @@ import {
 import {
   createActionDecisions,
   createActionUndos,
+  expireSlackUserActions,
   handleApprovalClick,
   handleUndoClick,
   undoToolOf,
@@ -604,6 +605,11 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
       const paused = await routines.pauseCreatedBy("slack", userId, CREATOR_DEACTIVATED_REASON);
       if (paused > 0) {
         console.log("coworker: paused a deactivated Slack account's routines", { paused });
+      }
+      // Its held writes expire, so none waits for it to come back (NIC-1970).
+      const expired = await expireSlackUserActions(pool, userId, deps.now());
+      if (expired > 0) {
+        console.log("coworker: expired a deactivated Slack account's held writes", { expired });
       }
     },
   };

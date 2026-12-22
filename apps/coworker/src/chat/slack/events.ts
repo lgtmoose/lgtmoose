@@ -54,8 +54,9 @@ export type SlackEventAction =
   | { readonly kind: "turn"; readonly eventId: string; readonly job: TurnJob }
   /**
    * This Slack account was deactivated or deprovisioned: delete what the coworker keeps for it
-   * that only it may use, its sign-ins to custom sources (NIC-1504, NIC-1871), and pause the
-   * routines it created (NIC-1969).
+   * that only it may use, its sign-ins to custom sources (NIC-1504, NIC-1871), pause the
+   * routines it created (NIC-1969), and expire the writes it asked for that are still held
+   * (NIC-1970).
    */
   | { readonly kind: "deactivated"; readonly userId: string }
   /** This Slack user opened the app's Home tab: publish their App Home (NIC-1887). */

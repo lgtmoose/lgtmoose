@@ -128,7 +128,13 @@ function replayEndpoint(now: Date) {
   const pool = {
     on: () => undefined,
     query: async (text: string, params: unknown[] = []) => {
-      statements.push({ table: tableOf(text), params });
+      // The replay's clock is read as "<now>", since a case can't know it.
+      statements.push({
+        table: tableOf(text),
+        params: params.map((param) =>
+          param instanceof Date && param.getTime() === now.getTime() ? "<now>" : param,
+        ),
+      });
       // An empty database: an insert adds its row, and an update or delete matches none.
       return { rows: [], rowCount: /^insert\b/i.test(text.trim()) ? 1 : 0 };
     },

@@ -12,9 +12,11 @@ import {
 import { createDecide } from "../policy/index.js";
 import { runMigrations } from "../queue/index.js";
 import { dropTestDatabase } from "../testing/database.js";
+import { handleApprovalClick, type ClickAnswer } from "./click.js";
 import { createActionDecisions } from "./decide.js";
 import {
   createPendingActionStore,
+  expireSlackUserActions,
   prunePendingActions,
   pruneWriteTombstones,
   SourceWriteLimitError,
@@ -312,6 +314,106 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
     await expect(pruneWriteTombstones(pool, { now: NOW, retentionDays: 0 })).rejects.toThrow(
       RangeError,
     );
+  });
+
+  describe("expiring a deactivated account's held writes (NIC-1970)", () => {
+    const bob: Principal = {
+      personId: "p-bob",
+      chat: { platform: "slack", workspaceId: "T1", userId: "U0BOB" },
+    };
+    const during = new Date(NOW.getTime() + 60_000);
+
+    async function expiries() {
+      const { rows } = await pool.query<{ id: string; state: string; expires_at: Date }>(
+        "select id, state, expires_at from coworker_pending_actions",
+      );
+      return new Map(rows.map((row) => [row.id, `${row.state} ${row.expires_at.toISOString()}`]));
+    }
+
+    it("expires the account's pending writes at once, and leaves other people's and decided ones", async () => {
+      const store = createPendingActionStore(pool);
+      const pending = await heldAction(store, request(randomUUID(), { title: "a" }));
+      const other = await heldAction(store, request(randomUUID(), { title: "b" }));
+      const approved = await heldAction(store, request(randomUUID(), { title: "c" }));
+      const denied = await heldAction(store, request(randomUUID(), { title: "d" }));
+      const bobs = await heldAction(store, {
+        ...request(randomUUID(), { title: "e" }),
+        principal: bob,
+        approvers: ["p-bob"],
+      });
+      // The same user id on another platform is another account.
+      const teams = await heldAction(store, {
+        ...request(randomUUID(), { title: "f" }),
+        principal: { ...ana, chat: { ...ana.chat, platform: "teams" } },
+      });
+      const decisions = createActionDecisions(pool);
+      for (const [action, decision] of [
+        [approved, "approved"],
+        [denied, "denied"],
+      ] as const) {
+        const result = await decisions.decide({
+          actionId: action.id,
+          revision: 1,
+          decision,
+          by: ana.chat,
+          now: during,
+        });
+        expect(result.kind).toBe("decided");
+      }
+      const before = await expiries();
+
+      expect(await expireSlackUserActions(pool, "U0ANA", during)).toBe(2);
+      const after = await expiries();
+      for (const action of [pending, other]) {
+        expect(after.get(action.id)).toBe(`pending ${during.toISOString()}`);
+      }
+      for (const action of [approved, denied, bobs, teams]) {
+        expect(after.get(action.id)).toBe(before.get(action.id));
+      }
+
+      // A second call, later, changes nothing.
+      expect(await expireSlackUserActions(pool, "U0ANA", new Date(during.getTime() + 1000))).toBe(
+        0,
+      );
+      expect(await expiries()).toEqual(after);
+      expect(await expireSlackUserActions(pool, "", during)).toBe(0);
+      await expect(expireSlackUserActions(pool, "U0ANA", new Date(Number.NaN))).rejects.toThrow(
+        RangeError,
+      );
+    });
+
+    it("refuses a click on an expired write as expired, and approves nothing", async () => {
+      const action = await heldAction(
+        createPendingActionStore(pool),
+        request(randomUUID(), { title: "Fix login" }),
+      );
+      expect(await expireSlackUserActions(pool, "U0ANA", during)).toBe(1);
+      const decisions = createActionDecisions(pool);
+      for (const now of [during, new Date(during.getTime() + 1000)]) {
+        const result = await decisions.decide({
+          actionId: action.id,
+          revision: 1,
+          decision: "approved",
+          by: ana.chat,
+          now,
+        });
+        expect(result.kind).toBe("expired");
+      }
+      // The card's click answers with the expired card, no buttons.
+      const answers: ClickAnswer[] = [];
+      const clicked = await handleApprovalClick(
+        { actionId: action.id, revision: 1, decision: "approved", by: ana.chat },
+        { decisions, now: () => during, respond: async (sent) => void answers.push(sent) },
+      );
+      expect(clicked.kind).toBe("expired");
+      expect(answers.map((sent) => sent.kind)).toEqual(["replace"]);
+      expect(JSON.stringify(answers[0])).toContain("Expired");
+      const { rows } = await pool.query(
+        "select state, decided_by from coworker_pending_actions where id = $1",
+        [action.id],
+      );
+      expect(rows).toEqual([{ state: "pending", decided_by: null }]);
+    });
   });
 
   describe("deciding from a card click (NIC-1891)", () => {
