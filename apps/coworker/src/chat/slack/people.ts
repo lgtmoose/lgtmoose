@@ -59,7 +59,8 @@ export async function peopleCommand(
     return verb === "add" ? add(deps, subject, adminId) : removeUser(deps, subject, adminId);
   }
   const mail = EMAIL.exec(words[1] ?? "");
-  const email = mail?.[1] ?? mail?.[2];
+  // Slack escapes `&` in a command's text.
+  const email = (mail?.[1] ?? mail?.[2])?.replaceAll("&amp;", "&");
   if (verb === "add" || email === undefined) return PEOPLE_USAGE_TEXT;
   if (!(await removeEmail(deps, email))) {
     return "Nobody is on the people list under that email, so nothing changed.";

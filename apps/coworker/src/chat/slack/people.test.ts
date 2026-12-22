@@ -97,11 +97,13 @@ describe("peopleCommand (NIC-2056)", () => {
 
   it("removes an entry by its email when Slack no longer shows it, plain or as a link", async () => {
     const { run, emails, warn } = setup([user("UOLD", { email: undefined })]);
-    emails.push("old@example.test", "older@example.test");
+    emails.push("old@example.test", "older@example.test", "r&d@example.test");
     expect(await run("remove UOLD")).toContain("/coworker people remove <email>");
     expect(await run("remove UHIDDEN")).toContain("/coworker people remove <email>");
     expect(await run("remove old@example.test")).toContain("Removed old@example.test");
     expect(await run("remove <mailto:older@example.test|older@example.test>")).toContain("Removed");
+    // Slack sends `&` escaped, and the reply escapes it again.
+    expect(await run("remove r&amp;d@example.test")).toContain("Removed r&amp;d@example.test");
     expect(emails).toEqual([]);
     expect(await run("remove old@example.test")).toContain("nothing changed");
     expect(JSON.stringify(warn.mock.calls)).not.toContain("@example.test");
