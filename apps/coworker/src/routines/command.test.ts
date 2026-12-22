@@ -128,12 +128,14 @@ describe("routine commands (NIC-1943)", () => {
     const add = async (schedule: string) =>
       routineCommand(store, { ...request, text: `add ${schedule} | hi` });
     expect(await add("weekdays at 08:00")).toContain(
-      "It runs at most 23 times a month, at up to $1.00 a run, so it may cost up to $23.00 a month.",
+      "It runs about 23 times in its busiest month, and a run stops once it has cost $1.00, so a month may cost about $23.00.",
     );
-    expect(await add("0 8 1 * *")).toContain("at most once a month");
+    expect(await add("0 8 1 * *")).toContain("about once in its busiest month");
+    // 25 December when it is a Sunday, next in 2033.
+    expect(await add("0 8 25 12 */7")).toContain("about once in its busiest month");
     // Every hour, but only in January: its busiest month, not its average.
     expect(await add("0 * * 1 *")).toContain(
-      "It runs at most 744 times a month, at up to $1.00 a run, and stops for the month once it has cost $25.00.",
+      "It runs about 744 times in its busiest month, and a run stops once it has cost $1.00, but no more runs start in a month once they have cost $25.00.",
     );
   });
 

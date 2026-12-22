@@ -206,12 +206,13 @@ export function nextRun(schedule: Schedule, after: Date, timeZone: string): Date
 }
 
 /**
- * The most runs the schedule has in one calendar month (NIC-1979), over the four years from `from`,
- * so a leap year's February counts.
+ * The runs the schedule has in its busiest calendar month (NIC-1979), over the 28 years from `from`,
+ * after which weekdays and leap years repeat. Months are the time zone's, not UTC's, which the
+ * spend cap uses, so a UTC month can have a run or so more.
  */
-export function mostRunsInAMonth(schedule: Schedule, from: Date): number {
+export function busiestMonthRuns(schedule: Schedule, from: Date): number {
   let most = 0;
-  for (let month = 0; month < 48; month += 1) {
+  for (let month = 0; month < 28 * 12; month += 1) {
     const date = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + month, 1));
     const start = date.getUTCMonth();
     let days = 0;

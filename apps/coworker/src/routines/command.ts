@@ -1,4 +1,4 @@
-import { isTimeZone, mostRunsInAMonth, nextRun, parseSchedule } from "./schedule.js";
+import { isTimeZone, busiestMonthRuns, nextRun, parseSchedule } from "./schedule.js";
 import { MAX_ROUTINES, type Routine, type RoutineStore } from "./store.js";
 
 /** The longest a routine's prompt may be. */
@@ -26,7 +26,7 @@ export type RoutineAdd =
       readonly timeZone: string;
       readonly prompt: string;
       readonly nextRunAt: Date;
-      /** The most runs it has in one month (`mostRunsInAMonth`). */
+      /** The runs in its busiest month (`busiestMonthRuns`). */
       readonly monthlyRuns: number;
     }
   | { readonly ok: false; readonly reason: string };
@@ -68,7 +68,7 @@ export function readRoutineAdd(text: string, now: Date): RoutineAdd {
   if (nextRunAt === undefined) {
     return { ok: false, reason: "That schedule has no run in the next nine years." };
   }
-  const monthlyRuns = mostRunsInAMonth(parsed.schedule, now);
+  const monthlyRuns = busiestMonthRuns(parsed.schedule, now);
   return {
     ok: true,
     schedule: when.replace(/\s+/g, " "),
@@ -129,22 +129,25 @@ export interface RoutineCosts {
   readonly spentByRoutine: () => Promise<ReadonlyMap<number, number>>;
   /** The monthly spend at which a routine stops (`routineCapUsd`). */
   readonly routineCapUsd: number;
-  /** The most one run may cost: `coworker.caps.maxCostUsd`. */
+  /** The cost at which a run stops: `coworker.caps.maxCostUsd`. */
   readonly runCapUsd: number;
 }
 
-/** What a schedule may cost in a month, at most: its busiest month's runs, or the cap if less. */
+/**
+ * About what a schedule may cost in a month: its busiest month's runs, each at the cost at which a
+ * run stops. An estimate: a run's last model call can take it a little over.
+ */
 export function routineCostText(
   runs: number,
   costs: Pick<RoutineCosts, "routineCapUsd" | "runCapUsd">,
 ): string {
   const often = runs === 1 ? "once" : `${String(runs)} times`;
-  const most = runs * costs.runCapUsd;
+  const cost = runs * costs.runCapUsd;
   return (
-    `It runs at most ${often} a month, at up to ${dollars(costs.runCapUsd)} a run, ` +
-    (most > costs.routineCapUsd
-      ? `and stops for the month once it has cost ${dollars(costs.routineCapUsd)}.`
-      : `so it may cost up to ${dollars(most)} a month.`)
+    `It runs about ${often} in its busiest month, and a run stops once it has cost ${dollars(costs.runCapUsd)}, ` +
+    (cost > costs.routineCapUsd
+      ? `but no more runs start in a month once they have cost ${dollars(costs.routineCapUsd)}.`
+      : `so a month may cost about ${dollars(cost)}.`)
   );
 }
 
