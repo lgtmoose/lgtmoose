@@ -335,19 +335,19 @@ export function forgetText(
   // Slack returned no user for the id: it doesn't know it, or won't show it to the app.
   const byIdAlone = lookup === "unknown" || lookup === "not-visible";
   let peopleLine =
-    "• Slack shows no confirmed email for them, so I couldn't check the people list, and could find tool calls under their entry, or an earlier one, only through run records the daily prune hasn't deleted yet: if they have an entry, remove it on the admin page, and the audit log's retention (`coworker.auditRetentionDays`) deletes any calls left under either;";
+    "• Slack shows no confirmed email for them, so I couldn't check the people list, and could find tool calls under their entry, or an earlier one, only through run records the daily prune hasn't deleted yet: if they have an entry, remove it with `/coworker people remove <email>`, and the audit log's retention (`coworker.auditRetentionDays`) deletes any calls left under either;";
   if (result.personRemoved) {
     peopleLine =
       "• removed them from the people list, so I won't answer them until an admin adds them again;";
   } else if (lookup === "not-visible") {
     peopleLine =
-      "• Slack won't show me this user, so I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls;";
+      "• Slack won't show me this user, so I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it with `/coworker people remove <email>`, and the audit log's retention deletes those calls;";
   } else if (lookup === "unknown") {
     peopleLine =
-      "• Slack doesn't know this user id, so I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls;";
+      "• Slack doesn't know this user id, so I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it with `/coworker people remove <email>`, and the audit log's retention deletes those calls;";
   } else if (lookup === "email") {
     peopleLine =
-      "• there's no people-list entry under the email Slack shows for them now: if they have one under another email, remove it on the admin page;";
+      "• there's no people-list entry under the email Slack shows for them now: if they have one under another email, remove it with `/coworker people remove <email>`;";
   }
   const matched =
     result.toolCallsDeleted > 0 ||
@@ -357,11 +357,11 @@ export function forgetText(
     result.pendingActionsDeleted > 0 ||
     result.routinesDeleted > 0;
   if (lookup === "not-visible" && !matched) {
-    return `Slack won't show me the user ${subject}, and I found no tool calls, spend rows, privacy notice, source sign-ins or routines under the id, so nothing changed: they may never have used me, or an earlier forget deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches, a pause or writes turned off: if this id made any, they still name it.`;
+    return `Slack won't show me the user ${subject}, and I found no tool calls, spend rows, privacy notice, source sign-ins or routines under the id, so nothing changed: they may never have used me, or an earlier forget deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it with \`/coworker people remove <email>\`, and the audit log's retention deletes those calls. I didn't check channel switches, a pause or writes turned off: if this id made any, they still name it.`;
   }
   if (lookup === "unknown") {
     if (!matched) {
-      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows, privacy notice, source sign-ins or routines under it, so nothing changed: check the id, or an earlier forget already deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches, a pause or writes turned off: if this id made any, they still name it.`;
+      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows, privacy notice, source sign-ins or routines under it, so nothing changed: check the id, or an earlier forget already deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it with \`/coworker people remove <email>\`, and the audit log's retention deletes those calls. I didn't check channel switches, a pause or writes turned off: if this id made any, they still name it.`;
     }
   }
   return [

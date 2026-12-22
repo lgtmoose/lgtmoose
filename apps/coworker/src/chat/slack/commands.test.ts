@@ -49,6 +49,7 @@ import {
   writesSwitchedText,
   writesUsageText,
 } from "./commands.js";
+import { PEOPLE_REFUSED_TEXT, PEOPLE_UNAVAILABLE_TEXT } from "./people.js";
 import type { WritesOff } from "../../pause/index.js";
 import {
   NO_ROUTINES_TEXT,
@@ -224,6 +225,34 @@ describe("handleSlackCommands (NIC-1633)", () => {
       expect(await say("U-admin", text)).toBe(PERSON_USAGE_TEXT);
     }
     expect(personJobs).toHaveLength(3);
+  });
+
+  it("lets only an admin see or change the people list (NIC-2056)", async () => {
+    const { deps: d } = deps();
+    const asked: string[] = [];
+    const people = async (words: readonly string[], adminId: string) => {
+      asked.push(`${words.join(" ")} by ${adminId}`);
+      return "done";
+    };
+    const say = async (user: string, text: string, given: typeof people | undefined = people) =>
+      replyText(
+        await handleSlackCommands(signed({ command: "/coworker", text, user_id: user }), {
+          ...d,
+          people: given,
+        }),
+      );
+
+    for (const text of ["people list", "people add U0ANA", "people remove U0ANA"]) {
+      expect(await say("U-other", text)).toBe(PEOPLE_REFUSED_TEXT);
+    }
+    expect(asked).toEqual([]);
+    expect(await say("U-admin", " People  add <@U0ANA|ana> ")).toBe("done");
+    expect(asked).toEqual(["add <@U0ANA|ana> by U-admin"]);
+    const without = await handleSlackCommands(
+      signed({ command: "/coworker", text: "people list", user_id: "U-admin" }),
+      d,
+    );
+    expect(replyText(without)).toBe(PEOPLE_UNAVAILABLE_TEXT);
   });
 
   it("throws when a person's job can't be queued, so Slack says the command failed (NIC-1698)", async () => {

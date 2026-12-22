@@ -962,6 +962,19 @@ describe("createChatHandler", () => {
       return (JSON.parse(response.body!) as { text: string }).text;
     }
 
+    it("adds a person to the people list for an admin, reading them from Slack (NIC-2056)", async () => {
+      const handle = createChatHandler({
+        ...deps(ready.secrets).all,
+        env: { ...ready.env, COWORKER_CONFIG: env.COWORKER_CONFIG },
+        fetch: slackUsers,
+      });
+      // The fake database already has Ana under the email Slack shows, so she is found, not added.
+      expect(text(await handle(command("people add <@U0ANA|ana>", "U0ADMIN")))).toContain(
+        "already on the people list",
+      );
+      expect(text(await handle(command("people add <@U0ANA|ana>")))).toContain("Only the coworker");
+    });
+
     it("replies with a link to its own connect page, which starts the sign-in with Slack", async () => {
       const handle = createChatHandler({
         ...deps(ready.secrets).all,

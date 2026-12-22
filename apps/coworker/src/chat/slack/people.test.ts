@@ -1,0 +1,125 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  PEOPLE_EMPTY_TEXT,
+  PEOPLE_LIST_MAX,
+  PEOPLE_USAGE_TEXT,
+  peopleCommand,
+  type PeopleCommandDeps,
+} from "./people.js";
+import type { SlackUser } from "./users.js";
+
+function user(id: string, fields: Partial<SlackUser> = {}): SlackUser {
+  return {
+    id,
+    teamId: "T1",
+    stranger: false,
+    deleted: false,
+    isBot: false,
+    isGuest: false,
+    email: `${id.toLowerCase()}@example.test`,
+    emailConfirmed: true,
+    ...fields,
+  };
+}
+
+function setup(users: SlackUser[], bot: Partial<SlackUser> = {}) {
+  const known = new Map(
+    [user("UBOT", { isBot: true, email: undefined, emailConfirmed: false, ...bot }), ...users].map(
+      (entry) => [entry.id, entry],
+    ),
+  );
+  const emails: string[] = [];
+  const deps: PeopleCommandDeps = {
+    users: { get: async (id) => known.get(id) },
+    botUserId: "UBOT",
+    store: {
+      personByEmail: async (email) => (emails.includes(email) ? `id:${email}` : undefined),
+      add: async ({ email }) => {
+        emails.push(email);
+        return { id: `id:${email}`, email, name: undefined };
+      },
+      remove: async (id) => {
+        const at = emails.indexOf(id.slice(3));
+        if (at >= 0) emails.splice(at, 1);
+        return at >= 0;
+      },
+      list: async () => emails.map((email) => ({ id: `id:${email}`, email, name: undefined })),
+    },
+  };
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const run = (text: string) => peopleCommand(deps, text.split(" "), "UADMIN");
+  return { run, emails, warn };
+}
+
+describe("peopleCommand (NIC-2056)", () => {
+  it("adds a person by the confirmed email Slack shows, lists them and removes them", async () => {
+    const { run, emails, warn } = setup([user("UANA")]);
+    expect(await run("list")).toBe(PEOPLE_EMPTY_TEXT);
+    expect(await run("add <@UANA|ana>")).toContain("Added <@UANA>");
+    expect(emails).toEqual(["uana@example.test"]);
+    expect(await run("add UANA")).toContain("already on the people list");
+    expect(await run("list")).toBe("On the people list: 1.\n• uana@example.test");
+    expect(await run("remove <@UANA>")).toContain("Removed <@UANA>");
+    expect(emails).toEqual([]);
+    expect(await run("remove UANA")).toContain("nothing changed");
+    // Each change is logged by Slack id, for a restore, and never with the email.
+    expect(warn.mock.calls.map((call) => call[1])).toEqual([
+      { by: "UADMIN", subject: "UANA" },
+      { by: "UADMIN", subject: "UANA" },
+    ]);
+  });
+
+  it("adds nobody the coworker would still refuse", async () => {
+    const { run, emails } = setup([
+      user("UGUEST", { isGuest: true }),
+      user("UGONE", { deleted: true }),
+      user("UAWAY", { teamId: "T2" }),
+      user("UNEW", { emailConfirmed: false }),
+      user("UAPP", { isBot: true }),
+    ]);
+    expect(await run("add UGUEST")).toContain("guest");
+    expect(await run("add UGONE")).toContain("deactivated");
+    expect(await run("add UAWAY")).toContain("aren't a member");
+    expect(await run("add UNKNOWN")).toContain("aren't a member");
+    expect(await run("add UNEW")).toContain("no confirmed email");
+    expect(await run("add UAPP")).toContain("no confirmed email");
+    expect(emails).toEqual([]);
+  });
+
+  it("removes an entry by its email when Slack no longer shows it, plain or as a link", async () => {
+    const { run, emails, warn } = setup([user("UOLD", { email: undefined })]);
+    emails.push("old@example.test", "older@example.test");
+    expect(await run("remove UOLD")).toContain("/coworker people remove <email>");
+    expect(await run("remove old@example.test")).toContain("Removed old@example.test");
+    expect(await run("remove <mailto:older@example.test|older@example.test>")).toContain("Removed");
+    expect(emails).toEqual([]);
+    expect(await run("remove old@example.test")).toContain("nothing changed");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("@example.test");
+  });
+
+  it("explains itself for anything else, and never adds by email", async () => {
+    const { run, emails } = setup([user("UANA")]);
+    for (const text of [
+      "",
+      "add",
+      "add @ana",
+      "add ana@example.test",
+      "add UANA UBEN",
+      "list all",
+    ]) {
+      expect(await run(text)).toBe(PEOPLE_USAGE_TEXT);
+    }
+    expect(emails).toEqual([]);
+  });
+
+  it("says an org-wide install isn't supported, and cuts a long list", async () => {
+    const grid = setup([user("UANA")], { teamId: "E1" });
+    expect(await grid.run("add UANA")).toContain("Enterprise Grid");
+    const { run, emails } = setup([]);
+    for (let i = 0; i < PEOPLE_LIST_MAX + 5; i += 1) emails.push(`p${String(i)}@example.test`);
+    const text = await run("list");
+    expect(text).toContain(`On the people list: ${String(PEOPLE_LIST_MAX + 5)}.`);
+    expect(text).toContain("…and 5 more.");
+  });
+});

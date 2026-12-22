@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { peopleCommand, type SlackUser } from "../chat/slack/index.js";
 import { runMigrations } from "../queue/index.js";
 import { createPersonStore, type PersonStore } from "./people.js";
 import { resolvePrincipal } from "./principal.js";
@@ -37,6 +38,42 @@ describe.skipIf(adminUrl === undefined)("the person list on Postgres", () => {
   afterAll(async () => {
     await pool?.end();
     await dropTestDatabase(adminUrl ?? "", database);
+  });
+
+  it("answers a person only once an admin adds them, from an empty list (NIC-2056)", async () => {
+    const slackUser = (id: string, email: string | undefined): SlackUser => ({
+      id,
+      teamId: "T1",
+      stranger: false,
+      deleted: false,
+      isBot: id === "UBOT",
+      isGuest: false,
+      email,
+      emailConfirmed: email !== undefined,
+    });
+    const known = [slackUser("UBOT", undefined), slackUser("UANA", "Ana@Partake.Test")];
+    const users = { get: async (id: string) => known.find((user) => user.id === id) };
+    const say = (text: string) =>
+      peopleCommand({ users, store, botUserId: "UBOT" }, text.split(" "), "UANA");
+    const asks = () =>
+      resolvePrincipal(
+        {
+          profile: async () => ({
+            email: "Ana@Partake.Test",
+            emailConfirmed: true,
+            deactivated: false,
+          }),
+          personByEmail: (email) => store.personByEmail(email),
+        },
+        { platform: "slack", workspaceId: "T1", userId: "UANA" },
+      );
+
+    expect(await asks()).toMatchObject({ ok: false, reason: "unmapped" });
+    expect(await say("add <@UANA|ana>")).toContain("Added");
+    expect(await asks()).toMatchObject({ ok: true });
+    expect(await say("list")).toContain("ana@partake.test");
+    expect(await say("remove ana@partake.test")).toContain("Removed");
+    expect(await asks()).toMatchObject({ ok: false, reason: "unmapped" });
   });
 
   it("finds a person by email in any case and spacing", async () => {

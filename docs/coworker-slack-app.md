@@ -20,6 +20,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
 
 6. Slack checks the events request URL when you create the app, and that check fails until the chat secret holds the signing secret. The chat endpoint reads it again within five minutes; then open **Event Subscriptions**, choose **Retry**, then **Save Changes**.
 7. In a channel where people should be able to ask, invite the bot (`/invite @Coworker`), and an admin (`coworker.admins`) runs `/coworker on`. DMs always work. If you set `coworker.alertChannel`, invite the bot there too.
+8. An admin adds each person who may ask, themselves included: `/coworker people add @person`. The coworker refuses anyone who isn't on this list, admins too. `/coworker people list` shows who is on it, and `/coworker people remove @person` takes someone off.
 
 ## The manifest
 
@@ -44,7 +45,7 @@ Turn on the coworker first (`coworker.enabled`) and deploy. The coworker's stack
         "command": "/coworker",
         "url": "https://API_ID.execute-api.REGION.amazonaws.com/slack/commands",
         "description": "Spend, pause and resume, turning the coworker on in a channel, privacy requests, and turning writes off",
-        "usage_hint": "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person | connect <source> | disconnect <source> | writes [off | on] [source]",
+        "usage_hint": "spend | spend csv | pause | resume | on | off | allow | export @person | forget @person | people [add | remove] @person | people list | connect <source> | disconnect <source> | writes [off | on] [source]",
         "should_escape": true
       }
     ]

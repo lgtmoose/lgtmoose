@@ -1,0 +1,133 @@
+import type { PersonStore } from "../../identity/index.js";
+import { escapeMrkdwn } from "./home.js";
+import { slackHome, slackProfile, UnsupportedInstallError, type SlackUsers } from "./users.js";
+
+export const PEOPLE_REFUSED_TEXT =
+  "Only the coworker's admins can see or change who is on the people list.";
+export const PEOPLE_UNAVAILABLE_TEXT =
+  "I can't look people up yet: my chat secret needs the bot token and my bot user id.";
+export const PEOPLE_USAGE_TEXT =
+  "I answer only people on my people list, admins included. Use `/coworker people add @person` to add one, `/coworker people remove @person` to remove one, or `/coworker people list` to see everyone. To remove someone I can't look up in Slack, give the email the list shows instead of a mention.";
+export const PEOPLE_EMPTY_TEXT =
+  "Nobody is on the people list yet, so I don't answer anyone. Add people, yourself included, with `/coworker people add @person`.";
+const UNSUPPORTED_INSTALL_TEXT =
+  "I can't add anyone: my Slack app is installed across a whole Enterprise Grid org, which I don't support. Install me in one workspace.";
+
+/** The most people `/coworker people list` shows, so the reply fits in one Slack message. */
+export const PEOPLE_LIST_MAX = 100;
+
+/** A Slack user mention as a command escapes it (`<@U123|name>`), or a bare user id. */
+export const SLACK_SUBJECT = /^(?:<@([UW][A-Z0-9]{2,})(?:\|[^>]*)?>|([UW][A-Z0-9]{2,}))$/;
+
+/** An email as a command sends it: plain, or as the link Slack may make of it. */
+const EMAIL = /^(?:<mailto:([^|>]+)(?:\|[^>]*)?>|([^<>\s]+@[^<>\s]+))$/;
+
+export interface PeopleCommandDeps {
+  readonly users: SlackUsers;
+  readonly store: Pick<PersonStore, "personByEmail" | "add" | "remove" | "list">;
+  /** The bot's own user id, which names the workspace the coworker is installed in. */
+  readonly botUserId: string;
+}
+
+/**
+ * `/coworker people add`, `remove` and `list` (NIC-2056), for an admin: the caller checks that.
+ * `words` is what follows `people`, and the result is the reply.
+ *
+ * A person is added by the confirmed email Slack shows for them, the one a question's asker is
+ * matched by (`resolvePrincipal`), so nobody is added whom the coworker would still refuse: a guest,
+ * a deactivated account, or an account from another workspace. An entry can outlive that email, so
+ * one can also be removed by the email the list shows.
+ */
+export async function peopleCommand(
+  deps: PeopleCommandDeps,
+  words: readonly string[],
+  adminId: string,
+): Promise<string> {
+  const verb = words[0]?.toLowerCase();
+  if (verb === "list" && words.length === 1) return listText(await deps.store.list());
+  if ((verb !== "add" && verb !== "remove") || words.length !== 2) return PEOPLE_USAGE_TEXT;
+  const match = SLACK_SUBJECT.exec(words[1] ?? "");
+  const subject = match?.[1] ?? match?.[2];
+  if (subject !== undefined) {
+    return verb === "add" ? add(deps, subject, adminId) : removeUser(deps, subject, adminId);
+  }
+  const mail = EMAIL.exec(words[1] ?? "");
+  const email = mail?.[1] ?? mail?.[2];
+  if (verb === "add" || email === undefined) return PEOPLE_USAGE_TEXT;
+  if (!(await removeEmail(deps, email))) {
+    return "Nobody is on the people list under that email, so nothing changed.";
+  }
+  // Not the email: the log would keep it past the entry.
+  console.warn("coworker: an admin removed a person from the people list", {
+    by: adminId,
+    subject: "an email",
+  });
+  return removedText(escapeMrkdwn(email));
+}
+
+async function add(deps: PeopleCommandDeps, subject: string, adminId: string): Promise<string> {
+  let workspace;
+  try {
+    workspace = await slackHome(deps.users, deps.botUserId);
+  } catch (error) {
+    if (error instanceof UnsupportedInstallError) return UNSUPPORTED_INSTALL_TEXT;
+    throw error;
+  }
+  const who = `<@${subject}>`;
+  const refused = (reason: string) => `I didn't add ${who}: ${reason}`;
+  const profile = await slackProfile(deps.users)({ ...workspace, userId: subject });
+  if (profile === undefined) return refused("they aren't a member of my workspace.");
+  if (profile.deactivated) return refused("their Slack account is deactivated.");
+  if ((await deps.users.get(subject))?.isGuest === true) {
+    return refused("they are a guest, and I don't answer guests.");
+  }
+  if (!profile.emailConfirmed || !profile.email) {
+    return refused("Slack shows me no confirmed email for them.");
+  }
+  if ((await deps.store.personByEmail(profile.email)) !== undefined) {
+    return `${who} was already on the people list, so nothing changed.`;
+  }
+  await deps.store.add({ email: profile.email });
+  console.warn("coworker: an admin added a person to the people list", { by: adminId, subject });
+  return `Added ${who} to the people list. They can ask me questions now.`;
+}
+
+async function removeUser(
+  deps: PeopleCommandDeps,
+  subject: string,
+  adminId: string,
+): Promise<string> {
+  const user = await deps.users.get(subject);
+  const email = user?.emailConfirmed === true ? user.email : undefined;
+  if (email === undefined) {
+    return `Slack shows me no confirmed email for ${subject}, so I can't find their entry. Find it with \`/coworker people list\`, then run \`/coworker people remove <email>\`.`;
+  }
+  if (!(await removeEmail(deps, email))) {
+    return `<@${subject}> isn't on the people list under the email Slack shows for them now, so nothing changed. If they are listed under another email, run \`/coworker people remove <email>\`.`;
+  }
+  console.warn("coworker: an admin removed a person from the people list", {
+    by: adminId,
+    subject,
+  });
+  return removedText(`<@${subject}>`);
+}
+
+async function removeEmail(deps: PeopleCommandDeps, email: string): Promise<boolean> {
+  const id = await deps.store.personByEmail(email);
+  return id !== undefined && (await deps.store.remove(id));
+}
+
+function removedText(who: string): string {
+  return `Removed ${who} from the people list. I won't answer them any more, and their sign-ins to custom sources are deleted here, without telling the sources. To delete what else I keep about someone, use \`/coworker forget @person\`, best before removing them.`;
+}
+
+function listText(people: readonly { readonly email: string }[]): string {
+  if (people.length === 0) return PEOPLE_EMPTY_TEXT;
+  const shown = people.slice(0, PEOPLE_LIST_MAX).map((person) => `• ${escapeMrkdwn(person.email)}`);
+  const more = people.length - shown.length;
+  return [
+    `On the people list: ${String(people.length)}.`,
+    ...shown,
+    ...(more > 0 ? [`…and ${String(more)} more.`] : []),
+  ].join("\n");
+}
