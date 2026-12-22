@@ -8,20 +8,21 @@ The design rests on one rule, set in `apps/coworker/AGENTS.md`. Plain code decid
 
 ## Assets
 
-| Asset                                                   | Where it lives                                                                                                     |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Slack bot token, signing secret and OAuth client secret | The chat secret in Secrets Manager ([revoking](coworker-revoke.md))                                                |
-| The team's model key, or the worker's Bedrock role      | The chat secret, or the worker's IAM role                                                                          |
-| Team tokens for Linear, Sentry and GitHub               | The chat secret                                                                                                    |
-| Each person's sign-ins to custom MCP sources            | The coworker's Postgres database, encrypted with the grant key ([custom sources](coworker-custom-sources.md))      |
-| The people list, run records, the audit log, spend rows | The coworker's Postgres database ([what it keeps](coworker-privacy.md))                                            |
-| Admin sessions                                          | A cookie signed with a key derived from the Slack client secret, checked against `coworker.admins` on each request |
-| The data tools return                                   | Read for one turn, then posted; never stored                                                                       |
-| Who may read a reply                                    | Slack: the channel's members, read when the reply is planned; in a public channel, anyone in the workspace too     |
+| Asset                                                   | Where it lives                                                                                                                                    |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Slack bot token, signing secret and OAuth client secret | The chat secret in Secrets Manager ([revoking](coworker-revoke.md))                                                                               |
+| The team's model key, or the worker's Bedrock role      | The chat secret, or the worker's IAM role                                                                                                         |
+| Team tokens for Linear, Sentry and GitHub               | The chat secret                                                                                                                                   |
+| Each person's sign-ins to custom MCP sources            | The coworker's Postgres database, encrypted with the grant key ([custom sources](coworker-custom-sources.md))                                     |
+| Routine webhooks' secrets                               | The coworker's Postgres database, encrypted with the grant key, and whatever system calls each webhook ([webhooks](coworker-routine-webhooks.md)) |
+| The people list, run records, the audit log, spend rows | The coworker's Postgres database ([what it keeps](coworker-privacy.md))                                                                           |
+| Admin sessions                                          | A cookie signed with a key derived from the Slack client secret, checked against `coworker.admins` on each request                                |
+| The data tools return                                   | Read for one turn, then posted; never stored                                                                                                      |
+| Who may read a reply                                    | Slack: the channel's members, read when the reply is planned; in a public channel, anyone in the workspace too                                    |
 
 ## Trust boundaries
 
-1. **Slack → the chat endpoint.** Anyone can send a request to its URL.
+1. **Slack, and systems that call a routine's webhook → the chat endpoint.** Anyone can send a request to its URL.
 2. **People in Slack → a turn.** Anyone in a channel where the coworker is on can mention it, including people who aren't on the people list.
 3. **Tool results → the model.** Sentry events, customer-filed Linear issues and GitHub content are written by people outside the team.
 4. **Model output → Slack.** What the model writes is untrusted, so plain code checks where it goes and what links it carries.
