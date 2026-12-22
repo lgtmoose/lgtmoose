@@ -27,6 +27,8 @@ export const routines = pgTable(
     pausedAt: timestamp({ withTimezone: true }),
     /** Why the runner paused it, for `/coworker routine list`. */
     pausedReason: text(),
+    /** The month (`YYYY-MM`, UTC) its creator was last told it reached its cap (NIC-1978). */
+    cappedPeriod: text(),
     createdAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [index().on(table.nextRunAt), index().on(table.workspaceId)],

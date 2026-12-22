@@ -1,4 +1,5 @@
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
+import { coworkerSchema } from "@lgtmoose/config";
 import { z } from "zod";
 
 import {
@@ -8,9 +9,15 @@ import {
   type SlackCall,
 } from "./chat/slack/index.js";
 import { awsDeps, openDatabase, readRequiredSecret, type DeployedDeps } from "./deployed.js";
+import { readRoutineSpend } from "./model/index.js";
 import { createChannelPauses, createPauseSwitch } from "./pause/index.js";
 import { createTurnQueue } from "./queue/index.js";
-import { createRoutineStore, startDueRoutines, type SchedulerResult } from "./routines/index.js";
+import {
+  createRoutineStore,
+  routineCapUsd,
+  startDueRoutines,
+  type SchedulerResult,
+} from "./routines/index.js";
 import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
 /**
@@ -55,11 +62,13 @@ export function createRoutineHandler(deps: RoutineDeps) {
     const databaseArn = env.COWORKER_DATABASE_SECRET_ARN;
     const database = env.COWORKER_DATABASE_NAME;
     const chatArn = env.COWORKER_CHAT_SECRET_ARN;
-    if (!databaseArn || !database || !chatArn) {
+    const configJson = env.COWORKER_CONFIG;
+    if (!databaseArn || !database || !chatArn || !configJson) {
       throw new Error(
-        "COWORKER_DATABASE_SECRET_ARN, COWORKER_DATABASE_NAME and COWORKER_CHAT_SECRET_ARN must be set",
+        "COWORKER_DATABASE_SECRET_ARN, COWORKER_DATABASE_NAME, COWORKER_CHAT_SECRET_ARN and COWORKER_CONFIG must be set",
       );
     }
+    const config = coworkerSchema.parse(JSON.parse(configJson));
     const pool = openDatabase(
       deps,
       await readRequiredSecret(deps, databaseArn, "database secret"),
@@ -75,6 +84,8 @@ export function createRoutineHandler(deps: RoutineDeps) {
       const queue = createTurnQueue(pool, TURN_QUEUE_OPTIONS);
       const result = await startDueRoutines({
         store: createRoutineStore(pool),
+        spend: (routineId) => readRoutineSpend(pool, routineId),
+        capUsd: routineCapUsd(config),
         paused: async () => (await pause.state()) !== undefined,
         // A group DM has no row, as a DM has none: like admission, Slack says whether a channel
         // with no row is direct. A failed lookup throws, so the run counts as failed.

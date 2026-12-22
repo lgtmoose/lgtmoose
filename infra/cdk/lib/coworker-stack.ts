@@ -672,6 +672,8 @@ export class CoworkerStack extends Stack {
         ...databaseEnvironment,
         COWORKER_CHAT_SECRET_ARN: this.chatSecret.secretArn,
         COWORKER_TURN_QUEUE_URL: this.turnQueue.queueUrl,
+        // The cap on each routine's spend (NIC-1978).
+        COWORKER_CONFIG: functionConfig,
       },
       logGroup: new LogGroup(this, "RoutineLogs", {
         retention: props.logRetention,

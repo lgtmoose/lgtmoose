@@ -64,6 +64,11 @@ describe("coworkerSchema", () => {
     expect(result.error?.issues[0]?.path).toEqual(["caps", "maxCostUsd"]);
   });
 
+  it("takes a routine's monthly cap, and refuses one that isn't above 0", () => {
+    expect(coworkerSchema.parse({ routineMonthlyCapUsd: 1 }).routineMonthlyCapUsd).toBe(1);
+    expect(coworkerSchema.safeParse({ routineMonthlyCapUsd: 0 }).success).toBe(false);
+  });
+
   it("refuses a source listed twice, and a source that isn't https", () => {
     const url = "https://mcp.example.com/mcp";
     expect(

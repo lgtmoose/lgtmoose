@@ -7,6 +7,8 @@ export {
   type ModelSettings,
 } from "./model.js";
 export {
+  readRoutineSpend,
+  type RoutineMonthSpend,
   alertPercentsReached,
   createSpendBudget,
   forgetOldSpendAskers,

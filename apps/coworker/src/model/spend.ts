@@ -16,6 +16,8 @@ export interface SpendPlace {
   readonly channelId: string;
   /** The Slack user whose message started the turn, for the spend report (NIC-1633). */
   readonly userId?: string | undefined;
+  /** The routine whose run this is, for its own cap (NIC-1978). */
+  readonly routineId?: number | undefined;
 }
 
 export type Reservation =
@@ -89,6 +91,33 @@ export function alertPercentsReached(spentUsd: number, capUsd: number): number[]
 const PERIOD = `to_char(now() at time zone 'UTC', 'YYYY-MM')`;
 /** The month before this one (UTC): the last day of the month before this month's first. */
 const PREVIOUS_PERIOD = `to_char(date_trunc('month', now() at time zone 'UTC') - interval '1 day', 'YYYY-MM')`;
+
+/** One routine's spend this month (NIC-1978). */
+export interface RoutineMonthSpend {
+  /** The calendar month in UTC, as `YYYY-MM`, by the database's clock. */
+  readonly period: string;
+  /** What its finished runs cost. */
+  readonly spentUsd: number;
+}
+
+/**
+ * What this routine's finished runs have cost this month, as recorded: a run that failed or was cut
+ * short counts at its full reservation (`costOf`). A run still going isn't counted.
+ */
+export async function readRoutineSpend(
+  pool: Pick<pg.Pool, "query">,
+  routineId: number,
+): Promise<RoutineMonthSpend> {
+  const { rows } = await pool.query<{ period: string; spent: number | null }>(
+    `select ${PERIOD} as period,
+       (select sum(cost_usd)::double precision
+          from coworker_spend where period = ${PERIOD} and routine_id = $1) as spent`,
+    [routineId],
+  );
+  const row = rows[0];
+  if (row === undefined) throw new Error("The routine's spend wasn't read");
+  return { period: row.period, spentUsd: row.spent ?? 0 };
+}
 
 /** Which month a report reads: this one so far, or the one before (NIC-1645). */
 export type ReportMonth = "current" | "previous";
@@ -170,9 +199,15 @@ export function createSpendBudget(pool: pg.Pool, options: SpendOptions) {
           return { ok: false, spentUsd, capUsd: options.capUsd };
         }
         const result = await client.query<{ id: number }>(
-          `insert into coworker_spend (period, workspace_id, channel_id, user_id, reserved_usd)
-           values (${PERIOD}, $1, $2, $3, $4) returning id`,
-          [place.workspaceId, place.channelId, place.userId ?? null, reserveUsd],
+          `insert into coworker_spend (period, workspace_id, channel_id, user_id, routine_id, reserved_usd)
+           values (${PERIOD}, $1, $2, $3, $4, $5) returning id`,
+          [
+            place.workspaceId,
+            place.channelId,
+            place.userId ?? null,
+            place.routineId ?? null,
+            reserveUsd,
+          ],
         );
         const id = result.rows[0]?.id;
         if (id === undefined) throw new Error("The reservation wasn't recorded");
@@ -346,7 +381,7 @@ export type SpendBudget = ReturnType<typeof createSpendBudget>;
 export const SPEND_ASKER_MONTHS = 13;
 
 /**
- * Blanks the asker's user id on spend rows created more than `SPEND_ASKER_MONTHS` months before
+ * Blanks the asker's user id, and the routine, whose own row names its creator, on spend rows created more than `SPEND_ASKER_MONTHS` months before
  * `now` (NIC-1696), in batches. The cost and the channel stay, so totals still add up. Returns the
  * number of rows it blanked.
  */
@@ -367,7 +402,7 @@ export async function forgetOldSpendAskers(
     const blanked =
       (
         await pool.query(
-          `update coworker_spend set user_id = null where id in
+          `update coworker_spend set user_id = null, routine_id = null where id in
              (select id from coworker_spend
               where user_id is not null
                 and created_at < (($1::timestamptz at time zone 'UTC')

@@ -20,6 +20,8 @@ export interface Routine extends NewRoutine {
   readonly id: number;
   readonly pausedAt?: Date | undefined;
   readonly pausedReason?: string | undefined;
+  /** The month its creator was last told it reached its cap (NIC-1978). */
+  readonly cappedPeriod?: string | undefined;
 }
 
 /** A routine claimed to run, with the time it was due. */
@@ -67,6 +69,8 @@ export interface RoutineStore {
    * stays).
    */
   pause(id: number, reason: string): Promise<boolean>;
+  /** Records that routine `id`'s creator was told it reached its cap in `period` (NIC-1978). */
+  toldCapped(id: number, period: string): Promise<void>;
   /**
    * Pauses every routine this account created, in any workspace, with `reason`, as `pause` does.
    * Returns how many it paused: one paused already keeps its first reason and isn't counted.
@@ -92,6 +96,7 @@ interface RoutineRow {
   next_run_at: Date;
   paused_at: Date | null;
   paused_reason: string | null;
+  capped_period: string | null;
 }
 
 /**
@@ -183,6 +188,12 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
       );
       return rowCount === 1;
     },
+    async toldCapped(id, period) {
+      await pool.query("update coworker_routines set capped_period = $2 where id = $1", [
+        id,
+        period,
+      ]);
+    },
     async pauseCreatedBy(platform, createdBy, reason) {
       const { rowCount } = await pool.query(
         `update coworker_routines set paused_at = now(), paused_reason = $3
@@ -202,7 +213,7 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
 }
 
 const COLUMNS = `id, platform, workspace_id, channel_id, created_by, schedule, time_zone, prompt,
-  next_run_at, paused_at, paused_reason`;
+  next_run_at, paused_at, paused_reason, capped_period`;
 
 function fromRow(row: RoutineRow): Routine {
   return {
@@ -217,5 +228,6 @@ function fromRow(row: RoutineRow): Routine {
     nextRunAt: row.next_run_at,
     pausedAt: row.paused_at ?? undefined,
     pausedReason: row.paused_reason ?? undefined,
+    cappedPeriod: row.capped_period ?? undefined,
   };
 }

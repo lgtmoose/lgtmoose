@@ -1,4 +1,5 @@
 import {
+  bigint,
   bigserial,
   doublePrecision,
   index,
@@ -25,6 +26,8 @@ export const spend = pgTable(
     channelId: text().notNull(),
     /** The Slack user whose message started the turn. Null on rows from before NIC-1633. */
     userId: text(),
+    /** The routine whose run this is (NIC-1978), or null for a person's own turn. */
+    routineId: bigint({ mode: "number" }),
     reservedUsd: doublePrecision().notNull(),
     costUsd: doublePrecision(),
     createdAt: timestamp(tz).defaultNow().notNull(),
