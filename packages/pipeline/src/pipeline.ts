@@ -2447,26 +2447,33 @@ export async function finishReview(
     // password in a URL never goes into a `secrets` finding's.
     const lines = finding.rule_category === SECRETS_CATEGORY ? read.map(maskUrlPasswords) : read;
     const start = finding.start_line ?? finding.line;
-    const parts = fingerprintParts({
-      ruleCategory: finding.rule_category,
-      path: finding.path,
-      title: finding.title,
+    const { rule_category: ruleCategory, path, title } = finding;
+    const cited = read[finding.line - 1] ?? "";
+    const tokens = withTokens ? unquotedTokens(cited, []) : [];
+    if (tokens.length > 0) {
+      // The token tells its line apart, so the line is hashed alone, however short: its neighbours
+      // may differ where it moves to (NIC-2081). Only earlier lines with the same code and tokens
+      // count, so moving it past a similar one with another value changes nothing either.
+      const alone = (text: string) => {
+        const own = normalizeCode([maskUrlPasswords(text)]);
+        return [...own, ...unquotedTokens(text, own)];
+      };
+      const code = alone(cited);
+      const same = code.join(" ");
+      const occurrence = read
+        .slice(0, finding.line - 1)
+        .filter((text) => tokens.every((token) => text.includes(token)))
+        .filter((text) => alone(text).join(" ") === same).length;
+      const own = [maskUrlPasswords(cited)];
+      return { ...fingerprintParts({ ruleCategory, path, title, code: own }), code, occurrence };
+    }
+    return fingerprintParts({
+      ruleCategory,
+      path,
+      title,
       code: citedCode(lines, finding.line, start),
       occurrence: codeOccurrence(lines, finding.line, start),
     });
-    if (!withTokens) return parts;
-    const tokens = unquotedTokens(read[finding.line - 1] ?? "", parts.code);
-    if (tokens.length === 0) return parts;
-    // Only earlier lines with the same tokens count, as for quoted ones: moving the line past a
-    // similar one with another value leaves its fingerprint alone.
-    const code = [...parts.code, ...tokens];
-    const same = code.join(" ");
-    const occurrence = read.slice(0, finding.line - 1).filter((text, i) => {
-      if (!tokens.every((token) => text.includes(token))) return false;
-      const other = normalizeCode(citedCode(lines, i + 1));
-      return [...other, ...unquotedTokens(text, other)].join(" ") === same;
-    }).length;
-    return { ...parts, code, occurrence };
   };
   // The credential detector's findings also hash an unquoted token (NIC-1995), so another one on
   // the same line, or on a similar line above, is a new finding.

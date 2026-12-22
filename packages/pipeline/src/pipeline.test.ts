@@ -1926,6 +1926,58 @@ describe("prepareReview and finishReview with earlier runs", () => {
       expect(linesOf(await reviewAfter(after, "closed", closed))).toEqual([]);
     });
 
+    // NIC-2081: lines this short used to be fingerprinted with their neighbours.
+    describe.each([
+      ["unquoted", (value: string) => `API_KEY=${value}`],
+      ["quoted", (value: string) => `API_KEY="${value}"`],
+      ["YAML", (value: string) => `api_key: ${value}`],
+    ])("on a short line, %s", (_kind, line) => {
+      it.each([
+        ["moved", [line(FIRST), "HOST=a", "PORT=80"], ["HOST=a", "PORT=80", line(FIRST)]],
+        [
+          "re-indented",
+          ["HOST=a", line(FIRST), "PORT=80"],
+          ["if true; then", `  ${line(FIRST)}`, "fi"],
+        ],
+        // A neighbour's name that's in the title too: names in the cited code aren't key nouns.
+        [
+          "moved beside a name in its title",
+          [line(FIRST), "HOST=a", "PORT=80"],
+          ["HOST=a", "PORT=80", "commits=5", line(FIRST), "token=no"],
+        ],
+      ])("doesn't raise a closed one again: %s", async (_name, before, after) => {
+        const closed = (await review(before)).posted;
+        expect(closed).toHaveLength(1);
+        expect(linesOf(await reviewAfter(after, "closed", closed))).toEqual([]);
+      });
+
+      it("keeps two on neighbouring lines apart, and still raises a different one", async () => {
+        const report = await review([line(FIRST), line(SECOND)]);
+        expect(linesOf(report)).toEqual([1, 2]);
+        const one = report.posted[0] as Known;
+        // The first is closed: the second is still raised, wherever both move.
+        const swapped = await reviewAfter(["", line(SECOND), line(FIRST)], "closed", [one]);
+        expect(linesOf(swapped)).toEqual([2]);
+        const alone = await review([`  ${line(SECOND)}`], { closed: [gone(one)] });
+        expect(linesOf(alone)).toEqual([1]);
+      });
+
+      it("raises the same token on two similar lines twice", async () => {
+        const report = await review([line(FIRST), "HOST=a", line(FIRST)]);
+        expect(linesOf(report)).toEqual([1, 3]);
+        expect(new Set(report.posted.map((entry) => entry.fingerprint)).size).toBe(2);
+      });
+    });
+
+    it("still fingerprints a short line with no token with its neighbours", async () => {
+      const password = ["Vq8", "zR2m", "Lw9"].join("");
+      const url = `postgres://app:${password}@db.corp.net/app`;
+      const start = await first(["HOST=a", url, "PORT=80"]);
+      const masked = ["HOST=a", url.replace(password, ""), "PORT=80"];
+      expect(citedCode(masked, 2)).toHaveLength(3);
+      expect(start.fingerprint).toBe(plainPrint(masked, start));
+    });
+
     it("raises an outdated one under its own fingerprint below a new similar line", async () => {
       const entry = await first([A]);
       const back = await review([MODE, "", `  ${A}`], { outdated: [gone(entry)] });
@@ -1978,7 +2030,7 @@ describe("prepareReview and finishReview with earlier runs", () => {
     it("leaves the fingerprints of quoted tokens and URL passwords as they were", async () => {
       const url = (password: string) => `URL=postgres://app:${password}@db.corp.net/app`;
       for (const line of [
-        `API_TOKEN="${FIRST}"`,
+        `export API_TOKEN="${FIRST}"`,
         url(["Vq8", "zR2m", "Lw9"].join("")),
         url(FIRST),
       ]) {
