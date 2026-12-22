@@ -326,6 +326,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           privacyNoticeDeleted: false,
           sourceSignInsDeleted: 0,
           pendingActionsDeleted: 0,
+          routinesDeleted: 0,
         }),
       },
     });
@@ -369,6 +370,7 @@ describe("a person's export and forget (NIC-1698)", () => {
             privacyNoticeDeleted: true,
             sourceSignInsDeleted: 0,
             pendingActionsDeleted: 0,
+            routinesDeleted: 0,
           },
           "unknown",
         ),
@@ -394,6 +396,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           privacyNoticeDeleted: true,
           sourceSignInsDeleted: 0,
           pendingActionsDeleted: 0,
+          routinesDeleted: 0,
         },
         "not-visible",
       ),
@@ -414,6 +417,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           privacyNoticeDeleted: false,
           sourceSignInsDeleted: 0,
           pendingActionsDeleted: 0,
+          routinesDeleted: 0,
         },
         "not-visible",
       ),
@@ -440,6 +444,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       privacyNoticeDeleted: false,
       sourceSignInsDeleted: 0,
       pendingActionsDeleted: 0,
+      routinesDeleted: 0,
     };
     const text = forgetText("U0GONE", kept, "not-visible");
     expect(text).toContain("I've forgotten user id U0GONE:");
@@ -558,6 +563,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       privacyNoticeDeleted: true,
       sourceSignInsDeleted: 0,
       pendingActionsDeleted: 0,
+      routinesDeleted: 0,
     });
     expect(text).toContain("there's no people-list entry under the email Slack shows");
     expect(
@@ -570,6 +576,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           privacyNoticeDeleted: false,
           sourceSignInsDeleted: 0,
           pendingActionsDeleted: 0,
+          routinesDeleted: 0,
         },
         "no-email",
       ),
@@ -586,6 +593,7 @@ describe("a person's export and forget (NIC-1698)", () => {
           privacyNoticeDeleted: false,
           sourceSignInsDeleted: 0,
           pendingActionsDeleted: 0,
+          routinesDeleted: 0,
         },
         "unknown",
       ),
@@ -607,6 +615,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       privacyNoticeDeleted: false,
       sourceSignInsDeleted: 0,
       pendingActionsDeleted: 0,
+      routinesDeleted: 0,
     };
     const line =
       "• deleted their sign-ins to 2 custom sources. The sources aren't told: they can remove my access in each source's own settings.";
@@ -617,7 +626,7 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(unknown).toContain("I've forgotten user id U0GONE:");
     expect(unknown).toContain("• deleted their sign-ins to 1 custom source.");
     expect(forgetText("U0GONE", nothing, "unknown")).toContain(
-      "I found no tool calls, spend rows, privacy notice or source sign-ins under it, so nothing changed",
+      "I found no tool calls, spend rows, privacy notice, source sign-ins or routines under it, so nothing changed",
     );
   });
 
@@ -629,6 +638,7 @@ describe("a person's export and forget (NIC-1698)", () => {
       privacyNoticeDeleted: false,
       sourceSignInsDeleted: 0,
       pendingActionsDeleted: 0,
+      routinesDeleted: 0,
     };
     const line =
       "• deleted 2 writes held for their approval, keeping only when each was held, its tool and how it ended.";
@@ -638,5 +648,25 @@ describe("a person's export and forget (NIC-1698)", () => {
     expect(unknown).toContain(
       "• deleted 1 write held for their approval, keeping only when each was held, its tool and how it ended.",
     );
+  });
+
+  it("says when forget deleted routines, and only then (NIC-1972)", () => {
+    const nothing = {
+      personRemoved: false,
+      toolCallsDeleted: 0,
+      spendRowsBlanked: 0,
+      privacyNoticeDeleted: false,
+      sourceSignInsDeleted: 0,
+      pendingActionsDeleted: 0,
+      routinesDeleted: 0,
+    };
+    expect(forgetText("U0ANA", { ...nothing, routinesDeleted: 2 })).toContain(
+      "• deleted 2 routines they created, which won't run again.",
+    );
+    expect(forgetText("U0ANA", nothing)).not.toContain("routine");
+    // A user Slack doesn't know whose only rows were routines: something changed.
+    const unknown = forgetText("U0GONE", { ...nothing, routinesDeleted: 1 }, "unknown");
+    expect(unknown).toContain("I've forgotten user id U0GONE:");
+    expect(unknown).toContain("• deleted 1 routine they created, which won't run again.");
   });
 });

@@ -354,13 +354,14 @@ export function forgetText(
     result.spendRowsBlanked > 0 ||
     result.privacyNoticeDeleted ||
     result.sourceSignInsDeleted > 0 ||
-    result.pendingActionsDeleted > 0;
+    result.pendingActionsDeleted > 0 ||
+    result.routinesDeleted > 0;
   if (lookup === "not-visible" && !matched) {
-    return `Slack won't show me the user ${subject}, and I found no tool calls, spend rows, privacy notice or source sign-ins under the id, so nothing changed: they may never have used me, or an earlier forget deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches, a pause or writes turned off: if this id made any, they still name it.`;
+    return `Slack won't show me the user ${subject}, and I found no tool calls, spend rows, privacy notice, source sign-ins or routines under the id, so nothing changed: they may never have used me, or an earlier forget deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches, a pause or writes turned off: if this id made any, they still name it.`;
   }
   if (lookup === "unknown") {
     if (!matched) {
-      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows, privacy notice or source sign-ins under it, so nothing changed: check the id, or an earlier forget already deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches, a pause or writes turned off: if this id made any, they still name it.`;
+      return `Slack doesn't know the user id ${subject}, and I found no tool calls, spend rows, privacy notice, source sign-ins or routines under it, so nothing changed: check the id, or an earlier forget already deleted them. I couldn't check the people list, or tool calls under their entry from before the last daily prune of run records: if they have an entry, remove it on the admin page, and the audit log's retention deletes those calls. I didn't check channel switches, a pause or writes turned off: if this id made any, they still name it.`;
     }
   }
   return [
@@ -382,6 +383,12 @@ export function forgetText(
     ...(result.pendingActionsDeleted > 0
       ? [
           `• deleted ${plural(result.pendingActionsDeleted, "write")} held for their approval, keeping only when each was held, its tool and how it ended.`,
+        ]
+      : []),
+    // Only an admin can create routines, so the line is left out when none went (NIC-1972).
+    ...(result.routinesDeleted > 0
+      ? [
+          `• deleted ${plural(result.routinesDeleted, "routine")} they created, which won't run again.`,
         ]
       : []),
     byIdAlone
