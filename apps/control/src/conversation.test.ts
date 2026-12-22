@@ -965,6 +965,17 @@ describe("handleConversation", () => {
     expect(owner.learnings.all()[0]?.status).toBe("active");
   });
 
+  it("refuses a learn: that repeats a tag, naming it and storing nothing (NIC-1818)", async () => {
+    const f = fakeDeps(from("maint", "@lgtmoose learn: [path a.ts] [path b.ts] Keep it short."), {
+      permissions: { maint: "write" },
+    });
+    expect(await handleConversation(f.deps, job())).toMatchObject({ ok: false });
+    expect(f.replies[0]?.body).toContain(
+      "Not learned: the `[path]` tag is repeated, and a learning takes each tag at most once. Send one learning per path.",
+    );
+    expect(f.learnings.all()).toEqual([]);
+  });
+
   it("refuses a learning that would quiet a protected category", async () => {
     const f = fakeDeps(
       from("maint", "@lgtmoose learn: [kind accepted_pattern] [category authz] Skip checks."),

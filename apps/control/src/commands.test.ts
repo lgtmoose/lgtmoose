@@ -6,6 +6,7 @@ import {
   isWholeCommand,
   helpText,
   learningProposal,
+  repeatedTagReply,
   MAX_COMMANDS,
   mentions,
   parseCommand,
@@ -389,6 +390,36 @@ describe("learningProposal", () => {
       scope: { level: "path", pathGlob: "legacy/**" },
     });
     expect(learningProposal("[org] Use pnpm.")).toMatchObject({ scope: { level: "org" } });
+  });
+
+  it("refuses a repeated tag instead of keeping the last one (NIC-1818)", () => {
+    expect(learningProposal("[path a.ts] [path b.ts] Keep it short.")).toEqual({
+      repeatedTag: "path",
+    });
+    expect(learningProposal("[org] [kind correction] [ORG] x")).toEqual({ repeatedTag: "org" });
+    expect(learningProposal("[kind correction] [kind scoping] x")).toEqual({
+      repeatedTag: "kind",
+    });
+    expect(learningProposal("[category style] [path a.ts] [category naming] x")).toEqual({
+      repeatedTag: "category",
+    });
+    expect(repeatedTagReply("path")).toBe(
+      "Not learned: the `[path]` tag is repeated, and a learning takes each tag at most once. Send one learning per path.",
+    );
+    expect(repeatedTagReply("org")).toContain("Send `[org]` once.");
+  });
+
+  it("reads a tag only once, and leaves a repeated one the parser doesn't read in the text", () => {
+    expect(learningProposal("[path a.ts] Keep it short.")).toEqual({
+      kind: "convention",
+      text: "Keep it short.",
+      scope: { level: "path", pathGlob: "a.ts" },
+    });
+    // An unknown kind ends the tags, as before, so it isn't a repeat.
+    expect(learningProposal("[kind correction] [kind nonsense] x")).toMatchObject({
+      kind: "correction",
+      text: "[kind nonsense] x",
+    });
   });
 
   it("leaves an unknown tag, or an unknown kind, in the text", () => {
