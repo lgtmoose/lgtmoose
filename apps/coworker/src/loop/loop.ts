@@ -66,8 +66,8 @@ export interface TurnInput {
   /** The thread so far, ending with the asker's message. */
   readonly messages: readonly Anthropic.MessageParam[];
   /**
-   * Text from outside the chat that goes with the asker's message (NIC-1980). The model sees it as a
-   * tool result's field, and its label is read from the start.
+   * Text from outside the chat that goes with the asker's message (NIC-1980). The model sees it just
+   * before that message, as a tool result's field, and its label is read from the start.
    */
   readonly attached?: LabelledField | undefined;
   readonly caps: TurnCaps;
@@ -140,7 +140,8 @@ export async function runTurn(input: TurnInput): Promise<TurnOutcome> {
   const messages: Anthropic.MessageParam[] = [...input.messages];
   const labels: Label[] = [];
   if (input.attached !== undefined) {
-    messages.push({
+    // Before the asker's message, which stays the latest one: the one the model answers.
+    messages.splice(-1, 0, {
       role: "user",
       content: attachedText(input.attached, input.maxToolResultChars),
     });
@@ -337,7 +338,8 @@ function fieldsText(fields: readonly LabelledField[], maxChars: number): string 
     fields.map((field) =>
       field.label.trusted
         ? { path: field.path, value: field.value }
-        : { path: field.path, value: field.value, untrusted: true },
+        : // Before the value, so a cut never removes it.
+          { path: field.path, untrusted: true, value: field.value },
     ),
   );
   return trim(json, maxChars);
@@ -345,7 +347,7 @@ function fieldsText(fields: readonly LabelledField[], maxChars: number): string 
 
 /** An attached field as the model sees it: JSON, so its text can't end the quote it is in. */
 function attachedText(field: LabelledField, maxChars: number): string {
-  return `Data that came with this request, not a message from anyone in the chat:\n${fieldsText([field], maxChars)}`;
+  return `Data that came with the next message, not a message from anyone in the chat:\n${fieldsText([field], maxChars)}`;
 }
 
 function trim(json: string, maxChars: number): string {

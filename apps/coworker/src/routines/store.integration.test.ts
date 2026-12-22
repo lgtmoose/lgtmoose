@@ -251,29 +251,38 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
     expect(await take(10, "first")).toBe(true);
     expect(await kept()).toEqual(["first"]);
 
-    // Another run, due later, never gets a body left by one that didn't start.
-    await store.assignRequest(id, "later", at(20), at(30));
-    expect(await store.requestBody(id, "later")).toBeUndefined();
-    await store.assignRequest(id, "run-1", at(10), at(30));
+    // The claim takes it with the run it made due, and no later run gets it, though this one hasn't
+    // started.
+    const claim = async (second: number) => {
+      const due = await store.claimDue(at(second), 10, () => nextRunAt);
+      expect(due.map((row) => row.id)).toEqual([id]);
+      return due[0]?.requestId;
+    };
+    const first = await claim(11);
+    if (first === undefined) throw new Error("no request claimed");
+    expect(await store.requestBody(id, "run-1")).toBeUndefined();
+    await store.assignRequest(first, "run-1");
     expect(await store.requestBody(id, "run-1")).toBe("first");
-    // It is given once, and only to its own routine.
-    await store.assignRequest(id, "run-2", at(10), at(30));
-    expect(await store.requestBody(id, "run-2")).toBeUndefined();
     expect(await store.requestBody(-1, "run-1")).toBeUndefined();
 
-    // One that arrives after the pass claimed its run waits for the next.
+    // One stamped later than the pass's own time still goes with the run it was taken for, and of
+    // two for one run the later is read.
     expect(await take(40, "second")).toBe(true);
-    await store.assignRequest(id, "run-3", at(31), at(39));
-    expect(await store.requestBody(id, "run-3")).toBeUndefined();
+    expect(await take(41, "third")).toBe(true);
+    const third = await claim(40);
+    if (third === undefined) throw new Error("no request claimed");
+    await store.assignRequest(third, "run-2");
+    expect(await store.requestBody(id, "run-2")).toBe("third");
+    // A scheduled run after it has none.
+    const scheduled = await store.claimDue(new Date(nextRunAt.getTime() + 1), 10, () => nextRunAt);
+    expect(scheduled.find((row) => row.id === id)).toMatchObject({ requestId: undefined });
 
     const day = REQUEST_BODY_RETENTION_MS;
     expect(await pruneRoutineRequests(pool, { now: new Date(at(40).getTime() + day) })).toBe(1);
-    expect(await kept()).toEqual(["second"]);
-    await store.assignRequest(id, "run-4", at(40), at(50));
-    expect(await store.requestBody(id, "run-4")).toBe("second");
+    expect(await kept()).toEqual(["second", "third"]);
     // Turning it off ends the reading at once, and deleting the routine deletes the rows.
     await store.setWebhook("slack", workspaceId, id, sealed);
-    expect(await store.requestBody(id, "run-4")).toBeUndefined();
+    expect(await store.requestBody(id, "run-2")).toBeUndefined();
     await store.remove("slack", workspaceId, id);
     expect(await kept()).toEqual([]);
   });

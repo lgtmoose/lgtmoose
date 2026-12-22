@@ -31,6 +31,8 @@ export interface Routine extends NewRoutine {
 /** A routine claimed to run, with the time it was due. */
 export interface DueRoutine extends Routine {
   readonly dueAt: Date;
+  /** The webhook request whose body the run reads (NIC-1980), when one was kept for it. */
+  readonly requestId?: number | undefined;
 }
 
 /** Why `claimDue` pauses a routine whose schedule has no run left. */
@@ -122,12 +124,8 @@ export interface RoutineStore {
       readonly body?: string | undefined;
     },
   ): Promise<boolean>;
-  /**
-   * Gives the run with the header `messageId` the body of the request that started it: the last one
-   * kept from when the run was due (`dueAt`) to when the scheduler's pass claimed it (`now`). One
-   * left by a run that never started is older than `dueAt`, so no later run gets it.
-   */
-  assignRequest(id: number, messageId: string, dueAt: Date, now: Date): Promise<void>;
+  /** Lets the run with the header `messageId` read the request `requestId` that `claimDue` gave. */
+  assignRequest(requestId: number, messageId: string): Promise<void>;
   /**
    * The request body the run with the header `messageId` reads, or undefined when it has none or the
    * routine no longer reads them.
@@ -222,7 +220,23 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
             routine.id,
             nextRunAt,
           ]);
-          due.push({ ...routine, dueAt: routine.nextRunAt, nextRunAt });
+          // `takeWebhook` locks the routine too, so a request is either claimed here with the run it
+          // made due, or waits and makes the next one due. The last one is the run's.
+          const requests = await client.query<{ id: string }>(
+            `with claimed as (
+               update coworker_routine_requests set claimed = true
+               where routine_id = $1 and not claimed returning id
+             )
+             select max(id) as id from claimed having count(*) > 0`,
+            [routine.id],
+          );
+          const requestId = requests.rows[0]?.id;
+          due.push({
+            ...routine,
+            dueAt: routine.nextRunAt,
+            nextRunAt,
+            requestId: requestId === undefined ? undefined : Number(requestId),
+          });
         }
         await client.query("commit");
         return due;
@@ -303,16 +317,11 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
       );
       return rows[0]?.starts ?? false;
     },
-    async assignRequest(id, messageId, dueAt, now) {
-      await pool.query(
-        `update coworker_routine_requests set message_id = $2
-         where id = (
-           select id from coworker_routine_requests
-           where routine_id = $1 and message_id is null and received_at between $3 and $4
-           order by received_at desc, id desc limit 1
-         )`,
-        [id, messageId, dueAt, now],
-      );
+    async assignRequest(requestId, messageId) {
+      await pool.query("update coworker_routine_requests set message_id = $2 where id = $1", [
+        requestId,
+        messageId,
+      ]);
     },
     async requestBody(id, messageId) {
       const { rows } = await pool.query<{ body: string }>(

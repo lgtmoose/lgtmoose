@@ -58,7 +58,9 @@ export const routineRequests = pgTable(
       .references(() => routines.id, { onDelete: "cascade" }),
     body: text().notNull(),
     receivedAt: timestamp({ withTimezone: true }).notNull(),
-    /** The header of the run that reads it, or null until the scheduler starts that run. */
+    /** Whether the scheduler claimed a run with it: no later run gets it, even if that one fails. */
+    claimed: boolean().default(false).notNull(),
+    /** The header of the run that reads it, or null until the scheduler posts that header. */
     messageId: text(),
   },
   (table) => [index().on(table.routineId)],

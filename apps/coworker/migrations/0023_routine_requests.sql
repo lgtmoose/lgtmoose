@@ -3,6 +3,7 @@ CREATE TABLE "coworker_routine_requests" (
 	"routine_id" bigint NOT NULL,
 	"body" text NOT NULL,
 	"received_at" timestamp with time zone NOT NULL,
+	"claimed" boolean DEFAULT false NOT NULL,
 	"message_id" text
 );
 --> statement-breakpoint

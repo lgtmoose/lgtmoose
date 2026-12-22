@@ -1,5 +1,5 @@
 {
-  "id": "41192bbe-459e-4dc0-9aa2-b7c2d2d18a6a",
+  "id": "663ff0eb-37eb-4ab3-9ed3-2bcb7a08db69",
   "prevId": "ce7a8a09-964b-4760-8cc0-d4e0a0fc9f88",
   "version": "7",
   "dialect": "postgresql",
@@ -1133,6 +1133,13 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true
+        },
+        "claimed": {
+          "name": "claimed",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "message_id": {
           "name": "message_id",

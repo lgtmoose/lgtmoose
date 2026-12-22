@@ -222,8 +222,8 @@ async function startOne(
   }
   const header = await postHeader(deps, routine.channelId, routineHeaderText(routine));
   // Before the job is queued, so the run finds the request's body (NIC-1980).
-  if (routine.webhookReadsBody === true) {
-    await deps.store.assignRequest(routine.id, header, routine.dueAt, now);
+  if (routine.requestId !== undefined) {
+    await deps.store.assignRequest(routine.requestId, header);
   }
   const job: TurnJob = {
     version: 1,
