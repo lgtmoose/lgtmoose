@@ -2459,7 +2459,7 @@ td .badge {
   color: var(--blocking);
 }
 
-/* Cloud onboarding wizard (#/welcome, NIC-1557). */
+/* Cloud onboarding wizard (/welcome, NIC-1557). */
 .welcome-checklist {
   margin-bottom: var(--space-5);
 }

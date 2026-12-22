@@ -14,7 +14,7 @@ import { Badge, Button, Card, Select, Switch, TextField } from "../ui/kit.js";
  * Owner-only Cloud Organization Settings sections (`NIC-1566`), mounted inside Settings in
  * multi-tenant Cloud mode:
  * - Repositories in scope (`tenant_repositories.enabled`)
- * - Organization rule packs (`onboarding.rulepacks`, shared with `#/welcome`)
+ * - Organization rule packs (`onboarding.rulepacks`, shared with `/welcome`)
  * - Linear ticket integration (`lin_api_...` + team keys, masked non-secret display only)
  * - Spend & overage caps (`tenants.limits`)
  * - Plan & billing link
