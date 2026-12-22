@@ -80,7 +80,7 @@ import {
   createSwitchAnnouncer,
   createWritesSwitch,
 } from "./pause/index.js";
-import { createRoutineStore } from "./routines/index.js";
+import { createRoutineStore, CREATOR_DEACTIVATED_REASON } from "./routines/index.js";
 import { createTurnQueue } from "./queue/index.js";
 import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
@@ -482,6 +482,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     const request: PersonRequest = { kind: `person-${kind}`, userId, subject };
     await deps.sendExport(exportQueueUrl, JSON.stringify(request));
   };
+  const routines = createRoutineStore(pool);
   return {
     chatArn,
     signingSecret,
@@ -493,7 +494,7 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     // `/coworker writes off` (NIC-1900), everywhere or for one configured source.
     writes: { switch: writesSwitch, sources: sourceNames },
     // `/coworker routine` (NIC-1943).
-    routines: createRoutineStore(pool),
+    routines,
     capUsd: config.monthlyCapUsd,
     admins: new Set(config.admins),
     admin:
@@ -598,6 +599,11 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
           deleted,
           revoked,
         });
+      }
+      // The account's routines would run as someone who has left (NIC-1969).
+      const paused = await routines.pauseCreatedBy("slack", userId, CREATOR_DEACTIVATED_REASON);
+      if (paused > 0) {
+        console.log("coworker: paused a deactivated Slack account's routines", { paused });
       }
     },
   };
