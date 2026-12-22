@@ -19,7 +19,7 @@ The reply, which only that admin sees, has the webhook's URL and its secret. Cop
 Send a `POST` with two headers:
 
 - `X-Coworker-Timestamp`: the time now, in Unix seconds.
-- `X-Coworker-Signature`: `v0=` and the hex HMAC-SHA256 of `v0:<timestamp>:<body>`, keyed with the secret. The body may be empty.
+- `X-Coworker-Signature`: `v0=` and the hex HMAC-SHA256 of `v0:<timestamp>:<body>`, keyed with the secret. The body must be UTF-8 text, such as JSON, or empty.
 
 For example, with the URL and the secret in `COWORKER_WEBHOOK_URL` and `COWORKER_WEBHOOK_SECRET`:
 

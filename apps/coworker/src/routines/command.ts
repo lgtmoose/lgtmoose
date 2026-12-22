@@ -124,7 +124,7 @@ export function webhookOnText(id: number, webhook: { url: string; secret: string
     `• URL: \`${webhook.url}\`\n• Secret: \`${webhook.secret}\`\n` +
     "Copy the secret now: I won't show it again, and any earlier one has stopped working. " +
     "Send a POST with `X-Coworker-Timestamp`, the time in Unix seconds, and `X-Coworker-Signature`, `v0=` and the hex HMAC-SHA256 of `v0:<timestamp>:<body>` with the secret. " +
-    `I don't read the body, and I start at most one run every ${String(WEBHOOK_WINDOW_MS / 60_000)} minutes. ` +
+    `The body must be text, or empty. I don't read it, and I start at most one run every ${String(WEBHOOK_WINDOW_MS / 60_000)} minutes. ` +
     `Turn it off with \`/coworker routine webhook ${String(id)} off\`.`
   );
 }
