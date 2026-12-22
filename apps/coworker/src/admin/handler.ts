@@ -343,7 +343,7 @@ async function setPaused(
   pause: boolean,
 ): Promise<AdminResponse> {
   const userId = sessionUser(request, deps);
-  if (userId === undefined) return redirect(ADMIN_ROUTES.signIn, [], 303);
+  if (userId === undefined) return sessionEnded();
   if (!deps.admins.has(userId)) return refused(userId, [clearCookie(SESSION_COOKIE)]);
   let done: string;
   try {
@@ -361,7 +361,7 @@ async function setPaused(
 
 async function exportCsv(request: AdminRequest, deps: AdminDeps): Promise<AdminResponse> {
   const userId = sessionUser(request, deps);
-  if (userId === undefined) return redirect(ADMIN_ROUTES.signIn, [], 303);
+  if (userId === undefined) return sessionEnded();
   if (!deps.admins.has(userId)) return refused(userId, [clearCookie(SESSION_COOKIE)]);
   try {
     await deps.requestSpendExport(userId);
@@ -428,6 +428,19 @@ function refused(userId: string, cookies: string[]): AdminResponse {
     "Not an admin",
     `<p>The Slack account <code>${escapeHtml(userId)}</code> isn't one of the coworker's admins. An admin is listed in <code>coworker.admins</code> in the deployment's settings.</p>`,
     cookies,
+  );
+}
+
+/**
+ * The answer to a form sent with no valid session (NIC-2071). A page, not a redirect to sign in:
+ * the page's `form-action 'self'` stops a form's redirect to Slack, and nothing would say that the
+ * change wasn't made.
+ */
+function sessionEnded(): AdminResponse {
+  return page(
+    401,
+    "Not changed",
+    `<p>Your session has ended, so nothing was changed. Sign in, then try again.</p>${signInLink()}`,
   );
 }
 
