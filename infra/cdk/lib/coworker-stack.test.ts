@@ -48,13 +48,18 @@ describe("the coworker stack", () => {
   });
 
   it("refuses to deploy a config too long for a function's environment, naming the settings (NIC-2058)", () => {
-    const errors = (tools: number) => {
+    const errors = (tools: number, purge = false) => {
       const allowedTools = Array.from({ length: tools }, (_, i) => `linear__read_tool_number_${i}`);
-      const stack = build({ enabled: true, model: MODEL, allowedTools }).coworker!;
+      const coworker = { enabled: true, model: MODEL, allowedTools };
+      const app = appWithoutBundling();
+      if (purge) app.node.setContext("lgtmoose:purge", "true");
+      const stack = buildApp(parseDeployConfig({ ...EXAMPLE_CONFIG, coworker }), app).coworker!;
       return JSON.stringify(Annotations.fromStack(stack).findError("*", Match.anyValue()));
     };
     expect(errors(80)).toBe("[]");
     expect(errors(120)).toContain("Fewer entries in coworker.allowedTools");
+    // `lgtmoose destroy --purge` redeploys the stack first.
+    expect(errors(120, true)).toBe("[]");
   }, 60_000);
 
   it("changes none of the reviewer's stacks when it's on", () => {

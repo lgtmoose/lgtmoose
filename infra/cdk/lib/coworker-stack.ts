@@ -341,9 +341,9 @@ export class CoworkerStack extends Stack {
       databaseMaxStorageGiB: undefined,
     });
     // Counted as JSON, as Lambda's own error shows the environment it measured. An annotation stops
-    // `cdk deploy` but not `cdk destroy`.
+    // `cdk deploy` but not `cdk destroy`, and the redeploy `lgtmoose destroy --purge` makes skips it.
     const configBytes = Buffer.byteLength(JSON.stringify(functionConfig), "utf8");
-    if (configBytes > COWORKER_CONFIG_MAX_BYTES) {
+    if (configBytes > COWORKER_CONFIG_MAX_BYTES && !props.purge) {
       Annotations.of(this).addError(
         `The coworker section takes ${configBytes} bytes, past ${COWORKER_CONFIG_MAX_BYTES}: each coworker function gets it in its environment, which Lambda holds to 4 KB. Fewer entries in coworker.allowedTools, coworker.writes, coworker.admins, coworker.linkHosts or coworker.sources in lgtmoose.config.ts bring it under.`,
       );
