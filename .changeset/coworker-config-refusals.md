@@ -6,4 +6,4 @@ The config refuses a coworker write on a custom source, which could never run. A
 
 #### Manual steps
 
-If `coworker.writes.allow` lists a custom source's tool, remove that entry before you upgrade: the coworker doesn't start with it.
+If `coworker.writes.allow` lists a custom source's tool, remove that entry before you upgrade, even with the coworker off. Until you do, `lgtmoose` commands that read the config, `deploy` and `destroy` included, refuse it, and a Docker Compose coworker doesn't start.
