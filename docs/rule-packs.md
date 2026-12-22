@@ -18,14 +18,15 @@ An entry that can't be used, such as an unknown id, a bad file or a file that's 
 
 ## Built-in packs
 
-| Id           | Covers                                                                                                 |
-| ------------ | ------------------------------------------------------------------------------------------------------ |
-| `generic`    | Correctness, error handling, basic security, authorisation, secrets, tests and wiring. Always on.      |
-| `security`   | SSRF, XSS, open redirects, mass assignment, CSRF, cookies, randomness, tokens, uploads. Always on.     |
-| `typescript` | Unsafe casts, `any`, floating promises, falsy zero, exhaustiveness, mutation, dates.                   |
-| `react`      | Hook rules and dependencies, effect cleanup, keys, state mutation, unsafe HTML, client-side secrets.   |
-| `node-api`   | Input validation, transactions, N+1 and unbounded queries, idempotent payments, money units, timeouts. |
-| `ci-cd`      | Working directories, tools, permissions, untrusted triggers, script injection, pinning, signing.       |
+| Id             | Covers                                                                                                 |
+| -------------- | ------------------------------------------------------------------------------------------------------ |
+| `generic`      | Correctness, error handling, basic security, authorisation, secrets, tests and wiring. Always on.      |
+| `security`     | SSRF, XSS, open redirects, mass assignment, CSRF, cookies, randomness, tokens, uploads. Always on.     |
+| `typescript`   | Unsafe casts, `any`, floating promises, falsy zero, exhaustiveness, mutation, dates.                   |
+| `react`        | Hook rules and dependencies, effect cleanup, keys, state mutation, unsafe HTML, client-side secrets.   |
+| `node-api`     | Input validation, transactions, N+1 and unbounded queries, idempotent payments, money units, timeouts. |
+| `ci-cd`        | Working directories, tools, permissions, untrusted triggers, script injection, pinning, signing.       |
+| `agent-config` | Coding-agent hooks, skills, MCP servers and permissions: remote code, credentials, data sent out.      |
 
 They live in `packages/roles/rulepacks/`.
 

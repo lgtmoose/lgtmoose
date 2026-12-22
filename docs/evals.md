@@ -4,7 +4,7 @@ Evaluate LGTMoose's review pipeline on pull request fixtures locally with `lgtmo
 
 ## Fixtures
 
-Each directory under `packages/evals/fixtures/` is one PR. The golden set (see [the fixtures list](https://github.com/lgtmoose/lgtmoose/blob/main/packages/evals/fixtures/README.md)) has 25 seeded bugs and 12 clean changes. Five of them, tagged `test-hygiene`, check how findings about tests are rated: four clean changes whose tests a reviewer might rate too high, where a finding should be a nit at most, and one test that passes on broken code, a should-fix finding.
+Each directory under `packages/evals/fixtures/` is one PR. The golden set (see [the fixtures list](https://github.com/lgtmoose/lgtmoose/blob/main/packages/evals/fixtures/README.md)) has 26 seeded bugs and 12 clean changes. Five of them, tagged `test-hygiene`, check how findings about tests are rated: four clean changes whose tests a reviewer might rate too high, where a finding should be a nit at most, and one test that passes on broken code, a should-fix finding.
 
 - `base/`: the repository before the PR.
 - `head/` (optional): files the PR adds or changes, laid over `base/`.
@@ -61,7 +61,7 @@ A `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` uses your Claude plan inst
 
 `--repeat <n>` runs each fixture n times. Recall stays the first run, so the baseline compares one run. A later run that fails is reported, each failure on its own line, and is not a miss. The report adds how often each expected finding was hit, and its cost and time are the sum of the runs.
 
-After a change that's meant to move the numbers, run it with `--update-baseline` and commit `baseline.json`. The committed baseline is a full run on 15 December 2026: recall 100% (25 of 25) and a false-positive rate of 0 (no finding on the 12 clean fixtures), with sonnet on 37 fixtures. Its `learningRepeatRate` is still the 1 December run's, because the later run had only 2 repeat chances: from a run with fewer than 5, `--update-baseline` keeps the previous baseline's learning fields. At 25 seeded bugs, one miss is 4 points, under the gate's 5, and two misses fail a full run: rerun it, or use `--repeat`, before treating them as a real drop.
+After a change that's meant to move the numbers, run it with `--update-baseline` and commit `baseline.json`. The committed baseline is a full run on 15 December 2026: recall 100% (25 of 25) and a false-positive rate of 0 (no finding on the 12 clean fixtures), with sonnet on 37 fixtures. Its `learningRepeatRate` is still the 1 December run's, because the later run had only 2 repeat chances: from a run with fewer than 5, `--update-baseline` keeps the previous baseline's learning fields. At 26 seeded bugs, one miss is about 4 points, under the gate's 5, and two misses fail a full run: rerun it, or use `--repeat`, before treating them as a real drop.
 
 ## Provider matrix
 
