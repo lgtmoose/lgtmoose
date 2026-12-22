@@ -43,5 +43,6 @@ curl -sS -X POST "$COWORKER_WEBHOOK_URL" \
 | `202 not started` | The request was signed correctly but starts nothing: the webhook started a run in the last five minutes, the request was sent before, or the coworker or the routine is paused. |
 | `401`             | The signature is wrong, the timestamp is more than five minutes from now, or the routine has no webhook.                                                                        |
 | `404`             | The path is wrong, or the coworker has no grant key.                                                                                                                            |
+| `500`             | Something went wrong. Send the same request again: it still starts at most one run.                                                                                             |
 
 A request that starts nothing isn't kept for later. Services that sign in their own way, such as GitHub and Sentry, can't call a webhook directly; send the request from a script or job they trigger.

@@ -39,20 +39,16 @@ function setup() {
       return true;
     },
     webhook: async (id: number) => rows.get(id)?.sealed,
-    async acceptWebhook(...args: [number, Buffer, Date]) {
+    async takeWebhook(...args: Parameters<RoutineWebhookDeps["store"]["takeWebhook"]>) {
       state.seen.push(args);
-      const row = rows.get(args[0]);
-      if (row === undefined || row.signedAt >= args[2].getTime()) return false;
-      row.signedAt = args[2].getTime();
-      return true;
-    },
-    async startFromWebhook(...args: [number, Buffer, Date, Date]) {
-      state.seen.push(args);
-      const row = rows.get(args[0]);
-      if (row === undefined || row.paused) return false;
-      if (row.startedAt !== undefined && row.startedAt > args[3].getTime()) return false;
-      row.startedAt = args[2].getTime();
-      state.started.push(args[0]);
+      const [id, , { signedAt, now, since, start: starts }] = args;
+      const row = rows.get(id);
+      if (row === undefined || row.signedAt >= signedAt.getTime()) return false;
+      row.signedAt = signedAt.getTime();
+      if (!starts || row.paused) return false;
+      if (row.startedAt !== undefined && row.startedAt > since.getTime()) return false;
+      row.startedAt = now.getTime();
+      state.started.push(id);
       return true;
     },
   };
@@ -160,6 +156,20 @@ describe("routine webhooks (NIC-1973)", () => {
       "not started",
     );
     expect(state.started).toEqual([]);
+  });
+
+  it("counts a request sent again after the kill switch couldn't be read", async () => {
+    const { state, deps, secret } = await turnedOn();
+    const request = signed(secret, start);
+    const failing = {
+      ...deps,
+      paused: async () => {
+        throw new Error("connection terminated");
+      },
+    };
+    await expect(handleRoutineWebhook(1, request, failing)).rejects.toThrow("connection");
+    expect((await handleRoutineWebhook(1, request, deps)).body).toBe("started");
+    expect(state.started).toEqual([1]);
   });
 
   it("stores the secret only sealed, for its own routine, and a new one replaces it", async () => {

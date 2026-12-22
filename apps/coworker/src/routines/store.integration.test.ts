@@ -167,30 +167,36 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
     expect(await store.webhook(id)).toEqual(first);
     expect(await store.get("slack", workspaceId, id)).toMatchObject({ webhook: true });
 
-    // A timestamp counts once, and an earlier one or another secret's never.
-    const accepted = await Promise.all([1, 2, 3].map(() => store.acceptWebhook(id, first, at(10))));
-    expect(accepted.filter(Boolean)).toHaveLength(1);
-    expect(await store.acceptWebhook(id, first, at(9))).toBe(false);
-    expect(await store.acceptWebhook(id, second, at(11))).toBe(false);
-    expect(await store.acceptWebhook(id, first, at(11))).toBe(true);
+    const take = (signed: number, now: number, since: number, sealed = first, start = true) =>
+      store.takeWebhook(id, sealed, {
+        signedAt: at(signed),
+        now: at(now),
+        since: at(since),
+        start,
+      });
+    const due = async () => (await store.get("slack", workspaceId, id))?.nextRunAt;
+    // Another secret's request counts for nothing; one with `start` false is only recorded.
+    expect(await take(8, 12, 0, second)).toBe(false);
+    expect(await take(8, 12, 0, first, false)).toBe(false);
+    expect(await take(8, 12, 0)).toBe(false);
+    expect(await due()).toEqual(nextRunAt);
 
     // A burst makes it due once, for the scheduler to claim as any due run.
-    expect(await store.startFromWebhook(id, second, at(12), at(0))).toBe(false);
-    const started = await Promise.all(
-      [1, 2, 3].map(() => store.startFromWebhook(id, first, at(12), at(0))),
-    );
-    expect(started.filter(Boolean)).toHaveLength(1);
+    const burst = await Promise.all([9, 9, 10, 11, 12, 12, 13, 14].map((s) => take(s, 12, 0)));
+    expect(burst.filter(Boolean)).toHaveLength(1);
     const claimed = await store.claimDue(at(30), 10, () => nextRunAt);
     expect(claimed.map((row) => [row.id, row.dueAt])).toEqual([[id, at(12)]]);
     expect(await store.claimDue(at(30), 10, () => nextRunAt)).toEqual([]);
-    expect(await store.startFromWebhook(id, first, at(40), at(11))).toBe(false);
-    expect(await store.startFromWebhook(id, first, at(40), at(12))).toBe(true);
+    expect(await take(40, 40, 11)).toBe(false);
+    // One sent again counts for nothing, though the window has passed.
+    expect(await take(40, 41, 12)).toBe(false);
+    expect(await take(41, 41, 12)).toBe(true);
     // A run already due stays due from when it was.
-    expect(await store.startFromWebhook(id, first, at(50), at(50))).toBe(true);
-    expect((await store.get("slack", workspaceId, id))?.nextRunAt).toEqual(at(40));
+    expect(await take(50, 50, 50)).toBe(true);
+    expect(await due()).toEqual(at(41));
 
     await store.pause(id, CREATOR_REFUSED_REASON);
-    expect(await store.startFromWebhook(id, first, at(59), at(59))).toBe(false);
+    expect(await take(59, 59, 59)).toBe(false);
     expect(await store.setWebhook("slack", workspaceId, id, undefined)).toBe(true);
     expect(await store.webhook(id)).toBeUndefined();
     expect(await store.get("slack", workspaceId, id)).toMatchObject({ webhook: false });

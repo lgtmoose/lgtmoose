@@ -291,7 +291,10 @@ describe("routine webhooks at the endpoint (NIC-1973)", () => {
             if (text.startsWith("select webhook_secret")) {
               return { rows: [{ webhook_secret: state.sealed ?? null }] };
             }
-            if (text.includes("webhook_started_at = $3")) state.starts += 1;
+            if (text.includes("returning taken.starts")) {
+              state.starts += 1;
+              return { rows: [{ starts: true }] };
+            }
             return { rows: [], rowCount: 1 };
           },
         }) as unknown as pg.Pool,

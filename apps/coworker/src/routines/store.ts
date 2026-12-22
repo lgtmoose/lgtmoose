@@ -93,16 +93,23 @@ export interface RoutineStore {
   /** Routine `id`'s sealed webhook secret, or undefined when it has none. */
   webhook(id: number): Promise<Buffer | undefined>;
   /**
-   * Records a webhook request signed at `signedAt` with the secret `sealed`. Returns false, and
-   * records nothing, unless it is later than the last one recorded and `sealed` is still the secret.
+   * Takes one webhook request, signed with the secret `sealed`, in one step: records `signedAt`,
+   * and makes routine `id` due at `now` for the scheduler to start. Returns whether it did.
+   *
+   * It changes nothing unless `signedAt` is later than the last one recorded and `sealed` is still
+   * the secret. It records `signedAt` but doesn't make the routine due when `start` is false, the
+   * routine is paused, or its webhook started it after `since`.
    */
-  acceptWebhook(id: number, sealed: Buffer, signedAt: Date): Promise<boolean>;
-  /**
-   * Makes routine `id` due at `now`, for the scheduler to start. Returns false, and changes
-   * nothing, when it is paused, its webhook started it after `since`, or `sealed` is no longer its
-   * secret.
-   */
-  startFromWebhook(id: number, sealed: Buffer, now: Date, since: Date): Promise<boolean>;
+  takeWebhook(
+    id: number,
+    sealed: Buffer,
+    request: {
+      readonly signedAt: Date;
+      readonly now: Date;
+      readonly since: Date;
+      readonly start: boolean;
+    },
+  ): Promise<boolean>;
 }
 
 interface RoutineRow {
@@ -239,24 +246,25 @@ export function createRoutineStore(pool: pg.Pool): RoutineStore {
       );
       return rows[0]?.webhook_secret ?? undefined;
     },
-    async acceptWebhook(id, sealed, signedAt) {
-      const { rowCount } = await pool.query(
-        `update coworker_routines set webhook_signed_at = $3
-         where id = $1 and webhook_secret = $2
-           and (webhook_signed_at is null or webhook_signed_at < $3)`,
-        [id, sealed, signedAt],
+    async takeWebhook(id, sealed, { signedAt, now, since, start }) {
+      const { rows } = await pool.query<{ starts: boolean }>(
+        `with taken as (
+           select id, $6::boolean and paused_at is null
+             and (webhook_started_at is null or webhook_started_at <= $5) as starts
+           from coworker_routines
+           where id = $1 and webhook_secret = $2
+             and (webhook_signed_at is null or webhook_signed_at < $3)
+           for update
+         )
+         update coworker_routines r
+         set webhook_signed_at = $3,
+           next_run_at = case when taken.starts then least(r.next_run_at, $4) else r.next_run_at end,
+           webhook_started_at = case when taken.starts then $4 else r.webhook_started_at end
+         from taken where r.id = taken.id
+         returning taken.starts`,
+        [id, sealed, signedAt, now, since, start],
       );
-      return rowCount === 1;
-    },
-    async startFromWebhook(id, sealed, now, since) {
-      const { rowCount } = await pool.query(
-        `update coworker_routines
-         set next_run_at = least(next_run_at, $3), webhook_started_at = $3
-         where id = $1 and webhook_secret = $2 and paused_at is null
-           and (webhook_started_at is null or webhook_started_at <= $4)`,
-        [id, sealed, now, since],
-      );
-      return rowCount === 1;
+      return rows[0]?.starts ?? false;
     },
   };
 }

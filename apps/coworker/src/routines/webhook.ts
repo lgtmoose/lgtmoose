@@ -62,7 +62,7 @@ export function createRoutineWebhooks(
 }
 
 export interface RoutineWebhookDeps {
-  readonly store: Pick<RoutineStore, "webhook" | "acceptWebhook" | "startFromWebhook">;
+  readonly store: Pick<RoutineStore, "webhook" | "takeWebhook">;
   readonly grantKey: () => Promise<Buffer>;
   /** Whether the kill switch is on. */
   readonly paused: () => Promise<boolean>;
@@ -83,6 +83,8 @@ export interface RoutineWebhookDeps {
  * - its timestamp isn't later than the last one accepted, so a request sent again never counts;
  * - the kill switch is on, or the routine is paused;
  * - the webhook started the routine less than `WEBHOOK_WINDOW_MS` ago.
+ *
+ * A database error throws before the request is recorded, so the same request can be sent again.
  */
 export async function handleRoutineWebhook(
   id: number,
@@ -90,19 +92,20 @@ export async function handleRoutineWebhook(
   deps: RoutineWebhookDeps,
 ): Promise<{ readonly status: number; readonly body: string }> {
   const refused = { status: 401, body: "" };
-  const ignored = { status: 202, body: "not started" };
   const sealed = await deps.store.webhook(id);
   if (sealed === undefined) return refused;
   const secret = openValue(await deps.grantKey(), binding(id), sealed);
   if (typeof secret !== "string" || secret === "") return refused;
   const now = deps.now();
   if (!verifySlackRequest(request, secret, now).ok) return refused;
-  // Before the switch is read, so a request refused while paused can't be sent again after.
-  const signedAt = new Date(Number(request.timestamp) * 1000);
-  if (!(await deps.store.acceptWebhook(id, sealed, signedAt))) return ignored;
-  if (await deps.paused()) return ignored;
-  const since = new Date(now.getTime() - WEBHOOK_WINDOW_MS);
-  if (!(await deps.store.startFromWebhook(id, sealed, now, since))) return ignored;
+  // A request that arrives while paused is recorded too, so it can't be sent again after a resume.
+  const started = await deps.store.takeWebhook(id, sealed, {
+    signedAt: new Date(Number(request.timestamp) * 1000),
+    now,
+    since: new Date(now.getTime() - WEBHOOK_WINDOW_MS),
+    start: !(await deps.paused()),
+  });
+  if (!started) return { status: 202, body: "not started" };
   console.log("coworker: a webhook started a routine", { routine: id });
   return { status: 202, body: "started" };
 }
