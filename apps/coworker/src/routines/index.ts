@@ -9,6 +9,7 @@ export {
   routineAddedText,
   routineCommand,
   routineListText,
+  type RoutineCosts,
   type RoutineAdd,
 } from "./command.js";
 export { createRoutineThreadReader, routineThreadStart } from "./reader.js";

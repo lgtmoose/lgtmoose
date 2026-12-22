@@ -119,6 +119,18 @@ export async function readRoutineSpend(
   return { period: row.period, spentUsd: row.spent ?? 0 };
 }
 
+/** What each routine's finished runs have cost this month, by routine (NIC-1979). */
+export async function readRoutinesSpend(
+  pool: Pick<pg.Pool, "query">,
+): Promise<ReadonlyMap<number, number>> {
+  const { rows } = await pool.query<{ routine_id: string; spent: number | null }>(
+    `select routine_id, sum(cost_usd)::double precision as spent
+     from coworker_spend where period = ${PERIOD} and routine_id is not null
+     group by routine_id`,
+  );
+  return new Map(rows.map((row) => [Number(row.routine_id), row.spent ?? 0]));
+}
+
 /** Which month a report reads: this one so far, or the one before (NIC-1645). */
 export type ReportMonth = "current" | "previous";
 

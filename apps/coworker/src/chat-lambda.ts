@@ -72,7 +72,7 @@ import {
   type Grant,
 } from "./grants/index.js";
 import { createPersonStore } from "./identity/index.js";
-import { createSpendBudget } from "./model/index.js";
+import { createSpendBudget, readRoutinesSpend } from "./model/index.js";
 import { privacyNoticeText } from "./privacy/index.js";
 import {
   announcingSwitch,
@@ -81,7 +81,7 @@ import {
   createSwitchAnnouncer,
   createWritesSwitch,
 } from "./pause/index.js";
-import { createRoutineStore, CREATOR_DEACTIVATED_REASON } from "./routines/index.js";
+import { createRoutineStore, CREATOR_DEACTIVATED_REASON, routineCapUsd } from "./routines/index.js";
 import { createTurnQueue } from "./queue/index.js";
 import { TURN_QUEUE_OPTIONS } from "./worker/index.js";
 
@@ -495,7 +495,12 @@ async function loadRuntime(deps: ChatEndpointDeps): Promise<ChatRuntime> {
     // `/coworker writes off` (NIC-1900), everywhere or for one configured source.
     writes: { switch: writesSwitch, sources: sourceNames },
     // `/coworker routine` (NIC-1943).
-    routines,
+    routines: {
+      ...routines,
+      spentByRoutine: () => readRoutinesSpend(pool),
+      routineCapUsd: routineCapUsd(config),
+      runCapUsd: config.caps.maxCostUsd,
+    },
     capUsd: config.monthlyCapUsd,
     admins: new Set(config.admins),
     admin:
