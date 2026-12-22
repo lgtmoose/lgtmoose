@@ -545,6 +545,25 @@ describe("runChatTurn", () => {
     expect(log.at(-1)).toEqual({ kind: "dm", to: "U1", texts: ["Done."] });
   });
 
+  it("answers by DM, with no preview, when its audience can't be read at all (NIC-2062)", async () => {
+    const { p, log } = poster();
+    const result = await runChatTurn(
+      job,
+      deps({
+        poster: p,
+        audience: audienceSource({ now: true }),
+        model: model([callTool("partake__sales"), say("Done.")]),
+        previewIntervalMs: 0,
+      }),
+      live(),
+    );
+
+    expect(result).toMatchObject({ kind: "answered", delivery: "dm" });
+    expect(log.at(-1)).toEqual({ kind: "dm", to: "U1", texts: ["Done."] });
+    const inThread = log.flatMap((entry) => (entry.kind === "dm" ? [] : [entry.text]));
+    expect(inThread.join(" ")).not.toContain("Done.");
+  });
+
   it("says a stopped turn stopped, after the text it wrote", async () => {
     const { p, log } = poster();
     const controller = new AbortController();

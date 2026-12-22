@@ -325,7 +325,7 @@ async function answer(
 
   let messages: readonly Anthropic.MessageParam[];
   let attached: LabelledField | undefined;
-  let startAudience: AudienceMember[];
+  let startAudience: AudienceMember[] = [];
   let token: RunToken;
   let tools: readonly ToolDescriptor[];
   let system: string;
@@ -339,6 +339,11 @@ async function answer(
     // Resources aren't known yet: a field labelled for one stops the stream, and the finished
     // reply reads the audience again with its resources.
     startAudience = await resolveAudience(deps.audience, workspace, job.channelId, []);
+  } catch {
+    // Unknown, as after the turn: with an empty audience the stream stops at the first label, and
+    // the audience is read again for the finished reply (NIC-2062).
+  }
+  try {
     token = await deps.runs.issue(principal, new Date(now() + deps.caps.maxMs), {
       channelId: job.channelId,
       threadId: job.threadId,

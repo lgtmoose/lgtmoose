@@ -23,6 +23,7 @@ export const SLACK_METHOD_SCOPES: Readonly<Record<string, readonly string[]>> = 
   "conversations.replies": ["channels:history", "groups:history", "im:history", "mpim:history"],
   // The email is how the coworker matches the asker to a person (`identity/principal.ts`).
   "users.info": ["users:read", "users:read.email"],
+  "users.list": ["users:read", "users:read.email"],
   "files.getUploadURLExternal": ["files:write"],
   "files.completeUploadExternal": ["files:write"],
   // Publishes a person's App Home (NIC-1887). The bot token needs no scope for it.
