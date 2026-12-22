@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 
 import type { ChatPlatform, Principal, RunPlace, RunToken } from "../contracts/index.js";
-import type { AuditEntry, AuditLog, RunStore } from "./gateway.js";
+import type { AuditEntry, AuditLog, RunRecord, RunStore } from "./gateway.js";
 
 export interface RunOptions {
   /** The gateway names (`<source>__<tool>`) every run may call: the curated list. */
@@ -12,10 +12,11 @@ export interface RunOptions {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
- * The run id for a chat message's turn: the same each time that turn runs, so a write it proposes
- * again after a crash finds the one already held (NIC-2070).
+ * The id of a chat message's turn, the same each time it runs, so a write it proposes again after a
+ * crash finds the one already held (NIC-2070). Anyone who knows the message can work it out, so it
+ * never stands for a run or a right.
  */
-export function runIdFor(...message: readonly string[]): string {
+export function turnIdFor(...message: readonly string[]): string {
   const hex = createHash("sha256").update(JSON.stringify(message)).digest("hex");
   // The version and variant of a UUIDv8, which is for ids made this way.
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
@@ -31,14 +32,14 @@ interface RunRow {
   expires_at: Date;
   channel_id: string | null;
   thread_id: string | null;
+  turn_id: string | null;
 }
 
 /**
  * The gateway's record of runs on Postgres (NIC-1425). `issue` is the turn's `RunIssuer`: it
- * writes a run with the given id or a random one, the asker and the curated tool list, and returns its token. `get`
+ * writes a run with a random id, the asker and the curated tool list, and returns its token. `get`
  * is the gateway's `RunStore`. A token is only as good as its row: the gateway compares the two
- * and refuses a token that differs or has expired. Issuing a run again replaces its row, so the
- * earlier token stops working unless it expires at the same millisecond.
+ * and refuses a token that differs or has expired.
  *
  * Expired runs are deleted by `pruneGatewayRecords`.
  */
@@ -49,23 +50,18 @@ export function createRunStore(pool: pg.Pool, options: RunOptions) {
       principal: Principal,
       expiresAt: Date,
       place?: RunPlace,
-      runId: string = randomUUID(),
+      turnId?: string,
     ): Promise<RunToken> {
       if (Number.isNaN(expiresAt.getTime())) throw new RangeError("expiresAt must be a date");
       if (place !== undefined && (place.channelId === "" || place.threadId === "")) {
         throw new RangeError("a place needs a channel and a thread");
       }
+      const runId = randomUUID();
       await pool.query(
         `insert into coworker_runs
            (run_id, person_id, platform, workspace_id, user_id, allowed_tools, expires_at,
-            channel_id, thread_id)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         on conflict (run_id) do update
-           set person_id = excluded.person_id, platform = excluded.platform,
-               workspace_id = excluded.workspace_id, user_id = excluded.user_id,
-               allowed_tools = excluded.allowed_tools, expires_at = excluded.expires_at,
-               channel_id = excluded.channel_id, thread_id = excluded.thread_id,
-               created_at = now()`,
+            channel_id, thread_id, turn_id)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
         [
           runId,
           principal.personId,
@@ -76,6 +72,7 @@ export function createRunStore(pool: pg.Pool, options: RunOptions) {
           expiresAt,
           place?.channelId ?? null,
           place?.threadId ?? null,
+          turnId ?? null,
         ],
       );
       return {
@@ -90,11 +87,11 @@ export function createRunStore(pool: pg.Pool, options: RunOptions) {
     },
 
     /** The run with this id, or undefined. An id that isn't a lower-case uuid names no run. */
-    async get(runId: string): Promise<RunToken | undefined> {
+    async get(runId: string): Promise<RunRecord | undefined> {
       if (!UUID.test(runId)) return undefined;
       const result = await pool.query<RunRow>(
         `select run_id, person_id, platform, workspace_id, user_id, allowed_tools, expires_at,
-                channel_id, thread_id
+                channel_id, thread_id, turn_id
          from coworker_runs where run_id = $1`,
         [runId],
       );
@@ -111,10 +108,16 @@ export function createRunStore(pool: pg.Pool, options: RunOptions) {
         ...(row.channel_id === null || row.thread_id === null
           ? {}
           : { place: { channelId: row.channel_id, threadId: row.thread_id } }),
+        ...(row.turn_id === null ? {} : { turnId: row.turn_id }),
       };
     },
   } satisfies RunStore & {
-    issue(principal: Principal, expiresAt: Date, place?: RunPlace): Promise<RunToken>;
+    issue(
+      principal: Principal,
+      expiresAt: Date,
+      place?: RunPlace,
+      turnId?: string,
+    ): Promise<RunToken>;
   };
 }
 

@@ -1,0 +1,1 @@
+ALTER TABLE "coworker_runs" ADD COLUMN "turn_id" uuid;

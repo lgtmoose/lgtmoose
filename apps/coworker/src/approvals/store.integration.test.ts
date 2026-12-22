@@ -7,7 +7,7 @@ import {
   createAuditLog,
   createGateway,
   createRunStore,
-  runIdFor,
+  turnIdFor,
   type ToolSource,
 } from "../gateway/index.js";
 import { createDecide } from "../policy/index.js";
@@ -287,7 +287,7 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
       label: () => [],
     };
     const runs = createRunStore(pool, { allowedTools: ["linear__save_issue"] });
-    const runId = runIdFor("slack", "T1", "C1", "100.0");
+    const turnId = turnIdFor("slack", "T1", "C1", "100.0");
     const place = { channelId: "C1", threadId: "100.0" };
     const cards: string[] = [];
     const worker = async (expiresAt: number) => {
@@ -304,7 +304,7 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
           announce: async (action) => void cards.push(action.id),
         },
       });
-      const token = await runs.issue(ana, new Date(expiresAt), place, runId);
+      const token = await runs.issue(ana, new Date(expiresAt), place, turnId);
       return () => gateway.call(token, { name: "linear__save_issue", args: { title: "A" } });
     };
     const first = await worker(Date.now() + 60_000);
@@ -318,14 +318,15 @@ describe.skipIf(adminUrl === undefined)("held writes on Postgres (NIC-1890)", ()
     });
     await second();
     expect(cards).toEqual([cards[0], cards[0]]);
-    // The first worker, if it still runs, can't call tools any more.
-    await expect(first()).resolves.toMatchObject({ error: { code: "token-invalid" } });
 
-    // Once it is decided, a third run sends no card for it.
-    await pool.query("update coworker_pending_actions set state = 'done'");
-    await (
-      await worker(Date.now() + 180_000)
-    )();
+    // Once it is decided or has expired, another run sends no card, and the model hears why.
+    const later = async (change: string) => {
+      await pool.query(`update coworker_pending_actions set ${change}`);
+      const result = await (await worker(Date.now() + 180_000))();
+      return result.ok ? "" : result.error.message;
+    };
+    expect(await later("expires_at = now()")).toContain("nobody approved it in time");
+    expect(await later("state = 'done'")).toContain("has been made");
     expect(cards).toHaveLength(2);
     const { rows } = await pool.query("select id from coworker_pending_actions");
     expect(rows).toHaveLength(1);

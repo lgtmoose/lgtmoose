@@ -394,9 +394,9 @@ describe("runChatTurn", () => {
       job,
       deps({
         runs: {
-          issue: async (principal, expiresAt, place, runId) => {
+          issue: async (principal, expiresAt, place, turnId) => {
             places.push(place);
-            return base.runs.issue(principal, expiresAt, place, runId);
+            return base.runs.issue(principal, expiresAt, place, turnId);
           },
         },
       }),
@@ -405,13 +405,13 @@ describe("runChatTurn", () => {
     expect(places).toEqual([{ channelId: "C1", threadId: "100.0" }]);
   });
 
-  it("gives a turn that runs again the same run id, and another message its own (NIC-2070)", async () => {
+  it("gives a turn that runs again the same turn id, and another message its own (NIC-2070)", async () => {
     const ids: string[] = [];
     const base = deps();
     const runs: TurnDeps["runs"] = {
-      issue: async (principal, expiresAt, place, runId) => {
-        ids.push(runId);
-        return base.runs.issue(principal, expiresAt, place, runId);
+      issue: async (principal, expiresAt, place, turnId) => {
+        ids.push(turnId);
+        return base.runs.issue(principal, expiresAt, place, turnId);
       },
     };
     await runChatTurn(job, deps({ runs }), live());
@@ -452,9 +452,9 @@ describe("runChatTurn", () => {
           },
         }).gate,
         runs: {
-          issue: async (principal, expiresAt, place, runId) => {
+          issue: async (principal, expiresAt, place, turnId) => {
             sent.push({ person: principal.personId, place });
-            return base.runs.issue(principal, expiresAt, place, runId);
+            return base.runs.issue(principal, expiresAt, place, turnId);
           },
         },
       }),

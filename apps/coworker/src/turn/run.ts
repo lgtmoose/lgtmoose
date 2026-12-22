@@ -16,7 +16,7 @@ import type { Reservation, SpendPlace } from "../model/index.js";
 import type { RunJob } from "../queue/index.js";
 import { resolveAudience, type AudienceSource } from "../audience/index.js";
 import type { Admission, RefusalReason } from "../chat/index.js";
-import { runIdFor } from "../gateway/index.js";
+import { turnIdFor } from "../gateway/index.js";
 import { resolvePrincipal, type IdentitySource } from "../identity/index.js";
 import {
   runTurn,
@@ -73,14 +73,14 @@ export interface ThreadReader {
 /** Issues the run token for a turn and writes the gateway's record of it (NIC-1425). */
 export interface RunIssuer {
   /**
-   * `place` is the thread the turn was asked in, kept with the run for its held writes. `runId` is
+   * `place` is the thread the turn was asked in, kept with the run for its held writes. `turnId` is
    * the same each time this turn runs, so a write held before a crash isn't held twice (NIC-2070).
    */
   issue(
     principal: RunToken["principal"],
     expiresAt: Date,
     place: RunPlace,
-    runId: string,
+    turnId: string,
   ): Promise<RunToken>;
 }
 
@@ -357,7 +357,7 @@ async function answer(
       principal,
       new Date(now() + deps.caps.maxMs),
       { channelId: job.channelId, threadId: job.threadId },
-      runIdFor(job.platform, job.workspaceId, job.channelId, job.messageId),
+      turnIdFor(job.platform, job.workspaceId, job.channelId, job.messageId),
     );
     // The tools are listed before the note, so a source that refused the asker's sign-in while
     // listing (a 401) is named in it too (NIC-1881).
