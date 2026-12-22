@@ -284,6 +284,15 @@ export class CoworkerStack extends Stack {
       Port.tcp(443),
       "HTTPS to chat, tools and AWS",
     );
+    // That rule is why a source on another port could never be read here (NIC-2057). Checked in the
+    // stack, not the config: under Docker Compose nothing limits the port.
+    for (const { name, url } of props.config.sources) {
+      if (new URL(url).port !== "") {
+        throw new Error(
+          `coworker.sources: "${name}" must use port 443, the only port the coworker can reach on AWS: ${url}`,
+        );
+      }
+    }
     const databaseSecurityGroup = new SecurityGroup(this, "DatabaseSg", {
       vpc: this.vpc,
       description: "LGTMoose coworker: Postgres",

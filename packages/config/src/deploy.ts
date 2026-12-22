@@ -1013,16 +1013,6 @@ export const deployConfigSchema = z
       });
     }
     checkReconcileLookback(config, ctx);
-    // The coworker's security group lets it out only on port 443 (NIC-2057). Under Docker Compose,
-    // which parses the `coworker` section alone, nothing limits the port.
-    config.coworker.sources.forEach((source, index) => {
-      if (new URL(source.url).port === "") return;
-      ctx.addIssue({
-        code: "custom",
-        path: ["coworker", "sources", index, "url"],
-        message: "use port 443: on AWS the coworker can't reach another",
-      });
-    });
     const seen = new Set<string>();
     config.providers.forEach((provider, index) => {
       if (seen.has(provider.id)) {

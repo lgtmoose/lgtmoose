@@ -47,6 +47,15 @@ describe("the coworker stack", () => {
     expect(parseDeployConfig(EXAMPLE_CONFIG).coworker).toMatchObject({ enabled: false });
   });
 
+  it("refuses a source on a port the worker's security group doesn't open (NIC-2057)", () => {
+    const withUrl = (url: string) => () =>
+      build({ enabled: true, model: MODEL, sources: [{ name: "linear", url }] });
+    expect(withUrl("https://mcp.example.com:8443/mcp")).toThrow(
+      'coworker.sources: "linear" must use port 443',
+    );
+    expect(withUrl("https://mcp.example.com:443/mcp")).not.toThrow();
+  }, 60_000);
+
   it("changes none of the reviewer's stacks when it's on", () => {
     expect([...onTemplates.keys()].sort()).toEqual([...off.keys(), STACK_NAMES.coworker].sort());
     for (const [name, template] of off) {
