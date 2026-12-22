@@ -100,6 +100,7 @@ The chat service now serves the Slack app's manifest. Until the chat secret hold
 1. Open `https://coworker.example.com/slack/manifest`, with your host name. It shows the coworker's manifest with your host's URLs in it.
 2. Follow [The coworker's Slack app](coworker-slack-app.md#create-the-app) from step 3. At its step 5, write the JSON to `secrets/coworker-chat` instead of the AWS secret. The file belongs to uid 10001 now, so write it through `sudo tee`, which keeps its owner and mode: run `sudo -v` first, so sudo doesn't ask for a password while you paste, then `sudo tee secrets/coworker-chat > /dev/null`, paste the JSON, and press Ctrl-D.
 3. Before its step 6, restart both services, so they read it: `docker compose restart chat worker`. Then check the worker's log with `docker compose logs worker`: it applies the database migrations, then says `the worker service is running`.
+4. Go on to the end of those steps. The last one adds people: until an admin runs `/coworker people add @person`, the coworker answers nobody, admins included.
 
 The admin page is at `https://coworker.example.com/admin`, and people connect to custom sources at the links the coworker sends them. Both use the redirect URLs that the manifest already lists.
 

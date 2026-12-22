@@ -32,7 +32,7 @@ const REPLIES: Record<IdentityRefusal, string> = {
   "no-confirmed-email":
     "Sorry, I can't match your account to a person: it has no confirmed email I can read.",
   unmapped:
-    "Sorry, I don't have you on my list of people yet. Ask an admin to add you, then try again.",
+    "Sorry, I don't have you on my list of people yet. Ask an admin to add you with `/coworker people add`, then try again.",
 };
 
 /**

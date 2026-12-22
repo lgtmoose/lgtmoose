@@ -37,7 +37,7 @@ const person = (row: Row): Person => ({
  *
  * Removing a person also deletes their sign-ins to custom sources (`coworker_source_grants`
  * cascades). Not covered here: anything else NIC-1504's leavers delete, and who may call `add`
- * and `remove` (the admin page).
+ * and `remove` (`/coworker people`, for admins, NIC-2056).
  */
 export function createPersonStore(pool: pg.Pool) {
   return {
