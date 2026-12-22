@@ -54,6 +54,7 @@ If the credential is real, revoke or rotate it. Deleting the line isn't enough, 
 - GitHub's newer, longer `ghs_` installation tokens (`ghs_<app id>_<JWT>`).
 - A private key replaced between `BEGIN` and `END` lines that didn't change.
 - A different value a closed finding can't be told apart from, on that pull request: an unquoted value on the same line, or on a similar line added above it, or a new password for the same user and host in a URL.
+- Hits past the first 10 in a run. A later run raises them only if it reads their file again, so after fixing many, ask for one with `@lgtmoose full review`.
 - Text past the first 10,000 characters of a line, and binary files.
 
 It doesn't check whether a credential still works, and it reads the pull request's added lines, not git history. Files the review skips, such as lockfiles and generated code, are scanned too.
