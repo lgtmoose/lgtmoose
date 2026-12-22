@@ -44,8 +44,9 @@ function splitGlobs(list: string): string[] | undefined {
 const MISREAD_GLOB = /[()[\]\\\s"'|;]|\{(?![^}]*(?:,|\.\.))[^}]*\}/;
 
 /**
- * Whether a glob can match a file's path from the root. One whose last part could name a folder
- * (`src/api`) can't be told from a file's name, and would match no file in the folder.
+ * Whether a glob can match a file's path from the root. One whose last part has no wildcard and no
+ * file extension may name a folder (`src/api`, `src/{api,lib}`, `.github`), and would match no file
+ * in it.
  */
 function isUsableGlob(glob: string): boolean {
   const parts = glob.split("/");
@@ -53,7 +54,7 @@ function isUsableGlob(glob: string): boolean {
     glob.length <= MAX_GLOB_LENGTH &&
     !glob.startsWith("/") &&
     !parts.includes("..") &&
-    /[*?{.]/.test(parts.at(-1) ?? "") &&
+    /[*?]|[^.]\./.test(parts.at(-1) ?? "") &&
     !MISREAD_GLOB.test(glob)
   );
 }

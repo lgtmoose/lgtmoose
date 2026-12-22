@@ -56,6 +56,9 @@ describe("frontMatterGlobs", () => {
     ["a |", "globs: src/**|lib/**"],
     ["a folder's name alone", "globs: src/api"],
     ["a file name that could be a folder's", "globs: Makefile"],
+    ["folders in braces", "globs: src/{api,lib}"],
+    ["a dot folder", "globs: .github"],
+    ["extensions with no `*`", "globs: .ts, .tsx"],
     ["folder names the matcher would read as a pattern", "globs: app/(shop)/[id]/**"],
   ])("applies a file everywhere with %s", (_name, front) => {
     expect(globsOf(front)).toBeUndefined();
