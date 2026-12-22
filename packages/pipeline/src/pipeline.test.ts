@@ -1860,8 +1860,8 @@ describe("prepareReview and finishReview with earlier runs", () => {
       if (entry === undefined) throw new Error("nothing raised");
       return { ...entry, finding: { ...entry.finding, evidence: entry.finding.title } };
     }
-    /** The fingerprint it had before a token went in. */
-    const oldPrint = (lines: string[], { finding: { line, title } }: Known) =>
+    /** The fingerprint without an unquoted token in it. */
+    const plainPrint = (lines: string[], { finding: { line, title } }: Known) =>
       fingerprint({
         ruleCategory: "secrets",
         path: PATH,
@@ -1895,30 +1895,26 @@ describe("prepareReview and finishReview with earlier runs", () => {
       const lines = ["MODE=live", `API_TOKEN=${FIRST}`, "PORT=80"];
       const closed = await first(lines);
       const added = ["MODE=live", `OLD_TOKEN=${SECOND}`, "PORT=80", ...lines];
-      for (const print of [closed.fingerprint, oldPrint(lines, closed)]) {
-        const known = { ...at(closed, 5), fingerprint: print };
-        expect(linesOf(await review(added, { closed: [known] }))).toEqual([2]);
-      }
+      expect(linesOf(await review(added, { closed: [at(closed, 5)] }))).toEqual([2]);
     });
 
-    it("keeps matching findings recorded before", async () => {
+    it("raises an outdated one again under its own fingerprint when its line comes back", async () => {
       const lines = ["MODE=live", `API_TOKEN=${FIRST}`, "PORT=80"];
-      const now = await first(lines);
-      const before = { ...now, fingerprint: oldPrint(lines, now) };
-      expect(before.fingerprint).not.toBe(now.fingerprint);
-      const moved = ["", ...lines.map((line) => `  ${line}`)];
+      const entry = await first(lines);
+      const outdated = [gone(entry)];
+      const removed = await review(["MODE=live", "PORT=80"], { outdated });
+      expect(removed.posted).toEqual([]);
+      expect(removed.decision.counts).toMatchObject({ blocking: 1 });
 
-      // Declined, or open: not raised again, whether or not its line was followed.
-      expect(linesOf(await review(lines, { closed: [before] }))).toEqual([]);
-      expect(linesOf(await review(moved, { closed: [gone(before)] }))).toEqual([]);
-      const open = await review(lines, { earlier: [before] });
-      expect(open.posted).toEqual([]);
-      expect(open.reraised).toEqual([before.fingerprint]);
+      // Its line can't be followed: the same fingerprint, which the store reopens, counted once.
+      const back = await review(["", ...lines.map((line) => `  ${line}`)], { outdated });
+      expect(back.posted.map((posted) => posted.fingerprint)).toEqual([entry.fingerprint]);
+      expect(back.decision.counts).toMatchObject({ blocking: 1 });
 
-      // Outdated: reopened under its own fingerprint, and counted once.
-      const again = await review(moved, { outdated: [gone(before)] });
-      expect(again.posted.map((entry) => entry.fingerprint)).toEqual([before.fingerprint]);
-      expect(again.decision.counts).toMatchObject({ blocking: 1 });
+      // Its line is followed: it's open again, so nothing is posted.
+      const followed = await review(lines, { earlier: [entry] });
+      expect(followed.posted).toEqual([]);
+      expect(followed.reraised).toEqual([entry.fingerprint]);
     });
 
     it("leaves the fingerprints of quoted tokens and URL passwords as they were", async () => {
@@ -1930,7 +1926,7 @@ describe("prepareReview and finishReview with earlier runs", () => {
       ]) {
         const lines = ["MODE=live", line, "PORT=80"];
         const [masked, start] = [line.replace(/(:\/\/app:).*@/, "$1@"), await first(lines)];
-        expect(start.fingerprint).toBe(oldPrint(["MODE=live", masked, "PORT=80"], start));
+        expect(start.fingerprint).toBe(plainPrint(["MODE=live", masked, "PORT=80"], start));
       }
     });
 

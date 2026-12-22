@@ -2390,7 +2390,7 @@ export async function finishReview(
   // Duplicates: anything already raised on the PR, or twice in this run.
   const byPath = new Map(prepared.files.map((file) => [file.path, file]));
   const readLines = lineReader(repo, outside.contents);
-  const partsOf = async (finding: Finding, withTokens = false) => {
+  const partsOf = async (finding: Finding, withTokens: boolean) => {
     const file = byPath.get(finding.path);
     const newBlob = file?.newBlob ?? outside.blobs.get(finding.path);
     const read = await readLines(finding.side === "LEFT" ? file?.oldBlob : newBlob);
@@ -2427,25 +2427,11 @@ export async function finishReview(
   // among themselves, at the most specific of them.
   const raisedHere = [...inline, ...body];
   const fromDetector = new Set(secrets);
-  // One recorded before NIC-1995 has a fingerprint without its token. Where its line can't be
-  // followed, that's all there is to match, so a finding that would have had it keeps it: a
-  // declined one doesn't come back, and an outdated one is reopened instead of raised twice.
-  const knownPrints = new Set(known.map((entry) => entry.fingerprint));
-  const unfollowed = new Set([
-    ...[...ours, ...closed].filter((e) => e.followed === false).map((e) => e.fingerprint),
-    ...(options.outdated ?? []).map((entry) => entry.fingerprint),
-    ...(options.shadowRetired ?? []),
-  ]);
-  const raisedParts = async (finding: Finding) => {
-    const before = await partsOf(finding);
-    if (!fromDetector.has(finding)) return before;
-    const parts = await partsOf(finding, true);
-    const recorded = !knownPrints.has(fingerprint(parts)) && unfollowed.has(fingerprint(before));
-    return recorded ? before : parts;
-  };
   const partsByFinding = new Map(
     await Promise.all(
-      raisedHere.map(async (finding) => [finding, await raisedParts(finding)] as const),
+      raisedHere.map(
+        async (finding) => [finding, await partsOf(finding, fromDetector.has(finding))] as const,
+      ),
     ),
   );
   const partsFor = (finding: Finding) => partsByFinding.get(finding) as FingerprintParts;
