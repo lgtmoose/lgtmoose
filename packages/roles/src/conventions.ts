@@ -38,6 +38,9 @@ const DEFAULT_MAX_BYTES = 64 * 1024;
 const DEFAULT_MAX_FILES = 20;
 const DEFAULT_MAX_TOTAL_BYTES = 128 * 1024;
 
+/** Most matches read, copies included, as a multiple of `maxFiles`: 100 by default. */
+const MAX_READS_PER_FILE = 5;
+
 /** Whether a glob stays inside the checkout: relative, with no `..` segment. */
 function isSafeGlob(pattern: string): boolean {
   return (
@@ -73,27 +76,32 @@ function isCopyOfKept(text: string, files: readonly ConventionFile[]): boolean {
 }
 
 /**
- * Sorts matched files, in path order, into kept files, copies and omitted paths. A copy of a
+ * Sorts matched files, in the order given, into kept files, copies and omitted paths. A copy of a
  * kept file goes in `copies` whatever the limits, since its rules reached the reviewer; only a
  * file with rules of its own counts against the file and total-size limits. Copies are checked
  * against the text the reviewer gets, so a copy of a file the total limit cut is left out when
  * the cut removed more than a tenth of its lines. Once the limits are reached, `maxFiles` more
- * matches are checked for copies; the rest are omitted without a check.
+ * matches are checked for copies; the rest are omitted without a check. So is every match after
+ * the first `MAX_READS_PER_FILE * maxFiles`, or a glob whose matches are mostly copies, which
+ * never reach the limits, would have them all read.
  */
 function conventionSorter(maxFiles: number, maxTotalBytes: number) {
   const files: ConventionFile[] = [];
   const omitted: string[] = [];
   const copies: string[] = [];
   let remaining = maxTotalBytes;
+  let read = 0;
   let checkedPastLimits = 0;
   const full = () => files.length >= maxFiles || remaining <= 0;
   return {
     result: (): ConventionFiles => ({ files, omitted, copies }),
     /** Whether the next match is worth reading; if not, pass it to `omit`. */
-    wantsMore: () => !full() || checkedPastLimits < maxFiles,
+    wantsMore: () =>
+      read < maxFiles * MAX_READS_PER_FILE && (!full() || checkedPastLimits < maxFiles),
     omit: (path: string) => void omitted.push(path),
     /** Places one file; `text` is cut to `maxBytes` already, and `truncated` says if it was. */
     add(path: string, text: string, truncated: boolean): void {
+      read++;
       if (full()) checkedPastLimits++;
       if (isCopyOfKept(text, files)) {
         copies.push(path);
@@ -138,11 +146,13 @@ async function readCapped(
 /**
  * Reads the repo's convention files from a checkout. The checkout is PR code, so this is
  * careful about what it opens: globs that leave the checkout are ignored, symlinks are skipped,
- * and so is anything whose real path is outside the checkout. Results are sorted by path.
+ * and so is anything whose real path is outside the checkout. A root `REVIEW.md` comes first,
+ * then the rest by path.
  *
  * Every file goes into every reviewer prompt, so the number of files and the total size are
  * capped as well as each file's size; a broad glob can't fill the model's context. Paths past
- * the limits are listed in `omitted`, and copies of a file already read in `copies`.
+ * the limits are listed in `omitted`, and copies of a file already read in `copies`. At most
+ * five times `maxFiles` matches are read, copies included.
  */
 export async function readConventionFiles(
   checkoutDir: string,
@@ -160,7 +170,7 @@ export async function readConventionFiles(
   }
 
   const sorter = conventionSorter(maxFiles, maxTotalBytes);
-  for (const path of [...paths].sort()) {
+  for (const path of [...paths].sort(byReadOrder)) {
     const full = join(root, path);
     const stat = await lstat(full);
     if (!stat.isFile()) continue;
@@ -184,11 +194,22 @@ export function byCodeUnit(a: string, b: string): number {
   return Number(a > b) - Number(a < b);
 }
 
+/** The convention file written for reviews alone. */
+const REVIEW_FILE = "REVIEW.md";
+
+/**
+ * The order convention files are read in: a root `REVIEW.md`, then the rest by path. The limits
+ * drop the last files first, and by path alone `REVIEW.md` would be last of the defaults.
+ */
+function byReadOrder(a: string, b: string): number {
+  return Number(b === REVIEW_FILE) - Number(a === REVIEW_FILE) || byCodeUnit(a, b);
+}
+
 /**
  * Reads the repo's convention files as they are at a commit, such as the PR's base, from git
  * rather than a checkout: the PR can't change the rules it's reviewed against. Only regular
- * files count (symlinks and submodules in the tree are ignored), with the same globs, limits
- * and `omitted` and `copies` lists as `readConventionFiles`. Results are sorted by path.
+ * files count (symlinks and submodules in the tree are ignored), with the same globs, limits,
+ * order, and `omitted` and `copies` lists as `readConventionFiles`.
  */
 export async function readConventionFilesAt(
   repo: Pick<Repo, "git" | "readBlobs">,
@@ -209,8 +230,7 @@ export async function readConventionFilesAt(
     if (blob === undefined || path === undefined) continue;
     if (patterns.some((pattern) => matchesGlob(path, pattern))) matches.push({ path, blob });
   }
-  // Code-unit order, as readConventionFiles sorts, so it doesn't depend on the locale.
-  matches.sort((a, b) => byCodeUnit(a.path, b.path));
+  matches.sort((a, b) => byReadOrder(a.path, b.path));
 
   const sorter = conventionSorter(maxFiles, maxTotalBytes);
   // Matches are read in batches of `maxFiles`, to tell copies from files past the limits, until

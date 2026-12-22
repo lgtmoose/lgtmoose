@@ -55,6 +55,7 @@ const namedCheckSchema = z
 export const DEFAULT_CONVENTIONS = [
   "CLAUDE.md",
   "AGENTS.md",
+  "REVIEW.md",
   ".github/copilot-instructions.md",
   ".cursor/rules/*.mdc",
 ] as const;
@@ -99,7 +100,9 @@ export const repoConfigSchema = z
     conventions: z
       .array(glob)
       .default([...DEFAULT_CONVENTIONS])
-      .describe("Files of team conventions the reviewer reads, as globs."),
+      .describe(
+        "Files of team conventions the reviewer reads, as globs. A REVIEW.md at the root is read first, so the limits on convention files cut other files before it.",
+      ),
     /** Risk tiers, most important first. Keys are tier numbers 1–7; tests always go last. */
     tiers: z
       .record(z.string().regex(/^[1-7]$/, "tier keys are numbers 1 to 7"), z.array(glob))

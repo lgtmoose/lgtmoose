@@ -154,6 +154,45 @@ describe("readConventionFilesAt", () => {
     expect(read).not.toContain(cBlob);
   });
 
+  it("reads a root REVIEW.md first, so the limits cut other files before it", async () => {
+    const sha = await commit({
+      "AGENTS.md": "Agent rules.",
+      "CLAUDE.md": "Claude rules.",
+      "REVIEW.md": "Review rules.",
+      "docs/REVIEW.md": "Not read by default.",
+    });
+    expect(await readConventionFilesAt(repo, sha, { maxFiles: 2 })).toEqual({
+      files: [
+        { path: "REVIEW.md", text: "Review rules." },
+        { path: "AGENTS.md", text: "Agent rules." },
+      ],
+      omitted: ["CLAUDE.md"],
+      copies: [],
+    });
+  });
+
+  it("stops reading when most matches are copies, and lists the rest as left out", async () => {
+    const files: Record<string, string> = {};
+    // The text differs in blank lines, so each copy is a blob of its own.
+    for (let i = 10; i < 22; i++) files[`p${i}/CLAUDE.md`] = `Same rules.${"\n".repeat(i)}`;
+    files["p22/CLAUDE.md"] = "Other rules.";
+    const sha = await commit(files);
+    let read = 0;
+    const spy = {
+      ...repo,
+      readBlobs: (shas: Iterable<string>) => {
+        const batch = [...shas];
+        read += batch.length;
+        return repo.readBlobs(batch);
+      },
+    };
+    const result = await readConventionFilesAt(spy, sha, { globs: ["**/CLAUDE.md"], maxFiles: 2 });
+    expect(read).toBe(10);
+    expect(result.files.map((file) => file.path)).toEqual(["p10/CLAUDE.md"]);
+    expect(result.copies).toHaveLength(9);
+    expect(result.omitted).toEqual(["p20/CLAUDE.md", "p21/CLAUDE.md", "p22/CLAUDE.md"]);
+  });
+
   it("ignores symlinks in the tree", async () => {
     await writeFile(join(dir, "real.md"), "real");
     await symlink("real.md", join(dir, "AGENTS.md"));
