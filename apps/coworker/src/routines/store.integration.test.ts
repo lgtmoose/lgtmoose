@@ -10,6 +10,8 @@ import {
   CREATOR_REFUSED_REASON,
   MAX_ROUTINES,
   NO_MORE_RUNS_REASON,
+  pruneRoutineRequests,
+  REQUEST_BODY_RETENTION_MS,
   type NewRoutine,
 } from "./store.js";
 
@@ -174,7 +176,7 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
     expect(await store.webhook(-1)).toBeUndefined();
     expect(await store.setWebhook("slack", "T-other", id, first)).toBe(false);
     expect(await store.setWebhook("slack", workspaceId, id, first)).toBe(true);
-    expect(await store.webhook(id)).toEqual(first);
+    expect(await store.webhook(id)).toEqual({ sealed: first, readsBody: false });
     expect(await store.get("slack", workspaceId, id)).toMatchObject({ webhook: true });
 
     const take = (signed: number, now: number, since: number, sealed = first, start = true) =>
@@ -210,6 +212,79 @@ describe.skipIf(adminUrl === undefined)("the routine store on Postgres (NIC-1943
     expect(await store.setWebhook("slack", workspaceId, id, undefined)).toBe(true);
     expect(await store.webhook(id)).toBeUndefined();
     expect(await store.get("slack", workspaceId, id)).toMatchObject({ webhook: false });
+  });
+
+  it("keeps a webhook request's body for the one run it started, for a day (NIC-1980)", async () => {
+    const store = createRoutineStore(pool);
+    const workspaceId = "T-body";
+    const nextRunAt = new Date("2019-04-03T09:00:00.000Z");
+    const added = await store.add({ ...routine, workspaceId, nextRunAt });
+    if (!added.ok) throw new Error("not added");
+    const { id } = added;
+    const at = (seconds: number) => new Date(Date.UTC(2019, 3, 2, 9, 0, seconds));
+    const sealed = Buffer.from("sealed");
+    const take = (second: number, body: string, start = true) =>
+      store.takeWebhook(id, sealed, {
+        signedAt: at(second),
+        now: at(second),
+        since: at(second - 1),
+        start,
+        body,
+      });
+    const kept = async () => {
+      const { rows } = await pool.query<{ body: string }>(
+        "select body from coworker_routine_requests where routine_id = $1 order by id",
+        [id],
+      );
+      return rows.map((row) => row.body);
+    };
+    // Off by default: the body isn't kept, whatever the caller passes.
+    await store.setWebhook("slack", workspaceId, id, sealed);
+    expect(await take(1, "not wanted")).toBe(true);
+    expect(await kept()).toEqual([]);
+
+    await store.setWebhook("slack", workspaceId, id, sealed, true);
+    expect(await store.webhook(id)).toEqual({ sealed, readsBody: true });
+    expect(await store.get("slack", workspaceId, id)).toMatchObject({ webhookReadsBody: true });
+    // A request that starts nothing keeps nothing.
+    expect(await take(2, "while paused", false)).toBe(false);
+    expect(await take(10, "first")).toBe(true);
+    expect(await kept()).toEqual(["first"]);
+
+    // The claim takes it with the run it made due, and no later run gets it, though this one hasn't
+    // started.
+    const claim = async (second: number) => {
+      const due = await store.claimDue(at(second), 10, () => nextRunAt);
+      expect(due.map((row) => row.id)).toEqual([id]);
+      return due[0]?.requestId;
+    };
+    const first = await claim(11);
+    if (first === undefined) throw new Error("no request claimed");
+    expect(await store.requestBody(id, "run-1")).toBeUndefined();
+    await store.assignRequest(first, "run-1");
+    expect(await store.requestBody(id, "run-1")).toBe("first");
+    expect(await store.requestBody(-1, "run-1")).toBeUndefined();
+
+    // One stamped later than the pass's own time still goes with the run it was taken for, and of
+    // two for one run the later is read.
+    expect(await take(40, "second")).toBe(true);
+    expect(await take(41, "third")).toBe(true);
+    const third = await claim(40);
+    if (third === undefined) throw new Error("no request claimed");
+    await store.assignRequest(third, "run-2");
+    expect(await store.requestBody(id, "run-2")).toBe("third");
+    // A scheduled run after it has none.
+    const scheduled = await store.claimDue(new Date(nextRunAt.getTime() + 1), 10, () => nextRunAt);
+    expect(scheduled.find((row) => row.id === id)).toMatchObject({ requestId: undefined });
+
+    const day = REQUEST_BODY_RETENTION_MS;
+    expect(await pruneRoutineRequests(pool, { now: new Date(at(40).getTime() + day) })).toBe(1);
+    expect(await kept()).toEqual(["second", "third"]);
+    // Turning it off ends the reading at once, and deleting the routine deletes the rows.
+    await store.setWebhook("slack", workspaceId, id, sealed);
+    expect(await store.requestBody(id, "run-2")).toBeUndefined();
+    await store.remove("slack", workspaceId, id);
+    expect(await kept()).toEqual([]);
   });
 
   it("holds at most MAX_ROUTINES routines in a workspace", async () => {

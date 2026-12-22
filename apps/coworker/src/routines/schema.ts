@@ -1,4 +1,4 @@
-import { bigint, customType, index, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { bigint, boolean, customType, index, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
 
@@ -33,6 +33,8 @@ export const routines = pgTable(
     cappedPeriod: text(),
     /** The webhook's secret, sealed with the grant key (NIC-1973), or null with no webhook. */
     webhookSecret: bytea(),
+    /** Whether a run its webhook starts reads that request's body (NIC-1980). */
+    webhookReadsBody: boolean().default(false).notNull(),
     /** The timestamp of the last webhook request accepted: one no later counts as sent again. */
     webhookSignedAt: timestamp({ withTimezone: true }),
     /** When the webhook last started the routine. */
@@ -40,4 +42,26 @@ export const routines = pgTable(
     createdAt: timestamp({ withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [index().on(table.nextRunAt), index().on(table.workspaceId)],
+);
+
+/**
+ * The bodies of webhook requests that started a routine whose admin lets it read them (NIC-1980).
+ * Text from outside: only the run it started reads it, as untrusted data. The daily prune deletes a
+ * row a day after it arrived, and deleting the routine deletes its rows.
+ */
+export const routineRequests = pgTable(
+  "coworker_routine_requests",
+  {
+    id: bigint({ mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    routineId: bigint({ mode: "number" })
+      .notNull()
+      .references(() => routines.id, { onDelete: "cascade" }),
+    body: text().notNull(),
+    receivedAt: timestamp({ withTimezone: true }).notNull(),
+    /** Whether the scheduler claimed a run with it: no later run gets it, even if that one fails. */
+    claimed: boolean().default(false).notNull(),
+    /** The header of the run that reads it, or null until the scheduler posts that header. */
+    messageId: text(),
+  },
+  (table) => [index().on(table.routineId)],
 );

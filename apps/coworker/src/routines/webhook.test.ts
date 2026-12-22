@@ -5,6 +5,7 @@ import { grantKeyFrom } from "../grants/index.js";
 import {
   createRoutineWebhooks,
   handleRoutineWebhook,
+  MAX_WEBHOOK_BODY_CHARS,
   routineOfWebhookPath,
   routineWebhookPath,
   WEBHOOK_WINDOW_MS,
@@ -23,6 +24,7 @@ function setup() {
       id,
       {
         sealed: undefined as Buffer | undefined,
+        readsBody: false,
         signedAt: 0,
         startedAt: undefined as number | undefined,
         paused: false,
@@ -31,14 +33,24 @@ function setup() {
   );
   const state = { now: start, killed: false, started: [] as number[], seen: [] as unknown[] };
   const store = {
-    async setWebhook(_platform: string, workspaceId: string, id: number, sealed?: Buffer) {
+    async setWebhook(
+      _platform: string,
+      workspaceId: string,
+      id: number,
+      sealed?: Buffer,
+      readsBody = false,
+    ) {
       const row = workspaceId === "T1" ? rows.get(id) : undefined;
       if (row === undefined) return false;
       row.sealed = sealed;
+      row.readsBody = readsBody;
       row.signedAt = 0;
       return true;
     },
-    webhook: async (id: number) => rows.get(id)?.sealed,
+    async webhook(id: number) {
+      const row = rows.get(id);
+      return row?.sealed && { sealed: row.sealed, readsBody: row.readsBody };
+    },
     async takeWebhook(...args: Parameters<RoutineWebhookDeps["store"]["takeWebhook"]>) {
       state.seen.push(args);
       const [id, , { signedAt, now, since, start: starts }] = args;
@@ -73,9 +85,9 @@ const later = (ms: number) => new Date(start.getTime() + ms);
 afterEach(() => vi.restoreAllMocks());
 
 describe("routine webhooks (NIC-1973)", () => {
-  async function turnedOn() {
+  async function turnedOn(readsBody = false) {
     const all = setup();
-    const made = await all.webhooks.turnOn("slack", "T1", 1);
+    const made = await all.webhooks.turnOn("slack", "T1", 1, readsBody);
     if (made === undefined) throw new Error("no webhook made");
     return { ...all, ...made };
   }
@@ -122,7 +134,7 @@ describe("routine webhooks (NIC-1973)", () => {
 
   it("refuses a wrong, missing or late signature, another routine's secret and a routine with no webhook alike", async () => {
     const { state, deps, webhooks, secret } = await turnedOn();
-    const other = await webhooks.turnOn("slack", "T1", 2);
+    const other = await webhooks.turnOn("slack", "T1", 2, false);
     const good = signed(secret, start);
     const refused = { status: 401, body: "" };
     for (const request of [
@@ -180,7 +192,7 @@ describe("routine webhooks (NIC-1973)", () => {
     const second = rows.get(2);
     if (second !== undefined) second.sealed = sealed;
     expect((await handleRoutineWebhook(2, signed(secret, start), deps)).status).toBe(401);
-    const next = await webhooks.turnOn("slack", "T1", 1);
+    const next = await webhooks.turnOn("slack", "T1", 1, false);
     expect(next?.secret).not.toBe(secret);
     expect((await handleRoutineWebhook(1, signed(secret, start), deps)).status).toBe(401);
     await handleRoutineWebhook(1, signed(next?.secret ?? "", start), deps);
@@ -189,7 +201,7 @@ describe("routine webhooks (NIC-1973)", () => {
 
   it("makes no webhook for another workspace's routine", async () => {
     const { rows, webhooks } = setup();
-    expect(await webhooks.turnOn("slack", "T-other", 1)).toBeUndefined();
+    expect(await webhooks.turnOn("slack", "T-other", 1, false)).toBeUndefined();
     expect(await webhooks.turnOff("slack", "T-other", 1)).toBe(false);
     expect(rows.get(1)?.sealed).toBeUndefined();
   });
@@ -199,5 +211,33 @@ describe("routine webhooks (NIC-1973)", () => {
     for (const path of ["/routines/x/webhook", "/routines//webhook", "/routines/1/webhook/"]) {
       expect(routineOfWebhookPath(path)).toBeUndefined();
     }
+  });
+
+  it("keeps the body for the run only when an admin turned that on, and never logs it (NIC-1980)", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { state, deps, secret } = await turnedOn(true);
+    const kept = () => (state.seen.at(-1) as [number, Buffer, { body?: string }])[2].body;
+    await handleRoutineWebhook(1, signed(secret, start), deps);
+    expect(kept()).toBe(BODY);
+    // Postgres can't store a NUL character, so it is replaced.
+    await handleRoutineWebhook(1, signed(secret, later(1000), "a\0b"), deps);
+    expect(kept()).toBe("a\uFFFDb");
+    await handleRoutineWebhook(1, signed(secret, later(2000), ""), deps);
+    expect(kept()).toBeUndefined();
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private payload");
+  });
+
+  it("refuses a signed body over the limit without recording it, only when it would be read (NIC-1980)", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const long = "x".repeat(MAX_WEBHOOK_BODY_CHARS + 1);
+    const reads = await turnedOn(true);
+    const post = (all: typeof reads, secret: string, body: string) =>
+      handleRoutineWebhook(1, signed(secret, start, body), all.deps);
+    expect(await post(reads, "wrong", long)).toMatchObject({ status: 401 });
+    expect(await post(reads, reads.secret, long)).toMatchObject({ status: 413 });
+    expect(reads.state.seen).toEqual([]);
+    expect(await post(reads, reads.secret, long.slice(1))).toMatchObject({ status: 202 });
+    const ignores = await turnedOn();
+    expect(await post(ignores, ignores.secret, long)).toMatchObject({ status: 202 });
   });
 });

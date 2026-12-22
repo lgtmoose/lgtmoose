@@ -18,7 +18,7 @@ export const RUN_BUDGET_MS = 40_000;
 export const MAX_RETRY_WAIT_MS = 5_000;
 
 export interface SchedulerDeps {
-  readonly store: Pick<RoutineStore, "claimDue" | "pause" | "toldCapped">;
+  readonly store: Pick<RoutineStore, "claimDue" | "pause" | "toldCapped" | "assignRequest">;
   /** The routine's spend this month, and the month (`readRoutineSpend`, NIC-1978). */
   readonly spend: (
     routineId: number,
@@ -221,6 +221,10 @@ async function startOne(
     return "capped";
   }
   const header = await postHeader(deps, routine.channelId, routineHeaderText(routine));
+  // Before the job is queued, so the run finds the request's body (NIC-1980).
+  if (routine.requestId !== undefined) {
+    await deps.store.assignRequest(routine.requestId, header);
+  }
   const job: TurnJob = {
     version: 1,
     kind: "routine",

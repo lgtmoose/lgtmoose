@@ -6,7 +6,7 @@ import { createPruneHandler, PRUNE_QUERY_TIMEOUT_MS, type PruneDeps } from "./pr
 
 const now = new Date("2027-01-04T09:00:00.000Z");
 
-function deps(config: unknown, deleted: number[] = [3, 7, 4, 9, 2, 5, 6]) {
+function deps(config: unknown, deleted: number[] = [3, 7, 4, 9, 2, 5, 6, 8]) {
   const statements: { sql: string; before: Date }[] = [];
   let ended = false;
   let poolConfig: pg.PoolConfig | undefined;
@@ -51,6 +51,7 @@ describe("createPruneHandler", () => {
       spendAskers: 2,
       pendingActions: 5,
       writeTombstones: 6,
+      routineRequests: 8,
     });
     expect(statements.map((s) => s.sql)).toEqual([
       "delete from coworker_runs",
@@ -60,6 +61,7 @@ describe("createPruneHandler", () => {
       "update coworker_spend set",
       "delete from coworker_pending_actions",
       "delete from coworker_write_tombstones",
+      "delete from coworker_routine_requests",
     ]);
     expect(statements[2]?.before).toEqual(new Date("2026-12-28T09:00:00.000Z"));
     expect(statements[3]?.before).toEqual(new Date("2027-01-02T09:00:00.000Z"));
@@ -71,6 +73,8 @@ describe("createPruneHandler", () => {
     expect(statements[5]?.before).toEqual(new Date("2026-12-05T09:00:00.000Z"));
     // And so do the tombstones forget left of them (NIC-1902).
     expect(statements[6]?.before).toEqual(new Date("2026-12-05T09:00:00.000Z"));
+    // Webhook request bodies go a day after they arrived (NIC-1980).
+    expect(statements[7]?.before).toEqual(new Date("2027-01-03T09:00:00.000Z"));
     expect(ended()).toBe(true);
     log.mockRestore();
   });

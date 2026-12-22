@@ -67,6 +67,7 @@ import {
   createRoutineStore,
   createRoutineThreadReader,
   CREATOR_REFUSED_REASON,
+  routineRequest,
   routineThreadStart,
   type RoutineStore,
 } from "../routines/index.js";
@@ -328,6 +329,8 @@ export function composeWorker(
         threadStart: routineThreadStart(routineStore),
       }),
     ),
+    // The webhook request that started a routine's run, when its admin lets it read them (NIC-1980).
+    attached: routineRequest(routineStore),
     poster,
     runs,
     gateway,

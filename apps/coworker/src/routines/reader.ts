@@ -1,5 +1,5 @@
 import type { ThreadReader } from "../turn/index.js";
-import type { TurnJob } from "../contracts/index.js";
+import type { LabelledField, TurnJob } from "../contracts/index.js";
 import { routineIdOfHeader } from "./scheduler.js";
 import type { RoutineStore } from "./store.js";
 
@@ -28,6 +28,31 @@ export function createRoutineThreadReader(store: RoutineStore, chat: ThreadReade
       }
       return [{ role: "user", content: `<@${routine.createdBy}>: ${routine.prompt}` }];
     },
+  };
+}
+
+/**
+ * What a routine's run reads besides its prompt (NIC-1980): the body of the webhook request that
+ * started it, when its admin turned that on. Whoever can call the webhook wrote it, so it is
+ * untrusted: the model is told it is data, and the reply keeps no live link. The admin chose the
+ * channel its answers go to, so the workspace's staff may read it, but not a guest: with one in the
+ * channel the answer goes to the routine's creator by DM.
+ */
+export function routineRequest(store: Pick<RoutineStore, "requestBody">) {
+  return async (job: Exclude<TurnJob, { kind: "stop" }>): Promise<LabelledField | undefined> => {
+    if (job.kind !== "routine") return undefined;
+    const body = await store.requestBody(Number(job.routineId), job.messageId);
+    if (body === undefined) return undefined;
+    const { platform, workspaceId } = job;
+    return {
+      path: "/webhook/body",
+      value: body,
+      label: {
+        source: "webhook",
+        readers: { kind: "workspace", workspace: { platform, workspaceId } },
+        trusted: false,
+      },
+    };
   };
 }
 

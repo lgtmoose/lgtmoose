@@ -13,6 +13,9 @@ const WEBHOOK_PATH = /^\/routines\/(\d{1,15})\/webhook$/;
  */
 export const WEBHOOK_WINDOW_MS = 5 * 60_000;
 
+/** The longest request body a routine that reads them takes, in UTF-16 units (NIC-1980). */
+export const MAX_WEBHOOK_BODY_CHARS = 10_000;
+
 /** The path a routine's webhook is served at. */
 export function routineWebhookPath(id: number): string {
   return `/routines/${String(id)}/webhook`;
@@ -33,12 +36,14 @@ function binding(id: number): string {
 export interface RoutineWebhooks {
   /**
    * Gives the workspace's routine a new secret, replacing any it had, and returns the webhook's URL
-   * and the secret. Undefined when the workspace has no routine by that number.
+   * and the secret. With `readsBody`, a run it starts reads that request's body (NIC-1980).
+   * Undefined when the workspace has no routine by that number.
    */
   turnOn(
     platform: NewRoutine["platform"],
     workspaceId: string,
     id: number,
+    readsBody: boolean,
   ): Promise<{ readonly url: string; readonly secret: string } | undefined>;
   /** Deletes the routine's secret. False when the workspace has no routine by that number. */
   turnOff(platform: NewRoutine["platform"], workspaceId: string, id: number): Promise<boolean>;
@@ -51,10 +56,10 @@ export function createRoutineWebhooks(
   origin: string,
 ): RoutineWebhooks {
   return {
-    async turnOn(platform, workspaceId, id) {
+    async turnOn(platform, workspaceId, id, readsBody) {
       const secret = randomBytes(32).toString("base64url");
       const sealed = sealValue(await grantKey(), binding(id), secret);
-      const stored = await store.setWebhook(platform, workspaceId, id, sealed);
+      const stored = await store.setWebhook(platform, workspaceId, id, sealed, readsBody);
       return stored ? { url: `${origin}${routineWebhookPath(id)}`, secret } : undefined;
     },
     turnOff: (platform, workspaceId, id) => store.setWebhook(platform, workspaceId, id, undefined),
@@ -70,8 +75,10 @@ export interface RoutineWebhookDeps {
 }
 
 /**
- * One request to a routine's webhook (NIC-1973). The body is read only to check the signature: it is
- * never stored, logged or shown to the model, so a request says when to run and nothing else.
+ * One request to a routine's webhook (NIC-1973). The body is read only to check the signature, and is
+ * never logged. It is stored, for the run it starts to read as untrusted data, only when an admin
+ * turned that on for the routine (NIC-1980). A longer one than `MAX_WEBHOOK_BODY_CHARS` then gets a
+ * 413 and isn't recorded.
  *
  * The signature is Slack's scheme with the routine's own secret: `v0=` and the hex HMAC-SHA256 of
  * `v0:<timestamp>:<body>`. A request with a wrong or missing signature, one signed more than five
@@ -92,18 +99,28 @@ export async function handleRoutineWebhook(
   deps: RoutineWebhookDeps,
 ): Promise<{ readonly status: number; readonly body: string }> {
   const refused = { status: 401, body: "" };
-  const sealed = await deps.store.webhook(id);
-  if (sealed === undefined) return refused;
+  const webhook = await deps.store.webhook(id);
+  if (webhook === undefined) return refused;
+  const { sealed, readsBody } = webhook;
   const secret = openValue(await deps.grantKey(), binding(id), sealed);
   if (typeof secret !== "string" || secret === "") return refused;
   const now = deps.now();
   if (!verifySlackRequest(request, secret, now).ok) return refused;
+  if (readsBody && request.rawBody.length > MAX_WEBHOOK_BODY_CHARS) {
+    return {
+      status: 413,
+      body: `the body is over ${String(MAX_WEBHOOK_BODY_CHARS)} characters`,
+    };
+  }
   // A request that arrives while paused is recorded too, so it can't be sent again after a resume.
   const started = await deps.store.takeWebhook(id, sealed, {
     signedAt: new Date(Number(request.timestamp) * 1000),
     now,
     since: new Date(now.getTime() - WEBHOOK_WINDOW_MS),
     start: !(await deps.paused()),
+    // Postgres text can't hold a NUL character.
+    ...(readsBody &&
+      request.rawBody !== "" && { body: request.rawBody.replaceAll("\0", "\uFFFD") }),
   });
   if (!started) return { status: 202, body: "not started" };
   console.log("coworker: a webhook started a routine", { routine: id });

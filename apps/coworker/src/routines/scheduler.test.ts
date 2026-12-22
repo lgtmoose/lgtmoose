@@ -73,6 +73,9 @@ function deps(
       toldCapped: async (id, period) => {
         log.push(`told ${String(id)} ${period}`);
       },
+      assignRequest: async (requestId, messageId) => {
+        log.push(`assign ${String(requestId)} ${messageId}`);
+      },
     },
     spend: async (routineId) => ({
       period: "2027-01",
@@ -310,5 +313,16 @@ describe("routineIdOfHeader (NIC-1960)", () => {
     expect(routineIdOfHeader(routineHeaderText(due(42)))).toBe(42);
     expect(routineIdOfHeader("Routine 42: hello")).toBeUndefined();
     expect(routineIdOfHeader("say *Routine 42*: hello")).toBeUndefined();
+  });
+});
+
+describe("a run that reads its webhook request's body (NIC-1980)", () => {
+  it("is given the request between the header and the queue", async () => {
+    const { deps: value, log, jobs } = deps([{ ...due(1), requestId: 12 }, due(2)]);
+    await startDueRoutines(value);
+    const assigned = log.filter((line) => line.startsWith("assign"));
+    expect(assigned).toEqual([`assign 12 ${jobs[0]?.job.messageId ?? ""}`]);
+    // The queue still carries ids only.
+    expect(Object.keys(jobs[0]?.job ?? {}).sort()).toEqual(Object.keys(jobs[1]?.job ?? {}).sort());
   });
 });

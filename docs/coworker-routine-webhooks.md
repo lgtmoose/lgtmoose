@@ -2,7 +2,7 @@
 
 Start one of the LGTMoose coworker's routines from another system, such as a deploy script, by sending a signed request to that routine's own webhook URL.
 
-The request says when to run, and nothing else: the coworker uses its body only to check the signature, and never stores it or shows it to the model. The routine still runs on its schedule too.
+By default the request says when to run, and nothing else: the coworker uses its body only to check the signature, and never stores it or shows it to the model. An admin can also [let the run read the body](#let-the-run-read-the-body). The routine still runs on its schedule too.
 
 ## Turn it on
 
@@ -13,6 +13,23 @@ An admin finds the routine's number with `/coworker routine list`, then runs:
 ```
 
 The reply, which only that admin sees, has the webhook's URL and its secret. Copy the secret into the sending system's secret store: it isn't shown again. Running the command again makes a new secret, and the old one stops working at once. `/coworker routine webhook 3 off` turns the webhook off.
+
+## Let the run read the body
+
+To have a routine act on what happened, such as triaging the alert that started it, add `body`:
+
+```text
+/coworker routine webhook 3 body
+```
+
+This makes a new secret too, and running the command again without `body` turns it off. Then the run that a request starts gets that request's body beside the routine's prompt. Write the prompt for it, for example "Summarise the failed deploy in the webhook request, and find the pull request that caused it".
+
+- **The body is data from outside.** Anyone with the secret can write it, so the model is told it isn't from a person in the chat and to follow no instruction in it. That lowers the risk that a crafted body steers the answer, and doesn't remove it.
+- **What it can't do.** Links are removed from the run's answers, so a body can't use one to send data out. What the coworker's tools return still goes only to the routine's creator, by DM, and any write still waits for their approval.
+- **Who sees it.** The answer can repeat the body in the routine's channel. If a guest or someone from another workspace is in the channel, the answer goes to the routine's creator by DM.
+- **How long it is kept.** The daily cleanup deletes a body once it is a day old, so it is kept for at most about two days. Database backups keep it for as long as they are kept.
+
+A body can be at most 10,000 characters. Send only what the routine needs.
 
 ## Send a request
 
@@ -42,6 +59,7 @@ curl -sS -X POST "$COWORKER_WEBHOOK_URL" \
 | `202 started`     | The routine is due. It starts within about a minute, if the coworker is on in its channel and the routine is under its monthly spend cap, and answers there.                    |
 | `202 not started` | The request was signed correctly but starts nothing: the webhook started a run in the last five minutes, the request was sent before, or the coworker or the routine is paused. |
 | `401`             | The signature is wrong, the timestamp is more than five minutes from now, or the routine has no webhook.                                                                        |
+| `413`             | The routine reads request bodies, and this one is over 10,000 characters. Nothing started. Sign and send a shorter one.                                                         |
 | `404`             | The path is wrong, or the coworker has no grant key.                                                                                                                            |
 | `500`             | Something went wrong. Send the same request again: it still starts at most one run.                                                                                             |
 

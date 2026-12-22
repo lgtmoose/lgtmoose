@@ -192,15 +192,19 @@ describe("routine commands (NIC-1943)", () => {
     const on = await say("webhook 1");
     expect(on).toContain("`https://chat.example.com/routines/1/webhook`");
     expect(on).toContain("`the-secret`");
+    expect(on).toContain("I don't read it");
     expect(await say("webhook 1 OFF")).toContain("no webhook now");
     expect(await say("webhook 2")).toContain("nothing changed");
     expect(await say("webhook 2 off")).toContain("nothing changed");
     expect(asked).toEqual([
-      ["on", "slack", "T1", 1],
+      ["on", "slack", "T1", 1, false],
       ["off", "slack", "T1", 1],
-      ["on", "slack", "T1", 2],
+      ["on", "slack", "T1", 2, false],
       ["off", "slack", "T1", 2],
     ]);
+    // With `body`, its runs read the request (NIC-1980).
+    expect(await say("webhook 1 Body")).toContain("as data from outside");
+    expect(asked.at(-1)).toEqual(["on", "slack", "T1", 1, true]);
     for (const text of ["webhook", "webhook x", "webhook 1 on", "webhook 1 off now"]) {
       expect(await say(text)).toBe(ROUTINE_USAGE_TEXT);
     }
@@ -214,6 +218,8 @@ describe("routine commands (NIC-1943)", () => {
     expect(await say("list")).not.toContain("webhook on");
     rows[0] = { ...rows[0]!, webhook: true };
     expect(await say("list")).toContain(", webhook on; $0.00 of $25.00 spent this month.");
+    rows[0] = { ...rows[0], webhookReadsBody: true };
+    expect(await say("list")).toContain(", webhook on, reads the body; $0.00");
   });
 
   it("reads back the `&`, `<` and `>` Slack escapes, and escapes them again when listing", () => {
