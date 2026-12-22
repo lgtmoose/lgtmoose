@@ -62,7 +62,7 @@ export interface PlanLimits {
  *   A stop for any other turn is stale and dropped: it can't stop a newer turn. Only the person
  *   who asked may stop a turn, and only a routine's creator its run: a stop from another account
  *   is dropped and changes nothing (NIC-1942).
- * - Only the newest turn in a thread that no stop names, by `receivedAt`, can start. As the turn job contract says,
+ * - Only the newest turn in a thread that no stop names, by when its message was written, can start. As the turn job contract says,
  *   a newer message stops an older turn: older queued turns are dropped, and an older running
  *   turn is interrupted. A queued turn older than the running one is dropped and never starts.
  * - A turn that would start in a workspace at its cap waits. Replacing a thread's running turn
@@ -165,7 +165,15 @@ export function plan(
   return steps;
 }
 
+/**
+ * Whether `a`'s message was written after `b`'s. A Slack message's id is the time it was written, so
+ * one delivered late still counts as older (NIC-2066). Otherwise, by when each was received.
+ */
 function newer(a: TurnJob, b: TurnJob): boolean {
+  if (a.platform === "slack") {
+    const [atA, atB] = [Number(a.messageId), Number(b.messageId)];
+    if (Number.isFinite(atA) && Number.isFinite(atB) && atA !== atB) return atA > atB;
+  }
   return Date.parse(a.receivedAt) > Date.parse(b.receivedAt);
 }
 
