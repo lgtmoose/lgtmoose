@@ -21,7 +21,7 @@ function bootstrapTone(status: string): "neutral" | "accent" | "warning" {
 }
 
 /**
- * Self-serve Cloud onboarding wizard (`#/welcome`, NIC-1557):
+ * Self-serve Cloud onboarding wizard (`/welcome`, NIC-1557):
  * 1. Active organization & Cloud working defaults (`shadow: false`, pool, incremental, status labels)
  * 2. Repository scope checkboxes + save
  * 3. Default rule packs & review-history learning bootstrap
