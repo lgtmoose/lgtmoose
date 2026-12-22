@@ -319,6 +319,9 @@ export interface FindingStore {
   fixedCommentIds?(pullRequestId: string): Promise<number[]>;
 }
 
+/** A run that ended, or an execution that failed before it had one. */
+export type EndedRun = { runId: string } | { executionArn: string };
+
 /** `review_runs` and `pull_requests` in the database. */
 export interface RunStore {
   /** Records the PR and a running review run for it, with the workflow's execution ARN. */
@@ -507,6 +510,10 @@ export interface RunStore {
       };
     },
   ): Promise<void>;
+  /** `headLeftByQueue` in @lgtmoose/db (NIC-1758). Without it, there's no priority queue. */
+  headLeftByQueue?(
+    ended: EndedRun,
+  ): Promise<{ installationId: number; repo: string; pull: number; headSha: string } | undefined>;
   /** Marks a queued or running run superseded: a newer head or a close made it moot. */
   supersedeRun(runId: string): Promise<void>;
   /**

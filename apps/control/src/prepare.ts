@@ -1703,7 +1703,7 @@ export async function prepare(
   settings: PrepareSettings,
 ): Promise<PrepareOutput> {
   const output = await prepareRun(deps, job, executionArn, settings);
-  if (output.superseded) await endCheckRun(deps, output.runId, "not_reviewed");
+  if (output.superseded) await endCheckRun(deps, { runId: output.runId }, "not_reviewed");
   return output;
 }
 

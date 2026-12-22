@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import type { S3Client } from "@aws-sdk/client-s3";
-import { budgetsSchema } from "@lgtmoose/config";
+import { budgetsSchema, parseDeployConfig } from "@lgtmoose/config";
 import { blockerText, severityRank, type Finding, type ReviewDecision } from "@lgtmoose/core";
 import { cloneAtSha } from "@lgtmoose/git";
 import {
@@ -10401,7 +10401,15 @@ function liveCheckRuns(h: ReturnType<typeof harness>) {
     const run = runs.find((candidate) => candidate.id === id);
     return run === undefined ? json({ message: "Not Found" }, 404) : json(apply(run));
   }) as typeof fetch;
-  const live = new GitHubPoster(new GitHubClient({ token: async () => "", fetch: fetchFn }));
+  /** Every request the check runs cost, as "<method> <what>". */
+  const calls: string[] = [];
+  const counted = (async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push(
+      `${init?.method ?? "GET"} ${(url instanceof Request ? url.url : url.toString()).includes("/commits/") ? "list" : "run"}`,
+    );
+    return fetchFn(url, init);
+  }) as typeof fetch;
+  const live = new GitHubPoster(new GitHubClient({ token: async () => "", fetch: counted }));
   const github = h.deps.github.bind(h.deps);
   h.deps.github = async (installationId) => {
     const real = await github(installationId);
@@ -10417,7 +10425,7 @@ function liveCheckRuns(h: ReturnType<typeof harness>) {
         }),
     };
   };
-  return { runs, live };
+  return { runs, live, calls };
 }
 
 describe("the check run while a review runs (NIC-1755)", () => {
@@ -10613,5 +10621,168 @@ describe("the check run while a review runs (NIC-1755)", () => {
         end,
       ).toEqual([]);
     }
+  });
+});
+
+describe("the queue's check run when its review decides nothing (NIC-1758, NIC-1759)", () => {
+  const PULL = { owner: "acme", repo: "shop", pull: 7 };
+  const exec = (n: number) => `${EXECUTION}-${n}`;
+  const push: WorkflowJob = { ...JOB, kind: "pr_updated", actor: "dev" };
+  const FAIL = { command: "fail", executionArn: EXECUTION, error: "States.TaskFailed" } as const;
+
+  const left = async () => ({ installationId: 99, repo: "acme/shop", pull: 7, headSha });
+
+  /** A harness whose runs the queue dispatched: `dequeue` opens its check run on the head. */
+  function queued(setup: Setup = {}) {
+    const h = harness(setup);
+    const github = liveCheckRuns(h);
+    h.deps.runs.headLeftByQueue = left;
+    const dequeue = () =>
+      github.live.upsertQueuedCheckRun(PULL, {
+        headSha,
+        status: "in_progress",
+        title: "Review starting",
+        summary: "Dequeued.",
+      });
+    return { h, ...github, dequeue };
+  }
+
+  function asBot(h: ReturnType<typeof harness>) {
+    const github = h.deps.github.bind(h.deps);
+    h.deps.github = async (id) => {
+      const real = await github(id);
+      const reader: typeof real.reader = {
+        ...real.reader,
+        pull: async (target) => ({ ...(await real.reader.pull(target)), authorType: "bot" }),
+      };
+      return { ...real, reader };
+    };
+    const providers = [
+      { id: "codex", harness: "codex", credentials: "personal", auth: ["api-key"] },
+      { id: "bedrock", harness: "claude-code", auth: "bedrock" },
+    ];
+    return { ...SETTINGS, chain: parseDeployConfig({ allowedOrgs: ["lgtmoose"], providers }) };
+  }
+
+  it("closes it when the review is turned away by a path that writes no check run", async () => {
+    // A bot's PR.
+    const bot = queued();
+    await bot.dequeue();
+    const settings = asBot(bot.h);
+    const skipped = await prepare(bot.h.deps, push, EXECUTION, settings);
+    expect(bot.h.runs.runs.get(skipped.runId)).toMatchObject({ turnedAway: "bot_or_fork" });
+    expect(bot.runs).toMatchObject([
+      { status: "completed", conclusion: "action_required", output: { title: "Not reviewed" } },
+    ]);
+    // The step again: nothing more is written.
+    await prepare(bot.h.deps, push, EXECUTION, settings);
+    expect(bot.runs).toHaveLength(1);
+    expect(bot.calls.filter((call) => call === "PATCH run")).toHaveLength(1);
+
+    // A spend cap with nothing to post, on a run that shows no check run of its own.
+    const capped = queued({ config: "gate:\n  check_run: off\n" });
+    capped.h.deps.spend = {
+      store: memorySpend({ monthUsd: 10 }, "monthly").store,
+      budgets: budgetsSchema.parse({ monthlyUsd: 10 }),
+    };
+    await capped.dequeue();
+    const run = await prepare(capped.h.deps, push, EXECUTION, SETTINGS);
+    expect(capped.h.runs.runs.get(run.runId)).toMatchObject({ turnedAway: "spend_cap" });
+    expect(capped.runs).toMatchObject([{ status: "completed", conclusion: "action_required" }]);
+  });
+
+  it("closes it with the wait's result when a run finds the same wait for CI", async () => {
+    const { h, runs, dequeue } = queued({
+      config: "review:\n  wait_for_checks: [build]\n  wait_timeout_minutes: 30\n",
+      checks: () => ({
+        runs: [{ name: "build", status: "in_progress", conclusion: undefined }],
+        statuses: [],
+      }),
+    });
+    h.deps.checksWaits = memoryChecksWaits().store;
+    for (const n of [1, 2, 3]) {
+      await dequeue();
+      await prepare(h.deps, { ...push, kind: "pr_checks" }, exec(n), SETTINGS);
+    }
+    expect(runs).toHaveLength(3);
+    for (const run of runs) {
+      expect(run).toMatchObject({
+        status: "completed",
+        conclusion: "action_required",
+        output: { title: "Waiting for CI" },
+      });
+    }
+  });
+
+  it("closes it when the run fails, also before it had a run", async () => {
+    const { h, runs, dequeue } = queued();
+    await dequeue();
+    const asked: unknown[] = [];
+    h.deps.runs.headLeftByQueue = async (ended) => {
+      asked.push(ended);
+      return left();
+    };
+    await runCommand(h.deps, FAIL, { ...SETTINGS, shadow: false });
+    expect(asked).toEqual([{ executionArn: EXECUTION }]);
+    expect(runs).toMatchObject([
+      { conclusion: "action_required", output: { title: "Review failed" } },
+    ]);
+  });
+
+  it("leaves it while another review of the head is running or queued", async () => {
+    const { h, runs, calls, dequeue } = queued();
+    await dequeue();
+    calls.length = 0;
+    h.deps.runs.headLeftByQueue = async () => undefined;
+    await prepare(h.deps, push, EXECUTION, asBot(h));
+    expect(runs).toMatchObject([{ status: "in_progress" }]);
+    expect(calls).toEqual([]);
+  });
+
+  it("only records the close in shadow mode", async () => {
+    const h = harness();
+    h.deps.runs.headLeftByQueue = left;
+    await prepare(h.deps, push, EXECUTION, asBot(h));
+    expect(shadowRecords(h.objects, "check-run-close")).toMatchObject([
+      { head_sha: headSha, conclusion: "action_required" },
+    ]);
+  });
+
+  it("costs a run that decides no extra request", async () => {
+    const review = async (fromQueue: boolean) => {
+      const { h, runs, calls, dequeue } = queued();
+      if (!fromQueue) delete h.deps.runs.headLeftByQueue;
+      await dequeue();
+      const prepared = await prepare(h.deps, JOB, EXECUTION, SETTINGS);
+      h.objects.set(runKeys(prepared.runId).batchOutput(0), JSON.stringify(output()));
+      await post(h.deps, prepared.runId);
+      expect(runs).toMatchObject([{ status: "completed", conclusion: "failure" }]);
+      return calls;
+    };
+    expect(await review(true)).toEqual(await review(false));
+  });
+
+  it("doesn't fail the run when it can't be looked up or closed", async () => {
+    const { h, runs, dequeue } = queued();
+    await dequeue();
+    const settings = asBot(h);
+    h.deps.runs.headLeftByQueue = async () => {
+      throw new Error("database down");
+    };
+    expect(await prepare(h.deps, push, exec(1), settings)).toMatchObject({ superseded: true });
+    h.deps.runs.headLeftByQueue = left;
+    const github = h.deps.github.bind(h.deps);
+    h.deps.github = async (id) => {
+      const real = await github(id);
+      const closeCheckRun = async () => {
+        throw new Error("GitHub 502");
+      };
+      return {
+        ...real,
+        poster: (runId, pull) => Object.assign(real.poster(runId, pull), { closeCheckRun }),
+      };
+    };
+    expect(await prepare(h.deps, push, exec(2), settings)).toMatchObject({ superseded: true });
+    expect(runs).toMatchObject([{ status: "in_progress" }]);
   });
 });

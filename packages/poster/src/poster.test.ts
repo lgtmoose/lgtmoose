@@ -604,6 +604,29 @@ describe("GitHubPoster", () => {
       expect(await p.checkRunsOn(PULL, sha)).toEqual([{ externalId: "run-0", annotations: 1 }]);
     });
 
+    it("closes the queue's open run too, only when asked, and frees its ID", async () => {
+      const { api, poster: p } = live();
+      const queue = { headSha: sha, title: "Queued", summary: "…" };
+      await p.startCheckRun(PULL, { ...start, externalId: "run-0" });
+      await p.completeCheckRun(PULL, { ...decided, externalId: "run-0" });
+      await p.upsertQueuedCheckRun(PULL, queue);
+      expect(await p.closeCheckRun(PULL, close)).toBeUndefined();
+      expect(api.runs[1]).toMatchObject({ status: "queued" });
+      // The head's earlier result again: a blocking one stays blocking.
+      expect(await p.closeCheckRun(PULL, { ...close, queued: true })).toBe(2);
+      expect(api.runs[1]).toMatchObject({ status: "completed", conclusion: "failure" });
+      // A retry finds nothing open.
+      expect(await p.closeCheckRun(PULL, { ...close, queued: true })).toBeUndefined();
+      // The next queued review gets a new check run, so the newest one is the newest result.
+      await p.upsertQueuedCheckRun(PULL, queue);
+      expect(api.runs).toHaveLength(3);
+      // The run's own and the queue's, both open (NIC-1760): both are closed.
+      await p.startCheckRun(PULL, start);
+      await p.upsertQueuedCheckRun(PULL, queue);
+      await p.closeCheckRun(PULL, { ...close, queued: true });
+      expect(api.runs.map((run) => run.conclusion)).toEqual(Array(4).fill("failure"));
+    });
+
     it("never shows a skipped run's result again: it says nothing about the head", async () => {
       const { api, poster: p } = live();
       await p.startCheckRun(PULL, { ...start, externalId: "run-0" });

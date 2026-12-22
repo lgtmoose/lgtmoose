@@ -6,7 +6,20 @@ import {
   overageUnitsFromCapUsd,
   overageUsdFromUnits,
 } from "@lgtmoose/config";
-import { and, asc, eq, gt, inArray, isNotNull, isNull, ne, notLike, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notLike,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import {
   DEFAULT_TENANT_ID,
   dispatchedExecutions,
@@ -288,6 +301,7 @@ async function countActiveTenantRunsInTx(
   tx: Database,
   tenantId: string,
   now: Date,
+  only?: SQL,
 ): Promise<number> {
   const cutoff = new Date(now.getTime() - STALE_DISPATCH_MS).toISOString();
   const [row] = await tx
@@ -308,6 +322,7 @@ async function countActiveTenantRunsInTx(
         isNull(dispatchedExecutions.stoppedAt),
         sql`${dispatchedExecutions.createdAt} >= ${cutoff}::timestamptz`,
         sql`(${reviewRuns.id} is null or ${reviewRuns.status} in ('queued', 'running'))`,
+        only,
       ),
     );
   return Number(row?.count ?? 0);
@@ -1601,6 +1616,60 @@ export async function updateQueuedCheckRunMetadata(
       .where(
         and(eq(priorityReviewQueue.tenantId, tenantId), eq(priorityReviewQueue.id, input.entryId)),
       );
+  });
+}
+
+/**
+ * The head an ended run (or an execution that never had one) was for, when the queue may have
+ * left its check run open there (NIC-1758): the queue dispatched a review of the head, and no
+ * other review of it is queued or running.
+ */
+export async function headLeftByQueue(
+  db: Database,
+  tenantId: string,
+  ended: { runId: string } | { executionArn: string },
+  now: Date = new Date(),
+): Promise<{ installationId: number; repo: string; pull: number; headSha: string } | undefined> {
+  assertTenantId(tenantId);
+  const { executionArn, repo, number, headSha } = dispatchedExecutions;
+  return withTenant(db, tenantId, async (tx) => {
+    const entries = await tx
+      .select({
+        executionArn,
+        status: priorityReviewQueue.status,
+        left: { installationId: priorityReviewQueue.installationId, repo, pull: number, headSha },
+      })
+      .from(dispatchedExecutions)
+      .innerJoin(
+        priorityReviewQueue,
+        and(
+          eq(priorityReviewQueue.tenantId, tenantId),
+          eq(priorityReviewQueue.repo, repo),
+          eq(priorityReviewQueue.prNumber, number),
+          eq(priorityReviewQueue.headSha, headSha),
+          ne(priorityReviewQueue.status, "canceled"),
+        ),
+      )
+      .leftJoin(
+        reviewRuns,
+        and(eq(reviewRuns.tenantId, tenantId), eq(reviewRuns.executionArn, executionArn)),
+      )
+      .where(
+        and(
+          eq(dispatchedExecutions.tenantId, tenantId),
+          "runId" in ended ? eq(reviewRuns.id, ended.runId) : eq(executionArn, ended.executionArn),
+        ),
+      );
+    const [entry] = entries;
+    if (entry === undefined || entries.some(({ status }) => status === "queued")) return undefined;
+    const { left } = entry;
+    const others = and(
+      ne(executionArn, entry.executionArn),
+      eq(repo, left.repo),
+      eq(number, left.pull),
+      eq(headSha, left.headSha),
+    );
+    return (await countActiveTenantRunsInTx(tx, tenantId, now, others)) === 0 ? left : undefined;
   });
 }
 

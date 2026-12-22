@@ -12,7 +12,12 @@ import {
   type Database,
 } from "@lgtmoose/db";
 import { MIGRATIONS_FOLDER } from "@lgtmoose/db/migrate";
-import type { CheckRunInput, Poster, QueuedCheckRunInput } from "@lgtmoose/poster";
+import type {
+  CheckRunInput,
+  CloseCheckRunInput,
+  Poster,
+  QueuedCheckRunInput,
+} from "@lgtmoose/poster";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
@@ -61,7 +66,12 @@ function makeFakePoster() {
   let nextCheckRunId = 100;
   const queuedCalls: { pull: unknown; input: QueuedCheckRunInput }[] = [];
   const completedCalls: { pull: unknown; input: CheckRunInput }[] = [];
-  const poster: Pick<Poster, "upsertQueuedCheckRun" | "completeCheckRun"> = {
+  const closedCalls: { pull: unknown; input: CloseCheckRunInput }[] = [];
+  const poster: Pick<Poster, "upsertQueuedCheckRun" | "completeCheckRun" | "closeCheckRun"> = {
+    async closeCheckRun(pull, input) {
+      closedCalls.push({ pull, input });
+      return undefined;
+    },
     async upsertQueuedCheckRun(pull, input) {
       queuedCalls.push({ pull, input });
       return input.existingId ?? ++nextCheckRunId;
@@ -71,7 +81,7 @@ function makeFakePoster() {
       return input.existingId ?? ++nextCheckRunId;
     },
   };
-  return { poster, queuedCalls, completedCalls };
+  return { poster, queuedCalls, completedCalls, closedCalls };
 }
 
 function makeJob(overrides: Partial<DispatchJob> = {}): DispatchJob {
@@ -367,6 +377,176 @@ describe("Cloud 4-lane priority queue and live check-run ETAs (NIC-1565)", () =>
     const gated = { ...pushed, ...later, deliveryId: "gate-1", fullForApproval: true as const };
     expect(await dispatch(deps, gated)).toMatchObject({ action: "retried" });
     expect(started.at(-1)?.input).toMatchObject({ fullForApproval: true, headSha: head });
+  });
+
+  describe("a dequeued review's check run (NIC-1758, NIC-1760)", () => {
+    const TENANT_D = "55555555-5555-4555-8555-555555555555";
+    const now = () => new Date("2026-12-11T18:00:00Z");
+    let store: ReturnType<typeof drizzleDispatchStore>;
+    let runs: ReturnType<typeof drizzleRunStore>;
+
+    beforeAll(async () => {
+      await (db as unknown as Database).insert(tenants).values({
+        id: TENANT_D,
+        githubInstallationId: 555,
+        login: "delta",
+        accountType: "Organization",
+        plan: "pro",
+      });
+      await upsertTenantPoolAllowance(db as unknown as Database, {
+        tenantId: TENANT_D,
+        now: now(),
+        monthlyUnitsLimit: 50,
+        burstBucketCapacity: 20,
+        burstBucketAvailable: 20,
+        maxConcurrentRuns: 20,
+      });
+      store = drizzleDispatchStore(db, now, TENANT_D);
+      runs = drizzleRunStore(db, now, TENANT_D);
+    });
+
+    // Nothing left for the other tests' passes over every tenant.
+    afterAll(() =>
+      withTenant(db as unknown as Database, TENANT_D, (tx) =>
+        tx.delete(priorityReviewQueue).where(eq(priorityReviewQueue.tenantId, TENANT_D)),
+      ),
+    );
+
+    const headOf = (prNumber: number) => String(prNumber).padStart(40, "d");
+    const enqueue = (prNumber: number, lane = 3, status: "queued" | "dispatched" = "queued") =>
+      withTenant(db as unknown as Database, TENANT_D, (tx) =>
+        tx.insert(priorityReviewQueue).values({
+          tenantId: TENANT_D,
+          lane,
+          status,
+          installationId: 555,
+          repo: "acme/app",
+          prNumber,
+          headSha: headOf(prNumber),
+          actor: "alice",
+          deliveryId: `d-${prNumber}`,
+          jobPayload: {
+            ...makeJob({ prNumber, installationId: 555, headSha: headOf(prNumber) }),
+            __executionName: `run-${prNumber}`,
+          },
+        }),
+      );
+    const drain = (
+      executions: ReturnType<typeof makeExecutions>["executions"],
+      poster: ReturnType<typeof makeFakePoster>["poster"],
+    ) =>
+      refreshAndDrainTenantQueue(
+        {
+          db,
+          executions,
+          storeForTenant: () => store,
+          posterForInstallation: async () => poster,
+          now,
+          log: () => undefined,
+        },
+        TENANT_D,
+      );
+    const run = (prNumber: number, executionArn: string) =>
+      runs.startRun({
+        installationId: 555,
+        repo: "acme/app",
+        number: prNumber,
+        author: "alice",
+        headSha: headOf(prNumber),
+        baseSha: "0".repeat(40),
+        executionArn,
+      });
+    const record = (prNumber: number, executionArn: string) =>
+      store.record("acme/app", prNumber, {
+        executionArn,
+        headSha: headOf(prNumber),
+        eventAt: now(),
+      });
+
+    it("sets it in progress before the execution starts, so nothing undoes the run's takeover", async () => {
+      const { executions } = makeExecutions();
+      const { poster, queuedCalls, closedCalls } = makeFakePoster();
+      const start = executions.start.bind(executions);
+      const before: number[] = [];
+      executions.start = async (name, input) => {
+        before.push(queuedCalls.length);
+        return start(name, input);
+      };
+      await enqueue(50);
+      expect(await drain(executions, poster)).toMatchObject({ drained: 1 });
+      expect(before).toEqual([1]);
+      expect(queuedCalls.map((call) => call.input.status)).toEqual(["in_progress"]);
+      expect(closedCalls).toEqual([]);
+    });
+
+    it("starts the review when the check run can't be updated", async () => {
+      const { executions, started } = makeExecutions();
+      await enqueue(51);
+      const poster = {
+        ...makeFakePoster().poster,
+        upsertQueuedCheckRun: async () => {
+          throw new Error("GitHub 502");
+        },
+      };
+      expect(await drain(executions, poster)).toMatchObject({ drained: 1, errors: 0 });
+      expect(started).toHaveLength(1);
+    });
+
+    it("closes it when the execution doesn't start", async () => {
+      const { executions } = makeExecutions();
+      const { poster, closedCalls } = makeFakePoster();
+      executions.start = async () => {
+        throw new Error("throttled");
+      };
+      await enqueue(52);
+      expect(await drain(executions, poster)).toMatchObject({ drained: 0, errors: 1 });
+      // Started, though the call threw: its run closes the check run.
+      executions.start = async (name) => {
+        const status = executions.status.bind(executions);
+        const arn = executions.arnOf(name);
+        executions.status = async (asked) => (asked === arn ? "RUNNING" : status(asked));
+        throw new Error("timed out");
+      };
+      await enqueue(55);
+      await drain(executions, poster);
+      executions.start = async () => ({ started: false });
+      await enqueue(53);
+      expect(await drain(executions, poster)).toMatchObject({ drained: 0 });
+      expect(closedCalls.map((call) => call.input)).toMatchObject(
+        [52, 53].map((pr) => ({
+          headSha: headOf(pr),
+          conclusion: "action_required",
+          queued: true,
+        })),
+      );
+    });
+
+    it("names the head an ended run left only once no other review of it is running or queued", async () => {
+      const left = { installationId: 555, repo: "acme/app", pull: 54, headSha: headOf(54) };
+      const asked = async (executionArn: string) => runs.headLeftByQueue?.({ executionArn });
+      await record(54, "arn:one");
+      const one = await run(54, "arn:one");
+      // The queue never had the head.
+      expect(await asked("arn:one")).toBeUndefined();
+      await enqueue(54, 3, "dispatched");
+      expect(await asked("arn:one")).toEqual(left);
+      expect(await runs.headLeftByQueue?.({ runId: one.runId })).toEqual(left);
+      expect(await asked("arn:unknown")).toBeUndefined();
+
+      // Another execution for the head, before and once it has a run.
+      await record(54, "arn:two");
+      expect(await asked("arn:one")).toBeUndefined();
+      const two = await run(54, "arn:two");
+      expect(await asked("arn:one")).toBeUndefined();
+      // The last one to end closes it.
+      await runs.turnAwayRun(one.runId, "checks");
+      expect(await asked("arn:two")).toEqual(left);
+      await runs.turnAwayRun(two.runId, "checks");
+      expect(await asked("arn:one")).toEqual(left);
+
+      await enqueue(54, 1);
+      expect(await asked("arn:one")).toBeUndefined();
+    });
   });
 
   it("settles pool reservations on completion/BYO/failure/supersession without double-refunds and cancels stale same-head queue entries", async () => {

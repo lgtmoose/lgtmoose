@@ -93,6 +93,8 @@ export interface CloseCheckRunInput {
   summary: string;
   /** Why the run ended without a decision, shown under the earlier result it shows again. */
   note: string;
+  /** Also closes the queue's check run on the head when it's still open: no run took it over. */
+  queued?: boolean;
 }
 
 export interface CheckRunInput {

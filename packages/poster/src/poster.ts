@@ -500,13 +500,13 @@ export class GitHubPoster implements Poster {
 
   async closeCheckRun(pull: PullRef, input: CloseCheckRunInput): Promise<number | undefined> {
     const runs = await this.checkRuns(pull, input.headSha);
-    const own = runs.find((run) => run.external_id === input.externalId);
-    if (own === undefined || !isOpen(own)) return undefined;
+    const queueId = queuedCheckExternalId(input.headSha);
+    const closes = [input.externalId, ...(input.queued === true ? [queueId] : [])];
+    const open = runs.filter((run) => isOpen(run) && closes.includes(run.external_id ?? ""));
     // Another run's result on the head, the newest; never a queued run the queue closed.
     const earlier = runs
       .filter(
         (run) =>
-          run.id !== own.id &&
           !isOpen(run) &&
           SHOWN_AGAIN.has(run.conclusion ?? "") &&
           typeof run.external_id === "string" &&
@@ -532,7 +532,14 @@ export class GitHubPoster implements Poster {
               [],
             ),
           };
-    return this.updateCheckRun(pull, own.id, fields);
+    let closed: number | undefined;
+    for (const run of open) {
+      // The queue's ID is freed: the head's next queued review gets a new check run, so the
+      // newest one keeps showing the newest result.
+      const freed = run.external_id === queueId ? { external_id: `${input.externalId}:queue` } : {};
+      closed = await this.updateCheckRun(pull, run.id, { ...fields, ...freed });
+    }
+    return closed;
   }
 
   private async updateCheckRun(

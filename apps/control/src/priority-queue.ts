@@ -10,6 +10,7 @@ import {
   drainPriorityQueue,
   enqueuePriorityReview,
   hasPendingPriorityQueueWork,
+  headLeftByQueue,
   isPriorityTierPlan,
   listActiveInstallationTenants,
   listQueuedPriorityEntries,
@@ -27,9 +28,11 @@ import {
 } from "@lgtmoose/db";
 import type { Poster, PullRef } from "@lgtmoose/poster";
 import { and, eq, isNotNull, isNull, notLike, or } from "drizzle-orm";
+import { endCheckRun } from "./check-run-lifecycle.js";
 import type { DispatchStore, Executions, WorkflowInput } from "./dispatch.js";
 import { carriedOf, asksFor, type Carried } from "./job.js";
 import type { Db } from "./database.js";
+import type { EndedRun } from "./ports.js";
 import { emitQueueWaitMetric, emitSchedulerTickMetrics } from "./scheduler-metrics.js";
 
 function splitPull(repo: string, pull: number): PullRef {
@@ -475,7 +478,7 @@ export interface RefreshQueueDeps {
   storeForTenant(tenantId: string): Pick<DispatchStore, "record" | "markStopped">;
   posterForInstallation(
     installationId: number,
-  ): Promise<Pick<Poster, "upsertQueuedCheckRun" | "completeCheckRun">>;
+  ): Promise<Pick<Poster, "upsertQueuedCheckRun" | "completeCheckRun" | "closeCheckRun">>;
   now?: () => Date;
   log(message: string, fields?: Record<string, unknown>): void;
   refreshIntervalMs?: number;
@@ -559,6 +562,23 @@ async function closeCanceledCheckRunsForTenant(
   }).catch(() => undefined);
 }
 
+/** Closes a dequeued entry's check run when its execution didn't start: no run will. */
+async function closeNotStarted(deps: RefreshQueueDeps, tenantId: string, executionArn: string) {
+  // A start that threw may have started it all the same: that run closes it.
+  const status = await deps.executions.status(executionArn).catch(() => "RUNNING");
+  if (status === "RUNNING") return;
+  const parts = {
+    ...deps,
+    store: { getText: async () => undefined },
+    runs: { headLeftByQueue: (ended: EndedRun) => headLeftByQueue(deps.db, tenantId, ended) },
+    async github(installationId: number) {
+      const poster = await deps.posterForInstallation(installationId);
+      return { poster: () => poster };
+    },
+  };
+  await endCheckRun(parts, { executionArn }, "failed");
+}
+
 async function dispatchDrainedEntry(
   deps: RefreshQueueDeps,
   tenantId: string,
@@ -583,6 +603,24 @@ async function dispatchDrainedEntry(
       ...(asksFor(request) ? { request } : {}),
     });
     recorded = true;
+    // Before the start (NIC-1760): after it, this could undo the run's takeover of the check run,
+    // or open it again once the run closed it. A failure doesn't keep the review from starting.
+    try {
+      const poster = await deps.posterForInstallation(entry.installationId);
+      await poster.upsertQueuedCheckRun(splitPull(entry.repo, entry.prNumber), {
+        headSha: entry.headSha,
+        ...(entry.checkRunId === null ? {} : { existingId: entry.checkRunId }),
+        status: "in_progress",
+        title: "Review starting — dequeued from priority queue",
+        summary: `Dequeued from Lane ${entry.lane} (${PRIORITY_LANE_LABELS[entry.lane as PriorityLane] ?? "Pool"}); review execution starting.`,
+      });
+    } catch (error) {
+      deps.log("dequeued check run not updated", {
+        tenantId,
+        entryId: entry.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     const started = await deps.executions.start(executionName, workflowInput);
     if (!started.started) {
       const running =
@@ -612,6 +650,7 @@ async function dispatchDrainedEntry(
           }).catch(() => undefined);
         }
         await store.markStopped(executionArn).catch(() => undefined);
+        await closeNotStarted(deps, tenantId, executionArn);
       }
       return { dispatched: false, errors: 0 };
     }
@@ -625,18 +664,6 @@ async function dispatchDrainedEntry(
       waitMs,
       now,
     });
-
-    const poster = await deps.posterForInstallation(entry.installationId);
-    const pull = splitPull(entry.repo, entry.prNumber);
-    await poster
-      .upsertQueuedCheckRun(pull, {
-        headSha: entry.headSha,
-        ...(entry.checkRunId === null ? {} : { existingId: entry.checkRunId }),
-        status: "in_progress",
-        title: "Review starting — dequeued from priority queue",
-        summary: `Dequeued from Lane ${entry.lane} (${PRIORITY_LANE_LABELS[entry.lane as PriorityLane] ?? "Pool"}); review execution started.`,
-      })
-      .catch(() => undefined);
     return { dispatched: true, errors: 0 };
   } catch (error) {
     const settled = recorded
@@ -658,6 +685,7 @@ async function dispatchDrainedEntry(
     }
     if (recorded) {
       await store.markStopped(executionArn).catch(() => undefined);
+      await closeNotStarted(deps, tenantId, executionArn);
     }
     deps.log("failed to dispatch dequeued priority item", {
       tenantId,

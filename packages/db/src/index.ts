@@ -206,6 +206,7 @@ export {
   drainPriorityQueue,
   enqueuePriorityReview,
   hasPendingPriorityQueueWork,
+  headLeftByQueue,
   isPriorityTierPlan,
   isWorkingDayUtc,
   listQueuedPriorityEntries,
