@@ -68,6 +68,7 @@ import { settleStaleSpend } from "../spend.js";
 import { firstSharedFor } from "../env.js";
 import { drizzleReplyStore } from "../replies-aws.js";
 import { ticketSourceFor } from "../tickets.js";
+import { BATCH_TIMEOUT_MS } from "./batch-timeout.js";
 import { Docker, socketTransport } from "./docker.js";
 import { DEAD_QUEUE, JOBS_QUEUE, createRunner } from "./runner.js";
 import { dockerBatchRunner, removeStrandedSandboxes } from "./sandbox.js";
@@ -90,11 +91,6 @@ const TICK_MS = 1_000;
 const HEARTBEAT_MS = 10_000;
 /** How often a runner looks for runners that stopped, to fail their runs. */
 const RECOVER_MS = 60_000;
-/**
- * The model's limit on one batch (`BATCH_TIMEOUT` on AWS). Keep it below the egress proxy's
- * 30-minute cap on a tunnel (`DEFAULT_MAX_CONNECTION_MS`).
- */
-const BATCH_TIMEOUT_MS = 20 * 60_000;
 /**
  * The longest a sandbox container runs before it's killed: the model's limit, the harness's own
  * setup limit, which comes before the model's starts, and 10 minutes for the rest, as on AWS.
